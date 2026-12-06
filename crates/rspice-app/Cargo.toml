@@ -119,8 +119,6 @@ rspice-design = { workspace = true, features = ["symbol-test-observation", "sche
 zip.workspace = true
 ron = { version = "0.12.2", features = ["integer128"] }
 rustyhdf5 = { version = "1.93", default-features = false }
-# The notification centre's tests pin the local zone with `time`.
-time = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 lopdf = { version = "0.45", default-features = false }

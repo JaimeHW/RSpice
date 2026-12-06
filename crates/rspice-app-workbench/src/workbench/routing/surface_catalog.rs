@@ -66,7 +66,7 @@ macro_rules! define_surface_catalog {
         impl SurfaceId {
             /// Every canonical surface in exact registry order.
             #[cfg(any(test, feature = "test-support"))]
-            pub const ALL: [Self; 16] = [$(Self::$variant),+];
+            pub const ALL: [Self; 15] = [$(Self::$variant),+];
 
             #[must_use]
             pub const fn metadata(self) -> SurfaceMetadata {
@@ -180,7 +180,6 @@ define_surface_catalog! {
     Preferences => { id: "preferences", label: "Preferences", archetype: Manager, deep_link: "?surface=preferences" },
     AccountOrganization => { id: "account-organization", label: "Account and administration", archetype: Manager, deep_link: "?surface=account-organization" },
     CommandPalette => { id: "command-palette", label: "Command palette", archetype: Overlay, deep_link: "?surface=command-palette" },
-    NotificationCenter => { id: "notification-center", label: "Notifications", archetype: Manager, deep_link: "?surface=notification-center" },
     HelpCenter => { id: "help-center", label: "Legal & privacy", archetype: Manager, deep_link: "?surface=help-center" },
 }
 
@@ -314,7 +313,7 @@ mod tests {
 
     #[test]
     fn catalog_has_exact_count_and_unique_contract_values() {
-        assert_eq!(SurfaceId::ALL.len(), 16);
+        assert_eq!(SurfaceId::ALL.len(), 15);
 
         let ids = SurfaceId::ALL
             .iter()
@@ -329,9 +328,9 @@ mod tests {
             .map(|surface| surface.deep_link())
             .collect::<HashSet<_>>();
 
-        assert_eq!(ids.len(), 16);
-        assert_eq!(labels.len(), 16);
-        assert_eq!(deep_links.len(), 16);
+        assert_eq!(ids.len(), 15);
+        assert_eq!(labels.len(), 15);
+        assert_eq!(deep_links.len(), 15);
     }
 
     #[test]

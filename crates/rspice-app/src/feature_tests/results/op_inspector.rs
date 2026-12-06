@@ -16,7 +16,7 @@ fn a_device_that_cannot_be_located_is_answered_on_the_status_bar() {
         state.prompt_text(),
         Some("This device no longer matches a part on the schematic.")
     );
-    assert!(state.workbench.toasts.activity().is_empty());
+    assert!(state.workbench.toasts.queued().is_empty());
 }
 
 /// A double-click the schematic cannot answer gets its reason on the same
@@ -35,7 +35,7 @@ fn a_refused_cross_probe_is_answered_on_the_status_bar() {
         Some("This retained node has no schematic mapping.")
     );
     assert_eq!(state.workbench.workspace, workspace);
-    assert!(state.workbench.toasts.activity().is_empty());
+    assert!(state.workbench.toasts.queued().is_empty());
 }
 
 /// Locating a device placed on a sheet that is not in front brings that

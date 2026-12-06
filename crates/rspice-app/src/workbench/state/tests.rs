@@ -252,7 +252,7 @@ fn multi_step_return_reconciles_manager_and_workspace_once_at_final_route() {
         RouteTransitionSource::User,
     );
     state.navigate(
-        SurfaceRoute::surface(SurfaceId::NotificationCenter),
+        SurfaceRoute::surface(SurfaceId::AccountOrganization),
         RouteTransitionSource::User,
     );
     state.navigate(
@@ -286,19 +286,19 @@ fn multi_step_return_reconciles_manager_and_workspace_once_at_final_route() {
 #[test]
 fn manager_history_roundtrips_back_and_forward_to_its_source() {
     let mut state = WorkbenchSession::default();
-    let notices = SurfaceRoute::surface(SurfaceId::NotificationCenter);
+    let account = SurfaceRoute::surface(SurfaceId::AccountOrganization);
     let help = SurfaceRoute::surface(SurfaceId::HelpCenter);
-    for route in [notices, help] {
+    for route in [account, help] {
         state.navigate(route, RouteTransitionSource::User);
     }
 
-    assert_eq!(state.previous_route(), Some(notices));
+    assert_eq!(state.previous_route(), Some(account));
     assert_eq!(
         state
             .navigate_back(RouteTransitionSource::User)
             .expect("the help center retains its source")
             .current,
-        notices
+        account
     );
     assert_eq!(
         state

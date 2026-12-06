@@ -211,10 +211,9 @@ fn run_command_remains_actionable_and_surfaces_preflight_blockers() {
 }
 
 /// A clean pass with the Console collapsed used to show nothing anywhere: its
-/// outcome was a plan receipt, which no chrome draws and which the notice
-/// centre deliberately never lifts. A check that finds problems says how
-/// many, as a session line the notice centre lifts, and where they are; one
-/// that passes says nothing at all.
+/// outcome was a plan receipt, which no chrome draws. A check that finds
+/// problems says how many, as a session line, and where they are; one that
+/// passes says nothing at all.
 #[test]
 fn a_check_says_what_it_found_and_nothing_when_it_passed() {
     let mut app = RSpiceApp::test_instance();

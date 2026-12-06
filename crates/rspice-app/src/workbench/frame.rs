@@ -6,8 +6,6 @@
 //! shell made of" was 470 lines of layout code with the answer buried at the
 //! top.
 
-use std::time::Duration;
-
 use egui::{CentralPanel, Context, Frame};
 
 use crate::workbench::session::project_transactions::{open_confirmed, request_example};
@@ -18,11 +16,10 @@ use rspice_app_models::workbench::models::ModelsFeature;
 use rspice_app_results::workbench::results::ResultsFeature;
 use rspice_app_results::workbench::results::commands::ResultsCommand;
 use rspice_app_runs::workbench::preflight;
-use rspice_app_state::diagnostics::{LogSeverity, LogSource};
+use rspice_app_state::diagnostics::LogSeverity;
 use rspice_app_state::workbench::preferences::{BackgroundTaskAttention, TogglePreference};
 use rspice_app_workbench::ui::tokens::Tokens;
 use rspice_app_workbench::workbench::state::pane_focus::Pane;
-use rspice_app_workbench::workbench::tools;
 use rspice_app_workbench::workbench::{docks, surfaces};
 
 // The shell's submodules and re-exports, as this code saw them when it lived
@@ -96,17 +93,8 @@ pub fn show(root: &mut egui::Ui, app: &mut RSpiceApp) {
     // waits for a Verilog-A compile: it is carried out on the first frame after the
     // compile ends.
     poll_waiting_preparations(app);
-    // Reported failures are toasted before the mirror runs, so it meets their
-    // lines as already announced and does not file each a second time.
     app.state.drain_notices(ctx);
-    // The announcement goes first so that it is the record that survives.
-    // Both of these report a finished run, and the mirror drops a line whose
-    // destination is already announced — so whichever runs first is the one
-    // the reader keeps. The announcement is the better record: it is titled
-    // with the run and says what the run retained, where the mirrored console
-    // line is the batch summary filed under its severity.
     announce_run_completion(ctx, app);
-    synchronize_activity_stream(ctx, app);
     app.state.workbench.coarse_pointer = pointer_is_coarse(ctx, app.state.workbench.coarse_pointer);
     let viewport = ctx.content_rect().size();
     let docks = SurfaceDocks::of(app.state.workbench.current_route().surface_id());
@@ -247,7 +235,6 @@ pub fn show(root: &mut egui::Ui, app: &mut RSpiceApp) {
     crate::workbench::diagnostic_routes::apply_pending(ctx, app);
     features::render_dialog(app, ctx, DialogKey("results.run_details"));
     app.state.drain_notices(ctx);
-    tools::notification_center::show(ctx, app, layout.title_bar_height);
     // Export requests originate in retained result-document engines but IO is
     // owned by the app boundary.
     answer_result_requests(ctx, app);
@@ -263,25 +250,40 @@ pub fn show(root: &mut egui::Ui, app: &mut RSpiceApp) {
     apply_platform_full_screen_request(ctx, app);
 }
 
+/// The application window with the keyboard, or the main window when none
+/// of them has it: the window the toasts are drawn in. The plot's own window
+/// holds only the plot, so a reader working in it has the main window's
+/// corner hold them.
+fn toast_window(ctx: &Context) -> egui::ViewportId {
+    let plot = rspice_app_workbench::workbench::state::workbench_session::PlotWindow::viewport_id();
+    ctx.input(|input| {
+        input.raw.viewports.iter().find_map(|(window, info)| {
+            (info.focused == Some(true) && *window != plot).then_some(*window)
+        })
+    })
+    .unwrap_or(egui::ViewportId::ROOT)
+}
+
+/// Whether the toasts raise their controls to touch size: in a narrow
+/// window, as the rest of its responsive layout does. A wide window keeps
+/// the density's sizes under a finger as under a mouse.
+fn toast_large_targets(ctx: &Context) -> bool {
+    ctx.content_rect().width() <= 820.0
+}
+
 /// Draw the toasts if this is the window they belong in: the one with the
 /// keyboard, or the main window when none has it, so they are never drawn in
 /// two windows at once. Returns the offer the reader took.
-///
-/// An open panel lists a notice the moment it is raised, in the corner the
-/// toast would land on. Drawing both would stack one record on itself; the
-/// toast keeps its clock and shows for whatever is left of it afterwards.
 fn show_toasts(
     ctx: &Context,
     state: &mut AppState,
     layout: LayoutSpec,
 ) -> Option<rspice_app_workbench::ui::widgets::NotificationAction> {
     state.drain_notices(ctx);
-    if tools::notification_center::focused_window(ctx) != ctx.viewport_id()
-        || tools::notification_center::showing_here(ctx, &state.workbench)
-    {
+    if toast_window(ctx) != ctx.viewport_id() {
         return None;
     }
-    let large_targets = tools::notification_center::large_targets(ctx);
+    let large_targets = toast_large_targets(ctx);
     // Every notice stands in the window's bottom-right corner, on the chrome
     // along its bottom edge, as ADE's and ADS's status areas do: never over
     // the middle of the window, where a page draws its data. Hung under the
@@ -654,9 +656,8 @@ fn announce_run_completion(ctx: &Context, app: &mut RSpiceApp) {
     // results in view, has the run's end in front of them: the status bar's
     // run segment states it and the Problems count beside it holds what it
     // raised, as ADE and ADS keep run status in the window's status and log
-    // areas. Nothing floats over the data, and the outcome is kept in the
-    // bell already read. A reader who closed the plot pane is offered the
-    // plot in the corner.
+    // areas. Nothing floats over the data. A reader who closed the plot pane
+    // is offered the plot in the corner.
     let watched = pressed.in_view()
         || app.state.workbench.workspace
             == rspice_app_state::workbench::workspace::Workspace::Results;
@@ -671,7 +672,7 @@ fn announce_run_completion(ctx: &Context, app: &mut RSpiceApp) {
         .chain(campaigns.into_iter().map(campaign_notice))
         .collect::<Vec<_>>();
     // The reader's Task attention setting says which outcomes may interrupt
-    // them. Every outcome is kept in the bell whatever it says.
+    // them.
     let attention = app
         .state
         .model
@@ -702,38 +703,16 @@ fn announce_run_completion(ctx: &Context, app: &mut RSpiceApp) {
             }
             (request, wanted) => request.or(wanted),
         };
-        let category = rspice_app_workbench::ui::widgets::NotificationCategory::Job;
-        let toasts = &mut app.state.workbench.toasts;
+        // A reader watching the results, or one who asked not to be
+        // interrupted for this outcome, has the status bar's run segment and
+        // the Runs tab say it.
         if watched || !attention.retains(notice.is_failure()) {
-            // Open in Results is offered only to a reader who is not there.
-            let action =
-                notice.action.filter(|action| {
-                    !watched
-                        || !matches!(
-                        action,
-                        rspice_app_workbench::ui::widgets::NotificationAction::OpenRunInResults {
-                            ..
-                        }
-                    )
-                });
-            let record = toasts.record_quietly(
-                ctx,
-                category,
-                notice.kind,
-                notice.title,
-                notice.detail,
-                action,
-            );
-            if watched {
-                toasts.mark_read(record);
-            }
             continue;
         }
         // A clean finish leaves on its own; a warning or a failure waits
         // in the corner until the reader answers it.
-        toasts.notify_outcome(
+        app.state.workbench.toasts.notify_outcome(
             ctx,
-            category,
             notice.kind,
             notice.title,
             notice.detail,
@@ -1105,8 +1084,8 @@ fn show_full_screen_presentation(root: &mut egui::Ui, app: &mut RSpiceApp, layou
         .follow_workspace(app.state.workbench.workspace);
     app.state.drain_notices(ctx);
     // A detached window with the keyboard draws the toasts instead.
-    if tools::notification_center::focused_window(ctx) == ctx.viewport_id() {
-        let large_targets = tools::notification_center::large_targets(ctx);
+    if toast_window(ctx) == ctx.viewport_id() {
+        let large_targets = toast_large_targets(ctx);
         if let Some(action) = app.state.workbench.toasts.show(ctx, 0.0, large_targets) {
             ResultsFeature::perform_notification_action(&mut features::cx(app), action);
             app.after_contribution();
@@ -1119,9 +1098,8 @@ fn show_full_screen_presentation(root: &mut egui::Ui, app: &mut RSpiceApp, layou
 ///
 /// Application-global modal owners and exports remain in the primary
 /// viewport. The window still receives the complete workbench chrome, dock
-/// composition, active document, and workspace surface; the notification
-/// panel when its own bell opened it; the toasts while it has the keyboard;
-/// and the shortcuts typed into it.
+/// composition, active document, and workspace surface; the toasts while it
+/// has the keyboard; and the shortcuts typed into it.
 pub(crate) fn show_secondary(root: &mut egui::Ui, app: &mut RSpiceApp) {
     let ctx = root.ctx().clone();
     let ctx = &ctx;
@@ -1189,7 +1167,6 @@ pub(crate) fn show_secondary(root: &mut egui::Ui, app: &mut RSpiceApp) {
         docks::show_drawers(root, app, layout);
     }
     app.state.drain_notices(ctx);
-    tools::notification_center::show(ctx, app, layout.title_bar_height);
     if let Some(action) = show_toasts(ctx, &mut app.state, layout) {
         ResultsFeature::perform_notification_action(&mut features::cx(app), action);
         app.after_contribution();
@@ -1205,61 +1182,6 @@ pub(crate) fn show_embedded_secondary(ui: &mut egui::Ui, app: &mut RSpiceApp) {
     app.state.reconcile_schematic_drag(ui.ctx(), false);
     show_document(ui, app);
     app.state.reconcile_schematic_drag(ui.ctx(), true);
-}
-
-fn synchronize_activity_stream(ctx: &Context, app: &mut RSpiceApp) {
-    use rspice_app_workbench::ui::widgets::{MirroredEntry, NotificationCategory, ToastKind};
-
-    let revision = app.state.model.log_buffer.revision();
-    let observed = app.state.workbench.toasts.observed_log_revision();
-    if revision == observed {
-        return;
-    }
-    // Not subject to the Task attention setting: a studio or netlist failure
-    // is not a background run, and is always kept in the bell.
-    let now = ctx.input(|input| input.time);
-    let wall_now = rspice_app_state::time_compat::unix_epoch();
-    let entries = app
-        .state
-        .model
-        .log_buffer
-        .entries()
-        .filter(|entry| entry.id >= observed && entry.severity == LogSeverity::Error)
-        .filter_map(|entry| {
-            // Only a studio or netlist failure is lifted. A run's failures
-            // are announced by the shell's run announcement and listed in
-            // Problems, and the engine's lines are that run's own account,
-            // so the run side is never lifted. A plan entry is a record of
-            // what was committed or refused. An Info or Warning line is a
-            // record too: the Console is where it is read.
-            let category = match entry.source {
-                LogSource::Studio | LogSource::Netlist => NotificationCategory::System,
-                LogSource::Plan
-                | LogSource::Run
-                | LogSource::Engine
-                | LogSource::Hdl
-                | LogSource::VerilogA => return None,
-            };
-            Some(MirroredEntry {
-                log_id: entry.id,
-                category,
-                kind: ToastKind::Error,
-                message: entry.message.clone(),
-                action: None,
-                created: project_log_timestamp(now, wall_now, entry.timestamp),
-            })
-        })
-        .collect::<Vec<_>>();
-    app.state
-        .workbench
-        .toasts
-        .synchronize_activity(revision, entries);
-}
-
-/// Project a log entry's wall-clock timestamp onto egui's monotonic clock
-/// while preserving the event's original age.
-fn project_log_timestamp(now: f64, wall_now: Duration, timestamp: Duration) -> f64 {
-    now - wall_now.saturating_sub(timestamp).as_secs_f64()
 }
 
 fn pointer_is_coarse(ctx: &Context, retained_touch_capability: bool) -> bool {
@@ -1376,6 +1298,7 @@ fn apply_browser_full_screen(app: &mut RSpiceApp, enabled: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rspice_app_state::diagnostics::LogSource;
     use rspice_app_state::workbench::workspace::Workspace;
 
     /// Where the end of a run pressed on `workspace` lands, the reader still
@@ -1521,10 +1444,9 @@ mod tests {
         }
     }
 
-    /// A reported failure is toasted with an offer to show its Console line,
-    /// and the mirror then meets that same line: one failure, one record.
+    /// A reported failure is toasted with an offer to show its Console line.
     #[test]
-    fn a_reported_failure_leaves_one_activity_record() {
+    fn a_reported_failure_offers_its_console_line() {
         use rspice_app_workbench::ui::widgets::{NotificationAction, ToastKind};
 
         let ctx = Context::default();
@@ -1532,8 +1454,6 @@ mod tests {
         app.state
             .report_failure("Project save failed", "The disk is full.");
         app.state.drain_notices(&ctx);
-        synchronize_activity_stream(&ctx, &mut app);
-        synchronize_activity_stream(&ctx, &mut app);
 
         let line = app
             .state
@@ -1545,8 +1465,8 @@ mod tests {
         assert_eq!(line.severity, LogSeverity::Error);
         assert_eq!(line.message, "Project save failed: The disk is full.");
         let line = line.id;
-        let activity = app.state.workbench.toasts.activity();
-        assert_eq!(activity.len(), 1, "the mirrored line is the same notice");
+        let activity = app.state.workbench.toasts.queued();
+        assert_eq!(activity.len(), 1);
         assert_eq!(activity[0].title(), "Project save failed");
         assert_eq!(activity[0].kind(), ToastKind::Error);
         assert_eq!(
@@ -1556,11 +1476,10 @@ mod tests {
     }
 
     /// A failure reported outside the shell's frame, by a save or the
-    /// autosave, is on screen in the next frame the shell draws, and the
-    /// console mirror that frame runs meets its line as the same notice.
+    /// autosave, is on screen in the next frame the shell draws, once.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn a_failure_reported_before_the_frame_is_toasted_in_it_and_filed_once() {
+    fn a_failure_reported_before_the_frame_is_toasted_in_it_once() {
         let ctx = Context::default();
         rspice_app_workbench::ui::Theme::default().apply(&ctx);
         ctx.enable_accesskit();
@@ -1597,11 +1516,7 @@ mod tests {
                 .any(|label| label == "Dismiss Project save failed"),
             "the toast is drawn in this frame: {labels:?}"
         );
-        assert_eq!(
-            app.state.workbench.toasts.activity().len(),
-            1,
-            "the mirrored line is the same notice"
-        );
+        assert_eq!(app.state.workbench.toasts.queued().len(), 1);
         assert!(app.state.model.notices.is_empty());
     }
 
@@ -1636,7 +1551,7 @@ mod tests {
                 .unwrap();
             announce_run_completion(&ctx, &mut app);
             assert!(
-                app.state.workbench.toasts.activity().is_empty(),
+                app.state.workbench.toasts.queued().is_empty(),
                 "a run the reader stopped is not news to them"
             );
         }
@@ -1677,7 +1592,7 @@ mod tests {
                 );
                 announce_run_completion(&ctx, &mut app);
                 announce_run_completion(&ctx, &mut app);
-                let activity = app.state.workbench.toasts.activity();
+                let activity = app.state.workbench.toasts.queued();
                 assert_eq!(activity.len(), 1, "one terminal transition, one notice");
                 observed.push((activity[0].title().to_owned(), activity[0].kind()));
                 expected.push((title.to_owned(), kind));
@@ -1714,17 +1629,17 @@ mod tests {
 
         announce_run_completion(&ctx, &mut app);
         assert!(
-            app.state.workbench.toasts.activity().is_empty(),
+            app.state.workbench.toasts.queued().is_empty(),
             "a run that was already finished when first seen did not just complete"
         );
 
         app.state.model.simulation.retained.runs[0].lifecycle = SimulationRunLifecycle::Running;
         announce_run_completion(&ctx, &mut app);
-        assert!(app.state.workbench.toasts.activity().is_empty());
+        assert!(app.state.workbench.toasts.queued().is_empty());
 
         app.state.model.simulation.retained.runs[0].lifecycle = SimulationRunLifecycle::Completed;
         announce_run_completion(&ctx, &mut app);
-        let activity = app.state.workbench.toasts.activity();
+        let activity = app.state.workbench.toasts.queued();
         assert_eq!(
             activity.len(),
             1,
@@ -1745,81 +1660,18 @@ mod tests {
 
         announce_run_completion(&ctx, &mut app);
         assert_eq!(
-            app.state.workbench.toasts.activity().len(),
+            app.state.workbench.toasts.queued().len(),
             1,
             "a terminal run is not announced again on every later frame"
         );
-    }
-
-    /// One finished run leaves one record.
-    ///
-    /// Two reporters describe every completion — the shell announces the run,
-    /// and the run writes its console line. Only the announcement reaches the
-    /// notice centre; the line stays in the Console. This runs both in the
-    /// order the frame runs them.
-    #[test]
-    fn one_finished_run_leaves_one_activity_record() {
-        use rspice_app_state::diagnostics::{LogAnchor, LogSeverity};
-        use rspice_app_state::state::{AnalysisResult, AnalysisType, SimulationRunLifecycle};
-        use rspice_app_workbench::ui::widgets::NotificationAction;
-
-        let ctx = Context::default();
-        let mut app = RSpiceApp::test_instance();
-        app.state
-            .model
-            .simulation
-            .start_run()
-            .add_analysis(AnalysisResult::new(1, AnalysisType::Transient, "tran"));
-        app.state.model.simulation.retained.runs[0].lifecycle = SimulationRunLifecycle::Running;
-        announce_run_completion(&ctx, &mut app);
-
-        // What `finish_simulation_batch` leaves behind: a sealed lifecycle
-        // and an anchored console line naming the run it sealed.
-        app.state.model.simulation.retained.runs[0].lifecycle = SimulationRunLifecycle::Completed;
-        app.state.model.simulation.retained.runs[0].success = true;
-        app.state.model.log_buffer.log_anchored(
-            LogSeverity::Info,
-            LogSource::Run,
-            "Simulation completed successfully",
-            Some(LogAnchor::ResultRun { run_sequence: 1 }),
-        );
-
-        announce_run_completion(&ctx, &mut app);
-        synchronize_activity_stream(&ctx, &mut app);
-
-        let activity = app.state.workbench.toasts.activity();
-        assert_eq!(
-            activity.len(),
-            1,
-            "one completion is one event, however many reporters saw it: {:?}",
-            activity
-                .iter()
-                .map(|record| record.title())
-                .collect::<Vec<_>>()
-        );
-        assert_eq!(
-            activity[0].title(),
-            "Run 1 complete",
-            "and the record kept is the one that names the run and what it retained"
-        );
-        assert_eq!(
-            activity[0].action(),
-            Some(NotificationAction::OpenRunInResults { run_sequence: 1 }),
-            "still offering the dataset the completion notice offers today"
-        );
-        assert_eq!(app.state.workbench.toasts.unread_count(), 1);
     }
 
     /// A run that retained nothing is still reported, but never with a way
     /// into Results: an offer that arrived at an empty dataset would be worse
     /// than none. A failure's account of itself is in the Console, so that is
     /// the one place it offers to go.
-    ///
-    /// And it is reported *once*: the run's own failure line stays in the
-    /// Console, because a run's failures are the shell's announcement and a
-    /// Problems row.
     #[test]
-    fn a_run_that_retained_nothing_is_announced_once_and_never_offers_its_dataset() {
+    fn a_run_that_retained_nothing_never_offers_its_dataset() {
         use rspice_app_state::diagnostics::{LogAnchor, LogSeverity};
         use rspice_app_state::state::SimulationRunLifecycle;
 
@@ -1840,18 +1692,9 @@ mod tests {
         );
 
         announce_run_completion(&ctx, &mut app);
-        synchronize_activity_stream(&ctx, &mut app);
 
-        let activity = app.state.workbench.toasts.activity();
-        assert_eq!(
-            activity.len(),
-            1,
-            "one completion is one event, however many reporters saw it: {:?}",
-            activity
-                .iter()
-                .map(|record| record.title())
-                .collect::<Vec<_>>()
-        );
+        let activity = app.state.workbench.toasts.queued();
+        assert_eq!(activity.len(), 1);
         assert_eq!(activity[0].title(), "Run 1 failed");
         assert_eq!(
             activity[0].action(),
@@ -1863,7 +1706,6 @@ mod tests {
             "nothing was retained, so Results is not offered; the failure's account starts at \
              the run's line in the Console, so that line is"
         );
-        assert_eq!(app.state.workbench.toasts.unread_count(), 1);
     }
 
     /// A receipt naming `plan_id`, as a run prepared from that plan carries.
@@ -1937,7 +1779,7 @@ mod tests {
             app.state
                 .workbench
                 .toasts
-                .activity()
+                .queued()
                 .iter()
                 .map(|record| record.title().to_owned())
                 .collect::<Vec<_>>()
@@ -1951,8 +1793,8 @@ mod tests {
         assert_eq!(
             titles(&app),
             [
-                format!("Run {second} complete"),
-                format!("Run {first} failed")
+                format!("Run {first} failed"),
+                format!("Run {second} complete")
             ],
             "each run once, in the order they ended"
         );
@@ -1973,7 +1815,7 @@ mod tests {
 
         announce_run_completion(&ctx, &mut app);
 
-        let activity = app.state.workbench.toasts.activity();
+        let activity = app.state.workbench.toasts.queued();
         assert_eq!(activity.len(), 1);
         assert_eq!(activity[0].title(), "Run 1 complete");
     }
@@ -2004,7 +1846,7 @@ mod tests {
 
         announce_run_completion(&ctx, &mut app);
 
-        let activity = app.state.workbench.toasts.activity();
+        let activity = app.state.workbench.toasts.queued();
         assert_eq!(activity.len(), 1);
         assert_eq!(activity[0].title(), "Run 1 stopped: results storage full");
         assert_eq!(activity[0].kind(), ToastKind::Error);
@@ -2039,7 +1881,7 @@ mod tests {
 
         announce_run_completion(&ctx, &mut app);
 
-        let activity = app.state.workbench.toasts.activity();
+        let activity = app.state.workbench.toasts.queued();
         assert_eq!(activity.len(), 1);
         assert_eq!(activity[0].title(), "Run 1 results not kept: storage full");
         assert_eq!(
@@ -2079,7 +1921,7 @@ mod tests {
 
             announce_run_completion(&ctx, &mut app);
 
-            let activity = app.state.workbench.toasts.activity();
+            let activity = app.state.workbench.toasts.queued();
             assert_eq!(activity.len(), 1);
             assert_eq!(activity[0].title(), title);
             assert_eq!(activity[0].kind(), ToastKind::Warn);
@@ -2126,7 +1968,7 @@ mod tests {
 
         announce_run_completion(&ctx, &mut app);
 
-        let activity = app.state.workbench.toasts.activity();
+        let activity = app.state.workbench.toasts.queued();
         assert_eq!(activity.len(), 1);
         assert_eq!(activity[0].title(), "Run 1 completed with errors");
         assert_eq!(activity[0].kind(), ToastKind::Error);
@@ -2178,7 +2020,7 @@ mod tests {
         });
         announce_run_completion(&ctx, &mut app);
 
-        let activity = app.state.workbench.toasts.activity();
+        let activity = app.state.workbench.toasts.queued();
         assert_eq!(activity.len(), 1);
         assert_eq!(activity[0].title(), "Run 1 complete");
         assert_eq!(activity[0].message(), "1 point run again \u{b7} 0.046 s");
@@ -2198,7 +2040,7 @@ mod tests {
         run.elapsed_time = 0.068;
         announce_run_completion(&ctx, &mut app);
 
-        let activity = app.state.workbench.toasts.activity();
+        let activity = app.state.workbench.toasts.queued();
         let named = activity
             .iter()
             .find(|toast| toast.title() == "Run 2 complete")
@@ -2234,7 +2076,7 @@ mod tests {
 
         announce_run_completion(&ctx, &mut app);
 
-        let activity = app.state.workbench.toasts.activity();
+        let activity = app.state.workbench.toasts.queued();
         assert_eq!(activity[0].title(), "Run 1 failed");
         assert_eq!(
             activity[0].message(),
@@ -2254,7 +2096,7 @@ mod tests {
         run.lifecycle = Lifecycle::Failed;
         announce_run_completion(&ctx, &mut app);
         assert_eq!(
-            app.state.workbench.toasts.activity()[0].message(),
+            app.state.workbench.toasts.queued()[0].message(),
             NOTHING_RETAINED
         );
     }
@@ -2328,7 +2170,7 @@ mod tests {
         let second = start_member(&mut app.state.model.simulation, sweep, 2);
         announce_run_completion(&ctx, &mut app);
 
-        let activity = app.state.workbench.toasts.activity();
+        let activity = app.state.workbench.toasts.queued();
         assert_eq!(activity.len(), 1, "the failed member, as it fails");
         assert_eq!(activity[0].title(), "Bias failed");
         assert_eq!(activity[0].kind(), ToastKind::Error);
@@ -2368,7 +2210,7 @@ mod tests {
         announce_run_completion(&ctx, &mut app);
         announce_run_completion(&ctx, &mut app);
 
-        let activity = app.state.workbench.toasts.activity();
+        let activity = app.state.workbench.toasts.queued();
         assert_eq!(
             activity.len(),
             2,
@@ -2378,14 +2220,14 @@ mod tests {
                 .map(|record| record.title())
                 .collect::<Vec<_>>()
         );
-        assert_eq!(activity[0].title(), "Enabled tests finished");
-        assert_eq!(activity[0].kind(), ToastKind::Error, "a test failed");
+        assert_eq!(activity[1].title(), "Enabled tests finished");
+        assert_eq!(activity[1].kind(), ToastKind::Error, "a test failed");
         assert_eq!(
-            activity[0].message(),
+            activity[1].message(),
             "1 completed, 1 failed \u{b7} 42.50 s"
         );
         assert_eq!(
-            activity[0].action(),
+            activity[1].action(),
             Some(NotificationAction::ShowInConsole { log_id: summary })
         );
 
@@ -2402,8 +2244,13 @@ mod tests {
             });
         announce_run_completion(&ctx, &mut app);
         assert_eq!(
-            app.state.workbench.toasts.activity()[0].kind(),
-            ToastKind::Success
+            app.state
+                .workbench
+                .toasts
+                .queued()
+                .last()
+                .map(|toast| toast.kind()),
+            Some(ToastKind::Success)
         );
 
         // A test skipped is not a success, and the summary counts it.
@@ -2418,27 +2265,17 @@ mod tests {
                 log_id: summary,
             });
         announce_run_completion(&ctx, &mut app);
-        let newest = &app.state.workbench.toasts.activity()[0];
+        let newest = app
+            .state
+            .workbench
+            .toasts
+            .queued()
+            .last()
+            .expect("a notice");
         assert_eq!(newest.kind(), ToastKind::Error);
         assert_eq!(
             newest.message(),
             "2 completed, 0 failed, 1 skipped \u{b7} 40.00 s"
-        );
-    }
-
-    #[test]
-    fn log_timestamp_projection_preserves_original_event_age() {
-        assert_eq!(
-            project_log_timestamp(120.0, Duration::from_secs(45), Duration::from_secs(15)),
-            90.0
-        );
-    }
-
-    #[test]
-    fn log_timestamp_projection_bounds_future_source_timestamps_to_now() {
-        assert_eq!(
-            project_log_timestamp(120.0, Duration::from_secs(10), Duration::from_secs(15)),
-            120.0
         );
     }
 
@@ -2549,17 +2386,11 @@ mod tests {
             .unwrap_or_default()
     }
 
-    /// The Task attention setting governs run and campaign notices, and
-    /// only them. Every outcome is kept in the bell however it is set; the
-    /// setting decides which also raise a toast. A studio or netlist failure
-    /// is not a background run, and reaches the bell however it is set.
-    ///
-    /// This used to be the other way round: the setting was consulted only
-    /// by the console mirror, where "Silent" dropped studio failures, while
-    /// every run outcome toasted whatever it said.
+    /// The Task attention setting decides which run and campaign outcomes
+    /// raise a toast.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn background_attention_governs_run_toasts_and_never_the_studio_stream() {
+    fn background_attention_governs_run_toasts() {
         use rspice_app_state::state::SimulationRunLifecycle as Lifecycle;
 
         for (attention, clean_toasts, failure_toasts) in [
@@ -2581,38 +2412,9 @@ mod tests {
             announce_run_completion(&ctx, &mut app);
             app.state.model.simulation.retained.runs[1].lifecycle = Lifecycle::Completed;
             app.state.model.simulation.retained.runs[0].lifecycle = Lifecycle::Failed;
-            app.state.model.log_buffer.log(
-                LogSeverity::Error,
-                LogSource::Studio,
-                "The project could not be saved",
-            );
 
             announce_run_completion(&ctx, &mut app);
-            synchronize_activity_stream(&ctx, &mut app);
 
-            let mut kept = app
-                .state
-                .workbench
-                .toasts
-                .activity()
-                .iter()
-                .map(|record| record.message().to_owned())
-                .collect::<Vec<_>>();
-            kept.sort();
-            assert_eq!(
-                kept,
-                [
-                    NOTHING_RETAINED.to_owned(),
-                    "The project could not be saved".to_owned(),
-                    "no analyses saved \u{b7} 0 s".to_owned(),
-                ],
-                "{attention:?}: every outcome is kept in the bell"
-            );
-            assert_eq!(
-                app.state.workbench.toasts.unread_count(),
-                3,
-                "{attention:?}"
-            );
             let on_screen = toasts_on_screen(&ctx, &mut app.state.workbench.toasts);
             let shows = |title: &str| on_screen.iter().any(|label| label.contains(title));
             assert_eq!(shows("Run 1 complete"), clean_toasts, "{attention:?}");
@@ -2727,7 +2529,7 @@ mod tests {
     }
 
     /// A long run that ends while the reader is in another window is shown
-    /// in the host's notification centre with the words the bell keeps,
+    /// in the host's notification centre with the words its toast says,
     /// once per outcome, and only as the window's mark is: not while the
     /// window is in front, not for work too short to have been waited for,
     /// and only for the outcomes Task attention lets interrupt.
@@ -2800,70 +2602,14 @@ mod tests {
         }
     }
 
-    /// The notice centre is for failures the reader has to be told about, so
-    /// it lifts an Error from the studio or a netlist import and nothing else.
-    /// A run's failure is the shell's run announcement and a Problems row; the
-    /// engine's lines are that run's own account; a plan entry is a record of
-    /// what was committed; Info and Warning lines are records the Console
-    /// holds.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn only_studio_and_netlist_failures_reach_the_notice_centre() {
-        let ctx = Context::default();
-        let mut app = RSpiceApp::test_instance();
-        let sources = [
-            LogSource::Studio,
-            LogSource::Plan,
-            LogSource::Run,
-            LogSource::Engine,
-            LogSource::Netlist,
-            LogSource::Hdl,
-            LogSource::VerilogA,
-        ];
-        for source in sources {
-            for severity in [
-                LogSeverity::Error,
-                LogSeverity::Warning,
-                LogSeverity::Info,
-                LogSeverity::Debug,
-            ] {
-                app.state.model.log_buffer.log(
-                    severity,
-                    source,
-                    format!("{} {}", source.name(), severity.name()),
-                );
-            }
-        }
-
-        synchronize_activity_stream(&ctx, &mut app);
-        let mut lifted: Vec<String> = app
-            .state
-            .workbench
-            .toasts
-            .activity()
-            .iter()
-            .map(|record| record.message().to_owned())
-            .collect();
-        lifted.sort();
-        assert_eq!(
-            lifted,
-            vec![
-                format!("APP {}", LogSeverity::Error.name()),
-                format!("NET {}", LogSeverity::Error.name()),
-            ]
-        );
-    }
-
     /// A prompt is feedback on a gesture, not an event: it reaches neither the
-    /// Console nor the notice centre.
+    /// Console nor a toast.
     #[test]
     fn a_prompt_is_neither_logged_nor_notified() {
-        let ctx = Context::default();
         let mut app = RSpiceApp::test_instance();
         let revision = app.state.model.log_buffer.revision();
 
         app.state.prompt("Nothing was deleted.");
-        synchronize_activity_stream(&ctx, &mut app);
 
         assert_eq!(app.state.model.log_buffer.revision(), revision);
         assert!(
@@ -2873,7 +2619,7 @@ mod tests {
                 .entries()
                 .all(|entry| entry.message != "Nothing was deleted.")
         );
-        assert!(app.state.workbench.toasts.activity().is_empty());
+        assert!(app.state.workbench.toasts.queued().is_empty());
         assert_eq!(
             app.state
                 .workbench

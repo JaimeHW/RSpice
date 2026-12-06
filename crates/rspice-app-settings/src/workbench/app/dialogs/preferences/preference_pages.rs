@@ -492,6 +492,47 @@ fn workspace(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
             });
         },
     );
+    background_alerts(ui);
+}
+
+/// The browser's own notification for a run that ends while its tab is out
+/// of sight: a tab has no taskbar to mark. The site may raise one only with
+/// the browser's permission, asked for from the press that turns it on.
+/// Task attention above still decides which outcomes are worth it.
+fn background_alerts(ui: &mut Ui) {
+    use crate::workbench::browser::background_alerts::{
+        self as alerts, AWAY_AFTER_SECONDS, BackgroundAlerts,
+    };
+
+    let state = alerts::background_alerts();
+    if state == BackgroundAlerts::Unavailable {
+        return;
+    }
+    let help = match state {
+        BackgroundAlerts::Blocked => "The browser refuses notifications from this site. Allow \
+                                      them in its site settings, then turn this on."
+            .to_owned(),
+        BackgroundAlerts::Asking => "Waiting for the browser's permission.".to_owned(),
+        _ => format!(
+            "When this tab is hidden, a run that took {AWAY_AFTER_SECONDS} s or more raises a \
+             browser notification."
+        ),
+    };
+    preference_row(ui, "Browser notifications", &help, |ui| {
+        value_column(ui, |ui| {
+            ui.add_enabled_ui(state != BackgroundAlerts::Blocked, |ui| {
+                let mut value = state.is_chosen();
+                if preference_switch(
+                    ui,
+                    "preferences.workspace.background-alerts",
+                    "Notify outside this tab when a run ends",
+                    &mut value,
+                ) {
+                    alerts::set_background_alerts(ui.ctx(), value);
+                }
+            });
+        });
+    });
 }
 
 fn units(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {

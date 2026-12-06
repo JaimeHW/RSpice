@@ -1,8 +1,6 @@
-//! The phone's drawers and navigation sheet: the account and notification
-//! entries, and keyboard focus inside a side drawer.
+//! The phone's drawers and navigation sheet: the account entry, and
+//! keyboard focus inside a side drawer.
 
-use crate::workbench::RSpiceApp;
-use crate::workbench::commands::vocabulary::ShellCommand;
 use egui::{Area, Context, Id, Order, Sense, UiKind};
 use rspice_app_cloud::workbench::cloud::commands::CloudCommand;
 use rspice_app_workbench::workbench::docks::drawers::*;
@@ -92,32 +90,6 @@ fn mobile_organization_entry_opens_the_canonical_account_manager() {
         .find(|action| action.label == "Organization & licensing")
         .expect("the account entry");
     assert_eq!(action.command, CloudCommand::AccountOrganization.key());
-}
-
-/// A phone's title bar draws no bell, so the sheet carries it: the panel
-/// one tap away, and the unread count beside it in the row's meta.
-#[test]
-fn the_phone_sheet_reaches_notifications_and_counts_what_is_unread() {
-    let action = TOOL_ACTIONS
-        .iter()
-        .find(|action| action.command == ShellCommand::OpenNotifications.key())
-        .expect("the sheet offers the notification panel");
-    assert_eq!(action.label, "Notifications");
-
-    let ctx = Context::default();
-    let mut app = RSpiceApp::test_instance();
-    assert_eq!(
-        card_meta(ShellCommand::OpenNotifications.key(), &app),
-        None,
-        "nothing unread says nothing"
-    );
-    app.state.workbench.toasts.info(&ctx, "Recovery copy saved");
-    app.state.workbench.toasts.info(&ctx, "Library reloaded");
-    assert_eq!(
-        card_meta(ShellCommand::OpenNotifications.key(), &app).as_deref(),
-        Some("2 unread")
-    );
-    assert_eq!(card_meta(ShellCommand::OpenConsole.key(), &app), None);
 }
 
 #[test]

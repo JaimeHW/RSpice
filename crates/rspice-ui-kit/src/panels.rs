@@ -68,7 +68,6 @@ pub enum WorkbenchIcon {
     Netlist,
     Search,
     Settings,
-    Bell,
     User,
     Navigator,
     Inspector,
@@ -369,20 +368,6 @@ impl WorkbenchIcon {
                     line(&[(4.0, y), (20.0, y)]);
                     painter.circle_filled(p(x, y), 2.0 * scale, color);
                 }
-            }
-            Self::Bell => {
-                line(&[(6.0, 16.0), (8.0, 13.0), (8.0, 9.0)]);
-                painter.add(Shape::line(
-                    (0..=12)
-                        .map(|i| {
-                            let a = std::f32::consts::PI * i as f32 / 12.0;
-                            p(12.0 + 4.0 * a.cos(), 10.0 - 5.0 * a.sin())
-                        })
-                        .collect(),
-                    stroke,
-                ));
-                line(&[(16.0, 9.0), (16.0, 13.0), (18.0, 16.0), (6.0, 16.0)]);
-                painter.circle_filled(p(12.0, 19.0), 1.4 * scale, color);
             }
             Self::User => {
                 painter.circle_stroke(p(12.0, 8.0), 3.0 * scale, stroke);

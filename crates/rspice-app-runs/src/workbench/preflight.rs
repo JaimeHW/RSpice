@@ -115,8 +115,7 @@ pub fn run_design_check(
 ///
 /// A blocked pass leaves the reader on the Problems page with the blockers
 /// listed; a clean one leaves them where they were. Either way the outcome is a
-/// Console line the notice centre lifts into a notice, which is where the
-/// reader is told of a finished job, with the Console collapsed or not.
+/// Console line.
 ///
 /// The press syncs the drawing, reads the model files' standing on disk and
 /// copies the session's model. One worker then checks the design, collects

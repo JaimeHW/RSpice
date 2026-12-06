@@ -11,6 +11,7 @@ use egui::os::OperatingSystem;
 
 use super::*;
 use crate::state::command_catalog::{CommandKey, CommandPlatform};
+use crate::workbench::state::WorkbenchSession;
 
 /// One entry of a menu, as the menu is written down.
 #[derive(Clone, Copy)]

@@ -31,9 +31,6 @@ const APPLICATION_GATE: &[GateRow] = &[
     ("workbench.examples_selection", |state| {
         state.project.examples_selection = Some(0);
     }),
-    ("workbench.notification_center_open", |state| {
-        state.workbench.notification_center_open = true;
-    }),
     ("workbench.create_result_document", |state| {
         state.results.create_result_document.open = true;
     }),
@@ -81,9 +78,6 @@ const APPLICATION_GATE: &[GateRow] = &[
     }),
     ("route AccountOrganization", |state| {
         navigate(state, SurfaceId::AccountOrganization);
-    }),
-    ("route NotificationCenter", |state| {
-        navigate(state, SurfaceId::NotificationCenter);
     }),
     ("dialogs", |state| state.shell.about = true),
     ("ui.netlist, in the Netlist workspace", |state| {

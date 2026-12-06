@@ -73,9 +73,8 @@ fn run_to_its_end(user: &mut User) {
     user.settle();
 }
 
-/// The page bar's Open Run N, clicked as a hand does, while the notice of
-/// the run's end is still up: the pointer arrives, rests, presses and lets
-/// go, on the frames a window delivers them. It opens the test's newest run
+/// The page bar's Open Run N, clicked as a hand does: the pointer arrives,
+/// rests, presses and lets go, on the frames a window delivers them. It opens the test's newest run
 /// in Results, whichever run was selected.
 #[test]
 fn open_run_on_the_page_bar_opens_that_run_in_results() {
@@ -93,7 +92,6 @@ fn open_run_on_the_page_bar_opens_that_run_in_results() {
     assert!(simulation.select_run_by_sequence(newest - 1));
     user.app.state.workbench.activate(Workspace::Simulate);
     user.settle();
-    assert!(!user.app.state.workbench.toasts.activity().is_empty());
 
     let link = user.expect(&format!("Open Run {newest}")).center();
     user.frame(vec![egui::Event::PointerMoved(link)]);
@@ -985,10 +983,10 @@ fn a_run_whose_results_are_on_screen_raises_no_notice() {
         "{:?}",
         user.named.iter().map(|(name, _)| name).collect::<Vec<_>>()
     );
-    let kept = user.app.state.workbench.toasts.activity();
-    assert_eq!(kept[0].title(), "Run 1 complete", "the bell keeps it");
-    assert_eq!(kept[0].action(), None);
-    assert!(kept[0].is_read(), "and counts nothing unread for it");
+    assert!(
+        user.app.state.workbench.toasts.queued().is_empty(),
+        "nothing floats over the plot"
+    );
 }
 
 /// A run the checks refuse says why where it can be read, and the reader
@@ -1142,8 +1140,8 @@ fn a_failed_run_shows_its_problem_and_changes_no_page() {
 
 /// An operating point alone has nothing to plot: its values are on the
 /// drawing and the status line says the run ended, so the run opens no plot
-/// page, floats nothing over the drawing and leaves nothing unread on the
-/// bell. Results opens on its operating point.
+/// page and floats nothing over the drawing. Results opens on its operating
+/// point.
 #[test]
 fn an_operating_point_run_opens_no_plot_page() {
     let mut user = example_project();
@@ -1181,15 +1179,8 @@ fn an_operating_point_run_opens_no_plot_page() {
         "nothing floats over the drawing"
     );
     assert!(
-        user.app
-            .state
-            .workbench
-            .toasts
-            .activity()
-            .iter()
-            .filter(|record| record.title() == "Run 1 complete")
-            .all(rspice_app_workbench::ui::widgets::NotificationRecord::is_read),
-        "the bell counts nothing unread for the run"
+        user.app.state.workbench.toasts.queued().is_empty(),
+        "no notice for the run"
     );
     assert_eq!(
         user.app.state.results.results.session.viewer,

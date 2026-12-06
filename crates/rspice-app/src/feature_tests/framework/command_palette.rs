@@ -1313,7 +1313,7 @@ fn a_notice_reported_from_the_palette_is_toasted_by_the_next_frame() {
     let next = application_frame(&ctx, &mut app, Vec::new());
     assert!(drawn(&next), "the next frame draws it: {next:?}");
     assert!(app.state.model.notices.is_empty());
-    let activity = app.state.workbench.toasts.activity();
+    let activity = app.state.workbench.toasts.queued();
     assert_eq!(activity.len(), 1);
     assert_eq!(activity[0].title(), title);
 }

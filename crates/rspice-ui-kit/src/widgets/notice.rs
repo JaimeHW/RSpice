@@ -1,9 +1,5 @@
-//! The grammar one notice is drawn in, wherever it is drawn.
-//!
-//! A toast is a retained record arriving, and the notification panel is the
-//! same record looked up an hour later. Both are a severity glyph, a title, one
-//! clause of detail and at most one offer, so the pieces are painted once here
-//! and a notice reads the same in either place.
+//! The grammar a notice is drawn in: a severity glyph, a title, one clause
+//! of detail and at most one offer.
 //!
 //! Severity is carried by the glyph's *shape* — a ring with a tick, a ring
 //! with an `i`, a triangle, an octagon — so it survives a colour-blind reader

@@ -974,10 +974,10 @@ def import_workers(browser):
     return browser.script("return window.__rspiceImportWorkers || null;")
 
 
-def capture_console_and_notifications(browser, name):
-    """Keep the Console's log and the open notifications as `name`-console and
-    `name`-notifications, for a step that stalled with nothing on the screen saying why. What
-    cannot be opened is skipped: the stall is the failure reported."""
+def capture_console(browser, name):
+    """Keep the Console's log as `name`-console, for a step that stalled with nothing on the
+    screen saying why. A Console that cannot be opened is skipped: the stall is the failure
+    reported."""
     try:
         shown = controls(browser.snapshot())
         if any(c["label"] == "Expand console" and c["role"] == "button" for c in shown):
@@ -987,13 +987,8 @@ def capture_console_and_notifications(browser, name):
                            "the Console tab")
         click_control(browser, console[0])
         browser.capture(f"{name}-console")
-        bell = [c for c in controls(browser.snapshot())
-                if c["role"] == "button" and c["label"].startswith("Notifications")]
-        if bell:
-            click_control(browser, bell[0])
-            browser.capture(f"{name}-notifications")
     except Exception as error:
-        print(f"{name}: the Console and notifications were not kept: {error}")
+        print(f"{name}: the Console was not kept: {error}")
 
 
 def rawfile_import_streams(browser):
@@ -1090,8 +1085,8 @@ def rawfile_import_streams(browser):
                  60)
     except AssertionError:
         # Main's CI stalled here on 11-27 with one notification nothing kept; keep what the
-        # Console and the notifications say.
-        capture_console_and_notifications(browser, "rawfile-save-stalled")
+        # Console says.
+        capture_console(browser, "rawfile-save-stalled")
         raise
     project = json.loads(next(iter(canonical_projects(browser).values())))
     if len(segments_named(project)) != 1:

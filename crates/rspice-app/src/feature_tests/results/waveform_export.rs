@@ -91,11 +91,11 @@ fn a_result_export_names_its_file_on_the_status_bar() {
     let line = last_log_message(&state);
     assert!(line.contains("waveforms.csv"), "{line}");
     assert_eq!(state.prompt_text(), Some(line.as_str()));
-    assert!(state.workbench.toasts.activity().is_empty());
+    assert!(state.workbench.toasts.queued().is_empty());
 }
 
 /// An export the user asked for that did not happen is said now, with the
-/// way to its Console line; the reader is not left to find it under the bell.
+/// way to its Console line.
 /// It is said only there: the result is as it was, and its state says so.
 #[test]
 fn a_result_export_that_fails_is_toasted() {
@@ -127,7 +127,7 @@ fn a_result_export_that_fails_is_toasted() {
         last_log_message(&state),
         "CSV export failed: the file picker is unavailable"
     );
-    let activity = state.workbench.toasts.activity();
+    let activity = state.workbench.toasts.queued();
     assert_eq!(activity.len(), 1);
     assert_eq!(activity[0].title(), "CSV export failed");
     assert_eq!(

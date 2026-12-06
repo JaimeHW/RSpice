@@ -1239,10 +1239,7 @@ mod tests {
         for (search, refusal) in [
             ("?view=verify&page=yield", "has no page `yield`"),
             ("?view=results&page=corners", "has no page `corners`"),
-            (
-                "?surface=notification-center&page=checks",
-                "has no page `checks`",
-            ),
+            ("?surface=help-center&page=checks", "has no page `checks`"),
             ("?page=corners", "requires a `view` selector"),
             ("?page=corners&view=verify", "must follow its selector"),
             (
@@ -1327,10 +1324,10 @@ mod tests {
     fn duplicate_conflicting_and_encoded_route_keys_fail_closed() {
         let invalid = [
             "?view=design&view=results",
-            "?surface=notification-center&surface=preferences",
-            "?view=design&surface=notification-center",
+            "?surface=help-center&surface=preferences",
+            "?view=design&surface=help-center",
             "?%76iew=design",
-            "?s%75rface=notification-center",
+            "?s%75rface=help-center",
             "?p%61ge=corners&view=verify",
         ];
         for search in invalid {
@@ -1347,11 +1344,11 @@ mod tests {
             "?view=unknown",
             "?surface=unknown",
             "?view=Project",
-            "?surface=Notification-Center",
+            "?surface=Help-Center",
             "?surface=project",
-            "?view=notification-center",
+            "?view=help-center",
             "?view=%64esign",
-            "?surface=notification%2Dcenter",
+            "?surface=help%2Dcenter",
             "?surface=feature-availability",
         ] {
             assert!(

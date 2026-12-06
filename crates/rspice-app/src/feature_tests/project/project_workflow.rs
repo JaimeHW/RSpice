@@ -1741,10 +1741,9 @@ fn save_project_to_path_rejects_invalid_simulation_results_without_publishing() 
         .find(|entry| entry.message.contains("Project save failed"))
         .map(|entry| entry.id)
         .expect("the failure is in the Console");
-    // A save the user asked for that did not happen is said now, not left
-    // for the reader to find under the bell.
+    // A save the user asked for that did not happen is said now.
     state.drain_notices(&egui::Context::default());
-    let activity = state.workbench.toasts.activity();
+    let activity = state.workbench.toasts.queued();
     assert_eq!(activity.len(), 1);
     assert_eq!(activity[0].title(), "Project save failed");
     assert_eq!(
@@ -1770,7 +1769,7 @@ fn a_project_that_cannot_be_read_is_reported_when_it_is_opened() {
     assert!(!state.load_project_from_path(&path));
 
     state.drain_notices(&egui::Context::default());
-    let activity = state.workbench.toasts.activity();
+    let activity = state.workbench.toasts.queued();
     assert_eq!(activity.len(), 1, "an open that failed is said now");
     assert_eq!(activity[0].title(), "Project open failed");
     assert_eq!(
@@ -1801,7 +1800,7 @@ fn a_damaged_project_file_says_what_is_wrong_and_the_console_keeps_the_parser_te
 
     assert!(!opened);
     state.drain_notices(&egui::Context::default());
-    let activity = state.workbench.toasts.activity();
+    let activity = state.workbench.toasts.queued();
     assert_eq!(activity.len(), 1, "an open that failed is said now");
     assert_eq!(activity[0].title(), "Project open failed");
     assert_eq!(

@@ -1,7 +1,6 @@
-//! Toast notifications — transient notices stacked under the toolbar's
-//! trailing edge — and the session activity they are retained in.
+//! Toast notifications: transient notices stacked in the window's
+//! bottom-right corner.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,25 +29,9 @@ pub enum ToastKind {
     Error,
 }
 
-/// Activity domains defined by the mockup notification-center contract.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum NotificationCategory {
-    Job,
-    #[default]
-    System,
-}
-
-impl NotificationCategory {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Job => "Job",
-            Self::System => "System",
-        }
-    }
-}
-
 impl ToastKind {
-    /// Human-facing category used by the retained activity center.
+    /// The severity's name: the title of a notice that has none of its own,
+    /// and what a screen reader hears first.
     pub const fn label(self) -> &'static str {
         match self {
             Self::Success => "Success",
@@ -87,41 +70,6 @@ impl NotificationAction {
             Self::ShowInConsole { .. } => "Show in Console",
         }
     }
-
-    /// What to file a record under when the record has no title of its own.
-    ///
-    /// A destination is an identity, and naming the record after it is what
-    /// makes two reports of one event recognisably the same row rather than
-    /// one row headed "Information" and another headed by the run. The
-    /// Console is a place rather than an identity — every line lives there —
-    /// so it names nothing.
-    pub fn record_title(self) -> Option<String> {
-        match self {
-            Self::OpenRunInResults { run_sequence } | Self::ShowPlot { run_sequence } => {
-                Some(format!("Run {run_sequence}"))
-            }
-            Self::ShowInConsole { .. } => None,
-        }
-    }
-}
-
-/// One console entry offered for mirroring into retained activity.
-///
-/// The log model is not visible from this layer, so the shell projects each
-/// entry down to what a notice needs: a stable identity to avoid replaying it,
-/// display-safe text, and the destination the entry's anchor named — which is
-/// also the key two reports of one event are recognised by.
-#[derive(Debug, Clone)]
-pub struct MirroredEntry {
-    /// The log entry's own id, stable across frames.
-    pub log_id: u64,
-    pub category: NotificationCategory,
-    pub kind: ToastKind,
-    pub message: String,
-    /// Where this entry leads, when its anchor named somewhere.
-    pub action: Option<NotificationAction>,
-    /// The original event time on the egui clock.
-    pub created: f64,
 }
 
 /// One queued toast.
@@ -159,32 +107,9 @@ impl Toast {
     }
 }
 
-/// One retained session activity item. Toasts disappear after a few seconds,
-/// while this record remains available from the mockup-specified notification
-/// center until the user clears it or the application session ends.
-#[derive(Debug, Clone, PartialEq)]
-pub struct NotificationRecord {
-    id: u64,
-    title: String,
-    message: String,
-    category: NotificationCategory,
-    kind: ToastKind,
-    action: Option<NotificationAction>,
-    created: f64,
-    read: bool,
-}
-
-impl NotificationRecord {
-    pub const fn id(&self) -> u64 {
-        self.id
-    }
-
-    /// Where this retained record offers to go, if anywhere. A toast expires
-    /// in seconds; the offer it carried outlives it here.
-    pub const fn action(&self) -> Option<NotificationAction> {
-        self.action
-    }
-
+/// What a test reads of a queued notice.
+#[cfg(any(test, feature = "test-support"))]
+impl Toast {
     pub fn title(&self) -> &str {
         &self.title
     }
@@ -193,20 +118,13 @@ impl NotificationRecord {
         &self.message
     }
 
-    pub const fn category(&self) -> NotificationCategory {
-        self.category
-    }
-
     pub const fn kind(&self) -> ToastKind {
         self.kind
     }
 
-    pub const fn created(&self) -> f64 {
-        self.created
-    }
-
-    pub const fn is_read(&self) -> bool {
-        self.read
+    /// Where this notice offers to go, if anywhere.
+    pub const fn action(&self) -> Option<NotificationAction> {
+        self.action
     }
 }
 
@@ -231,8 +149,6 @@ const fn toast_lifetime(kind: ToastKind) -> Option<f64> {
 const TOAST_ENTER: f64 = 0.18;
 /// The mockup shows at most three transient notices at once.
 const MAX_VISIBLE_TOASTS: usize = 3;
-/// Retained activity is intentionally larger than the transient stack.
-const MAX_RETAINED_ACTIVITY: usize = 50;
 const TOAST_DESKTOP_WIDTH: f32 = 350.0;
 const TOAST_DESKTOP_INSET: f32 = 14.0;
 const TOAST_PHONE_INSET: f32 = 8.0;
@@ -247,8 +163,7 @@ const TOAST_DRAIN_HEIGHT: f32 = 2.0;
 /// display's full rate for five seconds per notice.
 const TOAST_DRAIN_STEP: Duration = Duration::from_millis(33);
 const TOAST_COLUMN_GAP: f32 = 10.0;
-/// The most lines a toast's message takes before it is cut. The notification
-/// panel's rows hold two; a toast arrives alone and can say a little more.
+/// The most lines a toast's message takes before it is cut.
 const TOAST_MESSAGE_MAX_ROWS: usize = 4;
 
 /// Where the stack stands: the window's bottom-right corner, its margins
@@ -288,9 +203,7 @@ impl ToastLayout {
 #[derive(Debug, Clone, Default)]
 pub struct Toasts {
     queue: Vec<Toast>,
-    activity: Vec<NotificationRecord>,
-    next_notification_id: u64,
-    observed_log_revision: u64,
+    next_id: u64,
     /// When the stack was last drawn, and whether the window it was drawn in
     /// had lost focus to another application then. The time since is charged
     /// to that state: a run that finishes while the reader is in another
@@ -302,24 +215,18 @@ impl Toasts {
     /// Queue a successful action confirmation with the mockup's title/detail
     /// hierarchy.
     pub fn success(&mut self, ctx: &Context, title: impl Into<String>, message: impl Into<String>) {
-        self.notify_with_title(
-            ctx,
-            NotificationCategory::System,
-            ToastKind::Success,
-            title,
-            message,
-        );
+        self.notify_with_title(ctx, ToastKind::Success, title, message);
     }
 
     /// Queue an informational toast.
     pub fn info(&mut self, ctx: &Context, message: impl Into<String>) {
-        self.notify(ctx, NotificationCategory::System, ToastKind::Info, message);
+        self.notify(ctx, ToastKind::Info, message);
     }
 
     /// Queue a warning toast.
     #[cfg(test)]
     pub fn warn(&mut self, ctx: &Context, message: impl Into<String>) {
-        self.notify(ctx, NotificationCategory::System, ToastKind::Warn, message);
+        self.notify(ctx, ToastKind::Warn, message);
     }
 
     /// Queue a titled warning toast.
@@ -329,13 +236,7 @@ impl Toasts {
         title: impl Into<String>,
         message: impl Into<String>,
     ) {
-        self.notify_with_title(
-            ctx,
-            NotificationCategory::System,
-            ToastKind::Warn,
-            title,
-            message,
-        );
+        self.notify_with_title(ctx, ToastKind::Warn, title, message);
     }
 
     /// Queue a titled error toast.
@@ -345,58 +246,37 @@ impl Toasts {
         title: impl Into<String>,
         message: impl Into<String>,
     ) {
-        self.notify_with_title(
-            ctx,
-            NotificationCategory::System,
-            ToastKind::Error,
-            title,
-            message,
-        );
+        self.notify_with_title(ctx, ToastKind::Error, title, message);
     }
 
-    /// Queue a transient notice and retain it in its mockup-defined activity
-    /// domain. Approval producers must call this only after a real approval
-    /// request or decision exists; the UI never manufactures such records.
-    pub fn notify(
-        &mut self,
-        ctx: &Context,
-        category: NotificationCategory,
-        kind: ToastKind,
-        message: impl Into<String>,
-    ) {
+    /// Queue a transient notice titled by its severity.
+    pub fn notify(&mut self, ctx: &Context, kind: ToastKind, message: impl Into<String>) {
         let message = message.into();
-        self.enqueue(ctx, category, kind, kind.label(), message, None, false);
+        self.enqueue(ctx, kind, kind.label(), message, None, false);
     }
 
-    /// Queue a titled transient notice and retain the same title/detail pair
-    /// in session activity. A repeated tone/title replaces its visible toast,
-    /// matching the mockup while preserving both historical activity records.
+    /// Queue a titled transient notice. A repeated tone and title replaces
+    /// its visible toast.
     pub fn notify_with_title(
         &mut self,
         ctx: &Context,
-        category: NotificationCategory,
         kind: ToastKind,
         title: impl Into<String>,
         message: impl Into<String>,
     ) {
-        self.enqueue(ctx, category, kind, title, message, None, true);
+        self.enqueue(ctx, kind, title, message, None, true);
     }
 
     /// Queue a titled notice that also offers somewhere to go.
-    ///
-    /// The offer is retained with the activity record, so a reader who missed
-    /// the five-second toast still reaches the same destination from the
-    /// notification center.
     pub fn notify_with_action(
         &mut self,
         ctx: &Context,
-        category: NotificationCategory,
         kind: ToastKind,
         title: impl Into<String>,
         message: impl Into<String>,
         action: NotificationAction,
     ) {
-        self.enqueue(ctx, category, kind, title, message, Some(action), true);
+        self.enqueue(ctx, kind, title, message, Some(action), true);
     }
 
     /// Queue the outcome of a piece of work the reader is not watching: a
@@ -405,13 +285,12 @@ impl Toasts {
     pub fn notify_outcome(
         &mut self,
         ctx: &Context,
-        category: NotificationCategory,
         kind: ToastKind,
         title: impl Into<String>,
         message: impl Into<String>,
         action: Option<NotificationAction>,
     ) {
-        self.enqueue(ctx, category, kind, title, message, action, true);
+        self.enqueue(ctx, kind, title, message, action, true);
         if kind != ToastKind::Success
             && let Some(toast) = self.queue.last_mut()
         {
@@ -420,13 +299,9 @@ impl Toasts {
         }
     }
 
-    // Retain the existing notification contract: content, routing, tone and
-    // visible deduplication are independent inputs.
-    #[expect(clippy::too_many_arguments)]
     fn enqueue(
         &mut self,
         ctx: &Context,
-        category: NotificationCategory,
         kind: ToastKind,
         title: impl Into<String>,
         message: impl Into<String>,
@@ -436,14 +311,10 @@ impl Toasts {
         let title = title.into();
         let message = message.into();
         let created = ctx.input(|i| i.time);
-        let id = self.record_activity(
-            title.clone(),
-            message.clone(),
-            category,
-            kind,
-            action,
-            created,
-        );
+        // Reaching the end needs more than eighteen quintillion notices; the
+        // identities wrap rather than overflow.
+        self.next_id = self.next_id.wrapping_add(1);
+        let id = self.next_id;
         if deduplicate_visible_title {
             self.queue
                 .retain(|toast| toast.kind != kind || toast.title != title);
@@ -462,8 +333,7 @@ impl Toasts {
         // Past the visible three, the oldest notice that is not an error makes
         // room. An error is the notice the reader has to act on, and three
         // confirmations arriving behind it must not push it off screen; only
-        // a stack of errors gives up its oldest. Either way the record stays
-        // in the bell.
+        // a stack of errors gives up its oldest.
         while self.queue.len() > MAX_VISIBLE_TOASTS {
             let oldest = self
                 .queue
@@ -474,160 +344,19 @@ impl Toasts {
         }
     }
 
-    fn record_activity(
-        &mut self,
-        title: String,
-        message: String,
-        category: NotificationCategory,
-        kind: ToastKind,
-        action: Option<NotificationAction>,
-        created: f64,
-    ) -> u64 {
-        if self.next_notification_id == u64::MAX {
-            // Reaching this requires more than eighteen quintillion notices.
-            // Retire the bounded session history before recycling identities
-            // so two live records can never share an ID.
-            self.activity.clear();
-            self.next_notification_id = 0;
-        }
-        self.next_notification_id += 1;
-        let id = self.next_notification_id;
-        self.activity.insert(
-            0,
-            NotificationRecord {
-                id,
-                title,
-                message,
-                category,
-                kind,
-                action,
-                created,
-                read: false,
-            },
-        );
-        self.activity.truncate(MAX_RETAINED_ACTIVITY);
-        id
+    /// The notices on the stack or waiting for it, oldest first.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn queued(&self) -> &[Toast] {
+        &self.queue
     }
 
-    /// Mirror new structured-console entries into retained activity without
-    /// replaying older records on subsequent frames. Every item carries its
-    /// stable log identity and original event time on the egui clock. The
-    /// caller supplies only display-safe fields, keeping this widget
-    /// independent of the log model.
-    pub fn synchronize_activity(
-        &mut self,
-        log_revision: u64,
-        entries: impl IntoIterator<Item = MirroredEntry>,
-    ) {
-        let first_unobserved = self.observed_log_revision;
-        let mut accepted_ids = HashSet::new();
-        for entry in entries {
-            if entry.log_id < first_unobserved
-                || entry.log_id >= log_revision
-                || !accepted_ids.insert(entry.log_id)
-            {
-                continue;
-            }
-            // A line that names nowhere still came from somewhere. A warning
-            // or a failure is one sentence here and sits among the lines that
-            // explain it in the Console, so that is where it offers to go. An
-            // informational line explains itself, and an offer on every row
-            // would be a column of links nobody needs.
-            let offer = entry.action.or_else(|| {
-                matches!(entry.kind, ToastKind::Warn | ToastKind::Error).then_some(
-                    NotificationAction::ShowInConsole {
-                        log_id: entry.log_id,
-                    },
-                )
-            });
-            // Two records offering the same destination are two reports of one
-            // event, not two events. The shell announces a finished run in
-            // its own words — with the run's identity and what it retained —
-            // and a failure it toasted already offers this very line; keeping
-            // both counted one event twice in the unread badge.
-            if offer.is_some() && self.activity.iter().any(|held| held.action == offer) {
-                continue;
-            }
-            self.record_activity(
-                // A mirrored line has no title of its own, so it is filed
-                // under its severity. An entry that does name a destination
-                // has an identity worth showing instead.
-                entry
-                    .action
-                    .and_then(NotificationAction::record_title)
-                    .unwrap_or_else(|| entry.kind.label().to_owned()),
-                entry.message,
-                entry.category,
-                entry.kind,
-                offer,
-                entry.created,
-            );
-        }
-        self.observed_log_revision = self.observed_log_revision.max(log_revision);
-    }
-
-    /// Newest-first session activity shown by the notification center.
-    pub fn activity(&self) -> &[NotificationRecord] {
-        &self.activity
-    }
-
-    pub fn unread_count(&self) -> usize {
-        self.activity.iter().filter(|item| !item.read).count()
-    }
-
-    /// How many records a session keeps before the oldest is dropped. The
-    /// panel states it, so a reader who finds an old notice gone knows why.
-    pub const fn retention_limit() -> usize {
-        MAX_RETAINED_ACTIVITY
-    }
-
-    /// Next structured-log identity already consumed by the activity stream.
-    pub const fn observed_log_revision(&self) -> u64 {
-        self.observed_log_revision
-    }
-
-    /// Mark one record read. Returns whether that changed anything, so a
-    /// caller can tell a row that was already read from one that is gone.
-    pub fn mark_read(&mut self, id: u64) -> bool {
-        let Some(item) = self.activity.iter_mut().find(|item| item.id == id) else {
-            return false;
-        };
-        !std::mem::replace(&mut item.read, true)
-    }
-
-    /// Drop one record, read or not, along with its toast if that is still on
-    /// screen: a notice the reader threw away must not reappear beside the
-    /// panel they threw it away from.
-    pub fn dismiss(&mut self, id: u64) -> bool {
-        let held = self.activity.len();
-        self.activity.retain(|item| item.id != id);
-        self.queue.retain(|toast| toast.id != id);
-        self.activity.len() != held
-    }
-
-    pub fn mark_all_read(&mut self) {
-        for item in &mut self.activity {
-            item.read = true;
-        }
-    }
-
-    pub fn clear_read(&mut self) {
-        self.activity.retain(|item| !item.read);
-    }
-
-    /// Take back every offer `retired` matches, from the bell's records and
-    /// from the toasts still on screen. The notices keep their title and
-    /// message: what happened is still true, but where they offered to go
-    /// is no longer there.
+    /// Take back every offer `retired` matches from the toasts still on
+    /// screen. The notices keep their title and message: what happened is
+    /// still true, but where they offered to go is no longer there.
     pub fn retire_offers(&mut self, retired: impl Fn(NotificationAction) -> bool) {
-        let offers = self
-            .activity
-            .iter_mut()
-            .map(|record| &mut record.action)
-            .chain(self.queue.iter_mut().map(|toast| &mut toast.action));
-        for offer in offers {
-            if offer.is_some_and(&retired) {
-                *offer = None;
+        for toast in &mut self.queue {
+            if toast.action.is_some_and(&retired) {
+                toast.action = None;
             }
         }
     }
@@ -762,8 +491,7 @@ impl Toasts {
                         ));
                     });
                     if cut && !control_hovered {
-                        // What the card cut short is a hover away, in full,
-                        // as it is on the notification panel's rows.
+                        // What the card cut short is a hover away, in full.
                         toast_response.on_hover_text(format!("{}\n{}", toast.title, toast.message));
                     }
                 }
@@ -781,10 +509,7 @@ impl Toasts {
             toast.focus_held = focused.contains(&toast.id);
         }
         if let Some(id) = answered {
-            // Dismissing a notice, or following it, is having read it. One
-            // that simply times out was not necessarily seen, and stays unread.
             self.queue.retain(|toast| toast.id != id);
-            self.mark_read(id);
         }
 
         // Wake for the soonest clock that is running. A held clock has
@@ -811,34 +536,6 @@ impl Toasts {
             });
         }
         taken
-    }
-
-    /// Keep a titled record, and its offer, in the notification center
-    /// without raising a toast.
-    ///
-    /// For an outcome the reader asked not to be interrupted for: it is
-    /// still unread, still counted on the bell, and still leads where it
-    /// would have led, but nothing appears over their work. Returns the
-    /// record's identity, for an outcome already in front of the reader to
-    /// be marked read.
-    pub fn record_quietly(
-        &mut self,
-        ctx: &Context,
-        category: NotificationCategory,
-        kind: ToastKind,
-        title: impl Into<String>,
-        message: impl Into<String>,
-        action: Option<NotificationAction>,
-    ) -> u64 {
-        let created = ctx.input(|i| i.time);
-        self.record_activity(
-            title.into(),
-            message.into(),
-            category,
-            kind,
-            action,
-            created,
-        )
     }
 }
 
@@ -1004,261 +701,6 @@ fn toast_contents(ui: &mut Ui, toast: &Toast, large_targets: bool) -> ToastOutco
 mod tests {
     use super::*;
 
-    /// A mirrored console line that names nowhere in particular.
-    fn mirrored(
-        log_id: u64,
-        category: NotificationCategory,
-        kind: ToastKind,
-        message: &str,
-        created: f64,
-    ) -> MirroredEntry {
-        MirroredEntry {
-            log_id,
-            category,
-            kind,
-            message: message.to_owned(),
-            action: None,
-            created,
-        }
-    }
-
-    #[test]
-    fn activity_is_newest_first_and_tracks_read_state() {
-        let ctx = Context::default();
-        let mut toasts = Toasts::default();
-        toasts.info(&ctx, "first");
-        toasts.warn(&ctx, "second");
-
-        assert_eq!(toasts.unread_count(), 2);
-        assert_eq!(toasts.activity()[0].title(), "Warning");
-        assert_eq!(toasts.activity()[0].message(), "second");
-        assert_eq!(toasts.activity()[0].kind(), ToastKind::Warn);
-        assert!(toasts.mark_read(toasts.activity()[0].id()));
-        assert_eq!(toasts.unread_count(), 1);
-        toasts.clear_read();
-        assert_eq!(toasts.activity().len(), 1);
-        assert_eq!(toasts.activity()[0].message(), "first");
-    }
-
-    #[test]
-    fn activity_retains_fifty_items_while_transient_stack_keeps_exactly_three() {
-        let ctx = Context::default();
-        let mut toasts = Toasts::default();
-        for index in 0..(MAX_RETAINED_ACTIVITY + 7) {
-            toasts.info(&ctx, format!("notice {index}"));
-        }
-
-        assert_eq!(toasts.activity().len(), MAX_RETAINED_ACTIVITY);
-        assert_eq!(toasts.queue.len(), MAX_VISIBLE_TOASTS);
-        assert_eq!(toasts.queue[0].message, "notice 54");
-        assert_eq!(toasts.queue[2].message, "notice 56");
-        assert_eq!(toasts.activity()[0].message(), "notice 56");
-        toasts.mark_all_read();
-        assert_eq!(toasts.unread_count(), 0);
-    }
-
-    #[test]
-    fn structured_activity_uses_stable_ids_without_dropping_real_duplicates() {
-        let ctx = Context::default();
-        let mut toasts = Toasts::default();
-        toasts.warn(&ctx, "save conflict");
-        toasts.warn(&ctx, "save conflict");
-        assert_eq!(toasts.activity().len(), 2);
-
-        toasts.synchronize_activity(
-            2,
-            [
-                mirrored(
-                    0,
-                    NotificationCategory::System,
-                    ToastKind::Warn,
-                    "save conflict",
-                    4.0,
-                ),
-                mirrored(
-                    1,
-                    NotificationCategory::System,
-                    ToastKind::Info,
-                    "project opened",
-                    7.0,
-                ),
-            ],
-        );
-        assert_eq!(toasts.activity().len(), 4);
-        assert_eq!(toasts.activity()[0].created(), 7.0);
-        assert_eq!(toasts.activity()[1].created(), 4.0);
-
-        toasts.synchronize_activity(
-            2,
-            [
-                mirrored(
-                    0,
-                    NotificationCategory::System,
-                    ToastKind::Warn,
-                    "save conflict",
-                    9.0,
-                ),
-                mirrored(
-                    1,
-                    NotificationCategory::System,
-                    ToastKind::Info,
-                    "project opened",
-                    9.0,
-                ),
-            ],
-        );
-        assert_eq!(toasts.activity().len(), 4);
-    }
-
-    #[test]
-    fn duplicate_structured_ids_in_one_revision_are_ignored() {
-        let mut toasts = Toasts::default();
-        toasts.synchronize_activity(
-            1,
-            [
-                mirrored(
-                    0,
-                    NotificationCategory::Job,
-                    ToastKind::Info,
-                    "run complete",
-                    1.0,
-                ),
-                mirrored(
-                    0,
-                    NotificationCategory::Job,
-                    ToastKind::Info,
-                    "run complete",
-                    1.0,
-                ),
-            ],
-        );
-
-        assert_eq!(toasts.activity().len(), 1);
-    }
-
-    /// One completion, one record. The shell announces a finished run and the
-    /// console line for the same run is mirrored moments later; both name the
-    /// same dataset, so the second is a repetition rather than new activity.
-    #[test]
-    fn a_run_reported_twice_is_retained_once_and_keeps_the_offer() {
-        let ctx = Context::default();
-        let mut toasts = Toasts::default();
-        let action = NotificationAction::OpenRunInResults { run_sequence: 12 };
-        toasts.notify_with_action(
-            &ctx,
-            NotificationCategory::Job,
-            ToastKind::Success,
-            "Run 12 complete",
-            "3 analyses saved with this run.",
-            action,
-        );
-
-        toasts.synchronize_activity(
-            1,
-            [MirroredEntry {
-                log_id: 0,
-                category: NotificationCategory::Job,
-                kind: ToastKind::Info,
-                message: "All 3 analyses completed successfully".to_owned(),
-                action: Some(action),
-                created: 1.0,
-            }],
-        );
-
-        assert_eq!(
-            toasts.activity().len(),
-            1,
-            "one finished run must leave one record, not one per reporter"
-        );
-        let record = &toasts.activity()[0];
-        assert_eq!(record.title(), "Run 12 complete");
-        assert_eq!(
-            record.action(),
-            Some(action),
-            "and the surviving record must keep the offer the notice carried"
-        );
-        assert_eq!(toasts.unread_count(), 1, "so the badge counts the run once");
-    }
-
-    /// A completion nobody announced is still worth keeping — and now arrives
-    /// with the offer the announcement would have carried.
-    #[test]
-    fn an_unannounced_run_line_is_retained_and_named_after_its_run() {
-        let mut toasts = Toasts::default();
-        let action = NotificationAction::OpenRunInResults { run_sequence: 4 };
-
-        toasts.synchronize_activity(
-            1,
-            [MirroredEntry {
-                log_id: 0,
-                category: NotificationCategory::Job,
-                kind: ToastKind::Info,
-                message: "Simulation completed successfully".to_owned(),
-                action: Some(action),
-                created: 1.0,
-            }],
-        );
-
-        assert_eq!(toasts.activity().len(), 1);
-        assert_eq!(
-            toasts.activity()[0].title(),
-            "Run 4",
-            "a line that names a destination is filed under it, not under its severity"
-        );
-        assert_eq!(toasts.activity()[0].action(), Some(action));
-    }
-
-    /// One failure, one record. A failure is toasted in its own words with an
-    /// offer to show the Console line it wrote, and that same line is then
-    /// mirrored; the line is the failure said again, not a second failure.
-    #[test]
-    fn a_toasted_failure_and_its_console_line_are_retained_once() {
-        let ctx = Context::default();
-        let mut toasts = Toasts::default();
-        let action = NotificationAction::ShowInConsole { log_id: 7 };
-        toasts.notify_with_action(
-            &ctx,
-            NotificationCategory::System,
-            ToastKind::Error,
-            "Could not save project",
-            "The disk is full.",
-            action,
-        );
-
-        toasts.synchronize_activity(
-            8,
-            [mirrored(
-                7,
-                NotificationCategory::System,
-                ToastKind::Error,
-                "Could not save project: The disk is full.",
-                1.0,
-            )],
-        );
-
-        assert_eq!(
-            toasts.activity().len(),
-            1,
-            "a toasted failure and its mirrored line must leave one record"
-        );
-        assert_eq!(toasts.activity()[0].title(), "Could not save project");
-        assert_eq!(toasts.activity()[0].action(), Some(action));
-        assert_eq!(toasts.unread_count(), 1, "so the badge counts it once");
-
-        // A different line is a different event and is still kept.
-        toasts.synchronize_activity(
-            9,
-            [mirrored(
-                8,
-                NotificationCategory::System,
-                ToastKind::Error,
-                "Could not save project: The disk is full.",
-                2.0,
-            )],
-        );
-        assert_eq!(toasts.activity().len(), 2);
-    }
-
     #[test]
     fn titled_toasts_replace_only_the_matching_visible_tone_and_title() {
         let ctx = Context::default();
@@ -1271,49 +713,6 @@ mod tests {
         assert_eq!(toasts.queue[0].kind, ToastKind::Success);
         assert_eq!(toasts.queue[0].message, "Revision 13 is durable.");
         assert_eq!(toasts.queue[1].kind, ToastKind::Warn);
-        assert_eq!(toasts.activity().len(), 3);
-        assert_eq!(toasts.activity()[0].title(), "Project saved");
-    }
-
-    /// A quiet record is everything a notice is except the toast: unread,
-    /// counted, titled, and still offering where it leads. It neither raises
-    /// a toast nor replaces one that is already up under the same title.
-    #[test]
-    fn a_quiet_record_reaches_the_bell_without_a_toast() {
-        let ctx = Context::default();
-        let mut toasts = Toasts::default();
-        toasts.success(&ctx, "Run 3 complete", "2 analyses saved");
-        let offer = NotificationAction::OpenRunInResults { run_sequence: 4 };
-
-        toasts.record_quietly(
-            &ctx,
-            NotificationCategory::Job,
-            ToastKind::Success,
-            "Run 4 complete",
-            "1 analysis saved",
-            Some(offer),
-        );
-        toasts.record_quietly(
-            &ctx,
-            NotificationCategory::Job,
-            ToastKind::Success,
-            "Run 3 complete",
-            "",
-            None,
-        );
-
-        assert_eq!(toasts.queue.len(), 1, "no toast was raised or replaced");
-        assert_eq!(toasts.queue[0].message, "2 analyses saved");
-        assert_eq!(toasts.activity().len(), 3);
-        assert_eq!(toasts.unread_count(), 3);
-        let quiet = &toasts.activity()[1];
-        assert_eq!(quiet.title(), "Run 4 complete");
-        assert_eq!(quiet.message(), "1 analysis saved");
-        assert_eq!(quiet.category(), NotificationCategory::Job);
-        assert_eq!(quiet.kind(), ToastKind::Success);
-        assert_eq!(quiet.action(), Some(offer));
-        assert!(!quiet.is_read());
-        assert_eq!(toasts.activity()[0].action(), None);
     }
 
     /// An outcome the reader was not watching stays until it is answered
@@ -1329,14 +728,7 @@ mod tests {
             (ToastKind::Warn, "Run 2 complete with 2 warnings"),
             (ToastKind::Error, "Run 3 failed"),
         ] {
-            toasts.notify_outcome(
-                &ctx,
-                NotificationCategory::Job,
-                kind,
-                title,
-                "1 analysis saved",
-                None,
-            );
+            toasts.notify_outcome(&ctx, kind, title, "1 analysis saved", None);
         }
         let focused = egui::ViewportInfo {
             focused: Some(true),
@@ -1352,87 +744,16 @@ mod tests {
         assert_eq!(left, ["Run 2 complete with 2 warnings", "Run 3 failed"]);
     }
 
-    /// A warning lifted from the Console offers the way back to it, and two
-    /// warnings are two events: the Console is a place, not an identity, so
-    /// the rule that collapses two reports of one run must not collapse them.
+    /// A retired offer leaves the toast on screen, and the notice itself
+    /// stays; an offer the predicate spares stays too.
     #[test]
-    fn mirrored_warnings_offer_the_console_and_are_not_collapsed() {
-        let mut toasts = Toasts::default();
-        toasts.synchronize_activity(
-            3,
-            [
-                mirrored(
-                    0,
-                    NotificationCategory::Job,
-                    ToastKind::Warn,
-                    "gmin stepping was needed",
-                    1.0,
-                ),
-                mirrored(
-                    1,
-                    NotificationCategory::Job,
-                    ToastKind::Error,
-                    "singular matrix at node out",
-                    2.0,
-                ),
-                mirrored(
-                    2,
-                    NotificationCategory::System,
-                    ToastKind::Info,
-                    "project opened",
-                    3.0,
-                ),
-            ],
-        );
-
-        assert_eq!(toasts.activity().len(), 3);
-        let offers: Vec<_> = toasts
-            .activity()
-            .iter()
-            .map(NotificationRecord::action)
-            .collect();
-        assert_eq!(
-            offers,
-            [
-                None,
-                Some(NotificationAction::ShowInConsole { log_id: 1 }),
-                Some(NotificationAction::ShowInConsole { log_id: 0 }),
-            ],
-            "newest first: the informational line explains itself, the other two lead back"
-        );
-        assert_eq!(
-            toasts.activity()[1].title(),
-            "Error",
-            "and a line headed for the Console is still filed under its severity"
-        );
-    }
-
-    #[test]
-    fn dismissing_a_record_takes_its_toast_with_it() {
-        let ctx = Context::default();
-        let mut toasts = Toasts::default();
-        toasts.success(&ctx, "Project saved", "Revision 13 is durable.");
-        toasts.info(&ctx, "kept");
-        let saved = toasts.activity()[1].id();
-
-        assert!(toasts.dismiss(saved));
-        assert_eq!(toasts.activity().len(), 1);
-        assert_eq!(toasts.activity()[0].message(), "kept");
-        assert_eq!(toasts.queue.len(), 1, "the dismissed notice left the stack");
-        assert!(!toasts.dismiss(saved), "a record is dismissed once");
-    }
-
-    /// A retired offer leaves the record and the toast on screen alike, and
-    /// the notice itself stays; an offer the predicate spares stays too.
-    #[test]
-    fn retiring_an_offer_keeps_the_notice_and_takes_the_offer_everywhere() {
+    fn retiring_an_offer_keeps_the_notice_and_takes_the_offer() {
         let ctx = Context::default();
         let mut toasts = Toasts::default();
         let run = NotificationAction::OpenRunInResults { run_sequence: 3 };
         let console = NotificationAction::ShowInConsole { log_id: 9 };
         toasts.notify_with_action(
             &ctx,
-            NotificationCategory::Job,
             ToastKind::Success,
             "Run 3 complete",
             "2 analyses saved with this run.",
@@ -1440,7 +761,6 @@ mod tests {
         );
         toasts.notify_with_action(
             &ctx,
-            NotificationCategory::System,
             ToastKind::Warn,
             "Library reloaded",
             "1 model changed.",
@@ -1449,45 +769,20 @@ mod tests {
 
         toasts.retire_offers(|action| action == run);
 
-        let offers = |toasts: &Toasts| {
-            (
-                toasts
-                    .activity()
-                    .iter()
-                    .map(NotificationRecord::action)
-                    .collect::<Vec<_>>(),
-                toasts
-                    .queue
-                    .iter()
-                    .map(|toast| toast.action)
-                    .collect::<Vec<_>>(),
-            )
-        };
-        assert_eq!(
-            offers(&toasts),
-            (vec![Some(console), None], vec![None, Some(console)])
-        );
-        assert_eq!(toasts.activity()[1].title(), "Run 3 complete");
+        let offers = toasts
+            .queue
+            .iter()
+            .map(|toast| toast.action)
+            .collect::<Vec<_>>();
+        assert_eq!(offers, [None, Some(console)]);
+        assert_eq!(toasts.queue[0].title, "Run 3 complete");
         assert_eq!(toasts.queue[0].message, "2 analyses saved with this run.");
-    }
-
-    #[test]
-    fn marking_read_reports_a_change_only_the_first_time() {
-        let ctx = Context::default();
-        let mut toasts = Toasts::default();
-        toasts.info(&ctx, "first");
-        let id = toasts.activity()[0].id();
-
-        assert!(toasts.mark_read(id));
-        assert!(!toasts.mark_read(id));
-        assert!(!toasts.mark_read(id + 1));
-        assert_eq!(toasts.unread_count(), 0);
     }
 
     /// A notice leaves at its deadline, and the deadline is its own field so a
     /// notice being read can have it moved without rewriting when it arrived.
     #[test]
-    fn a_toast_lives_until_its_deadline_and_a_timeout_leaves_it_unread() {
+    fn a_toast_lives_until_its_deadline() {
         let ctx = Context::default();
         crate::Theme::default().apply(&ctx);
         let mut toasts = Toasts::default();
@@ -1501,11 +796,6 @@ mod tests {
         assert_eq!(toasts.queue.len(), 1);
         pass(&ctx, &mut toasts, TOAST_LIFETIME + 0.1);
         assert!(toasts.queue.is_empty());
-        assert_eq!(
-            toasts.unread_count(),
-            1,
-            "a notice that timed out was not necessarily seen"
-        );
     }
 
     /// One frame of the toast stack at `time` on the egui clock.
@@ -1651,7 +941,6 @@ mod tests {
         let mut toasts = Toasts::default();
         toasts.notify_with_action(
             &ctx,
-            NotificationCategory::Job,
             ToastKind::Info,
             "Run 4 complete",
             "2 analyses saved with this run.",
@@ -1737,10 +1026,6 @@ mod tests {
             None,
             "so it draws no clock"
         );
-
-        let error = toasts.queue[0].id;
-        assert!(toasts.dismiss(error));
-        assert!(toasts.queue.is_empty());
     }
 
     /// Three confirmations arriving behind an error push confirmations off
@@ -1778,11 +1063,6 @@ mod tests {
             ["Export 0 failed", "Export 1 failed", "Export 2 failed"],
             "three errors make room by the oldest error"
         );
-        assert_eq!(
-            toasts.activity().len(),
-            7,
-            "every notice dropped from the stack keeps its record"
-        );
     }
 
     /// A screen reader hears a toast arrive, politely for a confirmation and
@@ -1802,7 +1082,6 @@ mod tests {
             let mut toasts = Toasts::default();
             toasts.notify_with_action(
                 &ctx,
-                NotificationCategory::Job,
                 kind,
                 "Run 4",
                 "Finished.",

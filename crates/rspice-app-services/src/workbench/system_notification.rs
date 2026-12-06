@@ -20,7 +20,7 @@
 //!   is shown.
 //!
 //! A failure to notify is never the reader's problem: the window is still
-//! marked in the taskbar or dock, and the outcome is kept in the bell.
+//! marked in the taskbar or dock.
 
 use std::cell::RefCell;
 

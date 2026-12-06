@@ -49,7 +49,7 @@ fn a_check_that_finds_errors_warns_and_opens_problems() {
         state.workbench.console_page,
         rspice_app_workbench::workbench::state::workbench_session::ConsolePage::Problems
     );
-    assert!(state.workbench.toasts.activity().is_empty());
+    assert!(state.workbench.toasts.queued().is_empty());
 
     let mut state = AppState::default();
     let page = state.workbench.console_page;
@@ -68,7 +68,7 @@ fn a_check_that_finds_errors_warns_and_opens_problems() {
         .expect("the check is recorded");
     assert_eq!(line.severity, LogSeverity::Info);
     assert_eq!(state.workbench.console_page, page);
-    assert!(state.workbench.toasts.activity().is_empty());
+    assert!(state.workbench.toasts.queued().is_empty());
 }
 
 /// A check says what it found on the status line, as a run states its

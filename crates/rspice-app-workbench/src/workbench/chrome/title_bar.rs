@@ -11,7 +11,6 @@ use crate::workbench::framework::host::{Host, Point};
 use crate::workbench::framework::workbench_host::WorkbenchHost;
 
 use super::super::layout::LayoutSpec;
-use super::super::state::WorkbenchSession;
 use crate::ui::panels::WorkbenchIcon;
 use crate::workbench::framework::command_registry::CommandAvailability;
 use crate::workbench::framework::command_registry::ids;
@@ -121,14 +120,6 @@ pub fn show(
                     if viewport_width > 560.0 {
                         if account_action(ui, account_initials.as_deref(), large_targets) {
                             app.execute(ids::ACCOUNT_ORGANIZATION);
-                        }
-                        if notification_action(
-                            ui,
-                            app.workbench().toasts.unread_count(),
-                            large_targets,
-                            panel_hangs_here(ui.ctx(), app.workbench()),
-                        ) {
-                            press_bell(ui.ctx(), app.workbench_mut());
                         }
                         if icon_action(
                             ui,
@@ -1089,137 +1080,4 @@ fn paint_person(painter: &egui::Painter, ring: Rect, ink: egui::Color32) {
         .filter(|point| point.distance(center) <= inside)
         .collect::<Vec<_>>();
     painter.add(egui::Shape::line(points, stroke));
-}
-
-/// Where the notification panel hangs from: the bell's rectangle as of the
-/// last pass that drew one, and the bell's identity so closing the panel from
-/// the keyboard can hand focus back to it. `None` wherever the title bar draws
-/// no bell — a phone-width shell, full-screen presentation — and the panel
-/// then anchors itself to the shell's trailing edge. Each window has its own
-/// bell, so it is the bell of the window `ctx` is drawing.
-pub fn notification_anchor(ctx: &egui::Context) -> Option<(Rect, egui::Id)> {
-    let anchor_id = notification_anchor_id(ctx);
-    let (pass, rect, id) = ctx.data(|data| data.get_temp::<(u64, Rect, egui::Id)>(anchor_id))?;
-    // A rectangle from an older pass is a bell that is no longer on screen.
-    (ctx.cumulative_pass_nr() <= pass + 1).then_some((rect, id))
-}
-
-const NOTIFICATION_BADGE_HEIGHT: f32 = 12.0;
-
-fn notification_anchor_id(ctx: &egui::Context) -> egui::Id {
-    egui::Id::new("rspice.title-bar.notification-anchor").with(ctx.viewport_id())
-}
-
-/// Which window's bell the open notification panel hangs from. The panel is
-/// drawn in that window only, and claims one when no bell opened it.
-pub(in crate::workbench) fn notification_window_id() -> egui::Id {
-    egui::Id::new("rspice.title-bar.notification-window")
-}
-
-/// Whether the open panel hangs from the bell of the window `ctx` is drawing.
-fn panel_hangs_here(ctx: &egui::Context, workbench: &WorkbenchSession) -> bool {
-    let here = ctx.viewport_id();
-    workbench.notification_center_showing()
-        && ctx.data(|data| data.get_temp::<egui::ViewportId>(notification_window_id()))
-            == Some(here)
-}
-
-/// The bell of the window `ctx` is drawing was pressed. The panel opens under
-/// it, comes to it from another window's bell, or, hanging here already, goes
-/// away.
-pub fn press_bell(ctx: &egui::Context, workbench: &mut WorkbenchSession) {
-    let here = ctx.viewport_id();
-    if !workbench.notification_center_showing() || panel_hangs_here(ctx, workbench) {
-        workbench.toggle_notification_center();
-    }
-    ctx.data_mut(|data| data.insert_temp(notification_window_id(), here));
-}
-
-fn notification_action(
-    ui: &mut Ui,
-    unread_count: usize,
-    large_target: bool,
-    showing: bool,
-) -> bool {
-    let t = Tokens::get(ui.ctx());
-    let size = if large_target {
-        Vec2::splat(44.0)
-    } else {
-        Vec2::new(28.0, 27.0)
-    };
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let pass = ui.ctx().cumulative_pass_nr();
-    let anchor_id = notification_anchor_id(ui.ctx());
-    ui.ctx().data_mut(|data| {
-        data.insert_temp(anchor_id, (pass, rect, response.id));
-    });
-    let accessible_label = if unread_count == 0 {
-        "Notifications".to_owned()
-    } else {
-        format!("Notifications · {unread_count} unread")
-    };
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::Button,
-            ui.is_enabled(),
-            accessible_label.clone(),
-        )
-    });
-    ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_expanded(showing);
-    });
-    let active = showing || response.hovered() || response.has_focus();
-    if showing {
-        ui.painter().rect_filled(rect, t.radius, t.color.bg_active);
-    } else if response.hovered() {
-        ui.painter().rect_filled(rect, t.radius, t.color.bg_hover);
-    }
-    WorkbenchIcon::Bell.paint(
-        ui.painter(),
-        rect.shrink(6.0),
-        if active {
-            t.color.text
-        } else {
-            t.color.text_dim
-        },
-    );
-    if unread_count > 0 {
-        // The count rides the bell's shoulder rather than sitting on its
-        // face: a badge the size of the icon leaves a number with no bell
-        // under it, and the bell is what says the number is notifications.
-        let badge_font = theme::mono(tokens::FS_MICRO, FontWeight::SemiBold);
-        let badge_text =
-            ui.painter()
-                .layout_no_wrap(unread_count.to_string(), badge_font, t.color.accent_ink);
-        let badge_width = (badge_text.size().x + 6.0).max(NOTIFICATION_BADGE_HEIGHT);
-        let badge_rect = egui::Rect::from_min_size(
-            egui::pos2(rect.right() - 2.0 - badge_width, rect.top() + 2.0),
-            egui::vec2(badge_width, NOTIFICATION_BADGE_HEIGHT),
-        );
-        // A ring of whatever is behind the button, so the badge reads as
-        // standing off the bell instead of being stuck to it.
-        let surface = if showing {
-            t.color.bg_active
-        } else if response.hovered() {
-            t.color.bg_hover
-        } else {
-            t.color.bg_panel
-        };
-        let radius = NOTIFICATION_BADGE_HEIGHT * 0.5 + 1.0;
-        ui.painter()
-            .rect_filled(badge_rect.expand(1.0), radius, surface);
-        ui.painter()
-            .rect_filled(badge_rect, radius - 1.0, t.color.accent);
-        ui.painter().galley(
-            badge_rect.center() - badge_text.size() * 0.5,
-            badge_text,
-            t.color.accent_ink,
-        );
-    }
-    theme::paint_focus_ring_outset(ui, &response, rect);
-    if showing {
-        // The panel hangs where the tooltip would open, and already says it.
-        return response.clicked();
-    }
-    response.on_hover_text(accessible_label).clicked()
 }

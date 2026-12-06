@@ -4,7 +4,7 @@ use crate::workbench::app::RSpiceApp;
 use rspice_app_services::workbench::app_state::session::autosave::autosave_tick;
 
 /// A checkpoint that could not be written is said when it happens: the
-/// user is relying on it, and a bell record is found too late.
+/// user is relying on it.
 #[test]
 fn a_checkpoint_that_cannot_be_written_is_reported() {
     // A file where the checkpoint's folder has to be.
@@ -29,7 +29,7 @@ fn a_checkpoint_that_cannot_be_written_is_reported() {
     );
     app.state.drain_notices(&ctx);
     {
-        let activity = app.state.workbench.toasts.activity();
+        let activity = app.state.workbench.toasts.queued();
         assert_eq!(activity.len(), 1);
         assert_eq!(activity[0].title(), "Autosave failed");
         assert_eq!(activity[0].kind(), rspice_ui_kit::widgets::ToastKind::Error);
@@ -47,6 +47,6 @@ fn a_checkpoint_that_cannot_be_written_is_reported() {
     );
     app.state.drain_notices(&ctx);
     let _ = std::fs::remove_file(&blocker);
-    assert_eq!(app.state.workbench.toasts.activity().len(), 1);
+    assert_eq!(app.state.workbench.toasts.queued().len(), 1);
     assert!(app.state.platform.autosave_failing);
 }

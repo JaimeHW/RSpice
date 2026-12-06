@@ -6,8 +6,8 @@
 //! learns nothing until they come back. The browser's notification is the
 //! only signal that reaches them, and a page may only show one with the
 //! site's permission, which it may only ask for when the reader acts. So it
-//! is off until they turn it on from the notification panel, and the choice
-//! is kept in this browser, beside the permission it depends on.
+//! is off until they turn it on in Preferences, and the choice is kept in
+//! this browser, beside the permission it depends on.
 
 /// Work shorter than this was watched rather than waited for, so its end
 /// reaches for the reader outside the window on neither host.
@@ -30,7 +30,7 @@ pub enum BackgroundAlerts {
 }
 
 impl BackgroundAlerts {
-    /// What the panel's switch shows: the reader's choice, granted or not.
+    /// What the Preferences switch shows: the reader's choice, granted or not.
     pub const fn is_chosen(self) -> bool {
         matches!(self, Self::Asking | Self::On)
     }

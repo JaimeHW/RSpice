@@ -48,7 +48,7 @@ fn plotting_keeps_the_tool_open_and_never_duplicates_a_trace() {
         app.state.prompt_text(),
         Some("V(out)/V(in) is already plotted")
     );
-    assert!(app.state.workbench.toasts.activity().is_empty());
+    assert!(app.state.workbench.toasts.queued().is_empty());
 
     let traces = app
         .state

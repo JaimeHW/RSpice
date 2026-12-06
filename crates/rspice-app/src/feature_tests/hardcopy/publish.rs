@@ -512,7 +512,7 @@ fn a_hardcopy_that_fails_after_its_dialog_closed_is_reported() {
         Err("Hardcopy export was cancelled before it was written.".to_owned()),
     );
     app.state.drain_notices(&ctx);
-    assert!(app.state.workbench.toasts.activity().is_empty());
+    assert!(app.state.workbench.toasts.queued().is_empty());
 
     app.state.hardcopy.hardcopy.open = true;
     conclude_native_finalization(
@@ -524,7 +524,7 @@ fn a_hardcopy_that_fails_after_its_dialog_closed_is_reported() {
         app.state.hardcopy.hardcopy.error.as_deref(),
         Some("The disk is full.")
     );
-    assert!(app.state.workbench.toasts.activity().is_empty());
+    assert!(app.state.workbench.toasts.queued().is_empty());
 
     app.state.hardcopy.hardcopy.close();
     conclude_native_finalization(
@@ -532,7 +532,7 @@ fn a_hardcopy_that_fails_after_its_dialog_closed_is_reported() {
         Err("The disk is full.".to_owned()),
     );
     app.state.drain_notices(&ctx);
-    let activity = app.state.workbench.toasts.activity();
+    let activity = app.state.workbench.toasts.queued();
     assert_eq!(activity.len(), 1);
     assert_eq!(activity[0].title(), "Hardcopy failed");
     assert_eq!(activity[0].message(), "The disk is full.");

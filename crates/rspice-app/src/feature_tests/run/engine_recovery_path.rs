@@ -15,7 +15,7 @@ use egui::accesskit::Role;
 
 use crate::feature_tests::replay::{Control, PRIMARY, Replay, only};
 use rspice_app_state::workbench::workspace::Workspace;
-use rspice_app_workbench::ui::widgets::{NotificationAction, NotificationCategory, ToastKind};
+use rspice_app_workbench::ui::widgets::{NotificationAction, ToastKind};
 use rspice_app_workbench::workbench::state::workbench_session::ConsolePage;
 
 /// The deck the script types into the open deck.
@@ -138,7 +138,6 @@ fn a_run_failure_notice_leaves_run_deck_pressable() {
     let ctx = replay.ctx().clone();
     replay.app.state.workbench.toasts.notify_with_action(
         &ctx,
-        NotificationCategory::Job,
         ToastKind::Error,
         "Run 1 failed",
         "DC Operating Point failed: The simulation engine stopped unexpectedly.",

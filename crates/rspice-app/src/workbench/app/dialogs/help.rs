@@ -923,14 +923,14 @@ mod tests {
             "{:?}",
             app.state.prompt_text()
         );
-        assert!(app.state.workbench.toasts.activity().is_empty());
+        assert!(app.state.workbench.toasts.queued().is_empty());
 
         app.export_workflow_io = Box::new(BundleIo {
             write_error: Some("disk full"),
         });
         export_support_bundle(&mut app, false);
         app.state.drain_notices(&ctx);
-        let activity = app.state.workbench.toasts.activity();
+        let activity = app.state.workbench.toasts.queued();
         assert_eq!(activity.len(), 1);
         assert_eq!(activity[0].title(), "Support bundle failed");
     }

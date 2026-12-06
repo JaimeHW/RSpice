@@ -62,13 +62,12 @@ fn seed_blocking_drc_result(state: &mut AppState) {
 /// following nothing cannot open the wrong run.
 #[test]
 fn replacing_the_design_retires_run_offers_and_keeps_the_notices() {
-    use rspice_app_workbench::ui::widgets::{NotificationAction, NotificationCategory, ToastKind};
+    use rspice_app_workbench::ui::widgets::{NotificationAction, ToastKind};
 
     let ctx = egui::Context::default();
     let mut state = AppState::default();
     state.workbench.toasts.notify_with_action(
         &ctx,
-        NotificationCategory::Job,
         ToastKind::Success,
         "Run 3 complete",
         "2 analyses saved with this run.",
@@ -76,7 +75,6 @@ fn replacing_the_design_retires_run_offers_and_keeps_the_notices() {
     );
     state.workbench.toasts.notify_with_action(
         &ctx,
-        NotificationCategory::System,
         ToastKind::Error,
         "Export failed",
         "The folder is read-only.",
@@ -85,17 +83,17 @@ fn replacing_the_design_retires_run_offers_and_keeps_the_notices() {
 
     state.clear_design_execution_context();
 
-    let records = state.workbench.toasts.activity();
+    let records = state.workbench.toasts.queued();
     assert_eq!(records.len(), 2, "what happened is still true");
-    assert_eq!(records[1].title(), "Run 3 complete");
-    assert_eq!(records[1].message(), "2 analyses saved with this run.");
+    assert_eq!(records[0].title(), "Run 3 complete");
+    assert_eq!(records[0].message(), "2 analyses saved with this run.");
     assert_eq!(
-        records[1].action(),
+        records[0].action(),
         None,
         "the offer named a run the new history does not have"
     );
     assert_eq!(
-        records[0].action(),
+        records[1].action(),
         Some(NotificationAction::ShowInConsole { log_id: 7 }),
         "the session log survives the switch, and so does the way to it"
     );

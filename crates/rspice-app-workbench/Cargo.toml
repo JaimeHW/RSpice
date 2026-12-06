@@ -32,7 +32,6 @@ serde_json.workspace = true
 thiserror.workspace = true
 uuid = { version = "1", features = ["v4", "v5", "v7", "serde"] }
 egui = { version = "0.35.0", default-features = false }
-time = { workspace = true }
 
 [dev-dependencies]
 rspice-app-state = { workspace = true, features = ["test-support"] }

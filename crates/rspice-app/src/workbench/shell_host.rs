@@ -1495,7 +1495,6 @@ mod tests {
                 ShellCommand::OpenWorkspace(Workspace::Netlist),
             ),
             (ids::OPEN_CONSOLE, ShellCommand::OpenConsole),
-            (ids::OPEN_NOTIFICATIONS, ShellCommand::OpenNotifications),
             (
                 ids::PROJECT_WORKSPACE,
                 ShellCommand::OpenWorkspace(Workspace::Project),

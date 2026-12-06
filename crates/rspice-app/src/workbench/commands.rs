@@ -78,7 +78,6 @@ impl ShellCommand {
             | Self::ToggleConsole
             | Self::OpenConsole
             | Self::OpenProblems
-            | Self::OpenNotifications
             | Self::ToggleConsoleMaximized
             | Self::ClearConsole
             | Self::ResetLayout
@@ -179,7 +178,6 @@ impl ShellCommand {
                 app.state.workbench.console_page = rspice_app_workbench::workbench::state::workbench_session::ConsolePage::Problems;
             }
             Self::OpenConsole => app.state.workbench.open_console(),
-            Self::OpenNotifications => app.state.workbench.notification_center_open = true,
             Self::ToggleConsoleMaximized => {
                 app.state.workbench.console_maximized = !app.state.workbench.console_maximized;
                 app.state.workbench.console_visible = true;

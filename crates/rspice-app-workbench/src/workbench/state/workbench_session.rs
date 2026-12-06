@@ -1,7 +1,7 @@
 //! The workbench's own session: the route and its history, the docks and
 //! their layout per workspace, the documents each workspace shows, and the
 //! transient state of the workbench's parts — the palette, its dialogs, the
-//! drawers, the notification centre and the requests they raise.
+//! drawers and the requests they raise.
 //!
 //! None of it is engineering data. The session wire in
 //! `app_state::session::wire` names every field it keeps.
@@ -13,7 +13,7 @@ use rspice_app_state::workbench::preferences::WorkspacePreset;
 use rspice_app_state::workbench::workspace::Workspace;
 use serde::{Deserialize, Serialize};
 
-use super::console_views::{ConsoleView, InlineEdit, NotificationFilter};
+use super::console_views::{ConsoleView, InlineEdit};
 use super::navigator_tree::NavigatorTrees;
 use super::problems_view::ProblemsView;
 use super::retired_documents;
@@ -718,13 +718,6 @@ pub struct WorkbenchSession {
     /// command runs, so a command that brings the inspector forward opens
     /// the drawer only where there is one.
     pub inspector_is_drawer: bool,
-    /// Session activity center. Its records live in `UiSessionState::toasts`;
-    /// only this transient presentation state belongs to the workbench.
-    pub notification_center_open: bool,
-    pub notification_filter: NotificationFilter,
-    /// Hide what has been read. A second axis rather than a fourth filter,
-    /// because "unread" crosses the Jobs/System split instead of joining it.
-    pub notification_unread_only: bool,
 
     /// Device-local window, document, and session presentation manager.
     pub window_session_dialog:
@@ -837,9 +830,6 @@ impl Default for WorkbenchSession {
             last_repeatable_command: None,
             drawer: None,
             inspector_is_drawer: false,
-            notification_center_open: false,
-            notification_filter: NotificationFilter::default(),
-            notification_unread_only: false,
             window_session_dialog: Default::default(),
             command_palette: Default::default(),
             confirmation_dialog: Default::default(),
@@ -931,36 +921,6 @@ impl WorkbenchSession {
     pub fn open_console(&mut self) {
         self.console_visible = true;
         self.console_maximized = false;
-    }
-
-    /// Whether the notification panel is on screen, for either of its owners:
-    /// the bell's transient flag, or a route that names the surface (a deep
-    /// link, the palette, restored history).
-    pub fn notification_center_showing(&self) -> bool {
-        self.notification_center_open
-            || self.current_route().surface_id() == SurfaceId::NotificationCenter
-    }
-
-    /// The bell is a toggle: pressing it again puts the panel away.
-    pub fn toggle_notification_center(&mut self) {
-        if self.notification_center_showing() {
-            self.close_notification_center();
-        } else {
-            self.notification_center_open = true;
-        }
-    }
-
-    /// Put the panel away, returning a route-owned panel to where it was
-    /// opened from so Back does not reopen it.
-    pub fn close_notification_center(&mut self) {
-        self.notification_center_open = false;
-        if self.current_route().surface_id() != SurfaceId::NotificationCenter
-            || self.navigate_back(RouteTransitionSource::User).is_some()
-        {
-            return;
-        }
-        let fallback = SurfaceRoute::surface(SurfaceId::from_workspace(self.workspace));
-        self.replace_route(fallback, RouteTransitionSource::User);
     }
 
     /// Close a route-owned transient surface without stranding its canonical

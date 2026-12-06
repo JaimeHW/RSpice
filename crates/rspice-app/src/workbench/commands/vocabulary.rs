@@ -56,9 +56,6 @@ pub enum ShellCommand {
     ToggleConsole,
     OpenConsole,
     OpenProblems,
-    /// Open the session notification panel. The bell opens it on a shell wide
-    /// enough to draw one; this is how every other shell reaches it.
-    OpenNotifications,
     ToggleConsoleMaximized,
     ClearConsole,
     ResetLayout,
@@ -166,7 +163,6 @@ impl ShellCommand {
             Self::ToggleConsole => spec("console", "Toggle console", "Window"),
             Self::OpenConsole => spec("open-console", "Open console", "Window"),
             Self::OpenProblems => spec("open-problems", "Open Problems", "Window"),
-            Self::OpenNotifications => spec("open-notifications", "Open Notifications", "Window"),
             Self::ToggleConsoleMaximized => {
                 spec("console-maximize", "Maximize or restore console", "Window")
             }
@@ -290,7 +286,6 @@ impl ShellCommand {
         Self::ToggleConsole,
         Self::OpenConsole,
         Self::OpenProblems,
-        Self::OpenNotifications,
         Self::ToggleConsoleMaximized,
         Self::ClearConsole,
         Self::NewApplicationWindow,
@@ -475,7 +470,6 @@ static COMMAND_ORDER: &[CommandKey] = &[
     ResultsCommand::ShowPlot.key(),
     ShellCommand::OpenConsole.key(),
     ShellCommand::OpenProblems.key(),
-    ShellCommand::OpenNotifications.key(),
     ShellCommand::ToggleConsoleMaximized.key(),
     ShellCommand::ClearConsole.key(),
     ShellCommand::NewApplicationWindow.key(),

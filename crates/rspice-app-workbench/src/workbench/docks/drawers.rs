@@ -26,8 +26,6 @@ const MOBILE_NAV_GROUP_HEIGHT: f32 = 23.0;
 /// One line of words beside a 24 px icon, with a comfortable touch target
 /// around them. The card carried a tagline under its label and was 72.
 const MOBILE_NAV_CARD_HEIGHT: f32 = 44.0;
-/// A card's trailing value, in the navigator's row-meta size.
-const MOBILE_NAV_META_SIZE: f32 = 10.0;
 
 pub fn show(ctx: &Context, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
     let Some(drawer) = app.workbench().drawer else {
@@ -294,23 +292,14 @@ pub const WORKSPACE_ACTIONS: [MobileNavigationAction; 8] = [
 /// one, two and two entries were three rules and three captions over five
 /// rows.
 ///
-/// Notifications are here because a phone's title bar has no room for the
-/// bell: without this row the panel was reachable only from the palette, and
-/// the unread count from nowhere.
-///
 /// A tool wears the mark it wears in the menus and the palette, never a
 /// workspace's: the launcher is a folder, as Open is, and the account is a
 /// person, as the title bar's avatar is.
-pub const TOOL_ACTIONS: [MobileNavigationAction; 5] = [
+pub const TOOL_ACTIONS: [MobileNavigationAction; 4] = [
     MobileNavigationAction {
         command: ids::OPEN_CONSOLE,
         icon: WorkbenchIcon::Console,
         label: "Console",
-    },
-    MobileNavigationAction {
-        command: ids::OPEN_NOTIFICATIONS,
-        icon: WorkbenchIcon::Bell,
-        label: "Notifications",
     },
     MobileNavigationAction {
         command: ids::PROJECT_LAUNCHER,
@@ -522,10 +511,9 @@ fn mobile_navigation_group(
                 / columns as f32;
             for action in row {
                 let enabled = app.is_enabled(action.command);
-                let meta = card_meta(action.command, app);
                 let response = ui
                     .add_enabled_ui(enabled, |ui| {
-                        mobile_navigation_card(ui, *action, card_width, meta.as_deref())
+                        mobile_navigation_card(ui, *action, card_width)
                     })
                     .inner;
                 if enabled {
@@ -602,34 +590,17 @@ fn release_current_focus(ctx: &Context) {
     }
 }
 
-/// What a card states beside its name, the way a navigator row states its
-/// meta: the bell's unread count, for the shell whose title bar draws no bell.
-pub fn card_meta(command: CommandKey, app: &impl WorkbenchHost) -> Option<String> {
-    match command {
-        ids::OPEN_NOTIFICATIONS => {
-            let unread = app.workbench().toasts.unread_count();
-            (unread > 0).then(|| format!("{unread} unread"))
-        }
-        _ => None,
-    }
-}
-
 fn mobile_navigation_card(
     ui: &mut egui::Ui,
     action: MobileNavigationAction,
     width: f32,
-    meta: Option<&str>,
 ) -> egui::Response {
     let t = Tokens::get(ui.ctx());
     let enabled = ui.is_enabled();
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(width, MOBILE_NAV_CARD_HEIGHT), Sense::click());
-    let announced = meta.map_or_else(
-        || action.label.to_owned(),
-        |meta| format!("{} \u{00b7} {meta}", action.label),
-    );
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &announced)
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), action.label)
     });
     ui.painter().rect(
         rect,
@@ -654,17 +625,7 @@ fn mobile_navigation_card(
             t.color.text_faint
         },
     );
-    let mut text_right = rect.right() - 10.0;
-    if let Some(meta) = meta {
-        let meta = ui.painter().text(
-            egui::pos2(text_right, rect.center().y),
-            egui::Align2::RIGHT_CENTER,
-            meta,
-            theme::mono(MOBILE_NAV_META_SIZE, FontWeight::Regular),
-            t.color.text_faint,
-        );
-        text_right = meta.left() - 8.0;
-    }
+    let text_right = rect.right() - 10.0;
     let text_clip = egui::Rect::from_min_max(
         egui::pos2(rect.left() + 53.0, rect.top() + 4.0),
         egui::pos2(text_right, rect.bottom() - 4.0),

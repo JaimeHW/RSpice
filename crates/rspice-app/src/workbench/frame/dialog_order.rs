@@ -586,18 +586,6 @@ const MODAL_ONLY: &[ModalSpec<AppState>] = &[
         modality: Modality::Application,
         is_open: |state| state.workbench.current_route().surface_id() == SurfaceId::Preferences,
     },
-    ModalSpec {
-        key: DialogKey("framework.notification_center"),
-        modality: Modality::Application,
-        is_open: |state| state.workbench.notification_center_open,
-    },
-    ModalSpec {
-        key: DialogKey("framework.notification_center_route"),
-        modality: Modality::Application,
-        is_open: |state| {
-            state.workbench.current_route().surface_id() == SurfaceId::NotificationCenter
-        },
-    },
     // The browser draws its pending file operation under the confirmation
     // step, but only this gate counts it.
     #[cfg(target_arch = "wasm32")]

@@ -43,7 +43,7 @@ fn a_committed_simulation_workflow_answers_on_the_status_bar() {
 
     assert!(app.state.simulate.simulation_workflow.is_none());
     assert!(app.state.prompt_text().is_some());
-    assert!(app.state.workbench.toasts.activity().is_empty());
+    assert!(app.state.workbench.toasts.queued().is_empty());
 }
 
 /// Run one frame: the studio on `page`, or the overlay host alone when there
@@ -125,7 +125,7 @@ fn a_render_path_refusal_restated_every_frame_is_one_event() {
     let outcome = &app.state.model.analysis_lifecycle_status;
     assert!(outcome.is_refusal(), "{}", outcome.message());
     assert!(
-        app.state.workbench.toasts.activity().is_empty(),
+        app.state.workbench.toasts.queued().is_empty(),
         "a refusal raises no notice"
     );
     assert_eq!(

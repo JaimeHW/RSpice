@@ -1,5 +1,5 @@
 //! The Console page's contract: what it lays out, what a reader can select
-//! and copy, what is announced, and where the notice centre lands.
+//! and copy, what is announced, and where a notice's Show in Console lands.
 
 use egui::{Key, Modifiers, Rect};
 
@@ -349,9 +349,9 @@ fn a_run_channel_shows_the_runs_own_lines() {
     );
 }
 
-/// The notice centre's offer opens the session's log on the line the notice
-/// was lifted from, selected and shown whatever hid it; a line the ring has
-/// since dropped opens the log at its end.
+/// A notice's Show in Console opens the session's log on the line the notice
+/// came from, selected and shown whatever hid it; a line the ring has since
+/// dropped opens the log at its end.
 #[test]
 fn show_in_console_selects_the_line_the_notice_came_from() {
     let mut app = RSpiceApp::test_instance();

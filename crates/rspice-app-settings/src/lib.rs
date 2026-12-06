@@ -54,6 +54,7 @@ pub mod workbench {
     pub(crate) mod browser {
         #[cfg(target_arch = "wasm32")]
         pub(crate) use rspice_app_services::workbench::browser::accessibility;
+        pub(crate) use rspice_app_services::workbench::browser::background_alerts;
     }
     // Showing a folder in the file manager, which only the desktop build does
     // for real.

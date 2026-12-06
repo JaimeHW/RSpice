@@ -49,7 +49,7 @@ pub enum Drain {
     SourceEditor,
     /// The project launcher's search field.
     LauncherSearch,
-    /// After the notification centre and before the toasts.
+    /// Just before the toasts.
     BeforeToasts,
     /// The last step of a window's chrome.
     AfterChrome,

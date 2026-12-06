@@ -86,7 +86,7 @@ impl ConsoleLaunchBehavior {
 /// An outcome it admits raises a toast and, when it ends a long run out of
 /// sight, marks the window in the taskbar or dock, or raises the browser's
 /// notification where the reader turned those on. An outcome it holds back
-/// still lands in the notification panel, unannounced. A failure of the
+/// is in the Runs tab and the status bar's run segment. A failure of the
 /// studio's own, such as a save that did not happen, is not a background
 /// task and always toasts. RSpice never raises or focuses a window from
 /// this policy.

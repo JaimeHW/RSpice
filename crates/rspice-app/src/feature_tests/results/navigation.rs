@@ -285,37 +285,6 @@ fn each_reason_a_run_cannot_name_its_test_is_stated_exactly() {
     assert!(refused.state.prompt_text().is_some());
 }
 
-/// A retained notice keeps the offer its expired toast carried, so the
-/// notification center can take the reader to the same place.
-#[test]
-fn a_retained_notice_keeps_the_offer_its_toast_carried() {
-    use rspice_app_workbench::ui::widgets::{NotificationCategory, ToastKind, Toasts};
-
-    let ctx = egui::Context::default();
-    let mut toasts = Toasts::default();
-    toasts.notify_with_action(
-        &ctx,
-        NotificationCategory::Job,
-        ToastKind::Success,
-        "Run 3 complete",
-        "2 analyses saved with this run.",
-        NotificationAction::OpenRunInResults { run_sequence: 3 },
-    );
-    toasts.info(&ctx, "unrelated");
-
-    let activity = toasts.activity();
-    assert_eq!(
-        activity[1].action(),
-        Some(NotificationAction::OpenRunInResults { run_sequence: 3 }),
-        "the offer is retained beside the record it announced"
-    );
-    assert_eq!(
-        activity[0].action(),
-        None,
-        "and a notice with nowhere to go carries no control"
-    );
-}
-
 /// The task-deck hop states which of the two absences it hit.
 ///
 /// The route to the source a run's engine was actually handed existed only on

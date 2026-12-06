@@ -157,9 +157,9 @@ pub use status_mark::{
     problem_line,
 };
 pub use switch::{SWITCH_WIDTH, paint_switch};
-pub use toast::{
-    MirroredEntry, NotificationAction, NotificationCategory, NotificationRecord, ToastKind, Toasts,
-};
+#[cfg(any(test, feature = "test-support"))]
+pub use toast::Toast;
+pub use toast::{NotificationAction, ToastKind, Toasts};
 pub use tree::{TreeRow, TreeRowResult};
 pub use value_list::{ValueList, ValueListResponse, value_rows};
 pub use view_switch::{ViewOption, view_switch};

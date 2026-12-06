@@ -150,28 +150,6 @@ impl ConsoleView {
     }
 }
 
-/// Domain projection selected in the mockup-specified notification center.
-/// The underlying activity stream is never discarded when this changes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum NotificationFilter {
-    #[default]
-    All,
-    Jobs,
-    System,
-}
-
-impl NotificationFilter {
-    pub const ALL: [Self; 3] = [Self::All, Self::Jobs, Self::System];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::All => "All",
-            Self::Jobs => "Jobs",
-            Self::System => "System",
-        }
-    }
-}
-
 /// Which instance field an inspector inline edit is editing.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum InlineEditField {

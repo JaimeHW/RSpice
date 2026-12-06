@@ -1,5 +1,4 @@
-//! What the Console keeps about a plan command, and what the notice centre
-//! does not.
+//! What the Console keeps about a plan command.
 //!
 //! A plan command's outcome has two readers with different jobs. The lifecycle
 //! status states the latest outcome, and the Console is the session's log of
@@ -12,11 +11,6 @@
 //! These tests pin the rules that make the second reader worth having: an
 //! announced outcome reaches the Console, it is logged once per event rather
 //! than once per frame, and a `PLAN` entry is a record rather than a notice.
-//!
-//! The mirror half of that last rule is asserted in `workbench::frame`'s own
-//! tests, beside the mirror it is about. The activity mirror is private to the
-//! frame loop, and widening it so this file could call it would be a worse
-//! trade than stating the claim where the code is.
 
 use crate::workbench::RSpiceApp;
 use rspice_app_simulate::workbench::surfaces::simulate::AnalysisAction;
@@ -90,7 +84,7 @@ fn a_committed_plan_command_leaves_one_plain_line_in_the_console() {
         "with no receipt number, revision or identity in it"
     );
     assert!(
-        app.state.workbench.toasts.activity().is_empty(),
+        app.state.workbench.toasts.queued().is_empty(),
         "a committed edit is not an event the reader has to be chased with"
     );
 }
@@ -129,7 +123,7 @@ fn a_refused_plan_command_is_recorded_once_and_raises_no_toast() {
         "the refusal answers the gesture on the status bar, wherever the user is"
     );
     assert!(
-        app.state.workbench.toasts.activity().is_empty(),
+        app.state.workbench.toasts.queued().is_empty(),
         "a refusal raises no toast and no notice"
     );
 }

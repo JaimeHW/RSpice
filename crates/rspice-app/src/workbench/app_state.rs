@@ -353,12 +353,9 @@ impl AppState {
     /// of the frame and before anything that shows the toasts or reads what
     /// they hold, so a notice is seen in the frame it would have been seen had
     /// it been toasted when reported; a test that asserts a toast after a
-    /// report calls it the same way. Anything drawn earlier in the frame that
-    /// counts the toasts, the bell's unread count, catches up on the next.
+    /// report calls it the same way.
     pub(crate) fn drain_notices(&mut self, ctx: &egui::Context) {
-        use rspice_app_workbench::ui::widgets::{
-            NotificationAction, NotificationCategory, ToastKind,
-        };
+        use rspice_app_workbench::ui::widgets::{NotificationAction, ToastKind};
 
         let notices = self.model.notices.take();
         if !notices.is_empty() {
@@ -371,7 +368,6 @@ impl AppState {
             };
             self.workbench.toasts.notify_with_action(
                 ctx,
-                NotificationCategory::System,
                 kind,
                 notice.title,
                 notice.detail,

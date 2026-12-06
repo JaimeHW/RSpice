@@ -232,9 +232,13 @@ fn open_failure(app: &mut RSpiceApp, file: &std::path::Path) -> String {
         "the file is damaged"
     );
     app.state.drain_notices(&egui::Context::default());
-    let activity = app.state.workbench.toasts.activity();
-    // Newest first.
-    let toast = activity.first().expect("the failed open is said");
+    let toast = app
+        .state
+        .workbench
+        .toasts
+        .queued()
+        .last()
+        .expect("the failed open is said");
     assert_eq!(toast.title(), "Project open failed");
     toast.message().to_owned()
 }

@@ -545,7 +545,7 @@ mod tests {
         let mut navigation = SurfaceNavigation::default();
         navigation.navigate(route(SurfaceId::Results), RouteTransitionSource::User);
         navigation.navigate(
-            route(SurfaceId::NotificationCenter),
+            route(SurfaceId::AccountOrganization),
             RouteTransitionSource::User,
         );
 
@@ -558,7 +558,7 @@ mod tests {
         let forward = navigation
             .go_forward_steps(1, RouteTransitionSource::User)
             .expect("manager route exists");
-        assert_eq!(forward.current, route(SurfaceId::NotificationCenter));
+        assert_eq!(forward.current, route(SurfaceId::AccountOrganization));
     }
 
     #[test]
@@ -581,7 +581,7 @@ mod tests {
             navigation.navigate(route(SurfaceId::Project), RouteTransitionSource::User);
             navigation.navigate(route(SurfaceId::Results), RouteTransitionSource::User);
             navigation.navigate(
-                route(SurfaceId::NotificationCenter),
+                route(SurfaceId::AccountOrganization),
                 RouteTransitionSource::User,
             );
             navigation.clear_browser_effects();
@@ -589,13 +589,13 @@ mod tests {
             let transition = navigation
                 .go_back_steps(2, source)
                 .expect("two back entries exist");
-            assert_eq!(transition.previous, route(SurfaceId::NotificationCenter));
+            assert_eq!(transition.previous, route(SurfaceId::AccountOrganization));
             assert_eq!(transition.current, route(SurfaceId::Project));
             assert_eq!(navigation.back_entries(), &[route(SurfaceId::Design)]);
             assert_eq!(
                 navigation.forward_entries(),
                 &[
-                    route(SurfaceId::NotificationCenter),
+                    route(SurfaceId::AccountOrganization),
                     route(SurfaceId::Results)
                 ]
             );
@@ -671,7 +671,7 @@ mod tests {
         navigation.navigate(route(SurfaceId::Project), RouteTransitionSource::User);
         navigation.navigate(route(SurfaceId::Results), RouteTransitionSource::User);
         navigation.navigate(
-            route(SurfaceId::NotificationCenter),
+            route(SurfaceId::AccountOrganization),
             RouteTransitionSource::User,
         );
 
@@ -682,17 +682,17 @@ mod tests {
         assert_eq!(
             navigation.forward_entries(),
             &[
-                route(SurfaceId::NotificationCenter),
+                route(SurfaceId::AccountOrganization),
                 route(SurfaceId::Results)
             ]
         );
         assert_eq!(navigation.take_browser_effect(), None);
 
         let forward = navigation.navigate(
-            route(SurfaceId::NotificationCenter),
+            route(SurfaceId::AccountOrganization),
             RouteTransitionSource::BrowserPop,
         );
-        assert_eq!(forward.current, route(SurfaceId::NotificationCenter));
+        assert_eq!(forward.current, route(SurfaceId::AccountOrganization));
         assert_eq!(
             navigation.back_entries(),
             &[
@@ -710,7 +710,7 @@ mod tests {
         let mut navigation = SurfaceNavigation::default();
         navigation.navigate(route(SurfaceId::Results), RouteTransitionSource::User);
         navigation.navigate(
-            route(SurfaceId::NotificationCenter),
+            route(SurfaceId::AccountOrganization),
             RouteTransitionSource::User,
         );
         let json = serde_json::to_string(&navigation).expect("navigation serializes");
@@ -761,18 +761,18 @@ mod tests {
         let mut navigation = SurfaceNavigation::default();
         navigation.navigate(route(SurfaceId::Results), RouteTransitionSource::User);
         navigation.navigate(
-            route(SurfaceId::NotificationCenter),
+            route(SurfaceId::AccountOrganization),
             RouteTransitionSource::User,
         );
 
         navigation.reset_history();
 
-        assert_eq!(navigation.current(), route(SurfaceId::NotificationCenter));
+        assert_eq!(navigation.current(), route(SurfaceId::AccountOrganization));
         assert!(navigation.back_entries().is_empty());
         assert!(navigation.forward_entries().is_empty());
         assert_eq!(
             navigation.recent_entries(),
-            [route(SurfaceId::NotificationCenter)]
+            [route(SurfaceId::AccountOrganization)]
         );
         assert_eq!(navigation.take_browser_effect(), None);
     }
