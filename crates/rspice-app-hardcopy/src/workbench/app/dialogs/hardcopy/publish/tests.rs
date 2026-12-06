@@ -1,7 +1,6 @@
 //! Tests for the publish dialog's output contract.
 //!
-//! The cases pin that the dialog never misrepresents a print target, and that
-//! the mapping stage stays transactional until publication actually commits.
+//! The cases pin that the dialog never misrepresents a print target.
 
 use super::*;
 

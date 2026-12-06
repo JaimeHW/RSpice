@@ -37,7 +37,6 @@ rspice-design = { workspace = true, features = ["symbol-artwork"] }
 rspice-project.workspace = true
 rspice-results = { workspace = true, features = ["engine-evidence"] }
 rspice-results-store.workspace = true
-rspice-hardcopy-contract.workspace = true
 rspice-model-library.workspace = true
 rspice-formats = { workspace = true, features = ["columnar", "fst", "hdf5", "native-bundle", "project-results", "result-csv", "result-digital", "result-hdf5", "result-vcd", "result-waveform", "spice-raw"] }
 rspice-simulation-contract.workspace = true
@@ -58,6 +57,7 @@ egui = { version = "0.35.0", default-features = false }
 dirs = "7.0"
 
 [dev-dependencies]
+rspice-hardcopy-contract.workspace = true
 rspice-results-ui = { workspace = true, features = ["test-support"] }
 rspice-schematic-editor = { workspace = true, features = ["test-support"] }
 rspice-ui-kit = { workspace = true, features = ["test-support"] }

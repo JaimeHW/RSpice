@@ -34,9 +34,8 @@ use rspice_hardcopy::render::{HardcopyPreviewPage, HardcopyRenderError, max_rast
 use rspice_hardcopy_contract::{
     AuthoredSheetMedia, BackgroundMode, ColorMapping, HardcopyDocumentKind, HardcopyScope, Length,
     LengthUnit, MAX_RASTER_DPI, MIN_RASTER_DPI, Orientation, OutputFormat,
-    OutsideSheetContentPolicy, PaperSize, PrintColor, PrintMappingEntry, PrintMappingTable,
-    PrintRedundancy, PrinterJobSettings, ResolvedOrientation, ScaleMode, SchematicHardcopyExtent,
-    SchematicHardcopySetup, StandardPaper, TilingMode,
+    OutsideSheetContentPolicy, PaperSize, PrinterJobSettings, ResolvedOrientation, ScaleMode,
+    SchematicHardcopyExtent, SchematicHardcopySetup, StandardPaper, TilingMode,
 };
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 use rspice_hardcopy_contract::{DuplexMode, PrinterMediaSource};
@@ -120,7 +119,6 @@ pub enum BodyAction {
     None,
     PrinterProperties,
     CustomPaper,
-    PrintMapping,
     SelectPrinter(String),
     DriverProperties,
     SelectSource {
@@ -201,11 +199,6 @@ pub fn render_hardcopy_dialog(parts: &mut HardcopyParts<'_>, ctx: &Context) {
         HardcopyDialogPage::CustomPaperMargins => {
             ("Custom paper and margins", "Use custom page", None)
         }
-        HardcopyDialogPage::PrintMapping => (
-            "Layer, trace, and marker print mapping",
-            "Save print mapping",
-            None,
-        ),
     };
     let error = parts.dialog.error.clone();
     let busy = parts.dialog.busy;
@@ -216,7 +209,6 @@ pub fn render_hardcopy_dialog(parts: &mut HardcopyParts<'_>, ctx: &Context) {
             "Check the paper, resolution and options the selected printer offers."
         }
         HardcopyDialogPage::CustomPaperMargins => "Set a paper size and margins of your own.",
-        HardcopyDialogPage::PrintMapping => "Choose how layers, traces and markers look on paper.",
     };
     let mut body_scroll_offset = parts.dialog.body_scroll_offset;
     let mut body_action = BodyAction::None;
@@ -270,10 +262,6 @@ pub fn render_hardcopy_dialog(parts: &mut HardcopyParts<'_>, ctx: &Context) {
                     custom_paper_body(ui, parts.dialog);
                     BodyAction::None
                 }
-                HardcopyDialogPage::PrintMapping => {
-                    print_mapping_body(ui, parts.dialog);
-                    BodyAction::None
-                }
             };
         });
     });
@@ -287,7 +275,6 @@ pub fn render_hardcopy_dialog(parts: &mut HardcopyParts<'_>, ctx: &Context) {
         BodyAction::CustomPaper => parts
             .dialog
             .open_subflow(HardcopyDialogPage::CustomPaperMargins),
-        BodyAction::PrintMapping => parts.dialog.open_subflow(HardcopyDialogPage::PrintMapping),
         BodyAction::SelectPrinter(device_id) => {
             let capabilities = parts
                 .dialog
@@ -799,8 +786,6 @@ fn sentence_case(text: &str) -> String {
     })
 }
 
-/// The track a two-up form row needs before it stops stacking.
-const PAIRED_TRACK_MINIMUM: f32 = 430.0;
 fn dialog_split(ui: &mut Ui, mut render_column: impl FnMut(&mut Ui, usize)) {
     let t = Tokens::get(ui.ctx());
     let stacked = ui.ctx().content_rect().width() <= 760.0;
@@ -845,43 +830,6 @@ fn dialog_split(ui: &mut Ui, mut render_column: impl FnMut(&mut Ui, usize)) {
             Stroke::new(1.0, t.color.border_strong),
         );
     }
-}
-
-fn mapping_cell<R>(ui: &mut Ui, height: f32, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
-    Frame::NONE
-        .inner_margin(Margin::symmetric(8, 0))
-        .show(ui, |ui| {
-            ui.set_min_height(height);
-            ui.with_layout(Layout::left_to_right(Align::Center), add_contents)
-                .inner
-        })
-        .inner
-}
-
-/// What the mapping page cannot show as a control: why the redundancy columns
-/// exist at all. Where a mapping is saved is not one of these — the scope
-/// control above decides it, and a note restating a live control only invites
-/// the reader to look for a second place to set it.
-fn mapping_note_grid(ui: &mut Ui) {
-    let t = Tokens::get(ui.ctx());
-    Frame::NONE
-        .stroke(Stroke::new(1.0, t.color.border_strong))
-        .outer_margin(Margin {
-            left: 0,
-            right: 0,
-            top: 10,
-            bottom: 0,
-        })
-        .inner_margin(Margin::same(10))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 4.0;
-            note_text(
-                ui,
-                "Color-safe output",
-                "Dash, marker, hatch, and label redundancy keeps traces and layers distinguishable in grayscale and common color-vision deficiencies.",
-            );
-        });
 }
 
 fn content_inputs(draft: &HardcopyDialogState) -> ContentInputs {
@@ -940,79 +888,6 @@ fn field(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
         ui.label(egui::RichText::new(label).size(tokens::FS_0));
         add(ui);
     });
-}
-
-/// One row of the settings form: two fields side by side where the track can
-/// hold them, stacked where it cannot.
-///
-/// This exists because `horizontal_wrapped` cannot do the second case
-/// cleanly. A pair that overflows its track wraps, and the wrapped row still
-/// reserves height for the tallest thing that was *going* to be in it, so the
-/// column grows an empty band under every other field. Stacking is a layout
-/// decision, so the layout makes it rather than discovering it.
-pub(super) struct FormRow<'a> {
-    ui: &'a mut Ui,
-    stacked: bool,
-    narrow: f32,
-    wide: f32,
-}
-
-impl FormRow<'_> {
-    fn cell(&mut self, width: f32, add: impl FnOnce(&mut Ui)) {
-        if self.stacked {
-            add(self.ui);
-            return;
-        }
-        self.ui
-            .allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
-                // The requested track is not binding on its own — a Ui shrinks
-                // to its content and the neighbour then slides inward.
-                ui.set_width(width);
-                add(ui);
-            });
-    }
-
-    pub(super) fn narrow(&mut self, add: impl FnOnce(&mut Ui)) {
-        self.cell(self.narrow, add);
-    }
-
-    pub(super) fn wide(&mut self, add: impl FnOnce(&mut Ui)) {
-        self.cell(self.wide, add);
-    }
-}
-
-pub(super) fn form_row(ui: &mut Ui, add: impl FnOnce(&mut FormRow<'_>)) {
-    let (narrow, wide) = form_grid_widths(ui);
-    let stacked = narrow + wide + 11.0 > ui.available_width() + 0.5;
-    if stacked {
-        add(&mut FormRow {
-            ui,
-            stacked,
-            narrow,
-            wide,
-        });
-    } else {
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 11.0;
-            add(&mut FormRow {
-                ui,
-                stacked,
-                narrow,
-                wide,
-            });
-        });
-    }
-}
-
-fn form_grid_widths(ui: &Ui) -> (f32, f32) {
-    let track = ui.available_width();
-    if track < PAIRED_TRACK_MINIMUM {
-        let width = track.max(120.0);
-        return (width, width);
-    }
-    let available = (track - 11.0).max(240.0);
-    let narrow = (available * 0.4).max(110.0);
-    (narrow, (available - narrow).max(130.0))
 }
 
 fn length_field(ui: &mut Ui, label: &str, value: &mut String, unit: LengthUnit) {
@@ -1192,15 +1067,6 @@ fn note_block(ui: &mut Ui, title: &str, detail: &str) {
             ui.strong(title);
             ui.label(detail);
         });
-}
-
-fn note_text(ui: &mut Ui, title: &str, detail: &str) {
-    ui.strong(title);
-    ui.label(
-        egui::RichText::new(detail)
-            .size(tokens::FS_0)
-            .color(ui.visuals().weak_text_color()),
-    );
 }
 
 fn workflow_status(ui: &mut Ui, valid: bool, title: &str, detail: &str) {

@@ -108,11 +108,6 @@ pub struct ProjectWorkspace {
     /// platform actually accepted.
     #[serde(default)]
     pub hardcopy_receipts: rspice_hardcopy_contract::HardcopyReceiptLedger,
-    /// Reusable print-mapping sets owned by this project. Personal portable
-    /// presets are persisted by `UserPreferences`; document mappings remain
-    /// embedded in `hardcopy_setups` for reproducible publication.
-    #[serde(default)]
-    pub project_print_mappings: rspice_hardcopy_contract::PrintMappingPresetCatalog,
     /// Ordered, exact source aggregates used by all-sheets/all-panes and
     /// named print-set publication. Every member pins its document revision
     /// and content digest; stale members fail closed when resolved.
@@ -185,9 +180,6 @@ pub struct ProjectWorkspace {
     /// Runtime dirty projection for the durable hardcopy outcome ledger.
     #[serde(default, skip)]
     pub hardcopy_receipts_dirty: bool,
-    /// Runtime dirty projection for reusable project-owned print mappings.
-    #[serde(default, skip)]
-    pub project_print_mappings_dirty: bool,
     /// Runtime dirty projection for project-owned hardcopy source sets.
     #[serde(default, skip)]
     hardcopy_source_sets_dirty: bool,
@@ -217,9 +209,6 @@ impl Default for ProjectWorkspace {
             physical_layout_documents: Stamped::default(),
             hardcopy_setups: rspice_hardcopy_contract::HardcopySetupStore::default(),
             hardcopy_receipts: rspice_hardcopy_contract::HardcopyReceiptLedger::default(),
-            project_print_mappings: rspice_hardcopy_contract::PrintMappingPresetCatalog::new(
-                rspice_hardcopy_contract::PrintMappingCatalogOwner::Project,
-            ),
             hardcopy_source_sets: Vec::new(),
             visualization_documents: Vec::new(),
             added_lines: Vec::new(),
@@ -235,7 +224,6 @@ impl Default for ProjectWorkspace {
             visualization_documents_unstamped: HashSet::new(),
             hardcopy_setups_dirty: false,
             hardcopy_receipts_dirty: false,
-            project_print_mappings_dirty: false,
             hardcopy_source_sets_dirty: false,
         }
     }

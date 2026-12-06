@@ -700,7 +700,7 @@ fn printer_capability_selection_is_validated_and_plan_authenticated() {
 }
 
 #[test]
-fn per_object_print_mapping_covers_mockup_style_and_save_scope() {
+fn per_object_print_mapping_covers_mockup_style() {
     let trace = PrintMappingEntry::try_new(
         PrintObjectIdentity::try_new(
             PrintObjectKind::Trace,
@@ -732,16 +732,8 @@ fn per_object_print_mapping_covers_mockup_style_and_save_scope() {
         true,
     )
     .unwrap();
-    let table = PrintMappingTable::try_new(
-        PrintMappingSaveScope::ProjectPrintSet("Release review".to_owned()),
-        vec![trace, layer],
-    )
-    .unwrap();
+    let table = PrintMappingTable::try_new(vec![trace, layer]).unwrap();
     assert_eq!(table.entries().len(), 2);
-    assert!(matches!(
-        table.save_scope(),
-        PrintMappingSaveScope::ProjectPrintSet(name) if name == "Release review"
-    ));
     assert!(
         table
             .entries()
@@ -771,10 +763,7 @@ fn print_mapping_rejects_duplicate_semantic_objects_and_invalid_physical_styles(
     )
     .unwrap();
     assert!(matches!(
-        PrintMappingTable::try_new(
-            PrintMappingSaveScope::PortablePersonalPreset("Lab printer".to_owned()),
-            vec![entry.clone(), entry],
-        ),
+        PrintMappingTable::try_new(vec![entry.clone(), entry],),
         Err(HardcopyError::DuplicatePrintObjectIdentity { .. })
     ));
     assert!(matches!(

@@ -18,13 +18,6 @@ pub use drawing_sheet::DrawingSheetPersonalPreferences;
 #[cfg(any(test, feature = "test-support"))]
 use crate::state::shortcuts::ShortcutProfileLibraryError;
 use crate::state::shortcuts::{ShortcutPreferences, ShortcutProfileLibrary};
-#[cfg(test)]
-use rspice_hardcopy_contract::PrintMappingTable;
-#[cfg(test)]
-use rspice_hardcopy_contract::mappings::PrintMappingSaveReceipt;
-use rspice_hardcopy_contract::mappings::{
-    PrintMappingCatalogOwner, PrintMappingPersistenceError, PrintMappingPresetCatalog,
-};
 
 /// Mockup-defined workspace composition applied by the workbench owner.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -813,8 +806,6 @@ pub struct UserPreferences {
     results: ResultsPreferences,
     #[serde(skip_serializing_if = "UnitsPreferences::is_empty")]
     units: UnitsPreferences,
-    #[serde(rename = "print-mapping-presets", skip_serializing_if = "is_default")]
-    personal_print_mapping_presets: PersonalPrintMappings,
     shortcuts: ShortcutProfileLibrary,
     #[serde(skip_serializing_if = "is_default")]
     component_shelf: ComponentShelfPreferences,
@@ -824,20 +815,6 @@ pub struct UserPreferences {
 
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
-}
-
-/// Reusable hardcopy mappings owned by this user: a catalog of personal
-/// ownership, empty when nothing is stored.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(transparent)]
-struct PersonalPrintMappings(PrintMappingPresetCatalog);
-
-impl Default for PersonalPrintMappings {
-    fn default() -> Self {
-        Self(PrintMappingPresetCatalog::new(
-            PrintMappingCatalogOwner::Personal,
-        ))
-    }
 }
 
 impl UserPreferences {
@@ -860,34 +837,6 @@ impl UserPreferences {
     #[must_use]
     pub fn quantity_presentation_policy(&self) -> QuantityPresentationPolicy {
         self.units.presentation_policy()
-    }
-
-    /// Reusable hardcopy mappings owned by this personal profile. Document
-    /// and project mappings are rejected by the typed catalog.
-    #[must_use]
-    pub const fn personal_print_mapping_presets(&self) -> &PrintMappingPresetCatalog {
-        &self.personal_print_mapping_presets.0
-    }
-
-    #[cfg(test)]
-    pub fn save_personal_print_mapping_preset(
-        &mut self,
-        table: PrintMappingTable,
-    ) -> Result<PrintMappingSaveReceipt, PrintMappingPersistenceError> {
-        self.personal_print_mapping_presets.0.save(table)
-    }
-
-    pub fn replace_personal_print_mapping_presets(
-        &mut self,
-        catalog: PrintMappingPresetCatalog,
-    ) -> Result<(), PrintMappingPersistenceError> {
-        if catalog.owner() != PrintMappingCatalogOwner::Personal {
-            return Err(PrintMappingPersistenceError::InvalidMapping(
-                "replacement personal print-mapping catalog has non-personal ownership".to_owned(),
-            ));
-        }
-        self.personal_print_mapping_presets = PersonalPrintMappings(catalog);
-        Ok(())
     }
 
     #[must_use]
@@ -1172,9 +1121,6 @@ impl UserPreferences {
                 .iter()
                 .any(|key| key.stable_id() == id)
         });
-        if self.personal_print_mapping_presets.0.owner() != PrintMappingCatalogOwner::Personal {
-            self.personal_print_mapping_presets = PersonalPrintMappings::default();
-        }
     }
 
     #[must_use]
@@ -1699,34 +1645,6 @@ mod tests {
         let encoded = serde_json::to_value(restored).unwrap();
         assert!(encoded.get("choices").is_none(), "{encoded}");
         assert!(encoded.get("toggles").is_none(), "{encoded}");
-    }
-
-    #[test]
-    fn personal_print_mapping_presets_route_to_user_preferences() {
-        let mut preferences = UserPreferences::default();
-        let mapping = PrintMappingTable::try_new(
-            rspice_hardcopy_contract::PrintMappingSaveScope::PortablePersonalPreset(
-                "bench-printer".to_owned(),
-            ),
-            Vec::new(),
-        )
-        .unwrap();
-        let receipt = preferences
-            .save_personal_print_mapping_preset(mapping)
-            .unwrap();
-        assert_eq!(
-            receipt.disposition(),
-            rspice_hardcopy_contract::PrintMappingSaveDisposition::Created
-        );
-
-        let encoded = serde_json::to_string(&preferences).unwrap();
-        let restored: UserPreferences = serde_json::from_str(&encoded).unwrap();
-        assert!(
-            restored
-                .personal_print_mapping_presets()
-                .get("bench-printer")
-                .is_some()
-        );
     }
 
     /// A library folder is a full path, named once, kept in the order given;

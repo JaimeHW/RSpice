@@ -98,7 +98,6 @@ struct ActiveBrowserPublication {
     ticket: super::worker::HardcopyWorkerTicket,
     plan: std::sync::Arc<HardcopyPlan>,
     source: std::sync::Arc<ResolvedHardcopyDocument>,
-    staged_mapping: StagedPrintMappingPersistence,
     destination: BrowserPublicationDestination,
 }
 
@@ -113,7 +112,6 @@ pub struct PendingBrowserPublication {
     plan: std::sync::Arc<HardcopyPlan>,
     opened_source: std::sync::Arc<ResolvedHardcopyDocument>,
     metadata: HardcopySceneMetadata,
-    staged_mapping: StagedPrintMappingPersistence,
     destination: BrowserPublicationDestination,
 }
 
@@ -142,7 +140,6 @@ thread_local! {
 pub struct ActiveNativePublication {
     ticket: super::execution::ExecutionTicket,
     plan: std::sync::Arc<HardcopyPlan>,
-    staged_mapping: StagedPrintMappingPersistence,
     destination: NativePublicationDestination,
 }
 
@@ -151,7 +148,6 @@ pub struct ActiveNativeFinalization {
     ticket: super::finalize::FinalizationTicket,
     plan: std::sync::Arc<HardcopyPlan>,
     source_digest: ContentDigest,
-    staged_mapping: StagedPrintMappingPersistence,
     destination: NativePublicationDestination,
 }
 
@@ -166,7 +162,6 @@ pub struct PendingNativePublication {
     pub plan: std::sync::Arc<HardcopyPlan>,
     pub opened_source: std::sync::Arc<ResolvedHardcopyDocument>,
     pub metadata: HardcopySceneMetadata,
-    pub staged_mapping: StagedPrintMappingPersistence,
     pub operation: super::execution::ExecutionOperation,
     pub destination: NativePublicationDestination,
 }
@@ -1135,67 +1130,6 @@ enum PublicationCompletion {
     Pending,
 }
 
-pub enum StagedPrintMappingPersistence {
-    Document,
-    Project {
-        catalog: rspice_hardcopy_contract::PrintMappingPresetCatalog,
-        changed: bool,
-    },
-    Personal(rspice_hardcopy_contract::PrintMappingPresetCatalog),
-}
-
-pub fn stage_print_mapping_persistence(
-    parts: &HardcopyParts<'_>,
-    mapping: &rspice_hardcopy_contract::PrintMappingTable,
-) -> Result<StagedPrintMappingPersistence, String> {
-    match mapping.save_scope() {
-        rspice_hardcopy_contract::PrintMappingSaveScope::Document => {
-            Ok(StagedPrintMappingPersistence::Document)
-        }
-        rspice_hardcopy_contract::PrintMappingSaveScope::ProjectPrintSet(_) => {
-            let mut catalog = parts.model.workspace.content.project_print_mappings.clone();
-            let receipt = catalog
-                .save(mapping.clone())
-                .map_err(|error| error.to_string())?;
-            Ok(StagedPrintMappingPersistence::Project {
-                catalog,
-                changed: receipt.disposition()
-                    != rspice_hardcopy_contract::PrintMappingSaveDisposition::Unchanged,
-            })
-        }
-        rspice_hardcopy_contract::PrintMappingSaveScope::PortablePersonalPreset(_) => {
-            let mut catalog = parts
-                .model
-                .preferences
-                .personal_print_mapping_presets()
-                .clone();
-            catalog
-                .save(mapping.clone())
-                .map_err(|error| error.to_string())?;
-            Ok(StagedPrintMappingPersistence::Personal(catalog))
-        }
-    }
-}
-
-pub fn commit_print_mapping_persistence(
-    parts: &mut HardcopyParts<'_>,
-    staged: StagedPrintMappingPersistence,
-) -> Result<(), String> {
-    match staged {
-        StagedPrintMappingPersistence::Document => Ok(()),
-        StagedPrintMappingPersistence::Project { catalog, changed } => {
-            parts.model.workspace.content.project_print_mappings = catalog;
-            parts.model.workspace.content.project_print_mappings_dirty |= changed;
-            Ok(())
-        }
-        StagedPrintMappingPersistence::Personal(catalog) => parts
-            .model
-            .preferences
-            .replace_personal_print_mapping_presets(catalog)
-            .map_err(|error| error.to_string()),
-    }
-}
-
 pub fn current_plan(
     parts: &HardcopyParts<'_>,
     source: &ResolvedHardcopyDocument,
@@ -1325,7 +1259,6 @@ fn finish_publication_authentication(
         plan,
         std::sync::Arc::new(resolved),
         pending.metadata,
-        pending.staged_mapping,
         pending.destination,
     )
 }
@@ -1350,7 +1283,6 @@ fn finish_publication_authentication(
         plan,
         std::sync::Arc::new(resolved),
         pending.metadata,
-        pending.staged_mapping,
         pending.operation,
         pending.destination,
     )
@@ -1386,7 +1318,6 @@ fn publish_print(
         .ok_or_else(|| "The dialog has no source document.".to_owned())?;
     let plan = current_plan(parts, &source)?;
     let metadata = current_metadata(parts)?;
-    let staged_mapping = stage_print_mapping_persistence(parts, plan.setup().print_mapping())?;
     #[cfg(target_arch = "wasm32")]
     {
         let reservation = reservation.ok_or_else(|| {
@@ -1398,7 +1329,6 @@ fn publish_print(
                 plan,
                 opened_source: source,
                 metadata,
-                staged_mapping,
                 destination: BrowserPublicationDestination::Print { reservation },
             },
         )?;
@@ -1413,7 +1343,6 @@ fn publish_print(
                     plan,
                     opened_source: source,
                     metadata,
-                    staged_mapping,
                     operation: super::execution::ExecutionOperation::Publication,
                     destination: NativePublicationDestination::DesktopPrintHandoff,
                 },
@@ -1446,7 +1375,6 @@ fn publish_print(
                 plan,
                 opened_source: source,
                 metadata,
-                staged_mapping,
                 operation: super::execution::ExecutionOperation::NativePrinter { dpi },
                 destination: NativePublicationDestination::Print {
                     printer_id: capabilities.device_id().to_owned(),
@@ -1542,8 +1470,6 @@ fn publish_export(parts: &mut HardcopyParts<'_>) -> Result<PublicationCompletion
     // The picker may have yielded. The exact current source is authenticated
     // twice off-thread before rendering; the original preview plan remains
     // the immutable authority for that continuation.
-    let staged_mapping =
-        stage_print_mapping_persistence(parts, draft_plan.setup().print_mapping())?;
     #[cfg(target_arch = "wasm32")]
     {
         let metadata = current_metadata(parts)?;
@@ -1553,7 +1479,6 @@ fn publish_export(parts: &mut HardcopyParts<'_>) -> Result<PublicationCompletion
                 plan: draft_plan,
                 opened_source: initial_source,
                 metadata,
-                staged_mapping,
                 destination: BrowserPublicationDestination::Export {
                     path,
                     destination,
@@ -1573,7 +1498,6 @@ fn publish_export(parts: &mut HardcopyParts<'_>) -> Result<PublicationCompletion
                 plan: draft_plan,
                 opened_source: initial_source,
                 metadata,
-                staged_mapping,
                 operation: super::execution::ExecutionOperation::Publication,
                 destination: NativePublicationDestination::Export {
                     path,
@@ -1659,26 +1583,20 @@ fn poll_native_finalization(parts: &mut HardcopyParts<'_>) -> bool {
                     faces_used,
                 },
             ) => (|| {
-                let (message, commit_mapping) = match &outcome {
+                let message = match &outcome {
                     HardcopyOutcome::SpoolAccepted { pages_accepted, .. }
                         if *pages_accepted as usize == accepted =>
                     {
-                        (
-                            format!(
-                                "The Windows spooler accepted {accepted} page{} for {display_name}.",
-                                if accepted == 1 { "" } else { "s" }
-                            ),
-                            true,
+                        format!(
+                            "The Windows spooler accepted {accepted} page{} for {display_name}.",
+                            if accepted == 1 { "" } else { "s" }
                         )
                     }
                     HardcopyOutcome::Cancelled {
                         pages_completed, ..
-                    } if *pages_completed as usize == accepted => (
-                        format!(
-                            "Printing to {display_name} was cancelled after {accepted} completed page{}.",
-                            if accepted == 1 { "" } else { "s" }
-                        ),
-                        false,
+                    } if *pages_completed as usize == accepted => format!(
+                        "Printing to {display_name} was cancelled after {accepted} completed page{}.",
+                        if accepted == 1 { "" } else { "s" }
                     ),
                     _ => {
                         return Err(
@@ -1690,9 +1608,6 @@ fn poll_native_finalization(parts: &mut HardcopyParts<'_>) -> bool {
                 let receipt = HardcopyReceipt::record(&plan, outcome, faces_used)
                     .map_err(|error| error.to_string())?;
                 retain_hardcopy_receipt(parts, receipt)?;
-                if commit_mapping {
-                    commit_print_mapping_persistence(parts, publication.staged_mapping)?;
-                }
                 Ok(message)
             })(),
             (
@@ -1719,7 +1634,6 @@ fn poll_native_finalization(parts: &mut HardcopyParts<'_>) -> bool {
                 let receipt = HardcopyReceipt::record(&plan, outcome, faces_used)
                     .map_err(|error| error.to_string())?;
                 retain_hardcopy_receipt(parts, receipt)?;
-                commit_print_mapping_persistence(parts, publication.staged_mapping)?;
                 Ok(format!(
                     "Opened a print-ready document containing {accepted} page{} in the system browser. Use the browser's Print command to continue.",
                     if accepted == 1 { "" } else { "s" }
@@ -1743,7 +1657,6 @@ fn poll_native_finalization(parts: &mut HardcopyParts<'_>) -> bool {
                 )
                 .map_err(|error| error.to_string())?;
                 retain_hardcopy_receipt(parts, receipt)?;
-                commit_print_mapping_persistence(parts, publication.staged_mapping)?;
                 let (label, detail) = exported_words(format, page_count, multi_part);
                 Ok(export_completion_message(
                     &label,

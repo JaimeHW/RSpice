@@ -37,10 +37,9 @@ use rspice_hardcopy_contract::sources::{
 use rspice_hardcopy_contract::{
     ActiveHardcopySource, DecorationSetup, DuplexMode, FontPolicy, HardcopyContentSection,
     HardcopyDocumentKind, HardcopyScope, HardcopySetup, Orientation, OutsideSheetContentPolicy,
-    PageMargins, PaperSize, PhysicalPageSetup, PrintMappingEntry, PrintMappingSaveScope,
-    PrintMappingTable, PrintObjectIdentity, PrinterJobSettings, PrinterMediaSource, RenderSetup,
-    ScaleMode, SchematicHardcopyExtent, SchematicHardcopySetup, StandardPaper, TilingMode,
-    TilingSetup,
+    PageMargins, PaperSize, PhysicalPageSetup, PrintMappingEntry, PrintMappingTable,
+    PrintObjectIdentity, PrinterJobSettings, PrinterMediaSource, RenderSetup, ScaleMode,
+    SchematicHardcopyExtent, SchematicHardcopySetup, StandardPaper, TilingMode, TilingSetup,
 };
 
 fn digest(byte: u8) -> ContentDigest {
@@ -150,26 +149,23 @@ fn setup(format: OutputFormat, tiled: bool) -> HardcopySetup {
         )
         .unwrap(),
         DecorationSetup::new(true, true, true),
-        PrintMappingTable::try_new(
-            PrintMappingSaveScope::Document,
-            vec![
-                PrintMappingEntry::try_new(
-                    PrintObjectIdentity::try_new(
-                        PrintObjectKind::Trace,
-                        "trace:test",
-                        "V(out)",
-                        "blue solid",
-                    )
-                    .unwrap(),
-                    PrintColor::Black,
-                    PrintRedundancy::SolidLine {
-                        width: Length::from_micrometres(300),
-                    },
-                    true,
+        PrintMappingTable::try_new(vec![
+            PrintMappingEntry::try_new(
+                PrintObjectIdentity::try_new(
+                    PrintObjectKind::Trace,
+                    "trace:test",
+                    "V(out)",
+                    "blue solid",
                 )
                 .unwrap(),
-            ],
-        )
+                PrintColor::Black,
+                PrintRedundancy::SolidLine {
+                    width: Length::from_micrometres(300),
+                },
+                true,
+            )
+            .unwrap(),
+        ])
         .unwrap(),
     )
     .unwrap()
@@ -825,49 +821,46 @@ fn aggregate_mapping_namespaces_colliding_child_object_identities() {
     let second_id = second_identity.mapping_stable_id("trace:shared");
     assert_ne!(first_id, second_id);
 
-    let mapping = PrintMappingTable::try_new(
-        PrintMappingSaveScope::Document,
-        vec![
-            PrintMappingEntry::try_new(
-                PrintObjectIdentity::try_new(
-                    PrintObjectKind::Trace,
-                    first_id,
-                    "Child 1 shared trace",
-                    "red",
-                )
-                .unwrap(),
-                PrintColor::Rgb {
-                    red: 220,
-                    green: 20,
-                    blue: 20,
-                },
-                PrintRedundancy::SolidLine {
-                    width: Length::from_micrometres(300),
-                },
-                true,
+    let mapping = PrintMappingTable::try_new(vec![
+        PrintMappingEntry::try_new(
+            PrintObjectIdentity::try_new(
+                PrintObjectKind::Trace,
+                first_id,
+                "Child 1 shared trace",
+                "red",
             )
             .unwrap(),
-            PrintMappingEntry::try_new(
-                PrintObjectIdentity::try_new(
-                    PrintObjectKind::Trace,
-                    second_id,
-                    "Child 2 shared trace",
-                    "blue",
-                )
-                .unwrap(),
-                PrintColor::Rgb {
-                    red: 20,
-                    green: 20,
-                    blue: 220,
-                },
-                PrintRedundancy::SolidLine {
-                    width: Length::from_micrometres(300),
-                },
-                true,
+            PrintColor::Rgb {
+                red: 220,
+                green: 20,
+                blue: 20,
+            },
+            PrintRedundancy::SolidLine {
+                width: Length::from_micrometres(300),
+            },
+            true,
+        )
+        .unwrap(),
+        PrintMappingEntry::try_new(
+            PrintObjectIdentity::try_new(
+                PrintObjectKind::Trace,
+                second_id,
+                "Child 2 shared trace",
+                "blue",
             )
             .unwrap(),
-        ],
-    )
+            PrintColor::Rgb {
+                red: 20,
+                green: 20,
+                blue: 220,
+            },
+            PrintRedundancy::SolidLine {
+                width: Length::from_micrometres(300),
+            },
+            true,
+        )
+        .unwrap(),
+    ])
     .unwrap();
     let fallback = StrokeStyle::default();
     let mut first =

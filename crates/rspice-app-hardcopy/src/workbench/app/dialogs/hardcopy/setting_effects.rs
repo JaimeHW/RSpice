@@ -28,10 +28,7 @@ use rspice_hardcopy::render::{
     HardcopyPublicationTimestamp, HardcopyRenderer, HardcopySceneMetadata,
 };
 use rspice_hardcopy_contract::sources::HardcopySourceIdentity;
-use rspice_hardcopy_contract::{
-    HardcopyDocumentId, HardcopyPlanId, HardcopyScope, PrintColor, PrintMappingEntry,
-    PrintRedundancy,
-};
+use rspice_hardcopy_contract::{HardcopyDocumentId, HardcopyPlanId, HardcopyScope};
 
 /// Fixed so two publications differ only where a setting made them differ; a
 /// fresh plan identity per compile would make every comparison pass.
@@ -357,33 +354,6 @@ const INK_SETTINGS: &[Setting] = &[
         edit: |draft| draft.include_provenance = !draft.include_provenance,
     },
     Setting {
-        name: "print_mapping",
-        context: unchanged,
-        edit: |draft| {
-            let entries = draft
-                .print_mapping
-                .entries()
-                .iter()
-                .map(|entry| {
-                    PrintMappingEntry::try_new(
-                        entry.object().clone(),
-                        PrintColor::GrayPercent(50),
-                        PrintRedundancy::DashedLine {
-                            width: Length::from_micrometres(400),
-                            dash: Length::from_micrometres(1_200),
-                            gap: Length::from_micrometres(600),
-                        },
-                        entry.include_in_legend(),
-                    )
-                    .unwrap()
-                })
-                .collect();
-            draft.print_mapping =
-                PrintMappingTable::try_new(draft.print_mapping.save_scope().clone(), entries)
-                    .unwrap();
-        },
-    },
-    Setting {
         name: "soft_proof",
         context: unchanged,
         edit: |draft| draft.soft_proof = !draft.soft_proof,
@@ -707,89 +677,6 @@ fn the_selected_printer_reaches_the_sealed_render_target() {
     assert!(
         draft.build_setup().is_err(),
         "a print job compiles without an authenticated printer identity"
-    );
-}
-
-#[test]
-fn the_mapping_save_scope_and_name_reach_the_saved_mapping() {
-    let mut draft = draft();
-    draft.open_subflow(HardcopyDialogPage::PrintMapping);
-    assert_eq!(
-        draft.mapping_scope_draft,
-        PrintMappingSaveScope::Document,
-        "a resolved document opens on its own embedded mapping"
-    );
-
-    draft.mapping_scope_draft = PrintMappingSaveScope::ProjectPrintSet(String::new());
-    draft.mapping_name_draft = "Fabrication review".to_owned();
-    draft.accept_subflow().expect("named project set saves");
-
-    assert_eq!(
-        draft.print_mapping.save_scope(),
-        &PrintMappingSaveScope::ProjectPrintSet("Fabrication review".to_owned())
-    );
-    assert_eq!(
-        draft
-            .build_setup()
-            .expect("setup compiles")
-            .print_mapping()
-            .save_scope(),
-        &PrintMappingSaveScope::ProjectPrintSet("Fabrication review".to_owned()),
-        "the chosen save scope never reached the committed setup"
-    );
-
-    draft.open_subflow(HardcopyDialogPage::PrintMapping);
-    draft.mapping_scope_draft = PrintMappingSaveScope::PortablePersonalPreset(String::new());
-    draft.accept_subflow().expect("personal preset saves");
-    assert_eq!(
-        draft.print_mapping.save_scope(),
-        &PrintMappingSaveScope::PortablePersonalPreset("Fabrication review".to_owned()),
-        "the scope selector and the name field are not read together"
-    );
-}
-
-#[test]
-fn a_name_the_catalog_would_refuse_is_refused_at_the_field() {
-    let mut draft = draft();
-    draft.open_subflow(HardcopyDialogPage::PrintMapping);
-    draft.mapping_scope_draft = PrintMappingSaveScope::ProjectPrintSet(String::new());
-
-    for name in ["", "  ", " padded", "trailing ", "line\nbreak"] {
-        draft.mapping_name_draft = name.to_owned();
-        let refusal = draft
-            .mapping_scope_refusal()
-            .unwrap_or_else(|| panic!("{name:?} was accepted by the field"));
-        assert!(
-            refusal.contains("project print set mapping name"),
-            "the refusal does not name the field: {refusal}"
-        );
-        assert!(
-            draft.accept_subflow().is_err(),
-            "{name:?} was refused at the field but accepted on save"
-        );
-    }
-
-    draft.mapping_name_draft = "Fabrication review".to_owned();
-    assert!(draft.mapping_scope_refusal().is_none());
-    assert!(draft.accept_subflow().is_ok());
-}
-
-#[test]
-fn the_document_scope_needs_no_name_and_never_reports_one_as_missing() {
-    let mut draft = draft();
-    draft.open_subflow(HardcopyDialogPage::PrintMapping);
-    draft.mapping_scope_draft = PrintMappingSaveScope::Document;
-    draft.mapping_name_draft = String::new();
-
-    assert!(draft.mapping_scope_refusal().is_none());
-    assert_eq!(
-        draft.edited_mapping_scope(),
-        PrintMappingSaveScope::Document
-    );
-    draft.accept_subflow().expect("document scope saves");
-    assert_eq!(
-        draft.print_mapping.save_scope(),
-        &PrintMappingSaveScope::Document
     );
 }
 

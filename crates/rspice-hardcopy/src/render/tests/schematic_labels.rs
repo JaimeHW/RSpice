@@ -526,7 +526,7 @@ impl Compiled {
 
 pub(super) fn compile(semantic: &SemanticSchematic) -> Compiled {
     let bounds = schematic_bounds(semantic).unwrap();
-    let mapping = PrintMappingTable::try_new(PrintMappingSaveScope::Document, Vec::new()).unwrap();
+    let mapping = PrintMappingTable::try_new(Vec::new()).unwrap();
     let mut compiler = SemanticSceneCompiler::new(
         bounds,
         bounds.content_extent().unwrap(),

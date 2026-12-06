@@ -230,52 +230,22 @@ impl PrintMappingEntry {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "value", rename_all = "kebab-case")]
-pub enum PrintMappingSaveScope {
-    Document,
-    ProjectPrintSet(String),
-    PortablePersonalPreset(String),
-}
-
-impl PrintMappingSaveScope {
-    pub(super) fn validate(&self) -> Result<(), HardcopyError> {
-        match self {
-            Self::Document => Ok(()),
-            Self::ProjectPrintSet(name) => {
-                validate_text("project print set mapping name", name, MAX_TEXT_BYTES)
-            }
-            Self::PortablePersonalPreset(name) => {
-                validate_text("personal print mapping preset name", name, MAX_TEXT_BYTES)
-            }
-        }
-    }
-}
-
 /// Exact, ordered mapping table for layer, trace, net, marker, and annotation
 /// output. Entries remain in source display order while duplicate semantic
 /// identities are rejected.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrintMappingTable {
-    save_scope: PrintMappingSaveScope,
     entries: Vec<PrintMappingEntry>,
 }
 
 impl PrintMappingTable {
-    pub fn try_new(
-        save_scope: PrintMappingSaveScope,
-        entries: Vec<PrintMappingEntry>,
-    ) -> Result<Self, HardcopyError> {
-        let value = Self {
-            save_scope,
-            entries,
-        };
+    pub fn try_new(entries: Vec<PrintMappingEntry>) -> Result<Self, HardcopyError> {
+        let value = Self { entries };
         value.validate()?;
         Ok(value)
     }
 
     pub(super) fn validate(&self) -> Result<(), HardcopyError> {
-        self.save_scope.validate()?;
         if self.entries.len() > 4_096 {
             return Err(HardcopyError::TooManyPrintMappings(self.entries.len()));
         }
@@ -294,21 +264,7 @@ impl PrintMappingTable {
     }
 
     #[must_use]
-    pub const fn save_scope(&self) -> &PrintMappingSaveScope {
-        &self.save_scope
-    }
-
-    #[must_use]
     pub fn entries(&self) -> &[PrintMappingEntry] {
         &self.entries
-    }
-}
-
-impl Default for PrintMappingTable {
-    fn default() -> Self {
-        Self {
-            save_scope: PrintMappingSaveScope::Document,
-            entries: Vec::new(),
-        }
     }
 }

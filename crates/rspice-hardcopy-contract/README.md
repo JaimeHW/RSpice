@@ -25,9 +25,6 @@ winit, wgpu and rfd in its closure.
   `HardcopyPlan` with its `PreviewPagination`; `HardcopyOutcome` and
   `HardcopyReceipt`, which records what the platform accepted and never
   claims more. The persisted `HardcopySetupStore` and `HardcopyReceiptLedger`.
-- **`mappings`**: `PrintMappingPresetCatalog`, reusable mapping tables owned
-  by the project or by a personal profile, routed by each table's declared
-  save scope. Document-scoped mappings stay inside the document's setup.
 - **`sources`**: `HardcopySourceSet`, the persisted, digest-authenticated
   list of exact document revisions a multi-document print covers, and the
   source identity and validation helpers the document adapters share.
@@ -63,7 +60,6 @@ when it is read.
 | :--- | :--- |
 | `HardcopySetupStore` | Per-document setups keyed by `HardcopyDocumentId`, each sealed by a content digest; versioned by the private `SETUP_STORE_SCHEMA_VERSION` |
 | `HardcopyReceiptLedger` | Individually sealed outcomes, including cancellations and failures; at its private `MAX_RETAINED_HARDCOPY_RECEIPTS` bound the oldest receipt is dropped |
-| `PrintMappingPresetCatalog` | Named mapping tables with an owner and revision; versioned by the private `PRINT_MAPPING_CATALOG_SCHEMA_VERSION` and bounded by the private `MAX_PRINT_MAPPING_PRESETS` |
 | `HardcopySourceSet` | Versioned by `HARDCOPY_SOURCE_SET_SCHEMA_VERSION`; at most `MAX_HARDCOPY_SOURCE_SET_MEMBERS` members, each pinning a document revision and content digest |
 
 A plan holds at most `MAX_PREVIEW_PAGES` pages, and raster output stays

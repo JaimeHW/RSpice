@@ -1675,49 +1675,6 @@ fn hardcopy_page_setup_persists_and_uses_project_dirty_lifecycle() {
 }
 
 #[test]
-fn project_print_mapping_routes_through_project_dirty_lifecycle() {
-    let mapping = rspice_hardcopy_contract::PrintMappingTable::try_new(
-        rspice_hardcopy_contract::PrintMappingSaveScope::ProjectPrintSet(
-            "documentation".to_owned(),
-        ),
-        Vec::new(),
-    )
-    .unwrap();
-    let mut workspace = ProjectWorkspace::default();
-    let receipt = workspace
-        .content
-        .save_project_print_mapping(mapping.clone())
-        .unwrap();
-    assert_eq!(
-        receipt.disposition(),
-        rspice_hardcopy_contract::PrintMappingSaveDisposition::Created
-    );
-    assert!(workspace.content.project_print_mappings_dirty);
-    assert!(workspace.any_dirty());
-
-    let bytes = serde_json::to_vec(&workspace).unwrap();
-    let mut restored: ProjectWorkspace = serde_json::from_slice(&bytes).unwrap();
-    assert!(
-        restored
-            .content
-            .project_print_mappings
-            .get("documentation")
-            .is_some()
-    );
-    assert!(!restored.any_dirty());
-
-    let unchanged = restored
-        .content
-        .save_project_print_mapping(mapping)
-        .unwrap();
-    assert_eq!(
-        unchanged.disposition(),
-        rspice_hardcopy_contract::PrintMappingSaveDisposition::Unchanged
-    );
-    assert!(!restored.any_dirty());
-}
-
-#[test]
 fn hardcopy_source_sets_persist_validate_and_use_project_dirty_lifecycle() {
     use rspice_hardcopy_contract::sources::{HardcopySourceSet, HardcopySourceSetMember};
     use rspice_hardcopy_contract::{HardcopyDocumentId, HardcopyDocumentKind, HardcopyScope};

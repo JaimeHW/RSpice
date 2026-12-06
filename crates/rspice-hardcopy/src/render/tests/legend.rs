@@ -75,7 +75,7 @@ fn legend_plan_and_scene(
         base.tiling(),
         base.render().clone(),
         base.decorations().clone(),
-        PrintMappingTable::try_new(PrintMappingSaveScope::Document, entries).unwrap(),
+        PrintMappingTable::try_new(entries).unwrap(),
     )
     .unwrap();
     let plan = plan_from_setup(setup, extent(100_000, 100_000));

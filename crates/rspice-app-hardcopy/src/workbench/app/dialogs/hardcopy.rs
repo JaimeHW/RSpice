@@ -10,9 +10,8 @@ use rspice_hardcopy_contract::{
     ActiveHardcopySource, AuthoredSheetMedia, BackgroundMode, ColorMapping, ContentExtent,
     CustomPaper, DecorationSetup, FontPolicy, HardcopyError, HardcopyPlan, HardcopySetup, Length,
     LengthUnit, Orientation, OutputFormat, OutsideSheetContentPolicy, PageMargins, PaperSize,
-    PhysicalPageSetup, PrintMappingSaveScope, PrintMappingTable, PrinterJobSettings, RenderSetup,
-    RenderTarget, ScaleMode, SchematicHardcopyExtent, SchematicHardcopySetup, StandardPaper,
-    TilingMode, TilingSetup,
+    PhysicalPageSetup, PrintMappingTable, PrinterJobSettings, RenderSetup, RenderTarget, ScaleMode,
+    SchematicHardcopyExtent, SchematicHardcopySetup, StandardPaper, TilingMode, TilingSetup,
 };
 #[cfg(test)]
 use rspice_hardcopy_contract::{DuplexMode, PrinterMediaSource, PrinterRasterGeometry};
@@ -72,7 +71,6 @@ pub(crate) enum HardcopyDialogPage {
     Main,
     PrinterProperties,
     CustomPaperMargins,
-    PrintMapping,
 }
 
 /// The one concern the main page is editing right now.
@@ -403,11 +401,6 @@ pub(crate) enum HardcopySubflowSnapshot {
         printer_capabilities:
             Option<crate::workbench::hardcopy_adapters::print::PrinterCapabilitySnapshot>,
     },
-    PrintMapping {
-        print_mapping: PrintMappingTable,
-        mapping_scope_draft: PrintMappingSaveScope,
-        mapping_name_draft: String,
-    },
 }
 
 /// Runtime-only dialog draft. Source identity and content revision are sealed
@@ -478,8 +471,6 @@ pub struct HardcopyDialogState {
     /// The first and last page published, where not every page is.
     pub page_range: Option<(u32, u32)>,
     pub(crate) print_mapping: PrintMappingTable,
-    pub(crate) mapping_scope_draft: PrintMappingSaveScope,
-    pub(crate) mapping_name_draft: String,
     pub(crate) preview_page: u32,
     pub preview_zoom_percent: u16,
     /// The resolution the page desk shows the page at, pixel for pixel, once
@@ -634,12 +625,6 @@ impl HardcopyDialogState {
                 .page_range()
                 .map(|range| (range.first(), range.last())),
             print_mapping: setup.print_mapping().clone(),
-            mapping_scope_draft: setup.print_mapping().save_scope().clone(),
-            mapping_name_draft: match setup.print_mapping().save_scope() {
-                PrintMappingSaveScope::Document => String::new(),
-                PrintMappingSaveScope::ProjectPrintSet(name)
-                | PrintMappingSaveScope::PortablePersonalPreset(name) => name.clone(),
-            },
             preview_page: 0,
             preview_zoom_percent: 85,
             preview_dpi: None,
@@ -754,10 +739,7 @@ impl HardcopyDialogState {
     ) -> Result<(), HardcopyError> {
         let authority = document.authority().clone();
         let extent = document.content_extent();
-        let mapping = saved.map_or_else(
-            || Ok(document.default_print_mapping().clone()),
-            |setup| merge_print_mapping(document.default_print_mapping(), setup.print_mapping()),
-        )?;
+        let mapping = document.default_print_mapping().clone();
         let as_drawn = saved.is_none().then(|| sheet_as_drawn(&document)).flatten();
         self.open(workflow, authority, extent, saved.or(as_drawn.as_ref()));
         self.set_display_unit(display_unit)?;
@@ -830,11 +812,6 @@ impl HardcopyDialogState {
                 printer_job: self.printer_job.clone(),
                 printer_capabilities: self.printer_capabilities.clone(),
             },
-            HardcopyDialogPage::PrintMapping => HardcopySubflowSnapshot::PrintMapping {
-                print_mapping: self.print_mapping.clone(),
-                mapping_scope_draft: self.mapping_scope_draft.clone(),
-                mapping_name_draft: self.mapping_name_draft.clone(),
-            },
             HardcopyDialogPage::Main => {
                 self.page = HardcopyDialogPage::Main;
                 self.subflow_snapshot = None;
@@ -842,56 +819,13 @@ impl HardcopyDialogState {
             }
         });
         self.page = page;
-        if page == HardcopyDialogPage::PrintMapping {
-            self.mapping_scope_draft = self.print_mapping.save_scope().clone();
-            self.mapping_name_draft = match self.print_mapping.save_scope() {
-                PrintMappingSaveScope::Document => String::new(),
-                PrintMappingSaveScope::ProjectPrintSet(name)
-                | PrintMappingSaveScope::PortablePersonalPreset(name) => name.clone(),
-            };
-        }
         self.body_scroll_offset = 0.0;
         self.error = None;
         self.error_section = None;
     }
 
-    /// The scope the print-mapping page will commit: the selected kind
-    /// carrying the name currently typed. The name is not normalised, because
-    /// a project catalog keys its presets by exactly this text.
-    pub(crate) fn edited_mapping_scope(&self) -> PrintMappingSaveScope {
-        match &self.mapping_scope_draft {
-            PrintMappingSaveScope::Document => PrintMappingSaveScope::Document,
-            PrintMappingSaveScope::ProjectPrintSet(_) => {
-                PrintMappingSaveScope::ProjectPrintSet(self.mapping_name_draft.clone())
-            }
-            PrintMappingSaveScope::PortablePersonalPreset(_) => {
-                PrintMappingSaveScope::PortablePersonalPreset(self.mapping_name_draft.clone())
-            }
-        }
-    }
-
-    /// Why the contract would refuse that scope, if it would. The field asks
-    /// the contract rather than restating its rule, so what the name control
-    /// reports and what the save refuses can never disagree.
-    pub(crate) fn mapping_scope_refusal(&self) -> Option<String> {
-        PrintMappingTable::try_new(self.edited_mapping_scope(), Vec::new())
-            .err()
-            .map(|error| error.to_string())
-    }
-
     pub(crate) fn accept_subflow(&mut self) -> Result<(), HardcopyDialogError> {
-        let mapping = if self.page == HardcopyDialogPage::PrintMapping {
-            Some(PrintMappingTable::try_new(
-                self.edited_mapping_scope(),
-                self.print_mapping.entries().to_vec(),
-            )?)
-        } else {
-            None
-        };
-        self.build_setup_with_print_mapping(mapping.as_ref().unwrap_or(&self.print_mapping))?;
-        if let Some(mapping) = mapping {
-            self.print_mapping = mapping;
-        }
+        self.build_setup()?;
         self.page = HardcopyDialogPage::Main;
         self.subflow_snapshot = None;
         self.error = None;
@@ -941,15 +875,6 @@ impl HardcopyDialogState {
                     self.printer_job = printer_job;
                     self.printer_capabilities = printer_capabilities;
                 }
-                HardcopySubflowSnapshot::PrintMapping {
-                    print_mapping,
-                    mapping_scope_draft,
-                    mapping_name_draft,
-                } => {
-                    self.print_mapping = print_mapping;
-                    self.mapping_scope_draft = mapping_scope_draft;
-                    self.mapping_name_draft = mapping_name_draft;
-                }
             }
         }
         self.page = HardcopyDialogPage::Main;
@@ -997,30 +922,19 @@ impl HardcopyDialogState {
     }
 
     pub fn build_setup(&self) -> Result<HardcopySetup, HardcopyDialogError> {
-        self.build_setup_with_print_mapping(&self.print_mapping)
-    }
-
-    fn build_setup_with_print_mapping(
-        &self,
-        print_mapping: &PrintMappingTable,
-    ) -> Result<HardcopySetup, HardcopyDialogError> {
         self.validate_schematic_output_contract()?;
         self.validate_one_paper_per_printer_job()?;
-        self.assemble_setup(print_mapping, false)
+        self.assemble_setup(false)
     }
 
     /// The page this draft lays out, whatever it is sent to.
     fn page_layout(&self) -> Result<HardcopySetup, HardcopyDialogError> {
-        self.assemble_setup(&self.print_mapping, true)
+        self.assemble_setup(true)
     }
 
     /// The draft as a setup; with `page_only`, as one sent to a file, so the
     /// page it lays out compiles before a printer is chosen.
-    fn assemble_setup(
-        &self,
-        print_mapping: &PrintMappingTable,
-        page_only: bool,
-    ) -> Result<HardcopySetup, HardcopyDialogError> {
+    fn assemble_setup(&self, page_only: bool) -> Result<HardcopySetup, HardcopyDialogError> {
         let parse = |value: &str| Length::parse_decimal(value, self.display_unit);
         let scale = if matches!(self.scale, ScaleMode::CustomPercent { .. }) {
             let hundredths_percent = parse_percent_hundredths(&self.custom_scale_percent)?;
@@ -1094,7 +1008,7 @@ impl HardcopyDialogState {
                 self.include_sheet_zones,
                 self.include_schematic_grid,
             ),
-            print_mapping.clone(),
+            self.print_mapping.clone(),
         )?
         .with_page_range(
             self.page_range
@@ -1294,62 +1208,6 @@ fn sheet_as_drawn(document: &ResolvedHardcopyDocument) -> Option<HardcopySetup> 
         .authored_sheet_output_media()
         .ok()
         .and_then(|media| HardcopySetup::for_authored_sheets(media).ok())
-}
-
-fn merge_print_mapping(
-    current: &PrintMappingTable,
-    saved: &PrintMappingTable,
-) -> Result<PrintMappingTable, HardcopyError> {
-    let saved_by_identity = saved
-        .entries()
-        .iter()
-        .map(|entry| {
-            Ok((
-                (entry.object().kind(), entry.object().stable_id().to_owned()),
-                with_current_form_ink(entry)?,
-            ))
-        })
-        .collect::<Result<std::collections::BTreeMap<_, _>, HardcopyError>>()?;
-    let entries = current
-        .entries()
-        .iter()
-        .map(|entry| {
-            saved_by_identity
-                .get(&(entry.object().kind(), entry.object().stable_id().to_owned()))
-                .cloned()
-                .unwrap_or_else(|| entry.clone())
-        })
-        .collect();
-    PrintMappingTable::try_new(saved.save_scope().clone(), entries)
-}
-
-/// The drawing form, its frame and its title block, prints black, as ISO
-/// 128-20 and ASME Y14.2 draw every line and letter of a drawing. It printed
-/// 60 % grey by default before, so a saved entry still at that old default is
-/// the default rather than a choice, and loads as black. Any other ink the
-/// user gave the form stays.
-fn with_current_form_ink(
-    entry: &rspice_hardcopy_contract::PrintMappingEntry,
-) -> Result<rspice_hardcopy_contract::PrintMappingEntry, HardcopyError> {
-    use rspice_hardcopy_contract::{PrintColor, PrintMappingEntry, PrintObjectKind};
-    const FORM_LAYERS: [&str; 2] = [
-        "layer:drawing-sheet-frame",
-        "layer:drawing-sheet-title-block",
-    ];
-    let object = entry.object();
-    if object.kind() == PrintObjectKind::Layer
-        && FORM_LAYERS.contains(&object.stable_id())
-        && entry.print_color() == PrintColor::GrayPercent(60)
-    {
-        PrintMappingEntry::try_new(
-            object.clone(),
-            PrintColor::Black,
-            entry.redundancy(),
-            entry.include_in_legend(),
-        )
-    } else {
-        Ok(entry.clone())
-    }
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
@@ -1943,11 +1801,11 @@ mod tests {
             // decide this one.
             HardcopyError::NoPrintableContentArea,
             HardcopyError::GeometryUnderflow("header, legend, and provenance bands"),
-            // The print mapping is edited on a page of its own, not a section.
+            // No control edits the print mapping: the document derives it.
             HardcopyError::TooManyPrintMappings(4_096),
             HardcopyError::InvalidPrintGrayPercent(0),
             HardcopyError::InvalidText {
-                field: "project print set mapping name",
+                field: "print object display name",
                 maximum: 128,
             },
             // Nothing in the dialog can be set to repair a broken artifact,
@@ -2273,95 +2131,5 @@ mod tests {
         assert_eq!(unsheeted.physical_page(), default.physical_page());
         assert_eq!(unsheeted.scale(), default.scale());
         assert_eq!(unsheeted.decorations(), default.decorations());
-    }
-
-    /// The frame and title block print black now. A setup saved while they
-    /// printed 60 % grey by default loads with them black; a 40 % grey the
-    /// user chose stays. The setup goes through RON, as the session keeps it.
-    #[test]
-    fn a_saved_form_ink_at_the_old_default_loads_as_black() {
-        use crate::state::SchematicSheetFormat;
-        use crate::workbench::hardcopy_adapters::sources::resolve_blank_schematic_sheet_with_format;
-        use rspice_hardcopy_contract::sources::HardcopySourceIdentity;
-        use rspice_hardcopy_contract::{PrintColor, PrintMappingEntry};
-
-        const FRAME: &str = "layer:drawing-sheet-frame";
-        const TITLE_BLOCK: &str = "layer:drawing-sheet-title-block";
-        let sheet = || {
-            resolve_blank_schematic_sheet_with_format(
-                HardcopySourceIdentity::try_new(
-                    "saved-form-ink",
-                    HardcopyDocumentId::try_from_uuid(uuid::Uuid::from_u128(0x464f_524d)).unwrap(),
-                    ObjectRevision::INITIAL,
-                    "Saved form ink",
-                )
-                .unwrap(),
-                HardcopyScope::CurrentSheet,
-                Some(&SchematicSheetFormat::default()),
-            )
-            .unwrap()
-        };
-        let ink = |mapping: &PrintMappingTable, stable_id: &str| {
-            mapping
-                .entries()
-                .iter()
-                .find(|entry| entry.object().stable_id() == stable_id)
-                .map(PrintMappingEntry::print_color)
-                .unwrap_or_else(|| panic!("the sheet's mapping has no {stable_id} entry"))
-        };
-        let current = sheet().default_print_mapping().clone();
-        assert_eq!(ink(&current, FRAME), PrintColor::Black);
-        assert_eq!(ink(&current, TITLE_BLOCK), PrintColor::Black);
-
-        let saved_ink = |stable_id: &str| match stable_id {
-            FRAME => Some(PrintColor::GrayPercent(60)),
-            TITLE_BLOCK => Some(PrintColor::GrayPercent(40)),
-            _ => None,
-        };
-        let entries = current
-            .entries()
-            .iter()
-            .map(|entry| match saved_ink(entry.object().stable_id()) {
-                Some(color) => PrintMappingEntry::try_new(
-                    entry.object().clone(),
-                    color,
-                    entry.redundancy(),
-                    entry.include_in_legend(),
-                )
-                .unwrap(),
-                None => entry.clone(),
-            })
-            .collect();
-        let default = HardcopySetup::default();
-        let saved = HardcopySetup::try_new(
-            default.physical_page().clone(),
-            default.scale(),
-            default.tiling(),
-            default.render().clone(),
-            default.decorations().clone(),
-            PrintMappingTable::try_new(current.save_scope().clone(), entries).unwrap(),
-        )
-        .unwrap();
-        let session = ron::to_string(&saved).unwrap();
-        let loaded: HardcopySetup = ron::from_str(&session).unwrap();
-        assert_eq!(
-            ink(loaded.print_mapping(), FRAME),
-            PrintColor::GrayPercent(60)
-        );
-
-        let mut draft = HardcopyDialogState::default();
-        draft
-            .open_resolved(
-                HardcopyWorkflow::Export,
-                sheet(),
-                Some(&loaded),
-                LengthUnit::Inches,
-            )
-            .unwrap();
-        assert_eq!(ink(&draft.print_mapping, FRAME), PrintColor::Black);
-        assert_eq!(
-            ink(&draft.print_mapping, TITLE_BLOCK),
-            PrintColor::GrayPercent(40)
-        );
     }
 }

@@ -303,6 +303,6 @@ pub(super) fn default_print_mapping(
             }
         }
     }
-    PrintMappingTable::try_new(PrintMappingSaveScope::Document, entries)
+    PrintMappingTable::try_new(entries)
         .map_err(|error| HardcopySourceError::HardcopyContract(error.to_string()))
 }

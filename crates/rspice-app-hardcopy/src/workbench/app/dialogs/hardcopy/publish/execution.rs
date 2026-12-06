@@ -11,7 +11,6 @@ pub(super) fn start_browser_publication(
     plan: std::sync::Arc<HardcopyPlan>,
     source: std::sync::Arc<ResolvedHardcopyDocument>,
     metadata: HardcopySceneMetadata,
-    staged_mapping: StagedPrintMappingPersistence,
     destination: BrowserPublicationDestination,
 ) -> Result<(), String> {
     if PUBLICATION.with(|active| active.borrow().is_some()) || super::super::worker::is_active() {
@@ -38,7 +37,6 @@ pub(super) fn start_browser_publication(
             ticket,
             plan,
             source,
-            staged_mapping,
             destination,
         });
     });
@@ -112,7 +110,6 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
                     HardcopyReceipt::record(&plan, outcome, rendered.faces_used().to_vec())
                         .map_err(|error| error.to_string())?;
                 retain_hardcopy_receipt(parts, receipt)?;
-                commit_print_mapping_persistence(parts, publication.staged_mapping)?;
                 let pages = rendered.page_count();
                 Ok(format!(
                     "Browser print handoff accepted for {pages} page{}; confirm the browser print dialog.",
@@ -149,7 +146,6 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
                         )
                         .map_err(|error| error.to_string())?;
                         retain_hardcopy_receipt(parts, receipt)?;
-                        commit_print_mapping_persistence(parts, publication.staged_mapping)?;
                         let (label, detail) =
                             exported_words(plan.setup().render().format(), page_count, true);
                         Ok(export_completion_message(
@@ -181,7 +177,6 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
                             )
                             .map_err(|error| error.to_string())?;
                             retain_hardcopy_receipt(parts, receipt)?;
-                            commit_print_mapping_persistence(parts, publication.staged_mapping)?;
                             let (label, detail) =
                                 exported_words(rendered.format(), rendered.page_count(), false);
                             Ok(export_completion_message(
@@ -229,7 +224,6 @@ pub(super) fn start_native_publication(
     plan: std::sync::Arc<HardcopyPlan>,
     source: std::sync::Arc<ResolvedHardcopyDocument>,
     metadata: HardcopySceneMetadata,
-    staged_mapping: StagedPrintMappingPersistence,
     operation: super::super::execution::ExecutionOperation,
     destination: NativePublicationDestination,
 ) -> Result<(), String> {
@@ -252,7 +246,6 @@ pub(super) fn start_native_publication(
         *active.borrow_mut() = Some(ActiveNativePublication {
             ticket,
             plan,
-            staged_mapping,
             destination,
         });
     });
@@ -397,7 +390,6 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
                     ticket,
                     plan,
                     source_digest: publication.ticket.source_digest,
-                    staged_mapping: publication.staged_mapping,
                     destination,
                 });
             });

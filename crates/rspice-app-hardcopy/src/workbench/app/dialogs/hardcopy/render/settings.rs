@@ -104,7 +104,7 @@ fn settings_rows(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState) -> BodyAc
     content_rows(rows, draft, &mut action);
 
     rows.group("Output");
-    color_row(rows, draft, &mut action);
+    color_row(rows, draft);
     background_row(rows, draft);
     action
 }
@@ -1294,15 +1294,13 @@ fn sheet_extent_combo(
 
 // ---- Output ------------------------------------------------------------------
 
-fn color_row(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState, action: &mut BodyAction) {
+fn color_row(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState) {
     draft.fit_colors_to_printer();
     let color_supported = !draft.prints_black_only();
-    let mapping = rows.row("Color", |ui, width| {
-        let button = Button::new("Mapping…");
-        let button_width = button.measured_width(ui);
+    rows.row("Color", |ui, width| {
         crate::ui::widgets::Combo::from_id_salt("hardcopy-color")
             .selected_text(color_mapping_short_label(draft.color_mapping))
-            .width((width - button_width - LABEL_GAP).max(120.0))
+            .width(width)
             .truncate()
             .show_ui(ui, |ui| {
                 for (value, label, needs_color) in [
@@ -1331,14 +1329,7 @@ fn color_row(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState, action: &mut 
                     }
                 }
             });
-        button
-            .show(ui)
-            .on_hover_text("How each layer, trace and marker is told apart on paper")
-            .clicked()
     });
-    if mapping {
-        *action = BodyAction::PrintMapping;
-    }
 }
 
 fn background_row(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState) {

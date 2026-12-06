@@ -213,24 +213,6 @@ impl ProjectWorkspace {
         Ok(())
     }
 
-    /// Persist a reusable project print-set mapping through the same project
-    /// dirty lifecycle as document page setups.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn save_project_print_mapping(
-        &mut self,
-        table: rspice_hardcopy_contract::PrintMappingTable,
-    ) -> Result<
-        rspice_hardcopy_contract::PrintMappingSaveReceipt,
-        rspice_hardcopy_contract::PrintMappingPersistenceError,
-    > {
-        let outcome = self.project_print_mappings.save(table)?;
-        if outcome.disposition() != rspice_hardcopy_contract::PrintMappingSaveDisposition::Unchanged
-        {
-            self.project_print_mappings_dirty = true;
-        }
-        Ok(outcome)
-    }
-
     #[must_use]
     pub fn hardcopy_source_sets(&self) -> &[rspice_hardcopy_contract::sources::HardcopySourceSet] {
         &self.hardcopy_source_sets
@@ -597,7 +579,6 @@ impl ProjectWorkspace {
         self.visualization_documents_modified.clear();
         self.hardcopy_setups_dirty = false;
         self.hardcopy_receipts_dirty = false;
-        self.project_print_mappings_dirty = false;
         self.hardcopy_source_sets_dirty = false;
     }
 
@@ -612,7 +593,6 @@ impl ProjectWorkspace {
             || (cfg!(target_arch = "wasm32") && self.visualization_documents_dirty)
             || self.hardcopy_setups_dirty
             || self.hardcopy_receipts_dirty
-            || self.project_print_mappings_dirty
             || self.hardcopy_source_sets_dirty
     }
     /// Work out how binding newly authored schematic objects to the

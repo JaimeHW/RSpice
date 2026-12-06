@@ -256,70 +256,6 @@ fn app_state_clone_drops_runtime_hardcopy_authority_and_payloads() {
     assert!(hardcopy.error.is_none());
 }
 
-#[test]
-fn project_print_mapping_stage_is_transactional_until_publication_commit() {
-    use rspice_hardcopy_contract::{PrintMappingSaveScope, PrintMappingTable};
-
-    let mut app = RSpiceApp::test_instance();
-    let before = app
-        .state
-        .model
-        .workspace
-        .content
-        .project_print_mappings
-        .clone();
-    let mapping = PrintMappingTable::try_new(
-        PrintMappingSaveScope::ProjectPrintSet("release-proof".to_owned()),
-        Vec::new(),
-    )
-    .unwrap();
-
-    let staged = stage_print_mapping_persistence(&hardcopy_parts(&mut app), &mapping).unwrap();
-    assert_eq!(
-        app.state.model.workspace.content.project_print_mappings,
-        before
-    );
-    assert!(
-        !app.state
-            .model
-            .workspace
-            .content
-            .project_print_mappings_dirty
-    );
-    drop(staged);
-    assert_eq!(
-        app.state.model.workspace.content.project_print_mappings,
-        before
-    );
-    assert!(
-        !app.state
-            .model
-            .workspace
-            .content
-            .project_print_mappings_dirty
-    );
-
-    let staged = stage_print_mapping_persistence(&hardcopy_parts(&mut app), &mapping).unwrap();
-    commit_print_mapping_persistence(&mut hardcopy_parts(&mut app), staged).unwrap();
-    assert_eq!(
-        app.state
-            .model
-            .workspace
-            .content
-            .project_print_mappings
-            .get("release-proof")
-            .unwrap(),
-        &mapping
-    );
-    assert!(
-        app.state
-            .model
-            .workspace
-            .content
-            .project_print_mappings_dirty
-    );
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 const DECK: &str = "* deck\nV1 out 0 1\nR1 out 0 1k\n.op\n.end\n";
 
@@ -479,9 +415,6 @@ fn an_export_started_before_a_deck_edit_lands_its_file_and_receipt() {
     let plan = current_plan(&hardcopy_parts(&mut app), &source).expect("the sealed plan publishes");
     let (_, media_type, _) =
         format_file_contract(plan.setup().render().format()).expect("an export format");
-    let staged_mapping =
-        stage_print_mapping_persistence(&hardcopy_parts(&mut app), plan.setup().print_mapping())
-            .expect("the print mapping stages");
     let metadata =
         current_metadata(&hardcopy_parts(&mut app)).expect("the identity block is validated");
     app.state.hardcopy.hardcopy.busy = true;
@@ -491,7 +424,6 @@ fn an_export_started_before_a_deck_edit_lands_its_file_and_receipt() {
             plan,
             opened_source: source,
             metadata,
-            staged_mapping,
             operation: rspice_app_hardcopy::workbench::app::dialogs::hardcopy::execution::ExecutionOperation::Publication,
             destination: NativePublicationDestination::Export {
                 path: path.clone(),

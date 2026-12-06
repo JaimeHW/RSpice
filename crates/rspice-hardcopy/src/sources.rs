@@ -59,8 +59,8 @@ use rspice_hardcopy_contract::sources::{
 };
 use rspice_hardcopy_contract::{
     ActiveHardcopySource, HardcopyDocumentId, HardcopyDocumentKind, HardcopyScope, Length,
-    PrintColor, PrintMappingEntry, PrintMappingSaveScope, PrintMappingTable, PrintObjectIdentity,
-    PrintObjectKind, PrintRedundancy,
+    PrintColor, PrintMappingEntry, PrintMappingTable, PrintObjectIdentity, PrintObjectKind,
+    PrintRedundancy,
 };
 use rspice_results::result_presentation::ResultViewer;
 use rspice_results::visualization_document::{AxisScale, PageId, PaneId, VisualizationDocument};
