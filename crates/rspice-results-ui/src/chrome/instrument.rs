@@ -1,8 +1,6 @@
 //! Waveform instrument presentation over active-pane host operations.
 
-use super::{
-    ExportRequests, ResultBarMetrics, export_menu, instrument_segment, instrument_separator,
-};
+use super::{ExportRequests, RESULT_BARS, export_menu, instrument_segment, instrument_separator};
 use egui::Ui;
 use rspice_ui_kit::{
     icons::Icon,
@@ -370,7 +368,7 @@ impl BarControl {
     /// The width the control takes in the bar, or on a band where it stands
     /// `compact` tall, its gap included.
     fn width(&self, ui: &Ui, compact: Option<f32>) -> f32 {
-        let side = compact.unwrap_or_else(|| ResultBarMetrics::of(ui).instrument_control);
+        let side = compact.unwrap_or(RESULT_BARS.instrument_control);
         let own = match &self.kind {
             ControlKind::Glyph(_) | ControlKind::Latch(_) => side,
             ControlKind::Toggle(label) | ControlKind::Action(label) => {
@@ -409,7 +407,7 @@ impl BarControl {
                 button
             }
         }
-        let side = compact.unwrap_or_else(|| ResultBarMetrics::of(ui).instrument_control);
+        let side = compact.unwrap_or(RESULT_BARS.instrument_control);
         match &self.kind {
             ControlKind::Toggle(label) => {
                 let button = sized(

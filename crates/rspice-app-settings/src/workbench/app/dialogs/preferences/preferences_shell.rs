@@ -295,8 +295,7 @@ fn touch_target(ctx: &Context) -> f32 {
         .unwrap_or(DEFAULT_TOUCH_TARGET)
 }
 
-/// Temporarily raises controls to the touch target on narrow and coarse
-/// layouts.
+/// Temporarily raises controls to the touch target in a narrow window.
 struct LargeControlTargetOverride {
     ctx: Context,
     original: Option<Tokens>,
@@ -344,10 +343,9 @@ pub fn show(
     ctx.data_mut(|data| data.insert_temp(touch_target_id(), touch_target));
     let viewport = ctx.content_rect();
     let layout = PreferencesLayout::resolve(viewport);
-    // The mockup raises interactive targets at either side of its combined
-    // `max-width: 820px, pointer: coarse` media query. This deliberately also
-    // covers a narrow desktop window controlled by a mouse.
-    let large_targets = layout.narrow || ctx.input(|input| input.has_touch_screen());
+    // A narrow window raises interactive targets, under a mouse too; a wide
+    // one keeps the desktop's sizes under a finger as under a mouse.
+    let large_targets = layout.narrow;
     let _target_override = LargeControlTargetOverride::new(ctx, large_targets);
     let t = Tokens::get(ctx);
     let c = t.color;
@@ -1462,7 +1460,7 @@ pub(super) fn segmented(
 }
 
 /// A boolean setting's control: the design system's switch, on a hit target a
-/// coarse pointer can reach.
+/// finger can reach in a narrow window.
 ///
 /// The shape is painted by [`paint_switch`] rather than here. This dialog used
 /// to carry its own copy of the track, the knob and their colours, which is a
@@ -1473,8 +1471,7 @@ pub(super) fn preference_switch(
     accessible_label: &'static str,
     value: &mut bool,
 ) -> bool {
-    let large_target = ui.ctx().content_rect().width() <= NARROW_MAX_WIDTH
-        || ui.ctx().input(|input| input.has_touch_screen());
+    let large_target = ui.ctx().content_rect().width() <= NARROW_MAX_WIDTH;
     let hit = if large_target {
         let target = touch_target(ui.ctx()).max(ui.spacing().interact_size.y);
         vec2(target, target)

@@ -402,12 +402,8 @@ fn segment_button(ui: &mut Ui, label: &str, selected: bool) -> Response {
         "Pinned" => 56.0,
         _ => 42.0,
     };
-    let height = if t.metrics.is_touch() {
-        t.metrics.touch_target()
-    } else {
-        t.metrics.grid_row_h
-    };
-    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(width, t.metrics.grid_row_h), Sense::click());
     ui.painter().rect_filled(
         rect,
         0.0,

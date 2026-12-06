@@ -99,10 +99,11 @@ const ENTER_RISE: f32 = 4.0;
 /// How often an open panel wakes to re-word its ages.
 const AGE_REFRESH: Duration = Duration::from_secs(20);
 
-/// Whether the notification surfaces raise their controls to touch size. The
-/// rule the title bar applies to the bell they hang from.
-pub fn large_targets(ctx: &egui::Context, workbench: &WorkbenchSession) -> bool {
-    ctx.content_rect().width() <= LARGE_TARGET_MAX_WIDTH || workbench.coarse_pointer
+/// Whether the notification surfaces raise their controls to touch size: in
+/// a narrow window, as the rest of its responsive layout does. A wide window
+/// keeps the density's sizes under a finger as under a mouse.
+pub fn large_targets(ctx: &egui::Context) -> bool {
+    ctx.content_rect().width() <= LARGE_TARGET_MAX_WIDTH
 }
 
 /// What the reader asked for during one pass. Collected while the records are
@@ -195,7 +196,7 @@ pub fn show(ctx: &egui::Context, app: &mut impl WorkbenchHost, chrome_bottom: f3
         return;
     }
 
-    let large = large_targets(ctx, app.workbench());
+    let large = large_targets(ctx);
     let placement = PanelPlacement::resolve(
         ctx.content_rect(),
         anchor.map(|(rect, _)| rect),

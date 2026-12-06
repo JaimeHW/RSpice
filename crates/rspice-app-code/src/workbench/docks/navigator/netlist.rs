@@ -55,7 +55,6 @@ pub(crate) struct NetlistNavigator<'a> {
         &'a mut std::collections::HashSet<crate::workbench::state::WorkspaceDocumentId>,
     pub(crate) runs: &'a mut RunsState,
     pub(crate) filter: &'a str,
-    pub(crate) coarse_pointer: bool,
     pub(crate) messages: MessageCatalog,
 }
 
@@ -195,7 +194,7 @@ pub(in crate::workbench) fn netlist(
             .collect::<Vec<_>>()
     });
     let active_line = parts.netlist.cursor_line.saturating_add(1);
-    let height = outline_row_height(ui, parts.coarse_pointer);
+    let height = outline_row_height(ui);
 
     let mut goto = None;
     let mut goto_project_location = None;
@@ -680,7 +679,7 @@ fn missing_deck_outline(
     asked: &mut NetlistNavigatorAsked,
 ) {
     let messages = parts.messages;
-    let height = outline_row_height(ui, parts.coarse_pointer);
+    let height = outline_row_height(ui);
     let path = missing.path.display().to_string();
     let not_found = messages.text(MessageId::NetlistNavigatorDeckMissing);
     ScrollArea::vertical()
@@ -724,7 +723,7 @@ fn reading_outline(
     reading: bool,
 ) {
     let messages = parts.messages;
-    let height = outline_row_height(ui, parts.coarse_pointer);
+    let height = outline_row_height(ui);
     ScrollArea::vertical()
         .id_salt("workbench.netlist.navigator")
         .auto_shrink([false, false])
@@ -805,8 +804,10 @@ fn kept_projection(
     projection
 }
 
-fn outline_row_height(ui: &Ui, coarse_pointer: bool) -> f32 {
-    if coarse_pointer || ui.ctx().content_rect().width() <= 820.0 {
+/// A row of the outline: a finger's in a narrow window, as the rest of its
+/// responsive layout is, and the desktop's otherwise, under a finger too.
+fn outline_row_height(ui: &Ui) -> f32 {
+    if ui.ctx().content_rect().width() <= 820.0 {
         NETLIST_OUTLINE_TOUCH_ROW_HEIGHT
     } else {
         NETLIST_OUTLINE_ROW_HEIGHT
@@ -1416,7 +1417,7 @@ pub(super) fn netlist_diff(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) {
         .filter(|hunk| query.matches_diff_hunk(hunk))
         .cloned()
         .collect::<Vec<_>>();
-    let height = outline_row_height(ui, parts.coarse_pointer);
+    let height = outline_row_height(ui);
     let active_line = parts.netlist.cursor_line.saturating_add(1);
     let mut goto = None;
 

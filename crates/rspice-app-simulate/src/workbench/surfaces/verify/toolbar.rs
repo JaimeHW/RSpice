@@ -628,12 +628,7 @@ impl PageToolbar<'_> {
         let response = more.show(&mut child);
         #[cfg(any(test, feature = "test-support"))]
         super::raster::probe(ui, "toolbar.more", response.rect);
-        let metrics = Tokens::get(ui.ctx()).metrics;
-        let height = if metrics.is_touch() {
-            metrics.touch_target()
-        } else {
-            OVERFLOW_ROW_H
-        };
+        let height = OVERFLOW_ROW_H;
         let mut taken = None;
         let mut checked = None;
         crate::ui::widgets::menu_popup(&response)
@@ -701,12 +696,7 @@ pub(super) fn action_menu(
     open: bool,
     actions: &[ToolbarAction<'_>],
 ) -> Option<usize> {
-    let metrics = Tokens::get(ctx).metrics;
-    let height = if metrics.is_touch() {
-        metrics.touch_target()
-    } else {
-        OVERFLOW_ROW_H
-    };
+    let height = OVERFLOW_ROW_H;
     let mut taken = None;
     crate::ui::widgets::menu_popup_at(
         id,

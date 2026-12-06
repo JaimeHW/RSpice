@@ -31,9 +31,9 @@ pub(crate) fn show(ctx: &Context, app: &mut RSpiceApp) {
     refresh_catalog_if_requested(ctx, &mut app.state.platform);
 
     let screen = ctx.content_rect();
-    let large_targets = app.state.workbench.coarse_pointer
-        || screen.width() <= LAUNCHER_TOUCH_MAX_WIDTH
-        || ctx.input(|input| input.has_touch_screen());
+    // A narrow window lays the launcher out for a finger; a wide one keeps
+    // the desktop's sizes under a finger as under a mouse.
+    let large_targets = screen.width() <= LAUNCHER_TOUCH_MAX_WIDTH;
     let _control_height = LauncherControlHeightOverride::new(ctx, large_targets);
     let LauncherPass {
         action,

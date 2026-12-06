@@ -1201,7 +1201,7 @@ fn search_and_go_to(ui: &mut Ui, reserve: f32) {
 
 fn search_fields(ui: &mut Ui) {
     // The fields stand at the bar's control height, their words on its centre.
-    let height = crate::chrome::ResultBarMetrics::of(ui).instrument_control;
+    let height = crate::chrome::RESULT_BARS.instrument_control;
     let mut search = ui
         .data(|data| data.get_temp::<String>(search_id()))
         .unwrap_or_default();

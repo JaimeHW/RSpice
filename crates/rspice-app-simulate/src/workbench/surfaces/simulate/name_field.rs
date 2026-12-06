@@ -244,11 +244,7 @@ impl NameList {
         empty: &str,
     ) -> Option<String> {
         let t = Tokens::get(ui.ctx());
-        let row_h = if t.metrics.is_touch() {
-            t.metrics.touch_target()
-        } else {
-            t.metrics.row_h
-        };
+        let row_h = t.metrics.row_h;
         let room = (ui.ctx().content_rect().bottom()
             - anchor.bottom()
             - tokens::FORM_ROW_GAP

@@ -42,13 +42,8 @@ const fn viewer_tab_icon(viewer: ResultViewer) -> WorkbenchIcon {
     }
 }
 
-/// The Results shell own bar geometry, resolved against the pointer.
-///
-/// These were fixed numbers, so the workspace kept its workstation rows on a
-/// tablet while `chip` and `IconButton` grew to the 44 px target the rest of
-/// the shell already honours — a control taller than the band holding it.
-/// Each row keeps the mockup fine-pointer height, or the touch target plus
-/// that row own chrome, whichever the pointer calls for.
+/// The Results shell's own bar geometry: [`RESULT_BARS`], the mockup's
+/// workstation rows, which a finger keeps as a mouse does.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ResultBarMetrics {
     pub viewer_tabs: f32,
@@ -63,38 +58,20 @@ const RESULT_TAB_STRIP_RULE: f32 = 1.0;
 /// Space the instrument bar keeps beyond its control: 4 px above it, 4 px
 /// below it and the bar's 1 px rule under that.
 const RESULT_CONTROL_ROW_CHROME: f32 = 9.0;
-/// The height every control of the instrument bar stands at under a fine
-/// pointer: the kit's standard button in a row shorter than the theme's
+/// The height every control of the instrument bar stands at: the kit's standard button in a row shorter than the theme's
 /// control, which is its label and the least gap the kit keeps above and
 /// below it. Its glyph tools, segments and selects take the same height, and
 /// the bar's even height above its rule leaves each a whole, equal gap.
 const RESULT_BAR_CONTROL: f32 = 22.0;
 
-impl ResultBarMetrics {
-    pub fn resolve(tokens: &Tokens) -> Self {
-        // The view tabs are a strip of page tabs, as tall as every other.
-        let viewer_tabs = rspice_ui_kit::widgets::TAB_STRIP_H;
-        let fine = Self {
-            viewer_tabs,
-            viewer_tab: viewer_tabs - RESULT_TAB_STRIP_RULE,
-            sheet_bar: RESULT_BAR_CONTROL + RESULT_CONTROL_ROW_CHROME,
-            instrument_control: RESULT_BAR_CONTROL,
-        };
-        if !tokens.metrics.is_touch() {
-            return fine;
-        }
-        let target = tokens.metrics.ctl_h;
-        Self {
-            sheet_bar: fine.sheet_bar.max(target + RESULT_CONTROL_ROW_CHROME),
-            instrument_control: fine.instrument_control.max(target),
-            ..fine
-        }
-    }
-
-    pub fn of(ui: &Ui) -> Self {
-        Self::resolve(&Tokens::get(ui.ctx()))
-    }
-}
+/// The Results shell's bars. The view tabs are a strip of page tabs, as tall
+/// as every other.
+pub const RESULT_BARS: ResultBarMetrics = ResultBarMetrics {
+    viewer_tabs: rspice_ui_kit::widgets::TAB_STRIP_H,
+    viewer_tab: rspice_ui_kit::widgets::TAB_STRIP_H - RESULT_TAB_STRIP_RULE,
+    sheet_bar: RESULT_BAR_CONTROL + RESULT_CONTROL_ROW_CHROME,
+    instrument_control: RESULT_BAR_CONTROL,
+};
 
 /// Horizontal viewer-tab list with the mockup's overflow chevrons: 20×30
 /// paddles flanking the list, present only while it genuinely overflows,
@@ -160,7 +137,7 @@ pub fn viewer_tab_scroller(ui: &mut Ui, salt: &'static str, add_tabs: impl FnOnc
 fn viewer_tab_overflow_chevron(ui: &mut Ui, direction: f32, enabled: bool) -> bool {
     let t = Tokens::get(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(20.0, ResultBarMetrics::of(ui).viewer_tab),
+        egui::vec2(20.0, RESULT_BARS.viewer_tab),
         if enabled {
             egui::Sense::click()
         } else {
@@ -219,7 +196,7 @@ fn viewer_tab_overflow_chevron(ui: &mut Ui, direction: f32, enabled: bool) -> bo
 
 pub fn viewer_picker_separator(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(1.0, ResultBarMetrics::of(ui).viewer_tab),
+        egui::vec2(1.0, RESULT_BARS.viewer_tab),
         egui::Sense::hover(),
     );
     ui.painter().vline(
@@ -235,7 +212,7 @@ pub fn instrument_control<'a>(
     active: bool,
     tooltip: &'a str,
 ) -> egui::Response {
-    let height = ResultBarMetrics::of(ui).instrument_control;
+    let height = RESULT_BARS.instrument_control;
     instrument_segment(ui, label, active, tooltip, height)
 }
 
@@ -345,9 +322,7 @@ pub fn viewer_tab(ui: &mut Ui, viewer: ResultViewer, active: bool) -> bool {
     );
     let galley = ui.fonts_mut(|f| f.layout_job(job));
 
-    let height = ResultBarMetrics::of(ui)
-        .viewer_tab
-        .min(ui.available_height());
+    let height = RESULT_BARS.viewer_tab.min(ui.available_height());
     let horizontal_padding = 20.0;
     let icon_width = 13.0;
     let icon_gap = 6.0;

@@ -103,8 +103,8 @@ const SEARCH_HEIGHT: f32 = 48.0;
 /// clear of the placeholder and the caret.
 const SEARCH_FIELD_MARGIN: Margin = Margin::symmetric(8, 4);
 const SCOPE_HEIGHT: f32 = 37.0;
-/// Around a coarse-pointer chip, which is the theme's touch target: 7 px of
-/// block padding on both sides and the 1 px rule.
+/// Around a narrow window's chip, which is a finger's target: 7 px of block
+/// padding on both sides and the 1 px rule.
 const SCOPE_TOUCH_PADDING: f32 = 15.0;
 const SCOPE_CHIP_HEIGHT: f32 = 22.0;
 const FOOTER_HEIGHT: f32 = 31.0;
@@ -119,15 +119,14 @@ pub const SUGGESTION_LIMIT: usize = 12;
 pub struct PaletteLayout {
     pub surface: Rect,
     pub narrow: bool,
-    coarse: bool,
     pub scope_height: f32,
 }
 
 impl PaletteLayout {
-    /// `touch_target` is the theme's side for a finger-sized control.
-    pub fn resolve(viewport: Rect, has_touch_screen: bool, touch_target: f32) -> Self {
+    /// A narrow window lays the palette out for a finger; a wide one keeps
+    /// the desktop's sizes under a finger as under a mouse.
+    pub fn resolve(viewport: Rect) -> Self {
         let narrow = viewport.width() <= NARROW_MAX_WIDTH;
-        let coarse = narrow || has_touch_screen;
         let surface = if narrow {
             Rect::from_min_max(
                 viewport.min + vec2(NARROW_GUTTER, NARROW_GUTTER),
@@ -150,9 +149,8 @@ impl PaletteLayout {
         Self {
             surface,
             narrow,
-            coarse,
-            scope_height: if coarse {
-                touch_target + SCOPE_TOUCH_PADDING
+            scope_height: if narrow {
+                tokens::TOUCH_TARGET + SCOPE_TOUCH_PADDING
             } else {
                 SCOPE_HEIGHT
             },
@@ -945,11 +943,7 @@ pub fn render_command_palette(app: &mut impl WorkbenchHost, ctx: &Context) {
 
     let viewport = ctx.content_rect();
     let t = Tokens::get(ctx);
-    let layout = PaletteLayout::resolve(
-        viewport,
-        ctx.input(|input| input.has_touch_screen()),
-        t.metrics.touch_target(),
-    );
+    let layout = PaletteLayout::resolve(viewport);
     let regions = layout.regions();
     let c = t.color;
     let area_id = palette_id();
@@ -1073,7 +1067,7 @@ pub fn render_command_palette(app: &mut impl WorkbenchHost, ctx: &Context) {
         let scope_changed = render_scope_row(
             &mut surface,
             regions.scope,
-            layout.coarse,
+            layout.narrow,
             &mut scope,
             focused_before,
             keys.activate,
@@ -1254,7 +1248,7 @@ fn render_search_row(surface: &mut Ui, rect: Rect, query: &mut String) -> egui::
 fn render_scope_row(
     surface: &mut Ui,
     rect: Rect,
-    coarse: bool,
+    narrow: bool,
     selected: &mut PaletteScope,
     focused_before: Option<Id>,
     activate: bool,
@@ -1275,8 +1269,8 @@ fn render_scope_row(
             node.set_label("Search scopes");
         });
 
-    let chip_height = if coarse {
-        t.metrics.touch_target()
+    let chip_height = if narrow {
+        tokens::TOUCH_TARGET
     } else {
         SCOPE_CHIP_HEIGHT
     };

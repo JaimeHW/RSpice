@@ -151,7 +151,7 @@ pub fn panel_bleed(ui: &Ui, rect: Rect) -> Rect {
 
 /// How tall one panel row is under the active density: [`PANEL_ROW_H`] when
 /// compact, the control height less the field padding a row gives up when
-/// relaxed, and the whole touch target on a coarse pointer.
+/// relaxed, and the whole touch target laid out for a finger.
 ///
 /// A surface that lays rows into a grid has to know a row's height before it
 /// paints one, to size the band the grid sits in.

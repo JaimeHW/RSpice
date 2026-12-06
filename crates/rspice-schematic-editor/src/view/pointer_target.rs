@@ -328,7 +328,7 @@ pub fn canvas_touch_mode(ctx: &egui::Context) -> bool {
         }
         *latch
     });
-    latched || rspice_ui_kit::tokens::Tokens::get(ctx).metrics.is_touch()
+    latched || rspice_ui_kit::tokens::Tokens::get(ctx).touch
 }
 
 /// The pick slop for the current input, in points.

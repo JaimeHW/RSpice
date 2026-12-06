@@ -124,9 +124,8 @@ pub struct LineHeights {
 }
 
 impl LineHeights {
-    /// A grid's: the density's grid row under a fine pointer; under a coarse
-    /// one the touch target the preferences ask for, for every line a finger
-    /// presses.
+    /// A grid's: the density's grid row; in a composition laid out for a
+    /// finger, the touch target, for every line a finger presses.
     pub fn grid(t: &Tokens) -> Self {
         let band = t.metrics.grid_row_h;
         if t.metrics.is_touch() {
@@ -147,7 +146,7 @@ impl LineHeights {
 
     /// A standard table's: a head as tall as a form's section band, so a
     /// head and a band that meet across a split read as one, over rows as
-    /// tall as a list row; under a coarse pointer both are the touch target.
+    /// tall as a list row; laid out for a finger, both are the touch target.
     pub fn standard(t: &Tokens) -> Self {
         let row = Self::list(t).row;
         Self {
@@ -162,7 +161,7 @@ impl LineHeights {
     }
 
     /// A list's: no head, and each row as tall as a list row under the live
-    /// metrics, which under a coarse pointer is the touch target.
+    /// metrics, which laid out for a finger is the touch target.
     pub fn list(t: &Tokens) -> Self {
         Self {
             head: 0.0,
@@ -2034,10 +2033,11 @@ impl<'a> DataTable<'a> {
                 editor.column = shown(editor.column).unwrap_or(editor.column);
             }
         }
-        // A finger selects several rows by a mark before each: the first
-        // column grows by the mark's room, so its words keep theirs.
-        if self.multi && state.is_some() && t.metrics.is_touch() && !self.columns.is_empty() {
-            self.lead_gutter = t.metrics.touch_target();
+        // A finger selects several rows by a mark before each, in a square
+        // as tall as its row: the first column grows by the mark's room, so
+        // its words keep theirs.
+        if self.multi && state.is_some() && t.touch && !self.columns.is_empty() {
+            self.lead_gutter = row_h;
             self.columns.to_mut()[0].width += self.lead_gutter - TABLE_EDGE_INSET;
         }
         let order = self.order.clone();

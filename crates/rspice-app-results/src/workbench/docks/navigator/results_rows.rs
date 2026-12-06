@@ -50,27 +50,15 @@ const RESULT_QUANTITY_ROW_HEIGHT_RELAXED: f32 = 24.0;
 const RESULT_BROWSER_VIRTUALIZATION_THRESHOLD: usize = 250;
 pub(super) const RESULT_BROWSER_RENDER_WINDOW_ROWS: usize = 120;
 const RESULT_BROWSER_OVERSCAN_ROWS: usize = 20;
-pub const TOUCH_TARGET_HEIGHT: f32 = crate::ui::tokens::TOUCH_TARGET;
 
-/// The height of every row the data browser lists: 22 px at compact density,
-/// 24 px at relaxed, and the theme's touch target on a coarse pointer. The
-/// interface scale zooms text and row together, so a row that holds its text
-/// at one scale holds it at all of them.
+/// The height of every row the data browser lists: 22 px at compact density
+/// and 24 px at relaxed, under a finger too. The interface scale zooms text
+/// and row together, so a row that holds its text at one scale holds it at
+/// all of them.
 pub(crate) fn result_browser_row_height(t: &Tokens) -> f32 {
-    let desktop = match t.density {
+    match t.density {
         crate::ui::tokens::Density::Compact => RESULT_QUANTITY_ROW_HEIGHT,
         crate::ui::tokens::Density::Relaxed => RESULT_QUANTITY_ROW_HEIGHT_RELAXED,
-    };
-    responsive_result_control_height(desktop, t.metrics.ctl_h)
-}
-
-/// A result control's height: its own desktop height, or in a touch
-/// composition the theme's touch target, which Accessibility may raise.
-pub fn responsive_result_control_height(desktop_height: f32, control_height: f32) -> f32 {
-    if control_height >= TOUCH_TARGET_HEIGHT {
-        control_height
-    } else {
-        desktop_height
     }
 }
 
@@ -2313,7 +2301,7 @@ fn result_browser_analysis_head(
 
 pub(super) fn expression_header(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     let t = Tokens::get(ui.ctx());
-    let header_height = responsive_result_control_height(EXPRESSION_HEADER_HEIGHT, t.metrics.ctl_h);
+    let header_height = EXPRESSION_HEADER_HEIGHT;
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), header_height),
         egui::Sense::hover(),
@@ -2326,14 +2314,9 @@ pub(super) fn expression_header(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     );
     // No caption: the tab above it says Expressions. The band is here for
     // the calculator at its trailing edge.
-    let add_size = responsive_result_control_height(EXPRESSION_HEADER_HEIGHT, t.metrics.ctl_h);
-    let add_center_x = if add_size >= TOUCH_TARGET_HEIGHT {
-        rect.right() - 10.0 - add_size * 0.5
-    } else {
-        rect.right() - 16.0
-    };
+    let add_size = EXPRESSION_HEADER_HEIGHT;
     let add_rect = egui::Rect::from_center_size(
-        egui::pos2(add_center_x, rect.center().y),
+        egui::pos2(rect.right() - 16.0, rect.center().y),
         egui::vec2(add_size, add_size),
     );
     let response = ui.interact(
@@ -2401,7 +2384,7 @@ fn result_quantity_row(
     // row's actions are simply present. Hiding them behind a state a finger
     // cannot produce would put plot membership and favouriting out of reach
     // on the tablet composition entirely.
-    let hovered = ui.rect_contains_pointer(rect) || t.metrics.is_touch();
+    let hovered = ui.rect_contains_pointer(rect) || t.touch;
     // The tick column sits two levels in, under its run and analysis.
     let visibility_rect = egui::Rect::from_min_max(
         egui::pos2((rect.left() + LEAF_INSET).min(rect.right()), rect.top()),
@@ -2669,7 +2652,7 @@ fn result_artifact_row(
         egui::vec2(ui.available_width(), row_height),
         egui::Sense::hover(),
     );
-    let hovered = ui.rect_contains_pointer(rect) || t.metrics.is_touch();
+    let hovered = ui.rect_contains_pointer(rect) || t.touch;
     let check_rect = egui::Rect::from_min_max(
         egui::pos2((rect.left() + LEAF_INSET).min(rect.right()), rect.top()),
         egui::pos2(
@@ -2779,7 +2762,7 @@ pub(super) fn signal_row(
     visible: bool,
 ) -> SignalRowResponses {
     let t = Tokens::get(ui.ctx());
-    let row_height = responsive_result_control_height(SIGNAL_ROW_HEIGHT, t.metrics.ctl_h);
+    let row_height = SIGNAL_ROW_HEIGHT;
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), row_height),
         egui::Sense::hover(),

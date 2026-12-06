@@ -232,7 +232,7 @@ pub fn panel_search_keys_beside(
             ui.memory_mut(|memory| memory.request_focus(field_id));
         }
         let response = ui.add_sized(
-            [field_width, t.pointer_metrics().ctl_h],
+            [field_width, t.metrics.ctl_h],
             egui::TextEdit::singleline(query)
                 .id(field_id)
                 .hint_text(placeholder)
@@ -266,7 +266,7 @@ pub fn panel_search_keys_beside(
         if beside_width > 0.0 {
             ui.add_space(PANEL_SEARCH_BESIDE_GAP);
             ui.allocate_ui_with_layout(
-                egui::vec2(beside_width, t.pointer_metrics().ctl_h),
+                egui::vec2(beside_width, t.metrics.ctl_h),
                 egui::Layout::left_to_right(egui::Align::Center),
                 beside,
             );
@@ -611,7 +611,7 @@ pub fn schematic_nav_row_indented_drag_response(
     // A finger drawn along a list scrolls it, so on touch the row senses
     // no drag of its own and its caller carries it sideways.
     let mut sense = egui::Sense::click();
-    if !Tokens::get(ui.ctx()).metrics.is_touch() {
+    if !Tokens::get(ui.ctx()).touch {
         sense |= egui::Sense::DRAG;
     }
     let response = nav_row_indented_styled_with_metrics(

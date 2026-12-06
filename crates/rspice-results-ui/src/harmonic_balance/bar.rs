@@ -8,7 +8,7 @@ use rspice_results::harmonic_spectrum::settings::{
 };
 use rspice_ui_kit::widgets::{Button, select_with_response};
 
-use crate::chrome::ResultBarMetrics;
+use crate::chrome::RESULT_BARS;
 use crate::chrome::bars::bar_label;
 
 /// Width of the scale and amplitude selects: their longest choice.
@@ -20,7 +20,7 @@ const OHMS_WIDTH: f32 = 64.0;
 /// set, when they changed one, for the host to keep in the sheet's view.
 pub fn domain_bar(ui: &mut Ui, held: &CoefficientSettings) -> Option<CoefficientSettings> {
     let mut settings = held.clone();
-    let control = ResultBarMetrics::of(ui).instrument_control;
+    let control = RESULT_BARS.instrument_control;
 
     bar_label(ui, "Level");
     let scales = CoefficientScale::ALL

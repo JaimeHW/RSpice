@@ -357,16 +357,10 @@ pub fn point_card(
 }
 
 /// The row and header height of a sheet's data table: 24 px at compact
-/// density and 29 px relaxed where a pointer drives the sheet, as dense as
-/// the signal lists of ViVA and Verdi, and a finger's target on the touch
-/// build.
+/// density and 29 px relaxed, under a finger too, as dense as the signal
+/// lists of ViVA and Verdi.
 pub(crate) fn table_row_height(ui: &Ui) -> f32 {
-    let metrics = Tokens::get(ui.ctx()).metrics;
-    if metrics.is_touch() {
-        metrics.touch_target()
-    } else {
-        metrics.row_h - 4.0
-    }
+    Tokens::get(ui.ctx()).metrics.row_h - 4.0
 }
 
 /// A sheet table's memory between frames (its selection, sort, sideways

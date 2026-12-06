@@ -249,7 +249,7 @@ pub(crate) fn active_strip_field(ui: &mut Ui, state: &mut ResultsParts<'_>, t: &
     let span = xy::drawn_span(session, &strip, domain);
     let unit = model.x_unit.as_str();
     let sweep = xy::sweep_name(model);
-    let height = rspice_results_ui::chrome::ResultBarMetrics::of(ui).instrument_control;
+    let height = rspice_results_ui::chrome::RESULT_BARS.instrument_control;
     let id = egui::Id::new(("xy-span-draft", strip.key()));
     let committed = format_axis_range(span, unit);
     let draft = ui.data_mut(|data| data.get_temp::<String>(id));

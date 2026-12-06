@@ -1114,7 +1114,7 @@ pub fn domain_bar(ui: &mut Ui, bar: EventBar<'_>) -> EventBarResponse {
         }
     }
     // The field stands at the bar's control height, its words on its centre.
-    let height = crate::chrome::ResultBarMetrics::of(ui).instrument_control;
+    let height = crate::chrome::RESULT_BARS.instrument_control;
     ui.add_sized(
         [SEARCH_WIDTH, height],
         egui::TextEdit::singleline(&mut filter.search)

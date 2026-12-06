@@ -1,7 +1,7 @@
 //! Results document bars and sheet controls over explicit host operations.
 
 use super::{
-    ExportRequests, ResultBarMetrics, export_menu, instrument_separator, viewer_picker_separator,
+    ExportRequests, RESULT_BARS, export_menu, instrument_separator, viewer_picker_separator,
     viewer_tab, viewer_tab_scroller,
 };
 use egui::{Ui, WidgetInfo, WidgetType};
@@ -182,7 +182,7 @@ pub fn document_bar(
     let mut actions = DocumentBarActions::default();
     // The tabs reach the view's left edge, top and rule, as a panel's page
     // tabs reach the panel's; the document's actions keep the bar's inset.
-    let strip = docbar_at_height(ui, ResultBarMetrics::of(ui).viewer_tabs, |ui| {
+    let strip = docbar_at_height(ui, RESULT_BARS.viewer_tabs, |ui| {
         // The strip's last point is its rule: its tabs fill what is above
         // it, and its buttons stand centred there, each with a whole, equal
         // gap above and below.
@@ -317,7 +317,7 @@ fn state_badge(ui: &mut Ui, icon: WorkbenchIcon, label: &str, meaning: &str, ink
     );
     let width = galley.size().x + 36.0;
     let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(width, ResultBarMetrics::of(ui).viewer_tab),
+        egui::vec2(width, RESULT_BARS.viewer_tab),
         egui::Sense::hover(),
     );
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, label));
@@ -390,7 +390,7 @@ pub fn show(
     // One bar for every sheet: the structured documents' bar is as tall as
     // the plot sheets', and its controls stand at the same height on the
     // same centre line.
-    let metrics = ResultBarMetrics::resolve(&t);
+    let metrics = RESULT_BARS;
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), metrics.sheet_bar),
         egui::Sense::hover(),

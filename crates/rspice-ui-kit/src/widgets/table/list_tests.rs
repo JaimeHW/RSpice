@@ -35,7 +35,7 @@ pub(super) fn metrics() -> Vec<(&'static str, egui::Context)> {
     .apply(&relaxed);
     let touch = egui::Context::default();
     crate::Theme::default().apply(&touch);
-    crate::Theme::default().apply_responsive_metrics_with_target(&touch, Some(44.0));
+    crate::Theme::default().apply_for_pointer(&touch, true);
     vec![("compact", compact), ("relaxed", relaxed), ("touch", touch)]
 }
 
@@ -658,12 +658,11 @@ fn a_tap_on_a_rows_mark_toggles_it_into_the_selection_under_a_coarse_pointer() {
         if !touch {
             continue;
         }
-        let target = crate::tokens::Tokens::get(&ctx).metrics.touch_target();
         let (mark, line) = (
             geometry.one("table.mark.3").expect("a mark"),
             geometry.one("table.line.3").expect("row 3"),
         );
-        assert_eq!(mark.width(), target, "a target a finger finds");
+        assert_eq!(mark.width(), line.height(), "a square as tall as its row");
         assert_eq!(mark.y_range(), line.y_range(), "as tall as its row");
         assert_eq!(mark.left(), line.left(), "before the first column's words");
 

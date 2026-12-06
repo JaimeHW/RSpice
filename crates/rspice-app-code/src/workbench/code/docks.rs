@@ -58,7 +58,6 @@ pub(super) fn show_navigator(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui) 
             open_documents: &mut cx.state.netlist_open_documents,
             runs: cx.runs,
             filter: cx.wb.navigator_filter(),
-            coarse_pointer: cx.wb.coarse_pointer,
             messages,
         },
     );

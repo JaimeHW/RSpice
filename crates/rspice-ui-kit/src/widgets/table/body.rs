@@ -454,9 +454,9 @@ impl DataTable<'_> {
             stateful,
             bottom,
         } = place;
-        // A coarse pointer: the touch composition, or a finger the platform
-        // reports under any other.
-        let coarse = t.metrics.is_touch() || ui.input(|input| input.any_touches());
+        // A coarse pointer: a finger drives the shell, or the platform
+        // reports one under any other.
+        let coarse = t.touch || ui.input(|input| input.any_touches());
         let mut sense = match (self.clickable, stateful) {
             (false, _) => Sense::hover(),
             // One keyboard stop for the whole table: a row is not one.

@@ -29,13 +29,8 @@ pub(super) fn flow_row(
         mark,
     } = flow;
     let t = Tokens::get(ui.ctx());
-    let height = if t.metrics.is_touch() {
-        t.metrics.touch_target()
-    } else {
-        t.metrics.row_h
-    };
     let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), height),
+        egui::vec2(ui.available_width(), t.metrics.row_h),
         egui::Sense::click(),
     );
     response.widget_info(|| {

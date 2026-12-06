@@ -1105,13 +1105,10 @@ fn accesskit_exposes_modal_combobox_scopes_listbox_and_options() {
     assert!(nodes.iter().any(|(_, node)| {
         node.role() == egui::accesskit::Role::ListBoxOption && node.label().is_some()
     }));
-    let expected_scope = PaletteLayout::resolve(
-        Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0)),
-        false,
-        44.0,
-    )
-    .regions()
-    .scope;
+    let expected_scope =
+        PaletteLayout::resolve(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0)))
+            .regions()
+            .scope;
     assert_eq!(
         ctx.read_response(scope_group_id())
             .expect("scope semantic container")

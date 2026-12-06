@@ -61,7 +61,7 @@ impl ProjectFeature {
         let t = Tokens::get(root.ctx());
         // Under a finger there is no hover to read a cut sentence: it wraps,
         // and the notice is as tall as its lines.
-        let wrap = t.metrics.is_touch();
+        let wrap = t.touch;
         let height = if wrap {
             let across = root.available_width();
             let width = notice_text_width(root, across, action);

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::fonts;
 use super::palette::{ContrastInks, INSTRUMENT_DARK, INSTRUMENT_LIGHT, Palette, high_contrast};
-use super::tokens::{self, Density, Direction, Metrics, Mode, Tokens};
+use super::tokens::{self, Density, Direction, Mode, Tokens};
 
 /// Paint the design-system keyboard focus indicator for a custom widget, while
 /// [`focus_is_visible`] says its focus shows: focus the keyboard moved there
@@ -389,25 +389,12 @@ impl Theme {
         t.install(ctx);
     }
 
-    /// Re-resolve the active theme for the current input capability and
-    /// viewport. Responsive touch targets are transient layout policy, not a
-    /// persisted density preference: leaving a narrow/coarse viewport must
-    /// restore the user's Compact or Relaxed metrics immediately.
-    /// Apply responsive metrics with the user's validated minimum target.
-    /// Device capability may increase this value but never reduce it.
-    pub fn apply_responsive_metrics_with_target(self, ctx: &Context, touch_target: Option<f32>) {
+    /// Re-resolve the active theme for the pointer that drives it. A finger
+    /// keeps the density's sizes, as a mouse does; `touch` only tells the
+    /// widgets that nothing hovers.
+    pub fn apply_for_pointer(self, ctx: &Context, touch: bool) {
         let mut t = self.tokens_on_host(ctx);
-        if let Some(touch_target) = touch_target {
-            let touch_target = touch_target.max(44.0);
-            t.metrics = Metrics {
-                ctl_h: touch_target,
-                row_h: touch_target,
-                // A grid's touched lines take the target from `ctl_h`; the
-                // lines nobody touches keep the density's grid row.
-                grid_row_h: t.metrics.grid_row_h,
-                bar_pad: 9.0 + (touch_target - 44.0) * 0.5,
-            };
-        }
+        t.touch = touch;
         ctx.set_global_style(build_style(&t));
         t.install(ctx);
     }
@@ -726,23 +713,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn responsive_touch_metrics_are_transient_and_restore_user_density() {
+    fn a_finger_keeps_the_densitys_sizes_and_says_nothing_hovers() {
         let ctx = Context::default();
         let theme = Theme {
             density: Density::Relaxed,
             ..Theme::default()
         };
 
-        theme.apply_responsive_metrics_with_target(&ctx, Some(44.0));
-        assert_eq!(Tokens::get(&ctx).metrics.ctl_h, 44.0);
-        assert_eq!(Tokens::get(&ctx).metrics.row_h, 44.0);
-        assert_eq!(ctx.global_style().spacing.interact_size.y, 44.0);
-        assert_eq!(ctx.global_style().spacing.interact_size.x, 44.0);
-
-        theme.apply_responsive_metrics_with_target(&ctx, None);
+        theme.apply_for_pointer(&ctx, true);
+        assert!(Tokens::get(&ctx).touch);
         assert_eq!(Tokens::get(&ctx).metrics.ctl_h, 32.0);
         assert_eq!(Tokens::get(&ctx).metrics.row_h, 33.0);
         assert_eq!(ctx.global_style().spacing.interact_size.y, 32.0);
+
+        theme.apply_for_pointer(&ctx, false);
+        assert!(!Tokens::get(&ctx).touch);
+        assert_eq!(Tokens::get(&ctx).metrics.ctl_h, 32.0);
     }
 
     #[test]

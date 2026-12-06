@@ -123,17 +123,15 @@ pub fn show(root: &mut egui::Ui, app: &mut RSpiceApp) {
     // Reconcile that cache before any command or panel is rendered so
     // responsive defaults and Reset Layout remain authoritative.
     docks::synchronize_panel_memory(ctx, app, layout);
-    // Touch target inflation is capability-driven. A fine-pointer browser
-    // resized through tablet/phone widths retains the compact mockup metrics.
-    let large_targets = app.state.workbench.coarse_pointer;
     app.state
         .results
         .follow_preferences(&app.state.model.preferences);
-    let requested_target = app.state.model.preferences.minimum_touch_target();
+    // A finger keeps the density's sizes; the theme only tells the widgets
+    // that nothing hovers.
     app.state
         .workbench
         .theme
-        .apply_responsive_metrics_with_target(ctx, large_targets.then_some(requested_target));
+        .apply_for_pointer(ctx, app.state.workbench.coarse_pointer);
     let reduced_motion = app
         .state
         .model
@@ -283,7 +281,7 @@ fn show_toasts(
     {
         return None;
     }
-    let large_targets = tools::notification_center::large_targets(ctx, &state.workbench);
+    let large_targets = tools::notification_center::large_targets(ctx);
     // Every notice stands in the window's bottom-right corner, on the chrome
     // along its bottom edge, as ADE's and ADS's status areas do: never over
     // the middle of the window, where a page draws its data. Hung under the
@@ -1104,7 +1102,7 @@ fn show_full_screen_presentation(root: &mut egui::Ui, app: &mut RSpiceApp, layou
     app.state.drain_notices(ctx);
     // A detached window with the keyboard draws the toasts instead.
     if tools::notification_center::focused_window(ctx) == ctx.viewport_id() {
-        let large_targets = tools::notification_center::large_targets(ctx, &app.state.workbench);
+        let large_targets = tools::notification_center::large_targets(ctx);
         if let Some(action) = app.state.workbench.toasts.show(ctx, 0.0, large_targets) {
             ResultsFeature::perform_notification_action(&mut features::cx(app), action);
             app.after_contribution();

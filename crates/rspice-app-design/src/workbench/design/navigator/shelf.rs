@@ -1102,7 +1102,7 @@ const CARRY_SLOP: f32 = 12.0;
 /// out of it carries the part, and the shelf stops scrolling under it.
 fn carry_to_canvas<P: std::any::Any + Send + Sync>(response: &Response, payload: P) {
     let ctx = &response.ctx;
-    if !Tokens::get(ctx).metrics.is_touch() {
+    if !Tokens::get(ctx).touch {
         response.dnd_set_drag_payload(payload);
         return;
     }
@@ -1147,7 +1147,7 @@ pub(super) fn shelf_part_row(
     // On touch the row senses taps only, so a finger drawn along the list
     // scrolls it.
     let mut sense = egui::Sense::click();
-    if !t.metrics.is_touch() {
+    if !t.touch {
         sense |= egui::Sense::DRAG;
     }
     let (rect, response) = ui.allocate_exact_size(

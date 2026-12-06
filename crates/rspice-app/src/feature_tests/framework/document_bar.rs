@@ -524,8 +524,7 @@ fn on_touch_an_unsaved_tab_shows_its_close_beside_its_dot() {
     assert_eq!(dots.len(), 1, "the tab is marked unsaved");
 
     // A finger sees the close, and the dot before it.
-    rspice_app_workbench::ui::Theme::default()
-        .apply_responsive_metrics_with_target(&ctx, Some(44.0));
+    rspice_app_workbench::ui::Theme::default().apply_for_pointer(&ctx, true);
     let (tab, closes, dots) = unsaved_tab(&ctx, &mut app);
     let ([close], [dot]) = (closes.as_slice(), dots.as_slice()) else {
         panic!("on touch the tab shows one close and one dot: {closes:?}, {dots:?}");

@@ -169,11 +169,12 @@ pub struct Metrics {
     pub bar_pad: f32,
 }
 
-/// Smallest control a coarse pointer can reliably hit.
+/// Smallest control a finger can reliably hit.
 ///
-/// `Theme::apply` raises `ctl_h` to at least this when the shell is in touch
-/// mode, so a control at or above it is the signal that the composition is
-/// laid out for a finger rather than a cursor.
+/// A narrow window's dialogs and launcher raise `ctl_h` to it, so a control
+/// at or above it is the signal that the composition is laid out for a finger
+/// rather than a cursor. A wide window keeps the density's sizes under a
+/// finger as under a mouse.
 pub const TOUCH_TARGET: f32 = 44.0;
 
 /// The height of a row of a menu or a drop-down list under a fine pointer:
@@ -185,20 +186,21 @@ pub const MENU_ROW_HEIGHT: f32 = 24.0;
 pub const MENU_SEPARATOR_HEIGHT: f32 = 6.0;
 
 impl Metrics {
-    /// Whether these metrics describe a touch composition.
+    /// Whether these metrics are laid out for a finger: a narrow window's
+    /// dialog or launcher, which raises the control height to
+    /// [`TOUCH_TARGET`].
     ///
     /// One owner for a threshold that had been spelled out at each widget
     /// that honours it, so a surface cannot honour a different number than
-    /// the controls it contains — which is exactly how the Results bars came
-    /// to hold 44 px chips inside a 31 px band.
+    /// the controls it contains.
     #[must_use]
     pub fn is_touch(&self) -> bool {
         self.ctl_h >= TOUCH_TARGET
     }
 
-    /// The side a control takes when it is sized for a finger: the theme's
-    /// own target in a touch composition, which Accessibility can raise past
-    /// [`TOUCH_TARGET`], and never less than that floor elsewhere.
+    /// The side a control takes when it is sized for a finger: the control
+    /// height of a composition laid out for one, and never less than
+    /// [`TOUCH_TARGET`].
     #[must_use]
     pub fn touch_target(&self) -> f32 {
         self.ctl_h.max(TOUCH_TARGET)
@@ -242,6 +244,11 @@ pub struct Tokens {
     pub color: Palette,
     /// Density-dependent control metrics.
     pub metrics: Metrics,
+    /// Whether a finger drives the pointer. Nothing hovers under a finger,
+    /// so what a mouse reveals by hovering stands at rest, and a finger drawn
+    /// along a list scrolls it. Sizes do not follow it: a finger gets the
+    /// density's controls, as a mouse does.
+    pub touch: bool,
     /// Control corner radius.
     pub radius: f32,
     /// Large-surface corner radius.
@@ -274,17 +281,10 @@ impl Tokens {
             color_safe_traces: false,
             color,
             metrics: Metrics::for_selection(direction, density),
+            touch: false,
             radius: direction.radius(),
             radius_lg: direction.radius_lg(),
         }
-    }
-
-    /// The metrics this direction and density give a fine pointer. A touch
-    /// composition raises [`Tokens::metrics`] to a finger's target; the
-    /// shell's bars and search fields keep these sizes under a finger too.
-    #[must_use]
-    pub fn pointer_metrics(&self) -> Metrics {
-        Metrics::for_selection(self.direction, self.density)
     }
 
     fn ctx_key() -> Id {

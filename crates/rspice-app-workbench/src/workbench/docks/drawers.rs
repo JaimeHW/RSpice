@@ -772,12 +772,12 @@ fn drawer_close_button(
     response
 }
 
-/// A drawer's close button: a touch target on a compact shell or a coarse
-/// pointer, and otherwise inside the dock header's row, inset alike on every
+/// A drawer's close button: a touch target on a compact shell, and otherwise
+/// inside the dock header's row, under a finger too, inset alike on every
 /// side.
 pub fn drawer_close_geometry(layout: LayoutSpec) -> (f32, f32) {
-    let inset = if layout.coarse_pointer { 0.0 } else { 5.0 };
-    let size = if layout.compact_shell || layout.coarse_pointer {
+    let inset = 5.0;
+    let size = if layout.compact_shell {
         44.0
     } else {
         layout.document_bar_height - 2.0 * inset
