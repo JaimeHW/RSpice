@@ -178,3 +178,94 @@ fn a_check_marks_its_findings_over_the_operating_point() {
     user.settle();
     assert_eq!(badges(&user), 0, "Hidden hides them");
 }
+
+/// A finding's card answers the select tool. A tool that routes aims at pins,
+/// so with the wire tool over an open pin the pin's target tag shows and the
+/// card, which would cover the part being wired, does not.
+#[test]
+fn a_rule_card_shows_to_the_select_tool_and_not_while_wiring() {
+    use super::gestures_drawn::Fixture;
+    use rspice_app_design::schematic::view::schematic_symbol_context;
+    use rspice_app_state::state::{Point, Tool};
+    use rspice_schematic_editor::view::coordinates::viewport_from_camera;
+
+    let mut fixture = Fixture::new(false);
+    let resistor = fixture.app.state.model.schematic.document().components[0].clone();
+    assert!(!resistor.name.is_empty());
+    let (pin, at) = schematic_symbol_context(&fixture.app.state)
+        .named_terminal_points(&resistor)
+        .pop()
+        .expect("a resistor has pins");
+    let mut result = DrcResult::new();
+    result.add_violation(DrcViolation::new(
+        1,
+        DrcViolationType::UnconnectedPin,
+        format!("Pin {}.{pin} is not connected", resistor.name),
+        DrcLocation::Terminal {
+            component_id: resistor.id,
+            component_name: resistor.name.clone(),
+            pin_name: pin.clone(),
+            point: at,
+        },
+    ));
+    let version = fixture.app.state.model.schematic.topology_version();
+    fixture.app.state.model.design_checks.drc_results = Some(result);
+    fixture.app.state.model.design_checks.drc_checked_version = version;
+
+    let editor = &fixture.app.state.model.schematic.session.editor;
+    let viewport = viewport_from_camera(
+        editor.pan,
+        editor.zoom,
+        egui::Rect::from_min_size(fixture.origin, egui::vec2(600.0, 400.0)),
+        1.0,
+    );
+    let over_pin = egui::Event::PointerMoved(viewport.schematic_to_screen(at));
+    let start = viewport.schematic_to_screen(Point::new(at.x + 40, at.y + 60));
+    let painted = |output: egui::FullOutput| {
+        super::raster_review::painted_text(&output.shapes)
+            .into_iter()
+            .map(|text| text.text)
+            .collect::<Vec<_>>()
+    };
+    let card = |texts: &[String]| {
+        texts
+            .iter()
+            .any(|text| text.contains("is not connected") || text.starts_with("Fix:"))
+    };
+
+    fixture.frame(vec![over_pin.clone()], true);
+    let selecting = painted(fixture.frame_output(vec![over_pin.clone()], true));
+    assert!(
+        card(&selecting),
+        "the select tool shows the card: {selecting:?}"
+    );
+
+    fixture.app.state.model.schematic.arm_tool(Tool::Wire);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: start,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    fixture.frame(vec![egui::Event::PointerMoved(start), button(true)], true);
+    fixture.frame(vec![button(false)], true);
+    assert!(
+        fixture
+            .app
+            .state
+            .model
+            .schematic
+            .session
+            .editor
+            .wire_drawing
+            .active,
+        "the click started a wire"
+    );
+    fixture.frame(vec![over_pin.clone()], true);
+    let wiring = painted(fixture.frame_output(vec![over_pin], true));
+    assert!(
+        wiring.contains(&format!("Pin {}.{pin}", resistor.name)),
+        "the pin's target tag: {wiring:?}"
+    );
+    assert!(!card(&wiring), "no rule card while wiring: {wiring:?}");
+}

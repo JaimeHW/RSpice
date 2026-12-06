@@ -2,10 +2,10 @@
 //!
 //! After a check runs, every violation with a resolvable location gets a
 //! screen-constant badge at the offending spot — a severity-colored
-//! triangle with an exclamation tick. Hovering a badge shows the message
-//! and the suggested fix. Once the topology changes the docbar pill flips
-//! to "ERC stale", and only the markers of findings the edit did not touch
-//! stay until the next check.
+//! triangle with an exclamation tick. Hovering a badge with the select tool
+//! shows the message and the suggested fix. Once the topology changes the
+//! docbar pill flips to "ERC stale", and only the markers of findings the
+//! edit did not touch stay until the next check.
 
 use egui::Painter;
 
@@ -68,14 +68,15 @@ pub(super) fn draw_violation_markers(
         return;
     };
     let view = state.design_view();
+    // A badge's card answers the select tool alone. A tool that places a
+    // part or routes a wire or bus aims at pins, and a card there would cover
+    // the very part being wired; the tool's own target tag names the pin.
+    let pointer = state.design.canvas_hover.filter(|_| {
+        state.model.schematic.session.editor.tool == crate::state::Tool::Select
+            && !egui::DragAndDrop::has_any_payload(painter.ctx())
+    });
     if checks.drc_checked_version == state.model.schematic.topology_version() {
-        markers::draw_violation_markers(
-            painter,
-            viewport,
-            &view,
-            result.violations(),
-            state.design.canvas_hover,
-        );
+        markers::draw_violation_markers(painter, viewport, &view, result.violations(), pointer);
         return;
     }
     // Once the drawing changed, a finding whose site the edit left alone
@@ -91,11 +92,5 @@ pub(super) fn draw_violation_markers(
         })
         .map(|(violation, _)| violation.clone())
         .collect::<Vec<_>>();
-    markers::draw_violation_markers(
-        painter,
-        viewport,
-        &view,
-        &untouched,
-        state.design.canvas_hover,
-    );
+    markers::draw_violation_markers(painter, viewport, &view, &untouched, pointer);
 }
