@@ -1,14 +1,13 @@
-//! Deterministic comparison and retained evidence for PDK technology revisions.
+//! Deterministic comparison of PDK technology revisions.
 //!
 //! A revision label is not a migration assessment. This module compares the
-//! exact validated manifests and archive identities and classifies every
-//! changed contract before a consuming project considers migration.
+//! exact validated manifests and classifies every changed contract, for a
+//! project about to move to another revision to show what changes.
 
 use super::package::PdkTechnologyPackageMetadata;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 
 use super::contracts::{
     PdkTechnologyArtifact, PdkTechnologyArtifactKind, PdkTechnologyBinding, PdkTechnologyLayer,
@@ -65,132 +64,6 @@ pub struct PdkTechnologyRevisionDiff {
     pub candidate_archive_digest: rspice_vocabulary::product::ContentDigest,
     pub same_package_lineage: bool,
     pub entries: Vec<PdkTechnologyDiffEntry>,
-}
-
-pub const PDK_TECHNOLOGY_MIGRATION_EVIDENCE_SCHEMA_VERSION: u16 = 1;
-
-/// Compact, immutable proof of the exact PDK revision comparison reviewed
-/// before a project technology replacement. The full diff is reproducible
-/// from the retained content-addressed packages; the project receipt retains
-/// its digest and impact cardinalities without copying megabytes of manifest
-/// data into every project revision.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PdkTechnologyMigrationEvidence {
-    schema_version: u16,
-    baseline: PdkTechnologyBinding,
-    baseline_archive_digest: rspice_vocabulary::product::ContentDigest,
-    candidate: PdkTechnologyBinding,
-    candidate_archive_digest: rspice_vocabulary::product::ContentDigest,
-    diff_digest: rspice_vocabulary::product::ContentDigest,
-    entry_count: u32,
-    breaking_count: u32,
-    review_required_count: u32,
-    informational_count: u32,
-}
-
-impl PdkTechnologyMigrationEvidence {
-    pub fn from_diff(diff: &PdkTechnologyRevisionDiff) -> Result<Self, PdkTechnologyDiffError> {
-        let encoded = serde_json::to_vec(diff)
-            .map_err(|error| PdkTechnologyDiffError::Serialization(error.to_string()))?;
-        let count = |impact| {
-            u32::try_from(diff.count(impact)).map_err(|_| {
-                PdkTechnologyDiffError::InvalidEvidence(
-                    "revision diff contains more than u32::MAX entries".to_owned(),
-                )
-            })
-        };
-        let evidence = Self {
-            schema_version: PDK_TECHNOLOGY_MIGRATION_EVIDENCE_SCHEMA_VERSION,
-            baseline: diff.baseline.clone(),
-            baseline_archive_digest: diff.baseline_archive_digest,
-            candidate: diff.candidate.clone(),
-            candidate_archive_digest: diff.candidate_archive_digest,
-            diff_digest: rspice_vocabulary::product::ContentDigest::from_bytes(
-                Sha256::digest(encoded).into(),
-            ),
-            entry_count: u32::try_from(diff.entries.len()).map_err(|_| {
-                PdkTechnologyDiffError::InvalidEvidence(
-                    "revision diff contains more than u32::MAX entries".to_owned(),
-                )
-            })?,
-            breaking_count: count(PdkTechnologyDiffImpact::Breaking)?,
-            review_required_count: count(PdkTechnologyDiffImpact::ReviewRequired)?,
-            informational_count: count(PdkTechnologyDiffImpact::Informational)?,
-        };
-        evidence.validate()?;
-        Ok(evidence)
-    }
-
-    pub fn validate(&self) -> Result<(), PdkTechnologyDiffError> {
-        if self.schema_version != PDK_TECHNOLOGY_MIGRATION_EVIDENCE_SCHEMA_VERSION {
-            return Err(PdkTechnologyDiffError::InvalidEvidence(format!(
-                "unsupported migration-evidence schema {}",
-                self.schema_version
-            )));
-        }
-        let classified = self
-            .breaking_count
-            .checked_add(self.review_required_count)
-            .and_then(|count| count.checked_add(self.informational_count))
-            .ok_or_else(|| {
-                PdkTechnologyDiffError::InvalidEvidence(
-                    "migration-evidence impact counts overflow".to_owned(),
-                )
-            })?;
-        if classified != self.entry_count {
-            return Err(PdkTechnologyDiffError::InvalidEvidence(format!(
-                "migration evidence classifies {classified} entries but declares {}",
-                self.entry_count
-            )));
-        }
-        if self.diff_digest == rspice_vocabulary::product::ContentDigest::from_bytes([0; 32]) {
-            return Err(PdkTechnologyDiffError::InvalidEvidence(
-                "migration-evidence diff digest is the zero sentinel".to_owned(),
-            ));
-        }
-        Ok(())
-    }
-
-    pub fn matches_diff(&self, diff: &PdkTechnologyRevisionDiff) -> bool {
-        Self::from_diff(diff).as_ref() == Ok(self)
-    }
-
-    pub const fn baseline(&self) -> &PdkTechnologyBinding {
-        &self.baseline
-    }
-
-    pub const fn baseline_archive_digest(&self) -> rspice_vocabulary::product::ContentDigest {
-        self.baseline_archive_digest
-    }
-
-    pub const fn candidate(&self) -> &PdkTechnologyBinding {
-        &self.candidate
-    }
-
-    pub const fn candidate_archive_digest(&self) -> rspice_vocabulary::product::ContentDigest {
-        self.candidate_archive_digest
-    }
-
-    pub const fn diff_digest(&self) -> rspice_vocabulary::product::ContentDigest {
-        self.diff_digest
-    }
-
-    pub const fn entry_count(&self) -> u32 {
-        self.entry_count
-    }
-
-    pub const fn breaking_count(&self) -> u32 {
-        self.breaking_count
-    }
-
-    pub const fn review_required_count(&self) -> u32 {
-        self.review_required_count
-    }
-
-    pub const fn informational_count(&self) -> u32 {
-        self.informational_count
-    }
 }
 
 impl PdkTechnologyRevisionDiff {
@@ -425,11 +298,6 @@ impl PdkTechnologyRevisionDiff {
     }
 
     #[must_use]
-    pub fn migration_requires_review(&self) -> bool {
-        !self.entries.is_empty()
-    }
-
-    #[must_use]
     pub fn has_breaking_changes(&self) -> bool {
         self.entries
             .iter()
@@ -614,8 +482,6 @@ pub enum PdkTechnologyDiffError {
     },
     #[error("PDK revision diff serialization failed: {0}")]
     Serialization(String),
-    #[error("invalid PDK migration evidence: {0}")]
-    InvalidEvidence(String),
 }
 
 #[cfg(test)]

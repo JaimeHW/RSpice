@@ -29,32 +29,18 @@ pub const fn diff_impact_label(impact: PdkTechnologyDiffImpact) -> &'static str 
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub mod tests {
+#[cfg(test)]
+mod tests {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
 
-    #[cfg(test)]
     use super::*;
-    use rspice_model_library::pdk::PdkAdministrativeAuthority;
-    #[cfg(test)]
     use rspice_model_library::pdk::contracts::PdkExecutionTarget;
     use rspice_model_library::pdk::contracts::PdkTechnologyArchive;
     use rspice_model_library::pdk::manifest::PdkTechnologyManifest;
     use rspice_simulation::pdk::test_fixtures::fixture_archive;
-    #[cfg(test)]
     use rspice_simulation::pdk::test_fixtures::fixture_pdk_symbol;
-    #[cfg(test)]
     use rspice_simulation::pdk::{ValidatedPdkTechnologyPackage, validate_archive_bytes};
 
-    pub fn fixture_revision_archives() -> (Vec<u8>, Vec<u8>, PdkAdministrativeAuthority) {
-        let (baseline, authority) = fixture_archive();
-        let candidate = revision_variant(&baseline, |manifest| {
-            manifest.layers[0].display_rgba = [12, 34, 56, 255];
-        });
-        (baseline, candidate, authority)
-    }
-
-    #[cfg(test)]
     fn pair(
         mutate: impl FnOnce(&mut PdkTechnologyManifest),
     ) -> (ValidatedPdkTechnologyPackage, ValidatedPdkTechnologyPackage) {
@@ -91,7 +77,6 @@ pub mod tests {
             .expect("diff");
 
         assert!(diff.entries.is_empty());
-        assert!(!diff.migration_requires_review());
         assert!(!diff.has_breaking_changes());
     }
 
@@ -112,7 +97,6 @@ pub mod tests {
         assert_eq!(layer.kind, PdkTechnologyDiffKind::Changed);
         assert_eq!(layer.impact, PdkTechnologyDiffImpact::ReviewRequired);
         assert_eq!(diff.count(PdkTechnologyDiffImpact::Breaking), 0);
-        assert!(diff.migration_requires_review());
     }
 
     #[test]
@@ -182,36 +166,6 @@ pub mod tests {
                 && entry.kind == PdkTechnologyDiffKind::Added
                 && entry.impact == PdkTechnologyDiffImpact::Breaking
         }));
-    }
-
-    #[test]
-    fn migration_evidence_is_exact_round_trippable_and_tamper_evident() {
-        let (baseline, candidate) = pair(|manifest| {
-            manifest.layers[0].display_rgba = [12, 34, 56, 255];
-        });
-        let diff = PdkTechnologyRevisionDiff::between(baseline.metadata(), candidate.metadata())
-            .expect("diff");
-        let evidence = PdkTechnologyMigrationEvidence::from_diff(&diff).expect("evidence");
-        assert!(evidence.matches_diff(&diff));
-        assert_eq!(
-            evidence.entry_count(),
-            evidence.breaking_count()
-                + evidence.review_required_count()
-                + evidence.informational_count()
-        );
-
-        let encoded = serde_json::to_vec(&evidence).expect("serialize evidence");
-        let restored: PdkTechnologyMigrationEvidence =
-            serde_json::from_slice(&encoded).expect("deserialize evidence");
-        assert_eq!(restored, evidence);
-        let mut tampered: serde_json::Value =
-            serde_json::from_slice(&encoded).expect("encoded evidence");
-        tampered["review_required_count"] =
-            serde_json::json!(evidence.review_required_count().saturating_add(1));
-        let tampered: PdkTechnologyMigrationEvidence =
-            serde_json::from_value(tampered).expect("tampered evidence shape");
-        assert!(tampered.validate().is_err());
-        assert!(!tampered.matches_diff(&diff));
     }
 
     #[test]

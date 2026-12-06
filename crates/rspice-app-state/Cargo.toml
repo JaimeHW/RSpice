@@ -14,7 +14,6 @@ doctest = false
 # The model's test helpers and fixtures, for the application's own tests.
 # Enabled only through rspice-app's dev-dependency.
 test-support = [
-    "dep:base64",
     "rspice-design/schematic-test-fixtures",
     "rspice-design/symbol-test-observation",
     "rspice-design/test-support",
@@ -49,7 +48,6 @@ thiserror.workspace = true
 sha2 = "0.10"
 log = "0.4"
 web-time.workspace = true
-base64 = { version = "0.23", optional = true }
 uuid = { version = "1", features = ["v4", "v5", "v7", "serde"] }
 unicode-normalization.workspace = true
 ropey.workspace = true

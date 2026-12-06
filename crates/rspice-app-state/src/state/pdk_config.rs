@@ -46,12 +46,9 @@ pub use rspice_simulation::pdk::test_fixtures::{
 pub use rspice_simulation::pdk::{
     PdkConfig, PdkTechnologyAuditReceipt, ValidatedPdkTechnologyPackage,
 };
-#[cfg(any(test, feature = "test-support"))]
-pub use technology_diff::tests::fixture_revision_archives as pdk_technology_diff_test_fixture;
 pub use technology_diff::{
     PdkTechnologyDiffArea, PdkTechnologyDiffEntry, PdkTechnologyDiffError, PdkTechnologyDiffImpact,
-    PdkTechnologyDiffKind, PdkTechnologyMigrationEvidence, PdkTechnologyRevisionDiff,
-    diff_area_label, diff_impact_label,
+    PdkTechnologyDiffKind, PdkTechnologyRevisionDiff, diff_area_label, diff_impact_label,
 };
 
 /// The extensions a model source is written under: the import picker offers

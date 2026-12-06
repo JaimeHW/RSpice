@@ -275,19 +275,13 @@ impl ProjectWorkspace {
         removed
     }
 
-    /// Attach `binding` as the project's technology, with the reviewed
-    /// migration when it moves the project to another PDK revision.
+    /// Attach `binding` as the project's technology.
     pub fn attach_technology(
         &mut self,
         binding: ProjectTechnologyBinding,
-        migration_evidence: Option<
-            &rspice_model_library::pdk::diff::PdkTechnologyMigrationEvidence,
-        >,
     ) -> Result<ObjectRevision, ProjectDescriptorError> {
         let before = self.project.revision();
-        let revision = self
-            .project
-            .attach_technology(binding, migration_evidence)?;
+        let revision = self.project.attach_technology(binding)?;
         if revision != before {
             self.project_metadata_dirty = true;
         }

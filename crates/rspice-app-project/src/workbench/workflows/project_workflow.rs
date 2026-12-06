@@ -369,7 +369,7 @@ pub fn attach_new_project_technology(
     model
         .workspace
         .content
-        .attach_technology(binding, None)
+        .attach_technology(binding)
         .map(drop)
         .map_err(|error| error.to_string())
 }

@@ -10,7 +10,7 @@ pub use rspice_model_library::{
     PROJECT_PDK_PACKAGE_PIN_SCHEMA_VERSION, PROJECT_TECHNOLOGY_BINDING_SCHEMA_VERSION,
     ProjectPdkPackagePin, ProjectTechnologyBinding, TechnologyBindingError,
 };
-use rspice_vocabulary::product::{ContentDigest, ObjectRevision, ProjectId, RevisionError};
+use rspice_vocabulary::product::{ObjectRevision, ProjectId, RevisionError};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use std::path::{Path, PathBuf};
 use unicode_segmentation::UnicodeSegmentation;
@@ -39,17 +39,6 @@ impl PreparedProjectLibraryMutation {
     pub const fn minimum_library_revision(&self) -> u64 {
         self.to_library_revision
     }
-}
-
-fn migration_endpoint_matches_project_pin(
-    endpoint: &rspice_model_library::pdk::contracts::PdkTechnologyBinding,
-    archive_digest: ContentDigest,
-    pin: &ProjectPdkPackagePin,
-) -> bool {
-    endpoint.package_id.eq_ignore_ascii_case(pin.package_id())
-        && endpoint.revision == pin.revision()
-        && endpoint.manifest_digest == pin.manifest_digest()
-        && archive_digest == pin.archive_digest()
 }
 
 /// Exact attachment of this project to its RSpice Cloud publication lineage:
@@ -442,63 +431,15 @@ impl ProjectDescriptor {
     }
 
     /// Attach an exact, validated technology contract as one atomic project
-    /// metadata revision. Reattaching the identical binding is a no-op. A
-    /// binding that moves the project to another revision of its PDK needs
-    /// the evidence of the migration the reader reviewed.
+    /// metadata revision. Reattaching the identical binding is a no-op.
     pub fn attach_technology(
         &mut self,
         binding: ProjectTechnologyBinding,
-        migration_evidence: Option<
-            &rspice_model_library::pdk::diff::PdkTechnologyMigrationEvidence,
-        >,
     ) -> Result<ObjectRevision, ProjectDescriptorError> {
         binding.validate()?;
         if self.technology_binding.as_ref() == Some(&binding) {
             return Ok(self.revision);
         }
-        let before_pin = self
-            .technology_binding
-            .as_ref()
-            .and_then(ProjectTechnologyBinding::pdk_package);
-        let after_pin = binding.pdk_package();
-        let pin_revision_changed = before_pin != after_pin;
-        match (
-            before_pin,
-            after_pin,
-            pin_revision_changed,
-            migration_evidence,
-        ) {
-            (Some(before), Some(after), true, Some(evidence)) => {
-                evidence.validate().map_err(|error| {
-                    ProjectDescriptorError::InvalidTechnologyMigrationEvidence(error.to_string())
-                })?;
-                if !migration_endpoint_matches_project_pin(
-                    evidence.baseline(),
-                    evidence.baseline_archive_digest(),
-                    before,
-                ) || !migration_endpoint_matches_project_pin(
-                    evidence.candidate(),
-                    evidence.candidate_archive_digest(),
-                    after,
-                ) {
-                    return Err(ProjectDescriptorError::InvalidTechnologyMigrationEvidence(
-                        "reviewed diff endpoints do not match the exact project transition"
-                            .to_owned(),
-                    ));
-                }
-            }
-            (Some(_), Some(_), true, None) => {
-                return Err(ProjectDescriptorError::MissingTechnologyMigrationEvidence);
-            }
-            (_, _, false, Some(_)) | (None, _, _, Some(_)) => {
-                return Err(ProjectDescriptorError::InvalidTechnologyMigrationEvidence(
-                    "migration evidence was supplied for a transition without a prior differing PDK revision"
-                        .to_owned(),
-                ));
-            }
-            _ => {}
-        }
-
         let next_revision = self.revision.next()?;
         self.technology_binding = Some(binding);
         self.revision = next_revision;
@@ -705,10 +646,6 @@ pub enum ProjectDescriptorError {
     NoOpTechnologyChange,
     #[error("project properties are identical to the current ones")]
     NoOpPropertiesChange,
-    #[error("replacing a PDK revision requires exact reviewed migration evidence")]
-    MissingTechnologyMigrationEvidence,
-    #[error("technology migration evidence is invalid: {0}")]
-    InvalidTechnologyMigrationEvidence(String),
     #[error("project library content revision is exhausted")]
     LibraryRevisionExhausted,
     #[error("project library mutation is invalid: {0}")]

@@ -23,28 +23,20 @@ pub struct TechnologyAttachmentDialogState {
     pub(crate) detach: bool,
     pub(crate) selected_library: Option<String>,
     pub(crate) selected_pdk_package: Option<String>,
-    pub(crate) migration_reviewed: bool,
     pub(crate) validation_error: Option<String>,
     /// The change waiting on its checkpoint, while that is written.
     pub(crate) in_flight: Option<TechnologyChangeInFlight>,
 }
 
 /// What a technology transaction does once its checkpoint is written.
-/// The attachment is boxed: it is large, and a change waits in the dialog's
+/// The binding is boxed: it is large, and a change waits in the dialog's
 /// state on every frame the checkpoint takes.
 #[derive(Debug, Clone)]
 pub(crate) enum TechnologyChange {
-    Attach(Box<TechnologyAttachment>),
+    /// The technology attached.
+    Attach(Box<crate::state::ProjectTechnologyBinding>),
     /// The project's technology removed.
     Detach,
-}
-
-/// A technology attached, with the evidence of the migration the reader
-/// reviewed when it replaces another.
-#[derive(Debug, Clone)]
-pub(crate) struct TechnologyAttachment {
-    pub(crate) binding: crate::state::ProjectTechnologyBinding,
-    pub(crate) migration_evidence: Option<crate::state::pdk_config::PdkTechnologyMigrationEvidence>,
 }
 
 /// A technology change waiting on the whole-project checkpoint written
@@ -195,7 +187,6 @@ impl TechnologyAttachmentDialogState {
             detach: false,
             selected_library,
             selected_pdk_package,
-            migration_reviewed: false,
             validation_error: None,
             in_flight: None,
         };

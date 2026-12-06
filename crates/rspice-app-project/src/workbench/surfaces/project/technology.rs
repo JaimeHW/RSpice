@@ -13,9 +13,7 @@ use super::*;
 use crate::state::pdk_config::{diff_area_label, diff_impact_label};
 use crate::state::workspace::TechnologyBindingError;
 use crate::ui::widgets::{CommandForm, FieldLine, TableColumn};
-use crate::workbench::app::dialogs::project::{
-    TechnologyAttachment, TechnologyChange, TechnologyChangeInFlight,
-};
+use crate::workbench::app::dialogs::project::{TechnologyChange, TechnologyChangeInFlight};
 use crate::workbench::app_state::Model;
 use crate::workbench::project::commands::ProjectRequest;
 
@@ -25,7 +23,7 @@ use crate::workbench::project::commands::ProjectRequest;
 const TECHNOLOGY_CONSEQUENCE: &str =
     "Schematics are not changed. A recovery checkpoint is saved first.";
 /// The rows of the attach form, which set its label column.
-const TECHNOLOGY_ATTACH_LABELS: [&str; 4] = ["Model library", "PDK", "Copy", "Review"];
+const TECHNOLOGY_ATTACH_LABELS: [&str; 3] = ["Model library", "PDK", "Copy"];
 /// The rows of the detach form, which set its label column.
 const TECHNOLOGY_DETACH_LABELS: [&str; 1] = ["Technology"];
 
@@ -418,20 +416,10 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
                 }
                 _ => Ok(None),
             });
-    let migration_evidence = migration_preview
-        .as_ref()
-        .map_err(Clone::clone)
-        .and_then(|diff| {
-            diff.as_ref()
-                .map(crate::state::pdk_config::PdkTechnologyMigrationEvidence::from_diff)
-                .transpose()
-                .map_err(|error| error.to_string())
-        });
     // Each a whole sentence, which the footer states as it is.
     let migration_gate_error = migration_preview
         .as_ref()
         .err()
-        .or_else(|| migration_evidence.as_ref().err())
         .map(|error| format!("The two PDK revisions could not be compared: {error}"))
         .or_else(|| {
             migration_preview
@@ -450,13 +438,7 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
                     }
                 })
         });
-    let migration_requires_review = migration_preview
-        .as_ref()
-        .ok()
-        .and_then(Option::as_ref)
-        .is_some();
-    let migration_ready = migration_gate_error.is_none()
-        && (!migration_requires_review || cx.state.technology_attachment.migration_reviewed);
+    let migration_ready = migration_gate_error.is_none();
     let validation_error = cx.state.technology_attachment.validation_error.clone();
     let checkpoint_pending = technology_checkpoint_pending(cx.state);
     let selected_is_attached = selected_binding.as_ref().is_some_and(|binding| {
@@ -550,7 +532,6 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
             {
                 cx.state.technology_attachment.selected_pdk_package =
                     Some(pdk_package_key(&packages[index]));
-                cx.state.technology_attachment.migration_reviewed = false;
                 cx.state.technology_attachment.validation_error = None;
             }
             if let Some(package) = selected_package {
@@ -563,9 +544,9 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
                 );
             }
 
-            // A revision of the attached PDK is reviewed before it replaces
-            // it. A first attach has nothing to compare, and two revisions
-            // that cannot be compared are a refusal, which the footer states.
+            // Another revision of the attached PDK lists what it changes. A
+            // first attach has nothing to compare, and two revisions that
+            // cannot be compared are a refusal, which the footer states.
             if let Ok(Some(diff)) = migration_preview.as_ref() {
                 rows.section("What changes");
                 let entries = diff
@@ -587,22 +568,10 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
                     ],
                     &entries,
                 );
-                if migration_gate_error.is_some() {
-                    if rows.value_action(
-                        "Copy",
-                        "On the attached PDK",
-                        "Save copy\u{2026}",
-                    ) {
-                        create_migration_copy = true;
-                    }
-                } else {
-                    rows.checks(
-                        "Review",
-                        &mut [(
-                            "I reviewed the differences and approve the new revision",
-                            &mut cx.state.technology_attachment.migration_reviewed,
-                        )],
-                    );
+                if migration_gate_error.is_some()
+                    && rows.value_action("Copy", "On the attached PDK", "Save copy\u{2026}")
+                {
+                    create_migration_copy = true;
                 }
             }
             if !catalog.diagnostics.is_empty() {
@@ -628,14 +597,7 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
             let result = selected_binding
                 .clone()
                 .ok_or_else(|| "Choose a model library that can be attached and a PDK".to_owned())
-                .and_then(|binding| {
-                    attach_technology_binding(
-                        ctx,
-                        cx,
-                        binding,
-                        migration_evidence.clone().ok().flatten(),
-                    )
-                });
+                .and_then(|binding| attach_technology_binding(ctx, cx, binding));
             match result {
                 // Its checkpoint is being written; the change commits when
                 // that is in.
@@ -724,18 +686,18 @@ fn show_technology_detach_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>)
     }
 }
 
-/// Attach `binding`: proven against its pinned sources and the reviewed
-/// migration, then committed once the checkpoint before it is written.
+/// Attach `binding`: proven against its pinned sources and the attached
+/// technology it replaces, then committed once the checkpoint before it is
+/// written.
 /// `Some` is the receipt of a change that had nothing to do; `None` says
 /// the checkpoint is being written.
 pub(super) fn attach_technology_binding(
     ctx: &Context,
     cx: &mut Cx<'_, ProjectFeature>,
     binding: ProjectTechnologyBinding,
-    migration_evidence: Option<crate::state::pdk_config::PdkTechnologyMigrationEvidence>,
 ) -> Result<Option<String>, String> {
     verify_pinned_technology_contract(&binding, cx.model)?;
-    validate_migration_evidence_for_binding(cx.model, &binding, migration_evidence.as_ref())?;
+    validate_technology_transition(cx.model, &binding)?;
     let label = binding.display_label();
     if cx.model.workspace.content.project.technology_binding() == Some(&binding) {
         return Ok(Some(format!(
@@ -744,14 +706,7 @@ pub(super) fn attach_technology_binding(
             cx.model.workspace.content.project.revision().get()
         )));
     }
-    start_technology_change(
-        ctx,
-        cx,
-        TechnologyChange::Attach(Box::new(TechnologyAttachment {
-            binding,
-            migration_evidence,
-        })),
-    )?;
+    start_technology_change(ctx, cx, TechnologyChange::Attach(Box::new(binding)))?;
     Ok(None)
 }
 
@@ -890,12 +845,9 @@ pub(super) fn commit_technology_change(
 ) -> Result<String, String> {
     checkpoint_holds_project(cx, checkpoint, captured)?;
     match change {
-        TechnologyChange::Attach(attachment) => commit_technology_after_checkpoint(
-            cx,
-            attachment.binding,
-            attachment.migration_evidence,
-            checkpoint,
-        ),
+        TechnologyChange::Attach(binding) => {
+            commit_technology_after_checkpoint(cx, *binding, checkpoint)
+        }
         TechnologyChange::Detach => commit_detach_after_checkpoint(cx, checkpoint),
     }
 }
@@ -954,17 +906,16 @@ fn checkpoint_holds_project(
 fn commit_technology_after_checkpoint(
     cx: &mut Cx<'_, ProjectFeature>,
     binding: ProjectTechnologyBinding,
-    migration_evidence: Option<crate::state::pdk_config::PdkTechnologyMigrationEvidence>,
     checkpoint: &crate::workbench::lifecycle::project_checkpoint::ProjectCheckpointSummary,
 ) -> Result<String, String> {
     verify_pinned_technology_contract(&binding, cx.model)?;
-    validate_migration_evidence_for_binding(cx.model, &binding, migration_evidence.as_ref())?;
+    validate_technology_transition(cx.model, &binding)?;
     let previous_revision = cx.model.workspace.content.project.revision();
     let revision = cx
         .model
         .workspace
         .content
-        .attach_technology(binding.clone(), migration_evidence.as_ref())
+        .attach_technology(binding.clone())
         .map_err(|error| format!("The technology was not attached: {error}"))?;
     if revision == previous_revision {
         return Err("The technology was not attached: the project did not change".to_owned());
@@ -1036,10 +987,10 @@ pub(super) fn verify_pinned_technology_contract(
         .map_err(|error| format!("The PDK is not installed: {error}"))
 }
 
-fn validate_migration_evidence_for_binding(
+/// Whether `binding` may replace the project's technology in place.
+fn validate_technology_transition(
     model: &Model,
     binding: &ProjectTechnologyBinding,
-    evidence: Option<&crate::state::pdk_config::PdkTechnologyMigrationEvidence>,
 ) -> Result<(), String> {
     let baseline = model.project_pdk_package()?;
     let candidate_pin = binding
@@ -1061,22 +1012,11 @@ fn validate_migration_evidence_for_binding(
         })
         .ok_or_else(|| "The PDK changed after it was installed. Install it again.".to_owned())?;
     let Some(baseline) = baseline else {
-        if evidence.is_some() {
-            return Err(
-                "The project has no technology yet, so there are no differences to review."
-                    .to_owned(),
-            );
-        }
         return Ok(());
     };
     if baseline.binding() == candidate.binding()
         && baseline.archive_digest() == candidate.archive_digest()
     {
-        if evidence.is_some() {
-            return Err(
-                "The project already uses this PDK; there are no differences to review.".to_owned(),
-            );
-        }
         return Ok(());
     }
     let diff = crate::state::pdk_config::PdkTechnologyRevisionDiff::between(
@@ -1091,13 +1031,6 @@ fn validate_migration_evidence_for_binding(
         return Err(breaking_changes(diff.count(
             crate::state::pdk_config::PdkTechnologyDiffImpact::Breaking,
         )));
-    }
-    let evidence = evidence
-        .ok_or_else(|| "Review the differences before replacing the PDK revision.".to_owned())?;
-    if !evidence.matches_diff(&diff) {
-        return Err(
-            "The PDK changed after its differences were reviewed. Review them again.".to_owned(),
-        );
     }
     Ok(())
 }

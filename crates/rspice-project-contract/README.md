@@ -37,9 +37,7 @@ eframe, winit, wgpu and rfd in its closure.
 ## Entry points
 
 - `ProjectDescriptor::new(name, root_library, top_cell)`, then `validate`.
-- `ProjectDescriptor::attach_technology(binding, migration_evidence)`, with
-  the reviewed migration when the PDK revision changes, and
-  `detach_technology`.
+- `ProjectDescriptor::attach_technology(binding)` and `detach_technology`.
 - `ProjectDescriptor::prepare_library_mutation`, then
   `publish_library_mutation` once the catalog change has been applied, for
   the project revision the change takes.

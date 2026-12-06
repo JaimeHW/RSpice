@@ -1775,7 +1775,6 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("state.rs", "stimulus_library"),
             ("state.rs", "workspace"),
             ("state.rs", "write_policy"),
-            ("state/pdk_config/technology_diff.rs", "tests"),
             ("state/schematic.rs", "bulk_edit"),
             ("state/schematic.rs", "named_net"),
             ("state/schematic.rs", "overflow_memo"),

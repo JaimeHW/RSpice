@@ -190,13 +190,13 @@ fn technology_attachment_is_atomic_revisioned_and_idempotent() {
     let binding = technology_binding_fixture();
 
     let committed = project
-        .attach_technology(binding.clone(), None)
+        .attach_technology(binding.clone())
         .expect("valid binding commits");
     assert_eq!(committed.get(), initial_revision.get() + 1);
     assert_eq!(project.technology_binding(), Some(&binding));
     assert_eq!(
         project
-            .attach_technology(binding, None)
+            .attach_technology(binding)
             .expect("identical binding is a no-op"),
         committed
     );
@@ -207,7 +207,7 @@ fn technology_attachment_is_atomic_revisioned_and_idempotent() {
     let rejected = serde_json::from_value(rejected).expect("invalid binding shape deserializes");
     let before = project.clone();
     assert!(matches!(
-        project.attach_technology(rejected, None),
+        project.attach_technology(rejected),
         Err(ProjectDescriptorError::Technology(
             TechnologyBindingError::NoModels
         ))
@@ -281,7 +281,7 @@ fn a_technology_named_at_any_length_attaches() {
     binding.validate().expect("a long name validates");
     let mut project = ProjectDescriptor::default();
     project
-        .attach_technology(binding, None)
+        .attach_technology(binding)
         .expect("the attachment commits");
     assert_eq!(project.technology_binding().unwrap().package_name(), long);
 
@@ -308,14 +308,14 @@ fn a_technology_detaches_as_one_revision() {
         Err(ProjectDescriptorError::NoOpTechnologyChange)
     );
     project
-        .attach_technology(binding.clone(), None)
+        .attach_technology(binding.clone())
         .expect("the attachment commits");
     let attached = project.revision();
     let detached = project.detach_technology().expect("the detach commits");
     assert_eq!(detached.get(), attached.get() + 1);
     assert_eq!(project.technology_binding(), None);
     project
-        .attach_technology(binding, None)
+        .attach_technology(binding)
         .expect("a detached project attaches again");
     project.validate().expect("attach after detach validates");
 }

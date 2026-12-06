@@ -85,7 +85,7 @@ impl Model {
         self.workspace
             .content
             .project
-            .attach_technology(binding, None)
+            .attach_technology(binding)
             .expect("test technology attachment commits");
         self.technology_inputs()
             .validate_project_technology_contract()

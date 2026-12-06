@@ -382,7 +382,7 @@ fn attach_technology_from(app: &mut RSpiceApp, path: &Path) {
         .workspace
         .content
         .project
-        .attach_technology(binding, None)
+        .attach_technology(binding)
         .expect("the technology attaches");
     model
         .validate_project_technology_contract()
