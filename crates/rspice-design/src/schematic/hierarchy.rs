@@ -1209,7 +1209,12 @@ impl HierarchySource<'_> {
         }
         for route in parent_routes {
             if route.len() >= 2 {
+                let end = route[route.len() - 1];
                 parent.add_wire(route);
+                // A wire that meets a kept one where it turns joins it there.
+                if wire_arms_at(&parent.document, end) >= 3 {
+                    parent.add_junction(end);
+                }
             }
         }
         parent.topology_changes = parent.topology_changes.wrapping_add(1);
@@ -2303,6 +2308,8 @@ struct KeptRun {
     anchor: Point,
     along: Point,
     free: i32,
+    /// Where the run turns or the wire ends.
+    end: Point,
 }
 
 /// The run of the one wire ending at `anchor` with nothing else there, as
@@ -2352,6 +2359,7 @@ fn kept_run(
         anchor,
         along,
         free,
+        end: next,
     })
 }
 
@@ -2599,13 +2607,10 @@ fn hierarchy_instance_position(
     }
     // Across the run each net's kept wire makes out of its cut: the way a
     // wire comes into the cut without running back along that wire.
-    let across = plan
+    let runs = plan
         .ports
         .iter()
-        .map(|port| {
-            kept_run(&parent.document, &terminals, port.parent_anchor)
-                .map(|run| Point::new(run.along.y, run.along.x))
-        })
+        .map(|port| kept_run(&parent.document, &terminals, port.parent_anchor))
         .collect::<Vec<_>>();
     let routed = |position: Point| {
         let candidate = Component::new(u64::MAX, ComponentType::CellInstance, position)
@@ -2656,17 +2661,11 @@ fn hierarchy_instance_position(
             // leaves: where the net lies behind the pin, it steps out one
             // grid first and goes round.
             let outward = outward_step(terminal, bounds, grid);
-            let fits = |route: &Vec<Point>| {
+            let fits_to = |route: &Vec<Point>, target: Point| {
                 route_clears_own_body(route, terminal, bounds)
-                    && route_is_safe(
-                        route,
-                        port.parent_anchor,
-                        &port.source_net,
-                        plan,
-                        &obstacles,
-                        &routes,
-                    )
+                    && route_is_safe(route, target, &port.source_net, plan, &obstacles, &routes)
             };
+            let fits = |route: &Vec<Point>| fits_to(route, port.parent_anchor);
             let route = (0..16).find_map(|attempt| {
                 let lane = index.saturating_add(attempt * plan.ports.len().max(1));
                 let direct = orthogonal_path(terminal, port.parent_anchor, lane, grid);
@@ -2688,9 +2687,31 @@ fn hierarchy_instance_position(
                     .find(|route| fits(route))
             });
             // Where every such wire would come back along the wire its net
-            // keeps, it comes into the cut from the side instead.
+            // keeps, it meets that wire where it turns or ends instead, and
+            // the run left between there and the cut is cut back; else it
+            // comes into the cut from the side.
+            let run = runs[index].as_ref();
             let route = route.or_else(|| {
-                let across = across[index]?;
+                let end = run?.end;
+                (0..4).find_map(|lane| {
+                    let direct = orthogonal_path(terminal, end, lane, grid);
+                    let around = outward.and_then(|step| {
+                        let mut route = vec![terminal];
+                        route.extend(orthogonal_path(
+                            checked_add(terminal, step)?,
+                            end,
+                            lane,
+                            grid,
+                        ));
+                        Some(simplify_path(route))
+                    });
+                    std::iter::once(direct)
+                        .chain(around)
+                        .find(|route| fits_to(route, end))
+                })
+            });
+            let route = route.or_else(|| {
+                let across = run.map(|run| Point::new(run.along.y, run.along.x))?;
                 let start = outward.map_or(Some(terminal), |step| checked_add(terminal, step))?;
                 (1i32..=8).flat_map(|k| [k, -k]).find_map(|k| {
                     let reach = k.checked_mul(grid)?;

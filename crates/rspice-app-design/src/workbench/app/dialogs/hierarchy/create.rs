@@ -1996,8 +1996,10 @@ mod tests {
         (symbols.component_bounds_tuple(instance), pins)
     }
 
-    /// Every wire end in `document` that touches no pin, no other wire and
-    /// no bus tap, each pin where its symbol in `model`'s libraries puts it.
+    /// Every wire end in `document` that touches no pin, no other wire, no
+    /// bus tap and no net label, each pin where its symbol in `model`'s
+    /// libraries puts it. A label at a wire's end names the net there, as a
+    /// label on a stub does.
     fn open_wire_ends(model: &Model, document: &SchematicDocument) -> Vec<Point> {
         let on = |point: Point, a: Point, b: Point| {
             let between = |value: i32, one: i32, other: i32| {
@@ -2033,7 +2035,8 @@ mod tests {
                     .bus_taps
                     .iter()
                     .any(|tap| tap.connection_point == *end);
-                if !pins.contains(end) && !on_wire && !tapped {
+                let labelled = document.net_labels.iter().any(|label| label.pos == *end);
+                if !pins.contains(end) && !on_wire && !tapped && !labelled {
                     open.push(*end);
                 }
             }
