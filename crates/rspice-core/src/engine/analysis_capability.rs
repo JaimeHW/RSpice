@@ -448,6 +448,26 @@ const fn qpss_admissible_generated() -> CellSupport {
     }
 }
 
+const ENVELOPE_GENERATED_EVIDENCE: &[&str] = &[
+    "tests/generated/generated_envelope.rs::a_generated_vbic_follows_the_native_vbics_envelope",
+    "tests/generated/generated_envelope.rs::a_generated_ekv_follows_its_transient_through_both_envelopes",
+    "tests/generated/generated_envelope.rs::multirate_envelope_carries_a_generated_models_derivative",
+    "tests/generated/generated_envelope.rs::multirate_envelope_refuses_a_generated_models_integral",
+];
+
+/// Multirate envelope advances in slow time the generated compact models
+/// quasi-periodic analysis samples: each charge's slow-time derivative is that
+/// of the sampled charge, and each `ddt` carried as an unknown of its own
+/// stores its input at its output row.
+const fn envelope_admissible_generated() -> CellSupport {
+    CellSupport::Restricted {
+        gate: InstanceGate::HbAdmissibleVerilogA,
+        token: HB_VERILOGA_OPERATOR,
+        condition: "every generated compact model quasi-periodic analysis admits, unless it carries an `idt` as an unknown of its own: its charges advance in slow time as sampled at each point of the carrier's lattice, and each `ddt` it carries as an unknown of its own advances its input in slow time at its output row",
+        evidence: ENVELOPE_GENERATED_EVIDENCE,
+    }
+}
+
 const PSS_GENERATED_EVIDENCE: &[&str] = &[
     "tests/generated/generated_hb.rs::generated_models_reach_the_settled_transients_steady_state_by_shooting",
     "tests/generated/generated_hb.rs::shooting_and_harmonic_balance_agree_on_a_generated_models_integrals",
@@ -783,10 +803,7 @@ pub const fn capability_cell(
             F::VerilogAGenerated if matches!(analysis, A::QuasiPeriodic) => {
                 qpss_admissible_generated()
             }
-            F::VerilogAGenerated => CellSupport::Refused {
-                token: PERIODIC_VERILOGA,
-                reason: periodic_veriloga_reason(analysis, true),
-            },
+            F::VerilogAGenerated => envelope_admissible_generated(),
         },
     }
 }
@@ -801,7 +818,6 @@ const fn periodic_veriloga_reason(analysis: CapabilityAnalysis, generated: bool)
         }
         (A::Hb | A::QuasiPeriodic, true) => "generated Verilog-A compact-model equations",
         (A::Envelope, false) => "Verilog-A integration state is not part of an envelope",
-        (A::Envelope, true) => "generated Verilog-A integration state",
         (_, false) => "runtime Verilog-A equations have no periodic small-signal formulation",
         (_, true) => "generated Verilog-A compact-model equations",
     }
@@ -1245,6 +1261,13 @@ const PSS_GENERATED_CARRIED_SITE: &str = "harmonic balance carries both a `ddt` 
      it as unknowns of their own, and a shooting period starts its integrals from a hold that \
      would not seed the `ddt`'s charge";
 
+/// Why multirate envelope refuses a generated model that carries an `idt` as
+/// unknowns of its own: the row that ties them, `y - u/(jω) = 0` at each
+/// line, has no constant slow-time storage.
+#[cfg(feature = "veriloga-builtins-base")]
+const ENVELOPE_GENERATED_CARRIED_INTEGRAL: &str = "it carries an `idt` as an unknown of its \
+     own, whose slow-time state the envelope does not advance";
+
 /// Harmonic balance refuses a generated compact model whose generator could
 /// not prove its residual `F(x) + dQ(x)/dt`, with the generator's reason, or
 /// one whose harmonics have not been checked, with what is missing.
@@ -1268,6 +1291,11 @@ fn hb_generated_refusal(
                     && device.periodic_integral_count()
                         < device.harmonic_balance_periodic_sites().len())
                 .then_some(PSS_GENERATED_CARRIED_SITE)
+            })
+            .or_else(|| {
+                (matches!(analysis, CapabilityAnalysis::Envelope)
+                    && device.periodic_integral_count() > 0)
+                    .then_some(ENVELOPE_GENERATED_CARRIED_INTEGRAL)
             })
         else {
             continue;

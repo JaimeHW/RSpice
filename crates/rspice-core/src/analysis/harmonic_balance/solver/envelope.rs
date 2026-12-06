@@ -49,22 +49,6 @@ impl HbSolver {
 
     fn envelope_storage(&self) -> Result<Vec<JacobianEntry>, Error> {
         self.validate_quasi_periodic_circuit()?;
-        // QPSS samples generated models; the slow-time integration has not
-        // been checked against them, and the capability gate refuses them
-        // before a solver is built.
-        #[cfg(feature = "veriloga-builtins-base")]
-        if !self.generated_nonlinear_devices.is_empty() {
-            return Err(Error::InvalidCircuit(
-                "multirate Envelope does not carry generated Verilog-A integration state".into(),
-            ));
-        }
-        // A distributed Y(jw) needs slow-time convolution/state equations.
-        // dY/dw alone would approximate it and lose delayed physical history.
-        if !self.exact_periodic_networks.is_empty() {
-            return Err(Error::InvalidCircuit(
-                "multirate Envelope requires explicit distributed-network memory states".into(),
-            ));
-        }
         if self.quasi_prescribed_integrals.is_some()
             || self.prescribed_integrals.iter().any(Option::is_some)
         {
@@ -73,6 +57,9 @@ impl HbSolver {
             ));
         }
         let mut storage = self.c_matrix.clone();
+        for network in &self.exact_periodic_networks {
+            storage.push(Self::envelope_network_storage(network)?);
+        }
         for (index, branch) in self.periodic_mna_branches.iter().enumerate() {
             if let ExactMnaBranch::Inductor { inductance, .. } = branch {
                 let coordinate = self.num_nodes + index;
@@ -85,6 +72,36 @@ impl HbSolver {
                 .map(|&(row, col, value)| (row, col, -value)),
         );
         Ok(storage)
+    }
+
+    /// The slow-time storage of one exact periodic network. A generated
+    /// model's carried `ddt` holds `y - jω u = 0` at its output row; with
+    /// the envelope's slow time `τ` it is `y - (jω + d/dτ) u = 0`, so the
+    /// row stores its input with coefficient -1.
+    fn envelope_network_storage(network: &ExactPeriodicNetwork) -> Result<JacobianEntry, Error> {
+        match network {
+            #[cfg(feature = "veriloga-builtins-base")]
+            ExactPeriodicNetwork::VerilogAOperator {
+                input,
+                output,
+                transfer: HbOperatorTransfer::Derivative,
+                ..
+            } => Ok((*output, *input, -1.0)),
+            // The row of a carried `idt`, `y - u/(jω) = 0`, has no constant
+            // slow-time storage.
+            #[cfg(feature = "veriloga-builtins-base")]
+            ExactPeriodicNetwork::VerilogAOperator { name, .. } => {
+                Err(Error::InvalidCircuit(format!(
+                    "multirate Envelope does not carry the slow-time state of operator '{name}'"
+                )))
+            }
+            // A distributed Y(jw) needs slow-time convolution/state
+            // equations. dY/dw alone would approximate it and lose delayed
+            // physical history.
+            _ => Err(Error::InvalidCircuit(
+                "multirate Envelope requires explicit distributed-network memory states".into(),
+            )),
+        }
     }
 
     /// Capture the physical charge and flux of an initial periodic solution.

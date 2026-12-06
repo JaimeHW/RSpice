@@ -14,6 +14,13 @@ mod ekv3_level301;
 #[cfg(feature = "veriloga-model-bsimsoi-va")]
 mod generated_bsimsoi461_routing;
 mod generated_bundle_manifest_eol;
+#[cfg(any(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-ekv-va",
+    feature = "veriloga-model-bjt504va",
+    feature = "veriloga-model-pspnqs102va"
+))]
+mod generated_envelope;
 #[cfg(feature = "veriloga-builtins-base")]
 mod generated_hb;
 #[cfg(feature = "veriloga-model-angelov-gan")]
