@@ -3,9 +3,8 @@
 //! The profile is a document of the view's source bundle, and Compile reads
 //! it without asking anything; this form is where it is changed. Saving
 //! writes that document through the edit every source change takes, so it
-//! marks the view's tab, voids the compile evidence of the old text, keeps
-//! that text in the source's revision history, and is refused on a read-only
-//! project. A view still on the compiler's built-in defaults gains the
+//! marks the view's tab, voids the compile evidence of the old text, and is
+//! refused on a read-only project. A view still on the compiler's built-in defaults gains the
 //! document on its first save.
 //!
 //! Each list field states why it refuses an entry in a line under it, there

@@ -270,8 +270,8 @@ pub fn void_veriloga_evidence(cx: &mut Cx<'_, SourceFeature>) {
     cx.state.source_editing.veriloga.void_evidence();
 }
 
-/// Carry out what a file form, the revision history or the Files rail
-/// handed over: a choice on a Verilog-A document.
+/// Carry out what a file form or the Files rail handed over: a choice on a
+/// Verilog-A document.
 fn answer_source_document(cx: &mut Cx<'_, SourceFeature>, request: SourceDocumentRequest) {
     match request {
         SourceDocumentRequest::Document {

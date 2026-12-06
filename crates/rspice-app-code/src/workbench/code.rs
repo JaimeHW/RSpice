@@ -894,7 +894,7 @@ impl SourceFeature {
     }
 
     /// The source document dialogs: the open file transaction's form, else
-    /// an open revision history, else Deck and include folders.
+    /// Deck and include folders.
     fn render_source_document_dialog(cx: &mut Cx<'_, Self>, ctx: &Context) {
         let code = &mut *cx.state;
         if let Some(request) = source_document::render_source_document_dialog(

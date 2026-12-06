@@ -1338,10 +1338,9 @@ impl AppState {
 /// picks written.
 impl AppState {
     /// Save the open project at another file and carry on working in it: the
-    /// same project, with its revision history, audit records, checkpoints
-    /// and Undo. A browser without the file picker downloads it instead.
-    /// Returns whether it saved, or, in the browser, whether the save
-    /// started.
+    /// same project, with its checkpoints and Undo. A browser without the file
+    /// picker downloads it instead. Returns whether it saved, or, in the
+    /// browser, whether the save started.
     pub(crate) fn save_project_as(&mut self) -> bool {
         if !self.commit_pending_inspector_edit() {
             return false;
@@ -1373,11 +1372,10 @@ impl AppState {
     /// Save the project at `path` and carry on working there.
     ///
     /// It is the project's own save to a file the reader picked: the project
-    /// keeps its identity, revision history and audit records, its
-    /// checkpoints follow it and nothing is reloaded, so Undo carries on. The
-    /// project location, the recent list, the window title and the saved
-    /// session all name the new file; the file it came from keeps what was
-    /// last saved to it.
+    /// keeps its identity, its checkpoints follow it and nothing is reloaded,
+    /// so Undo carries on. The project location, the recent list, the window
+    /// title and the saved session all name the new file; the file it came from
+    /// keeps what was last saved to it.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn save_project_as_to_path(&mut self, path: &std::path::Path) -> bool {
         let then = AfterResultsKept::Save {
