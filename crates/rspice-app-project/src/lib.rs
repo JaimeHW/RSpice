@@ -59,7 +59,6 @@ pub mod workbench {
             pub mod library;
             pub mod project;
         }
-
     }
     mod app_state {
         pub(crate) use rspice_app_state::workbench::app_state::{
