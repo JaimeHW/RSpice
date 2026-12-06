@@ -1773,26 +1773,47 @@ fn append_generated_bjt_polarity_param(
     if !needs_inferred_generated_bjt_type(target.model_name) {
         return;
     }
-    if params
-        .iter()
-        .any(|assignment| matches_model_type(&assignment.name, &["TYPE", "NPN", "PNP"]))
-    {
-        return;
+    let keyword = model_def
+        .and_then(|model| resolve_bjt_type_from_model(&model.model_type))
+        .map(|bjt_type| match bjt_type {
+            crate::netlist::BjtType::Npn => 1.0,
+            crate::netlist::BjtType::Pnp => -1.0,
+        });
+    let given = |names: &[&str]| {
+        params
+            .iter()
+            .any(|assignment| matches_model_type(&assignment.name, names))
+    };
+    let polarity = if is_vbic13_module(target.model_name) {
+        // VBIC 1.3 takes its polarity from NPN if the card gives it, then PNP,
+        // then TYPE, whatever value the flag carries (vbic_1p3.va:562-570).
+        // The junction limiting it runs reads TYPE alone (vbic_1p3.va:808),
+        // so TYPE always carries the polarity the flags chose. Xyce 7.10 lets
+        // the card's NPN or PNP keyword stand in for TYPE and win over it.
+        if given(&["NPN"]) {
+            Some(1.0)
+        } else if given(&["PNP"]) {
+            Some(-1.0)
+        } else {
+            keyword
+        }
+    } else if given(&["TYPE", "NPN", "PNP"]) {
+        None
+    } else {
+        keyword
+    };
+    if let Some(polarity) = polarity {
+        params.push(BuiltinParameterAssignment::model_card(
+            "type",
+            ParametricValue::Resolved(polarity),
+        ));
     }
-    let Some(model) = model_def else {
-        return;
-    };
-    let Some(bjt_type) = resolve_bjt_type_from_model(&model.model_type) else {
-        return;
-    };
-    let type_value = match bjt_type {
-        crate::netlist::BjtType::Npn => 1.0,
-        crate::netlist::BjtType::Pnp => -1.0,
-    };
-    params.push(BuiltinParameterAssignment::model_card(
-        "type",
-        ParametricValue::Resolved(type_value),
-    ));
+}
+
+/// The modules built from `vbic_1p3.va`, which pick their polarity from the
+/// NPN and PNP flags before TYPE.
+fn is_vbic13_module(model_name: &str) -> bool {
+    match_normalized(model_name, &["VBIC13", "VBIC13_3T_ET", "VBIC13_4T"])
 }
 
 fn needs_inferred_generated_bjt_type(model_name: &str) -> bool {

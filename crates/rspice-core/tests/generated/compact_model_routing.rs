@@ -718,6 +718,53 @@ mod xyce_vbic_generated {
         }
     }
 
+    /// A VBIC 1.3 card's NPN or PNP flag sets its polarity whatever value it
+    /// carries, NPN before PNP; without a flag the card's NPN or PNP keyword
+    /// does, over any TYPE. Each row is Xyce 7.10's I(Vc), and the two
+    /// polarities differ by three decades.
+    #[test]
+    fn the_polarity_flags_and_keyword_choose_as_xyce_does() {
+        let engine = Engine::new(SimulationConfig {
+            spice_dialect: SpiceDialect::Xyce,
+            ..Default::default()
+        });
+        const NPN: f64 = -3.855_417_235_580e-4;
+        const PNP: f64 = -2.757_366_245_531e-1;
+        for (keyword, flags, xyce) in [
+            ("NPN", "", NPN),
+            ("PNP", "", PNP),
+            ("NPN", "PNP=1", PNP),
+            ("PNP", "PNP=1", PNP),
+            ("NPN", "TYPE=1 PNP=1", PNP),
+            ("PNP", "NPN=1", NPN),
+            ("NPN", "NPN=0", NPN),
+            ("NPN", "PNP=0", PNP),
+            ("NPN", "TYPE=-1", NPN),
+            ("PNP", "TYPE=1", PNP),
+            ("PNP", "NPN=1 PNP=1", NPN),
+        ] {
+            let netlist = Netlist::parse(&format!(
+                "Generated VBIC polarity
+VC c 0 5
+VB b 0 0.75
+Q1 c b 0 qm
+                 .model qm {keyword} (LEVEL=11 IS=1e-16 IBEI=1e-18 IBCI=1e-18 RCX=10 RCI=2 RBX=5 RBI=3 RE=1 CJE=1p CJC=1p TNOM=27 {flags})
+.end
+"
+            ))
+            .unwrap();
+            let actual = engine
+                .run_dc_op(&netlist)
+                .unwrap()
+                .branch_current_named("VC")
+                .unwrap();
+            assert!(
+                (actual - xyce).abs() <= 1e-6 * xyce.abs(),
+                "{keyword} {flags}: I(VC) {actual:e} != Xyce {xyce:e}"
+            );
+        }
+    }
+
     /// M is the multiplicity factor Xyce's VBIC 1.3 itself declares, so a
     /// card that sets it answers with Xyce's currents.
     #[test]
