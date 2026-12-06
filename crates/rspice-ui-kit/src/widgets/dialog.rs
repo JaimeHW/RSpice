@@ -2088,11 +2088,17 @@ impl<'a> Dialog<'a> {
                 if hint_above && let Some(hint) = self.hint.as_deref() {
                     let tone = self.hint_tone;
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = HINT_MARK_GAP;
-                        tone.mark(ui);
-                        hint_sentence(ui, hint, tone.text_color(&c), 1);
-                    });
+                    // One line tall, as the footer was sized: a horizontal
+                    // row would stand as tall as a control.
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), HINT_LINE_H),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = HINT_MARK_GAP;
+                            tone.mark(ui);
+                            hint_sentence(ui, hint, tone.text_color(&c), 1);
+                        },
+                    );
                     ui.add_space(HINT_ABOVE_GAP);
                 }
                 ui.horizontal(|ui| {
