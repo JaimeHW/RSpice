@@ -1,7 +1,7 @@
 //! Bus-tap fields and validation over the canonical bus contract.
 //!
-//! The form asks two questions — which bus, and which of its bits — and shows
-//! the bits the answer resolves to. It draws no preview: the canvas
+//! The form asks two questions — which bus, and which of its bits — and says
+//! in one line what Place will put down. It draws no preview: the canvas
 //! already draws the real tap under the pointer once the tool is armed, from
 //! the same contract this form publishes.
 
@@ -62,27 +62,32 @@ impl DraftValidation {
         }
     }
 
-    /// Every bit the drafted tap takes, in the bus's own notation and in
-    /// the order the tap takes them.
+    /// What Place puts down: what the tap takes and where it lands.
     ///
-    /// Only a complete tap resolves, so a draft in progress never shows a
-    /// list the next keystroke invalidates. A tapped bit is named by the
-    /// bus's name and the member's own index, which is why a tap reads the
-    /// same under either index order: `DATA[7:0]` and `DATA[0:7]` both
-    /// resolve member 3 to `DATA[3]`. Every bit is listed, however many: the
-    /// line wraps, and a list with its middle elided has not said which bits
-    /// the tap takes.
-    pub fn resolved_bits(&self) -> Option<String> {
+    /// A range is one tap carrying all its bits onto a bus named by that
+    /// range, as a Virtuoso tap wire named with a range carries them all; a
+    /// list of its bits read as that many taps. One bit lands on a wire, and
+    /// each click then taps the bus's next bit, which the line names.
+    ///
+    /// Only a complete tap answers, so a draft in progress never shows a
+    /// line the next keystroke invalidates. A bit is named by the bus's name
+    /// and the member's own index, so `DATA[7:0]` and `DATA[0:7]` both read
+    /// member 3 as `DATA[3]`.
+    pub fn outcome(&self) -> Option<String> {
         let Self::Valid(pending) = self else {
             return None;
         };
-        let bits: Vec<String> = pending
-            .slice
-            .members()
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        Some(bits.join(" "))
+        let slice = &pending.slice;
+        Some(if !slice.is_scalar() {
+            format!("One {}-bit tap onto a bus named {slice}.", slice.width())
+        } else if let Some(next) = pending.following() {
+            format!(
+                "One tap of {slice} onto a wire; the next click taps {}.",
+                next.slice
+            )
+        } else {
+            format!("One tap of {slice} onto a wire.")
+        })
     }
 }
 
@@ -94,8 +99,8 @@ pub fn show(
 ) -> Option<egui::Id> {
     let bus = rows.text("Bus", bus_field_id(), &mut draft.bus, BUS_SHAPE);
     rows.text("Bits", field_id("Bits"), &mut draft.slice, BITS_SHAPE);
-    if let Some(bits) = validation.resolved_bits() {
-        rows.derived_mono(&bits);
+    if let Some(outcome) = validation.outcome() {
+        rows.derived(&outcome);
     }
     let options = ORIENTATION_LABELS.map(str::to_owned);
     if let Some(index) = rows.select(
@@ -238,56 +243,46 @@ mod tests {
     /// A tap names a conductor by the member's own index, so the two ways of
     /// writing the same bus agree bit for bit — which is the property the deck
     /// depends on, because both drawings must reach the engine as one node.
-    ///
-    /// The line states the bits and nothing else: the bus and the bits typed
-    /// are in the two fields directly above it.
+    /// The line under the bits says what Place puts down: one bit onto a
+    /// wire, then the next bit in the bus's own order; a range as one tap.
     #[test]
-    fn a_tap_resolves_to_the_same_deck_bit_under_either_index_order() {
-        for bus in ["DATA[7:0]", "DATA[0:7]"] {
-            let draft = BusTapFields {
+    fn the_line_under_the_bits_says_what_place_puts_down() {
+        let outcome = |bus: &str, slice: &str| {
+            validate_draft(&BusTapFields {
                 bus: bus.to_owned(),
-                slice: "DATA[3]".to_owned(),
-                orientation: BusTapOrientation::Automatic,
-            };
-            assert_eq!(
-                validate_draft(&draft).resolved_bits().as_deref(),
-                Some("DATA[3]")
-            );
-        }
-
-        // A slice resolves to every conductor it selects, in declaration order.
-        let draft = BusTapFields {
-            bus: BUS_EXAMPLE.to_owned(),
-            slice: "DATA[3:0]".to_owned(),
-            orientation: BusTapOrientation::Automatic,
-        };
-        assert_eq!(
-            validate_draft(&draft).resolved_bits().as_deref(),
-            Some("DATA[3] DATA[2] DATA[1] DATA[0]")
-        );
-
-        // A bare range reads the same, in the bus's own brackets, and a wide
-        // tap names every bit it takes rather than eliding the middle.
-        let draft = BusTapFields {
-            bus: "ADDR<0:15>".to_owned(),
-            slice: "0:15".to_owned(),
-            orientation: BusTapOrientation::Automatic,
-        };
-        let bits = validate_draft(&draft).resolved_bits().unwrap();
-        assert!(bits.starts_with("ADDR<0> ADDR<1> "), "{bits}");
-        assert!(bits.contains(" ADDR<8> "), "{bits}");
-        assert!(bits.ends_with(" ADDR<15>"), "{bits}");
-        assert!(!bits.contains('\u{2026}'), "{bits}");
-
-        // Nothing resolves until the whole tap does: a selector outside the
-        // declared range names no conductor rather than a plausible one.
-        for slice in ["DATA[16]", "ADDR[3]", ""] {
-            let draft = BusTapFields {
-                bus: BUS_EXAMPLE.to_owned(),
                 slice: slice.to_owned(),
                 orientation: BusTapOrientation::Automatic,
-            };
-            assert_eq!(validate_draft(&draft).resolved_bits(), None, "{slice}");
+            })
+            .outcome()
+        };
+        assert_eq!(
+            outcome("DATA[7:0]", "DATA[3]").as_deref(),
+            Some("One tap of DATA[3] onto a wire; the next click taps DATA[2].")
+        );
+        assert_eq!(
+            outcome("DATA[0:7]", "3").as_deref(),
+            Some("One tap of DATA[3] onto a wire; the next click taps DATA[4].")
+        );
+        assert_eq!(
+            outcome(BUS_EXAMPLE, "0").as_deref(),
+            Some("One tap of DATA[0] onto a wire.")
+        );
+
+        // A range is one tap of all its bits, never a list that reads as
+        // that many taps.
+        assert_eq!(
+            outcome(BUS_EXAMPLE, "DATA[3:0]").as_deref(),
+            Some("One 4-bit tap onto a bus named DATA[3:0].")
+        );
+        assert_eq!(
+            outcome("ADDR<0:15>", "0:15").as_deref(),
+            Some("One 16-bit tap onto a bus named ADDR<0:15>.")
+        );
+
+        // Nothing answers until the whole tap does: a selector outside the
+        // declared range names no conductor rather than a plausible one.
+        for slice in ["DATA[16]", "ADDR[3]", ""] {
+            assert_eq!(outcome(BUS_EXAMPLE, slice), None, "{slice}");
         }
     }
 }

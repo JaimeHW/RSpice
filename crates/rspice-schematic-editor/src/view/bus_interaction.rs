@@ -21,9 +21,12 @@ pub enum BusTapCandidateError {
     NoSourceBus,
     SourceDeclarationConflict(String),
     NoScalarWire,
-    NoCompatibleBus,
+    /// A range found no bus declared by it in its path, only another bus,
+    /// a wire or nothing; `tap` is the range as written.
+    NoCompatibleBus {
+        tap: String,
+    },
     MixedScalarBusTarget,
-    TargetDeclarationConflict(String),
 }
 
 impl BusTapCandidateError {
@@ -40,16 +43,12 @@ impl BusTapCandidateError {
                 "A scalar tap must terminate on an ordinary wire in the selected direction."
                     .to_owned()
             }
-            Self::NoCompatibleBus => {
-                "A multi-bit tap must terminate on a bus with the exact selected declaration."
-                    .to_owned()
+            Self::NoCompatibleBus { tap } => {
+                format!("No {tap} bus in this tap's path; to tap a wire, enter one bit.")
             }
             Self::MixedScalarBusTarget => {
                 "Scalar wires and buses cannot share an untyped tap endpoint.".to_owned()
             }
-            Self::TargetDeclarationConflict(found) => format!(
-                "The destination bus is declared {found}; its type does not match the selected slice."
-            ),
         }
     }
 }
@@ -152,8 +151,9 @@ fn resolve_bus_target(
     directions: &[BusTapOrientation],
     slice: &BusSlice,
 ) -> Result<(Point, BusTapOrientation), BusTapCandidateError> {
+    let tap = slice.to_string();
     let expected = BusDeclaration::new(slice.name.clone(), slice.msb, slice.lsb, slice.notation)
-        .map_err(|_| BusTapCandidateError::NoCompatibleBus)?;
+        .map_err(|_| BusTapCandidateError::NoCompatibleBus { tap: tap.clone() })?;
     for &orientation in directions {
         let mut candidates: Vec<(i64, Point, &Bus)> = view
             .document
@@ -169,15 +169,8 @@ fn resolve_bus_target(
             .collect();
         candidates.sort_by_key(|candidate| (candidate.0, candidate.2.id));
         if let Some((_, point, bus)) = candidates.into_iter().next() {
-            let Some(declaration) = &bus.declaration else {
-                return Err(BusTapCandidateError::TargetDeclarationConflict(
-                    "unnamed".to_owned(),
-                ));
-            };
-            if declaration != &expected {
-                return Err(BusTapCandidateError::TargetDeclarationConflict(
-                    declaration.to_string(),
-                ));
+            if bus.declaration.as_ref() != Some(&expected) {
+                return Err(BusTapCandidateError::NoCompatibleBus { tap });
             }
             if view
                 .document
@@ -191,18 +184,8 @@ fn resolve_bus_target(
         }
     }
 
-    if directions.iter().any(|&orientation| {
-        view.document.wires.iter().any(|wire| {
-            view.object_is_visible(wire.id)
-                && wire.points.windows(2).any(|segment| {
-                    ray_segment_intersection(source, orientation, segment[0], segment[1]).is_some()
-                })
-        })
-    }) {
-        Err(BusTapCandidateError::MixedScalarBusTarget)
-    } else {
-        Err(BusTapCandidateError::NoCompatibleBus)
-    }
+    // A wire in its way takes one bit, which is the advice either way.
+    Err(BusTapCandidateError::NoCompatibleBus { tap })
 }
 
 fn ray_hits_other_bus(
@@ -468,7 +451,9 @@ mod tests {
 
         assert_eq!(
             resolve_bus_tap_candidate(&view(&document), Some(&pending), Point::new(20, 1), 2),
-            Err(BusTapCandidateError::MixedScalarBusTarget)
+            Err(BusTapCandidateError::NoCompatibleBus {
+                tap: "DATA[3:0]".to_owned()
+            })
         );
     }
 
@@ -485,10 +470,12 @@ mod tests {
             .unwrap(),
         );
 
-        assert!(matches!(
+        assert_eq!(
             resolve_bus_tap_candidate(&view(&document), Some(&pending), Point::new(20, 1), 2),
-            Err(BusTapCandidateError::TargetDeclarationConflict(_))
-        ));
+            Err(BusTapCandidateError::NoCompatibleBus {
+                tap: "DATA[3:0]".to_owned()
+            })
+        );
     }
 
     #[test]
