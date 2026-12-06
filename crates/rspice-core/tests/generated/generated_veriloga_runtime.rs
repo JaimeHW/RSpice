@@ -712,6 +712,7 @@ fn generated_ekv_inverter_operating_point_is_a_direct_newton_solve() {
 #[test]
 fn generated_ekv_ring_starts_from_an_initial_condition() {
     use rspice_core::engine::Engine;
+    use rspice_core::execution::resolve_dialect_transient_maximum_step;
     use rspice_core::netlist::Netlist;
 
     // The held start of `.ic v(n0)=0` refused the ring outright when a trial
@@ -726,16 +727,42 @@ fn generated_ekv_ring_starts_from_an_initial_condition() {
     }
     deck.push_str(EKV_INVERTER_MODELS);
     deck.push_str(".ic v(n0)=0\n.tran 10p 5n\n.end\n");
-    let result = Engine::default()
-        .run_tran(&Netlist::parse(&deck).expect("parse"), 5e-9, 10e-12)
+    let engine = Engine::default();
+    // The step bound `rspice run` gives `.tran 10p 5n`.
+    let max_step = resolve_dialect_transient_maximum_step(
+        engine.config().spice_dialect,
+        10e-12,
+        5e-9,
+        Some(0.0),
+        None,
+    )
+    .expect("a step bound");
+    let result = engine
+        .run_tran(&Netlist::parse(&deck).expect("parse"), 5e-9, max_step)
         .unwrap_or_else(|error| panic!("the ring starts: {error}"));
     let n0 = result.try_voltage_waveform_named("n0").expect("V(n0)");
     assert!(n0[0].abs() < 1e-6, "V(n0) starts at {}, not 0", n0[0]);
-    for name in ["n0", "n1", "n2"] {
+    // The native EKV 2.6 produced these values. While the model integrated
+    // the charges of its effective drain and source, which trade terminals
+    // whenever VD - VS changes sign, the generated ring sat up to 0.6 mV off
+    // them at these points; integrating each terminal's own charge, it sits
+    // within 0.08 mV.
+    for (time, name, native) in [
+        (2.6e-9, "n1", 1.634_691_263),
+        (3.0e-9, "n2", 1.386_041_578),
+        (3.05e-9, "n0", 1.222_200_926),
+        (5.0e-9, "n1", 1.460_877_154),
+    ] {
         let wave = result.try_voltage_waveform_named(name).expect("a node");
+        let after = result
+            .time
+            .partition_point(|&t| t < time)
+            .clamp(1, result.time.len() - 1);
+        let (t0, t1) = (result.time[after - 1], result.time[after]);
+        let got = wave[after - 1] + (wave[after] - wave[after - 1]) * (time - t0) / (t1 - t0);
         assert!(
-            wave.iter().all(|v| (-0.2..=2.0).contains(v)),
-            "V({name}) leaves the rails"
+            (got - native).abs() < 2e-4,
+            "V({name}) at {time:e} s is {got}, the native's {native}"
         );
     }
 }
