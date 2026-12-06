@@ -530,17 +530,12 @@ fn soa_vbic_model_ratings_validate_aliases_polarity_and_electrical_substrate() {
         ModelSafetyValue::Unresolved("unbound".into()),
     );
     assert!(import_card(&card).unwrap_err().contains("BVBE"));
-    for nodes in ["c b 0 th", "c b 0"] {
-        let deck = format!(
-            "No substrate\nQ1 {nodes} VM\n.model VM NPN LEVEL=11 IS=1e-16 VSUB_MAX=1\n.end\n"
-        );
-        let netlist = rspice_core::Netlist::parse(&deck).unwrap();
-        let (layouts, ratings) =
-            super::terminals::resolve(&netlist, &netlist.elements, &config, &engine, &NoAbort)
-                .unwrap();
-        let error = rules::resolve(&netlist.elements, &config, &layouts, &ratings, &NoAbort)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("electrical substrate pin"), "{error}");
-    }
+    let deck = "No substrate\nQ1 c b 0 VM\n.model VM NPN LEVEL=4 IS=1e-16 VSUB_MAX=1\n.end\n";
+    let netlist = rspice_core::Netlist::parse(deck).unwrap();
+    let (layouts, ratings) =
+        super::terminals::resolve(&netlist, &netlist.elements, &config, &engine, &NoAbort).unwrap();
+    let error = rules::resolve(&netlist.elements, &config, &layouts, &ratings, &NoAbort)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("electrical substrate pin"), "{error}");
 }

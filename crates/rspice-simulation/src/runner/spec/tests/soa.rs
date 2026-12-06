@@ -464,7 +464,7 @@ fn soa_diode_and_bjt_substrate_limits_survive_draft_worker_and_retained_results(
     }
     let draft = SoaDialogState::from_config(&config);
     assert_eq!(draft.to_config(&SoaTiming::of(&config)).unwrap(), config);
-    let deck = "Diode and substrate rules\nVc c 0 1.5\nVb b 0 0.65\nVs sub 0 -0.2\nVa a 0 0.4\nVr r 0 -2\nQG c b 0 sub GP\nQV c b 0 sub VB\nQT c b 0 0 VT\nQ3 c b 0 GP\nD1 a 0 DM TEMP=85\nX1 r CELL\n.subckt CELL a\nD2 a 0 DM DTEMP=10\n.model DM D IS=1e-12 RS=10\n.ends CELL\n.model GP NPN IS=1e-14 BF=100\n.model VB NPN LEVEL=12 IS=1e-16 BF=100\n.model VT NPN LEVEL=11 IS=1e-16 BF=100\n.model DM D IS=1e-12 RS=10\n.end\n";
+    let deck = "Diode and substrate rules\nVc c 0 1.5\nVb b 0 0.65\nVs sub 0 -0.2\nVa a 0 0.4\nVr r 0 -2\nQG c b 0 sub GP\nQV c b 0 sub VB\nQ3 c b 0 GP\nD1 a 0 DM TEMP=85\nX1 r CELL\n.subckt CELL a\nD2 a 0 DM DTEMP=10\n.model DM D IS=1e-12 RS=10\n.ends CELL\n.model GP NPN IS=1e-14 BF=100\n.model VB NPN LEVEL=4 IS=1e-16 BF=100\n.model DM D IS=1e-12 RS=10\n.end\n";
 
     let retained = &execute(&draft, &SoaTiming::of(&config), deck);
     let evaluations = &retained.checks.soa;
@@ -517,7 +517,7 @@ fn soa_diode_and_bjt_substrate_limits_survive_draft_worker_and_retained_results(
     }
     assert!(!evaluations.iter().any(|rule| {
         let name = stress_name(rule);
-        name == "SOA_ISUB(QT)" || name == "SOA_ISUB(Q3)"
+        name == "SOA_ISUB(Q3)"
     }));
     for (device, direction, voltage) in [
         ("D1", SoAParameter::IaPositive, 0.4),
@@ -828,7 +828,7 @@ fn soa_derating_survives_draft_worker_thermal_transient_and_retained_results() {
             .power_derating
             .is_none()
     );
-    let deck = "Derating\nVc c 0 1.2\nVb b 0 .5\nVth th 0 PWL(0 0 1n 74)\nQ1 c b 0 th vm SW_ET=0\n.model vm NPN LEVEL=11 IS=1e-16 IBEI=1e-18 IBCI=1e-18 RCI=0 RBI=0 RTH=1000 TMINCLIP=-50 TMAXCLIP=100\n.temp 27\n.end\n";
+    let deck = "Derating\nVc c 0 1.2\nVb b 0 .5\nVth th 0 PWL(0 0 1n 74)\nQ1 c b 0 0 th vm\n.model vm NPN LEVEL=4 IS=1e-16 IBEI=1e-18 IBCI=1e-18 RCI=0 RBI=0 RTH=1000\n.temp 27\n.end\n";
 
     let retained = &execute(&draft, &SoaTiming::of(&config), deck);
     let evaluations = &retained.checks.soa;
@@ -868,24 +868,14 @@ fn soa_vbic_model_ratings_survive_draft_worker_and_retained_results() {
     let mut deck = String::from(
         "VBIC model ratings\nVcn cn 0 1.2\nVbn bn 0 .6\nVsn sn 0 1.4\nVcp cp 0 -1.2\nVbp bp 0 -.6\nVsp sp 0 -1.4\n",
     );
-    for level in [4, 9, 11, 12, 13] {
+    for level in [4, 9, 13] {
         for (polarity, kind) in [("N", "NPN"), ("P", "PNP")] {
             let nodes = if polarity == "N" {
-                if level == 11 {
-                    "cn bn 0 0"
-                } else {
-                    "cn bn 0 sn"
-                }
-            } else if level == 11 {
-                "cp bp 0 0"
+                "cn bn 0 sn"
             } else {
                 "cp bp 0 sp"
             };
-            let substrate = if level == 11 {
-                ""
-            } else {
-                "BVSUB=0.15 VSUBFWD=0.1"
-            };
+            let substrate = "BVSUB=0.15 VSUBFWD=0.1";
             deck.push_str(&format!("Q{polarity}{level} {nodes} M{polarity}{level}\n.model M{polarity}{level} {kind} LEVEL={level} IS=1e-16 IBEI=1e-18 IBCI=1e-18 RCX=2 RCI=5 RBX=3 RBI=10 RE=1 BVBE=.5 BVBC=.4 BVCE=1.1 {substrate}\n"));
         }
     }

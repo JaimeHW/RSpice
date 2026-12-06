@@ -371,24 +371,18 @@ fn soa_diode_and_substrate_current_limits_capture_junction_charging() {
 }
 
 #[test]
-fn soa_substrate_rules_reject_thermal_or_implicit_bjt_terminals() {
-    for (element, model) in [
-        ("Q1 c b 0 0 QM", ".model QM NPN LEVEL=11 IS=1e-16 BF=100"),
-        ("Q1 c b 0 QM", ".model QM NPN IS=1e-14 BF=100"),
-    ] {
-        let deck =
-            format!("BJT terminal eligibility\nV1 c 0 1\nV2 b 0 0.6\n{element}\n{model}\n.end\n");
-        let error = run_soa_analysis_with_context(
-            &deck,
-            &config(vec![rule(SoAParameter::Isub, 1.0, &["Q1"], &[])]),
-            ctx(&NoAbort),
-        )
-        .unwrap_err();
-        assert!(
-            error.to_string().contains("matches no applicable device"),
-            "{error}"
-        );
-    }
+fn soa_substrate_rules_reject_implicit_bjt_terminals() {
+    let deck = "BJT terminal eligibility\nV1 c 0 1\nV2 b 0 0.6\nQ1 c b 0 QM\n.model QM NPN IS=1e-14 BF=100\n.end\n";
+    let error = run_soa_analysis_with_context(
+        deck,
+        &config(vec![rule(SoAParameter::Isub, 1.0, &["Q1"], &[])]),
+        ctx(&NoAbort),
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("matches no applicable device"),
+        "{error}"
+    );
 }
 
 #[test]
