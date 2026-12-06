@@ -1,7 +1,7 @@
 //! A document that references its runs: it names each run and the signals
 //! its traces draw, and holds neither the run's samples nor its list of
 //! signals; it re-points at another run by signal name, embeds a run only
-//! when archived, and carries a figure's samples only in a report's copy.
+//! when archived, and carries a figure's samples only in a print copy.
 
 use super::*;
 use crate::analysis_type::AnalysisType;
@@ -273,7 +273,7 @@ impl SourceSamples for Samples {
 }
 
 #[test]
-fn a_report_copy_carries_exactly_the_samples_its_traces_draw() {
+fn a_print_copy_carries_exactly_the_samples_its_traces_draw() {
     let (document, source, _) = referencing_document();
     let samples = Samples {
         binding: source,

@@ -1045,8 +1045,8 @@ pub fn quick_result_analysis_index(
 }
 
 /// A copy of a saved result document that carries the samples its figures
-/// draw, read from the retained runs it references, so a prepared or frozen
-/// figure needs no run store. The copy keeps the document's identity,
+/// draw, read from the retained runs it references, so a printed figure
+/// needs no run store. The copy keeps the document's identity,
 /// revision and content digest.
 pub(crate) fn visualization_figure_copy(
     runs: &[SimulationRun],

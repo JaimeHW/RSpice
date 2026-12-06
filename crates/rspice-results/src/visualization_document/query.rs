@@ -411,7 +411,7 @@ pub(super) fn trace_contains_exact_coordinate(
     }
     if let Some(run) = &dataset.run {
         // A run reference holds no samples, so the coordinate is checked here
-        // only against the samples a report copy carries. Otherwise the host
+        // only against the samples a print copy carries. Otherwise the host
         // that places it snaps it onto the run's samples, and the viewer reads
         // it against the run.
         let series = run.select_one(&trace.row_predicates)?;

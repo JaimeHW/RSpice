@@ -6110,7 +6110,6 @@ dependencies = [
  "libm",
  "num-complex",
  "once_cell",
- "png",
  "regex",
  "ron",
  "rspice-core",

@@ -62,10 +62,8 @@ use rspice_hardcopy_contract::{
     PrintColor, PrintMappingEntry, PrintMappingSaveScope, PrintMappingTable, PrintObjectIdentity,
     PrintObjectKind, PrintRedundancy,
 };
-use rspice_results::report_document::ReportReferenceSnapshot;
 use rspice_results::result_presentation::ResultViewer;
 use rspice_results::visualization_document::{AxisScale, PageId, PaneId, VisualizationDocument};
-use rspice_results::visualization_raster::VisualizationRasterError;
 use rspice_vocabulary::product::ContentDigest;
 pub use schematic::{
     SchematicHardcopySelection, SchematicHardcopySource, SchematicSheetSetHardcopySource,
@@ -129,13 +127,12 @@ pub const X_CAPTION_GAP_UM: i64 = 8 * AXIS_PIXEL_UM;
 /// as the screen holds it 2 px in, clear of the caption.
 pub const X_EDGE_VALUE_INSET_UM: i64 = 2 * AXIS_PIXEL_UM;
 
-/// Active result-document pane together with the immutable reference
-/// manifest that names its exact document revision and retained datasets.
+/// Active result-document pane together with its document's content digest.
 pub struct VisualizationPaneHardcopySource<'a> {
     pub source_key: String,
     pub display_name: String,
     pub document: &'a VisualizationDocument,
-    pub reference: &'a ReportReferenceSnapshot,
+    pub content_digest: ContentDigest,
     pub page_id: PageId,
     pub pane_id: PaneId,
     pub scope: HardcopyScope,

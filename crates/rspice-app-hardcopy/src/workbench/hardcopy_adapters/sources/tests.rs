@@ -7,7 +7,6 @@
 use super::*;
 
 use crate::product::{DatasetBinding, DatasetId};
-use crate::results::report_document::{ReportReferenceSnapshot, ReportSourceId};
 use crate::results::visualization_document::{
     AnnotationAnchor, AxisOrientation, AxisScale, ColumnRole, DocumentEdit, EntityRef, NewAxis,
     NewTrace, PlotMarkerKind, PlotMarkerScope, SourceColumn, SourceDataset, SourceRow, TypedValue,
@@ -388,21 +387,12 @@ fn retained_plot_scene_maps_to_platform_independent_integer_geometry() {
             ],
         )
         .unwrap();
-    let digest = document.content_digest().unwrap();
-    let reference = ReportReferenceSnapshot::new(
-        ReportSourceId::VisualizationDocument {
-            document_id: document.id(),
-        },
-        Some(document.revision()),
-        digest,
-        vec![binding],
-    )
-    .unwrap();
+    let content_digest = document.content_digest().unwrap();
     let first = resolve_visualization_pane_source(VisualizationPaneHardcopySource {
         source_key: "plot".to_owned(),
         display_name: "Waveform".to_owned(),
         document: &document,
-        reference: &reference,
+        content_digest,
         page_id,
         pane_id,
         scope: HardcopyScope::ActivePlotDocument,
@@ -413,7 +403,7 @@ fn retained_plot_scene_maps_to_platform_independent_integer_geometry() {
         source_key: "plot".to_owned(),
         display_name: "Waveform".to_owned(),
         document: &document,
-        reference: &reference,
+        content_digest,
         page_id,
         pane_id,
         scope: HardcopyScope::ActivePlotDocument,
@@ -446,7 +436,7 @@ fn retained_plot_scene_maps_to_platform_independent_integer_geometry() {
     );
     assert_ne!(
         first.authority().content_digest(),
-        digest,
+        content_digest,
         "the publication digest also binds the resolved physical semantics"
     );
 }
@@ -529,21 +519,13 @@ fn a_figure_of_a_run_reference_prints_from_the_samples_its_copy_carries() {
         },
     )
     .unwrap();
-    let reference = ReportReferenceSnapshot::new(
-        ReportSourceId::VisualizationDocument {
-            document_id: document.id(),
-        },
-        Some(document.revision()),
-        document.content_digest().unwrap(),
-        vec![binding],
-    )
-    .unwrap();
+    let content_digest = document.content_digest().unwrap();
     let resolve = |document: &VisualizationDocument| {
         resolve_visualization_pane_source(VisualizationPaneHardcopySource {
             source_key: "plot".to_owned(),
             display_name: "Transient".to_owned(),
             document,
-            reference: &reference,
+            content_digest,
             page_id: document.pages()[0].id,
             pane_id: document.panes()[0].id,
             scope: HardcopyScope::ActivePlotDocument,

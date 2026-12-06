@@ -12,8 +12,8 @@
 //! Two optional parts embed samples. An archive is the run's own record in
 //! the host's encoding, so a shared document stands alone and the host can
 //! restore the exact run, digest and all. Figure samples are the exact
-//! samples of the signals a report figure draws, carried by the copy of a
-//! document that a report prepares, so the figure needs no run store.
+//! samples of the signals a printed pane draws, carried by the copy of a
+//! document that print prepares, so the figure needs no run store.
 
 use super::*;
 use crate::analysis_type::AnalysisType;
@@ -201,7 +201,7 @@ impl fmt::Debug for RunArchive {
     }
 }
 
-/// The exact samples of one series a report figure draws.
+/// The exact samples of one series a printed pane draws.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunSeriesSamples {
     analysis: AnalysisInstanceId,
@@ -314,8 +314,8 @@ pub struct RunNotHeld;
 /// A series as a figure draws it: its X samples and its values, one of each per point.
 pub type FigurePoints = (Vec<f64>, Vec<f64>);
 
-/// The pixel columns a report figure's series is drawn at: as many as the widest figure has.
-pub const FIGURE_COLUMNS: usize = crate::visualization_raster::MAX_RASTER_DIMENSION as usize;
+/// The columns a figure's series is read at: as many as the widest figure has.
+pub const FIGURE_COLUMNS: usize = 4_096;
 
 /// Reads the samples of the runs a document references.
 pub trait SourceSamples {
@@ -777,8 +777,8 @@ pub(super) fn run_series_points(
 
 impl VisualizationDocument {
     /// A copy of this document whose run references carry the exact samples
-    /// of every series one of its traces draws, read through `samples`, so a
-    /// report can draw its figures without the run store.
+    /// of every series one of its traces draws, read through `samples`, so
+    /// print can draw its figures without the run store.
     ///
     /// The copy keeps every identity and binding; it refuses when the reader
     /// does not hold a referenced run's series.

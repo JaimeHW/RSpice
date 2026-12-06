@@ -2742,7 +2742,7 @@ impl VisualizationDocument {
     /// Human-facing document title retained by the project document registry.
     ///
     /// The title is authoritative project content rather than presentation
-    /// state: document tabs, reports, and duplicate-name validation all read
+    /// state: document tabs, print, and duplicate-name validation all read
     /// this exact value.
     #[must_use]
     pub fn title(&self) -> &str {
@@ -3088,7 +3088,7 @@ impl VisualizationDocument {
     }
 
     fn work_out_content_digest(&self) -> Result<ContentDigest, VisualizationError> {
-        // A report's copy carries the samples its figures draw. They are the
+        // A print copy carries the samples its figures draw. They are the
         // referenced runs' own samples, which each binding's digest already
         // authenticates, so the copy authenticates as the document it copies.
         if self.datasets.iter().any(|dataset| {

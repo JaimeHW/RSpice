@@ -46,7 +46,7 @@ editor with completion and a parameter tuner).
 ## Boundaries
 
 - Result viewers and their display sessions live in `rspice-results-ui`, exact
-  datasets, calculations and report documents in `rspice-results`;
+  datasets, calculations and result documents in `rspice-results`;
   `workbench/documents/result_document/` only binds those viewers to project
   selection, simulation, export and navigation.
 - Design documents, connectivity, edit transactions and the embedded

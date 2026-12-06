@@ -1,7 +1,6 @@
 //! Printable pages resolved from a canonical visualization document.
 
 use super::*;
-use rspice_results::report_document::ReportSourceId;
 use rspice_results::visualization_document::{Page, Pane};
 use rspice_vocabulary::product::{ProjectId, ResultDocumentId};
 
@@ -16,7 +15,9 @@ pub fn resolve_visualization_document_source(
     scope: HardcopyScope,
     figures: &[(String, String)],
 ) -> Result<ResolvedHardcopyDocument, HardcopySourceError> {
-    let reference = visualization_document_reference(document)?;
+    let content_digest = document
+        .content_digest()
+        .map_err(|error| HardcopySourceError::InvalidVisualizationSource(error.to_string()))?;
     if !all_panes {
         let (page, pane) = document
             .panes()
@@ -39,7 +40,7 @@ pub fn resolve_visualization_document_source(
             source_key,
             display_name: visualization_pane_title(document, page, pane),
             document,
-            reference: &reference,
+            content_digest,
             page_id,
             pane_id,
             scope,
@@ -75,7 +76,7 @@ pub fn resolve_visualization_document_source(
                 ),
                 display_name: visualization_pane_title(document, page, pane),
                 document,
-                reference: &reference,
+                content_digest,
                 page_id: page.id,
                 pane_id: pane.id,
                 scope: HardcopyScope::ActivePlotDocument,
@@ -139,25 +140,4 @@ pub fn visualization_document_pane_source_key(
         document_id,
         pane_id.get()
     )
-}
-
-fn visualization_document_reference(
-    document: &VisualizationDocument,
-) -> Result<ReportReferenceSnapshot, HardcopySourceError> {
-    let content_digest = document
-        .content_digest()
-        .map_err(|error| HardcopySourceError::InvalidVisualizationSource(error.to_string()))?;
-    ReportReferenceSnapshot::new(
-        ReportSourceId::VisualizationDocument {
-            document_id: document.id(),
-        },
-        Some(document.revision()),
-        content_digest,
-        document
-            .datasets()
-            .iter()
-            .map(|dataset| dataset.binding())
-            .collect(),
-    )
-    .map_err(|error| HardcopySourceError::InvalidVisualizationSource(error.to_string()))
 }

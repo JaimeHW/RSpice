@@ -67,8 +67,6 @@ pub mod population_statistics;
 pub mod provenance;
 #[cfg(feature = "engine-evidence")]
 pub mod renderability;
-pub mod report_document;
-pub mod report_figure;
 #[cfg(feature = "engine-evidence")]
 pub mod result_digest;
 pub mod result_import;
@@ -112,7 +110,6 @@ pub mod validation;
 pub mod verification;
 pub mod viewer_catalog;
 pub mod visualization_document;
-pub mod visualization_raster;
 #[cfg(feature = "engine-evidence")]
 pub mod voltage_impulses;
 pub mod waveform;

@@ -14,7 +14,7 @@ use rspice_results::analysis_type::AnalysisType;
 use rspice_results::bode::retained::response_signal;
 use rspice_results::nyquist::LOOP_PHASE_TRACE;
 use rspice_results::pane_figure::{
-    PaneFigure, PaneFigureNoteAnchor, PaneFigureTrace, resolve_pane_figure,
+    PaneFigure, PaneFigureError, PaneFigureNoteAnchor, PaneFigureTrace, resolve_pane_figure,
 };
 use rspice_results::result_presentation::{MarkerKind, MarkerOffset};
 use rspice_results::visualization_document::PlotMarkerKind;
@@ -36,20 +36,15 @@ pub fn resolve_visualization_pane_source(
         validate_label("printed figure name", name, DISPLAY_NAME_LIMIT)?;
         validate_label("printed figure", reading, DISPLAY_NAME_LIMIT)?;
     }
-    let figure = resolve_pane_figure(
-        source.document,
-        source.reference,
-        source.page_id,
-        source.pane_id,
-    )
-    .map_err(map_visualization_error)?;
+    let figure = resolve_pane_figure(source.document, source.page_id, source.pane_id)
+        .map_err(map_visualization_error)?;
     let plot = pane_plot(&figure, source.page_id, source.pane_id, source.figures)?;
     // Its strips take the page, as a sheet's do.
     let bounds = drawn_bounds(&plot)?;
     let semantic_document = HardcopySemanticDocument::Plot(plot);
     let digest = canonical_digest(
         b"rspice-hardcopy-visualization-pane-v3",
-        &(source.reference.content_digest, &semantic_document),
+        &(source.content_digest, &semantic_document),
     )?;
     let identity = HardcopySourceIdentity::try_new(
         source.source_key,
@@ -335,13 +330,13 @@ const fn marker_kind(kind: PlotMarkerKind) -> MarkerKind {
     }
 }
 
-fn map_visualization_error(error: VisualizationRasterError) -> HardcopySourceError {
+fn map_visualization_error(error: PaneFigureError) -> HardcopySourceError {
     match error {
-        error @ (VisualizationRasterError::PageNotFound(_)
-        | VisualizationRasterError::PaneNotFound(_)
-        | VisualizationRasterError::DatasetNotFound(_)
-        | VisualizationRasterError::EmptyTrace(_)
-        | VisualizationRasterError::NoVisibleTraces) => {
+        error @ (PaneFigureError::PageNotFound(_)
+        | PaneFigureError::PaneNotFound(_)
+        | PaneFigureError::DatasetNotFound(_)
+        | PaneFigureError::EmptyTrace(_)
+        | PaneFigureError::NoVisibleTraces) => {
             HardcopySourceError::UnretainedResult(error.to_string())
         }
         error => HardcopySourceError::InvalidVisualizationSource(error.to_string()),
