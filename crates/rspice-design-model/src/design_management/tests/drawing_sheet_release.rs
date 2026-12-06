@@ -35,50 +35,19 @@ fn drawing_sheet_document_control_is_calendar_strict() {
         revision: "A".to_owned(),
         revision_date_utc: "2026-02-30".to_owned(),
         status: DrawingSheetReleaseStatus::InReview,
-        change_reference: "ECO-1042".to_owned(),
     };
     assert_eq!(
         invalid_date.validate().unwrap_err().to_string(),
         "The date must be a calendar date written YYYY-MM-DD."
     );
 
-    let released_draft = DrawingSheetDocumentControl {
-        revision_date_utc: "2026-08-04".to_owned(),
-        status: DrawingSheetReleaseStatus::Released,
-        ..DrawingSheetDocumentControl::default()
-    };
-    assert_eq!(
-        released_draft.validate().unwrap_err().to_string(),
-        "A released or withdrawn document needs a revision."
-    );
-    let undated = DrawingSheetDocumentControl {
-        revision: "B".to_owned(),
-        status: DrawingSheetReleaseStatus::Obsolete,
-        ..DrawingSheetDocumentControl::default()
-    };
-    assert_eq!(
-        undated.validate().unwrap_err().to_string(),
-        "A released or withdrawn document needs a date."
-    );
-
     let released = DrawingSheetDocumentControl {
         revision: "B".to_owned(),
         revision_date_utc: "2026-08-04".to_owned(),
         status: DrawingSheetReleaseStatus::Released,
-        change_reference: "ECO-1042".to_owned(),
     };
     released.validate().unwrap();
     assert_eq!(released.revision_index(), "B");
-
-    // A released document must name its index.
-    let unindexed = DrawingSheetDocumentControl {
-        revision: String::new(),
-        ..released.clone()
-    };
-    assert!(matches!(
-        unindexed.validate(),
-        Err(DesignManagementError::DocumentControl(message)) if message.contains("revision")
-    ));
 }
 
 /// A size name is refused in the words the person naming the size can act

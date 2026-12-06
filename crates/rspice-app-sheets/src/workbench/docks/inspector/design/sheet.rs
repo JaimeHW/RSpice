@@ -732,24 +732,6 @@ fn document_section(
         }
         cut_advisory(ui, cut, field);
     }
-    if editable {
-        if let Some(typed) = text_row(
-            ui,
-            identity,
-            SheetText::ChangeReference,
-            SheetText::ChangeReference.label(),
-            &control.change_reference,
-            Empty::Form("ECO or ticket"),
-        ) {
-            *edit = Some(Ok(DrawingSheetEdit::ChangeReference(typed)));
-        }
-    } else {
-        property_row(
-            ui,
-            SheetText::ChangeReference.label(),
-            or_dash(&control.change_reference),
-        );
-    }
 }
 
 /// `value`, or a dash where it is empty.
@@ -816,15 +798,14 @@ pub fn stored_title_value(
     }
 }
 
-/// A value the panel takes as typed text: a title-block value, a one-off
-/// custom size's edges and name, or the document's change reference.
+/// A value the panel takes as typed text: a title-block value, or a one-off
+/// custom size's edges and name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SheetText {
     Field(DrawingSheetTitleFieldId),
     Width,
     Height,
     SizeName,
-    ChangeReference,
 }
 
 impl SheetText {
@@ -833,12 +814,7 @@ impl SheetText {
         DrawingSheetTitleFieldId::ALL
             .into_iter()
             .map(Self::Field)
-            .chain([
-                Self::Width,
-                Self::Height,
-                Self::SizeName,
-                Self::ChangeReference,
-            ])
+            .chain([Self::Width, Self::Height, Self::SizeName])
     }
 
     /// The row's label. The edges' rows name the sheet's unit beside it.
@@ -848,7 +824,6 @@ impl SheetText {
             Self::Width => "Width",
             Self::Height => "Height",
             Self::SizeName => "Size name",
-            Self::ChangeReference => "Change reference",
         }
     }
 
@@ -867,14 +842,6 @@ impl SheetText {
                 AuthoredDrawingSheetSize::Custom { snapshot } => snapshot.name.clone(),
                 AuthoredDrawingSheetSize::Standard { .. } => String::new(),
             },
-            Self::ChangeReference => model
-                .workspace
-                .content
-                .design_management
-                .drawing_sheet_settings()
-                .document_control
-                .change_reference
-                .clone(),
         }
     }
 
@@ -893,7 +860,6 @@ impl SheetText {
                 height_um: parse_sheet_length(&typed, format.display_unit)?,
             }),
             Self::SizeName => Ok(DrawingSheetEdit::CustomSizeName(typed)),
-            Self::ChangeReference => Ok(DrawingSheetEdit::ChangeReference(typed)),
         }
     }
 }
@@ -947,9 +913,6 @@ enum Empty<'a> {
     /// What the sheet prints while the field is empty. It reads as the value
     /// that applies, a step below a typed one.
     Prints(&'a str),
-    /// The form a value is written in, such as "YYYY-MM-DD". It reads
-    /// faintest, so it is never taken for a value.
-    Form(&'a str),
 }
 
 /// One typed value. It lands once, as one undo step, when the field is left
@@ -967,7 +930,6 @@ fn text_row(
     text_row_showing(ui, sheet, text, stored, |ui, typed| match empty {
         Empty::Blank => property_row_input_with_hint(ui, label, typed, "", false),
         Empty::Prints(printed) => property_row_input_with_default(ui, label, typed, printed, false),
-        Empty::Form(form) => property_row_input_with_hint(ui, label, typed, form, false),
     })
 }
 

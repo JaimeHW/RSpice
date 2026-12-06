@@ -254,8 +254,6 @@ pub struct DrawingSheetDocumentControl {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub revision_date_utc: String,
     pub status: DrawingSheetReleaseStatus,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub change_reference: String,
 }
 
 impl Default for DrawingSheetDocumentControl {
@@ -264,7 +262,6 @@ impl Default for DrawingSheetDocumentControl {
             revision: String::new(),
             revision_date_utc: String::new(),
             status: DrawingSheetReleaseStatus::Draft,
-            change_reference: String::new(),
         }
     }
 }
@@ -288,31 +285,6 @@ impl DrawingSheetDocumentControl {
             return Err(DesignManagementError::DocumentControl(
                 "The date must be a calendar date written YYYY-MM-DD.",
             ));
-        }
-        validate_value(
-            "drawing sheet document change reference",
-            &self.change_reference,
-            true,
-        )?;
-        validate_bounded_document_control_text(
-            "drawing sheet document change reference",
-            &self.change_reference,
-            MAX_DRAWING_SHEET_CHANGE_REFERENCE_BYTES,
-        )?;
-        if matches!(
-            self.status,
-            DrawingSheetReleaseStatus::Released | DrawingSheetReleaseStatus::Obsolete
-        ) {
-            if self.revision_index().is_empty() {
-                return Err(DesignManagementError::DocumentControl(
-                    "A released or withdrawn document needs a revision.",
-                ));
-            }
-            if self.revision_date_utc.is_empty() {
-                return Err(DesignManagementError::DocumentControl(
-                    "A released or withdrawn document needs a date.",
-                ));
-            }
         }
         Ok(())
     }

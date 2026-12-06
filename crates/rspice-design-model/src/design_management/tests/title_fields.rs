@@ -481,7 +481,6 @@ fn a_revision_index_iso_7200_advises_against_is_flagged_not_refused() {
         revision: "O".to_owned(),
         revision_date_utc: "2026-10-18".to_owned(),
         status: DrawingSheetReleaseStatus::Released,
-        change_reference: String::new(),
     };
     control.validate().unwrap();
     assert!(control.revision_advisory().is_some());

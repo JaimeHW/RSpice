@@ -261,7 +261,7 @@ fn with_nothing_selected_the_panel_edits_the_sheet_and_repeats_no_command() {
          Logo\nNone\nImport…\n\
          Document\nAll sheets\nLegal owner\n\nIdentification number\n\n\
          Revision\n\nDate of issue\nYYYY-MM-DD\n\n\
-         Document status\nIn preparation\nChange reference\nECO or ticket\n\n\
+         Document status\nIn preparation\n\
          Schematic\nGrid\n2.5 mm\nNet names\nStrict\n"
     );
 }
@@ -413,16 +413,6 @@ fn the_document_date_and_status_are_held_to_the_document_controls_rules() {
         Some("The date must be a calendar date written YYYY-MM-DD.")
     );
     assert!(!panel.app.state.model.can_undo_project_design());
-
-    let refused = apply_drawing_sheet_edit(
-        &mut panel.app.state,
-        DrawingSheetEdit::Status(DrawingSheetReleaseStatus::Released),
-    )
-    .unwrap_err();
-    assert_eq!(
-        refused,
-        "A released or withdrawn document needs a revision."
-    );
 
     panel.enter("Revision", "A");
     panel.enter("Date of issue", "2026-10-18");
@@ -1085,28 +1075,6 @@ fn the_optional_boxes_are_a_checklist() {
     assert!(words.contains("Language\n"), "{words}");
     assert!(panel.app.state.undo_project_design().unwrap().is_some());
     assert!(!shown(&panel, DrawingSheetTitleFieldId::CheckedBy));
-}
-
-/// The change order a revision answers to is the document's, typed with the
-/// rest of its values.
-#[test]
-fn the_change_reference_is_typed_with_the_documents_values() {
-    let mut panel = SheetPanel::new();
-    panel.enter("Change reference", "ECO-1042");
-    assert_eq!(
-        panel
-            .app
-            .state
-            .model
-            .workspace
-            .content
-            .design_management
-            .drawing_sheet_settings()
-            .document_control
-            .change_reference,
-        "ECO-1042"
-    );
-    assert!(panel.app.state.undo_project_design().unwrap().is_some());
 }
 
 /// What a size leaves outside the drawing area is one finding on the

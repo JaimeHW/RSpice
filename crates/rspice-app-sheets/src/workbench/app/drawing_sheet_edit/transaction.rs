@@ -64,9 +64,6 @@ pub enum DrawingSheetEdit {
     ApplyToAllSheets(DrawingSheetTitleFieldId, String),
     /// Where the document stands in its release.
     Status(DrawingSheetReleaseStatus),
-    /// The change order, ticket or release record the document's revision
-    /// answers to.
-    ChangeReference(String),
     /// The logo the project gives every title block, or none.
     OwnerLogo(Option<DrawingSheetOwnerLogo>),
 }
@@ -374,11 +371,6 @@ impl SheetTransaction {
             }
             DrawingSheetEdit::OwnerLogo(_) => {
                 return Err("The logo is the project's, not one sheet's.".to_owned());
-            }
-            DrawingSheetEdit::ChangeReference(reference) => {
-                self.stage_document_control(model, |control| {
-                    control.change_reference = entered_text(&reference);
-                });
             }
         }
         Ok(())

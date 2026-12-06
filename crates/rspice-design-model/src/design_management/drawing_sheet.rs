@@ -13,7 +13,6 @@ pub const DRAWING_SHEET_MIN_DRAWING_EDGE_UM: u64 = 25_000;
 pub const MAX_DRAWING_SHEET_SIZE_NAME_CHARS: usize = 48;
 pub const MAX_DRAWING_SHEET_TRANSACTION_RECEIPTS: usize = 4_096;
 pub const MAX_DRAWING_SHEET_REVISION_BYTES: usize = 64;
-pub const MAX_DRAWING_SHEET_CHANGE_REFERENCE_BYTES: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
