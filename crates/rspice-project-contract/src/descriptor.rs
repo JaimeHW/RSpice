@@ -137,10 +137,6 @@ pub struct ProjectDescriptor {
     pub path: Option<PathBuf>,
     pub root_library: String,
     pub top_cell: String,
-    /// Legacy display-only attachment retained for schema-1 project and
-    /// session compatibility. New commits always pair it with the exact
-    /// structured binding below.
-    pub technology: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) technology_binding: Option<ProjectTechnologyBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -173,7 +169,6 @@ impl<'de> Deserialize<'de> for ProjectDescriptor {
             path: Option<PathBuf>,
             root_library: String,
             top_cell: String,
-            technology: Option<String>,
             #[serde(default)]
             technology_binding: Option<ProjectTechnologyBinding>,
             #[serde(default)]
@@ -199,7 +194,6 @@ impl<'de> Deserialize<'de> for ProjectDescriptor {
             path: descriptor.path,
             root_library: descriptor.root_library,
             top_cell: descriptor.top_cell,
-            technology: descriptor.technology,
             technology_binding: descriptor.technology_binding,
             cloud_publication: descriptor.cloud_publication,
             include_search_paths: descriptor.include_search_paths,
@@ -218,7 +212,6 @@ impl Default for ProjectDescriptor {
             path: None,
             root_library: DEFAULT_PROJECT_LIBRARY.to_string(),
             top_cell: DEFAULT_TOP_CELL.to_string(),
-            technology: None,
             technology_binding: None,
             cloud_publication: None,
             include_search_paths: Vec::new(),
@@ -316,10 +309,6 @@ impl ProjectDescriptor {
         }
         if let Some(binding) = &self.technology_binding {
             binding.validate()?;
-            let expected_label = binding.display_label();
-            if self.technology.as_deref() != Some(expected_label.as_str()) {
-                return Err(ProjectDescriptorError::TechnologyLabelMismatch);
-            }
         }
         Self::validate_include_search_paths(&self.include_search_paths)?;
         if let Some(binding) = &self.cloud_publication {
@@ -464,10 +453,7 @@ impl ProjectDescriptor {
         >,
     ) -> Result<ObjectRevision, ProjectDescriptorError> {
         binding.validate()?;
-        let label = binding.display_label();
-        if self.technology_binding.as_ref() == Some(&binding)
-            && self.technology.as_deref() == Some(label.as_str())
-        {
+        if self.technology_binding.as_ref() == Some(&binding) {
             return Ok(self.revision);
         }
         let before_pin = self
@@ -514,7 +500,6 @@ impl ProjectDescriptor {
         }
 
         let next_revision = self.revision.next()?;
-        self.technology = Some(label);
         self.technology_binding = Some(binding);
         self.revision = next_revision;
         Ok(next_revision)
@@ -526,7 +511,6 @@ impl ProjectDescriptor {
             return Err(ProjectDescriptorError::NoOpTechnologyChange);
         }
         let next_revision = self.revision.next()?;
-        self.technology = None;
         self.technology_binding = None;
         self.revision = next_revision;
         Ok(next_revision)
@@ -711,8 +695,6 @@ pub enum ProjectDescriptorError {
     EmptyIncludeSearchPath,
     #[error("include search path {0} is listed more than once")]
     DuplicateIncludeSearchPath(String),
-    #[error("legacy technology label does not match the exact project technology binding")]
-    TechnologyLabelMismatch,
     #[error(
         "cloud publication binding schema {found} is unsupported; this build supports {supported}"
     )]

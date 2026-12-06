@@ -195,10 +195,6 @@ fn technology_attachment_is_atomic_revisioned_and_idempotent() {
     assert_eq!(committed.get(), initial_revision.get() + 1);
     assert_eq!(project.technology_binding(), Some(&binding));
     assert_eq!(
-        project.technology.as_deref(),
-        Some(binding.display_label().as_str())
-    );
-    assert_eq!(
         project
             .attach_technology(binding, None)
             .expect("identical binding is a no-op"),
@@ -217,7 +213,6 @@ fn technology_attachment_is_atomic_revisioned_and_idempotent() {
         ))
     ));
     assert_eq!(project.revision(), before.revision());
-    assert_eq!(project.technology, before.technology);
     assert_eq!(project.technology_binding(), before.technology_binding());
 }
 
@@ -319,7 +314,6 @@ fn a_technology_detaches_as_one_revision() {
     let detached = project.detach_technology().expect("the detach commits");
     assert_eq!(detached.get(), attached.get() + 1);
     assert_eq!(project.technology_binding(), None);
-    assert_eq!(project.technology, None);
     project
         .attach_technology(binding, None)
         .expect("a detached project attaches again");

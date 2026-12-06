@@ -494,9 +494,7 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
     let validation_error = cx.state.technology_attachment.validation_error.clone();
     let checkpoint_pending = technology_checkpoint_pending(cx.state);
     let selected_is_attached = selected_binding.as_ref().is_some_and(|binding| {
-        let label = binding.display_label();
         cx.model.workspace.content.project.technology_binding() == Some(binding)
-            && cx.model.workspace.content.project.technology.as_deref() == Some(label.as_str())
     });
     let primary = technology_primary_state(
         selected_binding.is_some() && migration_ready,
@@ -792,9 +790,7 @@ pub(super) fn attach_technology_binding(
     verify_pinned_technology_contract(&binding, cx.model)?;
     validate_migration_evidence_for_binding(cx.model, &binding, migration_evidence.as_ref())?;
     let label = binding.display_label();
-    if cx.model.workspace.content.project.technology_binding() == Some(&binding)
-        && cx.model.workspace.content.project.technology.as_deref() == Some(label.as_str())
-    {
+    if cx.model.workspace.content.project.technology_binding() == Some(&binding) {
         return Ok(Some(format!(
             "{} is already attached at revision {}; nothing was changed.",
             label,
@@ -968,8 +964,8 @@ fn commit_detach_after_checkpoint(
         .workspace
         .content
         .project
-        .technology
-        .clone()
+        .technology_binding()
+        .map(ProjectTechnologyBinding::display_label)
         .unwrap_or_default();
     let revision = cx
         .model

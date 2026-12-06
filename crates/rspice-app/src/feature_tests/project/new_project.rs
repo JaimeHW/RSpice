@@ -388,8 +388,10 @@ mod written_at_creation {
             Some(technology.model_library.clone())
         );
         assert_eq!(
-            project.technology.as_deref(),
-            Some(technology.label.as_str())
+            project
+                .technology_binding()
+                .map(|binding| binding.display_label()),
+            Some(technology.label.clone())
         );
         assert!(
             !has_unsaved_changes(&app.state),
