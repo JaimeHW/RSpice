@@ -1170,6 +1170,16 @@ fn add_generated_instance(
         .get_mut(&element.name.to_ascii_uppercase())
     {
         safety.generated = true;
+        // The generated VBIC modules take a VBIC card on the collector, base,
+        // emitter and substrate terminals of the native VBIC, so the SOA
+        // checks read its ratings the same way.
+        if matches!(element.kind, ElementKind::Bjt { .. })
+            && ["vbic13", "vbic13_3t_et", "vbic13_4t", "vbic_4T_et_cf"]
+                .iter()
+                .any(|module| target.model_name.eq_ignore_ascii_case(module))
+        {
+            safety.bjt_family = Some(crate::circuit::BjtModelSafetyFamily::Vbic);
+        }
     }
     device.set_temperature(keywords.temperature);
     device.set_initially_off(keywords.initial_off);

@@ -188,7 +188,9 @@ pub(super) fn resolve(
 
 fn import_card(card: &DeviceModelSafety) -> Result<BTreeMap<SoAParameter, SoALimit>, String> {
     use SoAParameter::*;
-    if card.generated {
+    // A generated VBIC 1.3 reads its ratings as the native VBIC does; no other
+    // generated family has a rating convention here.
+    if card.generated && card.bjt_family != Some(BjtModelSafetyFamily::Vbic) {
         return Err(format!(
             "model '{}' uses a generated implementation whose rating conventions are not supported",
             card.model_name
@@ -357,6 +359,40 @@ mod tests {
                 .unwrap_err()
                 .contains("no supported native")
         );
+    }
+
+    #[test]
+    fn a_generated_vbic_imports_the_ratings_a_native_vbic_does() {
+        use SoAParameter::*;
+        let mut card = DeviceModelSafety {
+            model_name: "QV".into(),
+            model_type: "NPN".into(),
+            generated: false,
+            bjt_family: Some(BjtModelSafetyFamily::Vbic),
+            mos: None,
+            parameters: [
+                ("LEVEL", 12.0),
+                ("BVBE", 0.5),
+                ("VBC_MAX", 0.4),
+                ("BVCE", 1.1),
+                ("VSUB_MAX", 0.15),
+                ("VSUBFWD", 0.1),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.into(), ModelSafetyValue::Numeric(v)))
+            .collect(),
+        };
+        let native = import_card(&card).unwrap();
+        assert_eq!(native[&Vbe].max_value, 0.5);
+        assert_eq!(native[&Vcsub].max_value, 0.15);
+        assert_eq!(native[&VcsubNegative].max_value, 0.1);
+        card.generated = true;
+        assert_eq!(
+            format!("{:?}", import_card(&card).unwrap()),
+            format!("{native:?}")
+        );
+        card.bjt_family = None;
+        assert!(import_card(&card).unwrap_err().contains("generated"));
     }
 }
 

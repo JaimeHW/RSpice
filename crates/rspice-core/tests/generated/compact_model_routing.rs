@@ -1353,3 +1353,48 @@ fn every_shipped_model_binds_or_is_refused_by_its_name_and_feature() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// A generated VBIC 1.3 keeps its card's safe-operating-area ratings for the
+/// SOA checks, under the native VBIC's convention, and the four-terminal
+/// module says which terminal is the substrate.
+#[cfg(all(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-vbic13-4t"
+))]
+#[test]
+fn a_generated_vbic_keeps_its_ratings_for_the_soa_checks() {
+    use rspice_core::circuit::{BjtModelSafetyFamily, ModelSafetyValue};
+    let netlist = Netlist::parse(
+        "Generated VBIC ratings\nVc c 0 1\nVb b 0 0.6\nVs s 0 -1\n\
+         Q3 c b 0 q3\nQ4 c b 0 s q4\n\
+         .model q3 NPN LEVEL=11 BVBE=0.5 VCE_MAX=1.1\n\
+         .model q4 NPN LEVEL=12 BVBE=0.5 VSUB_MAX=0.15\n.end\n",
+    )
+    .expect("ratings fixture parses");
+    let circuit = engine()
+        .build_circuit(&netlist)
+        .expect("a rating on the card does not stop the build");
+    for (device, substrate) in [("Q3", None), ("Q4", Some(3))] {
+        let safety = circuit
+            .device_model_safety(device)
+            .expect("the ratings are recorded");
+        assert!(safety.generated, "{device}");
+        assert_eq!(
+            safety.bjt_family,
+            Some(BjtModelSafetyFamily::Vbic),
+            "{device}"
+        );
+        assert_eq!(
+            safety.parameters.get("BVBE"),
+            Some(&ModelSafetyValue::Numeric(0.5)),
+            "{device}"
+        );
+        assert_eq!(
+            circuit
+                .bjt_terminal_layout(device)
+                .map(|layout| layout.substrate),
+            Some(substrate),
+            "{device}"
+        );
+    }
+}
