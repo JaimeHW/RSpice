@@ -4,6 +4,8 @@
 #[path = "../common/log_capture.rs"]
 mod log_capture;
 
+#[cfg(feature = "veriloga-model-angelov-gan")]
+mod angelov_transient;
 mod compact_model_routing;
 #[cfg(feature = "veriloga-model-ekv-va")]
 mod ekv26_best_levels;
