@@ -1,16 +1,12 @@
 //! Frozen, authenticated hardcopy sources and their physical geometry.
 
 mod aggregation;
-mod artifacts;
 mod design;
 mod geometry;
 mod mapping;
 mod plots;
 mod prepared;
 mod quick_plot;
-mod report_figure;
-pub(crate) mod report_layout;
-mod reports;
 mod result_documents;
 mod result_summary;
 mod result_view;
@@ -26,7 +22,6 @@ pub(crate) use schematic_text::{
 };
 
 pub use aggregation::resolve_hardcopy_source_set_with;
-use artifacts::validate_frozen_report_figure;
 pub use design::{drawing_sheet_title_values, resolve_symbol_document};
 pub use geometry::{
     authored_sheet_bounds, clipped_plot_paths, compact_display, map_plot_point, schematic_bounds,
@@ -46,8 +41,6 @@ pub use quick_plot::{
     nondegenerate_range, plot_axes, print_columns, quick_plot_from_scaled_series,
     quick_plot_from_series, stable_page_id, stable_quick_trace_id,
 };
-pub(crate) use report_figure::report_figure_plot;
-pub use reports::{ReportHardcopySource, resolve_report_source};
 pub use result_documents::{resolve_results_quick_view_stack, results_stack_identity};
 pub(crate) use result_summary::layout as result_summary_layout;
 pub use result_summary::semantic_result_summary;
@@ -69,9 +62,7 @@ use rspice_hardcopy_contract::{
     PrintColor, PrintMappingEntry, PrintMappingSaveScope, PrintMappingTable, PrintObjectIdentity,
     PrintObjectKind, PrintRedundancy,
 };
-use rspice_results::report_document::{
-    FrozenReportArtifact, ReportBlockId, ReportBlockKind, ReportReferenceSnapshot,
-};
+use rspice_results::report_document::ReportReferenceSnapshot;
 use rspice_results::result_presentation::ResultViewer;
 use rspice_results::visualization_document::{AxisScale, PageId, PaneId, VisualizationDocument};
 use rspice_results::visualization_raster::VisualizationRasterError;
@@ -102,10 +93,12 @@ pub const SCHEMATIC_SHEET_ORIGIN_Y_UNITS: i64 = -40;
 /// set.
 pub const PLOT_WIDTH_UM: i64 = 254_000;
 pub const PLOT_HEIGHT_UM: i64 = 176_200;
-/// Natural report page used to arrange the report's already-authored pages.
-pub const REPORT_PAGE_WIDTH_UM: i64 = 215_900;
-pub const REPORT_PAGE_HEIGHT_UM: i64 = 279_400;
-pub const REPORT_PAGE_GAP_UM: i64 = 5_000;
+/// A US Letter page, the natural extent of a result view that sets no page
+/// of its own.
+pub const LETTER_PAGE_WIDTH_UM: i64 = 215_900;
+pub const LETTER_PAGE_HEIGHT_UM: i64 = 279_400;
+/// The gap between the pages a paged or aggregated source stacks.
+pub const PAGE_GAP_UM: i64 = 5_000;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub const MAX_WORKER_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -118,6 +111,11 @@ pub(crate) const SYMBOL_VIEW_PIN_NAME_OFFSET_UM: (i64, i64) = (1_000, -800);
 /// The height of the sans face a symbol printed alone letters pin names in.
 pub(crate) const SYMBOL_VIEW_PIN_NAME_SIZE_UM: u64 = 2_300;
 pub const PLOT_INSET_UM: i64 = 12_700;
+
+/// How wide `text` sets in `role` at `size_um`, in micrometres.
+pub(crate) fn set_width(role: rspice_fonts::Role, text: &str, size_um: u64) -> u64 {
+    (rspice_fonts::print::width_em(role, text) * size_um as f64).ceil() as u64
+}
 /// The screen's axis grammar in page measure: the screen letters a plot's
 /// values 11 px high and the page letters them 2.3 mm, so a pixel of the
 /// screen's axis row is this much of the page.

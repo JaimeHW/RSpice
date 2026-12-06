@@ -1,8 +1,8 @@
 //! The hardcopy semantic document.
 //!
 //! What a printable source *is*, independent of what draws it: points and
-//! bounds in the source's own physical units, the schematic, plot, table,
-//! report, and aggregate forms, and the worker snapshot that carries one
+//! bounds in the source's own physical units, the schematic, plot, table
+//! and aggregate forms, and the worker snapshot that carries one
 //! across a thread or worker boundary.
 //!
 //! Coordinates are integral micrometres, not screen points. A printed sheet
@@ -38,10 +38,6 @@ use rspice_hardcopy_contract::{
     HardcopyDocumentId, HardcopyDocumentKind, HardcopyScope, Length, PrintMappingTable,
 };
 use rspice_results::analysis_payload::AnalysisResultPayload;
-use rspice_results::report_document::{
-    FigureSizing, FrozenReportArtifact, ReportBlockId, ReportPage, ReportPublicationPageSize,
-    ReportReferenceMode,
-};
 use rspice_vocabulary::product::{ContentDigest, ObjectRevision};
 // The visualization document's own axis vocabulary, so the printed page and
 // the authored pane describe a logarithmic axis the same way.
@@ -50,7 +46,7 @@ use rspice_results::visualization_document::AxisScale;
 
 use super::{
     HardcopySourceError, MAX_WORKER_SNAPSHOT_BYTES, WORKER_SNAPSHOT_SCHEMA_VERSION,
-    canonical_digest, default_print_mapping, validate_frozen_report_figure,
+    canonical_digest, default_print_mapping,
 };
 
 /// One exact point in the source's natural physical coordinate system.
@@ -476,43 +472,6 @@ pub struct SemanticResultSummary {
     pub payload: Option<AnalysisResultPayload>,
 }
 
-/// Exact report snapshot taken from the authenticated revision ledger.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SemanticReport {
-    pub pages: Vec<ReportPage>,
-    /// Exact external-reference contracts that were authenticated before the
-    /// snapshot became publishable. Typed table/evidence content remains in
-    /// `pages`; frozen artifact bytes remain attached to their reference mode.
-    pub authenticated_references: Vec<SemanticReportReference>,
-    /// Validated opaque figures indexed by their authored report block.
-    pub figures: Vec<SemanticReportFigure>,
-    /// The page the report is published on, which its text flows down.
-    #[serde(default)]
-    pub page_size: ReportPublicationPageSize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SemanticReportReference {
-    pub block_id: ReportBlockId,
-    pub reference: ReportReferenceMode,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SemanticReportFigure {
-    pub block_id: ReportBlockId,
-    pub artifact_digest: ContentDigest,
-    pub media_type: String,
-    /// The plot the figure keeps, as its artifact keeps it; print lays it
-    /// out at the size the report gives the figure.
-    pub payload: Vec<u8>,
-    pub caption: String,
-    pub alternative_text: String,
-    pub sizing: FigureSizing,
-}
-
 /// An authenticated child of an ordered aggregate. Child coordinates remain
 /// local to `local_bounds`; `placement_origin` gives the aggregate coordinate
 /// corresponding to that local minimum. Every child after the first begins a
@@ -554,7 +513,6 @@ pub enum HardcopySemanticDocument {
     Symbol(SymbolDocument),
     Plot(SemanticPlot),
     ResultSummary(Box<SemanticResultSummary>),
-    Report(SemanticReport),
     Aggregate(SemanticAggregate),
 }
 
@@ -751,8 +709,7 @@ impl ResolvedHardcopyDocument {
                 }
                 HardcopySemanticDocument::Symbol(_)
                 | HardcopySemanticDocument::Plot(_)
-                | HardcopySemanticDocument::ResultSummary(_)
-                | HardcopySemanticDocument::Report(_) => Ok((false, false)),
+                | HardcopySemanticDocument::ResultSummary(_) => Ok((false, false)),
             }
         }
 
@@ -764,12 +721,8 @@ impl ResolvedHardcopyDocument {
         &self,
         setup: rspice_hardcopy_contract::SchematicHardcopySetup,
     ) -> Result<Vec<HardcopyContentSection>, HardcopySourceError> {
-        if let HardcopySemanticDocument::Report(report) = &self.semantic_document {
-            let (width, height) = super::report_layout::page_size(report.page_size);
-            return self.page_sections(width, height, b"rspice-hardcopy-report-page-v1");
-        }
         // A summary that runs on to further pages prints each on a sheet of
-        // its own, as a report does.
+        // its own.
         if let HardcopySemanticDocument::ResultSummary(_) = &self.semantic_document {
             use super::result_summary_layout::{SUMMARY_PAGE_HEIGHT_UM, SUMMARY_PAGE_WIDTH_UM};
             if self.content_extent.height().micrometres() <= SUMMARY_PAGE_HEIGHT_UM {
@@ -814,7 +767,7 @@ impl ResolvedHardcopyDocument {
         height: u64,
         domain: &[u8],
     ) -> Result<Vec<HardcopyContentSection>, HardcopySourceError> {
-        let gap = super::REPORT_PAGE_GAP_UM.unsigned_abs();
+        let gap = super::PAGE_GAP_UM.unsigned_abs();
         let pitch = height + gap;
         let pages = (self.content_extent.height().micrometres() + gap) / pitch;
         (0..pages)
@@ -837,46 +790,6 @@ impl ResolvedHardcopyDocument {
                 .map_err(|error| HardcopySourceError::HardcopyContract(error.to_string()))
             })
             .collect()
-    }
-
-    /// The page a report prints on when nothing is saved for it: the paper
-    /// it is published on, at 1:1 and with no margin of the print's own,
-    /// since the report keeps its own margins, and without the header,
-    /// legend and provenance bands, which a report's pages do not carry.
-    /// `None` for every other source.
-    #[must_use]
-    pub fn report_output_setup(&self) -> Option<rspice_hardcopy_contract::HardcopySetup> {
-        use rspice_hardcopy_contract::{
-            Bleed, DecorationSetup, HardcopySetup, Orientation, PageMargins, PaperSize,
-            PhysicalPageSetup, ScaleMode, StandardPaper, Watermark,
-        };
-        let HardcopySemanticDocument::Report(report) = &self.semantic_document else {
-            return None;
-        };
-        let (paper, orientation) = match report.page_size {
-            ReportPublicationPageSize::A4Portrait => (StandardPaper::A4, Orientation::Portrait),
-            ReportPublicationPageSize::UsLetterPortrait => {
-                (StandardPaper::Letter, Orientation::Portrait)
-            }
-            ReportPublicationPageSize::A3Landscape => (StandardPaper::A3, Orientation::Landscape),
-        };
-        let defaults = HardcopySetup::default();
-        HardcopySetup::try_new_with_schematic(
-            PhysicalPageSetup::try_new(
-                PaperSize::Standard(paper),
-                PageMargins::uniform(Length::ZERO),
-                Bleed::None,
-                orientation,
-            )
-            .ok()?,
-            ScaleMode::EngineeringOneToOne,
-            defaults.tiling(),
-            defaults.render().clone(),
-            DecorationSetup::try_new(false, false, false, Watermark::None).ok()?,
-            defaults.schematic(),
-            defaults.print_mapping().clone(),
-        )
-        .ok()
     }
 
     /// Exact physical media for governed authored-sheet output, in the same
@@ -932,8 +845,7 @@ impl ResolvedHardcopyDocument {
                 .collect(),
             HardcopySemanticDocument::Symbol(_)
             | HardcopySemanticDocument::Plot(_)
-            | HardcopySemanticDocument::ResultSummary(_)
-            | HardcopySemanticDocument::Report(_) => {
+            | HardcopySemanticDocument::ResultSummary(_) => {
                 Err(HardcopySourceError::InvalidSheetPartition(
                     "the selected source does not own authored drawing-sheet media".to_owned(),
                 ))
@@ -999,7 +911,7 @@ fn aggregate_output_layout(
             .ok_or(HardcopySourceError::CoordinateOverflow)?;
         if index + 1 != aggregate.children.len() {
             next_y_um = next_y_um
-                .checked_add(super::REPORT_PAGE_GAP_UM)
+                .checked_add(super::PAGE_GAP_UM)
                 .ok_or(HardcopySourceError::CoordinateOverflow)?;
         }
     }
@@ -1185,22 +1097,6 @@ pub(super) fn validate_worker_semantics(
                 )?;
                 child.local_bounds.content_extent()?;
                 validate_worker_semantics(&child.document)?;
-            }
-        }
-        HardcopySemanticDocument::Report(report) => {
-            for figure in &report.figures {
-                let artifact =
-                    FrozenReportArtifact::new(figure.media_type.clone(), figure.payload.clone())
-                        .map_err(|error| {
-                            HardcopySourceError::InvalidWorkerSnapshot(error.to_string())
-                        })?;
-                if artifact.content_digest() != figure.artifact_digest {
-                    return Err(HardcopySourceError::InvalidWorkerSnapshot(format!(
-                        "report figure {} digest mismatch",
-                        figure.block_id
-                    )));
-                }
-                validate_frozen_report_figure(figure.block_id, &artifact)?;
             }
         }
         HardcopySemanticDocument::Schematic(schematic) => {

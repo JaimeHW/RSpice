@@ -15,7 +15,6 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use rspice_results::report_document::{ReportBlockId, ReportReferenceCurrentness};
 use rspice_vocabulary::product::{ContentDigest, ObjectRevision};
 
 use super::contract::{HardcopyDocumentId, HardcopyDocumentKind, HardcopyScope};
@@ -545,25 +544,6 @@ pub enum HardcopySourceError {
     InvalidResultRange,
     #[error("result pane contains a non-finite retained sample")]
     NonFiniteResultSample,
-    #[error("report revision {0:?} is not retained in its authenticated history")]
-    UnretainedReportRevision(ObjectRevision),
-    #[error("linked report references require an exact retained source inventory")]
-    ReportReferenceInventoryRequired,
-    #[error(
-        "report block {block_id} is not authenticated for hardcopy (reference status: {currentness:?})"
-    )]
-    UnauthenticatedReportReference {
-        block_id: ReportBlockId,
-        currentness: ReportReferenceCurrentness,
-    },
-    #[error("report block {block_id} ({kind}) cannot be published: {reason}")]
-    UnsupportedAuthenticatedReportBlock {
-        block_id: ReportBlockId,
-        kind: &'static str,
-        reason: String,
-    },
-    #[error("report source authentication failed: {0}")]
-    InvalidReportSource(String),
     #[error("hardcopy source coordinates exceed the supported physical range")]
     CoordinateOverflow,
     #[error("hardcopy source serialization failed: {0}")]

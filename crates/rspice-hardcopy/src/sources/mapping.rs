@@ -270,33 +270,6 @@ pub(super) fn default_print_mapping(
                 "result table and semantic diagram styles",
             )?);
         }
-        HardcopySemanticDocument::Report(report) => {
-            entries.push(layer_mapping(
-                "layer:report-content",
-                "Report content",
-                "report template styles",
-            )?);
-            for page in &report.pages {
-                for section in page.sections() {
-                    for block in section.blocks() {
-                        if let ReportBlockKind::ReviewNote(note) = block.kind() {
-                            entries.push(mapping_entry(
-                                PrintObjectKind::ReviewAnnotation,
-                                format!("report-review:{}", block.id()),
-                                compact_display(&note.message, "Report review note"),
-                                "report review note · leader",
-                                PrintColor::Black,
-                                PrintRedundancy::DottedLeader {
-                                    width: Length::from_micrometres(200),
-                                    spacing: Length::from_micrometres(1_250),
-                                },
-                                false,
-                            )?);
-                        }
-                    }
-                }
-            }
-        }
         HardcopySemanticDocument::Aggregate(aggregate) => {
             for child in &aggregate.children {
                 let child_mapping = default_print_mapping(&child.document)?;

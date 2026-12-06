@@ -1248,7 +1248,6 @@ fn source_choice_for_active_extent(
                         HardcopyScope::CurrentSheet
                             | HardcopyScope::VisibleHierarchy
                             | HardcopyScope::ActivePlotDocument
-                            | HardcopyScope::CompleteReport
                             | HardcopyScope::ActiveDocument
                     )
                 })

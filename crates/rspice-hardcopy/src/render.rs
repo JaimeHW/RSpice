@@ -39,10 +39,8 @@ use tiff::tags::ResolutionUnit;
 use super::sources::{
     HardcopySemanticDocument, ResolvedHardcopyDocument, SCHEMATIC_SHEET_ORIGIN_X_UNITS,
     SCHEMATIC_SHEET_ORIGIN_Y_UNITS, SCHEMATIC_UNIT_UM, SemanticAggregate, SemanticBounds,
-    SemanticPlot, SemanticPoint, SemanticReport, SemanticResultSummary, SemanticSchematic,
+    SemanticPlot, SemanticPoint, SemanticResultSummary, SemanticSchematic,
 };
-#[cfg(test)]
-use crate::sources::report_layout::format_table_cell;
 use rspice_design::schematic::{
     component::Component,
     documentation_shape::{DocumentationShape, DocumentationShapeGeometry},
@@ -67,9 +65,6 @@ use rspice_hardcopy_contract::{
     ResolvedOrientation, ScaleRatio, SchematicHardcopyExtent, SchematicHardcopySetup, Watermark,
 };
 use rspice_hardcopy_contract::{HardcopyDocumentId, HardcopyFace, HardcopyPlanId};
-#[cfg(test)]
-use rspice_results::report_document::TableCell;
-use rspice_results::report_document::{ReportBlock, ReportBlockKind};
 use rspice_vocabulary::product::ContentDigest;
 use rspice_vocabulary::product::ObjectRevision;
 
@@ -531,12 +526,6 @@ pub enum ScenePrimitive {
         source_extent: ContentExtent,
         primitives: Vec<ScenePrimitive>,
     },
-    /// A report's figure: what draws it, and the words a reader who cannot
-    /// see it is given instead.
-    Figure {
-        alternative_text: String,
-        primitives: Vec<ScenePrimitive>,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -853,20 +842,6 @@ fn scene_with_overlays(
                 }),
             )?;
         }
-        HardcopySemanticDocument::Report(report) => {
-            // Each page is a section of the plan, printed on a sheet of its own.
-            let pages = source
-                .hardcopy_sections_for_setup(schematic_output)
-                .map_err(|error| HardcopyRenderError::SourceConversion(error.to_string()))?;
-            compiler.report(
-                report,
-                Some(PageSections {
-                    source_key: source.source_key(),
-                    display_name: source.authority().display_name(),
-                    pages: &pages,
-                }),
-            )?;
-        }
         HardcopySemanticDocument::Aggregate(aggregate) => compiler.aggregate(aggregate)?,
     }
     let primitives = if let Some(sheet_bounds) = clipped_sheet_bounds {
@@ -885,8 +860,7 @@ fn scene_with_overlays(
     Ok(scene)
 }
 
-/// The plan's sections a report's or a summary's pages are drawn into, one
-/// to a page.
+/// The plan's sections a summary's pages are drawn into, one to a page.
 pub(crate) struct PageSections<'a> {
     source_key: &'a str,
     display_name: &'a str,
@@ -935,7 +909,6 @@ fn scene_from_clipped_aggregate(
             HardcopySemanticDocument::ResultSummary(summary) => {
                 compiler.result_summary(summary, None)?
             }
-            HardcopySemanticDocument::Report(report) => compiler.report(report, None)?,
             HardcopySemanticDocument::Aggregate(_) => {
                 return Err(conversion_error("nested aggregate hardcopy source"));
             }
@@ -1146,13 +1119,6 @@ fn translate_primitives(
                     clip_extent,
                     source_extent,
                     primitives,
-                },
-                ScenePrimitive::Figure {
-                    alternative_text,
-                    primitives,
-                } => ScenePrimitive::Figure {
-                    alternative_text,
-                    primitives: translate_primitives(primitives, origin)?,
                 },
             })
         })

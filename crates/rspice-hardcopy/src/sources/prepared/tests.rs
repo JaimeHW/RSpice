@@ -83,7 +83,7 @@ fn prepared_worker_snapshot_rejects_tamper_unknown_fields_and_stale_identity() {
             panic!("expected captured schematic");
         };
         if invalid_scope {
-            *scope = HardcopyScope::CompleteReport;
+            *scope = HardcopyScope::ActivePlotDocument;
         } else {
             identity.document_id = HardcopyDocumentId::new();
         }

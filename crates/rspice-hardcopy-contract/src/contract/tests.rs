@@ -1460,7 +1460,7 @@ fn an_authored_sheet_prints_as_the_page_itself_at_one_to_one() {
     ])
     .unwrap();
     // The title block identifies the sheet, so no band repeats it; a plot
-    // or a report keeps all three.
+    // keeps all three.
     let bands = |setup: &HardcopySetup| {
         let decorations = setup.decorations();
         [

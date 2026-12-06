@@ -3,8 +3,8 @@
 //! rows need, with the header row repeated at the top of every page it runs
 //! on to. Nothing is left off and nothing is set over its neighbour.
 
-use super::super::report_layout::set_width;
-use super::super::{PLOT_HEIGHT_UM, PLOT_WIDTH_UM, REPORT_PAGE_GAP_UM};
+use super::super::set_width;
+use super::super::{PAGE_GAP_UM, PLOT_HEIGHT_UM, PLOT_WIDTH_UM};
 use crate::sources::{SemanticResultSummary, SemanticTable};
 use rspice_fonts::Role;
 use rspice_results::number_format::leaves_prefix_slot_blank;
@@ -14,8 +14,7 @@ use rspice_results::number_format::leaves_prefix_slot_blank;
 pub(crate) const SUMMARY_PAGE_WIDTH_UM: u64 = PLOT_WIDTH_UM.unsigned_abs();
 pub(crate) const SUMMARY_PAGE_HEIGHT_UM: u64 = PLOT_HEIGHT_UM.unsigned_abs();
 /// Where each page starts below the last.
-pub(crate) const SUMMARY_PAGE_PITCH_UM: u64 =
-    SUMMARY_PAGE_HEIGHT_UM + REPORT_PAGE_GAP_UM.unsigned_abs();
+pub(crate) const SUMMARY_PAGE_PITCH_UM: u64 = SUMMARY_PAGE_HEIGHT_UM + PAGE_GAP_UM.unsigned_abs();
 pub(crate) const SUMMARY_MARGIN_UM: u64 = 12_000;
 const FOOT_UM: u64 = 8_000;
 pub(crate) const SUMMARY_TITLE_UM: u64 = 4_500;
@@ -79,7 +78,7 @@ pub(crate) struct SummaryLayout {
 impl SummaryLayout {
     /// How tall the pages stand, one above the next with the gap between.
     pub(crate) fn height(&self) -> u64 {
-        self.pages.max(1) * SUMMARY_PAGE_PITCH_UM - REPORT_PAGE_GAP_UM.unsigned_abs()
+        self.pages.max(1) * SUMMARY_PAGE_PITCH_UM - PAGE_GAP_UM.unsigned_abs()
     }
 }
 
@@ -331,7 +330,7 @@ mod tests {
         }
         assert_eq!(
             layout.height(),
-            layout.pages * SUMMARY_PAGE_PITCH_UM - REPORT_PAGE_GAP_UM.unsigned_abs()
+            layout.pages * SUMMARY_PAGE_PITCH_UM - PAGE_GAP_UM.unsigned_abs()
         );
     }
 

@@ -23,7 +23,7 @@ ALLOWED: dict[str, set[str]] = {
     "rspice-simulation-contract": {
         "rspice-vocabulary", "rspice-results", "rspice-model-library",
     },
-    "rspice-hardcopy-contract": {"rspice-vocabulary", "rspice-results"},
+    "rspice-hardcopy-contract": {"rspice-vocabulary"},
     "rspice-design": {"rspice-vocabulary", "rspice-model-library"},
     "rspice-project-contract": {
         "rspice-vocabulary", "rspice-design", "rspice-model-library",

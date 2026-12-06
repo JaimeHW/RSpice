@@ -232,7 +232,6 @@ pub enum HardcopyDocumentKind {
     SchematicOrSymbol,
     LayoutWithLayerLegend,
     PlotOrWorksheet,
-    Report,
     EngineeringDocument,
 }
 
@@ -243,7 +242,6 @@ pub enum HardcopyScope {
     CurrentSheet,
     VisibleHierarchy,
     ActivePlotDocument,
-    CompleteReport,
     ActiveDocument,
     AllSheetsOrPanes,
     NamedPrintSet(String),
@@ -263,7 +261,6 @@ impl HardcopyScope {
                     | HardcopyDocumentKind::EngineeringDocument
             ),
             Self::ActivePlotDocument => matches!(kind, HardcopyDocumentKind::PlotOrWorksheet),
-            Self::CompleteReport => matches!(kind, HardcopyDocumentKind::Report),
             Self::AllSheetsOrPanes => !matches!(kind, HardcopyDocumentKind::EngineeringDocument),
         };
         if compatible {

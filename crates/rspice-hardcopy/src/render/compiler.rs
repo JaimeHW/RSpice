@@ -99,7 +99,6 @@ impl<'a> SemanticSceneCompiler<'a> {
             }
             HardcopySemanticDocument::Plot(plot) => self.plot(plot),
             HardcopySemanticDocument::ResultSummary(summary) => self.result_summary(summary, None),
-            HardcopySemanticDocument::Report(report) => self.report(report, None),
             HardcopySemanticDocument::Aggregate(_) => Err(conversion_error(
                 "nested semantic aggregates are not supported",
             )),
@@ -1753,146 +1752,6 @@ impl<'a> SemanticSceneCompiler<'a> {
             primitive_end: self.primitives.len(),
         });
     }
-
-    pub(super) fn report(
-        &mut self,
-        report: &SemanticReport,
-        sections: Option<PageSections<'_>>,
-    ) -> Result<(), HardcopyRenderError> {
-        use crate::sources::report_layout::{Laid, lay_out};
-        const PAGE_GAP: u64 = 5_000;
-        let stroke = self.mapped_stroke(
-            PrintObjectKind::Layer,
-            "layer:report-content",
-            StrokeStyle::default(),
-        );
-        for block in report
-            .pages
-            .iter()
-            .flat_map(|page| page.sections())
-            .flat_map(|section| section.blocks())
-        {
-            authenticate_report_block(report, block)?;
-        }
-        let layout = lay_out(report);
-        if sections
-            .as_ref()
-            .is_some_and(|sections| sections.pages.len() != layout.pages.len())
-        {
-            return Err(HardcopyRenderError::AggregatePaginationMismatch);
-        }
-        for (page_index, page) in layout.pages.iter().enumerate() {
-            let top = page_index as u64 * (layout.height + PAGE_GAP);
-            let primitive_start = self.primitives.len();
-            let at = |x: u64, y: u64| {
-                ScenePoint::new(
-                    Length::from_micrometres(x),
-                    Length::from_micrometres(top + y),
-                )
-            };
-            self.primitives.push(ScenePrimitive::Rect {
-                rect: SceneRect::try_new(
-                    Length::from_micrometres(0),
-                    Length::from_micrometres(top),
-                    Length::from_micrometres(layout.width),
-                    Length::from_micrometres(layout.height),
-                )?,
-                stroke: Some(stroke),
-                fill: None,
-            });
-            for item in &page.items {
-                match item {
-                    Laid::Text {
-                        x,
-                        y,
-                        size,
-                        role,
-                        text,
-                    } => {
-                        let font = match role {
-                            rspice_fonts::Role::SansSemibold | rspice_fonts::Role::SansMedium => {
-                                SceneFont::SansSemibold
-                            }
-                            rspice_fonts::Role::Mono | rspice_fonts::Role::MonoMedium => {
-                                SceneFont::Monospace
-                            }
-                            rspice_fonts::Role::Sans => SceneFont::Sans,
-                        };
-                        self.add_text(at(*x, *y), text, font, *size, stroke.color)?;
-                    }
-                    Laid::Rule { x, y, width, heavy } => {
-                        self.primitives.push(ScenePrimitive::Line {
-                            from: at(*x, *y),
-                            to: at(x + width, *y),
-                            stroke: StrokeStyle {
-                                width: Length::from_micrometres(if *heavy { 250 } else { 120 }),
-                                ..stroke
-                            },
-                        });
-                    }
-                    Laid::Figure {
-                        figure,
-                        x,
-                        y,
-                        width,
-                        height,
-                    } => {
-                        self.report_figure(
-                            &report.figures[*figure],
-                            at(*x, *y),
-                            (*width, *height),
-                        )?;
-                    }
-                }
-            }
-            self.close_page_section(sections.as_ref(), page_index as u64, primitive_start);
-        }
-        self.add_mapping_legend(PrintObjectKind::Layer, "layer:report-content", stroke)?;
-        Ok(())
-    }
-}
-
-/// Refuse a report block print cannot reproduce faithfully, naming it: a
-/// reference that is not the one the snapshot authenticated, or a figure
-/// whose payload is not the one its block describes.
-fn authenticate_report_block(
-    report: &SemanticReport,
-    block: &ReportBlock,
-) -> Result<(), HardcopyRenderError> {
-    let block_id = block.id();
-    if let Some(reference) = block.kind().reference() {
-        let authenticated = report
-            .authenticated_references
-            .iter()
-            .find(|candidate| candidate.block_id == block_id);
-        if authenticated.is_none_or(|authenticated| &authenticated.reference != reference) {
-            return Err(HardcopyRenderError::UnauthenticatedReportReference(
-                block_id.to_string(),
-            ));
-        }
-    }
-    let ReportBlockKind::PlotFigure(value) = block.kind() else {
-        return Ok(());
-    };
-    let refuse = |reason| HardcopyRenderError::UnsupportedAuthenticatedReportBlock {
-        block: block_id.to_string(),
-        reason,
-    };
-    let figure = report
-        .figures
-        .iter()
-        .find(|figure| figure.block_id == block_id)
-        .ok_or_else(|| refuse("has no resolved figure"))?;
-    if figure.media_type != rspice_results::report_figure::REPORT_FIGURE_MEDIA_TYPE
-        || figure.caption != value.caption
-        || figure.alternative_text != value.alternative_text
-        || figure.sizing != value.sizing
-    {
-        return Err(refuse(
-            "holds a figure that differs from the one it describes",
-        ));
-    }
-    Ok(())
 }
 
 /// The pieces of a rule from `start` to `end` that stand outside `cut`, the
@@ -1907,7 +1766,6 @@ fn outside_span(start: i64, end: i64, cut: Option<(i64, i64)>) -> impl Iterator<
 }
 
 mod plot_grid;
-mod report_figure;
 mod schematic_marks;
 mod schematic_text;
 mod sheet_frame;

@@ -8,7 +8,6 @@ pub(super) fn document_kind_label(kind: HardcopyDocumentKind) -> &'static str {
         HardcopyDocumentKind::SchematicOrSymbol => "Schematic",
         HardcopyDocumentKind::LayoutWithLayerLegend => "Layout + layer legend",
         HardcopyDocumentKind::PlotOrWorksheet => "Plot / worksheet",
-        HardcopyDocumentKind::Report => "Report",
         HardcopyDocumentKind::EngineeringDocument => "Engineering document",
     }
 }
@@ -24,7 +23,6 @@ pub(super) fn scope_label(
         HardcopyScope::CurrentSheet => "This sheet",
         HardcopyScope::VisibleHierarchy => "Visible hierarchy",
         HardcopyScope::ActivePlotDocument => "This plot",
-        HardcopyScope::CompleteReport => "Whole report",
         HardcopyScope::ActiveDocument => "This document",
         HardcopyScope::AllSheetsOrPanes => match kind {
             Some(HardcopyDocumentKind::SchematicOrSymbol) => "Every sheet",

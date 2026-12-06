@@ -62,7 +62,7 @@ pub fn resolve_hardcopy_source_set_with(
             .ok_or(HardcopySourceError::CoordinateOverflow)?;
         if index + 1 != source_set.members().len() {
             next_y_um = next_y_um
-                .checked_add(REPORT_PAGE_GAP_UM)
+                .checked_add(PAGE_GAP_UM)
                 .ok_or(HardcopySourceError::CoordinateOverflow)?;
         }
     }

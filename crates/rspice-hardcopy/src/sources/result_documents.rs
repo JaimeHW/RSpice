@@ -110,7 +110,7 @@ pub fn resolve_results_quick_view_stack<A: AsRef<AnalysisResult<W>>, W: AsRef<Re
             .ok_or(HardcopySourceError::CoordinateOverflow)?;
         if index + 1 != strip_count {
             next_y_um = next_y_um
-                .checked_add(REPORT_PAGE_GAP_UM)
+                .checked_add(PAGE_GAP_UM)
                 .ok_or(HardcopySourceError::CoordinateOverflow)?;
         }
     }

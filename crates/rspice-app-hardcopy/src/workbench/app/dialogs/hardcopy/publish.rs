@@ -727,7 +727,6 @@ pub fn active_retained_source_selection(
                 HardcopyScope::CurrentSheet
                     | HardcopyScope::VisibleHierarchy
                     | HardcopyScope::ActivePlotDocument
-                    | HardcopyScope::CompleteReport
                     | HardcopyScope::ActiveDocument
             )
         })

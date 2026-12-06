@@ -6,7 +6,7 @@
 //! its axis names. A plane is ruled by its own guides instead.
 
 use super::*;
-use crate::sources::report_layout::set_width;
+use crate::sources::set_width;
 use rspice_fonts::Role;
 
 /// A value's lettering.

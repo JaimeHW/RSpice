@@ -9,9 +9,9 @@ impl HardcopySetup {
     /// The sheet identifies itself. Its title block (ISO 7200, ASME Y14.1)
     /// names the project, the drawing, the revision and the sheet of the set,
     /// and its frame carries the zones, so the header, the ink legend and the
-    /// provenance footer a plot or a report prints would only repeat the
-    /// title block and take paper from the drawing. They are off here and
-    /// stay on in [`HardcopySetup::default`] for plots, results and reports.
+    /// provenance footer a plot prints would only repeat the title block
+    /// and take paper from the drawing. They are off here and stay on in
+    /// [`HardcopySetup::default`] for plots and results.
     /// Every one of them, like the frame, title block, zones and grid, stays
     /// a toggle.
     ///

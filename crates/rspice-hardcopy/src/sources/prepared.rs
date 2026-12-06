@@ -25,7 +25,6 @@ use rspice_design_model::design_management::{
 };
 use rspice_formats::project_results::ProjectSimulationResults;
 use rspice_hardcopy_contract::sources::MAX_HARDCOPY_SOURCE_SET_MEMBERS;
-use rspice_results::report_document::{ReportDocument, ReportReferenceInventory};
 use rspice_vocabulary::product::{ObjectRevision, ProjectId};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
@@ -86,13 +85,6 @@ pub enum RetainedHardcopySourceInput {
         /// The figures the card beside the pane reads off its analysis,
         /// each name with its reading; none where the card reads another.
         figures: Vec<(String, String)>,
-    },
-    Report {
-        project_id: ProjectId,
-        source_key: String,
-        document: ReportDocument,
-        reference_inventory: ReportReferenceInventory,
-        scope: HardcopyScope,
     },
     SourceSet {
         source_set: HardcopySourceSet,
@@ -281,13 +273,6 @@ enum PreparedRetainedHardcopyWorkerPayload {
         scope: HardcopyScope,
         figures: Vec<(String, String)>,
     },
-    Report {
-        project_id: ProjectId,
-        source_key: String,
-        document: CanonicalHardcopyOwner,
-        reference_inventory: ReportReferenceInventory,
-        scope: HardcopyScope,
-    },
     SourceSet {
         source_set: HardcopySourceSet,
         members: Vec<PreparedRetainedHardcopyWorkerPayload>,
@@ -431,27 +416,6 @@ macro_rules! validate_prepared_shape {
                     ));
                 }
             }
-            Self::Report {
-                project_id,
-                source_key,
-                reference_inventory,
-                scope,
-                ..
-            } => {
-                validate_label("prepared report source key", source_key, SOURCE_KEY_LIMIT)?;
-                require_project_source_prefix(*project_id, source_key, "report")?;
-                if !matches!(
-                    scope,
-                    HardcopyScope::CompleteReport | HardcopyScope::ActiveDocument
-                ) {
-                    return Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(
-                        "report worker source has an unsupported scope".to_owned(),
-                    ));
-                }
-                reference_inventory.validate().map_err(|error| {
-                    HardcopySourceError::InvalidPreparedWorkerSnapshot(error.to_string())
-                })?;
-            }
             Self::SourceSet {
                 source_set,
                 members,
@@ -530,12 +494,6 @@ impl RetainedHardcopySourceInput {
                 *page_id,
                 *pane_id,
             ),
-            Self::Report {
-                source_key,
-                project_id,
-                document,
-                ..
-            } => validate_prepared_report_identity(source_key, *project_id, document),
             // Exact source-set identities include sample digests. The existing
             // resolver checks them after each member resolves, off the UI thread.
             Self::SourceSet { .. } => Ok(()),
@@ -715,19 +673,6 @@ impl PreparedRetainedHardcopyWorkerPayload {
                 scope,
                 figures,
             },
-            RetainedHardcopySourceInput::Report {
-                project_id,
-                source_key,
-                document,
-                reference_inventory,
-                scope,
-            } => Self::Report {
-                project_id,
-                source_key,
-                document: CanonicalHardcopyOwner::capture("prepared report document", &document)?,
-                reference_inventory,
-                scope,
-            },
             RetainedHardcopySourceInput::SourceSet {
                 source_set,
                 members,
@@ -872,23 +817,6 @@ impl PreparedRetainedHardcopyWorkerPayload {
                     figures,
                 }
             }
-            Self::Report {
-                project_id,
-                source_key,
-                document,
-                reference_inventory,
-                scope,
-            } => {
-                let document = document.restore::<ReportDocument>("prepared report document")?;
-                validate_prepared_report_identity(&source_key, project_id, &document)?;
-                RetainedHardcopySourceInput::Report {
-                    project_id,
-                    source_key,
-                    document,
-                    reference_inventory,
-                    scope,
-                }
-            }
             Self::SourceSet {
                 source_set,
                 members,
@@ -968,20 +896,6 @@ fn validate_prepared_visualization_identity(
     {
         return Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(
             "result-document source identity is not retained by its exact document".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-fn validate_prepared_report_identity(
-    source_key: &str,
-    project_id: ProjectId,
-    document: &ReportDocument,
-) -> Result<(), HardcopySourceError> {
-    let expected_key = format!("project:{}:report:{}", project_id.as_uuid(), document.id());
-    if source_key != expected_key {
-        return Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(
-            "report document identity does not match its source key".to_owned(),
         ));
     }
     Ok(())
@@ -1184,22 +1098,6 @@ fn prepared_payload_identity(
             ))
         }
         RetainedHardcopySourceInput::VisualizationDocument {
-            source_key,
-            document,
-            scope,
-            ..
-        } => Ok((
-            HardcopySourceIdentity::try_new(
-                source_key,
-                HardcopyDocumentId::try_from_uuid(document.id().as_uuid()).map_err(|error| {
-                    HardcopySourceError::InvalidPreparedWorkerSnapshot(error.to_string())
-                })?,
-                document.revision(),
-                document.title(),
-            )?,
-            scope.clone(),
-        )),
-        RetainedHardcopySourceInput::Report {
             source_key,
             document,
             scope,
@@ -1446,18 +1344,6 @@ impl PreparedRetainedHardcopyResolution {
             } => resolve_visualization_document_source(
                 source_key, project_id, &document, page_id, pane_id, all_panes, scope, &figures,
             ),
-            RetainedHardcopySourceInput::Report {
-                project_id: _,
-                source_key,
-                document,
-                reference_inventory,
-                scope,
-            } => resolve_report_source(ReportHardcopySource {
-                source_key,
-                document: &document,
-                reference_inventory: Some(&reference_inventory),
-                scope,
-            }),
             RetainedHardcopySourceInput::SourceSet {
                 source_set,
                 members,

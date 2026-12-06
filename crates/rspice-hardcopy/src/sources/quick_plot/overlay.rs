@@ -580,7 +580,7 @@ pub(super) fn placed_notes(
                     PLOT_INSET_UM + share(*x_fraction, frame.plot_width),
                     PLOT_INSET_UM + share(*y_fraction, frame.plot_height),
                 );
-                let width = i64::try_from(crate::sources::report_layout::set_width(
+                let width = i64::try_from(crate::sources::set_width(
                     rspice_fonts::Role::Sans,
                     &note.text,
                     NOTE_TEXT_UM,

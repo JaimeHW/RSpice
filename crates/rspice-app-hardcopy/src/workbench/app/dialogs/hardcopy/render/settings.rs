@@ -1089,7 +1089,6 @@ fn document_rows(
         HardcopyDocumentKind::SchematicOrSymbol,
         HardcopyDocumentKind::LayoutWithLayerLegend,
         HardcopyDocumentKind::PlotOrWorksheet,
-        HardcopyDocumentKind::Report,
     ]
     .into_iter()
     .filter_map(|kind| {

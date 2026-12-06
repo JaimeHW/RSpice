@@ -5994,7 +5994,6 @@ dependencies = [
 name = "rspice-hardcopy-contract"
 version = "0.1.0"
 dependencies = [
- "rspice-results",
  "rspice-vocabulary",
  "serde",
  "serde_json",

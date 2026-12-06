@@ -23,10 +23,6 @@ use uuid::Uuid;
 use crate::product::DatasetId;
 #[cfg(test)]
 use crate::product::{ContentDigest, ObjectRevision};
-#[cfg(test)]
-use crate::results::report_document::{FigureSizing, ReportBlockKind, ReportReferenceMode};
-#[cfg(test)]
-use crate::results::report_document::{ReportDocument, ReportReferenceInventory};
 use crate::results::visualization_document::{Page, Pane, VisualizationDocument};
 use crate::state::{
     AnalysisResult, AnalysisResultFamilyMetadata, AnalysisResultPayload, AnalysisType,
@@ -1193,8 +1189,6 @@ pub(crate) use test_support::{
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-use crate::results::report_document::FrozenReportArtifact;
 #[cfg(test)]
 use crate::state::{Point, SymbolShape};
 #[cfg(test)]

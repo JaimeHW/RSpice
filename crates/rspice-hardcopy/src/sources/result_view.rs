@@ -215,7 +215,7 @@ pub fn resolve_results_quick_view_parts<W: AsRef<RetainedWaveform>>(
         }
         _ => SemanticBounds::try_new(
             SemanticPoint::new(0, 0),
-            SemanticPoint::new(REPORT_PAGE_WIDTH_UM, REPORT_PAGE_HEIGHT_UM),
+            SemanticPoint::new(LETTER_PAGE_WIDTH_UM, LETTER_PAGE_HEIGHT_UM),
         )?,
     };
     resolve_semantic_source(
