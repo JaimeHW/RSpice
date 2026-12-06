@@ -546,7 +546,7 @@ fn classic_jfet_pss_continues_the_analytic_orbit_and_persists_its_history() {
 #[test]
 fn vbic_periodic_charge_and_continuation_match_analytic_rc() {
     use rspice_core::engine::{TransientCheckpoint, TransientCheckpointEncoding};
-    for (polarity, level) in [("NPN", 4), ("PNP", 4), ("NPN", 11), ("PNP", 11)] {
+    for (polarity, level) in [("NPN", 4), ("PNP", 4)] {
         let netlist = Netlist::parse(&format!("VBIC periodic charge\nV1 in 0 SIN(0 0.1 1meg)\nR1 in out 1k\nQ1 0 out 0 0 vm\n.model vm {polarity}(LEVEL={level} IS=1e-40 IBEI=1e-40 IBCI=1e-40 CJE=100p CJC=20p MJE=0 MJC=0 TF=0 TR=0 CBEO=30p CBCO=9p RCX=0 RCI=0 RBX=0 RBI=0 RE=0 RBP=0 RS=0 CJEP=0 CJCP=0 CCSO=0 QCO=0 GAMM=0 ISP=0)\n.end\n")).unwrap();
         let engine = Engine::default();
         let (analysis, state) = engine
@@ -585,20 +585,12 @@ fn vbic_periodic_charge_and_continuation_match_analytic_rc() {
         // Independent 65-digit poles of the resulting passive RC network;
         // compare the actual BE-first/TRAP period map, including its small
         // fast-mode remnants, rather than assuming ideal shorts.
-        let modes = if level == 11 { 3 } else { 1 };
+        let modes = 1;
         assert_eq!(analysis.monodromy.len(), modes);
         let mut multipliers = analysis.floquet_multipliers.clone();
         multipliers.sort_by(|a, b| b.norm().total_cmp(&a.norm()));
         assert_eq!(multipliers.len(), modes);
-        let poles = if level == 11 {
-            vec![
-                -6.289298324578039e6,
-                -1.1834562758609295e13,
-                -2.1530841221033938e13,
-            ]
-        } else {
-            vec![-1.0 / (1e3 * 159e-12)]
-        };
+        let poles = vec![-1.0 / (1e3 * 159e-12)];
         let mut expected: Vec<f64> =
             poles
                 .into_iter()
@@ -1603,6 +1595,11 @@ fn vbic_physical_hb_matches_independent_self_heated_delay_orbit() {
     );
 }
 
+#[cfg(all(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-vbic13-3t-et",
+    feature = "veriloga-model-vbic13-4t"
+))]
 #[test]
 fn vbic_physical_hb_xyce13_matches_independent_self_heated_delay_orbit() {
     // Xyce 7.10 LEVEL=12, same card with native VBIC 1.3 thermal feedback.

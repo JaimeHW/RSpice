@@ -119,10 +119,9 @@ fn terminal_current_probes_keep_shunt_ownership_when_ground_is_inferred() {
 fn terminal_current_probes_preserve_vbic_substrate_bias_and_step_acceptance() {
     let original = Netlist::parse(
         "Substrate meters\nVc c 0 1.5\nVb b 0 0.65\nVs sub 0 -0.2\n\
-         QG c b 0 sub GP\nQV c b 0 sub VB\nQT c b 0 0 VT\nQ3 c b 0 GP\n\
+         QG c b 0 sub GP\nQV c b 0 sub VB\nQ3 c b 0 GP\n\
          .model GP NPN IS=1e-14 BF=100\n\
-         .model VB NPN LEVEL=12 IS=1e-16 BF=100\n\
-         .model VT NPN LEVEL=11 IS=1e-16 BF=100\n.end\n",
+         .model VB NPN LEVEL=4 IS=1e-16 BF=100\n.end\n",
     )
     .unwrap();
     let engine = Engine::new(SimulationConfig::default());

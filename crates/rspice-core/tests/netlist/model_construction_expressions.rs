@@ -30,7 +30,7 @@ const DEVICES: [(&str, &str, &str, &str); 7] = [
     ),
     (
         "vbic",
-        "NPN(LEVEL=11 IS=VALUE IBEI=1e-18 IBCI=1e-18 RCX=1)",
+        "NPN(LEVEL=4 IS=VALUE IBEI=1e-18 IBCI=1e-18 RCX=1)",
         "V1 out 0 1\nVb base 0 .5\nQ1 out base 0 device",
         "1p",
     ),

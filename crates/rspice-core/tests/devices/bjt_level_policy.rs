@@ -24,6 +24,11 @@ fn gp_thermal_voltage(dialect: SpiceDialect, temperature: f64) -> f64 {
     constants.boltzmann * temperature / constants.electron_charge
 }
 
+#[cfg(all(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-vbic13-3t-et",
+    feature = "veriloga-model-vbic13-4t"
+))]
 #[test]
 fn vbic_nonpositive_activation_energies_match_xyce710_dc_and_ac() {
     use rspice_core::Complex64;
@@ -214,6 +219,11 @@ fn gp_transport_conductance_stops_at_m_over_gmin_as_ltspice_does() {
     assert!(exponential > 1e84, "{exponential:e}");
 }
 
+#[cfg(all(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-vbic13-3t-et",
+    feature = "veriloga-model-vbic13-4t"
+))]
 #[test]
 fn vbic13_pnjmaxi_matches_xyce_and_model_overrides_global_option() {
     // Xyce 7.10 LEVEL=11/12, all five active series resistors = 1 ohm.
@@ -250,8 +260,13 @@ fn vbic13_pnjmaxi_matches_xyce_and_model_overrides_global_option() {
 /// card, the LEVEL=11 one whose fourth node is thermal and the four-terminal
 /// LEVEL=12 one, and within 1e-5 V of the limited solve. RSpice refused the
 /// option on the native VBIC.
+#[cfg(all(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-vbic13-3t-et",
+    feature = "veriloga-model-vbic13-4t"
+))]
 #[test]
-fn native_vbic13_solves_with_voltage_limiting_disabled() {
+fn vbic13_solves_with_voltage_limiting_disabled() {
     let bias = |card: &str, device_voltage_limiting: bool| {
         let netlist = Netlist::parse(&format!(
             "VBIC common emitter\nVCC vcc 0 5\nVBB vbb 0 5\nRC vcc c 1k\nRB vbb b 470k\n{card}\n.end\n"
@@ -457,6 +472,11 @@ fn op_result(deck: &str) -> rspice_core::solver::SimulationResult {
         .unwrap_or_else(|error| panic!("op failed: {error}\n{deck}"))
 }
 
+#[cfg(all(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-vbic13-3t-et",
+    feature = "veriloga-model-vbic13-4t"
+))]
 fn voltage(result: &rspice_core::solver::SimulationResult, node: &str) -> f64 {
     result
         .try_voltage_named(node)
@@ -731,6 +751,11 @@ fn five_terminal_bjt_syntax_keeps_extra_nodes_and_model_name() {
     }
 }
 
+#[cfg(all(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-vbic13-3t-et",
+    feature = "veriloga-model-vbic13-4t"
+))]
 #[test]
 fn bracketed_bjt_substrate_node_matches_unbracketed_ngspice_form() {
     let unbracketed = xyce_vbic_oracle_deck(12);
@@ -761,6 +786,11 @@ fn bracketed_bjt_substrate_node_matches_unbracketed_ngspice_form() {
     }
 }
 
+#[cfg(all(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-vbic13-3t-et",
+    feature = "veriloga-model-vbic13-4t"
+))]
 #[test]
 fn bracketed_bjt_ground_substrate_is_accepted_as_ground_node() {
     let deck = xyce_vbic_oracle_deck(11).replace("q1 c b e qmod", "q1 c b e [0] qmod");
@@ -1221,21 +1251,11 @@ fn non_numeric_bjt_level_selector_fails_closed() {
     );
 }
 
-#[test]
-fn vbic_level11_rejects_unresolved_native_model_params() {
-    let deck = op_deck(".model qmod NPN (LEVEL=11 IS={is_native} IBEI=1e-18 IBCI=1e-18 RCX=1)");
-    let message = run(&deck).expect_err("unresolved VBIC model parameter must fail closed");
-
-    assert!(
-        message.contains("QMOD") && message.contains("IS") && message.contains("IS_NATIVE"),
-        "error should identify the model, parameter, and missing binding: {message}"
-    );
-    assert!(
-        message.contains("could not be resolved"),
-        "error should explain why the model expression cannot be evaluated: {message}"
-    );
-}
-
+#[cfg(all(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-vbic13-3t-et",
+    feature = "veriloga-model-vbic13-4t"
+))]
 #[test]
 fn xyce_vbic_levels_11_and_12_use_vbic_internal_topology() {
     for level in [11, 12] {
@@ -1259,6 +1279,11 @@ fn xyce_vbic_levels_11_and_12_use_vbic_internal_topology() {
     }
 }
 
+#[cfg(all(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-vbic13-3t-et",
+    feature = "veriloga-model-vbic13-4t"
+))]
 #[test]
 fn vbic13_self_heating_switch_matches_xyce710_and_grounded_thermal_pins() {
     // Live Xyce 7.10, 2026-09-08: this LEVEL=11 deck gives the following
@@ -1317,6 +1342,11 @@ fn vbic13_self_heating_switch_matches_xyce710_and_grounded_thermal_pins() {
     }
 }
 
+#[cfg(all(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-vbic13-3t-et",
+    feature = "veriloga-model-vbic13-4t"
+))]
 #[test]
 fn vbic_tnf_offsets_and_thermal_ports_match_xyce710() {
     for level in [11, 12] {
@@ -1343,38 +1373,11 @@ fn vbic_tnf_offsets_and_thermal_ports_match_xyce710() {
     }
 }
 
-#[test]
-fn vbic13_signed_reverse_transport_matches_xyce710() {
-    // Independent Xyce 7.10 LEVEL=11/12 runs with both junctions reverse
-    // biased. Clipping Ifi/Iri to zero incorrectly makes I(Vc) vanish.
-    let engine = Engine::new(SimulationConfig {
-        convergence_config: ConvergenceConfig {
-            gmin_target: 0.0,
-            ..Default::default()
-        },
-        ..Default::default()
-    });
-    for level in [11, 12] {
-        let substrate = if level == 12 { " 0" } else { "" };
-        for (kind, p) in [("NPN", 1.0), ("PNP", -1.0)] {
-            for (m, expected) in [(1, -2.0937090356027423e-10), (3, -6.281127106808194e-10)] {
-                let netlist = Netlist::parse(&format!(
-                    "VBIC reverse transport\nVc c 0 {p}\nVb b 0 {}\nQ1 c b 0{substrate} vm SW_ET=0 M={m}\n\
-                     .model vm {kind}(LEVEL={level} IS=1e-8 IBEI=0 IBCI=0 IBEIP=0 ISP=0 RCX=1 RCI=1 RBX=1 RBI=1 RE=1 RBP=0 RS=0 GMIN=0 TNOM=27)\n.temp 27\n.options gmin=0\n.end\n",
-                    -0.1 * p
-                )).unwrap();
-                let result = engine.run_dc_op(&netlist).unwrap();
-                let actual = result.branch_current_named("Vc").unwrap();
-                assert!(
-                    (actual - p * expected).abs() < 2e-6 * expected.abs(),
-                    "LEVEL={level} {kind} M={m}: {actual:e} != {:e}",
-                    p * expected
-                );
-            }
-        }
-    }
-}
-
+#[cfg(all(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-vbic13-3t-et",
+    feature = "veriloga-model-vbic13-4t"
+))]
 #[test]
 fn vbic_parasitic_high_injection_scaling_matches_xyce710() {
     for (multiplier, expected) in [(1, 8.470381112623551e-6), (3, 1.7782090999422936e-5)] {
@@ -1393,7 +1396,7 @@ fn vbic_parasitic_high_injection_scaling_matches_xyce710() {
 
 #[test]
 fn vbic_noise_parameters_require_finite_values_in_the_model_domain() {
-    for level in [4, 9, 11, 12, 13] {
+    for level in [4, 9, 13] {
         for parameter in ["KFN=-1", "KFN=\"noisy\"", "AFN={1/0}"] {
             let error = build(&op_deck(&format!(
                 ".model qmod NPN(LEVEL={level} {parameter})"
@@ -1416,14 +1419,6 @@ fn vbic_noise_parameters_require_finite_values_in_the_model_domain() {
         )))
         .unwrap();
     }
-    for level in [11, 12] {
-        for parameter in ["AFN=0", "BFN=-0.5"] {
-            build(&op_deck(&format!(
-                ".model qmod NPN(LEVEL={level} {parameter})"
-            )))
-            .expect_err("VBIC 1.3 requires positive noise exponents");
-        }
-    }
     for level in [0, 1, 2] {
         let error = build(&op_deck(&format!(
             ".model qmod NPN(LEVEL={level} KFN=1e-8)"
@@ -1433,6 +1428,11 @@ fn vbic_noise_parameters_require_finite_values_in_the_model_domain() {
     }
 }
 
+#[cfg(all(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-vbic13-3t-et",
+    feature = "veriloga-model-vbic13-4t"
+))]
 #[test]
 fn vbic13_early_voltage_temperature_coefficients_match_xyce710() {
     let engine = Engine::new(SimulationConfig {
@@ -1472,6 +1472,11 @@ fn vbic13_early_voltage_temperature_coefficients_match_xyce710() {
     }
 }
 
+#[cfg(all(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-vbic13-3t-et",
+    feature = "veriloga-model-vbic13-4t"
+))]
 #[test]
 fn vbic13_avalanche_and_pushout_currents_match_xyce710() {
     // Independent Xyce 7.10 vbic_1p3.va DC references. Its PNP Igcx
@@ -1577,6 +1582,11 @@ fn vbic13_avalanche_and_pushout_currents_match_xyce710() {
     }
 }
 
+#[cfg(all(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-vbic13-3t-et",
+    feature = "veriloga-model-vbic13-4t"
+))]
 #[test]
 fn vbic13_junction_leakage_obeys_kcl_and_only_heats_series_resistances() {
     // Independent 60-digit solution of the passive leakage/resistance network.
@@ -1622,6 +1632,11 @@ fn vbic13_junction_leakage_obeys_kcl_and_only_heats_series_resistances() {
     }
 }
 
+#[cfg(all(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-vbic13-3t-et",
+    feature = "veriloga-model-vbic13-4t"
+))]
 #[test]
 fn vbic13_temperature_dependent_self_heating_matches_xyce710() {
     // Live Xyce 7.10, 2026-09-08, at 27 C plus instance TRISE=20 K.
@@ -1646,6 +1661,11 @@ fn vbic13_temperature_dependent_self_heating_matches_xyce710() {
     }
 }
 
+#[cfg(all(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-vbic13-3t-et",
+    feature = "veriloga-model-vbic13-4t"
+))]
 #[test]
 fn vbic13_clips_the_combined_ambient_offset_and_external_thermal_node() {
     for level in [11, 12] {
@@ -1689,45 +1709,6 @@ fn vbic13_clips_the_combined_ambient_offset_and_external_thermal_node() {
 
 #[test]
 fn vbic13_temperature_and_avalanche_parameters_reject_invalid_values_and_model_families() {
-    for level in [11, 12] {
-        for parameter in [
-            "TMINCLIP=-251",
-            "TMINCLIP=28",
-            "TMAXCLIP=26",
-            "TMAXCLIP=1001",
-            "TCRTH={1/0}",
-            "TMINCLIP=\"cold\"",
-            "AVCX1=-0.1",
-            "AVCX2=-0.1",
-            "TAVCX={1/0}",
-            "MCX=0",
-            "MCX=1.01",
-            "MAXEXP=0",
-            "TCVEF=\"warm\"",
-            "TCVER={1/0}",
-        ] {
-            let error = build(&op_deck(&format!(
-                ".model qmod NPN(LEVEL={level} {parameter})"
-            )))
-            .expect_err("invalid thermal model parameter must fail closed");
-            assert!(
-                error.contains(parameter.split('=').next().unwrap()),
-                "{error}"
-            );
-        }
-        for parameters in [
-            "TMINCLIP=-250 TMAXCLIP=1000",
-            "TMINCLIP=27 TMAXCLIP=27",
-            "TCRTH=-0.05",
-            "AVCX1=0 AVCX2=0 TAVCX=-0.05 MCX=1 MAXEXP=0.1",
-            "TCVEF=0.05 TCVER=-0.1",
-        ] {
-            build(&op_deck(&format!(
-                ".model qmod NPN(LEVEL={level} {parameters})"
-            )))
-            .unwrap();
-        }
-    }
     for level in [1, 4, 9, 13] {
         for parameter in [
             "TCRTH=0",
@@ -1752,7 +1733,7 @@ fn vbic13_temperature_and_avalanche_parameters_reject_invalid_values_and_model_f
 
 #[test]
 fn native_bjt_vector_parameters_are_rejected_instead_of_ignored() {
-    for level in [1, 4, 9, 11, 12] {
+    for level in [1, 4, 9] {
         for parameter in [
             "AVCX1=[0.1 0.2]",
             "LEVEL=[11 12]",
@@ -1769,30 +1750,14 @@ fn native_bjt_vector_parameters_are_rejected_instead_of_ignored() {
 }
 
 #[test]
-fn vbic_temperature_offset_aliases_and_switch_validation_are_effective() {
-    let deck = "VBIC offset aliases\nVc c 0 1.2\nVb b 0 0.7\nQ1 c b 0 vm SW_ET=0\n\
-        .model vm NPN(LEVEL=11 IS=1e-16 IBEI=1e-18 IBCI=1e-18 RCI=0 RBI=0)\n.temp 27\n.end\n";
-    let warmer = branch_current(&deck.replace(".temp 27", ".temp 47"), "vc");
-    for alias in ["TRISE", "DTA", "DTEMP"] {
-        let variant = deck.replace("SW_ET=0", &format!("SW_ET=0 {alias}=20"));
-        assert_rel_close(alias, branch_current(&variant, "vc"), warmer, 1e-10);
-    }
-    for control in [
-        "SW_ET=0.5",
-        "SW_ET=2",
-        "SW_NOISE=-1",
-        "TRISE=1 DTA=2",
-        "DTEMP=1 TRISE=2",
-    ] {
-        let error =
-            build(&deck.replace("SW_ET=0", control)).expect_err("invalid control must fail closed");
-        assert!(error.contains("BJT"), "{error}");
-    }
-}
-
-#[test]
 fn vbic_noise_switch_removes_device_noise_without_changing_the_operating_point() {
-    for level in [4, 11, 12] {
+    let generated = cfg!(all(
+        feature = "veriloga-model-vbic13",
+        feature = "veriloga-model-vbic13-3t-et",
+        feature = "veriloga-model-vbic13-4t"
+    ));
+    let levels: &[i32] = if generated { &[4, 11, 12] } else { &[4] };
+    for &level in levels {
         let deck = format!(
             "VBIC noise switch\nVcc supply 0 3.3\nVb b 0 0.7 AC 1\nRc supply c 1k\nQ1 c b 0 vm SW_NOISE=1\n.model vm NPN(LEVEL={level} IS=1e-16 IBEI=1e-18 IBCI=1e-18 RCX=10 RCI=20 RBX=10 RBI=40 RE=1 KFN=1e-14)\n.end\n"
         );
@@ -1829,111 +1794,6 @@ fn vbic_noise_switch_removes_device_noise_without_changing_the_operating_point()
 }
 
 #[test]
-fn vbic13_extrinsic_flicker_noise_matches_xyce710() {
-    // Xyce 7.10 output noise densities at 1 Hz.
-    for (level, expected) in [(11, 3.929629740476495e-10), (12, 3.929629740665435e-10)] {
-        let substrate = if level == 12 { " 0" } else { "" };
-        let deck = format!(
-            "VBIC extrinsic flicker\nVcc vcc 0 3\nRc vcc c 1k\nVb drive 0 DC 0.7 AC 1\nRb drive b 1k\nVth th 0 0\nQ1 c b 0{substrate} th vm SW_ET=0 M=3\n\
-             .model vm NPN(LEVEL={level} IS=1e-16 IBEI=1e-18 IBCI=1e-18 RCX=10 RCI=2 RBX=5 RBI=3 RE=1 RBP=0 RS=0 GMIN=0 IBEIP=0 ISP=0 TNOM=27 WBE=0 KFN=1e-8 AFN=1.5 BFN=0.8)\n.temp 27\n.options gmin=0\n.end\n"
-        );
-        let points = Engine::default()
-            .run_noise_named_with_input_source_and_abort(
-                &Netlist::parse(&deck).unwrap(),
-                "c",
-                None,
-                "Vb",
-                &[1.0],
-                300.15,
-                &NoAbort,
-            )
-            .unwrap();
-        assert_rel_close(
-            &format!("LEVEL={level} output noise"),
-            points[0].output_noise_density,
-            expected,
-            2e-7,
-        );
-        let source = points[0]
-            .contributions
-            .iter()
-            .find(|entry| entry.identity.mechanism.as_deref() == Some("FN_BEX"))
-            .unwrap_or_else(|| panic!("LEVEL={level}: no FN_BEX contribution"));
-        assert!(source.identity.device.eq_ignore_ascii_case("Q1"));
-        assert_eq!(
-            source.noise_type,
-            rspice_core::analysis::NoiseSourceType::Flicker
-        );
-    }
-}
-
-#[test]
-fn three_terminal_vbic_fourth_pin_is_thermal_in_every_native_dialect() {
-    let deck = "VBIC three-terminal external temperature\n\
-        Vc c 0 1.2\nVb b 0 0.7\nVdt dt 0 20\nQ1 c b 0 dt vm SW_ET=0\n\
-        .model vm NPN(LEVEL=11 IS=1e-16 IBEI=1e-18 IBCI=1e-18\n\
-        + RCI=0 RBI=0 RTH=100 TNOM=27)\n.temp 27\n.end\n";
-    let warmer = deck
-        .replace("Q1 c b 0 dt vm", "Q1 c b 0 vm")
-        .replace(".temp 27", ".temp 47");
-    for dialect in [SpiceDialect::Ngspice, SpiceDialect::Xyce] {
-        let config = SimulationConfig::default().with_spice_dialect(dialect);
-        assert_rel_close(
-            &format!("{dialect:?} external temperature collector current"),
-            branch_current_with_config(deck, "vc", config.clone()),
-            branch_current_with_config(&warmer, "vc", config),
-            1e-9,
-        );
-    }
-    let extra = deck.replace("Q1 c b 0 dt vm", "Q1 c b 0 0 dt vm");
-    let error = build(&extra).expect_err("LEVEL=11 must reject a fifth terminal");
-    assert!(
-        error.contains("LEVEL=11") && error.contains("fifth terminal"),
-        "{error}"
-    );
-}
-
-#[test]
-fn three_terminal_vbic_ignores_substrate_parameters_in_dc_ac_and_thermal_power() {
-    // Xyce vbic_1p3.va compiles Ibcp/Iccp/Irs/Qbcp and their power terms
-    // only under fourTerminal. Even nonzero model parameters must not create
-    // an SI node or perturb the three-terminal electrical/thermal solution.
-    for (kind, sign) in [("NPN", 1.0), ("PNP", -1.0)] {
-        for rbp in [0.0, 10.0] {
-            let deck = |substrate: &str| {
-                format!(
-                    "three-terminal VBIC substrate isolation\n\
-                 Vc c 0 {}\nVb b 0 {} AC 1\nQ1 c b 0 vm\n\
-                 .model vm {kind}(LEVEL=11 IS=1e-14 IBEI=1e-16 IBCI=1e-16\n\
-                 + RCX=10 RCI=20 RBX=10 RBI=40 RE=1 RBP={rbp} ISP=1e-15 IKP=1u\n\
-                 + CJE=10p CJC=5p CJEP=3p TF=10n TR=2n SELFT=1 RTH=300 CTH=1p\n\
-                 + {substrate})\n.end\n",
-                    0.5 * sign,
-                    0.65 * sign
-                )
-            };
-            let baseline = deck("RS=0 CJCP=0 CCSO=0 IBCIP=0 IBCNP=0");
-            let unused = deck("RS=123 CJCP=1u CCSO=2u IBCIP=1m IBCNP=2m");
-            let expected = op_result(&baseline);
-            let actual = op_result(&unused);
-            assert_eq!(expected.node_names, actual.node_names);
-            assert!(!actual.node_names.iter().any(|name| name.contains(".__si.")));
-            assert!(
-                actual.node_names.iter().any(|name| name.contains(".__bp.")),
-                "VBIC 1.3 retains BP through the resistance floor"
-            );
-            assert!(voltage(&actual, "q1.__dt.internal") > 1e-4);
-            assert_eq!(expected.node_voltages, actual.node_voltages);
-            assert_eq!(expected.branch_currents, actual.branch_currents);
-            assert_eq!(
-                ac_branch_current(&baseline, "vb", 1e6),
-                ac_branch_current(&unused, "vb", 1e6),
-            );
-        }
-    }
-}
-
-#[test]
 fn ngspice_vbic_level9_uses_vbic_internal_topology() {
     let deck = op_deck(
         ".model qmod NPN (LEVEL=9 IS=1e-16 IBEI=1e-18 IBCI=1e-18 RCX=1 RCI=2 RBX=1 RBI=2 RE=1)",
@@ -1956,7 +1816,13 @@ fn ngspice_vbic_level9_uses_vbic_internal_topology() {
 #[test]
 fn xyce_vbic_levels_11_12_and_13_match_xyce710_dc_op_oracle() {
     // XyceNF 7.10, same decks with `.print dc V(c) V(b) V(e) I(vc) I(vb) I(ve)`.
-    for level in [11, 12, 13] {
+    let generated = cfg!(all(
+        feature = "veriloga-model-vbic13",
+        feature = "veriloga-model-vbic13-3t-et",
+        feature = "veriloga-model-vbic13-4t"
+    ));
+    let levels: &[i32] = if generated { &[11, 12, 13] } else { &[13] };
+    for &level in levels {
         let deck = xyce_vbic_oracle_deck(level);
         assert_rel_close(
             &format!("LEVEL={level} I(VC)"),
@@ -1981,7 +1847,7 @@ fn xyce_vbic_levels_11_12_and_13_match_xyce710_dc_op_oracle() {
 
 #[test]
 fn inert_vbic13_zero_breakdown_params_run_on_native_vbic_levels() {
-    for level in [4, 9, 11, 12, 13] {
+    for level in [4, 9, 13] {
         let base = op_deck(&format!(
             ".model qmod NPN (LEVEL={level} IS=1e-16 IBEI=1e-18 IBCI=1e-18 RCX=1 RCI=2 RBX=1 RBI=2)"
         ));
@@ -2007,7 +1873,8 @@ fn inert_vbic13_zero_breakdown_params_run_on_native_vbic_levels() {
         );
     }
 
-    for level in [11, 12, 13] {
+    {
+        let level = 13;
         let deck = xyce_vbic_oracle_deck_with_extra_params(level, inert_vbic13_params());
         assert_rel_close(
             &format!("LEVEL={level} inert VBIC13 Xyce-oracle I(VC)"),
@@ -2033,7 +1900,7 @@ fn inert_vbic13_zero_breakdown_params_run_on_native_vbic_levels() {
 #[test]
 fn active_vbic13_wbe1_reverse_be_breakdown_matches_xyce_ngspice_equation() {
     let expected = vbic13_wbe1_reverse_be_source_current(VBIC13_TEST_VBE);
-    for level in [4, 11, 12, 13] {
+    for level in [4, 13] {
         let deck = active_vbic13_wbe1_breakdown_deck(level, VBIC13_TEST_VBE);
         assert_rel_close(
             &format!("LEVEL={level} active VBIC13 WBE=1 I(VB)"),
@@ -2042,252 +1909,6 @@ fn active_vbic13_wbe1_reverse_be_breakdown_matches_xyce_ngspice_equation() {
             2.0e-5,
         );
     }
-}
-
-#[test]
-fn vbic13_ebbe_parameter_is_recomputed_from_vbbe_nbbe() {
-    let base = active_vbic13_wbe1_breakdown_deck(11, VBIC13_TEST_VBE);
-    let with_legacy_ebbe =
-        active_vbic13_wbe1_breakdown_deck_with_extra(11, VBIC13_TEST_VBE, "EBBE=0.25");
-
-    assert_rel_close(
-        "finite user EBBE should not perturb recomputed VBIC13 breakdown",
-        branch_current(&with_legacy_ebbe, "vb"),
-        branch_current(&base, "vb"),
-        1.0e-12,
-    );
-}
-
-fn active_vbic13_wbe_split_breakdown_deck(wbe: f64, rbx: f64, rbi: f64, vbase: f64) -> String {
-    format!(
-        "* VBIC13 reverse B-E breakdown, Xyce-primary WBE split path\n\
-         .options gmin=0 reltol=1e-10 abstol=1e-15 vntol=1e-12\n\
-         vc c 0 dc 0\n\
-         vb b 0 dc {vbase}\n\
-         q1 c b 0 qmod\n\
-         .model qmod NPN (LEVEL=11 IS=1e-30 ISRR=0 IBEI=0 IBEN=0 IBCI=0 IBCN=0 \
-         RCX=0 RCI=0 RBX={rbx} RBI={rbi} RE=0 RBP=0 WBE={wbe} \
-         VBBE={VBIC13_TEST_VBBE} NBBE={VBIC13_TEST_NBBE} IBBE={VBIC13_TEST_IBBE})\n\
-         .op\n\
-         .end\n"
-    )
-}
-
-fn vbic13_reverse_be_breakdown_source_current(vbe: f64) -> f64 {
-    vbic13_wbe1_reverse_be_source_current(vbe)
-}
-
-fn solve_xyce_split_vbi(vbase: f64, wbe: f64, rbx: f64, rbi: f64) -> f64 {
-    let resistance = rbx + wbe * rbi;
-    let mut lo = vbase;
-    let mut hi = vbase + 0.5;
-    for _ in 0..160 {
-        let mid = 0.5 * (lo + hi);
-        let residual = mid - vbase - resistance * vbic13_reverse_be_breakdown_source_current(mid);
-        if residual > 0.0 {
-            hi = mid;
-        } else {
-            lo = mid;
-        }
-    }
-    0.5 * (lo + hi)
-}
-
-fn ordinary_vbic_wbe_split_deck(wbe: f64, rbx: f64, rbi: f64, vbase: f64) -> String {
-    format!(
-        "* VBIC ordinary B-E current, Xyce WBE split path\n\
-         .options gmin=0 reltol=1e-10 abstol=1e-15 vntol=1e-12\n\
-         vc c 0 dc 0\n\
-         vb b 0 dc {vbase}\n\
-         q1 c b 0 qmod\n\
-         .model qmod NPN (LEVEL=11 IS=1e-30 ISRR=0 IBEI=1e-18 IBEN=0 IBCI=0 IBCN=0 \
-         RCX=0 RCI=0 RBX={rbx} RBI={rbi} RE=0 RBP=0 WBE={wbe} VBBE=0)\n\
-         .op\n\
-         .end\n"
-    )
-}
-
-fn vbic_ordinary_ibe_current(vbe: f64) -> (f64, f64) {
-    let vt = 1.380662e-23 * rspice_core::constants::TEMP_REFERENCE / 1.602189e-19;
-    let exp_vbe = (vbe / vt).exp();
-    (1.0e-18 * (exp_vbe - 1.0), 1.0e-18 * exp_vbe / vt)
-}
-
-fn solve_xyce_ordinary_wbe_split(vbase: f64, wbe: f64, rbx: f64, rbi: f64) -> (f64, f64, f64) {
-    let mut vbx = vbase;
-    let mut vbi = vbase;
-    for _ in 0..80 {
-        let (ibe_bx, gbe_bx) = vbic_ordinary_ibe_current(vbx);
-        let (ibe_bi, gbe_bi) = vbic_ordinary_ibe_current(vbi);
-        let f1 = (vbase - vbx) / rbx - wbe * ibe_bi - (1.0 - wbe) * ibe_bx;
-        let f2 = (vbx - vbi) / rbi - wbe * ibe_bi;
-        if f1.abs().max(f2.abs()) < 1.0e-18 {
-            break;
-        }
-
-        let a = -1.0 / rbx - (1.0 - wbe) * gbe_bx;
-        let b = -wbe * gbe_bi;
-        let c = 1.0 / rbi;
-        let d = -1.0 / rbi - wbe * gbe_bi;
-        let det = a * d - b * c;
-        assert!(
-            det.abs() > 1.0e-30,
-            "ordinary WBE split oracle Jacobian singular"
-        );
-        let delta_vbx = (-f1 * d + b * f2) / det;
-        let delta_vbi = (c * f1 - a * f2) / det;
-        vbx += delta_vbx.clamp(-0.05, 0.05);
-        vbi += delta_vbi.clamp(-0.05, 0.05);
-    }
-
-    let (ibe_bx, _) = vbic_ordinary_ibe_current(vbx);
-    let (ibe_bi, _) = vbic_ordinary_ibe_current(vbi);
-    let total = wbe * ibe_bi + (1.0 - wbe) * ibe_bx;
-    (vbx, vbi, total)
-}
-
-#[test]
-fn active_vbic13_wbe_split_collapsed_topology_preserves_total_breakdown_current() {
-    let deck = active_vbic13_wbe_split_breakdown_deck(0.5, 0.0, 0.0, VBIC13_TEST_VBE);
-
-    assert_rel_close(
-        "active VBIC13 split WBE collapsed I(VB)",
-        branch_current(&deck, "vb"),
-        vbic13_wbe1_reverse_be_source_current(VBIC13_TEST_VBE),
-        2.0e-5,
-    );
-}
-
-#[test]
-fn ordinary_vbic_wbe_split_uses_vbx_for_extrinsic_be_current() {
-    let vbase = 0.62;
-    let wbe = 0.25;
-    let rbx = 1.0e6;
-    let rbi = 1.0e6;
-    let deck = ordinary_vbic_wbe_split_deck(wbe, rbx, rbi, vbase);
-    let result = op_result(&deck);
-    let (expected_vbx, expected_vbi, expected_current) =
-        solve_xyce_ordinary_wbe_split(vbase, wbe, rbx, rbi);
-
-    assert_rel_close(
-        "ordinary VBIC WBE split I(VB)",
-        result
-            .branch_current_named("vb")
-            .unwrap_or_else(|| panic!("missing vb branch in {:?}", result.branch_names)),
-        -expected_current,
-        2.0e-4,
-    );
-    assert_rel_close(
-        "ordinary VBIC WBE split bx voltage",
-        voltage(&result, "q1.__bx.internal"),
-        expected_vbx,
-        2.0e-5,
-    );
-    assert_rel_close(
-        "ordinary VBIC WBE split bi voltage",
-        voltage(&result, "q1.__bi.internal"),
-        expected_vbi,
-        2.0e-5,
-    );
-    assert!(
-        (expected_vbx - expected_vbi).abs() > 1.0e-3,
-        "test must separate bx from bi enough to prove ordinary WBE split placement"
-    );
-}
-
-#[test]
-fn ordinary_vbic_wbe_uses_literal_out_of_range_value_like_xyce() {
-    let vbase = 0.62;
-    let wbe = 1.25;
-    let rbx = 1.0e6;
-    let rbi = 1.0e6;
-    let deck = ordinary_vbic_wbe_split_deck(wbe, rbx, rbi, vbase);
-    let result = op_result(&deck);
-    let (expected_vbx, expected_vbi, expected_current) =
-        solve_xyce_ordinary_wbe_split(vbase, wbe, rbx, rbi);
-
-    assert_rel_close(
-        "ordinary VBIC literal out-of-range WBE I(VB)",
-        result
-            .branch_current_named("vb")
-            .unwrap_or_else(|| panic!("missing vb branch in {:?}", result.branch_names)),
-        -expected_current,
-        2.0e-4,
-    );
-    assert_rel_close(
-        "ordinary VBIC literal out-of-range WBE bx voltage",
-        voltage(&result, "q1.__bx.internal"),
-        expected_vbx,
-        2.0e-5,
-    );
-    assert_rel_close(
-        "ordinary VBIC literal out-of-range WBE bi voltage",
-        voltage(&result, "q1.__bi.internal"),
-        expected_vbi,
-        2.0e-5,
-    );
-}
-
-#[test]
-fn active_vbic13_wbe_split_uses_bx_to_ei_injection_controlled_by_vbi() {
-    let vbase = -2.5;
-    let wbe = 0.25;
-    let rbx = 1.0e6;
-    let rbi = 1.0e6;
-    let deck = active_vbic13_wbe_split_breakdown_deck(wbe, rbx, rbi, vbase);
-    let result = op_result(&deck);
-    let expected_vbi = solve_xyce_split_vbi(vbase, wbe, rbx, rbi);
-    let expected_current = vbic13_reverse_be_breakdown_source_current(expected_vbi);
-    let expected_vbx = vbase + rbx * expected_current;
-
-    assert_rel_close(
-        "active VBIC13 split WBE non-collapsed I(VB)",
-        result
-            .branch_current_named("vb")
-            .unwrap_or_else(|| panic!("missing vb branch in {:?}", result.branch_names)),
-        expected_current,
-        2.0e-4,
-    );
-    assert_rel_close(
-        "active VBIC13 split WBE bx voltage",
-        voltage(&result, "q1.__bx.internal"),
-        expected_vbx,
-        2.0e-5,
-    );
-    assert_rel_close(
-        "active VBIC13 split WBE bi control voltage",
-        voltage(&result, "q1.__bi.internal"),
-        expected_vbi,
-        2.0e-5,
-    );
-    assert!(
-        (voltage(&result, "q1.__bi.internal") - voltage(&result, "q1.__bx.internal")).abs()
-            > 1.0e-3,
-        "test must separate bx from bi enough to prove control-node placement"
-    );
-}
-
-#[test]
-fn active_vbic13_temperature_coefficients_follow_xyce_ngspice_formula() {
-    let temp_c = 75.0;
-    let temp_k = temp_c + 273.15;
-    let vbe = -2.5;
-    let tvbbe1 = 1.0e-3;
-    let tvbbe2 = 1.0e-6;
-    let tnbbe = 5.0e-4;
-    let deck = active_vbic13_wbe1_breakdown_deck_with_options(
-        11,
-        vbe,
-        &format!("temp={temp_c}"),
-        &format!("TVBBE1={tvbbe1} TVBBE2={tvbbe2} TNBBE={tnbbe}"),
-    );
-
-    assert_rel_close(
-        "active VBIC13 temperature-scaled I(VB)",
-        branch_current(&deck, "vb"),
-        vbic13_wbe1_reverse_be_source_current_at(vbe, temp_k, tvbbe1, tvbbe2, tnbbe),
-        2.0e-5,
-    );
 }
 
 #[test]
@@ -2320,42 +1941,13 @@ fn vbic13_specific_parameters_reject_fail_closed_when_not_inert_or_not_native_vb
         );
     }
 
-    for (param, value) in [
-        ("VBBE", "-1.0"),
-        ("NBBE", "0"),
-        ("NBBE", "-1"),
-        ("IBBE", "0"),
-    ] {
-        let deck = op_deck(&format!(
-            ".model qmod NPN (LEVEL=11 IS=1e-16 IBEI=1e-18 IBCI=1e-18 {param}={value})"
-        ));
-        let message =
-            run(&deck).expect_err("invalid VBIC13 reverse B-E breakdown params must reject");
-        assert!(
-            message.contains("VBIC13") || message.contains("VBIC 1.3"),
-            "error names the VBIC13 family: {message}"
-        );
-        assert!(
-            message.contains(param),
-            "error names the active unsupported parameter {param}: {message}"
-        );
-        assert!(
-            message.contains("breakdown") || message.contains("not implemented"),
-            "error explains active physics is unavailable: {message}"
-        );
-    }
-
     let deck = op_deck(&format!(
         ".model qmod NPN (LEVEL=1 IS=1e-16 IBEI=1e-18 IBCI=1e-18 {})",
         inert_vbic13_params()
     ));
     let message = run(&deck).expect_err("VBIC13 params must reject on legacy GP cards");
     assert!(
-        message.contains("LEVEL=4")
-            && message.contains("LEVEL=9")
-            && message.contains("LEVEL=11")
-            && message.contains("LEVEL=12")
-            && message.contains("LEVEL=13"),
+        message.contains("LEVEL=4") && message.contains("LEVEL=9") && message.contains("LEVEL=13"),
         "error should name the native VBIC-only acceptance scope: {message}"
     );
 
@@ -2373,41 +1965,8 @@ fn vbic13_specific_parameters_reject_fail_closed_when_not_inert_or_not_native_vb
 }
 
 #[test]
-fn vbic13_specific_parameters_reject_invalid_scalar_values() {
-    for (extra, parameter) in [
-        ("VBBE={VBREAK}", "VBBE"),
-        ("IBBE={IBBE_SCALE}", "IBBE"),
-        ("VBBE=\"active\"", "VBBE"),
-        ("NBBE=\"1\"", "NBBE"),
-        ("VBBE={1/0}", "VBBE"),
-        ("VBBE=2 NBBE=5 IBBE=1e-9 WBE={SPLIT}", "WBE"),
-        ("VBBE=2 NBBE=5 IBBE=1e-9 WBE=\"0.5\"", "WBE"),
-    ] {
-        let deck = op_deck(&format!(
-            ".model qmod NPN (LEVEL=11 IS=1e-16 IBEI=1e-18 IBCI=1e-18 {extra})"
-        ));
-        let message = run(&deck).expect_err("VBIC13 parameters must resolve to finite real values");
-        assert!(
-            message.to_ascii_uppercase().contains("QMOD") && message.contains(parameter),
-            "error names the model and invalid parameter: {message}"
-        );
-        assert!(
-            message.contains("finite")
-                || message.contains("numeric")
-                || message.contains("could not be resolved"),
-            "error explains the invalid scalar value: {message}"
-        );
-    }
-}
-
-#[test]
 fn vbic13_inert_params_require_exact_native_vbic_level_selectors() {
-    for level in [
-        "4.0000000005",
-        "11.0000000005",
-        "12.0000000005",
-        "13.0000000005",
-    ] {
+    for level in ["4.0000000005", "13.0000000005"] {
         let deck = op_deck(&format!(
             ".model qmod NPN (LEVEL={level} IS=1e-16 IBEI=1e-18 IBCI=1e-18 {})",
             inert_vbic13_params()
@@ -2433,6 +1992,11 @@ fn legacy_bjt_levels_still_run() {
     }
 }
 
+#[cfg(all(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-vbic13-3t-et",
+    feature = "veriloga-model-vbic13-4t"
+))]
 #[test]
 fn vbic13_zero_resistance_floor_matches_xyce710() {
     // Xyce keeps the full resistance network even with every value authored 0.
@@ -2451,116 +2015,6 @@ fn vbic13_zero_resistance_floor_matches_xyce710() {
                 1e-7,
             );
         }
-    }
-}
-
-#[test]
-fn vbic13_resistance_floor_preserves_small_current_precision() {
-    // A 70-digit Decimal solution of the VBIC equations agrees with Xyce
-    // to 4e-22 A; 1mOhm series branches must not inject picoampere errors.
-    for level in [11, 12] {
-        for (kind, p) in [("NPN", 1.0), ("PNP", -1.0)] {
-            let substrate = if level == 12 { " 0" } else { "" };
-            let deck = format!(
-                "VBIC small currents through resistance floors\nVc c 0 {}\nVb b 0 {}\nVth th 0 20\nQ1 c b 0{substrate} th vm SW_ET=1 M=3 TRISE=20\n\
-                 .model vm {kind}(LEVEL={level} IS=1e-16 NF=1.1 NR=1.2 ISRR=0.7 TNF=0.001 PNJMAXI=1n XISR=1.8 DEAR=0.1 IBEI=1e-18 IBCI=1e-18 IBEIP=0 ISP=0 RCX=0 RCI=0 RBX=0 RBI=0 RE=0 RBP=0 RS=0 GMIN=0 TNOM=27 RTH=1000 CTH=1p TD=1n TF=1n TR=2n)\n.temp 27\n.options gmin=0\n.op\n.end\n",
-                1.8 * p,
-                0.65 * p,
-            );
-            let netlist = Netlist::parse(&deck).unwrap();
-            let run = |dialect: SpiceDialect, gmin_target: Option<f64>| {
-                let mut config = SimulationConfig::default().with_spice_dialect(dialect);
-                if let Some(gmin_target) = gmin_target {
-                    config.convergence_config.gmin_target = gmin_target;
-                }
-                Engine::new(config).run_dc_op(&netlist).unwrap()
-            };
-            // The independent reference has no nodal shunts. Deck GMIN
-            // controls junction leakage, separately from this solver floor.
-            let result = run(SpiceDialect::BestAvailable, Some(0.0));
-            // The operating point first solves without the floor, in Xyce's
-            // dialect too: Xyce has no nodal shunt.
-            let conditioned = op_result(&deck);
-            let xyce = run(SpiceDialect::Xyce, None);
-            // A deck that asks for GMIN stepping keeps the floor.
-            let stepped_netlist =
-                Netlist::parse(&deck.replace("\n.op\n", "\n.options nonlin continuation=3\n.op\n"))
-                    .unwrap();
-            let xyce_conditioned =
-                Engine::new(SimulationConfig::default().with_spice_dialect(SpiceDialect::Xyce))
-                    .run_dc_op(&stepped_netlist)
-                    .unwrap();
-            for (branch, expected) in [
-                ("Vc", -7.045_220_149_350_812e-8),
-                ("Vb", -8.783310826230572e-8),
-            ] {
-                let actual = result.branch_current_named(branch).unwrap();
-                assert!(
-                    (actual - p * expected).abs() < 1e-7 * expected.abs(),
-                    "LEVEL={level} {kind} {branch}: {actual:e} != {:e}",
-                    p * expected
-                );
-                for (label, floorless) in [("default", &conditioned), ("Xyce", &xyce)] {
-                    assert!(
-                        (floorless.branch_current_named(branch).unwrap() - actual).abs() < 1e-20,
-                        "LEVEL={level} {kind} {branch}: the floorless {label} operating point \
-                         carries conditioning current",
-                    );
-                }
-                // Where the floor is kept, its 1 fS is below the ULP of a
-                // 3 kS parasitic diagonal, but its current must survive:
-                // four collector nodes at 1.8 V, three base nodes at 0.65 V.
-                let shunt_current = if branch == "Vc" { 7.2e-15 } else { 1.95e-15 };
-                assert!(
-                    (xyce_conditioned.branch_current_named(branch).unwrap() - actual
-                        + p * shunt_current)
-                        .abs()
-                        < 1e-20,
-                    "LEVEL={level} {kind} {branch}: conditioning current was lost",
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn vbic13_resistance_floor_gear2_transient_matches_xyce710() {
-    // Xyce 7.10 Gear2 endpoint, also checked with the reference maximum
-    // step halved; the first sample is the operating point above.
-    for (level, kind, p) in [(11, "NPN", 1.0), (12, "PNP", -1.0)] {
-        let substrate = if level == 12 { " 0" } else { "" };
-        let deck = format!(
-            "VBIC resistance floor current precision\nVc c 0 {}\nVb b 0 SIN({} {} 50Meg)\nVth th 0 SIN(20 5 50Meg)\nQ1 c b 0{substrate} th vm SW_ET=1 M=3 TRISE=20\n\
-             .model vm {kind}(LEVEL={level} IS=1e-16 NF=1.1 NR=1.2 ISRR=0.7 TNF=0.001 PNJMAXI=1n XISR=1.8 DEAR=0.1 IBEI=1e-18 IBCI=1e-18 IBEIP=0 ISP=0 RCX=0 RCI=0 RBX=0 RBI=0 RE=0 RBP=0 RS=0 GMIN=0 TNOM=27 RTH=1000 CTH=1p TD=1n TF=1n TR=2n)\n.temp 27\n.options gmin=0\n.options reltol=1e-8 abstol=1e-14\n.end\n",
-            1.8 * p,
-            0.65 * p,
-            0.04 * p,
-        );
-        let engine = Engine::new(SimulationConfig {
-            integration_method: rspice_core::numerics::integration::IntegrationMethod::Gear2,
-            convergence_config: ConvergenceConfig {
-                gmin_target: 0.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        });
-        let transient = engine
-            .run_tran(&Netlist::parse(&deck).unwrap(), 2e-8, 2e-12)
-            .unwrap();
-        let collector = transient.try_branch_current_waveform_named("Vc").unwrap();
-        let base = transient.try_branch_current_waveform_named("Vb").unwrap();
-        assert_rel_close(
-            &format!("LEVEL={level} {kind} I(Vc) at 0"),
-            collector[0],
-            -p * 7.045_220_149_350_812e-8,
-            1e-7,
-        );
-        assert_rel_close(
-            &format!("LEVEL={level} {kind} I(Vb) at 20 ns"),
-            *base.last().unwrap(),
-            -p * 9.760116458338403e-8,
-            1e-5,
-        );
     }
 }
 
@@ -6165,6 +5619,11 @@ fn legacy_private_collector_preserves_external_bc_storage_and_checkpoint() {
 /// Live Xyce 7.10, 2026-12-05: Vc=5 V, `.PRINT DC PRECISION=15`, temperature
 /// through `.OPTIONS DEVICE TEMP`. Before these parameters were read, the
 /// native model was 1% to 87% away on every row; each now agrees to 1e-6.
+#[cfg(all(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-vbic13-3t-et",
+    feature = "veriloga-model-vbic13-4t"
+))]
 #[test]
 fn vbic13_reach_through_recombination_kink_and_shared_exponents_match_xyce710() {
     const CARD: &str = "IS=1e-16 IBEI=1e-18 IBCI=1e-18 RCX=10 RCI=2 RBX=5 RBI=3 RE=1 \
@@ -6327,26 +5786,56 @@ fn vbic13_reach_through_recombination_kink_and_shared_exponents_match_xyce710() 
     }
 }
 
-/// vbic_1p3.va's NPN, PNP and TYPE override the card's polarity. Xyce 7.10
-/// agrees on PNP=1 (I(VC) -2.757366245442133e-1 at Vc=5, Vb=0.75); its
-/// ADMS TYPE handling negates the value (N_DEV_ADMSvbic13.C:8886), so TYPE
-/// follows the Verilog-A source instead: TYPE=-1 is PNP=1.
+/// A VBIC 1.3 card runs only on its generated module. A build without that
+/// module refuses LEVEL=11 and LEVEL=12 by name, in every dialect, instead of
+/// running some other VBIC.
 #[test]
-fn vbic13_polarity_selectors_override_the_card_type() {
-    let deck = |kind: &str, extra: &str| {
-        format!(
-            "VBIC13 polarity\nvc c 0 5\nvb b 0 0.75\nq1 c b 0 qm\n\
-             .model qm {kind} (LEVEL=11 IS=1e-16 IBEI=1e-18 IBCI=1e-18 RCX=10 RCI=2 RBX=5 \
-             RBI=3 RE=1 CJE=1p CJC=1p TNOM=27 {extra})\n.op\n.end\n"
-        )
-    };
-    let pnp = branch_current(&deck("NPN", "PNP=1"), "vc");
-    assert_rel_close("PNP=1 I(VC)", pnp, -2.757366245442133e-1, 1e-6);
-    assert_eq!(branch_current(&deck("NPN", "TYPE=-1"), "vc"), pnp);
-    assert_eq!(branch_current(&deck("PNP", ""), "vc"), pnp);
-    let npn = branch_current(&deck("NPN", ""), "vc");
-    assert_eq!(branch_current(&deck("PNP", "NPN=0"), "vc"), npn);
-    assert_eq!(branch_current(&deck("PNP", "TYPE=1"), "vc"), npn);
-    let message = run(&deck("NPN", "TYPE=0")).expect_err("TYPE must be 1 or -1");
-    assert!(message.contains("TYPE"), "{message}");
+fn a_vbic13_card_without_its_generated_module_is_refused_by_name() {
+    for (cards, level, module, feature, built) in [
+        (
+            "Q1 c b 0 qmod\n.model qmod NPN LEVEL=11",
+            11,
+            "vbic13",
+            "veriloga-model-vbic13",
+            cfg!(feature = "veriloga-model-vbic13"),
+        ),
+        (
+            "Q1 c b 0 th qmod\n.model qmod NPN LEVEL=11",
+            11,
+            "vbic13_3t_et",
+            "veriloga-model-vbic13-3t-et",
+            cfg!(feature = "veriloga-model-vbic13-3t-et"),
+        ),
+        (
+            "Q1 c b 0 s qmod\n.model qmod NPN LEVEL=12",
+            12,
+            "vbic13_4t",
+            "veriloga-model-vbic13-4t",
+            cfg!(feature = "veriloga-model-vbic13-4t"),
+        ),
+    ] {
+        if built {
+            continue;
+        }
+        let deck = format!(
+            "* VBIC 1.3\nvc c 0 dc 1.0\nvb b 0 dc 0.7\nvt th 0 dc 0\nvs s 0 dc 0\n{cards}\n.op\n.end\n"
+        );
+        for dialect in [
+            SpiceDialect::Xyce,
+            SpiceDialect::BestAvailable,
+            SpiceDialect::Ngspice,
+        ] {
+            let netlist = Netlist::parse(&deck).expect("deck parses");
+            let error = Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
+                .run_dc_op(&netlist)
+                .expect_err("a VBIC 1.3 card cannot run without its generated module")
+                .to_string();
+            let expected = format!(
+                "BJT 'Q1': model 'QMOD' is VBIC 1.3 (LEVEL={level}), which runs on the generated \
+                 {module} module, and this build does not include it. Build with the {feature} \
+                 feature."
+            );
+            assert!(error.contains(&expected), "{dialect:?}: {error}");
+        }
+    }
 }

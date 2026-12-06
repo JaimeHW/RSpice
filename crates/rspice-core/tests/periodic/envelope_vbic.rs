@@ -21,11 +21,8 @@ fn engine(dialect: SpiceDialect) -> Engine {
 
 #[test]
 fn envelope_vbic_lead_currents_match_rc_charge_on_all_native_levels() {
-    for (level, kind, dialect, substrate) in [
-        (4, "PNP", SpiceDialect::Ngspice, "0"),
-        (11, "NPN", SpiceDialect::Xyce, ""),
-        (12, "PNP", SpiceDialect::Xyce, "0"),
-    ] {
+    {
+        let (level, kind, dialect, substrate) = (4, "PNP", SpiceDialect::Ngspice, "0");
         let deck = Netlist::parse(&format!(
             "VBIC RC carrier\nVdrive drive 0 SIN(0 .1 1meg)\nRdrive drive b 1k\n\
             VC c 0 0\nVE e 0 0\nQ1 c b e {substrate} qm OFF\n\

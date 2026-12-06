@@ -483,34 +483,6 @@ J1 d j 0 jm DTEMP=20
         assert_eq!(values.len(), transient.time.len());
         assert!(values.iter().all(|value| (value - expected).abs() < 1e-10));
     }
-    // VBIC uses its thermal node and smooth model temperature clipping, even
-    // when heat generation is disabled and the rise is externally prescribed.
-    let netlist = Netlist::parse(
-        r#"VBIC temperature report
-Vc c 0 1.2
-Vb b 0 .5
-Vth th 0 PWL(0 0 1n 74)
-Q1 c b 0 th vm SW_ET=0
-.model vm NPN LEVEL=11 IS=1e-16 IBEI=1e-18 IBCI=1e-18 RCI=0 RBI=0 RTH=1000 TMINCLIP=-50 TMAXCLIP=100
-.temp 27
-.save V(th) @Q1[temp]
-.end
-"#,
-    )
-    .unwrap();
-    let result = engine.run_tran(&netlist, 1e-9, 1e-10).unwrap();
-    let thermal = result.try_voltage_waveform_named("th").unwrap();
-    let temperatures = result.try_device_op_waveform_named("Q1", "temp").unwrap();
-    for (rise, actual) in thermal.iter().zip(temperatures) {
-        let raw = 27.0 + rise;
-        let expected = if raw > 99.0 {
-            100.0 - (99.0_f64 - raw).exp()
-        } else {
-            raw
-        };
-        assert!((actual - expected).abs() < 1e-7, "{actual} vs {expected}");
-    }
-    assert!(temperatures.last().unwrap() > &99.0);
 }
 
 #[test]
@@ -682,7 +654,7 @@ fn conductive_power_observations_balance_native_devices_and_owned_series_losses(
             "IC {level}: {actual} vs {expected}"
         );
     }
-    let netlist = Netlist::parse("VBIC conductive power\nVc c 0 1.2\nVb b 0 .65\nVth th 0 30\nQ1 c b 0 th vm SW_ET=1\n.model vm NPN LEVEL=11 IS=1e-16 IBEI=1e-18 IBCI=1e-18 RCI=5 RBI=10 RTH=1000\n.end\n").unwrap();
+    let netlist = Netlist::parse("VBIC conductive power\nVc c 0 1.2\nVb b 0 .65\nVth th 0 30\nQ1 c b 0 0 th vm\n.model vm NPN LEVEL=4 IS=1e-16 IBEI=1e-18 IBCI=1e-18 RCI=5 RBI=10 RTH=1000\n.end\n").unwrap();
     let (op, report) = engine.run_dc_op_with_report(&netlist).unwrap();
     let expected = -1.2 * op.branch_current_named("Vc").unwrap()
         - 0.65 * op.branch_current_named("Vb").unwrap();

@@ -1160,12 +1160,9 @@ fn native_gp_periodic_shot_and_flicker_match_independent_junction_modulation() {
 #[test]
 fn native_vbic_periodic_noise_matches_stationary_physical_sources() {
     let offsets = [1e3, 1e6];
-    for (level, dialect, kind, p) in [
-        (4, SpiceDialect::Ngspice, "NPN", 1.0),
-        (11, SpiceDialect::Xyce, "PNP", -1.0),
-        (12, SpiceDialect::Xyce, "NPN", 1.0),
-    ] {
-        let substrate = if level == 11 { "" } else { " 0" };
+    {
+        let (level, dialect, kind, p) = (4, SpiceDialect::Ngspice, "NPN", 1.0);
+        let substrate = " 0";
         let self_heat = if level == 4 { "SELFT=1" } else { "" };
         let netlist = Netlist::parse(&format!(
             "VBIC stationary periodic noise\nVCC supply 0 {}\nRL supply c 500\nVB drive 0 {}\nRIN drive b 100\nQ1 c b 0{substrate} th vm AREA=2 M=3\n.model vm {kind}(LEVEL={level} IS=1e-15 IBEI=1e-17 IBCI=1e-17 IBEIP=1e-17 ISP=1e-17 RCX=10 RCI=20 RBX=10 RBI=40 RE=1 RBP=10 RS=1 CJE=10p CJC=5p CJEP=3p CJCP=2p TF=10n TR=2n QCO=10f GAMM=1e-9 WBE=.8 {self_heat} RTH=1000 CTH=1n TD=100n KFN=1e-12 AFN=1.2 BFN=0.7)\n.options GMIN=0 VNTOL=1e-12 RELTOL=1e-9 ABSTOL=1e-16\n.end\n", p*2.0, p*0.65

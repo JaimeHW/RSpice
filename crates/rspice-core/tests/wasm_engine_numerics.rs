@@ -789,8 +789,8 @@ fn promoted_vbic_thermal_decay_in_wasm() {
     use rspice_core::engine::{Engine, SimulationConfig, TransientStartupMode};
     use rspice_core::numerics::integration::IntegrationMethod;
 
-    for level in [4, 9, 11, 12, 13] {
-        let substrate = if level == 11 { "" } else { " 0" };
+    for level in [4, 9, 13] {
+        let substrate = " 0";
         for m in [1e-200, 1e200] {
             for rise in [30.0, 1e-14] {
                 let netlist = rspice_core::Netlist::parse(&format!(
@@ -836,7 +836,7 @@ fn promoted_vbic_thermal_decay_in_wasm() {
 fn private_vbic_thermal_equilibrium_scales_in_wasm() {
     use rspice_core::device::{Bjt, NonlinearDevice};
 
-    for level in [4.0, 9.0, 11.0, 12.0] {
+    for level in [4.0, 9.0] {
         let make = |m| {
             let mut bjt = Bjt::new_npn("q".into(), 1, 2, 0)
                 .with_params(
@@ -2775,62 +2775,6 @@ fn legacy_itf_scaling_preserves_input_charge_in_wasm() {
 }
 
 #[wasm_bindgen_test]
-fn vbic_nonpositive_activation_energies_and_signed_sources_match_xyce_in_wasm() {
-    for (energy, dc, ac) in [
-        (
-            0.0,
-            [
-                -1.8759381199128295e-05,
-                -5.974425036580707e-06,
-                5.759162012220747e-06,
-            ],
-            [
-                rspice_core::Complex64::new(7.475710679968615e-07, -7.2352565019688054e-06),
-                rspice_core::Complex64::new(5.679107136074598e-07, 1.1568126579812277e-05),
-                rspice_core::Complex64::new(-3.0678023251495346e-07, -5.895892422355515e-07),
-            ],
-        ),
-        (
-            -0.1,
-            [
-                -1.3203041813337315e-05,
-                -4.205786531991028e-06,
-                4.052895950577105e-06,
-            ],
-            [
-                rspice_core::Complex64::new(5.723237566711971e-07, -7.6979104375324e-06),
-                rspice_core::Complex64::new(5.244002563240605e-07, 1.2426635278632646e-05),
-                rspice_core::Complex64::new(-2.559863313225597e-07, -6.704596659558985e-07),
-            ],
-        ),
-    ] {
-        let netlist = rspice_core::Netlist::parse(&format!("* VBIC activation energies\nVc c 0 .1\nVb b 0 +.7\nVs s 0 -.4\nVth th 0 DC 30 AC 1\nQ1 c b 0 s th vm SW_ET=0 M=3\n.model vm NPN(LEVEL=12 IS=1e-16 IBEI=1e-18 IBEN=1e-14 IBCI=1e-18 IBCN=1e-14 ISP=1e-15 IBEIP=1e-18 IBENP=1e-14 IBCIP=1e-16 IBCNP=1e-14 RCX=1 RCI=1 RBX=1 RBI=5 RE=1 RBP=5 RS=1 RTH=1000 CTH=1p CJE=1p CJC=2p CJEP=1p CJCP=1p TF=1n TR=2n TD=1n GMIN=0 TNOM=27 EA={energy} EAIE={energy} EAIC={energy} EAIS={energy} EANE={energy} EANC={energy} EANS={energy} EAP={energy})\n.temp 27\n.options gmin=0\n.end\n")).unwrap();
-        let mut config = rspice_core::SimulationConfig::default();
-        config.convergence_config.gmin_target = 0.0;
-        let engine = rspice_core::Engine::new(config);
-        let operating = engine
-            .run_dc_op_with_abort(&netlist, &rspice_core::abort_signal::NoAbort)
-            .unwrap();
-        let small_signal = engine
-            .run_ac_with_abort(&netlist, &[1e8], &rspice_core::abort_signal::NoAbort)
-            .unwrap();
-        for (index, name) in ["Vc", "Vb", "Vs"].into_iter().enumerate() {
-            let actual = operating.branch_current_named(name).unwrap();
-            assert!((actual - dc[index]).abs() < 2e-6 * dc[index].abs().max(1e-12));
-            let column = small_signal[0]
-                .branch_names
-                .iter()
-                .position(|branch| branch.eq_ignore_ascii_case(name))
-                .unwrap();
-            assert!(
-                (small_signal[0].currents[column] - ac[index]).norm()
-                    < 2e-6 * ac[index].norm().max(1e-12)
-            );
-        }
-    }
-}
-
-#[wasm_bindgen_test]
 fn vbic_flicker_multiplicity_range_in_wasm() {
     let mut config = rspice_core::engine::SimulationConfig::default();
     config.convergence_config.gmin_target = 0.0;
@@ -2840,9 +2784,10 @@ fn vbic_flicker_multiplicity_range_in_wasm() {
     config.convergence_config.current_abstol = 1e-40;
     config.convergence_config.residual_reltol = 1e-12;
     let engine = rspice_core::Engine::new(config);
-    for level in [4, 11] {
+    {
+        let level = 4;
         let run = |m| {
-            let substrate = if level == 11 { "" } else { " 0" };
+            let substrate = " 0";
             let netlist = rspice_core::Netlist::parse(&format!(
                 "VBIC flicker range in WASM\nVc c 0 0\nVb b 0 0.7\nQ1 c b 0{substrate} vm M={m}\n\
                  .model vm NPN(LEVEL={level} IS=1e-40 IBEI=1e-18 IBCI=0 IBEIP=1e-18 ISP=0 WBE=1 RCX=0 RCI=0 RBX=0 RBI=0 RE=0 RBP=0 RS=0 GMIN=0 KFN=1e300 AFN=20 BFN=1 TNOM=27)\n.options gmin=0\n.end\n"
@@ -2860,8 +2805,7 @@ fn vbic_flicker_multiplicity_range_in_wasm() {
         let reference = run(1.0);
         for m in [1e-20, 1e20] {
             for (actual, expected) in run(m).iter().zip(&reference) {
-                let scale = if level == 4 { m } else { m * (1.0 + m) * 0.5 };
-                let expected = expected.current_correlation[0][0].re * scale;
+                let expected = expected.current_correlation[0][0].re * m;
                 let actual = actual.current_correlation[0][0].re;
                 assert!(expected.is_normal());
                 assert!(
@@ -2870,349 +2814,6 @@ fn vbic_flicker_multiplicity_range_in_wasm() {
                 );
             }
         }
-    }
-}
-
-#[wasm_bindgen_test]
-fn vbic13_extrinsic_flicker_matches_xyce_in_wasm() {
-    let netlist = rspice_core::Netlist::parse(
-        "VBIC extrinsic flicker in WASM\nVcc vcc 0 3\nRc vcc c 1k\nVb drive 0 DC 0.7 AC 1\nRb drive b 1k\nVth th 0 0\nQ1 c b 0 th vm SW_ET=0 M=3\n\
-         .model vm NPN(LEVEL=11 IS=1e-16 IBEI=1e-18 IBCI=1e-18 RCX=10 RCI=2 RBX=5 RBI=3 RE=1 RBP=0 RS=0 GMIN=0 IBEIP=0 ISP=0 TNOM=27 WBE=0 KFN=1e-8 AFN=1.5 BFN=0.8)\n.temp 27\n.options gmin=0\n.end\n",
-    ).unwrap();
-    let points = rspice_core::Engine::default()
-        .run_noise_named_with_input_source_and_abort(
-            &netlist,
-            "c",
-            None,
-            "Vb",
-            &[1.0],
-            300.15,
-            &rspice_core::abort_signal::NoAbort,
-        )
-        .unwrap();
-    let expected = 3.929629740476495e-10;
-    assert!((points[0].output_noise_density - expected).abs() < 2e-7 * expected);
-    assert!(points[0].contributions.iter().any(|source| {
-        source.identity.device.eq_ignore_ascii_case("Q1")
-            && source.identity.mechanism.as_deref() == Some("FN_BEX")
-            && source.output_contribution > 0.0
-    }));
-}
-
-#[wasm_bindgen_test]
-fn vbic13_near_early_cutoff_and_transit_current_scaling_in_wasm() {
-    let netlist = rspice_core::Netlist::parse(
-        "VBIC positive Early cutoff in WASM\nVc c 0 0.6\nVb b 0 0.7\nVth th 0 DC 20 AC 1\nQ1 c b 0 th vm SW_ET=1 M=3\n\
-         .model vm NPN(LEVEL=11 IS=1e-16 IBEI=1e-18 IBCI=1e-18 ISP=0 IBEIP=0 VEF=5 VER=3 TCVEF=-0.049999995000000005 TCVER=-0.02 RCX=1 RCI=1 RBX=1 RBI=1 RE=1 RBP=0 RS=0 GMIN=0 TNOM=27 RTH=1000 TMAXCLIP=100 CTH=1p CJE=1p CJC=1p TF=1n TR=2n QTF=0.3 XTF=2 VTF=2 ITF=1e-4 TD=1n QBM=0 NKF=0.4 IKF=1e-4 IKR=2e-4 AVC1=0.05 AVC2=0.3 TAVC=0.01)\n.temp 27\n.options gmin=0\n.end\n",
-    ).unwrap();
-    let points = rspice_core::Engine::default()
-        .run_ac_with_abort(&netlist, &[1e8], &rspice_core::abort_signal::NoAbort)
-        .unwrap();
-    let point = &points[0];
-    for (branch, expected) in [
-        (
-            "vc",
-            rspice_core::Complex64::new(0.001067718922411774, -0.0007753494662417362),
-        ),
-        (
-            "vb",
-            rspice_core::Complex64::new(-5.900647010104256e-6, 0.0016378819083698172),
-        ),
-        (
-            "vth",
-            rspice_core::Complex64::new(-0.0036276377668730667, -0.0014305243645007673),
-        ),
-    ] {
-        let index = point
-            .branch_names
-            .iter()
-            .position(|name| name.eq_ignore_ascii_case(branch))
-            .unwrap();
-        assert!((point.currents[index] - expected).norm() < 2e-6 * expected.norm());
-    }
-}
-
-#[wasm_bindgen_test]
-fn vbic13_extreme_thermal_slope_retains_physical_currents_in_wasm() {
-    for (vef, coefficient, collector, base) in [
-        (
-            1e15,
-            -0.049_999_999_999_999_99,
-            rspice_core::Complex64::new(-11073210790.749592, 8091064247.664278),
-            rspice_core::Complex64::new(-91165705.28041226, -9220857782.629837),
-        ),
-        (
-            5.0,
-            -0.0499999999995,
-            rspice_core::Complex64::new(-0.0010482816638976908, 0.0007608625817640124),
-            rspice_core::Complex64::new(-4.054942295825502e-6, -0.000859797326861502),
-        ),
-        (
-            5.0,
-            -0.049_999_999_999_999_99,
-            rspice_core::Complex64::new(-0.0010482816655048935, 0.0007608625829294785),
-            rspice_core::Complex64::new(-4.0549423005197475e-6, -0.0008597973281960521),
-        ),
-    ] {
-        let netlist = rspice_core::Netlist::parse(&format!(
-        "VBIC direct residual in WASM\nVc c 0 -0.6\nVb b 0 -0.7\nVth th 0 DC 20 AC 1\nQ1 c b 0 0 th vm SW_ET=0 M=3\n\
-         .model vm PNP(LEVEL=12 IS=1e-16 IBEI=1e-18 IBCI=1e-18 ISP=0 IBEIP=0 VEF={vef} VER=3 TCVEF={coefficient:.18} TCVER=-0.02 RCX=1 RCI=1 RBX=1 RBI=1 RE=1 RBP=0 RS=0 GMIN=0 TNOM=27 RTH=1000 CTH=1p CJE=1p CJC=1p TF=1n TR=2n QTF=0.3 TD=1n)\n.temp 27\n.options gmin=0\n.end\n",
-    )).unwrap();
-        let mut config = rspice_core::SimulationConfig::default();
-        config.convergence_config.gmin_target = 0.0;
-        let points = rspice_core::Engine::new(config)
-            .run_ac_with_abort(&netlist, &[1e8], &rspice_core::abort_signal::NoAbort)
-            .unwrap();
-        for (branch, expected) in [
-            ("vc", collector),
-            ("vb", base),
-            (
-                "vth",
-                rspice_core::Complex64::new(-0.003, -0.0018849555921538759),
-            ),
-        ] {
-            let index = points[0]
-                .branch_names
-                .iter()
-                .position(|name| name.eq_ignore_ascii_case(branch))
-                .unwrap();
-            assert!((points[0].currents[index] - expected).norm() < 2e-6 * expected.norm());
-        }
-    }
-}
-
-#[wasm_bindgen_test]
-fn vbic13_early_voltage_cutoff_matches_xyce_in_wasm() {
-    let netlist = rspice_core::Netlist::parse(
-        "VBIC Early-voltage cutoff in WASM\nVc c 0 1.8\nVb b 0 0.7\nVth th 0 DC 20 AC 1\nQ1 c b 0 th vm SW_ET=1\n\
-         .model vm NPN(LEVEL=11 VEF=5 VER=3 TCVEF=-0.05 TCVER=-0.05 IS=1e-16 IBEI=1e-18 IBCI=1e-18 RCX=10 RCI=2 RBX=5 RBI=3 RE=1 RBP=0 RS=0 AVC1=0.05 AVC2=0.3 TAVC=0.01 TD=1n RTH=1000 TCRTH=0.005 TMAXCLIP=100 CTH=1p GMIN=1u TNOM=27)\n.temp 27\n.end\n",
-    ).unwrap();
-    let points = rspice_core::Engine::default()
-        .run_ac_with_abort(&netlist, &[1e8], &rspice_core::abort_signal::NoAbort)
-        .unwrap();
-    let point = &points[0];
-    for (branch, expected) in [
-        (
-            "vc",
-            rspice_core::Complex64::new(-8.663038807350953e-6, 6.275760707091533e-6),
-        ),
-        (
-            "vb",
-            rspice_core::Complex64::new(4.317831416641038e-7, -4.178850145275066e-7),
-        ),
-        (
-            "vth",
-            rspice_core::Complex64::new(-0.0008111544184809163, -0.000639322846682267),
-        ),
-    ] {
-        let index = point
-            .branch_names
-            .iter()
-            .position(|name| name.eq_ignore_ascii_case(branch))
-            .unwrap();
-        assert!((point.currents[index] - expected).norm() < 2e-7 * expected.norm());
-    }
-}
-
-#[wasm_bindgen_test]
-fn vbic13_resistance_floor_preserves_small_currents_in_wasm() {
-    let netlist = rspice_core::Netlist::parse(
-        "VBIC resistance floor precision in WASM\nVc c 0 -1.8\nVb b 0 -0.65\nVth th 0 20\nQ1 c b 0 0 th vm SW_ET=1 M=3 TRISE=20\n\
-         .model vm PNP(LEVEL=12 IS=1e-16 NF=1.1 NR=1.2 ISRR=0.7 TNF=0.001 PNJMAXI=1n XISR=1.8 DEAR=0.1 IBEI=1e-18 IBCI=1e-18 IBEIP=0 ISP=0 RCX=0 RCI=0 RBX=0 RBI=0 RE=0 RBP=0 RS=0 GMIN=0 TNOM=27 RTH=1000 CTH=1p TD=1n TF=1n TR=2n)\n.temp 27\n.options gmin=0\n.end\n",
-    ).unwrap();
-    let mut config = rspice_core::SimulationConfig::default();
-    config.convergence_config.gmin_target = 0.0;
-    let result = rspice_core::Engine::new(config)
-        .run_dc_op_with_abort(&netlist, &rspice_core::abort_signal::NoAbort)
-        .unwrap();
-    for (branch, expected) in [
-        ("Vc", 7.045_220_149_350_812e-8),
-        ("Vb", 8.783310826230572e-8),
-    ] {
-        let actual = result.branch_current_named(branch).unwrap();
-        assert!((actual - expected).abs() < 1e-7 * expected);
-    }
-}
-
-#[wasm_bindgen_test]
-fn vbic13_pnjmaxi_global_option_matches_xyce_in_wasm() {
-    let netlist = rspice_core::Netlist::parse(
-        "VBIC PNJMAXI in WASM\nVc c 0 -1\nVb b 0 -0.8\nQ1 c b 0 0 vm SW_ET=0\n\
-         .model vm PNP(LEVEL=12 IS=1e-16 IBEI=0 IBCI=0 IBEIP=0 ISP=0 RCX=1 RCI=1 RBX=1 RBI=1 RE=1 RBP=0 RS=0 GMIN=0 TNOM=27)\n.temp 27\n.options DEVICE PNJMAXI=1u\n.end\n",
-    ).unwrap();
-    let result = rspice_core::Engine::default()
-        .run_dc_op_with_abort(&netlist, &rspice_core::abort_signal::NoAbort)
-        .unwrap();
-    let current = result.branch_current_named("Vc").unwrap();
-    assert!((current - 8.903669004624935e-6).abs() < 1e-12);
-}
-
-#[wasm_bindgen_test]
-fn vbic_tnf_thermal_derivative_matches_xyce_in_wasm() {
-    let netlist = rspice_core::Netlist::parse(
-        "VBIC TNF thermal derivative in WASM\nVc c 0 -1.8\nVb b 0 -0.7\nVth th 0 DC 20 AC 1\nQ1 c b 0 0 th vm SW_ET=1 M=3 TRISE=20\n\
-         .model vm PNP(LEVEL=12 IS=1e-16 NF=1.1 NR=1.2 ISRR=0.7 TNF=0.001 XISR=1.8 DEAR=0.1 IBEI=1e-18 IBCI=1e-18 IBEIP=0 ISP=0 RCX=10 RCI=2 RBX=5 RBI=3 RE=1 RBP=0 RS=0 GMIN=0 TNOM=27 RTH=1000 CTH=1p TD=1n TF=1n TR=2n)\n.temp 27\n.options gmin=0\n.end\n"
-    ).unwrap();
-    let points = rspice_core::Engine::default()
-        .run_ac_with_abort(&netlist, &[1e8], &rspice_core::abort_signal::NoAbort)
-        .unwrap();
-    let point = &points[0];
-    for (branch, expected) in [
-        (
-            "vc",
-            rspice_core::Complex64::new(1.084013990699429e-6, -7.885275583603683e-7),
-        ),
-        (
-            "vb",
-            rspice_core::Complex64::new(8.501427197947536e-7, 9.013856542434545e-7),
-        ),
-        (
-            "vth",
-            rspice_core::Complex64::new(-0.0029974552824991404, -0.0018863758535638618),
-        ),
-    ] {
-        let index = point
-            .branch_names
-            .iter()
-            .position(|name| name.eq_ignore_ascii_case(branch))
-            .unwrap();
-        assert!((point.currents[index] - expected).norm() < 2e-6 * expected.norm());
-    }
-}
-
-#[wasm_bindgen_test]
-fn vbic13_signed_reverse_charge_and_delay_matches_xyce_in_wasm() {
-    let netlist = rspice_core::Netlist::parse(
-        "Signed VBIC reverse charge and delay in WASM\nVc c 0 -1\nVb b 0 DC 0.1 AC 1\nVth th 0 20\nQ1 c b 0 0 th vm SW_ET=0 M=3\n\
-         .model vm PNP(LEVEL=12 IS=1e-8 ISRR=0.7 IBEI=0 IBCI=0 IBEIP=0 ISP=0 RCX=1 RCI=1 RBX=1 RBI=1 RE=1 RBP=10 RS=10 GMIN=0 TNOM=27 IKF=1e-10 IKR=1e-10 QBM=1 NKF=0.4 VEF=3 VER=4 TF=2n TR=1n TD=1n QTF=0.5 XTF=10 ITF=1e-3)\n.temp 27\n.options gmin=0\n.end\n"
-    ).unwrap();
-    let points = rspice_core::Engine::default()
-        .run_ac_with_abort(&netlist, &[1e8], &rspice_core::abort_signal::NoAbort)
-        .unwrap();
-    let point = &points[0];
-    for (branch, expected) in [
-        (
-            "vc",
-            rspice_core::Complex64::new(-1.2339551736312433e-6, 1.4936538192949223e-6),
-        ),
-        (
-            "vb",
-            rspice_core::Complex64::new(-2.595701431573616e-11, -4.092821900053193e-6),
-        ),
-    ] {
-        let index = point
-            .branch_names
-            .iter()
-            .position(|name| name.eq_ignore_ascii_case(branch))
-            .unwrap();
-        assert!((point.currents[index] - expected).norm() < 2e-6 * expected.norm());
-    }
-}
-
-#[wasm_bindgen_test]
-fn vbic13_delayed_avalanche_matches_xyce_in_wasm() {
-    for (kind, polarity) in [("NPN", 1.0), ("PNP", -1.0)] {
-        let netlist = rspice_core::Netlist::parse(&format!(
-            "Delayed VBIC avalanche in WASM\nVc c 0 {}\nVb b 0 DC {} AC 1\nQ1 c b 0 vm SW_ET=0\n\
-             .model vm {kind}(LEVEL=11 IS=1e-16 IBEI=1e-18 IBCI=1e-18 RCX=10 RCI=2 RBX=5 RBI=3 RE=1 RBP=0 RS=0 AVC1=0.05 AVC2=0.3 TD=1n GMIN=1u TNOM=27)\n.temp 27\n.end\n",
-            polarity * 1.8, polarity * 0.7,
-        )).unwrap();
-        let points = rspice_core::Engine::default()
-            .run_ac_with_abort(&netlist, &[1e8], &rspice_core::abort_signal::NoAbort)
-            .unwrap();
-        let point = &points[0];
-        for (branch, expected) in [
-            (
-                "vc",
-                rspice_core::Complex64::new(-0.001774651889771782, 0.0012868112960925493),
-            ),
-            (
-                "vb",
-                rspice_core::Complex64::new(9.590581606050419e-5, -9.066589478545957e-5),
-            ),
-        ] {
-            let index = point
-                .branch_names
-                .iter()
-                .position(|name| name.eq_ignore_ascii_case(branch))
-                .unwrap();
-            assert!((point.currents[index] - expected).norm() < 2e-7 * expected.norm());
-        }
-    }
-}
-
-#[wasm_bindgen_test]
-fn vbic13_extrinsic_avalanche_matches_xyce_in_wasm() {
-    for (level, kind, polarity, expected) in [
-        (
-            11,
-            "NPN",
-            1.0,
-            [-6.251124606622771e-5, 3.931202464614644e-6],
-        ),
-        (
-            12,
-            "PNP",
-            -1.0,
-            [5.919472910615865e-5, 1.1288947081972223e-6],
-        ),
-    ] {
-        let substrate = if level == 12 { " 0" } else { "" };
-        let netlist = rspice_core::Netlist::parse(&format!(
-            "VBIC13 avalanche in WASM\nVc c 0 {}\nVb b 0 {}\nQ1 c b 0{substrate} vm SW_ET=0\n\
-             .model vm {kind}(LEVEL={level} IS=1e-16 IBEI=1e-18 IBCI=1e-18 RCX=10 RCI=2 RBX=5 RBI=3 RE=1 RBP=0 RS=0 AVCX1=0.05 AVCX2=0.3 GMIN=1e-6 TNOM=27)\n.temp 27\n.end\n",
-            polarity * 1.8, polarity * 0.7,
-        )).unwrap();
-        let result = rspice_core::Engine::default()
-            .run_dc_op_with_abort(&netlist, &rspice_core::abort_signal::NoAbort)
-            .unwrap();
-        for (branch, expected) in ["vc", "vb"].into_iter().zip(expected) {
-            assert!(
-                (result.branch_current_named(branch).unwrap() - expected).abs()
-                    < 2e-7 * expected.abs()
-            );
-        }
-    }
-}
-
-#[wasm_bindgen_test]
-fn vbic_self_heating_switch_matches_xyce_in_wasm() {
-    for (control, current) in [
-        ("", -5.69505259e-5),
-        ("SW_ET=1", -5.69505259e-5),
-        ("SW_ET=0", -5.67002151e-5),
-    ] {
-        let netlist = rspice_core::Netlist::parse(&format!("* VBIC thermal switch\nVc c 0 1.2\nVb b 0 0.7\nQ1 c b 0 vm {control}\n.model vm NPN(LEVEL=11 IS=1e-16 IBEI=1e-18 IBCI=1e-18 RCI=0 RBI=0 RTH=1000 TNOM=27)\n.temp 27\n.end\n")).unwrap();
-        let result = rspice_core::Engine::default()
-            .run_dc_op_with_abort(&netlist, &rspice_core::abort_signal::NoAbort)
-            .unwrap();
-        assert!(
-            (result.branch_current_named("vc").unwrap() - current).abs() < 1e-5 * current.abs()
-        );
-    }
-}
-
-#[wasm_bindgen_test]
-fn vbic13_clipped_thermal_ac_port_in_wasm() {
-    // The thermal current differentiates both theta and R(T(theta)).
-    // An omitted CTH must contribute exactly zero imaginary admittance.
-    for level in [11, 12] {
-        let substrate = if level == 12 { " 0" } else { "" };
-        let netlist = rspice_core::Netlist::parse(&format!("* VBIC13 thermal AC\nVth th 0 DC 74 AC 1\nQ1 0 0 0{substrate} th vm SW_ET=0\n.model vm NPN(LEVEL={level} RTH=1000 TCRTH=0.005 TMAXCLIP=100 TNOM=27)\n.temp 27\n.end\n")).unwrap();
-        let points = rspice_core::Engine::default()
-            .run_ac_with_abort(&netlist, &[1e3], &rspice_core::abort_signal::NoAbort)
-            .unwrap();
-        let point = &points[0];
-        let index = point
-            .branch_names
-            .iter()
-            .position(|name| name.eq_ignore_ascii_case("Vth"))
-            .unwrap();
-        let tail = (-2.0_f64).exp();
-        let resistance = 1000.0 * (1.0 + 0.005 * (100.0 - tail - 27.0));
-        let expected = -(1.0 / resistance - 74.0 * 5.0 * tail / resistance.powi(2));
-        assert!((point.currents[index].re - expected).abs() < 1e-12);
-        assert_eq!(point.currents[index].im, 0.0);
     }
 }
 

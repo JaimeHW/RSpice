@@ -568,6 +568,7 @@ fn a_xyce_run_finishes_inside_its_finish_window_short_of_a_singular_stop() {
 /// rang with growing amplitude until LTE recovery was exhausted at 0.8 us
 /// (dt 1.8e-21). Xyce 7.10 sums F from device loads; it holds V(OUT2) at
 /// 0.8175760 within 1e-8 there, on a 0.2 us grid.
+#[cfg(feature = "veriloga-model-vbic13")]
 #[test]
 fn a_xyce_vbic_history_carries_no_companion_rounding_into_a_floating_supply() {
     let result =

@@ -43,7 +43,7 @@ fn model_safety_retains_vbic_aliases_and_actual_native_bjt_family() {
     let deck = "BJT rating metadata\nQG c b 0 GP\nQI c b 0 s inferred\nQV c b 0 s VB\n\
         .model GP LPNP VBE_MAX=1 RCX=2\n\
         .model inferred NPN RCI=1 BVBE=2 BVBC=3 BVCE=4 BVSUB=5 VSUBFWD=0.4\n\
-        .model VB PNP LEVEL=12 VBE_MAX=6 VSUB_MAX=7\n.end\n";
+        .model VB PNP LEVEL=4 VBE_MAX=6 VSUB_MAX=7\n.end\n";
     // Pin the GP family even though RCX normally infers VBIC without LEVEL.
     let deck = deck.replace("GP LPNP", "GP LPNP LEVEL=1");
     let circuit = Engine::new(SimulationConfig::default())

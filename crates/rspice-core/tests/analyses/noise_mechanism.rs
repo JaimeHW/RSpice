@@ -598,10 +598,10 @@ fn vbic_flicker_port_spectrum_preserves_multiplicity_range() {
     config.convergence_config.residual_reltol = 1e-12;
     let engine = Engine::new(config);
     let frequencies = [1.0_f64, 1e4];
-    for level in [4, 9, 11, 12] {
+    for level in [4, 9] {
         for (kind, p) in [("NPN", 1.0), ("PNP", -1.0)] {
             let make = |m, kfn| {
-                let substrate = if level == 11 { "" } else { " 0" };
+                let substrate = " 0";
                 Netlist::parse(&format!(
                     "VBIC flicker port range\nVc c 0 0\nVb b 0 {}\nQ1 c b 0{substrate} vm M={m}\n\
                      .model vm {kind}(LEVEL={level} IS=1e-40 IBEI=1e-18 IBCI=0 IBEIP=1e-18 ISP=0 WBE=1 RCX=0 RCI=0 RBX=0 RBI=0 RE=0 RBP=0 RS=0 GMIN=0 KFN={kfn} AFN=20 BFN=1 TNOM=27)\n.options gmin=0\n.end\n",
@@ -632,11 +632,8 @@ fn vbic_flicker_port_spectrum_preserves_multiplicity_range() {
                 for ((point, reference), frequency) in
                     points.iter().zip(&reference).zip(frequencies)
                 {
-                    // Equal intrinsic/parasitic junctions contribute equally
-                    // at M=1. Only VBIC 1.3 scales the parasitic term by M twice.
                     // White noise is negligible in these high-flicker fixtures.
-                    let scale = if level < 11 { m } else { m * (1.0 + m) * 0.5 };
-                    let expected = reference.current_correlation[0][0].re * scale;
+                    let expected = reference.current_correlation[0][0].re * m;
                     let actual = point.current_correlation[0][0].re;
                     assert!(expected.is_normal());
                     assert!(
