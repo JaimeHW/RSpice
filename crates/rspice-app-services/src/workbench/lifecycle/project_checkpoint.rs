@@ -45,8 +45,6 @@ pub enum ProjectCheckpointReason {
     TechnologyChange,
     #[serde(rename = "before-library-deletion")]
     LibraryDeletion,
-    #[serde(rename = "before-publication-restore")]
-    PublicationRestore,
     #[serde(rename = "autosave")]
     Autosave,
 }
@@ -57,7 +55,6 @@ impl ProjectCheckpointReason {
             Self::Save => "Before save",
             Self::TechnologyChange => "Before technology change",
             Self::LibraryDeletion => "Before library deletion",
-            Self::PublicationRestore => "Before restore from publication",
             Self::Autosave => "Autosave",
         }
     }
@@ -2620,7 +2617,7 @@ mod tests {
             (Reason::LibraryDeletion, false),
             (Reason::Autosave, false),
             (Reason::Save, false),
-            (Reason::PublicationRestore, false),
+            (Reason::Restore, false),
         ];
         let mut published = Vec::new();
         for (index, (reason, pinned)) in plan.into_iter().enumerate() {
@@ -2649,7 +2646,7 @@ mod tests {
         assert_eq!(
             kept,
             [
-                (1_006, "Before restore from publication".to_owned()),
+                (1_006, "Before restore".to_owned()),
                 (1_005, "Before save".to_owned()),
                 (1_004, "Autosave".to_owned()),
                 (1_001, "Autosave".to_owned()),
