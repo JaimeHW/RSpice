@@ -20,7 +20,6 @@
 //! has been applied, and each carries what its sweep cleared: that identity is
 //! the one part of a project step neither side of the design can re-derive.
 
-pub(crate) mod annotation;
 mod compensation;
 mod component_rename;
 mod configuration_edit;
@@ -776,6 +775,66 @@ impl Model {
         );
     }
 
+    /// Carry the project steps recorded before a save over the revision the
+    /// save published, when that save only gave an untitled project its path.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn carry_project_history_over_save_descriptor(
+        &mut self,
+        published: &crate::state::ProjectDescriptor,
+    ) {
+        let Some(path) = &published.path else {
+            return;
+        };
+        let before = self.workspace.content.project.revision();
+        if before == published.revision() {
+            return;
+        }
+        let mut expected = self.workspace.content.project.clone();
+        expected.set_path(path.clone());
+        // A first save can name an untitled project. Only that exact descriptor
+        // transition may carry the guards forward; delayed saves or unrelated
+        // descriptor changes must not acquire authority over newer edits.
+        if matches!(
+            (serde_json::to_value(&expected), serde_json::to_value(published)),
+            (Ok(expected), Ok(published)) if expected == published
+        ) {
+            self.carry_design_management_history_revision(before, published.revision());
+        }
+    }
+
+    /// Carry the design-management steps that name `previous` over to
+    /// `replacement`. Unrelated external revision changes still fail their
+    /// guards; they never call this history-only operation.
+    fn carry_design_management_history_revision(
+        &mut self,
+        previous: ObjectRevision,
+        replacement: ObjectRevision,
+    ) {
+        if previous == replacement {
+            return;
+        }
+        for record in self
+            .project_design_history
+            .undo
+            .iter_mut()
+            .chain(&mut self.project_design_history.redo)
+        {
+            if let ProjectDesignBody::DesignManagement(record) = &mut record.body {
+                for revision in [
+                    &mut record.before_project_revision,
+                    &mut record.undo_guard_revision,
+                ] {
+                    if *revision == previous {
+                        *revision = replacement;
+                    }
+                }
+                if record.redo_guard_revision == Some(previous) {
+                    record.redo_guard_revision = Some(replacement);
+                }
+            }
+        }
+    }
+
     /// Carry the project steps recorded before a sheet-membership update over
     /// the revision it published.
     ///
@@ -790,7 +849,7 @@ impl Model {
         previous: ObjectRevision,
         published: ObjectRevision,
     ) {
-        self.reanchor_annotation_history_revision(previous, published);
+        self.carry_design_management_history_revision(previous, published);
     }
 
     /// Carry the project steps recorded before a library operation, an undo
@@ -809,7 +868,7 @@ impl Model {
         if previous == published {
             return;
         }
-        self.reanchor_annotation_history_revision(previous, published);
+        self.carry_design_management_history_revision(previous, published);
         let carry = |undo: &mut ObjectRevision, redo: &mut Option<ObjectRevision>| {
             if *undo == previous {
                 *undo = published;
@@ -2216,7 +2275,7 @@ impl DesignManagementRecord {
         self.before_schematics = history.before;
         self.after_schematics = history.after;
         self.references = history.changes;
-        state.reanchor_annotation_history_revision(self.before_project_revision, revision);
+        state.carry_design_management_history_revision(self.before_project_revision, revision);
         self.before_project_revision = revision;
         self.redo_guard_revision = Some(revision);
         state.design_execution_epoch = state.design_execution_epoch.wrapping_add(1);
@@ -2238,7 +2297,7 @@ impl DesignManagementRecord {
         self.before_schematics = history.before;
         self.after_schematics = history.after;
         self.references = history.changes;
-        state.reanchor_annotation_history_revision(self.undo_guard_revision, revision);
+        state.carry_design_management_history_revision(self.undo_guard_revision, revision);
         self.undo_guard_revision = revision;
         state.design_execution_epoch = state.design_execution_epoch.wrapping_add(1);
         Ok(())

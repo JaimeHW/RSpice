@@ -1,11 +1,9 @@
-//! Annotation publication, dependent references and shared project history.
+//! Renumbering, dependent references and shared project history.
 
 use rspice_app_state::state::CellViewRef;
 use rspice_app_state::state::ComponentType;
-use rspice_app_state::state::DesignManagementCatalog;
 use rspice_app_state::state::SchematicSnapshot;
 use rspice_app_state::state::SchematicState;
-use rspice_app_state::workbench::app_state::design_history::DesignManagementHistoryEntry;
 use rspice_app_state::workbench::app_state::design_history::schematic_for_reference;
 
 mod live_references;
@@ -22,7 +20,7 @@ use rspice_app_state::state::{
 
 struct Fixture {
     state: AppState,
-    candidate: DesignManagementCatalog,
+    request: RenumberRequest,
     sources: Vec<u64>,
     dependents: Vec<u64>,
     plan: SimulationPlanId,
@@ -127,10 +125,10 @@ fn fixture(names: &[&str]) -> Fixture {
     state.model.schematic.clear_undo_history();
     state.model.schematic.session.is_dirty = false;
     state.sync_active_schematic_to_workspace();
-    let candidate = annotation_candidate(&state, objects);
+    let request = renumber_request(objects);
     Fixture {
         state,
-        candidate,
+        request,
         sources,
         dependents,
         plan,
@@ -138,55 +136,20 @@ fn fixture(names: &[&str]) -> Fixture {
     }
 }
 
-fn annotation_candidate(
-    state: &AppState,
-    objects: Vec<AnnotationObject>,
-) -> DesignManagementCatalog {
-    let request = RenumberRequest {
+fn renumber_request(objects: Vec<AnnotationObject>) -> RenumberRequest {
+    RenumberRequest {
         scope: RenumberScope::All,
         order: RenumberOrder::AcrossThenDown,
         objects,
-    };
-    let mut candidate = (*state.model.workspace.content.design_management).clone();
-    let preview = candidate
-        .annotation()
-        .preview_renumbering(&request)
-        .unwrap();
-    candidate
-        .annotation_mut()
-        .commit_renumbering(&preview, &request)
-        .unwrap();
-    candidate
+    }
 }
 
 fn publish(fixture: &mut Fixture) {
-    let state = &mut fixture.state;
-    let before = (*state.model.workspace.content.design_management).clone();
-    let transaction = state
+    fixture
+        .state
         .model
-        .prepare_design_management_schematic_transaction(&fixture.candidate)
+        .renumber_parts(&fixture.request)
         .unwrap();
-    let committed_revision = state
-        .model
-        .workspace
-        .content
-        .replace_design_management(fixture.candidate.clone())
-        .unwrap();
-    state
-        .model
-        .apply_design_management_schematic_transaction(&transaction);
-    state
-        .model
-        .record_design_management_transaction(DesignManagementHistoryEntry {
-            description: "renumber schematic references".to_owned(),
-            owner: state.model.workspace.content.active_schematic_reference(),
-            before,
-            after: (*state.model.workspace.content.design_management).clone(),
-            before_schematics: transaction.before,
-            after_schematics: transaction.after,
-            references: transaction.references,
-            committed_revision,
-        });
 }
 
 fn assert_component_references(fixture: &Fixture, names: &[&str]) {
@@ -355,7 +318,7 @@ fn annotation_preparation_refuses_before_any_owner_or_history_changes() {
             fixture
                 .state
                 .model
-                .prepare_design_management_schematic_transaction(&fixture.candidate)
+                .renumber_parts(&fixture.request)
                 .is_err(),
             "{failure}"
         );
@@ -586,7 +549,7 @@ fn verify_reused_master_annotation(original_names: [&str; 2]) {
                 keep: false,
             }),
     );
-    fixture.candidate = annotation_candidate(state, objects);
+    fixture.request = renumber_request(objects);
     let active_configuration = state
         .model
         .workspace

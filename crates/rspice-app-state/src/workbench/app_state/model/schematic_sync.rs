@@ -15,7 +15,6 @@ use rspice_design::symbol::edit::{
 use rspice_design::symbol::generated::{
     GENERATED_SYMBOL_VIEW, is_generated_symbol, store_generated_symbol,
 };
-use rspice_ui_kit::accessibility::counted;
 use std::collections::BTreeMap;
 
 /// Failures of the per-frame drawing sync that the Console already holds.
@@ -81,7 +80,7 @@ impl Model {
     /// the gesture for itself.
     #[must_use]
     pub fn sync_active_schematic_for_frame(&mut self) -> Option<String> {
-        if self.frame_sync_stands() && self.workspace.annotation_restoration_error().is_none() {
+        if self.frame_sync_stands() {
             return None;
         }
         if self.schematic.has_pending_operation()
@@ -187,7 +186,6 @@ impl Model {
             DRAWING_WRITES.with(|count| count.set(count.get() + 1));
             self.workspace.save_active_schematic(&self.schematic);
         }
-        self.retry_annotation_restoration();
         if self
             .workspace
             .content
@@ -198,56 +196,6 @@ impl Model {
         }
         self.record_frame_sync();
         prompt
-    }
-
-    /// A recovered reference transition can be retried after its owners are
-    /// repaired. Never publish it over an unfinished edit in any document.
-    fn retry_annotation_restoration(&mut self) {
-        let Some(previous_error) = self
-            .workspace
-            .annotation_restoration_error()
-            .map(str::to_owned)
-        else {
-            return;
-        };
-        if self
-            .workspace
-            .content
-            .schematic_buffers
-            .values()
-            .any(|schematic| schematic.pending_operation_id().is_some())
-        {
-            return;
-        }
-        match self
-            .workspace
-            .restore_pending_annotation(&self.library_manager)
-        {
-            Ok(count) => {
-                if let Some(schematic) = self.workspace.active_context_schematic() {
-                    self.schematic = schematic.clone_editor();
-                }
-                self.record(
-                    LogSeverity::Info,
-                    LogSource::Studio,
-                    format!(
-                        "Reference annotation recovery completed: {}.",
-                        counted(count, "component updated", "components updated")
-                    ),
-                );
-            }
-            Err(error) if error != previous_error => {
-                self.record(
-                    LogSeverity::Error,
-                    LogSource::Studio,
-                    format!(
-                        "Reference annotation recovery still needs correction: {error}. \
-                         Recovered documents were preserved."
-                    ),
-                );
-            }
-            Err(_) => {}
-        }
     }
 
     /// Bring the active cell view's sheet catalog back into step with its

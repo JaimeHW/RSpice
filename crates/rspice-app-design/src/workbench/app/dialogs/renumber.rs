@@ -157,12 +157,7 @@ impl RenumberPlan {
             Ok(request) => request,
             Err(refusal) => return Self::refused(refusal),
         };
-        let preview = model
-            .workspace
-            .content
-            .design_management
-            .annotation()
-            .preview_renumbering(&request);
+        let preview = crate::state::preview_renumbering(&request);
         let mappings = match &preview {
             Ok(preview) => Some(&preview.mappings),
             Err(

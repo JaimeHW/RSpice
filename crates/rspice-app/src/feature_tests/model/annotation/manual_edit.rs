@@ -1,4 +1,4 @@
-//! Manual annotation authority across projection, compensation and native persistence.
+//! Manual renames after a renumbering, across projection, history and native persistence.
 
 use super::*;
 use rspice_app_state::state::SchematicSnapshot;
@@ -71,55 +71,16 @@ fn assert_projection(fixture: &Fixture, name: &str) {
 }
 
 #[test]
-fn manual_rename_after_annotation_survives_projection_and_history() {
-    let mut fixture = executable_fixture();
-    let retained = fixture
-        .state
-        .model
-        .workspace
-        .content
-        .design_management
-        .annotation()
-        .journal()[0]
-        .clone();
-    // Returning deliberately to the pre-annotation name must also be durable.
-    rename(&mut fixture, "V42").unwrap();
-    for (step, name) in ["V42", "V1", "V42"].into_iter().enumerate() {
-        assert_projection(&fixture, name);
-        assert_eq!(
-            fixture
-                .state
-                .model
-                .workspace
-                .content
-                .design_management
-                .annotation()
-                .journal()[0],
-            retained
-        );
-        if step == 0 {
-            assert!(fixture.state.undo_project_design().unwrap().is_some());
-        }
-        if step == 1 {
-            assert!(fixture.state.redo_project_design().unwrap().is_some());
-        }
-    }
-}
-
-#[test]
 fn annotation_and_repeated_manual_edits_share_a_reversible_history_chain() {
     let mut fixture = executable_fixture();
     rename(&mut fixture, "V42").unwrap();
     rename(&mut fixture, "V8").unwrap();
-    let mut revision = fixture.state.model.workspace.content.project.revision();
     for name in ["V42", "V1", "V42"] {
         assert!(
             fixture.state.undo_project_design().unwrap().is_some(),
             "undo {name}"
         );
         assert_projection(&fixture, name);
-        assert!(fixture.state.model.workspace.content.project.revision() > revision);
-        revision = fixture.state.model.workspace.content.project.revision();
     }
     for name in ["V1", "V42", "V8"] {
         assert!(
@@ -127,76 +88,29 @@ fn annotation_and_repeated_manual_edits_share_a_reversible_history_chain() {
             "redo {name}"
         );
         assert_projection(&fixture, name);
-        assert!(fixture.state.model.workspace.content.project.revision() > revision);
-        revision = fixture.state.model.workspace.content.project.revision();
     }
 }
 
 #[test]
 fn manual_annotation_refusal_is_atomic_at_commit_and_history_boundaries() {
     for history in [false, true] {
-        for failure in [
-            "project revision",
-            "catalog revision",
-            "output revision",
-            "annotation authority",
-        ] {
+        // A saved output that can take no further revision refuses the
+        // rename, and the Undo of one, before anything changes.
+        {
+            let failure = "output revision";
             let mut fixture = executable_fixture();
             if history {
                 rename(&mut fixture, "V42").unwrap();
             }
             let state = &mut fixture.state;
-            match failure {
-                "project revision" => {
-                    let mut wire =
-                        serde_json::to_value(&state.model.workspace.content.project).unwrap();
-                    wire["revision"] = serde_json::json!(u64::MAX);
-                    state.model.workspace.content.project = serde_json::from_value(wire).unwrap();
-                }
-                "catalog revision" => {
-                    let mut wire =
-                        serde_json::to_value(&state.model.workspace.content.design_management)
-                            .unwrap();
-                    wire["revision"] = serde_json::json!(u64::MAX);
-                    state.model.workspace.content.design_management =
-                        serde_json::from_value(wire).unwrap();
-                }
-                "output revision" => {
-                    state
-                        .model
-                        .workspace
-                        .content
-                        .plan_data_mut(fixture.plan)
-                        .unwrap()
-                        .saved_outputs[0]
-                        .revision = ObjectRevision::new(u64::MAX).unwrap()
-                }
-                "annotation authority" => {
-                    let object = SchematicObjectKey::new(
-                        &state
-                            .model
-                            .workspace
-                            .content
-                            .active_schematic_reference()
-                            .key(),
-                        fixture.sources[0],
-                    )
-                    .unwrap();
-                    state
-                        .model
-                        .workspace
-                        .content
-                        .design_management
-                        .annotation_mut()
-                        .commit_manual_reference_edit(
-                            object,
-                            if history { "V42" } else { "V1" },
-                            "V7",
-                        )
-                        .unwrap();
-                }
-                _ => unreachable!(),
-            }
+            state
+                .model
+                .workspace
+                .content
+                .plan_data_mut(fixture.plan)
+                .unwrap()
+                .saved_outputs[0]
+                .revision = ObjectRevision::new(u64::MAX).unwrap();
             let before = SchematicSnapshot::capture(state.model.schematic.document());
             let catalog = state.model.workspace.content.design_management.clone();
             let configurations = state.model.workspace.content.configuration_sets.clone();
@@ -317,16 +231,6 @@ fn manual_annotation_names_and_references_survive_native_save_and_reopen() {
             source.document().probes[0].saved_output_id,
             Some(outputs[0].id)
         );
-        assert_eq!(
-            loaded.file.workspace.design_management.annotation(),
-            fixture
-                .state
-                .model
-                .workspace
-                .content
-                .design_management
-                .annotation()
-        );
         if step == 0 {
             assert!(fixture.state.undo_project_design().unwrap().is_some());
         }
@@ -339,24 +243,4 @@ fn manual_annotation_names_and_references_survive_native_save_and_reopen() {
     let mut lock = path.into_os_string();
     lock.push(".rspice.lock");
     let _ = std::fs::remove_file(std::path::PathBuf::from(lock));
-}
-
-#[test]
-#[cfg(not(target_arch = "wasm32"))]
-fn unrelated_descriptor_changes_cannot_reanchor_annotation_history() {
-    let mut fixture = executable_fixture();
-    rename(&mut fixture, "V42").unwrap();
-    let mut published = fixture.state.model.workspace.content.project.clone();
-    published.set_path(std::path::PathBuf::from("first-save.rspiceproj"));
-    published
-        .rename("Unrelated project edit".to_owned())
-        .unwrap();
-    fixture
-        .state
-        .model
-        .retain_annotation_history_after_save_descriptor(&published);
-    fixture.state.model.workspace.content.project = published;
-    assert!(!fixture.state.model.can_undo_project_design());
-    assert!(fixture.state.undo_project_design().unwrap().is_none());
-    assert_projection(&fixture, "V42");
 }

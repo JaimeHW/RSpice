@@ -5,10 +5,8 @@
 use super::reference_preparation::{reference_from_key, validate_reference_document};
 use super::setup_rename::{RenamedSetup, SetupRename};
 use super::*;
+use crate::state::Component;
 use crate::state::workspace::PreparedReferences;
-use crate::state::{
-    AnnotationState, Component, RenumberPreview, RenumberRequest, SchematicObjectKey,
-};
 
 #[derive(Debug, Clone)]
 pub struct ComponentRenameRecord {
@@ -17,36 +15,14 @@ pub struct ComponentRenameRecord {
     before: BTreeMap<String, SchematicSnapshot>,
     after: BTreeMap<String, SchematicSnapshot>,
     references: ReferenceChanges,
-    annotation: Option<AnnotationChange>,
     /// The tests' names the rename carries: each test's analyses, run-set
     /// targets, initial conditions and node sets.
     setup: Option<SetupRename>,
 }
 
-#[derive(Debug, Clone)]
-struct AnnotationChange {
-    before: AnnotationState,
-    after: AnnotationState,
-    before_revision: ObjectRevision,
-    after_revision: ObjectRevision,
-}
-
-/// What a published rename records in the annotation journal.
-pub(super) enum RenameJournal<'a> {
-    /// Manual renames, each keyed by its cell view: the instance, its old
-    /// name and its new one.
-    Manual(&'a [(String, u64, String, String)]),
-    /// A renumbering, as it was worked out.
-    Renumbering {
-        preview: &'a RenumberPreview,
-        request: &'a RenumberRequest,
-    },
-}
-
 pub(super) struct PreparedComponentRename {
     record: ComponentRenameRecord,
     references: PreparedReferences,
-    annotation: Option<DesignManagementCatalog>,
     setup: Option<RenamedSetup>,
 }
 
@@ -101,13 +77,7 @@ impl Model {
         self.publish_component_renames(
             document,
             BTreeMap::from([(key.clone(), before)]),
-            BTreeMap::from([(key.clone(), after_schematic)]),
-            RenameJournal::Manual(&[(
-                key,
-                expected.id,
-                expected.name.clone(),
-                candidate.name.clone(),
-            )]),
+            BTreeMap::from([(key, after_schematic)]),
             description,
         )
     }
@@ -148,7 +118,6 @@ impl Model {
         let sources = self.schematic_reference_sources();
         let mut before = BTreeMap::new();
         let mut after = BTreeMap::new();
-        let mut renames = Vec::new();
         let mut changed = 0;
         for (reference, matches) in edits {
             let (key, source) = sources
@@ -159,22 +128,6 @@ impl Model {
             validate_reference_document(self, &key, source)?;
             let (design, count) = source.design.replaced_text_reference_candidate(matches)?;
             changed += count;
-            renames.extend(
-                matches
-                    .iter()
-                    .filter(|found| {
-                        found.field
-                            == rspice_design::schematic::find_replace::FindField::InstanceName
-                    })
-                    .map(|found| {
-                        (
-                            key.clone(),
-                            found.object_id,
-                            found.before.clone(),
-                            found.after.clone(),
-                        )
-                    }),
-            );
             let mut edited = source.with_design(design);
             edited.session.is_dirty = true;
             before.insert(key.clone(), source.clone_editor());
@@ -186,13 +139,7 @@ impl Model {
             .keys()
             .find(|key| key.eq_ignore_ascii_case(&document.key()))
             .map_or_else(|| Ok(document.clone()), |key| reference_from_key(key))?;
-        self.publish_component_renames(
-            document,
-            before,
-            after,
-            RenameJournal::Manual(&renames),
-            "replace",
-        )?;
+        self.publish_component_renames(document, before, after, "replace")?;
         Ok(changed)
     }
 
@@ -240,26 +187,18 @@ impl Model {
             .map(|key| reference_from_key(key))
             .transpose()?
             .unwrap_or(active);
-        self.publish_component_renames(
-            document,
-            before,
-            after,
-            RenameJournal::Manual(&[]),
-            description,
-        )?;
+        self.publish_component_renames(document, before, after, description)?;
         Ok(changed)
     }
 
     /// Publish `after` over `before`, cell view by cell view, as one project
     /// step named for `document`, with every reference that names a renamed
-    /// instance carried along and the renames recorded in the annotation
-    /// journal as `journal` says.
+    /// instance carried along.
     pub(super) fn publish_component_renames(
         &mut self,
         document: CellViewRef,
         before: BTreeMap<String, SchematicState>,
         after: BTreeMap<String, SchematicState>,
-        journal: RenameJournal<'_>,
         description: &str,
     ) -> Result<bool, String> {
         let transaction = self.prepare_schematic_reference_transaction(before, after)?;
@@ -269,52 +208,12 @@ impl Model {
             .map(|setup| setup.prepare(self, true, description))
             .transpose()?
             .flatten();
-        let annotation_before = self.workspace.content.design_management.annotation();
-        let mut annotation_after = annotation_before.clone();
-        let mut annotated = false;
-        match journal {
-            RenameJournal::Manual(renames) => {
-                for (key, id, old, new) in renames {
-                    annotated |= annotation_after
-                        .commit_manual_reference_edit(
-                            SchematicObjectKey::new(key, *id).map_err(|error| error.to_string())?,
-                            old,
-                            new,
-                        )
-                        .map_err(|error| error.to_string())?
-                        .is_some();
-                }
-            }
-            RenameJournal::Renumbering { preview, request } => {
-                annotation_after
-                    .commit_renumbering(preview, request)
-                    .map_err(|error| error.to_string())?;
-                annotated = true;
-            }
-        }
-        let annotation = if annotated {
-            Some(AnnotationChange {
-                before: annotation_before.clone(),
-                after: annotation_after,
-                before_revision: self.workspace.content.project.revision(),
-                after_revision: self
-                    .workspace
-                    .content
-                    .project
-                    .revision()
-                    .next()
-                    .map_err(|error| error.to_string())?,
-            })
-        } else {
-            None
-        };
         let record = ComponentRenameRecord {
             description: description.to_owned(),
             document: document.clone(),
             before: capture_schematic_map(transaction.before),
             after: capture_schematic_map(transaction.after),
             references: transaction.references,
-            annotation,
             setup,
         };
         let documents = record
@@ -324,7 +223,6 @@ impl Model {
             .collect::<Result<Vec<_>, _>>()?;
         let prepared = PreparedComponentRename {
             references: transaction.prepared_references,
-            annotation: record.prepare_annotation(self, true)?,
             setup: renamed_setup,
             record,
         };
@@ -363,29 +261,11 @@ impl ComponentRenameRecord {
         let expected = if forward { &self.before } else { &self.after };
         schematic_map_matches(state, expected)
             && self.references.matches(&state.workspace.content, forward)
-            && self.annotation.as_ref().is_none_or(|change| {
-                state.workspace.content.design_management.annotation()
-                    == if forward {
-                        &change.before
-                    } else {
-                        &change.after
-                    }
-                    && state.workspace.content.project.revision()
-                        == if forward {
-                            change.before_revision
-                        } else {
-                            change.after_revision
-                        }
-            })
     }
 
     /// Availability checks inspect retained owners; command execution separately
     /// prepares the complete live dependency closure before navigation.
-    fn validate_authority(
-        &self,
-        state: &Model,
-        forward: bool,
-    ) -> Result<Option<DesignManagementCatalog>, String> {
+    fn validate_authority(&self, state: &Model, forward: bool) -> Result<(), String> {
         if !state.project_open.is_open() || document_read_only(state, &self.document) {
             return Err(
                 "Component rename requires an open, writable project and document.".to_owned(),
@@ -404,12 +284,11 @@ impl ComponentRenameRecord {
             validate_reference_document(state, key, source)?;
         }
         self.references.prepare(&state.workspace.content, forward)?;
-        self.prepare_annotation(state, forward)
+        Ok(())
     }
 
     pub(super) fn validate_mutation(&self, state: &Model, operation: &str) -> Result<(), String> {
         self.validate_authority(state, operation != "undone")
-            .map(|_| ())
     }
 
     pub(super) fn prepare(
@@ -417,7 +296,7 @@ impl ComponentRenameRecord {
         state: &Model,
         forward: bool,
     ) -> Result<PreparedComponentRename, String> {
-        let annotation = self.validate_authority(state, forward)?;
+        self.validate_authority(state, forward)?;
         let history = state.prepare_reference_history(&self.before, &self.after, forward)?;
         let detail = format!(
             "{} the {}.",
@@ -436,11 +315,9 @@ impl ComponentRenameRecord {
             before: history.before,
             after: history.after,
             references: history.changes,
-            annotation: self.annotation.clone(),
             setup: self.setup.clone(),
         };
         Ok(PreparedComponentRename {
-            annotation,
             references: history.references,
             setup,
             record,
@@ -450,70 +327,15 @@ impl ComponentRenameRecord {
     pub(super) fn reference_schematics(&self) -> &BTreeMap<String, SchematicSnapshot> {
         &self.after
     }
-
-    fn prepare_annotation(
-        &self,
-        state: &Model,
-        forward: bool,
-    ) -> Result<Option<DesignManagementCatalog>, String> {
-        self.annotation
-            .as_ref()
-            .map(|change| {
-                let current: &DesignManagementCatalog = &state.workspace.content.design_management;
-                let mut candidate = current.clone();
-                *candidate.annotation_mut() = if forward {
-                    &change.after
-                } else {
-                    &change.before
-                }
-                .clone();
-                // Exercise the same catalog and revision validation as publication
-                // before history navigation or any schematic/reference changes.
-                let mut prepared = current.clone();
-                prepared
-                    .publish_reviewed_candidate(current.revision(), candidate)
-                    .map_err(|error| error.to_string())?;
-                state
-                    .workspace
-                    .content
-                    .project
-                    .revision()
-                    .next()
-                    .map_err(|error| error.to_string())?;
-                Ok::<_, String>(prepared)
-            })
-            .transpose()
-    }
-
-    pub(super) fn reanchor_annotation_revision(
-        &mut self,
-        previous: ObjectRevision,
-        replacement: ObjectRevision,
-    ) {
-        if let Some(change) = &mut self.annotation {
-            for revision in [&mut change.before_revision, &mut change.after_revision] {
-                if *revision == previous {
-                    *revision = replacement;
-                }
-            }
-        }
-    }
 }
 
 impl PreparedComponentRename {
     pub(super) fn publish(
-        mut self,
+        self,
         state: &mut Model,
         forward: bool,
     ) -> Result<ComponentRenameRecord, String> {
-        if let Some(candidate) = self.annotation {
-            state
-                .workspace
-                .content
-                .replace_design_management(candidate)
-                .map_err(|error| error.to_string())?;
-        }
-        let record = &mut self.record;
+        let record = &self.record;
         apply_schematic_map(
             state,
             if forward {
@@ -529,16 +351,6 @@ impl PreparedComponentRename {
         }
         state.design_execution_epoch = state.design_execution_epoch.wrapping_add(1);
         state.netlist_artifacts.current_generation_input_digest = None;
-        if let Some(change) = &mut record.annotation {
-            let restored = if forward {
-                &mut change.after_revision
-            } else {
-                &mut change.before_revision
-            };
-            let revision = state.workspace.content.project.revision();
-            state.reanchor_annotation_history_revision(*restored, revision);
-            *restored = revision;
-        }
         Ok(self.record)
     }
 }

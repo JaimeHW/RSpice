@@ -345,24 +345,6 @@ fn a_lock_left_by_a_process_gone_from_this_computer_is_taken_over() {
     assert!(names.cellviews.is_empty());
 }
 
-struct NoSourceFiles;
-impl rspice_design::hierarchy::HierarchySourceFiles for NoSourceFiles {
-    fn source_paths_match(&self, _: &Path, _: &Path) -> bool {
-        false
-    }
-    fn configured_source_identity(&self, path: &Path) -> String {
-        path.display().to_string()
-    }
-    fn validate_source_file(
-        &self,
-        _: &Path,
-        _: ViewType,
-        _: &rspice_design::schematic::component::LibraryCellInstance,
-    ) -> Result<(), String> {
-        Ok(())
-    }
-}
-
 #[test]
 fn a_project_file_holds_only_the_reference_to_a_library_in_a_folder() {
     let (workspace, mut libraries) = workspace_with_library();
@@ -379,9 +361,7 @@ fn a_project_file_holds_only_the_reference_to_a_library_in_a_folder() {
         "the folder's cells stay in the folder"
     );
 
-    let decoded = decode_project_text(&text, None, NoSourceFiles)
-        .unwrap()
-        .file;
+    let decoded = decode_project_text(&text, None).unwrap().file;
     assert!(decoded.libraries.get_library(LIBRARY).is_none());
     assert_eq!(
         decoded.libraries.reference(LIBRARY).unwrap().path.as_str(),

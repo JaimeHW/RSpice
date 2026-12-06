@@ -124,33 +124,6 @@ pub enum DesignManagementError {
     DuplicateReferenceDesignator(String),
     #[error("renumber scope contains no eligible objects")]
     EmptyRenumberScope,
-    #[error("renumber preview is stale relative to the schematic objects")]
-    StaleRenumberPreview,
-    #[error(
-        "annotation reference for {object} changed: expected {expected:?}, current is {actual:?}"
-    )]
-    StaleAnnotationReference {
-        object: SchematicObjectKey,
-        expected: String,
-        actual: String,
-    },
-    #[error("reference annotation for '{cell_view_key}' cannot be applied: {reason}")]
-    InvalidAnnotationProjection {
-        cell_view_key: String,
-        reason: String,
-    },
-    #[error("annotation journal sequence is {actual}; expected {expected}")]
-    InvalidAnnotationSequence { expected: u64, actual: u64 },
-    #[error("annotation object authority contains a redirect cycle at {0}")]
-    AnnotationAuthorityCycle(SchematicObjectKey),
-    #[error("annotation authority merges unrelated objects {first} and {second} into {target}")]
-    AnnotationAuthorityConflation {
-        target: SchematicObjectKey,
-        first: SchematicObjectKey,
-        second: SchematicObjectKey,
-    },
-    #[error("annotation request refers to renamed or deleted object authority {0}")]
-    InactiveAnnotationObjectAuthority(SchematicObjectKey),
     #[error("cell-view key {0:?} is invalid")]
     InvalidCellViewKey(String),
     #[error("schematic object key {0:?} is invalid")]

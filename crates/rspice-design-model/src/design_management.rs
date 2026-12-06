@@ -1,5 +1,5 @@
-//! Durable design-management authority for schematic sheets and reference
-//! annotation.
+//! Durable design-management authority for schematic sheets, and the names
+//! Renumber parts gives.
 //!
 //! The UI only edits drafts. Every mutation in this module is applied to a
 //! cloned candidate and committed after complete validation, so malformed or
@@ -20,13 +20,9 @@ use crate::primitives::{ContentDigest, Point, SchematicPageOrientation, Schemati
 
 pub const DESIGN_MANAGEMENT_SCHEMA_VERSION: u16 = 3;
 pub const SHEET_CATALOG_SCHEMA_VERSION: u16 = 2;
-pub const ANNOTATION_STATE_SCHEMA_VERSION: u16 = 2;
 pub const MAX_DESIGN_SHEETS: usize = 1_024;
 pub const MAX_SHEET_PORTS: usize = 65_536;
 pub const MAX_SHEET_OBJECT_ASSIGNMENTS: usize = 1_000_000;
-pub const MAX_ANNOTATION_JOURNAL_ENTRIES: usize = 16_384;
-pub const MAX_ANNOTATION_MAPPINGS_PER_ENTRY: usize = 1_000_000;
-pub const MAX_ANNOTATION_OBJECT_AUTHORITIES: usize = 1_000_000;
 pub const MAX_DESIGN_NAME_BYTES: usize = 128;
 pub const MAX_DESIGN_PATH_BYTES: usize = 4_096;
 pub const MAX_DESIGN_VALUE_BYTES: usize = 8_192;

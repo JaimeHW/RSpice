@@ -2078,7 +2078,7 @@ fn adopt_successful_save(
         {
             state
                 .model
-                .retain_annotation_history_after_save_descriptor(&candidate.file.workspace.project);
+                .carry_project_history_over_save_descriptor(&candidate.file.workspace.project);
             state.model.workspace.content.project = candidate.file.workspace.project.clone();
         } else {
             // Saving one non-configuration document intentionally publishes a

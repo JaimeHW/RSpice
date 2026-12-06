@@ -372,7 +372,7 @@ fn expected_digest_gate_rejects_replaced_bytes_before_parsing() {
     assert!(
         read_project_file(&path)
             .expect("read the file once")
-            .decode_if_digest(accepted, crate::state::workspace::WorkspaceSourceFiles)
+            .decode_if_digest(accepted)
             .expect("matching project loads")
             .is_some()
     );
@@ -382,7 +382,7 @@ fn expected_digest_gate_rejects_replaced_bytes_before_parsing() {
     assert!(
         read_project_file(&path)
             .expect("read the file once")
-            .decode_if_digest(accepted, crate::state::workspace::WorkspaceSourceFiles)
+            .decode_if_digest(accepted)
             .expect("digest mismatch is rejected before its damage is reported")
             .is_none()
     );

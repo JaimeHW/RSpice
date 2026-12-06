@@ -65,102 +65,6 @@ fn sequence(state: &AppState, forward: bool) -> Option<u64> {
 }
 
 #[test]
-fn bulk_annotation_revision_exhaustion_preserves_source_and_history() {
-    let mut fixture = fixture(&["V42"]);
-    let configuration = fixture
-        .state
-        .model
-        .workspace
-        .content
-        .configuration_sets
-        .find(fixture.configuration)
-        .unwrap();
-    let mut definition = configuration.definition().clone();
-    definition.dut_path = "/".to_owned();
-    let revision = configuration.revision();
-    fixture
-        .state
-        .model
-        .workspace
-        .content
-        .configuration_sets
-        .update(fixture.configuration, revision, definition)
-        .unwrap();
-    let mut project = serde_json::to_value(&fixture.state.model.workspace.content.project).unwrap();
-    project["revision"] = serde_json::json!(u64::MAX - 1);
-    fixture.state.model.workspace.content.project = serde_json::from_value(project).unwrap();
-    publish(&mut fixture);
-    assert_eq!(
-        fixture.state.model.workspace.content.project.revision(),
-        ObjectRevision::new(u64::MAX).unwrap()
-    );
-    let snapshot = SchematicSnapshot::capture(fixture.state.model.schematic.document());
-    let catalog = fixture
-        .state
-        .model
-        .workspace
-        .content
-        .design_management
-        .clone();
-    let configurations = fixture
-        .state
-        .model
-        .workspace
-        .content
-        .configuration_sets
-        .clone();
-    let outputs = fixture
-        .state
-        .model
-        .workspace
-        .content
-        .plan_data(fixture.plan)
-        .unwrap()
-        .saved_outputs
-        .clone();
-    let active = fixture
-        .state
-        .model
-        .workspace
-        .content
-        .active_schematic_reference();
-    let sequence = fixture.state.model.project_undo_sequence().unwrap();
-
-    assert!(fixture.state.undo_project_design().is_err());
-    assert_eq!(fixture.state.model.project_undo_sequence(), Some(sequence));
-    assert_eq!(fixture.state.model.project_redo_sequence(), None);
-    assert_eq!(
-        fixture
-            .state
-            .model
-            .workspace
-            .content
-            .active_schematic_reference(),
-        active
-    );
-    assert!(snapshot.is_equal_document(fixture.state.model.schematic.document()));
-    assert_eq!(
-        fixture.state.model.workspace.content.design_management,
-        catalog
-    );
-    assert_eq!(
-        fixture.state.model.workspace.content.configuration_sets,
-        configurations
-    );
-    assert_eq!(
-        fixture
-            .state
-            .model
-            .workspace
-            .content
-            .plan_data(fixture.plan)
-            .unwrap()
-            .saved_outputs,
-        outputs
-    );
-}
-
-#[test]
 fn new_probe_owners_refuse_atomically_before_history_navigation_and_can_retry() {
     for forward in [false, true] {
         for read_only in [false, true] {
@@ -527,17 +431,14 @@ fn history_resolves_current_configuration_roots_before_rewriting_shared_output_t
             .activate(fixture.configuration)
             .unwrap();
         if bulk {
-            fixture.candidate = annotation_candidate(
-                state,
-                vec![AnnotationObject {
-                    object: SchematicObjectKey::new(&child.key(), fixture.sources[0]).unwrap(),
-                    current_reference: "V42".to_owned(),
-                    device_family: "V".to_owned(),
-                    sheet_id: None,
-                    position: AnnotationPosition::default(),
-                    keep: false,
-                }],
-            );
+            fixture.request = renumber_request(vec![AnnotationObject {
+                object: SchematicObjectKey::new(&child.key(), fixture.sources[0]).unwrap(),
+                current_reference: "V42".to_owned(),
+                device_family: "V".to_owned(),
+                sheet_id: None,
+                position: AnnotationPosition::default(),
+                keep: false,
+            }]);
             publish(&mut fixture);
         } else {
             rename_source(&mut fixture, &child);

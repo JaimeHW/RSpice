@@ -491,8 +491,7 @@ impl Model {
         selection
     }
 
-    /// Publish `candidate` over `before` as one project transaction, with the
-    /// schematic buffers it moves objects between.
+    /// Publish `candidate` over `before` as one project transaction.
     pub fn commit_sheet_catalog(
         &mut self,
         description: &str,
@@ -500,23 +499,21 @@ impl Model {
         candidate: DesignManagementCatalog,
     ) -> Result<(), String> {
         candidate.validate().map_err(|error| error.to_string())?;
-        let schematic_tx = self.prepare_design_management_schematic_transaction(&candidate)?;
         let owner = self.workspace.content.active_schematic_reference();
         let committed_revision = self
             .workspace
             .content
             .replace_design_management(candidate)
             .map_err(|error| error.to_string())?;
-        self.apply_design_management_schematic_transaction(&schematic_tx);
         let after = (*self.workspace.content.design_management).clone();
         self.record_design_management_transaction(DesignManagementHistoryEntry {
             description: description.to_owned(),
             owner,
             before,
             after,
-            before_schematics: schematic_tx.before,
-            after_schematics: schematic_tx.after,
-            references: schematic_tx.references,
+            before_schematics: Default::default(),
+            after_schematics: Default::default(),
+            references: Default::default(),
             committed_revision,
         });
         Ok(())

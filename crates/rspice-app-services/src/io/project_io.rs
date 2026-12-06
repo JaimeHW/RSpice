@@ -52,12 +52,7 @@ pub fn load_project_text(
     contents: &str,
     source_path: Option<&Path>,
 ) -> Result<ProjectSnapshot, ProjectIoError> {
-    rspice_project::decode_project_text(
-        contents,
-        source_path,
-        crate::state::workspace::WorkspaceSourceFiles,
-    )
-    .map(ProjectSnapshot::from_decoded)
+    rspice_project::decode_project_text(contents, source_path).map(ProjectSnapshot::from_decoded)
 }
 
 pub fn load_project_file(path: &Path) -> Result<ProjectSnapshot, ProjectIoError> {
@@ -72,7 +67,7 @@ pub(crate) fn load_project_file_with_digest(
 ) -> Result<(ProjectSnapshot, ContentDigest), ProjectIoError> {
     let read = read_project_file(path)?;
     let digest = read.digest();
-    let project = read.decode(crate::state::workspace::WorkspaceSourceFiles)?;
+    let project = read.decode()?;
     Ok((ProjectSnapshot::from_decoded(project), digest))
 }
 

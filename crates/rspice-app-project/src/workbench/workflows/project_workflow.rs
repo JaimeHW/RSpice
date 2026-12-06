@@ -2110,7 +2110,6 @@ fn prepare_browser_canonical_open(
     let (project, binding) = match rspice_project::persistence::browser::BrowserBinding::open(
         bytes,
         display_name.clone(),
-        crate::state::workspace::WorkspaceSourceFiles,
     ) {
         Ok((project, binding)) => (ProjectSnapshot::from_decoded(project), binding),
         Err(error) => {
@@ -2158,7 +2157,6 @@ fn prepare_browser_recent_open(
             let refused = match rspice_project::persistence::browser::BrowserBinding::open(
                 bytes,
                 binding.display_name.clone(),
-                crate::state::workspace::WorkspaceSourceFiles,
             ) {
                 Ok((project, _))
                     if project.file.workspace.project.id().to_string()

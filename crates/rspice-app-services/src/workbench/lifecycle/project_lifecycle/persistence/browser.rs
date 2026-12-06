@@ -507,11 +507,7 @@ pub(super) async fn restore_browser_binding(
     };
     // The segments its runs read load from the project's results store before it is read.
     rspice_app_state::state::run_store::browser::preload(&bytes).await;
-    match candidate.decode(
-        bytes,
-        &permission,
-        crate::state::workspace::WorkspaceSourceFiles,
-    ) {
+    match candidate.decode(bytes, &permission) {
         Ok((baseline, binding)) => {
             let baseline = ProjectSnapshot::from_decoded(baseline);
             let handle_id = register_browser_handle(handle);

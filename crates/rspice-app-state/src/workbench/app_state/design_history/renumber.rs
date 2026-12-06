@@ -6,7 +6,6 @@ use rspice_schematic_editor::view::drawing_sheet::{
     DRAWING_SHEET_ORIGIN, DRAWING_SHEET_WORLD_UNIT_UM, DrawingSheetGeometry,
 };
 
-use super::component_rename::RenameJournal;
 use super::reference_preparation::{reference_from_key, validate_reference_document};
 use super::*;
 use crate::state::{
@@ -107,13 +106,8 @@ impl Model {
                 "Parts can be renumbered only in an open project's editable drawing.".to_owned(),
             );
         }
-        let preview = self
-            .workspace
-            .content
-            .design_management
-            .annotation()
-            .preview_renumbering(request)
-            .map_err(|error| error.to_string())?;
+        let preview =
+            crate::state::preview_renumbering(request).map_err(|error| error.to_string())?;
         let mut names = BTreeMap::<String, BTreeMap<u64, String>>::new();
         for (object, mapping) in &preview.mappings {
             names
@@ -160,16 +154,7 @@ impl Model {
             .map(|key| reference_from_key(key))
             .transpose()?
             .unwrap_or(active);
-        self.publish_component_renames(
-            document,
-            before,
-            after,
-            RenameJournal::Renumbering {
-                preview: &preview,
-                request,
-            },
-            "renumbering",
-        )?;
+        self.publish_component_renames(document, before, after, "renumbering")?;
         Ok(preview.mappings.len())
     }
 

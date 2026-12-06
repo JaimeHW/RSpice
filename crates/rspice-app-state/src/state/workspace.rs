@@ -3,11 +3,9 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-mod annotation_restore;
 mod design_intent;
 mod design_projection;
 mod hierarchy;
-pub use hierarchy::WorkspaceSourceFiles;
 use rspice_design::hierarchy as hierarchy_resolver;
 mod materialize;
 mod open_documents;
@@ -125,7 +123,6 @@ pub struct ProjectWorkspace {
 /// Runtime workspace state retained by application snapshots and editor sessions.
 #[derive(Debug, Clone, Default)]
 pub struct WorkspaceSession {
-    annotation_restoration_error: Option<String>,
     pub schematic_sessions: HashMap<String, crate::state::schematic::SchematicSession>,
     pub symbol_sessions:
         HashMap<String, rspice_schematic_editor::symbol_editor::session::SymbolEditorSession>,

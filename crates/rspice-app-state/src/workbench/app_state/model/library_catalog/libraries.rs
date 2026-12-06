@@ -155,9 +155,7 @@ impl Model {
             self.workspace.content.configuration_sets = candidate_configurations;
             self.workspace.content.project_metadata_dirty = true;
         }
-        if design_management_receipt.affected_sheet_catalogs > 0
-            || design_management_receipt.remapped_annotation_objects > 0
-        {
+        if design_management_receipt.affected_sheet_catalogs > 0 {
             self.workspace.content.design_management = candidate_design_management;
         }
         if self.workspace.content.project.root_library == library {
@@ -211,8 +209,7 @@ impl Model {
                         "Cannot delete library '{library}': Design Management still references cell '{library}/{cell}' ({error})."
                     )
                 })?;
-            design_management_changed |=
-                receipt.affected_sheet_catalogs > 0 || receipt.remapped_annotation_objects > 0;
+            design_management_changed |= receipt.affected_sheet_catalogs > 0;
         }
         // The library's Verilog, Verilog-A and Verilog-AMS views go with it,
         // and so do the sources they own.

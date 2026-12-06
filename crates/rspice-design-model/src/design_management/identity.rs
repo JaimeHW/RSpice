@@ -43,7 +43,6 @@ macro_rules! stable_uuid_id {
 
 stable_uuid_id!(SheetId);
 stable_uuid_id!(CrossSheetPortId);
-stable_uuid_id!(AnnotationJournalId);
 
 /// Project-unique schematic-object identity. Raw object numbers are stable
 /// only inside one cell/view buffer, so persisted project policy always pairs
@@ -90,24 +89,6 @@ impl SchematicObjectKey {
         let (cell_view_key, object_id) = self.0.rsplit_once('#')?;
         let object_id = object_id.parse::<u64>().ok()?;
         Some((cell_view_key, object_id))
-    }
-
-    pub(super) fn remap_cell_owner(
-        &self,
-        source_library: &str,
-        source_cell: &str,
-        destination_library: &str,
-        destination_cell: &str,
-    ) -> Result<Option<Self>, DesignManagementError> {
-        let [library, cell, view] = cell_view_key_segments(self.cell_view_key())?;
-        if library != source_library || cell != source_cell {
-            return Ok(None);
-        }
-        Self::new(
-            &format!("{destination_library}/{destination_cell}/{view}"),
-            self.object_id(),
-        )
-        .map(Some)
     }
 }
 

@@ -8,7 +8,6 @@
 
 use super::*;
 
-mod annotation;
 mod simulation_exclusion;
 
 use crate::state::{

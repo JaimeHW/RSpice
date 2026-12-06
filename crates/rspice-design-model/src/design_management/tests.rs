@@ -6,7 +6,6 @@ mod annotation_allocation;
 mod asme_form;
 mod drawing_sheet_release;
 mod frame;
-mod manual_annotation;
 mod owner_logo;
 mod sheet_lifecycle;
 mod title_fields;
@@ -1559,8 +1558,7 @@ fn verified_empty_boundary_move_is_distinct_from_empty_explicit_ports() {
 }
 
 #[test]
-fn renumber_preview_is_deterministic_and_commit_retains_immutable_mapping() {
-    let mut state = AnnotationState::default();
+fn renumber_preview_is_deterministic() {
     let request = RenumberRequest {
         scope: RenumberScope::All,
         order: RenumberOrder::AcrossThenDown,
@@ -1569,8 +1567,8 @@ fn renumber_preview_is_deterministic_and_commit_retains_immutable_mapping() {
             annotation_object(1, "R10", 10),
         ],
     };
-    let first = state.preview_renumbering(&request).unwrap();
-    let second = state.preview_renumbering(&request).unwrap();
+    let first = preview_renumbering(&request).unwrap();
+    let second = preview_renumbering(&request).unwrap();
     assert_eq!(first, second);
     assert_eq!(
         first.mappings.get(&object_key(1)).unwrap().new_reference,
@@ -1580,107 +1578,6 @@ fn renumber_preview_is_deterministic_and_commit_retains_immutable_mapping() {
         first.mappings.get(&object_key(2)).unwrap().new_reference,
         "R2"
     );
-
-    let id = state.commit_renumbering(&first, &request).unwrap();
-    let retained = state.journal().last().unwrap();
-    assert_eq!(retained.id(), id);
-    assert_eq!(retained.mappings(), &first.mappings);
-    let encoded = serde_json::to_string(&state).unwrap();
-    let restored: AnnotationState = serde_json::from_str(&encoded).unwrap();
-    assert_eq!(restored, state);
-}
-
-#[test]
-fn effective_annotation_folds_partial_journal_entries_in_sequence_order() {
-    let mut state = AnnotationState::default();
-    let first_sheet = SheetId::new();
-    let second_sheet = SheetId::new();
-    let mut first_object = annotation_object(1, "R10", 10);
-    first_object.sheet_id = Some(first_sheet);
-    let mut second_object = annotation_object(2, "R20", 20);
-    second_object.sheet_id = Some(second_sheet);
-    let first_request = RenumberRequest {
-        scope: RenumberScope::Sheet {
-            sheet_id: first_sheet,
-        },
-        order: RenumberOrder::AcrossThenDown,
-        objects: vec![first_object.clone(), second_object.clone()],
-    };
-    let first_preview = state.preview_renumbering(&first_request).unwrap();
-    state
-        .commit_renumbering(&first_preview, &first_request)
-        .unwrap();
-
-    first_object.current_reference = first_preview.mappings[&object_key(1)].new_reference.clone();
-    let second_request = RenumberRequest {
-        scope: RenumberScope::Sheet {
-            sheet_id: second_sheet,
-        },
-        order: RenumberOrder::AcrossThenDown,
-        objects: vec![first_object, second_object],
-    };
-    let second_preview = state.preview_renumbering(&second_request).unwrap();
-    state
-        .commit_renumbering(&second_preview, &second_request)
-        .unwrap();
-
-    let effective = state.effective_mappings();
-    assert_eq!(effective.len(), 2);
-    assert_eq!(effective[&object_key(1)].new_reference, "R1");
-    assert_eq!(effective[&object_key(2)].new_reference, "R2");
-}
-
-#[test]
-fn annotation_authority_rejects_cycles_and_unrelated_object_conflation() {
-    let mut state = AnnotationState::default();
-    let request = RenumberRequest {
-        scope: RenumberScope::All,
-        order: RenumberOrder::AcrossThenDown,
-        objects: vec![
-            annotation_object(1, "R10", 10),
-            annotation_object(2, "R20", 20),
-        ],
-    };
-    let preview = state.preview_renumbering(&request).unwrap();
-    state.commit_renumbering(&preview, &request).unwrap();
-    let target = object_key(3);
-    state.object_authorities.insert(
-        object_key(1),
-        AnnotationObjectAuthority::Redirect {
-            target: target.clone(),
-        },
-    );
-    state.object_authorities.insert(
-        object_key(2),
-        AnnotationObjectAuthority::Redirect {
-            target: target.clone(),
-        },
-    );
-    assert!(matches!(
-        state.validate(),
-        Err(DesignManagementError::AnnotationAuthorityConflation {
-            target: ref actual,
-            ..
-        }) if actual == &target
-    ));
-
-    let mut cycle = AnnotationState::default();
-    cycle.object_authorities.insert(
-        object_key(1),
-        AnnotationObjectAuthority::Redirect {
-            target: object_key(2),
-        },
-    );
-    cycle.object_authorities.insert(
-        object_key(2),
-        AnnotationObjectAuthority::Redirect {
-            target: object_key(1),
-        },
-    );
-    assert!(matches!(
-        cycle.validate(),
-        Err(DesignManagementError::AnnotationAuthorityCycle(_))
-    ));
 }
 
 #[test]
@@ -1755,106 +1652,6 @@ fn cell_rename_and_delete_remap_sheet_catalog_ownership_atomically() {
 }
 
 #[test]
-fn cell_rename_remaps_annotation_object_owners() {
-    let mut catalog = DesignManagementCatalog::default();
-    catalog
-        .bootstrap_for_cell_view("work/amp/schematic", "Main", [1])
-        .unwrap();
-    let old_object = SchematicObjectKey::new("work/amp/schematic", 1).unwrap();
-    let new_object = SchematicObjectKey::new("work/amp_rev_b/schematic", 1).unwrap();
-    let request = RenumberRequest {
-        scope: RenumberScope::All,
-        order: RenumberOrder::AcrossThenDown,
-        objects: vec![AnnotationObject {
-            object: old_object.clone(),
-            current_reference: "R10".to_owned(),
-            device_family: "R".to_owned(),
-            sheet_id: catalog
-                .sheet_catalog("work/amp/schematic")
-                .unwrap()
-                .active_sheet_id(),
-            position: AnnotationPosition::default(),
-            keep: false,
-        }],
-    };
-    let preview = catalog.annotation().preview_renumbering(&request).unwrap();
-    catalog
-        .annotation_mut()
-        .commit_renumbering(&preview, &request)
-        .unwrap();
-
-    let receipt = catalog
-        .rename_cell_sheet_catalogs("work", "amp", "amp_rev_b")
-        .unwrap();
-    assert_eq!(receipt.remapped_annotation_objects, 1);
-    assert!(
-        catalog
-            .annotation()
-            .effective_mapping_for("work/amp_rev_b/schematic", 1)
-            .unwrap()
-            .is_some()
-    );
-    assert!(
-        catalog
-            .annotation()
-            .effective_mapping_for("work/amp/schematic", 1)
-            .unwrap()
-            .is_none(),
-        "renamed ownership must not remain effective under the old key"
-    );
-    assert_eq!(catalog.annotation().journal().len(), 1);
-    assert!(matches!(
-        catalog.annotation().object_authorities().get(&old_object),
-        Some(AnnotationObjectAuthority::Redirect { target }) if target == &new_object
-    ));
-    let encoded = serde_json::to_string(&catalog).unwrap();
-    let restored: DesignManagementCatalog = serde_json::from_str(&encoded).unwrap();
-    assert_eq!(restored, catalog);
-}
-
-#[test]
-fn cell_delete_tombstones_annotation_without_rewriting_history() {
-    let mut catalog = DesignManagementCatalog::default();
-    catalog
-        .bootstrap_for_cell_view("work/amp/schematic", "Main", [1])
-        .unwrap();
-    let object = SchematicObjectKey::new("work/amp/schematic", 1).unwrap();
-    let request = RenumberRequest {
-        scope: RenumberScope::All,
-        order: RenumberOrder::AcrossThenDown,
-        objects: vec![AnnotationObject {
-            object: object.clone(),
-            current_reference: "R8".to_owned(),
-            device_family: "R".to_owned(),
-            sheet_id: None,
-            position: AnnotationPosition::default(),
-            keep: false,
-        }],
-    };
-    let preview = catalog.annotation().preview_renumbering(&request).unwrap();
-    catalog
-        .annotation_mut()
-        .commit_renumbering(&preview, &request)
-        .unwrap();
-
-    let removed = catalog
-        .remove_sheet_catalogs_for_cell("work", "amp")
-        .unwrap();
-    assert_eq!(removed.affected_sheet_catalogs, 1);
-    assert_eq!(removed.remapped_annotation_objects, 1);
-    assert_eq!(catalog.annotation().journal().len(), 1);
-    assert!(catalog.annotation().effective_mappings().is_empty());
-    assert!(matches!(
-        catalog.annotation().object_authorities().get(&object),
-        Some(AnnotationObjectAuthority::Tombstone)
-    ));
-    assert!(matches!(
-        catalog.annotation().preview_renumbering(&request),
-        Err(DesignManagementError::InactiveAnnotationObjectAuthority(ref key)) if key == &object
-    ));
-}
-
-#[test]
 fn cell_copy_regenerates_sheet_port_identity() {
     let mut catalog = DesignManagementCatalog::default();
     let main = catalog
@@ -1892,26 +1689,6 @@ fn cell_copy_regenerates_sheet_port_identity() {
         })
         .unwrap();
     let source_port = sheets.cross_sheet_ports()[0].id();
-    let annotation_request = RenumberRequest {
-        scope: RenumberScope::All,
-        order: RenumberOrder::AcrossThenDown,
-        objects: vec![AnnotationObject {
-            object: SchematicObjectKey::new("work/amp/schematic", 1).unwrap(),
-            current_reference: "R12".to_owned(),
-            device_family: "R".to_owned(),
-            sheet_id: Some(main),
-            position: AnnotationPosition::default(),
-            keep: false,
-        }],
-    };
-    let annotation_preview = catalog
-        .annotation()
-        .preview_renumbering(&annotation_request)
-        .unwrap();
-    catalog
-        .annotation_mut()
-        .commit_renumbering(&annotation_preview, &annotation_request)
-        .unwrap();
 
     let receipt = catalog
         .copy_cell_sheet_catalogs("work", "amp", "work", "amp_copy")
@@ -1934,20 +1711,6 @@ fn cell_copy_regenerates_sheet_port_identity() {
             component_id: 1,
             terminal_name: "BIAS_OUT".to_owned(),
         }
-    );
-    assert!(
-        catalog
-            .annotation()
-            .effective_mapping_for("work/amp/schematic", 1)
-            .unwrap()
-            .is_some()
-    );
-    assert!(
-        catalog
-            .annotation()
-            .effective_mapping_for("work/amp_copy/schematic", 1)
-            .unwrap()
-            .is_none()
     );
 }
 

@@ -340,12 +340,7 @@ impl Model {
         scope: CheckScope,
         facts: SlotFacts,
     ) -> (Result<DrcResult, String>, Option<String>) {
-        let prompt = if self.workspace.annotation_restoration_error().is_some() {
-            self.sync_active_schematic_to_workspace()
-        } else {
-            None
-        };
-        (self.run_design_check(subject, scope, facts), prompt)
+        (self.run_design_check(subject, scope, facts), None)
     }
 
     /// Check `subject` as far as `scope` reaches, unless a check of it that
@@ -1456,9 +1451,6 @@ fn design_check_input_digest(
     subject: &CellViewRef,
     config: &DrcConfig,
 ) -> Result<ContentDigest, String> {
-    if let Some(error) = model.workspace.annotation_restoration_error() {
-        return Err(format!("reference annotation restoration failed: {error}"));
-    }
     // Through a canvas gesture, the findings stand as they stood before
     // it, and are judged again at the drop.
     let projection = model

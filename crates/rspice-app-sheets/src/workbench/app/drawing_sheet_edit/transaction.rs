@@ -771,23 +771,21 @@ fn commit_sheet_candidate(
         preferences.set_drawing_sheet_personal_preferences(personal)?;
     }
     candidate.validate().map_err(|error| error.to_string())?;
-    let schematic_tx = model.prepare_design_management_schematic_transaction(&candidate)?;
     let owner = model.workspace.content.active_schematic_reference();
     let committed_revision = model
         .workspace
         .content
         .replace_design_management(candidate)
         .map_err(|error| error.to_string())?;
-    model.apply_design_management_schematic_transaction(&schematic_tx);
     let after = (*model.workspace.content.design_management).clone();
     model.record_design_management_transaction(DesignManagementHistoryEntry {
         description: "Sheet format".to_owned(),
         owner,
         before,
         after,
-        before_schematics: schematic_tx.before,
-        after_schematics: schematic_tx.after,
-        references: schematic_tx.references,
+        before_schematics: Default::default(),
+        after_schematics: Default::default(),
+        references: Default::default(),
         committed_revision,
     });
     model.preferences = preferences;

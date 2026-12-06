@@ -149,9 +149,9 @@ impl ProjectWorkspace {
     ///
     /// A document-scoped save writes one cell view into the accepted baseline.
     /// Its sheets are part of that document and travel with it, while the
-    /// annotation journal, the drawing-sheet defaults and every
-    /// other cell view's catalog belong to the project document and must stay
-    /// exactly as the last project save left them.
+    /// drawing-sheet defaults and every other cell view's catalog belong to
+    /// the project document and must stay exactly as the last project save
+    /// left them.
     ///
     /// The catalog travels as one whole value: a catalog rebuilt from its
     /// sheets alone loses the revision and the semantic digests its own

@@ -1,7 +1,7 @@
 //! Canonical project records, bounded decoding, load repairs and validation.
 
 use crate::results::*;
-use crate::{ProjectExecutionContext, ProjectHierarchy, ProjectLibraries, ProjectWorkspace};
+use crate::{ProjectExecutionContext, ProjectLibraries, ProjectWorkspace};
 use rspice_design::{
     configuration_set::ConfigurationSet,
     library::ViewType,
@@ -1583,7 +1583,6 @@ pub fn serialize_project_file(project: &ProjectFile) -> Result<String, ProjectIo
 pub fn decode_project_text(
     contents: &str,
     source_path: Option<&Path>,
-    source_files: impl rspice_design::hierarchy::HierarchySourceFiles,
 ) -> Result<DecodedProject, ProjectIoError> {
     let parse = || serde_json::from_str::<ProjectFile>(contents);
     let project = match keep_segments_beside(source_path) {
@@ -1591,7 +1590,7 @@ pub fn decode_project_text(
         None => parse(),
     }
     .map_err(|error| ProjectIoError::unreadable_json(&error))?;
-    finish_decoding(project, source_path, source_files)
+    finish_decoding(project, source_path)
 }
 
 /// A stored run's results are read from the segments the project keeps
@@ -1632,7 +1631,6 @@ pub(crate) fn keep_segments_beside(source_path: Option<&Path>) -> Option<Vec<Pat
 pub(crate) fn finish_decoding(
     mut project: ProjectFile,
     source_path: Option<&Path>,
-    source_files: impl rspice_design::hierarchy::HierarchySourceFiles,
 ) -> Result<DecodedProject, ProjectIoError> {
     let mut load_repairs = Vec::new();
     project.workspace.restore_occurrences();
@@ -1651,27 +1649,6 @@ pub(crate) fn finish_decoding(
         context.prepare_after_restore().map_err(|error| {
             ProjectIoError::InvalidData(format!("execution context restore failed: {error}"))
         })?;
-    }
-    let prepared_annotation = ProjectHierarchy {
-        workspace: &project.workspace,
-        libraries: &project.libraries,
-        sources: DecodedSources,
-        source_files,
-        active_overlay: None,
-    }
-    .prepare_pending_annotation()
-    .map_err(|error| {
-        ProjectIoError::InvalidData(format!("reference annotation restoration failed: {error}"))
-    })?;
-    let mut restored_schematic_documents = Vec::new();
-    let annotated = if let Some(prepared) = prepared_annotation {
-        restored_schematic_documents.extend(prepared.changed_documents().map(str::to_owned));
-        prepared.publish(&mut project.workspace)
-    } else {
-        0
-    };
-    if annotated > 0 {
-        load_repairs.push(format!("Applied approved reference annotation to {annotated} component(s) and updated their live references."));
     }
     project.validate()?;
     load_repairs.extend(project.validate_schematic_instance_masters());
@@ -1716,31 +1693,11 @@ pub(crate) fn finish_decoding(
         Some(path) => project.workspace.project.set_path(path.to_path_buf()),
         None => project.workspace.project.path = None,
     }
-    Ok(DecodedProject {
-        file: project,
-        restored_schematic_documents,
-    })
+    Ok(DecodedProject { file: project })
 }
 
-/// Canonical content and the document changes produced while opening it.
+/// Canonical content as opened.
 #[derive(Debug, Clone)]
 pub struct DecodedProject {
     pub file: ProjectFile,
-    pub restored_schematic_documents: Vec<String>,
-}
-
-struct DecodedSources;
-impl rspice_design::projection::ProjectionSources for DecodedSources {
-    fn schematic_source<'a>(
-        &'a self,
-        _key: &str,
-        schematic: &'a rspice_design::schematic::owned::Schematic,
-    ) -> rspice_design::projection::SchematicSource<'a> {
-        rspice_design::projection::SchematicSource {
-            schematic,
-            current_file: None,
-            read_only: false,
-            modified: false,
-        }
-    }
 }

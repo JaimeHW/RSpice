@@ -44,7 +44,7 @@ closure.
 ## Entry points
 
 - `persistence::ProjectBytes::read(reader, advertised)`, then `decode`; or
-  `decode_project_text(contents, source_path, source_files)` for text already
+  `decode_project_text(contents, source_path)` for text already
   in memory.
 - `serialize_project_file(&project)`, or `persistence::serialized_project` for
   the bytes together with their content digest.

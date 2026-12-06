@@ -20,8 +20,6 @@ use rspice_vocabulary::product::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
-mod annotation_restore;
-pub use annotation_restore::PreparedAnnotation;
 mod catalog;
 mod errors;
 mod hierarchy;

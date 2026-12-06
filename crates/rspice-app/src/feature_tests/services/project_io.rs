@@ -5,16 +5,11 @@
 //! session, or a session restored from its own serialization.
 
 use crate::workbench::app_state::AppState;
-use rspice_app_services::io::project_io::fixtures::project_with_execution_context;
 use rspice_app_services::io::project_io::*;
-use rspice_app_state::state::ProjectWorkspace;
 use rspice_app_state::state::{
     Cell, CellViewRef, LayoutEdit, LayoutInstance, LayoutObjectId, LayoutOrientation, LayoutPoint,
     LayoutTransform, View, ViewType,
 };
-use rspice_vocabulary::hierarchy_path::InstancePath;
-
-mod annotation;
 
 fn project_with_two_authoritative_layout_documents() -> (ProjectSnapshot, CellViewRef, CellViewRef)
 {

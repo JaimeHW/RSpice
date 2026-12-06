@@ -797,58 +797,18 @@ fn deleting_instanced_non_active_schematic_invalidates_runs() {
 }
 
 #[test]
-fn deleting_cell_removes_and_tombstones_design_management_ownership() {
+fn deleting_cell_removes_design_management_ownership() {
     let mut state = state_with_open_amp_cell();
     let object_id = state.model.schematic.document().components[0].id;
     let owner = CellViewRef::new("work", "amp", "schematic").key();
-    let sheet_id = state
+    state
         .model
         .workspace
         .content
         .design_management
         .bootstrap_for_cell_view(&owner, "Main", [object_id])
         .expect("owned sheet catalog");
-    let object = rspice_app_state::state::SchematicObjectKey::new(&owner, object_id)
-        .expect("scoped schematic object");
-    let renumber_request = rspice_app_state::state::RenumberRequest {
-        scope: rspice_app_state::state::RenumberScope::All,
-        order: rspice_app_state::state::RenumberOrder::AcrossThenDown,
-        objects: vec![rspice_app_state::state::AnnotationObject {
-            object: object.clone(),
-            current_reference: "R8".to_owned(),
-            device_family: "R".to_owned(),
-            sheet_id: Some(sheet_id),
-            position: rspice_app_state::state::AnnotationPosition::default(),
-            keep: false,
-        }],
-    };
-    let preview = state
-        .model
-        .workspace
-        .content
-        .design_management
-        .annotation()
-        .preview_renumbering(&renumber_request)
-        .expect("renumber preview");
-    state
-        .model
-        .workspace
-        .content
-        .design_management
-        .annotation_mut()
-        .commit_renumbering(&preview, &renumber_request)
-        .expect("reviewed annotation");
     let mut app = app_with_state(state);
-
-    let annotation_journal_len = app
-        .state
-        .model
-        .workspace
-        .content
-        .design_management
-        .annotation()
-        .journal()
-        .len();
 
     app.state.project.pending_delete_cell = Some(("work".to_owned(), "amp".to_owned()));
     process_pending(&mut app);
@@ -870,141 +830,6 @@ fn deleting_cell_removes_and_tombstones_design_management_ownership() {
             .sheet_catalog(&owner)
             .is_none()
     );
-    assert_eq!(
-        app.state
-            .model
-            .workspace
-            .content
-            .design_management
-            .annotation()
-            .journal()
-            .len(),
-        annotation_journal_len,
-        "deletion must retain immutable reviewed annotation history"
-    );
-    assert!(
-        app.state
-            .model
-            .workspace
-            .content
-            .design_management
-            .annotation()
-            .effective_mapping_for(&owner, object_id)
-            .expect("deleted annotation lookup")
-            .is_none()
-    );
-    assert!(matches!(
-        app.state
-            .model
-            .workspace
-            .content
-            .design_management
-            .annotation()
-            .object_authorities()
-            .get(&object),
-        Some(rspice_app_state::state::AnnotationObjectAuthority::Tombstone)
-    ));
-}
-
-#[test]
-fn deleting_cell_publishes_annotation_tombstones_without_a_sheet_catalog() {
-    let mut state = state_with_open_amp_cell();
-    let object_id = state.model.schematic.document().components[0].id;
-    let owner = CellViewRef::new("work", "amp", "schematic").key();
-    let object = rspice_app_state::state::SchematicObjectKey::new(&owner, object_id)
-        .expect("scoped schematic object");
-    let renumber_request = rspice_app_state::state::RenumberRequest {
-        scope: rspice_app_state::state::RenumberScope::All,
-        order: rspice_app_state::state::RenumberOrder::AcrossThenDown,
-        objects: vec![rspice_app_state::state::AnnotationObject {
-            object: object.clone(),
-            current_reference: "R28".to_owned(),
-            device_family: "R".to_owned(),
-            sheet_id: None,
-            position: rspice_app_state::state::AnnotationPosition::default(),
-            keep: false,
-        }],
-    };
-    let preview = state
-        .model
-        .workspace
-        .content
-        .design_management
-        .annotation()
-        .preview_renumbering(&renumber_request)
-        .expect("renumber preview");
-    state
-        .model
-        .workspace
-        .content
-        .design_management
-        .annotation_mut()
-        .commit_renumbering(&preview, &renumber_request)
-        .expect("reviewed annotation");
-    assert!(
-        state
-            .model
-            .workspace
-            .content
-            .design_management
-            .sheet_catalog(&owner)
-            .is_none()
-    );
-    let journal_len = state
-        .model
-        .workspace
-        .content
-        .design_management
-        .annotation()
-        .journal()
-        .len();
-    let mut app = app_with_state(state);
-
-    app.state.project.pending_delete_cell = Some(("work".to_owned(), "amp".to_owned()));
-    process_pending(&mut app);
-
-    assert!(
-        app.state
-            .model
-            .library_manager
-            .get_library("work")
-            .and_then(|library| library.get_cell("amp"))
-            .is_none()
-    );
-    assert_eq!(
-        app.state
-            .model
-            .workspace
-            .content
-            .design_management
-            .annotation()
-            .journal()
-            .len(),
-        journal_len,
-        "deletion must keep immutable annotation evidence"
-    );
-    assert!(
-        app.state
-            .model
-            .workspace
-            .content
-            .design_management
-            .annotation()
-            .effective_mapping_for(&owner, object_id)
-            .expect("deleted annotation lookup")
-            .is_none()
-    );
-    assert!(matches!(
-        app.state
-            .model
-            .workspace
-            .content
-            .design_management
-            .annotation()
-            .object_authorities()
-            .get(&object),
-        Some(rspice_app_state::state::AnnotationObjectAuthority::Tombstone)
-    ));
 }
 
 #[test]

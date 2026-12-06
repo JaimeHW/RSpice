@@ -288,25 +288,6 @@ fn independent_copy_rejects_canonical_paths_and_aliases_and_forks_identity() {
     assert_eq!(storage.observations.get(), 1);
 }
 
-struct NoSourceFiles;
-
-impl HierarchySourceFiles for NoSourceFiles {
-    fn source_paths_match(&self, _: &Path, _: &Path) -> bool {
-        panic!("empty schematic project must not access source files")
-    }
-    fn configured_source_identity(&self, _: &Path) -> String {
-        panic!("empty schematic project must not access source files")
-    }
-    fn validate_source_file(
-        &self,
-        _: &Path,
-        _: rspice_design::library::ViewType,
-        _: &rspice_design::schematic::component::LibraryCellInstance,
-    ) -> Result<(), String> {
-        panic!("empty schematic project must not access source files")
-    }
-}
-
 #[test]
 fn native_open_accepts_only_the_snapshot_read_after_recovery() {
     let path = Path::new("canonical.rspiceproj");
@@ -318,7 +299,7 @@ fn native_open_accepts_only_the_snapshot_read_after_recovery() {
         recovered_bytes: RefCell::new(Some(bytes.clone())),
         ..Storage::default()
     };
-    let (decoded, binding) = NativeBinding::open(&storage, path, NoSourceFiles).unwrap();
+    let (decoded, binding) = NativeBinding::open(&storage, path).unwrap();
     assert_eq!(decoded.file.workspace.project.id(), project_id);
     assert_eq!(decoded.file.workspace.project.path.as_deref(), Some(path));
     assert_eq!(binding.canonical_path, path);
@@ -328,7 +309,7 @@ fn native_open_accepts_only_the_snapshot_read_after_recovery() {
     assert_eq!(storage.publications.get(), 0);
 
     *storage.bytes.borrow_mut() = None;
-    assert!(matches!(NativeBinding::open(&storage, path, NoSourceFiles),
+    assert!(matches!(NativeBinding::open(&storage, path),
         Err(PersistenceError::Project(ProjectIoError::NotFound(missing))) if missing == path));
     assert_eq!(storage.steps.take(), ["normalize", "reconcile", "read"]);
 }
@@ -345,7 +326,7 @@ fn a_folder_that_cannot_be_written_is_read_as_it_stands() {
         )))),
         ..Storage::default()
     };
-    let (decoded, binding) = NativeBinding::open(&storage, path, NoSourceFiles)
+    let (decoded, binding) = NativeBinding::open(&storage, path)
         .expect("a project in a folder that cannot be written still opens");
     assert_eq!(
         decoded.file.workspace.project.id(),
@@ -357,7 +338,7 @@ fn a_folder_that_cannot_be_written_is_read_as_it_stands() {
     // Any other failure to reconcile still stops the open before the read.
     *storage.recovery_error.borrow_mut() = Some(PersistenceError::LeaseBusy(path.to_path_buf()));
     assert!(matches!(
-        NativeBinding::open(&storage, path, NoSourceFiles),
+        NativeBinding::open(&storage, path),
         Err(PersistenceError::LeaseBusy(_))
     ));
     assert_eq!(storage.steps.take(), ["normalize", "reconcile"]);
@@ -379,7 +360,7 @@ fn native_restore_checks_receipt_recovery_bytes_and_decoded_identity_in_order() 
         ..Storage::default()
     };
     assert!(matches!(
-        NativeBinding::restore(&storage, path, "different session", &receipt, NoSourceFiles),
+        NativeBinding::restore(&storage, path, "different session", &receipt),
         Err(PersistenceError::NativeReceiptMismatch(_))
     ));
     assert!(storage.steps.take().is_empty());
@@ -389,7 +370,6 @@ fn native_restore_checks_receipt_recovery_bytes_and_decoded_identity_in_order() 
             Path::new("other.rspiceproj"),
             &project_id,
             &receipt,
-            NoSourceFiles
         ),
         Err(PersistenceError::NativeReceiptMismatch(_))
     ));
@@ -398,7 +378,7 @@ fn native_restore_checks_receipt_recovery_bytes_and_decoded_identity_in_order() 
     *storage.recovery_error.borrow_mut() =
         Some(PersistenceError::Platform("recovery unresolved".to_owned()));
     assert!(
-        matches!(NativeBinding::restore(&storage, path, &project_id, &receipt, NoSourceFiles),
+        matches!(NativeBinding::restore(&storage, path, &project_id, &receipt),
         Err(PersistenceError::Platform(message)) if message == "recovery unresolved")
     );
     assert_eq!(storage.steps.take(), ["normalize", "reconcile"]);
@@ -407,7 +387,7 @@ fn native_restore_checks_receipt_recovery_bytes_and_decoded_identity_in_order() 
     for replacement in [vec![0xff], b"not JSON".to_vec()] {
         *storage.bytes.borrow_mut() = Some(replacement.clone());
         assert!(matches!(
-            NativeBinding::restore(&storage, path, &project_id, &receipt, NoSourceFiles),
+            NativeBinding::restore(&storage, path, &project_id, &receipt),
             Err(PersistenceError::ExternalChange)
         ));
         assert_eq!(storage.steps.take(), ["normalize", "reconcile", "read"]);
@@ -416,7 +396,7 @@ fn native_restore_checks_receipt_recovery_bytes_and_decoded_identity_in_order() 
             ..receipt.clone()
         };
         assert!(matches!(
-            NativeBinding::restore(&storage, path, &project_id, &matching, NoSourceFiles),
+            NativeBinding::restore(&storage, path, &project_id, &matching),
             Err(PersistenceError::Project(ProjectIoError::ParseError { .. }))
         ));
         assert_eq!(storage.steps.take(), ["normalize", "reconcile", "read"]);
@@ -429,14 +409,13 @@ fn native_restore_checks_receipt_recovery_bytes_and_decoded_identity_in_order() 
         ..receipt.clone()
     };
     assert!(
-        matches!(NativeBinding::restore(&storage, path, &project_id, &mismatched_identity, NoSourceFiles),
+        matches!(NativeBinding::restore(&storage, path, &project_id, &mismatched_identity),
         Err(PersistenceError::NativeReceiptMismatch(message)) if message.contains("project file identity"))
     );
     assert_eq!(storage.steps.take(), ["normalize", "reconcile", "read"]);
 
     *storage.bytes.borrow_mut() = Some(bytes.clone());
-    let (decoded, binding) =
-        NativeBinding::restore(&storage, path, &project_id, &receipt, NoSourceFiles).unwrap();
+    let (decoded, binding) = NativeBinding::restore(&storage, path, &project_id, &receipt).unwrap();
     assert_eq!(decoded.file.workspace.project.id().to_string(), project_id);
     assert_eq!(binding.native_receipt(&project_id), receipt);
     assert_eq!(storage.steps.take(), ["normalize", "reconcile", "read"]);
@@ -510,16 +489,11 @@ fn native_recovery_and_observation_faults_precede_content_and_publication() {
             recovery_error: RefCell::new(Some(fault())),
             ..Storage::default()
         };
-        assert_storage_error(
-            NativeBinding::open(&storage, path, NoSourceFiles)
-                .err()
-                .unwrap(),
-            fault(),
-        );
+        assert_storage_error(NativeBinding::open(&storage, path).err().unwrap(), fault());
         assert_eq!(storage.steps.take(), ["normalize", "reconcile"]);
         *storage.recovery_error.borrow_mut() = Some(fault());
         assert_storage_error(
-            NativeBinding::restore(&storage, path, &project_id, &receipt, NoSourceFiles)
+            NativeBinding::restore(&storage, path, &project_id, &receipt)
                 .err()
                 .unwrap(),
             fault(),
@@ -628,7 +602,7 @@ fn a_streamed_read_parses_and_identifies_exactly_the_bytes_read() {
     let read = ProjectRead::read(&mut reader, None).expect("the file is read");
     assert_eq!(read.digest(), digest_bytes(text.as_bytes()));
     assert!(reader.reads > 2);
-    let decoded = read.decode(NoSourceFiles).expect("the project decodes");
+    let decoded = read.decode().expect("the project decodes");
     assert_eq!(
         crate::serialize_project_file(&decoded.file).expect("it serializes again"),
         text
@@ -643,9 +617,7 @@ fn a_truncated_file_is_read_to_its_end_and_decodes_as_incomplete() {
     let cut = &text.as_bytes()[..text.len() / 2];
     let read = ProjectRead::read(cut, None).expect("a damaged file is still read");
     assert_eq!(read.digest(), digest_bytes(cut));
-    let error = read
-        .decode(NoSourceFiles)
-        .expect_err("half a project does not decode");
+    let error = read.decode().expect_err("half a project does not decode");
     assert!(matches!(
         error,
         ProjectIoError::ParseError {

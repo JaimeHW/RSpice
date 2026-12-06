@@ -68,14 +68,7 @@ impl ProjectSnapshot {
         }
     }
     pub fn from_decoded(decoded: rspice_project::DecodedProject) -> Self {
-        let mut workspace_session = WorkspaceSession::default();
-        for key in decoded.restored_schematic_documents {
-            workspace_session
-                .schematic_sessions
-                .entry(key)
-                .or_default()
-                .is_dirty = true;
-        }
+        let workspace_session = WorkspaceSession::default();
         let mut file = decoded.file;
         // Every project reaches the application through here, so this is
         // where the retired project-wide Verilog-A bundle becomes a cell
@@ -125,11 +118,6 @@ impl ProjectSnapshot {
     pub fn ensure_library_model(&mut self) {
         self.workspace_session
             .ensure_library_model(&mut self.file.workspace, &mut self.file.libraries)
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn restore_pending_annotation(&mut self) -> Result<usize, String> {
-        self.workspace_session
-            .restore_pending_annotation(&mut self.file.workspace, &self.file.libraries)
     }
 }
 

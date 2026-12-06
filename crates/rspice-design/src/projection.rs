@@ -11,9 +11,8 @@
 //! counter in this crate covers every mutation the projection reads. Editing
 //! sessions apply property changes live and commit one undo entry when the
 //! session ends, so `content_version` moves after the edit is already
-//! visible; `topology_version` deliberately ignores property edits; and
-//! `DesignManagementCatalog::annotation_mut` hands out unrestricted `&mut`
-//! without advancing the catalog revision. A counter-keyed memo therefore
+//! visible; and `topology_version` deliberately ignores property edits. A
+//! counter-keyed memo therefore
 //! serves a stale design, which is the one failure this value must not have.
 //!
 //! So each cell view and each authority is digested, and the digests key both

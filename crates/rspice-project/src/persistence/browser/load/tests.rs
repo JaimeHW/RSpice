@@ -3,25 +3,7 @@
 use super::*;
 use crate::persistence::{digest_bytes, serialized_project};
 use crate::{ProjectFile, ProjectLibraries, ProjectWorkspace};
-use std::path::{Path, PathBuf};
-
-struct NoSourceFiles;
-impl HierarchySourceFiles for NoSourceFiles {
-    fn source_paths_match(&self, _: &Path, _: &Path) -> bool {
-        panic!("no external sources")
-    }
-    fn configured_source_identity(&self, _: &Path) -> String {
-        panic!("no external sources")
-    }
-    fn validate_source_file(
-        &self,
-        _: &Path,
-        _: rspice_design::library::ViewType,
-        _: &rspice_design::schematic::component::LibraryCellInstance,
-    ) -> Result<(), String> {
-        panic!("no external sources")
-    }
-}
+use std::path::PathBuf;
 
 fn fixture() -> (Vec<u8>, BrowserBindingReceipt, BrowserBindingMetadata) {
     use rspice_design::library::{Cell, Library, View, ViewType};
@@ -119,10 +101,7 @@ fn restore_checks_bytes_before_decoding_and_project_identity_before_acceptance()
     let (bytes, receipt, metadata) = fixture();
     for invalid in [vec![0xff], b"not JSON".to_vec()] {
         let candidate = BrowserRestoreCandidate::new(metadata.clone(), &receipt).unwrap();
-        match candidate
-            .decode(invalid.clone(), "granted", NoSourceFiles)
-            .unwrap_err()
-        {
+        match candidate.decode(invalid.clone(), "granted").unwrap_err() {
             BrowserRestoreIssue::Conflict {
                 binding,
                 observed_digest,
@@ -143,10 +122,8 @@ fn restore_checks_bytes_before_decoding_and_project_identity_before_acceptance()
             ..metadata.clone()
         };
         let candidate = BrowserRestoreCandidate::new(exact_metadata, &exact).unwrap();
-        assert!(
-            matches!(candidate.decode(invalid, "granted", NoSourceFiles),
-            Err(BrowserRestoreIssue::Retryable(message)) if message.starts_with("canonical browser project is not UTF-8:") || message.starts_with("canonical browser project is invalid:"))
-        );
+        assert!(matches!(candidate.decode(invalid, "granted"),
+            Err(BrowserRestoreIssue::Retryable(message)) if message.starts_with("canonical browser project is not UTF-8:") || message.starts_with("canonical browser project is invalid:")));
     }
     let (different, _, _) = fixture();
     let mismatched = BrowserBindingReceipt {
@@ -158,14 +135,12 @@ fn restore_checks_bytes_before_decoding_and_project_identity_before_acceptance()
         ..metadata.clone()
     };
     let candidate = BrowserRestoreCandidate::new(mismatched_metadata, &mismatched).unwrap();
-    assert!(
-        matches!(candidate.decode(different, "granted", NoSourceFiles),
-        Err(BrowserRestoreIssue::Conflict { reason, .. }) if reason == "canonical browser project identity no longer matches its binding")
-    );
+    assert!(matches!(candidate.decode(different, "granted"),
+        Err(BrowserRestoreIssue::Conflict { reason, .. }) if reason == "canonical browser project identity no longer matches its binding"));
 
     let candidate = BrowserRestoreCandidate::new(metadata, &receipt).unwrap();
     candidate.check_permission("granted").unwrap();
-    let (decoded, binding) = candidate.decode(bytes, "granted", NoSourceFiles).unwrap();
+    let (decoded, binding) = candidate.decode(bytes, "granted").unwrap();
     assert_eq!(
         decoded.file.workspace.project.id().to_string(),
         receipt.project_id
@@ -185,7 +160,6 @@ fn explicit_browser_open_uses_exact_owned_bytes_without_restart_authority() {
     let (decoded, binding) = BrowserBinding::open(
         ProjectBytes::from_bytes(bytes).unwrap(),
         "selected.rspiceproj".to_owned(),
-        NoSourceFiles,
     )
     .unwrap();
     assert_eq!(
@@ -200,12 +174,8 @@ fn explicit_browser_open_uses_exact_owned_bytes_without_restart_authority() {
     assert!(binding.persisted_generation.is_none());
     assert!(binding.durable_receipt().is_none());
     assert!(
-        BrowserBinding::open(
-            ProjectBytes::from_bytes(vec![0xff]).unwrap(),
-            String::new(),
-            NoSourceFiles
-        )
-        .unwrap_err()
-        .starts_with("selected project is not valid UTF-8:")
+        BrowserBinding::open(ProjectBytes::from_bytes(vec![0xff]).unwrap(), String::new(),)
+            .unwrap_err()
+            .starts_with("selected project is not valid UTF-8:")
     );
 }

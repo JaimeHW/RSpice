@@ -13,27 +13,14 @@ fn request(objects: Vec<AnnotationObject>) -> RenumberRequest {
 #[test]
 fn a_kept_name_is_taken_before_any_other_part_is_numbered() {
     for order in [RenumberOrder::AcrossThenDown, RenumberOrder::DownThenAcross] {
-        let mut state = AnnotationState::default();
         let mut kept = annotation_object(2, "r1", 20);
         kept.keep = true;
         let mut request = request(vec![kept, annotation_object(1, "R10", 10)]);
         request.order = order;
-        let before = state.clone();
-        let preview = state.preview_renumbering(&request).unwrap();
-        assert_eq!(state, before, "preview must not publish");
+        let preview = preview_renumbering(&request).unwrap();
         assert_eq!(preview.mappings.len(), 1);
         assert_eq!(preview.mappings[&object_key(1)].new_reference, "R2");
         assert!(!preview.mappings.contains_key(&object_key(2)));
-        state.commit_renumbering(&preview, &request).unwrap();
-        assert_eq!(
-            state.effective_mappings()[&object_key(1)].new_reference,
-            "R2"
-        );
-        assert_eq!(
-            serde_json::from_str::<AnnotationState>(&serde_json::to_string(&state).unwrap())
-                .unwrap(),
-            state
-        );
     }
 }
 
@@ -42,19 +29,16 @@ fn a_kept_name_is_taken_before_any_other_part_is_numbered() {
 #[test]
 fn each_drawing_is_numbered_on_its_own() {
     for owner in ["work/child/schematic", "work/top/extracted"] {
-        let mut state = AnnotationState::default();
         let root = annotation_object(1, "R7", 10);
         let mut child = annotation_object(1, "R9", 20);
         child.object = SchematicObjectKey::new(owner, 1).unwrap();
         let request = request(vec![root, child]);
-        let preview = state.preview_renumbering(&request).unwrap();
+        let preview = preview_renumbering(&request).unwrap();
         assert_eq!(preview.mappings[&object_key(1)].new_reference, "R1");
         assert_eq!(
             preview.mappings[&request.objects[1].object].new_reference,
             "R1"
         );
-        state.commit_renumbering(&preview, &request).unwrap();
-        state.validate().unwrap();
     }
 }
 
@@ -64,9 +48,7 @@ fn parts_that_share_a_name_are_given_their_own() {
     let mut duplicate = annotation_object(2, "r1", 20);
     duplicate.object = SchematicObjectKey::new("WORK/TOP/SCHEMATIC", 2).unwrap();
     let request = request(vec![annotation_object(1, "R1", 10), duplicate]);
-    let preview = AnnotationState::default()
-        .preview_renumbering(&request)
-        .unwrap();
+    let preview = preview_renumbering(&request).unwrap();
     assert!(!preview.mappings.contains_key(&object_key(1)));
     assert_eq!(preview.mappings[&object_key(2)].new_reference, "R2");
 }
@@ -75,20 +57,19 @@ fn parts_that_share_a_name_are_given_their_own() {
 /// change, and names that already run in order change nothing.
 #[test]
 fn names_already_in_order_change_nothing() {
-    let state = AnnotationState::default();
     let in_order = request(vec![
         annotation_object(1, "R1", 10),
         annotation_object(2, "R2", 20),
     ]);
     assert!(matches!(
-        state.preview_renumbering(&in_order),
+        preview_renumbering(&in_order),
         Err(DesignManagementError::NoChanges(_))
     ));
     let gap = request(vec![
         annotation_object(1, "R1", 10),
         annotation_object(2, "R3", 20),
     ]);
-    let preview = state.preview_renumbering(&gap).unwrap();
+    let preview = preview_renumbering(&gap).unwrap();
     assert_eq!(preview.mappings.len(), 1);
     assert_eq!(preview.mappings[&object_key(2)].new_reference, "R2");
 }
@@ -102,9 +83,7 @@ fn renumbered(objects: Vec<AnnotationObject>, order: RenumberOrder) -> Vec<Strin
         .collect::<Vec<_>>();
     let mut request = request(objects);
     request.order = order;
-    let preview = AnnotationState::default()
-        .preview_renumbering(&request)
-        .unwrap();
+    let preview = preview_renumbering(&request).unwrap();
     keys.iter()
         .map(|key| preview.mappings[key].new_reference.clone())
         .collect()

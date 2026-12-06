@@ -55,11 +55,6 @@ impl ProjectWorkspace {
         active_schematic: &impl ProjectionSource,
         cache: &DesignProjectionCache,
     ) -> Result<Arc<DesignProjection>, ConfigurationExecutionPlanError> {
-        if let Some(error) = self.annotation_restoration_error() {
-            return Err(ConfigurationExecutionPlanError::DesignManagement(format!(
-                "reference annotation restoration failed: {error}. Correct the references, then check the design to retry."
-            )));
-        }
         ProjectionContext {
             configuration_sets,
             root: self.content.simulation_root_under(configuration_sets),
@@ -81,9 +76,6 @@ impl ProjectWorkspace {
         active_reference: &CellViewRef,
         active_schematic: &impl ProjectionSource,
     ) -> Option<DesignProjectionKey> {
-        if self.annotation_restoration_error().is_some() {
-            return None;
-        }
         self.projection_context().design_projection_key(
             libraries.catalog(),
             active_reference,

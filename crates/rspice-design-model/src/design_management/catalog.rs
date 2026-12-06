@@ -9,7 +9,6 @@ use super::*;
 pub struct DesignManagementOwnershipReceipt {
     pub catalog_revision: u64,
     pub affected_sheet_catalogs: usize,
-    pub remapped_annotation_objects: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,7 +25,6 @@ pub struct DesignManagementCatalog {
     schema_version: u16,
     revision: u64,
     sheet_catalogs: BTreeMap<String, SheetCatalog>,
-    annotation: AnnotationState,
     drawing_sheet_settings: DrawingSheetProjectSettings,
 }
 
@@ -36,7 +34,6 @@ struct DesignManagementCatalogWire {
     schema_version: u16,
     revision: u64,
     sheet_catalogs: BTreeMap<String, SheetCatalog>,
-    annotation: AnnotationState,
     drawing_sheet_settings: DrawingSheetProjectSettings,
 }
 
@@ -50,7 +47,6 @@ impl<'de> Deserialize<'de> for DesignManagementCatalog {
             schema_version: wire.schema_version,
             revision: wire.revision,
             sheet_catalogs: wire.sheet_catalogs,
-            annotation: wire.annotation,
             drawing_sheet_settings: wire.drawing_sheet_settings,
         };
         value.validate().map_err(serde::de::Error::custom)?;
@@ -64,7 +60,6 @@ impl Default for DesignManagementCatalog {
             schema_version: DESIGN_MANAGEMENT_SCHEMA_VERSION,
             revision: 1,
             sheet_catalogs: BTreeMap::new(),
-            annotation: AnnotationState::default(),
             drawing_sheet_settings: DrawingSheetProjectSettings::default(),
         }
     }
@@ -118,8 +113,6 @@ impl DesignManagementCatalog {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.sheet_catalogs.is_empty()
-            && self.annotation.journal.is_empty()
-            && self.annotation.object_authorities.is_empty()
             && self.drawing_sheet_settings == DrawingSheetProjectSettings::default()
     }
 
@@ -465,8 +458,7 @@ impl DesignManagementCatalog {
     /// Sheet and port identities are regenerated project-wide, while
     /// document-local object numbers remain valid because ownership moves to
     /// the new canonical cell/view key. Sheet-scoped annotation ranges are
-    /// cloned onto the new sheet identities; annotation object mappings
-    /// remain bound to their original scoped object keys.
+    /// cloned onto the new sheet identities.
     pub fn copy_cell_sheet_catalogs(
         &mut self,
         source_library: &str,
@@ -651,7 +643,7 @@ impl DesignManagementCatalog {
     }
 
     /// Atomically remap every owned view of one renamed cell. Stable sheet,
-    /// port, object, annotation, and result identities remain unchanged; only
+    /// port, object and result identities remain unchanged; only
     /// the canonical owning key changes.
     pub fn rename_cell_sheet_catalogs(
         &mut self,
@@ -718,17 +710,10 @@ impl DesignManagementCatalog {
                 return Err(DesignManagementError::SheetCatalogOwnershipCollision(new));
             }
         }
-        let remapped_annotation_objects = candidate.annotation.remap_object_owners(
-            &old_library,
-            &old_cell,
-            &new_library,
-            &new_cell,
-        )?;
-        if old_keys.is_empty() && remapped_annotation_objects == 0 {
+        if old_keys.is_empty() {
             return Ok(DesignManagementOwnershipReceipt {
                 catalog_revision: self.revision,
                 affected_sheet_catalogs: 0,
-                remapped_annotation_objects: 0,
             });
         }
         candidate.revision = next_revision(
@@ -740,14 +725,12 @@ impl DesignManagementCatalog {
         let receipt = DesignManagementOwnershipReceipt {
             catalog_revision: candidate.revision,
             affected_sheet_catalogs: old_keys.len(),
-            remapped_annotation_objects,
         };
         *self = candidate;
         Ok(receipt)
     }
 
-    /// Atomically re-own every sheet catalog and annotation object held by
-    /// one renamed library. Stable identities are preserved;
+    /// Atomically re-own every sheet catalog held by one renamed library. Stable identities are preserved;
     /// only the library half of each canonical owning key changes.
     pub fn rename_library_sheet_catalogs(
         &mut self,
@@ -778,7 +761,6 @@ impl DesignManagementCatalog {
                 ));
             }
         }
-        let cells = self.owned_cells_in_library(&old_library)?;
         let mut candidate = self.clone();
         let mut moved = Vec::with_capacity(matching.len());
         for (old, new) in &matching {
@@ -797,18 +779,10 @@ impl DesignManagementCatalog {
                 return Err(DesignManagementError::SheetCatalogOwnershipCollision(new));
             }
         }
-        let mut remapped_annotation_objects = 0usize;
-        for cell in &cells {
-            remapped_annotation_objects +=
-                candidate
-                    .annotation
-                    .remap_object_owners(&old_library, cell, &new_library, cell)?;
-        }
-        if matching.is_empty() && remapped_annotation_objects == 0 {
+        if matching.is_empty() {
             return Ok(DesignManagementOwnershipReceipt {
                 catalog_revision: self.revision,
                 affected_sheet_catalogs: 0,
-                remapped_annotation_objects: 0,
             });
         }
         candidate.revision = next_revision(
@@ -820,16 +794,12 @@ impl DesignManagementCatalog {
         let receipt = DesignManagementOwnershipReceipt {
             catalog_revision: candidate.revision,
             affected_sheet_catalogs: matching.len(),
-            remapped_annotation_objects,
         };
         *self = candidate;
         Ok(receipt)
     }
 
-    /// Atomically move the sheet catalog and the annotation object authority
-    /// owned by one renamed view. A scoped object identity names its view, so
-    /// reviewed annotations are redirected onto the new identity rather than
-    /// tombstoned.
+    /// Atomically move the sheet catalog owned by one renamed view.
     pub fn rename_view_sheet_catalogs(
         &mut self,
         library: &str,
@@ -854,23 +824,6 @@ impl DesignManagementCatalog {
                 new_key,
             ));
         }
-        let effective = self.annotation.effective_mappings();
-        let mut redirects = BTreeMap::new();
-        for object in effective.keys() {
-            if object.cell_view_key() != old_key {
-                continue;
-            }
-            let target = SchematicObjectKey::new(&new_key, object.object_id())?;
-            if effective.contains_key(&target) {
-                return Err(DesignManagementError::DuplicateScopedSchematicObject(
-                    target,
-                ));
-            }
-            redirects.insert(
-                object.clone(),
-                AnnotationObjectAuthority::Redirect { target },
-            );
-        }
         let mut candidate = self.clone();
         let affected_sheet_catalogs = match candidate.sheet_catalogs.remove(&old_key) {
             Some(catalog) => {
@@ -879,13 +832,10 @@ impl DesignManagementCatalog {
             }
             None => 0,
         };
-        let remapped_annotation_objects = redirects.len();
-        candidate.annotation.object_authorities.extend(redirects);
-        if affected_sheet_catalogs == 0 && remapped_annotation_objects == 0 {
+        if affected_sheet_catalogs == 0 {
             return Ok(DesignManagementOwnershipReceipt {
                 catalog_revision: self.revision,
                 affected_sheet_catalogs: 0,
-                remapped_annotation_objects: 0,
             });
         }
         candidate.revision = next_revision(
@@ -897,40 +847,12 @@ impl DesignManagementCatalog {
         let receipt = DesignManagementOwnershipReceipt {
             catalog_revision: candidate.revision,
             affected_sheet_catalogs,
-            remapped_annotation_objects,
         };
         *self = candidate;
         Ok(receipt)
     }
 
-    /// Every canonical cell name one library owns, across sheet catalogs and
-    /// effective annotation authority. Object
-    /// ownership is remapped one cell at a time, so the set has to come from
-    /// every owner map rather than from the sheet catalogs alone.
-    fn owned_cells_in_library(
-        &self,
-        library: &str,
-    ) -> Result<BTreeSet<String>, DesignManagementError> {
-        let mut cells = BTreeSet::new();
-        let mut collect = |key: &str| -> Result<(), DesignManagementError> {
-            let [key_library, key_cell, _] = cell_view_key_segments(key)?;
-            if key_library == library {
-                cells.insert(key_cell.to_owned());
-            }
-            Ok(())
-        };
-        for key in self.sheet_catalogs.keys() {
-            collect(key)?;
-        }
-        for object in self.annotation.effective_mappings().keys() {
-            collect(object.cell_view_key())?;
-        }
-        Ok(cells)
-    }
-
     /// Remove the sheet catalog owned by one exact deleted cell/view.
-    /// Historical annotation receipts remain immutable; their effective
-    /// object authority is tombstoned as part of the same transaction.
     pub fn remove_sheet_catalog_for_view(
         &mut self,
         cell_view_key: &str,
@@ -939,14 +861,10 @@ impl DesignManagementCatalog {
         let key = canonical_cell_view_key(cell_view_key)?;
         let mut candidate = self.clone();
         let affected_sheet_catalogs = usize::from(candidate.sheet_catalogs.remove(&key).is_some());
-        let remapped_annotation_objects = candidate
-            .annotation
-            .tombstone_objects(|object| object.cell_view_key() == key)?;
-        if affected_sheet_catalogs == 0 && remapped_annotation_objects == 0 {
+        if affected_sheet_catalogs == 0 {
             return Ok(DesignManagementOwnershipReceipt {
                 catalog_revision: self.revision,
                 affected_sheet_catalogs: 0,
-                remapped_annotation_objects: 0,
             });
         }
         candidate.revision = next_revision(
@@ -958,14 +876,12 @@ impl DesignManagementCatalog {
         let receipt = DesignManagementOwnershipReceipt {
             catalog_revision: candidate.revision,
             affected_sheet_catalogs,
-            remapped_annotation_objects,
         };
         *self = candidate;
         Ok(receipt)
     }
 
-    /// Remove every view catalog owned by a deleted cell and tombstone its
-    /// effective annotation authority as one transaction.
+    /// Remove every view catalog owned by a deleted cell as one transaction.
     pub fn remove_sheet_catalogs_for_cell(
         &mut self,
         library: &str,
@@ -988,15 +904,10 @@ impl DesignManagementCatalog {
         for key in &keys {
             candidate.sheet_catalogs.remove(key);
         }
-        let remapped_annotation_objects = candidate.annotation.tombstone_objects(|object| {
-            cell_view_key_segments(object.cell_view_key())
-                .is_ok_and(|[key_library, key_cell, _]| key_library == library && key_cell == cell)
-        })?;
-        if keys.is_empty() && remapped_annotation_objects == 0 {
+        if keys.is_empty() {
             return Ok(DesignManagementOwnershipReceipt {
                 catalog_revision: self.revision,
                 affected_sheet_catalogs: 0,
-                remapped_annotation_objects: 0,
             });
         }
         candidate.revision = next_revision(
@@ -1008,7 +919,6 @@ impl DesignManagementCatalog {
         let receipt = DesignManagementOwnershipReceipt {
             catalog_revision: candidate.revision,
             affected_sheet_catalogs: keys.len(),
-            remapped_annotation_objects,
         };
         *self = candidate;
         Ok(receipt)
@@ -1025,15 +935,6 @@ impl DesignManagementCatalog {
             .sheet_for_object(object_id)
             .or(catalog.active_sheet_id)
             .or_else(|| catalog.sheets.first().map(|sheet| sheet.id))
-    }
-
-    #[must_use]
-    pub const fn annotation(&self) -> &AnnotationState {
-        &self.annotation
-    }
-
-    pub fn annotation_mut(&mut self) -> &mut AnnotationState {
-        &mut self.annotation
     }
 
     pub fn publish_reviewed_candidate(
@@ -1127,7 +1028,6 @@ impl DesignManagementCatalog {
                 }
             }
         }
-        self.annotation.validate()?;
         self.drawing_sheet_settings.validate()?;
         let available_presets = self
             .drawing_sheet_settings
@@ -1196,7 +1096,6 @@ impl DesignManagementCatalog {
             "rspice-design-management-catalog-content/v1",
             &DesignManagementSemanticMaterial {
                 sheet_catalogs: &sheet_catalogs,
-                annotation: &self.annotation,
             },
         )
     }
@@ -1236,7 +1135,6 @@ fn rename_drawing_sheet_preset_reference(
 #[derive(PartialEq, Eq, Serialize)]
 struct DesignManagementSemanticMaterial<'a> {
     sheet_catalogs: &'a BTreeMap<String, SheetCatalog>,
-    annotation: &'a AnnotationState,
 }
 
 fn semantic_material(
@@ -1245,6 +1143,5 @@ fn semantic_material(
     catalog.validate()?;
     Ok(DesignManagementSemanticMaterial {
         sheet_catalogs: &catalog.sheet_catalogs,
-        annotation: &catalog.annotation,
     })
 }

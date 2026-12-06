@@ -88,14 +88,6 @@ impl RunTestHost {
         subject: CellViewRef,
         scope: CheckScope,
     ) -> Result<DrcResult, String> {
-        if self
-            .model
-            .workspace
-            .annotation_restoration_error()
-            .is_some()
-        {
-            self.sync_active_schematic_to_workspace();
-        }
         let facts = self.slot_facts();
         self.model.run_design_check(subject, scope, facts)
     }

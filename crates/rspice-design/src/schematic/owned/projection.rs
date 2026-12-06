@@ -1,4 +1,4 @@
-//! Materialize authored sheets and reference annotation for execution.
+//! Materialize authored sheets for execution.
 
 use super::super::{
     component::Component, document::SchematicDocument, identity::DocumentRepair,
@@ -9,10 +9,10 @@ use rspice_design_model::{
     Point,
     design_management::{
         CrossSheetPortAnchor, CrossSheetPortEndpoint, DesignManagementCatalog,
-        DesignManagementError, SchematicObjectKey, SheetCatalog, SheetId,
+        DesignManagementError, SheetCatalog, SheetId,
     },
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 impl Schematic {
     pub fn materialize_design_management_schematic(
@@ -106,40 +106,6 @@ impl Schematic {
                     ));
                 }
             }
-        }
-
-        // Old project files can retain an approved journal before its names
-        // were written into the buffers. Resolve all original component names
-        // together so swaps and structural references retain their targets.
-        let annotation = design_management.annotation();
-        let names = if annotation.journal().is_empty() {
-            BTreeMap::new()
-        } else {
-            let sources = projected
-                .components
-                .iter()
-                .map(|component| {
-                    Ok((
-                        SchematicObjectKey::new(cell_view_key, component.id)?,
-                        component.name.as_str(),
-                    ))
-                })
-                .collect::<Result<Vec<_>, DesignManagementError>>()?;
-            annotation
-                .projected_reference_assignments(sources)?
-                .into_iter()
-                .map(|(object, name)| (object.object_id(), name))
-                .collect()
-        };
-        if !names.is_empty() {
-            projected.components =
-                super::super::component_references::prepare_component_renames(&projected, &names)
-                    .map_err(
-                    |reason| DesignManagementError::InvalidAnnotationProjection {
-                        cell_view_key: cell_view_key.to_owned(),
-                        reason,
-                    },
-                )?;
         }
 
         let repaired = identity.repair_document(&mut projected);

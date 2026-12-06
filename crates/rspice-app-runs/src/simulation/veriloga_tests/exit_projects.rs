@@ -464,15 +464,11 @@ impl Drawing {
         catalog
             .update_sheet_page_format(sheet, revision, format)
             .expect("A3 landscape");
-        let schematics = model
-            .prepare_design_management_schematic_transaction(&candidate)
-            .expect("the sheet's schematic transaction");
         model
             .workspace
             .content
             .replace_design_management(candidate)
             .expect("the catalog commits");
-        model.apply_design_management_schematic_transaction(&schematics);
     }
 
     /// Make the sheet drawn so far the schematic of the cell `cell`, draw

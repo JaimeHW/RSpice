@@ -4,7 +4,6 @@ use super::{NativeBindingReceipt, PersistenceError, ProjectRead};
 use crate::lifecycle::ProjectLifecycleError;
 use crate::registry::DocumentRegistry;
 use crate::{DecodedProject, ProjectFile, ProjectIoError};
-use rspice_design::hierarchy::HierarchySourceFiles;
 use rspice_vocabulary::product::ContentDigest;
 use std::path::{Path, PathBuf};
 
@@ -31,13 +30,12 @@ impl NativeBinding {
     pub fn open(
         storage: &impl NativeProjectStorage,
         path: &Path,
-        source_files: impl HierarchySourceFiles,
     ) -> Result<(DecodedProject, Self), PersistenceError> {
         let canonical_path = storage.normalize_path(path)?;
         reconcile_where_writable(storage, &canonical_path)?;
         let read = storage.read_project(&canonical_path)?;
         let accepted_digest = read.digest();
-        let project = read.decode(source_files)?;
+        let project = read.decode()?;
         Ok((
             project,
             Self {
@@ -54,7 +52,6 @@ impl NativeBinding {
         path: &Path,
         session_project_id: &str,
         receipt: &NativeBindingReceipt,
-        source_files: impl HierarchySourceFiles,
     ) -> Result<(DecodedProject, Self), PersistenceError> {
         receipt.validate_session_project(session_project_id)?;
         let canonical_path = storage.normalize_path(path)?;
@@ -62,7 +59,7 @@ impl NativeBinding {
         reconcile_where_writable(storage, &canonical_path)?;
         let Some(project) = storage
             .read_project(&canonical_path)?
-            .decode_if_digest(receipt.accepted_digest, source_files)?
+            .decode_if_digest(receipt.accepted_digest)?
         else {
             return Err(PersistenceError::ExternalChange);
         };

@@ -3,7 +3,6 @@
 
 use crate::file::{finish_decoding, keep_segments_beside};
 use crate::{DecodedProject, ProjectFile, ProjectIoError, decode_project_text};
-use rspice_design::hierarchy::HierarchySourceFiles;
 use rspice_vocabulary::product::ContentDigest;
 use serde::Deserialize as _;
 use sha2::{Digest as _, Sha256};
@@ -38,17 +37,13 @@ impl ProjectBytes {
         self.digest
     }
 
-    pub fn decode(
-        self,
-        source_path: Option<&Path>,
-        source_files: impl HierarchySourceFiles,
-    ) -> Result<DecodedProject, ProjectIoError> {
+    pub fn decode(self, source_path: Option<&Path>) -> Result<DecodedProject, ProjectIoError> {
         let contents =
             std::str::from_utf8(&self.bytes).map_err(|error| ProjectIoError::ParseError {
                 damage: crate::FileDamage::Unreadable,
                 cause: format!("project is not valid UTF-8: {error}"),
             })?;
-        decode_project_text(contents, source_path, source_files)
+        decode_project_text(contents, source_path)
     }
 
     /// Reject changed bytes before UTF-8, JSON, migrations or source access.
@@ -56,12 +51,11 @@ impl ProjectBytes {
         self,
         expected: ContentDigest,
         source_path: Option<&Path>,
-        source_files: impl HierarchySourceFiles,
     ) -> Result<Option<DecodedProject>, ProjectIoError> {
         if self.digest != expected {
             return Ok(None);
         }
-        self.decode(source_path, source_files).map(Some)
+        self.decode(source_path).map(Some)
     }
 }
 
@@ -118,11 +112,8 @@ impl ProjectRead {
         self.digest
     }
 
-    pub fn decode(
-        self,
-        source_files: impl HierarchySourceFiles,
-    ) -> Result<DecodedProject, ProjectIoError> {
-        finish_decoding(self.parsed?, self.source_path.as_deref(), source_files)
+    pub fn decode(self) -> Result<DecodedProject, ProjectIoError> {
+        finish_decoding(self.parsed?, self.source_path.as_deref())
     }
 
     /// Reject changed bytes before migrations or source access, and before
@@ -130,12 +121,11 @@ impl ProjectRead {
     pub fn decode_if_digest(
         self,
         expected: ContentDigest,
-        source_files: impl HierarchySourceFiles,
     ) -> Result<Option<DecodedProject>, ProjectIoError> {
         if self.digest != expected {
             return Ok(None);
         }
-        self.decode(source_files).map(Some)
+        self.decode().map(Some)
     }
 }
 

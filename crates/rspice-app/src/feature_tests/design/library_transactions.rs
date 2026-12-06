@@ -420,7 +420,7 @@ fn copy_cell_regenerates_design_management_sheet_and_port_ids() {
 }
 
 #[test]
-fn rename_cell_remaps_design_management_sheet_and_annotation_ownership() {
+fn rename_cell_remaps_design_management_sheet_ownership() {
     let mut state = state_with_work_cell("amp");
     let object_id = state
         .model
@@ -434,37 +434,6 @@ fn rename_cell_remaps_design_management_sheet_and_annotation_ownership() {
         .design_management
         .bootstrap_for_cell_view(&old_owner, "Main", [object_id])
         .expect("source sheet catalog");
-    let old_object = rspice_app_state::state::SchematicObjectKey::new(&old_owner, object_id)
-        .expect("source scoped object");
-    let renumber_request = rspice_app_state::state::RenumberRequest {
-        scope: rspice_app_state::state::RenumberScope::All,
-        order: rspice_app_state::state::RenumberOrder::AcrossThenDown,
-        objects: vec![rspice_app_state::state::AnnotationObject {
-            object: old_object,
-            current_reference: "R9".to_owned(),
-            device_family: "R".to_owned(),
-            sheet_id: Some(sheet_id),
-            position: rspice_app_state::state::AnnotationPosition::default(),
-            keep: false,
-        }],
-    };
-    let preview = state
-        .model
-        .workspace
-        .content
-        .design_management
-        .annotation()
-        .preview_renumbering(&renumber_request)
-        .expect("renumber preview");
-    state
-        .model
-        .workspace
-        .content
-        .design_management
-        .annotation_mut()
-        .commit_renumbering(&preview, &renumber_request)
-        .expect("reviewed annotation");
-
     state
         .rename_cell("work", "amp", "amp_rev_b")
         .expect("cell rename succeeds");
@@ -490,78 +459,6 @@ fn rename_cell_remaps_design_management_sheet_and_annotation_ownership() {
             .active_sheet_id(),
         Some(sheet_id),
         "renaming ownership must preserve stable sheet identity"
-    );
-    assert!(
-        state
-            .model
-            .workspace
-            .content
-            .design_management
-            .annotation()
-            .effective_mapping_for(&old_owner, object_id)
-            .expect("old annotation lookup")
-            .is_none()
-    );
-    assert!(
-        state
-            .model
-            .workspace
-            .content
-            .design_management
-            .annotation()
-            .effective_mapping_for(&new_owner, object_id)
-            .expect("renamed annotation lookup")
-            .is_some()
-    );
-}
-
-#[test]
-fn rename_cell_publishes_scoped_design_management_remaps_without_a_sheet_catalog() {
-    let mut state = state_with_work_cell("amp");
-    let object_id = state
-        .model
-        .schematic
-        .add_component(ComponentType::Resistor, Point::new(20, 20));
-    let old_owner = CellViewRef::new("work", "amp", "schematic").key();
-    let old_object = rspice_app_state::state::SchematicObjectKey::new(&old_owner, object_id)
-        .expect("source scoped object");
-    let designs = &mut state.model.workspace.content.design_management;
-    let renumber_request = rspice_app_state::state::RenumberRequest {
-        scope: rspice_app_state::state::RenumberScope::All,
-        order: rspice_app_state::state::RenumberOrder::AcrossThenDown,
-        objects: vec![rspice_app_state::state::AnnotationObject {
-            object: old_object,
-            current_reference: "R19".to_owned(),
-            device_family: "R".to_owned(),
-            sheet_id: None,
-            position: rspice_app_state::state::AnnotationPosition::default(),
-            keep: false,
-        }],
-    };
-    let preview = designs
-        .annotation()
-        .preview_renumbering(&renumber_request)
-        .expect("renumber preview");
-    designs
-        .annotation_mut()
-        .commit_renumbering(&preview, &renumber_request)
-        .expect("reviewed annotation");
-
-    state
-        .rename_cell("work", "amp", "amp_rev_c")
-        .expect("cell rename succeeds");
-
-    let new_owner = CellViewRef::new("work", "amp_rev_c", "schematic").key();
-    assert!(
-        state
-            .model
-            .workspace
-            .content
-            .design_management
-            .annotation()
-            .effective_mapping_for(&new_owner, object_id)
-            .expect("renamed annotation lookup")
-            .is_some()
     );
 }
 

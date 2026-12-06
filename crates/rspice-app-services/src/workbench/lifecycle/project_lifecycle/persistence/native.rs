@@ -111,11 +111,7 @@ impl NativeProjectStorage for NativeStorage {
 pub fn read_native_binding(
     path: &Path,
 ) -> Result<(ProjectSnapshot, PersistenceBinding), PersistenceError> {
-    let (project, binding) = PersistenceBinding::open(
-        &NativeStorage,
-        path,
-        crate::state::workspace::WorkspaceSourceFiles,
-    )?;
+    let (project, binding) = PersistenceBinding::open(&NativeStorage, path)?;
     Ok((ProjectSnapshot::from_decoded(project), binding))
 }
 
@@ -124,13 +120,8 @@ pub fn restore_native_binding(
     session_project_id: &str,
     receipt: &NativeBindingReceipt,
 ) -> Result<(ProjectSnapshot, PersistenceBinding), PersistenceError> {
-    let (project, binding) = PersistenceBinding::restore(
-        &NativeStorage,
-        path,
-        session_project_id,
-        receipt,
-        crate::state::workspace::WorkspaceSourceFiles,
-    )?;
+    let (project, binding) =
+        PersistenceBinding::restore(&NativeStorage, path, session_project_id, receipt)?;
     Ok((ProjectSnapshot::from_decoded(project), binding))
 }
 

@@ -366,10 +366,6 @@ impl<'de> serde::Deserialize<'de> for AppState {
                     .is_dirty = true;
             }
         }
-        // Restore the entire reference closure before acquiring the active
-        // buffer. A failure preserves recovery data and gates execution;
-        // propagating a serde error here would discard the whole session.
-        let annotation_restoration = project_workspace.restore_pending_annotation(&library_manager);
         let schematic = project_workspace
             .active_context_schematic()
             .map(|source| source.clone_editor())
@@ -406,24 +402,6 @@ impl<'de> serde::Deserialize<'de> for AppState {
                 .platform
                 .project_lifecycle
                 .close_restored_session(&mut state.model.project_open);
-        }
-        let annotation_outcome = match annotation_restoration {
-            Ok(0) => None,
-            Ok(count) => Some((
-                LogSeverity::Warning,
-                format!(
-                    "Applied approved reference annotation to {count} component(s) and updated their live references."
-                ),
-            )),
-            Err(error) => Some((
-                LogSeverity::Error,
-                format!(
-                    "Session reference annotation restoration failed: {error}. Recovered documents were preserved. Correct the references, then check the design to retry."
-                ),
-            )),
-        };
-        if let Some((severity, text)) = annotation_outcome {
-            state.record(severity, LogSource::Studio, text);
         }
         // Snap targets and unfinished-conductor routing are session-owned
         // editor presentation. Schematic documents deliberately skip them,

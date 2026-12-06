@@ -76,11 +76,6 @@ pub(super) fn canonical_port_key(
 pub(super) fn validate_renumber_request(
     request: &RenumberRequest,
 ) -> Result<(), DesignManagementError> {
-    require_limit(
-        "renumber objects",
-        request.objects.len(),
-        MAX_ANNOTATION_MAPPINGS_PER_ENTRY,
-    )?;
     if let RenumberScope::Sheet { sheet_id } = &request.scope {
         require_non_nil(sheet_id.as_uuid(), "renumber sheet")?;
     }
@@ -98,25 +93,6 @@ pub(super) fn validate_renumber_request(
         validate_name("annotation device family", &object.device_family)?;
         if let Some(sheet_id) = object.sheet_id {
             require_non_nil(sheet_id.as_uuid(), "annotation sheet")?;
-        }
-    }
-    Ok(())
-}
-
-/// Each new name is given once in its drawing; two drawings may each have
-/// their own `R1`.
-pub(super) fn validate_annotation_mappings(
-    mappings: &BTreeMap<SchematicObjectKey, AnnotationMapping>,
-) -> Result<(), DesignManagementError> {
-    let mut new_refs = HashSet::with_capacity(mappings.len());
-    for (object, mapping) in mappings {
-        object.validate()?;
-        validate_reference_designator(&mapping.old_reference)?;
-        validate_reference_designator(&mapping.new_reference)?;
-        if !new_refs.insert((object.cell_view_key(), case_fold(&mapping.new_reference))) {
-            return Err(DesignManagementError::DuplicateReferenceDesignator(
-                mapping.new_reference.clone(),
-            ));
         }
     }
     Ok(())

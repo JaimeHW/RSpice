@@ -3,20 +3,17 @@
 use super::*;
 use crate::persistence::ProjectBytes;
 use crate::{DecodedProject, decode_project_text};
-use rspice_design::hierarchy::HierarchySourceFiles;
 
 impl BrowserBinding {
     pub fn open(
         bytes: ProjectBytes,
         display_name: String,
-        source_files: impl HierarchySourceFiles,
     ) -> Result<(DecodedProject, Self), String> {
         let digest = bytes.digest();
         let text = bytes
             .into_text()
             .map_err(|error| format!("selected project is not valid UTF-8: {error}"))?;
-        let project =
-            decode_project_text(&text, None, source_files).map_err(|error| error.to_string())?;
+        let project = decode_project_text(&text, None).map_err(|error| error.to_string())?;
         let binding = Self {
             receipt: BrowserBindingReceipt {
                 binding_id: uuid::Uuid::new_v4(),
@@ -115,7 +112,6 @@ impl BrowserRestoreCandidate {
         self,
         bytes: Vec<u8>,
         permission: &str,
-        source_files: impl HierarchySourceFiles,
     ) -> Result<(DecodedProject, BrowserBinding), BrowserRestoreIssue> {
         let bytes = ProjectBytes::from_bytes(bytes).map_err(|_| {
             BrowserRestoreIssue::Retryable(
@@ -139,7 +135,7 @@ impl BrowserRestoreCandidate {
                 "canonical browser project is not UTF-8: {error}"
             ))
         })?;
-        let mut baseline = decode_project_text(&text, None, source_files).map_err(|error| {
+        let mut baseline = decode_project_text(&text, None).map_err(|error| {
             BrowserRestoreIssue::Retryable(format!("canonical browser project is invalid: {error}"))
         })?;
         if baseline.file.workspace.project.id().to_string() != self.receipt.project_id {

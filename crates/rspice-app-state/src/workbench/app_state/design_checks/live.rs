@@ -261,9 +261,6 @@ pub(in crate::workbench) fn live_check_digest(
     model: &Model,
     subject: &CellViewRef,
 ) -> Result<ContentDigest, String> {
-    if let Some(error) = model.workspace.annotation_restoration_error() {
-        return Err(format!("reference annotation restoration failed: {error}"));
-    }
     // Through a canvas gesture, the findings stand as they stood before
     // it, and are judged again at the drop.
     let projection = model
