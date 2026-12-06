@@ -5,6 +5,11 @@
 //! the same deck, demodulated over windows of whole carrier periods.
 
 use num_complex::Complex64;
+#[cfg(any(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-ekv-va",
+    feature = "veriloga-model-bjt504va"
+))]
 use rspice_core::analysis::harmonic_balance::HbConfig;
 use rspice_core::analysis::quasi_periodic::QuasiPeriodicSolveConfig;
 #[cfg(any(
@@ -46,6 +51,11 @@ const MULTIRATE_STEP: f64 = 0.5e-6;
 const MULTIRATE_ALLOWANCE: f64 = 1e-3;
 /// How far continuation's carrier may stray from the transient's, as a
 /// fraction of the transient's carrier: once started it is a transient too.
+#[cfg(any(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-ekv-va",
+    feature = "veriloga-model-bjt504va"
+))]
 const CONTINUATION_ALLOWANCE: f64 = 1e-4;
 /// Points a carrier period at which multirate envelope's waveform is summed,
 /// as many as the transients here take at their largest step.
@@ -198,6 +208,11 @@ fn multirate_waveform(
 /// Node `node`'s waveform over `[0, stop]` from harmonic-balance envelope
 /// continuation, its carrier solved with `frozen` held at its time-zero
 /// value.
+#[cfg(any(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-ekv-va",
+    feature = "veriloga-model-bjt504va"
+))]
 fn continued_waveform(
     engine: &Engine,
     netlist: &Netlist,
@@ -316,8 +331,7 @@ fn amplitude(series: &[Complex64]) -> f64 {
 #[cfg(any(
     feature = "veriloga-model-vbic13",
     feature = "veriloga-model-ekv-va",
-    feature = "veriloga-model-bjt504va",
-    feature = "veriloga-model-angelov-gan"
+    feature = "veriloga-model-bjt504va"
 ))]
 struct Carriers {
     multirate: Vec<Complex64>,
@@ -329,8 +343,7 @@ struct Carriers {
 #[cfg(any(
     feature = "veriloga-model-vbic13",
     feature = "veriloga-model-ekv-va",
-    feature = "veriloga-model-bjt504va",
-    feature = "veriloga-model-angelov-gan"
+    feature = "veriloga-model-bjt504va"
 ))]
 impl Carriers {
     fn new(
@@ -387,8 +400,7 @@ impl Carriers {
 #[cfg(any(
     feature = "veriloga-model-vbic13",
     feature = "veriloga-model-ekv-va",
-    feature = "veriloga-model-bjt504va",
-    feature = "veriloga-model-angelov-gan"
+    feature = "veriloga-model-bjt504va"
 ))]
 fn assert_engines_follow_transient(model: &str, carriers: &Carriers) {
     for (engine, gap) in carriers.engines_against_transient() {
