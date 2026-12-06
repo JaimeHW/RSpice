@@ -1935,8 +1935,15 @@ fn legacy_bsim_flicker_law_in_wasm() {
                             )
                             .unwrap()
                     };
+                    // LEVEL=5 runs in the ngspice dialect, which gives the
+                    // resistor ngspice's Boltzmann.
+                    let boltzmann = if level == 5 {
+                        rspice_core::constants::NGSPICE_K_BOLTZMANN
+                    } else {
+                        1.380649e-23
+                    };
                     let actual = contribution("DNO(M1,FN)") / contribution("DNO(RL)")
-                        * (4.0 * 1.380649e-23 * 300.15 / 1000.0);
+                        * (4.0 * boltzmann * 300.15 / 1000.0);
                     let cox = 3.453e-13 / (0.03 * 1e-4);
                     let expected = 5e-28 * (current / 5.0).powf(af)
                         / (result.frequency * 0.4e-6 * 0.8e-6 * cox * cox);
