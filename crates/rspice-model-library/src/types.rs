@@ -409,7 +409,11 @@ mod tests {
     fn a_card_without_a_level_states_its_familys_engine_default() {
         let card = |model_type: ModelType, token: &str, level: Option<u32>| {
             let mut model = crate::DeviceModel::new("card", model_type);
-            model.level = ModelLevel::from_spice_card(level, token);
+            model.level = ModelLevel::from_spice_card(
+                level,
+                token,
+                rspice_core_base::config::SpiceDialect::default(),
+            );
             model.spice_level = level;
             model.level_label()
         };
@@ -438,5 +442,50 @@ mod tests {
         // A family the engine does not select by level has no level to state.
         assert_eq!(card(ModelType::Capacitor, "C", None), None);
         assert_eq!(card(ModelType::Other, "X", None), None);
+    }
+
+    /// The Best dialect reads MOS LEVEL 5, 12, 44 and 55 as EKV 2.6, as
+    /// LTspice and QSPICE number it; the ngspice and Xyce dialects read 55 as
+    /// BSIM3-SOI FD, and every dialect reads 10, 56 and 57 as BSIM-SOI and a
+    /// bipolar LEVEL=12 as VBIC.
+    #[test]
+    fn a_mos_level_is_classified_as_the_dialect_reads_it() {
+        use rspice_core_base::config::SpiceDialect::{BestAvailable, Ngspice, Xyce};
+        for level in [5, 12, 44, 55] {
+            for token in ["NMOS", "PMOS"] {
+                assert_eq!(
+                    ModelLevel::from_spice_card(Some(level), token, BestAvailable),
+                    ModelLevel::Ekv,
+                    "Best {token} LEVEL={level}"
+                );
+            }
+        }
+        for dialect in [Ngspice, Xyce] {
+            assert_eq!(
+                ModelLevel::from_spice_card(Some(55), "NMOS", dialect),
+                ModelLevel::BsimSoi,
+                "{dialect:?} LEVEL=55"
+            );
+            for level in [5, 12, 44] {
+                assert_eq!(
+                    ModelLevel::from_spice_card(Some(level), "NMOS", dialect),
+                    ModelLevel::Unknown,
+                    "{dialect:?} LEVEL={level}"
+                );
+            }
+        }
+        for dialect in [BestAvailable, Ngspice, Xyce] {
+            for level in [10, 56, 57] {
+                assert_eq!(
+                    ModelLevel::from_spice_card(Some(level), "NMOS", dialect),
+                    ModelLevel::BsimSoi,
+                    "{dialect:?} LEVEL={level}"
+                );
+            }
+            assert_eq!(
+                ModelLevel::from_spice_card(Some(12), "NPN", dialect),
+                ModelLevel::Vbic
+            );
+        }
     }
 }

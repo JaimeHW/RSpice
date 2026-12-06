@@ -20,7 +20,13 @@ impl DeviceModel {
             section: section.map(str::to_owned),
             model_type,
             spice_type: Some(model.spice_type.clone()),
-            level: ModelLevel::from_spice_card(model.level, &model.spice_type),
+            // A catalog is read before any deck chooses a dialect, so a card
+            // is classified as the default dialect reads it.
+            level: ModelLevel::from_spice_card(
+                model.level,
+                &model.spice_type,
+                rspice_core_base::config::SpiceDialect::default(),
+            ),
             spice_level: model.level,
             model_version: model.version,
             description: model.description.clone().unwrap_or_default(),
@@ -49,9 +55,15 @@ impl ModelLevel {
     /// The card's type keyword wins over the LEVEL number because several
     /// LEVEL values are overloaded across device families (e.g. 8 is
     /// BSIM3v3 on a MOS card but HICUM/L2 on a BJT card, and 2002 is MVSG
-    /// on MOS but DIODE_CMC on a diode). This is not a statement of native
-    /// engine support.
-    pub fn from_spice_card(level: Option<u32>, spice_type: &str) -> ModelLevel {
+    /// on MOS but DIODE_CMC on a diode), and a MOS LEVEL is read as
+    /// `dialect` reads it: the Best dialect runs LEVEL 5, 12, 44 and 55 on EKV
+    /// 2.6, as LTspice and QSPICE number it, where ngspice's 55 is BSIM3-SOI
+    /// FD. This is not a statement of native engine support.
+    pub fn from_spice_card(
+        level: Option<u32>,
+        spice_type: &str,
+        dialect: rspice_core_base::config::SpiceDialect,
+    ) -> ModelLevel {
         let type_token = spice_type.trim().to_ascii_uppercase();
 
         // Family-named cards classify regardless of LEVEL.
@@ -116,6 +128,11 @@ impl ModelLevel {
             Some(3) => ModelLevel::SpiceLevel3,
             Some(8 | 49) if is_mos => ModelLevel::Bsim3v3,
             Some(14 | 54) if is_mos => ModelLevel::Bsim4,
+            Some(5 | 12 | 44 | 55)
+                if is_mos && dialect == rspice_core_base::config::SpiceDialect::BestAvailable =>
+            {
+                ModelLevel::Ekv
+            }
             Some(10 | 55..=57 | 70470) if is_mos => ModelLevel::BsimSoi,
             Some(107 | 108 | 110 | 111) if is_mos => ModelLevel::BsimCmg,
             Some(104) if is_mos => ModelLevel::Psp,
