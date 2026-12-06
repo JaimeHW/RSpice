@@ -1596,6 +1596,147 @@ mod tests {
         }
     }
 
+    /// R1 alone, between V1 on its left and C1 on its right, becomes a block
+    /// with a pin facing each, wired with no wire through the block, and a
+    /// cell whose ports stand beside the pins of R1 they reach. Both pins
+    /// stood on the block's right before. Where the wire from R1 to C1 is
+    /// labelled, the cell keeps the labelled run and the port stands past
+    /// its end, in line, where before it went to the drawing's corner.
+    #[test]
+    fn a_part_between_two_nets_becomes_a_block_facing_both() {
+        for labelled in [false, true] {
+            let (mut state, [resistor, ..], _) = source_resistor_capacitor(false);
+            if labelled {
+                state
+                    .model
+                    .schematic
+                    .add_net_label(Point::new(240, 100), "out".to_owned());
+            }
+            let deck = |model: &Model| {
+                Model::hierarchy_netlist(
+                    &model.schematic,
+                    &model.workspace.content.schematic_buffers,
+                    &model.library_manager,
+                )
+                .netlist
+            };
+            let before = connections(&deck(&state.model));
+            state
+                .model
+                .schematic
+                .session
+                .editor
+                .selection
+                .select_component(resistor);
+            open_create_hierarchy_dialog(
+                &mut state.design.create_hierarchy,
+                &state.model,
+                &mut state.workbench,
+            );
+            state.design.create_hierarchy.cell_name = "r_block".to_owned();
+            let library = state.design.create_hierarchy.library.clone();
+            commit_create_hierarchy(
+                &mut state.design.create_hierarchy,
+                &mut state.design.symbol,
+                &mut state.model,
+                &state.workbench,
+            )
+            .unwrap_or_else(|refusal| panic!("refused (labelled {labelled}): {refusal}"));
+            assert_eq!(connections(&deck(&state.model)), before);
+
+            let right = if labelled { "out" } else { "R1_n" };
+            let sheet = state.model.schematic.document();
+            let instance = sheet
+                .components
+                .iter()
+                .find(|component| component.kind == ComponentType::CellInstance)
+                .expect("the new instance");
+            let sides = instance
+                .instance_block_pins()
+                .into_iter()
+                .map(|pin| (pin.name, pin.side))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                sides,
+                [
+                    ("R1_p".to_owned(), SymbolPinSide::Left),
+                    (right.to_owned(), SymbolPinSide::Right),
+                ]
+            );
+            let block = instance.bounding_box();
+            for pair in sheet.wires.iter().flat_map(|wire| wire.points.windows(2)) {
+                let (low, high) = (
+                    Point::new(pair[0].x.min(pair[1].x), pair[0].y.min(pair[1].y)),
+                    Point::new(pair[0].x.max(pair[1].x), pair[0].y.max(pair[1].y)),
+                );
+                let inside =
+                    block.0 < high.x && low.x < block.2 && block.1 < high.y && low.y < block.3;
+                assert!(!inside, "a wire {pair:?} runs through the new block");
+            }
+
+            let cell = CellViewRef::new(&library, "r_block", "schematic");
+            let buffers = &state.model.workspace.content.schematic_buffers;
+            let child = buffers.get(&cell.key()).expect("the new cell's schematic");
+            let cell_sheet = child.document();
+            let resistor = cell_sheet
+                .components
+                .iter()
+                .find(|component| component.name == "R1")
+                .expect("R1 in the cell");
+            for (port_name, pin, outward) in [("R1_p", "+", -1), (right, "-", 1)] {
+                let port = cell_sheet
+                    .components
+                    .iter()
+                    .find(|component| {
+                        component.kind == ComponentType::Port && component.value == port_name
+                    })
+                    .unwrap_or_else(|| panic!("the port {port_name}"));
+                let (reached, port_pin) = (pin_at(resistor, pin), pin_at(port, "P"));
+                assert_eq!(port_pin.y, reached.y, "{port_name} is in line with its pin");
+                assert_eq!(
+                    (port_pin.x - reached.x).signum(),
+                    outward,
+                    "{port_name} stands on its pin's side of R1"
+                );
+                assert_eq!(
+                    (port.pos.x - port_pin.x).signum(),
+                    outward,
+                    "{port_name}'s flag reaches away from R1"
+                );
+            }
+            if labelled {
+                let label = cell_sheet
+                    .net_labels
+                    .iter()
+                    .find(|label| label.name == "out")
+                    .expect("the label in the cell");
+                let port = cell_sheet
+                    .components
+                    .iter()
+                    .find(|component| {
+                        component.kind == ComponentType::Port && component.value == "out"
+                    })
+                    .expect("the out port");
+                let port_pin = pin_at(port, "P");
+                assert_eq!(
+                    port_pin.y, label.pos.y,
+                    "the port is in line with the labelled run"
+                );
+                assert!(
+                    port_pin.x > label.pos.x,
+                    "the port stands past the labelled run"
+                );
+            }
+            for (side, document) in [("sheet", sheet), ("cell", cell_sheet)] {
+                assert_eq!(
+                    open_wire_ends(document),
+                    Vec::<Point>::new(),
+                    "wire ends on the {side} touching nothing (labelled {labelled})"
+                );
+            }
+        }
+    }
+
     /// Where `component`'s pin `name` stands.
     fn pin_at(component: &crate::state::Component, name: &str) -> Point {
         component

@@ -1968,7 +1968,8 @@ fn place_child_ports(
             .map(|source| source.component_id)
             .collect::<HashSet<_>>();
         // Beside the pin the port reaches, out from its part the way the pin
-        // leads, in line with it and as close as the drawing allows.
+        // leads, in line with it and as close as the drawing allows: past
+        // the end of a wire that already leads straight out of the pin.
         let pin_part = plan
             .source_terminals
             .iter()
@@ -1986,32 +1987,33 @@ fn place_child_ports(
                 .find(|component| component.id == part)?
                 .pos;
             let outward = pin_outward(anchor, rect, position)?;
+            let start = straight_run_end(&child.document.wires, anchor, outward);
             (1..=8).find_map(|pitches| {
-                let terminal = offset_by(anchor, outward, pitch.checked_mul(pitches)?)?;
+                let terminal = offset_by(start, outward, pitch.checked_mul(pitches)?)?;
                 let flag_end = offset_by(terminal, outward, PORT_FLAG_LENGTH)?;
-                let footprint = [anchor, flag_end];
+                let footprint = [start, flag_end];
                 let clear = !obstacles
                     .iter()
                     .any(|(_, rect)| segment_intersects_rect((terminal, flag_end), *rect))
                     && child.document.wires.iter().all(|wire| {
-                        wire.points.windows(2).all(|pair| {
-                            meets_only_at((anchor, flag_end), (pair[0], pair[1]), anchor)
-                        })
+                        wire.points
+                            .windows(2)
+                            .all(|pair| meets_only_at((start, flag_end), (pair[0], pair[1]), start))
                     })
                     && child_route_is_safe(
                         &footprint,
-                        anchor,
+                        start,
                         &port.source_net,
                         plan,
                         &obstacles,
                         &anchor_component_ids,
                         &port_routes,
                     );
-                clear.then_some((terminal, outward))
+                clear.then_some((terminal, outward, vec![start, terminal]))
             })
         });
-        let (terminal, outward, route) = if let Some((terminal, outward)) = beside {
-            (terminal, outward, vec![anchor, terminal])
+        let (terminal, outward, route) = if let Some(beside) = beside {
+            beside
         } else {
             let (terminal, outward) = match port.direction {
                 PortDirection::In => {
@@ -2119,6 +2121,37 @@ fn pin_outward(pin: Point, rect: (i32, i32, i32, i32), position: Point) -> Optio
     } else {
         Some(Point::new(0, if dy > 0 { 1 } else { -1 }))
     }
+}
+
+/// Where the wires starting at `from` run on straight along the unit step
+/// `direction`: `from` itself when none leads that way.
+fn straight_run_end(wires: &[super::wire::Wire], from: Point, direction: Point) -> Point {
+    // Each step goes strictly further along `direction`, so the walk ends.
+    let ahead = |end: Point| {
+        wires
+            .iter()
+            .flat_map(|wire| wire.points.windows(2))
+            .find_map(|pair| {
+                let other = if pair[0] == end {
+                    pair[1]
+                } else if pair[1] == end {
+                    pair[0]
+                } else {
+                    return None;
+                };
+                let (dx, dy) = (
+                    i64::from(other.x) - i64::from(end.x),
+                    i64::from(other.y) - i64::from(end.y),
+                );
+                let (ux, uy) = (i64::from(direction.x), i64::from(direction.y));
+                (dx * uy == dy * ux && dx * ux + dy * uy > 0).then_some(other)
+            })
+    };
+    let mut end = from;
+    while let Some(next) = ahead(end) {
+        end = next;
+    }
+    end
 }
 
 /// `point` moved `distance` along the unit step `direction`.
