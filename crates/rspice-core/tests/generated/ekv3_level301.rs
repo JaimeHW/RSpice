@@ -287,8 +287,9 @@ fn a_spectre_ekv3_model_runs_on_the_generated_module() {
     assert!(out > 0.95, "V(out)={out}");
 }
 
-/// An instance's M is that many devices in parallel: the engine multiplicity
-/// scales each current and charge once, and the module's own M stays at 1.
+/// An instance's M is that many devices in parallel, and so is the card's
+/// where the instance gives none: the engine multiplicity scales each
+/// current and charge once, and the module's own M stays at 1.
 #[test]
 fn ekv3_m_is_that_many_devices_in_parallel() {
     let solve = |model_tail: &str, devices: &str| {
@@ -323,10 +324,17 @@ fn ekv3_m_is_that_many_devices_in_parallel() {
         "",
         &format!("{device}\nM2 d g 0 0 NMOS150 W=150e-9 L=150e-9 NF=1"),
     );
-    let (drain, gate) = solve("", &format!("{device} M=2"));
-    assert_abs_or_rel_close("M=2 I(VD)", drain, drain_pair, 1.0e-9, 0.0);
-    assert!(
-        (gate - gate_pair).norm() <= 1.0e-9 * gate_pair.norm(),
-        "M=2 AC I(VG): {gate} against {gate_pair}"
-    );
+    for (model_tail, devices) in [
+        ("", format!("{device} M=2")),
+        ("+ M=2", device.to_string()),
+        ("+ M=3", format!("{device} M=2")),
+    ] {
+        let (drain, gate) = solve(model_tail, &devices);
+        let label = format!("card '{model_tail}', instance '{devices}'");
+        assert_abs_or_rel_close(&format!("{label} I(VD)"), drain, drain_pair, 1.0e-9, 0.0);
+        assert!(
+            (gate - gate_pair).norm() <= 1.0e-9 * gate_pair.norm(),
+            "{label} AC I(VG): {gate} against {gate_pair}"
+        );
+    }
 }

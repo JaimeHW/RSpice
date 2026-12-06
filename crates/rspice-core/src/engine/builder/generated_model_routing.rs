@@ -1659,10 +1659,11 @@ fn generated_model_card_assignment(
     if generated_model_card_param_is_exact_zero_inert(target, name, &value) {
         return Ok(None);
     }
-    // The registry refuses a multiplicity from the model card, as it does
-    // for every module that declares no `m` of its own.
-    if is_card_multiplicity(name) && target.model_name.eq_ignore_ascii_case("ekv_va") {
-        return Ok(Some(BuiltinParameterAssignment::model_card(
+    // The card's M is the multiplicity of every instance that gives none of
+    // its own. It goes first as an instance value, so that an instance M,
+    // which follows, overrides it.
+    if is_card_multiplicity(name) && module_m_counts_devices(target) {
+        return Ok(Some(BuiltinParameterAssignment::instance(
             GENERATED_ENGINE_MULTIPLICITY,
             value,
         )));
@@ -1703,6 +1704,17 @@ const GENERATED_ENGINE_MULTIPLICITY: &str = "$mfactor";
 /// Whether a card key is its multiplicity, M.
 fn is_card_multiplicity(name: &str) -> bool {
     name.eq_ignore_ascii_case("M")
+}
+
+/// Whether `target`'s own M counts devices in parallel, so that a model
+/// card's M is the default multiplicity of its instances rather than a model
+/// parameter. Xyce takes an EKV 2.6 card's M (`xyceAlsoModel`) as the value
+/// of every instance that gives none; RSpice does so in every dialect, as the
+/// engine multiplicity, and for EKV3, whose M means the same, too. Angelov
+/// GaN's `m` is a model parameter of another meaning, which its card sets as
+/// usual.
+fn module_m_counts_devices(target: GeneratedTarget) -> bool {
+    match_normalized(target.model_name, &["EKV_VA", "EKV3_RF"])
 }
 
 fn generated_model_card_param_is_exact_zero_inert(

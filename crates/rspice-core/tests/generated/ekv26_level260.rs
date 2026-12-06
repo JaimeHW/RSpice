@@ -926,20 +926,41 @@ fn ekv26_m_is_that_many_devices_in_parallel_in_every_dialect() {
     }
 }
 
-/// The registry takes a multiplicity from the instance alone, so a model
-/// card's M is refused, as it is on every generated module.
+/// A card's M is the multiplicity of every instance that gives none of its
+/// own, as Xyce takes an EKV 2.6 card's M (`xyceAlsoModel`) for the instance
+/// value; an instance's M overrides it. Both are that many devices in
+/// parallel, in every dialect.
 #[test]
-fn ekv26_model_card_m_is_refused_as_every_generated_multiplicity_is() {
-    let deck = "* EKV26 model-card multiplicity\n\
-         .model nek NMOS(LEVEL=260 VTO=0.5 KP=100u M=2)\n\
-         VG g 0 1\n\
-         VD d 0 1\n\
-         M1 d g 0 0 nek L=1u W=10u\n\
-         .end\n";
-    let netlist = Netlist::parse(deck).expect("EKV26 model-card M deck parses");
-    let error = Engine::new(SimulationConfig::default())
-        .run_dc_op(&netlist)
-        .expect_err("a model card's M is not a multiplicity")
-        .to_string();
-    assert!(error.contains("model-card scope"), "{error}");
+fn ekv26_model_card_m_is_the_multiplicity_of_instances_that_give_none() {
+    use rspice_core::engine::SpiceDialect;
+    let drain = |dialect: SpiceDialect, card_m: &str, instance_m: &str| {
+        let deck = format!(
+            "* EKV26 model-card multiplicity\n\
+             .options gmin=0\n\
+             .model nek NMOS(LEVEL=260 VTO=0.5 KP=100u GAMMA=0.6 PHI=0.7{card_m})\n\
+             VG g 0 1\n\
+             VD d 0 1\n\
+             M1 d g 0 0 nek L=1u W=10u{instance_m}\n\
+             .end\n"
+        );
+        let netlist = Netlist::parse(&deck).expect("EKV26 model-card M deck parses");
+        let op = Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
+            .run_dc_op(&netlist)
+            .unwrap_or_else(|error| {
+                panic!("{dialect:?} card{card_m} instance{instance_m}: {error}")
+            });
+        branch_current(&op, "vd")
+    };
+    for dialect in [SpiceDialect::BestAvailable, SpiceDialect::Xyce] {
+        let one = drain(dialect, "", "");
+        for (card_m, instance_m, m) in [(" M=2", "", 2.0), (" M=3", " M=2", 2.0)] {
+            assert_abs_or_rel_close(
+                &format!("{dialect:?} card{card_m} instance{instance_m} I(VD)"),
+                drain(dialect, card_m, instance_m),
+                m * one,
+                1.0e-12,
+                0.0,
+            );
+        }
+    }
 }
