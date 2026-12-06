@@ -5107,11 +5107,9 @@ r1 a 0 rmod
     ))]
     fn assert_generated_vbic13_noise_initializes(deck: &str, expected_mechanisms: usize) {
         let netlist = Netlist::parse(deck).expect("VBIC13 oracle deck parses");
-        // `Q ... LEVEL=11/12` is Xyce's VBIC 1.3 numbering, and RSpice reads it
-        // as such only in that dialect: every other dialect keeps the level on
-        // the native VBIC evaluator, which is the pinned ngspice port. These
-        // are Xyce VANOISE decks and the subject is the generated VBIC's own
-        // noise state, so they are built where the level resolves to it.
+        // `Q ... LEVEL=11/12` is Xyce's VBIC 1.3 numbering, which every
+        // dialect runs on the generated VBIC when the build has it. These are
+        // Xyce VANOISE decks, so they are built in the Xyce dialect.
         let engine = xyce_engine().resolved_for_netlist(&netlist);
         let mut circuit = engine
             .build_circuit(&netlist)
@@ -7736,6 +7734,9 @@ M1 D G S B N W=10u L=1u AS=0 AD=0 PS=0 PD=0
         }
     }
 
+    /// The native VBIC's per-copy flicker range. A build with the generated
+    /// VBIC 1.3 runs LEVEL=11 on it instead.
+    #[cfg(not(feature = "veriloga-model-vbic13"))]
     #[test]
     fn vbic13_flicker_preserves_current_when_per_copy_division_underflows() {
         for m in [1e200, 1e240] {
@@ -7760,7 +7761,17 @@ M1 D G S B N W=10u L=1u AS=0 AD=0 PS=0 PD=0
 
     #[test]
     fn vbic_flicker_retains_multiplicity_range_at_frequency() {
-        for level in [4, 11, 12] {
+        // A build with the generated VBIC 1.3 runs LEVEL=11 and 12 on it; the
+        // native range checked here stays with the levels the native runs.
+        let native_levels = [
+            (4, true),
+            (11, !cfg!(feature = "veriloga-model-vbic13")),
+            (12, !cfg!(feature = "veriloga-model-vbic13-4t")),
+        ];
+        for level in native_levels
+            .into_iter()
+            .filter_map(|(level, native)| native.then_some(level))
+        {
             for (m, kfn, afn) in [
                 (1e-20, 1e160, 20.0),
                 (1e20, 1e160, 20.0),
@@ -7977,7 +7988,14 @@ Q1 C B E 0 N1 M=3
     /// LEVEL=4/9 source there from the RE nodes (ei, e) in commit 5c4e9ab1d.
     #[test]
     fn vbic_rbp_thermal_noise_sits_across_rbp_at_every_level() {
-        for level in [4, 9, 13, 12] {
+        // A build with the generated VBIC 1.3 runs LEVEL=12 on it, which has
+        // no native BJT to inspect.
+        let levels: &[i32] = if cfg!(feature = "veriloga-model-vbic13-4t") {
+            &[4, 9, 13]
+        } else {
+            &[4, 9, 13, 12]
+        };
+        for &level in levels {
             let deck = format!(
                 "VBIC RBP noise placement\n\
                  Vcc vcc 0 5\n\

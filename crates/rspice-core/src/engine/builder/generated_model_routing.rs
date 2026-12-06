@@ -570,19 +570,22 @@ fn generated_diode_target(
     })
 }
 
-/// Resolve explicit generated BJT types and dialect-owned Q-level devices.
+/// Resolve explicit generated BJT types and Q-level devices.
 ///
 /// Xyce 7.10 registers its ADMS VBIC 1.3 devices directly as Q LEVEL=11
 /// (three electrical terminals, `N_DEV_ADMSvbic13.C:9194`, generated from
 /// `vbic_1p3.va`) and Q LEVEL=12 (four electrical terminals,
 /// `N_DEV_ADMSvbic13_4t.C:10175`). Both expose optional internal nodes in
 /// order: dt, cx, ci, bx, bi, ei. The LEVEL=11 thermal variant already
-/// declares dt as its fourth terminal. A build with the generated module runs
-/// the card on it; a build without it runs the card on RSpice's native VBIC,
-/// which reads every `vbic_1p3.va` parameter at those two levels (its
-/// LEVEL=11 optional fourth terminal is thermal, as Xyce's). ngspice and
-/// BestAvailable selectors stay on the native BJT; explicit module types
-/// route to their module in every dialect.
+/// declares dt as its fourth terminal. Neither LTspice 26.1.1 nor QSPICE
+/// gives these two levels a model of its own (LTspice refuses them; QSPICE
+/// runs every level it does not know as Gummel-Poon), and ngspice's VBIC is
+/// LEVEL=4/9, so they mean Xyce's VBIC 1.3 in every dialect. A build with the
+/// generated module runs the card on it; a build without it runs the card on
+/// RSpice's native VBIC, which reads every `vbic_1p3.va` parameter at those
+/// two levels (its LEVEL=11 optional fourth terminal is thermal, as Xyce's).
+/// Mextram's LEVEL=504/505 are Xyce's registrations alone. Explicit module
+/// types route to their module in every dialect.
 fn generated_bjt_target(
     model_name: &str,
     model_def: Option<&ModelDef>,
@@ -644,12 +647,12 @@ fn generated_bjt_target(
     let Some(model) = model_def else {
         return Ok(None);
     };
-    if spice_dialect != crate::config::SpiceDialect::Xyce
-        || is_lpnp_bjt_model_type(&model.model_type)
+    if is_lpnp_bjt_model_type(&model.model_type)
         || resolve_bjt_type_from_model(&model.model_type).is_none()
     {
         return Ok(None);
     }
+    let xyce = spice_dialect == crate::config::SpiceDialect::Xyce;
 
     Ok(match checked_model_level("BJT", model_name, model)? {
         Some(11) if instance_terminal_count >= 4 => cfg!(feature = "veriloga-model-vbic13-3t-et")
@@ -664,8 +667,8 @@ fn generated_bjt_target(
         }),
         // Xyce registers Mextram 504.12.1 as Q LEVEL=504 (bjt504va) and its
         // self-heating variant as LEVEL=505 (bjt504tva); neither is Mextram 505.
-        Some(504) => Some(GeneratedTarget::new("bjt504va")),
-        Some(505) => Some(GeneratedTarget::new("bjt504tva")),
+        Some(504) if xyce => Some(GeneratedTarget::new("bjt504va")),
+        Some(505) if xyce => Some(GeneratedTarget::new("bjt504tva")),
         _ => None,
     })
 }
@@ -2777,63 +2780,66 @@ mod tests {
         );
     }
 
-    /// A Xyce VBIC level selects its exact generated variant when the build
-    /// has it, and the native VBIC 1.3 otherwise, whatever else is built.
+    const EVERY_DIALECT: [crate::config::SpiceDialect; 3] = [
+        crate::config::SpiceDialect::BestAvailable,
+        crate::config::SpiceDialect::Ngspice,
+        crate::config::SpiceDialect::Xyce,
+    ];
+
+    /// Xyce's VBIC levels select their exact generated variant in every
+    /// dialect when the build has it, and the native VBIC 1.3 otherwise,
+    /// whatever else is built.
     #[test]
-    fn xyce_q_levels_select_the_exact_registered_vbic_variant() {
-        for (level, terminals, expected, built) in [
-            (11, 3, "vbic13", cfg!(feature = "veriloga-model-vbic13")),
-            (
-                11,
-                4,
-                "vbic13_3t_et",
-                cfg!(feature = "veriloga-model-vbic13-3t-et"),
-            ),
-            (
-                12,
-                4,
-                "vbic13_4t",
-                cfg!(feature = "veriloga-model-vbic13-4t"),
-            ),
-        ] {
-            let netlist = Netlist::parse(&format!(
-                "Xyce VBIC level routing\nQ1 c b e model\n.MODEL model NPN LEVEL={level}\n.END\n"
-            ))
-            .expect("VBIC level fixture parses");
-            let model = find_model_def(&netlist, "model").expect("fixture model exists");
-            let target = generated_bjt_target(
-                "model",
-                Some(model),
-                terminals,
-                crate::config::SpiceDialect::Xyce,
-            )
-            .expect("Xyce level resolves");
-            assert_eq!(
-                target.map(|target| target.model_name),
-                built.then_some(expected),
-                "LEVEL={level} with {terminals} terminals"
-            );
+    fn vbic_q_levels_select_the_exact_registered_variant_in_every_dialect() {
+        for dialect in EVERY_DIALECT {
+            for (level, terminals, expected, built) in [
+                (11, 3, "vbic13", cfg!(feature = "veriloga-model-vbic13")),
+                (
+                    11,
+                    4,
+                    "vbic13_3t_et",
+                    cfg!(feature = "veriloga-model-vbic13-3t-et"),
+                ),
+                (
+                    12,
+                    4,
+                    "vbic13_4t",
+                    cfg!(feature = "veriloga-model-vbic13-4t"),
+                ),
+            ] {
+                let netlist = Netlist::parse(&format!(
+                    "VBIC level routing\nQ1 c b e model\n.MODEL model NPN LEVEL={level}\n.END\n"
+                ))
+                .expect("VBIC level fixture parses");
+                let model = find_model_def(&netlist, "model").expect("fixture model exists");
+                let target = generated_bjt_target("model", Some(model), terminals, dialect)
+                    .expect("VBIC level resolves");
+                assert_eq!(
+                    target.map(|target| target.model_name),
+                    built.then_some(expected),
+                    "LEVEL={level} with {terminals} terminals under {dialect:?}"
+                );
+            }
         }
     }
 
+    /// LEVEL=13 and the lateral-PNP type keep the native BJT in every dialect.
     #[test]
-    fn non_xyce_and_unregistered_q_levels_do_not_select_generated_vbic() {
-        for (level, dialect) in [
-            (11, crate::config::SpiceDialect::BestAvailable),
-            (11, crate::config::SpiceDialect::Ngspice),
-            (13, crate::config::SpiceDialect::Xyce),
-        ] {
-            let netlist = Netlist::parse(&format!(
-                "non-Xyce VBIC level routing\nQ1 c b e model\n.MODEL model NPN LEVEL={level}\n.END\n"
-            ))
-            .expect("VBIC level fixture parses");
-            let model = find_model_def(&netlist, "model").expect("fixture model exists");
-            assert!(
-                generated_bjt_target("model", Some(model), 3, dialect)
-                    .expect("level classification succeeds")
-                    .is_none(),
-                "LEVEL={level} under {dialect:?} must not select a generated VBIC implementation"
-            );
+    fn other_q_levels_and_lateral_pnp_cards_do_not_select_generated_vbic() {
+        for dialect in EVERY_DIALECT {
+            for card in ["NPN LEVEL=13", "LPNP LEVEL=11", "LPNP LEVEL=12"] {
+                let netlist = Netlist::parse(&format!(
+                    "VBIC level routing\nQ1 c b e model\n.MODEL model {card}\n.END\n"
+                ))
+                .expect("VBIC level fixture parses");
+                let model = find_model_def(&netlist, "model").expect("fixture model exists");
+                assert!(
+                    generated_bjt_target("model", Some(model), 3, dialect)
+                        .expect("level classification succeeds")
+                        .is_none(),
+                    "{card} under {dialect:?} must not select a generated VBIC implementation"
+                );
+            }
         }
     }
 }

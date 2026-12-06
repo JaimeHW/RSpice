@@ -3832,6 +3832,9 @@ mod correction_constraint_tests {
         );
     }
 
+    /// The native VBIC's startup and corrector paths. A build with the
+    /// generated VBIC 1.3 runs this four-node LEVEL=11 card on it instead.
+    #[cfg(not(feature = "veriloga-model-vbic13-3t-et"))]
     #[test]
     fn steep_vbic_thermal_slope_converges_through_startup_and_corrector_paths() {
         use crate::engine::convergence::fallback::CorrectorSeedMode;

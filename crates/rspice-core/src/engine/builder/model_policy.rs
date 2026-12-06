@@ -483,22 +483,18 @@ pub(super) fn missing_advanced_mos_builtin_error(
     ))
 }
 
-/// The generated module, and the feature that compiles it in, of a Xyce `Q`
-/// card that selects VBIC 1.3 by LEVEL: 11 (`vbic13`, or `vbic13_3t_et` with a
-/// thermal terminal) and 12 (`vbic13_4t`). The generated route runs the card
-/// where the module is compiled in. Every build has a native VBIC, so where
-/// the module is not compiled in that runs the card instead, and the result
-/// says so ([`record_native_substitution`]).
+/// The generated module, and the feature that compiles it in, of a `Q` card
+/// that selects VBIC 1.3 by LEVEL, in any dialect: 11 (`vbic13`, or
+/// `vbic13_3t_et` with a thermal terminal) and 12 (`vbic13_4t`). The
+/// generated route runs the card where the module is compiled in. Every build
+/// has a native VBIC, so where the module is not compiled in that runs the
+/// card instead, and the result says so ([`record_native_substitution`]).
 pub(super) fn native_port_of_generated_bjt(
-    spice_dialect: SpiceDialect,
     model_type: &str,
     level: Option<f64>,
     terminals: usize,
 ) -> Option<(&'static str, &'static str)> {
-    if spice_dialect != SpiceDialect::Xyce
-        || is_lpnp_bjt_model_type(model_type)
-        || resolve_bjt_type_from_model(model_type).is_none()
-    {
+    if is_lpnp_bjt_model_type(model_type) || resolve_bjt_type_from_model(model_type).is_none() {
         return None;
     }
     let level = level?;

@@ -149,21 +149,25 @@ fn a_generated_compact_model_is_named_by_its_module() {
     );
 }
 
-/// A Xyce `Q` card selects VBIC 1.3 by LEVEL=11 and 12; without the generated
-/// module the native VBIC runs it and says so. Read as ngspice, the same card
-/// asks for no generated module, so nothing was substituted.
+/// A `Q` card selects VBIC 1.3 by LEVEL=11 and 12 in every dialect; without
+/// the generated module the native VBIC runs it and says so.
 #[cfg(not(feature = "veriloga-model-vbic13"))]
 #[test]
 fn vbic_by_xyce_level_without_its_generated_module_runs_the_native_port_and_says_so() {
     let deck = "* VBIC\nvc c 0 5\nvb b 0 0.7\nrc c cc 1k\nq1 cc b 0 qm\n\
                 .model qm NPN LEVEL=11\n.op\n.end\n";
-    let ran = ran_as(SpiceDialect::Xyce, deck);
-    let [substitution] = ran.substitutions.as_slice() else {
-        panic!("one substitution: {ran}")
-    };
-    assert!(substitution.instance.eq_ignore_ascii_case("q1"), "{ran}");
-    assert_eq!(substitution.requested, "vbic13");
-    assert_eq!(substitution.feature, "veriloga-model-vbic13");
-    assert_eq!(substitution.ran, "VBIC");
-    assert!(ran_as(SpiceDialect::Ngspice, deck).substitutions.is_empty());
+    for dialect in [
+        SpiceDialect::Xyce,
+        SpiceDialect::BestAvailable,
+        SpiceDialect::Ngspice,
+    ] {
+        let ran = ran_as(dialect, deck);
+        let [substitution] = ran.substitutions.as_slice() else {
+            panic!("{dialect:?}: one substitution: {ran}")
+        };
+        assert!(substitution.instance.eq_ignore_ascii_case("q1"), "{ran}");
+        assert_eq!(substitution.requested, "vbic13", "{dialect:?}");
+        assert_eq!(substitution.feature, "veriloga-model-vbic13", "{dialect:?}");
+        assert_eq!(substitution.ran, "VBIC", "{dialect:?}");
+    }
 }

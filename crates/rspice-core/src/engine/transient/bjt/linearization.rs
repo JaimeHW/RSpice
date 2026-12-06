@@ -639,7 +639,19 @@ mod tests {
 
     #[test]
     fn promoted_vbic_thermal_decay_matches_backward_euler_across_scales() {
-        for level in [4, 9, 11, 12, 13] {
+        // A build with the generated VBIC 1.3 runs these LEVEL=11 and 12
+        // cards on it; the promoted native runtime stays with the others.
+        let native_levels = [
+            (4, true),
+            (9, true),
+            (11, !cfg!(feature = "veriloga-model-vbic13-3t-et")),
+            (12, !cfg!(feature = "veriloga-model-vbic13-4t")),
+            (13, true),
+        ];
+        for level in native_levels
+            .into_iter()
+            .filter_map(|(level, native)| native.then_some(level))
+        {
             let substrate = if level == 11 { "" } else { " 0" };
             for m in [1.0, 1e-20, 1e-200, 1e200] {
                 for rise in [30.0, 1e-14] {

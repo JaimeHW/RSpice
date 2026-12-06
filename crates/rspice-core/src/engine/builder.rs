@@ -8764,7 +8764,6 @@ impl Engine {
                                 || !device_model.integer_vector_params.is_empty(),
                         )?;
                         if let Some(generated) = native_port_of_generated_bjt(
-                            self.config.spice_dialect,
                             &device_model.model_type,
                             params_map.get("LEVEL").copied(),
                             element.nodes.len(),
