@@ -22,11 +22,10 @@ use crate::workbench::project::commands::ProjectRequest;
 /// What attaching does, beside the buttons once nothing is left to choose.
 const TECHNOLOGY_CONSEQUENCE: &str = "Attaching a technology changes how this project simulates. A recovery checkpoint is saved first.";
 /// The rows of the attach form, which set its label column.
-const TECHNOLOGY_ATTACH_LABELS: [&str; 9] = [
+const TECHNOLOGY_ATTACH_LABELS: [&str; 8] = [
     "Model library",
     "PDK",
     "Devices",
-    "Layers",
     "Corners",
     "Model files",
     "Publisher",
@@ -574,15 +573,6 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
                 rows.value(
                     "Devices",
                     &format!("{models} device model{}", plural_suffix(models)),
-                );
-                rows.value(
-                    "Layers",
-                    &selected_package
-                        .map(|package| {
-                            let layers = package.manifest().layers.len();
-                            format!("{layers} layer{}", plural_suffix(layers))
-                        })
-                        .unwrap_or_else(|| "Choose a PDK".to_owned()),
                 );
                 let corners = candidate.corner_count;
                 rows.value(
