@@ -167,7 +167,7 @@ pub(super) fn form_layout(
             }
         })
         .collect();
-    DrawingSheetTitleLayout::from_cells(width_um, height_um, 0, cells)
+    DrawingSheetTitleLayout::from_cells(width_um, height_um, cells)
 }
 
 /// A one-row cell whose caption is lettered before its value, one caption

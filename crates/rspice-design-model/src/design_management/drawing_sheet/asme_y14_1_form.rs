@@ -431,7 +431,7 @@ impl DrawingSheetTitleBlockTemplate {
     pub fn revision_advisory(self, revision: &str) -> Option<&'static str> {
         match self {
             Self::AsmeY141 => drawing_sheet_asme_revision_advisory(revision),
-            Self::Standard | Self::Compact | Self::OrganizationManaged | Self::None => {
+            Self::Standard | Self::Compact | Self::None => {
                 drawing_sheet_revision_advisory(revision)
             }
         }

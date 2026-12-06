@@ -1,5 +1,5 @@
 //! A title block is a set of cells every renderer draws: ISO 7200's form as
-//! designed, and an organization's block as it always flowed.
+//! designed.
 
 use super::*;
 
@@ -38,69 +38,6 @@ fn showing(
             }
         })
         .unwrap()
-}
-
-fn on(template: DrawingSheetTitleBlockTemplate) -> SchematicSheetFormat {
-    SchematicSheetFormat::default()
-        .try_update(|draft| draft.title_block.template = template)
-        .unwrap()
-}
-
-/// A sheet on an organization's flowed block 130 × 32 mm in three rows: a
-/// block small enough to crowd, as the retired compact block was.
-fn small_flowed_block() -> SchematicSheetFormat {
-    let snapshot = DrawingSheetManagedTemplateSnapshot::try_new(
-        "example.small-title-block",
-        "1",
-        130_000,
-        32_000,
-        3,
-        DrawingSheetTitleFieldId::ALL.to_vec(),
-        Vec::new(),
-    )
-    .unwrap();
-    SchematicSheetFormat::default()
-        .try_update(|draft| {
-            draft.title_block.template = DrawingSheetTitleBlockTemplate::OrganizationManaged;
-            draft.title_block.managed_template = Some(snapshot);
-        })
-        .unwrap()
-}
-
-/// `format` with Project shown as well as whatever it already shows.
-fn with_project(format: &SchematicSheetFormat) -> SchematicSheetFormat {
-    format
-        .try_update(|draft| {
-            draft
-                .title_block
-                .fields
-                .get_mut(&Field::Project)
-                .unwrap()
-                .visible = true;
-        })
-        .unwrap()
-}
-
-/// A flowed grid's rows, top to bottom, each its fields left to right; a
-/// blank strip is an empty row.
-fn rows_of(layout: &DrawingSheetTitleLayout) -> Vec<Vec<DrawingSheetTitleFieldId>> {
-    let mut tops = layout
-        .cells
-        .iter()
-        .map(|cell| cell.y_um)
-        .collect::<Vec<_>>();
-    tops.sort_unstable();
-    tops.dedup();
-    tops.iter()
-        .map(|top| {
-            layout
-                .cells
-                .iter()
-                .filter(|cell| cell.y_um == *top)
-                .filter_map(DrawingSheetTitleCell::field)
-                .collect()
-        })
-        .collect()
 }
 
 /// Every cell of the ISO form as `(field, x, y, width, height)` in mm/1000.
@@ -511,27 +448,12 @@ fn the_iso_forms_mandatory_fields_stay_on_it() {
         assert!(field.visible_by_default());
         assert!(!format.title_field_shown(field));
     }
-    // Off the form the mandatory fields are the sheet's to hide again.
-    let flowed = format
-        .try_update(|draft| {
-            draft.title_block.template = DrawingSheetTitleBlockTemplate::OrganizationManaged;
-        })
-        .unwrap();
-    assert!(!flowed.title_field_shown(Field::Organization));
-    assert!(
-        !DrawingSheetTitleBlockTemplate::OrganizationManaged.requires_field(Field::Organization)
-    );
     // Project and Paper size are not on the form, whatever a sheet shows.
     let every = showing(&iso_a4(), &DrawingSheetTitleFieldId::ALL);
     for field in [Field::Project, Field::PaperSize] {
         assert!(!every.title_field_shown(field));
         assert!(!every.title_block_field_order().contains(&field));
         assert!(layout_of(&every).value(field).is_none());
-        assert!(
-            with_project(&flowed)
-                .title_block_field_order()
-                .contains(&field)
-        );
     }
 }
 
@@ -580,44 +502,39 @@ fn every_lettered_line_stays_inside_its_cell() {
             .collect::<Vec<_>>();
         (layout.lettering(&resolved), layout)
     };
-    for format in [
-        iso_with_optional(&ISO_OPTIONAL),
-        on(DrawingSheetTitleBlockTemplate::OrganizationManaged),
-    ] {
-        let (lines, layout) = filled(&format);
-        assert!(!lines.is_empty());
-        for (index, line) in lines.iter().enumerate() {
-            let cell = &layout.cells[line.cell];
-            let em_um = drawing_sheet_mono_em_um(line.lettering_um);
-            let (top_um, foot_um) = (
-                line.seat_um - em_um * 7 / 20,
-                line.seat_um + em_um * 12 / 20,
-            );
+    let format = iso_with_optional(&ISO_OPTIONAL);
+    let (lines, layout) = filled(&format);
+    assert!(!lines.is_empty());
+    for (index, line) in lines.iter().enumerate() {
+        let cell = &layout.cells[line.cell];
+        let em_um = drawing_sheet_mono_em_um(line.lettering_um);
+        let (top_um, foot_um) = (
+            line.seat_um - em_um * 7 / 20,
+            line.seat_um + em_um * 12 / 20,
+        );
+        assert!(
+            cell.y_um < top_um && foot_um <= cell.y_um + cell.height_um,
+            "{:?} {:?} leaves its cell",
+            format.title_block.template,
+            line.text
+        );
+        assert!(line.x_um >= cell.x_um + DRAWING_SHEET_TITLE_CELL_PADDING_UM);
+        // A line set against the right of its run stays inside the cell
+        // too.
+        assert!(
+            line.x_um + line.width_um
+                <= cell.x_um + cell.width_um - DRAWING_SHEET_TITLE_CELL_PADDING_UM,
+            "{:?} runs past its cell",
+            line.text
+        );
+        if let Some(next) = lines.get(index + 1).filter(|next| next.cell == line.cell) {
+            let next_top_um = next.seat_um - drawing_sheet_mono_em_um(next.lettering_um) * 7 / 20;
             assert!(
-                cell.y_um < top_um && foot_um <= cell.y_um + cell.height_um,
-                "{:?} {:?} leaves its cell",
-                format.title_block.template,
-                line.text
+                foot_um + next.lettering_um / 10 <= next_top_um,
+                "{:?} crowds {:?}",
+                line.text,
+                next.text
             );
-            assert!(line.x_um >= cell.x_um + DRAWING_SHEET_TITLE_CELL_PADDING_UM);
-            // A line set against the right of its run stays inside the cell
-            // too.
-            assert!(
-                line.x_um + line.width_um
-                    <= cell.x_um + cell.width_um - DRAWING_SHEET_TITLE_CELL_PADDING_UM,
-                "{:?} runs past its cell",
-                line.text
-            );
-            if let Some(next) = lines.get(index + 1).filter(|next| next.cell == line.cell) {
-                let next_top_um =
-                    next.seat_um - drawing_sheet_mono_em_um(next.lettering_um) * 7 / 20;
-                assert!(
-                    foot_um + next.lettering_um / 10 <= next_top_um,
-                    "{:?} crowds {:?}",
-                    line.text,
-                    next.text
-                );
-            }
         }
     }
 }
@@ -656,272 +573,6 @@ fn a_new_sheet_letters_typical_values_whole() {
             "{value:?}: {lettered:?}"
         );
     }
-}
-
-#[test]
-fn a_small_flowed_block_letters_its_fixed_form_values_whole() {
-    let compact = small_flowed_block();
-    let mut fixed = vec![
-        (Field::Page, "12 of 12"),
-        (Field::Revision, "C"),
-        (Field::Date, "2026-10-18"),
-        (Field::DocumentType, DRAWING_SHEET_DEFAULT_DOCUMENT_TYPE),
-    ];
-    fixed.extend(
-        DrawingSheetReleaseStatus::ALL
-            .into_iter()
-            .map(|status| (Field::DocumentStatus, status.label())),
-    );
-    for format in [compact.clone(), with_project(&compact)] {
-        let layout = layout_of(&format);
-        assert_eq!(layout.width_um, 130_000);
-        for (field, value) in &fixed {
-            let line = layout.value(*field).expect("a new sheet shows the field");
-            assert!(!line.elides(value), "{field:?} cuts {value:?}");
-            assert_eq!(
-                layout.cell(*field).unwrap().letter_caption(),
-                field.grid_caption()
-            );
-        }
-    }
-}
-
-/// A sheet that shows every field on a small flowed block — every field but
-/// the language code and the ASME form's fields — has more to letter than
-/// the block holds. The free text gives way, then the document status; a
-/// page number, revision, paper size, date or classification is still
-/// lettered whole, and every caption is.
-#[test]
-fn an_overfull_block_cuts_free_text_and_keeps_fixed_forms_whole() {
-    let compact = small_flowed_block();
-    let saved = DrawingSheetTitleFieldId::ALL
-        .into_iter()
-        .filter(|field| {
-            !matches!(
-                field,
-                Field::Language
-                    | Field::CageCode
-                    | Field::Engineer
-                    | Field::DrawnDate
-                    | Field::CheckedDate
-                    | Field::EngineerDate
-                    | Field::ApprovedDate
-                    | Field::ContractNumber
-            )
-        })
-        .collect::<Vec<_>>();
-    let every = showing(&compact, &saved);
-    let layout = layout_of(&every);
-    assert_eq!(
-        layout
-            .cells
-            .iter()
-            .filter_map(DrawingSheetTitleCell::field)
-            .count(),
-        saved.len()
-    );
-    let fixed = [
-        (Field::Page, "12 of 12"),
-        (Field::Revision, "C"),
-        (Field::PaperSize, "ANSI B"),
-        (Field::Date, "2026-10-18"),
-        (Field::Classification, "Confidential"),
-    ];
-    for (field, value) in fixed {
-        let cell = layout.cell(field).expect("every field is shown");
-        assert!(
-            !cell.value(field).unwrap().elides(value),
-            "{field:?} cuts {value:?}"
-        );
-        assert!(cell.width_um >= field.title_cell_need_um(), "{field:?}");
-    }
-    for cell in &layout.cells {
-        let field = cell.field().unwrap();
-        assert_eq!(cell.letter_caption(), field.grid_caption());
-    }
-    // The block is over-full, so something gives way, and it is free text or
-    // the status.
-    let cut = TYPICAL_VALUES
-        .iter()
-        .filter(|(field, value)| layout.value(*field).is_some_and(|line| line.elides(value)))
-        .map(|(field, _)| *field)
-        .collect::<Vec<_>>();
-    assert!(!cut.is_empty());
-    assert!(
-        cut.iter()
-            .all(|field| !fixed.iter().any(|(fixed, _)| fixed == field))
-    );
-}
-
-#[test]
-fn every_flowed_row_spans_the_field_grid_exactly() {
-    let every = DrawingSheetTitleFieldId::ALL;
-    let template = DrawingSheetTitleBlockTemplate::OrganizationManaged;
-    for placed in [small_flowed_block(), on(template)] {
-        for format in [
-            placed.clone(),
-            showing(&placed, &[]),
-            showing(&placed, &every),
-        ] {
-            let layout = layout_of(&format);
-            let resolved = resolve_drawing_sheet_title_fields(&format, &BTreeMap::new())
-                .into_iter()
-                .map(|field| field.id)
-                .collect::<Vec<_>>();
-            assert_eq!(
-                layout
-                    .cells
-                    .iter()
-                    .filter_map(DrawingSheetTitleCell::field)
-                    .collect::<Vec<_>>(),
-                resolved,
-                "{template:?} lays out the fields it resolves, in order"
-            );
-            let rows = rows_of(&layout);
-            let rows_expected = format.title_block_rows(template).unwrap();
-            assert_eq!(rows.len(), rows_expected, "{template:?}");
-            let filled = rows.iter().take_while(|row| !row.is_empty()).count();
-            assert_eq!(filled, rows_expected.min(resolved.len()), "{template:?}");
-            assert!(rows[filled..].iter().all(Vec::is_empty));
-            let mut tops = layout
-                .cells
-                .iter()
-                .map(|cell| cell.y_um)
-                .collect::<Vec<_>>();
-            tops.sort_unstable();
-            tops.dedup();
-            for top in tops {
-                let mut x_um = layout.grid_x_um;
-                for cell in layout.cells.iter().filter(|cell| cell.y_um == top) {
-                    assert_eq!(cell.x_um, x_um, "{template:?} row at {top} has a gap");
-                    assert!(cell.width_um > 0);
-                    x_um += cell.width_um;
-                }
-                assert_eq!(x_um, layout.width_um, "{template:?} row misses the edge");
-            }
-            // Every row is ruled under the one above it.
-            for top in 1..rows_expected as u64 {
-                let y_um = layout.height_um * top / rows_expected as u64;
-                assert!(layout.rules.iter().any(|rule| rule.from_y_um == y_um
-                    && rule.to_y_um == y_um
-                    && rule.from_x_um == layout.grid_x_um
-                    && rule.to_x_um == layout.width_um));
-            }
-        }
-    }
-}
-
-/// The cells' rules run straight down a flowed block. A block with room for
-/// all its fields hold is an even grid; a crowded one stays in columns, and
-/// only the column that must hold more is wider.
-#[test]
-fn flowed_columns_line_up_and_stay_even_while_everything_fits() {
-    let column_edges = |layout: &DrawingSheetTitleLayout| {
-        let mut edges = layout
-            .cells
-            .iter()
-            .filter(|cell| cell.field().is_some())
-            .map(|cell| cell.x_um)
-            .collect::<Vec<_>>();
-        edges.sort_unstable();
-        edges.dedup();
-        edges
-    };
-    let managed = on(DrawingSheetTitleBlockTemplate::OrganizationManaged);
-    for format in [managed.clone(), with_project(&managed)] {
-        let layout = layout_of(&format);
-        let columns = layout.cells.iter().filter(|cell| cell.y_um == 0).count();
-        assert_eq!(column_edges(&layout).len(), columns);
-        let even_um = layout.grid_width_um() / columns as u64;
-        for cell in &layout.cells {
-            let Some(field) = cell.field() else {
-                continue;
-            };
-            let ends_row = cell.x_um + cell.width_um == layout.width_um;
-            if !ends_row {
-                assert_eq!(cell.width_um, even_um, "{field:?}");
-            }
-            assert!(
-                cell.width_um >= field.title_cell_need_um(),
-                "{field:?} is {} um wide and needs {}",
-                cell.width_um,
-                field.title_cell_need_um()
-            );
-        }
-    }
-
-    let compact = layout_of(&small_flowed_block());
-    let columns = compact.cells.iter().filter(|cell| cell.y_um == 0).count();
-    assert_eq!(column_edges(&compact).len(), columns);
-    let document_type = compact.cell(Field::DocumentType).unwrap();
-    let cell_view = compact.cell(Field::CellView).unwrap();
-    assert!(document_type.width_um > cell_view.width_um);
-
-    // A caption is ASCII, so its byte length is its character count.
-    for field in DrawingSheetTitleFieldId::ALL {
-        assert!(field.grid_caption().is_ascii());
-        assert!(field.display_label().is_ascii());
-    }
-}
-
-/// Fields fill the rows from the top in the order the sheet lists them, and
-/// every row gets at least one.
-#[test]
-fn flowed_fields_fill_the_rows_from_the_top_in_order() {
-    let shown = [
-        Field::Project,
-        Field::CellView,
-        Field::Revision,
-        Field::DocumentType,
-        Field::DrawnBy,
-        Field::ApprovedBy,
-        Field::Date,
-        Field::DocumentStatus,
-        Field::Organization,
-        Field::DocumentId,
-    ];
-    // The small block has three rows, so twelve fields run four to a row.
-    let compact = showing(&small_flowed_block(), &shown);
-    assert_eq!(
-        rows_of(&layout_of(&compact)),
-        [
-            vec![
-                Field::Project,
-                Field::CellView,
-                Field::SheetTitle,
-                Field::DocumentType
-            ],
-            vec![
-                Field::Page,
-                Field::Revision,
-                Field::DrawnBy,
-                Field::ApprovedBy
-            ],
-            vec![
-                Field::Date,
-                Field::DocumentStatus,
-                Field::Organization,
-                Field::DocumentId
-            ],
-        ]
-    );
-    // A sheet showing fewer fields than the block has rows gives each field
-    // a row of its own, and the rows left over are blank strips.
-    let sparse = showing(
-        &on(DrawingSheetTitleBlockTemplate::OrganizationManaged),
-        &[],
-    );
-    let layout = layout_of(&sparse);
-    assert_eq!(
-        rows_of(&layout),
-        [
-            vec![Field::SheetTitle],
-            vec![Field::Page],
-            vec![],
-            vec![],
-            vec![],
-        ]
-    );
 }
 
 #[test]

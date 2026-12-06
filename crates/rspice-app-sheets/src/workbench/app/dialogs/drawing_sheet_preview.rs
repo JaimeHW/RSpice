@@ -447,8 +447,6 @@ fn paint_title_block(
     else {
         return;
     };
-    let template = geometry.effective_title_block_template;
-    let line_stroke = Stroke::new(0.55, palette.zone);
     let authored = title;
     let outline = [
         authored.left_top(),
@@ -476,55 +474,6 @@ fn paint_title_block(
         |x_um: u64| authored.left() + authored.width() * x_um as f32 / layout.width_um as f32;
     let y_at =
         |y_um: u64| authored.top() + authored.height() * y_um as f32 / layout.height_um as f32;
-    let mut field_grid = authored;
-    field_grid.min.x = x_at(layout.grid_x_um);
-    if let Some(logo) = format.title_block_logo(template) {
-        ui.painter().line_segment(
-            [
-                pos2(field_grid.left(), authored.top()),
-                pos2(field_grid.left(), authored.bottom()),
-            ],
-            line_stroke,
-        );
-        let reserved = Rect::from_min_max(
-            authored.left_top(),
-            pos2(field_grid.left(), authored.bottom()),
-        );
-        let inset = (reserved.width().min(reserved.height()) * 0.08).max(0.5);
-        let content = reserved.shrink(inset);
-        if content.width() > 0.0 && content.height() > 0.0 {
-            let basis = f32::from(crate::state::DRAWING_SHEET_MANAGED_LOGO_COORDINATE_BASIS);
-            for primitive in logo.primitives() {
-                let points = primitive
-                    .points()
-                    .iter()
-                    .map(|point| {
-                        pos2(
-                            egui::lerp(
-                                content.left()..=content.right(),
-                                f32::from(point.x()) / basis,
-                            ),
-                            egui::lerp(
-                                content.top()..=content.bottom(),
-                                f32::from(point.y()) / basis,
-                            ),
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                if primitive.filled() {
-                    ui.painter().add(Shape::convex_polygon(
-                        points,
-                        palette.block_ink,
-                        line_stroke,
-                    ));
-                } else if primitive.closed() {
-                    ui.painter().add(Shape::closed_line(points, line_stroke));
-                } else {
-                    ui.painter().add(Shape::line(points, line_stroke));
-                }
-            }
-        }
-    }
 
     // The owner's logo where the form seats it, on its plate of paper in
     // the dark, as the canvas draws it.

@@ -295,7 +295,7 @@ impl DrawingSheetTitleBlockTemplate {
             Self::Standard => "ISO 7200 makes this field mandatory on its form.",
             Self::Compact => "The compact block always carries this field.",
             Self::AsmeY141 => "ASME Y14.1's form always carries this field.",
-            Self::OrganizationManaged | Self::None => "Every title block carries this field.",
+            Self::None => "Every title block carries this field.",
         }
     }
 }

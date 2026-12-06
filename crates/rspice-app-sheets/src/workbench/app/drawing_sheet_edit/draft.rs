@@ -12,11 +12,10 @@ use std::collections::BTreeMap;
 use crate::state::{
     AuthoredDrawingSheetSize, CustomDrawingSheetSnapshot, DrawingSheetBorderTemplate,
     DrawingSheetDisplayUnit, DrawingSheetFrameConvention, DrawingSheetInheritance,
-    DrawingSheetManagedTemplateSnapshot, DrawingSheetMargins, DrawingSheetMarks,
-    DrawingSheetStandard, DrawingSheetStandardSeries, DrawingSheetTitleBlock,
-    DrawingSheetTitleBlockTemplate, DrawingSheetTitleFieldId, DrawingSheetTitleFieldState,
-    DrawingSheetZoneMode, DrawingSheetZones, SchematicPageOrientation, SchematicSheetFormat,
-    SchematicSheetFormatDraft,
+    DrawingSheetMargins, DrawingSheetMarks, DrawingSheetStandard, DrawingSheetStandardSeries,
+    DrawingSheetTitleBlock, DrawingSheetTitleBlockTemplate, DrawingSheetTitleFieldId,
+    DrawingSheetTitleFieldState, DrawingSheetZoneMode, DrawingSheetZones, SchematicPageOrientation,
+    SchematicSheetFormat, SchematicSheetFormatDraft,
 };
 
 /// What the sheet's size is drawn from.
@@ -55,7 +54,6 @@ pub(crate) struct DrawingSheetDraft {
     pub(crate) zone_mode: DrawingSheetZoneMode,
     pub(crate) centring_marks: bool,
     pub(crate) title_block: DrawingSheetTitleBlockTemplate,
-    pub(crate) managed_title_template: Option<DrawingSheetManagedTemplateSnapshot>,
     pub(crate) title_fields: BTreeMap<DrawingSheetTitleFieldId, DrawingSheetTitleFieldState>,
     pub(crate) inheritance: DrawingSheetInheritance,
 }
@@ -84,7 +82,6 @@ impl DrawingSheetDraft {
             zone_mode: format.zones.mode,
             centring_marks: format.marks.centring,
             title_block: format.title_block.template,
-            managed_title_template: format.title_block.managed_template.clone(),
             title_fields: format.title_block.fields.clone(),
             inheritance: format.inheritance,
         }
@@ -192,17 +189,6 @@ impl DrawingSheetDraft {
             .margins(self.binding_margin && convention == DrawingSheetFrameConvention::AsmeY141)
     }
 
-    /// Re-apply the managed presentation authority.
-    ///
-    /// Taking a preset or following a default may replace the rest of the
-    /// draft, but it must never replace an organization-owned title-block
-    /// definition captured from the authored sheet.
-    pub(crate) fn enforce_managed_authority(&mut self, authority: &Self) {
-        if authority.title_block == DrawingSheetTitleBlockTemplate::OrganizationManaged {
-            self.title_block = authority.title_block;
-        }
-    }
-
     /// The frame of the sheet's standard, or none, with the zones and marks
     /// each starts with. A sheet without a frame is not bound.
     pub(crate) fn set_border_template(&mut self, border: DrawingSheetBorderTemplate) {
@@ -256,7 +242,6 @@ impl DrawingSheetDraft {
             },
             title_block: DrawingSheetTitleBlock {
                 template: self.title_block,
-                managed_template: self.managed_title_template.clone(),
                 fields: self.title_fields.clone(),
             },
             inheritance: self.inheritance,
@@ -577,33 +562,6 @@ mod tests {
         assert_eq!(draft.zone_mode, DrawingSheetZoneMode::Automatic);
         assert!(draft.centring_marks);
         assert!(draft.validate().is_ok());
-    }
-
-    #[test]
-    fn a_managed_title_authority_survives_replacement_drafts() {
-        let mut authority = valid_draft();
-        authority.title_block = DrawingSheetTitleBlockTemplate::OrganizationManaged;
-
-        let mut replacement = valid_draft();
-        replacement.set_border_template(DrawingSheetBorderTemplate::None);
-        replacement.title_block = DrawingSheetTitleBlockTemplate::None;
-        replacement
-            .title_fields
-            .get_mut(&DrawingSheetTitleFieldId::SheetTitle)
-            .unwrap()
-            .value = "Edited title".to_owned();
-        replacement.enforce_managed_authority(&authority);
-
-        // Only the title block is managed; the frame stays as edited.
-        assert_eq!(replacement.border, DrawingSheetBorderTemplate::None);
-        assert_eq!(
-            replacement.title_block,
-            DrawingSheetTitleBlockTemplate::OrganizationManaged
-        );
-        assert_eq!(
-            replacement.title_fields[&DrawingSheetTitleFieldId::SheetTitle].value,
-            "Edited title"
-        );
     }
 
     #[test]

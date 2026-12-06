@@ -250,9 +250,6 @@ struct SheetTransaction {
     governed: Option<GovernedSheet>,
     sheet_name: String,
     project_default: SchematicSheetFormat,
-    /// The sheet as it was, whose organization-managed block no edit
-    /// replaces.
-    baseline: DrawingSheetDraft,
     draft: DrawingSheetDraft,
     /// Project-owned title values, staged whole once one of them is edited.
     staged_project_title_values: Option<BTreeMap<DrawingSheetTitleFieldId, String>>,
@@ -281,7 +278,6 @@ impl SheetTransaction {
             governed,
             sheet_name,
             project_default: designs.drawing_sheet_settings().default_format.clone(),
-            baseline: draft.clone(),
             draft,
             staged_project_title_values: None,
             staged_document_control: None,
@@ -325,7 +321,6 @@ impl SheetTransaction {
                 let mut replacement = DrawingSheetDraft::from_format(&self.project_default);
                 replacement.inheritance = DrawingSheetInheritance::ProjectDefault;
                 replacement.title_fields = std::mem::take(&mut draft.title_fields);
-                replacement.enforce_managed_authority(&self.baseline);
                 *draft = replacement;
             }
             DrawingSheetEdit::FollowProjectDefault(false) => {
@@ -363,14 +358,12 @@ impl SheetTransaction {
             DrawingSheetEdit::Units(unit) => draft.display_unit = unit,
             DrawingSheetEdit::TitleBlock(template) => draft.title_block = template,
             DrawingSheetEdit::BoxShown(field, shown) => {
-                refuse_organization_locked(draft, field)?;
                 if !shown && draft.title_block.requires_field(field) {
                     return Err(draft.title_block.required_field_note().to_owned());
                 }
                 draft.title_fields.entry(field).or_default().visible = shown;
             }
             DrawingSheetEdit::TitleField(field, value) => {
-                refuse_organization_locked(draft, field)?;
                 self.stage_title_value(model, field, entered_text(&value));
             }
             DrawingSheetEdit::Status(status) => {
@@ -458,34 +451,12 @@ impl SheetTransaction {
 
     /// Validate the draft whole and publish it as one undo entry.
     fn commit(self, model: &mut Model) -> Result<String, String> {
-        let mut draft = self.draft.clone();
-        draft.enforce_managed_authority(&self.baseline);
-        let format = draft.validate()?;
+        let format = self.draft.validate()?;
         match &self.governed {
             Some(governed) => apply_governed_sheet_edit(model, &self, governed, format),
             None => apply_first_sheet_edit(model, &self, format),
         }
     }
-}
-
-/// Refuse an edit to `field` when the organization's block on the sheet
-/// fixes it.
-fn refuse_organization_locked(
-    draft: &DrawingSheetDraft,
-    field: DrawingSheetTitleFieldId,
-) -> Result<(), String> {
-    let locked = draft.title_block == DrawingSheetTitleBlockTemplate::OrganizationManaged
-        && draft
-            .managed_title_template
-            .as_ref()
-            .is_some_and(|snapshot| snapshot.locks_field(field));
-    if locked {
-        return Err(format!(
-            "The organization-managed {} value cannot be edited.",
-            field.display_label().to_lowercase()
-        ));
-    }
-    Ok(())
 }
 
 /// The paper every other sheet of the active schematic is drawn on: a sheet
@@ -524,19 +495,16 @@ pub fn mixed_size_advisory(model: &Model, format: &SchematicSheetFormat) -> Opti
     .then_some(DRAWING_SHEET_MIXED_SIZES_ADVISORY)
 }
 
-/// The format `transaction` writes to its sheet: the organization's block
-/// where the sheet carries one, the project's values moved to the project,
-/// following the project default only while it still matches it.
+/// The format `transaction` writes to its sheet: the project's values moved
+/// to the project, following the project default only while it still
+/// matches it.
 fn edited_sheet_format(
     candidate: &mut crate::state::DesignManagementCatalog,
     transaction: &SheetTransaction,
     format: SchematicSheetFormat,
     target_authority: Option<&SchematicSheetFormat>,
 ) -> Result<SchematicSheetFormat, String> {
-    let mut sheet_format = match target_authority {
-        Some(authority) => enforce_managed_format_authority(format, authority)?,
-        None => format,
-    };
+    let mut sheet_format = format;
     publish_staged_document_control(candidate, transaction.staged_document_control.as_ref())?;
     migrate_and_canonicalize_project_title_values(
         candidate,
@@ -710,20 +678,6 @@ fn commit_sheet_candidate(
         committed_revision,
     });
     Ok(())
-}
-
-fn enforce_managed_format_authority(
-    candidate: SchematicSheetFormat,
-    authority: &SchematicSheetFormat,
-) -> Result<SchematicSheetFormat, String> {
-    candidate
-        .try_update(|draft| {
-            if authority.title_block.template == DrawingSheetTitleBlockTemplate::OrganizationManaged
-            {
-                draft.title_block.template = authority.title_block.template;
-            }
-        })
-        .map_err(|error| error.to_string())
 }
 
 fn same_setup_ignoring_inheritance(

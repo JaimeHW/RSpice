@@ -3,9 +3,8 @@
 use crate::workbench::app::RSpiceApp;
 use rspice_app_sheets::workbench::app::dialogs::drawing_sheet_defaults::*;
 use rspice_app_state::state::{
-    AuthoredDrawingSheetSize, DrawingSheetBorderTemplate, DrawingSheetInheritance,
-    DrawingSheetStandard, DrawingSheetTitleBlockTemplate, SchematicPageOrientation,
-    SchematicSheetFormat,
+    AuthoredDrawingSheetSize, DrawingSheetInheritance, DrawingSheetStandard,
+    SchematicPageOrientation, SchematicSheetFormat,
 };
 
 /// A format reaches several sheets through the project default: a new
@@ -236,99 +235,6 @@ fn project_default_is_one_history_transaction_and_personal_uses_preferences() {
             .authored_size
             .label(),
         "JIS B4"
-    );
-}
-
-#[test]
-fn managed_default_properties_are_reapplied_at_commit_without_locking_orientation() {
-    let mut app = RSpiceApp::test_instance();
-    let mut settings = app
-        .state
-        .model
-        .workspace
-        .content
-        .design_management
-        .drawing_sheet_settings()
-        .clone();
-    settings.default_format = settings
-        .default_format
-        .try_update(|draft| {
-            draft.title_block.template = DrawingSheetTitleBlockTemplate::OrganizationManaged;
-        })
-        .unwrap();
-    let revision = app
-        .state
-        .model
-        .workspace
-        .content
-        .design_management
-        .revision();
-    app.state
-        .model
-        .workspace
-        .content
-        .design_management
-        .update_drawing_sheet_settings(revision, settings)
-        .unwrap();
-    open_drawing_sheet_defaults(
-        &mut app.state.sheets.drawing_sheet_defaults,
-        &app.state.model,
-    );
-    let draft = &mut app
-        .state
-        .sheets
-        .drawing_sheet_defaults
-        .draft_project
-        .default_format;
-    *draft = draft
-        .try_update(|draft| {
-            draft.apply_border_template(DrawingSheetBorderTemplate::None);
-            draft.title_block.template = DrawingSheetTitleBlockTemplate::None;
-            draft.orientation = SchematicPageOrientation::Portrait;
-        })
-        .unwrap();
-
-    apply_drawing_sheet_defaults(
-        &app.state.sheets.drawing_sheet_defaults,
-        &mut app.state.model,
-    )
-    .unwrap();
-
-    let saved = &app
-        .state
-        .model
-        .workspace
-        .content
-        .design_management
-        .drawing_sheet_settings()
-        .default_format;
-    // Only the title block is managed; the border stays as edited.
-    assert_eq!(saved.border, DrawingSheetBorderTemplate::None);
-    assert_eq!(
-        saved.title_block.template,
-        DrawingSheetTitleBlockTemplate::OrganizationManaged
-    );
-    assert_eq!(saved.orientation, SchematicPageOrientation::Portrait);
-}
-
-#[test]
-fn a_managed_default_title_block_locks_only_the_title_block() {
-    let title_authority = SchematicSheetFormat::default()
-        .try_update(|draft| {
-            draft.title_block.template = DrawingSheetTitleBlockTemplate::OrganizationManaged;
-        })
-        .unwrap();
-    let mut title_candidate = SchematicSheetFormat::default()
-        .try_update(|draft| {
-            draft.apply_border_template(DrawingSheetBorderTemplate::None);
-            draft.title_block.template = DrawingSheetTitleBlockTemplate::None;
-        })
-        .unwrap();
-    enforce_managed_default_authority(&mut title_candidate, &title_authority);
-    assert_eq!(title_candidate.border, DrawingSheetBorderTemplate::None);
-    assert_eq!(
-        title_candidate.title_block.template,
-        DrawingSheetTitleBlockTemplate::OrganizationManaged
     );
 }
 

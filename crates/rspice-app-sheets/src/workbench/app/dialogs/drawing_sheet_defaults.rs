@@ -324,10 +324,6 @@ fn drawing_sheet_defaults_body(
         DrawingSheetDefaultsTarget::Project => state.draft_project.default_format.clone(),
         DrawingSheetDefaultsTarget::Personal => state.draft_personal.default_format.clone(),
     };
-    let authority = match target {
-        DrawingSheetDefaultsTarget::Project => state.baseline_project.default_format.clone(),
-        DrawingSheetDefaultsTarget::Personal => state.baseline_personal.default_format.clone(),
-    };
 
     let avail = ui.available_width();
     let stacked = avail < STACK_BREAKPOINT;
@@ -381,15 +377,7 @@ fn drawing_sheet_defaults_body(
         preview_region(ui, rect, &record, target, following_sheets, owner_logo);
         y += preview_h + 1.0;
         let rect = Rect::from_min_size(pos2(x0, y), vec2(inner_w, frame_h));
-        frame_row(
-            ui,
-            rect,
-            &record,
-            &authority,
-            record_enabled,
-            true,
-            &mut edits,
-        );
+        frame_row(ui, rect, &record, record_enabled, true, &mut edits);
     } else {
         // Three equal cards: the third, New sheets, was nine tenths of the
         // other two, a card narrower than its siblings for no reason the
@@ -448,22 +436,14 @@ fn drawing_sheet_defaults_body(
             pos2(x0, y0 + row1_h + 1.0 + catalog_h + 1.0),
             vec2(inner_w, frame_h),
         );
-        frame_row(
-            ui,
-            frame_rect,
-            &record,
-            &authority,
-            record_enabled,
-            false,
-            &mut edits,
-        );
+        frame_row(ui, frame_rect, &record, record_enabled, false, &mut edits);
     }
 
     if let Some(next) = target_click {
         state.target = next;
     }
     if record_enabled {
-        apply_record_edits(state, target, &authority, edits);
+        apply_record_edits(state, target, edits);
     }
 
     // The strip exists only while there is something to say — an empty
@@ -486,7 +466,6 @@ fn drawing_sheet_defaults_body(
 fn apply_record_edits(
     state: &mut DrawingSheetDefaultsDialogState,
     target: DrawingSheetDefaultsTarget,
-    authority: &SchematicSheetFormat,
     edits: Vec<RecordEdit>,
 ) {
     if edits.is_empty() {
@@ -535,7 +514,6 @@ fn apply_record_edits(
                 };
             }
         }
-        enforce_managed_default_authority(record, authority);
     }
 }
 
@@ -1129,7 +1107,6 @@ fn frame_row(
     ui: &mut Ui,
     rect: Rect,
     record: &SchematicSheetFormat,
-    authority: &SchematicSheetFormat,
     enabled: bool,
     stacked: bool,
     edits: &mut Vec<RecordEdit>,
@@ -1156,7 +1133,7 @@ fn frame_row(
                 orientation_frame_block(ui, width, record, enabled, edits);
                 unit_frame_block(ui, width, record, enabled, edits);
                 border_frame_block(ui, width, record, enabled, edits);
-                title_frame_block(ui, width, record, authority, enabled, edits);
+                title_frame_block(ui, width, record, enabled, edits);
                 reset_frame_block(ui, width, enabled, edits);
             } else {
                 let select_w =
@@ -1166,7 +1143,7 @@ fn frame_row(
                     orientation_frame_block(ui, ORIENTATION_W, record, enabled, edits);
                     unit_frame_block(ui, select_w, record, enabled, edits);
                     border_frame_block(ui, select_w, record, enabled, edits);
-                    title_frame_block(ui, select_w, record, authority, enabled, edits);
+                    title_frame_block(ui, select_w, record, enabled, edits);
                     reset_frame_block(ui, RESET_W, enabled, edits);
                 });
             }
@@ -1276,54 +1253,39 @@ fn title_frame_block(
     ui: &mut Ui,
     width: f32,
     record: &SchematicSheetFormat,
-    authority: &SchematicSheetFormat,
     enabled: bool,
     edits: &mut Vec<RecordEdit>,
 ) {
-    let title_locked =
-        authority.title_block.template == DrawingSheetTitleBlockTemplate::OrganizationManaged;
     frame_block(ui, width, "Title block", |ui| {
-        ui.add_enabled_ui(enabled && !title_locked, |ui| {
+        ui.add_enabled_ui(enabled, |ui| {
             let mut selected = record.title_block.template;
-            if title_locked {
-                enum_combo(
-                    ui,
-                    "sheet-defaults-title-block",
-                    "Title block",
-                    &mut selected,
-                    &[DrawingSheetTitleBlockTemplate::OrganizationManaged]
-                        .map(|template| (template, template.label())),
-                );
-            } else {
-                // The compact block, which the built-in default carries,
-                // then the formal forms: ISO 7200's, or ASME Y14.1's on an
-                // ANSI or ARCH page, which is offered only there or to a
-                // default already on it.
-                let current = record.title_block.template;
-                let asme_format =
-                    record.frame_convention() == DrawingSheetFrameConvention::AsmeY141;
-                let choices = [
-                    DrawingSheetTitleBlockTemplate::Compact,
-                    DrawingSheetTitleBlockTemplate::Standard,
-                    DrawingSheetTitleBlockTemplate::AsmeY141,
-                    DrawingSheetTitleBlockTemplate::None,
-                ]
-                .into_iter()
-                .filter(|template| {
-                    *template != DrawingSheetTitleBlockTemplate::AsmeY141
-                        || asme_format
-                        || current == *template
-                })
-                .map(|template| (template, record.title_block_template_label(template)))
-                .collect::<Vec<_>>();
-                enum_combo(
-                    ui,
-                    "sheet-defaults-title-block",
-                    "Title block",
-                    &mut selected,
-                    &choices,
-                );
-            }
+            // The compact block, which the built-in default carries,
+            // then the formal forms: ISO 7200's, or ASME Y14.1's on an
+            // ANSI or ARCH page, which is offered only there or to a
+            // default already on it.
+            let current = record.title_block.template;
+            let asme_format = record.frame_convention() == DrawingSheetFrameConvention::AsmeY141;
+            let choices = [
+                DrawingSheetTitleBlockTemplate::Compact,
+                DrawingSheetTitleBlockTemplate::Standard,
+                DrawingSheetTitleBlockTemplate::AsmeY141,
+                DrawingSheetTitleBlockTemplate::None,
+            ]
+            .into_iter()
+            .filter(|template| {
+                *template != DrawingSheetTitleBlockTemplate::AsmeY141
+                    || asme_format
+                    || current == *template
+            })
+            .map(|template| (template, record.title_block_template_label(template)))
+            .collect::<Vec<_>>();
+            enum_combo(
+                ui,
+                "sheet-defaults-title-block",
+                "Title block",
+                &mut selected,
+                &choices,
+            );
             if selected != record.title_block.template {
                 edits.push(RecordEdit::TitleBlock(selected));
             }
@@ -1602,14 +1564,6 @@ pub fn apply_drawing_sheet_defaults(
     model: &mut Model,
 ) -> Result<String, String> {
     let mut transaction = defaults.clone();
-    enforce_managed_default_authority(
-        &mut transaction.draft_project.default_format,
-        &transaction.baseline_project.default_format,
-    );
-    enforce_managed_default_authority(
-        &mut transaction.draft_personal.default_format,
-        &transaction.baseline_personal.default_format,
-    );
     transaction.draft_project.default_format = transaction
         .draft_project
         .default_format
@@ -1666,20 +1620,6 @@ pub fn apply_drawing_sheet_defaults(
         (false, true) => "Personal drawing-sheet defaults saved in Preferences.".to_owned(),
         (false, false) => unreachable!(),
     })
-}
-
-pub fn enforce_managed_default_authority(
-    candidate: &mut SchematicSheetFormat,
-    authority: &SchematicSheetFormat,
-) {
-    let updated = candidate.clone().try_update(|draft| {
-        if authority.title_block.template == DrawingSheetTitleBlockTemplate::OrganizationManaged {
-            draft.title_block.template = authority.title_block.template;
-        }
-    });
-    if let Ok(updated) = updated {
-        *candidate = updated;
-    }
 }
 
 pub(super) fn commit_project_candidate(

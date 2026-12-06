@@ -68,8 +68,7 @@ type PanelEdit = Result<DrawingSheetEdit, String>;
 /// The title-block templates `format`'s sheet can choose for itself: the
 /// compact block a new schematic starts on, then the formal forms, ISO
 /// 7200's and ASME Y14.1's on an ANSI or ARCH sheet or one already on it,
-/// or none. The organization block is assigned by the organization, never
-/// chosen here.
+/// or none.
 pub fn template_choices(format: &SchematicSheetFormat) -> Vec<DrawingSheetTitleBlockTemplate> {
     let current = format.title_block.template;
     let asme_format =
@@ -297,14 +296,11 @@ fn title_block_section(
     section_header(ui, "Title block", None);
     let format = &sheet.format;
     let template = format.title_block.template;
-    let managed = template == DrawingSheetTitleBlockTemplate::OrganizationManaged;
     let templates = template_choices(format)
         .into_iter()
         .map(|choice| (choice, template_name(format, choice).to_owned()))
         .collect::<Vec<_>>();
-    if managed {
-        property_row(ui, "Template", template_name(format, template));
-    } else if let Some(choice) = choice_row(
+    if let Some(choice) = choice_row(
         ui,
         editable,
         "Template",
@@ -334,9 +330,7 @@ fn title_block_section(
     if template == DrawingSheetTitleBlockTemplate::None {
         return;
     }
-    if !managed {
-        optional_boxes_row(ui, format, editable, edit);
-    }
+    optional_boxes_row(ui, format, editable, edit);
 
     // The form's fields in the order it is read, named as it names them.
     for field in format.title_block_field_order() {
@@ -357,7 +351,7 @@ fn title_block_section(
             _ if field.is_project_defaulted() => project_name.as_str(),
             _ => field.default_value(),
         };
-        if editable && !locked_by_organization(format, field) {
+        if editable {
             // An empty date shows the form it is written in, with Today
             // beside it; any other empty field shows what the block letters
             // in its place, with Apply to all sheets beside it where there
@@ -424,14 +418,6 @@ fn logo_rows(
 ) {
     if let Some(picked) = take_picked_logo(ui.ctx(), model) {
         *edit = Some(picked.map(DrawingSheetEdit::OwnerLogo));
-    }
-    if sheet
-        .format
-        .title_block_logo(sheet.geometry.physical.effective_title_block_template)
-        .is_some()
-    {
-        property_row(ui, "Logo", "The organization's");
-        return;
     }
     let logo = sheet.owner_logo.as_ref();
     let shown = logo.map_or_else(
@@ -698,7 +684,7 @@ fn document_section(
         }
     }
     for field in fields {
-        let writable = editable && !locked_by_organization(format, field);
+        let writable = editable;
         if field == DrawingSheetTitleFieldId::DocumentStatus {
             let statuses =
                 DrawingSheetReleaseStatus::ALL.map(|choice| (choice, choice.label().to_owned()));
@@ -793,16 +779,6 @@ const RELEASE_RECORD: [DrawingSheetTitleFieldId; 3] = [
 
 fn is_release_record(field: DrawingSheetTitleFieldId) -> bool {
     RELEASE_RECORD.contains(&field)
-}
-
-/// Whether the organization's block fixes `field`, so no sheet edits it.
-fn locked_by_organization(format: &SchematicSheetFormat, field: DrawingSheetTitleFieldId) -> bool {
-    format.title_block.template == DrawingSheetTitleBlockTemplate::OrganizationManaged
-        && format
-            .title_block
-            .managed_template
-            .as_ref()
-            .is_some_and(|snapshot| snapshot.locks_field(field))
 }
 
 /// What `field` holds where it is kept — the document control, the project,

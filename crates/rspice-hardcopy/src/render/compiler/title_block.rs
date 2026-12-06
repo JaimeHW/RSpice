@@ -32,7 +32,6 @@ impl SemanticSceneCompiler<'_> {
             width: Length::from_micrometres(stroke.width.micrometres() * width_um / outline_um),
             ..stroke
         };
-        let rule = rule_of(rspice_design_model::design_management::DRAWING_SHEET_TITLE_RULE_UM);
         // The form the canvas and the sheet previews draw too: every rule and
         // every cell's width come from the one layout, so a field is cut
         // short on paper exactly where it is on screen.
@@ -56,46 +55,6 @@ impl SemanticSceneCompiler<'_> {
                 .and_then(|y_um| block.y_um.checked_add(y_um))
                 .ok_or_else(|| conversion_error("drawing-sheet title-block Y geometry overflow"))
         };
-        let logo = format.title_block_logo(template);
-        let logo_reserved_width_um = layout.grid_x_um;
-        let field_grid_x = at_x(layout.grid_x_um)?;
-        if let Some(logo) = logo {
-            self.primitives.push(ScenePrimitive::Line {
-                from: self.drawing_sheet_point(field_grid_x, block.y_um)?,
-                to: self.drawing_sheet_point(field_grid_x, block.y_um + block.height_um as i64)?,
-                stroke: rule,
-            });
-            let inset = 3_000u64
-                .min(logo_reserved_width_um / 10)
-                .min(block.height_um / 10);
-            let logo_width = logo_reserved_width_um.saturating_sub(inset.saturating_mul(2));
-            let logo_height = block.height_um.saturating_sub(inset.saturating_mul(2));
-            let basis = u64::from(
-                rspice_design_model::design_management::DRAWING_SHEET_MANAGED_LOGO_COORDINATE_BASIS,
-            );
-            for primitive in logo.primitives() {
-                let points = primitive
-                    .points()
-                    .iter()
-                    .map(|point| {
-                        let x_offset =
-                            inset + logo_width.saturating_mul(u64::from(point.x())) / basis;
-                        let y_offset =
-                            inset + logo_height.saturating_mul(u64::from(point.y())) / basis;
-                        self.drawing_sheet_point(
-                            block.x_um + x_offset as i64,
-                            block.y_um + y_offset as i64,
-                        )
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                self.primitives.push(ScenePrimitive::Polyline {
-                    points,
-                    closed: primitive.closed(),
-                    stroke: rule,
-                    fill: primitive.filled().then_some(SceneFill::solid(stroke.color)),
-                });
-            }
-        }
         // The project's logo, where the form seats it in the owner's cell,
         // as the PNG file it was imported as.
         if let (Some(seat), Some(logo)) = (owner_logo_seat, owner_logo) {

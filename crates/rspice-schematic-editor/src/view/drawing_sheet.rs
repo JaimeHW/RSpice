@@ -27,8 +27,7 @@ use rspice_design::schematic::{
 };
 use rspice_design_model::Point;
 use rspice_design_model::design_management::{
-    DRAWING_SHEET_MANAGED_LOGO_COORDINATE_BASIS, DRAWING_SHEET_TITLE_BLOCK_LETTERING,
-    DRAWING_SHEET_TITLE_RULE_UM, DrawingSheetDisplayUnit, DrawingSheetFrameArtwork,
+    DRAWING_SHEET_TITLE_BLOCK_LETTERING, DrawingSheetDisplayUnit, DrawingSheetFrameArtwork,
     DrawingSheetFrameLayer, DrawingSheetFrameMark,
     DrawingSheetGeometry as AuthoredDrawingSheetGeometry, DrawingSheetLettering,
     DrawingSheetOwnerLogo, DrawingSheetRect, DrawingSheetTitleAlign, DrawingSheetTitleLettering,
@@ -1512,23 +1511,6 @@ fn draw_title_block(
     };
     let x_at = |x_um: u64| block.left() + block.width() * x_um as f32 / layout.width_um as f32;
     let y_at = |y_um: u64| block.top() + block.height() * y_um as f32 / layout.height_um as f32;
-    let mut field_grid = block;
-    field_grid.min.x = x_at(layout.grid_x_um);
-    if let Some(logo) = sheet.format.title_block_logo(effective_template) {
-        painter.line_segment(
-            [
-                pos2(field_grid.left(), block.top()),
-                pos2(field_grid.left(), block.bottom()),
-            ],
-            rule_stroke(DRAWING_SHEET_TITLE_RULE_UM),
-        );
-        draw_managed_title_logo(
-            painter,
-            Rect::from_min_max(block.left_top(), pos2(field_grid.left(), block.bottom())),
-            logo,
-            palette,
-        );
-    }
     // The owner's logo, where the form seats it, as it prints. A dark block
     // seats it on a plate of paper, as the printed page does, rather than
     // recolouring it: a brand's mark keeps its own colours, and its dark
@@ -1731,46 +1713,6 @@ impl DrawingSheetTitleMeasure for DrawingSheetTitleWidth {
 /// with zoom would put the budget and the painted text back out of step.
 fn authored_title_cell_padding(padding_um: u64) -> f32 {
     padding_um as f32 * DRAWING_SHEET_UNITS_PER_MM as f32 / 1_000.0
-}
-
-fn draw_managed_title_logo(
-    painter: &Painter,
-    reserved: Rect,
-    logo: &rspice_design_model::design_management::DrawingSheetManagedLogo,
-    palette: DrawingSheetPalette,
-) {
-    let inset = (reserved.width().min(reserved.height()) * 0.08).max(1.0);
-    let content = reserved.shrink(inset);
-    if content.width() <= 0.0 || content.height() <= 0.0 {
-        return;
-    }
-    let basis = f32::from(DRAWING_SHEET_MANAGED_LOGO_COORDINATE_BASIS);
-    let stroke = Stroke::new(0.9, palette.block_ink);
-    for primitive in logo.primitives() {
-        let points = primitive
-            .points()
-            .iter()
-            .map(|point| {
-                pos2(
-                    egui::lerp(
-                        content.left()..=content.right(),
-                        f32::from(point.x()) / basis,
-                    ),
-                    egui::lerp(
-                        content.top()..=content.bottom(),
-                        f32::from(point.y()) / basis,
-                    ),
-                )
-            })
-            .collect::<Vec<_>>();
-        if primitive.filled() {
-            painter.add(Shape::convex_polygon(points, palette.block_ink, stroke));
-        } else if primitive.closed() {
-            painter.add(Shape::closed_line(points, stroke));
-        } else {
-            painter.add(Shape::line(points, stroke));
-        }
-    }
 }
 
 fn draw_origin(

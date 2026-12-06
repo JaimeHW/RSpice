@@ -394,10 +394,7 @@ fn manager_format_table(ui: &mut Ui, rows: &mut [SheetFormatManagerRow], t: &Tok
                             });
                             cells.col(|ui| {
                                 manager_cell(ui, t, selected, false);
-                                let (state, color) = if format_is_organization_managed(&row.format)
-                                {
-                                    ("managed \u{00b7} skipped", t.color.warn)
-                                } else if row.active {
+                                let (state, color) = if row.active {
                                     ("open", t.color.ok)
                                 } else if row.has_geometry {
                                     ("drawn", t.color.text_dim)
@@ -542,14 +539,6 @@ pub fn apply_sheet_format_manager(
     let mut unchanged_sheet_ids = Vec::new();
     let mut skipped = Vec::new();
     for row in selected {
-        if format_is_organization_managed(&row.format) {
-            skipped.push(DrawingSheetTransactionSkip {
-                sheet_id: row.id,
-                sheet_name: row.name.clone(),
-                reason: "Organization-managed drawing-sheet format".to_owned(),
-            });
-            continue;
-        }
         let applied_format = format.with_target_sheet_title_fields(&row.format);
         if candidate
             .sheet_catalog(&transaction.owner_key)
@@ -646,10 +635,6 @@ fn format_sheet_transaction_skips(skipped: &[DrawingSheetTransactionSkip]) -> St
         .map(|entry| format!("{} ({})", entry.sheet_name, entry.reason))
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-fn format_is_organization_managed(format: &SchematicSheetFormat) -> bool {
-    format.title_block.template == crate::state::DrawingSheetTitleBlockTemplate::OrganizationManaged
 }
 
 fn commit_candidate(

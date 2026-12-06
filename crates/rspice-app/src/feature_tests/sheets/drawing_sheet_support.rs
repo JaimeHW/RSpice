@@ -3,8 +3,8 @@
 use crate::workbench::app::RSpiceApp;
 use rspice_app_sheets::workbench::app::dialogs::drawing_sheet_support::*;
 use rspice_app_state::state::{
-    DrawingSheetStandard, DrawingSheetTitleBlockTemplate, DrawingSheetTitleFieldId,
-    DrawingSheetTransactionKind, SchematicPageOrientation, SchematicSheetFormat, SheetDefinition,
+    DrawingSheetStandard, DrawingSheetTitleFieldId, DrawingSheetTransactionKind,
+    SchematicPageOrientation, SchematicSheetFormat, SheetDefinition,
 };
 
 /// [`open_sheet_format_manager`] on the application's own parts.
@@ -78,7 +78,7 @@ fn opening_the_manager_on_a_drawing_without_a_catalog_creates_it() {
 }
 
 #[test]
-fn manager_partially_applies_and_names_organization_managed_skips() {
+fn manager_applies_one_format_to_the_selected_sheets() {
     let mut app = RSpiceApp::test_instance();
     let key = app.state.model.workspace.content.active_key();
     let first = app
@@ -89,33 +89,21 @@ fn manager_partially_applies_and_names_organization_managed_skips() {
         .design_management
         .bootstrap_for_cell_view(&key, "Main", [])
         .unwrap();
-    let (managed, ordinary) = {
-        let catalog = app
-            .state
-            .model
-            .workspace
-            .content
-            .design_management
-            .sheet_catalog_mut(&key)
-            .unwrap();
-        let managed = catalog
-            .create_sheet(
-                SheetDefinition {
-                    name: "Managed".to_owned(),
-                },
-                Some(first),
-            )
-            .unwrap();
-        let ordinary = catalog
-            .create_sheet(
-                SheetDefinition {
-                    name: "Ordinary".to_owned(),
-                },
-                Some(managed),
-            )
-            .unwrap();
-        (managed, ordinary)
-    };
+    let ordinary = app
+        .state
+        .model
+        .workspace
+        .content
+        .design_management
+        .sheet_catalog_mut(&key)
+        .unwrap()
+        .create_sheet(
+            SheetDefinition {
+                name: "Ordinary".to_owned(),
+            },
+            Some(first),
+        )
+        .unwrap();
     let source = SchematicSheetFormat::from_standard(
         DrawingSheetStandard::IsoA3,
         SchematicPageOrientation::Landscape,
@@ -129,17 +117,6 @@ fn manager_partially_applies_and_names_organization_managed_skips() {
             .value = "Sheet 1".to_owned();
     })
     .unwrap();
-    let managed_format = SchematicSheetFormat::default()
-        .try_update(|draft| {
-            draft.title_block.template = DrawingSheetTitleBlockTemplate::OrganizationManaged;
-            draft
-                .title_block
-                .fields
-                .get_mut(&DrawingSheetTitleFieldId::SheetTitle)
-                .unwrap()
-                .value = "Managed".to_owned();
-        })
-        .unwrap();
     {
         let catalog = app
             .state
@@ -152,10 +129,6 @@ fn manager_partially_applies_and_names_organization_managed_skips() {
         let revision = catalog.find(first).unwrap().revision();
         catalog
             .update_sheet_page_format(first, revision, source.clone())
-            .unwrap();
-        let revision = catalog.find(managed).unwrap().revision();
-        catalog
-            .update_sheet_page_format(managed, revision, managed_format.clone())
             .unwrap();
         catalog.set_active(first).unwrap();
     }
@@ -179,10 +152,6 @@ fn manager_partially_applies_and_names_organization_managed_skips() {
         .design_management
         .sheet_catalog(&key)
         .unwrap();
-    assert_eq!(
-        catalog.find(managed).unwrap().page_format(),
-        &managed_format
-    );
     let ordinary_format = catalog.find(ordinary).unwrap().page_format();
     assert_eq!(ordinary_format.authored_size, source.authored_size);
     assert_eq!(ordinary_format.orientation, source.orientation);
@@ -192,7 +161,7 @@ fn manager_partially_applies_and_names_organization_managed_skips() {
         ordinary_format.title_block.fields[&DrawingSheetTitleFieldId::SheetTitle].value,
         ""
     );
-    assert!(message.contains("Managed"));
+    assert_eq!(message, "Sheet format applied to 1 sheet.");
     let receipt = app
         .state
         .model
@@ -207,10 +176,10 @@ fn manager_partially_applies_and_names_organization_managed_skips() {
         receipt.kind,
         DrawingSheetTransactionKind::SheetFormatManager
     );
-    assert_eq!(receipt.selected_sheet_ids.len(), 3);
+    assert_eq!(receipt.selected_sheet_ids.len(), 2);
     assert_eq!(receipt.applied_sheet_ids, vec![ordinary]);
     assert_eq!(receipt.unchanged_sheet_ids, vec![first]);
-    assert_eq!(receipt.skipped[0].sheet_id, managed);
+    assert!(receipt.skipped.is_empty());
     assert!(app.state.model.can_undo_project_design());
     assert_eq!(app.state.model.schematic.topology_version(), topology);
 }

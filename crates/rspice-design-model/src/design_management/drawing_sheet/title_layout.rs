@@ -332,9 +332,6 @@ pub struct DrawingSheetTitleLettering {
 pub struct DrawingSheetTitleLayout {
     pub width_um: u64,
     pub height_um: u64,
-    /// Where the cells start: the width a managed logo reserves at the
-    /// block's left edge, or zero. The logo's own rule is the reserve's.
-    pub grid_x_um: u64,
     pub cells: Vec<DrawingSheetTitleCell>,
     /// Every rule between cells, each drawn once.
     pub rules: Vec<DrawingSheetTitleRule>,
@@ -346,18 +343,16 @@ pub struct DrawingSheetTitleLayout {
 }
 
 impl DrawingSheetTitleLayout {
-    /// The cells of an ISO 7200 block or a flowed grid: the outline is ISO
-    /// 128-20's wide line and every rule its narrow line.
+    /// The cells of an ISO 7200 block: the outline is ISO 128-20's wide line
+    /// and every rule its narrow line.
     pub(super) fn from_cells(
         width_um: u64,
         height_um: u64,
-        grid_x_um: u64,
         cells: Vec<DrawingSheetTitleCell>,
     ) -> Self {
         let mut layout = Self {
             width_um,
             height_um,
-            grid_x_um,
             rules: Vec::new(),
             cells,
             outline_um: DRAWING_SHEET_TITLE_OUTLINE_UM,
@@ -382,7 +377,6 @@ impl DrawingSheetTitleLayout {
         let mut layout = Self {
             width_um,
             height_um,
-            grid_x_um: 0,
             rules: Vec::new(),
             cells,
             outline_um,
@@ -390,11 +384,6 @@ impl DrawingSheetTitleLayout {
         };
         layout.rules = cell_rules(&layout, rule_um);
         layout
-    }
-
-    #[must_use]
-    pub const fn grid_width_um(&self) -> u64 {
-        self.width_um.saturating_sub(self.grid_x_um)
     }
 
     /// The cell that letters `field`.
@@ -665,17 +654,13 @@ pub fn drawing_sheet_title_layout(
         DrawingSheetTitleBlockTemplate::AsmeY141 => format
             .asme_title_block_form()
             .map(|form| asme_y14_1_form_layout(format, form)),
-        DrawingSheetTitleBlockTemplate::OrganizationManaged => {
-            flowed_title_layout(format, template, width_um, height_um)
-        }
         DrawingSheetTitleBlockTemplate::None => None,
     }
 }
 
 /// The title block `geometry` places on the sheet `format` authors, with the
 /// project's `owner_logo` seated in the cell that names the legal owner, and
-/// where the logo stands; `None` when the sheet carries no block. A block
-/// whose organization template draws its own logo seats no other.
+/// where the logo stands; `None` when the sheet carries no block.
 #[must_use]
 pub fn drawing_sheet_title_layout_with_owner_logo(
     format: &SchematicSheetFormat,
@@ -683,13 +668,7 @@ pub fn drawing_sheet_title_layout_with_owner_logo(
     owner_logo: Option<&DrawingSheetOwnerLogo>,
 ) -> Option<(DrawingSheetTitleLayout, Option<DrawingSheetTitleLogoSeat>)> {
     let mut layout = drawing_sheet_title_layout(format, geometry)?;
-    let seat = owner_logo
-        .filter(|_| {
-            format
-                .title_block_logo(geometry.effective_title_block_template)
-                .is_none()
-        })
-        .and_then(|logo| layout.seat_owner_logo(logo.pixel_size()));
+    let seat = owner_logo.and_then(|logo| layout.seat_owner_logo(logo.pixel_size()));
     Some((layout, seat))
 }
 
@@ -846,7 +825,7 @@ fn cell_rules(
     layout: &DrawingSheetTitleLayout,
     rule_um: impl Fn(DrawingSheetTitleRule) -> u64,
 ) -> Vec<DrawingSheetTitleRule> {
-    let (width_um, height_um, grid_x_um) = (layout.width_um, layout.height_um, layout.grid_x_um);
+    let (width_um, height_um) = (layout.width_um, layout.height_um);
     // (position across, width, start, end) for each orientation.
     let mut horizontal = Vec::new();
     let mut vertical = Vec::new();
@@ -866,7 +845,7 @@ fn cell_rules(
             }
         }
         for x in [left, right] {
-            if x > grid_x_um && x < width_um {
+            if x > 0 && x < width_um {
                 vertical.push((x, rule_um(rule((x, top), (x, bottom))), top, bottom));
             }
         }

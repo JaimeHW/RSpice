@@ -223,18 +223,10 @@ fn only_the_document_identifier_is_plotted_in_the_heavier_weight() {
             .any(|face| face.ends_with("IBMPlexMono-Medium")),
         "the identifier must be set in the Medium cut: {shown:?}"
     );
-    // ISO 7200's form always carries the identifier, so the sheet that does
-    // not show it is one on an organization's block.
+    // Every block carries the identifier, so the sheet that does not show it
+    // is one without a block.
     let hidden = format
-        .try_update(|draft| {
-            draft.title_block.template = DrawingSheetTitleBlockTemplate::OrganizationManaged;
-            draft
-                .title_block
-                .fields
-                .get_mut(&DrawingSheetTitleFieldId::DocumentId)
-                .unwrap()
-                .visible = false;
-        })
+        .try_update(|draft| draft.title_block.template = DrawingSheetTitleBlockTemplate::None)
         .unwrap();
     let without = embedded_faces(&hidden);
     assert!(
@@ -289,7 +281,6 @@ fn the_plot_letters_exactly_the_lines_the_layout_letters() {
         DrawingSheetTitleBlockTemplate::Compact,
         DrawingSheetTitleBlockTemplate::Standard,
         DrawingSheetTitleBlockTemplate::AsmeY141,
-        DrawingSheetTitleBlockTemplate::OrganizationManaged,
     ] {
         let format = filled_in(
             &SchematicSheetFormat::default()
@@ -468,7 +459,7 @@ fn plotted_title_capitals_stand_at_the_height_the_standard_names() {
     for (standard, template) in [
         (
             DrawingSheetStandard::IsoA4,
-            DrawingSheetTitleBlockTemplate::OrganizationManaged,
+            DrawingSheetTitleBlockTemplate::Compact,
         ),
         (
             DrawingSheetStandard::IsoA3,
@@ -476,7 +467,7 @@ fn plotted_title_capitals_stand_at_the_height_the_standard_names() {
         ),
         (
             DrawingSheetStandard::IsoA1,
-            DrawingSheetTitleBlockTemplate::OrganizationManaged,
+            DrawingSheetTitleBlockTemplate::Compact,
         ),
         (
             DrawingSheetStandard::IsoA0,

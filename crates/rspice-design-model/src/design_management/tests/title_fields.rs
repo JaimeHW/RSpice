@@ -488,24 +488,6 @@ fn a_revision_index_iso_7200_advises_against_is_flagged_not_refused() {
 }
 
 #[test]
-fn an_organization_template_names_every_current_field() {
-    let mut missing = DrawingSheetTitleFieldId::ALL.to_vec();
-    missing.retain(|field| *field != DrawingSheetTitleFieldId::PaperSize);
-    assert!(
-        DrawingSheetManagedTemplateSnapshot::try_new(
-            "example.release-title-block",
-            "2026.10",
-            180_000,
-            50_000,
-            5,
-            missing,
-            Vec::new(),
-        )
-        .is_err()
-    );
-}
-
-#[test]
 fn text_enters_composed_and_a_decomposed_file_value_is_named_as_such() {
     assert_eq!(entered_text("  Cafe\u{301} "), "Caf\u{e9}");
     assert_eq!(entered_text(" Sheet 1 "), "Sheet 1");

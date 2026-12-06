@@ -279,31 +279,16 @@ fn drawing_sheet_title_contract_matches_field_provenance_and_required_visibility
 
 #[test]
 fn drawing_sheet_title_resolution_is_one_renderer_independent_authority() {
-    // On an organization's block, where every field is the sheet's to show
-    // or hide.
+    // On the compact block.
     let format = SchematicSheetFormat::default()
         .try_update(|draft| {
-            draft.title_block.template = DrawingSheetTitleBlockTemplate::OrganizationManaged;
+            draft.title_block.template = DrawingSheetTitleBlockTemplate::Compact;
             draft
                 .title_block
                 .fields
                 .get_mut(&DrawingSheetTitleFieldId::SheetTitle)
                 .unwrap()
                 .value = "Power tree".to_owned();
-            // An optional field is hidden until a sheet opts into it, and a
-            // shown one may be dropped.
-            for field in [
-                DrawingSheetTitleFieldId::Project,
-                DrawingSheetTitleFieldId::CheckedBy,
-            ] {
-                draft.title_block.fields.get_mut(&field).unwrap().visible = true;
-            }
-            draft
-                .title_block
-                .fields
-                .get_mut(&DrawingSheetTitleFieldId::ApprovedBy)
-                .unwrap()
-                .visible = false;
             // A sheet's own value for a project-owned field yields to the
             // project's.
             draft
@@ -334,230 +319,17 @@ fn drawing_sheet_title_resolution_is_one_renderer_independent_authority() {
             .map(|field| field.value.as_str())
     };
     assert_eq!(
-        value(DrawingSheetTitleFieldId::Project),
-        Some("Precision Instruments")
-    );
-    assert_eq!(
         value(DrawingSheetTitleFieldId::SheetTitle),
         Some("Power tree")
     );
     assert_eq!(value(DrawingSheetTitleFieldId::DrawnBy), Some(""));
-    assert_eq!(value(DrawingSheetTitleFieldId::CheckedBy), Some(""));
     assert_eq!(
         value(DrawingSheetTitleFieldId::Organization),
         Some("RSpice Engineering")
     );
-    assert_eq!(value(DrawingSheetTitleFieldId::ApprovedBy), None);
     assert_eq!(
         DrawingSheetTitleFieldId::SheetTitle.display_label(),
         "Title"
-    );
-}
-
-#[test]
-fn managed_title_templates_are_versioned_digest_verified_and_layout_authoritative() {
-    let managed = SchematicSheetFormat::default()
-        .try_update(|draft| {
-            draft.title_block.template = DrawingSheetTitleBlockTemplate::OrganizationManaged;
-        })
-        .unwrap();
-    let built_in = managed
-        .title_block
-        .managed_template
-        .as_ref()
-        .expect("managed selection captures the built-in policy snapshot");
-    assert_eq!(built_in.template_id(), "rspice.organization-title-block");
-    assert_eq!(built_in.revision(), "1");
-    built_in.validate().unwrap();
-    assert_eq!(
-        managed.title_block_dimensions_um(DrawingSheetTitleBlockTemplate::OrganizationManaged),
-        Some((180_000, 50_000))
-    );
-    assert_eq!(
-        managed.title_block_rows(DrawingSheetTitleBlockTemplate::OrganizationManaged),
-        Some(5)
-    );
-    assert!(built_in.locks_field(DrawingSheetTitleFieldId::Classification));
-
-    let mut reversed = DrawingSheetTitleFieldId::ALL.to_vec();
-    reversed.reverse();
-    let logo = DrawingSheetManagedLogo::try_new(
-        "Example Labs mark",
-        40_000,
-        vec![
-            DrawingSheetManagedLogoPrimitive::try_new(
-                vec![
-                    DrawingSheetManagedLogoPoint::try_new(1_000, 9_000).unwrap(),
-                    DrawingSheetManagedLogoPoint::try_new(5_000, 1_000).unwrap(),
-                    DrawingSheetManagedLogoPoint::try_new(9_000, 9_000).unwrap(),
-                ],
-                true,
-                true,
-            )
-            .unwrap(),
-            DrawingSheetManagedLogoPrimitive::try_new(
-                vec![
-                    DrawingSheetManagedLogoPoint::try_new(2_500, 7_000).unwrap(),
-                    DrawingSheetManagedLogoPoint::try_new(7_500, 7_000).unwrap(),
-                ],
-                false,
-                false,
-            )
-            .unwrap(),
-        ],
-    )
-    .unwrap();
-    let snapshot = DrawingSheetManagedTemplateSnapshot::try_new_with_logo(
-        "example.release-title-block",
-        "2026.08",
-        160_000,
-        40_000,
-        4,
-        reversed.clone(),
-        vec![DrawingSheetTitleFieldId::ApprovedBy],
-        Some(logo),
-    )
-    .unwrap();
-    let custom = managed
-        .try_update(|draft| {
-            draft.title_block.managed_template = Some(snapshot.clone());
-        })
-        .unwrap();
-    assert_eq!(custom.title_block_field_order(), reversed);
-    assert_eq!(
-        custom.title_block_dimensions_um(DrawingSheetTitleBlockTemplate::OrganizationManaged),
-        Some((160_000, 40_000))
-    );
-    assert_eq!(
-        custom.title_block_rows(DrawingSheetTitleBlockTemplate::OrganizationManaged),
-        Some(4)
-    );
-    assert_eq!(
-        custom
-            .title_block_logo(DrawingSheetTitleBlockTemplate::OrganizationManaged)
-            .map(DrawingSheetManagedLogo::alternative_text),
-        Some("Example Labs mark")
-    );
-    let without_logo_snapshot = DrawingSheetManagedTemplateSnapshot::try_new(
-        "example.release-title-block",
-        "2026.08",
-        160_000,
-        40_000,
-        4,
-        reversed.clone(),
-        vec![DrawingSheetTitleFieldId::ApprovedBy],
-    )
-    .unwrap();
-    let without_logo = custom
-        .try_update(|draft| {
-            draft.title_block.managed_template = Some(without_logo_snapshot);
-        })
-        .unwrap();
-    // The logo's reserve comes out of the field grid, so the same fields
-    // share less width beside it.
-    let with_logo_layout =
-        drawing_sheet_title_layout(&custom, &custom.geometry().unwrap()).unwrap();
-    let without_logo_layout =
-        drawing_sheet_title_layout(&without_logo, &without_logo.geometry().unwrap()).unwrap();
-    assert_eq!(with_logo_layout.grid_x_um, 40_000);
-    assert_eq!(without_logo_layout.grid_x_um, 0);
-    let first = &with_logo_layout.cells[0];
-    assert_eq!(first.x_um, 40_000);
-    assert_eq!(without_logo_layout.cells[0].field(), first.field());
-    assert!(first.width_um < without_logo_layout.cells[0].width_um);
-    // The logo carries its own rule, so no cell rule doubles it.
-    assert!(
-        !with_logo_layout
-            .rules
-            .iter()
-            .any(|rule| rule.from_x_um == 40_000 && rule.to_x_um == 40_000)
-    );
-    // A managed template governs the order fields resolve in; sheet-owned
-    // visibility decides which of them appear, and the two compose.
-    let resolved_order = resolve_drawing_sheet_title_fields(&custom, &BTreeMap::new())
-        .into_iter()
-        .map(|field| field.id)
-        .collect::<Vec<_>>();
-    let expected_order = reversed
-        .iter()
-        .copied()
-        .filter(|field| custom.title_block.fields[field].visible)
-        .collect::<Vec<_>>();
-    assert_eq!(resolved_order, expected_order);
-    assert_eq!(
-        resolved_order.first(),
-        Some(&DrawingSheetTitleFieldId::DocumentId),
-        "classification leads the template order but is hidden until released"
-    );
-
-    let mut tampered = serde_json::to_value(&custom).unwrap();
-    tampered["title_block"]["managed_template"]["content_digest"] =
-        serde_json::Value::String("00".repeat(32));
-    assert!(serde_json::from_value::<SchematicSheetFormat>(tampered).is_err());
-
-    let mut tampered_logo = serde_json::to_value(&custom).unwrap();
-    tampered_logo["title_block"]["managed_template"]["logo"]["primitives"][0]["points"][0]["x"] =
-        serde_json::Value::from(2_000);
-    assert!(serde_json::from_value::<SchematicSheetFormat>(tampered_logo).is_err());
-}
-
-#[test]
-fn managed_title_logo_rejects_ambiguous_unbounded_and_excessive_geometry() {
-    assert!(
-        DrawingSheetManagedLogoPoint::try_new(DRAWING_SHEET_MANAGED_LOGO_COORDINATE_BASIS + 1, 0)
-            .is_err()
-    );
-    let concave = vec![
-        DrawingSheetManagedLogoPoint::try_new(0, 0).unwrap(),
-        DrawingSheetManagedLogoPoint::try_new(10_000, 0).unwrap(),
-        DrawingSheetManagedLogoPoint::try_new(5_000, 5_000).unwrap(),
-        DrawingSheetManagedLogoPoint::try_new(10_000, 10_000).unwrap(),
-        DrawingSheetManagedLogoPoint::try_new(0, 10_000).unwrap(),
-    ];
-    assert!(DrawingSheetManagedLogoPrimitive::try_new(concave, true, true).is_err());
-    assert!(
-        DrawingSheetManagedLogoPrimitive::try_new(
-            vec![
-                DrawingSheetManagedLogoPoint::try_new(0, 0).unwrap(),
-                DrawingSheetManagedLogoPoint::try_new(10_000, 10_000).unwrap(),
-            ],
-            false,
-            true,
-        )
-        .is_err()
-    );
-
-    let line = DrawingSheetManagedLogoPrimitive::try_new(
-        vec![
-            DrawingSheetManagedLogoPoint::try_new(0, 0).unwrap(),
-            DrawingSheetManagedLogoPoint::try_new(10_000, 10_000).unwrap(),
-        ],
-        false,
-        false,
-    )
-    .unwrap();
-    assert!(
-        DrawingSheetManagedLogo::try_new(
-            "Excessive mark",
-            20_000,
-            vec![line.clone(); MAX_DRAWING_SHEET_MANAGED_LOGO_PRIMITIVES + 1],
-        )
-        .is_err()
-    );
-    let oversized_reserve =
-        DrawingSheetManagedLogo::try_new("Oversized mark", 120_000, vec![line]).unwrap();
-    assert!(
-        DrawingSheetManagedTemplateSnapshot::try_new_with_logo(
-            "example.release-title-block",
-            "2026.08",
-            160_000,
-            40_000,
-            4,
-            DrawingSheetTitleFieldId::ALL.to_vec(),
-            Vec::new(),
-            Some(oversized_reserve),
-        )
-        .is_err()
     );
 }
 
@@ -1395,10 +1167,6 @@ fn drawing_sheet_title_cell_budget_is_physical() {
         Some(4)
     );
     assert_eq!(
-        drawing_sheet_title_block_rows(DrawingSheetTitleBlockTemplate::OrganizationManaged),
-        Some(5)
-    );
-    assert_eq!(
         drawing_sheet_title_block_rows(DrawingSheetTitleBlockTemplate::None),
         None
     );
@@ -1412,24 +1180,6 @@ fn drawing_sheet_title_cell_budget_is_physical() {
             );
         }
     }
-}
-
-#[test]
-fn an_organization_template_names_each_field_once() {
-    let mut repeated = DrawingSheetTitleFieldId::ALL.to_vec();
-    repeated.push(DrawingSheetTitleFieldId::Page);
-    assert!(
-        DrawingSheetManagedTemplateSnapshot::try_new(
-            "example.release-title-block",
-            "2026.10",
-            180_000,
-            50_000,
-            5,
-            repeated,
-            Vec::new(),
-        )
-        .is_err()
-    );
 }
 
 #[test]
@@ -1635,57 +1385,35 @@ fn a_title_block_letters_at_one_height_on_every_sheet() {
     // under it, and the caption's descenders a tenth of the value's height
     // above the value.
     for standard in DrawingSheetStandard::ALL {
-        for template in [
-            DrawingSheetTitleBlockTemplate::Standard,
-            DrawingSheetTitleBlockTemplate::OrganizationManaged,
-        ] {
-            let format = SchematicSheetFormat::default()
-                .try_update(|draft| {
-                    draft.authored_size = AuthoredDrawingSheetSize::Standard { standard };
-                    draft.title_block.template = template;
-                })
-                .expect("every standard sheet size is a valid format");
-            let geometry = format.geometry().expect("a standard sheet has geometry");
-            let Some(block) = geometry.title_block else {
-                continue;
-            };
-            let rows = format
-                .title_block_rows(geometry.effective_title_block_template)
-                .expect("a block has rows") as u64;
-            let row_height_um = block.height_um / rows;
-            let seat_um =
-                |(numerator, denominator): (u64, u64)| row_height_um * numerator / denominator;
-            let value_seat_um = seat_um(DRAWING_SHEET_TITLE_VALUE_POSITION);
-            assert!(
-                value_seat_um + drawing_sheet_mono_em_um(lettering.data_um) * 587 / 1_000
-                    <= row_height_um,
-                "{standard:?} {template:?} letters a value whose ink crosses the rule below it"
-            );
-            let caption_foot_um = seat_um(DRAWING_SHEET_TITLE_CAPTION_POSITION)
-                + drawing_sheet_mono_em_um(lettering.caption_um) * 587 / 1_000;
-            let value_capitals_um =
-                value_seat_um - drawing_sheet_mono_em_um(lettering.data_um) * 323 / 1_000;
-            assert!(
-                caption_foot_um + lettering.data_um / 10 <= value_capitals_um,
-                "{standard:?} {template:?} seats caption descenders on the value's capitals"
-            );
-            assert!(drawing_sheet_title_row_holds_lettering(row_height_um));
-        }
+        let template = DrawingSheetTitleBlockTemplate::Standard;
+        let format = SchematicSheetFormat::default()
+            .try_update(|draft| {
+                draft.authored_size = AuthoredDrawingSheetSize::Standard { standard };
+                draft.title_block.template = template;
+            })
+            .expect("every standard sheet size is a valid format");
+        let geometry = format.geometry().expect("a standard sheet has geometry");
+        let Some(block) = geometry.title_block else {
+            continue;
+        };
+        let rows = drawing_sheet_title_block_rows(geometry.effective_title_block_template)
+            .expect("a block has rows") as u64;
+        let row_height_um = block.height_um / rows;
+        let seat_um =
+            |(numerator, denominator): (u64, u64)| row_height_um * numerator / denominator;
+        let value_seat_um = seat_um(DRAWING_SHEET_TITLE_VALUE_POSITION);
+        assert!(
+            value_seat_um + drawing_sheet_mono_em_um(lettering.data_um) * 587 / 1_000
+                <= row_height_um,
+            "{standard:?} {template:?} letters a value whose ink crosses the rule below it"
+        );
+        let caption_foot_um = seat_um(DRAWING_SHEET_TITLE_CAPTION_POSITION)
+            + drawing_sheet_mono_em_um(lettering.caption_um) * 587 / 1_000;
+        let value_capitals_um =
+            value_seat_um - drawing_sheet_mono_em_um(lettering.data_um) * 323 / 1_000;
+        assert!(
+            caption_foot_um + lettering.data_um / 10 <= value_capitals_um,
+            "{standard:?} {template:?} seats caption descenders on the value's capitals"
+        );
     }
-
-    // An organization template sealed from now on must have rows that do the
-    // same.
-    assert!(
-        DrawingSheetManagedTemplateSnapshot::try_new(
-            "example.shallow-title-block",
-            "1",
-            180_000,
-            30_000,
-            5,
-            DrawingSheetTitleFieldId::ALL.to_vec(),
-            Vec::new(),
-        )
-        .is_err(),
-        "6 mm rows cannot seat 2.5 mm values under 1.8 mm captions"
-    );
 }

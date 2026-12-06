@@ -27,9 +27,8 @@ use crate::sources::{
 };
 use rspice_design_model::SchematicPageOrientation;
 use rspice_design_model::design_management::{
-    DrawingSheetManagedLogo, DrawingSheetManagedLogoPoint, DrawingSheetManagedLogoPrimitive,
-    DrawingSheetManagedTemplateSnapshot, DrawingSheetStandard, DrawingSheetTitleBlockTemplate,
-    DrawingSheetTitleFieldId, SchematicSheetFormat,
+    DrawingSheetStandard, DrawingSheetTitleBlockTemplate, DrawingSheetTitleFieldId,
+    SchematicSheetFormat,
 };
 use rspice_hardcopy_contract::sources::{
     HardcopySourceIdentity, HardcopySourceSet, HardcopySourceSetMember,
@@ -2111,187 +2110,6 @@ fn clipped_sheet_set_reflows_each_child_and_compiles_with_matching_sections() {
 }
 
 #[test]
-fn managed_title_logo_is_digest_bound_and_rendered_as_search_safe_vector_geometry() {
-    let logo = DrawingSheetManagedLogo::try_new(
-        "Example Labs mark",
-        40_000,
-        vec![
-            DrawingSheetManagedLogoPrimitive::try_new(
-                vec![
-                    DrawingSheetManagedLogoPoint::try_new(1_000, 9_000).unwrap(),
-                    DrawingSheetManagedLogoPoint::try_new(5_000, 1_000).unwrap(),
-                    DrawingSheetManagedLogoPoint::try_new(9_000, 9_000).unwrap(),
-                ],
-                true,
-                true,
-            )
-            .unwrap(),
-            DrawingSheetManagedLogoPrimitive::try_new(
-                vec![
-                    DrawingSheetManagedLogoPoint::try_new(2_500, 7_000).unwrap(),
-                    DrawingSheetManagedLogoPoint::try_new(7_500, 7_000).unwrap(),
-                ],
-                false,
-                false,
-            )
-            .unwrap(),
-        ],
-    )
-    .unwrap();
-    let snapshot = DrawingSheetManagedTemplateSnapshot::try_new_with_logo(
-        "example.release-title-block",
-        "2026.08",
-        180_000,
-        50_000,
-        5,
-        DrawingSheetTitleFieldId::ALL.to_vec(),
-        vec![DrawingSheetTitleFieldId::Classification],
-        Some(logo),
-    )
-    .unwrap();
-    let format = SchematicSheetFormat::default()
-        .try_update(|draft| {
-            draft.title_block.template = DrawingSheetTitleBlockTemplate::OrganizationManaged;
-            draft.title_block.managed_template = Some(snapshot);
-        })
-        .unwrap();
-    let source = resolved_blank_schematic(&format);
-    let schematic = SchematicHardcopySetup::new(
-        SchematicHardcopyExtent::AuthoredDrawingSheet,
-        OutsideSheetContentPolicy::Ask,
-        true,
-        true,
-        true,
-        true,
-        false,
-    );
-    let setup = setup_with_schematic_output(OutputFormat::SvgVector, schematic);
-    let plan =
-        HardcopyPlan::compile(source.authority().clone(), setup, source.content_extent()).unwrap();
-    let scene = scene_from_resolved(
-        &source,
-        plan.setup().print_mapping(),
-        plan.setup().schematic(),
-        resolved_metadata(),
-    )
-    .unwrap();
-    assert!(scene.primitives().iter().any(|primitive| matches!(
-        primitive,
-        ScenePrimitive::Polyline {
-            closed: true,
-            fill: Some(SceneFill::Solid { .. }),
-            ..
-        }
-    )));
-    assert!(scene.primitives().iter().any(|primitive| matches!(
-        primitive,
-        ScenePrimitive::Polyline {
-            closed: false,
-            fill: None,
-            ..
-        }
-    )));
-
-    let publication = HardcopyRenderer::render(&plan, &scene).unwrap();
-    let svg = String::from_utf8_lossy(publication.single_part().unwrap().bytes());
-    assert!(svg.contains("<polygon points=\""));
-    assert!(svg.contains("<polyline points=\""));
-    assert!(!svg.contains("<script"));
-    assert!(!svg.contains("href="));
-
-    let pdf_source = resolved_blank_schematic(&format);
-    let pdf_setup = setup_with_schematic_output(OutputFormat::PdfVector, schematic);
-    let pdf_plan = HardcopyPlan::compile(
-        pdf_source.authority().clone(),
-        pdf_setup,
-        pdf_source.content_extent(),
-    )
-    .unwrap();
-    let pdf =
-        HardcopyRenderer::render_resolved(&pdf_plan, &pdf_source, resolved_metadata()).unwrap();
-    assert_eq!(
-        ParsedPdf::load_mem(pdf.single_part().unwrap().bytes())
-            .unwrap()
-            .get_pages()
-            .len(),
-        1
-    );
-
-    let png_source = resolved_blank_schematic(&format);
-    let png_setup = setup_with_schematic_output(OutputFormat::Png { dpi: 150 }, schematic);
-    let png_plan = HardcopyPlan::compile(
-        png_source.authority().clone(),
-        png_setup,
-        png_source.content_extent(),
-    )
-    .unwrap();
-    let png =
-        HardcopyRenderer::render_resolved(&png_plan, &png_source, resolved_metadata()).unwrap();
-    let png_bytes = png.single_part().unwrap().bytes();
-    let decoder = png::Decoder::new(Cursor::new(png_bytes));
-    let mut reader = decoder.read_info().unwrap();
-    let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
-    let info = reader.next_frame(&mut rgba).unwrap();
-    assert_eq!(info.color_type, png::ColorType::Rgba);
-    let pixels = &rgba[..info.buffer_size()];
-    let dark_pixels = pixels
-        .chunks_exact(4)
-        .filter(|pixel| pixel[..3].iter().any(|channel| *channel < 200))
-        .count();
-    let pixel_count = usize::try_from(info.width).unwrap() * usize::try_from(info.height).unwrap();
-    assert!(dark_pixels > pixel_count / 1_000);
-    assert!(dark_pixels < pixel_count / 4);
-    let minimum_filled_run = usize::try_from(info.width).unwrap() / 50;
-    let mut consecutive_filled_rows = 0usize;
-    let mut maximum_filled_rows = 0usize;
-    for row in pixels.chunks_exact(usize::try_from(info.width).unwrap() * 4) {
-        let mut run = 0usize;
-        let mut longest_run = 0usize;
-        for pixel in row.chunks_exact(4) {
-            if pixel[..3].iter().any(|channel| *channel < 200) {
-                run += 1;
-                longest_run = longest_run.max(run);
-            } else {
-                run = 0;
-            }
-        }
-        if longest_run >= minimum_filled_run {
-            consecutive_filled_rows += 1;
-            maximum_filled_rows = maximum_filled_rows.max(consecutive_filled_rows);
-        } else {
-            consecutive_filled_rows = 0;
-        }
-    }
-    assert!(maximum_filled_rows > usize::try_from(info.height).unwrap() / 100);
-    for (x_range, y_range) in [
-        (0..info.width / 2, 0..info.height / 2),
-        (info.width / 2..info.width, 0..info.height / 2),
-        (0..info.width / 2, info.height / 2..info.height),
-        (info.width / 2..info.width, info.height / 2..info.height),
-    ] {
-        let mut quadrant_has_ink = false;
-        'rows: for y in y_range {
-            for x in x_range.clone() {
-                let index = (usize::try_from(y).unwrap() * usize::try_from(info.width).unwrap()
-                    + usize::try_from(x).unwrap())
-                    * 4;
-                if pixels[index..index + 3]
-                    .iter()
-                    .any(|channel| *channel < 200)
-                {
-                    quadrant_has_ink = true;
-                    break 'rows;
-                }
-            }
-        }
-        assert!(quadrant_has_ink);
-    }
-    if let Some(path) = std::env::var_os("RSPICE_SHEET_QUALIFICATION_PNG") {
-        std::fs::write(path, png_bytes).unwrap();
-    }
-}
-
-#[test]
 fn drawing_sheet_publication_matrix_covers_every_standard_orientation_and_title_contract() {
     let schematic = SchematicHardcopySetup::new(
         SchematicHardcopyExtent::AuthoredDrawingSheet,
@@ -2306,7 +2124,6 @@ fn drawing_sheet_publication_matrix_covers_every_standard_orientation_and_title_
         DrawingSheetTitleBlockTemplate::AsmeY141,
         DrawingSheetTitleBlockTemplate::Standard,
         DrawingSheetTitleBlockTemplate::Compact,
-        DrawingSheetTitleBlockTemplate::OrganizationManaged,
         DrawingSheetTitleBlockTemplate::None,
     ];
     let orientations = [
@@ -2387,7 +2204,7 @@ fn drawing_sheet_publication_matrix_covers_every_standard_orientation_and_title_
         }
     }
 
-    assert_eq!(cases, 220);
+    assert_eq!(cases, 176);
 }
 
 #[test]

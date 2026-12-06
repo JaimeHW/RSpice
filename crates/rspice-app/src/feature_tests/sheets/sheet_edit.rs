@@ -5,9 +5,8 @@ use crate::workbench::app::RSpiceApp;
 use rspice_app_sheets::workbench::app::drawing_sheet_edit::transaction::*;
 use rspice_app_state::state::{
     AuthoredDrawingSheetSize, DRAWING_SHEET_MIXED_SIZES_ADVISORY, DrawingSheetInheritance,
-    DrawingSheetStandard, DrawingSheetTitleBlockTemplate, DrawingSheetTitleFieldId,
-    DrawingSheetTransactionKind, DrawingSheetZoneMode, SchematicPageOrientation,
-    SchematicSheetFormat, SheetDefinition, SheetId,
+    DrawingSheetStandard, DrawingSheetTitleFieldId, DrawingSheetTransactionKind,
+    DrawingSheetZoneMode, SchematicPageOrientation, SchematicSheetFormat, SheetDefinition, SheetId,
 };
 
 fn governed_app_with_sheets(count: usize) -> (RSpiceApp, String, Vec<SheetId>) {
@@ -336,122 +335,6 @@ fn the_first_edit_gives_the_schematic_its_governed_sheet() {
     assert_eq!(
         app.state.model.active_drawing_sheet().format.orientation,
         SchematicPageOrientation::Portrait
-    );
-}
-
-fn organization_managed(title: &str) -> SchematicSheetFormat {
-    titled(
-        SchematicSheetFormat::default()
-            .try_update(|draft| {
-                draft.title_block.template = DrawingSheetTitleBlockTemplate::OrganizationManaged;
-            })
-            .unwrap(),
-        title,
-    )
-}
-
-/// The organization's block is the organization's: no edit replaces it, and
-/// the frame and size around it stay the sheet's to edit.
-#[test]
-fn an_organization_managed_block_survives_every_edit() {
-    let (mut app, key, ids) = governed_app_with_sheets(1);
-    put_format(
-        &mut app,
-        &key,
-        ids[0],
-        organization_managed("Managed sheet"),
-    );
-
-    for edit in [
-        DrawingSheetEdit::TitleBlock(DrawingSheetTitleBlockTemplate::None),
-        DrawingSheetEdit::Zones(false),
-        DrawingSheetEdit::Size(DrawingSheetStandard::IsoA3),
-    ] {
-        let _ = apply_drawing_sheet_edit(&mut app.state, edit);
-    }
-
-    let saved = saved_format(&app, &key, ids[0]);
-    assert_eq!(
-        saved.title_block.template,
-        DrawingSheetTitleBlockTemplate::OrganizationManaged
-    );
-    assert_eq!(saved.zones.mode, DrawingSheetZoneMode::None);
-    assert_eq!(saved.authored_size.label(), "ISO A3");
-}
-
-/// A value the organization's block locks is refused at commit in its words,
-/// and nothing is published.
-#[test]
-fn a_value_the_organization_locks_is_refused_and_changes_nothing() {
-    let (mut app, key, ids) = governed_app_with_sheets(1);
-    put_format(
-        &mut app,
-        &key,
-        ids[0],
-        organization_managed("Managed sheet"),
-    );
-    let mut settings = app
-        .state
-        .model
-        .workspace
-        .content
-        .design_management
-        .drawing_sheet_settings()
-        .clone();
-    settings.title_block_field_values.insert(
-        DrawingSheetTitleFieldId::Classification,
-        "INTERNAL".to_owned(),
-    );
-    let revision = app
-        .state
-        .model
-        .workspace
-        .content
-        .design_management
-        .revision();
-    app.state
-        .model
-        .workspace
-        .content
-        .design_management
-        .update_drawing_sheet_settings(revision, settings)
-        .unwrap();
-    let design_revision = app
-        .state
-        .model
-        .workspace
-        .content
-        .design_management
-        .revision();
-
-    let error = apply_drawing_sheet_edit(
-        &mut app.state,
-        DrawingSheetEdit::TitleField(
-            DrawingSheetTitleFieldId::Classification,
-            "PUBLIC".to_owned(),
-        ),
-    )
-    .unwrap_err();
-
-    assert!(error.contains("classification"), "{error}");
-    assert_eq!(
-        app.state
-            .model
-            .workspace
-            .content
-            .design_management
-            .revision(),
-        design_revision
-    );
-    assert_eq!(
-        app.state
-            .model
-            .workspace
-            .content
-            .design_management
-            .drawing_sheet_settings()
-            .title_block_field_values[&DrawingSheetTitleFieldId::Classification],
-        "INTERNAL"
     );
 }
 

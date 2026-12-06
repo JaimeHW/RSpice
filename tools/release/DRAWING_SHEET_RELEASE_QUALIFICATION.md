@@ -73,8 +73,8 @@ The automated evidence must cover at least:
   printable area, orientation, rotation, zones, and title-block placement;
 - project-default inheritance, per-sheet overrides, transaction rollback,
   undo/redo, stable sheet identity, sheet ordering, and mixed sheet sets;
-- title resolution, revision/document-control fields, Unicode, long values,
-  managed logos and tamper rejection;
+- title resolution, revision/document-control fields, Unicode, long values
+  and the project's logo;
 - canvas, preview, PDF/PDF-A, SVG, raster, browser-worker, and native-printer
   parity from the same sealed source and plan;
 - clipping versus extent expansion, borders, zones, grids, legends, headers,
@@ -98,7 +98,7 @@ contain:
   landscape orientations, and an exact custom size;
 - project-default, inherited, and overridden formats;
 - clockwise and counter-clockwise title-block rotation where supported;
-- every document-control field, long Unicode text, and a managed vector logo;
+- every document-control field, long Unicode text, and the project's logo;
 - content inside the sheet, exactly on the boundary, and outside every edge;
 - dense wires, fine strokes, color traces, dash redundancy, junctions, text,
   and symbols at the supported glyph boundary;

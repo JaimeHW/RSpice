@@ -14,11 +14,6 @@ pub const MAX_DRAWING_SHEET_SIZE_NAME_CHARS: usize = 48;
 pub const MAX_DRAWING_SHEET_TRANSACTION_RECEIPTS: usize = 4_096;
 pub const MAX_DRAWING_SHEET_REVISION_BYTES: usize = 64;
 pub const MAX_DRAWING_SHEET_CHANGE_REFERENCE_BYTES: usize = 256;
-pub const DRAWING_SHEET_MANAGED_TEMPLATE_SCHEMA_VERSION: u32 = 1;
-pub const DRAWING_SHEET_MANAGED_LOGO_COORDINATE_BASIS: u16 = 10_000;
-pub const MAX_DRAWING_SHEET_MANAGED_LOGO_PRIMITIVES: usize = 64;
-pub const MAX_DRAWING_SHEET_MANAGED_LOGO_POINTS_PER_PRIMITIVE: usize = 256;
-pub const MAX_DRAWING_SHEET_MANAGED_LOGO_POINTS: usize = 4_096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -426,7 +421,6 @@ pub enum DrawingSheetTitleBlockTemplate {
     /// caption inline before its value.
     #[serde(rename = "compact-form")]
     Compact,
-    OrganizationManaged,
     None,
     /// ASME Y14.1's block, drawn as the standard's form: Fig 5-1 on A to C
     /// sizes and Fig 5-2 on D and larger, upright in the lower right corner.
@@ -443,7 +437,6 @@ impl DrawingSheetTitleBlockTemplate {
         match self {
             Self::Standard => "ISO 7200",
             Self::Compact => "Compact",
-            Self::OrganizationManaged => "Organization block",
             Self::None => "No title block",
             Self::AsmeY141 => "ASME Y14.1",
         }
@@ -456,7 +449,6 @@ impl DrawingSheetTitleBlockTemplate {
         match self {
             Self::Standard => Some((180_000, 45_000)),
             Self::Compact => Some((110_000, 32_000)),
-            Self::OrganizationManaged => Some((180_000, 50_000)),
             Self::None | Self::AsmeY141 => None,
         }
     }
@@ -467,9 +459,7 @@ impl DrawingSheetTitleBlockTemplate {
     pub const fn outline_um(self) -> u64 {
         match self {
             Self::AsmeY141 => 600,
-            Self::Standard | Self::Compact | Self::OrganizationManaged | Self::None => {
-                DRAWING_SHEET_TITLE_OUTLINE_UM
-            }
+            Self::Standard | Self::Compact | Self::None => DRAWING_SHEET_TITLE_OUTLINE_UM,
         }
     }
 
@@ -485,421 +475,6 @@ impl DrawingSheetTitleBlockTemplate {
     }
 }
 
-/// One normalized point in a bounded organization logo. Coordinates use a
-/// 0..=10,000 basis so the same exact geometry can be projected to canvas,
-/// preview, SVG/PDF, raster output, and printer pages without embedding an
-/// executable or externally linked asset.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DrawingSheetManagedLogoPoint {
-    x: u16,
-    y: u16,
-}
-
-impl DrawingSheetManagedLogoPoint {
-    pub fn try_new(x: u16, y: u16) -> Result<Self, DesignManagementError> {
-        if x > DRAWING_SHEET_MANAGED_LOGO_COORDINATE_BASIS
-            || y > DRAWING_SHEET_MANAGED_LOGO_COORDINATE_BASIS
-        {
-            return Err(DesignManagementError::NumericRange(
-                "drawing sheet managed logo point",
-            ));
-        }
-        Ok(Self { x, y })
-    }
-
-    #[must_use]
-    pub const fn x(self) -> u16 {
-        self.x
-    }
-
-    #[must_use]
-    pub const fn y(self) -> u16 {
-        self.y
-    }
-}
-
-/// A deliberately small, monochrome vector primitive for an organization
-/// mark. Filled primitives must be closed convex polygons; this keeps every
-/// renderer deterministic and prevents SVG/script/font/raster payloads from
-/// entering governed sheet state.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DrawingSheetManagedLogoPrimitive {
-    points: Vec<DrawingSheetManagedLogoPoint>,
-    closed: bool,
-    filled: bool,
-}
-
-impl DrawingSheetManagedLogoPrimitive {
-    pub fn try_new(
-        points: Vec<DrawingSheetManagedLogoPoint>,
-        closed: bool,
-        filled: bool,
-    ) -> Result<Self, DesignManagementError> {
-        let primitive = Self {
-            points,
-            closed,
-            filled,
-        };
-        primitive.validate()?;
-        Ok(primitive)
-    }
-
-    fn validate(&self) -> Result<(), DesignManagementError> {
-        let minimum = if self.closed { 3 } else { 2 };
-        if !(minimum..=MAX_DRAWING_SHEET_MANAGED_LOGO_POINTS_PER_PRIMITIVE)
-            .contains(&self.points.len())
-            || (self.filled && !self.closed)
-            || self.points.iter().any(|point| {
-                point.x > DRAWING_SHEET_MANAGED_LOGO_COORDINATE_BASIS
-                    || point.y > DRAWING_SHEET_MANAGED_LOGO_COORDINATE_BASIS
-            })
-            || self.points.windows(2).any(|pair| pair[0] == pair[1])
-            || (self.closed && self.points.first() == self.points.last())
-            || (self.filled && !managed_logo_polygon_is_convex(&self.points))
-        {
-            return Err(DesignManagementError::NumericRange(
-                "drawing sheet managed logo primitive",
-            ));
-        }
-        Ok(())
-    }
-
-    #[must_use]
-    pub fn points(&self) -> &[DrawingSheetManagedLogoPoint] {
-        &self.points
-    }
-
-    #[must_use]
-    pub const fn closed(&self) -> bool {
-        self.closed
-    }
-
-    #[must_use]
-    pub const fn filled(&self) -> bool {
-        self.filled
-    }
-}
-
-fn managed_logo_polygon_is_convex(points: &[DrawingSheetManagedLogoPoint]) -> bool {
-    let mut direction = 0i32;
-    for index in 0..points.len() {
-        let a = points[index];
-        let b = points[(index + 1) % points.len()];
-        let c = points[(index + 2) % points.len()];
-        let ab_x = i32::from(b.x) - i32::from(a.x);
-        let ab_y = i32::from(b.y) - i32::from(a.y);
-        let bc_x = i32::from(c.x) - i32::from(b.x);
-        let bc_y = i32::from(c.y) - i32::from(b.y);
-        let cross = ab_x * bc_y - ab_y * bc_x;
-        if cross == 0 {
-            continue;
-        }
-        let observed = cross.signum();
-        if direction != 0 && direction != observed {
-            return false;
-        }
-        direction = observed;
-    }
-    direction != 0
-}
-
-/// Digest-covered, self-contained organization mark and its reserved title
-/// block width. The point and primitive budgets are strict denial-of-service
-/// bounds for project loading and worker transfer.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DrawingSheetManagedLogo {
-    alternative_text: String,
-    reserved_width_um: u64,
-    primitives: Vec<DrawingSheetManagedLogoPrimitive>,
-}
-
-impl DrawingSheetManagedLogo {
-    pub fn try_new(
-        alternative_text: impl Into<String>,
-        reserved_width_um: u64,
-        primitives: Vec<DrawingSheetManagedLogoPrimitive>,
-    ) -> Result<Self, DesignManagementError> {
-        let logo = Self {
-            alternative_text: alternative_text.into(),
-            reserved_width_um,
-            primitives,
-        };
-        logo.validate()?;
-        Ok(logo)
-    }
-
-    fn validate(&self) -> Result<(), DesignManagementError> {
-        validate_name(
-            "drawing sheet managed logo alternative text",
-            &self.alternative_text,
-        )?;
-        let total_points = self
-            .primitives
-            .iter()
-            .try_fold(0usize, |total, primitive| {
-                primitive.validate()?;
-                total.checked_add(primitive.points.len()).ok_or(
-                    DesignManagementError::NumericRange("drawing sheet managed logo point count"),
-                )
-            })?;
-        if self.primitives.is_empty()
-            || self.primitives.len() > MAX_DRAWING_SHEET_MANAGED_LOGO_PRIMITIVES
-            || total_points > MAX_DRAWING_SHEET_MANAGED_LOGO_POINTS
-        {
-            return Err(DesignManagementError::NumericRange(
-                "drawing sheet managed logo complexity",
-            ));
-        }
-        Ok(())
-    }
-
-    #[must_use]
-    pub fn alternative_text(&self) -> &str {
-        &self.alternative_text
-    }
-
-    #[must_use]
-    pub const fn reserved_width_um(&self) -> u64 {
-        self.reserved_width_um
-    }
-
-    #[must_use]
-    pub fn primitives(&self) -> &[DrawingSheetManagedLogoPrimitive] {
-        &self.primitives
-    }
-}
-
-/// Exact organization-managed title-block contract captured with a sheet or
-/// preset. A digest-authenticated snapshot prevents a later policy update
-/// from silently changing released drawings.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DrawingSheetManagedTemplateSnapshot {
-    schema_version: u32,
-    template_id: String,
-    revision: String,
-    width_um: u64,
-    height_um: u64,
-    rows: u8,
-    field_order: Vec<DrawingSheetTitleFieldId>,
-    locked_fields: Vec<DrawingSheetTitleFieldId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    logo: Option<DrawingSheetManagedLogo>,
-    content_digest: ContentDigest,
-}
-
-#[derive(Serialize)]
-struct DrawingSheetManagedTemplateDigestMaterial<'a> {
-    schema_version: u32,
-    template_id: &'a str,
-    revision: &'a str,
-    width_um: u64,
-    height_um: u64,
-    rows: u8,
-    field_order: &'a [DrawingSheetTitleFieldId],
-    locked_fields: &'a [DrawingSheetTitleFieldId],
-    logo: Option<&'a DrawingSheetManagedLogo>,
-}
-
-impl Default for DrawingSheetManagedTemplateSnapshot {
-    fn default() -> Self {
-        Self::try_new(
-            "rspice.organization-title-block",
-            "1",
-            180_000,
-            50_000,
-            5,
-            DrawingSheetTitleFieldId::ALL.to_vec(),
-            vec![DrawingSheetTitleFieldId::Classification],
-        )
-        .expect("the built-in organization title-block snapshot is valid")
-    }
-}
-
-impl DrawingSheetManagedTemplateSnapshot {
-    pub fn try_new(
-        template_id: impl Into<String>,
-        revision: impl Into<String>,
-        width_um: u64,
-        height_um: u64,
-        rows: u8,
-        field_order: Vec<DrawingSheetTitleFieldId>,
-        locked_fields: Vec<DrawingSheetTitleFieldId>,
-    ) -> Result<Self, DesignManagementError> {
-        Self::try_new_with_logo(
-            template_id,
-            revision,
-            width_um,
-            height_um,
-            rows,
-            field_order,
-            locked_fields,
-            None,
-        )
-    }
-
-    // One argument per independently authored field of the snapshot this
-    // builds. A parameter struct here would be the same fields a second time,
-    // with nothing to validate until it was unpacked again.
-    #[allow(clippy::too_many_arguments)]
-    pub fn try_new_with_logo(
-        template_id: impl Into<String>,
-        revision: impl Into<String>,
-        width_um: u64,
-        height_um: u64,
-        rows: u8,
-        field_order: Vec<DrawingSheetTitleFieldId>,
-        locked_fields: Vec<DrawingSheetTitleFieldId>,
-        logo: Option<DrawingSheetManagedLogo>,
-    ) -> Result<Self, DesignManagementError> {
-        let mut snapshot = Self {
-            schema_version: DRAWING_SHEET_MANAGED_TEMPLATE_SCHEMA_VERSION,
-            template_id: template_id.into(),
-            revision: revision.into(),
-            width_um,
-            height_um,
-            rows,
-            field_order,
-            locked_fields,
-            logo,
-            content_digest: ContentDigest::from_bytes([0; 32]),
-        };
-        snapshot.validate_shape()?;
-        snapshot.content_digest = snapshot.compute_content_digest()?;
-        Ok(snapshot)
-    }
-
-    pub fn validate(&self) -> Result<(), DesignManagementError> {
-        self.validate_shape()?;
-        if self.compute_content_digest()? != self.content_digest {
-            return Err(DesignManagementError::InvalidText {
-                field: "drawing sheet managed template digest",
-                value: self.content_digest.to_string(),
-            });
-        }
-        Ok(())
-    }
-
-    fn validate_shape(&self) -> Result<(), DesignManagementError> {
-        if self.schema_version != DRAWING_SHEET_MANAGED_TEMPLATE_SCHEMA_VERSION {
-            return Err(DesignManagementError::NumericRange(
-                "drawing sheet managed template schema",
-            ));
-        }
-        validate_name("drawing sheet managed template identity", &self.template_id)?;
-        validate_value(
-            "drawing sheet managed template revision",
-            &self.revision,
-            false,
-        )?;
-        if !(50_000..=600_000).contains(&self.width_um)
-            || !(20_000..=200_000).contains(&self.height_um)
-            || !(2..=8).contains(&self.rows)
-        {
-            return Err(DesignManagementError::NumericRange(
-                "drawing sheet managed template geometry",
-            ));
-        }
-        // Every row must seat the block's lettering.
-        if !drawing_sheet_title_row_holds_lettering(self.height_um / u64::from(self.rows)) {
-            return Err(DesignManagementError::NumericRange(
-                "drawing sheet managed template rows",
-            ));
-        }
-        // The order names every field the product has, each once.
-        let distinct = self.field_order.iter().copied().collect::<BTreeSet<_>>();
-        if distinct.len() != self.field_order.len()
-            || distinct.len() != DrawingSheetTitleFieldId::ALL.len()
-            || DrawingSheetTitleFieldId::ALL
-                .iter()
-                .any(|field| !distinct.contains(field))
-        {
-            return Err(DesignManagementError::NumericRange(
-                "drawing sheet managed template field order",
-            ));
-        }
-        let locked = self.locked_fields.iter().copied().collect::<BTreeSet<_>>();
-        if locked.len() != self.locked_fields.len()
-            || self.locked_fields.iter().any(|field| {
-                field.policy().value_authority != DrawingSheetTitleFieldValueAuthority::Authored
-            })
-        {
-            return Err(DesignManagementError::NumericRange(
-                "drawing sheet managed template locked fields",
-            ));
-        }
-        if let Some(logo) = &self.logo {
-            logo.validate()?;
-            if !(10_000..=self.width_um.saturating_sub(50_000)).contains(&logo.reserved_width_um) {
-                return Err(DesignManagementError::NumericRange(
-                    "drawing sheet managed logo reserved width",
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    fn compute_content_digest(&self) -> Result<ContentDigest, DesignManagementError> {
-        digest(
-            "rspice-drawing-sheet-managed-template/v1",
-            &DrawingSheetManagedTemplateDigestMaterial {
-                schema_version: self.schema_version,
-                template_id: &self.template_id,
-                revision: &self.revision,
-                width_um: self.width_um,
-                height_um: self.height_um,
-                rows: self.rows,
-                field_order: &self.field_order,
-                locked_fields: &self.locked_fields,
-                logo: self.logo.as_ref(),
-            },
-        )
-    }
-
-    #[must_use]
-    pub fn template_id(&self) -> &str {
-        &self.template_id
-    }
-
-    #[must_use]
-    pub fn revision(&self) -> &str {
-        &self.revision
-    }
-
-    #[must_use]
-    pub const fn dimensions_um(&self) -> (u64, u64) {
-        (self.width_um, self.height_um)
-    }
-
-    #[must_use]
-    pub const fn rows(&self) -> usize {
-        self.rows as usize
-    }
-
-    /// The template's field order.
-    pub fn field_order(&self) -> impl Iterator<Item = DrawingSheetTitleFieldId> + '_ {
-        self.field_order.iter().copied()
-    }
-
-    #[must_use]
-    pub fn locks_field(&self, field: DrawingSheetTitleFieldId) -> bool {
-        self.locked_fields.contains(&field)
-    }
-
-    #[must_use]
-    pub const fn logo(&self) -> Option<&DrawingSheetManagedLogo> {
-        self.logo.as_ref()
-    }
-
-    #[must_use]
-    pub const fn content_digest(&self) -> ContentDigest {
-        self.content_digest
-    }
-}
-
 /// A sheet's title block. Both standards put it upright in the lower right
 /// corner of the drawing area, ISO 5457 4.1 and ASME Y14.1 6.1 alike, so it
 /// stands nowhere else. It declares no scale: a schematic is not drawn to
@@ -908,8 +483,6 @@ impl DrawingSheetManagedTemplateSnapshot {
 #[serde(deny_unknown_fields)]
 pub struct DrawingSheetTitleBlock {
     pub template: DrawingSheetTitleBlockTemplate,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub managed_template: Option<DrawingSheetManagedTemplateSnapshot>,
     pub fields: BTreeMap<DrawingSheetTitleFieldId, DrawingSheetTitleFieldState>,
 }
 
@@ -931,38 +504,13 @@ impl Default for DrawingSheetTitleBlock {
             // A sheet starts on its format's standard block (see
             // `SchematicSheetFormat::start_on_standard_title_block`).
             template: DrawingSheetTitleBlockTemplate::Standard,
-            managed_template: None,
             fields,
         }
     }
 }
 
 impl DrawingSheetTitleBlock {
-    fn normalize_managed_template(&mut self) {
-        if self.template == DrawingSheetTitleBlockTemplate::OrganizationManaged {
-            self.managed_template.get_or_insert_with(Default::default);
-        } else {
-            self.managed_template = None;
-        }
-    }
-
     fn validate(&self) -> Result<(), DesignManagementError> {
-        match (&self.template, &self.managed_template) {
-            (DrawingSheetTitleBlockTemplate::OrganizationManaged, Some(snapshot)) => {
-                snapshot.validate()?;
-            }
-            (DrawingSheetTitleBlockTemplate::OrganizationManaged, None) => {
-                return Err(DesignManagementError::NumericRange(
-                    "drawing sheet managed template snapshot",
-                ));
-            }
-            (_, Some(_)) => {
-                return Err(DesignManagementError::NumericRange(
-                    "drawing sheet managed template ownership",
-                ));
-            }
-            (_, None) => {}
-        }
         if self.fields.len() != DrawingSheetTitleFieldId::ALL.len()
             || DrawingSheetTitleFieldId::ALL
                 .into_iter()
@@ -1139,10 +687,7 @@ impl SchematicSheetFormat {
     }
 
     /// Atomically materialize and validate a complete format draft.
-    pub fn try_from_draft(
-        mut draft: SchematicSheetFormatDraft,
-    ) -> Result<Self, DesignManagementError> {
-        draft.title_block.normalize_managed_template();
+    pub fn try_from_draft(draft: SchematicSheetFormatDraft) -> Result<Self, DesignManagementError> {
         let mut format = Self {
             orientation: draft.orientation,
             authored_size: draft.authored_size,
@@ -1386,20 +931,13 @@ impl SchematicSheetFormat {
         self.effective_title_block_template() != self.title_block.template
     }
 
-    /// Exact dimensions for the requested/effective template. Managed
-    /// templates read their captured snapshot; built-ins read the stable
-    /// product contract.
+    /// Exact dimensions for the requested/effective template.
     #[must_use]
     pub fn title_block_dimensions_um(
         &self,
         template: DrawingSheetTitleBlockTemplate,
     ) -> Option<(u64, u64)> {
         match template {
-            DrawingSheetTitleBlockTemplate::OrganizationManaged => self
-                .title_block
-                .managed_template
-                .as_ref()
-                .map(DrawingSheetManagedTemplateSnapshot::dimensions_um),
             DrawingSheetTitleBlockTemplate::AsmeY141 => self
                 .asme_title_block_form()
                 .map(AsmeY141TitleBlockForm::dimensions_um),
@@ -1407,60 +945,21 @@ impl SchematicSheetFormat {
         }
     }
 
-    #[must_use]
-    pub fn title_block_rows(&self, template: DrawingSheetTitleBlockTemplate) -> Option<usize> {
-        if template == DrawingSheetTitleBlockTemplate::OrganizationManaged {
-            self.title_block
-                .managed_template
-                .as_ref()
-                .map(DrawingSheetManagedTemplateSnapshot::rows)
-        } else {
-            drawing_sheet_title_block_rows(template)
-        }
-    }
-
     /// The fields the sheet's title block can carry, in its order: ISO 7200's
-    /// and ASME Y14.1's forms in the order each is read, an organization's
-    /// block in the order it was sealed with, and any other block every
-    /// field.
+    /// and ASME Y14.1's forms in the order each is read, the compact block in
+    /// its own, and no block every field.
     #[must_use]
     pub fn title_block_field_order(&self) -> Vec<DrawingSheetTitleFieldId> {
         match self.title_block.template {
-            DrawingSheetTitleBlockTemplate::Standard => return ISO_7200_FORM_FIELDS.to_vec(),
-            DrawingSheetTitleBlockTemplate::Compact => return COMPACT_FORM_FIELDS.to_vec(),
-            DrawingSheetTitleBlockTemplate::AsmeY141 => {
-                // The supplementary strip stands above the block.
-                return ASME_Y14_1_SUPPLEMENTARY_FIELDS
-                    .into_iter()
-                    .chain(ASME_Y14_1_FORM_FIELDS)
-                    .collect();
-            }
-            _ => {}
+            DrawingSheetTitleBlockTemplate::Standard => ISO_7200_FORM_FIELDS.to_vec(),
+            DrawingSheetTitleBlockTemplate::Compact => COMPACT_FORM_FIELDS.to_vec(),
+            // The supplementary strip stands above the block.
+            DrawingSheetTitleBlockTemplate::AsmeY141 => ASME_Y14_1_SUPPLEMENTARY_FIELDS
+                .into_iter()
+                .chain(ASME_Y14_1_FORM_FIELDS)
+                .collect(),
+            DrawingSheetTitleBlockTemplate::None => DrawingSheetTitleFieldId::ALL.to_vec(),
         }
-        self.title_block
-            .managed_template
-            .as_ref()
-            .filter(|_| {
-                self.title_block.template == DrawingSheetTitleBlockTemplate::OrganizationManaged
-            })
-            .map_or_else(
-                || DrawingSheetTitleFieldId::ALL.to_vec(),
-                |snapshot| snapshot.field_order().collect(),
-            )
-    }
-
-    /// Captured organization logo for the exact effective title contract.
-    /// A block that gave way never inherits managed artwork that no longer
-    /// has an authored reserve in its grid.
-    #[must_use]
-    pub fn title_block_logo(
-        &self,
-        template: DrawingSheetTitleBlockTemplate,
-    ) -> Option<&DrawingSheetManagedLogo> {
-        (template == DrawingSheetTitleBlockTemplate::OrganizationManaged)
-            .then_some(self.title_block.managed_template.as_ref())
-            .flatten()
-            .and_then(DrawingSheetManagedTemplateSnapshot::logo)
     }
 
     #[must_use]
@@ -1731,7 +1230,6 @@ pub const fn drawing_sheet_title_block_rows(
     match template {
         DrawingSheetTitleBlockTemplate::Standard => Some(4),
         DrawingSheetTitleBlockTemplate::Compact => Some(5),
-        DrawingSheetTitleBlockTemplate::OrganizationManaged => Some(5),
         // A, B, the drawing number's row and the bottom row.
         DrawingSheetTitleBlockTemplate::AsmeY141 => Some(4),
         DrawingSheetTitleBlockTemplate::None => None,
@@ -1847,9 +1345,6 @@ pub use title_layout::*;
 
 pub(super) mod zones;
 pub use zones::*;
-
-pub(super) mod title_flow;
-use title_flow::flowed_title_layout;
 
 pub(super) mod form_table;
 
