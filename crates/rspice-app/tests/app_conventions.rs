@@ -2095,7 +2095,6 @@ fn the_source_editor_and_the_netlist_page_write_their_words_from_the_catalogue()
         "rspice-app-code/src/workbench/app/dialogs/source_language_tools.rs",
         "rspice-app-code/src/workbench/documents/source_editing/language_services.rs",
         "rspice-app-code/src/workbench/app/dialogs/source_document.rs",
-        "rspice-app-code/src/workbench/app/dialogs/source_history.rs",
         "rspice-app-code/src/workbench/code/deck_run.rs",
         "rspice-app-code/src/workbench/code/netlist_first.rs",
         "rspice-app-code/src/workbench/code/netlist_format.rs",

@@ -1305,7 +1305,7 @@ mod tests {
 
     /// "Replace source from file…" replaces nothing when the file arrives: it
     /// opens the review, and only committing that review rewrites the file,
-    /// whose previous text stays in the revision history.
+    /// as one step Undo takes back.
     #[test]
     fn a_source_replacement_waits_for_its_confirmation() {
         let mut harness = portless_module();
@@ -1335,7 +1335,6 @@ mod tests {
             .clone()
             .expect("the picked file waits for confirmation");
         assert_eq!(review.target.logical_path, root);
-        assert!(review.restorable);
         let content = |harness: &SourceHarness| {
             harness
                 .model
@@ -1359,21 +1358,6 @@ mod tests {
             .unwrap();
 
         assert_eq!(content(&harness), replacement);
-        let bundle = harness
-            .model
-            .workspace
-            .content
-            .project_sources
-            .get_bundle(bundle_id)
-            .unwrap();
-        assert_eq!(
-            bundle
-                .revision_history()
-                .last()
-                .and_then(|snapshot| snapshot.file_content(&root)),
-            Some(original.as_str()),
-            "the replaced text stays restorable"
-        );
 
         let workbench = &mut harness;
         assert!(

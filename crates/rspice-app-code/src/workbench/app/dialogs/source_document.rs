@@ -1,5 +1,5 @@
 //! The source document dialogs: Deck and include folders over a deck, and
-//! the revision history a Verilog-A file's menu on the Files rail opens.
+//! the file forms a Verilog-A file's menu on the Files rail opens.
 //!
 //! A Verilog-A file's operations are its row's on the Files rail; each opens
 //! its own form or dialog, and what they write is carried out here, by the
@@ -143,7 +143,6 @@ pub(in crate::workbench) fn leaf_name(logical_path: &str) -> String {
 #[derive(Clone, Copy)]
 enum Report {
     FileTransaction,
-    History,
     Console,
 }
 
@@ -167,8 +166,7 @@ pub fn close_netlist_lifecycle(code: &mut SourceEditingState) {
 
 /// Draw the source document dialogs over the source editing state,
 /// the netlist editor's state, the model, the workbench session and the
-/// platform's state: an open file form, else an open revision history, else
-/// Deck and include folders. What a choice still needs of the whole
+/// platform's state: an open file form, else Deck and include folders. What a choice still needs of the whole
 /// application is returned for the shell to carry out.
 pub(in crate::workbench) fn render_source_document_dialog(
     code: &mut SourceEditingState,
@@ -181,9 +179,6 @@ pub(in crate::workbench) fn render_source_document_dialog(
     if code.source_file_dialog.is_some() {
         return super::source_file_form::render(code, model, platform, wb.messages(), ctx);
     }
-    if code.source_history.is_some() {
-        return super::source_history::render(code, model, platform, wb.messages(), ctx);
-    }
     if code.source_document_dialog {
         render_netlist_source_document_dialog(code, netlist, model, wb, ctx);
     }
@@ -191,28 +186,18 @@ pub(in crate::workbench) fn render_source_document_dialog(
 }
 
 /// Carry out a choice on the Verilog-A document at `logical_path` that a
-/// form, the revision history or the Files rail handed the shell.
+/// form or the Files rail handed the shell.
 pub fn apply_lifecycle_action(
     parts: &mut SourceEditingParts<'_>,
     action: LifecycleAction,
     logical_path: &str,
 ) {
     // Where a failure is stated is part of the action, not a guess made
-    // afterwards: a rejected rename belongs beside the path field, and a
-    // rejected restore beside the revision list. Deciding by whichever
-    // draft happens to be open would put one inside the other's section.
+    // afterwards: a rejected rename belongs beside the path field.
     let (outcome, report) = match action {
         LifecycleAction::Commit => (
             source_editing::commit_source_file_dialog(parts).map(|_| ()),
             Report::FileTransaction,
-        ),
-        LifecycleAction::OpenHistory => (
-            source_editing::open_source_history(parts, logical_path),
-            Report::Console,
-        ),
-        LifecycleAction::Restore => (
-            source_editing::commit_source_history_restore(parts).map(|_| ()),
-            Report::History,
         ),
         // The picker and then the replacement's own confirmation take
         // over from here.
@@ -230,11 +215,6 @@ pub fn apply_lifecycle_action(
             .source_file_dialog
             .as_mut()
             .map(|draft| draft.error = Some(error.clone())),
-        Report::History => parts
-            .code
-            .source_history
-            .as_mut()
-            .map(|history| history.error = Some(error.clone())),
         Report::Console => None,
     };
     // Nothing owns the failure when the draft it belonged to was cleared

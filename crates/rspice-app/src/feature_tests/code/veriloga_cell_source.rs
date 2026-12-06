@@ -241,46 +241,6 @@ fn an_edited_project_wide_source_becomes_a_cell_view_once() {
     assert_eq!(selected.bundle().id(), legacy_id);
 }
 
-/// A deck that named the project-wide source by its key keeps running after
-/// the move: the key it was written with names the same bytes.
-#[test]
-fn a_deck_written_against_the_project_wide_source_still_prepares_after_migration() {
-    let mut deck = String::new();
-    let text = legacy_project_text(EDITED_MODULE, |state| {
-        let bundle = state
-            .model
-            .workspace
-            .content
-            .project_sources
-            .bundle_for_owner(&project_wide_owner())
-            .expect("the legacy bundle");
-        let key = rspice_app_state::state::project_sources::project_veriloga_bundle_source_key(
-            state.model.workspace.content.project.id(),
-            bundle,
-            "sensor_bridge",
-        )
-        .expect("the legacy key");
-        let directive = rspice_simulation::netlist_preparation::project_veriloga_directive(
-            &key,
-            "sensor_bridge",
-        );
-        deck = format!(
-            "bridge deck\nV1 inp 0 DC 1\nV2 inn 0 DC 0\nR1 out 0 1k\nX1 out inp inn sensor_bridge\n{directive}\n.op\n.end\n"
-        );
-    });
-    assert!(
-        deck.contains("__rspice_project__/"),
-        "the deck still names the source by the key it was written with"
-    );
-
-    let mut app = install(load(&text));
-    app.state.seed_test_deck(deck);
-    let mut controller = rspice_app_runs::simulation::controller::SimulationController::new();
-    controller
-        .prepare_deck_run(&app.state)
-        .expect("the deck prepares against the migrated cell view's bundle");
-}
-
 /// A module lands in the cell named after it, unless that name is taken by a
 /// cell that already has a Verilog-A view or declares a different interface;
 /// then the first free `<module>_va`, `<module>_va2`, ... A cell of that name
@@ -906,11 +866,11 @@ fn settled_confirmation(ctx: &egui::Context, app: &mut RSpiceApp) -> egui::FullO
 
 /// "Replace source from file…" replaces nothing when the file arrives: the
 /// confirmation names the file it replaces, Cancel leaves it byte for byte,
-/// and only Replace rewrites it, keeping its previous text in the history.
+/// and only Replace rewrites it.
 #[test]
 fn replace_source_from_file_replaces_only_after_its_confirmation() {
     let mut app = open_project_app();
-    let (reference, bundle_id) = add_veriloga_cell(&mut app.state, "gain", "model.va", "gain");
+    let (reference, _) = add_veriloga_cell(&mut app.state, "gain", "model.va", "gain");
     open_in_design(&mut app.state, &reference);
     let ctx = themed_context();
     frame(&ctx, &mut app, DESKTOP);
@@ -923,15 +883,15 @@ fn replace_source_from_file_replaces_only_after_its_confirmation() {
         original,
         "the pick replaced nothing"
     );
-    let review = app
-        .state
-        .code
-        .source_editing
-        .veriloga
-        .replace_review
-        .clone()
-        .expect("the confirmation opened");
-    assert!(review.restorable, "the history keeps the replaced text");
+    assert!(
+        app.state
+            .code
+            .source_editing
+            .veriloga
+            .replace_review
+            .is_some(),
+        "the confirmation opened"
+    );
     let output = settled_confirmation(&ctx, &mut app);
     let names_the_file = output
         .platform_output
@@ -963,17 +923,6 @@ fn replace_source_from_file_replaces_only_after_its_confirmation() {
     );
 
     pick_replacement(&mut app);
-    let bundle = |app: &RSpiceApp| {
-        app.state
-            .model
-            .workspace
-            .content
-            .project_sources
-            .get_bundle(bundle_id)
-            .expect("the bundle")
-            .clone()
-    };
-    let previous = bundle(&app).revision();
     let output = settled_confirmation(&ctx, &mut app);
     let replace = node_center(&output, "Replace").expect("the confirmation offers Replace");
     click(&ctx, &mut app, replace);
@@ -987,13 +936,6 @@ fn replace_source_from_file_replaces_only_after_its_confirmation() {
             .is_none()
     );
     assert_eq!(root_text(&app, &reference), REPLACEMENT);
-    assert_eq!(
-        bundle(&app)
-            .revision_snapshot(previous)
-            .and_then(|snapshot| snapshot.file_content("model.va")),
-        Some(original.as_str()),
-        "the replaced text stays restorable"
-    );
 }
 
 /// The bounds of the accessible node labelled `label`, in points.

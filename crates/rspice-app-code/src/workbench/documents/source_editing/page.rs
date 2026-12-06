@@ -33,20 +33,6 @@ pub struct SourceFileDialogState {
     pub error: Option<String>,
 }
 
-/// Revision-bound source history and comparison session. Restoring a retained
-/// revision is a whole-bundle graph operation (files, roles, and dependency
-/// edges), so the dialog captures the exact current closure it was opened on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SourceHistoryState {
-    pub project_id: ProjectId,
-    pub bundle_id: ProjectSourceId,
-    pub bundle_revision: u64,
-    pub closure_digest: ContentDigest,
-    pub source_path: String,
-    pub selected_revision: Option<u64>,
-    pub error: Option<String>,
-}
-
 #[derive(Debug)]
 pub struct PendingVerilogACompile {
     pub token: VerilogASourceOperationToken,
@@ -221,9 +207,6 @@ pub struct VerilogAReplaceReview {
     pub target: VerilogAReplaceTarget,
     pub file_name: String,
     pub contents: String,
-    /// Whether the text being replaced stays in the bundle's revision
-    /// history, where the source history restores it.
-    pub restorable: bool,
 }
 
 /// A Verilog-A/AMS root file read for File > Import, with every file its
@@ -278,7 +261,6 @@ pub struct SourceEditingState {
     /// closing the dialog abandons the draft rather than committing it.
     pub source_document_dialog: bool,
     pub source_file_dialog: Option<SourceFileDialogState>,
-    pub source_history: Option<SourceHistoryState>,
     pub language_tools: Option<super::SourceLanguageToolsState>,
     /// Format, Rename and Replace, each one step of the bundle it changed.
     pub(crate) source_edit_history: super::source_edit_history::SourceEditHistory,

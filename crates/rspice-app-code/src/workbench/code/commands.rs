@@ -312,10 +312,6 @@ pub enum SourceDocumentRequest {
 pub enum LifecycleAction {
     /// Commit the open file form.
     Commit,
-    /// Open the document's revision history.
-    OpenHistory,
-    /// Restore the revision the history has selected, as a new revision.
-    Restore,
     /// Replace this Verilog-A file's content from a picked file, through the
     /// import transaction's own confirmation. File > Import never does it.
     ReplaceFromFile,

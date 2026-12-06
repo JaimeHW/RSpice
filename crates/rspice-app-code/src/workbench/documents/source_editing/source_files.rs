@@ -11,7 +11,7 @@ use rspice_app_services::workbench::slots::platform::PlatformState;
 use rspice_app_state::workbench::app_state::model::Model;
 
 use super::SourceEditingState;
-use super::{SourceFileAction, SourceFileDialogState, SourceHistoryState, VerilogAFileSelection};
+use super::{SourceFileAction, SourceFileDialogState, VerilogAFileSelection};
 
 pub fn source_file_mutation_block_reason(parts: &SourceEditingParts<'_>) -> Option<String> {
     source_file_mutation_block_reason_in(
@@ -326,135 +326,6 @@ pub fn commit_source_file_dialog(parts: &mut SourceEditingParts<'_>) -> Result<S
     Ok(message)
 }
 
-pub fn open_source_history(
-    parts: &mut SourceEditingParts<'_>,
-    source_path: &str,
-) -> Result<(), String> {
-    let bundle_id = parts
-        .model
-        .workspace
-        .active_source_bundle()
-        .map(ProjectSourceBundle::id)
-        .ok_or_else(|| parts.wb.messages().text(MessageId::SourceRemoved))?;
-    open_source_history_in_bundle(parts, bundle_id, source_path)
-}
-
-pub(crate) fn open_source_history_in_bundle(
-    parts: &mut SourceEditingParts<'_>,
-    bundle_id: crate::state::ProjectSourceId,
-    source_path: &str,
-) -> Result<(), String> {
-    let messages = parts.wb.messages();
-    if !source_bundle_contains_document(parts, bundle_id, source_path) {
-        return Err(not_in_project(messages, source_path));
-    }
-    let bundle = parts
-        .model
-        .workspace
-        .content
-        .project_sources
-        .get_bundle(bundle_id)
-        .ok_or_else(|| messages.text(MessageId::SourceRemoved))?;
-    if !bundle.contains_file(source_path) {
-        return Err(not_in_project(messages, source_path));
-    }
-    parts.code.source_history = Some(SourceHistoryState {
-        project_id: parts.model.workspace.content.project.id(),
-        bundle_id,
-        bundle_revision: bundle.revision().get(),
-        closure_digest: bundle.closure_digest(),
-        source_path: source_path.to_owned(),
-        selected_revision: bundle
-            .revision_history()
-            .last()
-            .map(|snapshot| snapshot.revision().get()),
-        error: None,
-    });
-    Ok(())
-}
-
-pub fn commit_source_history_restore(parts: &mut SourceEditingParts<'_>) -> Result<String, String> {
-    let messages = parts.wb.messages();
-    let draft = parts
-        .code
-        .source_history
-        .clone()
-        .ok_or_else(|| messages.text(MessageId::SourceHistoryClosed))?;
-    if parts.model.workspace.content.project.id() != draft.project_id {
-        return Err(messages.text(MessageId::SourceProjectChanged));
-    }
-    if let Some(reason) = source_file_mutation_block_reason(parts) {
-        return Err(reason);
-    }
-    let retained_revision = draft
-        .selected_revision
-        .ok_or_else(|| messages.text(MessageId::SourceHistoryPickRevision))?;
-    let bundle = parts
-        .model
-        .workspace
-        .content
-        .project_sources
-        .get_bundle(draft.bundle_id)
-        .ok_or_else(|| messages.text(MessageId::SourceRemoved))?;
-    if !source_bundle_contains_document(parts, draft.bundle_id, &draft.source_path) {
-        return Err(not_in_project(messages, &draft.source_path));
-    }
-    if bundle.revision().get() != draft.bundle_revision
-        || bundle.closure_digest() != draft.closure_digest
-    {
-        return Err(messages.text(MessageId::SourceHistoryStale));
-    }
-    let expected_current = bundle.revision();
-    let retained_revision =
-        crate::product::ObjectRevision::new(retained_revision).map_err(|error| {
-            messages.format(
-                MessageId::SourceHistoryRevisionInvalid,
-                &[("error", &error.to_string())],
-            )
-        })?;
-    let changed = parts
-        .model
-        .workspace
-        .content
-        .restore_project_source_bundle_revision(
-            draft.bundle_id,
-            expected_current,
-            retained_revision,
-        )
-        .map_err(|error| error.to_string())?;
-    if !changed {
-        parts.code.source_history = None;
-        return Ok(messages.text(MessageId::SourceHistoryAlreadyCurrent));
-    }
-
-    let restored_bundle = parts
-        .model
-        .workspace
-        .content
-        .project_sources
-        .get_bundle(draft.bundle_id)
-        .ok_or_else(|| messages.text(MessageId::SourceRemoved))?;
-    let selected_path = if restored_bundle.contains_file(&draft.source_path) {
-        draft.source_path.clone()
-    } else {
-        restored_bundle.root().logical_path().to_owned()
-    };
-    parts.code.veriloga.selected_file = Some(VerilogAFileSelection {
-        bundle_id: draft.bundle_id,
-        logical_path: selected_path,
-    });
-    super::veriloga::invalidate_veriloga_evidence_in(parts.model, parts.code, draft.bundle_id);
-    parts.code.source_history = None;
-    let message = messages.format(
-        MessageId::SourceHistoryRestored,
-        &[("revision", &retained_revision.get().to_string())],
-    );
-    parts
-        .model
-        .record(LogSeverity::Info, LogSource::Studio, message.clone());
-    Ok(message)
-}
-
 /// `file` is no longer one of the project's source files.
 fn not_in_project(messages: MessageCatalog, file: &str) -> String {
     messages.format(MessageId::SourceNotInProject, &[("file", file)])
@@ -688,21 +559,6 @@ mod tests {
                 .map(|selection| selection.bundle_id),
             Some(bundle_id)
         );
-        open_source_history_in_bundle(
-            &mut SourceFeature::workspace_parts(&mut harness.cx()),
-            bundle_id,
-            "cell/gain.va",
-        )
-        .unwrap();
-        assert_eq!(
-            harness
-                .state
-                .source_editing
-                .source_history
-                .as_ref()
-                .map(|history| history.bundle_id),
-            Some(bundle_id)
-        );
     }
 
     #[test]
@@ -908,81 +764,6 @@ mod tests {
         assert!(error.contains("changed while this was open"), "{error}");
         assert_ne!(verilog_a_bundle(&harness).closure_digest(), before);
         assert!(!verilog_a_bundle(&harness).contains_file("untitled.va"));
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn source_history_restores_the_exact_bundle_as_a_new_revision() {
-        let mut harness = veriloga_view_app();
-        let bundle_id = verilog_a_bundle(&harness).id();
-        let root = verilog_a_bundle(&harness).root().logical_path().to_owned();
-        let original = verilog_a_bundle(&harness).root().content().to_owned();
-        harness
-            .model
-            .workspace
-            .content
-            .replace_project_source_bundle_file(
-                bundle_id,
-                &root,
-                "module changed; endmodule\n".to_owned(),
-            )
-            .unwrap();
-        let edited_revision = verilog_a_bundle(&harness).revision();
-
-        open_source_history(
-            &mut SourceFeature::workspace_parts(&mut harness.cx()),
-            &root,
-        )
-        .unwrap();
-        commit_source_history_restore(&mut SourceFeature::workspace_parts(&mut harness.cx()))
-            .unwrap();
-
-        assert_eq!(verilog_a_bundle(&harness).root().content(), original);
-        assert!(verilog_a_bundle(&harness).revision().get() > edited_revision.get());
-        assert!(harness.state.source_editing.source_history.is_none());
-        assert!(harness.model.workspace.content.project_sources_dirty);
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn source_history_restore_rejects_a_newer_source_closure() {
-        let mut harness = veriloga_view_app();
-        let bundle_id = verilog_a_bundle(&harness).id();
-        let root = verilog_a_bundle(&harness).root().logical_path().to_owned();
-        harness
-            .model
-            .workspace
-            .content
-            .replace_project_source_bundle_file(
-                bundle_id,
-                &root,
-                "module first; endmodule\n".to_owned(),
-            )
-            .unwrap();
-        open_source_history(
-            &mut SourceFeature::workspace_parts(&mut harness.cx()),
-            &root,
-        )
-        .unwrap();
-        harness
-            .model
-            .workspace
-            .content
-            .replace_project_source_bundle_file(
-                bundle_id,
-                &root,
-                "module newer; endmodule\n".to_owned(),
-            )
-            .unwrap();
-
-        let error =
-            commit_source_history_restore(&mut SourceFeature::workspace_parts(&mut harness.cx()))
-                .unwrap_err();
-        assert!(error.contains("changed while history was open"));
-        assert_eq!(
-            verilog_a_bundle(&harness).root().content(),
-            "module newer; endmodule\n"
-        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]

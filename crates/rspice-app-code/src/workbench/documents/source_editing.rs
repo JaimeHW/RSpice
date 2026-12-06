@@ -40,16 +40,15 @@ pub use language_services::{
 };
 pub(crate) use page::VerilogAHeaderView;
 pub use page::{
-    PendingVerilogACompile, SourceEditingState, SourceFileDialogState, SourceHistoryState,
-    VerilogACompileOutcome, VerilogAFileSelection, VerilogAImportFormState, VerilogAReplaceReview,
-    VerilogAReplaceTarget, VerilogAWorkbenchState,
+    PendingVerilogACompile, SourceEditingState, SourceFileDialogState, VerilogACompileOutcome,
+    VerilogAFileSelection, VerilogAImportFormState, VerilogAReplaceReview, VerilogAReplaceTarget,
+    VerilogAWorkbenchState,
 };
 pub use source_files::{
-    commit_source_file_dialog, commit_source_history_restore, open_source_file_dialog,
-    open_source_file_dialog_in_bundle, open_source_history, source_bundle_contains_document,
-    source_bundle_document_is_editable_in, source_document_is_editable,
-    source_file_mutation_block_reason, source_file_mutation_block_reason_in,
-    veriloga_include_hosts, veriloga_includers_of,
+    commit_source_file_dialog, open_source_file_dialog, open_source_file_dialog_in_bundle,
+    source_bundle_contains_document, source_bundle_document_is_editable_in,
+    source_document_is_editable, source_file_mutation_block_reason,
+    source_file_mutation_block_reason_in, veriloga_include_hosts, veriloga_includers_of,
 };
 pub(crate) use source_navigation::{
     SourceIncludeTarget, SourceIndexCache, SourceNavigation, SourceOutlineGroup, builtin_header,

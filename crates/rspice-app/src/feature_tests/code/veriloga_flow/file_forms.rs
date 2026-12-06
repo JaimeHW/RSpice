@@ -1,6 +1,6 @@
 //! Every operation on a Verilog-A file from its row on the Files rail,
 //! through whole frames: the header's New file, the row's keys, and its
-//! menu, whose forms and revision history each open on their own.
+//! menu, whose forms each open on their own.
 
 use egui::Key;
 
@@ -225,7 +225,6 @@ fn a_file_rows_menu_offers_every_operation_and_holds_a_refused_one() {
         MessageId::SourceRename,
         MessageId::SourceMove,
         MessageId::SourceDuplicate,
-        MessageId::SourceRevisionHistory,
         MessageId::SourceReplaceFromFile,
         MessageId::SourceDelete,
     ]
@@ -267,48 +266,6 @@ fn rename_from_a_file_rows_menu_renames_the_file() {
     user.key(Key::Enter, NONE);
     user.settle();
     assert_eq!(main_file(&user), "amp.va");
-}
-
-/// Revision history opens from the row's menu as a dialog of its own,
-/// named for the file, and restores the revision chosen in it as a new one:
-/// the file made since is gone again, and the dialog closes.
-#[test]
-fn revision_history_from_a_file_rows_menu_restores_the_revision_chosen() {
-    let mut user = op_amp();
-    let main = main_file(&user);
-    new_file(&mut user, "stage");
-    user.key(Key::Enter, NONE);
-    user.settle();
-    assert!(bundle(&user).contains_file("stage.va"));
-
-    let messages = user.app.state.workbench.messages();
-    let at = open_row_menu(&mut user, &main);
-    press_menu_item(
-        &mut user,
-        at,
-        &messages.text(MessageId::SourceRevisionHistory),
-    );
-    user.expect(&format!("Revision history \u{b7} {main}"));
-
-    // Every revision's row announces itself; the earlier one, before the
-    // new file, is the one not current.
-    let earlier = user
-        .named
-        .iter()
-        .find(|(name, _)| name.starts_with("Revision ") && name.ends_with("1 file."))
-        .map(|(_, rect)| *rect)
-        .expect("the revision before the new file is listed");
-    user.press(earlier.center(), egui::PointerButton::Primary);
-    user.settle();
-    user.click(&messages.text(MessageId::SourceRestoreAsNewRevision));
-    assert!(
-        !bundle(&user).contains_file("stage.va"),
-        "the revision restored has no stage.va"
-    );
-    assert!(
-        user.app.state.code.source_editing.source_history.is_none(),
-        "a restore closes the history"
-    );
 }
 
 /// The rail's Includes lists both directions: what the file in front

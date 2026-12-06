@@ -331,6 +331,7 @@ pub fn save_veriloga_build_settings(
     profile.to_toml()?;
     let rebind = module_rebind(model, &draft)?;
     let bundle = draft.source.bundle().id();
+    let before_graph = draft.source.bundle().source_graph();
     let before_revision = draft.source.bundle().revision();
     source_editing::write_veriloga_build_profile(model, code, &draft.source, &profile)?;
     let after_revision = model
@@ -343,6 +344,7 @@ pub fn save_veriloga_build_settings(
     let changed = after_revision != before_revision || binding.is_some();
     model.record_veriloga_build_settings(VerilogABuildSettingsHistoryEntry {
         bundle,
+        before_graph,
         before_revision,
         after_revision,
         binding,

@@ -14,7 +14,7 @@
 //! does, and the step then refuses rather than overwrite it.
 
 use super::*;
-use crate::state::ProjectSourceId;
+use crate::state::{ProjectSourceBundle, ProjectSourceGraph, ProjectSourceId};
 
 /// The view metadata key naming the module a Verilog-A view compiles.
 const MODULE_KEY: &str = "veriloga.module";
@@ -22,6 +22,8 @@ const MODULE_KEY: &str = "veriloga.module";
 /// What one save of Build settings changed, handed over by the save.
 pub struct VerilogABuildSettingsHistoryEntry {
     pub bundle: ProjectSourceId,
+    /// The bundle's files, edges and build profile before the save.
+    pub before_graph: ProjectSourceGraph,
     /// The bundle's revision before the save and after it; equal when the
     /// profile already read as the form saved it.
     pub before_revision: ObjectRevision,
@@ -45,18 +47,17 @@ pub struct VerilogABuildSettingsRecord {
     binding: Option<VerilogAModuleBinding>,
 }
 
-/// The profile half: two retained revisions of one source bundle.
+/// The profile half: one source bundle's graph on each side of the save.
 ///
-/// The bundle restores a retained revision as a new one, so after each
-/// crossing the revision just left becomes the one to restore next: it is
-/// the newest the bundle retains with that content.
+/// The bundle takes a graph back as a new revision, so each crossing moves
+/// the guard the other direction checks.
 #[derive(Debug, Clone)]
 struct ProfileStep {
     bundle: ProjectSourceId,
-    /// The retained revision undo restores.
-    before: ObjectRevision,
-    /// The retained revision redo restores.
-    after: ObjectRevision,
+    /// The graph undo puts back.
+    before: ProjectSourceGraph,
+    /// The graph redo puts back.
+    after: ProjectSourceGraph,
     /// The revision the bundle stands at while the step can be undone.
     undo_guard: ObjectRevision,
     /// The revision the bundle stands at while the step can be redone.
@@ -67,13 +68,21 @@ impl Model {
     /// Record one save of Build settings as one undo step. A save that
     /// changed nothing records nothing.
     pub fn record_veriloga_build_settings(&mut self, entry: VerilogABuildSettingsHistoryEntry) {
-        let profile = (entry.before_revision != entry.after_revision).then_some(ProfileStep {
-            bundle: entry.bundle,
-            before: entry.before_revision,
-            after: entry.after_revision,
-            undo_guard: entry.after_revision,
-            redo_guard: None,
-        });
+        let after_graph = self
+            .workspace
+            .content
+            .project_sources
+            .get_bundle(entry.bundle)
+            .map(ProjectSourceBundle::source_graph);
+        let profile = after_graph
+            .filter(|_| entry.before_revision != entry.after_revision)
+            .map(|after| ProfileStep {
+                bundle: entry.bundle,
+                before: entry.before_graph,
+                after,
+                undo_guard: entry.after_revision,
+                redo_guard: None,
+            });
         let binding = entry
             .binding
             .filter(|binding| binding.before.as_deref() != Some(binding.after.as_str()));
@@ -154,10 +163,9 @@ impl VerilogABuildSettingsRecord {
                 state,
                 profile.bundle,
                 profile.undo_guard,
-                profile.before,
+                profile.before.clone(),
                 effects,
             )?;
-            profile.after = profile.undo_guard;
             profile.redo_guard = Some(restored);
         }
         if let Some(binding) = &self.binding {
@@ -182,8 +190,13 @@ impl VerilogABuildSettingsRecord {
             let current = profile
                 .redo_guard
                 .expect("a step on the redo stack was undone");
-            let restored = restore_bundle(state, profile.bundle, current, profile.after, effects)?;
-            profile.before = current;
+            let restored = restore_bundle(
+                state,
+                profile.bundle,
+                current,
+                profile.after.clone(),
+                effects,
+            )?;
             profile.undo_guard = restored;
             profile.redo_guard = None;
         }
@@ -213,20 +226,20 @@ fn bound_module<'a>(state: &'a Model, view: &CellViewRef) -> Option<&'a String> 
         .get(MODULE_KEY)
 }
 
-/// Put the bundle back at `retained`, from `current`, and say what it became.
-/// What it compiled to is evidence of the text it left, so `effects` asks
-/// for that to go too.
+/// Put `graph` back in the bundle, from `current`, and say what revision it
+/// became. What it compiled to is evidence of the text it left, so `effects`
+/// asks for that to go too.
 fn restore_bundle(
     state: &mut Model,
     bundle: ProjectSourceId,
     current: ObjectRevision,
-    retained: ObjectRevision,
+    graph: ProjectSourceGraph,
     effects: &mut HistoryEffects,
 ) -> Result<ObjectRevision, String> {
     state
         .workspace
         .content
-        .restore_project_source_bundle_revision(bundle, current, retained)
+        .restore_project_source_bundle_graph(bundle, current, graph)
         .map_err(|error| format!("Build settings could not be restored: {error}"))?;
     let restored = bundle_revision(state, bundle)
         .ok_or_else(|| "The Verilog-A source no longer exists.".to_owned())?;

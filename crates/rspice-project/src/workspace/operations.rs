@@ -519,20 +519,18 @@ impl ProjectWorkspace {
         Ok(())
     }
 
-    /// Restore a retained project-source revision as a new monotonic dirty
-    /// revision. The registry owns the complete graph transaction; the
-    /// workspace owns only the ordinary persisted dirty lifecycle.
-    pub fn restore_project_source_bundle_revision(
+    /// Put a source graph back in a bundle as a new dirty revision. The
+    /// registry owns the complete graph transaction; the workspace owns only
+    /// the ordinary persisted dirty lifecycle.
+    pub fn restore_project_source_bundle_graph(
         &mut self,
         bundle_id: rspice_design::project_sources::ProjectSourceId,
         expected_current: rspice_vocabulary::product::ObjectRevision,
-        retained_revision: rspice_vocabulary::product::ObjectRevision,
+        graph: rspice_design::project_sources::ProjectSourceGraph,
     ) -> Result<bool, ProjectSourceError> {
-        let changed = self.project_sources.restore_bundle_revision(
-            bundle_id,
-            expected_current,
-            retained_revision,
-        )?;
+        let changed =
+            self.project_sources
+                .restore_bundle_graph(bundle_id, expected_current, graph)?;
         if changed {
             self.project_sources_dirty = true;
         }

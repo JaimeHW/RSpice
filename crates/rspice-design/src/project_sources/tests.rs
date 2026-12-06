@@ -116,7 +116,7 @@ fn edits_advance_bundle_revision_and_invalidate_root_and_closure_evidence() {
 }
 
 #[test]
-fn revision_history_round_trips_and_restores_as_a_new_monotonic_revision() {
+fn a_source_graph_restores_as_a_new_monotonic_revision() {
     let mut bundle = ProjectSourceBundle::try_new(
         ProjectSourceOwner::ProjectWide,
         "models/root.va",
@@ -125,8 +125,7 @@ fn revision_history_round_trips_and_restores_as_a_new_monotonic_revision() {
         [],
     )
     .unwrap();
-    let initial_revision = bundle.revision();
-    let initial_digest = bundle.closure_digest();
+    let initial = bundle.source_graph();
     bundle
         .replace_file_content(
             "models/root.va",
@@ -140,31 +139,19 @@ fn revision_history_round_trips_and_restores_as_a_new_monotonic_revision() {
         )
         .unwrap();
     assert_eq!(bundle.revision().get(), 3);
-    assert_eq!(bundle.revision_history().len(), 2);
-    assert_eq!(
-        bundle
-            .revision_snapshot(initial_revision)
-            .unwrap()
-            .closure_digest(),
-        initial_digest
-    );
 
-    let encoded = serde_json::to_vec(&bundle).unwrap();
-    let mut restored: ProjectSourceBundle = serde_json::from_slice(&encoded).unwrap();
-    restored.validate().unwrap();
     assert!(
-        restored
-            .restore_revision(restored.revision(), initial_revision)
+        bundle
+            .restore_source_graph(bundle.revision(), initial.clone())
             .unwrap()
     );
-    assert_eq!(restored.revision().get(), 4);
-    assert_eq!(restored.root().content(), "module root; endmodule\n");
-    assert!(!restored.contains_file("models/helper.vams"));
-    assert_eq!(restored.revision_history().len(), 3);
+    assert_eq!(bundle.revision().get(), 4);
+    assert_eq!(bundle.root().content(), "module root; endmodule\n");
+    assert!(!bundle.contains_file("models/helper.vams"));
     assert!(matches!(
-        restored.restore_revision(
+        bundle.restore_source_graph(
             rspice_vocabulary::product::ObjectRevision::new(3).unwrap(),
-            initial_revision,
+            initial,
         ),
         Err(ProjectSourceError::StaleRevisionRestore { .. })
     ));
@@ -280,6 +267,7 @@ fn multi_file_replacement_is_atomic_and_rejects_duplicate_paths() {
     .unwrap();
     let bundle_id = bundle.id();
     let original_revision = bundle.revision();
+    let original_graph = bundle.source_graph();
     let original_root = bundle.root().content().to_owned();
     let original_dependency = bundle.file_content("defs.vams").unwrap().to_owned();
     let mut registry = ProjectSourceRegistry::default();
@@ -300,11 +288,6 @@ fn multi_file_replacement_is_atomic_and_rejects_duplicate_paths() {
     assert_eq!(changed, 2);
     let committed = registry.get_bundle(bundle_id).unwrap();
     assert_eq!(committed.revision().get(), original_revision.get() + 1);
-    assert_eq!(committed.revision_history().len(), 1);
-    assert_eq!(
-        committed.revision_history()[0].revision(),
-        original_revision
-    );
     assert!(committed.root().content().contains("module updated"));
     assert_eq!(
         committed.file_content("defs.vams"),
@@ -314,7 +297,7 @@ fn multi_file_replacement_is_atomic_and_rejects_duplicate_paths() {
     let edited_revision = committed.revision();
     assert!(
         registry
-            .restore_bundle_revision(bundle_id, edited_revision, original_revision)
+            .restore_bundle_graph(bundle_id, edited_revision, original_graph)
             .unwrap()
     );
     let restored = registry.get_bundle(bundle_id).unwrap();
@@ -762,79 +745,10 @@ fn a_project_wide_bundle_moves_to_a_cell_view_keeping_its_identity_and_validatio
     assert!(bundle.validation_is_current());
     assert!(bundle.root().validation_is_current());
     assert_eq!(
-        bundle
-            .revision_history()
-            .last()
-            .map(ProjectSourceRevisionSnapshot::closure_digest),
-        Some(original.closure_digest())
-    );
-    assert_eq!(
         registry
             .move_project_wide_bundle_to_cell_view(reference)
             .unwrap(),
         None
-    );
-}
-
-/// A key written before the move still names the bundle and still names its
-/// bytes, so it reads back as the current key. Once the bytes change it names
-/// nothing current, though it still names whose source it was.
-#[test]
-fn a_key_written_before_a_move_reads_back_as_the_current_key_until_the_bytes_change() {
-    let project = ProjectId::new();
-    let mut registry = veriloga_registry();
-    let owner = ProjectSourceOwner::ProjectWide;
-    let id = registry.bundle_for_owner(&owner).unwrap().id();
-    let legacy_key =
-        project_veriloga_bundle_source_key(project, registry.get_bundle(id).unwrap(), "sensor")
-            .unwrap();
-    assert_eq!(
-        registry.current_veriloga_source_key(project, &legacy_key),
-        Some(legacy_key.clone()),
-        "a current key is its own current key"
-    );
-
-    let reference = CellViewRef::new("work", "sensor", "veriloga");
-    registry
-        .move_project_wide_bundle_to_cell_view(reference)
-        .unwrap();
-    let current_key =
-        project_veriloga_bundle_source_key(project, registry.get_bundle(id).unwrap(), "sensor")
-            .unwrap();
-    assert_ne!(legacy_key, current_key);
-    assert_eq!(
-        registry.current_veriloga_source_key(project, &legacy_key),
-        Some(current_key)
-    );
-    assert_eq!(
-        registry
-            .veriloga_bundle_for_source_key(project, &legacy_key)
-            .map(ProjectSourceBundle::id),
-        Some(id)
-    );
-    assert!(
-        registry
-            .current_veriloga_source_key(ProjectId::new(), &legacy_key)
-            .is_none(),
-        "a key is read only against the project it was written for"
-    );
-
-    registry
-        .replace_bundle_file_content(
-            id,
-            "sensor.va",
-            "module sensor(p, n); inout p, n; electrical p, n; real edited; endmodule\n".to_owned(),
-        )
-        .unwrap();
-    assert!(
-        registry
-            .current_veriloga_source_key(project, &legacy_key)
-            .is_none()
-    );
-    assert!(
-        registry
-            .veriloga_bundle_for_source_key(project, &legacy_key)
-            .is_some()
     );
 }
 
@@ -947,10 +861,6 @@ fn a_shared_source_serves_each_of_its_views_and_outlives_its_owner() {
         "passing the source on is a revision"
     );
     assert_ne!(survivor.closure_digest(), digest);
-    assert!(
-        survivor.digest_names_current_graph(digest),
-        "a reference made under the old owner still names the source"
-    );
     assert_eq!(
         registry.remove_cell_view_bundles("lib", "renamed", None),
         [id]

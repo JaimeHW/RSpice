@@ -71,7 +71,6 @@ pub(in crate::workbench) fn render(
 
     let (title, primary) = titles(&draft, messages);
     let enter_name = messages.text(MessageId::SourceFileEnterName);
-    let keeps_copy = messages.text(MessageId::SourceFileHistoryKeepsCopy);
     let status: Result<Option<&str>, &str> = if let Some(reason) = blocked.as_deref() {
         Err(reason)
     } else if stale {
@@ -80,8 +79,6 @@ pub(in crate::workbench) fn render(
         Err(refusal)
     } else if let (true, Some(error)) = (deleting, draft.error.as_deref()) {
         Err(error)
-    } else if deleting {
-        Ok(Some(&keeps_copy))
     } else if name == Some(NameCheck::Empty) {
         Ok(Some(&enter_name))
     } else {

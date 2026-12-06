@@ -137,15 +137,11 @@ struct FileActions {
 }
 
 impl FileActions {
-    /// Why `operation` cannot apply to `path`, when it cannot. Reading the
-    /// history changes nothing, so only what writes is held. The bundle
+    /// Why `operation` cannot apply to `path`, when it cannot. The bundle
     /// refuses to delete its main file, a file a role binds and a file that
     /// still includes another, so the control says so before the click
     /// rather than after it.
     fn refusal(&self, operation: FileOperation, path: &str) -> Option<String> {
-        if operation == FileOperation::History {
-            return None;
-        }
         if let Some(held) = &self.held {
             return Some(held.clone());
         }
@@ -164,8 +160,6 @@ impl FileActions {
 enum FileOperation {
     /// A transaction with a form of its own.
     File(SourceFileAction),
-    /// The revision history of the file's cell.
-    History,
     /// Replace the file's text from a picked file.
     ReplaceFromFile,
 }
@@ -176,7 +170,6 @@ impl FileOperation {
         let path = path.to_owned();
         match self {
             Self::File(action) => RailRequest::FileAction(action, path),
-            Self::History => RailRequest::Document(LifecycleAction::OpenHistory, path),
             Self::ReplaceFromFile => RailRequest::Document(LifecycleAction::ReplaceFromFile, path),
         }
     }
@@ -184,9 +177,9 @@ impl FileOperation {
 
 /// A file row's menu, top to bottom: New file, which is included from the
 /// row's file; the operations that give the file another name, place or
-/// copy; its history and its text; and Delete last, past a separator. Each
-/// names the key that does it from the row, when one does.
-const FILE_MENU: [(MessageId, FileOperation, Option<MessageId>); 7] = [
+/// copy; its text; and Delete last, past a separator. Each names the key
+/// that does it from the row, when one does.
+const FILE_MENU: [(MessageId, FileOperation, Option<MessageId>); 6] = [
     (
         MessageId::SourceNewFile,
         FileOperation::File(SourceFileAction::New),
@@ -205,11 +198,6 @@ const FILE_MENU: [(MessageId, FileOperation, Option<MessageId>); 7] = [
     (
         MessageId::SourceDuplicate,
         FileOperation::File(SourceFileAction::Duplicate),
-        None,
-    ),
-    (
-        MessageId::SourceRevisionHistory,
-        FileOperation::History,
         None,
     ),
     (

@@ -203,7 +203,6 @@ const DIALOGS: &[FeatureDialog<SourceFeature>] = &[
         is_open: |code| {
             code.source_editing.source_document_dialog
                 || code.source_editing.source_file_dialog.is_some()
-                || code.source_editing.source_history.is_some()
         },
         render: SourceFeature::render_source_document_dialog,
     },

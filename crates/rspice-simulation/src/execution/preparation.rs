@@ -32,7 +32,7 @@ use crate::project_technology::ProjectTechnologyInputs;
 use crate::project_veriloga::preparation::{
     deck_hdl, prepared_configuration_veriloga_runtimes, prepared_corner_veriloga_runtimes,
     prepared_model_library_veriloga_runtimes, prepared_pdk_veriloga_runtimes,
-    project_veriloga_runtimes_referenced_by_parsed, rebind_project_veriloga_source_keys,
+    project_veriloga_runtimes_referenced_by_parsed,
 };
 use crate::sealed_source::{generated_executable_source_digest, manual_executable_source_digest};
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
@@ -986,11 +986,6 @@ fn expand_manual_deck<R, A>(
     let expanded = crate::netlist_preparation::resolve_process_programs(
         expanded,
         origin.and_then(Path::parent),
-    );
-    let expanded = rebind_project_veriloga_source_keys(
-        inputs.technology.project.id(),
-        inputs.project_sources,
-        expanded,
     );
     Ok(ExpandedManualDeck {
         expanded,

@@ -277,7 +277,7 @@ fn apply_import(
         let Some(file) = picked.into_iter().next() else {
             return;
         };
-        let Some(bundle) = current_replace_bundle(model, &target) else {
+        if current_replace_bundle(model, &target).is_none() {
             model.record(
                 LogSeverity::Error,
                 LogSource::Studio,
@@ -287,14 +287,11 @@ fn apply_import(
                 ),
             );
             return;
-        };
-        let restorable =
-            replacement_keeps_previous_text(bundle, &target.logical_path, &file.contents);
+        }
         code.veriloga.replace_review = Some(VerilogAReplaceReview {
             target,
             file_name: file.name,
             contents: file.contents,
-            restorable,
         });
         return;
     }
@@ -496,27 +493,6 @@ fn current_replace_bundle<'a>(
                 && bundle.closure_digest() == target.closure_digest
                 && bundle.contains_file(&target.logical_path)
         })
-}
-
-/// Whether replacing `logical_path` with `contents` leaves the text it holds
-/// now in the bundle's revision history, where the source history restores
-/// it. Measured on a copy, by doing the replacement.
-fn replacement_keeps_previous_text(
-    bundle: &ProjectSourceBundle,
-    logical_path: &str,
-    contents: &str,
-) -> bool {
-    let Some(previous) = bundle.file_content(logical_path) else {
-        return false;
-    };
-    let mut replaced = bundle.clone();
-    replaced
-        .replace_file_content(logical_path, contents.to_owned())
-        .is_ok_and(|changed| changed)
-        && replaced
-            .revision_snapshot(bundle.revision())
-            .and_then(|snapshot| snapshot.file_content(logical_path))
-            == Some(previous)
 }
 
 /// Ask for a file to replace the one the editor is showing.

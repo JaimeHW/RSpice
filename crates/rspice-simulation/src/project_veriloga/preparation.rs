@@ -439,37 +439,6 @@ fn runtimes_referenced_by(
         .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))
 }
 
-/// Rewrite each `.veriloga` key that names a project bundle's current bytes
-/// under an earlier identity to that bundle's current key.
-///
-/// A key frames the bundle's owner into its digest, so a deck written against
-/// the project-wide Verilog-A workspace names a key its source no longer
-/// carries once that source became a cell view's. The bytes are the same,
-/// which [`ProjectSourceRegistry::current_veriloga_source_key`] proves before
-/// anything is rewritten; a key naming bytes the bundle no longer holds is
-/// left exactly as written, to be refused as the stale reference it is.
-#[must_use]
-pub fn rebind_project_veriloga_source_keys(
-    project_id: ProjectId,
-    sources: &ProjectSourceRegistry,
-    source: String,
-) -> String {
-    source
-        .split_inclusive('\n')
-        .map(|line| {
-            let Some((key, _)) = parse_veriloga_directive_identity(line.trim()) else {
-                return std::borrow::Cow::Borrowed(line);
-            };
-            match sources.current_veriloga_source_key(project_id, key) {
-                Some(current) if current != key => {
-                    std::borrow::Cow::Owned(line.replacen(key, &current, 1))
-                }
-                _ => std::borrow::Cow::Borrowed(line),
-            }
-        })
-        .collect()
-}
-
 /// Parse the identity-bearing fields from the one project Verilog-A directive
 /// shape emitted by RSpice. SPICE command and model identifiers are
 /// case-insensitive, but the project virtual path is an authenticated key and

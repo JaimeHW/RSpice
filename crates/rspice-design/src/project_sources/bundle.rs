@@ -87,7 +87,6 @@ impl ProjectSourceBundle {
             build_profile,
             revision: ObjectRevision::INITIAL,
             validated_identity: None,
-            history: Vec::new(),
             qualifications: Vec::new(),
         };
         bundle.canonicalize();
@@ -110,7 +109,6 @@ impl ProjectSourceBundle {
             dependencies: Vec::new(),
             revision,
             validated_identity: None,
-            history: Vec::new(),
             qualifications: Vec::new(),
         };
         if was_validated {
@@ -193,12 +191,9 @@ impl ProjectSourceBundle {
         }
         // The owner is framed into the closure digest, so evidence for the
         // old owner no longer speaks for the source. Like a move, the change
-        // is a revision that keeps the old owner's graph in the history; a
-        // source with no revision number left keeps its last.
-        let original = self.clone();
+        // is a revision; a source with no revision number left keeps its last.
         self.owner = ProjectSourceOwner::cell_view(self.shared_with.remove(0));
         if let Ok(revision) = next_revision(self.revision, self.root.file_name()) {
-            self.record_revision_snapshot(&original);
             self.revision = revision;
         }
         self.invalidate_validation();
@@ -341,28 +336,24 @@ impl ProjectSourceBundle {
         self.revision
     }
 
+    /// The files, edges and build profile the bundle holds now.
     #[must_use]
-    pub fn revision_history(&self) -> &[ProjectSourceRevisionSnapshot] {
-        &self.history
+    pub fn source_graph(&self) -> ProjectSourceGraph {
+        ProjectSourceGraph {
+            root: self.root.clone(),
+            files: self.files.clone(),
+            dependencies: self.dependencies.clone(),
+            build_profile: self.build_profile.clone(),
+        }
     }
 
-    #[must_use]
-    pub fn revision_snapshot(
-        &self,
-        revision: ObjectRevision,
-    ) -> Option<&ProjectSourceRevisionSnapshot> {
-        self.history
-            .iter()
-            .find(|snapshot| snapshot.revision == revision)
-    }
-
-    /// Restore a retained source-graph revision as a new monotonic revision.
-    /// The expected-current check prevents a comparison dialog from applying
-    /// to a newer bundle, and current ownership is intentionally preserved.
-    pub fn restore_revision(
+    /// Put `graph` back as a new revision. The expected-current check keeps
+    /// an undo step from applying to a newer bundle, and current ownership
+    /// is kept. Whether anything changed.
+    pub fn restore_source_graph(
         &mut self,
         expected_current: ObjectRevision,
-        retained_revision: ObjectRevision,
+        graph: ProjectSourceGraph,
     ) -> Result<bool, ProjectSourceError> {
         if self.revision != expected_current {
             return Err(ProjectSourceError::StaleRevisionRestore {
@@ -370,24 +361,18 @@ impl ProjectSourceBundle {
                 found: self.revision.get(),
             });
         }
-        let snapshot = self.revision_snapshot(retained_revision).cloned().ok_or(
-            ProjectSourceError::MissingRetainedRevision {
-                revision: retained_revision.get(),
-            },
-        )?;
-        if self.root == snapshot.root
-            && self.files == snapshot.files
-            && self.dependencies == snapshot.dependencies
-            && self.build_profile == snapshot.build_profile
+        if self.root == graph.root
+            && self.files == graph.files
+            && self.dependencies == graph.dependencies
+            && self.build_profile == graph.build_profile
         {
             return Ok(false);
         }
         let mut candidate = self.clone();
-        candidate.record_revision_snapshot(self);
-        candidate.root = snapshot.root;
-        candidate.files = snapshot.files;
-        candidate.dependencies = snapshot.dependencies;
-        candidate.build_profile = snapshot.build_profile;
+        candidate.root = graph.root;
+        candidate.files = graph.files;
+        candidate.dependencies = graph.dependencies;
+        candidate.build_profile = graph.build_profile;
         candidate.advance_revision()?;
         candidate.root.revision = candidate.revision;
         for file in &mut candidate.files {
@@ -419,23 +404,6 @@ impl ProjectSourceBundle {
     #[must_use]
     pub fn closure_digest(&self) -> ContentDigest {
         self.closure_digest_as(&self.owner)
-    }
-
-    /// Whether `digest` names this bundle's current source graph: its own
-    /// closure digest, or the digest a retained revision recorded for exactly
-    /// the bytes, edges and build profile the bundle holds now.
-    ///
-    /// A source moved to another owner keeps its graph and gains a new digest,
-    /// because the owner is framed into it. A reference written against the
-    /// earlier owner still names these exact bytes, which is what this proves:
-    /// the current graph, framed under the retained owner, reproduces the
-    /// retained digest.
-    pub(super) fn digest_names_current_graph(&self, digest: ContentDigest) -> bool {
-        digest == self.closure_digest()
-            || self.history.iter().any(|snapshot| {
-                snapshot.closure_digest == digest
-                    && self.closure_digest_as(&snapshot.owner) == digest
-            })
     }
 
     fn closure_digest_as(&self, owner: &ProjectSourceOwner) -> ContentDigest {
@@ -480,7 +448,6 @@ impl ProjectSourceBundle {
         validate_logical_path(logical_path)?;
         let key = path_key(logical_path);
         let mut candidate = self.clone();
-        candidate.record_revision_snapshot(self);
         let changed = if path_key(&candidate.root.file_name) == key {
             candidate.root.replace_content(content)?
         } else if let Some(file) = candidate
@@ -531,7 +498,6 @@ impl ProjectSourceBundle {
         }
 
         let mut candidate = self.clone();
-        candidate.record_revision_snapshot(self);
         let mut changed = 0_usize;
         for (logical_path, content) in replacements {
             let key = path_key(&logical_path);
@@ -588,7 +554,6 @@ impl ProjectSourceBundle {
         }
 
         let mut candidate = self.clone();
-        candidate.record_revision_snapshot(self);
         let imported = file.logical_path().to_owned();
         candidate.files.push(file);
         candidate
@@ -635,7 +600,6 @@ impl ProjectSourceBundle {
         }
 
         let mut candidate = self.clone();
-        candidate.record_revision_snapshot(self);
         let imported = file.logical_path().to_owned();
         candidate.files.push(file);
         candidate
@@ -678,7 +642,6 @@ impl ProjectSourceBundle {
         }
 
         let mut candidate = self.clone();
-        candidate.record_revision_snapshot(self);
         let canonical_current = candidate
             .logical_path_with_original_case(current_path)
             .ok_or_else(|| ProjectSourceError::MissingFile {
@@ -768,7 +731,6 @@ impl ProjectSourceBundle {
         }
 
         let mut candidate = self.clone();
-        candidate.record_revision_snapshot(self);
         let importers = candidate
             .dependencies
             .iter()
@@ -883,7 +845,6 @@ impl ProjectSourceBundle {
             })
         });
         let mut candidate = self.clone();
-        candidate.record_revision_snapshot(self);
         let root_changed = candidate.root.replace_imported(root_path, content)?;
         if !root_changed && !discarded_closure {
             return Ok(false);
@@ -1036,47 +997,6 @@ impl ProjectSourceBundle {
             }
             previous_qualification_sequence = record.sequence;
         }
-        if self.history.len() > MAX_SOURCE_HISTORY_REVISIONS {
-            return Err(ProjectSourceError::RetainedHistoryLimitExceeded);
-        }
-        let retained_bytes = self
-            .history
-            .iter()
-            .map(ProjectSourceRevisionSnapshot::retained_bytes)
-            .sum::<usize>();
-        if retained_bytes > MAX_SOURCE_HISTORY_BYTES && self.history.len() > 1 {
-            return Err(ProjectSourceError::RetainedHistoryLimitExceeded);
-        }
-        let mut previous_revision = None;
-        for snapshot in &self.history {
-            if snapshot.revision >= self.revision
-                || previous_revision.is_some_and(|revision| revision >= snapshot.revision)
-            {
-                return Err(ProjectSourceError::CorruptRetainedRevision {
-                    revision: snapshot.revision.get(),
-                });
-            }
-            let historical = ProjectSourceBundle {
-                id: self.id,
-                owner: snapshot.owner.clone(),
-                shared_with: Vec::new(),
-                root: snapshot.root.clone(),
-                files: snapshot.files.clone(),
-                dependencies: snapshot.dependencies.clone(),
-                build_profile: snapshot.build_profile.clone(),
-                revision: snapshot.revision,
-                validated_identity: None,
-                history: Vec::new(),
-                qualifications: Vec::new(),
-            };
-            historical.validate()?;
-            if historical.closure_digest() != snapshot.closure_digest {
-                return Err(ProjectSourceError::CorruptRetainedRevision {
-                    revision: snapshot.revision.get(),
-                });
-            }
-            previous_revision = Some(snapshot.revision);
-        }
         if self.validated_identity.is_some() && !self.validation_is_current() {
             return Err(ProjectSourceError::StaleBundleValidationIdentity { id: self.id });
         }
@@ -1134,35 +1054,6 @@ impl ProjectSourceBundle {
     pub(super) fn advance_revision(&mut self) -> Result<(), ProjectSourceError> {
         self.revision = next_revision(self.revision, self.root.file_name())?;
         Ok(())
-    }
-
-    pub(super) fn record_revision_snapshot(&mut self, source: &ProjectSourceBundle) {
-        let digest = source.closure_digest();
-        if self.history.last().is_some_and(|snapshot| {
-            snapshot.revision == source.revision && snapshot.closure_digest == digest
-        }) {
-            return;
-        }
-        self.history.push(ProjectSourceRevisionSnapshot {
-            revision: source.revision,
-            closure_digest: digest,
-            owner: source.owner.clone(),
-            root: source.root.clone(),
-            files: source.files.clone(),
-            dependencies: source.dependencies.clone(),
-            build_profile: source.build_profile.clone(),
-        });
-        let mut retained_bytes = self
-            .history
-            .iter()
-            .map(ProjectSourceRevisionSnapshot::retained_bytes)
-            .sum::<usize>();
-        while self.history.len() > MAX_SOURCE_HISTORY_REVISIONS
-            || (retained_bytes > MAX_SOURCE_HISTORY_BYTES && self.history.len() > 1)
-        {
-            retained_bytes = retained_bytes.saturating_sub(self.history[0].retained_bytes());
-            self.history.remove(0);
-        }
     }
 
     pub(super) fn invalidate_validation(&mut self) {

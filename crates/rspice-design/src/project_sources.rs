@@ -579,7 +579,7 @@ pub struct ProjectSourceBundle {
     owner: ProjectSourceOwner,
     /// Further Verilog-A cell views that each select a module of this source,
     /// one module per view, beside the owner's. Sharing changes no source
-    /// byte, so it is outside the closure digest and the revision history.
+    /// byte, so it is outside the closure digest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     shared_with: Vec<CellViewRef>,
     root: ProjectSourceDocument,
@@ -595,19 +595,11 @@ pub struct ProjectSourceBundle {
     revision: ObjectRevision,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     validated_identity: Option<ProjectSourceValidationIdentity>,
-    /// Bounded, content-complete revision journal. Snapshots contain source
-    /// graph data only (never nested history), so project save, browser
-    /// recovery, compare, and revert share one portable authority.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    history: Vec<ProjectSourceRevisionSnapshot>,
     /// Immutable build/qualification ledger. This evidence intentionally does
     /// not participate in source revision or closure identity.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     qualifications: Vec<ProjectSourceQualificationRecord>,
 }
-
-const MAX_SOURCE_HISTORY_REVISIONS: usize = 64;
-const MAX_SOURCE_HISTORY_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -731,62 +723,14 @@ impl ProjectSourceQualificationRecord {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectSourceRevisionSnapshot {
-    revision: ObjectRevision,
-    closure_digest: ContentDigest,
-    owner: ProjectSourceOwner,
+/// A bundle's source graph: its files, edges and build profile, without its
+/// owner, revision or evidence. An undo step holds one to put the graph back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectSourceGraph {
     root: ProjectSourceDocument,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     files: Vec<ProjectSourceFile>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     dependencies: Vec<ProjectSourceDependency>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     build_profile: Option<String>,
-}
-
-impl ProjectSourceRevisionSnapshot {
-    #[must_use]
-    pub const fn revision(&self) -> ObjectRevision {
-        self.revision
-    }
-
-    #[must_use]
-    pub const fn closure_digest(&self) -> ContentDigest {
-        self.closure_digest
-    }
-
-    #[must_use]
-    pub fn root(&self) -> &ProjectSourceDocument {
-        &self.root
-    }
-
-    #[must_use]
-    pub fn files(&self) -> &[ProjectSourceFile] {
-        &self.files
-    }
-
-    #[must_use]
-    pub fn file_content(&self, logical_path: &str) -> Option<&str> {
-        let key = path_key(logical_path);
-        if path_key(self.root.logical_path()) == key {
-            return Some(self.root.content());
-        }
-        self.files
-            .iter()
-            .find(|file| path_key(file.logical_path()) == key)
-            .map(ProjectSourceFile::content)
-    }
-
-    fn retained_bytes(&self) -> usize {
-        self.root.content().len()
-            + self
-                .files
-                .iter()
-                .map(|file| file.content().len())
-                .sum::<usize>()
-    }
 }
 
 /// Typed registry for every project-owned source closure.
@@ -862,17 +806,19 @@ impl ProjectSourceRegistry {
         self.bundles.iter().find(|bundle| bundle.id == id)
     }
 
-    pub fn restore_bundle_revision(
+    /// Put `graph` back in the bundle `id`, as a new revision, while it still
+    /// stands at `expected_current`.
+    pub fn restore_bundle_graph(
         &mut self,
         id: ProjectSourceId,
         expected_current: ObjectRevision,
-        retained_revision: ObjectRevision,
+        graph: ProjectSourceGraph,
     ) -> Result<bool, ProjectSourceError> {
         self.bundles
             .iter_mut()
             .find(|bundle| bundle.id == id)
             .ok_or(ProjectSourceError::MissingIdentity { id })?
-            .restore_revision(expected_current, retained_revision)
+            .restore_source_graph(expected_current, graph)
     }
 
     /// The bundle that serves `owner`: the one it owns, or for a cell view,
@@ -1140,11 +1086,6 @@ impl ProjectSourceRegistry {
         rename: impl Fn(&mut CellViewRef),
     ) -> Result<Vec<ProjectSourceId>, ProjectSourceError> {
         let mut candidate = self.clone();
-        let originals = self
-            .bundles
-            .iter()
-            .map(|bundle| (bundle.id(), bundle.clone()))
-            .collect::<BTreeMap<_, _>>();
         let mut changed = Vec::new();
         for bundle in &mut candidate.bundles {
             // A view the source is shared with is not framed into its
@@ -1160,9 +1101,6 @@ impl ProjectSourceRegistry {
             };
             if !matched {
                 continue;
-            }
-            if let Some(original) = originals.get(&bundle.id()) {
-                bundle.record_revision_snapshot(original);
             }
             let ProjectSourceOwner::CellView { reference } = &mut bundle.owner else {
                 unreachable!("cell-view ownership was checked above")
@@ -1182,10 +1120,9 @@ impl ProjectSourceRegistry {
     /// its identity, or `None` when there is no such bundle.
     ///
     /// The bundle keeps its identity, files, edges and build profile; the
-    /// move is a revision like a rename, so the previous owner's graph stays
-    /// retained in the history. Unlike a rename it keeps its validation: the
-    /// move changes no byte, and the closure under its new owner is the
-    /// closure that was compiled.
+    /// move is a revision like a rename. Unlike a rename it keeps its
+    /// validation: the move changes no byte, and the closure under its new
+    /// owner is the closure that was compiled.
     pub fn move_project_wide_bundle_to_cell_view(
         &mut self,
         reference: CellViewRef,
@@ -1200,7 +1137,6 @@ impl ProjectSourceRegistry {
         let mut candidate = self.clone();
         let original = &self.bundles[index];
         let bundle = &mut candidate.bundles[index];
-        bundle.record_revision_snapshot(original);
         bundle.owner = ProjectSourceOwner::cell_view(reference);
         bundle.advance_revision()?;
         bundle.invalidate_validation();
@@ -1228,34 +1164,6 @@ impl ProjectSourceRegistry {
         let parts = VerilogASourceKeyParts::parse(project_id, key)?;
         self.get_bundle(parts.bundle_id)
             .filter(|bundle| bundle.root.logical_path() == parts.root)
-    }
-
-    /// `key` against its bundle's current identity, when it names exactly the
-    /// bytes that bundle holds now: the key itself when it is current, or the
-    /// current key when it was written against a retained revision with the
-    /// same graph, such as one taken before the bundle changed owner. `None`
-    /// when the key names no bundle or bytes the bundle no longer holds.
-    #[must_use]
-    pub fn current_veriloga_source_key(&self, project_id: ProjectId, key: &str) -> Option<String> {
-        let parts = VerilogASourceKeyParts::parse(project_id, key)?;
-        let bundle = self.veriloga_bundle_for_source_key(project_id, key)?;
-        let current = bundle.closure_digest();
-        if parts.closure_digest == current.to_string() {
-            return Some(key.to_owned());
-        }
-        let retained = bundle
-            .history
-            .iter()
-            .map(|snapshot| snapshot.closure_digest)
-            .find(|digest| parts.closure_digest == digest.to_string())?;
-        bundle.digest_names_current_graph(retained).then(|| {
-            format!(
-                "{PROJECT_VERILOGA_KEY_ROOT}{project_id}/{}/{current}/{}/{}",
-                bundle.id(),
-                parts.module_digest,
-                parts.root
-            )
-        })
     }
 
     /// Synchronize one cell-view-owned bundle from another registry without
@@ -1547,16 +1455,16 @@ pub fn project_veriloga_bundle_source_key(
 
 const PROJECT_VERILOGA_KEY_ROOT: &str = "__rspice_project__/";
 
-/// A [`project_veriloga_bundle_source_key`] read back into its fields.
+/// A [`project_veriloga_bundle_source_key`] read back into the fields that
+/// name its bundle and root.
 struct VerilogASourceKeyParts<'a> {
     bundle_id: ProjectSourceId,
-    closure_digest: &'a str,
-    module_digest: &'a str,
     root: &'a str,
 }
 
 impl<'a> VerilogASourceKeyParts<'a> {
-    /// The fields of `key` when it is a key of `project_id`. The root is the
+    /// The fields of `key` when it is a key of `project_id`: its closure and
+    /// module digests stand between the bundle and the root. The root is the
     /// remainder, so a root with directories in it is read whole.
     fn parse(project_id: ProjectId, key: &'a str) -> Option<Self> {
         let mut fields = key.strip_prefix(PROJECT_VERILOGA_KEY_ROOT)?.splitn(5, '/');
@@ -1564,10 +1472,10 @@ impl<'a> VerilogASourceKeyParts<'a> {
             return None;
         }
         let bundle_id = fields.next()?.parse().ok()?;
+        let _closure_digest = fields.next()?;
+        let _module_digest = fields.next()?;
         Some(Self {
             bundle_id,
-            closure_digest: fields.next()?,
-            module_digest: fields.next()?,
             root: fields.next().filter(|root| !root.is_empty())?,
         })
     }
@@ -1747,16 +1655,10 @@ pub enum ProjectSourceError {
     StaleValidationIdentity { file_name: String },
     #[error("source bundle {id} has stale validation evidence")]
     StaleBundleValidationIdentity { id: ProjectSourceId },
-    #[error("source revision {revision} is not retained in the bounded project history")]
-    MissingRetainedRevision { revision: u64 },
     #[error(
         "source revision restore expected current revision {expected}, but found revision {found}"
     )]
     StaleRevisionRestore { expected: u64, found: u64 },
-    #[error("retained source revision {revision} has a corrupted closure digest")]
-    CorruptRetainedRevision { revision: u64 },
-    #[error("retained source history exceeds its bounded storage contract")]
-    RetainedHistoryLimitExceeded,
     #[error("project source qualification record is malformed or out of order")]
     InvalidQualificationRecord,
     #[error("project source qualification evidence does not match the current source identity")]

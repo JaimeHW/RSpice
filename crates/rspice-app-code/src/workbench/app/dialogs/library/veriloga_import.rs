@@ -328,8 +328,8 @@ pub(in crate::workbench) fn render_veriloga_import_dialog(
 }
 
 /// The confirmation "Replace source from file…" opens once a file is
-/// picked: which file it replaces, with what, and whether the text it
-/// replaces can be restored. Nothing is replaced until it is confirmed.
+/// picked: which file it replaces, and with what. Nothing is replaced until
+/// it is confirmed.
 pub(in crate::workbench) fn render_veriloga_replace_dialog(
     replace_review: &mut Option<VerilogAReplaceReview>,
     messages: &MessageCatalog,
@@ -344,18 +344,9 @@ pub(in crate::workbench) fn render_veriloga_replace_dialog(
     let view_label = messages.text(MessageId::VerilogAReplaceView);
     let replaces = messages.text(MessageId::VerilogAReplaceFile);
     let with = messages.text(MessageId::VerilogAReplaceWith);
-    let note = if review.restorable {
-        messages.text(MessageId::VerilogAReplaceRestorable)
-    } else {
-        messages.format(
-            MessageId::VerilogAReplaceNotRestorable,
-            &[("file", &review.target.logical_path)],
-        )
-    };
     let view = review.target.view.display_path();
     let choice = CommandForm::new(&title, &primary)
         .describe(&description)
-        .status(Ok(Some(note.as_str())))
         .show(ctx, |rows| {
             rows.value_mono(&view_label, &view);
             rows.value_mono(&replaces, &review.target.logical_path);
