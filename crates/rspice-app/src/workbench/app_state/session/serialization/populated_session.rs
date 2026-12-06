@@ -292,7 +292,6 @@ fn populate_workbench(
     workbench.inspector_visible = false;
     workbench.console_visible = true;
     workbench.console_maximized = true;
-    workbench.focus_mode = true;
     workbench.plot_put_away = true;
     // The plot popped out onto a second monitor, right of the main one.
     workbench.plot_window = PlotWindow {

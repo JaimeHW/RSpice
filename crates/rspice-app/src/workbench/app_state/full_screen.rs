@@ -6,9 +6,6 @@ use rspice_app_workbench::workbench::framework::requests::FullScreen;
 impl AppState {
     /// Put the application window into full screen, keeping the panels the reader
     /// has open.
-    ///
-    /// Hiding the navigator and inspector is its own command — Focus mode — so it
-    /// is not asked again here.
     pub(crate) fn enter_full_screen_presentation(&mut self) {
         self.workbench.full_screen_presentation = true;
         self.workbench.full_screen = true;

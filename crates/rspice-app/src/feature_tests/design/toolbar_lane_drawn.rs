@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use egui::accesskit::{Affine, NodeId, Point as AxPoint, Role, TreeUpdate};
 use egui::{Rect, pos2, vec2};
 
-use crate::feature_tests::replay::{Replay, only};
+use crate::feature_tests::replay::{Control, Replay, only};
 use rspice_app_state::state::{Point, Rotation};
 
 use super::symbol_in_place::amp_project;
@@ -110,7 +110,7 @@ fn amp_in(window: egui::Vec2) -> (Replay, rspice_app_state::state::CellViewRef) 
 
 /// At 1024 px the symbol row lays every tool it has room for before the run
 /// controls, and sets the rest aside behind More tools, in order: Zoom in,
-/// the grid spacing, the placed preview and Focus workspace among them. Fit
+/// the grid spacing and the placed preview among them. Fit
 /// leads the zoom group, so the row keeps it and sets Zoom in aside first.
 /// Each answers from there as its button does.
 #[test]
@@ -124,7 +124,7 @@ fn at_1024_the_symbol_row_sets_aside_what_it_has_no_room_for() {
             "{drawn} stands in the row: {controls:?}"
         );
     }
-    for set_aside in ["Zoom in", "Preview as placed on a sheet", "Focus workspace"] {
+    for set_aside in ["Zoom in", "Preview as placed on a sheet"] {
         assert!(
             !controls
                 .iter()
@@ -146,7 +146,6 @@ fn at_1024_the_symbol_row_sets_aside_what_it_has_no_room_for() {
     };
     assert!(at("Zoom in") < at("Grid spacing"));
     assert!(at("Grid spacing") < at("Preview as placed on a sheet"));
-    assert!(at("Preview as placed on a sheet") < at("Focus workspace"));
 
     assert!(!replay.app.state.design.symbol.editor.preview_as_placed);
     replay.click("Preview as placed on a sheet", Role::Button);
@@ -161,22 +160,29 @@ fn at_1024_the_symbol_row_sets_aside_what_it_has_no_room_for() {
     );
 }
 
-/// At 1024 px the schematic row lays no tool under the run controls; what
-/// it has no room for waits behind More tools, Focus workspace last, and
-/// answers from there.
+/// At 1024 px the schematic row lays no tool under the run controls, and
+/// what it has no room for waits behind More tools, each tool once.
 #[test]
 fn at_1024_the_schematic_row_sets_aside_what_it_has_no_room_for() {
     let (mut replay, _) = amp_at_1024();
-    let controls = assert_no_tool_under_another(&mut replay);
-    assert!(
-        !controls.iter().any(|(label, _)| label == "Focus workspace"),
-        "Focus workspace has no room in the row: {controls:?}"
-    );
+    assert_no_tool_under_another(&mut replay);
+    let buttons = |controls: &[Control]| -> Vec<String> {
+        controls
+            .iter()
+            .filter(|control| control.role == Role::Button)
+            .map(|control| control.label.clone())
+            .collect()
+    };
+    let drawn = buttons(&replay.frames(Vec::new()));
     let menu = replay.click("More tools", Role::Button);
-    only(&menu, "Focus workspace", Role::Button);
-    assert!(!replay.app.state.workbench.focus_mode);
-    replay.click("Focus workspace", Role::Button);
-    assert!(replay.app.state.workbench.focus_mode);
+    let set_aside: Vec<String> = buttons(&menu)
+        .into_iter()
+        .filter(|label| !drawn.contains(label))
+        .collect();
+    assert!(!set_aside.is_empty(), "More tools lists nothing");
+    for label in &set_aside {
+        only(&menu, label, Role::Button);
+    }
 }
 
 /// The run controls take the room they drew in, and the row's tools the

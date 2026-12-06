@@ -1157,9 +1157,7 @@ fn a_build_without_cloud_endpoints_leaves_out_live_session_and_publish() {
 }
 
 /// The rows that switch a state carry its mark, and the mark reads the
-/// state the row flips: choosing a row always turns its mark over. The
-/// console reads off in focus mode, which hides it, and choosing it there
-/// leaves focus mode and shows it.
+/// state the row flips: choosing a row always turns its mark over.
 #[test]
 fn switching_rows_are_checked_while_their_state_is_on() {
     let mut app = title_test_app();
@@ -1168,7 +1166,6 @@ fn switching_rows_are_checked_while_their_state_is_on() {
         ShellCommand::ToggleInspector.key(),
         ShellCommand::ToggleConsole.key(),
         ResultsCommand::ShowPlot.key(),
-        ShellCommand::ToggleFocusMode.key(),
         ShellCommand::ToggleFullScreen.key(),
         ResultsCommand::ToggleLinkedCursors.key(),
     ];
@@ -1182,8 +1179,6 @@ fn switching_rows_are_checked_while_their_state_is_on() {
         ShellCommand::ToggleNavigator,
         ShellCommand::ToggleInspector,
         ShellCommand::ToggleConsole,
-        ShellCommand::ToggleFocusMode,
-        ShellCommand::ToggleConsole,
     ] {
         let before = command.checked(&app).expect("a switch");
         app.execute_command_key(command.key());
@@ -1193,14 +1188,6 @@ fn switching_rows_are_checked_while_their_state_is_on() {
             "choosing {command:?} did not turn its mark over"
         );
     }
-
-    app.state.workbench.focus_mode = false;
-    app.state.workbench.console_visible = true;
-    app.execute_command_key(ShellCommand::ToggleFocusMode.key());
-    assert_eq!(ShellCommand::ToggleConsole.checked(&app), Some(false));
-    app.execute_command_key(ShellCommand::ToggleConsole.key());
-    assert_eq!(ShellCommand::ToggleConsole.checked(&app), Some(true));
-    assert_eq!(ShellCommand::ToggleFocusMode.checked(&app), Some(false));
 
     for on in [true, false] {
         if on {

@@ -13,7 +13,7 @@ use crate::workbench::framework::feature::{
     Feature, ToolbarAction, ToolbarControlShow, ToolbarEntry, ToolbarIcon, ToolbarQuestion,
     ToolbarRun,
 };
-use crate::workbench::framework::host::{Point, ToolbarScope, ToolbarSlot};
+use crate::workbench::framework::host::{Point, ToolbarSlot};
 use crate::workbench::framework::workbench_host::WorkbenchHost;
 
 use super::super::layout::{LayoutSpec, RUN_CONFIG_CHIP_MAX_WIDTH};
@@ -412,28 +412,6 @@ fn workspace_tools(ui: &mut egui::Ui, app: &mut impl WorkbenchHost, layout: Layo
     });
     let scope = app.toolbar_scope(workspace);
     app.contribute(Point::Toolbar(ToolbarSlot::Tools(scope), layout), ui);
-    if !matches!(scope, ToolbarScope::NoProject) {
-        workspace_focus_tool(ui, app, layout);
-    }
-}
-
-/// The upgraded shell keeps focus mode at the end of every project toolbar,
-/// independent of the active workspace's domain tools.
-fn workspace_focus_tool(ui: &mut egui::Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
-    context_separator(ui, layout);
-    toolbar_icon_command_selected_as(
-        ui,
-        app,
-        ids::TOGGLE_FOCUS_MODE,
-        WorkbenchIcon::Focus,
-        app.workbench().focus_mode,
-        if app.workbench().focus_mode {
-            "Restore workspace layout"
-        } else {
-            "Focus workspace"
-        },
-        layout,
-    );
 }
 
 /// Render a canonical compact precision tool. The design mockup uses these
@@ -755,7 +733,7 @@ fn hand_back_the_last_slot(ui: &egui::Ui) {
 ///
 /// The lane ends where the run controls begin. A tool laid past that edge
 /// is drawn under them, or cut off: at 1024 px the symbol row laid its grid
-/// spacing, its placed preview and Focus workspace there, out of reach.
+/// spacing and its placed preview there, out of reach.
 fn fits_the_lane(ui: &egui::Ui, layout: LayoutSpec, width: f32) -> bool {
     let Some(lane) = ui.data(|data| data.get_temp::<f32>(context_lane_width_id())) else {
         return true;

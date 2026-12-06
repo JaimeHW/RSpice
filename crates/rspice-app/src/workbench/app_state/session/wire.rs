@@ -250,8 +250,6 @@ pub(crate) struct WorkbenchWire {
     #[serde(default)]
     console_maximized: bool,
     #[serde(default)]
-    focus_mode: bool,
-    #[serde(default)]
     plot_put_away: bool,
     #[serde(default)]
     plot_window: PlotWindow,
@@ -339,8 +337,6 @@ pub(crate) struct WorkbenchWireRef<'a> {
     console_visible: &'a bool,
     #[serde(default)]
     console_maximized: &'a bool,
-    #[serde(default)]
-    focus_mode: &'a bool,
     #[serde(default)]
     plot_put_away: &'a bool,
     #[serde(default)]
@@ -465,7 +461,6 @@ impl<'a> WorkbenchWireRef<'a> {
             inspector_visible,
             console_visible,
             console_maximized,
-            focus_mode,
             plot_put_away,
             plot_window,
             plot_window_restore: _,
@@ -524,7 +519,6 @@ impl<'a> WorkbenchWireRef<'a> {
             inspector_visible,
             console_visible,
             console_maximized,
-            focus_mode,
             plot_put_away,
             plot_window,
             navigator_width,
@@ -570,7 +564,6 @@ impl<'a> WorkbenchWireRef<'a> {
             inspector_visible: *self.inspector_visible,
             console_visible: *self.console_visible,
             console_maximized: *self.console_maximized,
-            focus_mode: *self.focus_mode,
             plot_put_away: *self.plot_put_away,
             plot_window: *self.plot_window,
             navigator_width: *self.navigator_width,
@@ -617,7 +610,6 @@ impl<'a> From<&'a WorkbenchWire> for WorkbenchWireRef<'a> {
             inspector_visible: &wire.inspector_visible,
             console_visible: &wire.console_visible,
             console_maximized: &wire.console_maximized,
-            focus_mode: &wire.focus_mode,
             plot_put_away: &wire.plot_put_away,
             plot_window: &wire.plot_window,
             navigator_width: &wire.navigator_width,
@@ -692,7 +684,6 @@ impl WorkbenchWire {
             inspector_visible,
             console_visible,
             console_maximized,
-            focus_mode,
             plot_put_away,
             plot_window,
             plot_window_restore: _,
@@ -750,7 +741,6 @@ impl WorkbenchWire {
         *inspector_visible = self.inspector_visible;
         *console_visible = self.console_visible;
         *console_maximized = self.console_maximized;
-        *focus_mode = self.focus_mode;
         *plot_put_away = self.plot_put_away;
         *plot_window = self.plot_window;
         *navigator_width = self.navigator_width;

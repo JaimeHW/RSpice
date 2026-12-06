@@ -407,7 +407,6 @@ const VIEW_MENU: &[MenuEntry] = &[
     // Folding and word wrap, offered while a source editor is the document
     // on screen.
     MenuEntry::Only(MenuContext::SourceEditor, SOURCE_VIEW_ROWS),
-    command_as(ShellCommand::ToggleFocusMode, "Focus mode").access('M'),
     command_as(ShellCommand::ToggleFullScreen, "Full screen").access('U'),
 ];
 

@@ -1523,7 +1523,6 @@ mod tests {
                 ids::TOGGLE_CONSOLE_MAXIMIZED,
                 ShellCommand::ToggleConsoleMaximized,
             ),
-            (ids::TOGGLE_FOCUS_MODE, ShellCommand::ToggleFocusMode),
             (
                 ids::VERIFY_WORKSPACE,
                 ShellCommand::OpenWorkspace(Workspace::Verify),

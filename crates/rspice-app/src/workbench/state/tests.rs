@@ -440,11 +440,13 @@ fn workspace_presets_apply_to_the_live_layout_owner() {
     let mut state = WorkbenchSession::default();
 
     state.apply_workspace_preset(WorkspacePreset::Canvas);
-    assert!(state.focus_mode);
+    assert!(!state.navigator_visible);
+    assert!(!state.inspector_visible);
     assert!(!state.console_visible);
 
     state.apply_workspace_preset(WorkspacePreset::Diagnostics);
-    assert!(!state.focus_mode);
+    assert!(state.navigator_visible);
+    assert!(state.inspector_visible);
     assert!(state.console_visible);
     assert_eq!(state.console_height, 260.0);
 }

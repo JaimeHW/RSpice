@@ -51,7 +51,6 @@ impl ShellCommand {
                 | Self::CloseOtherDocuments
                 | Self::CloseAllDocuments
                 | Self::ToggleInspector
-                | Self::ToggleFocusMode
                 | Self::ResetLayout
         )
     }
@@ -82,7 +81,6 @@ impl ShellCommand {
             | Self::OpenNotifications
             | Self::ToggleConsoleMaximized
             | Self::ClearConsole
-            | Self::ToggleFocusMode
             | Self::ResetLayout
             | Self::NewApplicationWindow
             | Self::DetachDocument
@@ -163,10 +161,7 @@ impl ShellCommand {
             }
             Self::ToggleConsole => {
                 let workbench = &mut app.state.workbench;
-                if workbench.focus_mode {
-                    workbench.focus_mode = false;
-                    workbench.console_visible = true;
-                } else if workbench.console_visible {
+                if workbench.console_visible {
                     workbench.collapse_dock();
                 } else {
                     workbench.console_visible = true;
@@ -180,7 +175,6 @@ impl ShellCommand {
                 }
             }
             Self::OpenProblems => {
-                app.state.workbench.focus_mode = false;
                 app.state.workbench.console_visible = true;
                 app.state.workbench.console_maximized = false;
                 app.state.workbench.console_page = rspice_app_workbench::workbench::state::workbench_session::ConsolePage::Problems;
@@ -188,7 +182,6 @@ impl ShellCommand {
             Self::OpenConsole => app.state.workbench.open_console(),
             Self::OpenNotifications => app.state.workbench.notification_center_open = true,
             Self::ToggleConsoleMaximized => {
-                app.state.workbench.focus_mode = false;
                 app.state.workbench.console_maximized = !app.state.workbench.console_maximized;
                 app.state.workbench.console_visible = true;
             }
@@ -211,12 +204,6 @@ impl ShellCommand {
                 | ConsolePage::Runs
                 | ConsolePage::References => {}
             },
-            Self::ToggleFocusMode => {
-                app.state.workbench.focus_mode = !app.state.workbench.focus_mode;
-                if app.state.workbench.focus_mode {
-                    app.state.workbench.close_drawer();
-                }
-            }
             Self::ResetLayout => app.state.workbench.reset_layout(),
             Self::NewApplicationWindow => {
                 open_window_workflow(app, WindowWorkflow::NewApplicationWindow)

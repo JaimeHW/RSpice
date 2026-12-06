@@ -1088,7 +1088,6 @@ fn layout_for_choice(choice: WindowLayoutChoice) -> WorkspaceLayoutState {
             navigator_visible: false,
             inspector_visible: false,
             console_visible: false,
-            focus_mode: true,
             ..WorkspaceLayoutState::default()
         },
     }

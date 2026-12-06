@@ -155,8 +155,7 @@ impl LayoutSpec {
             && docks.inspector
             && (compact_shell || width_class.inspector_uses_drawer());
         let workspaces_uses_drawer = project_open && (viewport_width <= 560.0 || short_landscape);
-        let show_console_body =
-            (state.console_visible || state.console_maximized) && !state.focus_mode;
+        let show_console_body = state.console_visible || state.console_maximized;
         // Explicit mobile/coarse-pointer landscape gives the constrained
         // canvas the entire remaining height. A fine-pointer desktop/browser
         // window at the same dimensions retains the mockup's 31 px strip.
@@ -208,16 +207,10 @@ impl LayoutSpec {
         let (inspector_min_width, inspector_max_width, inspector_reset_width) =
             inspector_width_bounds(width_class);
 
-        let show_navigator_dock = project_open
-            && docks.navigator
-            && !navigator_uses_drawer
-            && !state.focus_mode
-            && state.navigator_visible;
-        let show_inspector_dock = project_open
-            && docks.inspector
-            && !inspector_uses_drawer
-            && !state.focus_mode
-            && state.inspector_visible;
+        let show_navigator_dock =
+            project_open && docks.navigator && !navigator_uses_drawer && state.navigator_visible;
+        let show_inspector_dock =
+            project_open && docks.inspector && !inspector_uses_drawer && state.inspector_visible;
 
         Self {
             width_class,
@@ -582,18 +575,5 @@ mod tests {
         assert_eq!(spec.console_max_height, expected);
         assert_eq!(spec.console_height, expected);
         assert!(!spec.console_resizable);
-    }
-
-    #[test]
-    fn focus_mode_collapses_console_and_removes_context_docks() {
-        let mut state = WorkbenchSession::default();
-        state.focus_mode = true;
-        state.console_visible = true;
-        let spec = LayoutSpec::resolve(1728.0, 1117.0, &state);
-
-        assert!(!spec.show_navigator_dock);
-        assert!(!spec.show_inspector_dock);
-        assert!(!spec.show_console_body);
-        assert_eq!(spec.console_height, 31.0);
     }
 }

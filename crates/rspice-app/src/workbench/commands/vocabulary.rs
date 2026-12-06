@@ -61,7 +61,6 @@ pub enum ShellCommand {
     OpenNotifications,
     ToggleConsoleMaximized,
     ClearConsole,
-    ToggleFocusMode,
     ResetLayout,
     NewApplicationWindow,
     DetachDocument,
@@ -173,7 +172,6 @@ impl ShellCommand {
                 spec("console-maximize", "Maximize or restore console", "Window")
             }
             Self::ClearConsole => spec("console-clear", "Clear console output", "Window"),
-            Self::ToggleFocusMode => spec("toggle-focus-mode", "Focus workspace", "Window"),
             Self::ResetLayout => spec("reset-workspace-layout", "Reset layout", "Window"),
             Self::NewApplicationWindow => {
                 spec("new-application-window", "New window\u{2026}", "Window")
@@ -301,7 +299,6 @@ impl ShellCommand {
         Self::OpenNotifications,
         Self::ToggleConsoleMaximized,
         Self::ClearConsole,
-        Self::ToggleFocusMode,
         Self::NewApplicationWindow,
         Self::DetachDocument,
         Self::MoveDocumentToWindow,
@@ -493,7 +490,6 @@ static COMMAND_ORDER: &[CommandKey] = &[
     ShellCommand::OpenNotifications.key(),
     ShellCommand::ToggleConsoleMaximized.key(),
     ShellCommand::ClearConsole.key(),
-    ShellCommand::ToggleFocusMode.key(),
     ShellCommand::NewApplicationWindow.key(),
     ShellCommand::DetachDocument.key(),
     ShellCommand::MoveDocumentToWindow.key(),

@@ -383,11 +383,7 @@ fn a_phone_reaches_draw_wire_and_undo_from_the_tool_row() {
     phone.frame(Vec::new());
     assert!(phone.find("More tools").is_none(), "{:?}", phone.named);
     let shown = |prefix: &str| phone.named.iter().any(|(name, _)| name.starts_with(prefix));
-    assert!(
-        shown("New cell") && shown("Focus workspace"),
-        "{:?}",
-        phone.named
-    );
+    assert!(shown("New cell"), "{:?}", phone.named);
 }
 
 /// Repair plan F5, end to end: a schematic edited on a tablet with nothing

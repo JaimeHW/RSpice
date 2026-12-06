@@ -654,7 +654,6 @@ pub mod ids {
         SYMBOL_FROM_MODEL = "symbol-from-model";
         TOGGLE_CONSOLE = "console";
         TOGGLE_CONSOLE_MAXIMIZED = "console-maximize";
-        TOGGLE_FOCUS_MODE = "toggle-focus-mode";
         SHOW_PLOT = "show-plot";
         UNDO = "undo";
         UPDATE_ALL_INSTANCES = "update-all-instances";

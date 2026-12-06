@@ -36,7 +36,6 @@ pub struct WorkspaceLayoutState {
     pub navigator_visible: bool,
     pub inspector_visible: bool,
     pub console_visible: bool,
-    pub focus_mode: bool,
     pub navigator_width: f32,
     pub navigator_width_custom: bool,
     pub inspector_width: f32,
@@ -52,7 +51,6 @@ impl Default for WorkspaceLayoutState {
             navigator_visible: true,
             inspector_visible: true,
             console_visible: false,
-            focus_mode: false,
             navigator_width: default_navigator_width(),
             navigator_width_custom: false,
             inspector_width: default_inspector_width(),
@@ -69,7 +67,10 @@ impl WorkspaceLayoutState {
         let mut layout = Self::default();
         match preset {
             WorkspacePreset::Engineering => {}
-            WorkspacePreset::Canvas => layout.focus_mode = true,
+            WorkspacePreset::Canvas => {
+                layout.navigator_visible = false;
+                layout.inspector_visible = false;
+            }
             WorkspacePreset::Diagnostics => {
                 layout.console_visible = true;
                 layout.console_height = 260.0;
@@ -612,7 +613,6 @@ pub struct WorkbenchSession {
     pub console_maximized: bool,
     /// The page Run was pressed on, until the run that press asked for ends.
     pub run_press_route: Option<SurfaceRoute>,
-    pub focus_mode: bool,
     /// The reader put the dock's Plot page away: they collapsed the dock, or
     /// chose another of its pages while Plot was offered. A run then leaves
     /// the dock as it is; a probe, Show plot or a press of the Plot tab opens
@@ -803,7 +803,6 @@ impl Default for WorkbenchSession {
             console_visible: false,
             console_maximized: false,
             run_press_route: None,
-            focus_mode: false,
             plot_put_away: false,
             plot_window: PlotWindow::default(),
             plot_window_restore: false,
@@ -924,10 +923,9 @@ impl WorkbenchSession {
         self.console_page = ConsolePage::References;
     }
 
-    /// Show the bottom dock, at its own height and out of focus mode, on
-    /// whichever page it last showed.
+    /// Show the bottom dock, at its own height, on whichever page it last
+    /// showed.
     pub fn open_console(&mut self) {
-        self.focus_mode = false;
         self.console_visible = true;
         self.console_maximized = false;
     }
@@ -1235,12 +1233,10 @@ impl WorkbenchSession {
         self.workspace == Workspace::Results
     }
 
-    /// Whether the dock shows `page` now: open, out of focus mode, on it.
+    /// Whether the dock shows `page` now: open, on it.
     #[must_use]
     pub fn dock_shows(&self, page: ConsolePage) -> bool {
-        (self.console_visible || self.console_maximized)
-            && !self.focus_mode
-            && self.console_page == page
+        (self.console_visible || self.console_maximized) && self.console_page == page
     }
 
     /// Show the plot, as a probe, Show plot and a press of the Plot tab ask:
@@ -1486,7 +1482,6 @@ impl WorkbenchSession {
     /// Apply the console launch choice immediately. Errors and explicit
     /// Problems navigation may still open it later through their own owners.
     pub fn apply_console_launch_behavior(&mut self, open: bool) {
-        self.focus_mode = false;
         self.console_visible = open;
         self.console_maximized = false;
         self.capture_workspace_layout(self.workspace);
@@ -1536,7 +1531,6 @@ impl WorkbenchSession {
             navigator_visible: false,
             inspector_visible: true,
             console_visible: false,
-            focus_mode: false,
             inspector_width: 332.0,
             inspector_width_custom: true,
             ..WorkspaceLayoutState::default()
@@ -1550,7 +1544,6 @@ impl WorkbenchSession {
             navigator_visible: false,
             inspector_visible: true,
             console_visible: false,
-            focus_mode: false,
             inspector_width: 332.0,
             inspector_width_custom: true,
             ..WorkspaceLayoutState::default()
@@ -1566,7 +1559,6 @@ impl WorkbenchSession {
             navigator_visible: self.navigator_visible,
             inspector_visible: self.inspector_visible,
             console_visible: self.console_visible,
-            focus_mode: self.focus_mode,
             navigator_width: self.navigator_width,
             navigator_width_custom: self.navigator_width_custom,
             inspector_width: self.inspector_width,
@@ -1586,7 +1578,6 @@ impl WorkbenchSession {
         self.inspector_visible = layout.inspector_visible;
         self.console_visible = layout.console_visible;
         self.console_maximized = false;
-        self.focus_mode = layout.focus_mode;
         self.navigator_width = layout.navigator_width;
         self.navigator_width_custom = layout.navigator_width_custom;
         self.inspector_width = layout.inspector_width;
@@ -1680,7 +1671,6 @@ impl WorkbenchSession {
         self.inspector_visible = true;
         self.console_visible = false;
         self.console_maximized = false;
-        self.focus_mode = false;
         self.navigator_width = default_navigator_width();
         self.navigator_width_custom = false;
         self.inspector_width = default_inspector_width();

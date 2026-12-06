@@ -86,10 +86,6 @@ const TOGGLE_CONSOLE: &[ShortcutBinding] = &[
     primary(chord(Key::J, true, false, false, "Ctrl+J"), DESKTOP),
     alternate(chord(Key::J, true, true, false, "Ctrl+Alt+J"), HOST),
 ];
-const FOCUS_WORKSPACE: &[ShortcutBinding] = &[primary(
-    chord(Key::F, true, false, true, "Ctrl+Shift+F"),
-    ALL,
-)];
 const PREVIOUS_DOCUMENT: &[ShortcutBinding] = &[
     primary(
         chord(Key::Tab, true, false, true, "Ctrl+Shift+Tab"),
@@ -216,7 +212,6 @@ impl ShellCommand {
             Self::ToggleNavigator => TOGGLE_NAVIGATOR,
             Self::ToggleInspector => TOGGLE_INSPECTOR,
             Self::ToggleConsole => TOGGLE_CONSOLE,
-            Self::ToggleFocusMode => FOCUS_WORKSPACE,
             Self::NewApplicationWindow => NEW_APPLICATION_WINDOW,
             Self::PreviousDocument => PREVIOUS_DOCUMENT,
             Self::NextDocument => NEXT_DOCUMENT,

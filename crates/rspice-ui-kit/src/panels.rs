@@ -117,7 +117,7 @@ pub enum WorkbenchIcon {
     Grid,
     Visibility,
     Check,
-    /// Four corner brackets: Focus workspace, and the bottom dock's maximize.
+    /// Four corner brackets: the bottom dock's maximize.
     Focus,
     Run,
     Stop,
@@ -574,7 +574,7 @@ impl WorkbenchIcon {
                 line(&[(14.0, 14.0), (20.0, 20.0)]);
                 closed(&[(8.0, 8.0), (12.0, 8.0), (12.0, 12.0), (8.0, 12.0)]);
             }
-            // Corner brackets: Focus workspace, and the bottom dock's maximize.
+            // Corner brackets: the bottom dock's maximize.
             Self::Focus => {
                 line(&[(4.0, 9.0), (4.0, 4.0), (9.0, 4.0)]);
                 line(&[(20.0, 9.0), (20.0, 4.0), (15.0, 4.0)]);
