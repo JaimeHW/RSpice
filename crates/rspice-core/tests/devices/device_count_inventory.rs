@@ -4,7 +4,7 @@
 //! caller reads the number as complete. These tests pin the count for the
 //! device families that were once missing from the sum.
 
-use rspice_core::engine::{Engine, SimulationConfig};
+use rspice_core::engine::{Engine, SimulationConfig, SpiceDialect};
 use rspice_core::netlist::Netlist;
 
 fn build(deck: &str) -> rspice_core::circuit::CircuitData {
@@ -16,9 +16,10 @@ fn build(deck: &str) -> rspice_core::circuit::CircuitData {
 
 /// The defect this inventory was written for: BSIM-SOI routed through
 /// `b3soi_fd`, reported by `device_op_report()` and invisible to the counter.
+/// LEVEL=55 is BSIM3-SOI FD in ngspice; the Best dialect runs it on EKV 2.6.
 #[test]
 fn bsimsoi_level55_mosfet_is_counted() {
-    let circuit = build(
+    let netlist = Netlist::parse(
         r#"* BSIM-SOI LEVEL=55 device count
 V1 d 0 1
 M1 d 0 0 0 nbsimsoi W=1u L=1u
@@ -26,7 +27,12 @@ M1 d 0 0 0 nbsimsoi W=1u L=1u
 .op
 .end
 "#,
-    );
+    )
+    .expect("fixture deck parses");
+    let circuit =
+        Engine::new(SimulationConfig::default().with_spice_dialect(SpiceDialect::Ngspice))
+            .build_circuit(&netlist)
+            .expect("fixture deck builds");
     assert_eq!(
         circuit.device_count(),
         2,

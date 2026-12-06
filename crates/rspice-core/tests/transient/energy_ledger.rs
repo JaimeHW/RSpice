@@ -468,17 +468,22 @@ m1 d g 0 0 nmod w=10u l=1u
 
 #[test]
 fn compact_models_keep_the_checksum() {
-    for (family, card) in [
-        ("BSIM3", "level=8"),
-        ("BSIM4", "level=54 version=4.8"),
-        ("B3SOI FD", "level=55"),
-        ("B3SOI DD", "level=56"),
-        ("B3SOI PD", "level=57"),
+    use rspice_core::engine::SpiceDialect;
+    // LEVEL=55 is BSIM3-SOI FD in ngspice; the Best dialect runs it on EKV 2.6.
+    for (family, card, dialect) in [
+        ("BSIM3", "level=8", SpiceDialect::BestAvailable),
+        ("BSIM4", "level=54 version=4.8", SpiceDialect::BestAvailable),
+        ("B3SOI FD", "level=55", SpiceDialect::Ngspice),
+        ("B3SOI DD", "level=56", SpiceDialect::BestAvailable),
+        ("B3SOI PD", "level=57", SpiceDialect::BestAvailable),
     ] {
         let deck = COMPACT_STAGE
             .replace("{family}", family)
             .replace("{card}", card);
-        let result = run(&deck, 100e-9, 0.2e-9);
+        let netlist = Netlist::parse(&deck).expect("deck parses");
+        let result = Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
+            .run_tran(&netlist, 100e-9, 0.2e-9)
+            .expect("transient solves");
         let report = report(&result);
         assert_eq!(report.window_kind, EfficiencyWindow::LastPeriod, "{family}");
         assert!(

@@ -18563,9 +18563,11 @@ D1 D 0 DMOD
              R1 dk 0 1k\n.end",
         )
         .expect("deck parses");
-        let circuit = Engine::default()
-            .build_circuit(&netlist)
-            .expect("deck builds");
+        // LEVEL=55 is ngspice's BSIM3-SOI FD; the Best dialect runs it on EKV 2.6.
+        let circuit =
+            Engine::new(SimulationConfig::default().with_spice_dialect(SpiceDialect::Ngspice))
+                .build_circuit(&netlist)
+                .expect("deck builds");
         assert_eq!(circuit.bsim3v3.devices.len(), 1);
         assert_eq!(circuit.bsim4v8.devices.len(), 1);
         assert_eq!(circuit.b3soi_fd.devices.len(), 1);

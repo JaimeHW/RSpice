@@ -8,7 +8,8 @@
 //! LEVEL=3 routes natively as Berkeley MOS3; LEVEL=9 routes either
 //! to ngspice MOS9 or Xyce BSIM3 by dialect/parameter surface; LEVEL=8/49
 //! route to the native BSIM3v3.3 port, LEVEL=14/54 to the native BSIM4 v4.8
-//! port, and LEVEL=260 (EKV 2.6), LEVEL=301 (EKV3) and the CMC/HiSIM levels
+//! port, and LEVEL=260 (EKV 2.6, as are 5, 12, 44 and 55 in the Best dialect),
+//! LEVEL=301 (EKV3) and the CMC/HiSIM levels
 //! run on their generated Verilog-A modules or are refused by name where the
 //! build does not carry them.
 
@@ -42,6 +43,22 @@ fn run_report(deck: &str) -> Result<DeviceOpReport, String> {
 
 fn run(deck: &str) -> Result<(), String> {
     run_report(deck).map(|_| ())
+}
+
+/// `config`, under the dialect that reads `level` as the native family these
+/// tests check. LEVEL=5 is ngspice's BSIM2 and LEVEL=55 its BSIM3-SOI FD,
+/// which the Best dialect runs on EKV 2.6, so those run under the ngspice
+/// dialect; every other native level reads the same in the Best dialect.
+fn native_config(level: i32, config: SimulationConfig) -> SimulationConfig {
+    if matches!(level, 5 | 55) {
+        config.with_spice_dialect(rspice_core::engine::SpiceDialect::Ngspice)
+    } else {
+        config
+    }
+}
+
+fn native_engine(level: i32) -> Engine {
+    Engine::new(native_config(level, SimulationConfig::default()))
 }
 
 fn check_native_mos_parallel_equivalence(analysis: &str) {
@@ -230,7 +247,7 @@ fn legacy_bsim_ac_stamps_full_terminal_charge_matrix() {
                         });
                         deck.push_str(".end\n");
                         let netlist = Netlist::parse(&deck).unwrap();
-                        let result = Engine::default()
+                        let result = native_engine(level)
                             .resolved_for_netlist(&netlist)
                             .run_ac(&netlist, &[1e6])
                             .unwrap();
@@ -279,13 +296,16 @@ fn legacy_bsim_transient_currents_integrate_terminal_charge() {
                         legacy_bsim_charge_card(level, kind, xpart)
                     );
                     let netlist = Netlist::parse(&deck).unwrap();
-                    let engine = Engine::new(SimulationConfig {
-                        integration_method: method,
-                        locked_time_grid: Some(std::sync::Arc::new(vec![
-                            0.0, 0.2e-6, 0.4e-6, 0.6e-6, 0.8e-6, 1e-6,
-                        ])),
-                        ..Default::default()
-                    })
+                    let engine = Engine::new(native_config(
+                        level,
+                        SimulationConfig {
+                            integration_method: method,
+                            locked_time_grid: Some(std::sync::Arc::new(vec![
+                                0.0, 0.2e-6, 0.4e-6, 0.6e-6, 0.8e-6, 1e-6,
+                            ])),
+                            ..Default::default()
+                        },
+                    ))
                     .resolved_for_netlist(&netlist);
                     let result = engine.run_tran(&netlist, 1e-6, 0.2e-6).unwrap();
                     let expected = legacy_bsim_saturation_capacitance(level, xpart);
@@ -354,7 +374,7 @@ fn legacy_bsim_invalid_sizing_is_rejected_before_analysis() {
                 let netlist = Netlist::parse(&format!(
                     "Invalid legacy BSIM sizing\nVD d 0 {}\nVG g 0 {}\nM1 d g 0 0 mm {geometry}\n.model mm {kind}(LEVEL={level} {model})\n.end\n", p * 2.0, p * 1.5,
                 )).unwrap();
-                let engine = Engine::default().resolved_for_netlist(&netlist);
+                let engine = native_engine(level).resolved_for_netlist(&netlist);
                 for error in [
                     engine.run_dc_op(&netlist).unwrap_err(),
                     engine.run_ac(&netlist, &[1000.0]).unwrap_err(),
@@ -382,7 +402,7 @@ fn legacy_bsim_valid_effective_geometry_preserves_channel_current() {
                     let netlist = Netlist::parse(&format!(
                         "Valid legacy BSIM sizing\nVD d 0 {}\nVG g 0 {}\nM1 d g 0 0 mm W={width}u L={length}u M=2.5 NF=2\n.model mm {kind}(LEVEL={level} TOX=0.03 VFB=-0.7 PHI=0.6 MUZ=400 MUS=500 VDD=2 MU0=400 MUS0=500 LVFB=0.05 WVFB=0.01 DL={dl} DW={dw})\n.end\n", p * 2.0, p * 1.5,
                     )).unwrap();
-                    let dc = Engine::default()
+                    let dc = native_engine(level)
                         .resolved_for_netlist(&netlist)
                         .run_dc_op(&netlist)
                         .unwrap();
@@ -417,7 +437,7 @@ fn legacy_bsim_defaults_and_family_limits_are_validated() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("TOX"), "{error}");
-    Engine::default().run_dc_op(&netlist(5, "")).unwrap();
+    native_engine(5).run_dc_op(&netlist(5, "")).unwrap();
     for params in [
         "PHI=0",
         "PHI=-0.1",
@@ -425,7 +445,7 @@ fn legacy_bsim_defaults_and_family_limits_are_validated() {
         "TEMP=-273",
         "TEMP=-300",
     ] {
-        let error = Engine::default()
+        let error = native_engine(5)
             .build_circuit(&netlist(5, params))
             .unwrap_err()
             .to_string();
@@ -459,7 +479,7 @@ fn native_mos_rejects_invalid_multiplicity_and_unrepresentable_products() {
             "M=1e-200 NF=1e-200",
         ] {
             let netlist = Netlist::parse(&format!("invalid MOS multiplicity\nVD d 0 1\nVG g 0 1.5\nM1 d g 0 0 mm W=1u L=1u {parameters}\n.model mm NMOS(LEVEL={level} VTO=0.5)\n.end\n")).unwrap();
-            let error = Engine::default()
+            let error = native_engine(level)
                 .run_dc_op(&netlist)
                 .expect_err("invalid multiplicity must not run as M=1")
                 .to_string();
@@ -497,7 +517,7 @@ fn native_mos_rejects_overflowing_resolved_current_and_capacitance() {
             let netlist = Netlist::parse(&format!(
                 "MOS overflow\nVD d 0 0\nVG g 0 -1\nVB b 0 0.2\nM1 d g 0 b mm L=1u W=1u M=1e200 {geometry}\n.model mm NMOS(LEVEL={level} KP=0 {oxide} {model})\n.end\n"
             )).unwrap();
-            let engine = Engine::default().resolved_for_netlist(&netlist);
+            let engine = native_engine(level).resolved_for_netlist(&netlist);
             let error = engine
                 .build_circuit(&netlist)
                 .expect_err("overflow must not erase a contribution")
@@ -617,6 +637,10 @@ fn legacy_bsim_junctions_carry_gmin_twice_as_ngspice_and_ltspice() {
             ("level=4 tox=0.03 vdd=5", 4.077325e-12),
             ("level=5 tox=0.03 vdd=5", 4.077325e-12),
         ] {
+            // LEVEL=5 is ngspice's BSIM2; the Best dialect runs it on EKV 2.6.
+            if dialect == SpiceDialect::BestAvailable && card.starts_with("level=5 ") {
+                continue;
+            }
             let current = run(
                 format!(
                     "junction gmin\nvb b 0 -1\nvg g 0 0\nm1 0 g 0 b nm l=10u w=50u\n\
@@ -956,7 +980,7 @@ fn native_mos_terminal_reports_match_between_serial_and_parallel_history() {
                 ..Default::default()
             };
             config.resource_limits.max_parallel_workers = workers;
-            let engine = Engine::new(config);
+            let engine = Engine::new(native_config(level, config));
             let result = engine.run_tran(&netlist, 2e-6, 0.5e-6).unwrap();
             assert_eq!(engine.convergence_quality().force_accepted_points, 0);
             result
@@ -1300,6 +1324,68 @@ fn a_level_260_card_never_runs_on_the_simplified_mos_approximation() {
     }
 }
 
+/// The Best dialect reads LEVEL=5, 12, 44 and 55 as LTspice and QSPICE do,
+/// as EKV 2.6, and runs them on the generated module, or refuses them by name
+/// where the build does not carry it. ngspice keeps LEVEL=5 for its BSIM2 and
+/// 55 for its BSIM3-SOI FD.
+#[test]
+fn the_best_dialect_runs_the_ltspice_and_qspice_ekv_levels_on_ekv26() {
+    use rspice_core::engine::SpiceDialect;
+    let run_in = |dialect: SpiceDialect, card: &str| {
+        let deck = op_deck(card, "");
+        let netlist = Netlist::parse(&deck).expect("deck parses");
+        Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
+            .run_dc_op_with_report(&netlist)
+            .map(|(_, report)| {
+                report
+                    .entries
+                    .iter()
+                    .find(|entry| entry.name.eq_ignore_ascii_case("m1"))
+                    .expect("m1 OP entry")
+                    .device_kind
+                    .to_string()
+            })
+            .map_err(|err| err.to_string())
+    };
+    for level in [5, 12, 44, 55] {
+        let card = format!(".model nmod NMOS (LEVEL={level} VTO=0.5 KP=100u GAMMA=0.6 PHI=0.7)");
+        let ran = run_in(SpiceDialect::BestAvailable, &card);
+        if cfg!(feature = "veriloga-model-ekv-va") {
+            assert_eq!(
+                ran.as_deref(),
+                Ok("ekv_va"),
+                "Best LEVEL={level} runs on EKV 2.6"
+            );
+        } else {
+            let message = ran.expect_err("a build without ekv_va refuses the card");
+            assert!(
+                message.contains(&format!("LEVEL={level} (EKV 2.6)")),
+                "the refusal names the family: {message}"
+            );
+        }
+    }
+    // A BSIM3-SOI parameter on a Best LEVEL=55 card is one EKV 2.6 does not
+    // declare, refused as any such model-card parameter is.
+    if cfg!(feature = "veriloga-model-ekv-va") {
+        let message = run_in(
+            SpiceDialect::BestAvailable,
+            ".model nmod NMOS (LEVEL=55 VTO=0.5 KP=100u CAPOP=1)",
+        )
+        .expect_err("EKV 2.6 declares no CAPOP");
+        assert!(message.contains("CAPOP"), "{message}");
+    }
+    for (card, family) in [
+        (".model nmod NMOS (LEVEL=55)", "B3SOIFD"),
+        (".model nmod NMOS (LEVEL=5 TOX=0.03 VDD=5)", "MOSFET"),
+    ] {
+        assert_eq!(
+            run_in(SpiceDialect::Ngspice, card).as_deref(),
+            Ok(family),
+            "ngspice `{card}`"
+        );
+    }
+}
+
 #[test]
 fn unsupported_mos_levels_reject_even_with_simplified_mos_opt_in() {
     for (level, family) in [(53, "BSIM3v3"), (999, "LEVEL=999")] {
@@ -1376,7 +1462,7 @@ fn classic_mos_geometry_and_series_inputs_fail_closed() {
             let netlist = Netlist::parse(&format!(
                 "Invalid MOS geometry or series resistance\nVD d 0 2\nVG g 0 1.5\nM1 d g 0 0 mm W=1u L=1u {instance}\n.model mm NMOS(LEVEL={level} TOX=0.03 {model})\n.end\n"
             )).unwrap();
-            let error = Engine::default()
+            let error = native_engine(level)
                 .build_circuit(&netlist)
                 .unwrap_err()
                 .to_string();
@@ -1409,7 +1495,7 @@ fn classic_mos_series_precedence_matches_explicit_resistor_values() {
                 };
                 let actual = make(model);
                 let expected = make(reference);
-                let engine = Engine::default().resolved_for_netlist(&actual);
+                let engine = native_engine(level).resolved_for_netlist(&actual);
                 let a = engine.build_circuit(&actual).unwrap();
                 let e = engine.build_circuit(&expected).unwrap();
                 assert_eq!(
@@ -1589,7 +1675,7 @@ fn legacy_bsim_junction_ac_matches_independent_bottom_and_sidewall_laws() {
                         )).unwrap()
                         };
                         let netlist = make("CJ=1k CJSW=1m");
-                        let engine = Engine::default().resolved_for_netlist(&netlist);
+                        let engine = native_engine(level).resolved_for_netlist(&netlist);
                         let actual = engine.run_ac(&netlist, &[1e3]).unwrap();
                         let baseline = engine.run_ac(&make("CJ=0 CJSW=0"), &[1e3]).unwrap();
                         for (source, voltage, bottom, sidewall) in [
@@ -1639,17 +1725,20 @@ fn legacy_bsim_junction_transient_integrates_charge_and_reports_terminal_current
                     p*0.15, -p*0.8, -p*0.4, -p*0.4, p*0.2
                 )).unwrap()
                 };
-                let engine = Engine::new(SimulationConfig {
-                    integration_method: method,
-                    // The prescribed grid isolates companion equations. Permit
-                    // order promotion after the two startup intervals while
-                    // retaining strict Newton tolerances on the deck.
-                    transient_trtol: 1e12,
-                    locked_time_grid: Some(std::sync::Arc::new(vec![
-                        0.0, 0.2e-6, 0.4e-6, 0.6e-6, 0.8e-6, 1e-6,
-                    ])),
-                    ..Default::default()
-                });
+                let engine = Engine::new(native_config(
+                    level,
+                    SimulationConfig {
+                        integration_method: method,
+                        // The prescribed grid isolates companion equations. Permit
+                        // order promotion after the two startup intervals while
+                        // retaining strict Newton tolerances on the deck.
+                        transient_trtol: 1e12,
+                        locked_time_grid: Some(std::sync::Arc::new(vec![
+                            0.0, 0.2e-6, 0.4e-6, 0.6e-6, 0.8e-6, 1e-6,
+                        ])),
+                        ..Default::default()
+                    },
+                ));
                 let actual = engine
                     .run_tran(&make("CJ=1k CJSW=1m"), 1e-6, 0.2e-6)
                     .unwrap();
@@ -1727,7 +1816,7 @@ fn legacy_bsim_invalid_body_parameters_fail_before_analysis() {
             let netlist = Netlist::parse(&format!(
                 "Invalid legacy BSIM body parameter\nVD d 0 1\nVG g 0 1.5\nM1 d g 0 0 mm W=1u L=1u\n.model mm NMOS(LEVEL={level} TOX=0.03 {param}=-1)\n.end\n"
             )).unwrap();
-            let error = Engine::default()
+            let error = native_engine(level)
                 .build_circuit(&netlist)
                 .unwrap_err()
                 .to_string();
@@ -2128,19 +2217,19 @@ fn mos1_transient_weak_inversion_charge_uses_the_continued_body_threshold() {
 #[test]
 fn every_native_mos_family_names_an_unknown_instance_parameter_and_builds() {
     let families = [
-        ("BSIM3", ".model m nmos level=49 version=3.3", "nrd=2"),
-        ("BSIM4", ".model m nmos level=54", "nrs=2"),
-        ("B3SOI", ".model m nmos level=55", "nrb=2"),
-        ("VDMOS", ".model m vdmos vto=2 kp=1", "as=1p"),
+        ("BSIM3", ".model m nmos level=49 version=3.3", "nrd=2", 49),
+        ("BSIM4", ".model m nmos level=54", "nrs=2", 54),
+        ("B3SOI", ".model m nmos level=55", "nrb=2", 55),
+        ("VDMOS", ".model m vdmos vto=2 kp=1", "as=1p", 18),
     ];
-    for (family, card, known) in families {
+    for (family, card, known, level) in families {
         let device = format!("{family}x");
         let deck = format!(
             "* {family}\nvd d 0 1\nvg g 0 1\nm{device} d g 0 0 m w=1u l=1u {known} wwq=2\n{card}\n.end\n"
         );
         let netlist = Netlist::parse(&deck).unwrap_or_else(|error| panic!("{family}: {error}"));
         let (built, warnings) = log_capture::lines_logged(log::LevelFilter::Warn, || {
-            Engine::new(SimulationConfig::default()).build_circuit(&netlist)
+            native_engine(level).build_circuit(&netlist)
         });
         built.unwrap_or_else(|error| panic!("{family}: {error}"));
         let known_name = known.split('=').next().unwrap().to_ascii_uppercase();
@@ -2258,7 +2347,7 @@ fn mos6_and_bsim2_default_their_diffusion_squares_as_ltspice_and_ngspice() {
         (mos6, BestAvailable, -2.590772e-5),
         (mos6, Ngspice, -2.590772e-5),
         (mos6, Xyce, -2.500139e-5),
-        (bsim2, BestAvailable, -1.549564e-5),
+        // LEVEL=5 is ngspice's BSIM2; the Best dialect runs it on EKV 2.6.
         (bsim2, Ngspice, -1.549564e-5),
     ] {
         let deck = format!(

@@ -709,7 +709,10 @@ fn generated_mos_target(
         // 108, 110 and 111 (111.2.1), and each runs on the built-in of that
         // release.
         Some(level @ (107 | 108 | 110 | 111)) => bsimcmg_release_target(model, level),
-        Some(260) => Some(GeneratedTarget::new("ekv_va")),
+        // EKV 2.6: Xyce's 260 in every dialect, and in the Best dialect the
+        // numbers LTspice and QSPICE give it too. This reads the card's own
+        // LEVEL, before Xyce's LEVEL=10 is mapped to a native SOI family.
+        Some(level) if selects_ekv26(spice_dialect, level) => Some(GeneratedTarget::new("ekv_va")),
         // LEVEL=301 is Xyce's number for EKV3, so a card that uses it was
         // written for Xyce and takes Xyce's defaults where it is silent.
         Some(301) => Some(GeneratedTarget::new("ekv3_rf").with_card_defaults(XYCE_EKV3_DEFAULTS)),
@@ -2907,6 +2910,43 @@ mod release_routing_tests {
                     "`{card}` on {module} must run with TYPE={expected}, got {inferred:?}"
                 );
             }
+        }
+    }
+
+    /// EKV 2.6 is LEVEL=260 in every dialect. The Best dialect also takes the
+    /// numbers LTspice and QSPICE give it, 5, 12, 44 and 55; ngspice and Xyce
+    /// do not, and Xyce's LEVEL=10 stays off EKV for its native SOI families.
+    #[test]
+    fn ekv26_levels_route_by_dialect() {
+        use crate::config::SpiceDialect::{BestAvailable, Ngspice, Xyce};
+        for (dialect, level, ekv) in [
+            (BestAvailable, 5, true),
+            (BestAvailable, 12, true),
+            (BestAvailable, 44, true),
+            (BestAvailable, 55, true),
+            (BestAvailable, 260, true),
+            (Ngspice, 5, false),
+            (Ngspice, 12, false),
+            (Ngspice, 44, false),
+            (Ngspice, 55, false),
+            (Ngspice, 260, true),
+            (Xyce, 5, false),
+            (Xyce, 12, false),
+            (Xyce, 44, false),
+            (Xyce, 55, false),
+            (Xyce, 10, false),
+            (Xyce, 260, true),
+        ] {
+            let netlist = mos_model(&format!("NMOS LEVEL={level}"));
+            let model = find_model_def(&netlist, "model").expect("fixture model exists");
+            let module = generated_mos_target("model", Some(model), dialect)
+                .expect("level classification succeeds")
+                .map(|target| target.model_name);
+            assert_eq!(
+                module == Some("ekv_va"),
+                ekv,
+                "{dialect:?} LEVEL={level} selects {module:?}"
+            );
         }
     }
 

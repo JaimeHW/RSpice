@@ -344,7 +344,7 @@ fn soa_body_and_backgate_limits_follow_model_pins_through_draft_and_retained_res
         // The fourth SOI pin is E=+0.2V; its fifth body contact is B=-0.1V.
         // A four-terminal floating-body instance has E but no external B.
         let deck = format!(
-            "Body terminal roles\nVd d 0 1\nVg g 0 1\nVb b 0 -0.1\nVe e 0 0.2\nMN d g 0 b NM W=4u L=1u\nX1 d g b e CELL\n.subckt CELL d g b e\nMT d g 0 e b NS W=4u L=1u\nMF d g 0 e NS W=4u L=1u\n.model NS NMOS LEVEL={level} CAPMOD=2\n.ends CELL\n.model NM NMOS LEVEL=1 VTO=0.7 KP=100u\n.end\n"
+            "Body terminal roles\nVd d 0 1\nVg g 0 1\nVb b 0 -0.1\nVe e 0 0.2\nMN d g 0 b NM W=4u L=1u\nX1 d g b e CELL\n.subckt CELL d g b e\nMT d g 0 e b NS W=4u L=1u\nMF d g 0 e NS W=4u L=1u\n.model NS NMOS LEVEL={level} CAPMOD=2\n.ends CELL\n.model NM NMOS LEVEL=1 VTO=0.7 KP=100u\n.options rspice_dialect=ngspice\n.end\n"
         );
 
         let retained = &execute(&draft, &SoaTiming::of(&config), &deck);
@@ -604,7 +604,7 @@ fn soa_intrinsic_voltage_rules_survive_draft_worker_and_retained_results() {
         .model QM NPN IS=1e-14 BF=100 RC=100 RB=100 RE=10\n\
         Va a 0 0.8\nD1 a 0 DM\n.model DM D IS=1e-12 RS=100\n\
         Ve e 0 0.2\nVn n 0 1\nMF n n 0 e SOI W=10u L=1u\n\
-        .model SOI NMOS LEVEL=55 VTH0=0.4 U0=0.02 TOX=10n TSI=100n TBOX=300n\n.end\n";
+        .model SOI NMOS LEVEL=55 VTH0=0.4 U0=0.02 TOX=10n TSI=100n TBOX=300n\n.options rspice_dialect=ngspice\n.end\n";
 
     let retained = &execute(&draft, &SoaTiming::of(&config), deck);
     let evaluations = &retained.checks.soa;

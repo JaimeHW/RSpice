@@ -6743,7 +6743,7 @@ R2 OUT 0 1k
                 ] {
                     let deck = |gate| {
                         format!(
-                            "Legacy BSIM source equations\nVD d 0 {}\nVG g 0 {}\nVB b 0 {}\nM1 d g 0 b mm W=0.5u L=1u M={m} NF={nf} AD=1p AS=1p\n.model mm {kind}(LEVEL={level} VFB=-0.7 PHI=0.6 {mobility} TOX={tox} DL={dl} DW={dw} JS=1e4 KF=1e-28 AF={af} NLEV=0 EF=0.7 TNOIA=7 GAMMA_NOISE=8)\n.options GMIN=0 RELTOL=1e-9 ABSTOL=1e-15 VNTOL=1e-12\n.end\n",
+                            "Legacy BSIM source equations\nVD d 0 {}\nVG g 0 {}\nVB b 0 {}\nM1 d g 0 b mm W=0.5u L=1u M={m} NF={nf} AD=1p AS=1p\n.model mm {kind}(LEVEL={level} VFB=-0.7 PHI=0.6 {mobility} TOX={tox} DL={dl} DW={dw} JS=1e4 KF=1e-28 AF={af} NLEV=0 EF=0.7 TNOIA=7 GAMMA_NOISE=8)\n.options rspice_dialect=ngspice\n.options GMIN=0 RELTOL=1e-9 ABSTOL=1e-15 VNTOL=1e-12\n.end\n",
                             p * vds,
                             p * gate,
                             p * vbs,
@@ -6958,7 +6958,7 @@ R2 OUT 0 1k
         for level in [4, 5] {
             for af in [-0.5, 0.0, 1.3] {
                 let sources = collected_noise_sources_for_deck(&format!(
-                    "Legacy BSIM zero-current noise\nVG g 0 -1\nM1 0 g 0 0 mm W=1u L=1u M=2.5\n.model mm NMOS(LEVEL={level} TOX=0.03 KF=1e-28 AF={af})\n.end\n"
+                    "Legacy BSIM zero-current noise\nVG g 0 -1\nM1 0 g 0 0 mm W=1u L=1u M=2.5\n.model mm NMOS(LEVEL={level} TOX=0.03 KF=1e-28 AF={af})\n.options rspice_dialect=ngspice\n.end\n"
                 ));
                 let source = mechanism(&sources, "M1", "FN").unwrap();
                 let cox = 3.453e-13 / (0.03 * 1e-4);
@@ -6977,7 +6977,7 @@ R2 OUT 0 1k
         for level in [4, 5] {
             for (kf, m, af) in [(1e300, 2.5, 1), (f64::from_bits(1), 1e-200, -6)] {
                 let sources = collected_noise_sources_for_deck(&format!(
-                    "Legacy BSIM coefficient range\nVG g 0 -1\nM1 0 g 0 0 mm W=1u L=1u M={m}\n.model mm NMOS(LEVEL={level} TOX=0.03 KF={kf} AF={af})\n.end\n"
+                    "Legacy BSIM coefficient range\nVG g 0 -1\nM1 0 g 0 0 mm W=1u L=1u M={m}\n.model mm NMOS(LEVEL={level} TOX=0.03 KF={kf} AF={af})\n.options rspice_dialect=ngspice\n.end\n"
                 ));
                 let source = mechanism(&sources, "M1", "FN").unwrap();
                 assert_ne!(source.parameter_exponent, 0);
@@ -7011,7 +7011,7 @@ R2 OUT 0 1k
                 ("TOX=0.03 DW=0.5 KF=1e-28", "effective"),
             ] {
                 let netlist = Netlist::parse(&format!(
-                    "Invalid legacy BSIM noise\nM1 0 0 0 0 mm W=0.5u L=1u\n.model mm NMOS(LEVEL={level} {params})\n.end\n"
+                    "Invalid legacy BSIM noise\nM1 0 0 0 0 mm W=0.5u L=1u\n.model mm NMOS(LEVEL={level} {params})\n.options rspice_dialect=ngspice\n.end\n"
                 )).unwrap();
                 let engine = Engine::default().resolved_for_netlist(&netlist);
                 let error = match engine.build_circuit(&netlist) {
@@ -7046,7 +7046,7 @@ R2 OUT 0 1k
             };
             for kf in [0.0, 1e-28] {
                 let netlist = Netlist::parse(&format!(
-                    "Legacy BSIM noise transfer\nVDD supply 0 2\nVIN gate 0 DC 1.5 AC 1\nRL supply drain 1k\nM1 drain gate 0 0 mm L=1u W=0.5u\n.model mm NMOS(LEVEL={level} VFB=-0.7 PHI=0.6 TOX=0.03 {mobility} KF={kf} AF=1.3)\n.end\n"
+                    "Legacy BSIM noise transfer\nVDD supply 0 2\nVIN gate 0 DC 1.5 AC 1\nRL supply drain 1k\nM1 drain gate 0 0 mm L=1u W=0.5u\n.model mm NMOS(LEVEL={level} VFB=-0.7 PHI=0.6 TOX=0.03 {mobility} KF={kf} AF=1.3)\n.options rspice_dialect=ngspice\n.end\n"
                 )).unwrap();
                 let engine = Engine::default().resolved_for_netlist(&netlist);
                 let circuit = engine.build_circuit(&netlist).unwrap();
@@ -7081,8 +7081,9 @@ R2 OUT 0 1k
                         .unwrap();
                     // Both Norton sources span AC ground and drain, so their
                     // output-PSD ratio cancels the circuit transfer impedance.
+                    // The ngspice dialect gives the resistor ngspice's Boltzmann.
                     let actual = flicker / resistor
-                        * (4.0 * crate::constants::K_BOLTZMANN * 300.15 / 1000.0);
+                        * (4.0 * crate::constants::NGSPICE_K_BOLTZMANN * 300.15 / 1000.0);
                     let cox = 3.453e-13 / (0.03 * 1e-4);
                     let expected =
                         kf * current.powf(1.3) / (result.frequency * 0.5e-6 * 1e-6 * cox * cox);
@@ -7112,9 +7113,15 @@ R2 OUT 0 1k
                     5 => "TOX=0.03 VFB=-0.7 PHI=0.6 MU0=400 MUS0=500 WMU0=20 WVFB=0.1",
                     _ => "TOX=30n",
                 };
+                // LEVEL=5 is ngspice's BSIM2; the Best dialect runs it on EKV 2.6.
+                let dialect = if level == 5 {
+                    ".options rspice_dialect=ngspice\n"
+                } else {
+                    ""
+                };
                 let solve = |parallel| {
                     let mut deck = format!(
-                        "MOS parallel noise\nVDD supply 0 2\nVIN gate 0 DC 1.5 AC 1\nRL supply drain 1k\n.model mm NMOS(LEVEL={level} VTO=0.5 KP=50u {geometry} NLEV={nlev} KF=1e-21 AF=1.3 RD=20 RS=10)\n.options RELTOL=1e-9 ABSTOL=1e-13 VNTOL=1e-11\n"
+                        "MOS parallel noise\nVDD supply 0 2\nVIN gate 0 DC 1.5 AC 1\nRL supply drain 1k\n.model mm NMOS(LEVEL={level} VTO=0.5 KP=50u {geometry} NLEV={nlev} KF=1e-21 AF=1.3 RD=20 RS=10)\n.options RELTOL=1e-9 ABSTOL=1e-13 VNTOL=1e-11\n{dialect}"
                     );
                     for index in 0..if parallel { 3 } else { 1 } {
                         let m = if parallel { 1 } else { 3 };

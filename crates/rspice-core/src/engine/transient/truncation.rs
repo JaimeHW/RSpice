@@ -4675,7 +4675,7 @@ M1 n g 0 0 vtrunc W=1 L=1u
                     // Negligible oxide charge isolates the body junction. The
                     // old gate-only LTE walk returned 2*dt for both circuits.
                     let circuit = build_truncation_circuit(&format!(
-                        "BSIM junction LTE\nRD d 0 1k\nRG g 0 1k\nRS s 0 1k\nRB b 0 1k\nM1 d g s b mm W=1u L=1u\n.model mm {kind}(LEVEL={level} TOX=1e12 VBB=-5 VFB=-.7 PHI=.6 K1=0 CBS={cbs} PB=1 MJ=.5)\n.end\n"
+                        "BSIM junction LTE\nRD d 0 1k\nRG g 0 1k\nRS s 0 1k\nRB b 0 1k\nM1 d g s b mm W=1u L=1u\n.model mm {kind}(LEVEL={level} TOX=1e12 VBB=-5 VFB=-.7 PHI=.6 K1=0 CBS={cbs} PB=1 MJ=.5)\n.options rspice_dialect=ngspice\n.end\n"
                     ));
                     let initial = vec![0.0; circuit.matrix_size()];
                     let mut history = Engine::initialize_mosfet_history(

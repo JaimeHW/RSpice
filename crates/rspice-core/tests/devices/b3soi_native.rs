@@ -9,7 +9,7 @@ use super::waveform;
 
 use rspice_core::NoAbort;
 use rspice_core::analysis::stb::StbConfig;
-use rspice_core::engine::{Engine, SimulationConfig};
+use rspice_core::engine::{Engine, SimulationConfig, SpiceDialect};
 use rspice_core::netlist::Netlist;
 use rspice_core::{
     Value,
@@ -27,6 +27,22 @@ use waveform::interpolate;
 
 fn engine() -> Engine {
     Engine::new(SimulationConfig::default())
+}
+
+/// The dialect a native SOI card selects its family under. LEVEL=55 is
+/// ngspice's BSIM3-SOI FD, which the Best dialect runs on EKV 2.6, so a
+/// LEVEL=55 card runs under the ngspice dialect; Xyce's LEVEL=10 and 56 and
+/// 57 read the same under the default one.
+fn soi_dialect(model_selector: &str) -> SpiceDialect {
+    if model_selector.starts_with("level=55") {
+        SpiceDialect::Ngspice
+    } else {
+        SpiceDialect::BestAvailable
+    }
+}
+
+fn soi_engine(model_selector: &str) -> Engine {
+    Engine::new(SimulationConfig::default().with_spice_dialect(soi_dialect(model_selector)))
 }
 
 /// Both references give a SOI device noise sources (ngspice `b3soi*noi.c`,
@@ -73,8 +89,13 @@ fn pd_p1_model_card() -> &'static str {
     include_str!("../../../../tests/ngspice/bsim3soipd/pmospd.mod")
 }
 
+/// ngspice's FD card, at its LEVEL=55, which the Best dialect runs on EKV 2.6,
+/// so the card carries the ngspice dialect with it.
 fn fd_n1_model_card() -> &'static str {
-    include_str!("../../../../tests/ngspice/bsim3soifd/nmosfd.mod")
+    concat!(
+        include_str!("../../../../tests/ngspice/bsim3soifd/nmosfd.mod"),
+        "\n.options rspice_dialect=ngspice\n"
+    )
 }
 
 fn xyce_bsim3soi_self_heating_model_card() -> &'static str {
@@ -231,7 +252,7 @@ fn every_soi_family_defaults_its_channel_geometry_to_five_microns() {
                 .end\n"
             );
             let netlist = Netlist::parse(&deck).expect("geometry deck parses");
-            engine()
+            soi_engine(model_selector)
                 .run_dc_op(&netlist)
                 .unwrap_or_else(|err| {
                     panic!(
@@ -284,10 +305,13 @@ fn every_soi_family_solves_with_voltage_limiting_disabled() {
         );
         let netlist = Netlist::parse(&deck).expect("inverter deck parses");
         let output = |device_voltage_limiting: bool| {
-            Engine::new(SimulationConfig {
-                device_voltage_limiting,
-                ..SimulationConfig::default()
-            })
+            Engine::new(
+                SimulationConfig {
+                    device_voltage_limiting,
+                    ..SimulationConfig::default()
+                }
+                .with_spice_dialect(soi_dialect(model_selector)),
+            )
             .run_dc_op(&netlist)
             .unwrap_or_else(|err| {
                 panic!("{model_selector} with VOLTLIM={device_voltage_limiting} should run: {err}")
@@ -349,6 +373,7 @@ fn native_b3soi_rejects_invalid_integer_model_selectors_without_defaulting() {
             vd d 0 1\n\
             vg g 0 0.8\n\
             .model nmos nmos level={level} {selector}={value}\n\
+            .options rspice_dialect=ngspice\n\
             .op\n\
             .end\n"
         );
@@ -426,12 +451,12 @@ fn b3soi_mobmod_uses_ngspice_integer_selector_coercion() {
                 Netlist::parse(&deck(coerced_mobmod)).expect("coerced MOBMOD deck parses");
             let raw_netlist = Netlist::parse(&deck(raw_mobmod)).expect("raw MOBMOD deck parses");
 
-            let (coerced, coerced_report) = engine()
+            let (coerced, coerced_report) = soi_engine(model_selector)
                 .run_dc_op_with_report(&coerced_netlist)
                 .unwrap_or_else(|err| {
                     panic!("{model_selector} MOBMOD={coerced_mobmod} should run: {err}")
                 });
-            let (raw, raw_report) = engine()
+            let (raw, raw_report) = soi_engine(model_selector)
                 .run_dc_op_with_report(&raw_netlist)
                 .unwrap_or_else(|err| {
                     panic!(
@@ -488,6 +513,7 @@ fn native_b3soi_rejects_invalid_debug_instance_selector_without_rounding() {
             vd d 0 1\n\
             vg g 0 0.8\n\
             .model nmos nmos level={level} capmod=2\n\
+            .options rspice_dialect=ngspice\n\
             .op\n\
             .end\n"
         );
@@ -525,6 +551,7 @@ fn native_b3soi_accepts_ngspice_debug_diagnostic_instances() {
             vd d 0 1\n\
             vg g 0 0.8\n\
             .model nmos nmos level={level} capmod=2\n\
+            .options rspice_dialect=ngspice\n\
             .op\n\
             .end\n"
         );
@@ -551,6 +578,7 @@ fn native_b3soi_debug_diagnostics_do_not_suppress_dynamic_charge_requirements() 
             vdd vdd 0 5\n\
             vin in 0 1.2 ac 1\n\
             .model nmos nmos level={level} capmod=0\n\
+            .options rspice_dialect=ngspice\n\
             .end\n"
         );
         let netlist = Netlist::parse(&deck).expect("deck parses");
@@ -607,6 +635,7 @@ fn parameterized_b3soi_debug_selector_is_validated_after_flattening() {
         vd d 0 1\n\
         vg g 0 0.8\n\
         .model nmos nmos level=55 capmod=2\n\
+        .options rspice_dialect=ngspice\n\
         .op\n\
         .end\n";
     let netlist = Netlist::parse(deck).expect("deck parses");
@@ -890,6 +919,7 @@ fn zero_hz_transfer_function_does_not_require_dynamic_charge_support() {
         vdd vdd 0 5\n\
         vin in 0 1.2\n\
         .model nmos nmos level=55 capmod=2\n\
+        .options rspice_dialect=ngspice\n\
         .end\n";
 
     let netlist = Netlist::parse(deck).expect("deck parses");
@@ -914,6 +944,7 @@ fn debug_minus_one_suppresses_unsupported_b3soi_dynamic_charges_in_ac() {
             vdd vdd 0 5\n\
             vin in 0 1.2 ac 1\n\
             .model nmos nmos level={level} capmod={capmod}\n\
+            .options rspice_dialect=ngspice\n\
             .end\n"
         );
         let netlist = Netlist::parse(&deck).expect("deck parses");
@@ -987,6 +1018,7 @@ fn native_soi_fd_capmod2_charge_analyses_run_natively() {
         vdd vdd 0 5\n\
         vin in 0 1.2 ac 1\n\
         .model nmos nmos level=55 capmod=2\n\
+        .options rspice_dialect=ngspice\n\
         .end\n";
     let netlist = Netlist::parse(deck).expect("deck parses");
     engine()
@@ -999,7 +1031,7 @@ fn native_soi_fd_capmod2_charge_analyses_run_natively() {
         .run_tran(&netlist, 1.0e-9, 0.1e-9)
         .expect("FD CAPMOD=2 transient should run");
     assert_noise_declines_the_soi_device(&netlist, "FD CAPMOD=2");
-    let pz_engine = engine();
+    let pz_engine = engine().resolved_for_netlist(&netlist);
     let pz_circuit = pz_engine
         .build_circuit(&netlist)
         .expect("FD CAPMOD=2 PZ circuit builds");
@@ -1021,6 +1053,7 @@ fn native_soi_fd_capmod2_charge_analyses_run_natively() {
         vprobe out sense 0\n\
         rload sense 0 1k\n\
         .model nmos nmos level=55 capmod=2\n\
+        .options rspice_dialect=ngspice\n\
         .end\n";
     let stb_netlist = Netlist::parse(stb_deck).expect("STB deck parses");
     engine()
@@ -1042,6 +1075,7 @@ fn native_soi_fd_capmod2_ac_matches_ngspice46_level55_oracle() {
         vdd vdd 0 5\n\
         vin in 0 1.2 ac 1\n\
         .model nmos nmos level=55 capmod=2\n\
+        .options rspice_dialect=ngspice\n\
         .end\n";
 
     let netlist = Netlist::parse(deck).expect("deck parses");
@@ -1312,6 +1346,7 @@ fn native_level55_fd_self_heating_op_allocates_temperature_node() {
         vs s 0 0\n\
         ve e 0 0\n\
         .model nmos nmos level=55 shmod=1 rth0=1 cth0=1e-6 capmod=3\n\
+        .options rspice_dialect=ngspice\n\
         .op\n\
         .end\n";
 
@@ -1346,6 +1381,7 @@ fn native_level55_fd_self_heating_uses_instance_rth_cth_overrides() {
         vs s 0 0\n\
         ve e 0 0\n\
         .model nmos nmos level=55 shmod=1 capmod=3\n\
+        .options rspice_dialect=ngspice\n\
         .op\n\
         .end\n";
 
@@ -2019,6 +2055,7 @@ fn native_soi_fd_dd_capmod3_charge_analyses_stay_allowed() {
             vdd vdd 0 5\n\
             vin in 0 1.2 ac 1\n\
             .model nmos nmos level={level} capmod=3\n\
+            .options rspice_dialect=ngspice\n\
             .end\n"
         );
         let netlist = Netlist::parse(&deck).expect("deck parses");
@@ -2037,6 +2074,7 @@ fn native_soi_fd_rsh_series_resistance_matches_ngspice46_op() {
         vg g 0 1.2\n\
         vs s 0 0\n\
         .model nmos nmos level=55 rsh=10 capmod=2\n\
+        .options rspice_dialect=ngspice\n\
         .op\n\
         .end\n";
 
@@ -2911,6 +2949,7 @@ fn b3soi_bistable_deck(level: i32, geometry: &str, vdd: &str, load: &str, off: &
          m1 d1 d2 0 0 soin {geometry}{}\n\
          m2 d2 d1 0 0 soin {geometry}{}\n\
          .model soin nmos level={level}\n\
+         .options rspice_dialect=ngspice\n\
          .op\n\
          .end\n",
         annotate("m1"),

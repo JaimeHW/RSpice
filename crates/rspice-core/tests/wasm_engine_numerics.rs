@@ -8,6 +8,21 @@
 
 use wasm_bindgen_test::wasm_bindgen_test;
 
+/// An engine for a classic MOS card at `level`, from `config`. LEVEL=5 is
+/// ngspice's BSIM2, which the Best dialect runs on EKV 2.6, so that card runs
+/// under the ngspice dialect.
+fn classic_mos_engine(
+    level: i32,
+    config: rspice_core::engine::SimulationConfig,
+) -> rspice_core::Engine {
+    let config = if level == 5 {
+        config.with_spice_dialect(rspice_core::engine::SpiceDialect::Ngspice)
+    } else {
+        config
+    };
+    rspice_core::Engine::new(config)
+}
+
 #[wasm_bindgen_test]
 fn mutual_inductance_extremes_preserve_ac_transfer_in_wasm() {
     use rspice_core::Complex64;
@@ -981,7 +996,7 @@ fn legacy_bsim_junction_capacitance_in_wasm() {
                     "Legacy BSIM junction in WASM\nVB b 0 DC {} AC 1\nM1 0 0 0 b mm W=1u L=1u PD=1 PS=1\n.model mm {kind}(LEVEL={level} TOX=0.03 PHI=0.6 PB=1 PBSW={pbsw} MJSW=0.5 CJSW={cjsw})\n.end\n", p*bias
                 )).unwrap()
                 };
-                let engine = rspice_core::Engine::default();
+                let engine = classic_mos_engine(level, Default::default());
                 let a = engine
                     .run_ac_with_abort(&make(1e-9), &[1e3], &abort)
                     .unwrap();
@@ -1013,7 +1028,7 @@ fn classic_mos_series_and_geometry_contract_in_wasm() {
             "MOS series in WASM\nVD d 0 2\nVG g 0 1.5\nM1 d g 0 0 mm W=1u L=1u {instance}\n.model mm NMOS(LEVEL={level} TOX=0.03 {model})\n.end\n"
         )).unwrap()
         };
-        let engine = rspice_core::Engine::default();
+        let engine = classic_mos_engine(level, Default::default());
         for (instance, model) in [
             ("AD=-1", ""),
             ("PS=-1", ""),
@@ -1055,7 +1070,7 @@ fn legacy_bsim_invalid_sizing_fails_in_wasm() {
             let netlist = rspice_core::Netlist::parse(&format!(
                 "Invalid legacy BSIM sizing in WASM\nVD d 0 2\nVG g 0 1.5\nM1 d g 0 0 mm {geometry}\n.model mm NMOS(LEVEL={level} {model})\n.end\n"
             )).unwrap();
-            let error = rspice_core::Engine::default()
+            let error = classic_mos_engine(level, Default::default())
                 .resolved_for_netlist(&netlist)
                 .run_dc_op_with_abort(&netlist, &abort)
                 .unwrap_err()
@@ -1889,7 +1904,8 @@ fn legacy_bsim_flicker_law_in_wasm() {
                 let netlist = rspice_core::Netlist::parse(&format!(
                     "Legacy BSIM noise in WASM\nVDD supply 0 {}\nVIN gate 0 DC {} AC 1\nRL supply drain 1k\nM1 drain gate 0 0 mm L=1u W=0.5u M=2.5 NF=2\n.model mm {kind}(LEVEL={level} VFB=-0.7 PHI=0.6 TOX=0.03 DL=0.2 DW=0.1 {mobility} KF=1e-28 AF={af})\n.end\n", p * 2.0, p * 1.5,
                 )).unwrap();
-                let engine = rspice_core::Engine::default().resolved_for_netlist(&netlist);
+                let engine =
+                    classic_mos_engine(level, Default::default()).resolved_for_netlist(&netlist);
                 let circuit = engine.build_circuit_with_abort(&netlist, &abort).unwrap();
                 let output = circuit.get_node_by_name("drain").unwrap();
                 let dc = engine.run_dc_op_with_abort(&netlist, &abort).unwrap();
@@ -1946,11 +1962,14 @@ fn legacy_bsim_terminal_charge_in_wasm() {
                 let netlist = rspice_core::Netlist::parse(&format!(
                     "BSIM charge in WASM\nVD d 0 {}\nVG g 0 DC {} AC 1 PWL(0 {} 1u {})\nVS s 0 0\nVB b 0 {}\nM1 d g s b mm W=2u L=1u M=1.5 NF=2\n.model mm {kind}(LEVEL={level} TOX=.03 VFB=-.7 PHI=.6 K1=0 K2=0 ETA0=0 VBB=-5 VDD=5 XPART={xpart} DL=.1 DW=.2 MUZ=0 MUS=0 MU0=0 MUS0=0 MU30=0)\n.options GMIN=0 RELTOL=1e-9 ABSTOL=1e-17 VNTOL=1e-11\n.end\n",
                     p*2.5, p*1.3, p*1.3, p*1.7, p*-0.3)).unwrap();
-                let engine = rspice_core::Engine::new(SimulationConfig {
-                    integration_method: IntegrationMethod::BackwardEuler,
-                    locked_time_grid: Some(std::sync::Arc::new(vec![0.0, 0.5e-6, 1e-6])),
-                    ..Default::default()
-                })
+                let engine = classic_mos_engine(
+                    level,
+                    SimulationConfig {
+                        integration_method: IntegrationMethod::BackwardEuler,
+                        locked_time_grid: Some(std::sync::Arc::new(vec![0.0, 0.5e-6, 1e-6])),
+                        ..Default::default()
+                    },
+                )
                 .resolved_for_netlist(&netlist);
                 let c = 3.453e-13 / (0.03 * 1e-4) * 1e4 * 1.8e-6 * 0.9e-6 * 3.0;
                 let gate = if level == 5 && xpart > 1 {

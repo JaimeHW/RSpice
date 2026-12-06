@@ -9111,6 +9111,19 @@ impl Engine {
                         || model_def.is_some_and(|def| is_vdmos_model_type(&def.model_type))
                         || generic_model.is_some_and(|card| is_vdmos_model_type(&card.model_type));
 
+                    // An EKV 2.6 card reaches this point only when the
+                    // generated EKV 2.6 route above is not compiled in. The
+                    // native BSIM2 and BSIM3-SOI FD ports that ngspice gives
+                    // LEVEL=5 and 55 are other models and must not stand in.
+                    if !is_vdmos_compatible && selects_ekv26(self.config.spice_dialect, level) {
+                        return Err(missing_advanced_mos_builtin_error(
+                            &element.name,
+                            model,
+                            level,
+                            self.config.spice_dialect,
+                        ));
+                    }
+
                     if *compact_syntax
                         && !is_vdmos_compatible
                         && known_advanced_mos_level_without_native(level)
@@ -9119,6 +9132,7 @@ impl Engine {
                             &element.name,
                             model,
                             level,
+                            self.config.spice_dialect,
                         ));
                     }
 
@@ -9443,9 +9457,10 @@ impl Engine {
                                 &element.name,
                                 model,
                                 level,
+                                self.config.spice_dialect,
                             ));
                         }
-                        let descriptor = mos_level_descriptor(level);
+                        let descriptor = mos_level_descriptor(level, self.config.spice_dialect);
                         return Err(SimulationError::Circuit(format!(
                             "MOSFET '{}': model '{}' requests {} which has no native \
                              implementation. Supported levels: 1, 2, 3, 6 (Berkeley \
@@ -12447,7 +12462,16 @@ mod tests {
                 let netlist = Netlist::parse(&format!(
                     "MOS series scaling\nVD d 0 0\nVG g 0 0\nM1 d g 0 0 mm W=1u L=1u {geometry}\n.model mm NMOS(LEVEL={level} TOX=0.03 {model})\n.end\n"
                 )).unwrap();
-                let circuit = Engine::default().build_circuit(&netlist).unwrap();
+                // LEVEL=5 is ngspice's BSIM2; the Best dialect runs it on EKV 2.6.
+                let dialect = if level == 5 {
+                    SpiceDialect::Ngspice
+                } else {
+                    SpiceDialect::BestAvailable
+                };
+                let circuit =
+                    Engine::new(crate::SimulationConfig::default().with_spice_dialect(dialect))
+                        .build_circuit(&netlist)
+                        .unwrap();
                 assert_eq!(circuit.resistors.len(), 1);
                 let actual = circuit.resistors.reported_resistances[0];
                 assert!(

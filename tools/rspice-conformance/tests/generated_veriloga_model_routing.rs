@@ -267,8 +267,12 @@ fn mos_bsimsoi_legacy_levels_stay_on_the_native_evaluator() {
         "commercial-ready BSIM-SOI 4.6.1 source should be generated as bsimsoi_va"
     );
 
+    // LEVEL=55 is ngspice's BSIM3-SOI FD; the Best dialect runs it on EKV 2.6.
+    let ngspice = Engine::new(
+        SimulationConfig::default().with_spice_dialect(rspice_core::engine::SpiceDialect::Ngspice),
+    );
     for (level, native_kind) in [(55, "B3SOIFD"), (56, "B3SOIDD")] {
-        let circuit = build(&format!(
+        let netlist = Netlist::parse(&format!(
             r#"
 v1 d 0 dc 0
 m1 d g s e nbsimsoi w=1u l=1u
@@ -276,7 +280,9 @@ m1 d g s e nbsimsoi w=1u l=1u
 .op
 .end
 "#
-        ));
+        ))
+        .expect("deck parses");
+        let circuit = ngspice.build_circuit(&netlist).expect("circuit builds");
 
         assert!(
             !circuit.has_generated_veriloga_devices(),

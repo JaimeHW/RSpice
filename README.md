@@ -146,7 +146,7 @@ two-terminal element or drops unsupported parameters.
 
 | Family | Models |
 | :--- | :--- |
-| MOSFET | Native: Berkeley MOS1/MOS2/MOS3/MOS6 and ngspice MOS9, legacy BSIM1/BSIM2 (`LEVEL=4/5`), BSIM3 3.3.0 (`LEVEL=8/49`), BSIM4 v4.8 (`LEVEL=14/54`), BSIM-SOI in FD/DD/PD variants (`LEVEL=10/55/56/57`), and VDMOS (`LEVEL=18`). Generated: BSIM-BULK, BSIM-CMG, BSIM-IMG, PSP104, HiSIM-HV, HiSIM-SOI, HiSIM-SOTB, L-UTSOI, MVSG-CMC, EKV 2.6 (`LEVEL=260`), EKV3 302.00 (`LEVEL=301`, with Xyce's defaults) and others, by model type or by their `LEVEL` |
+| MOSFET | Native: Berkeley MOS1/MOS2/MOS3/MOS6 and ngspice MOS9, legacy BSIM1/BSIM2 (`LEVEL=4/5`, `5` outside the best-available dialect), BSIM3 3.3.0 (`LEVEL=8/49`), BSIM4 v4.8 (`LEVEL=14/54`), BSIM-SOI in FD/DD/PD variants (`LEVEL=10/55/56/57`, `55` outside the best-available dialect), and VDMOS (`LEVEL=18`). Generated: BSIM-BULK, BSIM-CMG, BSIM-IMG, PSP104, HiSIM-HV, HiSIM-SOI, HiSIM-SOTB, L-UTSOI, MVSG-CMC, EKV 2.6 (`LEVEL=260`, and `LEVEL=5/12/44/55` under the best-available dialect, as LTspice and QSPICE number it), EKV3 302.00 (`LEVEL=301`, with Xyce's defaults) and others, by model type or by their `LEVEL` |
 | Bipolar | Native Gummel-Poon (`LEVEL=0/1/2`) and VBIC (`LEVEL=4/9/11/12/13`); generated HICUM/L0, HICUM/L2, MEXTRAM 505 and VBIC 1.3 |
 | Junction | Diode (`LEVEL=0/1/2/3`), generated DIODE_CMC and JUNCAP200, JFET level 1, Parker-Skellern JFET2 (`NJF`/`PJF LEVEL=2`), MES/MESA/HFET-family `Z` devices, GaN HEMT |
 | Passives | R / C / L with temperature coefficients, generated R2_CMC and R3_CMC resistors, coupled inductors and multi-winding transformers, saturable inductor with Jiles–Atherton hysteresis |

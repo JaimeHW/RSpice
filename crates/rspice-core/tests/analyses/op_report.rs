@@ -544,7 +544,7 @@ fn native_transistor_temperature_reports_cover_all_families_and_soi_self_heating
     }
     for level in [55, 56, 57] {
         let deck = format!(
-            "SOI self-heating report\nM1 d g 0 0 nm W=10u L=.35u\nVd d 0 1.5\nVg g 0 1.5\n.model nm NMOS LEVEL={level} SHMOD=1 RTH0=.01 CTH0=1e-6 CAPMOD=2\n.end\n"
+            "SOI self-heating report\nM1 d g 0 0 nm W=10u L=.35u\nVd d 0 1.5\nVg g 0 1.5\n.model nm NMOS LEVEL={level} SHMOD=1 RTH0=.01 CTH0=1e-6 CAPMOD=2\n.options rspice_dialect=ngspice\n.end\n"
         );
         let (op, report) = engine
             .run_dc_op_with_report(&Netlist::parse(&deck).unwrap())
@@ -628,7 +628,7 @@ fn conductive_power_observations_balance_native_devices_and_owned_series_losses(
     // never be included in the electrical power sum.
     for level in [55, 56, 57] {
         let deck = format!(
-            "SOI conductive power\nM1 d g 0 0 nm W=10u L=.35u\nVd d 0 1.5\nVg g 0 1.5\n.model nm NMOS LEVEL={level} SHMOD=1 RTH0=.01 CTH0=1e-6 CAPMOD=2 RSH=100\n.end\n"
+            "SOI conductive power\nM1 d g 0 0 nm W=10u L=.35u\nVd d 0 1.5\nVg g 0 1.5\n.model nm NMOS LEVEL={level} SHMOD=1 RTH0=.01 CTH0=1e-6 CAPMOD=2 RSH=100\n.options rspice_dialect=ngspice\n.end\n"
         );
         let (op, report) = engine
             .run_dc_op_with_report(&Netlist::parse(&deck).unwrap())
@@ -653,7 +653,7 @@ fn conductive_power_observations_balance_native_devices_and_owned_series_losses(
     for level in [55, 56, 57] {
         let deck = |ic: &str, sources: &str| {
             format!(
-                "SOI IC power\nM1 d g 0 0 nm W=10u L=.35u {ic}\nRd d 0 1meg\nRg g 0 1meg\n{sources}\n.model nm NMOS LEVEL={level} CAPMOD=2\n.end\n"
+                "SOI IC power\nM1 d g 0 0 nm W=10u L=.35u {ic}\nRd d 0 1meg\nRg g 0 1meg\n{sources}\n.model nm NMOS LEVEL={level} CAPMOD=2\n.options rspice_dialect=ngspice\n.end\n"
             )
         };
         let (_, constrained) = engine

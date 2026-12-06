@@ -2390,7 +2390,11 @@ mod tests {
                 let netlist = Netlist::parse(&format!(
                     "legacy BSIM charge seed\nRD d 0 1k\nRG g 0 1k\nRS s 0 1k\nRB b 0 1k\nM1 d g s b mm W=2u L=1u AD=2p AS=3p PD=4u PS=5u IC={},{},{}\n.model mm {kind}(LEVEL={level} TOX=.03 VFB=-.7 PHI=.6 K1=.5 VBB=-5 VDD=5 CJ=1m CJSW=1n PB=.8 PBSW=.2 MJ=.5 MJSW=.5)\n.end\n",
                     p*0.2, p*1.5, p*-0.3)).unwrap();
-                let engine = Engine::default();
+                // ngspice's BSIM1 and BSIM2; the Best dialect runs LEVEL=5 on EKV 2.6.
+                let engine = Engine::new(
+                    crate::SimulationConfig::default()
+                        .with_spice_dialect(crate::config::SpiceDialect::Ngspice),
+                );
                 let circuit = engine.build_circuit(&netlist).unwrap();
                 assert!(
                     !circuit.has_cacheable_classic_mos_transient_base(),

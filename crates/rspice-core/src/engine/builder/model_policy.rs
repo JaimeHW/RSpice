@@ -367,7 +367,6 @@ pub(super) fn known_advanced_mos_level_without_native(level: i32) -> bool {
             | 109
             | 110
             | 111
-            | 260
             | 301
             | 1000
             | 1031
@@ -378,6 +377,18 @@ pub(super) fn known_advanced_mos_level_without_native(level: i32) -> bool {
             | 70470
             | 10240
     )
+}
+
+/// Whether a MOS card's LEVEL selects EKV 2.6 under the deck's dialect.
+///
+/// Xyce numbers EKV 2.6 260, and every dialect reads 260 so. LTspice runs
+/// LEVEL=12, 44 and 55 cards on EKV 2.6 and QSPICE LEVEL=5, 12 and 55, and
+/// the Best dialect takes those numbers too. ngspice keeps 5 for BSIM2 and 55
+/// for BSIM3-SOI FD and gives 12 and 44 no meaning, and Xyce gives 5, 12, 44
+/// and 55 none, so those dialects read them as before.
+pub(super) fn selects_ekv26(spice_dialect: SpiceDialect, level: i32) -> bool {
+    level == 260
+        || (spice_dialect == SpiceDialect::BestAvailable && matches!(level, 5 | 12 | 44 | 55))
 }
 
 /// Whether a MOS card is B4SOI, BSIM-SOI 4.x, under the deck's dialect.
@@ -441,8 +452,9 @@ pub(super) fn missing_advanced_mos_builtin_error(
     element_name: &str,
     model_name: &str,
     level: i32,
+    spice_dialect: SpiceDialect,
 ) -> SimulationError {
-    let descriptor = mos_level_descriptor(level);
+    let descriptor = mos_level_descriptor(level, spice_dialect);
     SimulationError::Circuit(format!(
         "MOSFET '{element_name}': model '{model_name}' requests {descriptor}, but no generated \
          Verilog-A builtin for that exact advanced compact-model family is available in this \
@@ -2638,9 +2650,11 @@ pub(super) fn topology_already_reported() -> bool {
     TOPOLOGY_ALREADY_REPORTED.get()
 }
 
-/// Diagnostic descriptor for well-known MOS model levels.
-pub(super) fn mos_level_descriptor(level: i32) -> String {
+/// Diagnostic descriptor for well-known MOS model levels, as the deck's
+/// dialect reads them.
+pub(super) fn mos_level_descriptor(level: i32, spice_dialect: SpiceDialect) -> String {
     match level {
+        level if selects_ekv26(spice_dialect, level) => format!("LEVEL={level} (EKV 2.6)"),
         3 => "LEVEL=3 (MOS3)".to_string(),
         8 | 49 | 53 => format!("LEVEL={level} (BSIM3v3)"),
         9 => "LEVEL=9 (ngspice MOS9 / Xyce BSIM3)".to_string(),
@@ -2658,7 +2672,6 @@ pub(super) fn mos_level_descriptor(level: i32) -> String {
         109 => "LEVEL=109 (BSIM-CMG 109)".to_string(),
         110 => "LEVEL=110 (BSIM-CMG 110)".to_string(),
         111 => "LEVEL=111 (BSIM-CMG 111.2.1)".to_string(),
-        260 => "LEVEL=260 (EKV 2.6)".to_string(),
         301 => "LEVEL=301 (EKV3)".to_string(),
         1031 => "LEVEL=1031 (PSP103 thermal)".to_string(),
         2000 => "LEVEL=2000 (MVS 2.0.0 ETSOI)".to_string(),
