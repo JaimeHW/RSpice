@@ -10,6 +10,7 @@ use super::super::{
 use super::PreviewView;
 use crate::session::snap::{SnapResult, SnapTarget, SnapTargetType};
 use egui::{Painter, Pos2, Rect, Stroke};
+use rspice_design::schematic::component_type::ComponentType;
 use rspice_design_model::Point;
 
 /// A route being drawn is the selection colour, slightly held back so a
@@ -216,12 +217,16 @@ fn wire_snap_feedback_copy(view: &PreviewView<'_>, result: &SnapResult) -> Optio
                 .components
                 .iter()
                 .find(|component| component.id == *component_id);
-            match component.filter(|component| !component.name.trim().is_empty()) {
-                Some(component) => format!("Pin {}.{terminal_name}", component.name.trim()),
-                None => component.map_or_else(
-                    || format!("Pin {terminal_name}"),
-                    |component| format!("Pin {terminal_name} of {}", component.kind_name()),
-                ),
+            match component {
+                Some(component) if !component.name.trim().is_empty() => {
+                    format!("Pin {}.{terminal_name}", component.name.trim())
+                }
+                // An unnamed part says what it is, but a ground is named by
+                // its pin alone, as KiCad names its ground's pin and net GND.
+                Some(component) if component.kind != ComponentType::Ground => {
+                    format!("Pin {terminal_name} of {}", component.kind_name())
+                }
+                _ => format!("Pin {terminal_name}"),
             }
         }
         SnapTargetType::Junction => "Junction".to_owned(),
