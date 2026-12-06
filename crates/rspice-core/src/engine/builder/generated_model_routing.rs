@@ -410,6 +410,9 @@ fn generated_instance_line_assignment(
     name: &str,
     value: ParametricValue,
 ) -> BuiltinParameterAssignment {
+    if let Some(multiplicity) = generated_engine_multiplicity_name(target, name) {
+        return BuiltinParameterAssignment::instance(multiplicity, value);
+    }
     if matches!(
         builtins::parameter_scope(target.model_name, name),
         Some(GeneratedVerilogAParameterScope::Model)
@@ -1650,6 +1653,14 @@ fn generated_model_card_assignment(
     if generated_model_card_param_is_exact_zero_inert(target, name, &value) {
         return Ok(None);
     }
+    // The registry refuses a multiplicity from the model card, as it does
+    // for every module that declares no `m` of its own.
+    if let Some(multiplicity) = generated_engine_multiplicity_name(target, name) {
+        return Ok(Some(BuiltinParameterAssignment::model_card(
+            multiplicity,
+            value,
+        )));
+    }
     let Some(scope) = generated_model_parameter_scope(target, name, spice_dialect)? else {
         return Ok(None);
     };
@@ -1660,6 +1671,27 @@ fn generated_model_card_assignment(
         spice_dialect,
         scope,
     )?))
+}
+
+/// The name the generated registry reads as the instance multiplicity
+/// whether or not the module declares an `m` of its own: `$mfactor`, as
+/// Verilog-AMS names it.
+const GENERATED_ENGINE_MULTIPLICITY: &str = "$mfactor";
+
+/// The name a card's `M` reaches `target` by, when that is not the module's
+/// own `M`.
+///
+/// EKV 2.6 declares an `M` ("Parallel multiple device number") but multiplies
+/// only its junction diodes, their charges and its narrow-channel term by it:
+/// the channel current, the intrinsic charges and the noise stay those of one
+/// device. LTspice and QSPICE run an EKV card at M=2 and M=4 at exactly twice
+/// and four times its M=1 drain current, so in every dialect the card's M is
+/// the engine multiplicity, which scales every current, charge and noise
+/// source, and the module's own M stays at 1. Xyce, which hands M to the
+/// module, differs on purpose.
+fn generated_engine_multiplicity_name(target: GeneratedTarget, name: &str) -> Option<&'static str> {
+    (target.model_name.eq_ignore_ascii_case("ekv_va") && name.eq_ignore_ascii_case("M"))
+        .then_some(GENERATED_ENGINE_MULTIPLICITY)
 }
 
 fn generated_model_card_param_is_exact_zero_inert(

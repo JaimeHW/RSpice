@@ -868,3 +868,78 @@ fn ekv26_level260_card_temp_is_celsius_as_xyce_reads_it() {
         );
     }
 }
+
+/// A card's M is M identical devices in parallel, in every dialect: each
+/// current and charge of one device, times M. LTspice and QSPICE run this
+/// card, as their EKV LEVEL=12, at exactly twice and four times the M=1 drain
+/// current for M=2 and M=4. Xyce hands M to the module, whose own M multiplies
+/// only the junction diodes and the narrow-channel term, so a Xyce LEVEL=260
+/// card with M other than 1 differs from Xyce on purpose.
+#[test]
+fn ekv26_m_is_that_many_devices_in_parallel_in_every_dialect() {
+    use rspice_core::engine::SpiceDialect;
+    let solve = |dialect: SpiceDialect, m: u32| {
+        let deck = format!(
+            "* EKV26 multiplicity\n\
+             .options gmin=0\n\
+             .model nek NMOS(LEVEL=260 VTO=0.5 KP=100u GAMMA=0.6 PHI=0.7)\n\
+             VG g 0 DC 1 AC 1\n\
+             VD d 0 1\n\
+             M1 d g 0 0 nek L=1u W=10u M={m}\n\
+             .end\n"
+        );
+        let netlist = Netlist::parse(&deck).expect("EKV26 multiplicity deck parses");
+        let engine = Engine::new(SimulationConfig::default().with_spice_dialect(dialect));
+        let op = engine
+            .run_dc_op(&netlist)
+            .unwrap_or_else(|error| panic!("{dialect:?} M={m} solves: {error}"));
+        let ac = engine
+            .run_ac(&netlist, &[1.0e9])
+            .unwrap_or_else(|error| panic!("{dialect:?} M={m} AC solves: {error}"));
+        (branch_current(&op, "vd"), ac_branch_current(&ac[0], "vg"))
+    };
+    for dialect in [SpiceDialect::BestAvailable, SpiceDialect::Xyce] {
+        let (drain, gate) = solve(dialect, 1);
+        assert!(drain.abs() > 1.0e-6, "{dialect:?} M=1 conducts: {drain:e}");
+        assert!(
+            gate.im.abs() > 0.0,
+            "{dialect:?} M=1 has gate charge: {gate}"
+        );
+        for m in [2, 4] {
+            let (drain_m, gate_m) = solve(dialect, m);
+            let m = f64::from(m);
+            assert_abs_or_rel_close(
+                &format!("{dialect:?} M={m} I(VD)"),
+                drain_m,
+                m * drain,
+                1.0e-12,
+                0.0,
+            );
+            assert_complex_abs_or_rel_close(
+                &format!("{dialect:?} M={m} AC I(VG)"),
+                gate_m,
+                gate * m,
+                1.0e-12,
+                0.0,
+            );
+        }
+    }
+}
+
+/// The registry takes a multiplicity from the instance alone, so a model
+/// card's M is refused, as it is on every generated module.
+#[test]
+fn ekv26_model_card_m_is_refused_as_every_generated_multiplicity_is() {
+    let deck = "* EKV26 model-card multiplicity\n\
+         .model nek NMOS(LEVEL=260 VTO=0.5 KP=100u M=2)\n\
+         VG g 0 1\n\
+         VD d 0 1\n\
+         M1 d g 0 0 nek L=1u W=10u\n\
+         .end\n";
+    let netlist = Netlist::parse(deck).expect("EKV26 model-card M deck parses");
+    let error = Engine::new(SimulationConfig::default())
+        .run_dc_op(&netlist)
+        .expect_err("a model card's M is not a multiplicity")
+        .to_string();
+    assert!(error.contains("model-card scope"), "{error}");
+}
