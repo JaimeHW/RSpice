@@ -10,7 +10,8 @@ use rspice_core::analysis::quasi_periodic::QuasiPeriodicSolveConfig;
 #[cfg(any(
     feature = "veriloga-model-vbic13",
     feature = "veriloga-model-ekv-va",
-    feature = "veriloga-model-bjt504va"
+    feature = "veriloga-model-bjt504va",
+    feature = "veriloga-model-angelov-gan"
 ))]
 use rspice_core::analysis::quasi_periodic::SpectralEnvelopeMethod;
 use rspice_core::engine::{Engine, SimulationConfig, SpiceDialect};
@@ -18,7 +19,8 @@ use rspice_core::engine::{EnvelopeCarrierBasis, SpectralEnvelopeConfig};
 #[cfg(any(
     feature = "veriloga-model-vbic13",
     feature = "veriloga-model-ekv-va",
-    feature = "veriloga-model-bjt504va"
+    feature = "veriloga-model-bjt504va",
+    feature = "veriloga-model-angelov-gan"
 ))]
 use rspice_core::engine::{EnvelopeSourceSide, PeriodicDcOperatingPointSeed};
 use rspice_core::{Netlist, NoAbort};
@@ -38,7 +40,8 @@ const MULTIRATE_STEP: f64 = 0.5e-6;
 #[cfg(any(
     feature = "veriloga-model-vbic13",
     feature = "veriloga-model-ekv-va",
-    feature = "veriloga-model-bjt504va"
+    feature = "veriloga-model-bjt504va",
+    feature = "veriloga-model-angelov-gan"
 ))]
 const MULTIRATE_ALLOWANCE: f64 = 1e-3;
 /// How far continuation's carrier may stray from the transient's, as a
@@ -49,7 +52,8 @@ const CONTINUATION_ALLOWANCE: f64 = 1e-4;
 #[cfg(any(
     feature = "veriloga-model-vbic13",
     feature = "veriloga-model-ekv-va",
-    feature = "veriloga-model-bjt504va"
+    feature = "veriloga-model-bjt504va",
+    feature = "veriloga-model-angelov-gan"
 ))]
 const SAMPLES_PER_PERIOD: usize = 200;
 
@@ -91,7 +95,8 @@ fn multirate_config(modulation: &[&str], stop: f64) -> SpectralEnvelopeConfig {
 #[cfg(any(
     feature = "veriloga-model-vbic13",
     feature = "veriloga-model-ekv-va",
-    feature = "veriloga-model-bjt504va"
+    feature = "veriloga-model-bjt504va",
+    feature = "veriloga-model-angelov-gan"
 ))]
 fn dc_seed(engine: &Engine, netlist: &Netlist) -> PeriodicDcOperatingPointSeed {
     let dc = engine
@@ -115,7 +120,8 @@ fn dc_seed(engine: &Engine, netlist: &Netlist) -> PeriodicDcOperatingPointSeed {
 #[cfg(any(
     feature = "veriloga-model-vbic13",
     feature = "veriloga-model-ekv-va",
-    feature = "veriloga-model-bjt504va"
+    feature = "veriloga-model-bjt504va",
+    feature = "veriloga-model-angelov-gan"
 ))]
 fn multirate_waveform(
     engine: &Engine,
@@ -310,7 +316,8 @@ fn amplitude(series: &[Complex64]) -> f64 {
 #[cfg(any(
     feature = "veriloga-model-vbic13",
     feature = "veriloga-model-ekv-va",
-    feature = "veriloga-model-bjt504va"
+    feature = "veriloga-model-bjt504va",
+    feature = "veriloga-model-angelov-gan"
 ))]
 struct Carriers {
     multirate: Vec<Complex64>,
@@ -322,7 +329,8 @@ struct Carriers {
 #[cfg(any(
     feature = "veriloga-model-vbic13",
     feature = "veriloga-model-ekv-va",
-    feature = "veriloga-model-bjt504va"
+    feature = "veriloga-model-bjt504va",
+    feature = "veriloga-model-angelov-gan"
 ))]
 impl Carriers {
     fn new(
@@ -379,7 +387,8 @@ impl Carriers {
 #[cfg(any(
     feature = "veriloga-model-vbic13",
     feature = "veriloga-model-ekv-va",
-    feature = "veriloga-model-bjt504va"
+    feature = "veriloga-model-bjt504va",
+    feature = "veriloga-model-angelov-gan"
 ))]
 fn assert_engines_follow_transient(model: &str, carriers: &Carriers) {
     for (engine, gap) in carriers.engines_against_transient() {
@@ -492,6 +501,39 @@ fn multirate_envelope_carries_a_generated_models_derivative() {
     .expect("parse");
     let carriers = Carriers::new(&engine(false), &netlist, &["VB"], 0.0, 100.0e-6, "c");
     assert_engines_follow_transient("Mextram 504", &carriers);
+}
+
+/// Angelov-GaN carries the `ddt` of one gate charge as an unknown of its
+/// own. Behind 200 kΩ its gate-source charge (`CGS0`) follows the 20 kHz
+/// swing of the gate bias over about 4 µs, a lag multirate envelope gives
+/// only through the carried `ddt`'s slow-time storage. Once the transient has settled from its operating point
+/// (40 µs), multirate envelope's drain carrier follows it.
+#[cfg(feature = "veriloga-model-angelov-gan")]
+#[test]
+fn multirate_envelope_stores_a_carried_derivative_in_slow_time() {
+    let netlist = Netlist::parse(
+        "* AM GaN stage behind a slow gate\nVDD vdd 0 10\nVG g1 0 SIN(-1.2 0.2 20k)\n\
+         VRF g1 g2 SIN(0 0.5 1MEG)\nRG g2 g 200k\nRD vdd d 200\nMA d g 0 ag\n\
+         .model ag angelov_gan cgs0=20p\n.end\n",
+    )
+    .expect("parse");
+    let engine = engine(false);
+    let (settled, stop) = (40.0e-6, 140.0e-6);
+    let demodulated = |(time, waveform): (Vec<f64>, Vec<f64>)| {
+        windows(settled, stop)
+            .iter()
+            .map(|&(start, end)| demodulate(&time, &waveform, start, end))
+            .collect::<Vec<_>>()
+    };
+    let multirate = demodulated(multirate_waveform(&engine, &netlist, &["VG"], stop, "d"));
+    let transient = demodulated(transient_waveform(&engine, &netlist, stop, "d"));
+    let gap = largest_gap(&multirate, &transient) / amplitude(&transient);
+    eprintln!("Angelov-GaN multirate against its transient: {gap:e} of the carrier");
+    assert!(
+        gap <= MULTIRATE_ALLOWANCE,
+        "Angelov-GaN multirate strays {gap:e} of the carrier from its transient\n\
+         multirate: {multirate:?}\ntransient: {transient:?}"
+    );
 }
 
 /// An amplitude-modulated non-quasi-static PSP stage, whose charges are

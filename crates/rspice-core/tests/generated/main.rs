@@ -18,6 +18,7 @@ mod generated_bundle_manifest_eol;
     feature = "veriloga-model-vbic13",
     feature = "veriloga-model-ekv-va",
     feature = "veriloga-model-bjt504va",
+    feature = "veriloga-model-angelov-gan",
     feature = "veriloga-model-pspnqs102va"
 ))]
 mod generated_envelope;

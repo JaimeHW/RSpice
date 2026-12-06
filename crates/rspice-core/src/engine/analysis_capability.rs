@@ -452,6 +452,7 @@ const ENVELOPE_GENERATED_EVIDENCE: &[&str] = &[
     "tests/generated/generated_envelope.rs::a_generated_vbic_follows_the_native_vbics_envelope",
     "tests/generated/generated_envelope.rs::a_generated_ekv_follows_its_transient_through_both_envelopes",
     "tests/generated/generated_envelope.rs::multirate_envelope_carries_a_generated_models_derivative",
+    "tests/generated/generated_envelope.rs::multirate_envelope_stores_a_carried_derivative_in_slow_time",
     "tests/generated/generated_envelope.rs::multirate_envelope_refuses_a_generated_models_integral",
 ];
 
