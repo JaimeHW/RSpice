@@ -19,7 +19,11 @@ use super::{
     rotation::Rotation,
     terminal_connection, wire_edit,
 };
+use crate::pin_roles::interface_pin;
+use crate::symbol_generation::is_amplifier_pin_set;
 use rspice_design_model::Point;
+use rspice_design_model::port::PinRole;
+use rspice_design_model::symbol_pin::SymbolPinSide;
 
 /// Immutable source document, allocation state and selection facts for planning.
 pub struct HierarchySource<'a> {
@@ -147,6 +151,10 @@ pub struct HierarchyExtractionPort {
     pub discipline: PortDiscipline,
     pub source_net: String,
     pub parent_anchor: Point,
+    /// The edge of the new block this pin stands on: the side facing where
+    /// its net goes on the sheet, or for a supply rail, the rail's edge. An
+    /// amplifier's pins keep the places its triangle gives them.
+    pub side: SymbolPinSide,
 }
 
 /// A reviewed extraction plan. It contains no borrowed state and can therefore
@@ -817,13 +825,39 @@ impl HierarchySource<'_> {
                 let name = unique_port_name(base, &mut reserved_names);
                 NetLabel::validate_name(&name, self.document.document_policy.net_naming)
                     .map_err(|_| HierarchyExtractionError::InvalidPortName(name.clone()))?;
-                ports.push(HierarchyExtractionPort {
-                    name,
-                    direction,
-                    discipline,
-                    source_net: source_name.clone(),
-                    parent_anchor: selected_points[0],
-                });
+                // Where the net goes on the sheet: the pins, taps and labels
+                // it still reaches there, or where it leaves the selection
+                // when it reaches nothing else.
+                let outside = external_terminal_points
+                    .iter()
+                    .copied()
+                    .chain(
+                        self.document
+                            .net_labels
+                            .iter()
+                            .filter(|label| {
+                                connectivity.point_to_net.get(&label.pos) == Some(&source_name)
+                                    && !point_is_in_child(label.pos)
+                            })
+                            .map(|label| label.pos),
+                    )
+                    .collect::<Vec<_>>();
+                let reach = mean_point(&outside).unwrap_or(selected_points[0]);
+                let side = facing_side(
+                    interface_pin(&name, direction, false).inferred_side(),
+                    i64::from(reach.x) - i64::from(origin.x),
+                );
+                ports.push((
+                    reach,
+                    HierarchyExtractionPort {
+                        name,
+                        direction,
+                        discipline,
+                        source_net: source_name.clone(),
+                        parent_anchor: selected_points[0],
+                        side,
+                    },
+                ));
             }
             nets.push(PlannedNet {
                 source_name,
@@ -836,6 +870,11 @@ impl HierarchySource<'_> {
                 global_ground,
             });
         }
+
+        // The pins on one edge of the block run in the order their nets go
+        // on the sheet, top to bottom.
+        ports.sort_by_key(|(reach, _)| (reach.y, reach.x));
+        let ports = ports.into_iter().map(|(_, port)| port).collect();
 
         Ok(HierarchyExtractionPlan {
             topology_version: self.topology_version,
@@ -954,9 +993,8 @@ impl HierarchySource<'_> {
             }
         }
 
-        place_child_ports(&mut child, plan)?;
         child.repair_document();
-        let mut child_terminals = plan
+        let selected_child_terminals = plan
             .source_terminals
             .iter()
             .filter(|terminal| selected.contains(&terminal.component_id))
@@ -968,34 +1006,42 @@ impl HierarchySource<'_> {
                 ))
             })
             .collect::<Result<Vec<_>, HierarchyExtractionError>>()?;
-        child_terminals.extend(
-            child
-                .document
-                .components
-                .iter()
-                .filter(|component| !selected.contains(&component.id))
-                .flat_map(|component| {
-                    component
-                        .terminal_positions()
-                        .into_iter()
-                        .map(move |(name, point)| (component.id, name.to_owned(), point))
-                }),
-        );
+        let child_terminals = |child: &HierarchyDocument| {
+            let mut terminals = selected_child_terminals.clone();
+            terminals.extend(
+                child
+                    .document
+                    .components
+                    .iter()
+                    .filter(|component| !selected.contains(&component.id))
+                    .flat_map(|component| {
+                        component
+                            .terminal_positions()
+                            .into_iter()
+                            .map(move |(name, point)| (component.id, name.to_owned(), point))
+                    }),
+            );
+            terminals
+        };
         let source_terminals = plan
             .source_terminals
             .iter()
             .map(|terminal| terminal.point)
             .collect::<HashSet<_>>();
         let cut_in_source = |point: Point| point_is_cut(self.document, &source_terminals, point);
-        prune_cut_wire_ends(
-            &mut child,
-            &child_terminals.iter().map(|(_, _, point)| *point).collect(),
-            |point| checked_add(point, plan.origin).is_some_and(cut_in_source),
-        );
-        terminal_connection::rebuild_connections_from_terminals(
-            &mut child.document,
-            &child_terminals,
-        );
+        // The cut ends go before the ports are set, so a port stands beside
+        // its pin where a cut wire led away from it.
+        let resting = child_terminals(&child)
+            .iter()
+            .map(|(_, _, point)| *point)
+            .collect();
+        prune_cut_wire_ends(&mut child, &resting, |point| {
+            checked_add(point, plan.origin).is_some_and(cut_in_source)
+        });
+        place_child_ports(&mut child, plan)?;
+        child.repair_document();
+        let terminals = child_terminals(&child);
+        terminal_connection::rebuild_connections_from_terminals(&mut child.document, &terminals);
 
         let child_only_nets = plan
             .nets
@@ -1101,6 +1147,25 @@ impl HierarchySource<'_> {
             .collect::<Vec<_>>();
         let mut binding = LibraryCellInstance::new(library, cell, view);
         binding.bind_interface(&ports);
+        // Each pin stands on the edge facing where its net goes, the role
+        // that edge takes saying so; its direction stays as the interface
+        // states it. A pin set that draws an amplifier keeps its triangle.
+        let inferred = ports
+            .iter()
+            .map(|port| interface_pin(&port.name, port.direction, false).role)
+            .collect::<Vec<_>>();
+        if !is_amplifier_pin_set(&inferred) {
+            binding.terminal_roles = plan
+                .ports
+                .iter()
+                .zip(inferred)
+                .map(|(port, role)| match port.side {
+                    SymbolPinSide::Left => PinRole::Input,
+                    SymbolPinSide::Right => PinRole::Bidirectional,
+                    SymbolPinSide::Top | SymbolPinSide::Bottom => role,
+                })
+                .collect();
+        }
         let (instance_pos, parent_routes) = hierarchy_instance_position(&parent, plan, &binding)?;
         let instance_id = parent.add_library_cell_component(
             instance_pos,
@@ -1389,6 +1454,32 @@ fn terminal_word(terminal: &str) -> String {
             .chars()
             .filter(|character| character.is_ascii_alphanumeric() || *character == '_')
             .collect(),
+    }
+}
+
+/// The mean of `points`, if there are any.
+fn mean_point(points: &[Point]) -> Option<Point> {
+    let count = i64::try_from(points.len())
+        .ok()
+        .filter(|count| *count > 0)?;
+    let (x, y) = points.iter().fold((0i64, 0i64), |(x, y), point| {
+        (x + i64::from(point.x), y + i64::from(point.y))
+    });
+    Some(Point::new(
+        i32::try_from(x / count).ok()?,
+        i32::try_from(y / count).ok()?,
+    ))
+}
+
+/// The edge a block pin stands on. A rail keeps its edge; any other pin
+/// faces the way its net goes, `toward_x` from the block, and keeps
+/// `inferred` when the net goes straight up or down.
+fn facing_side(inferred: SymbolPinSide, toward_x: i64) -> SymbolPinSide {
+    match inferred {
+        SymbolPinSide::Top | SymbolPinSide::Bottom => inferred,
+        _ if toward_x < 0 => SymbolPinSide::Left,
+        _ if toward_x > 0 => SymbolPinSide::Right,
+        _ => inferred,
     }
 }
 
@@ -1860,60 +1951,119 @@ fn place_child_ports(
         .max()
         .unwrap_or(20);
     let pitch = child.document.grid_size.max(10).saturating_mul(2);
+    let grid = child.document.grid_size.max(1);
     let mut port_routes = Vec::<Vec<Point>>::new();
     let mut left = 0i32;
     let mut right = 0i32;
     let mut rail = 0i32;
     for (index, port) in plan.ports.iter().enumerate() {
         let anchor = checked_sub(port.parent_anchor, plan.origin)?;
-        let (terminal, component_pos, rotation) = match port.direction {
-            PortDirection::In => {
-                let y = exterior_slot(min_y, max_y, left, pitch);
-                left = left.saturating_add(1);
-                let terminal = Point::new(min_x.saturating_sub(40), y);
-                (
-                    terminal,
-                    Point::new(terminal.x.saturating_add(10), terminal.y),
-                    Rotation::R0,
-                )
-            }
-            PortDirection::Out | PortDirection::InOut => {
-                let y = exterior_slot(min_y, max_y, right, pitch);
-                right = right.saturating_add(1);
-                let terminal = Point::new(max_x.saturating_add(40), y);
-                (
-                    terminal,
-                    Point::new(terminal.x.saturating_sub(10), terminal.y),
-                    Rotation::R180,
-                )
-            }
-            PortDirection::Supply => {
-                let top = rail % 2 == 0;
-                let distance = rail / 2 + 1;
-                let offset = distance.saturating_mul(pitch);
-                let x = if top {
-                    min_x.saturating_sub(offset)
-                } else {
-                    max_x.saturating_add(offset)
-                };
-                rail = rail.saturating_add(1);
-                if top {
-                    let terminal = Point::new(x, min_y.saturating_sub(40));
-                    (
-                        terminal,
-                        Point::new(terminal.x, terminal.y.saturating_add(10)),
-                        Rotation::R90,
-                    )
-                } else {
-                    let terminal = Point::new(x, max_y.saturating_add(40));
-                    (
-                        terminal,
-                        Point::new(terminal.x, terminal.y.saturating_sub(10)),
-                        Rotation::R270,
-                    )
+        let anchor_component_ids = plan
+            .source_terminals
+            .iter()
+            .filter(|source| {
+                source.point == port.parent_anchor
+                    && plan.source_component_ids.contains(&source.component_id)
+            })
+            .map(|source| source.component_id)
+            .collect::<HashSet<_>>();
+        // Beside the pin the port reaches, out from its part the way the pin
+        // leads, in line with it and as close as the drawing allows.
+        let pin_part = plan
+            .source_terminals
+            .iter()
+            .find(|source| {
+                source.point == port.parent_anchor
+                    && plan.source_component_ids.contains(&source.component_id)
+            })
+            .map(|source| source.component_id);
+        let beside = pin_part.and_then(|part| {
+            let rect = obstacles.iter().find(|(id, _)| *id == part)?.1;
+            let position = child
+                .document
+                .components
+                .iter()
+                .find(|component| component.id == part)?
+                .pos;
+            let outward = pin_outward(anchor, rect, position)?;
+            (1..=8).find_map(|pitches| {
+                let terminal = offset_by(anchor, outward, pitch.checked_mul(pitches)?)?;
+                let flag_end = offset_by(terminal, outward, PORT_FLAG_LENGTH)?;
+                let footprint = [anchor, flag_end];
+                let clear = !obstacles
+                    .iter()
+                    .any(|(_, rect)| segment_intersects_rect((terminal, flag_end), *rect))
+                    && child.document.wires.iter().all(|wire| {
+                        wire.points.windows(2).all(|pair| {
+                            meets_only_at((anchor, flag_end), (pair[0], pair[1]), anchor)
+                        })
+                    })
+                    && child_route_is_safe(
+                        &footprint,
+                        anchor,
+                        &port.source_net,
+                        plan,
+                        &obstacles,
+                        &anchor_component_ids,
+                        &port_routes,
+                    );
+                clear.then_some((terminal, outward))
+            })
+        });
+        let (terminal, outward, route) = if let Some((terminal, outward)) = beside {
+            (terminal, outward, vec![anchor, terminal])
+        } else {
+            let (terminal, outward) = match port.direction {
+                PortDirection::In => {
+                    let y = exterior_slot(min_y, max_y, left, pitch);
+                    left = left.saturating_add(1);
+                    (Point::new(min_x.saturating_sub(40), y), Point::new(-1, 0))
                 }
-            }
+                PortDirection::Out | PortDirection::InOut => {
+                    let y = exterior_slot(min_y, max_y, right, pitch);
+                    right = right.saturating_add(1);
+                    (Point::new(max_x.saturating_add(40), y), Point::new(1, 0))
+                }
+                PortDirection::Supply => {
+                    let top = rail % 2 == 0;
+                    let distance = rail / 2 + 1;
+                    let offset = distance.saturating_mul(pitch);
+                    rail = rail.saturating_add(1);
+                    if top {
+                        (
+                            Point::new(min_x.saturating_sub(offset), min_y.saturating_sub(40)),
+                            Point::new(0, -1),
+                        )
+                    } else {
+                        (
+                            Point::new(max_x.saturating_add(offset), max_y.saturating_add(40)),
+                            Point::new(0, 1),
+                        )
+                    }
+                }
+            };
+            let route = (0..32).find_map(|attempt| {
+                let lane = index.saturating_add(attempt * plan.ports.len().max(1));
+                let route = orthogonal_path(terminal, anchor, lane, grid);
+                child_route_is_safe(
+                    &route,
+                    anchor,
+                    &port.source_net,
+                    plan,
+                    &obstacles,
+                    &anchor_component_ids,
+                    &port_routes,
+                )
+                .then_some(route)
+            });
+            let Some(route) = route else {
+                return Err(HierarchyExtractionError::NoPlacement);
+            };
+            (terminal, outward, route)
         };
+        // The flag stands outside its terminal, its tip on the wire.
+        let component_pos = offset_by(terminal, outward, PORT_FLAG_LENGTH / 2)
+            .ok_or(HierarchyExtractionError::CoordinateOverflow)?;
         let id = child.add_component(ComponentType::Port, component_pos);
         let component = child
             .document
@@ -1921,7 +2071,7 @@ fn place_child_ports(
             .iter_mut()
             .find(|component| component.id == id)
             .expect("new child port exists");
-        component.rotation = rotation;
+        component.rotation = facing_rotation(outward);
         component.value.clone_from(&port.name);
         component.params = PortContract {
             direction: port.direction,
@@ -1942,36 +2092,79 @@ fn place_child_ports(
             ),
         }
         .encoded_params();
-        let anchor_component_ids = plan
-            .source_terminals
-            .iter()
-            .filter(|source| {
-                source.point == port.parent_anchor
-                    && plan.source_component_ids.contains(&source.component_id)
-            })
-            .map(|source| source.component_id)
-            .collect::<HashSet<_>>();
-        let route = (0..32).find_map(|attempt| {
-            let lane = index.saturating_add(attempt * plan.ports.len().max(1));
-            let route = orthogonal_path(terminal, anchor, lane, child.document.grid_size.max(1));
-            child_route_is_safe(
-                &route,
-                anchor,
-                &port.source_net,
-                plan,
-                &obstacles,
-                &anchor_component_ids,
-                &port_routes,
-            )
-            .then_some(route)
-        });
-        let Some(route) = route else {
-            return Err(HierarchyExtractionError::NoPlacement);
-        };
         child.add_wire(route.clone());
-        port_routes.push(route);
+        let mut footprint = route;
+        footprint.extend(offset_by(terminal, outward, PORT_FLAG_LENGTH));
+        port_routes.push(footprint);
     }
     Ok(())
+}
+
+/// How far a port's flag reaches out from its terminal.
+const PORT_FLAG_LENGTH: i32 = 20;
+
+/// The unit step out of a part `rect`, placed at `position`, the way its pin
+/// at `pin` leads: off the edge the pin stands on, else away from the part's
+/// origin along the longer axis.
+fn pin_outward(pin: Point, rect: (i32, i32, i32, i32), position: Point) -> Option<Point> {
+    if let Some(step) = outward_step(pin, rect, 1) {
+        return Some(step);
+    }
+    let dx = i64::from(pin.x) - i64::from(position.x);
+    let dy = i64::from(pin.y) - i64::from(position.y);
+    if dx == 0 && dy == 0 {
+        None
+    } else if dx.abs() >= dy.abs() {
+        Some(Point::new(if dx > 0 { 1 } else { -1 }, 0))
+    } else {
+        Some(Point::new(0, if dy > 0 { 1 } else { -1 }))
+    }
+}
+
+/// `point` moved `distance` along the unit step `direction`.
+fn offset_by(point: Point, direction: Point, distance: i32) -> Option<Point> {
+    Some(Point::new(
+        point.x.checked_add(direction.x.checked_mul(distance)?)?,
+        point.y.checked_add(direction.y.checked_mul(distance)?)?,
+    ))
+}
+
+/// The turn that sets a port's flag outward along `direction` from its
+/// tip: the flag's tip is its terminal, on the left at no turn.
+fn facing_rotation(direction: Point) -> Rotation {
+    if direction.x > 0 {
+        Rotation::R0
+    } else if direction.x < 0 {
+        Rotation::R180
+    } else if direction.y > 0 {
+        Rotation::R90
+    } else {
+        Rotation::R270
+    }
+}
+
+/// Whether segments `a` and `b`, each level or upright, share no point but
+/// `point`.
+fn meets_only_at(a: (Point, Point), b: (Point, Point), point: Point) -> bool {
+    if !segments_intersect(a, b) {
+        return true;
+    }
+    let level = |segment: (Point, Point)| segment.0.y == segment.1.y;
+    let upright = |segment: (Point, Point)| segment.0.x == segment.1.x;
+    let span = |from: i32, to: i32| (from.min(to), from.max(to));
+    if level(a) && level(b) {
+        let ((a0, a1), (b0, b1)) = (span(a.0.x, a.1.x), span(b.0.x, b.1.x));
+        a0.max(b0) == a1.min(b1) && Point::new(a0.max(b0), a.0.y) == point
+    } else if upright(a) && upright(b) {
+        let ((a0, a1), (b0, b1)) = (span(a.0.y, a.1.y), span(b.0.y, b.1.y));
+        a0.max(b0) == a1.min(b1) && Point::new(a.0.x, a0.max(b0)) == point
+    } else if level(a) && upright(b) {
+        Point::new(b.0.x, a.0.y) == point
+    } else if upright(a) && level(b) {
+        Point::new(a.0.x, b.0.y) == point
+    } else {
+        false
+    }
 }
 
 fn exterior_slot(minimum: i32, maximum: i32, index: i32, pitch: i32) -> i32 {
@@ -2054,8 +2247,9 @@ fn hierarchy_instance_position(
     plan: &HierarchyExtractionPlan,
     binding: &LibraryCellInstance,
 ) -> Result<(Point, Vec<Vec<Point>>), HierarchyExtractionError> {
+    let grid = parent.document.grid_size.max(1);
     let step = parent.document.grid_size.max(10).saturating_mul(4);
-    let candidates = std::iter::once(Point::origin()).chain((1i32..=8).flat_map(|ring| {
+    let rings = std::iter::once(Point::origin()).chain((1i32..=8).flat_map(|ring| {
         let radius = ring.saturating_mul(step);
         [
             Point::new(radius, 0),
@@ -2079,10 +2273,7 @@ fn hierarchy_instance_position(
                 .unwrap_or_else(|| component.bounding_box())
         })
         .collect::<Vec<_>>();
-    for delta in candidates {
-        let Some(position) = checked_add(plan.origin, delta) else {
-            continue;
-        };
+    let routed = |position: Point| {
         let candidate = Component::new(u64::MAX, ComponentType::CellInstance, position)
             .with_library_cell(binding.clone());
         let bounds = candidate.bounding_box();
@@ -2090,7 +2281,7 @@ fn hierarchy_instance_position(
             .iter()
             .any(|obstacle| rectangles_overlap(bounds, *obstacle))
         {
-            continue;
+            return None;
         }
         let crosses_retained_wire = plan.source_segments_by_net.iter().any(|(net, source)| {
             if !net_retained_in_parent(plan, net) {
@@ -2115,7 +2306,7 @@ fn hierarchy_instance_position(
                 .copied()
                 .any(|segment| segment_intersects_rect(segment, bounds))
         {
-            continue;
+            return None;
         }
         let terminals = candidate
             .terminal_positions()
@@ -2123,11 +2314,9 @@ fn hierarchy_instance_position(
             .map(|(_, point)| point)
             .collect::<Vec<_>>();
         if terminals.len() != plan.ports.len() {
-            continue;
+            return None;
         }
         let mut routes = Vec::<Vec<Point>>::new();
-        let mut all_routed = true;
-        let grid = parent.document.grid_size.max(1);
         for (index, (port, terminal)) in plan.ports.iter().zip(terminals).enumerate() {
             // A wire leaves its pin outward and never crosses the block it
             // leaves: where the net lies behind the pin, it steps out one
@@ -2160,18 +2349,73 @@ fn hierarchy_instance_position(
                             &routes,
                         )
                 })
-            });
-            let Some(route) = route else {
-                all_routed = false;
-                break;
-            };
+            })?;
             routes.push(route);
         }
-        if all_routed {
+        Some(routes)
+    };
+
+    // Where the geometry allows, the block stands with a pin a short
+    // straight wire from where its net was cut; of those places, the one
+    // whose wires are shortest.
+    let probe = Component::new(u64::MAX, ComponentType::CellInstance, Point::origin())
+        .with_library_cell(binding.clone());
+    let probe_bounds = probe.bounding_box();
+    let in_line = plan
+        .ports
+        .iter()
+        .zip(probe.terminal_positions())
+        .flat_map(|(port, (_, offset))| {
+            let outward = outward_step(offset, probe_bounds, grid);
+            (1i32..=3).filter_map(move |grids| {
+                let step = outward?;
+                let reach = grids.checked_mul(2)?;
+                let pin = Point::new(
+                    port.parent_anchor
+                        .x
+                        .checked_sub(step.x.checked_mul(reach)?)?,
+                    port.parent_anchor
+                        .y
+                        .checked_sub(step.y.checked_mul(reach)?)?,
+                );
+                Some(Point::new(
+                    pin.x.checked_sub(offset.x)?,
+                    pin.y.checked_sub(offset.y)?,
+                ))
+            })
+        })
+        .collect::<Vec<_>>();
+    let shortest = in_line
+        .into_iter()
+        .filter_map(|position| {
+            let routes = routed(position)?;
+            Some((wire_length(&routes), position, routes))
+        })
+        .min_by_key(|(length, ..)| *length);
+    if let Some((_, position, routes)) = shortest {
+        return Ok((position, routes));
+    }
+    for delta in rings {
+        let Some(position) = checked_add(plan.origin, delta) else {
+            continue;
+        };
+        if let Some(routes) = routed(position) {
             return Ok((position, routes));
         }
     }
     Err(HierarchyExtractionError::NoPlacement)
+}
+
+/// The drawn length of `routes`.
+fn wire_length(routes: &[Vec<Point>]) -> i64 {
+    routes
+        .iter()
+        .flat_map(|route| route.windows(2))
+        .map(|pair| {
+            (i64::from(pair[1].x) - i64::from(pair[0].x)).abs()
+                + (i64::from(pair[1].y) - i64::from(pair[0].y)).abs()
+        })
+        .sum()
 }
 
 /// The one-grid step from `terminal` away from the block `bounds` it stands

@@ -855,7 +855,9 @@ fn reject_child_netlist_errors(errors: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{ComponentType, Point, Rotation, SavedOutput, SavedOutputCompatibility};
+    use crate::state::{
+        ComponentType, Point, Rotation, SavedOutput, SavedOutputCompatibility, SymbolPinSide,
+    };
     use crate::workbench::design::test_host::DesignTestHost;
 
     fn two_selected_resistors() -> DesignTestHost {
@@ -1424,7 +1426,8 @@ mod tests {
     /// rail each become the cell, the sheet keeps no wire only the cell
     /// needs, no wire runs through the new block, no wire end on the sheet
     /// or in the cell is left touching nothing, and the circuit netlists as
-    /// it did.
+    /// it did. The block's pin faces V1, which its wire comes from, and in
+    /// the cell the port stands beside the pin of R1 it reaches.
     #[test]
     fn a_wired_circuit_with_its_grounds_becomes_a_cell() {
         for (shared, whole) in [(false, true), (false, false), (true, false)] {
@@ -1514,6 +1517,61 @@ mod tests {
             let cell = CellViewRef::new(&library, "rc_filter", "schematic");
             let buffers = &state.model.workspace.content.schematic_buffers;
             let child = buffers.get(&cell.key()).expect("the new cell's schematic");
+            if !whole {
+                // X1's pin faces V1, and the wire from V1 meets it on that
+                // side, never climbing over the block to the far one.
+                let instance = sheet
+                    .components
+                    .iter()
+                    .find(|component| component.kind == ComponentType::CellInstance)
+                    .expect("the new instance");
+                let side = instance
+                    .instance_block_pins()
+                    .into_iter()
+                    .find(|pin| pin.name == "R1_p")
+                    .expect("the R1_p pin")
+                    .side;
+                let source = sheet
+                    .components
+                    .iter()
+                    .find(|component| component.kind == ComponentType::VoltageSource)
+                    .expect("V1");
+                assert!(source.pos.x < block.0, "V1 stands left of the block");
+                assert_eq!(side, SymbolPinSide::Left, "shared {shared}");
+                let order = &instance
+                    .library_cell
+                    .as_ref()
+                    .expect("a cell")
+                    .terminal_order;
+                let index = order.iter().position(|name| name == "R1_p");
+                let pin = instance.terminal_positions()[index.expect("the R1_p terminal")].1;
+                let wired = wires_reached(sheet, pin);
+                assert!(!wired.is_empty(), "a wire reaches the pin");
+                assert!(
+                    wired.iter().all(|point| point.x <= pin.x),
+                    "the wire to the pin stays on V1's side: {wired:?} (shared {shared})"
+                );
+                // In the cell, the port stands left of R1, in line with the
+                // pin it reaches, its flag reaching away from R1.
+                let cell_sheet = child.document();
+                let resistor = cell_sheet
+                    .components
+                    .iter()
+                    .find(|component| component.name == "R1")
+                    .expect("R1 in the cell");
+                let port = cell_sheet
+                    .components
+                    .iter()
+                    .find(|component| component.kind == ComponentType::Port)
+                    .expect("the cell's port");
+                let (reached, port_pin) = (pin_at(resistor, "+"), pin_at(port, "P"));
+                assert_eq!(port_pin.y, reached.y, "the port is in line with R1's pin");
+                assert!(port_pin.x < reached.x, "the port stands on R1's left");
+                assert!(
+                    port.pos.x < port_pin.x,
+                    "the port's flag reaches away from R1"
+                );
+            }
             for (side, document) in [("sheet", sheet), ("cell", child.document())] {
                 assert_eq!(
                     open_wire_ends(document),
@@ -1536,6 +1594,45 @@ mod tests {
                 .collect::<Vec<_>>();
             assert!(dangling.is_empty(), "the new cell: {dangling:?}");
         }
+    }
+
+    /// Where `component`'s pin `name` stands.
+    fn pin_at(component: &crate::state::Component, name: &str) -> Point {
+        component
+            .terminal_positions()
+            .into_iter()
+            .find(|(pin, _)| *pin == name)
+            .map(|(_, point)| point)
+            .unwrap_or_else(|| panic!("{} has no pin {name}", component.name))
+    }
+
+    /// Every point of the wires in `document` joined to `start`.
+    fn wires_reached(document: &SchematicDocument, start: Point) -> Vec<Point> {
+        let on = |point: Point, pair: &[Point]| {
+            let (a, b) = (pair[0], pair[1]);
+            (a.x == b.x && point.x == a.x && a.y.min(b.y) <= point.y && point.y <= a.y.max(b.y))
+                || (a.y == b.y
+                    && point.y == a.y
+                    && a.x.min(b.x) <= point.x
+                    && point.x <= a.x.max(b.x))
+        };
+        let mut reached = vec![start];
+        let mut taken = vec![false; document.wires.len()];
+        while let Some(index) = document.wires.iter().enumerate().position(|(index, wire)| {
+            !taken[index]
+                && (reached
+                    .iter()
+                    .any(|point| wire.points.windows(2).any(|pair| on(*point, pair)))
+                    || wire.points.iter().any(|end| {
+                        document.wires.iter().enumerate().any(|(other, candidate)| {
+                            taken[other] && candidate.points.windows(2).any(|pair| on(*end, pair))
+                        })
+                    }))
+        }) {
+            taken[index] = true;
+            reached.extend(document.wires[index].points.iter().copied());
+        }
+        reached.split_off(1)
     }
 
     /// Every wire end in `document` that touches no pin, no other wire and
