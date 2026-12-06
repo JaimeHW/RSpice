@@ -908,14 +908,6 @@ fn accessibility(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
             });
         },
     );
-    choice_row(
-        ui,
-        state,
-        ChoicePreference::MinimumTouchTarget,
-        "Minimum touch target",
-        "Applied automatically on coarse pointers.",
-        &["44 px · WCAG recommended", "48 px"],
-    );
 }
 
 /// Store the browser speech opt-in and hand it to the browser in the same
@@ -958,7 +950,7 @@ pub fn restore_defaults(
         }
         PreferenceCategory::Accessibility => {
             preferences.restore_defaults(
-                &[ChoicePreference::MinimumTouchTarget],
+                &[],
                 &[
                     TogglePreference::ReducedMotion,
                     TogglePreference::CanvasKeyboardNavigation,

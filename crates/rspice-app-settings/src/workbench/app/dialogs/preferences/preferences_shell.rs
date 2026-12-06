@@ -37,9 +37,6 @@ const FOOTER_HEIGHT: f32 = 48.0;
 const CATEGORY_RAIL_WIDTH: f32 = 196.0;
 const CATEGORY_ROW_HEIGHT: f32 = 30.0;
 const CATEGORY_GROUP_HEIGHT: f32 = 28.0;
-/// The smaller of the two minimum touch targets Accessibility offers, used
-/// when no session has said which one the reader picked.
-const DEFAULT_TOUCH_TARGET: f32 = 44.0;
 const FOOTER_ITEM_GAP: f32 = 8.0;
 
 /// One inset for the header, every page row and the footer, so a title, a
@@ -282,19 +279,6 @@ impl PreferencesLayout {
     }
 }
 
-fn touch_target_id() -> Id {
-    Id::new(SHELL_ID).with("touch-target")
-}
-
-/// The minimum touch target the reader chose under Accessibility, as the
-/// shell was last told it. Every raised control in the dialog reads this one
-/// number, so the close button, the switches and the rows agree with the
-/// rest of the application on a coarse pointer.
-fn touch_target(ctx: &Context) -> f32 {
-    ctx.data(|data| data.get_temp::<f32>(touch_target_id()))
-        .unwrap_or(DEFAULT_TOUCH_TARGET)
-}
-
 /// Temporarily raises controls to the touch target in a narrow window.
 struct LargeControlTargetOverride {
     ctx: Context,
@@ -304,7 +288,7 @@ struct LargeControlTargetOverride {
 impl LargeControlTargetOverride {
     fn new(ctx: &Context, enabled: bool) -> Self {
         let original = (*Tokens::get(ctx)).clone();
-        let target = touch_target(ctx);
+        let target = tokens::TOUCH_TARGET;
         if !enabled || original.metrics.ctl_h >= target {
             return Self {
                 ctx: ctx.clone(),
@@ -330,17 +314,12 @@ impl Drop for LargeControlTargetOverride {
 }
 
 /// Render the complete Preferences shell around one category page.
-///
-/// `touch_target` is the minimum target from Accessibility, which the shell
-/// raises its controls to on narrow and coarse layouts.
 pub fn show(
     ctx: &Context,
     category: &mut PreferenceCategory,
     allow_escape_close: bool,
-    touch_target: f32,
     render_page: impl FnMut(&mut Ui, PreferenceCategory),
 ) -> PreferencesShellResponse {
-    ctx.data_mut(|data| data.insert_temp(touch_target_id(), touch_target));
     let viewport = ctx.content_rect();
     let layout = PreferencesLayout::resolve(viewport);
     // A narrow window raises interactive targets, under a mouse too; a wide
@@ -548,7 +527,7 @@ fn render_header(surface: &mut Ui, rect: Rect, large_targets: bool) -> egui::Res
             node.set_level(2);
         });
     let close_side = if large_targets {
-        touch_target(surface.ctx())
+        tokens::TOUCH_TARGET
     } else {
         28.0
     };
@@ -1392,7 +1371,7 @@ pub(super) fn action_buttons(
 ) -> Option<usize> {
     value_column(ui, |ui| {
         let height = if ui.ctx().content_rect().width() <= PHONE_MAX_WIDTH {
-            touch_target(ui.ctx())
+            tokens::TOUCH_TARGET
         } else {
             Tokens::get(ui.ctx()).metrics.ctl_h
         };
@@ -1473,7 +1452,7 @@ pub(super) fn preference_switch(
 ) -> bool {
     let large_target = ui.ctx().content_rect().width() <= NARROW_MAX_WIDTH;
     let hit = if large_target {
-        let target = touch_target(ui.ctx()).max(ui.spacing().interact_size.y);
+        let target = tokens::TOUCH_TARGET.max(ui.spacing().interact_size.y);
         vec2(target, target)
     } else {
         vec2(SWITCH_WIDTH, Tokens::get(ui.ctx()).metrics.ctl_h)
@@ -1534,27 +1513,21 @@ mod tests {
                     ..Default::default()
                 },
                 |ctx| {
-                    let _ = show(
-                        ctx,
-                        &mut category,
-                        true,
-                        DEFAULT_TOUCH_TARGET,
-                        |ui, category| {
-                            // Two pages' worth of rows, enough to prove a query
-                            // reaches past the page that happens to be open.
-                            match category {
-                                PreferenceCategory::Appearance => {
-                                    section_heading(ui, "Appearance section");
-                                    preference_row(ui, "Color mode", "", |_| {});
-                                    preference_row(ui, "Canvas contrast", "", |_| {});
-                                }
-                                PreferenceCategory::Results => {
-                                    preference_row(ui, "Cursor interpolation", "", |_| {});
-                                }
-                                _ => {}
+                    let _ = show(ctx, &mut category, true, |ui, category| {
+                        // Two pages' worth of rows, enough to prove a query
+                        // reaches past the page that happens to be open.
+                        match category {
+                            PreferenceCategory::Appearance => {
+                                section_heading(ui, "Appearance section");
+                                preference_row(ui, "Color mode", "", |_| {});
+                                preference_row(ui, "Canvas contrast", "", |_| {});
                             }
-                        },
-                    );
+                            PreferenceCategory::Results => {
+                                preference_row(ui, "Cursor interpolation", "", |_| {});
+                            }
+                            _ => {}
+                        }
+                    });
                 },
             );
             update = output.platform_output.accesskit_update;
@@ -1701,13 +1674,7 @@ mod tests {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(background))
                 .show(ui, |ui| {
-                    let _ = show(
-                        ui.ctx(),
-                        &mut category,
-                        true,
-                        DEFAULT_TOUCH_TARGET,
-                        |_, _| {},
-                    );
+                    let _ = show(ui.ctx(), &mut category, true, |_, _| {});
                 });
         });
         // Appearance is the first category, so its row opens the rail under
@@ -1871,7 +1838,7 @@ mod tests {
         let mut category = PreferenceCategory::Appearance;
 
         let output = ctx.run_ui(input, |ctx| {
-            let _ = show(ctx, &mut category, true, DEFAULT_TOUCH_TARGET, |ui, _| {
+            let _ = show(ctx, &mut category, true, |ui, _| {
                 section_heading(ui, "Visual system");
             });
         });

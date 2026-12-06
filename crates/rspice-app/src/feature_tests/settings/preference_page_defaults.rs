@@ -175,7 +175,7 @@ fn labels_found_by(query: &str) -> Vec<String> {
             |ctx| {
                 let state = &mut app.state;
                 let mut actions = PreferencePageActions::default();
-                let _ = show(ctx, &mut category, true, 44.0, |ui, category| {
+                let _ = show(ctx, &mut category, true, |ui, category| {
                     render(ui, category, &mut preferences_dialogs(state), &mut actions);
                 });
             },

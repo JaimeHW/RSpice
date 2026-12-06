@@ -351,7 +351,6 @@ const EDITOR_FONT_SIZES: [f32; 9] = [9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 16.0, 18
 pub enum ChoicePreference {
     InterfaceScale,
     EditorFontSize,
-    MinimumTouchTarget,
     EngineeringSuffixes,
     FrequencyDisplay,
     TemperatureDisplay,
@@ -415,10 +414,9 @@ pub enum ChoicePreference {
 }
 
 impl ChoicePreference {
-    pub const ALL: [Self; 49] = [
+    pub const ALL: [Self; 48] = [
         Self::InterfaceScale,
         Self::EditorFontSize,
-        Self::MinimumTouchTarget,
         Self::EngineeringSuffixes,
         Self::FrequencyDisplay,
         Self::TemperatureDisplay,
@@ -471,7 +469,6 @@ impl ChoicePreference {
         match self {
             Self::InterfaceScale => "interface-scale",
             Self::EditorFontSize => "editor-font-size",
-            Self::MinimumTouchTarget => "minimum-touch-target",
             Self::EngineeringSuffixes => "engineering-suffixes",
             Self::FrequencyDisplay => "frequency-display",
             Self::TemperatureDisplay => "temperature-display",
@@ -542,8 +539,7 @@ impl ChoicePreference {
             | Self::NetworkProxy
             | Self::ExtensionPolicy
             | Self::ExtensionUpdates => 2,
-            Self::MinimumTouchTarget
-            | Self::EngineeringSuffixes
+            Self::EngineeringSuffixes
             | Self::FrequencyDisplay
             | Self::CopiedValueFormat
             | Self::AngleDisplay
@@ -1248,12 +1244,6 @@ impl UserPreferences {
             .map_or(HanPreference::Auto, |form| HanPreference::Prefer(*form))
     }
 
-    /// The smallest control a coarse pointer gets, in points.
-    #[must_use]
-    pub fn minimum_touch_target(&self) -> f32 {
-        [44.0, 48.0][self.choice(ChoicePreference::MinimumTouchTarget)]
-    }
-
     /// The ceiling the reader put on concurrent solver workers, if any.
     ///
     /// `None` is not "no limit" — it means nobody has chosen one, so the
@@ -1665,7 +1655,7 @@ mod tests {
         let mut preferences = UserPreferences::default();
         assert!(
             preferences
-                .set_choice(ChoicePreference::MinimumTouchTarget, 2)
+                .set_choice(ChoicePreference::EngineeringSuffixes, 2)
                 .is_err()
         );
     }

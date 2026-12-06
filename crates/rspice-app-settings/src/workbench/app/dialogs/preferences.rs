@@ -194,18 +194,11 @@ impl PreferencesDialogs<'_> {
             || self.shortcut_portability.application_modal_open()
             || self.workspace_layout_manager.open
             || pending_restore(ctx).is_some();
-        let touch_target = self.model.preferences.minimum_touch_target();
         let shell_response = {
             let state = &mut *self;
-            preferences_shell::show(
-                ctx,
-                &mut category,
-                !nested_modal_open,
-                touch_target,
-                |ui, category| {
-                    preference_pages::render(ui, category, state, &mut actions);
-                },
-            )
+            preferences_shell::show(ctx, &mut category, !nested_modal_open, |ui, category| {
+                preference_pages::render(ui, category, state, &mut actions);
+            })
         };
         if shell_response.close_requested {
             ctx.data_mut(|data| data.remove_temp::<PreferenceCategory>(category_id));
