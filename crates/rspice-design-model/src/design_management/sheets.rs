@@ -417,6 +417,16 @@ impl SheetCatalog {
         Some((number, count))
     }
 
+    /// The name of sheet `id` where it says more than the page number named
+    /// beside it: `None` for a sheet still named `Sheet N` on page N, which
+    /// would only say its page twice, and for a sheet the catalog lacks.
+    #[must_use]
+    pub fn name_beside_page(&self, id: SheetId) -> Option<&str> {
+        let (page, _) = self.page_number_and_count(id)?;
+        let name = self.find(id)?.name();
+        (name != format!("Sheet {page}")).then_some(name)
+    }
+
     #[must_use]
     pub fn sheet_for_object(&self, object_id: u64) -> Option<SheetId> {
         self.object_assignments.get(&object_id).copied()

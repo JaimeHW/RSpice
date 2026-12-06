@@ -14,9 +14,9 @@ pub fn sheet_position_summary(model: &Model) -> Option<(String, String)> {
     let catalog = model.multi_sheet_catalog()?;
     let active = catalog.active_sheet_id()?;
     let (page, count) = catalog.page_number_and_count(active)?;
-    let name = catalog.find(active)?.name();
-    Some((
-        format!("p{page}/{count}"),
-        format!("Sheet {page} of {count} \u{00b7} {name}"),
-    ))
+    let sentence = match catalog.name_beside_page(active) {
+        Some(name) => format!("Sheet {page} of {count} \u{00b7} {name}"),
+        None => format!("Sheet {page} of {count}"),
+    };
+    Some((format!("p{page}/{count}"), sentence))
 }

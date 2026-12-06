@@ -653,19 +653,14 @@ fn sheet_row(ui: &mut Ui, model: &Model, object_id: u64) {
     else {
         return;
     };
-    let Some(((page, _), name)) = catalog
-        .page_number_and_count(id)
-        .zip(catalog.find(id).map(|sheet| sheet.name()))
-    else {
+    let Some((page, _)) = catalog.page_number_and_count(id) else {
         return;
     };
-    // A sheet named by its page number is named once.
-    let numbered = format!("Sheet {page}");
-    if name == numbered {
-        property_row(ui, "Sheet", &numbered);
-    } else {
-        property_row(ui, "Sheet", &format!("{numbered} \u{00b7} {name}"));
-    }
+    let shown = match catalog.name_beside_page(id) {
+        Some(name) => format!("Sheet {page} \u{00b7} {name}"),
+        None => format!("Sheet {page}"),
+    };
+    property_row(ui, "Sheet", &shown);
 }
 
 // =============================================================================
