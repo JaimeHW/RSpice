@@ -277,18 +277,24 @@ fn options_row(ui: &mut Ui, form: &mut FindState) {
 
 /// The replacement and the button that makes it, with the reason it is
 /// refused under them. Returns whether Replace was pressed.
+///
+/// The field, the button and the toggles above stand one control tall, and
+/// the field sets its words as the search box over it does.
 fn replace_row(ui: &mut Ui, replace: &mut String, refusal: Option<&str>) -> bool {
     let t = Tokens::get(ui.ctx());
     let mut pressed = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.add_space(ROW_MARGIN_X);
-        let button = Button::new("Replace").compact().enabled(refusal.is_none());
+        let button = Button::new("Replace").enabled(refusal.is_none());
         let button_width = button.measured_width(ui);
         let field_width = (ui.available_width() - button_width - 6.0 - ROW_MARGIN_X).max(60.0);
         ui.add_sized(
             [field_width, t.metrics.ctl_h],
-            egui::TextEdit::singleline(replace).hint_text("Replace with"),
+            egui::TextEdit::singleline(replace)
+                .hint_text("Replace with")
+                .font(crate::ui::theme::field_sans())
+                .margin(egui::Margin::symmetric(8, 5)),
         );
         pressed = button.show(ui).clicked();
     });
