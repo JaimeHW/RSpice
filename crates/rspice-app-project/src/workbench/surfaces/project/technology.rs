@@ -12,33 +12,26 @@ use super::derived::derived;
 use super::*;
 use crate::state::pdk_config::{diff_area_label, diff_impact_label};
 use crate::state::workspace::TechnologyBindingError;
-use crate::ui::widgets::{CommandForm, TableColumn};
+use crate::ui::widgets::{CommandForm, FieldLine, TableColumn};
 use crate::workbench::app::dialogs::project::{
     TechnologyAttachment, TechnologyChange, TechnologyChangeInFlight,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::project::commands::ProjectRequest;
 
-/// What attaching does, beside the buttons once nothing is left to choose.
-const TECHNOLOGY_CONSEQUENCE: &str = "Attaching a technology changes how this project simulates. A recovery checkpoint is saved first.";
+/// What attaching does, beside the buttons once nothing is left to choose:
+/// a plain fact, stated as any form states one, since it costs the reader
+/// nothing.
+const TECHNOLOGY_CONSEQUENCE: &str =
+    "Schematics are not changed. A recovery checkpoint is saved first.";
 /// The rows of the attach form, which set its label column.
-const TECHNOLOGY_ATTACH_LABELS: [&str; 8] = [
-    "Model library",
-    "PDK",
-    "Devices",
-    "Corners",
-    "Model files",
-    "Publisher",
-    "Differences",
-    "Copy",
-];
+const TECHNOLOGY_ATTACH_LABELS: [&str; 4] = ["Model library", "PDK", "Copy", "Review"];
 /// The rows of the detach form, which set its label column.
 const TECHNOLOGY_DETACH_LABELS: [&str; 1] = ["Technology"];
 
 #[derive(Debug, Clone)]
 pub(super) struct TechnologyCandidate {
     pub(super) binding: ProjectTechnologyBinding,
-    pub(super) option_label: String,
     pub(super) corner_count: usize,
 }
 
@@ -90,17 +83,8 @@ pub(super) fn technology_candidates(model: &Model) -> TechnologyCandidateCatalog
     for library in model.model_library_manager.libraries_sorted() {
         match ProjectTechnologyBinding::from_model_library(library) {
             Ok(binding) => {
-                let option_label = format!(
-                    "{} · {} model{} · {} model file{}",
-                    binding.display_label(),
-                    binding.model_count(),
-                    plural_suffix(binding.model_count()),
-                    binding.source_closure().len(),
-                    plural_suffix(binding.source_closure().len()),
-                );
                 catalog.candidates.push(TechnologyCandidate {
                     binding,
-                    option_label,
                     corner_count: library.corner_count(),
                 });
             }
@@ -257,26 +241,14 @@ fn pdk_package_key(package: &crate::state::pdk_config::ValidatedPdkTechnologyPac
     )
 }
 
+/// What the PDK select calls a package: its name and revision, and its
+/// metal stack, which is what sets apart two packages of one process. Its
+/// node is in its name, and a platform it cannot run on is a refusal.
 fn pdk_package_label(package: &crate::state::pdk_config::ValidatedPdkTechnologyPackage) -> String {
     let manifest = package.manifest();
-    let targets = manifest
-        .compatibility
-        .targets
-        .iter()
-        .map(|target| match target {
-            crate::state::pdk_config::PdkExecutionTarget::Desktop => "desktop",
-            crate::state::pdk_config::PdkExecutionTarget::WebAssembly => "browser",
-            crate::state::pdk_config::PdkExecutionTarget::Mobile => "mobile",
-        })
-        .collect::<Vec<_>>()
-        .join(" · ");
     format!(
-        "{} · {} · {} nm · {} · {}",
-        manifest.technology_name,
-        manifest.revision,
-        manifest.process_node_nm,
-        manifest.stack_name,
-        targets
+        "{} \u{b7} {} \u{b7} {}",
+        manifest.technology_name, manifest.revision, manifest.stack_name
     )
 }
 
@@ -389,7 +361,7 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
     });
     let options = candidates
         .iter()
-        .map(|candidate| candidate.option_label.clone())
+        .map(|candidate| candidate.binding.display_label())
         .collect::<Vec<_>>();
     let selected_label = selected_index
         .and_then(|index| options.get(index))
@@ -515,14 +487,14 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
     // One line beside the buttons: the checkpoint being written, else why
     // the attachment is refused, else what is still to choose, else what
     // attaching does.
-    let (status, consequence) = if checkpoint_pending {
-        (Ok(Some(TECHNOLOGY_CHECKPOINT_PENDING)), None)
+    let status = if checkpoint_pending {
+        Ok(Some(TECHNOLOGY_CHECKPOINT_PENDING))
     } else if let Some(refusal) = refusal.as_deref() {
-        (Err(refusal), None)
+        Err(refusal)
     } else if let Some(still) = still_to_choose.as_deref() {
-        (Ok(Some(still)), None)
+        Ok(Some(still))
     } else {
-        (Ok(None), Some(TECHNOLOGY_CONSEQUENCE))
+        Ok(Some(TECHNOLOGY_CONSEQUENCE))
     };
     // With a technology attached the dialog changes it, in its own words.
     let changing = cx
@@ -541,12 +513,11 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
         .describe(
             "Choose the model library and the PDK this project simulates with.",
         )
-        .reading_column()
+        .wide()
         .fit_labels(ctx, &TECHNOLOGY_ATTACH_LABELS)
         .primary_enabled(primary.enabled)
         .primary_on_enter(false)
         .fields_enabled(!checkpoint_pending)
-        .consequence(consequence)
         .status(status)
         .show(ctx, |rows| {
             if let Some(index) =
@@ -556,6 +527,25 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
                     Some(candidates[index].binding.model_library().to_owned());
                 cx.state.technology_attachment.validation_error = None;
             }
+            // What each choice holds, on the line under it.
+            if let Some(candidate) = selected_index.and_then(|index| candidates.get(index)) {
+                let models = candidate.binding.model_count();
+                let corners = candidate.corner_count;
+                let files = candidate.binding.source_closure().len();
+                rows.field_line(
+                    None,
+                    FieldLine::Derived(&format!(
+                        "{models} device model{} \u{b7} {corners} process corner{} \u{b7} {files} model file{}",
+                        plural_suffix(models),
+                        plural_suffix(corners),
+                        plural_suffix(files),
+                    )),
+                );
+            } else {
+                rows.derived(
+                    "Under PDK and model paths\u{2026}, add a model file that defines at least one device.",
+                );
+            }
             if let Some(index) =
                 rows.select("PDK", "project-pdk-package", selected_package_label, &package_options)
             {
@@ -564,49 +554,21 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
                 cx.state.technology_attachment.migration_reviewed = false;
                 cx.state.technology_attachment.validation_error = None;
             }
-
-            rows.section("Contents");
-            if let Some(candidate) = selected_index.and_then(|index| candidates.get(index)) {
-                let models = candidate.binding.model_count();
-                rows.value(
-                    "Devices",
-                    &format!("{models} device model{}", plural_suffix(models)),
-                );
-                let corners = candidate.corner_count;
-                rows.value(
-                    "Corners",
-                    &format!("{corners} process corner{}", plural_suffix(corners)),
-                );
-                let files = candidate.binding.source_closure().len();
-                rows.value("Model files", &format!("{files} file{}", plural_suffix(files)));
-                if let Some(package) = selected_package {
-                    rows.value("Publisher", &package.manifest().publisher_id);
-                }
-            } else {
-                rows.derived(
-                    "No model library can be attached. Add one under PDK and model paths\u{2026}: a model file that defines at least one device.",
+            if let Some(package) = selected_package {
+                rows.field_line(
+                    None,
+                    FieldLine::Derived(&format!(
+                        "Published by {}",
+                        package.manifest().publisher_id
+                    )),
                 );
             }
 
-            rows.section("What changes");
+            // A revision of the attached PDK is reviewed before it replaces
+            // it; a first attach has nothing to compare.
             match migration_preview.as_ref() {
                 Ok(Some(diff)) => {
-                    rows.derived(
-                        "This PDK replaces the attached revision. Schematics are not changed.",
-                    );
-                    rows.value(
-                        "Differences",
-                        &format!(
-                            "{} breaking \u{b7} {} to review \u{b7} {} for information",
-                            diff.count(crate::state::pdk_config::PdkTechnologyDiffImpact::Breaking),
-                            diff.count(
-                                crate::state::pdk_config::PdkTechnologyDiffImpact::ReviewRequired,
-                            ),
-                            diff.count(
-                                crate::state::pdk_config::PdkTechnologyDiffImpact::Informational,
-                            ),
-                        ),
-                    );
+                    rows.section("What changes");
                     let entries = diff
                         .entries
                         .iter()
@@ -647,16 +609,15 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
                         );
                     }
                 }
-                Ok(None) => {
-                    rows.derived(
-                        "Runs use this PDK's models and corners. Schematics are not changed.",
-                    );
-                }
+                Ok(None) => {}
                 // Sentences, so they wrap whole: a field's error line is one
                 // line cut in the middle.
-                Err(error) => rows.derived(&format!(
-                    "The two PDK revisions could not be compared: {error}"
-                )),
+                Err(error) => {
+                    rows.section("What changes");
+                    rows.derived(&format!(
+                        "The two PDK revisions could not be compared: {error}"
+                    ));
+                }
             }
             if !catalog.diagnostics.is_empty() {
                 rows.section("Model libraries that cannot be attached");
