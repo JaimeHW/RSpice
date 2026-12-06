@@ -1286,25 +1286,43 @@ impl AnalysisResultDocument {
             let mut share = Vec::with_capacity(point_count);
             for point in points {
                 super::check_abort(abort)?;
-                let found = point.contributions.iter().find(|contribution| {
-                    contribution.identity.device == device
-                        && contribution.identity.mechanism == mechanism
-                });
-                match found {
-                    Some(contribution) => {
-                        mechanism_kind = Some(contribution.noise_type.into());
-                        for (value, column) in [
-                            (contribution.output_contribution, &mut output),
-                            (contribution.input_contribution, &mut input),
-                            (contribution.percentage, &mut share),
-                        ] {
-                            if !value.is_finite() {
-                                return Err(source_error(
-                                    LOCATION,
-                                    format!("noise contribution of '{device}' is {value}"),
-                                ));
+                // A generated model's unlabelled noise calls on one branch
+                // repeat their mechanism's identity; the repeats are
+                // independent, so their powers and shares sum under it.
+                let mut found = point
+                    .contributions
+                    .iter()
+                    .filter(|contribution| {
+                        contribution.identity.device == device
+                            && contribution.identity.mechanism == mechanism
+                    })
+                    .peekable();
+                match found.peek() {
+                    Some(first) => {
+                        mechanism_kind = Some(first.noise_type.into());
+                        let mut sums = [0.0; 3];
+                        for contribution in found {
+                            for (value, sum) in [
+                                contribution.output_contribution,
+                                contribution.input_contribution,
+                                contribution.percentage,
+                            ]
+                            .into_iter()
+                            .zip(&mut sums)
+                            {
+                                if !value.is_finite() {
+                                    return Err(source_error(
+                                        LOCATION,
+                                        format!("noise contribution of '{device}' is {value}"),
+                                    ));
+                                }
+                                *sum += value;
                             }
-                            column.push(Some(value));
+                        }
+                        for (sum, column) in
+                            sums.into_iter().zip([&mut output, &mut input, &mut share])
+                        {
+                            column.push(Some(sum));
                         }
                     }
                     None => {

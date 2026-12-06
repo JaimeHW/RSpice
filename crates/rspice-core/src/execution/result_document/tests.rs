@@ -1885,6 +1885,36 @@ fn noise_document_records_an_absent_contributor_without_zero_filling() {
     );
 }
 
+/// A generated model's two unlabelled noise calls on one branch share their
+/// mechanism's identity; the document reports their sum under it, once.
+#[test]
+fn noise_document_sums_a_repeated_mechanism_under_its_identity() {
+    let mut points = noise_points();
+    points.truncate(1);
+    let flicker = |output: f64, percentage: f64| NoiseContribution {
+        identity: NoiseSourceIdentity::mechanism("q1", "flicker_b2_e1"),
+        noise_type: NoiseSourceType::Flicker,
+        output_contribution: output,
+        input_contribution: output * 2.0,
+        percentage,
+    };
+    points[0].contribution_catalog = vec![NoiseSourceIdentity::mechanism("q1", "flicker_b2_e1")];
+    points[0].contributions = vec![flicker(3.0e-18, 75.0), flicker(1.0e-18, 25.0)];
+    let document = AnalysisResultDocument::from_noise(instance(AnalysisKind::Noise), &points)
+        .unwrap()
+        .build()
+        .unwrap();
+    let ResultPayload::Noise(payload) = document.payload() else {
+        panic!("noise payload");
+    };
+    let [contribution] = &payload.contributions[..] else {
+        panic!("one contributor: {:?}", payload.contributions);
+    };
+    assert_eq!(contribution.output_contribution, vec![Some(4.0e-18)]);
+    assert_eq!(contribution.input_contribution, vec![Some(8.0e-18)]);
+    assert_eq!(contribution.percentage, vec![Some(100.0)]);
+}
+
 #[test]
 fn s_parameter_and_port_noise_documents_carry_port_identity() {
     let document = document_for(AnalysisResultKind::SParameters);
