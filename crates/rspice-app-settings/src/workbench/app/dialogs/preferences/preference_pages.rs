@@ -495,8 +495,6 @@ fn workspace(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
 }
 
 fn units(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
-    // A "Unit system" row used to lead this page. Its only effect was on the
-    // layout coordinate readout, which the row below already sets.
     choice_row(
         ui,
         state,
