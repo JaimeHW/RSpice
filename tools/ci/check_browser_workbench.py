@@ -561,6 +561,9 @@ def results_survive_reload(browser):
     before = stated_storage(browser, KEPT, "the run's results kept in this browser's storage")
     browser.capture("results-kept")
     held(before)
+    # The reload reopens the page on the view in front; the reopened page is clicked on the
+    # schematic's canvas, so the schematic is put in front first.
+    browser.click("Schematic", "button")
     files = canonical_projects(browser)
     if len(files) != 1:
         raise AssertionError(f"Expected one saved browser project, found {sorted(files)}")
