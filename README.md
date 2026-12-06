@@ -32,7 +32,7 @@ RSpice simulates standard SPICE netlists. It covers DC operating point,
 transient, small-signal AC, noise, distortion and sensitivity analyses, plus
 the RF steady-state family: harmonic balance, periodic and quasi-periodic
 steady state, and phase noise. Its device library spans the classic SPICE
-elements, native BSIM3, BSIM4, BSIM-SOI, VBIC and EKV compact models, and 60
+elements, native BSIM3, BSIM4, BSIM-SOI and VBIC compact models, and 60
 more models generated from their Verilog-A sources. Mixed-signal decks are
 first-class: RSpice implements both halves of Verilog-AMS, so digital and
 real-number modules simulate alongside the analog solve, with connect modules
