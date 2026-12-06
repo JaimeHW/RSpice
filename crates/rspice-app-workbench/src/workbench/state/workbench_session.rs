@@ -627,6 +627,13 @@ pub struct WorkbenchSession {
     /// The reader's last press in the main window landed on the dock's Plot
     /// page: while the page stays in front, the window's keys are the plot's.
     pub plot_page_pressed: bool,
+    /// The reader's last press on the drawing or the dock's Plot page landed
+    /// on the plot, while the drawing held this selection. The Inspector
+    /// then edits the plot's selected trace, until the reader presses the
+    /// drawing, asks for the sheet's properties or selects something else on
+    /// it: it follows the window pressed last, as the property editors of
+    /// Virtuoso and ADS do.
+    pub plot_took_inspector: Option<rspice_design::schematic::selection::Selection>,
     /// The plot's own window is being drawn and its keys read: the plot
     /// reads the run it plots, and its keys act on it, whatever page the main
     /// window shows.
@@ -803,6 +810,7 @@ impl Default for WorkbenchSession {
             plot_window_restore: false,
             plot_window_raised: false,
             plot_page_pressed: false,
+            plot_took_inspector: None,
             drawing_plot_window: false,
             plot_window_results: None,
             full_screen: false,
@@ -1075,12 +1083,38 @@ impl WorkbenchSession {
     }
 
     /// Note where a press in the main window landed, while the dock's Plot
-    /// page stands at `page`: on it, the plot takes the window's keys;
-    /// anywhere else, it gives them back.
-    pub fn note_plot_page_press(&mut self, page: egui::Rect, press: Option<egui::Pos2>) {
+    /// page stands at `page` and the drawing holds `drawing_selection`: on
+    /// it, the plot takes the window's keys and the Inspector; anywhere
+    /// else, it gives the keys back.
+    pub fn note_plot_page_press(
+        &mut self,
+        page: egui::Rect,
+        press: Option<egui::Pos2>,
+        drawing_selection: &rspice_design::schematic::selection::Selection,
+    ) {
         if let Some(press) = press {
             self.plot_page_pressed = page.contains(press);
+            if self.plot_page_pressed {
+                self.plot_took_inspector = Some(drawing_selection.clone());
+            }
         }
+    }
+
+    /// Whether the Inspector is the plot's: the reader's last press on the
+    /// drawing or the plot was on the plot, and the drawing still holds the
+    /// selection it held then, `drawing_selection` now.
+    #[must_use]
+    pub fn plot_has_inspector(
+        &self,
+        drawing_selection: &rspice_design::schematic::selection::Selection,
+    ) -> bool {
+        self.plot_took_inspector.as_ref() == Some(drawing_selection)
+    }
+
+    /// The drawing takes the Inspector back from the plot: the reader
+    /// pressed it, or asked for the sheet's properties.
+    pub fn drawing_takes_inspector(&mut self) {
+        self.plot_took_inspector = None;
     }
 
     /// Whether the plot is in front of the page the reader works on, the

@@ -1497,6 +1497,142 @@ fn the_net_inspector_plot_button_reads_and_toggles_the_plot() {
     assert_eq!(user.ticked("Plot V(out)"), Some(true));
 }
 
+/// Whether the Inspector shows the sheet's editor: its Title block section.
+fn inspector_shows_the_sheet(user: &User) -> bool {
+    user.find("Title block").is_some()
+}
+
+/// Whether the Inspector shows the trace selected on the plot.
+fn inspector_shows_the_trace(user: &User) -> bool {
+    user.find("Selected trace").is_some()
+}
+
+/// Press the legend entry of the plotted `name` on the dock's Plot page.
+fn press_the_legend_entry(user: &mut User, name: &str) {
+    let page = plot_page(user);
+    let entry = user
+        .named
+        .iter()
+        .find(|(candidate, rect)| candidate == name && page.contains(rect.center()))
+        .map(|(_, rect)| *rect)
+        .unwrap_or_else(|| panic!("the plot's legend names {name}"));
+    user.press(entry.center(), egui::PointerButton::Primary);
+    user.settle();
+}
+
+/// The Inspector edits what the reader pressed last, the drawing or the plot
+/// under it, as the property editors of ADE Explorer and ADS follow the
+/// window clicked last. With a probed trace still selected on the plot, a
+/// press on the empty sheet and Sheet properties each show the sheet's
+/// editor; a press on the trace shows it again; and a selection made on the
+/// drawing by other means, as Find makes, shows what it selected.
+#[test]
+fn the_inspector_follows_the_drawing_or_the_plot_pressed_last() {
+    let mut user = example_project();
+    user.app.state.workbench.activate(Workspace::Design);
+    run_to_its_end(&mut user);
+    probe_out_wire(&mut user);
+    assert_eq!(selected_signal(&user).as_deref(), Some("V(out)"));
+    assert!(
+        inspector_shows_the_sheet(&user),
+        "a probe selects the trace and leaves the Inspector on the drawing"
+    );
+
+    press_the_legend_entry(&mut user, "V(out)");
+    assert!(
+        inspector_shows_the_trace(&user),
+        "a press on the trace shows it"
+    );
+    assert!(!inspector_shows_the_sheet(&user));
+
+    // Low on the sheet's left, clear of the drawing and of the path chip
+    // that stands at the canvas's top-left corner.
+    let canvas = user.expect("Schematic canvas");
+    user.press(
+        canvas.left_bottom() + egui::vec2(80.0, -60.0),
+        egui::PointerButton::Primary,
+    );
+    user.settle();
+    assert_eq!(
+        selected_signal(&user).as_deref(),
+        Some("V(out)"),
+        "the trace stays selected on the plot"
+    );
+    assert!(
+        inspector_shows_the_sheet(&user),
+        "a press on the empty sheet shows the sheet's editor"
+    );
+    assert!(!inspector_shows_the_trace(&user));
+
+    press_the_legend_entry(&mut user, "V(out)");
+    assert!(
+        inspector_shows_the_trace(&user),
+        "the trace's properties come back"
+    );
+    user.app.execute_command_key(
+        rspice_app_sheets::workbench::sheets::commands::SheetsCommand::SheetProperties.key(),
+    );
+    user.settle();
+    assert!(
+        inspector_shows_the_sheet(&user),
+        "Sheet properties shows the sheet's editor"
+    );
+    assert!(!inspector_shows_the_trace(&user));
+
+    press_the_legend_entry(&mut user, "V(out)");
+    assert!(inspector_shows_the_trace(&user));
+    let (wire, _) = out_wire(&user);
+    user.app
+        .state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .select_wire_segment(wire, 0);
+    user.settle();
+    assert!(
+        user.find("Plot V(out)").is_some() && !inspector_shows_the_trace(&user),
+        "a net selected on the drawing takes the Inspector"
+    );
+
+    // A value being typed in the Inspector is applied as the plot takes it,
+    // as it is when the reader leaves the field for the canvas.
+    let resistor = user
+        .app
+        .state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.name == "R1")
+        .map(|component| component.id)
+        .expect("the example has R1");
+    let selection = &mut user.app.state.model.schematic.session.editor.selection;
+    selection.clear();
+    selection.select_component(resistor);
+    user.settle();
+    user.focus_on("Resistance, \u{3a9}");
+    user.frame(vec![
+        egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: Some(egui::Key::A),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        },
+        egui::Event::Text("2k".to_owned()),
+    ]);
+    press_the_legend_entry(&mut user, "V(out)");
+    assert!(inspector_shows_the_trace(&user));
+    assert_eq!(
+        user.component(resistor).value,
+        "2k",
+        "the value typed is applied"
+    );
+}
+
 /// A source and a 1 kΩ load to ground on a new project's top sheet: `kind`
 /// with `params` across the load.
 fn new_project_driven_by(kind: rspice_app_state::state::ComponentType, params: &str) -> User {

@@ -18,7 +18,7 @@ use crate::state::{
 use crate::workbench::app::dialogs::delete_sheet::PendingSheetDelete;
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::CanvasGesturePort;
-use crate::workbench::state::WorkbenchSession;
+use crate::workbench::state::{DesignDockPage, WorkbenchSession};
 
 /// One sheet as the navigation surfaces present it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,7 +65,8 @@ pub fn sheet_entries(state: &impl AsRef<Model>) -> Vec<SheetEntry> {
 
 /// Show the open sheet's properties: with nothing selected the inspector is
 /// the sheet's, so the selection is cleared, the inspector is opened where it
-/// is closed, and it is scrolled to its Sheet section. Only an editable sheet
+/// is closed, on its Inspector page and taken back from a trace selected on
+/// the plot, and it is scrolled to its Sheet section. Only an editable sheet
 /// is shown so; anywhere else nothing changes.
 ///
 /// It writes the model's selection, the session's inspector, and
@@ -82,6 +83,8 @@ pub fn reveal_sheet_properties_on(
     model.schematic.session.editor.selection.clear();
     model.schematic.session.editor.net_highlight.clear();
     workbench.bring_inspector_forward();
+    workbench.design_dock_page = DesignDockPage::Inspector;
+    workbench.drawing_takes_inspector();
     *reveal_sheet_section = true;
 }
 

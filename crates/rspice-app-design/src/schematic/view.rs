@@ -447,6 +447,8 @@ pub fn render_schematic_view(
     });
     if response.clicked() || response.secondary_clicked() || response.drag_started() {
         canvas.design.interaction.schematic_keyboard_focus = None;
+        // The Inspector follows the window pressed last.
+        canvas.workbench.drawing_takes_inspector();
     }
     ui.advance_cursor_after_rect(available);
     let painter = ui.painter_at(available);

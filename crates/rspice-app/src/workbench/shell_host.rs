@@ -1056,8 +1056,8 @@ impl ConsoleHost for AppState {
         ui: &mut egui::Ui,
         run_plan: rspice_app_workbench::workbench::framework::command_registry::CommandAvailability,
     ) {
-        // A press on the page gives it the window's keys; one anywhere else
-        // in the window takes them back.
+        // A press on the page gives it the window's keys and the Inspector;
+        // one anywhere else in the window takes the keys back.
         let press = ui.input(|input| {
             input
                 .pointer
@@ -1065,7 +1065,22 @@ impl ConsoleHost for AppState {
                 .then(|| input.pointer.press_origin())
                 .flatten()
         });
-        self.workbench.note_plot_page_press(ui.max_rect(), press);
+        let selection = &self.model.schematic.session.editor.selection;
+        let had_inspector = self.workbench.plot_has_inspector(selection);
+        self.workbench
+            .note_plot_page_press(ui.max_rect(), press, selection);
+        // The field being typed in the Inspector is finished as the plot
+        // takes the Inspector, as leaving the field for the canvas finishes it.
+        if !had_inspector
+            && self
+                .workbench
+                .plot_has_inspector(&self.model.schematic.session.editor.selection)
+        {
+            rspice_app_design::workbench::app::actions::workspace::leave_inline_field(
+                &mut self.model,
+                &mut self.workbench,
+            );
+        }
         rspice_app_results::workbench::documents::result_document::show_plot_page(
             ui,
             &mut self.results_parts().with_run_plan(run_plan),
@@ -1418,19 +1433,18 @@ fn settle_left_dock_page(app: &mut RSpiceApp) {
 
 /// The any-workspace inspector section applies: a trace is selected on the
 /// dock's Plot page under the schematic, which shows, and the inspector reads
-/// it. Something selected on the drawing comes first: the drawing is the
-/// page being worked on, and a probe or a Plot press that selects its trace
-/// must not take the inspector away from the net it was pressed on.
+/// it. The Inspector edits what the reader pressed last, the drawing or the
+/// plot, as the property editors of Virtuoso and ADS follow the window
+/// clicked last: a press on the plot gives it the trace, and a press on the
+/// drawing, Sheet properties or a new selection on the drawing takes it back.
+/// A probe or the net inspector's Plot press selects a trace without taking
+/// the inspector from the drawing.
 fn plotted_trace_is_inspected(app: &RSpiceApp) -> bool {
     app.state.workbench.workspace == Workspace::Design
         && app
             .state
-            .model
-            .schematic
-            .session
-            .editor
-            .selection
-            .is_empty()
+            .workbench
+            .plot_has_inspector(&app.state.model.schematic.session.editor.selection)
         && app.state.workbench.offers_plot_page(
             app.state.platform.project_lifecycle.is_open(),
             app.state
