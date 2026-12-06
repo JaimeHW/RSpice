@@ -36,8 +36,8 @@ pub struct ProjectState {
     pub library_properties:
         Box<crate::workbench::project::library_dialogs::properties::LibraryPropertiesDialog>,
     /// The dialog a command over a library kept in a folder of its own has
-    /// open: Attach, Refresh, the changed-on-disk choice, Detach, Break lock,
-    /// a relink, or the cellviews a publication restore found moved on.
+    /// open: Attach, Refresh, the changed-on-disk choice, Detach, Break lock
+    /// or a relink.
     pub library_files:
         Box<crate::workbench::project::library_dialogs::library_files::LibraryFilesDialogs>,
     /// New Cell creation dialog

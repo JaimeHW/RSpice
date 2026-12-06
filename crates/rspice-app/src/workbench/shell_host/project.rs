@@ -1,7 +1,7 @@
 //! The project feature's compositions over the whole application: where
 //! the shell lends the feature its context and carries out what it
 //! returns, each in the order it has always run. The landing, the Library
-//! page with its publication dialogs, and the launcher are children.
+//! page with its dialogs, and the launcher are children.
 
 use egui::Ui;
 
@@ -13,7 +13,6 @@ pub(crate) mod dropped;
 pub(crate) mod landing;
 pub(crate) mod launcher;
 pub(crate) mod library;
-pub(crate) mod library_publication;
 
 /// The workspace with no project behind it, which it is whenever a project
 /// is closed, the launcher is dismissed with nothing open, a recovery review

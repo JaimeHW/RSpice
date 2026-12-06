@@ -417,8 +417,6 @@ static COMMAND_ORDER: &[CommandKey] = &[
     ProjectCommand::Library(LibraryCommand::WhereUsed).key(),
     ProjectCommand::Library(LibraryCommand::OpenReadOnly).key(),
     ProjectCommand::Library(LibraryCommand::Properties).key(),
-    ProjectCommand::Library(LibraryCommand::Publish).key(),
-    ProjectCommand::Library(LibraryCommand::Restore).key(),
     ProjectCommand::Library(LibraryCommand::AuditHistory).key(),
     ProjectCommand::Library(LibraryCommand::Attach).key(),
     ProjectCommand::Library(LibraryCommand::EmbedFromFolder).key(),

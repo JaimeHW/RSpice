@@ -77,7 +77,7 @@ pub struct LibraryRemoval {
 #[must_use = "the reserved revision must be published"]
 pub struct PreparedLibraryOperation {
     revision: PreparedProjectLibraryMutation,
-    start: Option<Box<LibraryOperationStart>>,
+    start: Box<LibraryOperationStart>,
 }
 
 impl std::fmt::Debug for PreparedLibraryOperation {
@@ -175,8 +175,7 @@ impl Model {
 
     /// Publish the single project revision reserved immediately before a
     /// successful library membership transaction, and record the
-    /// transaction as one step of Undo. The steps before it stay; a restore
-    /// from a publication, which replaces the whole project, leaves none.
+    /// transaction as one step of Undo. The steps before it stay.
     pub fn publish_project_library_mutation(&mut self, prepared: PreparedLibraryOperation) {
         let PreparedLibraryOperation { revision, start } = prepared;
         let observed_library_revision = self.library_manager.revision();
@@ -193,13 +192,8 @@ impl Model {
         self.workspace.content.project_metadata_dirty = true;
         self.design_execution_epoch = self.design_execution_epoch.wrapping_add(1);
         self.netlist_artifacts.current_generation_input_digest = None;
-        match start {
-            Some(start) => {
-                let published = self.workspace.content.project.revision();
-                self.carry_project_history_over_revision(previous, published);
-                self.record_library_operation(*start);
-            }
-            None => self.clear_project_design_history(),
-        }
+        let published = self.workspace.content.project.revision();
+        self.carry_project_history_over_revision(previous, published);
+        self.record_library_operation(*start);
     }
 }

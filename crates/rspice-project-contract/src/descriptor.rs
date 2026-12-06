@@ -4,7 +4,6 @@
 //! the exact validated package revision and content digests. Remote entitlement
 //! receipts remain a provider concern and are never inferred from local state.
 
-use crate::library_publication::ProjectLibraryPublicationReceipt;
 use rspice_design::library::ProjectLibraryMutation;
 use rspice_design_model::cell_view::{DEFAULT_PROJECT_LIBRARY, DEFAULT_TOP_CELL};
 pub use rspice_model_library::{
@@ -544,8 +543,6 @@ pub struct ProjectDescriptor {
     pub(super) technology_change_audit: Vec<ProjectTechnologyChangeReceipt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) library_mutation_audit: Vec<ProjectLibraryMutationReceipt>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(super) library_publications: Vec<ProjectLibraryPublicationReceipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) cloud_publication: Option<ProjectCloudPublicationBinding>,
     /// Ordered directories the include resolver searches after the including
@@ -584,8 +581,6 @@ impl<'de> Deserialize<'de> for ProjectDescriptor {
             #[serde(default)]
             library_mutation_audit: Vec<ProjectLibraryMutationReceipt>,
             #[serde(default)]
-            library_publications: Vec<ProjectLibraryPublicationReceipt>,
-            #[serde(default)]
             cloud_publication: Option<ProjectCloudPublicationBinding>,
             #[serde(default)]
             include_search_paths: Vec<PathBuf>,
@@ -612,7 +607,6 @@ impl<'de> Deserialize<'de> for ProjectDescriptor {
             technology_binding: descriptor.technology_binding,
             technology_change_audit: descriptor.technology_change_audit,
             library_mutation_audit: descriptor.library_mutation_audit,
-            library_publications: descriptor.library_publications,
             cloud_publication: descriptor.cloud_publication,
             include_search_paths: descriptor.include_search_paths,
             description: descriptor.description,
@@ -634,7 +628,6 @@ impl Default for ProjectDescriptor {
             technology_binding: None,
             technology_change_audit: Vec::new(),
             library_mutation_audit: Vec::new(),
-            library_publications: Vec::new(),
             cloud_publication: None,
             include_search_paths: Vec::new(),
             description: String::new(),
@@ -739,7 +732,6 @@ impl ProjectDescriptor {
         Self::validate_include_search_paths(&self.include_search_paths)?;
         self.validate_technology_change_audit()?;
         self.validate_library_mutation_audit()?;
-        self.validate_library_publications()?;
         if let Some(binding) = &self.cloud_publication {
             binding.validate()?;
         }
@@ -1581,7 +1573,6 @@ impl ProjectDescriptor {
         copy.path = Some(path);
         copy.technology_change_audit.clear();
         copy.library_mutation_audit.clear();
-        copy.library_publications.clear();
         copy
     }
 
@@ -1654,12 +1645,6 @@ pub enum ProjectDescriptorError {
     LibraryRevisionExhausted,
     #[error("project library mutation audit is corrupted: {0}")]
     LibraryAuditCorrupted(String),
-    #[error("project library publication audit is limited to {maximum} receipts")]
-    LibraryPublicationLimit { maximum: usize },
-    #[error("project library publication sequence is exhausted")]
-    LibraryPublicationSequenceExhausted,
-    #[error("project library publication audit is corrupted: {0}")]
-    LibraryPublicationCorrupted(String),
     #[error("project descriptor serialization failed: {0}")]
     Serialization(String),
     #[error(transparent)]

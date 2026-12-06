@@ -9,7 +9,7 @@ mod mutation;
 mod record;
 mod view;
 
-pub use mutation::{ProjectLibraryMutation, validate_library_audit_text};
+pub use mutation::ProjectLibraryMutation;
 
 pub use catalog::LibraryCatalog;
 pub use cell::Cell;

@@ -9,7 +9,6 @@ pub mod dependencies;
 pub(crate) mod derived;
 pub mod landing;
 pub mod library;
-pub mod library_publication;
 pub mod overview;
 mod technology;
 

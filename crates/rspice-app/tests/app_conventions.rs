@@ -1446,7 +1446,6 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("workbench/surfaces/project.rs", "dependencies"),
             ("workbench/surfaces/project.rs", "landing"),
             ("workbench/surfaces/project.rs", "library"),
-            ("workbench/surfaces/project.rs", "library_publication"),
             ("workbench/surfaces/project.rs", "overview"),
             ("workbench/surfaces/project/library.rs", "builtin_models"),
             ("workbench/tools/project_launcher.rs", "recent_rows"),

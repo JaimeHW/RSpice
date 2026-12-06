@@ -1,10 +1,8 @@
 //! Library mutation vocabulary and validation shared by catalog and project transactions.
 
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::project_sources::canonical_cell_view_owner_key;
-use rspice_vocabulary::product::ContentDigest;
 
 /// Exact semantic operation retained by the project library audit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,14 +83,6 @@ pub enum ProjectLibraryMutation {
         cell: String,
         view: String,
     },
-    RollbackPublication {
-        publication_id: Uuid,
-        publication_label: String,
-        snapshot_digest: ContentDigest,
-        actor_id: String,
-        authority_id: String,
-        reason: String,
-    },
     /// Several operations taken as one, in order: a multi-selection's
     /// deletion, which one review confirms and one step of Undo reverses.
     Batch {
@@ -118,12 +108,11 @@ impl ProjectLibraryMutation {
             Self::RenameView { .. } => "view rename",
             Self::DeleteCell { .. } => "cell deletion",
             Self::DeleteView { .. } => "view deletion",
-            Self::RollbackPublication { .. } => "restore from publication",
             Self::Batch { .. } => "library changes",
         }
     }
 
-    /// Validate the operation before it enters a project audit or publication.
+    /// Validate the operation before it enters a project audit.
     pub fn validate(&self) -> Result<(), String> {
         let fields: &[(&str, &str)] = match self {
             Self::Batch { operations } => {
@@ -133,9 +122,6 @@ impl ProjectLibraryMutation {
                 return operations.iter().try_for_each(|operation| match operation {
                     Self::Batch { .. } => {
                         Err("a batch of library changes holds another batch".to_owned())
-                    }
-                    Self::RollbackPublication { .. } => {
-                        Err("a batch of library changes holds a restore".to_owned())
                     }
                     _ => operation.validate(),
                 });
@@ -231,18 +217,6 @@ impl ProjectLibraryMutation {
                 ("from_view", from_view),
                 ("to_view", to_view),
             ],
-            Self::RollbackPublication {
-                publication_label,
-                actor_id,
-                authority_id,
-                reason,
-                ..
-            } => &[
-                ("publication_label", publication_label),
-                ("actor_id", actor_id),
-                ("authority_id", authority_id),
-                ("reason", reason),
-            ],
         };
         for (field, value) in fields {
             validate_library_audit_text(field, value)?;
@@ -315,17 +289,14 @@ impl ProjectLibraryMutation {
             {
                 Err("view copy source and target identities are equal".to_owned())
             }
-            Self::RollbackPublication { publication_id, .. } if publication_id.is_nil() => {
-                Err("library publication rollback identity must not be nil".to_owned())
-            }
             _ => Ok(()),
         }
     }
 }
 
-/// Validate the audit text of a library operation or publication: present,
-/// trimmed and on one line. Its length is the writer's.
-pub fn validate_library_audit_text(field: &str, value: &str) -> Result<(), String> {
+/// Validate the audit text of a library operation: present, trimmed and on
+/// one line. Its length is the writer's.
+fn validate_library_audit_text(field: &str, value: &str) -> Result<(), String> {
     if value.is_empty() {
         return Err(format!("{field} is required"));
     }

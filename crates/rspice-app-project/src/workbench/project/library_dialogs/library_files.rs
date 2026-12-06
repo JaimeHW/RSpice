@@ -2,8 +2,7 @@
 //! the commands a library's row offers over them in Library Manager and on
 //! Dependencies, Refresh…, the choice a cellview that changed on disk since editing began
 //! asks for, Detach library…, Break lock…, a relink to a folder that holds
-//! the library under another identity, and the cellviews a publication
-//! restore found moved on. Each acts through the model's library-file
+//! the library under another identity. Each acts through the model's library-file
 //! operations, and those that change the project are each one step of Undo.
 //!
 //! Nothing here reads the disk on a frame: a check runs when Refresh… opens,
@@ -89,8 +88,6 @@ pub enum LibraryFilesDialog {
         library: String,
         folder: PathBuf,
     },
-    /// The cellviews a publication restore found moved on in their folders.
-    MovedOn,
 }
 
 /// The library-file dialogs: the one open, its list's selection and the
@@ -100,9 +97,6 @@ pub struct LibraryFilesDialogs {
     pub open: Option<LibraryFilesDialog>,
     pub table: TableState,
     pub error: Option<String>,
-    /// The cellviews a publication restore found moved on, each with the
-    /// revision the publication holds and the one in its folder.
-    pub moved_on: Vec<RefreshRow>,
 }
 
 impl LibraryFilesDialogs {
@@ -113,7 +107,6 @@ impl LibraryFilesDialogs {
     fn show(&mut self, dialog: LibraryFilesDialog) {
         *self = Self {
             open: Some(dialog),
-            moved_on: std::mem::take(&mut self.moved_on),
             ..Self::default()
         };
     }
@@ -128,16 +121,6 @@ impl LibraryFilesDialogs {
         if !model.library_files_changed_since_editing().is_empty() {
             self.show(LibraryFilesDialog::ChangedOnDisk);
         }
-    }
-
-    /// Name the cellviews a publication restore found moved on, and offer
-    /// to restore the picked ones from the publication's copies.
-    pub fn open_moved_on(&mut self, moved_on: Vec<RefreshRow>) {
-        if moved_on.is_empty() {
-            return;
-        }
-        self.show(LibraryFilesDialog::MovedOn);
-        self.moved_on = moved_on;
     }
 }
 
@@ -756,7 +739,6 @@ impl ProjectFeature {
             LibraryFilesDialog::Relink { library, folder } => {
                 relink_dialog(cx, ctx, &library, &folder);
             }
-            LibraryFilesDialog::MovedOn => moved_on_dialog(cx, ctx),
         }
     }
 }
@@ -1193,106 +1175,6 @@ fn relink_dialog(cx: &mut Cx<'_, ProjectFeature>, ctx: &Context, library: &str, 
         DialogChoice::Ghost | DialogChoice::Cancelled => cx.state.library_files.close(),
         DialogChoice::Secondary | DialogChoice::None => {}
     }
-}
-
-fn moved_on_dialog(cx: &mut Cx<'_, ProjectFeature>, ctx: &Context) {
-    let rows = cx.state.library_files.moved_on.clone();
-    let picked_rows = picked(&cx.state.library_files.table, &rows);
-    let mut dialog = Dialog::new(
-        "Cellviews moved on since the publication",
-        "Restore picked",
-    )
-    .description(
-        "The project is rebuilt as published. These cellviews' folders hold newer revisions, which read Changed until you refresh them. The picked ones are restored from the publication's copies, each written under its own lock.",
-    )
-    .size(DialogSize::Transaction)
-    .flush_body()
-    .overlay_scrollbar()
-    .primary_on_enter(false)
-    .initial_focus(DialogInitialFocus::BodyControl)
-    .primary_enabled(!picked_rows.is_empty())
-    .ghost("Keep the folders' versions");
-    if let Some(error) = cx.state.library_files.error.as_deref() {
-        dialog = dialog.hint(error);
-    }
-    let table = &mut cx.state.library_files.table;
-    let choice = dialog.show(ctx, |ui| {
-        let width = last_column_width(ui, [("Changed", true)]);
-        cellview_table(
-            ui,
-            "workbench.project.library-files.moved-on",
-            &rows,
-            table,
-            ("Published", "In folder", "Status"),
-            width,
-            |_| Cell::problem("Changed", Problem::Warning),
-        );
-    });
-    match choice {
-        DialogChoice::Primary => {
-            let picked = picked_rows.into_iter().cloned().collect::<Vec<_>>();
-            restore_moved_on(cx, &picked);
-        }
-        DialogChoice::Ghost | DialogChoice::Cancelled => cx.state.library_files.close(),
-        DialogChoice::Secondary | DialogChoice::None => {}
-    }
-}
-
-/// Write the publication's copy of each picked cellview over its folder's
-/// newer one. A cellview that cannot be locked or written is named and left
-/// as it is.
-#[cfg(not(target_arch = "wasm32"))]
-fn restore_moved_on(cx: &mut Cx<'_, ProjectFeature>, picked: &[RefreshRow]) {
-    let mut restored = Vec::new();
-    let mut refused = Vec::new();
-    for row in picked {
-        match cx
-            .model
-            .restore_library_file_from_project(&row.library, &row.file)
-        {
-            Ok(()) => restored.push(format!("{}/{}", row.library, row.file)),
-            Err(refusal) => refused.push(refusal),
-        }
-    }
-    let left = cx
-        .state
-        .library_files
-        .moved_on
-        .iter()
-        .filter(|row| {
-            !restored
-                .iter()
-                .any(|done| *done == format!("{}/{}", row.library, row.file))
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-    if !restored.is_empty() {
-        cx.model.record(
-            crate::diagnostics::LogSeverity::Info,
-            crate::diagnostics::LogSource::Studio,
-            format!(
-                "Restored {} from the publication: {}.",
-                if restored.len() == 1 {
-                    "1 cellview".to_owned()
-                } else {
-                    format!("{} cellviews", restored.len())
-                },
-                restored.join(", ")
-            ),
-        );
-    }
-    if refused.is_empty() {
-        cx.state.library_files.close();
-    } else {
-        cx.state.library_files.moved_on = left;
-        cx.state.library_files.table = TableState::default();
-        cx.state.library_files.error = Some(format!("Left as they are: {}.", refused.join("; ")));
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-fn restore_moved_on(cx: &mut Cx<'_, ProjectFeature>, _: &[RefreshRow]) {
-    cx.state.library_files.error = Some("A browser cannot write a library folder.".to_owned());
 }
 
 /// A browser's folder upload: the files of one picked folder, each by its

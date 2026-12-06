@@ -48,9 +48,9 @@ pub use library_catalog::{
 pub use library_files::{
     CellViewStatus, FileRevision, FileSession, FileStamp, FolderPreview, LibraryFile,
     LibraryFileLock, LibraryFileSession, LibraryMode, LibraryPath, LibraryPathChoice,
-    LibraryReference, Missing, OnDisk, PUBLICATION_STORE_FOLDER, ReboundViews, ReferenceLoad,
-    ReferenceSession, ReferenceStatus, RefreshRow, RelinkOutcome, StatusMark, UnreadLibrary,
-    close_views_of_unread_libraries, publication_store,
+    LibraryReference, Missing, OnDisk, ReboundViews, ReferenceLoad, ReferenceSession,
+    ReferenceStatus, RefreshRow, RelinkOutcome, StatusMark, UnreadLibrary,
+    close_views_of_unread_libraries,
 };
 pub use plan_model_files::{PlanModelOrigin, PlanModelProblem};
 pub use plan_outcome::AnalysisLifecycleOutcome;

@@ -60,8 +60,7 @@ pub enum ProjectCommand {
 /// The Library page's operations, as commands: rename, copy, move, delete,
 /// where used, open read-only and properties act on the row the page's
 /// keyboard last worked in, or on the library, cell or view the command
-/// names; publish, restore and the audit history on the project's
-/// libraries.
+/// names; the audit history on the project's libraries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LibraryCommand {
     Rename,
@@ -73,8 +72,6 @@ pub enum LibraryCommand {
     WhereUsed,
     OpenReadOnly,
     Properties,
-    Publish,
-    Restore,
     AuditHistory,
     Attach,
     EmbedFromFolder,
@@ -88,7 +85,7 @@ pub enum LibraryCommand {
 }
 
 impl LibraryCommand {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 19] = [
         Self::Rename,
         Self::CopyCell,
         Self::CopyLibrary,
@@ -98,8 +95,6 @@ impl LibraryCommand {
         Self::WhereUsed,
         Self::OpenReadOnly,
         Self::Properties,
-        Self::Publish,
-        Self::Restore,
         Self::AuditHistory,
         Self::Attach,
         Self::EmbedFromFolder,
@@ -185,7 +180,7 @@ const NEW_CELL: &[ShortcutBinding] = &[primary(
 
 impl ProjectCommand {
     /// Every command of the feature.
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 37] = [
         Self::ProjectLauncher,
         Self::OpenProject,
         Self::NewProject,
@@ -213,8 +208,6 @@ impl ProjectCommand {
         Self::Library(LibraryCommand::WhereUsed),
         Self::Library(LibraryCommand::OpenReadOnly),
         Self::Library(LibraryCommand::Properties),
-        Self::Library(LibraryCommand::Publish),
-        Self::Library(LibraryCommand::Restore),
         Self::Library(LibraryCommand::AuditHistory),
         Self::Library(LibraryCommand::Attach),
         Self::Library(LibraryCommand::EmbedFromFolder),
@@ -262,10 +255,6 @@ impl ProjectCommand {
             Self::Library(LibraryCommand::Properties) => CommandKey::new("library-properties"),
             Self::Library(LibraryCommand::Delete) => CommandKey::new("library-delete"),
             Self::Library(LibraryCommand::WhereUsed) => CommandKey::new("library-where-used"),
-            Self::Library(LibraryCommand::Publish) => CommandKey::new("publish-project"),
-            Self::Library(LibraryCommand::Restore) => {
-                CommandKey::new("restore-project-from-publication")
-            }
             Self::Library(LibraryCommand::AuditHistory) => CommandKey::new("library-audit-history"),
             Self::Library(LibraryCommand::Attach) => CommandKey::new("library-attach"),
             Self::Library(LibraryCommand::EmbedFromFolder) => {
@@ -355,8 +344,6 @@ impl ProjectCommand {
                     LibraryCommand::Properties => "Library or cell properties\u{2026}",
                     LibraryCommand::Delete => "Delete library, cell or view\u{2026}",
                     LibraryCommand::WhereUsed => "Where used\u{2026}",
-                    LibraryCommand::Publish => "Publish project\u{2026}",
-                    LibraryCommand::Restore => "Restore project from publication\u{2026}",
                     LibraryCommand::AuditHistory => "Library audit history\u{2026}",
                     LibraryCommand::Attach => "Attach library\u{2026}",
                     LibraryCommand::EmbedFromFolder => "Embed library from folder\u{2026}",

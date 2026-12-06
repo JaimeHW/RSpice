@@ -1,15 +1,11 @@
 //! The project Library page through the whole application: its intents
 //! carried out as the page carries them out, routing to the workspace that
-//! edits a view, opening the transactions they name, and publishing the
-//! library through the whole state.
+//! edits a view, and opening the transactions they name.
 
 use egui::{Rect, vec2};
 
 use crate::workbench::RSpiceApp;
 use crate::workbench::features;
-use crate::workbench::shell_host::project::library_publication::commit_project_library_publication;
-use crate::workbench::shell_host::project::library_publication::prepare_project_library_publication;
-use crate::workbench::shell_host::project::library_publication::restore_project_from_publication;
 use rspice_app_project::workbench::project::workspace_state::ProjectPage;
 use rspice_app_project::workbench::surfaces::project::library::{
     AUDIT_REPORT_ID, LibraryIntent, apply_library_intent,
@@ -114,10 +110,10 @@ fn the_cells_menu_opens_its_symbol_in_symbol_and_form() {
     );
 }
 
-/// The page bar holds New library… and, under More, Publish project… and
-/// Restore project from publication…, which act on no row.
+/// The page bar holds New library… and, under More, Embed library from
+/// folder… and Audit history…, which act on no row.
 #[test]
-fn the_bar_holds_new_library_and_more_holds_publish_and_restore() {
+fn the_bar_holds_new_library_and_more_holds_embed_and_audit_history() {
     let mut app = RSpiceApp::test_instance();
     app.state.project.project_page = ProjectPage::Library;
     app.state.workbench.activate(Workspace::Project);
@@ -129,10 +125,7 @@ fn the_bar_holds_new_library_and_more_holds_publish_and_restore() {
         "New library\u{2026} is on the bar"
     );
     let menu = press_named(&mut replay, "More library actions");
-    for entry in [
-        "Publish project\u{2026}",
-        "Restore project from publication\u{2026}",
-    ] {
+    for entry in ["Embed library from folder\u{2026}", "Audit history\u{2026}"] {
         assert!(
             menu.iter().any(|control| control.label == entry),
             "{entry} is under More"
@@ -330,289 +323,6 @@ fn audit_history_intent_opens_the_project_library_receipt_view() {
         data.get_temp::<bool>(egui::Id::new(AUDIT_REPORT_ID))
             .unwrap_or(false)
     }));
-}
-
-#[test]
-fn publish_and_restore_intents_open_their_dialogs() {
-    let mut app = RSpiceApp::test_instance();
-    let ctx = egui::Context::default();
-
-    apply_and_answer(&ctx, &mut app, LibraryIntent::PublishProject);
-    assert!(super::library_publication::publication_dialog_open(&ctx));
-    assert!(!super::library_publication::restore_dialog_open(&ctx));
-
-    let candidate = prepare_project_library_publication(
-        &app.state,
-        "governance-intent-1.0.0",
-        "release-engineer@example.test",
-        "organization-release-authority",
-        "Exercise exact rollback reachability",
-    )
-    .expect("publication candidate prepares");
-    commit_project_library_publication(&mut app.state, candidate)
-        .expect("test-owned durable boundary commits");
-    apply_and_answer(&ctx, &mut app, LibraryIntent::RestoreFromPublication);
-
-    assert!(!super::library_publication::publication_dialog_open(&ctx));
-    assert!(super::library_publication::restore_dialog_open(&ctx));
-}
-
-#[test]
-fn publication_exports_exact_pre_receipt_project_and_commits_one_audited_revision() {
-    use sha2::Digest as _;
-
-    let mut app = RSpiceApp::test_instance();
-    let project_id = app.state.model.workspace.content.project.id();
-    let project_revision = app.state.model.workspace.content.project.revision();
-    let library_revision = app.state.model.library_manager.revision();
-
-    let candidate = prepare_project_library_publication(
-        &app.state,
-        "analog-core-1.0.0",
-        "release-engineer@example.test",
-        "organization-release-authority",
-        "Qualified library handoff",
-    )
-    .expect("publication prepares");
-    let bytes = candidate.artifact_bytes().to_vec();
-    let receipt = commit_project_library_publication(&mut app.state, candidate)
-        .expect("durably accepted publication commits");
-
-    assert_eq!(receipt.project_id(), project_id);
-    assert_eq!(receipt.source_project_revision(), project_revision);
-    assert_eq!(
-        receipt.receipt_project_revision().get(),
-        project_revision.get() + 1
-    );
-    assert_eq!(receipt.library_revision(), library_revision);
-    assert_eq!(receipt.snapshot_byte_len(), bytes.len() as u64);
-    assert_eq!(
-        receipt.snapshot_digest(),
-        rspice_app_state::product::ContentDigest::from_bytes(sha2::Sha256::digest(&bytes).into())
-    );
-    let text = std::str::from_utf8(&bytes).expect("publication is UTF-8");
-    let artifact = rspice_app_services::io::project_io::load_project_text(text, None)
-        .expect("artifact validates");
-    assert_eq!(artifact.file.workspace.project.id(), project_id);
-    assert_eq!(artifact.file.workspace.project.revision(), project_revision);
-    assert!(
-        artifact
-            .file
-            .workspace
-            .project
-            .library_publications()
-            .is_empty()
-    );
-    assert_eq!(
-        app.state
-            .model
-            .workspace
-            .content
-            .project
-            .library_publications(),
-        [receipt.clone()]
-    );
-    assert!(app.state.model.workspace.content.project_metadata_dirty);
-    let mut tampered_descriptor = serde_json::to_value(&app.state.model.workspace.content.project)
-        .expect("descriptor serializes");
-    tampered_descriptor["library_publications"][0]["reason"] =
-        serde_json::json!("silently changed reason");
-    let tampered_descriptor: rspice_app_state::state::ProjectDescriptor =
-        serde_json::from_value(tampered_descriptor).expect("wire shape remains valid");
-    assert!(
-        tampered_descriptor.validate().is_err(),
-        "publication receipt content is digest sealed"
-    );
-
-    let writable_library = app
-        .state
-        .model
-        .library_manager
-        .libraries_sorted()
-        .into_iter()
-        .find(|library| !library.read_only)
-        .expect("writable project library")
-        .name
-        .clone();
-    let prepared = app
-        .state
-        .model
-        .preflight_project_library_mutation(
-            rspice_app_state::state::ProjectLibraryMutation::CreateCell {
-                library: writable_library.clone(),
-                cell: "post_publication_change".to_owned(),
-            },
-        )
-        .expect("post-publication mutation preflights");
-    app.state
-        .model
-        .library_manager
-        .get_library_mut(&writable_library)
-        .expect("writable library")
-        .add_cell(rspice_app_state::state::Cell::new(
-            "post_publication_change",
-        ));
-    app.state.model.publish_project_library_mutation(prepared);
-    assert!(
-        app.state
-            .model
-            .library_manager
-            .get_library(&writable_library)
-            .and_then(|library| library.get_cell("post_publication_change"))
-            .is_some()
-    );
-
-    let mut tampered = bytes.clone();
-    let last = tampered.last_mut().expect("nonempty publication artifact");
-    *last ^= 0x01;
-    let revision_before_rejection = app.state.model.workspace.content.project.revision();
-    let tampered_result = restore_project_from_publication(
-        &mut app.state,
-        receipt.publication_id(),
-        &tampered,
-        "release-engineer@example.test",
-        "organization-release-authority",
-        "Tampered artifact must fail",
-    );
-    assert!(tampered_result.is_err());
-    assert_eq!(
-        app.state.model.workspace.content.project.revision(),
-        revision_before_rejection
-    );
-    assert!(
-        app.state
-            .model
-            .library_manager
-            .get_library(&writable_library)
-            .and_then(|library| library.get_cell("post_publication_change"))
-            .is_some(),
-        "rejected rollback must not partially replace the catalog"
-    );
-
-    restore_project_from_publication(
-        &mut app.state,
-        receipt.publication_id(),
-        &bytes,
-        "release-engineer@example.test",
-        "organization-release-authority",
-        "Restore the qualified handoff",
-    )
-    .expect("exact publication rollback succeeds");
-    assert!(
-        app.state
-            .model
-            .library_manager
-            .get_library(&writable_library)
-            .and_then(|library| library.get_cell("post_publication_change"))
-            .is_none()
-    );
-    assert_eq!(
-        app.state
-            .model
-            .workspace
-            .content
-            .project
-            .library_publications(),
-        [receipt.clone()],
-        "rollback retains immutable publication lineage"
-    );
-    assert!(matches!(
-        app.state
-            .model.workspace
-            .content.project
-            .library_mutation_audit()
-            .last()
-            .map(|entry| entry.mutation()),
-        Some(rspice_app_state::state::ProjectLibraryMutation::RollbackPublication {
-            publication_id,
-            actor_id,
-            authority_id,
-            reason,
-            ..
-        }) if *publication_id == receipt.publication_id()
-            && actor_id == "release-engineer@example.test"
-            && authority_id == "organization-release-authority"
-            && reason == "Restore the qualified handoff"
-    ));
-
-    let revision_after_first = app.state.model.workspace.content.project.revision();
-    let duplicate = prepare_project_library_publication(
-        &app.state,
-        "ANALOG-CORE-1.0.0",
-        "release-engineer@example.test",
-        "organization-release-authority",
-        "Duplicate labels are forbidden",
-    );
-    assert!(duplicate.is_err());
-    assert_eq!(
-        app.state.model.workspace.content.project.revision(),
-        revision_after_first,
-        "rejected publication must not partially advance project state"
-    );
-}
-
-#[test]
-fn publication_commit_rejects_intervening_catalog_change_atomically() {
-    let mut app = RSpiceApp::test_instance();
-    let candidate = prepare_project_library_publication(
-        &app.state,
-        "stale-candidate-1.0.0",
-        "release-engineer@example.test",
-        "organization-release-authority",
-        "Prepared before an intervening edit",
-    )
-    .expect("publication prepares");
-    let writable_library = app
-        .state
-        .model
-        .library_manager
-        .libraries_sorted()
-        .into_iter()
-        .find(|library| !library.read_only)
-        .expect("writable project library")
-        .name
-        .clone();
-    let prepared_mutation = app
-        .state
-        .model
-        .preflight_project_library_mutation(
-            rspice_app_state::state::ProjectLibraryMutation::CreateCell {
-                library: writable_library.clone(),
-                cell: "intervening_change".to_owned(),
-            },
-        )
-        .expect("intervening mutation preflights");
-    app.state
-        .model
-        .library_manager
-        .get_library_mut(&writable_library)
-        .expect("writable library")
-        .add_cell(rspice_app_state::state::Cell::new("intervening_change"));
-    app.state
-        .model
-        .publish_project_library_mutation(prepared_mutation);
-    let revision_after_mutation = app.state.model.workspace.content.project.revision();
-
-    let error = commit_project_library_publication(&mut app.state, candidate)
-        .expect_err("stale publication cannot commit");
-
-    assert_eq!(
-        error,
-        "The project changed while it was being published; publish it again."
-    );
-    assert!(
-        app.state
-            .model
-            .workspace
-            .content
-            .project
-            .library_publications()
-            .is_empty()
-    );
-    assert_eq!(
-        app.state.model.workspace.content.project.revision(),
-        revision_after_mutation
-    );
 }
 
 /// In the library browser a click on a view selects it, and a double click

@@ -110,14 +110,11 @@ struct Crossing {
 
 impl Model {
     /// What the library operation `operation` can change, as it stands now,
-    /// for the step its publication records. `None` for a restore from a
-    /// publication, which replaces the whole project rather than taking a
-    /// step in it.
+    /// for the step its publication records.
     pub(crate) fn start_library_operation(
         &self,
         operation: &ProjectLibraryMutation,
-    ) -> Option<Box<LibraryOperationStart>> {
-        reversal(operation)?;
+    ) -> Box<LibraryOperationStart> {
         let content = &self.workspace.content;
         let active = content.active_schematic_reference().key();
         let reach = OperatedCells::of(operation);
@@ -149,7 +146,7 @@ impl Model {
         }
         #[cfg(any(test, feature = "test-support"))]
         DRAWINGS_TAKEN.with(|taken| taken.set(taken.get() + drawings.len()));
-        Some(Box::new(LibraryOperationStart {
+        Box::new(LibraryOperationStart {
             operation: operation.clone(),
             libraries: self.library_manager.clone(),
             drawings,
@@ -160,7 +157,7 @@ impl Model {
             design_management: (*content.design_management).clone(),
             sources: content.project_sources.clone(),
             layouts: content.physical_layout_documents().clone(),
-        }))
+        })
     }
 
     /// Record the library operation `start` began, now published, as one
@@ -248,7 +245,7 @@ impl LibraryOperationRecord {
         let mutation = if forward {
             self.operation.clone()
         } else {
-            reversal(&self.operation).expect("a recorded operation has a reversal")
+            reversal(&self.operation)
         };
         Crossing::prepare(state, making, mutation)
             .map_err(|error| format!("The {} step cannot be {verb}: {error}", self.description))
@@ -775,20 +772,19 @@ fn sides(state: &Model, start: &LibraryOperationStart) -> (Side, Side) {
 /// names one, `None` standing for every cell of the library. The drawings an
 /// operation can change are theirs and the ones that place one of them; a
 /// library operation writes no other drawing.
-struct OperatedCells(Option<Vec<(String, Option<String>)>>);
+struct OperatedCells(Vec<(String, Option<String>)>);
 
 impl OperatedCells {
     fn of(operation: &ProjectLibraryMutation) -> Self {
         let mut cells = Vec::new();
-        Self(collect_operated_cells(operation, &mut cells).then_some(cells))
+        collect_operated_cells(operation, &mut cells);
+        Self(cells)
     }
 
     /// Whether the operation can change the drawing `key` names, which
     /// holds `document`. A key that spells no cell view is taken as reached.
     fn reaches(&self, key: &str, document: &SchematicDocument) -> bool {
-        let Some(cells) = &self.0 else {
-            return true;
-        };
+        let cells = &self.0;
         let names = |library: &str, cell: &str| {
             cells.iter().any(|(named_library, named_cell)| {
                 named_library.eq_ignore_ascii_case(library)
@@ -808,12 +804,11 @@ impl OperatedCells {
     }
 }
 
-/// Add the cells `operation` names to `cells`. `false` for an operation
-/// whose reach its names do not state: every drawing is taken for it.
+/// Add the cells `operation` names to `cells`.
 fn collect_operated_cells(
     operation: &ProjectLibraryMutation,
     cells: &mut Vec<(String, Option<String>)>,
-) -> bool {
+) {
     let mut cell = |library: &str, cell: Option<&str>| {
         cells.push((library.to_owned(), cell.map(str::to_owned)));
     };
@@ -890,14 +885,12 @@ fn collect_operated_cells(
         } => {
             cell(library, name.as_deref());
         }
-        ProjectLibraryMutation::RollbackPublication { .. } => return false,
         ProjectLibraryMutation::Batch { operations } => {
-            return operations
-                .iter()
-                .all(|operation| collect_operated_cells(operation, cells));
+            for operation in operations {
+                collect_operated_cells(operation, cells);
+            }
         }
     }
-    true
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -989,10 +982,9 @@ fn cells_match(left: Option<&Cell>, right: Option<&Cell>) -> bool {
 }
 
 /// The operation that takes `operation` back, as the audit records it.
-/// `None` for a restore from a publication, which is not a step.
-fn reversal(operation: &ProjectLibraryMutation) -> Option<ProjectLibraryMutation> {
+fn reversal(operation: &ProjectLibraryMutation) -> ProjectLibraryMutation {
     use ProjectLibraryMutation as Operation;
-    Some(match operation.clone() {
+    match operation.clone() {
         Operation::CreateLibrary { library } => Operation::DeleteLibrary { library },
         Operation::DeleteLibrary { library } => Operation::CreateLibrary { library },
         Operation::CopyLibrary { target_library, .. } => Operation::DeleteLibrary {
@@ -1074,16 +1066,11 @@ fn reversal(operation: &ProjectLibraryMutation) -> Option<ProjectLibraryMutation
             from_view: to_view,
             to_view: from_view,
         },
-        Operation::RollbackPublication { .. } => return None,
         // The operations taken back in the reverse of the order they ran.
         Operation::Batch { operations } => Operation::Batch {
-            operations: operations
-                .iter()
-                .rev()
-                .map(reversal)
-                .collect::<Option<_>>()?,
+            operations: operations.iter().rev().map(reversal).collect(),
         },
-    })
+    }
 }
 
 /// The step's name, as the Console states what Undo took back.
@@ -1153,9 +1140,6 @@ fn describe(operation: &ProjectLibraryMutation) -> String {
             from_view,
             to_view,
         } => format!("rename view {library}/{cell}/{from_view} to {library}/{cell}/{to_view}"),
-        Operation::RollbackPublication {
-            publication_label, ..
-        } => format!("restore project from publication {publication_label}"),
         Operation::Batch { operations } => describe_batch(operations),
     }
 }

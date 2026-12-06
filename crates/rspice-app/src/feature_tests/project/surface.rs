@@ -4,8 +4,6 @@
 
 use egui::{Modifiers, Ui, pos2};
 
-use crate::workbench::shell_host::project::library_publication::commit_project_library_publication;
-use crate::workbench::shell_host::project::library_publication::prepare_project_library_publication;
 use crate::workbench::{RSpiceApp, features};
 use rspice_app_project::workbench::project::ProjectFeature;
 use rspice_app_project::workbench::project::workspace_state::ProjectPage;
@@ -338,15 +336,6 @@ pub(super) fn populated_project_app() -> RSpiceApp {
         run.restore_provenance(SimulationRunProvenance::LegacyUnattributed)
             .expect("seal run");
     }
-    let candidate = prepare_project_library_publication(
-        &app.state,
-        "analog-core-1.2.0",
-        "james@example.test",
-        "org-release-authority",
-        "Qualified library handoff",
-    )
-    .expect("publication prepares");
-    commit_project_library_publication(&mut app.state, candidate).expect("publication commits");
     {
         use rspice_design::drc::{
             DrcLocation, DrcResult, DrcSeverity, DrcViolation, DrcViolationType,

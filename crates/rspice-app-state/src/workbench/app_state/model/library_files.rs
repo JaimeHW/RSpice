@@ -28,13 +28,11 @@ use rspice_vocabulary::product::ContentDigest;
 
 mod commands;
 mod folders;
-mod publication;
 mod recovery;
 mod saving;
 mod watch;
 
 pub use folders::close_views_of_unread_libraries;
-pub use publication::{PUBLICATION_STORE_FOLDER, publication_store};
 #[cfg(test)]
 mod tests;
 

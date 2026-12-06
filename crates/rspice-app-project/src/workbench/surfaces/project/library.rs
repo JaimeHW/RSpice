@@ -120,8 +120,6 @@ pub enum LibraryIntent {
     /// One review of a multi-selection's cells or views.
     DeleteSeveral(Vec<LibraryDeletionTarget>),
     ShowAuditHistory,
-    PublishProject,
-    RestoreFromPublication,
     /// A command over a library kept in a folder of its own, or over an
     /// embedded one on its way to or from a folder.
     Files(crate::workbench::project::library_dialogs::library_files::LibraryFileIntent),
@@ -644,7 +642,6 @@ fn ensure_valid_selection(manager: &mut crate::state::LibraryManager, active_vie
 fn library_bar(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) -> Option<LibraryIntent> {
     let find = columns::Find::of(cx.state);
     let report = bar_report(ui.ctx(), cx.model, &find);
-    let project_open = cx.platform.project_lifecycle.is_open();
     let mut intent = None;
     let asked = PageBar::new().report(report, None).show(ui, |ui| {
         let search = PageBarFilter::new("workbench.project.library", "Find cells in every library")
@@ -700,7 +697,7 @@ fn library_bar(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) -> Option<LibraryIn
             vec2(side, side),
         );
         crate::ui::widgets::menu_popup(&more).show(|ui| {
-            if let Some(asked) = more_items(ui, cx.model, project_open) {
+            if let Some(asked) = more_items(ui, cx.model) {
                 intent = Some(asked);
             }
         });
@@ -732,22 +729,10 @@ fn refresh_refusal(model: &Model) -> Option<String> {
 
 /// More: the page's commands taken less often, each disabled with its
 /// reason. Embed library from folder… brings a library in as Attach does;
-/// Publish project…, Restore project from publication… and Audit history…
-/// act on every library the project holds.
-fn more_items(ui: &mut Ui, model: &Model, project_open: bool) -> Option<LibraryIntent> {
-    let readiness = super::library_publication::PublicationReadiness::of(model, project_open);
+/// Audit history… acts on every library the project holds.
+fn more_items(ui: &mut Ui, model: &Model) -> Option<LibraryIntent> {
     let mut intent = file_item(ui, model, LibraryFileIntent::EmbedFromFolder);
     ui.separator();
-    if menu_item(ui, "Publish project\u{2026}", readiness.publish_blocker()) {
-        intent = Some(LibraryIntent::PublishProject);
-    }
-    if menu_item(
-        ui,
-        "Restore project from publication\u{2026}",
-        readiness.restore_blocker(),
-    ) {
-        intent = Some(LibraryIntent::RestoreFromPublication);
-    }
     if menu_item(ui, "Audit history\u{2026}", None) {
         intent = Some(LibraryIntent::ShowAuditHistory);
     }
@@ -1667,12 +1652,6 @@ pub fn apply_library_intent(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, inte
                 data.insert_temp(egui::Id::new(AUDIT_REPORT_ID), true);
             });
         }
-        LibraryIntent::PublishProject => {
-            super::library_publication::open_publication(ctx, cx.model);
-        }
-        LibraryIntent::RestoreFromPublication => {
-            super::library_publication::open_restore(ctx, cx.model);
-        }
         LibraryIntent::Files(intent) => {
             crate::workbench::project::library_dialogs::library_files::run_library_file_intent(
                 cx, intent,
@@ -1708,8 +1687,8 @@ fn project_top_refusal(model: &Model, library: &str, cell: &str) -> Option<Strin
 
 /// What a library command asks of the page, or why it cannot run now.
 /// Rename, delete, copy and where used act on the row the page's keyboard
-/// last worked in, so they need the Library page in front; publish, restore
-/// and the audit history act on the project's libraries from anywhere.
+/// last worked in, so they need the Library page in front; the audit history
+/// acts on the project's libraries from anywhere.
 pub fn command_intent(
     command: LibraryCommand,
     model: &Model,
@@ -1717,7 +1696,6 @@ pub fn command_intent(
     page_in_front: bool,
     project_open: bool,
 ) -> Result<LibraryIntent, &'static str> {
-    let readiness = super::library_publication::PublicationReadiness::of(model, project_open);
     let target = Target::of(model, state);
     let builtin = &state.builtin_models;
     let column = state.library_browser.active;
@@ -1729,12 +1707,6 @@ pub fn command_intent(
         }
     };
     match command {
-        LibraryCommand::Publish => readiness
-            .publish_blocker()
-            .map_or(Ok(LibraryIntent::PublishProject), Err),
-        LibraryCommand::Restore => readiness
-            .restore_blocker()
-            .map_or(Ok(LibraryIntent::RestoreFromPublication), Err),
         LibraryCommand::AuditHistory if project_open => Ok(LibraryIntent::ShowAuditHistory),
         LibraryCommand::AuditHistory => Err("no project is open"),
         // Attach, embed a folder and refresh act on the project's library
@@ -1959,8 +1931,7 @@ fn show_library_usage_report(ctx: &Context) {
     }
 }
 
-/// One record the Audit history lists: a change made to a library, or a
-/// publication of one.
+/// One record the Audit history lists: a change made to a library.
 struct AuditRecord {
     /// The project revision the record left behind, which orders them.
     revision: u64,
@@ -1977,7 +1948,7 @@ struct AuditRecord {
 }
 
 impl AuditRecord {
-    /// The project's library changes and publications, newest first.
+    /// The project's library changes, newest first.
     fn of(project: &crate::state::ProjectDescriptor) -> Vec<Self> {
         let changes = project.library_mutation_audit().iter().map(|receipt| Self {
             revision: receipt.target_project_revision().get(),
@@ -2005,26 +1976,7 @@ impl AuditRecord {
                 receipt.target_library_revision()
             ),
         });
-        let publications = project
-            .library_publications()
-            .iter()
-            .map(|publication| Self {
-                revision: publication.receipt_project_revision().get(),
-                sequence: publication.sequence(),
-                change: "Publication".to_owned(),
-                what: publication.label().to_owned(),
-                made_unix_ms: Some(publication.created_unix_ms()).filter(|made| *made != 0),
-                by: publication.actor_id().to_owned(),
-                approved_by: publication.authority_id().to_owned(),
-                reason: publication.reason().to_owned(),
-                project_revision: format!(
-                    "{} \u{2192} {}",
-                    publication.source_project_revision().get(),
-                    publication.receipt_project_revision().get()
-                ),
-                library_revision: publication.library_revision().to_string(),
-            });
-        let mut records = changes.chain(publications).collect::<Vec<_>>();
+        let mut records = changes.collect::<Vec<_>>();
         records.sort_by_key(|record| {
             std::cmp::Reverse((
                 record.revision,
@@ -2036,7 +1988,7 @@ impl AuditRecord {
     }
 }
 
-/// The project's library changes and publications in one table sized to the
+/// The project's library changes in one table sized to the
 /// dialog, newest first; where the project and its libraries stand now, and
 /// how many of each it records, said above it.
 fn show_library_audit_history(
@@ -2055,18 +2007,13 @@ fn show_library_audit_history(
     let project = &model.workspace.content.project;
     let records = AuditRecord::of(project);
     let description = format!(
-        "Project revision {} \u{b7} library revision {}. {} and {}.",
+        "Project revision {} \u{b7} library revision {}. {}.",
         project.revision().get(),
         model.library_manager.revision(),
         counted(
             project.library_mutation_audit().len(),
             "recorded library change",
             "recorded library changes"
-        ),
-        counted(
-            project.library_publications().len(),
-            "publication",
-            "publications"
         ),
     );
     let columns = [
@@ -2090,7 +2037,7 @@ fn show_library_audit_history(
                     ui,
                     crate::ui::panels::WorkbenchIcon::History,
                     "Nothing recorded",
-                    "No library in this project has been changed or published yet.",
+                    "No library in this project has been changed yet.",
                 );
                 return;
             }
@@ -2199,9 +2146,6 @@ fn library_mutation_summary(mutation: &crate::state::ProjectLibraryMutation) -> 
             from_view,
             to_view,
         } => format!("{library}/{cell}/{from_view} \u{2192} {library}/{cell}/{to_view}"),
-        crate::state::ProjectLibraryMutation::RollbackPublication {
-            publication_label, ..
-        } => format!("Project restored from {publication_label}"),
         crate::state::ProjectLibraryMutation::Batch { operations } => operations
             .iter()
             .map(library_mutation_summary)
