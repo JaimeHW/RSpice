@@ -359,3 +359,33 @@ fn qpnoise_catalog_includes_physical_shunts_and_observes_cancellation() {
     ));
     assert_eq!(abort.count(), 21);
 }
+
+/// A generated model's unlabelled noise calls on one branch share a label;
+/// each repeat takes the first ordinal no earlier source holds, ignoring case.
+#[test]
+fn repeated_noise_labels_take_the_first_free_ordinal() {
+    let waveform = |name: &str| NativeNoiseWaveform {
+        name: name.to_owned(),
+        nodes: [1, 0],
+        further_rows: Vec::new(),
+        frequency_exponent: None,
+        samples: Vec::new(),
+    };
+    let mut waveforms = [
+        "q1:WHITE_B1_C4",
+        "q1:white_b1_c4",
+        "q1:WHITE_B1_C4",
+        "q1:FLICKER_B2_E1",
+    ]
+    .map(waveform);
+    distinguish_repeated_labels(&mut waveforms);
+    assert_eq!(
+        waveforms.map(|waveform| waveform.name),
+        [
+            "q1:WHITE_B1_C4",
+            "q1:white_b1_c4#2",
+            "q1:WHITE_B1_C4#3",
+            "q1:FLICKER_B2_E1",
+        ]
+    );
+}

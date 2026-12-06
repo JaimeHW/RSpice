@@ -44,6 +44,22 @@ fn white(name: String, injections: Vec<(usize, Complex64)>, density: ScaledNonne
         },
     }
 }
+/// Give each waveform whose label an earlier one holds the first free
+/// ordinal, `#2` on the second: quasi-periodic noise names every source
+/// uniquely, ignoring case, and a generated model's unlabelled noise calls on
+/// one branch share their mechanism's name, under which `.NOISE` sums them.
+fn distinguish_repeated_labels(waveforms: &mut [NativeNoiseWaveform]) {
+    let mut taken = std::collections::BTreeSet::new();
+    for waveform in waveforms {
+        let label = waveform.name.clone();
+        let mut ordinal = 1_usize;
+        while !taken.insert(waveform.name.trim().to_ascii_lowercase()) {
+            ordinal += 1;
+            waveform.name = format!("{label}#{ordinal}");
+        }
+    }
+}
+
 fn add_scale(density: ScaledNonnegative, scale: i32) -> Result<ScaledNonnegative, SimulationError> {
     Ok(ScaledNonnegative {
         mantissa: density.mantissa,
@@ -497,7 +513,9 @@ impl Engine {
             return Err(error);
         }
         visited.map_err(numerical_error)?;
-        self.push_quasi_periodic_waveforms(sampler.finish(), 0, point, &grid, catalog, abort)
+        let mut waveforms = sampler.finish();
+        distinguish_repeated_labels(&mut waveforms);
+        self.push_quasi_periodic_waveforms(waveforms, 0, point, &grid, catalog, abort)
     }
 
     /// Push each sampled waveform as one source: a white intensity over the
