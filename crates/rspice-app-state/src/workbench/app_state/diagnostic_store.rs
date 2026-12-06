@@ -253,9 +253,9 @@ pub enum OverflowStep {
     ReviewAll,
 }
 
-/// A verb a producer offers on its finding in the detail region: the word
-/// printed on it, what it does as a screen reader says it, and where pressing
-/// it goes.
+/// A verb a producer offers on its finding, in the menu of the finding's row:
+/// the word printed on it, what it does as a screen reader says it, and where
+/// choosing it goes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FindingVerb {
     pub label: String,
@@ -353,10 +353,10 @@ pub struct DiagnosticRecord {
     /// is empty rather than restate the message under a different heading.
     pub(in crate::workbench) rule: String,
     pub route: Option<DiagnosticRoute>,
-    /// The verbs the detail region offers in place of Follow, where the
-    /// producer names its own. The first is what following the finding does,
-    /// by a click on its row or by Enter, so it is [`Self::route`] too; the
-    /// rest go elsewhere. Empty where Follow says it all.
+    /// The verbs the producer names for its finding, where it names its own.
+    /// The first is what following the finding does, by a click on its row or
+    /// by Enter, so it is [`Self::route`] too; the rest go elsewhere, and the
+    /// row's menu offers them. Empty where following says it all.
     pub verbs: Vec<FindingVerb>,
     /// What the reader may do about this finding's waiver: waive it, remove
     /// the waiver covering it, or — `None` — nothing, because it is not a
@@ -377,8 +377,8 @@ pub struct DiagnosticRecord {
     /// stated them: each source in a loop, each instance carrying a
     /// duplicated name. Empty where it involves only what it is about.
     pub related_places: Vec<RelatedPlace>,
-    /// Whether the detail region lists [`Self::related_places`], one line
-    /// each. A finding about many objects of one kind lists none of them:
+    /// Whether the row's menu offers [`Self::related_places`], one row each.
+    /// A finding about many objects of one kind lists none of them:
     /// its message counts them, its verbs reach them, and the canvas marks
     /// every one while the finding is current.
     pub(in crate::workbench) places_listed: bool,
@@ -515,8 +515,9 @@ impl DiagnosticRecord {
         self
     }
 
-    /// Offer `verbs` in the detail region in place of Follow. The first is
-    /// what following the finding does, so it becomes the record's route.
+    /// Name the finding's own `verbs`. The first is what following the
+    /// finding does, so it becomes the record's route; the rest are offered
+    /// in its row's menu.
     pub fn with_verbs(mut self, verbs: Vec<FindingVerb>) -> Self {
         self.route = verbs.first().map(|verb| verb.route.clone());
         self.verbs = verbs;
@@ -530,7 +531,7 @@ impl DiagnosticRecord {
     }
 
     /// State the other objects the finding involves for the canvas to mark,
-    /// without a line for each in the detail region.
+    /// without a menu row for each.
     pub(in crate::workbench) fn with_marked_places(mut self, places: Vec<RelatedPlace>) -> Self {
         self.related_places = places;
         self.places_listed = false;

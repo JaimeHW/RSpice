@@ -1023,7 +1023,7 @@ fn design_rule_records(
             // A kind of part that needs a model is one finding however many
             // parts it counts: its verbs reach them, and the canvas marks
             // every one without a line for each under the finding. A pin left
-            // open offers to mark it so beside Follow.
+            // open offers to mark it so in its row's menu.
             match (
                 violation.parts_needing_model(),
                 route,

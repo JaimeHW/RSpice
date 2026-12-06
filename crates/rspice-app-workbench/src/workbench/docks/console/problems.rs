@@ -15,13 +15,15 @@
 //! tool that confuses them is lying. A finding that knows where it is, is a
 //! target: clicking it goes there.
 //!
-//! The page is one dense table with a toolbar over it and one detail region
-//! under it. Columns are sized to their content, measured in the font they are
-//! printed in; they used to be fixed at 58 px and 62 px — eight characters —
-//! which was enough for the Console's `DRC` source tag and nowhere near enough
-//! for `Component M1`. One row is one line: the message is elided in the table
-//! and stated in full in the detail region, which is also what lets the body
-//! scroll by a row height that is actually a row's height.
+//! The page is one dense table with a toolbar over it, and the table takes
+//! the rest of the page. Columns are sized to their content, measured in the
+//! font they are printed in; they used to be fixed at 58 px and 62 px — eight
+//! characters — which was enough for the Console's `DRC` source tag and
+//! nowhere near enough for `Component M1`. One row is one line: the message is
+//! elided in the table and stated in full in the row's tooltip, which is also
+//! what lets the body scroll by a row height that is actually a row's height.
+//! What can be done with a finding is on its row too, in its right-click menu,
+//! as in every problem list this page is measured against.
 //!
 //! The current row is not the page's own: it is the one current finding, held
 //! by canonical identity in the store, and the canvas finding tour stands on
@@ -32,19 +34,20 @@
 //! group headers between them, as in a tree: Left goes from a finding to its
 //! header and closes an open one, Right opens a closed header and goes into an
 //! open one, and Enter or Space opens or closes the header stood on. Enter
-//! follows a finding and Escape lets it go; Tab leaves. Following a finding — by
-//! Enter or by a click — lets go of the keyboard, and a finding followed to
-//! the drawing gives it to the canvas, so the canvas's own keys act on what
-//! the finding named without a second click to reach it.
+//! follows a finding and Escape lets it go; Tab leaves. Command-C copies the
+//! finding stood on, and Shift+F10 or the Menu key opens its menu. Following a
+//! finding — by Enter or by a click — lets go of the keyboard, and a finding
+//! followed to the drawing gives it to the canvas, so the canvas's own keys
+//! act on what the finding named without a second click to reach it.
 
 pub mod arrange;
-pub mod detail;
 pub mod grid;
+mod row_actions;
 mod strip;
 
 use std::borrow::Cow;
 
-use egui::{Key, Modifiers, Ui, Vec2};
+use egui::{Key, Modifiers, Ui};
 
 use super::{
     CONSOLE_BODY_PADDING_X, CONSOLE_FONT_SIZE, CONSOLE_ROW_MIN_HEIGHT, muted, padded, toolbar,
@@ -152,10 +155,9 @@ impl Selection {
 /// stood on, the height it was given and where it was scrolled to.
 ///
 /// The body brings the current line into view when it moved under it — by a
-/// key, by a click or by the canvas tour — and when height the body lost, to
-/// the detail region a new selection opened or to a smaller dock, took the
-/// current line out of view. It leaves the reader's own scrolling alone
-/// otherwise.
+/// key, by a click or by the canvas tour — and when height the body lost to
+/// a smaller dock took the current line out of view. It leaves the reader's
+/// own scrolling alone otherwise.
 #[derive(Debug, Clone, Copy, Default)]
 struct BodyMemory {
     finding: Option<uuid::Uuid>,
@@ -237,7 +239,7 @@ pub fn problems(ui: &mut Ui, state: &mut impl ConsoleHost) -> bool {
             view.current_group = None;
         }
         let body = BodyMemory::load(ui.ctx());
-        keyboard(
+        let raise_menu = keyboard(
             ui,
             &listed,
             &arrangement,
@@ -247,40 +249,21 @@ pub fn problems(ui: &mut Ui, state: &mut impl ConsoleHost) -> bool {
             &mut selection,
             &mut intent,
         );
-        // What is left under the header, down to the dock's foot. The detail
-        // region takes its share of it only where a row of the table still
-        // shows above it; where it would not, it yields, and a selected row
-        // is still marked in the table.
-        let room = if shows_table {
+        // Everything under the header, down to the dock's foot, is the
+        // table's: its last row cut by the foot as a scrolled list's is.
+        let height = if shows_table {
             (ui.available_height() - note_height).max(0.0)
         } else {
             0.0
         };
-        let pitch = CONSOLE_ROW_MIN_HEIGHT + ui.spacing().item_spacing.y;
-        let wanted = selection
-            .listed
-            .and_then(|_| detail::height(ui, room - pitch));
-        // With no detail region the table runs to the dock's foot, its last
-        // row cut by it as a scrolled list's is. With one, the table keeps
-        // whole rows and the region takes what they leave, so a line of the
-        // finding that fits is shown rather than left under empty space.
-        let table_height = match wanted {
-            Some(wanted) => ((room - wanted) / pitch).floor().max(0.0) * pitch,
-            None => room,
-        };
-        let detail_height = wanted.map_or(0.0, |_| room - table_height);
-        // What the table's height was reserved against. A click inside the
-        // table can select a row the height was not reserved for, and drawing
-        // the region anyway would paint it over the rows it displaces: the
-        // frame that changes the selection asks for another one instead.
-        let reserved_for = selection.listed;
         table(
             ui,
             &Table {
                 listed: &listed,
                 arrangement: &arrangement,
                 columns: &columns,
-                height: table_height,
+                height,
+                raise_menu,
             },
             body,
             &mut view,
@@ -290,93 +273,6 @@ pub fn problems(ui: &mut Ui, state: &mut impl ConsoleHost) -> bool {
         );
         if shows_table && let Some(note) = note {
             padded(ui, |ui| muted(ui, &note));
-        }
-        if selection.listed != reserved_for {
-            ui.ctx().request_repaint();
-        } else if detail_height > 0.0
-            && let Some(row) = selection.listed.and_then(|index| listed.row(index))
-        {
-            let refusal = row
-                .route
-                .as_ref()
-                .and_then(|route| route_refusal(state, route));
-            let waiver_refusal = row.waiver_action.and_then(|action| {
-                state
-                    .model()
-                    .waiver_edit_refusal(&action.target().cell_view)
-            });
-            // A finding can stop being waivable while its reason is being
-            // typed — waived from elsewhere, or gone stale under a re-check —
-            // and the reason then has nothing left to be recorded against.
-            if view
-                .waiving
-                .as_ref()
-                .is_some_and(|draft| draft.finding == row.id)
-                && !matches!(row.waiver_action, Some(WaiverAction::Waive(_)))
-            {
-                view.waiving = None;
-            }
-            let waiving = view
-                .waiving
-                .as_mut()
-                .filter(|draft| draft.finding == row.id);
-            let actions = ui
-                .allocate_ui_with_layout(
-                    Vec2::new(ui.available_width(), detail_height),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        detail::detail(
-                            ui,
-                            &row,
-                            view.explain,
-                            detail::Listed {
-                                count: arrangement.listed,
-                                collapsed: arrangement.hides_collapsed_rows(),
-                            },
-                            refusal.as_deref(),
-                            waiving,
-                            waiver_refusal.as_deref(),
-                        )
-                    },
-                )
-                .inner;
-            if actions.explain {
-                view.explain = !view.explain;
-            }
-            if actions.follow && refusal.is_none() {
-                intent.route = row.route.clone();
-            }
-            if let Some(route) = actions.related.or(actions.verb) {
-                intent.route = Some(route);
-            }
-            if actions.quick_fix {
-                intent.fix = Some(row.id);
-            }
-            if actions.copy_row {
-                intent.clipboard = Some(copy_of(&row));
-            }
-            if actions.copy_listed {
-                intent.clipboard = Some(copy_of_listed(&listed, &arrangement));
-            }
-            match (actions.waiver, row.waiver_action) {
-                (Some(detail::WaiverStep::Begin), Some(WaiverAction::Waive(_))) => {
-                    view.waiving = Some(WaiverDraft::new(row.id));
-                }
-                (Some(detail::WaiverStep::Record), Some(WaiverAction::Waive(target))) => {
-                    if let Some(draft) = &view.waiving {
-                        intent.waiver = Some(WaiverEdit::Record {
-                            target: target.clone(),
-                            reason: draft.reason.clone(),
-                        });
-                    }
-                }
-                (Some(detail::WaiverStep::Cancel), _) => view.waiving = None,
-                (
-                    Some(detail::WaiverStep::Remove),
-                    Some(WaiverAction::Remove(target) | WaiverAction::Delete(target)),
-                ) => intent.waiver = Some(WaiverEdit::Remove(target.clone())),
-                _ => {}
-            }
         }
     }
 
@@ -440,6 +336,8 @@ struct Table<'a, 'listing> {
     arrangement: &'a Arrangement,
     columns: &'a Columns,
     height: f32,
+    /// Whether the keyboard asked for the current finding's menu this frame.
+    raise_menu: bool,
 }
 
 /// How a pressed line left the keyboard.
@@ -467,7 +365,7 @@ fn table(
     let pitch = CONSOLE_ROW_MIN_HEIGHT + ui.spacing().item_spacing.y;
     // Never taller than it was given: egui otherwise keeps a scrolled area
     // at least 64 points tall, and a body that overran its room pushed the
-    // detail region under it off the bottom of the dock.
+    // note under it off the bottom of the dock.
     let mut area = egui::ScrollArea::vertical()
         .id_salt("workbench.problems")
         .auto_shrink([false, true])
@@ -542,8 +440,13 @@ fn table(
         Some(Press::Stayed) | None => {}
     }
     // After the press, so the frame a click gave the table focus records it:
-    // an Escape on the very next frame is still the table's.
+    // an Escape on the very next frame is still the table's, and so is Copy.
     report_escape_owner(&response);
+    rspice_ui_kit::input::claim_command_keys(
+        ui.ctx(),
+        response.id,
+        rspice_ui_kit::input::CommandKeys::Only(&[Key::C]),
+    );
     BodyMemory {
         finding: selection.finding,
         group: view.current_group.as_deref().map(grid::group_id),
@@ -627,9 +530,10 @@ fn shrink_hid(line: usize, body: &BodyMemory, height: f32, pitch: f32) -> bool {
     showed && bottom - 0.5 > body.offset + height
 }
 
-/// One finding's row, with the click that selects it, the click that follows
-/// it and the menu that waives it. Returns the row's identity and rectangle,
-/// and how a press on it left the keyboard.
+/// One finding's row, with the click that follows it, the tooltip that states
+/// it in full, the menu of what can be done with it, and the popup its waiver
+/// asks for a reason in. Returns the row's identity and rectangle, and how a
+/// press on it left the keyboard.
 fn finding_row(
     ui: &mut Ui,
     table: &Table<'_, '_>,
@@ -642,10 +546,11 @@ fn finding_row(
     let row = table.listed.row(index)?;
     // Asked before the row is drawn: a finding whose object the drawing no
     // longer carries must not look like a jump.
-    let route = row
+    let refusal = row
         .route
-        .clone()
-        .filter(|route| route_refusal(state, route).is_none());
+        .as_ref()
+        .and_then(|route| route_refusal(state, route));
+    let route = row.route.clone().filter(|_| refusal.is_none());
     let id = grid::row_id(row.id);
     let response = grid::row(
         ui,
@@ -664,6 +569,7 @@ fn finding_row(
         },
         id,
     );
+    let rect = response.rect;
     let mut press = None;
     if response.clicked() {
         selection.finding = Some(row.id);
@@ -675,42 +581,100 @@ fn finding_row(
         });
         intent.route = route;
     }
-    if let Some(action) = row.waiver_action {
-        // Disabled, saying why, where the document that stores the waiver
-        // cannot be edited here: the edit would refuse for that reason.
-        let refusal = state
+    if table.raise_menu && selection.finding == Some(row.id) {
+        // A menu the keyboard raised has no pointer to open at: it opens under
+        // the row's first column of text.
+        crate::ui::widgets::raise_context_menu(
+            &response,
+            egui::pos2(rect.left() + CONSOLE_BODY_PADDING_X, rect.bottom()),
+        );
+    }
+    // Greyed, saying why, where the document that stores the waiver cannot be
+    // edited here: the edit would refuse for that reason.
+    let waiver_refusal = row.waiver_action.and_then(|action| {
+        state
             .model()
-            .waiver_edit_refusal(&action.target().cell_view);
-        crate::ui::widgets::context_menu_popup(&response).show(|ui| {
-            let verb = ui.add_enabled(
-                refusal.is_none(),
-                egui::Button::new(detail::waiver_verb(action)),
-            );
-            let verb = match &refusal {
-                Some(refusal) => verb.on_disabled_hover_text(refusal),
-                None => verb,
-            };
-            if verb.clicked() {
-                match action {
-                    // The reason is asked for in the detail region, which
-                    // the row has to be current to open.
-                    WaiverAction::Waive(_) => {
-                        selection.finding = Some(row.id);
-                        selection.listed = Some(index);
-                        view.current_group = None;
-                        view.waiving = Some(WaiverDraft::new(row.id));
-                    }
-                    WaiverAction::Remove(target) | WaiverAction::Delete(target) => {
-                        intent.waiver = Some(WaiverEdit::Remove(target.clone()));
-                    }
-                }
+            .waiver_edit_refusal(&action.target().cell_view)
+    });
+    let listed = row_actions::Listed {
+        count: table.arrangement.listed,
+        collapsed: table.arrangement.hides_collapsed_rows(),
+    };
+    let mut choice = None;
+    // A press on a greyed row says why rather than closing the menu, so the
+    // menu closes on a choice or a press outside it.
+    crate::ui::widgets::context_menu_popup(&response)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            choice = row_actions::menu(ui, &row, listed, waiver_refusal.as_deref());
+            if choice.is_some() {
                 ui.close();
             }
         });
+    match (choice, row.waiver_action) {
+        (Some(row_actions::RowChoice::Go(route)), _) => intent.route = Some(route),
+        (Some(row_actions::RowChoice::Fix), _) => intent.fix = Some(row.id),
+        (Some(row_actions::RowChoice::Copy), _) => intent.clipboard = Some(copy_of(&row)),
+        (Some(row_actions::RowChoice::CopyListed), _) => {
+            intent.clipboard = Some(copy_of_listed(table.listed, table.arrangement));
+        }
+        // The reason is asked for under the row, which has to be current for
+        // the reason to be kept.
+        (Some(row_actions::RowChoice::Waive), Some(WaiverAction::Waive(_))) => {
+            selection.finding = Some(row.id);
+            selection.listed = Some(index);
+            view.current_group = None;
+            view.waiving = Some(WaiverDraft::new(row.id));
+        }
+        (
+            Some(row_actions::RowChoice::RemoveWaiver),
+            Some(WaiverAction::Remove(target) | WaiverAction::Delete(target)),
+        ) => intent.waiver = Some(WaiverEdit::Remove(target.clone())),
+        _ => {}
     }
-    let rect = response.rect;
-    response.on_hover_text(hover(&row));
+    if view
+        .waiving
+        .as_ref()
+        .is_some_and(|draft| draft.finding == row.id)
+    {
+        waiver_reason(ui, &row, rect, view, intent);
+    }
+    // Spelled out only while it is shown, rather than for every row drawn.
+    response.on_hover_ui(|ui| {
+        ui.label(row_actions::tooltip(&row, refusal.as_deref()));
+    });
     Some((id, rect, press))
+}
+
+/// The popup under `row`'s rectangle `rect` that asks for the reason to waive
+/// it, while a waiver is being written for it.
+fn waiver_reason(
+    ui: &Ui,
+    row: &DiagnosticRow<'_>,
+    rect: egui::Rect,
+    view: &mut ProblemsView,
+    intent: &mut PageIntent,
+) {
+    // A finding can stop being waivable while its reason is being typed —
+    // waived from elsewhere, or gone stale under a re-check — and the reason
+    // then has nothing left to be recorded against.
+    let Some(WaiverAction::Waive(target)) = row.waiver_action else {
+        view.waiving = None;
+        return;
+    };
+    let Some(draft) = view.waiving.as_mut() else {
+        return;
+    };
+    match row_actions::waiver_popup(ui, rect, draft) {
+        Some(row_actions::WaiverStep::Record) => {
+            intent.waiver = Some(WaiverEdit::Record {
+                target: target.clone(),
+                reason: draft.reason.clone(),
+            });
+        }
+        Some(row_actions::WaiverStep::Cancel) => view.waiving = None,
+        None => {}
+    }
 }
 
 /// Where the body has to scroll to for printed line `line` to be wholly in
@@ -742,10 +706,15 @@ struct Keys {
     page_up: bool,
     enter: bool,
     escape: bool,
+    /// Command-C, or the platform's copy, which arrives as its own event.
+    copy: bool,
+    /// Shift+F10 or the Menu key.
+    menu: bool,
 }
 
 /// Move over the findings and group headers, open or close the header stood
-/// on, follow a finding, or let go.
+/// on, follow a finding, copy it, or let go. Returns whether the keyboard
+/// asked for the menu of the finding stood on.
 ///
 /// The keys are taken only while the table holds focus, so the page never
 /// swallows a key from the surface a reader is actually in. They are consumed
@@ -760,7 +729,7 @@ fn keyboard(
     view: &mut ProblemsView,
     selection: &mut Selection,
     intent: &mut PageIntent,
-) {
+) -> bool {
     let id = grid::body_id();
     let (focused, let_go) = ui.memory(|memory| {
         (
@@ -778,9 +747,19 @@ fn keyboard(
             selection.clear();
             view.current_group = None;
         }
-        return;
+        return false;
     }
+    let menu_key = rspice_ui_kit::input::menu_key_pressed(ui.ctx());
     let keys = ui.input_mut(|input| {
+        let copied = input
+            .events
+            .iter()
+            .any(|event| matches!(event, egui::Event::Copy));
+        input
+            .events
+            .retain(|event| !matches!(event, egui::Event::Copy));
+        let copy = input.consume_key(Modifiers::COMMAND, Key::C) || copied;
+        let menu = input.consume_key(Modifiers::SHIFT, Key::F10) || menu_key;
         let mut take = |key| input.consume_key(Modifiers::NONE, key);
         Keys {
             down: take(Key::ArrowDown),
@@ -793,6 +772,8 @@ fn keyboard(
             page_up: take(Key::PageUp),
             enter: take(Key::Enter),
             escape: take(Key::Escape),
+            copy,
+            menu,
         }
     });
     if keys.down || keys.up || keys.left || keys.right {
@@ -807,9 +788,21 @@ fn keyboard(
         ui.memory_mut(|memory| memory.surrender_focus(id));
         selection.clear();
         view.current_group = None;
-        return;
+        return false;
     }
     let group = cursor_group(arrangement, selection, view);
+    // Copy and the menu act on the finding stood on; a group header has
+    // neither.
+    let stood_on = selection
+        .listed
+        .filter(|_| group.is_none())
+        .and_then(|index| listed.row(index));
+    if keys.copy
+        && let Some(row) = &stood_on
+    {
+        intent.clipboard = Some(copy_of(row));
+    }
+    let raise_menu = keys.menu && stood_on.is_some();
     // Space opens and closes the header stood on. On a finding it is not the
     // table's key, and is left alone.
     let space =
@@ -817,7 +810,7 @@ fn keyboard(
     let step = isize::from(keys.down) - isize::from(keys.up);
     let moves = keys.home || keys.end || keys.page_down || keys.page_up || step != 0;
     if !(moves || keys.left || keys.right || keys.enter || space) {
-        return;
+        return raise_menu;
     }
     let at = cursor_line(arrangement, selection, group);
     let header = group.and_then(|group| arrangement.group(group));
@@ -869,7 +862,7 @@ fn keyboard(
         stand_on(next, listed, arrangement, view, selection);
     }
     if !(keys.enter || space) {
-        return;
+        return raise_menu;
     }
     // Enter and Space act where the keyboard stands once it has moved.
     let group = if next.is_some() {
@@ -889,6 +882,7 @@ fn keyboard(
         // keyboard; a canvas the route lands on takes it.
         ui.memory_mut(|memory| memory.surrender_focus(id));
     }
+    raise_menu
 }
 
 /// Whether following `route` lands on a drawing canvas.
@@ -938,7 +932,7 @@ fn route_refusal(state: &impl ConsoleHost, route: &DiagnosticRoute) -> Option<St
 /// a rule check is re-run, a failed run is run again, a dispatch is checked
 /// again at the next run, a netlist is validated as it is edited — so the
 /// note names no remedy. What moved under a finding, which is what says which
-/// of those it needs, is stated in the detail region of the finding itself.
+/// of those it needs, is stated in the finding's own tooltip.
 fn note(listed: &DiagnosticListing<'_>) -> Option<String> {
     if let Some(reason) = listed.unavailable() {
         return Some(format!(
@@ -947,15 +941,15 @@ fn note(listed: &DiagnosticListing<'_>) -> Option<String> {
     }
     listed.has_stale().then(|| {
         "Faint findings were reported against inputs that have since changed. \
-         Select one to see what moved."
+         Hover over one to see what moved."
             .to_owned()
     })
 }
 
 /// The height `note` takes, wrapped at the width of the page's text column. A
 /// reason is the producer's own words and can run to more than one line, and
-/// a note reserved one line would push the detail region off the bottom of
-/// the dock.
+/// a note reserved one line would be pushed off the bottom of the dock by the
+/// rows over it.
 fn note_height(ui: &Ui, note: &str) -> f32 {
     ui.painter()
         .layout(
@@ -1021,21 +1015,6 @@ fn row_mark(row: &DiagnosticRow<'_>) -> RowMark {
     }
 }
 
-/// The whole finding, for a reader who stopped on the row: what it is, what
-/// to do about it, and the rule it is an instance of. The rule is last and
-/// said as a rule, because it is what a reader names when they go looking for
-/// why it fired or to waive it.
-fn hover(row: &DiagnosticRow<'_>) -> String {
-    let mut text = row.message.to_owned();
-    if !row.details.is_empty() {
-        text.push_str("\n\n");
-        text.push_str(row.details);
-    }
-    text.push_str("\n\nRule ");
-    text.push_str(row.code);
-    text
-}
-
 /// One row as text, tab-separated in the column order the grid prints — the
 /// shape that pastes into a sheet or a report as a row rather than as a
 /// sentence somebody has to take apart again.
@@ -1045,7 +1024,7 @@ fn hover(row: &DiagnosticRow<'_>) -> String {
 /// the review cannot audit.
 pub fn copy_of(row: &DiagnosticRow<'_>) -> String {
     let severity = severity_cell(row);
-    let waiver = row.suppression.map(detail::waiver_text).unwrap_or_default();
+    let waiver = row.suppression.map(waiver_text).unwrap_or_default();
     [
         severity.as_str(),
         row.code,
@@ -1057,6 +1036,18 @@ pub fn copy_of(row: &DiagnosticRow<'_>) -> String {
     ]
     .map(tsv_field)
     .join("\t")
+}
+
+/// The waiver covering a finding: why it was accepted, by whom and when. The
+/// time is UTC, so a library mailed across a border states one time for one
+/// decision.
+pub fn waiver_text(waiver: &rspice_vocabulary::diagnostics::DiagnosticSuppression) -> String {
+    format!(
+        "{} \u{00b7} {} \u{00b7} {}",
+        waiver.reason,
+        waiver.author,
+        crate::time_compat::utc_stamp(waiver.waived_at_ms)
+    )
 }
 
 /// What a producer is called in the table: its dotted identity stays the

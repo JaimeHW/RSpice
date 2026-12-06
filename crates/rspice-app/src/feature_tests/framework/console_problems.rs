@@ -29,7 +29,7 @@ use rspice_app_workbench::workbench::state::problems_view::{
 };
 use rspice_design::drc::{DrcLocation, DrcResult, DrcViolation, DrcViolationType};
 
-mod detail_region;
+mod row_actions;
 mod waivers;
 
 const WIDTH: f32 = 900.0;
@@ -203,6 +203,8 @@ struct Render {
     /// Outlined rectangles, with their stroke: the focus ring among them.
     outlines: Vec<(egui::Rect, egui::Stroke)>,
     nodes: Vec<Announced>,
+    /// What the frame put on the clipboard.
+    copied: Option<String>,
 }
 
 impl Render {
@@ -218,10 +220,23 @@ impl Render {
     }
 
     fn exact(&self, text: &str) -> Option<egui::Pos2> {
+        self.exact_cell(text).map(|rect| rect.min)
+    }
+
+    fn exact_cell(&self, text: &str) -> Option<egui::Rect> {
         self.texts
             .iter()
             .find(|(painted, _)| painted == text)
-            .map(|(_, rect)| rect.min)
+            .map(|(_, rect)| *rect)
+    }
+
+    /// The row tooltip on screen: the one painted text that runs to more
+    /// than one paragraph.
+    fn tooltip(&self) -> Option<&str> {
+        self.texts
+            .iter()
+            .map(|(text, _)| text.as_str())
+            .find(|text| text.contains("\n\n"))
     }
 
     fn has(&self, needle: &str) -> bool {
@@ -310,6 +325,49 @@ impl Harness {
         let _ = self.frame(state, sized(egui::RawInput::default()));
     }
 
+    /// Right-click the row printing `message`, and return the frame that
+    /// draws its menu: a menu is laid out unseen on the frame it opens, and
+    /// drawn after.
+    fn open_menu(&self, state: &mut AppState, message: &str) -> Render {
+        let render = self.frame(state, sized(egui::RawInput::default()));
+        let _ = self.frame(state, right_click_on(&render, message));
+        self.settle(state);
+        self.frame(state, sized(egui::RawInput::default()))
+    }
+
+    /// Rest the pointer on the row printing `message` for longer than a
+    /// tooltip waits, and return the frame that shows the row's tooltip.
+    fn hover(&self, state: &mut AppState, message: &str) -> Render {
+        let render = self.frame(state, sized(egui::RawInput::default()));
+        let at = render
+            .cell(message)
+            .unwrap_or_else(|| panic!("{message:?} is printed"))
+            .center();
+        let now = self.ctx.input(|input| input.time);
+        let _ = self.frame(
+            state,
+            sized(egui::RawInput {
+                events: vec![egui::Event::PointerMoved(at)],
+                time: Some(now + 0.1),
+                ..Default::default()
+            }),
+        );
+        let _ = self.frame(
+            state,
+            sized(egui::RawInput {
+                time: Some(now + 2.0),
+                ..Default::default()
+            }),
+        );
+        self.frame(
+            state,
+            sized(egui::RawInput {
+                time: Some(now + 2.1),
+                ..Default::default()
+            }),
+        )
+    }
+
     /// Give the table keyboard focus, as Tab does.
     fn focus_table(&self) {
         self.ctx
@@ -380,6 +438,14 @@ fn collect(output: egui::FullOutput) -> Render {
         segments: Vec::new(),
         outlines: Vec::new(),
         nodes: Vec::new(),
+        copied: output
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            }),
     };
     for clipped in &output.shapes {
         walk(&clipped.shape, &mut render);
@@ -467,6 +533,36 @@ fn click_on(render: &Render, message: &str) -> egui::RawInput {
         .cell(message)
         .unwrap_or_else(|| panic!("{message:?} is printed"));
     clicked(cell.center())
+}
+
+/// A click on the middle of the text painted exactly `text`: a menu row or a
+/// button, told apart from a longer text that holds it.
+fn click_exact(render: &Render, text: &str) -> egui::RawInput {
+    let cell = render
+        .exact_cell(text)
+        .unwrap_or_else(|| panic!("{text:?} is painted: {:?}", render.texts));
+    clicked(cell.center())
+}
+
+/// A right-click on the middle of the printed cell that says `message`.
+fn right_click_on(render: &Render, message: &str) -> egui::RawInput {
+    let cell = render
+        .cell(message)
+        .unwrap_or_else(|| panic!("{message:?} is printed: {:?}", render.texts));
+    let pressed = |pressed| egui::Event::PointerButton {
+        pos: cell.center(),
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    sized(egui::RawInput {
+        events: vec![
+            egui::Event::PointerMoved(cell.center()),
+            pressed(true),
+            pressed(false),
+        ],
+        ..Default::default()
+    })
 }
 
 /// The ordered column says which way it is read, in words a reader can hear
@@ -890,8 +986,8 @@ fn the_canvas_tour_and_the_grid_stand_on_one_finding() {
         .expect("the finding the tour stands on is a published record");
 
     let render = render(&mut state, sized(egui::RawInput::default()));
-    // The rows, told apart from the detail region's own lines by the role only
-    // a row carries.
+    // The rows, told apart from any other text that names the findings by the
+    // role only a row carries.
     let rows: Vec<&Announced> = render
         .nodes
         .iter()
@@ -1632,38 +1728,51 @@ fn a_half_shown_row_made_current_is_scrolled_whole() {
     assert!(harness.shows_whole(&render, &cut), "{cut} shows whole");
 }
 
-/// Clicking a row low in a full body opens the detail region under it, which
-/// takes height from the body. The clicked row stays in view, and the table
-/// keeps the keyboard it gave it.
+/// Clicking a row leaves the table the whole page: nothing opens under it to
+/// take height from the rows, at the dock's full height or a short one. The
+/// clicked row stays in view, and the table keeps the keyboard it gave it.
 #[test]
-fn a_clicked_row_stays_in_view_when_the_detail_region_opens() {
-    let mut state = state_with_findings(60);
-    let harness = Harness::new();
-    harness.settle(&mut state);
-    let render = harness.frame(&mut state, sized(egui::RawInput::default()));
-    let table = harness.table();
-    let lowest = render
-        .texts
-        .iter()
-        .filter(|(text, cell)| {
-            text.starts_with("finding ") && row_of(*cell).bottom() <= table.bottom() + 0.5
-        })
-        .max_by(|left, right| left.1.min.y.total_cmp(&right.1.min.y))
-        .map(|(text, _)| text.clone())
-        .expect("rows are shown");
+fn a_clicked_row_leaves_the_table_the_whole_page() {
+    for height in [HEIGHT, 160.0] {
+        let mut state = state_with_findings(60);
+        let harness = Harness::new();
+        let at = |input| sized_to(input, height);
+        let _ = harness.frame(&mut state, at(egui::RawInput::default()));
+        let render = harness.frame(&mut state, at(egui::RawInput::default()));
+        let table = harness.table();
+        assert!(
+            (table.bottom() - height).abs() <= CONSOLE_ROW_MIN_HEIGHT,
+            "precondition: the rows run to the foot of a {height} pt page: {table:?}",
+        );
+        let lowest = render
+            .texts
+            .iter()
+            .filter(|(text, cell)| {
+                text.starts_with("finding ") && row_of(*cell).bottom() <= table.bottom() + 0.5
+            })
+            .max_by(|left, right| left.1.min.y.total_cmp(&right.1.min.y))
+            .map(|(text, _)| text.clone())
+            .expect("rows are shown");
 
-    let _ = harness.frame(&mut state, click_on(&render, &lowest));
-    harness.settle(&mut state);
-    let render = harness.frame(&mut state, sized(egui::RawInput::default()));
-    assert!(
-        harness.table().height() < table.height(),
-        "precondition: the detail region took height from the body",
-    );
-    assert!(
-        harness.shows_whole(&render, &lowest),
-        "{lowest} stays in view"
-    );
-    assert_eq!(harness.focused(), Some(grid::body_id()));
+        let cell = render.cell(&lowest).expect("the row is printed");
+        let _ = harness.frame(&mut state, at(clicked(cell.center())));
+        let _ = harness.frame(&mut state, at(egui::RawInput::default()));
+        let render = harness.frame(&mut state, at(egui::RawInput::default()));
+        assert!(
+            state.model.diagnostics.current_finding().is_some(),
+            "precondition: the click made the row current",
+        );
+        assert_eq!(
+            harness.table(),
+            table,
+            "a {height} pt page keeps every point of its table after a click",
+        );
+        assert!(
+            harness.shows_whole(&render, &lowest),
+            "{lowest} stays in view"
+        );
+        assert_eq!(harness.focused(), Some(grid::body_id()));
+    }
 }
 
 /// The lowest message the body shows whole.
@@ -1687,7 +1796,7 @@ fn lowest_whole_row(harness: &Harness, render: &Render) -> String {
 fn a_shrinking_body_brings_back_the_current_row_it_hid() {
     let mut state = state_with_findings(60);
     let order = reported(&state);
-    // The detail region is open throughout, so the only height the body
+    // A finding is current throughout, so the only height the body
     // loses is the dock's own.
     state.model.diagnostics.set_current_finding(Some(order[0]));
     let harness = Harness::new();
@@ -1826,7 +1935,6 @@ fn closing_or_replacing_the_project_forgets_the_reading_position() {
         view.order_by(ProblemColumn::Code);
         view.grouping = ProblemGrouping::Code;
         view.collapse("DRC-FLOATING-NODE", true);
-        view.explain = true;
     }
 
     let mut state = AppState::default();
@@ -1945,10 +2053,10 @@ fn the_arrangement_is_rebuilt_only_when_what_it_was_built_from_changes() {
         "an unchanged frame reuses the arrangement",
     );
 
-    state.workbench.problems_view.explain = true;
+    state.workbench.problems_view.current_group = Some("T-1".to_owned());
     assert!(
         Arc::ptr_eq(&first, &arranged(&state)),
-        "the detail region's own state arranges nothing",
+        "where the keyboard stands arranges nothing",
     );
 
     state.workbench.problems_view.descending = true;

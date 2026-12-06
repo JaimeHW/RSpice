@@ -140,15 +140,13 @@ pub struct ProblemsView {
     /// a header is how a collapsed group is reached and opened again from the
     /// keyboard.
     pub current_group: Option<String>,
-    /// Whether the detail region states the rule's own words.
-    pub explain: bool,
     /// The waiver being written, where the reader asked to waive a finding
     /// and has not yet recorded or abandoned it.
     pub waiving: Option<WaiverDraft>,
 }
 
-/// A waiver being written in the detail region: the finding it is for and
-/// the reason typed so far.
+/// A waiver being written in the popup under its row: the finding it is for
+/// and the reason typed so far.
 ///
 /// It belongs to one finding. Standing on another lets it go, so a reason
 /// typed for one finding is never recorded against the next.
@@ -191,7 +189,6 @@ impl Default for ProblemsView {
             grouping: ProblemGrouping::None,
             collapsed: BTreeSet::new(),
             current_group: None,
-            explain: false,
             waiving: None,
         }
     }
@@ -233,7 +230,6 @@ impl ProblemsView {
             grouping: _,
             collapsed: _,
             current_group: _,
-            explain: _,
             waiving: _,
         } = self;
         *severities = SeverityFilter::default();
@@ -270,8 +266,8 @@ impl ProblemsView {
     }
 
     /// Whether two positions list the same rows, in the same order and the
-    /// same groups. Everything but where the keyboard stands and the detail
-    /// region's own state.
+    /// same groups. Everything but where the keyboard stands and the waiver
+    /// being written.
     ///
     /// Destructured rather than compared field by field, so a field added
     /// here has to be placed on one side of that line or the other.
@@ -286,7 +282,6 @@ impl ProblemsView {
             grouping,
             collapsed,
             current_group: _,
-            explain: _,
             waiving: _,
         } = self;
         *sort == other.sort
@@ -369,7 +364,6 @@ mod tests {
         view.order_by(ProblemColumn::Code);
         view.grouping = ProblemGrouping::Code;
         view.collapse("DRC-FLOATING-NODE", true);
-        view.explain = true;
 
         view.clear_filters();
         assert!(!view.is_filtered());
@@ -380,7 +374,6 @@ mod tests {
                 descending: true,
                 grouping: ProblemGrouping::Code,
                 collapsed: ["DRC-FLOATING-NODE".to_owned()].into(),
-                explain: true,
                 ..ProblemsView::default()
             },
         );

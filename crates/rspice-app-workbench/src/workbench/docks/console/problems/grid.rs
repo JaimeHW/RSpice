@@ -12,15 +12,15 @@
 //! and a share of the room as a ceiling. A rule, a producer or a location is
 //! a name, and a name cut short names nothing, so those columns keep their
 //! cells whole and the message takes what is left, cutting its sentence where
-//! that is short of it; the row's tooltip and the detail under the table say
-//! the whole finding. Only where the message would keep less than its least
-//! do the other columns give way, the widest first. The message is a sentence
-//! and is printed in the face the rest of the application's sentences are;
-//! rules, subjects and locations are names and stay in the monospace face.
-//! Nothing is a pixel count somebody typed: the first version of this page
-//! fixed two columns at 58 px and 62 px — eight characters — and could not
-//! print a location at all, and the next gave the subject and the location
-//! fixed shares whatever they held, so `Net 'test'` sat in 390 px of air.
+//! that is short of it; the row's tooltip says the whole finding. Only where
+//! the message would keep less than its least do the other columns give way,
+//! the widest first. The message is a sentence and is printed in the face the
+//! rest of the application's sentences are; rules, subjects and locations are
+//! names and stay in the monospace face. Nothing is a pixel count somebody
+//! typed: the first version of this page fixed two columns at 58 px and 62 px
+//! — eight characters — and could not print a location at all, and the next
+//! gave the subject and the location fixed shares whatever they held, so
+//! `Net 'test'` sat in 390 px of air.
 //!
 //! A column's right edge in the header is a control: dragged, it sets the
 //! column's width; double-clicked, or Home pressed on it, it fits the column

@@ -1857,7 +1857,6 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("workbench/docks/console.rs", "runs"),
             ("workbench/docks/console.rs", "transcript"),
             ("workbench/docks/console/problems.rs", "arrange"),
-            ("workbench/docks/console/problems.rs", "detail"),
             ("workbench/docks/console/problems.rs", "grid"),
             ("workbench/docks/console/transcript.rs", "lines"),
             ("workbench/docks/inspector.rs", "shared"),
