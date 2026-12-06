@@ -399,7 +399,7 @@ fn unavailable_history_removal_is_reported_once() {
     state.navigation = serde_json::from_str(
         r#"{
                 "current":"?view=design",
-                "back":["?surface=release-cockpit"],
+                "back":["?surface=preferences&object-kind=project&object-id=123e4567-e89b-12d3-a456-426614174000"],
                 "forward":[],
                 "recent":[]
             }"#,

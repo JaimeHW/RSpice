@@ -1,43 +1,32 @@
-//! Fail-closed route-executor availability for canonical GUI surfaces.
+//! Which routes the workbench can open.
 //!
-//! Registry presence describes the governed design contract only. It never
-//! proves that a Rust executor, engine, entitlement, platform qualification,
-//! or sign-off path exists. This module is the single runtime gate between a
-//! canonical [`SurfaceId`] and application navigation.
+//! Every surface in the catalog opens on its own. A route that names a
+//! product object does not: nothing resolves the object it names.
 
-use crate::workbench::routing::surface_catalog::SurfaceId;
 use crate::workbench::routing::surface_route::SurfaceRoute;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SurfaceExecutionAvailability {
-    /// A complete Rust route owner is registered for this surface. This says
-    /// nothing about numerical, platform, release, or sign-off qualification.
-    Available {
-        executor: &'static str,
-        evidence_boundary: &'static str,
-    },
-    /// The design identity is known but no complete route owner is available.
+    Available,
     Unavailable { reason: &'static str },
 }
 
 impl SurfaceExecutionAvailability {
     #[must_use]
     pub const fn can_open(self) -> bool {
-        matches!(self, Self::Available { .. })
+        matches!(self, Self::Available)
     }
 
     #[must_use]
     #[cfg(any(test, target_arch = "wasm32"))]
     pub const fn reason(self) -> Option<&'static str> {
         match self {
-            Self::Available { .. } => None,
+            Self::Available => None,
             Self::Unavailable { reason } => Some(reason),
         }
     }
 }
 
-/// Runtime route availability. Keep this match explicit: adding a catalog
-/// variant can never accidentally make it executable.
 #[must_use]
 pub const fn route_availability(route: SurfaceRoute) -> SurfaceExecutionAvailability {
     if route.object_ref().is_some() {
@@ -45,86 +34,19 @@ pub const fn route_availability(route: SurfaceRoute) -> SurfaceExecutionAvailabi
             reason: "Object-aware routes remain unavailable until a runtime object resolver and consuming surface executor are registered.",
         };
     }
-    surface_availability(route.surface_id())
-}
-
-#[must_use]
-pub const fn surface_availability(surface: SurfaceId) -> SurfaceExecutionAvailability {
-    match surface {
-        SurfaceId::Project
-        | SurfaceId::Design
-        | SurfaceId::Simulate
-        | SurfaceId::Stimulus
-        | SurfaceId::Results
-        | SurfaceId::Verify
-        | SurfaceId::Models
-        | SurfaceId::Netlist => SurfaceExecutionAvailability::Available {
-            executor: "rspice-ui canonical primary workspace router",
-            evidence_boundary: "Rust route and interaction executor present; no platform, numerical, release, or sign-off qualification is implied.",
-        },
-        SurfaceId::ProjectLauncher => SurfaceExecutionAvailability::Available {
-            executor: "rspice-ui canonical local project launcher",
-            evidence_boundary: "Canonical route, browser history, local create/open/recent-project selection, pinning, recovery comparison and discard, and local safe-mode controls are executable. Remote collaboration, repository cloning, sharing, and archival services are not exposed as available actions.",
-        },
-        SurfaceId::Preferences => SurfaceExecutionAvailability::Available {
-            executor: "rspice-ui canonical Preferences manager",
-            evidence_boundary: "Only the currently visible runtime-backed appearance, workspace, autosave, accessibility, capability, and local account/licensing controls are executable; incomplete mockup categories and actions remain omitted rather than inert.",
-        },
-        SurfaceId::AccountOrganization => SurfaceExecutionAvailability::Available {
-            executor: "rspice-ui account, licensing, and cloud session console",
-            evidence_boundary: "The verified on-device license, the cloud account session (server-verified principal, entitlements, and license leases when this build carries release-pinned endpoints), and the current build/process are the executable data owners; builds without cloud endpoints and browser sessions report those boundaries explicitly and expose no speculative actions.",
-        },
-        SurfaceId::ModelEditor => SurfaceExecutionAvailability::Available {
-            executor: "rspice-ui governed project-owned device-model definition editor",
-            evidence_boundary: "A selected single-card model owned by the project can be opened, edited through its parameter, section, statistical, and temperature forms, checked by the parser, and saved as a source revision. Built-in and external sources stay read-only.",
-        },
-        SurfaceId::LibraryCellviewManager => SurfaceExecutionAvailability::Available {
-            executor: "rspice-ui project-owned library, cellview, symbol, and component-form authoring workspace",
-            evidence_boundary: "The three-column project library browser, checked cell and view edits, a selection shared with the rest of RSpice, symbol preview, terminal and parameter-form inspection, opening the symbol editor, creating or importing model-bound symbols, form editing, audit history, and publishing the project and restoring it from a publication all work. Old or invalid symbol metadata is reported and blocks use; the workspace does not provide PCells, layout, extraction, characterization, protected IP, remote collaboration, or sign-off.",
-        },
-        SurfaceId::NotificationCenter => SurfaceExecutionAvailability::Available {
-            executor: "rspice-ui session notification panel",
-            evidence_boundary: "Filtering by domain and read state, marking read, dismissing one notice, clearing read notices, retention disclosure, and each notice's one offer (its run in Results, or the Console) operate on the real in-memory activity stream of this application session; nothing is persisted, and no external approval or remote background service is inferred.",
-        },
-        SurfaceId::CommandPalette => SurfaceExecutionAvailability::Available {
-            executor: "rspice-ui route-owned command palette overlay",
-            evidence_boundary: "Canonical deep links, browser history, keyboard focus restoration, scoped command search, availability disclosure, and execution through the typed command registry are executable.",
-        },
-        SurfaceId::HelpCenter => SurfaceExecutionAvailability::Available {
-            executor: "rspice-ui route-owned help and diagnostics manager",
-            evidence_boundary: "Canonical deep links, browser history, versioned guidance, release and migration notes, diagnostics, support-bundle disclosure, and legal/privacy notices are executable. External support delivery is not implied.",
-        },
-        SurfaceId::WorkflowDialog => SurfaceExecutionAvailability::Unavailable {
-            reason: "Transactional workflow dialogs are available only from the command or object that supplies their required draft context; the generic catalog identity is not a standalone destination.",
-        },
-        SurfaceId::MobileNavigation => SurfaceExecutionAvailability::Unavailable {
-            reason: "Compact task navigation is exposed automatically by the responsive workbench at supported viewport and input sizes; the contextual drawer is not a standalone destination.",
-        },
-        SurfaceId::MobileTaskHandoff => SurfaceExecutionAvailability::Unavailable {
-            reason: "Qualified-target handoff is not implemented in this build, so no navigation action or deep link is offered.",
-        },
-        SurfaceId::SurfaceContextMenu => SurfaceExecutionAvailability::Unavailable {
-            reason: "Selection context menus open from a current selection in a document; they are not a page you can go to on their own.",
-        },
-        SurfaceId::DockedTool => SurfaceExecutionAvailability::Unavailable {
-            reason: "Docked tools are opened by their owning document with a concrete tool identity; the generic catalog identity is not a standalone destination.",
-        },
-        _ => SurfaceExecutionAvailability::Unavailable {
-            reason: "A design for this workspace exists, but this build cannot open it yet.",
-        },
-    }
+    SurfaceExecutionAvailability::Available
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("surface `{surface}` is unavailable: {reason}")]
 pub struct SurfaceRouteUnavailable {
-    pub surface: SurfaceId,
+    pub surface: crate::workbench::routing::surface_catalog::SurfaceId,
     pub reason: &'static str,
 }
 
 pub fn require_available(route: SurfaceRoute) -> Result<(), SurfaceRouteUnavailable> {
     match route_availability(route) {
-        SurfaceExecutionAvailability::Available { .. } => Ok(()),
+        SurfaceExecutionAvailability::Available => Ok(()),
         SurfaceExecutionAvailability::Unavailable { reason } => Err(SurfaceRouteUnavailable {
             surface: route.surface_id(),
             reason,
@@ -136,77 +58,14 @@ pub fn require_available(route: SurfaceRoute) -> Result<(), SurfaceRouteUnavaila
 mod tests {
     use super::*;
     use crate::product::{ObjectRef, ProductObjectKind};
-    use crate::workbench::routing::surface_catalog::ReleaseStatus;
+    use crate::workbench::routing::surface_catalog::SurfaceId;
     use uuid::Uuid;
 
     #[test]
-    fn catalog_presence_never_defaults_to_runtime_availability() {
-        let available = SurfaceId::ALL
-            .into_iter()
-            .filter(|surface| surface_availability(*surface).can_open())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            available,
-            [
-                SurfaceId::Project,
-                SurfaceId::Design,
-                SurfaceId::Simulate,
-                SurfaceId::Stimulus,
-                SurfaceId::Results,
-                SurfaceId::Verify,
-                SurfaceId::Models,
-                SurfaceId::Netlist,
-                SurfaceId::ModelEditor,
-                SurfaceId::LibraryCellviewManager,
-                SurfaceId::ProjectLauncher,
-                SurfaceId::Preferences,
-                SurfaceId::AccountOrganization,
-                SurfaceId::CommandPalette,
-                SurfaceId::NotificationCenter,
-                SurfaceId::HelpCenter,
-            ]
-        );
-    }
-
-    #[test]
-    fn every_release_scope_surface_has_a_registered_route_executor() {
-        let missing = SurfaceId::ALL
-            .into_iter()
-            .filter(|surface| surface.release_status() == ReleaseStatus::ReleaseScope)
-            .filter(|surface| !surface_availability(*surface).can_open())
-            .collect::<Vec<_>>();
-        assert!(
-            missing.is_empty(),
-            "release-scope surfaces without route executors: {missing:?}"
-        );
-    }
-
-    #[test]
-    fn contextual_and_unimplemented_catalog_routes_fail_with_specific_guidance() {
-        let cases = [
-            (SurfaceId::WorkflowDialog, "required draft context"),
-            (SurfaceId::MobileNavigation, "responsive workbench"),
-            (SurfaceId::MobileTaskHandoff, "not implemented"),
-            (SurfaceId::SurfaceContextMenu, "current selection"),
-            (SurfaceId::DockedTool, "concrete tool identity"),
-        ];
-        for (surface, expected) in cases {
-            let error = require_available(SurfaceRoute::surface(surface))
-                .expect_err("catalog-only route must fail closed");
-            assert!(
-                error.reason.contains(expected),
-                "{surface} did not explain its unavailable route: {}",
-                error.reason
-            );
+    fn every_surface_in_the_catalog_opens() {
+        for surface in SurfaceId::ALL {
+            assert_eq!(require_available(SurfaceRoute::surface(surface)), Ok(()));
         }
-    }
-
-    #[test]
-    fn specialist_designs_fail_closed_until_an_executor_is_registered() {
-        let route = SurfaceRoute::surface(SurfaceId::ReleaseCockpit);
-        let error = require_available(route).expect_err("Release closure is not implemented");
-        assert_eq!(error.surface, SurfaceId::ReleaseCockpit);
-        assert!(error.reason.contains("this build cannot open it yet"));
     }
 
     #[test]

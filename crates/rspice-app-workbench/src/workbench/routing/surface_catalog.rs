@@ -1,12 +1,5 @@
-//! Canonical GUI surface identities and immutable design metadata.
-//!
-//! Identity, labels, archetypes, tiers, and deep links begin as a Rust
-//! projection of `mockups/rspice-workbench-host/implementation/surface-registry.json`,
-//! less the specialist designs no route in this build opens.
-//! Release status is deliberately fail-closed against the executable Rust
-//! route registry: a design-specification release target remains Preview here
-//! until a complete route owner is registered. Catalog presence alone is not
-//! an implementation, engine, platform, entitlement, or readiness claim.
+//! The surfaces a route can open: each one's identity, label, archetype and
+//! deep link.
 
 use std::{fmt, str::FromStr};
 
@@ -22,9 +15,7 @@ pub enum SurfaceArchetype {
     PrimaryWorkspace,
     SpecialistWorkspace,
     Manager,
-    Modal,
     Overlay,
-    Internal,
 }
 
 impl SurfaceArchetype {
@@ -34,66 +25,12 @@ impl SurfaceArchetype {
             Self::PrimaryWorkspace => "primary-workspace",
             Self::SpecialistWorkspace => "specialist-workspace",
             Self::Manager => "manager",
-            Self::Modal => "modal",
             Self::Overlay => "overlay",
-            Self::Internal => "internal",
         }
     }
 }
 
 impl fmt::Display for SurfaceArchetype {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
-    }
-}
-
-/// Canonical design tier from the governed surface registry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum CanonicalTier {
-    ReleaseTarget,
-    Preview,
-    Internal,
-}
-
-impl CanonicalTier {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::ReleaseTarget => "release-target",
-            Self::Preview => "preview",
-            Self::Internal => "internal",
-        }
-    }
-}
-
-impl fmt::Display for CanonicalTier {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
-    }
-}
-
-/// Commercial release classification from the governed surface registry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ReleaseStatus {
-    ReleaseScope,
-    Preview,
-    InternalOnly,
-}
-
-impl ReleaseStatus {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::ReleaseScope => "release-scope",
-            Self::Preview => "preview",
-            Self::InternalOnly => "internal-only",
-        }
-    }
-}
-
-impl fmt::Display for ReleaseStatus {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(self.as_str())
     }
@@ -106,8 +43,6 @@ pub struct SurfaceMetadata {
     pub stable_id: &'static str,
     pub label: &'static str,
     pub archetype: SurfaceArchetype,
-    pub canonical_tier: CanonicalTier,
-    pub release_status: ReleaseStatus,
     pub deep_link: &'static str,
 }
 
@@ -118,8 +53,6 @@ macro_rules! define_surface_catalog {
                 id: $id:literal,
                 label: $label:literal,
                 archetype: $archetype:ident,
-                tier: $tier:ident,
-                status: $status:ident,
                 deep_link: $deep_link:literal
             }
         ),+ $(,)?
@@ -133,7 +66,7 @@ macro_rules! define_surface_catalog {
         impl SurfaceId {
             /// Every canonical surface in exact registry order.
             #[cfg(any(test, feature = "test-support"))]
-            pub const ALL: [Self; 23] = [$(Self::$variant),+];
+            pub const ALL: [Self; 16] = [$(Self::$variant),+];
 
             #[must_use]
             pub const fn metadata(self) -> SurfaceMetadata {
@@ -144,8 +77,6 @@ macro_rules! define_surface_catalog {
                             stable_id: $id,
                             label: $label,
                             archetype: SurfaceArchetype::$archetype,
-                            canonical_tier: CanonicalTier::$tier,
-                            release_status: ReleaseStatus::$status,
                             deep_link: $deep_link,
                         }
                     ),+
@@ -165,18 +96,6 @@ macro_rules! define_surface_catalog {
             #[must_use]
             pub const fn archetype(self) -> SurfaceArchetype {
                 self.metadata().archetype
-            }
-
-            #[must_use]
-            #[cfg(test)]
-            pub const fn canonical_tier(self) -> CanonicalTier {
-                self.metadata().canonical_tier
-            }
-
-            #[must_use]
-            #[cfg(test)]
-            pub const fn release_status(self) -> ReleaseStatus {
-                self.metadata().release_status
             }
 
             /// Exact base deep link from the registry. Primary workspaces use
@@ -247,29 +166,22 @@ macro_rules! define_surface_catalog {
 }
 
 define_surface_catalog! {
-    Project => { id: "project", label: "Project overview", archetype: PrimaryWorkspace, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?view=project" },
-    Design => { id: "design", label: "Design entry", archetype: PrimaryWorkspace, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?view=design" },
-    Simulate => { id: "simulate", label: "Simulate", archetype: PrimaryWorkspace, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?view=simulate" },
-    Stimulus => { id: "stimulus", label: "Stimulus Library", archetype: PrimaryWorkspace, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?view=stimulus" },
-    Results => { id: "results", label: "Results", archetype: PrimaryWorkspace, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?view=results" },
-    Verify => { id: "verify", label: "Verify", archetype: PrimaryWorkspace, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?view=verify" },
-    Models => { id: "models", label: "Models and libraries", archetype: PrimaryWorkspace, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?view=models" },
-    Netlist => { id: "netlist", label: "Netlist", archetype: PrimaryWorkspace, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?view=netlist" },
-    ReleaseCockpit => { id: "release-cockpit", label: "Release closure", archetype: SpecialistWorkspace, tier: Preview, status: Preview, deep_link: "?surface=release-cockpit" },
-    ModelEditor => { id: "model-editor", label: "Device model editor", archetype: SpecialistWorkspace, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?surface=model-editor" },
-    LibraryCellviewManager => { id: "library-cellview-manager", label: "Symbol and form manager", archetype: SpecialistWorkspace, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?surface=library-cellview-manager" },
-    ProjectLauncher => { id: "project-launcher", label: "Project launcher", archetype: Manager, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?surface=project-launcher" },
-    Preferences => { id: "preferences", label: "Preferences", archetype: Manager, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?surface=preferences" },
-    AccountOrganization => { id: "account-organization", label: "Account and administration", archetype: Manager, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?surface=account-organization" },
-    CommandPalette => { id: "command-palette", label: "Command palette", archetype: Overlay, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?surface=command-palette" },
-    WorkflowDialog => { id: "workflow-dialog", label: "Transactional workflow dialog", archetype: Modal, tier: ReleaseTarget, status: Preview, deep_link: "?surface=workflow-dialog" },
-    NotificationCenter => { id: "notification-center", label: "Notifications", archetype: Manager, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?surface=notification-center" },
-    HelpCenter => { id: "help-center", label: "Legal & privacy", archetype: Manager, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?surface=help-center" },
-    ProductReadinessCenter => { id: "product-readiness-center", label: "Product readiness contracts", archetype: Internal, tier: Internal, status: InternalOnly, deep_link: "?surface=product-readiness-center" },
-    MobileNavigation => { id: "mobile-navigation", label: "Compact task navigation", archetype: Overlay, tier: ReleaseTarget, status: Preview, deep_link: "?surface=mobile-navigation" },
-    MobileTaskHandoff => { id: "mobile-task-handoff", label: "Qualified-target handoff", archetype: Modal, tier: ReleaseTarget, status: Preview, deep_link: "?surface=mobile-task-handoff" },
-    SurfaceContextMenu => { id: "surface-context-menu", label: "Selection context menu", archetype: Overlay, tier: ReleaseTarget, status: Preview, deep_link: "?surface=surface-context-menu" },
-    DockedTool => { id: "docked-tool", label: "Docked subordinate tool", archetype: Manager, tier: ReleaseTarget, status: Preview, deep_link: "?surface=docked-tool" },
+    Project => { id: "project", label: "Project overview", archetype: PrimaryWorkspace, deep_link: "?view=project" },
+    Design => { id: "design", label: "Design entry", archetype: PrimaryWorkspace, deep_link: "?view=design" },
+    Simulate => { id: "simulate", label: "Simulate", archetype: PrimaryWorkspace, deep_link: "?view=simulate" },
+    Stimulus => { id: "stimulus", label: "Stimulus Library", archetype: PrimaryWorkspace, deep_link: "?view=stimulus" },
+    Results => { id: "results", label: "Results", archetype: PrimaryWorkspace, deep_link: "?view=results" },
+    Verify => { id: "verify", label: "Verify", archetype: PrimaryWorkspace, deep_link: "?view=verify" },
+    Models => { id: "models", label: "Models and libraries", archetype: PrimaryWorkspace, deep_link: "?view=models" },
+    Netlist => { id: "netlist", label: "Netlist", archetype: PrimaryWorkspace, deep_link: "?view=netlist" },
+    ModelEditor => { id: "model-editor", label: "Device model editor", archetype: SpecialistWorkspace, deep_link: "?surface=model-editor" },
+    LibraryCellviewManager => { id: "library-cellview-manager", label: "Symbol and form manager", archetype: SpecialistWorkspace, deep_link: "?surface=library-cellview-manager" },
+    ProjectLauncher => { id: "project-launcher", label: "Project launcher", archetype: Manager, deep_link: "?surface=project-launcher" },
+    Preferences => { id: "preferences", label: "Preferences", archetype: Manager, deep_link: "?surface=preferences" },
+    AccountOrganization => { id: "account-organization", label: "Account and administration", archetype: Manager, deep_link: "?surface=account-organization" },
+    CommandPalette => { id: "command-palette", label: "Command palette", archetype: Overlay, deep_link: "?surface=command-palette" },
+    NotificationCenter => { id: "notification-center", label: "Notifications", archetype: Manager, deep_link: "?surface=notification-center" },
+    HelpCenter => { id: "help-center", label: "Legal & privacy", archetype: Manager, deep_link: "?surface=help-center" },
 }
 
 impl SurfaceId {
@@ -402,7 +314,7 @@ mod tests {
 
     #[test]
     fn catalog_has_exact_count_and_unique_contract_values() {
-        assert_eq!(SurfaceId::ALL.len(), 23);
+        assert_eq!(SurfaceId::ALL.len(), 16);
 
         let ids = SurfaceId::ALL
             .iter()
@@ -417,9 +329,9 @@ mod tests {
             .map(|surface| surface.deep_link())
             .collect::<HashSet<_>>();
 
-        assert_eq!(ids.len(), 23);
-        assert_eq!(labels.len(), 23);
-        assert_eq!(deep_links.len(), 23);
+        assert_eq!(ids.len(), 16);
+        assert_eq!(labels.len(), 16);
+        assert_eq!(deep_links.len(), 16);
     }
 
     #[test]
@@ -477,9 +389,9 @@ mod tests {
         }
 
         assert_eq!(
-            Workspace::try_from(SurfaceId::ReleaseCockpit),
+            Workspace::try_from(SurfaceId::Preferences),
             Err(NonPrimarySurface {
-                surface_id: SurfaceId::ReleaseCockpit,
+                surface_id: SurfaceId::Preferences,
             })
         );
     }
