@@ -94,8 +94,7 @@ pub(super) enum RebindMode {
 impl VisualizationDocument {
     fn validate_page_definition(page: &NewPage) -> Result<(), VisualizationError> {
         validate_label("page.title", &page.title)?;
-        page.layout.validate()?;
-        validate_key("page.template-id", &page.template_id)
+        page.layout.validate()
     }
 
     pub(super) fn validate_pane_source(
@@ -171,8 +170,6 @@ impl VisualizationDocument {
             id,
             title: page.title,
             layout: page.layout,
-            template_id: page.template_id,
-            update_policy: page.update_policy,
         });
         Ok(id)
     }
@@ -682,8 +679,6 @@ impl VisualizationDocument {
                 let id = self.create_page(NewPage {
                     title,
                     layout: PageLayout::default(),
-                    template_id: default_page_template_id(),
-                    update_policy: PageUpdatePolicy::default(),
                 })?;
                 created.push(EntityRef::Page(id));
                 Ok(())
@@ -781,22 +776,12 @@ impl VisualizationDocument {
                 }
                 Ok(())
             }
-            DocumentEdit::SetPageComposition {
-                page_id,
-                layout,
-                template_id,
-                update_policy,
-            } => {
+            DocumentEdit::SetPageLayout { page_id, layout } => {
                 Self::validate_page_definition(&NewPage {
                     title: self.page_mut(page_id)?.title.clone(),
                     layout,
-                    template_id: template_id.clone(),
-                    update_policy,
                 })?;
-                let page = self.page_mut(page_id)?;
-                page.layout = layout;
-                page.template_id = template_id;
-                page.update_policy = update_policy;
+                self.page_mut(page_id)?.layout = layout;
                 Ok(())
             }
             DocumentEdit::SetPaneSource {
@@ -833,60 +818,6 @@ impl VisualizationDocument {
                 page_id,
                 placement,
             } => self.place_pane(pane_id, page_id, placement),
-            DocumentEdit::AssignPaneToReportPage {
-                pane_id,
-                page_title,
-                template_id,
-                update_policy,
-            } => {
-                validate_label("page.title", &page_title)?;
-                validate_key("page.template-id", &template_id)?;
-                let source_page_id = self
-                    .panes
-                    .iter()
-                    .find(|pane| pane.id == pane_id)
-                    .map(|pane| pane.page_id)
-                    .ok_or(VisualizationError::EntityNotFound(EntityRef::Pane(pane_id)))?;
-                let target_page_id = if let Some(page_id) = self
-                    .pages
-                    .iter()
-                    .find(|page| page.title == page_title)
-                    .map(|page| page.id)
-                {
-                    page_id
-                } else if self
-                    .panes
-                    .iter()
-                    .filter(|pane| pane.page_id == source_page_id)
-                    .count()
-                    == 1
-                {
-                    self.page_mut(source_page_id)?.title = page_title;
-                    source_page_id
-                } else {
-                    let page_id = self.create_page(NewPage {
-                        title: page_title,
-                        layout: PageLayout::Rows,
-                        template_id: template_id.clone(),
-                        update_policy,
-                    })?;
-                    created.push(EntityRef::Page(page_id));
-                    page_id
-                };
-                if target_page_id != source_page_id {
-                    let placement = self.default_append_placement(target_page_id);
-                    self.place_pane(pane_id, target_page_id, placement)?;
-                }
-                let target = self.page_mut(target_page_id)?;
-                target.template_id = template_id;
-                target.update_policy = update_policy;
-                if target_page_id != source_page_id
-                    && !self.panes.iter().any(|pane| pane.page_id == source_page_id)
-                {
-                    self.remove_all(vec![EntityRef::Page(source_page_id)], revision, tombstoned)?;
-                }
-                Ok(())
-            }
             DocumentEdit::ReorderPagePanes { page_id, pane_ids } => {
                 self.require_page(page_id)?;
                 let current = self
@@ -2278,7 +2209,6 @@ impl VisualizationDocument {
         for page in self.pages.touched() {
             validate_label("page.title", &page.title)?;
             page.layout.validate()?;
-            validate_key("page.template-id", &page.template_id)?;
             pages.insert(page.id);
         }
         let mut panes = self.panes.touched();
@@ -2859,7 +2789,6 @@ impl VisualizationDocument {
         for page in &self.pages {
             validate_label("page.title", &page.title)?;
             page.layout.validate()?;
-            validate_key("page.template-id", &page.template_id)?;
             ensure_identity(&mut identities, EntityRef::Page(page.id))?;
         }
         for pane in &self.panes {

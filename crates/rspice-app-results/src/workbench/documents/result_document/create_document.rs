@@ -21,9 +21,8 @@ use crate::results::viewer_catalog::{
 };
 use crate::results::visualization_document::{
     AxisOrientation, AxisScale, DocumentEdit, EntityRef, LinkKind, NewPagePane, NewPane,
-    PageUpdatePolicy, PaneDataBinding, PaneKind, PanePlacement, ResultDocumentTracking,
-    ResultDocumentTrackingMode, RunSourceAnalysis, SourceDataset, VisualizationDocument,
-    VisualizationError, WorkingViewSource,
+    PaneDataBinding, PaneKind, PanePlacement, ResultDocumentTracking, ResultDocumentTrackingMode,
+    RunSourceAnalysis, SourceDataset, VisualizationDocument, VisualizationError, WorkingViewSource,
 };
 use crate::state::workspace::VisualizationDocumentPersistenceError;
 use crate::state::{AnalysisResult, AnalysisType, SimulationRun, SimulationRunLifecycle};
@@ -769,7 +768,6 @@ fn build_document(
         },
     )?;
     let page_id = document.pages()[0].id;
-    let template_id = document.pages()[0].template_id.clone();
     let first_pane_id = document.panes()[0].id;
     document.transact(
         document.revision(),
@@ -779,11 +777,9 @@ fn build_document(
                 entity: EntityRef::Page(page_id),
                 value: analysis_name(resolved.analysis),
             },
-            DocumentEdit::SetPageComposition {
+            DocumentEdit::SetPageLayout {
                 page_id,
                 layout: resolved.layout.page_layout(),
-                template_id,
-                update_policy: PageUpdatePolicy::RefreshLinkedFigures,
             },
             DocumentEdit::Rename {
                 entity: EntityRef::Pane(first_pane_id),

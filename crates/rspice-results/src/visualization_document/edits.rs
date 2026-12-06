@@ -46,9 +46,6 @@ pub struct NewPage {
     #[serde(deserialize_with = "deserialize_label_string")]
     pub title: String,
     pub layout: PageLayout,
-    #[serde(deserialize_with = "deserialize_key_string")]
-    pub template_id: String,
-    pub update_policy: PageUpdatePolicy,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -182,11 +179,9 @@ pub enum DocumentEdit {
         page: NewPage,
         pane: NewPagePane,
     },
-    SetPageComposition {
+    SetPageLayout {
         page_id: PageId,
         layout: PageLayout,
-        template_id: String,
-        update_policy: PageUpdatePolicy,
     },
     SetPaneSource {
         pane_id: PaneId,
@@ -201,14 +196,6 @@ pub enum DocumentEdit {
         pane_id: PaneId,
         page_id: PageId,
         placement: PanePlacement,
-    },
-    /// Assign a pane to a named report page, creating the page when needed,
-    /// and update that page's composition policy as one atomic edit.
-    AssignPaneToReportPage {
-        pane_id: PaneId,
-        page_title: String,
-        template_id: String,
-        update_policy: PageUpdatePolicy,
     },
     /// Replace one page's complete pane order while retaining stable pane IDs.
     ReorderPagePanes {

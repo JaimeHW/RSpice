@@ -294,9 +294,7 @@ fn fixture_binding(app: &RSpiceApp) -> PaneDataBinding {
 /// another, so such a page was unreachable.
 #[test]
 fn a_saved_document_shows_the_second_page_once_it_is_picked() {
-    use rspice_app_state::results::visualization_document::{
-        NewPage, NewPagePane, PageUpdatePolicy, PaneKind,
-    };
+    use rspice_app_state::results::visualization_document::{NewPage, NewPagePane, PaneKind};
     let (mut app, document_id) =
         document_fixture(rspice_results::document_creation::ResultDocumentLayout::SinglePane);
     let binding = fixture_binding(&app);
@@ -307,8 +305,6 @@ fn a_saved_document_shows_the_second_page_once_it_is_picked() {
             page: NewPage {
                 title: "Corners".to_owned(),
                 layout: PageLayout::Rows,
-                template_id: "engineering-dark".to_owned(),
-                update_policy: PageUpdatePolicy::RefreshLinkedFigures,
             },
             pane: NewPagePane {
                 title: "Corner waveform".to_owned(),

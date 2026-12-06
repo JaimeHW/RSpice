@@ -1886,8 +1886,6 @@ fn composed_page_and_bound_pane_commit_exact_source_identity() {
             vec![DocumentEdit::AddComposedPage(NewPage {
                 title: "Publication".to_owned(),
                 layout: PageLayout::Columns,
-                template_id: "design-review".to_owned(),
-                update_policy: PageUpdatePolicy::FreezeFigureRevision,
             })],
         )
         .unwrap();
@@ -1922,8 +1920,6 @@ fn composed_page_and_bound_pane_commit_exact_source_identity() {
         .find(|page| page.id == page_id)
         .unwrap();
     assert_eq!(page.layout, PageLayout::Columns);
-    assert_eq!(page.template_id, "design-review");
-    assert_eq!(page.update_policy, PageUpdatePolicy::FreezeFigureRevision);
     let pane = document
         .panes()
         .iter()
@@ -2065,37 +2061,6 @@ fn report_page_assignment_reorder_and_link_inheritance_are_atomic() {
         ordered.iter().map(|pane| pane.id).collect::<Vec<_>>(),
         vec![third, primary, second]
     );
-
-    document
-        .transact(
-            document.revision(),
-            vec![DocumentEdit::AssignPaneToReportPage {
-                pane_id: primary,
-                page_title: "Publication".to_owned(),
-                template_id: "design-review".to_owned(),
-                update_policy: PageUpdatePolicy::FreezeFigureRevision,
-            }],
-        )
-        .unwrap();
-    let publication = document
-        .pages()
-        .iter()
-        .find(|page| page.title == "Publication")
-        .unwrap();
-    assert_eq!(publication.template_id, "design-review");
-    assert_eq!(
-        publication.update_policy,
-        PageUpdatePolicy::FreezeFigureRevision
-    );
-    assert_eq!(
-        document
-            .panes()
-            .iter()
-            .find(|pane| pane.id == primary)
-            .unwrap()
-            .page_id,
-        publication.id
-    );
 }
 
 #[test]
@@ -2162,11 +2127,9 @@ fn invalid_pane_binding_and_single_pane_layout_roll_back_atomically() {
     assert!(matches!(
         document.transact(
             document.revision(),
-            vec![DocumentEdit::SetPageComposition {
+            vec![DocumentEdit::SetPageLayout {
                 page_id,
                 layout: PageLayout::SinglePane,
-                template_id: "engineering-dark".to_owned(),
-                update_policy: PageUpdatePolicy::RefreshLinkedFigures,
             }],
         ),
         Err(VisualizationError::InvalidValue {

@@ -1133,18 +1133,6 @@ impl PageLayout {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum PageUpdatePolicy {
-    #[default]
-    RefreshLinkedFigures,
-    FreezeFigureRevision,
-}
-
-fn default_page_template_id() -> String {
-    "engineering-dark".to_owned()
-}
-
 const fn default_viewer_id_for_kind(kind: PaneKind) -> &'static str {
     match kind {
         PaneKind::Cartesian => "viewer-waveform",
@@ -1242,9 +1230,6 @@ pub struct Page {
     #[serde(deserialize_with = "deserialize_label_string")]
     pub title: String,
     pub layout: PageLayout,
-    #[serde(deserialize_with = "deserialize_key_string")]
-    pub template_id: String,
-    pub update_policy: PageUpdatePolicy,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2650,8 +2635,6 @@ impl VisualizationDocument {
                 id: page_id,
                 title: "Page 1".to_owned(),
                 layout: PageLayout::default(),
-                template_id: default_page_template_id(),
-                update_policy: PageUpdatePolicy::default(),
             }]),
             panes: journal::EntityList::new(vec![Pane {
                 id: pane_id,

@@ -406,11 +406,9 @@ fn add_pane(state: &mut ResultsParts<'_>, draft: &AddPaneDraft) -> Result<(), St
         .ok_or_else(|| "The selected page no longer exists.".to_owned())?;
     let mut edits = Vec::new();
     if page.layout == PageLayout::SinglePane {
-        edits.push(DocumentEdit::SetPageComposition {
+        edits.push(DocumentEdit::SetPageLayout {
             page_id,
             layout: PageLayout::Rows,
-            template_id: page.template_id.clone(),
-            update_policy: page.update_policy,
         });
     }
     let attached = document
