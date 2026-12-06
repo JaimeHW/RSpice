@@ -385,7 +385,7 @@ pub fn show_console(root: &mut egui::Ui, app: &mut impl WorkbenchHost, layout: L
             .resizable(true)
     } else if sheet {
         panel
-            .exact_size(console::strip_height(ctx))
+            .exact_size(console::CONSOLE_HEADER_HEIGHT)
             .resizable(false)
     } else {
         // Collapsed, touch, and maximized compositions are exact mockup rows;

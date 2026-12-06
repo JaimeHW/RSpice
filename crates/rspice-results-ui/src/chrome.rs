@@ -73,7 +73,7 @@ const RESULT_BAR_CONTROL: f32 = 22.0;
 impl ResultBarMetrics {
     pub fn resolve(tokens: &Tokens) -> Self {
         // The view tabs are a strip of page tabs, as tall as every other.
-        let viewer_tabs = rspice_ui_kit::widgets::tab_strip_height(tokens);
+        let viewer_tabs = rspice_ui_kit::widgets::TAB_STRIP_H;
         let fine = Self {
             viewer_tabs,
             viewer_tab: viewer_tabs - RESULT_TAB_STRIP_RULE,

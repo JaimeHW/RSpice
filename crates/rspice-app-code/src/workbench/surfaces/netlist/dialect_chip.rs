@@ -534,10 +534,9 @@ mod tests {
                 .iter()
                 .filter(|(_, rect)| {
                     rect.bottom()
-                        <= super::super::super::toolbar::code_toolbar_height(
-                            egui::vec2(1440.0, 900.0),
-                            false,
-                        )
+                        <= super::super::super::toolbar::code_toolbar_height(egui::vec2(
+                            1440.0, 900.0,
+                        ))
                 })
                 .map(|(text, _)| text.clone())
                 .collect()

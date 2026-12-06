@@ -297,7 +297,7 @@ pub(in crate::workbench) fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
 
 fn tabs(ui: &mut Ui, design: &mut DesignState) {
     let t = Tokens::get(ui.ctx());
-    let height = rspice_ui_kit::widgets::tab_strip_height(&t);
+    let height = rspice_ui_kit::widgets::TAB_STRIP_H;
     let (rect, tablist_response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height),
         egui::Sense::hover(),

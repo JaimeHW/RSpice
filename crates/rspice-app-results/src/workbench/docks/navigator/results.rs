@@ -2136,7 +2136,7 @@ fn results_browser_tab_band(ui: &mut Ui, counts: [usize; 3]) -> ResultsBrowserTa
         (ResultsBrowserTab::Datasets, "Datasets", counts[1]),
         (ResultsBrowserTab::Expressions, "Expressions", counts[2]),
     ];
-    let height = rspice_ui_kit::widgets::tab_strip_height(&t);
+    let height = rspice_ui_kit::widgets::TAB_STRIP_H;
     let (band, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height),
         egui::Sense::hover(),

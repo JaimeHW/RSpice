@@ -133,7 +133,7 @@ pub(crate) fn show(cx: &mut Cx<'_, SourceFeature>, ui: &mut Ui) {
             ui,
             &[],
             messages,
-            document_bar_height(viewport.x, viewport.y, cx.wb.coarse_pointer),
+            document_bar_height(viewport.x, viewport.y),
         );
         match cx.state.netlist.language_off() {
             Some(off) => {
@@ -150,7 +150,7 @@ pub(crate) fn show(cx: &mut Cx<'_, SourceFeature>, ui: &mut Ui) {
         ui,
         &cards,
         messages,
-        document_bar_height(viewport.x, viewport.y, cx.wb.coarse_pointer),
+        document_bar_height(viewport.x, viewport.y),
     );
     let mut action = None;
     if cards

@@ -65,7 +65,7 @@ pub fn show(
     let t = Tokens::get(ctx);
     let viewport_width = ctx.content_rect().width();
     let menu_projection = MenuProjection::for_layout(viewport_width, layout.compact_shell);
-    let large_targets = viewport_width <= 820.0 || layout.coarse_pointer;
+    let large_targets = viewport_width <= 820.0;
     Panel::top("workbench.title_bar")
         .exact_size(layout.title_bar_height)
         .frame(Frame::new().fill(t.color.bg_panel))

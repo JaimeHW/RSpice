@@ -100,7 +100,8 @@ pub fn show(root: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
             // before it stay put as the count changes, and never narrower
             // than a control.
             let hidden_button_width =
-                crate::ui::widgets::overflow_button_width(ui, documents.len()).max(t.metrics.ctl_h);
+                crate::ui::widgets::overflow_button_width(ui, documents.len())
+                    .max(t.pointer_metrics().ctl_h);
             // Results' strip ends in a "+" that makes a new result document,
             // right after its last tab.
             let create = (app.workbench().workspace == Workspace::Results).then(|| {
@@ -113,7 +114,7 @@ pub fn show(root: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
                 }
             });
             let create_width = if create.is_some() {
-                CREATE_BUTTON_WIDTH.max(t.metrics.ctl_h)
+                CREATE_BUTTON_WIDTH.max(t.pointer_metrics().ctl_h)
             } else {
                 0.0
             };

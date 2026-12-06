@@ -29,6 +29,9 @@ pub fn show(root: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
         .show_separator_line(true)
         .show(root, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
+            // The row the items stand in is a pointer's control tall under a
+            // finger too, so they sit where a mouse sees them.
+            ui.spacing_mut().interact_size.y = t.pointer_metrics().ctl_h;
             let bar_width = ui.available_width();
             let height = ui.available_height();
             let frame = app.status_frame(ctx);

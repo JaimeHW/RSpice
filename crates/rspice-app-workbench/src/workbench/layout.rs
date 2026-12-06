@@ -163,7 +163,7 @@ impl LayoutSpec {
         let show_console_strip = show_console_body || !short_landscape || !coarse_pointer;
         let touch_console = compact_shell || coarse_pointer;
         let maximized = state.console_maximized && !touch_console;
-        let metrics = ChromeMetrics::resolve(viewport_width, short_landscape, coarse_pointer);
+        let metrics = ChromeMetrics::resolve(viewport_width, short_landscape);
         let phone_navigation_height = if compact_shell { 54.0 } else { 0.0 };
         let center_stack_height = (viewport_height
             - metrics.title
@@ -309,9 +309,9 @@ pub(crate) fn toolbar_tool_limit(viewport_width: f32, viewport_height: f32) -> O
 /// workspace's documents. A page whose own bar stands in the document bar's
 /// place takes this height, and the dock headers beside it take it, so the
 /// three end on one line.
-pub fn document_bar_height(viewport_width: f32, viewport_height: f32, coarse_pointer: bool) -> f32 {
+pub fn document_bar_height(viewport_width: f32, viewport_height: f32) -> f32 {
     let short_landscape = viewport_width <= 900.0 && viewport_height <= 500.0;
-    ChromeMetrics::resolve(viewport_width, short_landscape, coarse_pointer).document
+    ChromeMetrics::resolve(viewport_width, short_landscape).document
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -326,7 +326,7 @@ struct ChromeMetrics {
 }
 
 impl ChromeMetrics {
-    pub fn resolve(width: f32, short_landscape: bool, coarse_pointer: bool) -> Self {
+    pub fn resolve(width: f32, short_landscape: bool) -> Self {
         let mut metrics = Self {
             title: 35.0,
             toolbar: 45.0,
@@ -357,28 +357,11 @@ impl ChromeMetrics {
             metrics.title = 44.0;
             metrics.toolbar = 48.0;
             // The short-landscape rule changes the chrome rows, but does not
-            // redefine tool targets. Fine-pointer 821-900 px windows retain
-            // the workstation 29/31 px controls; <=820 px and coarse-pointer
-            // rules continue to impose their later 44 px minimums.
+            // redefine tool targets. 821-900 px windows retain the
+            // workstation 29/31 px controls; the <=820 px rule continues to
+            // impose its later 44 px minimum.
             metrics.document = 34.0;
             metrics.status = 0.0;
-        }
-        if coarse_pointer {
-            // Coarse pointers additionally inflate shell tracks that are not
-            // covered by the <=820 px responsive target rule.
-            metrics.title = 44.0;
-            metrics.toolbar = 48.0;
-            metrics.toolbar_control = 44.0;
-            metrics.run_control = 44.0;
-            metrics.document = 44.0;
-            metrics.console_tab = 44.0;
-            // Tablet compositions retain a touch-sized status row. Phone and
-            // short-landscape compositions intentionally hide it.
-            if width > 560.0 && width <= 1200.0 && !short_landscape {
-                metrics.status = 44.0;
-            } else if width <= 560.0 || short_landscape {
-                metrics.status = 0.0;
-            }
         }
         metrics
     }

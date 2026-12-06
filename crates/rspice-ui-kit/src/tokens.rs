@@ -291,6 +291,14 @@ impl Tokens {
         }
     }
 
+    /// The metrics this direction and density give a fine pointer. A touch
+    /// composition raises [`Tokens::metrics`] to a finger's target; the
+    /// shell's bars and search fields keep these sizes under a finger too.
+    #[must_use]
+    pub fn pointer_metrics(&self) -> Metrics {
+        Metrics::for_selection(self.direction, self.density)
+    }
+
     fn ctx_key() -> Id {
         Id::new("rspice.design.tokens")
     }

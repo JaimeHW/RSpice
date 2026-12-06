@@ -109,9 +109,7 @@ pub use dialog::{
 };
 pub use dialog_tabs::dialog_tabs;
 pub use docbar::docbar_at_height;
-pub use dock_strip::{
-    DockAction, DockStrip, DockStripResponse, StripTab, TAB_STRIP_H, tab_strip_height,
-};
+pub use dock_strip::{DockAction, DockStrip, DockStripResponse, StripTab, TAB_STRIP_H};
 pub use filter_clear::{FILTER_CLEAR_INSET, filter_field_clear, search_field};
 pub use form::name_control;
 pub use form::{

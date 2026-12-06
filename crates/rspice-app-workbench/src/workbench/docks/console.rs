@@ -27,7 +27,6 @@ use crate::ui::panels::WorkbenchIcon;
 use crate::workbench::framework::command_registry::ids;
 
 pub const CONSOLE_HEADER_HEIGHT: f32 = 31.0;
-const CONSOLE_TOUCH_HEADER_HEIGHT: f32 = 44.0;
 /// The open page's mark along the foot of its tab, over the strip's rule.
 const CONSOLE_TAB_UNDERLINE: f32 = 2.0;
 /// A tab's state glyph after its name, at the size of a toolbar icon, and
@@ -163,20 +162,11 @@ pub fn plot_offered(app: &impl WorkbenchHost) -> bool {
     )
 }
 
-/// The tab strip's height: a touch target under a finger.
-pub fn strip_height(ctx: &egui::Context) -> f32 {
-    if Tokens::get(ctx).metrics.ctl_h >= 44.0 {
-        CONSOLE_TOUCH_HEADER_HEIGHT
-    } else {
-        CONSOLE_HEADER_HEIGHT
-    }
-}
-
 fn header(ui: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
     let t = Tokens::get(ui.ctx());
     let problems = active_problem_count(app.session(), ui.ctx().cumulative_pass_nr());
     let touch_targets = Tokens::get(ui.ctx()).metrics.ctl_h >= 44.0;
-    let header_height = strip_height(ui.ctx());
+    let header_height = CONSOLE_HEADER_HEIGHT;
     let open = layout.show_console_body;
     // The strip's last row of pixels, inside the strip: centred on its
     // bottom edge, half the line fell on the body, whose fill then painted
@@ -210,11 +200,7 @@ fn header(ui: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
                     console_tabs(ui, app, problems, header_height, open);
                 });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let control_size = if touch_targets {
-                    CONSOLE_TOUCH_HEADER_HEIGHT
-                } else {
-                    CONSOLE_ACTION_SIZE
-                };
+                let control_size = CONSOLE_ACTION_SIZE;
                 ui.add_space(CONSOLE_ACTION_MARGIN_RIGHT);
                 // The chevron points the way the dock will go.
                 let (icon, label) = if open {
@@ -316,11 +302,7 @@ pub fn clear_is_offered(layout: LayoutSpec, channel: ConsoleChannel) -> bool {
 }
 
 pub fn console_trailing_actions_width(layout: LayoutSpec, touch_targets: bool) -> f32 {
-    let control_size = if touch_targets {
-        CONSOLE_TOUCH_HEADER_HEIGHT
-    } else {
-        CONSOLE_ACTION_SIZE
-    };
+    let control_size = CONSOLE_ACTION_SIZE;
     let actions = 1 + usize::from(!layout.compact_shell && !touch_targets);
     actions as f32 * (control_size + CONSOLE_ACTION_MARGIN_RIGHT)
 }

@@ -303,7 +303,7 @@ fn show_toasts(
     // Counted whether the dock is closed, open or maximized, so the stack
     // stays put when the dock moves.
     let dock_strip = if layout.show_console_strip {
-        docks::console::strip_height(ctx)
+        docks::console::CONSOLE_HEADER_HEIGHT
     } else {
         0.0
     };

@@ -232,7 +232,7 @@ pub fn panel_search_keys_beside(
             ui.memory_mut(|memory| memory.request_focus(field_id));
         }
         let response = ui.add_sized(
-            [field_width, t.metrics.ctl_h],
+            [field_width, t.pointer_metrics().ctl_h],
             egui::TextEdit::singleline(query)
                 .id(field_id)
                 .hint_text(placeholder)
@@ -266,7 +266,7 @@ pub fn panel_search_keys_beside(
         if beside_width > 0.0 {
             ui.add_space(PANEL_SEARCH_BESIDE_GAP);
             ui.allocate_ui_with_layout(
-                egui::vec2(beside_width, t.metrics.ctl_h),
+                egui::vec2(beside_width, t.pointer_metrics().ctl_h),
                 egui::Layout::left_to_right(egui::Align::Center),
                 beside,
             );

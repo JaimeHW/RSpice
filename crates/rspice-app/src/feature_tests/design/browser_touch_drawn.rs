@@ -254,6 +254,9 @@ fn a_finger_scrolls_the_shelf_and_carries_a_part_out_sideways() {
             .collect::<Vec<_>>()
     };
     let placed = parts(&tab);
+    // The sources unfolded under the passives, so the list runs past the
+    // window and has somewhere to scroll to.
+    tab.tap(tab.expect("Sources").center());
 
     let row = tab.expect("Capacitor");
     tab.drag(row.center(), row.center() - egui::vec2(0.0, 150.0));

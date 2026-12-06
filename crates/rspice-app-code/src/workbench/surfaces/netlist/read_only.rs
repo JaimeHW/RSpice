@@ -98,10 +98,9 @@ mod tests {
                 .filter_map(|clipped| match &clipped.shape {
                     egui::Shape::Text(text)
                         if text.visual_bounding_rect().bottom()
-                            <= super::super::toolbar::code_toolbar_height(
-                                egui::vec2(1440.0, 900.0),
-                                false,
-                            ) =>
+                            <= super::super::toolbar::code_toolbar_height(egui::vec2(
+                                1440.0, 900.0,
+                            )) =>
                     {
                         Some(text.galley.text().to_owned())
                     }

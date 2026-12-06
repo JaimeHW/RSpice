@@ -232,6 +232,8 @@ pub(in crate::workbench) fn run_controls(
             let (more_response, _) = ui
                 .scope(|ui| {
                     ui.spacing_mut().button_padding = Vec2::ZERO;
+                    // As tall as Run beside it, under a finger too.
+                    ui.spacing_mut().interact_size.y = layout.run_control_height;
                     MenuButton::from_button(
                         egui::Button::new("")
                             .frame(false)

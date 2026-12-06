@@ -38,22 +38,11 @@ const PILL_GAP: f32 = 4.0;
 const UNSAVED_DOT: f32 = 6.0;
 const UNSAVED_GAP: f32 = 5.0;
 const UNSAVED_ROOM: f32 = UNSAVED_GAP + UNSAVED_DOT;
-/// A dock action's side under a fine pointer, its icon's, and the gap after
-/// each action.
+/// A dock action's side, under a pointer or a finger, its icon's, and the
+/// gap after each action.
 const ACTION_SIDE: f32 = 27.0;
 const ACTION_ICON: f32 = 16.0;
 const ACTION_GAP: f32 = 3.0;
-
-/// A strip of page tabs' height: [`TAB_STRIP_H`], or a touch target under
-/// a finger.
-#[must_use]
-pub fn tab_strip_height(tokens: &Tokens) -> f32 {
-    if tokens.metrics.is_touch() {
-        tokens.metrics.touch_target()
-    } else {
-        TAB_STRIP_H
-    }
-}
 
 /// One page's tab.
 #[derive(Debug, Clone, Copy)]
@@ -251,7 +240,7 @@ impl<'a> DockStrip<'a> {
     /// Lay the strip across the available width.
     pub fn show(self, ui: &mut Ui) -> DockStripResponse {
         let t = Tokens::get(ui.ctx());
-        let height = self.height.unwrap_or_else(|| tab_strip_height(&t));
+        let height = self.height.unwrap_or(TAB_STRIP_H);
         let (strip, strip_response) =
             ui.allocate_exact_size(vec2(ui.available_width().max(1.0), height), Sense::hover());
         let name = self.name;
@@ -272,11 +261,7 @@ impl<'a> DockStrip<'a> {
             );
         }
         let mut response = DockStripResponse::default();
-        let side = if t.metrics.is_touch() {
-            height
-        } else {
-            ACTION_SIDE
-        };
+        let side = ACTION_SIDE;
         let actions_width = self.actions.len() as f32 * (side + ACTION_GAP);
         let mut left = strip.right() - actions_width;
         for (index, action) in self.actions.iter().enumerate() {
