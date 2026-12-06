@@ -124,6 +124,10 @@ pub(super) struct HbGeneratedDevice {
     matrix: StaticMatrix,
     /// The charge probe's companion interval, `1/ω` of the probe frequency.
     interval: Value,
+    /// Whether `F` is stamped as its companion's terms, for a quasi-periodic
+    /// solve, or as one term per row, for harmonic balance (see
+    /// [`Self::stamp_periodic_fq`]).
+    companion_terms: bool,
     num_nodes: usize,
     simparams: GeneratedSimulationParameters,
     /// Zero-based augmented MNA rows the instance stamps, sorted.
@@ -153,6 +157,7 @@ impl Clone for HbGeneratedDevice {
             charge_probe: self.charge_probe.clone(),
             matrix: self.matrix.clone_structure(),
             interval: self.interval,
+            companion_terms: self.companion_terms,
             num_nodes: self.num_nodes,
             simparams: self.simparams,
             rows: self.rows.clone(),
@@ -184,13 +189,16 @@ impl HbGeneratedDevice {
     /// private copies, evaluate both once at the zero state and accept that
     /// point, which becomes the charge probe's reference charge. The charge
     /// probe steps over `1/ω` of `probe_hz`, the highest line the solve
-    /// retains (see the module notes).
+    /// retains (see the module notes). `companion_terms` stamps `F` as its
+    /// companion's terms, for a quasi-periodic solve (see
+    /// [`Self::stamp_periodic_fq`]).
     /// `ports` gives each of `device.harmonic_balance_periodic_sites()`, in
     /// order, the zero-based rows of its input and output unknowns. Returns
     /// the sampler and, per site, its rows and transfer.
     pub(super) fn try_new(
         device: BuiltinVerilogAInstance,
         probe_hz: Value,
+        companion_terms: bool,
         num_nodes: usize,
         unknowns: usize,
         simparams: GeneratedSimulationParameters,
@@ -278,6 +286,7 @@ impl HbGeneratedDevice {
             charge_probe: device,
             matrix,
             interval,
+            companion_terms,
             num_nodes,
             simparams,
             rhs: vec![0.0; unknowns],
@@ -475,7 +484,28 @@ impl HbGeneratedDevice {
         if carried {
             self.choose_seed_columns();
         }
+        // QPSS accepts a Newton step only if it lowers the largest residual
+        // weighed against the magnitudes of the terms that make up its row.
+        // One summed term per row weighs a row against its own residual:
+        // the weight saturates at 1/reltol, and every full step that raises
+        // such a row is cut back however far it lowers the rest. In a
+        // quasi-periodic solve `F`, the companion `A·x - z` the probe
+        // linearizes, is stamped as the terms a linear network contributes:
+        // the row's source `z` and each entry's `A·x`, every entry of the
+        // fixed pattern at every sample so the terms keep their order over
+        // the lattice. Harmonic balance, whose step control differs, keeps
+        // one term per row: with the companion's terms its EPFL HEMT fixture
+        // no longer converges.
+        let companion_terms = self.companion_terms;
+        if companion_terms {
+            for &row in &self.rows {
+                f.stamp_rhs(row + 1, self.rhs[row]);
+            }
+        }
         for (row, col, value) in self.matrix.stored_entries() {
+            if companion_terms {
+                f.stamp_rhs(row + 1, -value * solution[col]);
+            }
             if value != 0.0 {
                 f.stamp(row + 1, col + 1, value);
                 q.stamp(row + 1, col + 1, -h * value);
@@ -516,7 +546,9 @@ impl HbGeneratedDevice {
             .zip(&self.static_residual)
             .zip(&self.charge_residual)
         {
-            f.stamp_rhs(row + 1, -static_residual);
+            if !companion_terms {
+                f.stamp_rhs(row + 1, -static_residual);
+            }
             q.stamp_rhs(row + 1, -h * (charge_residual - static_residual));
         }
         if carried {

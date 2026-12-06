@@ -2133,7 +2133,8 @@ fn dialect_engine(xyce: bool) -> Engine {
 #[cfg(any(
     feature = "veriloga-model-vbic13",
     feature = "veriloga-model-bjt504va",
-    feature = "veriloga-model-ekv-va"
+    feature = "veriloga-model-ekv-va",
+    feature = "veriloga-model-pspnqs102va"
 ))]
 fn qpss_config(netlist: &Netlist) -> rspice_core::engine::QpssConfig {
     use rspice_core::netlist::AnalysisCommand;
@@ -2152,7 +2153,8 @@ fn qpss_config(netlist: &Netlist) -> rspice_core::engine::QpssConfig {
 #[cfg(any(
     feature = "veriloga-model-vbic13",
     feature = "veriloga-model-bjt504va",
-    feature = "veriloga-model-ekv-va"
+    feature = "veriloga-model-ekv-va",
+    feature = "veriloga-model-pspnqs102va"
 ))]
 fn run_qpss(engine: &Engine, netlist: &Netlist) -> rspice_core::engine::QpssOperatingPoint {
     engine
@@ -2165,7 +2167,8 @@ fn run_qpss(engine: &Engine, netlist: &Netlist) -> rspice_core::engine::QpssOper
 #[cfg(any(
     feature = "veriloga-model-vbic13",
     feature = "veriloga-model-bjt504va",
-    feature = "veriloga-model-ekv-va"
+    feature = "veriloga-model-ekv-va",
+    feature = "veriloga-model-pspnqs102va"
 ))]
 fn qpss_lines(
     point: &rspice_core::engine::QpssOperatingPoint,
@@ -2430,6 +2433,42 @@ fn quasi_periodic_analysis_carries_a_generated_models_operators() {
     }
 }
 
+/// Quasi-periodic analysis carries PSP's non-quasi-static charges, each an
+/// `idt` carried as an unknown of its own and tied at every lattice
+/// frequency, and refuses after the solve an orbit in which one keeps a
+/// mean. With the RF port's tone at zero amplitude the pumped stage's orbit
+/// is harmonic balance's at the pump: each line (k, 0) of V(a) is half
+/// harmonic k, the DC term the DC term, within 1e-6 of the fundamental.
+#[cfg(feature = "veriloga-model-pspnqs102va")]
+#[test]
+fn quasi_periodic_analysis_carries_a_generated_models_integrals() {
+    let deck = pumped_non_quasi_static_stage("PSPNQS102VA", 3)
+        .replace("VRF rf 0 DC 0", "VRF rf 0 SIN(0 0 1.3meg)")
+        .replace(".end\n", ".QPSS 1meg 1.3meg HARMS=(8,1)\n.end\n");
+    let netlist = Netlist::parse(&deck).expect("parse");
+    let point = run_qpss(&engine(), &netlist);
+    let hb = engine()
+        .run_hb(
+            &netlist,
+            HbConfig::new(1.0e6).with_harmonics(8).with_tolerance(1e-9),
+        )
+        .unwrap_or_else(|error| panic!("HB must run: {error}"));
+    let harmonics = spectrum(&hb, "a");
+    let scale = harmonics[1].norm();
+    for (tuple, value) in qpss_lines(&point, "a") {
+        let expected = match (tuple[0], tuple[1]) {
+            (0, 0) => harmonics[0],
+            (k, 0) if k > 0 => harmonics[k as usize] / 2.0,
+            (k, 0) => harmonics[(-k) as usize].conj() / 2.0,
+            _ => Complex64::new(0.0, 0.0),
+        };
+        assert!(
+            (value - expected).norm() <= 1e-6 * scale,
+            "V(a) at {tuple:?}: QPSS {value} against harmonic balance's {expected}"
+        );
+    }
+}
+
 /// The two-tone stage with the generated Mextram 504 (four terminals, its
 /// default card) meets Xyce 7.10's multi-tone harmonic balance on the same
 /// deck (`numfreq=9,9 intmodmax=8`) to its seven printed digits on the DC
@@ -2462,5 +2501,19 @@ Q1 c b 0 0 qm
             ([-1, 1], 1.5667059e-2, 1e-6),
             ([2, -1], 1.0979210e-3, 1e-6),
         ],
+    );
+}
+
+/// On the two-tone stage's bare card, whose zero parasitic resistances
+/// both VBIC 1.3s hold at their 1 mOhm floor, the generated model converges
+/// and its orbit is the native's: every line of V(c) and V(b) within 1e-6
+/// of the native's plus 1e-9 V.
+#[cfg(feature = "veriloga-model-vbic13")]
+#[test]
+fn a_generated_vbic_on_its_bare_card_gives_the_native_vbics_quasi_periodic_spectrum() {
+    let netlist = Netlist::parse(&two_tone_vbic("", "")).expect("parse");
+    assert_native_lines(
+        &run_qpss(&dialect_engine(true), &netlist),
+        &run_qpss(&dialect_engine(false), &netlist),
     );
 }

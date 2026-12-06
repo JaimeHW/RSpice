@@ -428,9 +428,11 @@ const fn hb_admissible_generated() -> CellSupport {
 
 const QPSS_GENERATED_EVIDENCE: &[&str] = &[
     "tests/generated/generated_hb.rs::a_generated_vbic_gives_the_native_vbics_quasi_periodic_spectrum",
+    "tests/generated/generated_hb.rs::a_generated_vbic_on_its_bare_card_gives_the_native_vbics_quasi_periodic_spectrum",
     "tests/generated/generated_hb.rs::a_generated_vbic_gives_the_native_vbics_quasi_periodic_transfers",
     "tests/generated/generated_hb.rs::a_generated_mextram_reaches_xyces_quasi_periodic_orbit",
     "tests/generated/generated_hb.rs::quasi_periodic_analysis_carries_a_generated_models_operators",
+    "tests/generated/generated_hb.rs::quasi_periodic_analysis_carries_a_generated_models_integrals",
     "tests/generated/generated_hb.rs::quasi_periodic_noise_refuses_a_noisy_generated_model",
 ];
 
