@@ -766,18 +766,26 @@ Q1 c b 0 qm
     }
 
     /// M is the multiplicity factor Xyce's VBIC 1.3 itself declares, so a
-    /// card that sets it answers with Xyce's currents.
+    /// card that sets it answers with Xyce's currents, in every dialect.
     #[test]
     fn the_multiplicity_factor_matches_xyce() {
-        let engine = Engine::new(SimulationConfig {
-            spice_dialect: SpiceDialect::Xyce,
-            ..Default::default()
-        });
         // Xyce 7.10, `.DC Vc 1.5 1.5 1`, printing I(Vc) and I(Vb).
-        for (multiplicity, xyce) in [
-            (1, [-1.18658207e-06, -1.18642938e-08]),
-            (3, [-3.55974621e-06, -3.55928813e-08]),
-        ] {
+        for (dialect, multiplicity, xyce) in [
+            SpiceDialect::Xyce,
+            SpiceDialect::BestAvailable,
+            SpiceDialect::Ngspice,
+        ]
+        .into_iter()
+        .flat_map(|dialect| {
+            [
+                (dialect, 1, [-1.18658207e-06, -1.18642938e-08]),
+                (dialect, 3, [-3.55974621e-06, -3.55928813e-08]),
+            ]
+        }) {
+            let engine = Engine::new(SimulationConfig {
+                spice_dialect: dialect,
+                ..Default::default()
+            });
             let netlist = Netlist::parse(&format!(
                 "Generated VBIC multiplicity\nVc c 0 1.5\nVb b 0 0.6\n\
                  Q1 c b 0 vm SW_ET=0 M={multiplicity}\n\
@@ -789,8 +797,108 @@ Q1 c b 0 qm
                 let actual = dc.branch_current_named(branch).unwrap();
                 assert!(
                     (actual - expected).abs() <= 1e-6 * expected.abs(),
-                    "M={multiplicity}, {branch}: {actual:e} != Xyce {expected:e}"
+                    "{dialect:?} M={multiplicity}, {branch}: {actual:e} != Xyce {expected:e}"
                 );
+            }
+        }
+    }
+
+    /// Q LEVEL=11 and 12 run on the generated VBIC 1.3 in the default and
+    /// ngspice dialects too, where an instance's M is that many devices in
+    /// parallel: M=2 gives two M=1 instances' operating point and AC currents
+    /// within 1e-9, and their output noise within 1e-6. Xyce and the native
+    /// VBIC scale the noise power by the square of M, so neither is the
+    /// reference.
+    #[test]
+    fn an_instance_m_is_that_many_vbic_devices_in_every_dialect() {
+        const CARD: &str = "is=1e-16 ibei=1e-18 nei=1 ibci=1e-17 iben=1e-15 rbx=10 rbi=40 \
+                            re=2 rcx=10 rci=20 cje=1e-13 cjc=5e-14 tf=2e-11 vef=20 ikf=5e-3 \
+                            kfn=1e-12 afn=1 bfn=1";
+        const SUBSTRATE: &str = "rbp=30 rs=20 isp=1e-17 cjcp=4e-14";
+        let close = |label: &str, got: f64, expected: f64, tolerance: f64| {
+            assert!(
+                (got - expected).abs() <= tolerance * expected.abs(),
+                "{label}: M=2 {got:e} against two instances {expected:e}"
+            );
+        };
+        for dialect in [SpiceDialect::BestAvailable, SpiceDialect::Ngspice] {
+            let engine = Engine::new(SimulationConfig {
+                spice_dialect: dialect,
+                ..Default::default()
+            });
+            for (level, substrate, card) in [
+                (11, "", CARD.to_owned()),
+                (12, " 0", format!("{CARD} {SUBSTRATE}")),
+            ] {
+                let deck = |devices: &str| {
+                    Netlist::parse(&format!(
+                        "VBIC multiplicity\nVCC vcc 0 2.5\nVIN in 0 DC 0.85 AC 1\nRB in b 2k\n\
+                         RC vcc c 1k\n{devices}.model qn npn (level={level} {card})\n.end\n"
+                    ))
+                    .unwrap()
+                };
+                let multiple = deck(&format!("Q1 c b 0{substrate} qn M=2\n"));
+                let pair = deck(&format!("Q1 c b 0{substrate} qn\nQ2 c b 0{substrate} qn\n"));
+                let label = format!("{dialect:?} LEVEL={level}");
+                let (dc_multiple, dc_pair) = (
+                    engine.run_dc_op(&multiple).unwrap(),
+                    engine.run_dc_op(&pair).unwrap(),
+                );
+                for branch in ["VCC", "VIN"] {
+                    close(
+                        &format!("{label} DC I({branch})"),
+                        dc_multiple.branch_current_named(branch).unwrap(),
+                        dc_pair.branch_current_named(branch).unwrap(),
+                        1e-9,
+                    );
+                }
+                let frequencies = [1e3, 1e6, 1e9];
+                let (ac_multiple, ac_pair) = (
+                    engine.run_ac(&multiple, &frequencies).unwrap(),
+                    engine.run_ac(&pair, &frequencies).unwrap(),
+                );
+                for (point, (multiple, pair)) in ac_multiple.iter().zip(&ac_pair).enumerate() {
+                    for branch in ["VCC", "VIN"] {
+                        let column = |names: &[String]| {
+                            names
+                                .iter()
+                                .position(|name| name.eq_ignore_ascii_case(branch))
+                                .unwrap()
+                        };
+                        let got = multiple.currents[column(&multiple.branch_names)];
+                        let expected = pair.currents[column(&pair.branch_names)];
+                        assert!(
+                            (got - expected).norm() <= 1e-9 * expected.norm(),
+                            "{label} AC I({branch}) at {} Hz: M=2 {got} against two \
+                             instances {expected}",
+                            frequencies[point]
+                        );
+                    }
+                }
+                #[cfg(feature = "veriloga-builtins-noise")]
+                {
+                    let noise = |netlist: &Netlist| {
+                        engine
+                            .run_noise_named_with_input_source_and_abort(
+                                netlist,
+                                "c",
+                                None,
+                                "VIN",
+                                &[1.0, 1e3, 1e6, 1e9],
+                                300.15,
+                                &rspice_core::NoAbort,
+                            )
+                            .unwrap()
+                    };
+                    for (multiple, pair) in noise(&multiple).iter().zip(&noise(&pair)) {
+                        close(
+                            &format!("{label} output noise at {} Hz", pair.frequency),
+                            multiple.output_noise_density,
+                            pair.output_noise_density,
+                            1e-6,
+                        );
+                    }
+                }
             }
         }
     }
