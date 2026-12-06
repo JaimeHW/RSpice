@@ -473,10 +473,7 @@ pub fn close_preferences(state: &mut PreferencesDialogs<'_>) {
         return;
     }
     let fallback = SurfaceRoute::surface(SurfaceId::from_workspace(state.workbench.workspace));
-    if let Err(error) = state
+    state
         .workbench
-        .replace_route(fallback, RouteTransitionSource::User)
-    {
-        state.prompt(format!("Could not close Preferences: {error}"));
-    }
+        .replace_route(fallback, RouteTransitionSource::User);
 }

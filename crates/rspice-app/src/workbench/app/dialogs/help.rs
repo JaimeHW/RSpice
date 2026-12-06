@@ -167,7 +167,6 @@ impl RSpiceApp {
         if route_owned {
             self.state.close_route_owned_transient(
                 rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId::HelpCenter,
-                "Legal & privacy",
             );
         }
     }

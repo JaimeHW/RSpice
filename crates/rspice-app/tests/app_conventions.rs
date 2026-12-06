@@ -1883,7 +1883,6 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("workbench/framework.rs", "workbench_host"),
             ("workbench/framework/command_registry.rs", "ids"),
             ("workbench/framework/feature.rs", "harness"),
-            ("workbench/routing.rs", "availability"),
             ("workbench/routing.rs", "navigation"),
             ("workbench/routing.rs", "surface_catalog"),
             ("workbench/routing.rs", "surface_route"),

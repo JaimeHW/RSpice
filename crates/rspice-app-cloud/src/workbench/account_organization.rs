@@ -505,10 +505,10 @@ pub fn execute_action(
                 parts.workbench.navigate_back(RouteTransitionSource::User);
                 return None;
             }
-            let route = SurfaceRoute::surface(SurfaceId::Preferences);
-            if let Err(error) = parts.workbench.navigate(route, RouteTransitionSource::User) {
-                parts.workbench.prompt(error.to_string());
-            }
+            parts.workbench.navigate(
+                SurfaceRoute::surface(SurfaceId::Preferences),
+                RouteTransitionSource::User,
+            );
         }
         AccountAction::ActivateLicense | AccountAction::ManageLicense => {
             crate::workbench::app::dialogs::license::open_license_dialog(
@@ -589,11 +589,7 @@ pub fn close_to_source(workbench: &mut WorkbenchSession) {
         return;
     }
     let fallback = SurfaceRoute::surface(SurfaceId::from_workspace(workbench.workspace));
-    if let Err(error) = workbench.replace_route(fallback, RouteTransitionSource::User) {
-        workbench.prompt(format!(
-            "Could not close Account and administration: {error}"
-        ));
-    }
+    workbench.replace_route(fallback, RouteTransitionSource::User);
 }
 
 // ---------------------------------------------------------------------------

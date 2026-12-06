@@ -1183,7 +1183,6 @@ pub fn render_command_palette(app: &mut impl WorkbenchHost, ctx: &Context) {
         if route_owned {
             app.workbench_mut().close_route_owned_transient(
                 crate::workbench::routing::surface_catalog::SurfaceId::CommandPalette,
-                "Command Palette",
             );
         }
     }

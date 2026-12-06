@@ -1602,15 +1602,10 @@ fn apply_receipt(state: &mut ModelsState, result: Result<String, String>) {
 }
 
 fn navigate_specialist(app: &mut ManagerRenderContext<'_>, surface: crate::workbench::SurfaceId) {
-    if let Err(error) = app.wb.navigate(
+    app.wb.navigate(
         crate::workbench::SurfaceRoute::surface(surface),
         crate::workbench::RouteTransitionSource::User,
-    ) {
-        receipt(
-            app,
-            Err(format!("Cannot open {}: {error}", surface.label())),
-        );
-    }
+    );
 }
 
 #[cfg(test)]

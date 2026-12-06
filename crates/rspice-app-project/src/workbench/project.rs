@@ -454,19 +454,15 @@ impl ProjectFeature {
 
 /// Open the project launcher on its Projects page, on the launcher's route,
 /// with the recovery catalog asked to refresh and the search field asked to
-/// take focus. A route the session refuses is recorded, and the launcher
-/// stays closed.
+/// take focus.
 pub fn open_project_launcher(
     project: &mut ProjectState,
     wb: &mut WorkbenchSession,
     platform: &mut PlatformState,
 ) {
     let route = SurfaceRoute::surface(SurfaceId::ProjectLauncher);
-    if wb.current_route() != route
-        && let Err(error) = wb.navigate(route, RouteTransitionSource::User)
-    {
-        wb.record_route_diagnostic(format!("The Project Launcher could not be opened: {error}"));
-        return;
+    if wb.current_route() != route {
+        wb.navigate(route, RouteTransitionSource::User);
     }
     project.project_launcher_open = true;
     project.project_launcher_page = ProjectLauncherPage::Projects;

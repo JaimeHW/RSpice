@@ -75,13 +75,10 @@ type FrameNodes = Vec<(egui::accesskit::NodeId, egui::accesskit::Node)>;
 fn press_in_the_manager(button: &str) -> (RSpiceApp, FrameNodes) {
     let mut app = app_with_typed_symbol();
     app.state.open_project_session();
-    app.state
-        .workbench
-        .navigate(
-            SurfaceRoute::surface(SurfaceId::LibraryCellviewManager),
-            RouteTransitionSource::User,
-        )
-        .expect("the manager's route is executable");
+    app.state.workbench.navigate(
+        SurfaceRoute::surface(SurfaceId::LibraryCellviewManager),
+        RouteTransitionSource::User,
+    );
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();

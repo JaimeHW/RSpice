@@ -118,8 +118,7 @@ fn account_route_returns_to_exact_source_route() {
     let source = state.workbench.current_route();
     state
         .workbench
-        .navigate(account_route(), RouteTransitionSource::User)
-        .expect("account manager route is executable");
+        .navigate(account_route(), RouteTransitionSource::User);
     assert_eq!(
         state.workbench.take_browser_history_effect(),
         Some(BrowserHistoryEffect::Push(account_route()))
@@ -141,8 +140,7 @@ fn direct_deep_link_close_replaces_with_retained_workspace() {
     let fallback = SurfaceRoute::surface(SurfaceId::Design);
     state
         .workbench
-        .navigate(account_route(), RouteTransitionSource::BrowserPop)
-        .expect("account manager route is executable");
+        .navigate(account_route(), RouteTransitionSource::BrowserPop);
     close_to_source(&mut state.workbench);
     assert_eq!(state.workbench.current_route(), fallback);
     assert_eq!(
@@ -158,8 +156,7 @@ fn every_exposed_action_has_a_real_executor() {
     preferences_app
         .state
         .workbench
-        .navigate(account_route(), RouteTransitionSource::BrowserPop)
-        .unwrap();
+        .navigate(account_route(), RouteTransitionSource::BrowserPop);
     execute_action(&mut preferences_app, AccountAction::PersonalPreferences);
     assert_eq!(
         preferences_app.state.workbench.current_route().surface_id(),
@@ -255,8 +252,7 @@ fn signed_in_app_with(snapshot: CloudSessionSnapshot) -> RSpiceApp {
     app.state.cloud.license = Some(sample_license());
     app.state
         .workbench
-        .navigate(account_route(), RouteTransitionSource::User)
-        .expect("account manager route is executable");
+        .navigate(account_route(), RouteTransitionSource::User);
     app
 }
 

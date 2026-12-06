@@ -32,15 +32,10 @@ pub(super) fn initialize_browser_surface_navigation(state: &mut AppState, ctx: &
 
     match current_location() {
         Ok(location) => {
-            if let Some(route) = location.route()
-                && let Err(error) = state
+            if let Some(route) = location.route() {
+                state
                     .workbench
-                    .navigate(route, RouteTransitionSource::BrowserPop)
-            {
-                record_browser_history_warning(
-                    state,
-                    format!("The page in the link was not opened: {error}"),
-                );
+                    .navigate(route, RouteTransitionSource::BrowserPop);
             }
             // The page a link names inside the workspace it opened.
             match location.page() {
@@ -109,21 +104,9 @@ pub(super) fn synchronize_browser_surface_navigation(state: &mut AppState) {
         match event {
             Ok(event) => {
                 let route = event.route();
-                let availability =
-                    rspice_app_workbench::workbench::routing::availability::route_availability(
-                        route,
-                    );
                 let pending_effects = state.workbench.has_pending_browser_history_effects();
                 let external_race = !event.initiated_by_app() && pending_effects;
-                let applied = if !availability.can_open() {
-                    Err(format!(
-                        "{} is unavailable: {}",
-                        route.surface_id().label(),
-                        availability
-                            .reason()
-                            .unwrap_or("it cannot be opened in this build")
-                    ))
-                } else if external_race {
+                let applied = if external_race {
                     Err(
                         "the browser moved through history while the app was still navigating"
                             .to_owned(),
@@ -143,15 +126,13 @@ pub(super) fn synchronize_browser_surface_navigation(state: &mut AppState) {
                         "Browser history could not open the requested page and returned to the \
                          current task: {error}"
                     ));
-                    if availability.can_open() && !external_race {
-                        // The browser entry is authenticated and available;
-                        // make it authoritative, then start a bounded session
-                        // rather than guessing from stale in-app stacks.
-                        if state.workbench.current_route() != route {
-                            let _ = state
-                                .workbench
-                                .navigate(route, RouteTransitionSource::BrowserPop);
-                        }
+                    if !external_race && state.workbench.current_route() != route {
+                        // The browser entry is authenticated; make it
+                        // authoritative, then start a bounded session rather
+                        // than guessing from stale in-app stacks.
+                        state
+                            .workbench
+                            .navigate(route, RouteTransitionSource::BrowserPop);
                     }
                     recover_browser_history_at_active_task(state);
                     return;
@@ -289,7 +270,7 @@ fn rollback_browser_navigation_after_sync_failure(
                 ),
             );
             if state.workbench.current_route() != browser_route {
-                let _ = state
+                state
                     .workbench
                     .navigate(browser_route, RouteTransitionSource::BrowserPop);
             }

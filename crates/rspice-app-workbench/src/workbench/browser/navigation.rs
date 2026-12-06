@@ -27,10 +27,6 @@ const VIEW_KEY: &str = "view";
 #[cfg(any(test, target_arch = "wasm32"))]
 const SURFACE_KEY: &str = "surface";
 #[cfg(any(test, target_arch = "wasm32"))]
-const OBJECT_KIND_KEY: &str = "object-kind";
-#[cfg(any(test, target_arch = "wasm32"))]
-const OBJECT_ID_KEY: &str = "object-id";
-#[cfg(any(test, target_arch = "wasm32"))]
 const PAGE_KEY: &str = "page";
 
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -150,18 +146,11 @@ impl LocationSearch {
 
     #[cfg(any(test, target_arch = "wasm32"))]
     fn render(&self) -> String {
-        let mut parameters = Vec::with_capacity(
-            self.unrelated_parameters.len() + usize::from(self.route.is_some()) * 3,
-        );
+        let mut parameters =
+            Vec::with_capacity(self.unrelated_parameters.len() + usize::from(self.route.is_some()));
         if let Some(route) = self.route {
             let canonical = route.to_string();
-            parameters.extend(
-                canonical
-                    .strip_prefix('?')
-                    .unwrap_or(&canonical)
-                    .split('&')
-                    .map(str::to_owned),
-            );
+            parameters.push(canonical.strip_prefix('?').unwrap_or(&canonical).to_owned());
         }
         parameters.extend(self.unrelated_parameters.iter().cloned());
 
@@ -201,8 +190,6 @@ impl FromStr for LocationSearch {
 
         let mut view = None;
         let mut surface = None;
-        let mut object_kind = None;
-        let mut object_id = None;
         let mut page = None;
         let mut unrelated_parameters = Vec::new();
 
@@ -244,8 +231,6 @@ impl FromStr for LocationSearch {
             let slot = match canonical_key {
                 VIEW_KEY => &mut view,
                 SURFACE_KEY => &mut surface,
-                OBJECT_KIND_KEY => &mut object_kind,
-                OBJECT_ID_KEY => &mut object_id,
                 PAGE_KEY => &mut page,
                 _ => {
                     return Err(BrowserNavigationError::InvalidHistoryState(
@@ -265,38 +250,16 @@ impl FromStr for LocationSearch {
             .map(|(index, value)| (index, VIEW_KEY, value))
             .or_else(|| surface.map(|(index, value)| (index, SURFACE_KEY, value)));
 
-        let route = match (selector, object_kind, object_id) {
-            (None, None, None) => None,
-            (None, _, _) => return Err(BrowserNavigationError::OrphanedObjectReference),
-            (Some(_), Some(_), None) | (Some(_), None, Some(_)) => {
-                return Err(BrowserNavigationError::PartialObjectReference);
-            }
-            (Some((_, key, value)), None, None) => {
-                Some(format!("?{key}={value}").parse::<SurfaceRoute>()?)
-            }
-            (
-                Some((selector_index, key, value)),
-                Some((kind_index, kind)),
-                Some((id_index, id)),
-            ) => {
-                if !(selector_index < kind_index && kind_index < id_index) {
-                    return Err(BrowserNavigationError::NonCanonicalRouteOrder);
-                }
-                Some(
-                    format!("?{key}={value}&{OBJECT_KIND_KEY}={kind}&{OBJECT_ID_KEY}={id}")
-                        .parse::<SurfaceRoute>()?,
-                )
-            }
+        let route = match selector {
+            None => None,
+            Some((_, key, value)) => Some(format!("?{key}={value}").parse::<SurfaceRoute>()?),
         };
 
         // A page belongs to the workspace the selector opens, so it follows
-        // that selector, on a route that names no object.
+        // that selector.
         let page = match (page, route) {
             (None, _) => None,
             (Some(_), None) => return Err(BrowserNavigationError::OrphanedPage),
-            (Some(_), Some(route)) if route.object_ref().is_some() => {
-                return Err(BrowserNavigationError::PageOnObjectRoute);
-            }
             (Some((page_index, name)), Some(route)) => {
                 if selector.is_some_and(|(selector_index, _, _)| page_index < selector_index) {
                     return Err(BrowserNavigationError::NonCanonicalRouteOrder);
@@ -344,8 +307,6 @@ fn reserved_key(decoded_key: &str) -> Option<&'static str> {
     match decoded_key {
         VIEW_KEY => Some(VIEW_KEY),
         SURFACE_KEY => Some(SURFACE_KEY),
-        OBJECT_KIND_KEY => Some(OBJECT_KIND_KEY),
-        OBJECT_ID_KEY => Some(OBJECT_ID_KEY),
         PAGE_KEY => Some(PAGE_KEY),
         _ => None,
     }
@@ -429,16 +390,10 @@ pub enum BrowserNavigationError {
     DuplicateParameter(&'static str),
     #[error("browser location cannot contain both `view` and `surface`")]
     ConflictingSelectors,
-    #[error("object route parameters require one `view` or `surface` selector")]
-    OrphanedObjectReference,
-    #[error("object routes require both `object-kind` and `object-id`")]
-    PartialObjectReference,
-    #[error("route parameters must retain selector, object-kind, object-id order")]
+    #[error("a `page` parameter must follow its selector")]
     NonCanonicalRouteOrder,
     #[error("a `page` parameter requires a `view` selector")]
     OrphanedPage,
-    #[error("an object route cannot also name a page")]
-    PageOnObjectRoute,
     #[error("`{surface}` has no page `{page}`")]
     UnknownPage { surface: &'static str, page: String },
     #[error(transparent)]
@@ -1213,21 +1168,8 @@ pub use browser::{
 
 #[cfg(test)]
 mod tests {
-    use uuid::Uuid;
-
-    use crate::product::{ObjectRef, ProductObjectKind};
-
     use super::*;
     use crate::workbench::routing::surface_catalog::SurfaceId;
-
-    fn object_route(surface_id: SurfaceId) -> SurfaceRoute {
-        let object_ref = ObjectRef::new(
-            ProductObjectKind::Project,
-            Uuid::parse_str("123e4567-e89b-12d3-a456-426614174000").expect("fixture UUID"),
-        )
-        .expect("non-nil fixture object");
-        SurfaceRoute::for_object(surface_id, object_ref)
-    }
 
     #[test]
     fn every_canonical_surface_parses_with_the_exact_selector_split() {
@@ -1302,10 +1244,7 @@ mod tests {
                 "has no page `checks`",
             ),
             ("?page=corners", "requires a `view` selector"),
-            (
-                "?page=corners&view=verify",
-                "selector, object-kind, object-id order",
-            ),
+            ("?page=corners&view=verify", "must follow its selector"),
             (
                 "?view=verify&page=corners&page=checks",
                 "duplicate route parameter `page`",
@@ -1376,32 +1315,8 @@ mod tests {
     }
 
     #[test]
-    fn object_routes_allow_unrelated_interleaving_but_serialize_canonically() {
-        let route = object_route(SurfaceId::NotificationCenter);
-        let search = concat!(
-            "?locale=en-US&surface=notification-center&campaign=qa&",
-            "object-kind=project&tag=one&",
-            "object-id=123e4567-e89b-12d3-a456-426614174000"
-        );
-        let parsed = LocationSearch::parse(search).expect("object route parses");
-        assert_eq!(parsed.route(), Some(route));
-        assert_eq!(
-            parsed.to_string(),
-            concat!(
-                "?surface=notification-center&object-kind=project&",
-                "object-id=123e4567-e89b-12d3-a456-426614174000&",
-                "locale=en-US&campaign=qa&tag=one"
-            )
-        );
-    }
-
-    #[test]
     fn route_removal_drops_all_route_owned_parameters_only() {
-        let search = concat!(
-            "?locale=en-US&surface=notification-center&",
-            "object-kind=project&object-id=123e4567-e89b-12d3-a456-426614174000&",
-            "campaign=a%2Fb"
-        );
+        let search = "?locale=en-US&view=verify&page=corners&campaign=a%2Fb";
         assert_eq!(
             search_without_route(search).expect("route removal succeeds"),
             "?locale=en-US&campaign=a%2Fb"
@@ -1416,8 +1331,7 @@ mod tests {
             "?view=design&surface=notification-center",
             "?%76iew=design",
             "?s%75rface=notification-center",
-            "?object%2Dkind=project",
-            "?object-id=123e4567-e89b-12d3-a456-426614174000&object-id=123e4567-e89b-12d3-a456-426614174001",
+            "?p%61ge=corners&view=verify",
         ];
         for search in invalid {
             assert!(
@@ -1445,33 +1359,6 @@ mod tests {
                 "accepted unknown or noncanonical route `{search}`"
             );
         }
-    }
-
-    #[test]
-    fn partial_or_reordered_object_routes_fail_closed() {
-        let id = "123e4567-e89b-12d3-a456-426614174000";
-        let invalid = [
-            "?object-kind=project",
-            "?object-id=123e4567-e89b-12d3-a456-426614174000",
-            "?view=project&object-kind=project",
-            "?view=project&object-id=123e4567-e89b-12d3-a456-426614174000",
-            "?object-kind=project&view=project&object-id=123e4567-e89b-12d3-a456-426614174000",
-            "?view=project&object-id=123e4567-e89b-12d3-a456-426614174000&object-kind=project",
-        ];
-        for search in invalid {
-            assert!(
-                LocationSearch::parse(search).is_err(),
-                "accepted incomplete object route `{search}`"
-            );
-        }
-
-        let valid = format!("?view=project&object-kind=project&object-id={id}");
-        assert_eq!(
-            LocationSearch::parse(&valid)
-                .expect("complete object route")
-                .route(),
-            Some(object_route(SurfaceId::Project))
-        );
     }
 
     #[test]
@@ -1506,7 +1393,6 @@ mod tests {
         for search in [
             "?surface=unknown&locale=en-US",
             "?view=design&view=results&locale=en-US",
-            "?object-kind=project&locale=en-US",
         ] {
             assert!(
                 search_with_route(search, replacement).is_err(),

@@ -18,7 +18,6 @@ use super::navigator_tree::NavigatorTrees;
 use super::problems_view::ProblemsView;
 use super::retired_documents;
 use crate::workbench::localization::{MessageCatalog, UiTextLocale};
-use crate::workbench::routing::availability::SurfaceRouteUnavailable;
 #[cfg(any(test, feature = "test-support", target_arch = "wasm32"))]
 use crate::workbench::routing::navigation::BrowserHistoryEffect;
 use crate::workbench::routing::navigation::{
@@ -604,9 +603,6 @@ pub struct WorkbenchSession {
     pub window_session: crate::workbench::lifecycle::window_session::WindowSessionRegistry,
     /// Canonical current route plus bounded back/forward/recent task history.
     pub navigation: SurfaceNavigation,
-    /// Recovery or deep-link diagnostic awaiting presentation in the activity
-    /// stream. It is runtime state, never engineering or preference data.
-    pub route_diagnostic: Option<String>,
     pub navigator_visible: bool,
     pub inspector_visible: bool,
     pub console_visible: bool,
@@ -797,7 +793,6 @@ impl Default for WorkbenchSession {
             window_session:
                 crate::workbench::lifecycle::window_session::WindowSessionRegistry::default(),
             navigation: SurfaceNavigation::default(),
-            route_diagnostic: None,
             navigator_visible: true,
             inspector_visible: true,
             console_visible: false,
@@ -957,15 +952,13 @@ impl WorkbenchSession {
             return;
         }
         let fallback = SurfaceRoute::surface(SurfaceId::from_workspace(self.workspace));
-        if let Err(error) = self.replace_route(fallback, RouteTransitionSource::User) {
-            self.record_route_diagnostic(format!("Notifications could not be closed: {error}"));
-        }
+        self.replace_route(fallback, RouteTransitionSource::User);
     }
 
     /// Close a route-owned transient surface without stranding its canonical
     /// URL. Ordinary opens return to their exact source; a direct deep link
     /// replaces itself with the currently projected primary workspace.
-    pub fn close_route_owned_transient(&mut self, surface: SurfaceId, label: &str) {
+    pub fn close_route_owned_transient(&mut self, surface: SurfaceId) {
         if self.current_route().surface_id() != surface {
             return;
         }
@@ -973,20 +966,14 @@ impl WorkbenchSession {
             return;
         }
         let fallback = SurfaceRoute::surface(SurfaceId::from_workspace(self.workspace));
-        if let Err(error) = self.replace_route(fallback, RouteTransitionSource::User) {
-            self.prompt(format!("Could not close {label}: {error}"));
-        }
+        self.replace_route(fallback, RouteTransitionSource::User);
     }
 
     pub fn activate(&mut self, workspace: Workspace) {
-        if let Err(error) = self.navigate(
+        self.navigate(
             SurfaceRoute::surface(SurfaceId::from_workspace(workspace)),
             RouteTransitionSource::User,
-        ) {
-            self.record_route_diagnostic(format!(
-                "The requested primary workspace could not be opened: {error}"
-            ));
-        }
+        );
     }
 
     /// Commit one canonical route transition and update the primary-workspace
@@ -995,8 +982,7 @@ impl WorkbenchSession {
         &mut self,
         route: SurfaceRoute,
         source: RouteTransitionSource,
-    ) -> Result<RouteTransition, SurfaceRouteUnavailable> {
-        crate::workbench::routing::availability::require_available(route)?;
+    ) -> RouteTransition {
         let previous = self.navigation.current();
         self.reconcile_workspace_layout(previous, route);
         let transition = self.navigation.navigate(route, source);
@@ -1004,17 +990,12 @@ impl WorkbenchSession {
             self.workspace = workspace;
         }
         self.close_drawer();
-        Ok(transition)
+        transition
     }
 
     /// Replace the current route during startup canonicalization without
     /// creating a back entry.
-    pub fn replace_route(
-        &mut self,
-        route: SurfaceRoute,
-        source: RouteTransitionSource,
-    ) -> Result<(), SurfaceRouteUnavailable> {
-        crate::workbench::routing::availability::require_available(route)?;
+    pub fn replace_route(&mut self, route: SurfaceRoute, source: RouteTransitionSource) {
         let previous = self.navigation.current();
         self.reconcile_workspace_layout(previous, route);
         self.navigation.replace(route, source);
@@ -1022,7 +1003,6 @@ impl WorkbenchSession {
             self.workspace = workspace;
         }
         self.close_drawer();
-        Ok(())
     }
 
     /// Reconcile a restored session. The canonical route is the source of
@@ -1042,35 +1022,9 @@ impl WorkbenchSession {
                 RouteTransitionSource::Restore,
             );
         }
-        let current = self.navigation.current();
-        if let Err(error) = crate::workbench::routing::availability::require_available(current) {
-            self.route_diagnostic = Some(format!(
-                "The restored route was not opened because its executor is unavailable: {error}"
-            ));
-            self.navigation.replace(
-                SurfaceRoute::surface(SurfaceId::from_workspace(self.workspace)),
-                RouteTransitionSource::Restore,
-            );
-        } else if let Some(workspace) = current.surface_id().owner_workspace() {
+        if let Some(workspace) = self.navigation.current().surface_id().owner_workspace() {
             self.workspace = workspace;
         }
-        let removed = self.navigation.retain_history(|route| {
-            crate::workbench::routing::availability::route_availability(route).can_open()
-        });
-        if removed && self.route_diagnostic.is_none() {
-            self.route_diagnostic = Some(
-                "Unavailable routes were removed from restored task history; project and document state were preserved."
-                    .to_owned(),
-            );
-        }
-    }
-
-    pub fn record_route_diagnostic(&mut self, diagnostic: impl Into<String>) {
-        self.route_diagnostic = Some(diagnostic.into());
-    }
-
-    pub fn take_route_diagnostic(&mut self) -> Option<String> {
-        self.route_diagnostic.take()
     }
 
     #[must_use]

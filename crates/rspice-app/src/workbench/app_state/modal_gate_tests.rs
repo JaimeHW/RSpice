@@ -16,8 +16,7 @@ use rspice_app_workbench::workbench::routing::{
 fn navigate(state: &mut AppState, surface: SurfaceId) {
     state
         .workbench
-        .navigate(SurfaceRoute::surface(surface), RouteTransitionSource::User)
-        .unwrap_or_else(|error| panic!("{surface:?} opens: {error}"));
+        .navigate(SurfaceRoute::surface(surface), RouteTransitionSource::User);
 }
 
 /// Retained state by name, and the least that opens it on a default session.
@@ -175,13 +174,10 @@ fn application_modals_own_global_input_exclusively() {
     state.project.project_launcher_open = true;
     assert!(state.application_modal_open());
     state.project.project_launcher_open = false;
-    state
-        .workbench
-        .navigate(
-            SurfaceRoute::surface(SurfaceId::Preferences),
-            RouteTransitionSource::User,
-        )
-        .expect("Preferences has a registered executor");
+    state.workbench.navigate(
+        SurfaceRoute::surface(SurfaceId::Preferences),
+        RouteTransitionSource::User,
+    );
     assert!(state.application_modal_open());
 }
 

@@ -247,24 +247,18 @@ fn the_plot_window_opens_where_it_stood_and_comes_back_from_a_monitor_that_is_go
 #[test]
 fn multi_step_return_reconciles_manager_and_workspace_once_at_final_route() {
     let mut state = WorkbenchSession::default();
-    state
-        .navigate(
-            SurfaceRoute::surface(SurfaceId::Results),
-            RouteTransitionSource::User,
-        )
-        .expect("Results is available");
-    state
-        .navigate(
-            SurfaceRoute::surface(SurfaceId::NotificationCenter),
-            RouteTransitionSource::User,
-        )
-        .expect("the notification panel is available");
-    state
-        .navigate(
-            SurfaceRoute::surface(SurfaceId::HelpCenter),
-            RouteTransitionSource::User,
-        )
-        .expect("the help center is available");
+    state.navigate(
+        SurfaceRoute::surface(SurfaceId::Results),
+        RouteTransitionSource::User,
+    );
+    state.navigate(
+        SurfaceRoute::surface(SurfaceId::NotificationCenter),
+        RouteTransitionSource::User,
+    );
+    state.navigate(
+        SurfaceRoute::surface(SurfaceId::HelpCenter),
+        RouteTransitionSource::User,
+    );
     state.clear_browser_history_effects();
 
     let transition = state
@@ -295,9 +289,7 @@ fn manager_history_roundtrips_back_and_forward_to_its_source() {
     let notices = SurfaceRoute::surface(SurfaceId::NotificationCenter);
     let help = SurfaceRoute::surface(SurfaceId::HelpCenter);
     for route in [notices, help] {
-        state
-            .navigate(route, RouteTransitionSource::User)
-            .expect("the manager route has an executor");
+        state.navigate(route, RouteTransitionSource::User);
     }
 
     assert_eq!(state.previous_route(), Some(notices));
@@ -391,29 +383,6 @@ fn fresh_browser_session_keeps_route_but_drops_restored_traversal() {
     assert_eq!(state.previous_route(), None);
     assert_eq!(state.take_browser_history_effect(), None);
     assert!(state.navigate_back(RouteTransitionSource::User).is_none());
-}
-
-#[test]
-fn unavailable_history_removal_is_reported_once() {
-    let mut state = WorkbenchSession::default();
-    state.navigation = serde_json::from_str(
-        r#"{
-                "current":"?view=design",
-                "back":["?surface=preferences&object-kind=project&object-id=123e4567-e89b-12d3-a456-426614174000"],
-                "forward":[],
-                "recent":[]
-            }"#,
-    )
-    .expect("canonical unavailable history restores");
-
-    state.reconcile_restored_navigation();
-    let first = state
-        .take_route_diagnostic()
-        .expect("first pass reports unavailable removal");
-    assert!(first.contains("Unavailable routes"));
-
-    state.reconcile_restored_navigation();
-    assert_eq!(state.take_route_diagnostic(), None);
 }
 
 #[test]

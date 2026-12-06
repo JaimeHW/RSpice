@@ -42,13 +42,12 @@ fn launcher_dismissal_returns_through_canonical_history() {
 #[test]
 fn deep_linked_launcher_without_history_dismisses_to_owning_workspace() {
     let mut app = RSpiceApp::test_instance();
-    app.state
-        .workbench
-        .replace_route(
-            rspice_app_workbench::workbench::routing::surface_route::SurfaceRoute::surface(rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId::ProjectLauncher),
-            rspice_app_workbench::workbench::routing::navigation::RouteTransitionSource::BrowserPop,
-        )
-        .expect("Project Launcher has a canonical executor");
+    app.state.workbench.replace_route(
+        rspice_app_workbench::workbench::routing::surface_route::SurfaceRoute::surface(
+            rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId::ProjectLauncher,
+        ),
+        rspice_app_workbench::workbench::routing::navigation::RouteTransitionSource::BrowserPop,
+    );
     app.state.project.project_launcher_open = true;
 
     dismiss_launcher(&mut app);

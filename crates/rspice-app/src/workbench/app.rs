@@ -2088,24 +2088,18 @@ mod tests {
         };
 
         let mut app = RSpiceApp::test_instance();
-        app.state
-            .workbench
-            .replace_route(
-                SurfaceRoute::surface(SurfaceId::CommandPalette),
-                RouteTransitionSource::Restore,
-            )
-            .expect("Command Palette route is executable");
+        app.state.workbench.replace_route(
+            SurfaceRoute::surface(SurfaceId::CommandPalette),
+            RouteTransitionSource::Restore,
+        );
         app.synchronize_route_owned_dialogs();
         assert!(app.state.workbench.command_palette.open);
         assert!(app.state.workbench.command_palette.route_owned);
 
-        app.state
-            .workbench
-            .replace_route(
-                SurfaceRoute::surface(SurfaceId::HelpCenter),
-                RouteTransitionSource::BrowserPop,
-            )
-            .expect("Help Center route is executable");
+        app.state.workbench.replace_route(
+            SurfaceRoute::surface(SurfaceId::HelpCenter),
+            RouteTransitionSource::BrowserPop,
+        );
         app.synchronize_route_owned_dialogs();
         assert!(!app.state.workbench.command_palette.open);
         assert!(app.state.shell.help_center.open);
@@ -2116,13 +2110,10 @@ mod tests {
             "the help-center route opens on the legal notices, its one page"
         );
 
-        app.state
-            .workbench
-            .replace_route(
-                SurfaceRoute::surface(SurfaceId::Design),
-                RouteTransitionSource::BrowserPop,
-            )
-            .expect("Design route is executable");
+        app.state.workbench.replace_route(
+            SurfaceRoute::surface(SurfaceId::Design),
+            RouteTransitionSource::BrowserPop,
+        );
         app.synchronize_route_owned_dialogs();
         assert!(!app.state.shell.help_center.open);
     }
@@ -2139,20 +2130,16 @@ mod tests {
         let mut state = AppState::default();
         state
             .workbench
-            .navigate(palette, RouteTransitionSource::User)
-            .expect("palette route opens");
-        state.close_route_owned_transient(SurfaceId::CommandPalette, "Command Palette");
+            .navigate(palette, RouteTransitionSource::User);
+        state.close_route_owned_transient(SurfaceId::CommandPalette);
         assert_eq!(state.workbench.current_route(), source);
 
         let mut direct = AppState::default();
-        direct
-            .workbench
-            .replace_route(
-                SurfaceRoute::surface(SurfaceId::HelpCenter),
-                RouteTransitionSource::Restore,
-            )
-            .expect("direct Help route opens");
-        direct.close_route_owned_transient(SurfaceId::HelpCenter, "Help Center");
+        direct.workbench.replace_route(
+            SurfaceRoute::surface(SurfaceId::HelpCenter),
+            RouteTransitionSource::Restore,
+        );
+        direct.close_route_owned_transient(SurfaceId::HelpCenter);
         assert_eq!(direct.workbench.current_route(), source);
     }
 

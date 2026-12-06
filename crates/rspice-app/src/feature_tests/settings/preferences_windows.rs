@@ -28,8 +28,7 @@ fn close_returns_to_the_exact_source_route_and_requests_history_traversal() {
     let source = state.workbench.current_route();
     state
         .workbench
-        .navigate(preferences_route(), RouteTransitionSource::User)
-        .unwrap();
+        .navigate(preferences_route(), RouteTransitionSource::User);
     assert_eq!(
         state.workbench.take_browser_history_effect(),
         Some(BrowserHistoryEffect::Push(preferences_route()))
@@ -51,8 +50,7 @@ fn direct_deep_link_close_replaces_with_the_retained_workspace() {
     let fallback = SurfaceRoute::surface(SurfaceId::Design);
     state
         .workbench
-        .navigate(preferences_route(), RouteTransitionSource::BrowserPop)
-        .unwrap();
+        .navigate(preferences_route(), RouteTransitionSource::BrowserPop);
     close_preferences(&mut preferences_dialogs(&mut state));
     assert_eq!(state.workbench.current_route(), fallback);
     assert_eq!(
@@ -378,8 +376,7 @@ fn restore_defaults_asks_before_it_resets_the_page() {
     let mut app = test_app();
     app.state
         .workbench
-        .navigate(preferences_route(), RouteTransitionSource::User)
-        .unwrap();
+        .navigate(preferences_route(), RouteTransitionSource::User);
     app.state.settings.preferences_open = true;
     app.state.workbench.theme.mode = rspice_app_workbench::ui::Mode::Light;
     set_pending_restore(&ctx, Some(PreferenceCategory::Appearance));

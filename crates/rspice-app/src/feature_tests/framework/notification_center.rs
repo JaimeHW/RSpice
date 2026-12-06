@@ -702,13 +702,10 @@ fn the_command_opens_the_panel_for_shells_that_draw_no_bell() {
 #[test]
 fn a_deep_linked_panel_closes_back_to_where_it_was_opened_from() {
     let mut state = AppState::default();
-    state
-        .workbench
-        .navigate(
-            SurfaceRoute::surface(SurfaceId::NotificationCenter),
-            RouteTransitionSource::BrowserPop,
-        )
-        .expect("notification route is executable");
+    state.workbench.navigate(
+        SurfaceRoute::surface(SurfaceId::NotificationCenter),
+        RouteTransitionSource::BrowserPop,
+    );
     assert!(state.workbench.notification_center_showing());
 
     state.workbench.toggle_notification_center();

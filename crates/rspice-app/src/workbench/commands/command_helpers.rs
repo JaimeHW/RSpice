@@ -25,14 +25,11 @@ pub(super) fn open_command_palette(state: &mut AppState) {
     let route = rspice_app_workbench::workbench::routing::surface_route::SurfaceRoute::surface(
         rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId::CommandPalette,
     );
-    if state.workbench.current_route() != route
-        && let Err(error) = state.workbench.navigate(
+    if state.workbench.current_route() != route {
+        state.workbench.navigate(
             route,
             rspice_app_workbench::workbench::routing::navigation::RouteTransitionSource::User,
-        )
-    {
-        state.prompt(format!("The Command Palette could not be opened: {error}"));
-        return;
+        );
     }
     state.workbench.command_palette.open_routed();
 }
@@ -41,14 +38,11 @@ pub(super) fn open_help_center(state: &mut AppState, page: crate::workbench::app
     let route = rspice_app_workbench::workbench::routing::surface_route::SurfaceRoute::surface(
         rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId::HelpCenter,
     );
-    if state.workbench.current_route() != route
-        && let Err(error) = state.workbench.navigate(
+    if state.workbench.current_route() != route {
+        state.workbench.navigate(
             route,
             rspice_app_workbench::workbench::routing::navigation::RouteTransitionSource::User,
-        )
-    {
-        state.prompt(format!("The Help Center could not be opened: {error}"));
-        return;
+        );
     }
     state.shell.help_center.open_routed(page);
 }

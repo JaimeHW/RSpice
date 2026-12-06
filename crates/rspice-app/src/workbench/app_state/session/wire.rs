@@ -455,7 +455,6 @@ impl<'a> WorkbenchWireRef<'a> {
             workspace,
             window_session,
             navigation,
-            route_diagnostic: _,
             run_press_route: _,
             navigator_visible,
             inspector_visible,
@@ -678,7 +677,6 @@ impl WorkbenchWire {
             workspace,
             window_session,
             navigation,
-            route_diagnostic: _,
             run_press_route: _,
             navigator_visible,
             inspector_visible,
@@ -950,13 +948,10 @@ mod workbench_session_tests {
     fn library_cellview_route_and_page_restore_with_models_workspace_ownership() {
         let mut state = AppState::default();
         state.project.library_cellview_page = LibraryCellviewPage::SymbolForm;
-        state
-            .workbench
-            .navigate(
-                SurfaceRoute::surface(SurfaceId::LibraryCellviewManager),
-                RouteTransitionSource::User,
-            )
-            .expect("the Library Manager has a registered executor");
+        state.workbench.navigate(
+            SurfaceRoute::surface(SurfaceId::LibraryCellviewManager),
+            RouteTransitionSource::User,
+        );
 
         assert_eq!(state.workbench.workspace, Workspace::Models);
         assert_eq!(

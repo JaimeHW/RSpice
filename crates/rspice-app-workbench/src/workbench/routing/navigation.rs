@@ -1,4 +1,4 @@
-//! Durable, object-aware navigation state for canonical workbench surfaces.
+//! Durable navigation state for canonical workbench surfaces.
 //!
 //! The seven [`Workspace`](crate::workbench::state::Workspace) values remain a rendering
 //! projection for the primary shell. Navigation identity, browser history,
@@ -390,26 +390,6 @@ impl SurfaceNavigation {
         self.clear_browser_effects();
     }
 
-    /// Remove history entries whose executors are no longer available. The
-    /// current route is deliberately left to the owning workbench so it can
-    /// issue one explicit recovery diagnostic before replacement.
-    pub(crate) fn retain_history(
-        &mut self,
-        mut predicate: impl FnMut(SurfaceRoute) -> bool,
-    ) -> bool {
-        let before = self.back.len() + self.forward.len() + self.recent.len();
-        self.back.retain(|route| predicate(*route));
-        self.forward.retain(|route| predicate(*route));
-        self.recent.retain(|route| predicate(*route));
-        let changed = before != self.back.len() + self.forward.len() + self.recent.len();
-        // Executor availability is a runtime condition, not evidence that a
-        // persisted route was malformed. The owning Workbench reports this
-        // removal directly; only deserialization may set the malformed-route
-        // recovery flag.
-        self.normalize();
-        changed
-    }
-
     fn normalize(&mut self) {
         retain_newest_bounded(&mut self.back, HISTORY_LIMIT);
         retain_newest_bounded(&mut self.forward, HISTORY_LIMIT);
@@ -726,7 +706,7 @@ mod tests {
     }
 
     #[test]
-    fn serialized_navigation_retains_stable_object_aware_history() {
+    fn serialized_navigation_retains_its_history() {
         let mut navigation = SurfaceNavigation::default();
         navigation.navigate(route(SurfaceId::Results), RouteTransitionSource::User);
         navigation.navigate(

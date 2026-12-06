@@ -162,13 +162,10 @@ fn an_idle_cellview_manager_projects_nothing() {
         .library_manager
         .select_view("authoring", "amp", "symbol");
     app.state.project.library_cellview_page = LibraryCellviewPage::SymbolForm;
-    app.state
-        .workbench
-        .navigate(
-            SurfaceRoute::surface(SurfaceId::LibraryCellviewManager),
-            RouteTransitionSource::User,
-        )
-        .expect("the manager's route is executable");
+    app.state.workbench.navigate(
+        SurfaceRoute::surface(SurfaceId::LibraryCellviewManager),
+        RouteTransitionSource::User,
+    );
     let ctx = offscreen();
     take(&CELLVIEW_PROJECTION_BUILDS);
 

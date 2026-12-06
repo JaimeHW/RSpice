@@ -82,13 +82,10 @@ pub fn create_editable_project_copy_and_open(
             "create editable project model {source_library_name}/{source_model_name} as {project_library_name}/{project_model_name}"
         ),
     )?;
-    parts
-        .workbench
-        .navigate(
-            SurfaceRoute::surface(SurfaceId::ModelEditor),
-            RouteTransitionSource::User,
-        )
-        .map_err(|error| error.to_string())?;
+    parts.workbench.navigate(
+        SurfaceRoute::surface(SurfaceId::ModelEditor),
+        RouteTransitionSource::User,
+    );
     *parts.editor = editor;
     crate::workbench::models::workspace_state::select_library_or_prompt(
         parts.model,
@@ -239,13 +236,10 @@ pub fn create_new_project_model_and_open(
             format!("Model library '{project_library_name}' was not attached to the plan: {error}"),
         );
     }
-    parts
-        .workbench
-        .navigate(
-            SurfaceRoute::surface(SurfaceId::ModelEditor),
-            RouteTransitionSource::User,
-        )
-        .map_err(|error| error.to_string())?;
+    parts.workbench.navigate(
+        SurfaceRoute::surface(SurfaceId::ModelEditor),
+        RouteTransitionSource::User,
+    );
     *parts.editor = editor;
     crate::workbench::models::workspace_state::select_library_or_prompt(
         parts.model,
@@ -315,13 +309,10 @@ pub fn open_project_model(
         model_name,
         parts.model.workspace.content.project.revision(),
     )?;
-    parts
-        .workbench
-        .navigate(
-            SurfaceRoute::surface(SurfaceId::ModelEditor),
-            RouteTransitionSource::User,
-        )
-        .map_err(|error| error.to_string())?;
+    parts.workbench.navigate(
+        SurfaceRoute::surface(SurfaceId::ModelEditor),
+        RouteTransitionSource::User,
+    );
     *parts.editor = editor;
     crate::workbench::models::workspace_state::select_library_or_prompt(
         parts.model,

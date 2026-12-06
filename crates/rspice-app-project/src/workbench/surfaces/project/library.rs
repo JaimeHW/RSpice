@@ -1481,14 +1481,12 @@ pub fn apply_library_intent(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, inte
             );
             cx.state.library_cellview_page =
                 crate::workbench::project::workspace_state::LibraryCellviewPage::SymbolForm;
-            let manager = crate::workbench::SurfaceId::LibraryCellviewManager;
-            if let Err(error) = cx.wb.navigate(
-                crate::workbench::SurfaceRoute::surface(manager),
+            cx.wb.navigate(
+                crate::workbench::SurfaceRoute::surface(
+                    crate::workbench::SurfaceId::LibraryCellviewManager,
+                ),
                 crate::workbench::RouteTransitionSource::User,
-            ) {
-                cx.wb
-                    .prompt(format!("Cannot open {}: {error}", manager.label()));
-            }
+            );
         }
         LibraryIntent::ReportUsage(subject) => {
             let report = LibraryUsageReport::of(cx.model, subject);

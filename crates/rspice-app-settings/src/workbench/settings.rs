@@ -93,10 +93,10 @@ impl CommandSet for SettingsCommand {
     fn execute(self, cx: &mut Cx<'_, SettingsFeature>) {
         match self {
             Self::Preferences => {
-                let route = SurfaceRoute::surface(SurfaceId::Preferences);
-                if let Err(error) = cx.wb.navigate(route, RouteTransitionSource::User) {
-                    cx.wb.prompt(error.to_string());
-                }
+                cx.wb.navigate(
+                    SurfaceRoute::surface(SurfaceId::Preferences),
+                    RouteTransitionSource::User,
+                );
             }
             Self::WorkspaceLayouts => {
                 let preset = cx.model.preferences.workspace().preset();

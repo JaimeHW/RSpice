@@ -339,10 +339,10 @@ impl CommandSet for CloudCommand {
                 open_publish_web_dialog(&mut cx.state.publish_web, &mut cx.own.account, source);
             }
             Self::AccountOrganization => {
-                let route = SurfaceRoute::surface(SurfaceId::AccountOrganization);
-                if let Err(error) = cx.wb.navigate(route, RouteTransitionSource::User) {
-                    cx.wb.prompt(error.to_string());
-                }
+                cx.wb.navigate(
+                    SurfaceRoute::surface(SurfaceId::AccountOrganization),
+                    RouteTransitionSource::User,
+                );
             }
             Self::License => {
                 let cloud = &mut *cx.state;

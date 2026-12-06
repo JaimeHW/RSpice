@@ -256,9 +256,8 @@ impl AppState {
     pub(crate) fn close_route_owned_transient(
         &mut self,
         surface: rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId,
-        label: &str,
     ) {
-        self.workbench.close_route_owned_transient(surface, label);
+        self.workbench.close_route_owned_transient(surface);
     }
 
     /// [`prompt_text`] for the session.

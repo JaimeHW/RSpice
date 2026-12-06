@@ -267,26 +267,20 @@ fn the_palette_offers_add_measurement_over_results() {
         harness.availability(measurement),
         CommandAvailability::Available
     );
-    harness
-        .wb
-        .navigate(
-            SurfaceRoute::surface(SurfaceId::CommandPalette),
-            RouteTransitionSource::User,
-        )
-        .expect("the palette opens over Results");
+    harness.wb.navigate(
+        SurfaceRoute::surface(SurfaceId::CommandPalette),
+        RouteTransitionSource::User,
+    );
     assert_eq!(
         harness.availability(measurement),
         CommandAvailability::Available,
         "offered from the palette"
     );
     harness.wb.activate(Workspace::Design);
-    harness
-        .wb
-        .navigate(
-            SurfaceRoute::surface(SurfaceId::CommandPalette),
-            RouteTransitionSource::User,
-        )
-        .expect("the palette opens over Design");
+    harness.wb.navigate(
+        SurfaceRoute::surface(SurfaceId::CommandPalette),
+        RouteTransitionSource::User,
+    );
     assert_eq!(
         harness.availability(measurement),
         CommandAvailability::Disabled("open a result in Results"),

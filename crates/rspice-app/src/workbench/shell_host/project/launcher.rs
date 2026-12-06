@@ -155,12 +155,8 @@ pub(crate) fn dismiss_launcher(app: &mut RSpiceApp) {
             workspace,
         ),
     );
-    if let Err(error) = app.state.workbench.replace_route(
+    app.state.workbench.replace_route(
         fallback,
         rspice_app_workbench::workbench::routing::navigation::RouteTransitionSource::User,
-    ) {
-        app.state.workbench.record_route_diagnostic(format!(
-            "The Project Launcher closed, but its fallback workspace could not be restored: {error}"
-        ));
-    }
+    );
 }

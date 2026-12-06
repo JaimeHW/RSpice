@@ -447,7 +447,6 @@ impl<'de> serde::Deserialize<'de> for AppState {
             .bus_drawing
             .routing_mode = state.design.schematic_routing_mode;
         state.workbench.reconcile_restored_navigation();
-        let navigation_warning = state.workbench.take_route_diagnostic();
         let execution_warnings = match rspice_app_services::io::restore_execution_context(
             *de.execution_context,
         ) {
@@ -466,7 +465,6 @@ impl<'de> serde::Deserialize<'de> for AppState {
             .chain(execution_warnings)
             .chain(native_receipt_warning)
             .chain(browser_receipt_warning)
-            .chain(navigation_warning)
         {
             state.record(LogSeverity::Warning, LogSource::Studio, warning);
         }
