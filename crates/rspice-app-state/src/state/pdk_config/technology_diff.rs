@@ -77,7 +77,6 @@ mod tests {
             .expect("diff");
 
         assert!(diff.entries.is_empty());
-        assert!(!diff.has_breaking_changes());
     }
 
     #[test]
@@ -118,7 +117,7 @@ mod tests {
         let restored: PdkTechnologyRevisionDiff =
             serde_json::from_slice(&encoded).expect("deserialize exact diff");
         assert_eq!(restored, first);
-        assert!(first.has_breaking_changes());
+        assert!(first.count(PdkTechnologyDiffImpact::Breaking) > 0);
         assert!(first.entries.iter().any(|entry| {
             entry.identity == "process node (nm)"
                 && entry.impact == PdkTechnologyDiffImpact::Breaking

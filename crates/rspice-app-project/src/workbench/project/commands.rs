@@ -446,10 +446,6 @@ pub enum ProjectRequest {
     /// Take the project another window holds for writing all the same, as
     /// the read-only notice offers.
     OpenAnyway,
-    /// Save a copy of the project that keeps its current technology, which
-    /// the technology attachment dialog offers in place of a migration, and
-    /// log it once it is saved.
-    SaveMigrationCopy,
     /// Go on with leaving the project once the configuration edits held
     /// for it are settled: ask about the project's unsaved work, or carry
     /// out `action`, with the recent project an Open recent asked for.

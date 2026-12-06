@@ -56,7 +56,6 @@ pub struct PdkTechnologyDiffEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PdkTechnologyRevisionDiff {
-    pub same_package_lineage: bool,
     pub entries: Vec<PdkTechnologyDiffEntry>,
 }
 
@@ -261,10 +260,7 @@ impl PdkTechnologyRevisionDiff {
                 Some(canonical_json(&candidate.manifest_digest())?),
             );
         }
-        Ok(Self {
-            same_package_lineage: before.package_id.eq_ignore_ascii_case(&after.package_id),
-            entries,
-        })
+        Ok(Self { entries })
     }
 
     #[must_use]
@@ -273,13 +269,6 @@ impl PdkTechnologyRevisionDiff {
             .iter()
             .filter(|entry| entry.impact == impact)
             .count()
-    }
-
-    #[must_use]
-    pub fn has_breaking_changes(&self) -> bool {
-        self.entries
-            .iter()
-            .any(|entry| entry.impact == PdkTechnologyDiffImpact::Breaking)
     }
 }
 

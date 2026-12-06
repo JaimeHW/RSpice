@@ -466,16 +466,6 @@ pub(in crate::workbench) fn answer_project_request(app: &mut RSpiceApp, request:
             }
             app.execute_command_key(ShellCommand::OpenWorkspace(Workspace::Design).key());
         }
-        ProjectRequest::SaveMigrationCopy => {
-            let saved = app.state.save_project_copy();
-            if saved {
-                app.state.record(
-                    LogSeverity::Info,
-                    LogSource::Studio,
-                    "Saved a migration copy that keeps the current technology; no technology was attached.",
-                );
-            }
-        }
         ProjectRequest::OpenRootAndCheck(root) => {
             app.state.open_workspace_view(root);
             app.execute_command_key(ShellCommand::OpenWorkspace(Workspace::Design).key());
