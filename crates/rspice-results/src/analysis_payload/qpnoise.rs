@@ -116,17 +116,26 @@ impl AnalysisResultPayload {
                 &spectrum.frequencies_hz,
                 &values,
             );
-            for (source, law) in response.sources.iter().enumerate() {
-                let values: Vec<_> = response
-                    .points
-                    .iter()
-                    .map(|p| {
-                        QpnoiseValue::Finite(p.source_covariances[source].values[row * n + row].re)
+            for (index, contributor) in response.contributors().iter().enumerate() {
+                let values = (0..response.points.len())
+                    .map(|point| {
+                        response
+                            .contributor_covariance(point, contributor)
+                            .map(|covariance| {
+                                QpnoiseValue::Finite(covariance.values[row * n + row].re)
+                            })
+                            .ok_or_else(|| {
+                                format!(
+                                    "noise contributor '{}' has no covariance at frequency {}",
+                                    contributor.name,
+                                    point + 1
+                                )
+                            })
                     })
-                    .collect();
+                    .collect::<Result<Vec<_>, _>>()?;
                 density(
                     &mut traces,
-                    format!("{label}; source {}: {}", source + 1, law.name),
+                    format!("{label}; source {}: {}", index + 1, contributor.name),
                     current,
                     &spectrum.frequencies_hz,
                     &values,

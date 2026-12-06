@@ -515,7 +515,7 @@ fn payload_values_label(payload: &AnalysisResultPayload) -> String {
             "{} frequencies / {} outputs / {} physical mechanisms; full noise covariance and measurement statuses",
             response.points.len(),
             response.outputs.len(),
-            response.sources.len()
+            response.contributors().len()
         ),
         AnalysisResultPayload::Qpxf { response } => format!(
             "{} output frequencies / {} sources / {} input tuples; output {:?} at {:?}; full adjoint and unit transfers",

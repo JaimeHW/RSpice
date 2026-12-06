@@ -68,7 +68,7 @@ impl SimulationResult {
             "qpnoise.contributor_rms" | "qpnoise.contributor_share_percent" => {
                 let source = source?;
                 let index = response
-                    .sources
+                    .contributors()
                     .iter()
                     .position(|candidate| candidate.name.eq_ignore_ascii_case(source))?;
                 if name.eq_ignore_ascii_case("qpnoise.contributor_rms") {
@@ -79,7 +79,7 @@ impl SimulationResult {
                             .ranking
                             .as_ref()?
                             .iter()
-                            .find(|rank| rank.source_index == index)?
+                            .find(|rank| rank.contributor_index == index)?
                             .percentage,
                     )
                 }

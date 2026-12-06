@@ -216,7 +216,7 @@ pub fn retained_result_artifacts(
                     "{} frequencies · {} outputs · {} noise mechanisms",
                     response.points.len(),
                     response.outputs.len(),
-                    response.sources.len()
+                    response.contributors().len()
                 )),
                 ResultViewer::NoiseContrib,
             ),

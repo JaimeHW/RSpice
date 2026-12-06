@@ -48,6 +48,8 @@ fn white(name: String, injections: Vec<(usize, Complex64)>, density: ScaledNonne
 /// ordinal, `#2` on the second: quasi-periodic noise names every source
 /// uniquely, ignoring case, and a generated model's unlabelled noise calls on
 /// one branch share their mechanism's name, under which `.NOISE` sums them.
+/// The ordinals stay internal: [`reported_contributors`] reports every
+/// repeat under the label it repeats.
 fn distinguish_repeated_labels(waveforms: &mut [NativeNoiseWaveform]) {
     let mut taken = std::collections::BTreeSet::new();
     for waveform in waveforms {
@@ -56,6 +58,65 @@ fn distinguish_repeated_labels(waveforms: &mut [NativeNoiseWaveform]) {
         while !taken.insert(waveform.name.trim().to_ascii_lowercase()) {
             ordinal += 1;
             waveform.name = format!("{label}#{ordinal}");
+        }
+    }
+}
+
+/// The contributors quasi-periodic noise reports for sources labelled
+/// `labels`, in order of each one's first source: a source under its own
+/// label, and a repeat [`distinguish_repeated_labels`] named
+/// `{label}#{ordinal}` under the earlier label it repeats, as `.NOISE` sums
+/// a model's repeated mechanism under one name. No contributor is named by
+/// an ordinal.
+pub(in crate::engine::hb) fn reported_contributors<'a>(
+    labels: impl IntoIterator<Item = &'a str>,
+) -> Vec<super::qpnoise::QpnoiseContributor> {
+    let mut contributors: Vec<super::qpnoise::QpnoiseContributor> = Vec::new();
+    let mut named = std::collections::BTreeMap::<String, usize>::new();
+    for (index, label) in labels.into_iter().enumerate() {
+        let repeated = label
+            .rsplit_once('#')
+            .filter(|(_, ordinal)| {
+                !ordinal.starts_with('0')
+                    && ordinal.bytes().all(|byte| byte.is_ascii_digit())
+                    && ordinal.parse::<usize>().is_ok_and(|ordinal| ordinal >= 2)
+            })
+            .and_then(|(label, _)| named.get(&label.trim().to_ascii_lowercase()).copied());
+        if let Some(contributor) = repeated {
+            contributors[contributor].sources.push(index);
+        } else {
+            named.insert(label.trim().to_ascii_lowercase(), contributors.len());
+            contributors.push(super::qpnoise::QpnoiseContributor {
+                name: label.to_owned(),
+                sources: vec![index],
+            });
+        }
+    }
+    contributors
+}
+
+/// A contributor's output covariance at one point, from each source's
+/// `covariances` there: its one source's, or the sum of its sources', which
+/// are independent.
+pub(in crate::engine::hb) fn contributor_covariance(
+    covariances: &[crate::analysis::quasi_periodic::QuasiPeriodicNoiseCovariance],
+    sources: &[usize],
+    abort: &dyn AbortSignal,
+) -> Result<crate::analysis::quasi_periodic::QuasiPeriodicNoiseCovariance, SimulationError> {
+    let members = sources
+        .iter()
+        .map(|&source| {
+            covariances
+                .get(source)
+                .ok_or_else(|| error("a contributor names a source the point lacks"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    match members[..] {
+        [] => Err(error("a contributor holds no source")),
+        [covariance] => Ok(covariance.clone()),
+        _ => {
+            let members = members.into_iter().cloned().collect::<Vec<_>>();
+            super::qpnoise::total_covariance(&members, members[0].outputs, abort)
         }
     }
 }

@@ -126,8 +126,17 @@ pub(super) fn prepare(response: &QpnoiseAnalysisResult) -> Option<EncodedTypedCs
         None,
         &[(23, serde_json::to_string(&response.metadata).ok()?)],
     );
-    for (index, source) in response.sources.iter().enumerate() {
-        let label = format!("{}: {}", index + 1, source.name);
+    // Every row names a contributor, numbered as the run reports it: a
+    // source's law and injections under the contributor that holds it.
+    let contributors = response.contributors();
+    let mut holder = vec![0; response.sources.len()];
+    for (index, contributor) in contributors.iter().enumerate() {
+        for &source in &contributor.sources {
+            holder[source] = index;
+        }
+    }
+    for (source, holder) in response.sources.iter().zip(&holder) {
+        let label = format!("{}: {}", holder + 1, contributors[*holder].name);
         for (coordinate, value) in &source.injections {
             table.row(
                 "source_injection",
@@ -278,13 +287,14 @@ pub(super) fn prepare(response: &QpnoiseAnalysisResult) -> Option<EncodedTypedCs
                 );
             }
             for column in 0..n {
-                for source in 0..=response.sources.len() {
-                    let (covariance, label) = if source == response.sources.len() {
-                        (&response.total_covariances[p], "total".to_owned())
+                for index in 0..=contributors.len() {
+                    let (covariance, label) = if index == contributors.len() {
+                        (response.total_covariances[p].clone(), "total".to_owned())
                     } else {
+                        let contributor = &contributors[index];
                         (
-                            &response.points[p].source_covariances[source],
-                            format!("{}: {}", source + 1, response.sources[source].name),
+                            response.contributor_covariance(p, contributor)?,
+                            format!("{}: {}", index + 1, contributor.name),
                         )
                     };
                     let other = &request.outputs[column];
@@ -366,7 +376,7 @@ pub(super) fn prepare(response: &QpnoiseAnalysisResult) -> Option<EncodedTypedCs
                     "integrated",
                     row,
                     None,
-                    &response.sources[index].name,
+                    &contributors[index].name,
                     ("contributor_rms", output_unit),
                     *value,
                 );
@@ -379,7 +389,7 @@ pub(super) fn prepare(response: &QpnoiseAnalysisResult) -> Option<EncodedTypedCs
                     Some(row),
                     None,
                     &[
-                        (9, response.sources[entry.source_index].name.clone()),
+                        (9, contributors[entry.contributor_index].name.clone()),
                         (19, (rank + 1).to_string()),
                         (20, number(entry.percentage)),
                     ],
@@ -392,7 +402,7 @@ pub(super) fn prepare(response: &QpnoiseAnalysisResult) -> Option<EncodedTypedCs
         summary: TypedCsvSummary::Qpnoise {
             output_count: n,
             frequency_count: response.points.len(),
-            mechanism_count: response.sources.len(),
+            mechanism_count: contributors.len(),
         },
     })
 }

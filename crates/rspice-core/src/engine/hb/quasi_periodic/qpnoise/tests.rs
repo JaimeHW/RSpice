@@ -301,7 +301,10 @@ fn qpnoise_engine_multioutput_referral_figure_and_integrated_contributors_match_
     };
     close(rms, ((qs + ql) * 1e6 * 4800.0).sqrt());
     let ranking = result.outputs[0].ranking.as_ref().unwrap();
-    assert_eq!(result.sources[ranking[0].source_index].name, "RS thermal");
+    assert_eq!(
+        result.contributors()[ranking[0].contributor_index].name,
+        "RS thermal"
+    );
     close(ranking[0].percentage, 100.0 * 2.0 / 3.0);
     close(ranking[1].percentage, 100.0 / 3.0);
     assert_eq!(

@@ -64,12 +64,14 @@ pub struct QpnoiseIntegrated {
     /// Output units (V or A) RMS, not squared power.
     pub output_rms: QpnoiseValue,
     pub input_rms: Option<QpnoiseValue>,
+    /// One per contributor, in [`QpnoiseAnalysisResult::contributors`] order.
     pub contributor_rms: Vec<QpnoiseValue>,
 }
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QpnoiseContributorRank {
-    pub source_index: usize,
+    /// Index into [`QpnoiseAnalysisResult::contributors`].
+    pub contributor_index: usize,
     /// Percentage of summed contributor power in the integration band, or
     /// point PSD for a one-point sweep. Zero total gives zero percentages.
     pub percentage: Value,
@@ -95,4 +97,36 @@ pub struct QpnoiseAnalysisResult {
     /// Row-major C[r,c]=E[y_r conj(y_c)], including total accumulation bounds.
     pub total_covariances: Vec<QuasiPeriodicNoiseCovariance>,
     pub outputs: Vec<QpnoiseOutputSpectrum>,
+}
+/// One contributor as QPNOISE reports it, under one name: a noise source,
+/// or every source of a generated model's mechanism that its unlabelled
+/// noise calls repeat, whose powers sum as `.NOISE` sums them, the sources
+/// being independent. `sources` index [`QpnoiseAnalysisResult::sources`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QpnoiseContributor {
+    pub name: String,
+    pub sources: Vec<usize>,
+}
+impl QpnoiseAnalysisResult {
+    /// Every contributor, in order of its first source. A source's own name
+    /// can carry an internal ordinal; a contributor's never does.
+    pub fn contributors(&self) -> Vec<QpnoiseContributor> {
+        super::super::noise_sources::reported_contributors(
+            self.sources.iter().map(|source| source.name.as_str()),
+        )
+    }
+    /// The output covariance `contributor` gives at authored frequency
+    /// `point`, or `None` for a point or source the result lacks.
+    pub fn contributor_covariance(
+        &self,
+        point: usize,
+        contributor: &QpnoiseContributor,
+    ) -> Option<QuasiPeriodicNoiseCovariance> {
+        super::super::noise_sources::contributor_covariance(
+            &self.points.get(point)?.source_covariances,
+            &contributor.sources,
+            &crate::NoAbort,
+        )
+        .ok()
+    }
 }

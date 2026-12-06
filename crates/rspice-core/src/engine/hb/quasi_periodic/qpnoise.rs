@@ -16,6 +16,7 @@ use crate::analysis::quasi_periodic::{
     QuasiPeriodicNoisePoint, QuasiPeriodicNoiseSource, QuasiPeriodicNoiseSpectrum,
 };
 use crate::{ResourceKind, ResourceLimitError, ResourceLimits};
+pub(super) use derived::total_covariance;
 pub use request::*;
 pub use result::*;
 pub use transport::{QpnoiseSourceLayout, QpnoiseSpectrumLayout, QpnoiseTransferMetadata};
@@ -242,7 +243,8 @@ impl Engine {
             return Err(qpnoise_error("producer changed during noise execution"));
         }
         drop(observations);
-        let (total_covariances, outputs) = derived::reconstruct(&metadata, &points, &grid, abort)?;
+        let (total_covariances, outputs) =
+            derived::reconstruct(&metadata, &sources, &points, &grid, abort)?;
         let mut result = QpnoiseAnalysisResult {
             metadata,
             sources,

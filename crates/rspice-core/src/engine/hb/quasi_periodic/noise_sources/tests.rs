@@ -389,3 +389,37 @@ fn repeated_noise_labels_take_the_first_free_ordinal() {
         ]
     );
 }
+
+/// Each repeat is reported under the label it repeats, beside the source it
+/// repeats; a label shaped like an ordinal with no earlier label to repeat
+/// keeps its own name.
+#[test]
+fn a_repeated_label_is_reported_under_the_label_it_repeats() {
+    let mut waveforms = [
+        "q1:WHITE_B1_C4",
+        "q1:FLICKER_B2_E1",
+        "q1:white_b1_c4",
+        "q1:WHITE_B1_C4",
+        "T1#2",
+    ]
+    .map(|name| NativeNoiseWaveform {
+        name: name.to_owned(),
+        nodes: [1, 0],
+        further_rows: Vec::new(),
+        frequency_exponent: None,
+        samples: Vec::new(),
+    });
+    distinguish_repeated_labels(&mut waveforms);
+    let reported = reported_contributors(waveforms.iter().map(|waveform| waveform.name.as_str()));
+    assert_eq!(
+        reported
+            .iter()
+            .map(|contributor| (contributor.name.as_str(), contributor.sources.as_slice()))
+            .collect::<Vec<_>>(),
+        [
+            ("q1:WHITE_B1_C4", &[0, 2, 3][..]),
+            ("q1:FLICKER_B2_E1", &[1][..]),
+            ("T1#2", &[4][..]),
+        ]
+    );
+}

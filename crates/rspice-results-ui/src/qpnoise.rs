@@ -144,16 +144,16 @@ pub fn summary(
         // noise source in the circuit is not a contributor list; the
         // "ranking unavailable" line below says so instead.
         if let Some(ranking) = &spectrum.ranking {
-            let names: Vec<&str> = response
-                .sources
+            let contributors = response.contributors();
+            let names: Vec<&str> = contributors
                 .iter()
-                .map(|source| source.name.as_str())
+                .map(|contributor| contributor.name.as_str())
                 .collect();
             let lines = ranked_lines(
                 &names,
                 ranking
                     .iter()
-                    .map(|rank| (rank.source_index, rank.percentage)),
+                    .map(|rank| (rank.contributor_index, rank.percentage)),
                 spectrum
                     .integrated
                     .as_ref()

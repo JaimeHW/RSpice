@@ -223,6 +223,13 @@ impl QpnoiseAnalysisResult {
                     .map_err(numerical_error)?;
             }
         }
+        // A selection names contributors, each of which holds every source
+        // its label repeats.
+        let names = self
+            .contributors()
+            .into_iter()
+            .map(|contributor| contributor.name.trim().to_ascii_lowercase())
+            .collect::<BTreeSet<_>>();
         match &m.request.sources {
             QpnoiseSources::All => {}
             QpnoiseSources::Only(selected) => {
@@ -267,7 +274,8 @@ impl QpnoiseAnalysisResult {
                 "retained derived result dimensions are invalid",
             ));
         }
-        let (totals, outputs) = derived::reconstruct(&self.metadata, &self.points, &grid, abort)?;
+        let (totals, outputs) =
+            derived::reconstruct(&self.metadata, &self.sources, &self.points, &grid, abort)?;
         if totals != self.total_covariances || outputs != self.outputs {
             return Err(qpnoise_error(
                 "retained measurements differ from complete noise evidence",

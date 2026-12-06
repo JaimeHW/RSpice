@@ -310,19 +310,35 @@ impl QpnoiseSources {
             Self::Only(names) => (names, true),
             Self::Except(names) => (names, false),
         };
+        // A name selects a contributor: every source its label repeats.
+        let contributors = super::super::noise_sources::reported_contributors(
+            sources.iter().map(|source| source.name.as_str()),
+        );
         for name in names {
-            if !sources
+            if !contributors
                 .iter()
-                .any(|s| s.name.eq_ignore_ascii_case(name.trim()))
+                .any(|contributor| contributor.name.eq_ignore_ascii_case(name.trim()))
             {
                 return Err(qpnoise_error(format!(
                     "noise mechanism '{name}' is absent from the physical source catalog"
                 )));
             }
         }
+        let mut kept = vec![!include; sources.len()];
+        for contributor in &contributors {
+            if names
+                .iter()
+                .any(|name| contributor.name.eq_ignore_ascii_case(name.trim()))
+            {
+                for &source in &contributor.sources {
+                    kept[source] = include;
+                }
+            }
+        }
         Ok(sources
             .into_iter()
-            .filter(|s| names.iter().any(|n| s.name.eq_ignore_ascii_case(n.trim())) == include)
+            .zip(kept)
+            .filter_map(|(source, kept)| kept.then_some(source))
             .collect())
     }
 }

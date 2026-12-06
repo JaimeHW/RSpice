@@ -476,8 +476,13 @@ impl QpnoiseAnalysisResult {
         // Validate primary structure and hash before indexing source directions
         // or deriving any display data from an untrusted worker/saved payload.
         result.validate_primary_with_abort(limits, abort)?;
-        (result.total_covariances, result.outputs) =
-            derived::reconstruct(&result.metadata, &result.points, &grid, abort)?;
+        (result.total_covariances, result.outputs) = derived::reconstruct(
+            &result.metadata,
+            &result.sources,
+            &result.points,
+            &grid,
+            abort,
+        )?;
         Ok(result)
     }
 }

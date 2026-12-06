@@ -6,6 +6,7 @@ use crate::numerics::scaled_noise::{ScaledComplexAccumulator, scaled_complex_pro
 
 pub(super) fn reconstruct(
     metadata: &QpnoiseResultMetadata,
+    sources: &[QuasiPeriodicNoiseSource],
     points: &[QuasiPeriodicNoisePoint],
     grid: &QuasiPeriodicGrid,
     abort: &dyn AbortSignal,
@@ -22,6 +23,15 @@ pub(super) fn reconstruct(
         .iter()
         .map(|point| total_covariance(&point.source_covariances, n, abort))
         .collect::<Result<Vec<_>, _>>()?;
+    // A contributor sums the sources a repeated label names; with no point
+    // there is nothing to integrate.
+    let contributors = if points.is_empty() {
+        Vec::new()
+    } else {
+        super::super::noise_sources::reported_contributors(
+            sources.iter().map(|source| source.name.as_str()),
+        )
+    };
     let anchor = request.frequency_anchor();
     let input_index = request
         .input
@@ -93,14 +103,20 @@ pub(super) fn reconstruct(
         let integration_config = request.integration.as_ref().unwrap_or(&ranking_config);
         let needs_integral = request.integration.is_some() || request.contributor_ranking;
         let mut contributor_powers = Vec::new();
-        let count = points.first().map_or(0, |p| p.source_covariances.len());
         if needs_integral {
-            for source in 0..count {
+            for contributor in &contributors {
                 check_abort(abort)?;
                 let density = points
                     .iter()
-                    .map(|p| QpnoiseValue::Finite(p.source_covariances[source].values[diagonal].re))
-                    .collect::<Vec<_>>();
+                    .map(|p| {
+                        super::super::noise_sources::contributor_covariance(
+                            &p.source_covariances,
+                            &contributor.sources,
+                            abort,
+                        )
+                        .map(|covariance| QpnoiseValue::Finite(covariance.values[diagonal].re))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
                 let power = if request.contributor_ranking
                     && request.integration.is_none()
                     && points.len() == 1
@@ -154,22 +170,22 @@ pub(super) fn reconstruct(
             let mut ranking = contributor_powers
                 .iter()
                 .enumerate()
-                .map(|(source_index, power)| {
+                .map(|(contributor_index, power)| {
                     let percentage = match (power.unwrap().parts(), total.parts()) {
                         (Some((a, e)), Some((b, f))) => libm::scalbn(100.0 * a / b, e - f),
                         _ => 0.0,
                     };
                     QpnoiseContributorRank {
-                        source_index,
+                        contributor_index,
                         percentage,
                     }
                 })
                 .collect::<Vec<_>>();
             ranking.sort_by(|a, b| {
-                contributor_powers[b.source_index]
+                contributor_powers[b.contributor_index]
                     .unwrap()
-                    .compare_power(contributor_powers[a.source_index].unwrap())
-                    .then_with(|| a.source_index.cmp(&b.source_index))
+                    .compare_power(contributor_powers[a.contributor_index].unwrap())
+                    .then_with(|| a.contributor_index.cmp(&b.contributor_index))
             });
             Some(ranking)
         } else {
@@ -313,7 +329,7 @@ fn figure(
         QpnoiseValue::Unavailable(QpnoiseUnavailable::OutsideNumericRange)
     })
 }
-fn total_covariance(
+pub(in crate::engine::hb::quasi_periodic) fn total_covariance(
     sources: &[QuasiPeriodicNoiseCovariance],
     outputs: usize,
     abort: &dyn AbortSignal,
