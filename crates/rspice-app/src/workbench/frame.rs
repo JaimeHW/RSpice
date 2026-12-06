@@ -651,11 +651,12 @@ fn announce_run_completion(ctx: &Context, app: &mut RSpiceApp) {
     let ended = app.state.runs.run_watch.observe(runs);
     let pressed = follow_pressed_run(app, &ended);
     // A reader in Results, or still on the page they pressed Run on with its
-    // plot in view, has the run's end in front of them: the status bar's run
-    // segment states it and the Problems count beside it holds what it
+    // results in view, has the run's end in front of them: the status bar's
+    // run segment states it and the Problems count beside it holds what it
     // raised, as ADE and ADS keep run status in the window's status and log
-    // areas. Nothing floats over the data; the outcome is kept in the bell.
-    // A reader who closed the plot pane is offered the plot in the corner.
+    // areas. Nothing floats over the data, and the outcome is kept in the
+    // bell already read. A reader who closed the plot pane is offered the
+    // plot in the corner.
     let watched = pressed.in_view()
         || app.state.workbench.workspace
             == rspice_app_state::workbench::workspace::Workspace::Results;
@@ -715,7 +716,7 @@ fn announce_run_completion(ctx: &Context, app: &mut RSpiceApp) {
                         }
                     )
                 });
-            toasts.record_quietly(
+            let record = toasts.record_quietly(
                 ctx,
                 category,
                 notice.kind,
@@ -723,6 +724,9 @@ fn announce_run_completion(ctx: &Context, app: &mut RSpiceApp) {
                 notice.detail,
                 action,
             );
+            if watched {
+                toasts.mark_read(record);
+            }
             continue;
         }
         // A clean finish leaves on its own; a warning or a failure waits

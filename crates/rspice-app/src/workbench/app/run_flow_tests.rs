@@ -988,6 +988,7 @@ fn a_run_whose_results_are_on_screen_raises_no_notice() {
     let kept = user.app.state.workbench.toasts.activity();
     assert_eq!(kept[0].title(), "Run 1 complete", "the bell keeps it");
     assert_eq!(kept[0].action(), None);
+    assert!(kept[0].is_read(), "and counts nothing unread for it");
 }
 
 /// A run the checks refuse says why where it can be read, and the reader

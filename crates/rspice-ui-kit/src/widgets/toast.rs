@@ -818,7 +818,9 @@ impl Toasts {
     ///
     /// For an outcome the reader asked not to be interrupted for: it is
     /// still unread, still counted on the bell, and still leads where it
-    /// would have led, but nothing appears over their work.
+    /// would have led, but nothing appears over their work. Returns the
+    /// record's identity, for an outcome already in front of the reader to
+    /// be marked read.
     pub fn record_quietly(
         &mut self,
         ctx: &Context,
@@ -827,7 +829,7 @@ impl Toasts {
         title: impl Into<String>,
         message: impl Into<String>,
         action: Option<NotificationAction>,
-    ) {
+    ) -> u64 {
         let created = ctx.input(|i| i.time);
         self.record_activity(
             title.into(),
@@ -836,7 +838,7 @@ impl Toasts {
             kind,
             action,
             created,
-        );
+        )
     }
 }
 
