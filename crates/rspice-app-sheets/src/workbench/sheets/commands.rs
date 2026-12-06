@@ -18,7 +18,6 @@ pub enum SheetsCommand {
     SheetProperties,
     SheetFormatManager,
     SheetDefaults,
-    DrawingSheetLayers,
     NextSheet,
     PreviousSheet,
     NewSheet,
@@ -65,11 +64,10 @@ const DRAWING_EDIT: CommandFlags = PROJECT_COMMAND
 
 impl SheetsCommand {
     /// Every command of the feature.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 8] = [
         Self::SheetProperties,
         Self::SheetFormatManager,
         Self::SheetDefaults,
-        Self::DrawingSheetLayers,
         Self::NextSheet,
         Self::PreviousSheet,
         Self::NewSheet,
@@ -86,7 +84,6 @@ impl SheetsCommand {
             Self::SheetFormatManager => CommandKey::new("sheet-format-manager"),
 
             Self::SheetDefaults => CommandKey::new("sheet-defaults"),
-            Self::DrawingSheetLayers => CommandKey::new("sheet-layer-visibility"),
             Self::NextSheet => CommandKey::new("next-sheet"),
             Self::PreviousSheet => CommandKey::new("previous-sheet"),
             Self::NewSheet => CommandKey::new("new-sheet"),
@@ -117,13 +114,6 @@ impl SheetsCommand {
                 "Sheet defaults…",
                 "Design",
                 PROJECT_COMMAND,
-                ShortcutContext::DesignWorkspace,
-                NONE,
-            ),
-            Self::DrawingSheetLayers => (
-                "Drawing-sheet layers\u{2026}",
-                "View",
-                CommandFlags::PALETTE_VISIBLE,
                 ShortcutContext::DesignWorkspace,
                 NONE,
             ),

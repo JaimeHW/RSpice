@@ -26,7 +26,7 @@ use crate::workbench::app_state::Model;
 use crate::workbench::docks::inspector::design::sheet::{
     SheetInspector, commit_pending_sheet_text, focus_title_field, sheet_panel,
 };
-use crate::workbench::framework::command_registry::{CommandAvailability, CommandSpec, ids};
+use crate::workbench::framework::command_registry::{CommandAvailability, CommandSpec};
 use crate::workbench::framework::dialogs::DialogKey;
 use crate::workbench::framework::feature::{
     CommandSet, Cx, Feature, FeatureDialog, FeatureInspector, FeatureRegistry, Reads, Session,
@@ -260,7 +260,6 @@ impl CommandSet for SheetsCommand {
             Self::SheetDefaults => {
                 available_or(editable && !state.drawing_sheet_defaults.open, UNAVAILABLE)
             }
-            Self::DrawingSheetLayers => available_or(editor, UNAVAILABLE),
             // Sheet navigation is offered only where there is a second sheet
             // to reach. A drawing with no sheet catalog is one sheet, and a
             // new sheet there creates the catalog.
@@ -310,9 +309,6 @@ impl CommandSet for SheetsCommand {
             Self::SheetDefaults => {
                 open_drawing_sheet_defaults(&mut cx.state.drawing_sheet_defaults, cx.model);
             }
-            // The sheet's layers are part of the drawing's one display
-            // options dialog, which is design's.
-            Self::DrawingSheetLayers => cx.execute(ids::VISIBILITY_OPTIONS),
             // Each of these reports its own outcome, including the catalog's
             // refusal text, so the result is never discarded.
             Self::NextSheet => {

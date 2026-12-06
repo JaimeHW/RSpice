@@ -65,8 +65,7 @@ const TITLE: &str = "Display options";
 const PRIMARY: &str = "Apply";
 const DESCRIPTION: &str = "Choose what the schematic canvas shows on this device. The design, printing and export are unchanged.";
 
-/// Open Display options. Both the schematic-visibility and the
-/// drawing-sheet-layers commands land here; it is one dialog.
+/// Open Display options, unless it is open already.
 pub fn open_display_options(
     dialog: &mut SchematicVisibilityDialogState,
     visibility: SchematicVisibilityPolicy,
@@ -77,14 +76,6 @@ pub fn open_display_options(
     }
     dialog.open(visibility, layers);
     true
-}
-
-pub fn open_schematic_visibility_options(
-    dialog: &mut SchematicVisibilityDialogState,
-    visibility: SchematicVisibilityPolicy,
-    layers: DrawingSheetLayerVisibility,
-) -> bool {
-    open_display_options(dialog, visibility, layers)
 }
 
 /// Draw Display options over its drafts, offering Undo last change when the

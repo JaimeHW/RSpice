@@ -784,7 +784,7 @@ impl CommandSet for DesignCommand {
                 );
             }
             Self::VisibilityOptions => {
-                visibility_options::open_schematic_visibility_options(
+                visibility_options::open_display_options(
                     &mut cx.state.schematic_visibility_dialog,
                     cx.state.schematic_visibility,
                     cx.state.drawing_sheet_layers,

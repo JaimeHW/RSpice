@@ -20,9 +20,9 @@ fn apply_display_options(state: &mut AppState) {
         .apply_display_options(&mut state.model, &mut state.workbench);
 }
 
-/// The visibility and the drawing-sheet-layers commands open one
-/// dialog, which applies both together and offers no wire routing: that
-/// is set in Grid, snap and routing alone.
+/// Display options applies the visibility and the drawing-sheet layers
+/// together and offers no wire routing: that is set in Grid, snap and
+/// routing alone.
 #[test]
 fn one_display_options_dialog_owns_visibility_and_sheet_layers() {
     let mut app = RSpiceApp::test_instance();
@@ -31,14 +31,6 @@ fn one_display_options_dialog_owns_visibility_and_sheet_layers() {
         app.state.design.schematic_visibility,
         app.state.design.drawing_sheet_layers
     ));
-    assert!(
-        !open_schematic_visibility_options(
-            &mut app.state.design.schematic_visibility_dialog,
-            app.state.design.schematic_visibility,
-            app.state.design.drawing_sheet_layers
-        ),
-        "both commands open the same dialog"
-    );
 
     let ctx = Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);

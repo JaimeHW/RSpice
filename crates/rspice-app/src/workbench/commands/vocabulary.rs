@@ -478,7 +478,6 @@ static COMMAND_ORDER: &[CommandKey] = &[
     DesignCommand::AnnotateOperatingPoint.key(),
     DesignCommand::AnnotateTransientVoltages.key(),
     DesignCommand::GridSnapRouting.key(),
-    SheetsCommand::DrawingSheetLayers.key(),
     DesignCommand::VisibilityOptions.key(),
     DesignCommand::SymbolPlacedPreview.key(),
     DesignCommand::SymbolSnapToGrid.key(),
