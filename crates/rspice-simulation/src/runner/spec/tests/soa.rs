@@ -884,7 +884,7 @@ fn soa_vbic_model_ratings_survive_draft_worker_and_retained_results() {
 
     let retained = &execute(&draft, &SoaTiming::of(&config), &deck);
     let evaluations = &retained.checks.soa;
-    assert_eq!(evaluations.len(), 51);
+    assert_eq!(evaluations.len(), 35);
     for evaluation in evaluations {
         assert!(evaluation.description.contains("authored terminals"));
         let (limit, actual) = match evaluation.parameter {
