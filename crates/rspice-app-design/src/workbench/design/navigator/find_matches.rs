@@ -62,7 +62,15 @@ pub(super) fn find_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool 
     if cx.state.find_replace.replacing {
         let edit_in_progress = cx.state.schematic_edit_in_progress(cx.model);
         let refusal = replace_refusal(&cx.state.find_replace, found, edit_in_progress, cx.model);
-        if replace_row(ui, &mut cx.state.find_replace.replace, refusal.as_deref()) {
+        // Why the text cannot be searched for is said once, as the hint
+        // under the band; the Replace row only greys its button for it.
+        let said = refusal.as_deref().filter(|_| found.is_ok());
+        if replace_row(
+            ui,
+            &mut cx.state.find_replace.replace,
+            refusal.is_none(),
+            said,
+        ) {
             let outcome = replace_ticked(
                 &mut cx.state.find_replace,
                 &find,
@@ -280,13 +288,13 @@ fn options_row(ui: &mut Ui, form: &mut FindState) {
 ///
 /// The field, the button and the toggles above stand one control tall, and
 /// the field sets its words as the search box over it does.
-fn replace_row(ui: &mut Ui, replace: &mut String, refusal: Option<&str>) -> bool {
+fn replace_row(ui: &mut Ui, replace: &mut String, enabled: bool, refusal: Option<&str>) -> bool {
     let t = Tokens::get(ui.ctx());
     let mut pressed = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.add_space(ROW_MARGIN_X);
-        let button = Button::new("Replace").enabled(refusal.is_none());
+        let button = Button::new("Replace").enabled(enabled);
         let button_width = button.measured_width(ui);
         let field_width = (ui.available_width() - button_width - 6.0 - ROW_MARGIN_X).max(60.0);
         ui.add_sized(
