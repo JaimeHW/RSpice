@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use crate::state::{
     DrawingSheetBorderTemplate, DrawingSheetDisplayUnit, DrawingSheetDocumentControl,
     DrawingSheetFrameConvention, DrawingSheetInheritance, DrawingSheetOwnerLogo,
-    DrawingSheetReleaseStatus, DrawingSheetStandard, DrawingSheetTitleBlockTemplate,
-    DrawingSheetTitleFieldId, DrawingSheetTransactionKind, DrawingSheetTransactionReceipt,
-    DrawingSheetZoneMode, SchematicPageOrientation, SchematicSheetFormat, SheetId, entered_text,
+    DrawingSheetStandard, DrawingSheetTitleBlockTemplate, DrawingSheetTitleFieldId,
+    DrawingSheetTransactionKind, DrawingSheetTransactionReceipt, DrawingSheetZoneMode,
+    SchematicPageOrientation, SchematicSheetFormat, SheetId, entered_text,
 };
 use crate::workbench::app_state::{DesignManagementHistoryEntry, Model};
 use crate::workbench::state::WorkbenchSession;
@@ -60,8 +60,6 @@ pub enum DrawingSheetEdit {
     /// letters until it types its own, and any other value is written onto
     /// every sheet of the drawing.
     ApplyToAllSheets(DrawingSheetTitleFieldId, String),
-    /// Where the document stands in its release.
-    Status(DrawingSheetReleaseStatus),
     /// The logo the project gives every title block, or none.
     OwnerLogo(Option<DrawingSheetOwnerLogo>),
 }
@@ -360,9 +358,6 @@ impl SheetTransaction {
             }
             DrawingSheetEdit::TitleField(field, value) => {
                 self.stage_title_value(model, field, entered_text(&value));
-            }
-            DrawingSheetEdit::Status(status) => {
-                self.stage_document_control(model, |control| control.status = status);
             }
             DrawingSheetEdit::ApplyToAllSheets(..) => {
                 return Err("Apply to all sheets reaches beyond one sheet's draft.".to_owned());

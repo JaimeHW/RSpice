@@ -191,36 +191,6 @@ const _: () = assert!(
     "SIZE_NAME_LENGTH_REFUSAL states the limit"
 );
 
-/// Lifecycle state of the controlled schematic document represented by its
-/// drawing sheets. This is intentionally independent of catalog and sheet
-/// object revisions: those revisions are concurrency authorities, not
-/// engineering release identifiers.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum DrawingSheetReleaseStatus {
-    #[default]
-    Draft,
-    InReview,
-    Released,
-    Obsolete,
-}
-
-impl DrawingSheetReleaseStatus {
-    pub const ALL: [Self; 4] = [Self::Draft, Self::InReview, Self::Released, Self::Obsolete];
-
-    /// The status in ISO 7200's words, wherever RSpice letters or offers it.
-    /// The stored names are the ones the states were saved under before.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Draft => "In preparation",
-            Self::InReview => "Under approval",
-            Self::Released => "Released",
-            Self::Obsolete => "Withdrawn",
-        }
-    }
-}
-
 /// What ISO 7200 advises against in a revision index, if `revision` does
 /// it: the letters I and O, which read as the digits 1 and 0, or more than
 /// the two characters it gives the index. An advisory, not a refusal: a
@@ -239,29 +209,18 @@ pub fn drawing_sheet_revision_advisory(revision: &str) -> Option<&'static str> {
     }
 }
 
-/// Project-owned document-control authority projected into every drawing
-/// sheet title block and frozen into hardcopy publication identity.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The document's revision and date of issue, which every drawing sheet's
+/// title block letters and hardcopy publication identity freezes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DrawingSheetDocumentControl {
     /// The revision index, such as `B`. Empty until the document is issued
-    /// one; where it stands meanwhile is `status`.
+    /// one.
     pub revision: String,
-    /// Exact UTC calendar date in `YYYY-MM-DD` form. Empty means the document
-    /// has not been dated for review or release.
+    /// Exact UTC calendar date in `YYYY-MM-DD` form. Empty until the document
+    /// is dated.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub revision_date_utc: String,
-    pub status: DrawingSheetReleaseStatus,
-}
-
-impl Default for DrawingSheetDocumentControl {
-    fn default() -> Self {
-        Self {
-            revision: String::new(),
-            revision_date_utc: String::new(),
-            status: DrawingSheetReleaseStatus::Draft,
-        }
-    }
 }
 
 impl DrawingSheetDocumentControl {

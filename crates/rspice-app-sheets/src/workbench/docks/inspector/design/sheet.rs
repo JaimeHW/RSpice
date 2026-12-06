@@ -27,10 +27,10 @@ use crate::io::file_exchange::{self, FileKind};
 use crate::state::policy_labels::grid_pitch_label;
 use crate::state::{
     AuthoredDrawingSheetSize, DRAWING_SHEET_OWNER_LOGO_MAX_BYTES,
-    DRAWING_SHEET_TITLE_VALUE_CUT_ADVISORY, DrawingSheetOwnerLogo, DrawingSheetReleaseStatus,
-    DrawingSheetTitleBlockTemplate, DrawingSheetTitleFieldId, DrawingSheetTitleFieldValueAuthority,
-    NetNamingPolicy, SchematicGridPitch, SchematicSheetFormat, SheetId,
-    drawing_sheet_revision_advisory, drawing_sheet_title_layout, entered_text,
+    DRAWING_SHEET_TITLE_VALUE_CUT_ADVISORY, DrawingSheetOwnerLogo, DrawingSheetTitleBlockTemplate,
+    DrawingSheetTitleFieldId, DrawingSheetTitleFieldValueAuthority, NetNamingPolicy,
+    SchematicGridPitch, SchematicSheetFormat, SheetId, drawing_sheet_revision_advisory,
+    drawing_sheet_title_layout, entered_text,
 };
 use crate::ui::widgets::Button;
 use crate::workbench::app::drawing_sheet_edit::{
@@ -331,15 +331,10 @@ fn title_block_section(
             _ => field.default_value(),
         };
         if editable {
-            // An empty date shows the form it is written in, with Today
-            // beside it; any other empty field shows what the block letters
-            // in its place, with Apply to all sheets beside it where there
-            // are other sheets to letter it.
-            if field.is_signature_date() {
-                if let Some(typed) = date_row(ui, identity, field, &authored.value) {
-                    *edit = Some(Ok(DrawingSheetEdit::TitleField(field, typed)));
-                }
-            } else if let Some(applies) = applies_to_all_sheets(model, field, fallback) {
+            // An empty field shows what the block letters in its place, with
+            // Apply to all sheets beside it where there are other sheets to
+            // letter it.
+            if let Some(applies) = applies_to_all_sheets(model, field, fallback) {
                 if let Some(asked) =
                     applying_row(ui, identity, field, &authored.value, fallback, applies)
                 {
@@ -617,11 +612,10 @@ fn optional_boxes_row(
     }
 }
 
-/// The document's values that this sheet's title block shows: its revision,
-/// date of issue and release status, the project's owner, document number,
-/// classification, language, CAGE code and contract number, and the change
-/// its revision answers to. Every sheet in the project letters the same
-/// values, so the header says a change here changes them all.
+/// The document's values that this sheet's title block shows: its revision
+/// and date of issue, and the project's owner and identification number.
+/// Every sheet in the project letters the same values, so the header says a
+/// change here changes them all.
 fn document_section(
     ui: &mut Ui,
     model: &Model,
@@ -641,47 +635,13 @@ fn document_section(
         "All sheets",
         "Every sheet in the project letters these values, so a change here changes them all.",
     );
-    let control = &model
-        .workspace
-        .content
-        .design_management
-        .drawing_sheet_settings()
-        .document_control;
-    let mut fields: Vec<_> = format
+    let fields = format
         .title_block_field_order()
         .into_iter()
-        .filter(|field| {
-            is_document_field(*field)
-                && (is_release_record(*field) || format.title_field_shown(*field))
-        })
-        .collect();
-    // A block that letters none of a release-record field, such as the ASME
-    // form's date of issue, leaves it out of its order; it is still typed.
-    for field in RELEASE_RECORD {
-        if !fields.contains(&field) {
-            fields.push(field);
-        }
-    }
+        .filter(|field| is_document_field(*field) && format.title_field_shown(*field));
     for field in fields {
-        let writable = editable;
-        if field == DrawingSheetTitleFieldId::DocumentStatus {
-            let statuses =
-                DrawingSheetReleaseStatus::ALL.map(|choice| (choice, choice.label().to_owned()));
-            if let Some(status) = choice_row(
-                ui,
-                writable,
-                field.display_label(),
-                "sheet-inspector-document-status",
-                control.status,
-                &statuses,
-            ) {
-                *edit = Some(Ok(DrawingSheetEdit::Status(status)));
-            }
-            cut_advisory(ui, cut, field);
-            continue;
-        }
         let stored = stored_title_value(model, format, field);
-        if writable {
+        if editable {
             // The date is refused unless it is written the one way the
             // document control reads it, and Today writes it so.
             let typed = if field == DrawingSheetTitleFieldId::Date {
@@ -724,21 +684,11 @@ fn or_dash(value: &str) -> &str {
 /// Whether `field` holds a value of the whole document, kept by the project
 /// and lettered alike on every sheet, rather than one of this sheet's own.
 fn is_document_field(field: DrawingSheetTitleFieldId) -> bool {
-    field.is_project_owned() || is_release_record(field)
-}
-
-/// The document's release record. A release is refused without its revision
-/// and date, so the panel offers all three even where the sheet's block
-/// letters none of them, such as the ASME form's date of issue or a revision
-/// box hidden from an ISO 7200 block.
-const RELEASE_RECORD: [DrawingSheetTitleFieldId; 3] = [
-    DrawingSheetTitleFieldId::DocumentStatus,
-    DrawingSheetTitleFieldId::Revision,
-    DrawingSheetTitleFieldId::Date,
-];
-
-fn is_release_record(field: DrawingSheetTitleFieldId) -> bool {
-    RELEASE_RECORD.contains(&field)
+    field.is_project_owned()
+        || matches!(
+            field,
+            DrawingSheetTitleFieldId::Revision | DrawingSheetTitleFieldId::Date
+        )
 }
 
 /// What `field` holds where it is kept — the document control, the project,

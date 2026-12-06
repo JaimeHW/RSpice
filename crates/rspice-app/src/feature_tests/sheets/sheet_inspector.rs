@@ -10,8 +10,8 @@ use rspice_app_design::workbench::design::inspector::tests::{accesskit_nodes, pa
 use rspice_app_sheets::workbench::app::drawing_sheet_edit::DrawingSheetEdit;
 use rspice_app_sheets::workbench::docks::inspector::design::sheet::*;
 use rspice_app_state::state::{
-    DrawingSheetReleaseStatus, DrawingSheetStandard, DrawingSheetTitleBlockTemplate,
-    DrawingSheetTitleFieldId, SchematicPageOrientation, SchematicSheetFormat, SheetDefinition,
+    DrawingSheetStandard, DrawingSheetTitleBlockTemplate, DrawingSheetTitleFieldId,
+    SchematicPageOrientation, SchematicSheetFormat, SheetDefinition,
 };
 
 /// The sheet's section over `state`'s parts, as the sheets feature hands
@@ -249,7 +249,6 @@ fn with_nothing_selected_the_panel_edits_the_sheet_and_repeats_no_command() {
          Logo\nNone\nImport…\n\
          Document\nAll sheets\nLegal owner\n\nIdentification number\n\n\
          Revision\n\nDate of issue\nYYYY-MM-DD\n\n\
-         Document status\nIn preparation\n\
          Schematic\nGrid\n2.5 mm\nNet names\nStrict\n"
     );
 }
@@ -317,9 +316,9 @@ fn document_values_typed_in_the_panel_land_on_the_project() {
 }
 
 /// A date the document control cannot read is refused in its words and
-/// changes nothing; the release status is chosen from its list.
+/// changes nothing.
 #[test]
-fn the_document_date_and_status_are_held_to_the_document_controls_rules() {
+fn the_document_date_is_held_to_the_document_controls_rules() {
     let mut panel = SheetPanel::new();
     panel.enter("Date of issue", "18/10/2026");
     assert_eq!(panel.document_value(DrawingSheetTitleFieldId::Date), "");
@@ -331,13 +330,7 @@ fn the_document_date_and_status_are_held_to_the_document_controls_rules() {
 
     panel.enter("Revision", "A");
     panel.enter("Date of issue", "2026-10-18");
-    apply_drawing_sheet_edit(
-        &mut panel.app.state,
-        DrawingSheetEdit::Status(DrawingSheetReleaseStatus::Released),
-    )
-    .unwrap();
     let painted = painted_panel(|ui| sheet_panel(ui, &mut panel.app.state));
-    assert!(painted.contains("Document status\nReleased\n"), "{painted}");
     assert!(
         painted.contains("Revision\nA\nDate of issue\n2026-10-18\n"),
         "{painted}"
@@ -350,9 +343,8 @@ fn the_document_date_and_status_are_held_to_the_document_controls_rules() {
 fn only_the_fields_this_block_shows_are_offered() {
     let mut app = RSpiceApp::test_instance();
     let painted = painted_panel(|ui| sheet_panel(ui, &mut app.state));
-    assert!(!painted.contains("Classification"), "{painted}");
-    assert!(!painted.contains("Checked by"), "{painted}");
-    assert!(!painted.contains("Language"), "{painted}");
+    assert!(!painted.contains("Approved by"), "{painted}");
+    assert!(!painted.contains("Document type"), "{painted}");
     // RSpice fills in the sheet number itself, so the only "Sheet" is the
     // section's own heading.
     assert_eq!(painted.matches("Sheet\n").count(), 1, "{painted}");
@@ -823,31 +815,28 @@ fn a_sheet_follows_the_project_default_until_it_takes_its_own_format() {
 }
 
 /// The boxes a form leaves optional are shown and hidden from one row, and a
-/// box shown offers its value where its kind of value is typed: Checked by
-/// on the sheet, the language on the document. A box the form requires
-/// stays.
+/// revision hidden from the block is no longer typed with the document's
+/// values. A box the form requires stays.
 #[test]
 fn the_optional_boxes_are_shown_and_hidden_in_the_panel() {
     let mut panel = SheetPanel::on_iso_7200();
-    for edit in [
-        DrawingSheetEdit::BoxShown(DrawingSheetTitleFieldId::CheckedBy, true),
-        DrawingSheetEdit::BoxShown(DrawingSheetTitleFieldId::Language, true),
-        DrawingSheetEdit::BoxShown(DrawingSheetTitleFieldId::Revision, false),
-    ] {
-        apply_drawing_sheet_edit(&mut panel.app.state, edit).unwrap();
-    }
     let painted = painted_panel(|ui| sheet_panel(ui, &mut panel.app.state));
     assert!(
-        painted.contains("Optional boxes\n4 of 6 shown\nCreated by\n\nChecked by\n\n"),
+        painted.contains("Optional boxes\n2 of 2 shown\n"),
         "{painted}"
     );
-    assert!(
-        painted.contains("Date of issue\nYYYY-MM-DD\n\nLanguage\n\n"),
-        "{painted}"
-    );
-    // The revision leaves the block, not the document: a release still
-    // needs one, so it is still typed with the document's values.
     assert!(painted.contains("Revision\n\nDate of issue\n"), "{painted}");
+    apply_drawing_sheet_edit(
+        &mut panel.app.state,
+        DrawingSheetEdit::BoxShown(DrawingSheetTitleFieldId::Revision, false),
+    )
+    .unwrap();
+    let painted = painted_panel(|ui| sheet_panel(ui, &mut panel.app.state));
+    assert!(
+        painted.contains("Optional boxes\n1 of 2 shown\n"),
+        "{painted}"
+    );
+    assert!(!painted.contains("Revision\n"), "{painted}");
     assert!(
         !panel
             .app
@@ -856,12 +845,6 @@ fn the_optional_boxes_are_shown_and_hidden_in_the_panel() {
             .active_drawing_sheet()
             .format
             .title_field_shown(DrawingSheetTitleFieldId::Revision)
-    );
-
-    panel.enter("Language", "en");
-    assert_eq!(
-        panel.document_value(DrawingSheetTitleFieldId::Language),
-        "en"
     );
     assert_eq!(
         apply_drawing_sheet_edit(
@@ -888,20 +871,20 @@ fn the_optional_boxes_are_a_checklist() {
             .format
             .title_field_shown(field)
     };
-    assert!(!shown(&panel, DrawingSheetTitleFieldId::CheckedBy));
+    assert!(shown(&panel, DrawingSheetTitleFieldId::CellView));
     let open = panel.open("Optional boxes");
-    assert!(open.contains("Optional boxes\n3 of 6 shown\n"), "{open}");
-    assert!(open.contains("Checked by\n"), "{open}");
+    assert!(open.contains("Optional boxes\n2 of 2 shown\n"), "{open}");
+    assert!(open.contains("Cell / view\n"), "{open}");
 
-    panel.click_text("Checked by");
+    panel.click_text("Cell / view");
     panel.pass(Vec::new());
-    assert!(shown(&panel, DrawingSheetTitleFieldId::CheckedBy));
+    assert!(!shown(&panel, DrawingSheetTitleFieldId::CellView));
     let words = panel.words();
-    assert!(words.contains("Optional boxes\n4 of 6 shown\n"), "{words}");
-    // Still open: the next box is a tick away.
-    assert!(words.contains("Language\n"), "{words}");
+    assert!(words.contains("Optional boxes\n1 of 2 shown\n"), "{words}");
+    // Still open: the box is a tick away from coming back.
+    assert!(words.contains("Cell / view\n"), "{words}");
     assert!(panel.app.state.undo_project_design().unwrap().is_some());
-    assert!(!shown(&panel, DrawingSheetTitleFieldId::CheckedBy));
+    assert!(shown(&panel, DrawingSheetTitleFieldId::CellView));
 }
 
 /// What a size leaves outside the drawing area is one finding on the

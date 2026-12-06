@@ -1,4 +1,4 @@
-//! Drawing-sheet numbering and release-control compatibility tests.
+//! Drawing-sheet numbering and document-date tests.
 //!
 //! These cases keep catalog page authority and strict calendar validation
 //! together without growing the broader design-management test module.
@@ -24,8 +24,7 @@ fn sheet_page_numbers_follow_catalog_order() {
 
 #[test]
 fn drawing_sheet_document_control_is_calendar_strict() {
-    // An unreleased document has no revision index and no date yet; its
-    // Document status says where it stands.
+    // A document never issued has no revision index and no date yet.
     let control = DrawingSheetDocumentControl::default();
     assert_eq!(control.revision_index(), "");
     assert_eq!(control.revision_date_utc, "");
@@ -34,20 +33,18 @@ fn drawing_sheet_document_control_is_calendar_strict() {
     let invalid_date = DrawingSheetDocumentControl {
         revision: "A".to_owned(),
         revision_date_utc: "2026-02-30".to_owned(),
-        status: DrawingSheetReleaseStatus::InReview,
     };
     assert_eq!(
         invalid_date.validate().unwrap_err().to_string(),
         "The date must be a calendar date written YYYY-MM-DD."
     );
 
-    let released = DrawingSheetDocumentControl {
+    let issued = DrawingSheetDocumentControl {
         revision: "B".to_owned(),
         revision_date_utc: "2026-08-04".to_owned(),
-        status: DrawingSheetReleaseStatus::Released,
     };
-    released.validate().unwrap();
-    assert_eq!(released.revision_index(), "B");
+    issued.validate().unwrap();
+    assert_eq!(issued.revision_index(), "B");
 }
 
 /// A size name is refused in the words the person naming the size can act

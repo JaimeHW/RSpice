@@ -156,20 +156,6 @@ impl Model {
         ))
     }
 
-    /// The ISO 639 code of the language the project's documents are written
-    /// in, from its title-block Language code, if it gives one. The project
-    /// keeps it, so every sheet of a document shares it.
-    pub fn document_language(&self) -> Option<&str> {
-        self.workspace
-            .content
-            .design_management
-            .drawing_sheet_settings()
-            .title_block_field_values
-            .get(&DrawingSheetTitleFieldId::Language)
-            .map(|language| language.trim())
-            .filter(|language| !language.is_empty())
-    }
-
     /// Whether the open view's sheet is one an editor may change: a writable
     /// schematic or testbench.
     pub fn drawing_sheet_writable(&self) -> bool {
@@ -232,9 +218,7 @@ impl Model {
             DrawingSheetTitleFieldId::PaperSize => {
                 sheet.format.authored_size.paper_size().to_owned()
             }
-            // The approval date reads the document's date of issue while the
-            // sheet gives none of its own.
-            DrawingSheetTitleFieldId::Date | DrawingSheetTitleFieldId::ApprovedDate => self
+            DrawingSheetTitleFieldId::Date => self
                 .workspace
                 .content
                 .design_management
@@ -242,25 +226,11 @@ impl Model {
                 .document_control
                 .revision_date_utc
                 .clone(),
-            DrawingSheetTitleFieldId::DocumentStatus => self
-                .workspace
-                .content
-                .design_management
-                .drawing_sheet_settings()
-                .document_control
-                .status
-                .label()
-                .to_owned(),
             // The project's own values, and its names for the people who
             // sign, which a sheet's own names stand in for.
             DrawingSheetTitleFieldId::Organization
             | DrawingSheetTitleFieldId::DocumentId
-            | DrawingSheetTitleFieldId::Classification
-            | DrawingSheetTitleFieldId::Language
-            | DrawingSheetTitleFieldId::CageCode
-            | DrawingSheetTitleFieldId::ContractNumber
             | DrawingSheetTitleFieldId::DrawnBy
-            | DrawingSheetTitleFieldId::CheckedBy
             | DrawingSheetTitleFieldId::ApprovedBy => self
                 .workspace
                 .content
@@ -270,11 +240,7 @@ impl Model {
                 .get(&field)
                 .cloned()
                 .unwrap_or_default(),
-            DrawingSheetTitleFieldId::Engineer
-            | DrawingSheetTitleFieldId::DrawnDate
-            | DrawingSheetTitleFieldId::CheckedDate
-            | DrawingSheetTitleFieldId::EngineerDate
-            | DrawingSheetTitleFieldId::DocumentType => String::new(),
+            DrawingSheetTitleFieldId::DocumentType => String::new(),
         }
     }
 }

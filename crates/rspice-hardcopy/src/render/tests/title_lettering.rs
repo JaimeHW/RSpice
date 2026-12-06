@@ -111,13 +111,7 @@ fn filled_in(format: &SchematicSheetFormat) -> SchematicSheetFormat {
                 if field.policy().value_authority == DrawingSheetTitleFieldValueAuthority::Authored
                     && state.value.is_empty()
                 {
-                    // A signature date is filled in as the date it is.
-                    state.value = if field.is_signature_date() {
-                        "2026-10-18"
-                    } else {
-                        "Filled in"
-                    }
-                    .to_owned();
+                    "Filled in".clone_into(&mut state.value);
                 }
             }
         })
@@ -264,9 +258,8 @@ fn a_plotted_caption_letters_the_field_name_and_nothing_else() {
             "Created by",
             "Approved by",
             "Legal owner",
-            "Document type",
-            "Document status",
             "Title",
+            "Document type",
             "Identification number",
             "Rev.",
             "Date of issue",
@@ -396,7 +389,6 @@ fn a_new_sheet_plots_typical_title_values_whole() {
         (DrawingSheetTitleFieldId::Page, "12 of 12"),
         (DrawingSheetTitleFieldId::Revision, "B"),
         (DrawingSheetTitleFieldId::Date, "2026-10-18"),
-        (DrawingSheetTitleFieldId::DocumentStatus, "Under approval"),
         (DrawingSheetTitleFieldId::DocumentId, "RS-0001-SCH-0042"),
     ];
     let format = SchematicSheetFormat::from_standard(

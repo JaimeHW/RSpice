@@ -6,7 +6,7 @@ use super::*;
 use DrawingSheetTitleFieldId as Field;
 
 /// What an engineering sheet typically letters in each field it shows.
-const TYPICAL_VALUES: [(DrawingSheetTitleFieldId, &str); 12] = [
+const TYPICAL_VALUES: [(DrawingSheetTitleFieldId, &str); 11] = [
     (Field::Project, "MyCircuit"),
     (Field::CellView, "mycircuit/top/schematic"),
     (Field::SheetTitle, "Bandgap reference core"),
@@ -14,7 +14,6 @@ const TYPICAL_VALUES: [(DrawingSheetTitleFieldId, &str); 12] = [
     (Field::Page, "12 of 12"),
     (Field::Revision, "B"),
     (Field::Date, "2026-10-18"),
-    (Field::DocumentStatus, "Under approval"),
     (Field::DrawnBy, "J. Whitfield"),
     (Field::ApprovedBy, "J. Whitfield"),
     (Field::Organization, "Whitfield Analog Devices"),
@@ -59,14 +58,7 @@ fn form_cells(layout: &DrawingSheetTitleLayout) -> Vec<(Field, u64, u64, u64, u6
 
 /// The optional fields of the ISO form, every combination of which it must
 /// lay out.
-const ISO_OPTIONAL: [Field; 6] = [
-    Field::CheckedBy,
-    Field::Classification,
-    Field::DocumentStatus,
-    Field::CellView,
-    Field::Revision,
-    Field::Language,
-];
+const ISO_OPTIONAL: [Field; 2] = [Field::CellView, Field::Revision];
 
 fn iso_with_optional(shown: &[Field]) -> SchematicSheetFormat {
     showing(
@@ -84,23 +76,20 @@ fn the_iso_7200_form_is_a_fixed_set_of_cells() {
     let layout = layout_of(&every);
     assert_eq!((layout.width_um, layout.height_um), (180_000, 45_000));
     // Four rows of 11.25 mm, after ISO 7200's Figure 2: the people above,
-    // the legal owner beside the title, the identification at lower right.
+    // the legal owner beside the title, the document type over the
+    // identification number at the right.
     assert_eq!(
         form_cells(&layout),
         [
-            (Field::DrawnBy, 0, 0, 47_500, 11_250),
-            (Field::CheckedBy, 47_500, 0, 47_500, 11_250),
-            (Field::ApprovedBy, 95_000, 0, 47_500, 11_250),
-            (Field::Classification, 142_500, 0, 37_500, 11_250),
+            (Field::DrawnBy, 0, 0, 90_000, 11_250),
+            (Field::ApprovedBy, 90_000, 0, 90_000, 11_250),
             (Field::Organization, 0, 11_250, 47_500, 33_750),
-            (Field::DocumentType, 47_500, 11_250, 62_500, 11_250),
-            (Field::DocumentStatus, 110_000, 11_250, 70_000, 11_250),
-            (Field::SheetTitle, 47_500, 22_500, 62_500, 22_500),
+            (Field::SheetTitle, 47_500, 11_250, 62_500, 33_750),
+            (Field::DocumentType, 110_000, 11_250, 70_000, 11_250),
             (Field::DocumentId, 110_000, 22_500, 70_000, 11_250),
             (Field::Revision, 110_000, 33_750, 10_500, 11_250),
             (Field::Date, 120_500, 33_750, 26_000, 11_250),
-            (Field::Page, 146_500, 33_750, 21_500, 11_250),
-            (Field::Language, 168_000, 33_750, 12_000, 11_250),
+            (Field::Page, 146_500, 33_750, 33_500, 11_250),
         ]
     );
     // What each value line holds at its lettering: (height, characters).
@@ -109,25 +98,21 @@ fn the_iso_7200_form_is_a_fixed_set_of_cells() {
         (value.lettering_um, value.capacity(), value.max_lines)
     };
     for (field, expected) in [
-        (Field::DrawnBy, (2_500, 20, 1)),
-        (Field::CheckedBy, (2_500, 20, 1)),
-        (Field::ApprovedBy, (2_500, 20, 1)),
-        (Field::Classification, (2_500, 15, 1)),
+        (Field::DrawnBy, (2_500, 40, 1)),
+        (Field::ApprovedBy, (2_500, 40, 1)),
         (Field::Organization, (2_500, 20, 3)),
-        (Field::DocumentType, (2_500, 27, 1)),
-        (Field::DocumentStatus, (2_500, 30, 1)),
-        (Field::SheetTitle, (2_500, 27, 2)),
+        (Field::SheetTitle, (2_500, 27, 3)),
         (Field::CellView, (2_500, 27, 1)),
+        (Field::DocumentType, (2_500, 30, 1)),
         (Field::DocumentId, (3_500, 21, 1)),
         (Field::Revision, (2_500, 3, 1)),
         (Field::Date, (2_500, 10, 1)),
-        (Field::Page, (2_500, 8, 1)),
-        (Field::Language, (2_500, 3, 1)),
+        (Field::Page, (2_500, 13, 1)),
     ] {
         assert_eq!(held(field), expected, "{field:?}");
     }
     // The supplementary title is the title cell's second line, seated on the
-    // value line of the row beside it; only the identifier is emphasised.
+    // value line of the block's last row; only the identifier is emphasised.
     let title = layout.cell(Field::SheetTitle).unwrap();
     assert_eq!(title.values.len(), 2);
     assert_eq!(
@@ -136,7 +121,7 @@ fn the_iso_7200_form_is_a_fixed_set_of_cells() {
     );
     assert_eq!(
         layout.value(Field::SheetTitle).unwrap().seat_um,
-        layout.value(Field::DocumentId).unwrap().seat_um
+        layout.value(Field::DocumentType).unwrap().seat_um
     );
     for cell in &layout.cells {
         for value in &cell.values {
@@ -157,18 +142,14 @@ fn the_iso_form_letters_iso_7200s_captions() {
         captions,
         [
             "Created by",
-            "Checked by",
             "Approved by",
-            "Classification",
             "Legal owner",
-            "Document type",
-            "Document status",
             "Title",
+            "Document type",
             "Identification number",
             "Rev.",
             "Date of issue",
             "Sheet",
-            "Lang.",
         ]
     );
     for cell in &layout.cells {
@@ -185,7 +166,8 @@ fn the_iso_form_letters_iso_7200s_captions() {
         (Field::Revision, "Revision"),
         (Field::Date, "Date of issue"),
         (Field::Page, "Sheet"),
-        (Field::Language, "Language"),
+        (Field::ApprovedBy, "Approved by"),
+        (Field::DocumentType, "Document type"),
     ] {
         assert_eq!(field.display_label(), name);
     }
@@ -219,49 +201,16 @@ fn the_iso_form_holds_what_iso_7200_recommends_each_field_hold() {
         };
         assert!(!value.elides(typical), "{field:?} cuts {typical:?}");
     }
-    for status in DrawingSheetReleaseStatus::ALL {
-        assert!(
-            !layout
-                .value(Field::DocumentStatus)
-                .unwrap()
-                .elides(status.label())
-        );
-    }
 }
 
 #[test]
 fn a_hidden_optional_field_merges_into_its_neighbour() {
-    // A new ISO sheet shows neither Checked by, Classification nor the
-    // language code. The people's names share the row they leave evenly, so
-    // Created by and Approved by split it 90 / 90; the language code merges
-    // into the cell on its left, the sheet. No other cell moves.
-    let layout = layout_of(&iso_with_optional(&[
-        Field::DocumentStatus,
-        Field::CellView,
-        Field::Revision,
-    ]));
-    assert_eq!(
-        form_cells(&layout),
-        [
-            (Field::DrawnBy, 0, 0, 90_000, 11_250),
-            (Field::ApprovedBy, 90_000, 0, 90_000, 11_250),
-            (Field::Organization, 0, 11_250, 47_500, 33_750),
-            (Field::DocumentType, 47_500, 11_250, 62_500, 11_250),
-            (Field::DocumentStatus, 110_000, 11_250, 70_000, 11_250),
-            (Field::SheetTitle, 47_500, 22_500, 62_500, 22_500),
-            (Field::DocumentId, 110_000, 22_500, 70_000, 11_250),
-            (Field::Revision, 110_000, 33_750, 10_500, 11_250),
-            (Field::Date, 120_500, 33_750, 26_000, 11_250),
-            (Field::Page, 146_500, 33_750, 33_500, 11_250),
-        ]
-    );
     // A cell spanning rows is not a neighbour to merge into: the revision
     // starts its row beside the title, so it merges into the date of issue.
+    // No other cell moves.
     let without_revision = layout_of(&iso_with_optional(&[]));
     let date = without_revision.cell(Field::Date).unwrap();
     assert_eq!((date.x_um, date.width_um), (110_000, 36_500));
-    let status_gone = without_revision.cell(Field::DocumentType).unwrap();
-    assert_eq!((status_gone.x_um, status_gone.width_um), (47_500, 132_500));
     let title = without_revision.cell(Field::SheetTitle).unwrap();
     assert_eq!((title.x_um, title.width_um), (47_500, 62_500));
     // Hiding the supplementary title takes its line out of the title cell,
@@ -313,14 +262,11 @@ fn a_hidden_optional_field_merges_into_its_neighbour() {
 }
 
 /// Whatever a sheet hides, every rule stands where the form designs one: a
-/// vertical rule at one of its column lines, or where the names it shows
-/// split the people's row evenly, and a horizontal one on a row line.
+/// vertical rule at one of its column lines, and a horizontal one on a row
+/// line.
 #[test]
 fn the_iso_forms_rules_stand_only_where_it_designs_them() {
-    const COLUMNS_UM: [u64; 11] = [
-        47_500, 60_000, 71_250, 90_000, 95_000, 110_000, 120_000, 120_500, 142_500, 146_500,
-        168_000,
-    ];
+    const COLUMNS_UM: [u64; 5] = [47_500, 90_000, 110_000, 120_500, 146_500];
     const ROWS_UM: [u64; 3] = [11_250, 22_500, 33_750];
     for mask in 0..1_u32 << ISO_OPTIONAL.len() {
         let shown = ISO_OPTIONAL
@@ -386,12 +332,19 @@ fn the_iso_forms_vertical_rules_stand_on_a_common_grid() {
             }
         }
     }
-    // The legal owner's rule runs from the top of the block to its foot and
-    // the title's from the second row down, each drawn once.
+    // The legal owner's rule and the title's run from the second row down,
+    // each drawn once, and the people's from the top of the block to it.
     let layout = layout_of(&iso_with_optional(&ISO_OPTIONAL));
     assert!(layout.rules.contains(&DrawingSheetTitleRule {
-        from_x_um: 47_500,
+        from_x_um: 90_000,
         from_y_um: 0,
+        to_x_um: 90_000,
+        to_y_um: 11_250,
+        width_um: DRAWING_SHEET_TITLE_RULE_UM,
+    }));
+    assert!(layout.rules.contains(&DrawingSheetTitleRule {
+        from_x_um: 47_500,
+        from_y_um: 11_250,
         to_x_um: 47_500,
         to_y_um: 45_000,
         width_um: DRAWING_SHEET_TITLE_RULE_UM,
@@ -412,8 +365,10 @@ fn the_iso_forms_vertical_rules_stand_on_a_common_grid() {
     for rule in &layout.rules {
         assert!(rule.from_y_um != rule.to_y_um || (1..45_000).contains(&rule.from_y_um));
         assert!(rule.from_x_um != rule.to_x_um || (1..180_000).contains(&rule.from_x_um));
-        let crosses_title =
-            rule.from_y_um == 33_750 && rule.from_x_um < 110_000 && rule.to_x_um > 47_500;
+        let crosses_title = rule.from_y_um == rule.to_y_um
+            && rule.from_y_um > 11_250
+            && rule.from_x_um < 110_000
+            && rule.to_x_um > 47_500;
         assert!(!crosses_title, "{rule:?}");
     }
 }
@@ -662,7 +617,6 @@ fn the_layout_names_the_fields_it_cuts_short() {
         resolve_drawing_sheet_title_fields(&format, &values)
     };
     assert!(layout.cut_fields(&values(&[])).is_empty());
-    // Created by spans Checked by's cell too while the sheet hides it.
     let fields = values(&[
         (
             Field::DrawnBy,

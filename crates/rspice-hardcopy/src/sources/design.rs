@@ -59,21 +59,7 @@ pub fn drawing_sheet_title_values(
         .as_ref()
         .and_then(|publication| publication.publication_date_utc.clone())
         .unwrap_or_default();
-    // The approval date reads the date of issue while the sheet gives none
-    // of its own.
-    values.insert(
-        DrawingSheetTitleFieldId::ApprovedDate,
-        date_of_issue.clone(),
-    );
     values.insert(DrawingSheetTitleFieldId::Date, date_of_issue);
-    values.insert(
-        DrawingSheetTitleFieldId::DocumentStatus,
-        identity
-            .publication
-            .as_ref()
-            .and_then(|publication| publication.document_status.clone())
-            .unwrap_or_default(),
-    );
     if let Some(project_values) = project_title_block_field_values {
         for id in DrawingSheetTitleFieldId::PROJECT_OWNED
             .into_iter()

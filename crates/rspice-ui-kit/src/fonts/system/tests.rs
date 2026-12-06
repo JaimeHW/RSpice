@@ -192,32 +192,9 @@ fn text_the_embedded_faces_letter_asks_for_nothing() {
     });
 }
 
+/// The person's preferred Han form orders the CJK faces in one rebuild.
 #[test]
-fn the_document_language_reorders_the_cjk_faces() {
-    // U+3001 IDEOGRAPHIC COMMA is in both faces; Simplified Chinese orders
-    // Japanese ahead of Korean.
-    let ctx = context(Source::files(vec![korean(), japanese()]));
-    settle(&ctx, "、");
-    assert_eq!(joined_families(&ctx), ["RSpice Test CJK JP"]);
-
-    set_document_language(&ctx, Some("ko"));
-    settle(&ctx, "、");
-    assert_eq!(
-        joined_families(&ctx),
-        ["RSpice Test CJK KR", "RSpice Test CJK JP"]
-    );
-    let rebuilds = plugin(&ctx, |plugin| plugin.rebuilds);
-
-    set_document_language(&ctx, Some("ko"));
-    set_document_language(&ctx, Some("ko-KR"));
-    settle(&ctx, "、");
-    assert_eq!(plugin(&ctx, |plugin| plugin.rebuilds), rebuilds);
-}
-
-/// The person's preferred Han form orders the CJK faces in one rebuild, and
-/// the document's language still decides before it.
-#[test]
-fn the_han_preference_reorders_the_cjk_faces_after_the_document_language() {
+fn the_han_preference_reorders_the_cjk_faces() {
     // U+3001 IDEOGRAPHIC COMMA is in both faces; Simplified Chinese orders
     // Japanese ahead of Korean.
     let ctx = context(Source::files(vec![korean(), japanese()]));
@@ -236,13 +213,6 @@ fn the_han_preference_reorders_the_cjk_faces_after_the_document_language() {
     set_han_preference(&ctx, HanPreference::Prefer(HanVariant::Korean));
     settle(&ctx, "、");
     assert_eq!(plugin(&ctx, |plugin| plugin.rebuilds), rebuilds + 1);
-
-    set_document_language(&ctx, Some("ja"));
-    settle(&ctx, "、");
-    assert_eq!(
-        joined_families(&ctx),
-        ["RSpice Test CJK JP", "RSpice Test CJK KR"]
-    );
 }
 
 #[test]

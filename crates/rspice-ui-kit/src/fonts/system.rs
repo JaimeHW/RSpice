@@ -36,7 +36,7 @@ static STARTED: Mutex<Option<(SystemFonts, Vec<String>)>> = Mutex::new(None);
 /// Print letters from the same faces, in the same order, so a sheet prints
 /// what the canvas shows.
 pub fn start(system_languages: Vec<String>) {
-    let order = han_order(None, HanPreference::Auto, &system_languages);
+    let order = han_order(HanPreference::Auto, &system_languages);
     rspice_fonts::system::print::print_from(Source::system(), order);
     let fonts = SystemFonts::spawn(Source::system(), order);
     if let Ok(mut started) = STARTED.lock() {
@@ -62,16 +62,8 @@ pub fn attach_with(ctx: &Context, fonts: SystemFonts, system_languages: Vec<Stri
     ctx.add_plugin(SystemFontsPlugin::new(fonts, system_languages));
 }
 
-/// Sets the language the open document is written in (its title block's
-/// Language code), which comes first in choosing the Han form. Costs nothing
-/// when it is unchanged.
-pub fn set_document_language(ctx: &Context, language: Option<&str>) {
-    ctx.with_plugin(|plugin: &mut SystemFontsPlugin| plugin.set_document_language(language));
-}
-
-/// Sets the Han form the person prefers, which chooses it where the open
-/// document's language does not, ahead of the operating system's languages.
-/// Costs nothing when it is unchanged.
+/// Sets the Han form the person prefers, which chooses it ahead of the
+/// operating system's languages. Costs nothing when it is unchanged.
 pub fn set_han_preference(ctx: &Context, preference: HanPreference) {
     ctx.with_plugin(|plugin: &mut SystemFontsPlugin| plugin.set_han_preference(preference));
 }
@@ -102,7 +94,6 @@ pub(super) fn definitions_with_joined(ctx: &Context) -> Option<FontDefinitions> 
 pub struct SystemFontsPlugin {
     fonts: SystemFonts,
     system_languages: Vec<String>,
-    document_language: Option<String>,
     preference: HanPreference,
     order: [HanVariant; 5],
     /// The faces that have joined, in chain order.
@@ -120,11 +111,10 @@ pub struct SystemFontsPlugin {
 
 impl SystemFontsPlugin {
     fn new(fonts: SystemFonts, system_languages: Vec<String>) -> Self {
-        let order = han_order(None, HanPreference::Auto, &system_languages);
+        let order = han_order(HanPreference::Auto, &system_languages);
         Self {
             fonts,
             system_languages,
-            document_language: None,
             preference: HanPreference::Auto,
             order,
             joined: Vec::new(),
@@ -136,14 +126,6 @@ impl SystemFontsPlugin {
         }
     }
 
-    fn set_document_language(&mut self, language: Option<&str>) {
-        if self.document_language.as_deref() == language {
-            return;
-        }
-        self.document_language = language.map(str::to_owned);
-        self.reorder();
-    }
-
     fn set_han_preference(&mut self, preference: HanPreference) {
         if self.preference == preference {
             return;
@@ -152,15 +134,11 @@ impl SystemFontsPlugin {
         self.reorder();
     }
 
-    /// Puts the CJK faces in the Han order the document's language, then the
-    /// person's preference, then the operating system's languages give, on
-    /// screen and in print, where that order changed.
+    /// Puts the CJK faces in the Han order the person's preference, then the
+    /// operating system's languages give, on screen and in print, where that
+    /// order changed.
     fn reorder(&mut self) {
-        let order = han_order(
-            self.document_language.as_deref(),
-            self.preference,
-            &self.system_languages,
-        );
+        let order = han_order(self.preference, &self.system_languages);
         if order == self.order {
             return;
         }

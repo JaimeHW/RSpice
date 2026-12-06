@@ -371,7 +371,6 @@ fn the_canvas_letters_each_field_in_the_cell_the_sheet_lays_out() {
         (Field::Page, "12 of 12"),
         (Field::Revision, "C"),
         (Field::Date, "2026-10-18"),
-        (Field::DocumentStatus, "Under approval"),
     ]
     .into_iter()
     .map(|(id, value)| (id, value.to_owned()))
@@ -392,7 +391,7 @@ fn the_canvas_letters_each_field_in_the_cell_the_sheet_lays_out() {
             .collect::<Vec<_>>(),
         "the canvas paints exactly the lines the layout letters"
     );
-    for whole in ["12 of 12", "2026-10-18", "Under approval"] {
+    for whole in ["12 of 12", "2026-10-18"] {
         assert!(
             text.iter().any(|line| line == whole),
             "{whole} is cut: {text:?}"
@@ -733,7 +732,6 @@ fn a_title_in_any_script_is_painted_cut_and_set_where_the_plot_sets_it() {
         .try_update(|draft| {
             for (field, state) in &mut draft.title_block.fields {
                 if field.policy().value_authority == DrawingSheetTitleFieldValueAuthority::Authored
-                    && !field.is_signature_date()
                     && state.visible
                     && let Some(value) = values.next()
                 {

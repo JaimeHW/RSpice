@@ -1161,7 +1161,6 @@ fn active_cell_view_identity(
         reads.model.workspace.content.active_view.display_path(),
         (!revision.is_empty()).then(|| revision.to_owned()),
         (!date.is_empty()).then(|| date.clone()),
-        Some(document_control.status.label().to_owned()),
     )?)
 }
 

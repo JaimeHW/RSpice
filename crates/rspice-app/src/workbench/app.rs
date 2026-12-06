@@ -1020,11 +1020,6 @@ impl eframe::App for RSpiceApp {
         }
         self.prepare_frame(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
-        rspice_ui_kit::fonts::system::set_document_language(
-            &ctx,
-            self.state.model.document_language(),
-        );
-        #[cfg(not(target_arch = "wasm32"))]
         rspice_ui_kit::fonts::system::set_han_preference(
             &ctx,
             self.state.model.preferences.han_preference(),

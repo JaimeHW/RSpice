@@ -26,10 +26,6 @@ impl HanVariant {
         Self::Korean,
     ];
 
-    const fn is_chinese(self) -> bool {
-        matches!(self, Self::Simplified | Self::Traditional | Self::HongKong)
-    }
-
     /// The order the CJK faces stand in when this form is wanted: this form
     /// first, the Chinese form closest to it next, then the rest in a fixed
     /// order, so a character this form's face lacks still letters from one.
@@ -105,34 +101,22 @@ fn read_tag(tag: &str) -> Tagged {
 
 /// The order the CJK faces stand in, in every chain.
 ///
-/// The first source with an opinion decides the form: the document's language
-/// (its title block's Language code), then the user's preference, then the
-/// first of the operating system's display languages written with Han
-/// characters, then Simplified Chinese. A document that says only "Chinese"
-/// takes its form from a later source that names a Chinese one.
+/// The first source with an opinion decides the form: the user's
+/// preference, then the first of the operating system's display languages
+/// written with Han characters, then Simplified Chinese.
 #[must_use]
 pub fn han_order<S: AsRef<str>>(
-    document_language: Option<&str>,
     preference: HanPreference,
     system_languages: &[S],
 ) -> [HanVariant; 5] {
-    let mut chinese_only = false;
-    match document_language.map(read_tag) {
-        Some(Tagged::Form(form)) => return form.order(),
-        Some(Tagged::Chinese) => chinese_only = true,
-        Some(Tagged::Unrelated) | None => {}
-    }
-    let wanted = |form: HanVariant| !chinese_only || form.is_chinese();
-    if let HanPreference::Prefer(form) = preference
-        && wanted(form)
-    {
+    if let HanPreference::Prefer(form) = preference {
         return form.order();
     }
     for language in system_languages {
         match read_tag(language.as_ref()) {
-            Tagged::Form(form) if wanted(form) => return form.order(),
+            Tagged::Form(form) => return form.order(),
             Tagged::Chinese => return HanVariant::Simplified.order(),
-            Tagged::Form(_) | Tagged::Unrelated => {}
+            Tagged::Unrelated => {}
         }
     }
     HanVariant::Simplified.order()
@@ -145,8 +129,8 @@ mod tests {
 
     const NONE: [&str; 0] = [];
 
-    fn first(document: Option<&str>, preference: HanPreference, system: &[&str]) -> HanVariant {
-        han_order(document, preference, system)[0]
+    fn first(preference: HanPreference, system: &[&str]) -> HanVariant {
+        han_order(preference, system)[0]
     }
 
     #[test]
@@ -179,67 +163,30 @@ mod tests {
             ("yue", HongKong),
             ("ZH-tw", Traditional),
         ] {
-            assert_eq!(first(Some(tag), HanPreference::Auto, &NONE), form, "{tag}");
+            assert_eq!(first(HanPreference::Auto, &[tag]), form, "{tag}");
         }
     }
 
     #[test]
-    fn the_document_language_comes_first() {
-        let preference = HanPreference::Prefer(Traditional);
-        assert_eq!(first(Some("ja"), preference, &["ko-KR"]), Japanese);
-    }
-
-    #[test]
-    fn a_document_in_another_language_defers_to_the_preference_then_the_system() {
-        assert_eq!(
-            first(Some("en"), HanPreference::Prefer(Korean), &["ja-JP"]),
-            Korean
-        );
-        assert_eq!(first(Some("de"), HanPreference::Auto, &["ja-JP"]), Japanese);
-        assert_eq!(first(None, HanPreference::Auto, &["ja-JP"]), Japanese);
+    fn the_preference_comes_before_the_system() {
+        assert_eq!(first(HanPreference::Prefer(Korean), &["ja-JP"]), Korean);
+        assert_eq!(first(HanPreference::Auto, &["ja-JP"]), Japanese);
     }
 
     #[test]
     fn the_first_system_language_written_in_han_decides() {
         assert_eq!(
-            first(
-                None,
-                HanPreference::Auto,
-                &["en-US", "fr-FR", "zh-TW", "ja-JP"]
-            ),
+            first(HanPreference::Auto, &["en-US", "fr-FR", "zh-TW", "ja-JP"]),
             Traditional
         );
-        assert_eq!(first(None, HanPreference::Auto, &["zh"]), Simplified);
-    }
-
-    #[test]
-    fn a_document_in_chinese_takes_only_a_chinese_form_from_later_sources() {
-        assert_eq!(
-            first(Some("zh"), HanPreference::Prefer(HongKong), &NONE),
-            HongKong
-        );
-        assert_eq!(
-            first(
-                Some("zh"),
-                HanPreference::Prefer(Japanese),
-                &["ja-JP", "zh-TW"]
-            ),
-            Traditional
-        );
-        assert_eq!(
-            first(Some("zh"), HanPreference::Prefer(Japanese), &["ko-KR"]),
-            Simplified
-        );
+        assert_eq!(first(HanPreference::Auto, &["zh"]), Simplified);
     }
 
     #[test]
     fn with_nothing_to_go_on_the_form_is_simplified() {
+        assert_eq!(han_order(HanPreference::Auto, &NONE), Simplified.order());
         assert_eq!(
-            han_order(None, HanPreference::Auto, &NONE),
-            Simplified.order()
-        );
-        assert_eq!(
-            han_order(Some(""), HanPreference::Auto, &["en-GB", ""]),
+            han_order(HanPreference::Auto, &["en-GB", ""]),
             Simplified.order()
         );
     }

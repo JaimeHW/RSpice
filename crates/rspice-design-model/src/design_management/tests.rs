@@ -696,10 +696,6 @@ fn project_title_block_values_have_one_canonical_authority() {
         DrawingSheetTitleFieldId::DocumentId,
         "PSAFE-SCH-001".to_owned(),
     );
-    settings.title_block_field_values.insert(
-        DrawingSheetTitleFieldId::Classification,
-        "Internal".to_owned(),
-    );
     settings.validate().unwrap();
     let round_trip: DrawingSheetProjectSettings =
         serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
@@ -1189,24 +1185,11 @@ fn a_new_sheet_shows_the_fields_iso_7200_requires_and_waits_on_the_rest() {
             "{field:?} is mandatory in ISO 7200 and must start on the sheet"
         );
     }
-    // Checked by is not one of the standard's fields, Classification is set
-    // by a release policy, the language code is optional, Paper size
-    // restates the sheet in hand, the project's name already leads Cell /
-    // view, and the CAGE code, the engineer, the signature dates and the
-    // contract number belong to the ASME form.
+    // Paper size restates the sheet in hand, and the project's name already
+    // leads Cell / view.
     let hidden = [
         DrawingSheetTitleFieldId::Project,
-        DrawingSheetTitleFieldId::CheckedBy,
-        DrawingSheetTitleFieldId::Classification,
         DrawingSheetTitleFieldId::PaperSize,
-        DrawingSheetTitleFieldId::Language,
-        DrawingSheetTitleFieldId::CageCode,
-        DrawingSheetTitleFieldId::Engineer,
-        DrawingSheetTitleFieldId::DrawnDate,
-        DrawingSheetTitleFieldId::CheckedDate,
-        DrawingSheetTitleFieldId::EngineerDate,
-        DrawingSheetTitleFieldId::ApprovedDate,
-        DrawingSheetTitleFieldId::ContractNumber,
     ];
     for field in hidden {
         assert!(
@@ -1221,29 +1204,6 @@ fn a_new_sheet_shows_the_fields_iso_7200_requires_and_waits_on_the_rest() {
     assert_eq!(
         visible.len(),
         DrawingSheetTitleFieldId::ALL.len() - hidden.len()
-    );
-
-    // A field a sheet does not spend is width the cells beside it keep, so
-    // more of each value survives.
-    let crowded = format
-        .try_update(|draft| {
-            for field in hidden {
-                draft.title_block.fields.get_mut(&field).unwrap().visible = true;
-            }
-        })
-        .unwrap();
-    let width = |format: &SchematicSheetFormat| {
-        drawing_sheet_title_layout(format, &format.geometry().unwrap())
-            .unwrap()
-            .cell(DrawingSheetTitleFieldId::ApprovedBy)
-            .unwrap()
-            .width_um
-    };
-    assert!(
-        width(&format) > width(&crowded),
-        "hiding the optional fields must widen the remaining cells: {} vs {}",
-        width(&format),
-        width(&crowded)
     );
 }
 
@@ -1317,7 +1277,7 @@ fn drawing_sheet_lettering_is_iso_3098_and_its_budget_is_a_measurement() {
         })
         .unwrap();
     let layout = drawing_sheet_title_layout(&format, &format.geometry().unwrap()).unwrap();
-    assert_eq!(layout.cells.len(), 13, "every cell of ISO 7200's form");
+    assert_eq!(layout.cells.len(), 9, "every cell of ISO 7200's form");
     for cell in layout.cells {
         let caption = cell.caption.unwrap().text;
         assert_eq!(

@@ -817,7 +817,6 @@ pub(super) fn titled_in_every_script(format: &SchematicSheetFormat) -> Schematic
         .try_update(|draft| {
             for (field, state) in &mut draft.title_block.fields {
                 if field.policy().value_authority == DrawingSheetTitleFieldValueAuthority::Authored
-                    && !field.is_signature_date()
                     && state.visible
                     && let Some(value) = values.next()
                 {

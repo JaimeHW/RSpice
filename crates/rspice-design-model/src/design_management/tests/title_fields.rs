@@ -81,57 +81,15 @@ fn document_type_says_what_kind_of_document_a_sheet_is() {
 }
 
 #[test]
-fn document_status_holds_the_release_state_revision_and_date_used_to() {
-    let field = DrawingSheetTitleFieldId::DocumentStatus;
-    assert!(DrawingSheetTitleFieldId::ALL.contains(&field));
-    assert_eq!(field.display_label(), "Document status");
-    assert_eq!(
-        field.policy().value_authority,
-        DrawingSheetTitleFieldValueAuthority::Automatic
-    );
-    assert!(field.visible_by_default());
-
-    // An unreleased document letters its status in its own field, and the
-    // index and date fields hold nothing rather than a status word.
-    let control = DrawingSheetDocumentControl::default();
-    let authority_values = [
-        (
-            DrawingSheetTitleFieldId::Revision,
-            control.revision_index().to_owned(),
-        ),
-        (
-            DrawingSheetTitleFieldId::Date,
-            control.revision_date_utc.clone(),
-        ),
-        (field, control.status.label().to_owned()),
-    ]
-    .into_iter()
-    .collect();
-    let resolved = resolve_drawing_sheet_title_fields(&iso_a4(), &authority_values);
-    let value = |id| {
-        resolved
-            .iter()
-            .find(|resolved| resolved.id == id)
-            .map(|resolved| resolved.value.as_str())
-    };
-    assert_eq!(value(field), Some("In preparation"));
-    assert_eq!(value(DrawingSheetTitleFieldId::Revision), Some("—"));
-    assert_eq!(value(DrawingSheetTitleFieldId::Date), Some("—"));
-}
-
-#[test]
 fn an_empty_authored_field_letters_blank_and_an_unknown_automatic_one_a_dash() {
-    // A title block is a form: an empty Drawn by, Checked by or Approved by,
-    // and an empty project identity, is a box to fill in or sign on the
-    // print. A dash there would read as an answer — in Approved by, as no
+    // A title block is a form: an empty Created by or Approved by, and an
+    // empty project identity, is a box to fill in or sign on the print. A dash there would read as an answer — in Approved by, as no
     // approval needed.
     let authored = [
         DrawingSheetTitleFieldId::DrawnBy,
-        DrawingSheetTitleFieldId::CheckedBy,
         DrawingSheetTitleFieldId::ApprovedBy,
         DrawingSheetTitleFieldId::Organization,
         DrawingSheetTitleFieldId::DocumentId,
-        DrawingSheetTitleFieldId::Classification,
     ];
     let format = iso_a4()
         .try_update(|draft| {
@@ -159,7 +117,6 @@ fn an_empty_authored_field_letters_blank_and_an_unknown_automatic_one_a_dash() {
     for field in [
         DrawingSheetTitleFieldId::Revision,
         DrawingSheetTitleFieldId::Date,
-        DrawingSheetTitleFieldId::DocumentStatus,
     ] {
         assert_eq!(value(field), Some("—"), "{field:?}");
     }
@@ -403,57 +360,6 @@ fn a4_portrait_carries_the_whole_iso_7200_block() {
 }
 
 #[test]
-fn the_language_code_is_an_optional_project_field() {
-    let field = DrawingSheetTitleFieldId::Language;
-    assert!(DrawingSheetTitleFieldId::ALL.contains(&field));
-    assert!(DrawingSheetTitleFieldId::PROJECT_OWNED.contains(&field));
-    assert!(field.is_project_owned());
-    assert!(!field.visible_by_default());
-    assert!(!field.policy().required_visible);
-    assert_eq!(
-        field.policy().value_authority,
-        DrawingSheetTitleFieldValueAuthority::Authored
-    );
-    assert_eq!(field.display_label(), "Language");
-    assert_eq!(
-        serde_json::to_value(field).unwrap(),
-        serde_json::json!("language")
-    );
-
-    // A new sheet hides it.
-    let format = iso_a4();
-    assert!(!format.title_block.fields[&field].visible);
-
-    // Shown, the form letters it in its own cell beside the sheet number.
-    let shown = format
-        .try_update(|draft| draft.title_block.fields.get_mut(&field).unwrap().visible = true)
-        .unwrap();
-    let layout = drawing_sheet_title_layout(&shown, &shown.geometry().unwrap()).unwrap();
-    assert_eq!(
-        layout.cell(field).unwrap().letter_caption(),
-        "Lang.",
-        "ISO 7200's figures abbreviate it"
-    );
-    assert!(!layout.value(field).unwrap().elides("en"));
-}
-
-#[test]
-fn the_document_status_reads_in_iso_7200s_words() {
-    assert_eq!(
-        DrawingSheetReleaseStatus::ALL.map(DrawingSheetReleaseStatus::label),
-        ["In preparation", "Under approval", "Released", "Withdrawn"]
-    );
-    // Stored under the names it was saved with.
-    assert_eq!(
-        serde_json::to_value(DrawingSheetReleaseStatus::ALL).unwrap(),
-        serde_json::json!(["draft", "in-review", "released", "obsolete"])
-    );
-    for status in DrawingSheetReleaseStatus::ALL {
-        assert!(status.label().chars().count() <= 20, "ISO 7200 gives it 20");
-    }
-}
-
-#[test]
 fn a_revision_index_iso_7200_advises_against_is_flagged_not_refused() {
     for advised in ["A", "B", "12", "AB", ""] {
         assert_eq!(drawing_sheet_revision_advisory(advised), None, "{advised}");
@@ -473,7 +379,6 @@ fn a_revision_index_iso_7200_advises_against_is_flagged_not_refused() {
     let control = DrawingSheetDocumentControl {
         revision: "O".to_owned(),
         revision_date_utc: "2026-10-18".to_owned(),
-        status: DrawingSheetReleaseStatus::Released,
     };
     control.validate().unwrap();
     assert!(control.revision_advisory().is_some());

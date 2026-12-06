@@ -66,7 +66,6 @@ fn the_canvas_and_the_plot_letter_a_title_in_any_script_alike() {
         .try_update(|draft| {
             for (field, state) in &mut draft.title_block.fields {
                 if field.policy().value_authority == DrawingSheetTitleFieldValueAuthority::Authored
-                    && !field.is_signature_date()
                     && state.visible
                     && let Some(value) = values.next()
                 {
