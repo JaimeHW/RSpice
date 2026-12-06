@@ -818,10 +818,6 @@ pub trait CommandSet: Copy + 'static {
     type Feature: Feature;
     /// Every command of the set the registry lists.
     const REGISTERED: &'static [Self];
-    /// The commands of the set the registry leaves out: a container holds
-    /// each by key, and no menu, shortcut profile, palette or Repeat reaches
-    /// it.
-    const UNLISTED: &'static [Self] = &[];
 
     /// What the command declares about itself.
     fn spec(self) -> CommandSpec;
@@ -1140,8 +1136,7 @@ impl<F: Feature> FeatureRegistry<F> {
         self.dialogs
     }
 
-    /// Register every command of `C`, the ones the registry leaves out too,
-    /// so the key a container holds reaches its command.
+    /// Register every command of `C`.
     pub fn commands<C: CommandSet<Feature = F>>(&mut self) {
         for (index, command) in C::REGISTERED.iter().enumerate() {
             self.commands.push(FeatureCommand {
@@ -1151,16 +1146,6 @@ impl<F: Feature> FeatureRegistry<F> {
                 availability: |index, reads| C::REGISTERED[index].availability(reads),
                 execute: |index, cx| C::REGISTERED[index].execute(cx),
                 checked: |index, reads| C::REGISTERED[index].checked(reads),
-            });
-        }
-        for (index, command) in C::UNLISTED.iter().enumerate() {
-            self.commands.push(FeatureCommand {
-                spec: command.spec(),
-                index,
-                offered: |index, reads| C::UNLISTED[index].offered(reads),
-                availability: |index, reads| C::UNLISTED[index].availability(reads),
-                execute: |index, cx| C::UNLISTED[index].execute(cx),
-                checked: |index, reads| C::UNLISTED[index].checked(reads),
             });
         }
     }

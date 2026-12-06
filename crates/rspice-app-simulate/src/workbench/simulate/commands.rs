@@ -139,9 +139,6 @@ impl SimulateCommand {
         Self::Verify(VerificationPage::Reference),
     ];
 
-    /// The commands that run but are not listed: none.
-    pub const UNLISTED: [Self; 0] = [];
-
     /// The key a shortcut profile names this command by.
     pub const fn key(self) -> CommandKey {
         match self {
@@ -177,13 +174,10 @@ impl SimulateCommand {
         }
     }
 
-    /// The command `key` names, listed or not; `None` for a key the feature
-    /// does not declare.
+    /// The command `key` names; `None` for a key the feature does not
+    /// declare.
     pub fn from_key(key: CommandKey) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .chain(Self::UNLISTED)
-            .find(|command| command.key() == key)
+        Self::ALL.into_iter().find(|command| command.key() == key)
     }
 
     /// What the command declares about itself. Every one is in the palette.

@@ -88,7 +88,6 @@ const HELD_FOR_DISK: &str =
 impl CommandSet for SimulateCommand {
     type Feature = SimulateFeature;
     const REGISTERED: &'static [Self] = &Self::ALL;
-    const UNLISTED: &'static [Self] = &Self::UNLISTED;
 
     fn spec(self) -> CommandSpec {
         self.declared_spec()

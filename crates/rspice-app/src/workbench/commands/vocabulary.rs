@@ -857,12 +857,6 @@ pub(crate) fn command_registry() -> &'static Registry {
                 .chain(SourceCommand::ALL.map(SourceCommand::declared_spec))
                 .chain(DesignCommand::ALL.map(DesignCommand::declared_spec))
                 .collect(),
-        )
-        .with_unlisted(
-            SimulateCommand::UNLISTED
-                .map(SimulateCommand::declared_spec)
-                .into_iter()
-                .collect(),
         );
         debug_assert_eq!(registry.validate(command_registry::ids::named()), Ok(()));
         registry
