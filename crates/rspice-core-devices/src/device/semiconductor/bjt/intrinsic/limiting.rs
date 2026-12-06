@@ -79,11 +79,7 @@ impl Bjt {
             vbci: p * (internal[IDX_VBI] - internal[IDX_VCI]),
             vbcx: p * (internal[IDX_VBI] - internal[IDX_VCX]),
             vbep: p * (internal[IDX_VBX] - internal[IDX_VBP]),
-            vbcp: if self.vbic_three_terminal {
-                0.0
-            } else {
-                p * (internal[IDX_VSI] - internal[IDX_VBP])
-            },
+            vbcp: p * (internal[IDX_VSI] - internal[IDX_VBP]),
             vrth: internal[IDX_VRTH],
         }
     }
@@ -185,11 +181,7 @@ impl Bjt {
         } else {
             r_cx
         };
-        let r_si = if self.vbic_three_terminal {
-            0.0
-        } else {
-            series(self.rs)
-        };
+        let r_si = series(self.rs);
         [r_cx, r_ci, r_bx, r_bi, r_ei, r_bp, r_si].map(|r| 1.0 / r.max(1.0e-3))
     }
 
@@ -226,12 +218,7 @@ impl Bjt {
             limited.vbcp,
         ];
 
-        // LEVEL=11 has five limited electrical junctions and no Vbcp.
-        let branch_count = if self.vbic_three_terminal {
-            5
-        } else {
-            VBIC_LIMITED_BRANCH_DIM
-        };
+        let branch_count = VBIC_LIMITED_BRANCH_DIM;
         let mut residual = [0.0; VBIC_LIMITED_BRANCH_DIM];
         for row in 0..branch_count {
             residual[row] = -targets[row];
@@ -400,11 +387,8 @@ impl Bjt {
     /// power sum at the drops it is handed rather than at the nodes'
     /// (`anchor_parasitics_at_drops`, `thermal_power_branch_about`). A
     /// self-heating instance therefore opens like any other, with Vrth at zero.
-    /// VBIC 1.3 is the Xyce model, not vbicload.c, and keeps the ordinary
-    /// limited load. Under `DEVICE VOLTLIM=0` no junction is seeded, as Xyce's
-    /// voltageLimiterFlag gates its VBIC 1.3 initJct load
-    /// (N_DEV_ADMSvbic13.C:3575, 3588); an OFF instance still opens off, as
-    /// the Gummel-Poon load does.
+    /// Under `DEVICE VOLTLIM=0` no junction is seeded; an OFF instance still
+    /// opens off, as the Gummel-Poon load does.
     pub(in crate::device::semiconductor::bjt) fn vbic_startup_load_internal_state(
         &self,
         raw: [Value; INTERNAL_DIM],
@@ -414,7 +398,7 @@ impl Bjt {
         }
         let startup = if self.initial_off {
             VbicNonlinearBranchVoltages::default()
-        } else if self.vbic_13 || !self.voltage_limiting_enabled {
+        } else if !self.voltage_limiting_enabled {
             return None;
         } else {
             let (_vt, vcrit) = self.vbic_limiting_parameters(0.0);

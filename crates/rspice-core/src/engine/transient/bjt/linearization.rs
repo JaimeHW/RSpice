@@ -639,24 +639,11 @@ mod tests {
 
     #[test]
     fn promoted_vbic_thermal_decay_matches_backward_euler_across_scales() {
-        // A build with the generated VBIC 1.3 runs these LEVEL=11 and 12
-        // cards on it; the promoted native runtime stays with the others.
-        let native_levels = [
-            (4, true),
-            (9, true),
-            (11, !cfg!(feature = "veriloga-model-vbic13-3t-et")),
-            (12, !cfg!(feature = "veriloga-model-vbic13-4t")),
-            (13, true),
-        ];
-        for level in native_levels
-            .into_iter()
-            .filter_map(|(level, native)| native.then_some(level))
-        {
-            let substrate = if level == 11 { "" } else { " 0" };
+        for level in [4, 9, 13] {
             for m in [1.0, 1e-20, 1e-200, 1e200] {
                 for rise in [30.0, 1e-14] {
                     let netlist = crate::Netlist::parse(&format!(
-                        "VBIC thermal decay\nQ1 0 0 0{substrate} th vm M={m} SW_ET=0\n.model vm NPN(LEVEL={level} RTH=1000 CTH=1p SELFT=1 IS=0 IBEI=0 IBCI=0 RCI=0 RBI=0 RBP=0)\n.ic V(th)={rise}\n.end\n"
+                        "VBIC thermal decay\nQ1 0 0 0 0 th vm M={m} SW_ET=0\n.model vm NPN(LEVEL={level} RTH=1000 CTH=1p SELFT=1 IS=0 IBEI=0 IBCI=0 RCI=0 RBI=0 RBP=0)\n.ic V(th)={rise}\n.end\n"
                     )).unwrap();
                     let mut config = crate::engine::SimulationConfig {
                         integration_method: IntegrationMethod::BackwardEuler,

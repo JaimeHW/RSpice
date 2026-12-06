@@ -483,13 +483,12 @@ pub(super) fn missing_advanced_mos_builtin_error(
     ))
 }
 
-/// The generated module, and the feature that compiles it in, of a `Q` card
-/// that selects VBIC 1.3 by LEVEL, in any dialect: 11 (`vbic13`, or
-/// `vbic13_3t_et` with a thermal terminal) and 12 (`vbic13_4t`). The
-/// generated route runs the card where the module is compiled in. Every build
-/// has a native VBIC, so where the module is not compiled in that runs the
-/// card instead, and the result says so ([`record_native_substitution`]).
-pub(super) fn native_port_of_generated_bjt(
+/// The generated module, and the feature that compiles it in, that a `Q` card
+/// selecting VBIC 1.3 by LEVEL needs, in any dialect: 11 (`vbic13`, or
+/// `vbic13_3t_et` with a thermal terminal) and 12 (`vbic13_4t`). The card runs
+/// there where the module is compiled in; a card that reaches the native BJT
+/// builder instead is one this build cannot run.
+pub(super) fn generated_module_for_vbic13_bjt(
     model_type: &str,
     level: Option<f64>,
     terminals: usize,
@@ -511,36 +510,19 @@ pub(super) fn native_port_of_generated_bjt(
     }
 }
 
-/// Record that `element` ran the native `ran` in place of the generated
-/// `requested` module this build does not compile in, and warn once per run.
-/// A user who asked for a model by its card must hear that a different
-/// implementation of it ran.
-pub(super) fn record_native_substitution(
-    circuit: &mut CircuitData,
-    element: &str,
-    model: &str,
-    (requested, feature): (&str, &str),
-    ran: &str,
-) {
-    let line = format!(
-        "{element}: model '{model}' selects the generated {requested} module, which this \
-         build does not include (feature {feature}); the native {ran} runs it"
-    );
-    if crate::log_scope::first_saying(&line) {
-        log::warn!("{line}");
-    }
-    circuit
-        .build_backends
-        .merge(&crate::backends::ExecutionBackends {
-            substitutions: vec![crate::backends::ModelSubstitution {
-                instance: element.to_owned(),
-                model: model.to_owned(),
-                requested: requested.to_owned(),
-                feature: feature.to_owned(),
-                ran: ran.to_owned(),
-            }],
-            ..crate::backends::ExecutionBackends::default()
-        });
+/// The refusal for a VBIC 1.3 card (LEVEL=11 or 12) in a build that does not
+/// include the generated module the card runs on.
+pub(super) fn missing_generated_vbic13_error(
+    element_name: &str,
+    model_name: &str,
+    level: f64,
+    (module, feature): (&str, &str),
+) -> SimulationError {
+    SimulationError::Circuit(format!(
+        "BJT '{element_name}': model '{model_name}' is VBIC 1.3 (LEVEL={level}), which runs on \
+         the generated {module} module, and this build does not include it. Build with the \
+         {feature} feature."
+    ))
 }
 
 pub(super) fn bjt_level_matches(level: f64, expected: f64) -> bool {
@@ -548,11 +530,7 @@ pub(super) fn bjt_level_matches(level: f64, expected: f64) -> bool {
 }
 
 pub(super) fn is_native_vbic_bjt_level(level: f64) -> bool {
-    bjt_level_matches(level, 4.0)
-        || bjt_level_matches(level, 9.0)
-        || bjt_level_matches(level, 11.0)
-        || bjt_level_matches(level, 12.0)
-        || bjt_level_matches(level, 13.0)
+    bjt_level_matches(level, 4.0) || bjt_level_matches(level, 9.0) || bjt_level_matches(level, 13.0)
 }
 
 /// How a card reaches the generated model of a BJT family that has no native
@@ -916,7 +894,7 @@ pub(super) fn validate_bjt_model_level(
         return Err(SimulationError::Circuit(format!(
             "BJT '{element_name}': model '{model}' requests {descriptor}, which has no native \
              implementation. Supported BJT model levels: legacy Gummel-Poon (no LEVEL or \
-             LEVEL=1/2), and LEVEL=4/9/11/12/13 (VBIC). Advanced CMC BJT models are generated \
+             LEVEL=1/2), and LEVEL=4/9/13 (VBIC). Advanced CMC BJT models are generated \
              from Verilog-A rather than hand-written here."
         )));
     }
@@ -936,13 +914,7 @@ pub(super) fn validate_bjt_model_level(
             continue;
         }
         let noise_parameter = matches!(name, "KFN" | "AFN" | "BFN");
-        let supported = level.is_some_and(|value| {
-            if noise_parameter {
-                is_native_vbic_bjt_level(value)
-            } else {
-                value == 11.0 || value == 12.0
-            }
-        });
+        let supported = noise_parameter && level.is_some_and(is_native_vbic_bjt_level);
         if !supported {
             return Err(SimulationError::Circuit(format!(
                 "BJT '{element_name}': model '{model}' parameter {name} requires {}",
@@ -953,85 +925,18 @@ pub(super) fn validate_bjt_model_level(
                 }
             )));
         }
-        let valid = params.get(name).is_some_and(|value| {
-            value.is_finite()
-                && match name {
-                    "TMINCLIP" => (-250.0..=27.0).contains(value),
-                    "TMAXCLIP" => (27.0..=1000.0).contains(value),
-                    "AVCX1" | "AVCX2" | "KFN" => *value >= 0.0,
-                    "MCX" => *value > 0.0 && *value <= 1.0,
-                    "MAXEXP" | "PNJMAXI" => *value > 0.0,
-                    "AFN" | "BFN" => {
-                        !level.is_some_and(|level| level == 11.0 || level == 12.0) || *value > 0.0
-                    }
-                    _ => true,
-                }
-        });
+        let valid = params
+            .get(name)
+            .is_some_and(|value| value.is_finite() && (name != "KFN" || *value >= 0.0));
         if !valid {
             return Err(SimulationError::Circuit(format!(
                 "BJT '{element_name}': model '{model}' parameter {name} must be a finite scalar{}",
-                match name {
-                    "TMINCLIP" => " in [-250, 27] Celsius",
-                    "TMAXCLIP" => " in [27, 1000] Celsius",
-                    "AVCX1" | "AVCX2" | "KFN" => " greater than or equal to zero",
-                    "MCX" => " in (0, 1]",
-                    "MAXEXP" | "PNJMAXI" => " greater than zero",
-                    "AFN" | "BFN" if level.is_some_and(|level| level == 11.0 || level == 12.0) =>
-                        " greater than zero",
-                    _ => "",
+                if name == "KFN" {
+                    " greater than or equal to zero"
+                } else {
+                    ""
                 }
             )));
-        }
-    }
-
-    // VBIC 1.3 reach-through, quasi-neutral recombination, SiGe kink,
-    // shared resistance exponents, temperature range, polarity selectors and
-    // the geometry factors vbic_1p3.va declares but never applies. Older VBIC
-    // levels keep ignoring them, as ngspice's VBIC 1.2 parses VRT and ART but
-    // never reads them.
-    if level.is_some_and(|value| value == 11.0 || value == 12.0) {
-        for name in [
-            "VRT", "ART", "QNIBEIR", "VPTE", "IBK0", "ABK", "BBK", "XRB", "XRC", "TMIN", "TMAX",
-            "NPN", "PNP", "TYPE", "SCALE", "SHRINK",
-        ] {
-            let authored = params.contains_key(name)
-                || expr_params
-                    .iter()
-                    .chain(string_params.iter())
-                    .any(|(key, _)| key.eq_ignore_ascii_case(name));
-            if !authored {
-                continue;
-            }
-            let valid = params.get(name).is_some_and(|value| {
-                value.is_finite()
-                    && match name {
-                        "VRT" | "VPTE" | "IBK0" | "BBK" => *value >= 0.0,
-                        "ART" | "ABK" => *value > 0.0,
-                        "QNIBEIR" => (0.0..=1.0).contains(value),
-                        "TMIN" => (-250.0..=27.0).contains(value),
-                        "TMAX" => (27.0..=1000.0).contains(value),
-                        "TYPE" => *value == 1.0 || *value == -1.0,
-                        "SCALE" => *value > 0.0 && *value <= 1.0,
-                        "SHRINK" => (0.0..100.0).contains(value),
-                        _ => true,
-                    }
-            });
-            if !valid {
-                return Err(SimulationError::Circuit(format!(
-                    "BJT '{element_name}': model '{model}' parameter {name} must be a finite scalar{}",
-                    match name {
-                        "VRT" | "VPTE" | "IBK0" | "BBK" => " greater than or equal to zero",
-                        "ART" | "ABK" => " greater than zero",
-                        "QNIBEIR" => " in [0, 1]",
-                        "TMIN" => " in [-250, 27] Celsius",
-                        "TMAX" => " in [27, 1000] Celsius",
-                        "TYPE" => " equal to 1 or -1",
-                        "SCALE" => " in (0, 1]",
-                        "SHRINK" => " in [0, 100) percent",
-                        _ => "",
-                    }
-                )));
-            }
         }
     }
 
@@ -1513,7 +1418,7 @@ pub(super) fn reject_unsupported_vbic13_params(
         return Err(SimulationError::Circuit(format!(
             "BJT '{element_name}': model '{model}' uses VBIC13 parameter(s) {present_list}; \
              these are unsupported on legacy GP routing, accepted only on VBIC LEVEL=4, \
-             LEVEL=9, LEVEL=11, LEVEL=12, or LEVEL=13 cards, and must not be silently ignored"
+             LEVEL=9, or LEVEL=13 cards, and must not be silently ignored"
         )));
     }
 

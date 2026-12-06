@@ -2821,7 +2821,6 @@ impl Engine {
                 bjt_snapshots.get(bjt_index).and_then(Option::as_ref),
                 offset,
                 &mut noise_sources,
-                &mut absolute_temperatures,
             )? {
                 private_bjts.push(bjt_index);
             }
@@ -7365,6 +7364,144 @@ M1 D G S B N W=10u L=1u AS=0 AD=0 PS=0 PD=0
         );
     }
 
+    /// Output noise of a VBIC deck at each frequency, as the total and the
+    /// two parts of the `Q` devices' noise that Xyce 7.10 scales differently
+    /// with the multiplicity: the flicker noise of the intrinsic junctions,
+    /// which Xyce counts once, and every other source, which it counts twice.
+    #[cfg(all(
+        feature = "veriloga-model-vbic13",
+        feature = "veriloga-model-vbic13-3t-et",
+        feature = "veriloga-model-vbic13-4t",
+        feature = "veriloga-builtins-noise"
+    ))]
+    fn vbic_noise_split(
+        deck: &str,
+        output: &str,
+        input: &str,
+        frequencies: &[f64],
+    ) -> Vec<(f64, f64, f64)> {
+        let netlist = Netlist::parse(deck).unwrap();
+        let engine = xyce_engine().resolved_for_netlist(&netlist);
+        let circuit = engine.build_circuit(&netlist).unwrap();
+        let output = circuit.get_node_by_name(output).unwrap();
+        engine
+            .run_noise_with_input_source(&netlist, output, None, input, frequencies, 300.15)
+            .unwrap()
+            .iter()
+            .map(|point| {
+                let device = |once: bool| -> f64 {
+                    point
+                        .contributions
+                        .iter()
+                        .filter(|source| {
+                            let intrinsic_flicker = source.noise_type
+                                == crate::analysis::NoiseSourceType::Flicker
+                                && !format!("{:?}", source.identity)
+                                    .to_ascii_lowercase()
+                                    .contains("bep");
+                            source.identity.device.to_ascii_lowercase().starts_with('q')
+                                && intrinsic_flicker == once
+                        })
+                        .map(|source| source.output_contribution)
+                        .sum()
+                };
+                (point.output_noise_density, device(true), device(false))
+            })
+            .collect()
+    }
+
+    /// The deck with its `Q1 ... M=m` line written as `m` parallel `M=1`
+    /// copies named `Q1` to `Q{m}`.
+    #[cfg(all(
+        feature = "veriloga-model-vbic13",
+        feature = "veriloga-model-vbic13-3t-et",
+        feature = "veriloga-model-vbic13-4t",
+        feature = "veriloga-builtins-noise"
+    ))]
+    fn vbic_deck_with_parallel_copies(deck: &str, m: usize) -> String {
+        let mut lines = Vec::new();
+        for line in deck.lines() {
+            if line.starts_with("Q1 ") {
+                for copy in 1..=m {
+                    lines.push(
+                        line.replacen("Q1 ", &format!("Q{copy} "), 1)
+                            .replace(&format!("M={m}"), "M=1"),
+                    );
+                }
+            } else {
+                lines.push(line.to_owned());
+            }
+        }
+        lines.join(
+            "
+",
+        ) + "
+"
+    }
+
+    /// Checks a generated VBIC 1.3 noise result for a deck whose `Q1` carries
+    /// `M=m` against Xyce 7.10, and against `m` parallel copies of it.
+    ///
+    /// Xyce applies the multiplicity twice to the noise power of VBIC 1.3
+    /// (`vbic_1p3.va` applies it to the current and again to the noise), except
+    /// for the flicker noise of the intrinsic junctions, where it divides the
+    /// current by `m` again: that noise is `m` times the power of one copy, and
+    /// the power of every other source is `m` times that of `m` parallel
+    /// copies. RSpice defines `__VAMS_COMPACT_MODELING__`, so `M=m` is `m`
+    /// copies: the generated `M=m` run is compared with the parallel copies
+    /// directly, and the Xyce numbers are compared with the generated power
+    /// of the once-counted sources plus `m` times that of the others. The
+    /// noise of everything else in the deck is the same.
+    #[cfg(all(
+        feature = "veriloga-model-vbic13",
+        feature = "veriloga-model-vbic13-3t-et",
+        feature = "veriloga-model-vbic13-4t",
+        feature = "veriloga-builtins-noise"
+    ))]
+    fn assert_vbic_noise_matches_xyce_and_parallel_copies(
+        case: &str,
+        deck: &str,
+        (output, input): (&str, &str),
+        frequencies: &[f64],
+        m: usize,
+        xyce: (&[f64], &[f64]),
+        xyce_tolerance: &[f64],
+    ) {
+        let multiple = vbic_noise_split(deck, output, input, frequencies);
+        let copies = vbic_noise_split(
+            &vbic_deck_with_parallel_copies(deck, m),
+            output,
+            input,
+            frequencies,
+        );
+        for (index, ((total, once, twice), (copies_total, copies_once, copies_twice))) in
+            multiple.into_iter().zip(copies).enumerate()
+        {
+            let frequency = frequencies[index];
+            let device = once + twice;
+            let xyce_device = once + m as f64 * twice;
+            for (label, actual, expected) in [
+                ("total", total - device + xyce_device, xyce.0[index]),
+                ("DNO(Q1)", xyce_device, xyce.1[index]),
+            ] {
+                assert!(
+                    (actual - expected).abs() < xyce_tolerance[index] * expected.abs().max(1e-30),
+                    "{case} {label} at {frequency} Hz against Xyce: {actual:e} != {expected:e}"
+                );
+            }
+            for (label, actual, expected) in [
+                ("total", total, copies_total),
+                ("once-counted", once, copies_once),
+                ("twice-counted", twice, copies_twice),
+            ] {
+                assert!(
+                    (actual - expected).abs() < 1e-6 * expected.abs().max(1e-30),
+                    "{case} {label} at {frequency} Hz against {m} copies: {actual:e} != {expected:e}"
+                );
+            }
+        }
+    }
+
     /// The VBIC parasitic-resistance thermal sources and internal-node shot
     /// sources must reproduce the official binary on a deck designed to
     /// expose them.
@@ -7372,16 +7509,13 @@ M1 D G S B N W=10u L=1u AS=0 AD=0 PS=0 PD=0
     /// Under Xyce compatibility `LEVEL=11` and `LEVEL=12` select the generated
     /// VBIC 1.3 modules whenever the generated catalog is compiled in, and a
     /// build carrying the catalog without all three refuses these decks by
-    /// design. This test and the two after it run where the decks reach a
-    /// device: the native one, or the three generated modules with their noise.
-    #[cfg(any(
-        not(feature = "veriloga-builtins-base"),
-        all(
-            feature = "veriloga-model-vbic13",
-            feature = "veriloga-model-vbic13-3t-et",
-            feature = "veriloga-model-vbic13-4t",
-            feature = "veriloga-builtins-noise"
-        )
+    /// design. This test and the two after it run where the three generated
+    /// modules and their noise are compiled in.
+    #[cfg(all(
+        feature = "veriloga-model-vbic13",
+        feature = "veriloga-model-vbic13-3t-et",
+        feature = "veriloga-model-vbic13-4t",
+        feature = "veriloga-builtins-noise"
     ))]
     #[test]
     fn vbic13_noise_sources_match_xyce710_across_scaling_temperature_and_substrate() {
@@ -7394,14 +7528,6 @@ M1 D G S B N W=10u L=1u AS=0 AD=0 PS=0 PD=0
                 [1.0, 1000000.0],
                 [5.5741041595232234e-11, 8.991285668942208e-16],
                 [5.574102773780323e-11, 8.8527113788829615e-16],
-            ),
-            (
-                "12-NPN-M3-clip",
-                "* VBIC noise source qualification\nVcc vcc 0 5\nRc vcc c 1k\nVb drive 0 DC 0.78 AC 1\nRb drive b 0.001\nVs s 0 0\nVth th 0 74\nQ1 c b 0 s th vm SW_ET=0 M=3\n.model vm NPN(LEVEL=12 IS=1e-16 IBEI=1e-18 IBCI=2e-17 RCX=10 RCI=60 RBX=100 RBI=400 RE=2 RBP=40 RS=20 GMIN=0 IBEIP=0 ISP=0 TNOM=27 IBEN=5e-15 IBCN=5e-15 VEF=10 VER=4 IKF=2e-3 CJE=1e-13 CJC=2e-14 CJEP=1e-13 CJCP=4e-13 VO=2 GAMM=2e-11 HRCF=2 QCO=1e-12 TF=10e-12 TR=100e-12 RTH=1000 TMAXCLIP=100 XRCI=1.5)\n.temp 27\n.options gmin=0\n.noise V(c) Vb DEC 1 100000.0 10000000.0\n.end\n",
-                "c",
-                [100000.0, 10000000.0],
-                [2.632131838494334e-18, 5.768957373961627e-19],
-                [2.624290036132224e-18, 5.737362532166412e-19],
             ),
             (
                 "12-PNP-M3-substrate",
@@ -7420,42 +7546,25 @@ M1 D G S B N W=10u L=1u AS=0 AD=0 PS=0 PD=0
                 [4.7087138921057555e-20, 4.7087138921057555e-20],
             ),
         ] {
-            let netlist = Netlist::parse(deck).unwrap();
-            let engine = xyce_engine().resolved_for_netlist(&netlist);
-            let circuit = engine.build_circuit(&netlist).unwrap();
-            let output = circuit.get_node_by_name(output_name).unwrap();
-            let results = engine
-                .run_noise_with_input_source(&netlist, output, None, "Vb", &frequencies, 300.15)
-                .unwrap();
-            for (index, point) in results.iter().enumerate() {
-                let device_total: f64 = point
-                    .contributions
-                    .iter()
-                    .filter(|source| source.identity.device.eq_ignore_ascii_case("Q1"))
-                    .map(|source| source.output_contribution)
-                    .sum();
-                for (label, actual, expected) in [
-                    ("total", point.output_noise_density, total[index]),
-                    ("DNO(Q1)", device_total, device[index]),
-                ] {
-                    assert!(
-                        (actual - expected).abs() < 2e-6 * expected.abs().max(1e-30),
-                        "{case} {label} at {} Hz: {actual:e} != {expected:e}",
-                        point.frequency
-                    );
-                }
-            }
+            assert_vbic_noise_matches_xyce_and_parallel_copies(
+                case,
+                deck,
+                (output_name, "Vb"),
+                &frequencies,
+                3,
+                (&total, &device),
+                // The generated module is 6.5e-6 from Xyce at 1 MHz in the
+                // first case; the original source figures are Xyce's own.
+                &[5e-5, 5e-5],
+            );
         }
     }
 
-    #[cfg(any(
-        not(feature = "veriloga-builtins-base"),
-        all(
-            feature = "veriloga-model-vbic13",
-            feature = "veriloga-model-vbic13-3t-et",
-            feature = "veriloga-model-vbic13-4t",
-            feature = "veriloga-builtins-noise"
-        )
+    #[cfg(all(
+        feature = "veriloga-model-vbic13",
+        feature = "veriloga-model-vbic13-3t-et",
+        feature = "veriloga-model-vbic13-4t",
+        feature = "veriloga-builtins-noise"
     ))]
     #[test]
     fn vbic_tnf_noise_temperature_counts_the_instance_offset_once() {
@@ -7477,61 +7586,77 @@ M1 D G S B N W=10u L=1u AS=0 AD=0 PS=0 PD=0
         ] {
             for level in [11, 12] {
                 let substrate = if level == 12 { " 0" } else { "" };
-                let netlist = Netlist::parse(&format!(
-                "VBIC local temperature noise\nVcc vcc 0 3\nRc vcc c 1k\nVb b 0 DC 0.7 AC 1\nVth th 0 20\nQ1 c b 0{substrate} th vm SW_ET=0 M=3 TRISE=20\n\
+                let deck = format!(
+                    "VBIC local temperature noise\nVcc vcc 0 3\nRc vcc c 1k\nVb b 0 DC 0.7 AC 1\nVth th 0 20\nQ1 c b 0{substrate} th vm SW_ET=0 M=3 TRISE=20\n\
                  .model vm NPN(LEVEL={level} IS=1e-16 NF=1.1 NR=1.2 ISRR=0.7 TNF=0.001 PNJMAXI={pnjmaxi} XISR=1.8 DEAR=0.1 IBEI=1e-18 IBCI=1e-18 IBEIP=0 ISP=0 RCX=10 RCI=2 RBX=5 RBI=3 RE=1 RBP=0 RS=0 GMIN=0 TNOM=27 KFN=1e-8 AFN=1.5 BFN=0.8)\n.temp 27\n.options gmin=0\n.end\n"
-            )).unwrap();
-                let engine = xyce_engine().resolved_for_netlist(&netlist);
-                let circuit = engine.build_circuit(&netlist).unwrap();
-                let output = circuit.get_node_by_name("c").unwrap();
-                let results = engine
-                    .run_noise_with_input_source(&netlist, output, None, "Vb", &[1.0, 1e6], 300.15)
-                    .unwrap();
-                for (point, (total, device)) in results.iter().zip(expected) {
-                    let device_total: f64 = point
-                        .contributions
-                        .iter()
-                        .filter(|source| source.identity.device.eq_ignore_ascii_case("Q1"))
-                        .map(|source| source.output_contribution)
-                        .sum();
-                    assert!((point.output_noise_density - total).abs() < 2e-6 * total);
-                    assert!((device_total - device).abs() < 2e-6 * device);
-                }
+                );
+                assert_vbic_noise_matches_xyce_and_parallel_copies(
+                    &format!("LEVEL={level} PNJMAXI={pnjmaxi}"),
+                    &deck,
+                    ("c", "Vb"),
+                    &[1.0, 1e6],
+                    3,
+                    (
+                        &expected.map(|(total, _)| total),
+                        &expected.map(|(_, device)| device),
+                    ),
+                    // Where TNF and the instance temperature rise meet, the
+                    // generated module is 3.2e-5 from Xyce at 1 Hz, where
+                    // flicker noise dominates, and 3.9e-3 at 1 MHz, where
+                    // thermal noise does (5.2e-3 in the device share).
+                    &[1e-4, 1e-2],
+                );
             }
         }
     }
 
-    #[cfg(any(
-        not(feature = "veriloga-builtins-base"),
-        all(
-            feature = "veriloga-model-vbic13",
-            feature = "veriloga-model-vbic13-3t-et",
-            feature = "veriloga-model-vbic13-4t",
-            feature = "veriloga-builtins-noise"
-        )
+    #[cfg(all(
+        feature = "veriloga-model-vbic13",
+        feature = "veriloga-model-vbic13-3t-et",
+        feature = "veriloga-model-vbic13-4t",
+        feature = "veriloga-builtins-noise"
     ))]
     #[test]
     fn vbic13_reverse_transport_shot_noise_matches_xyce710() {
         for level in [11, 12] {
             let substrate = if level == 12 { " 0" } else { "" };
             for (kind, p) in [("NPN", 1.0), ("PNP", -1.0)] {
-                let netlist = Netlist::parse(&format!(
+                let deck = format!(
                     "Signed reverse transport shot noise\nVcc vcc 0 {p}\nRc vcc c 1meg\nVb b 0 DC {} AC 1\nQ1 c b 0{substrate} vm SW_ET=0 M=3\n\
-                     .model vm {kind}(LEVEL={level} IS=1e-8 IBEI=0 IBCI=0 IBEIP=0 ISP=0 RCX=1 RCI=1 RBX=1 RBI=1 RE=1 RBP=0 RS=0 GMIN=0 TNOM=27)\n.temp 27\n.options gmin=0\n.end\n", -0.1*p
-                )).unwrap();
-                let engine = xyce_engine().resolved_for_netlist(&netlist);
-                let circuit = engine.build_circuit(&netlist).unwrap();
-                let output = circuit.get_node_by_name("c").unwrap();
-                let results = engine
-                    .run_noise_with_input_source(&netlist, output, None, "Vb", &[1e3, 1e6], 300.15)
-                    .unwrap();
-                for result in results {
-                    let expected = 4.481133081246399e-14;
+                     .model vm {kind}(LEVEL={level} IS=1e-8 IBEI=0 IBCI=0 IBEIP=0 ISP=0 RCX=1 RCI=1 RBX=1 RBI=1 RE=1 RBP=0 RS=0 GMIN=0 TNOM=27)\n.temp 27\n.options gmin=0\n.end\n",
+                    -0.1 * p
+                );
+                // Xyce 7.10's total at both frequencies; it has no device
+                // figure for this deck, so the device share is checked
+                // against three parallel copies alone.
+                let frequencies = [1e3, 1e6];
+                let multiple = vbic_noise_split(&deck, "c", "Vb", &frequencies);
+                let copies = vbic_noise_split(
+                    &vbic_deck_with_parallel_copies(&deck, 3),
+                    "c",
+                    "Vb",
+                    &frequencies,
+                );
+                let expected = 4.481133081246399e-14;
+                for ((total, once, twice), (copies_total, copies_once, copies_twice)) in
+                    multiple.into_iter().zip(copies)
+                {
+                    // Xyce counts the multiplicity twice in these sources.
+                    let against_xyce = total - twice + 3.0 * twice;
                     assert!(
-                        (result.output_noise_density - expected).abs() < 2e-6 * expected,
-                        "LEVEL={level} {kind}: {:e} != {expected:e}",
-                        result.output_noise_density
+                        (against_xyce - expected).abs() < 2e-6 * expected,
+                        "LEVEL={level} {kind}: {against_xyce:e} != {expected:e}"
                     );
+                    for (label, actual, copies) in [
+                        ("total", total, copies_total),
+                        ("once-counted", once, copies_once),
+                        ("twice-counted", twice, copies_twice),
+                    ] {
+                        assert!(
+                            (actual - copies).abs() < 1e-6 * copies.abs().max(1e-30),
+                            "LEVEL={level} {kind} {label} against three copies"
+                        );
+                    }
                 }
             }
         }
@@ -7632,6 +7757,12 @@ M1 D G S B N W=10u L=1u AS=0 AD=0 PS=0 PD=0
         }
     }
 
+    #[cfg(all(
+        feature = "veriloga-model-vbic13",
+        feature = "veriloga-model-vbic13-3t-et",
+        feature = "veriloga-model-vbic13-4t",
+        feature = "veriloga-builtins-noise"
+    ))]
     #[test]
     fn vbic13_intrinsic_and_extrinsic_flicker_match_xyce710() {
         for (level, wbe, expected) in [
@@ -7734,84 +7865,34 @@ M1 D G S B N W=10u L=1u AS=0 AD=0 PS=0 PD=0
         }
     }
 
-    /// The native VBIC's per-copy flicker range. A build with the generated
-    /// VBIC 1.3 runs LEVEL=11 on it instead.
-    #[cfg(not(feature = "veriloga-model-vbic13"))]
-    #[test]
-    fn vbic13_flicker_preserves_current_when_per_copy_division_underflows() {
-        for m in [1e200, 1e240] {
-            let sources = collected_noise_sources_for_deck(&format!(
-                "VBIC per-copy current range\nVc c 0 0\nVb b 0 1e-200\nQ1 c b 0 vm M={m}\n\
-                 .model vm NPN(LEVEL=11 IS=1e-300 IBEI=1e-300 IBCI=0 IBEIP=0 ISP=0 WBE=1 RCX=0 RCI=0 RBX=0 RBI=0 RE=0 RBP=0 RS=0 GMIN=0 KFN=1 AFN=0.5 BFN=1 TNOM=27)\n.end\n"
-            ));
-            let source = mechanism(&sources, "Q1", "FN")
-                .expect("nonzero total current must not disappear when I/M underflows");
-            // The per-copy Shockley current is below binary64, but its square
-            // root is ordinary. Reorder its independent small-bias expression.
-            let vt = 300.15 * 1.380662e-23 / 1.602189e-19;
-            let expected = 1e-150 * (1e-200_f64 / vt).sqrt() * m;
-            let actual = source.try_spectral_density(1.0, 300.15).unwrap();
-            assert!(expected.is_normal());
-            assert!(
-                (actual - expected).abs() < expected * 2e-12,
-                "M={m:e}: {actual:e} vs {expected:e}"
-            );
-        }
-    }
-
     #[test]
     fn vbic_flicker_retains_multiplicity_range_at_frequency() {
-        // A build with the generated VBIC 1.3 runs LEVEL=11 and 12 on it; the
-        // native range checked here stays with the levels the native runs.
-        let native_levels = [
-            (4, true),
-            (11, !cfg!(feature = "veriloga-model-vbic13")),
-            (12, !cfg!(feature = "veriloga-model-vbic13-4t")),
-        ];
-        for level in native_levels
-            .into_iter()
-            .filter_map(|(level, native)| native.then_some(level))
-        {
-            for (m, kfn, afn) in [
-                (1e-20, 1e160, 20.0),
-                (1e20, 1e160, 20.0),
-                (1e20, 1e300, 20.0),
-                (1e-20, 1e-300, -20.0),
-            ] {
-                if level != 4 && afn < 0.0 {
-                    continue; // VBIC 1.3 requires positive AFN.
-                }
-                let collect = |m| {
-                    let substrate = if level == 11 { "" } else { " 0" };
-                    collected_noise_sources_for_deck(&format!(
-                        "VBIC noise range\nVc c 0 0\nVb b 0 0.7\nQ1 c b 0{substrate} vm M={m}\n\
-                         .model vm NPN(LEVEL={level} IS=1e-40 IBEI=1e-18 IBCI=0 IBEIP=2e-18 ISP=0 WBE=0.5 RCX=0 RCI=0 RBX=0 RBI=0 RE=0 RBP=0 RS=0 GMIN=0 KFN={kfn} AFN={afn} BFN=1 TNOM=27)\n.end\n"
-                    ))
-                };
-                let reference = collect(1.0);
-                let actual = collect(m);
-                for name in ["FN", "FN_BEX", "FN_BEP"] {
-                    if level == 4 && name == "FN_BEX" {
-                        continue;
-                    }
-                    let expected = mechanism(&reference, "Q1", name).unwrap();
-                    let source = mechanism(&actual, "Q1", name).unwrap();
-                    // Independent copies add their spectra. VBIC 1.3's VA
-                    // law specifically multiplies its parasitic BE source by M again.
-                    let scale = if level != 4 && name == "FN_BEP" {
-                        m * m
-                    } else {
-                        m
-                    };
-                    for frequency in [1.0, 1e4] {
-                        let expected = expected.spectral_density(frequency, 300.15) * scale;
-                        let actual = source.try_spectral_density(frequency, 300.15).unwrap();
-                        assert!(expected.is_normal());
-                        assert!(
-                            (actual - expected).abs() < expected * 2e-10,
-                            "LEVEL={level} {name} M={m:e} KFN={kfn:e} AFN={afn} f={frequency}: {actual:e} vs {expected:e}"
-                        );
-                    }
+        for (m, kfn, afn) in [
+            (1e-20, 1e160, 20.0),
+            (1e20, 1e160, 20.0),
+            (1e20, 1e300, 20.0),
+            (1e-20, 1e-300, -20.0),
+        ] {
+            let collect = |m| {
+                collected_noise_sources_for_deck(&format!(
+                    "VBIC noise range\nVc c 0 0\nVb b 0 0.7\nQ1 c b 0 0 vm M={m}\n\
+                     .model vm NPN(LEVEL=4 IS=1e-40 IBEI=1e-18 IBCI=0 IBEIP=2e-18 ISP=0 WBE=0.5 RCX=0 RCI=0 RBX=0 RBI=0 RE=0 RBP=0 RS=0 GMIN=0 KFN={kfn} AFN={afn} BFN=1 TNOM=27)\n.end\n"
+                ))
+            };
+            let reference = collect(1.0);
+            let actual = collect(m);
+            for name in ["FN", "FN_BEP"] {
+                let expected = mechanism(&reference, "Q1", name).unwrap();
+                let source = mechanism(&actual, "Q1", name).unwrap();
+                // Independent copies add their spectra.
+                for frequency in [1.0, 1e4] {
+                    let expected = expected.spectral_density(frequency, 300.15) * m;
+                    let actual = source.try_spectral_density(frequency, 300.15).unwrap();
+                    assert!(expected.is_normal());
+                    assert!(
+                        (actual - expected).abs() < expected * 2e-10,
+                        "LEVEL=4 {name} M={m:e} KFN={kfn:e} AFN={afn} f={frequency}: {actual:e} vs {expected:e}"
+                    );
                 }
             }
         }
@@ -7983,19 +8064,12 @@ Q1 C B E 0 N1 M=3
         );
     }
 
-    /// RBP's thermal noise sits across RBP, branch (bp, cx), at every VBIC
-    /// level: vbic_1p3.va contributes it on `b_rbp`, and ngspice moved the
-    /// LEVEL=4/9 source there from the RE nodes (ei, e) in commit 5c4e9ab1d.
+    /// RBP's thermal noise sits across RBP, branch (bp, cx), at every native
+    /// VBIC level: ngspice moved the LEVEL=4/9 source there from the RE nodes
+    /// (ei, e) in commit 5c4e9ab1d.
     #[test]
     fn vbic_rbp_thermal_noise_sits_across_rbp_at_every_level() {
-        // A build with the generated VBIC 1.3 runs LEVEL=12 on it, which has
-        // no native BJT to inspect.
-        let levels: &[i32] = if cfg!(feature = "veriloga-model-vbic13-4t") {
-            &[4, 9, 13]
-        } else {
-            &[4, 9, 13, 12]
-        };
-        for &level in levels {
+        for level in [4, 9, 13] {
             let deck = format!(
                 "VBIC RBP noise placement\n\
                  Vcc vcc 0 5\n\

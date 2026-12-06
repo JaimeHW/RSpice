@@ -201,7 +201,6 @@ impl NativeNoiseWaveforms {
                 None,
                 solution.len(),
                 &mut self.elementary,
-                &mut self.temperatures,
             )? {
                 return Err(SimulationError::Circuit(format!(
                     "BJT '{}' periodic noise requires unbound private coordinates",

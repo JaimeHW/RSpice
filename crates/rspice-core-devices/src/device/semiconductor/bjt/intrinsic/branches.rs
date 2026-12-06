@@ -48,71 +48,6 @@ impl Bjt {
         branch
     }
 
-    /// Xyce VBIC 1.3 `avalm` and its voltage derivative, including the
-    /// finite lower bound on the effective reverse bias.
-    pub(in crate::device::semiconductor::bjt) fn vbic13_avalanche_factor(
-        &self,
-        voltage: Value,
-        potential: Value,
-        grading: Value,
-        av1: Value,
-        av2: Value,
-    ) -> (Value, Value) {
-        if av1 <= 0.0 {
-            return (0.0, 0.0);
-        }
-        let minimum = (0.02 * (av2 + 1.0)).powf(1.0 / (1.01 - grading));
-        let delta = potential - voltage - minimum;
-        let root = delta.hypot(0.1);
-        let (bias, slope) = if delta >= 0.0 {
-            (minimum + 0.5 * (root + delta), -0.5 * (1.0 + delta / root))
-        } else {
-            // Rationalize the subtraction in the forward-biased tail.
-            (
-                minimum + 0.005 / (root - delta),
-                -0.005 / (root * (root - delta)),
-            )
-        };
-        let power = grading - 1.0;
-        let argument = -av2 * bias.powf(power);
-        let argument_slope = -av2 * power * bias.powf(power - 1.0) * slope;
-        let (exponential, exponential_slope) = self.vbic_general_exp(argument);
-        (
-            av1 * bias * exponential,
-            av1 * (slope * exponential + bias * exponential_slope * argument_slope),
-        )
-    }
-
-    /// Extrinsic base-to-collector branch. This is separate from Ibc and
-    /// Ibep, and remains present as a GMIN parallel with AVCX1=0.
-    pub(in crate::device::semiconductor::bjt) fn igcx_branch(
-        &self,
-        vc: Value,
-        vcx: Value,
-        vbx: Value,
-    ) -> BranchLinearization {
-        if !self.vbic_13 {
-            return BranchLinearization::default();
-        }
-        let polarity = self.polarity();
-        let gmin = self.nonlinear_branch_gmin();
-        let (factor, slope) = self.vbic13_avalanche_factor(
-            polarity * (vbx - vcx),
-            0.0,
-            self.mcx,
-            self.avcx1,
-            self.avcx2,
-        );
-        let ircx = self.ircx_branch(vc, vcx);
-        // vbic_1p3.va uses physical Ircx here, then applies VBICtype to
-        // the completed Igcx branch, including for PNP instances.
-        let mut branch = Self::scale_branch(ircx, -polarity * factor);
-        branch.current += gmin * (vbx - vcx);
-        branch.d_internal[IDX_VBX] += gmin - ircx.current * slope;
-        branch.d_internal[IDX_VCX] -= gmin - ircx.current * slope;
-        branch
-    }
-
     pub(in crate::device::semiconductor::bjt) fn irbx_branch(
         &self,
         vb: Value,
@@ -345,18 +280,8 @@ impl Bjt {
 
         let p = self.polarity();
         let vbep_eff = p * (vbx - vbp);
-        let (ibeip, gbeip) = self.vbic_diode_iv(
-            self.ibeip,
-            vbep_eff,
-            self.nci,
-            self.vbic_junction_limits.ibeip,
-        );
-        let (ibenp, gbenp) = self.vbic_diode_iv(
-            self.ibenp,
-            vbep_eff,
-            self.ncn,
-            self.vbic_junction_limits.ibenp,
-        );
+        let (ibeip, gbeip) = self.vbic_diode_iv(self.ibeip, vbep_eff, self.nci);
+        let (ibenp, gbenp) = self.vbic_diode_iv(self.ibenp, vbep_eff, self.ncn);
         let gbep = gbeip + gbenp;
 
         branch.current += p * (ibeip + ibenp);
@@ -391,15 +316,11 @@ impl Bjt {
         let vbep_eff = p * (vbx - vbp);
         let vbci_eff = p * (vbi - vci);
         let diode = |v| {
-            if self.vbic_13 {
-                self.vbic_diode_iv(self.isp, v, self.nfp, self.vbic_junction_limits.ip)
-            } else {
-                let (exponential, derivative) = Self::limited_exp(v / nfp_vt);
-                (
-                    self.isp * (exponential - 1.0),
-                    self.isp * derivative / nfp_vt,
-                )
-            }
+            let (exponential, derivative) = Self::limited_exp(v / nfp_vt);
+            (
+                self.isp * (exponential - 1.0),
+                self.isp * derivative / nfp_vt,
+            )
         };
         let (ibep, gbep) = diode(vbep_eff);
         let (ibci, gbci) = diode(vbci_eff);
@@ -428,11 +349,6 @@ impl Bjt {
             }
         }
 
-        // Three-terminal VBIC still uses Ifp and qbp in Qbep and Rbp,
-        // but has no reverse parasitic transport or substrate terminal.
-        if self.vbic_three_terminal {
-            return state;
-        }
         let vbcp_eff = p * (vsi - vbp);
         let (irp, d_irp_d_vbcp_eff) = diode(vbcp_eff);
         state.irp = irp;
@@ -508,10 +424,6 @@ impl Bjt {
             }
             return branch;
         }
-        // Three-terminal VBIC has no substrate branch, including GMIN.
-        if self.vbic_three_terminal {
-            return branch;
-        }
         // ngspice vbicload.c stamps the `CKTgmin` parallel on Vbcp
         // unconditionally, even when the parasitic diode currents are zero.
         let gmin = self.nonlinear_branch_gmin();
@@ -524,18 +436,8 @@ impl Bjt {
 
         let p = self.polarity();
         let vbcp_eff = p * (vsi - vbp);
-        let (ibcip, gbcip) = self.vbic_diode_iv(
-            self.ibcip,
-            vbcp_eff,
-            self.ncip,
-            self.vbic_junction_limits.ibcip,
-        );
-        let (ibcnp, gbcnp) = self.vbic_diode_iv(
-            self.ibcnp,
-            vbcp_eff,
-            self.ncnp,
-            self.vbic_junction_limits.ibcnp,
-        );
+        let (ibcip, gbcip) = self.vbic_diode_iv(self.ibcip, vbcp_eff, self.ncip);
+        let (ibcnp, gbcnp) = self.vbic_diode_iv(self.ibcnp, vbcp_eff, self.ncnp);
         let gbcp = gbcip + gbcnp;
 
         branch.current += p * (ibcip + ibcnp);
@@ -553,7 +455,7 @@ impl Bjt {
         vsi: Value,
     ) -> BranchLinearization {
         let mut branch = BranchLinearization::default();
-        if self.isp <= 0.0 || self.vbic_three_terminal {
+        if self.isp <= 0.0 {
             return branch;
         }
 
@@ -652,8 +554,8 @@ impl Bjt {
         let vbci_eff = p * vbci;
         let vbcx_eff = p * vbcx;
 
-        let (exp_bci, dexp_bci_darg) = self.vbic_general_exp(vbci_eff / vt);
-        let (exp_bcx, dexp_bcx_darg) = self.vbic_general_exp(vbcx_eff / vt);
+        let (exp_bci, dexp_bci_darg) = Self::limited_exp(vbci_eff / vt);
+        let (exp_bcx, dexp_bcx_darg) = Self::limited_exp(vbcx_eff / vt);
         let d_exp_bci_dvbci_eff = dexp_bci_darg / vt;
         let d_exp_bcx_dvbcx_eff = dexp_bcx_darg / vt;
 
@@ -720,11 +622,7 @@ impl Bjt {
         // nonsingular when the Kull epi exponential crosses its saturation
         // knife edge (the very rows ngspice reports as singular on decks it
         // cannot solve), and gmin stepping ramps them with `CKTgmin`.
-        let gmin = if self.vbic_13 {
-            0.0
-        } else {
-            self.nonlinear_branch_gmin()
-        };
+        let gmin = self.nonlinear_branch_gmin();
         let d_irci_eff_dvrci_eff =
             d_iohm_dvrci_eff * inv_irci_scale + common * d_derf_dvrci_eff + gmin;
         let d_irci_eff_dvbci_eff =
@@ -831,36 +729,8 @@ mod tests {
     use std::collections::HashMap;
 
     #[test]
-    fn vbic13_reverse_parasitic_transport_keeps_a_constant_charge_floor() {
-        for level in [11.0, 12.0] {
-            for model in [
-                Bjt::new_npn("q".into(), 1, 2, 0),
-                Bjt::new_pnp("q".into(), 1, 2, 0),
-            ] {
-                let model = model
-                    .with_params(&HashMap::from([
-                        ("LEVEL".into(), level),
-                        ("ISP".into(), 1e-8),
-                        ("IKP".into(), 1e-10),
-                        ("WSP".into(), 0.6),
-                    ]))
-                    .with_instance_params(&[("M".into(), 3.0)]);
-                let p = model.polarity();
-                for bias in [-0.100_001, -0.1, -0.099_999] {
-                    let state =
-                        model.parasitic_transport_state(p * bias, p * bias, 0.0, 0.0, p * bias);
-                    assert!(state.ifp < 0.0);
-                    assert_eq!(state.qbp, 0.500_05);
-                    assert_eq!(state.d_qbp, [0.0; INTERNAL_DIM]);
-                    assert!(state.d_ifp[IDX_VBX].abs() > 0.0);
-                }
-            }
-        }
-    }
-
-    #[test]
     fn vbic_parasitic_base_charge_is_independent_of_parallel_instance_count() {
-        for level in [4.0, 11.0, 12.0] {
+        for level in [4.0] {
             for polarity in [1.0, -1.0] {
                 let params = HashMap::from([
                     ("LEVEL".into(), level),
@@ -902,76 +772,6 @@ mod tests {
     }
 
     #[test]
-    fn vbic13_extrinsic_avalanche_jacobian_includes_its_collector_current_control() {
-        for level in [11.0, 12.0] {
-            for polarity in [1.0, -1.0] {
-                for resistance in [0.0, 4.0] {
-                    let params = HashMap::from([
-                        ("LEVEL".into(), level),
-                        ("RCX".into(), resistance),
-                        ("AVCX1".into(), 0.2),
-                        ("AVCX2".into(), 0.3),
-                        ("MCX".into(), 0.33),
-                        ("GMIN".into(), 1e-5),
-                    ]);
-                    let bjt = if polarity > 0.0 {
-                        Bjt::new_npn("q".into(), 1, 2, 0)
-                    } else {
-                        Bjt::new_pnp("q".into(), 1, 2, 0)
-                    }
-                    .with_params(&params)
-                    .with_instance_params(&[("M".into(), 3.0)]);
-                    assert!(
-                        bjt.rcx > 0.0,
-                        "active avalanche must retain its controlling resistor"
-                    );
-                    for bias in [-4.0, -0.7, 0.0, 0.5] {
-                        let vcx = polarity * 1.0;
-                        let vc = vcx + polarity * 0.01;
-                        let vbx = vcx + polarity * bias;
-                        let branch = bjt.igcx_branch(vc, vcx, vbx);
-                        let h = 1e-6;
-                        for (index, actual) in [
-                            (0, branch.d_external[EXT_C]),
-                            (1, branch.d_internal[IDX_VCX]),
-                            (2, branch.d_internal[IDX_VBX]),
-                        ] {
-                            let mut plus = [vc, vcx, vbx];
-                            let mut minus = plus;
-                            plus[index] += h;
-                            minus[index] -= h;
-                            let fd = (bjt.igcx_branch(plus[0], plus[1], plus[2]).current
-                                - bjt.igcx_branch(minus[0], minus[1], minus[2]).current)
-                                / (2.0 * h);
-                            assert!(
-                                (actual - fd).abs() < 2e-7 * actual.abs().max(1e-4),
-                                "level={level}, p={polarity}, R={resistance}, bias={bias}, column={index}: {actual} vs {fd}"
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn vbic13_extrinsic_leakage_remains_when_avalanche_is_off() {
-        for level in [4.0, 11.0, 12.0] {
-            let bjt = Bjt::new_npn("q".into(), 1, 2, 0)
-                .with_params(&HashMap::from([
-                    ("LEVEL".into(), level),
-                    ("GMIN".into(), 1e-4),
-                ]))
-                .with_instance_params(&[("M".into(), 3.0)]);
-            let branch = bjt.igcx_branch(1.2, 1.2, 0.5);
-            let conductance = if level >= 11.0 { 3e-4 } else { 0.0 };
-            assert!((branch.current - conductance * -0.7).abs() < 1e-18);
-            assert!((branch.d_internal[IDX_VBX] - conductance).abs() < 1e-18);
-            assert!((branch.d_internal[IDX_VCX] + conductance).abs() < 1e-18);
-        }
-    }
-
-    #[test]
     fn legacy_gp_base_resistance_freezes_qb_jacobian_like_xyce() {
         let legacy = Bjt::new_npn("legacy".to_string(), 1, 2, 3).with_params(&HashMap::from([
             ("IS".to_string(), 1.0e-16),
@@ -1000,7 +800,7 @@ mod tests {
         assert_eq!(legacy_eval.irbi.d_internal[IDX_VEI], 0.0);
 
         let vbic = Bjt::new_npn("vbic".to_string(), 1, 2, 3).with_params(&HashMap::from([
-            ("LEVEL".to_string(), 11.0),
+            ("LEVEL".to_string(), 4.0),
             ("IS".to_string(), 1.0e-16),
             ("RBI".to_string(), 96.0),
             ("VAF".to_string(), 10.0),

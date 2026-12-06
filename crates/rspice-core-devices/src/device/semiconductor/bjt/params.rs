@@ -304,11 +304,6 @@ impl Bjt {
         self.tr = 0.0;
         self.td = 0.0;
         self.rth_nominal = 0.0;
-        self.tcrth = 0.0;
-        self.tminclip = -100.0;
-        self.tmaxclip = 500.0;
-        self.tmin = -100.0;
-        self.tmax = 500.0;
         self.cth_nominal = 0.0;
         self.rth = 0.0;
         self.cth = 0.0;
@@ -360,8 +355,6 @@ impl Bjt {
         self.nr = 1.0;
         self.vaf = 0.0;
         self.var = 0.0;
-        self.tcvef = 0.0;
-        self.tcver = 0.0;
         self.rb = 0.0;
         self.rc = 0.0;
         self.rbx = 0.0;
@@ -436,22 +429,6 @@ impl Bjt {
         self.ncn = 2.0;
         self.avc1 = 0.0;
         self.avc2_nominal = 0.0;
-        self.avcx1 = 0.0;
-        self.avcx2_nominal = 0.0;
-        self.avcx2 = 0.0;
-        self.tavcx = 0.0;
-        self.mcx = 0.33;
-        self.vrt = 0.0;
-        self.art = 0.1;
-        self.qnibeir = 0.0;
-        self.vpte = 0.0;
-        self.ibk0_nominal = 0.0;
-        self.ibk0 = 0.0;
-        self.abk = 1.0;
-        self.bbk_nominal = 0.0;
-        self.bbk = 0.0;
-        self.vbic_maxexp = 1e22;
-        self.vbic_model_pnjmaxi = None;
         self.avc2 = 0.0;
         self.isp_nominal = 0.0;
         self.isp = 0.0;
@@ -485,11 +462,6 @@ impl Bjt {
         self.tr = 0.0;
         self.td = 0.0;
         self.rth_nominal = 0.0;
-        self.tcrth = 0.0;
-        self.tminclip = -100.0;
-        self.tmaxclip = 500.0;
-        self.tmin = -100.0;
-        self.tmax = 500.0;
         self.cth_nominal = 0.0;
         self.rth = 0.0;
         self.cth = 0.0;
@@ -593,18 +565,6 @@ impl Bjt {
 
     /// The order also identifies electrical resistance branches in the
     /// temperature-derivative cache mask (floored bits 2..8, active bits 9..15).
-    pub(super) fn vbic_series_resistance_parameters(&self) -> [(Value, Value); 7] {
-        [
-            (self.rcx_nominal, self.xrcx),
-            (self.rci_nominal, self.xrci),
-            (self.rbx_nominal, self.xrbx),
-            (self.rbi_nominal, self.xrbi),
-            (self.re_nominal, self.xre),
-            (self.rbp_nominal, self.xrbp),
-            (self.rs_nominal, self.xrs),
-        ]
-    }
-
     #[inline]
     pub(super) fn vbic_log_exp_difference(x: Value) -> Value {
         if x > 40.0 {
@@ -635,101 +595,14 @@ impl Bjt {
         (psiin + 2.0 * vt_safe * correction.ln()).max(1e-12)
     }
 
-    /// The public Early voltages stay nominal. Temperature variants already
-    /// carry the clipped local temperature, so evaluate the mapping once at
-    /// that temperature rather than scaling a previously mapped value.
+    /// The public Early voltages stay nominal.
     pub(super) fn vbic_early_voltages(&self) -> (Value, Value) {
-        if !self.vbic_13 {
-            return (self.vaf, self.var);
-        }
-        let delta_t = self.temperature - self.tnom.max(1.0);
-        (
-            self.vaf * (1.0 + delta_t * self.tcvef),
-            self.var * (1.0 + delta_t * self.tcver),
-        )
+        (self.vaf, self.var)
     }
 
     pub(super) fn refresh_operating_scaling(&mut self) {
         let temp = self.requested_temperature();
         self.refresh_operating_scaling_for(temp);
-        if self.vbic_13 {
-            self.refresh_vbic_junction_limits();
-        }
-    }
-
-    #[doc(hidden)]
-    pub fn set_vbic_pnjmaxi(&mut self, value: Value) {
-        self.vbic_global_pnjmaxi = value;
-        self.refresh_operating_scaling();
-    }
-
-    fn refresh_vbic_junction_limits(&mut self) {
-        // vbic_1p3.va initializeInstance: use the clipped ambient + TRISE,
-        // nominal emission coefficients and rolloff currents, independent of M.
-        // Thermal variants call refresh_operating_scaling_for directly and
-        // therefore retain these initialization voltages.
-        let imax = self.vbic_model_pnjmaxi.unwrap_or(self.vbic_global_pnjmaxi);
-        let ratio = self.temperature / self.tnom.max(1.0);
-        let vt = self.vt;
-        let scaled = |isat, exponent, energy, emission| {
-            Self::vbic_temp_scaled_current(isat, ratio, vt, exponent, energy, emission)
-        };
-        // Compute log(1 + target/isat) without overflowing the ratio or
-        // rounding a small positive ratio to zero.
-        let limit = |isat: Value, emission: Value, log_target: Value| {
-            if isat <= 0.0 {
-                return 0.0;
-            }
-            let x = log_target - isat.ln();
-            emission * vt * (x.max(0.0) + (-x.abs()).exp().ln_1p())
-        };
-        let log_imax = imax.ln();
-        let transport_target = |ik: Value| {
-            if ik > 0.0 && imax > ik {
-                (0.5_f64.ln() + log_imax + self.nkf * (4.0_f64.ln() - ik.ln())) / (1.0 - self.nkf)
-            } else {
-                log_imax
-            }
-        };
-        let is = scaled(self.is_nominal, self.xis, self.ea, self.nf_nominal);
-        let isrr = scaled(self.isrr_nominal, self.xisr, self.dear, self.nr_nominal);
-        let base_limit = |isat, exponent, energy, emission| {
-            limit(scaled(isat, exponent, energy, emission), emission, log_imax)
-        };
-        let ibbe = if self.ibbe_nominal > 0.0 {
-            let nvt = self.nbbe_nominal * vt;
-            let a = -self.vbbe_nominal / nvt;
-            let b = log_imax - self.ibbe_nominal.ln();
-            nvt * (a.max(b) + (-(a - b).abs()).exp().ln_1p())
-        } else {
-            0.0
-        };
-        self.vbic_junction_limits = VbicJunctionLimits {
-            ifi: limit(is, self.nf_nominal, transport_target(self.ikf_nominal)),
-            iri: limit(
-                is * isrr,
-                self.nr_nominal,
-                transport_target(self.ikr_nominal),
-            ),
-            ip: limit(
-                scaled(self.isp_nominal, self.xis, self.eap, self.nfp),
-                self.nfp,
-                if self.ikp > 0.0 && imax > self.ikp {
-                    2.0 * log_imax - self.ikp.ln()
-                } else {
-                    log_imax
-                },
-            ),
-            ibei: base_limit(self.ibei_nominal, self.xii, self.eaie, self.nei),
-            iben: base_limit(self.iben_nominal, self.xin, self.eane, self.nen),
-            ibci: base_limit(self.ibci_nominal, self.xii, self.eaic, self.nci),
-            ibcn: base_limit(self.ibcn_nominal, self.xin, self.eanc, self.ncn),
-            ibeip: base_limit(self.ibeip_nominal, self.xii, self.eaic, self.nci),
-            ibenp: base_limit(self.ibenp_nominal, self.xin, self.eanc, self.ncn),
-            ibcip: base_limit(self.ibcip_nominal, self.xii, self.eais, self.ncip),
-            ibcnp: base_limit(self.ibcnp_nominal, self.xin, self.eans, self.ncnp),
-            ibbe,
-        };
     }
 
     #[inline]
@@ -753,56 +626,12 @@ impl Bjt {
         thermal_rise: Value,
         f: impl FnOnce(&Self) -> R,
     ) -> R {
-        self.with_temperature_variant_mask(thermal_rise, None, 0, f)
-    }
-
-    /// Probe regular temperature dependencies with Early voltages frozen at
-    /// the anchor; their potentially singular slopes are differentiated
-    /// analytically. Resistance probes retain the anchor's selected branch.
-    pub(super) fn with_temperature_derivative_variant<R>(
-        &self,
-        thermal_rise: Value,
-        anchor: Value,
-        f: impl FnOnce(&Self) -> R,
-    ) -> R {
-        let mut mask = 0;
-        if self.vbic_13 {
-            let temperature = self
-                .mapped_temperature(self.requested_temperature() + anchor)
-                .0;
-            let ratio = temperature / self.tnom.max(1.0);
-            for (index, (nominal, exponent)) in self
-                .vbic_series_resistance_parameters()
-                .into_iter()
-                .enumerate()
-            {
-                if nominal > 0.0 && exponent != 0.0 {
-                    let floored =
-                        Self::vbic_temp_scaled_resistance(nominal, ratio, exponent) <= 1e-3;
-                    mask |= 1 << (index + if floored { 2 } else { 9 });
-                }
-            }
-        }
-        let early_anchor =
-            (self.vbic_13 && (self.tcvef != 0.0 || self.tcver != 0.0)).then_some(anchor);
-        self.with_temperature_variant_mask(thermal_rise, early_anchor, mask, f)
-    }
-
-    fn with_temperature_variant_mask<R>(
-        &self,
-        thermal_rise: Value,
-        early_anchor: Option<Value>,
-        derivative_mask: u16,
-        f: impl FnOnce(&Self) -> R,
-    ) -> R {
         if !self.thermal_model_enabled() {
             return f(self);
         }
 
         let key = BjtThermalVariantKey {
             rise_bits: thermal_rise.to_bits(),
-            early_anchor_bits: early_anchor.map(Value::to_bits),
-            resistance_branches: derivative_mask,
         };
         {
             let cache = self.thermal_variant_cache.borrow();
@@ -813,45 +642,6 @@ impl Bjt {
 
         let mut variant = self.clone_without_thermal_variant_cache();
         variant.refresh_operating_scaling_for(self.requested_temperature() + thermal_rise);
-        if let Some(anchor) = early_anchor {
-            let temperature = self
-                .mapped_temperature(self.requested_temperature() + anchor)
-                .0;
-            let delta_t = temperature - self.tnom.max(1.0);
-            variant.vaf = (self.vaf * (1.0 + delta_t * self.tcvef)).max(0.0);
-            variant.var = (self.var * (1.0 + delta_t * self.tcver)).max(0.0);
-            variant.tcvef = 0.0;
-            variant.tcver = 0.0;
-        }
-        if derivative_mask >> 2 != 0 {
-            let scale = variant.instance_scale();
-            let parameters = variant.vbic_series_resistance_parameters();
-            let ratio = variant.temperature / variant.tnom.max(1.0);
-            for (index, resistance) in [
-                &mut variant.rcx,
-                &mut variant.rci,
-                &mut variant.rbx,
-                &mut variant.rbi,
-                &mut variant.re,
-                &mut variant.rbp,
-                &mut variant.rs,
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if derivative_mask & (1 << (index + 2)) != 0 {
-                    *resistance = 1e-3 / scale;
-                } else if derivative_mask & (1 << (index + 9)) != 0 {
-                    // Continue the active expression across the floor only
-                    // for derivatives, as an analytic branch derivative does.
-                    // Shrinking the probe at the join can lose its separation
-                    // when added to the much larger absolute temperature.
-                    let (nominal, exponent) = parameters[index];
-                    *resistance =
-                        Self::vbic_temp_scaled_resistance(nominal, ratio, exponent) / scale;
-                }
-            }
-        }
         let result = f(&variant);
 
         let mut cache = self.thermal_variant_cache.borrow_mut();
@@ -1326,13 +1116,9 @@ impl Bjt {
         // current and charge parameters are already multiplied by `scale`
         // below.  The same inverse-area rule is the classic BJT instance
         // contract and keeps legacy AREA/M behavior physically consistent.
-        // VBIC 1.3 keeps every electrical resistance branch present. Its
-        // physical 1 mOhm floor is applied after temperature mapping and
-        // before multiplicity. Older families retain their zero-R topology.
-        let resistance_floor = if self.vbic_13 { 1e-3 } else { 0.0 };
-        self.re = re_temp.max(resistance_floor) / scale;
-        self.rbx = rbx_temp.max(resistance_floor) / scale;
-        self.rbi = rbi_temp.max(resistance_floor) / scale;
+        self.re = re_temp.max(0.0) / scale;
+        self.rbx = rbx_temp.max(0.0) / scale;
+        self.rbi = rbi_temp.max(0.0) / scale;
         // Our base current already includes AREA*M. Both reference models
         // scale IRB by AREA before applying M to their completed equations.
         self.irb = if legacy_model {
@@ -1344,8 +1130,8 @@ impl Bjt {
         } else {
             self.irb_nominal.max(0.0)
         };
-        self.rcx = rcx_temp.max(resistance_floor) / scale;
-        self.rci = rci_temp.max(resistance_floor) / scale;
+        self.rcx = rcx_temp.max(0.0) / scale;
+        self.rci = rci_temp.max(0.0) / scale;
         self.vje = vje_temp;
         self.vjc = vjc_temp;
         self.ps = ps_temp;
@@ -1455,8 +1241,6 @@ impl Bjt {
         self.ibbe = (self.ibbe_nominal * scale).max(0.0);
         // The kink compares the scaled Itzf with IBK0, and its current
         // joins the scaled Ibc, so both carry the instance scale.
-        self.ibk0 = self.ibk0_nominal * scale;
-        self.bbk = self.bbk_nominal * scale;
         self.ebbe = (-self.vbbe / (self.nbbe * vt.max(1e-18)))
             .clamp(-80.0, 80.0)
             .exp();
@@ -1465,16 +1249,13 @@ impl Bjt {
         self.ibenp = (ibenp_temp * scale).max(0.0);
         self.ibcip = (ibcip_temp * scale).max(0.0);
         self.ibcnp = (ibcnp_temp * scale).max(0.0);
-        self.rs = rs_temp.max(resistance_floor) / scale;
-        self.rbp = rbp_temp.max(resistance_floor) / scale;
-        self.avc2 = if self.vbic_13 {
-            avc2_temp
-        } else if avc2_temp.is_finite() {
+        self.rs = rs_temp.max(0.0) / scale;
+        self.rbp = rbp_temp.max(0.0) / scale;
+        self.avc2 = if avc2_temp.is_finite() {
             avc2_temp.max(0.0)
         } else {
             self.avc2_nominal
         };
-        self.avcx2 = self.avcx2_nominal * (1.0 + delta_t * self.tavcx);
         self.rth = self.rth_nominal.max(0.0);
         self.cth = self.thermal_capacitance();
         self.refresh_legacy_linear_temperature(delta_t);
@@ -1611,28 +1392,7 @@ impl Bjt {
         if temp_k.is_finite() && temp_k > 0.0 {
             self.ambient_temperature = temp_k;
             self.refresh_operating_scaling();
-            self.warn_outside_vbic_temperature_range();
         }
-    }
-
-    /// vbic_1p3.va warns, and computes on, when the instance temperature
-    /// before self-heating lies outside TMIN..TMAX.
-    fn warn_outside_vbic_temperature_range(&self) {
-        if !self.vbic_13 {
-            return;
-        }
-        let celsius = self.requested_temperature() - 273.15;
-        let (side, limit, name) = if celsius < self.tmin {
-            ("below", self.tmin, "TMIN")
-        } else if celsius > self.tmax {
-            ("above", self.tmax, "TMAX")
-        } else {
-            return;
-        };
-        log::warn!(
-            "BJT '{}': temperature {celsius} C is {side} the model's {name} of {limit} C",
-            self.name
-        );
     }
 
     /// Select Xyce's legacy GP compatibility contract, including its physical
@@ -1732,20 +1492,14 @@ impl Bjt {
 
     /// Set optional substrate node (0 for ground/unconnected).
     pub fn set_substrate_node(&mut self, substrate: NodeId) {
-        self.node_substrate = if self.vbic_three_terminal {
-            0
-        } else {
-            substrate
-        };
+        self.node_substrate = substrate;
     }
 
     /// Use a caller-supplied node for the VBIC thermal-rise state.
     ///
-    /// Xyce's native VBIC13 `LEVEL=11` has three electrical terminals and
-    /// treats the first extra instance terminal as `dt`, not as a substrate.
-    /// The parser keeps that token as an instance node; the builder resolves
-    /// the model card and calls this method when that node is the external
-    /// thermal terminal.
+    /// The parser keeps the fifth instance token as an instance node; the
+    /// builder resolves the model card and calls this method when that node is
+    /// the external thermal terminal.
     pub fn set_vbic_external_thermal_node(&mut self, thermal: NodeId) {
         self.node_rth = thermal;
         self.vbic_external_thermal_node = true;
@@ -1770,53 +1524,9 @@ impl Bjt {
         } else {
             BjtChargeModel::LegacyGummelPoon
         };
-        self.vbic_three_terminal = self.charge_model == BjtChargeModel::Vbic
-            && params
-                .get("LEVEL")
-                .is_some_and(|level| (*level - 11.0).abs() <= 1e-9);
-        self.vbic_13 = self.charge_model == BjtChargeModel::Vbic
-            && params.get("LEVEL").is_some_and(|level| {
-                [11.0, 12.0]
-                    .iter()
-                    .any(|expected| (*level - expected).abs() <= 1e-9)
-            });
-        if self.vbic_three_terminal {
-            self.node_substrate = 0;
-        }
-        if self.vbic_13 {
-            // vbic_1p3.va lets NPN, then PNP, then TYPE (+1 or -1) override
-            // the card's polarity; naming NPN or PNP selects it at any value.
-            if params.contains_key("NPN") {
-                self.bjt_type = BjtType::Npn;
-            } else if params.contains_key("PNP") {
-                self.bjt_type = BjtType::Pnp;
-            } else if let Some(&kind) = params.get("TYPE").filter(|kind| **kind != 0.0) {
-                self.bjt_type = if kind < 0.0 {
-                    BjtType::Pnp
-                } else {
-                    BjtType::Npn
-                };
-            }
-        }
         match self.charge_model {
             BjtChargeModel::LegacyGummelPoon => self.apply_legacy_spice_model_defaults(),
             BjtChargeModel::Vbic => self.apply_vbic_model_defaults(),
-        }
-        if self.vbic_13 {
-            // vbic_1p3.va defaults RBI, RCI and RBP to zero (each then sits at
-            // its 1 mOhm floor) and HRCF to zero (no high-current factor);
-            // the 0.1 ohm and HRCF=1 defaults above are VBIC 1.2's.
-            for value in [
-                &mut self.rbi,
-                &mut self.rbi_nominal,
-                &mut self.rci,
-                &mut self.rci_nominal,
-                &mut self.rbp,
-                &mut self.rbp_nominal,
-                &mut self.hrcf,
-            ] {
-                *value = 0.0;
-            }
         }
         if let Some(junctions) = &mut self.legacy_junction_params {
             junctions.base_resistance = None;
@@ -2074,7 +1784,7 @@ impl Bjt {
             self.ef = v;
         }
         // Defaults 0/1/1 per vbicsetup.c. Model policy validates the domain:
-        // ngspice allows finite signed exponents; VBIC 1.3 requires positive ones.
+        // ngspice allows finite signed exponents.
         if let Some(v) = params
             .get("KFN")
             .copied()
@@ -2188,10 +1898,9 @@ impl Bjt {
             self.gamm = v;
             self.gamm_nominal = self.gamm;
         }
-        // VBIC 1.3 takes HRCF=0 as no high-current factor, its default.
         if let Some(&v) = params.get("HRCF")
             && v.is_finite()
-            && (v > 0.0 || (self.vbic_13 && v == 0.0))
+            && v > 0.0
         {
             self.hrcf = v;
         }
@@ -2373,79 +2082,6 @@ impl Bjt {
             && v.is_finite()
         {
             self.td = v.max(0.0);
-        }
-        if self.vbic_13 {
-            self.vbic_model_pnjmaxi = params
-                .get("PNJMAXI")
-                .copied()
-                .filter(|value| value.is_finite() && *value > 0.0);
-            for (name, destination) in [
-                ("AVCX1", &mut self.avcx1),
-                ("AVCX2", &mut self.avcx2_nominal),
-                ("TAVCX", &mut self.tavcx),
-                ("TCVEF", &mut self.tcvef),
-                ("TCVER", &mut self.tcver),
-                ("MCX", &mut self.mcx),
-                ("MAXEXP", &mut self.vbic_maxexp),
-                ("VRT", &mut self.vrt),
-                ("ART", &mut self.art),
-                ("QNIBEIR", &mut self.qnibeir),
-                ("VPTE", &mut self.vpte),
-                ("IBK0", &mut self.ibk0_nominal),
-                ("ABK", &mut self.abk),
-                ("BBK", &mut self.bbk_nominal),
-            ] {
-                if let Some(&value) = params.get(name).filter(|value| value.is_finite()) {
-                    *destination = value;
-                }
-            }
-            // XRB is the exponent of RBX and RBI, and XRC that of RCX, RCI
-            // and RBP, wherever the card does not name the resistor's own.
-            for (shared, own) in [
-                (
-                    "XRB",
-                    [("XRBX", &mut self.xrbx), ("XRBI", &mut self.xrbi)].as_mut_slice(),
-                ),
-                (
-                    "XRC",
-                    [
-                        ("XRCX", &mut self.xrcx),
-                        ("XRCI", &mut self.xrci),
-                        ("XRBP", &mut self.xrbp),
-                    ]
-                    .as_mut_slice(),
-                ),
-            ] {
-                let Some(&value) = params.get(shared).filter(|value| value.is_finite()) else {
-                    continue;
-                };
-                for (name, destination) in own.iter_mut() {
-                    if !params.contains_key(*name) {
-                        **destination = value;
-                    }
-                }
-            }
-            if let Some(&v) = params.get("TCRTH").filter(|v| v.is_finite()) {
-                self.tcrth = v;
-            }
-            if let Some(&v) = params
-                .get("TMINCLIP")
-                .filter(|v| (-250.0..=27.0).contains(*v))
-            {
-                self.tminclip = v;
-            }
-            if let Some(&v) = params
-                .get("TMAXCLIP")
-                .filter(|v| (27.0..=1000.0).contains(*v))
-            {
-                self.tmaxclip = v;
-            }
-            if let Some(&v) = params.get("TMIN").filter(|v| (-250.0..=27.0).contains(*v)) {
-                self.tmin = v;
-            }
-            if let Some(&v) = params.get("TMAX").filter(|v| (27.0..=1000.0).contains(*v)) {
-                self.tmax = v;
-            }
         }
         if let Some(&v) = params.get("RTH")
             && v.is_finite()
@@ -2656,7 +2292,7 @@ impl Bjt {
         if !has_ibei && self.charge_model == BjtChargeModel::LegacyGummelPoon {
             self.ibei_nominal = self.is_nominal / self.bf.max(1e-18);
         }
-        if self.charge_model == BjtChargeModel::Vbic && !self.vbic_13 && has_rth {
+        if self.charge_model == BjtChargeModel::Vbic && has_rth {
             // ngspice VBIC setup semantics:
             // - If RTH is provided, clamp CTH to at least 1e-12.
             if self.cth_nominal < 1e-12 {
@@ -3248,7 +2884,7 @@ mod tests {
 
     #[test]
     fn bjt_small_instances_preserve_currents_knees_capacitances_and_resistances() {
-        for level in [1.0, 4.0, 11.0, 12.0] {
+        for level in [1.0, 4.0] {
             let base = model_with(&[
                 ("LEVEL", level),
                 ("IS", 1e-14),
@@ -3321,7 +2957,7 @@ mod tests {
 
     #[test]
     fn bjt_subnormal_knees_keep_finite_transport_and_derivatives() {
-        for level in [1.0, 4.0, 11.0, 12.0] {
+        for level in [1.0, 4.0] {
             let make = |isat| {
                 let mut model =
                     model_with(&[("LEVEL", level), ("IS", isat), ("IKF", isat), ("IKR", isat)]);
@@ -3354,7 +2990,7 @@ mod tests {
 
     #[test]
     fn temperature_refresh_invalidates_bjt_currents_and_charges_at_unchanged_bias() {
-        for level in [1.0, 4.0, 11.0, 12.0] {
+        for level in [1.0, 4.0] {
             for promoted in [false, true] {
                 if promoted && level == 1.0 {
                     continue;
@@ -3454,22 +3090,7 @@ mod tests {
                 model.update(&bias);
                 let actual = model.operating_point_currents();
                 let expected = fresh.operating_point_currents();
-                if level >= 11.0 && !promoted {
-                    // The resistance floors add privately solved unknowns.
-                    // Warm and fresh Newton seeds can leave femtoampere KCL
-                    // residuals; cache invalidation must agree within 10 fA.
-                    for (actual, expected) in [actual.0, actual.1, actual.2]
-                        .into_iter()
-                        .zip([expected.0, expected.1, expected.2])
-                    {
-                        assert!(
-                            (actual - expected).abs() < 1e-14,
-                            "LEVEL={level}: {actual:e} != {expected:e}"
-                        );
-                    }
-                } else {
-                    assert_eq!(actual, expected, "LEVEL={level} promoted={promoted}");
-                }
+                assert_eq!(actual, expected, "LEVEL={level} promoted={promoted}");
                 if promoted {
                     // Prescribed equal prime/lead voltages carry zero series
                     // current; temperature changes the intrinsic junctions.
@@ -3488,7 +3109,7 @@ mod tests {
     #[test]
     fn vbic_zero_and_negative_activation_energies_preserve_temperature_laws() {
         let energies = ["EA", "EAIE", "EAIC", "EAIS", "EANE", "EANC", "EANS", "EAP"];
-        for level in [4.0, 9.0, 11.0, 12.0] {
+        for level in [4.0, 9.0] {
             for (selected, &selected_name) in energies.iter().enumerate() {
                 for energy in [0.0, -0.1] {
                     let mut params = vec![
@@ -3568,7 +3189,7 @@ mod tests {
     #[test]
     fn vbic_tnf_scaling_is_idempotent_and_uses_nominal_emission_coefficients() {
         let signature = |model: &Bjt| [model.is, model.isrr, model.nf, model.nr];
-        for level in [4.0, 11.0, 12.0] {
+        for level in [4.0] {
             for tnf in [-0.001, 0.001] {
                 let mut bjt = model_with(&[
                     ("LEVEL", level),
@@ -3623,155 +3244,8 @@ mod tests {
     }
 
     #[test]
-    fn vbic13_thermal_derivatives_keep_inactive_early_voltages_off() {
-        for level in [11.0, 12.0] {
-            let bjt = model_with(&[
-                ("LEVEL", level),
-                ("VEF", 5.0),
-                ("VER", 3.0),
-                ("TCVEF", -0.05),
-                ("TCVER", -0.05),
-                ("RTH", 1000.0),
-            ]);
-            for _ in 0..2 {
-                let derivative = bjt.with_temperature_derivative_variant(19.999, 20.0, |model| {
-                    model.vbic_early_voltages()
-                });
-                assert_eq!(derivative, (0.0, 0.0));
-                // Physical evaluation must not reuse a derivative-only variant.
-                let physical =
-                    bjt.with_temperature_variant(19.999, |model| model.vbic_early_voltages());
-                assert!(physical.0 > 0.0 && physical.1 > 0.0);
-            }
-            let anchor = 19.99999;
-            let step = bjt.thermal_derivative_step(anchor);
-            assert!(step > 1e-4);
-            let expected =
-                bjt.with_temperature_variant(anchor, |model| model.vbic_early_voltages());
-            for rise in [anchor - step, anchor + step] {
-                for _ in 0..2 {
-                    let frozen = bjt.with_temperature_derivative_variant(rise, anchor, |model| {
-                        model.vbic_early_voltages()
-                    });
-                    assert_eq!(frozen, expected);
-                    // Identical probe temperatures with different anchors have
-                    // different frozen parameters and must not share a cache entry.
-                    let off = bjt.with_temperature_derivative_variant(rise, 20.0, |model| {
-                        model.vbic_early_voltages()
-                    });
-                    assert_eq!(off, (0.0, 0.0));
-                }
-            }
-            let physical =
-                bjt.with_temperature_variant(anchor + step, |model| model.vbic_early_voltages());
-            assert!(physical.0 < 0.0 && physical.1 < 0.0);
-            assert_eq!((bjt.vaf, bjt.var), (5.0, 3.0));
-        }
-    }
-
-    #[test]
-    fn vbic13_early_voltage_temperature_mapping_preserves_nominal_values() {
-        for level in [11.0, 12.0] {
-            let mut bjt = model_with(&[
-                ("LEVEL", level),
-                ("VEF", 5.0),
-                ("VER", 3.0),
-                ("TCVEF", 0.05),
-                ("TCVER", -0.05),
-                ("TMAXCLIP", 100.0),
-                ("RTH", 1000.0),
-            ]);
-            for (temperature, expected) in [
-                (320.15, (10.0, 0.0)),
-                (340.15, (15.0, -3.0)),
-                (300.15, (5.0, 3.0)),
-            ] {
-                bjt.set_temperature(temperature);
-                let mapped = bjt.vbic_early_voltages();
-                assert!((mapped.0 - expected.0).abs() < 1e-12);
-                assert!((mapped.1 - expected.1).abs() < 1e-12);
-                assert_eq!((bjt.vaf, bjt.var), (5.0, 3.0));
-            }
-            let delta_t = 100.0 - (-2.0_f64).exp() - 27.0;
-            for _ in 0..2 {
-                let mapped =
-                    bjt.with_temperature_variant(74.0, |variant| variant.vbic_early_voltages());
-                assert!((mapped.0 - 5.0 * (1.0 + delta_t * 0.05)).abs() < 1e-12);
-                assert!((mapped.1 - 3.0 * (1.0 - delta_t * 0.05)).abs() < 1e-12);
-            }
-            assert_eq!(bjt.vbic_early_voltages(), (5.0, 3.0));
-        }
-    }
-
-    #[test]
-    fn vbic13_temperature_mapping_has_exponential_tails_and_unit_slope_joins() {
-        for level in [11.0, 12.0] {
-            let bjt = model_with(&[("LEVEL", level), ("TMINCLIP", -50.0), ("TMAXCLIP", 100.0)]);
-            for (raw_c, expected_c, slope) in [
-                (-1000.0, -50.0, 0.0),
-                (-51.0, -50.0 + (-2.0_f64).exp(), (-2.0_f64).exp()),
-                (-49.0, -49.0, 1.0),
-                (27.0, 27.0, 1.0),
-                (99.0, 99.0, 1.0),
-                (101.0, 100.0 - (-2.0_f64).exp(), (-2.0_f64).exp()),
-                (2000.0, 100.0, 0.0),
-            ] {
-                let raw = raw_c + 273.15;
-                let (temperature, derivative) = bjt.mapped_temperature(raw);
-                assert!((temperature - (expected_c + 273.15)).abs() < 1e-12);
-                assert!((derivative - slope).abs() < 1e-12);
-                let h = 1e-5;
-                let finite_difference = (bjt.mapped_temperature(raw + h).0
-                    - bjt.mapped_temperature(raw - h).0)
-                    / (2.0 * h);
-                assert!((derivative - finite_difference).abs() < 3e-6);
-            }
-            // Mapping occurs after the thermal node offsets the raw ambient:
-            // -99.85 K + 400 K is nominal, even though ambient alone clips.
-            let offset = bjt.with_instance_params(&[("TRISE".into(), -400.0)]);
-            offset.with_temperature_variant(400.0, |model| {
-                assert!((model.temperature - 300.15).abs() < 1e-12);
-            });
-            assert!(offset.minimum_thermal_rise().is_infinite());
-            assert!(offset.thermal_rebalance_step_limit(-1000.0).is_finite());
-        }
-        let legacy = model_with(&[("LEVEL", 4.0)]);
-        assert_eq!(legacy.mapped_temperature(-10.0), (1.0, 0.0));
-        assert_eq!(legacy.mapped_temperature(900.0), (900.0, 1.0));
-    }
-
-    #[test]
-    fn vbic13_thermal_sink_jacobian_includes_resistance_and_clip_derivatives() {
-        for level in [11.0, 12.0] {
-            for coefficient in [-0.05, 0.0, 0.005, 0.05] {
-                let bjt = model_with(&[
-                    ("LEVEL", level),
-                    ("RTH", 1000.0),
-                    ("TCRTH", coefficient),
-                    ("TMINCLIP", -50.0),
-                    ("TMAXCLIP", 100.0),
-                ])
-                .with_instance_params(&[("M".into(), 3.0)]);
-                for rise in [-1000.0, -78.0, -76.0, 0.0, 20.0, 72.0, 74.0, 1000.0] {
-                    let branch = bjt.thermal_sink_branch(rise);
-                    let h = 1e-5;
-                    let fd = (bjt.thermal_sink_branch(rise + h).current
-                        - bjt.thermal_sink_branch(rise - h).current)
-                        / (2.0 * h);
-                    let actual = branch.d_internal[IDX_VRTH];
-                    assert!(
-                        (actual - fd).abs() < 2e-5 * actual.abs().max(1e-3),
-                        "level={level}, coefficient={coefficient}, rise={rise}: {actual} vs {fd}"
-                    );
-                    assert!(branch.current.is_finite());
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn vbic13_preserves_authored_thermal_capacitance_including_zero() {
-        for level in [4.0, 9.0, 11.0, 12.0] {
+    fn vbic_thermal_capacitance_with_a_thermal_resistance_is_at_least_one_picofarad() {
+        for level in [4.0, 9.0] {
             for capacitance in [None, Some(0.0), Some(1e-15), Some(2e-12)] {
                 let mut params = vec![("LEVEL", level), ("RTH", 1000.0), ("SELFT", 1.0)];
                 if let Some(value) = capacitance {
@@ -3779,11 +3253,7 @@ mod tests {
                 }
                 let bjt = model_with(&params).with_instance_params(&[("M".into(), 3.0)]);
                 let authored = capacitance.unwrap_or(0.0);
-                let expected = if level < 11.0 {
-                    authored.max(1e-12)
-                } else {
-                    authored
-                };
+                let expected = authored.max(1e-12);
                 assert_eq!(bjt.thermal_capacitance(), 3.0 * expected);
             }
         }
@@ -3803,7 +3273,7 @@ mod tests {
             .iter()
             .map(|(key, value)| ((*key).to_string(), *value))
             .collect::<HashMap<_, _>>();
-        params.entry("LEVEL".to_string()).or_insert(11.0);
+        params.entry("LEVEL".to_string()).or_insert(4.0);
         let mut bjt = Bjt::new_npn("q1".to_string(), 1, 2, 3);
         bjt.xyce_compatibility = true;
         bjt.with_params(&params)
@@ -3889,80 +3359,6 @@ mod tests {
     }
 
     #[test]
-    fn vbic13_resistance_floor_retains_topology_and_parallel_scaling() {
-        for level in [11.0, 12.0] {
-            for resistance in [0.0, 1e-4, 1e-3] {
-                for multiplicity in [1.0, 3.0, 1e12] {
-                    let mut bjt = vbic_model_with(&[
-                        ("LEVEL", level),
-                        ("RCX", resistance),
-                        ("RCI", resistance),
-                        ("RBX", resistance),
-                        ("RBI", resistance),
-                        ("RE", resistance),
-                        ("RBP", resistance),
-                        ("RS", resistance),
-                    ])
-                    .with_instance_params(&[("M".into(), multiplicity)]);
-                    bjt.set_vbic_external_thermal_node(0);
-                    let mut nodes = 0;
-                    bjt.assign_vbic_internal_nodes(|_| {
-                        nodes += 1;
-                        nodes + 4
-                    });
-                    assert_eq!(nodes, if level == 11.0 { 6 } else { 7 });
-                    assert_ne!(bjt.node_bi, bjt.node_base);
-                    assert_ne!(bjt.node_ci, bjt.node_collector);
-                    let current = bjt.ire_branch(0.01, 0.0).current;
-                    assert!((current / multiplicity - 10.0).abs() < 1e-12);
-                    for value in [bjt.rcx, bjt.rci, bjt.rbx, bjt.rbi, bjt.re, bjt.rbp, bjt.rs] {
-                        assert!((value * multiplicity - 1e-3).abs() < 1e-18);
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn vbic13_resistance_floor_thermal_derivative_selects_the_anchor_branch() {
-        for exponent in [-2.0, 2.0] {
-            for factor in [
-                0.999999,
-                1.0 - Value::EPSILON,
-                1.0,
-                1.0 + Value::EPSILON,
-                1.000001,
-                2.0,
-            ] {
-                let bjt = vbic_model_with(&[("RE", 1e-3 * factor), ("XRE", exponent)])
-                    .with_instance_params(&[("M".into(), 3.0)]);
-                let h = bjt.thermal_derivative_step(0.0);
-                let physical = bjt.with_temperature_variant(h, |v| v.ire_branch(0.01, 0.0).current);
-                let plus = bjt.with_temperature_derivative_variant(h, 0.0, |v| {
-                    v.ire_branch(0.01, 0.0).current
-                });
-                let minus = bjt.with_temperature_derivative_variant(-h, 0.0, |v| {
-                    v.ire_branch(0.01, 0.0).current
-                });
-                let derivative = (plus - minus) / (2.0 * h);
-                let expected = if factor <= 1.0 {
-                    0.0
-                } else {
-                    -bjt.ire_branch(0.01, 0.0).current * exponent / bjt.temperature
-                };
-                assert!(
-                    (derivative - expected).abs() < 1e-5 * expected.abs() + 1e-10,
-                    "factor={factor} exponent={exponent} h={h}: {derivative} vs {expected}"
-                );
-                assert_eq!(
-                    physical,
-                    bjt.with_temperature_variant(h, |v| v.ire_branch(0.01, 0.0).current)
-                );
-            }
-        }
-    }
-
-    #[test]
     fn vbic_multiplicity_scales_every_linear_parasitic_branch() {
         let params = [
             ("RE", 2.0),
@@ -4039,7 +3435,7 @@ mod tests {
     /// the currents of the same card without it: EG is not a VBIC parameter.
     #[test]
     fn vbic_activation_energies_ignore_eg() {
-        for level in [4.0, 9.0, 11.0, 12.0] {
+        for level in [4.0, 9.0] {
             let energies = |bjt: &Bjt| {
                 [
                     bjt.ea, bjt.eaie, bjt.eaic, bjt.eais, bjt.eane, bjt.eanc, bjt.eans, bjt.eap,

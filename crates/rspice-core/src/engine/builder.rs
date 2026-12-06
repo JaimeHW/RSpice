@@ -8751,6 +8751,20 @@ impl Engine {
                         params_map
                             .entry("TNOM".to_string())
                             .or_insert(effective_tnom);
+                        // VBIC 1.3 runs only on its generated module, which a
+                        // card reaches before this point where it is built in.
+                        if let Some(generated) = generated_module_for_vbic13_bjt(
+                            &device_model.model_type,
+                            params_map.get("LEVEL").copied(),
+                            element.nodes.len(),
+                        ) {
+                            return Err(missing_generated_vbic13_error(
+                                &element.name,
+                                model,
+                                params_map.get("LEVEL").copied().unwrap_or_default(),
+                                generated,
+                            ));
+                        }
                         validate_bjt_model_level(
                             &element.name,
                             model,
@@ -8763,19 +8777,6 @@ impl Engine {
                                 || !device_model.real_vector_expr_params.is_empty()
                                 || !device_model.integer_vector_params.is_empty(),
                         )?;
-                        if let Some(generated) = native_port_of_generated_bjt(
-                            &device_model.model_type,
-                            params_map.get("LEVEL").copied(),
-                            element.nodes.len(),
-                        ) {
-                            record_native_substitution(
-                                &mut circuit,
-                                &element.name,
-                                model,
-                                generated,
-                                "VBIC",
-                            );
-                        }
                         bjt = rebuilt(bjt, |bjt| bjt.with_params(&params_map));
                     } else if let Some(card) = generic_model {
                         let mut effective_params = card.params.clone();
@@ -8827,40 +8828,22 @@ impl Engine {
                         self.config.spice_dialect == SpiceDialect::Ngspice,
                     );
                     bjt.set_voltage_limiting_enabled(self.config.device_voltage_limiting);
-                    bjt.set_vbic_pnjmaxi(netlist.options.device_pnjmaxi.unwrap_or(1.0));
                     bjt.set_temperature(self.config.temperature);
                     bjt.validate_legacy_temperature_parameters()
                         .map_err(SimulationError::Circuit)?;
                     bjt.validate_legacy_excess_phase()
                         .map_err(SimulationError::Circuit)?;
                     bjt.refresh_noise_temperature_offset(self.config.temperature);
-                    let three_terminal_vbic = bjt.uses_three_terminal_vbic();
-                    if three_terminal_vbic && element.nodes.len() > 4 {
-                        return Err(SimulationError::Circuit(format!(
-                            "BJT '{}' LEVEL=11 has three electrical terminals and one optional thermal terminal; a fifth terminal is not supported",
-                            element.name
-                        )));
-                    }
-                    let substrate = if three_terminal_vbic {
-                        0
-                    } else {
-                        fourth_terminal
-                    };
-                    let external_thermal = if three_terminal_vbic {
-                        fourth_terminal
-                    } else {
-                        fifth_terminal
-                    };
+                    let substrate = fourth_terminal;
+                    let external_thermal = fifth_terminal;
                     circuit.record_bjt_terminal_layout(
                         &element.name,
                         crate::circuit::BjtTerminalLayout {
-                            substrate: (!three_terminal_vbic && element.nodes.len() >= 4)
-                                .then_some(3),
+                            substrate: (element.nodes.len() >= 4).then_some(3),
                         },
                     );
                     bjt.set_substrate_node(substrate);
-                    let thermal_pin_present =
-                        element.nodes.len() >= if three_terminal_vbic { 4 } else { 5 };
+                    let thermal_pin_present = element.nodes.len() >= 5;
                     if bjt.uses_vbic_dynamic_charges() && thermal_pin_present {
                         bjt.set_vbic_external_thermal_node(external_thermal);
                     }
@@ -12996,7 +12979,7 @@ mod tests {
         assert!(!device.uses_legacy_junction_limiting());
 
         let vbic = Netlist::parse(
-            "VBIC raw limiting\nV1 c 0 1\nQ1 c c 0 QMOD\n.model QMOD NPN LEVEL=11\n.end\n",
+            "VBIC raw limiting\nV1 c 0 1\nQ1 c c 0 QMOD\n.model QMOD NPN LEVEL=4\n.end\n",
         )
         .expect("VBIC fixture parses");
         Engine::new(config.clone())

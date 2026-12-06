@@ -180,8 +180,8 @@ impl Bjt {
         let vbci_eff = p * (vbi - vci);
         let vbcx_eff = p * (vbi - vcx);
 
-        let (exp_bci, dexp_bci_darg) = self.vbic_general_exp(vbci_eff / vt);
-        let (exp_bcx, dexp_bcx_darg) = self.vbic_general_exp(vbcx_eff / vt);
+        let (exp_bci, dexp_bci_darg) = Self::limited_exp(vbci_eff / vt);
+        let (exp_bcx, dexp_bcx_darg) = Self::limited_exp(vbcx_eff / vt);
         let d_exp_bci_dv = dexp_bci_darg / vt;
         let d_exp_bcx_dv = dexp_bcx_darg / vt;
 
@@ -335,93 +335,8 @@ impl Bjt {
         ixf2.d_internal[IDX_VXF1] = -1.0;
         ixf2.d_internal[IDX_VXF2] = 1.0;
         branches[2] = ixf2;
-        branches[3] = self.vbic_delayed_avalanche_branch(reduction, &delta_iciei);
 
         branches
-    }
-
-    /// VBIC 1.3 uses delayed Itxf in Igc. ngspice's older VBIC keeps
-    /// static Itzf there, so its BC branch needs no excess-phase correction.
-    fn vbic_delayed_avalanche_branch(
-        &self,
-        reduction: &BjtDynamicReduction,
-        forward: &BjtCurrentBranch,
-    ) -> BjtCurrentBranch {
-        if !self.vbic_13 || self.avc1 <= 0.0 || self.td <= 0.0 {
-            return BjtCurrentBranch::default();
-        }
-        let internal = reduction.internal_voltages;
-        let p = self.polarity();
-        let voltage = p * (internal[IDX_VBI] - internal[IDX_VCI]);
-        let factor_at = |model: &Self| {
-            model.vbic13_avalanche_factor(voltage, model.vjc, model.mjc, model.avc1, model.avc2)
-        };
-        let (factor, slope, thermal_slope) = if self.thermal_model_enabled() {
-            let rise = internal[IDX_VRTH];
-            let h = self.thermal_derivative_step(rise);
-            let (factor, slope) = self.with_temperature_variant(rise, factor_at);
-            let plus = self
-                .with_temperature_derivative_variant(rise + h, rise, factor_at)
-                .0;
-            let minus = self
-                .with_temperature_derivative_variant(rise - h, rise, factor_at)
-                .0;
-            (factor, slope, (plus - minus) / (2.0 * h))
-        } else {
-            let (factor, slope) = factor_at(self);
-            (factor, slope, 0.0)
-        };
-        // Current is physical BI -> CI; residual incidence is incoming current.
-        let mut branch = BjtCurrentBranch {
-            current: -factor * forward.current,
-            d_internal: forward.d_internal.map(|value| -factor * value),
-            pos_internal: Some(IDX_VCI),
-            neg_internal: Some(IDX_VBI),
-            ..Default::default()
-        };
-        branch.d_internal[IDX_VBI] -= p * slope * forward.current;
-        branch.d_internal[IDX_VCI] += p * slope * forward.current;
-        branch.d_internal[IDX_VRTH] -= thermal_slope * forward.current;
-        branch
-    }
-
-    pub(crate) fn vbic_delay_static_thermal_branch(
-        &self,
-        reduction: &BjtDynamicReduction,
-    ) -> BjtCurrentBranch {
-        // VBIC 1.3 heats from delayed Itxf. The older ngspice VBIC
-        // evaluates Ith from instantaneous Itzf even when TD is enabled
-        // (vbicload.c); only its electrical collector current is delayed.
-        if !self.vbic_13
-            || self.td <= 0.0
-            || !self.thermal_model_enabled()
-            || !self.vbic_heat_generation
-        {
-            return BjtCurrentBranch::default();
-        }
-
-        let internal = reduction.internal_voltages;
-        let delayed = self.vbic_delay_static_branches(reduction);
-        let mut branch = BjtCurrentBranch {
-            pos_internal: Some(IDX_VRTH),
-            ..Default::default()
-        };
-        for (current, pos, neg) in [
-            (delayed[0], IDX_VCI, IDX_VEI),
-            (delayed[3], IDX_VBI, IDX_VCI),
-        ] {
-            let voltage = internal[pos] - internal[neg];
-            branch.current -= current.current * voltage;
-            for (derivative, current_derivative) in
-                branch.d_internal.iter_mut().zip(current.d_internal)
-            {
-                *derivative -= current_derivative * voltage;
-            }
-            branch.d_internal[pos] -= current.current;
-            branch.d_internal[neg] += current.current;
-        }
-
-        branch
     }
 
     pub(super) fn build_dynamic_reduction_from_transport(
@@ -468,39 +383,13 @@ impl Bjt {
         let dr_if_dvbe_eff = transport.gfi * sg_if * iitf;
         let m_if = r_if / (1.0 + r_if);
         let dm_if_dvbe_eff = dr_if_dvbe_eff / (1.0 + r_if).powi(2);
-        let (bc_exp, bc_exp_slope) = self.vbic_general_exp(vbc_eff * ivtf / 1.44);
+        let (bc_exp, bc_exp_slope) = Self::limited_exp(vbc_eff * ivtf / 1.44);
         let dbc_exp_dvbc_eff = bc_exp_slope * ivtf / 1.44;
         (
             1.0 + self.xtf * bc_exp * (sl_tf + m_if * m_if) * sg_if,
             self.xtf * bc_exp * (2.0 * m_if * dm_if_dvbe_eff) * sg_if,
             self.xtf * dbc_exp_dvbc_eff * (sl_tf + m_if * m_if) * sg_if,
         )
-    }
-
-    fn vbic_dynamic_early_thermal_derivatives(
-        &self,
-        internal: [Value; BJT_INTERNAL_STATE_DIM],
-        transport: TransportChargeState,
-    ) -> (Value, Value) {
-        if !self.vbic_13 || (self.tcvef == 0.0 && self.tcver == 0.0) {
-            return (0.0, 0.0);
-        }
-        let vrth = internal[IDX_VRTH];
-        let temperature_slope = self
-            .mapped_temperature(self.requested_temperature() + vrth)
-            .1;
-        self.with_temperature_variant(vrth, |model| {
-            let vbe_eff = model.polarity() * (internal[IDX_VBI] - internal[IDX_VEI]);
-            let vbc_eff = model.polarity() * (internal[IDX_VBI] - internal[IDX_VCI]);
-            let early = model.vbic_early_thermal_derivatives(
-                vbe_eff,
-                vbc_eff,
-                transport,
-                temperature_slope,
-            );
-            let tf_mod = model.vbic_transit_time_modulation(transport, vbc_eff).0;
-            (early.itzf, model.tf * tf_mod * early.forward_charge)
-        })
     }
 
     pub(super) fn dynamic_charge_branches_from_inputs(
@@ -641,7 +530,7 @@ impl Bjt {
             branches[6] = qbco;
         }
 
-        if !self.vbic_three_terminal && (self.cjcp > 0.0 || self.ccso > 0.0) {
+        if self.cjcp > 0.0 || self.ccso > 0.0 {
             let mut qbcp = BjtChargeBranch {
                 pos_internal: Some(IDX_VSI),
                 neg_internal: Some(IDX_VBP),
@@ -729,17 +618,15 @@ impl Bjt {
                 model.dynamic_charge_inputs(external, internal)
             })
         });
-        let plus_inputs = self.with_temperature_derivative_variant(vrth + h, vrth, |model| {
+        let plus_inputs = self.with_temperature_variant(vrth + h, |model| {
             model.dynamic_charge_inputs(external, plus_internal)
         });
-        let minus_inputs = self.with_temperature_derivative_variant(vrth - h, vrth, |model| {
+        let minus_inputs = self.with_temperature_variant(vrth - h, |model| {
             model.dynamic_charge_inputs(external, minus_internal)
         });
 
-        let (early_itzf, early_qbe) =
-            self.vbic_dynamic_early_thermal_derivatives(internal, base_inputs.transport);
         let d_itzf_d_vrth = if self.td > 0.0 {
-            (plus_inputs.transport.itzf - minus_inputs.transport.itzf) / denom + early_itzf
+            (plus_inputs.transport.itzf - minus_inputs.transport.itzf) / denom
         } else {
             0.0
         };
@@ -751,10 +638,10 @@ impl Bjt {
         plus_bias.internal_voltages = plus_internal;
         let mut minus_bias = bias;
         minus_bias.internal_voltages = minus_internal;
-        let plus_branches = self.with_temperature_derivative_variant(vrth + h, vrth, |model| {
+        let plus_branches = self.with_temperature_variant(vrth + h, |model| {
             model.dynamic_charge_branches_from_inputs(&plus_bias, plus_inputs)
         });
-        let minus_branches = self.with_temperature_derivative_variant(vrth - h, vrth, |model| {
+        let minus_branches = self.with_temperature_variant(vrth - h, |model| {
             model.dynamic_charge_branches_from_inputs(&minus_bias, minus_inputs)
         });
         // Thermal storage is exactly CTH*rise; the delay charges have no
@@ -765,7 +652,6 @@ impl Bjt {
                 (plus_branches[branch_idx].charge - minus_branches[branch_idx].charge) / denom;
         }
 
-        branches[0].d_internal[IDX_VRTH] += early_qbe;
         (branches, base_inputs, d_itzf_d_vrth)
     }
 
@@ -1315,18 +1201,15 @@ impl Bjt {
         let base_inputs = self.with_temperature_variant(vrth, |model| {
             model.dynamic_charge_inputs(reduction.external_voltages, internal)
         });
-        let plus_inputs = self.with_temperature_derivative_variant(vrth + h, vrth, |model| {
+        let plus_inputs = self.with_temperature_variant(vrth + h, |model| {
             model.dynamic_charge_inputs(reduction.external_voltages, plus_internal)
         });
-        let minus_inputs = self.with_temperature_derivative_variant(vrth - h, vrth, |model| {
+        let minus_inputs = self.with_temperature_variant(vrth - h, |model| {
             model.dynamic_charge_inputs(reduction.external_voltages, minus_internal)
         });
 
         let d_itzf_d_vrth = if self.td > 0.0 {
             (plus_inputs.transport.itzf - minus_inputs.transport.itzf) / denom
-                + self
-                    .vbic_dynamic_early_thermal_derivatives(internal, base_inputs.transport)
-                    .0
         } else {
             0.0
         };
@@ -1497,7 +1380,7 @@ mod tests {
 
     #[test]
     fn vbic_transit_time_charge_and_derivatives_scale_with_parallel_instances() {
-        for level in [4.0, 11.0, 12.0] {
+        for level in [4.0] {
             let params = [
                 ("LEVEL", level),
                 ("IS", 1e-16),
@@ -1543,307 +1426,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn vbic13_early_cutoff_keeps_current_charge_and_delay_thermal_slopes_resolvable() {
-        // With linear depletion and no rolloff, qb = 1 + Vj/VE and
-        // Qbe = TF*(QTF*If + Itzf). These closed forms remain well conditioned
-        // one floating-point step from VE=0, unlike a temperature difference.
-        for level in [11.0, 12.0] {
-            for qbm in [0.0, 1.0] {
-                for reverse in [false, true] {
-                    for factor in [1e-7, 1e-11, Value::EPSILON] {
-                        let tc = (factor - 1.0) / 20.0;
-                        let params = [
-                            ("LEVEL", level),
-                            ("IS", 1e-16),
-                            ("XIS", 0.0),
-                            ("XISR", 0.0),
-                            ("DEAR", 0.0),
-                            ("IBEI", 1e-18),
-                            ("XII", 0.0),
-                            ("MJE", 0.0),
-                            ("MJC", 0.0),
-                            ("VEF", if reverse { 0.0 } else { 5.0 }),
-                            ("VER", if reverse { 5.0 } else { 0.0 }),
-                            ("TCVEF", if reverse { 0.0 } else { tc }),
-                            ("TCVER", if reverse { tc } else { 0.0 }),
-                            ("QBM", qbm),
-                            ("QTF", 0.3),
-                            ("TF", 1e-9),
-                            ("TD", 1e-9),
-                            ("RTH", 1000.0),
-                            ("CTH", 1e-12),
-                            ("GMIN", 0.0),
-                        ]
-                        .map(|(name, value)| (name.to_owned(), value))
-                        .into_iter()
-                        .collect();
-                        for (bjt, p) in [
-                            (Bjt::new_npn("q".into(), 1, 2, 0), 1.0),
-                            (Bjt::new_pnp("q".into(), 1, 2, 0), -1.0),
-                        ] {
-                            let bjt = bjt
-                                .with_params(&params)
-                                .with_instance_params(&[("M".into(), 3.0)]);
-                            let external = [p * 0.5, p * 0.6, 0.0, 0.0];
-                            let internal = [
-                                p * 0.5,
-                                p * 0.5,
-                                p * 0.6,
-                                p * 0.6,
-                                0.0,
-                                p * 0.5,
-                                0.0,
-                                20.0,
-                                0.0,
-                                0.0,
-                            ];
-                            let (expected_if, expected_transport, expected_qbe, expected_ibe) = bjt
-                                .with_temperature_variant(20.0, |model| {
-                                    let vbe = p * (internal[IDX_VBI] - internal[IDX_VEI]);
-                                    let vbc = p * (internal[IDX_VBI] - internal[IDX_VCI]);
-                                    let junction = if reverse { vbe } else { vbc };
-                                    let ve = 5.0 * (1.0 + (model.temperature - model.tnom) * tc);
-                                    assert!(ve > 0.0);
-                                    let ratio = ve / (ve + junction);
-                                    let dratio = 5.0 * tc * junction / (ve + junction).powi(2);
-                                    let ifi = model.is * (vbe / model.vt).exp_m1();
-                                    let iri = model.is * (vbc / model.vt).exp_m1();
-                                    let dif = (ifi * model.ea - (ifi + model.is) * vbe)
-                                        / (model.vt * model.temperature);
-                                    let dir = (iri * model.ea - (iri + model.is) * vbc)
-                                        / (model.vt * model.temperature);
-                                    let forward = dif * ratio + ifi * dratio;
-                                    let transport = (dif - dir) * ratio + (ifi - iri) * dratio;
-                                    let qbe = model.tf * (model.qtf * dif + forward);
-                                    let ibe = model.ibei
-                                        * (model.eaie * (vbe / model.vt).exp_m1()
-                                            - (vbe / model.vt).exp() * vbe)
-                                        / (model.vt * model.temperature);
-                                    (forward, transport, qbe, ibe)
-                                });
-                            let (branches, _, d_itzf) =
-                                bjt.vbic_dynamic_charge_state_at_bias(external, internal, None);
-                            let evaluated = bjt.evaluate_state(
-                                BjtNodeVoltages {
-                                    vc: external[0],
-                                    vb: external[1],
-                                    ve: 0.0,
-                                    vs: 0.0,
-                                    vcx: internal[IDX_VCX],
-                                    vci: internal[IDX_VCI],
-                                    vbx: internal[IDX_VBX],
-                                    vbi: internal[IDX_VBI],
-                                    vei: 0.0,
-                                    vbp: internal[IDX_VBP],
-                                    vsi: 0.0,
-                                },
-                                20.0,
-                            );
-                            for (name, actual, expected) in [
-                                ("delay", d_itzf, expected_if),
-                                (
-                                    "transport",
-                                    evaluated.iciei.d_internal[IDX_VRTH],
-                                    p * expected_transport,
-                                ),
-                                ("base", evaluated.ibe.d_internal[IDX_VRTH], p * expected_ibe),
-                                ("charge", branches[0].d_internal[IDX_VRTH], expected_qbe),
-                                (
-                                    "thermal storage",
-                                    branches[IDX_QCTH].d_internal[IDX_VRTH],
-                                    3e-12,
-                                ),
-                            ] {
-                                assert!(
-                                    (actual - expected).abs() < 2e-7 * expected.abs(),
-                                    "LEVEL={level} QBM={qbm} reverse={reverse} factor={factor} p={p} {name}: {actual:e} != {expected:e}"
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn vbic13_delayed_avalanche_reduction_matches_nonequilibrium_residual_derivatives() {
-        let params = [
-            ("LEVEL", 12.0),
-            ("PNJMAXI", 1e-9),
-            ("NF", 1.1),
-            ("NR", 1.2),
-            ("TNF", 0.001),
-            ("VEF", 5.0),
-            ("VER", 3.0),
-            ("TCVEF", 0.05),
-            ("TCVER", -0.02),
-            ("IS", 1e-16),
-            ("IBEI", 1e-18),
-            ("IBCI", 1e-18),
-            ("RCX", 10.0),
-            ("RCI", 2.0),
-            ("RBX", 5.0),
-            ("RBI", 3.0),
-            ("RE", 1.0),
-            ("RBP", 2.0),
-            ("RS", 3.0),
-            ("RTH", 1000.0),
-            ("AVC1", 0.2),
-            ("AVC2", 0.3),
-            ("TAVC", 0.01),
-            ("TD", 1e-9),
-            ("TF", 2e-9),
-            ("QTF", 0.3),
-            ("XTF", 2.0),
-            ("ITF", 1e-4),
-            ("VTF", 2.0),
-            ("IKF", 1e-6),
-            ("IKR", 2e-6),
-            ("NKF", 0.4),
-            ("QBM", 1.0),
-            ("CJE", 1e-12),
-            ("CJC", 2e-12),
-            ("TMAXCLIP", 100.0),
-        ]
-        .map(|(name, value)| (name.to_owned(), value))
-        .into_iter()
-        .collect();
-        for (bjt, p) in [
-            (Bjt::new_npn("q".into(), 1, 2, 3), 1.0),
-            (Bjt::new_pnp("q".into(), 1, 2, 3), -1.0),
-        ] {
-            let bjt = bjt
-                .with_params(&params)
-                .with_instance_params(&[("M".into(), 2.0), ("TRISE".into(), 20.0)]);
-            let external = [p * 1.8, p * 0.7, 0.0, 0.0];
-            for rise in [20.0, 74.0] {
-                let state = [
-                    p * 1.79,
-                    p * 1.6,
-                    p * 0.7,
-                    p * 0.69,
-                    0.0,
-                    p * 1.7,
-                    0.0,
-                    rise,
-                    1e-4,
-                    2e-4,
-                ];
-                let evaluate = |state: [Value; BJT_INTERNAL_STATE_DIM]| {
-                    let mut reduction = bjt.dynamic_reduction_for_internal_state(
-                        external[0],
-                        external[1],
-                        external[2],
-                        external[3],
-                        state,
-                    );
-                    assert_eq!(reduction.internal_voltages[IDX_VXF2], state[IDX_VXF2]);
-                    let (static_residual, _) = bjt.intrinsic_state_residual_jacobian(
-                        external[0],
-                        external[1],
-                        external[2],
-                        external[3],
-                        state[..INTERNAL_DIM].try_into().unwrap(),
-                    );
-                    let mut residual = [0.0; BJT_INTERNAL_STATE_DIM];
-                    residual[..INTERNAL_DIM].copy_from_slice(&static_residual);
-                    let heat = bjt.vbic_delay_static_thermal_branch(&reduction);
-                    for branch in bjt
-                        .vbic_delay_static_branches(&reduction)
-                        .into_iter()
-                        .chain([heat])
-                    {
-                        for (sign, row) in [(1.0, branch.pos_internal), (-1.0, branch.neg_internal)]
-                        {
-                            if let Some(row) = row {
-                                residual[row] += sign * branch.current;
-                            }
-                        }
-                    }
-                    heat.accumulate_derivatives(
-                        &mut reduction.g_ii,
-                        &mut reduction.g_ie,
-                        &mut reduction.g_ei,
-                        &mut reduction.g_ee,
-                    );
-                    let charges = bjt
-                        .vbic_dynamic_charge_state_at_bias(external, state, None)
-                        .0;
-                    (residual, reduction.g_ii, charges)
-                };
-                let (_, jacobian, charges) = evaluate(state);
-                for column in 0..BJT_INTERNAL_STATE_DIM {
-                    let h = if column == IDX_VRTH {
-                        1e-3
-                    } else if column >= IDX_VXF1 {
-                        1e-8
-                    } else {
-                        1e-6
-                    };
-                    let mut plus = state;
-                    let mut minus = state;
-                    plus[column] += h;
-                    minus[column] -= h;
-                    let (plus, _, plus_charges) = evaluate(plus);
-                    let (minus, _, minus_charges) = evaluate(minus);
-                    for row in 0..BJT_INTERNAL_STATE_DIM {
-                        let fd = (plus[row] - minus[row]) / (2.0 * h);
-                        let actual = jacobian[row][column];
-                        assert!(
-                            (fd - actual).abs() < 2e-5 * actual.abs().max(fd.abs()) + 2e-9,
-                            "p={p} rise={rise} row={row} column={column}: {actual:e} != {fd:e}"
-                        );
-                    }
-                    for row in 0..BJT_DYNAMIC_CHARGE_COUNT {
-                        let fd = (plus_charges[row].charge - minus_charges[row].charge) / (2.0 * h);
-                        let actual = charges[row].d_internal[column];
-                        assert!(
-                            (fd - actual).abs() < 2e-5 * actual.abs().max(fd.abs()) + 1e-20,
-                            "charge p={p} rise={rise} row={row} column={column}: {actual:e} != {fd:e}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn vbic_heat_switch_preserves_thermal_storage_and_disables_delayed_power() {
-        let params = [
-            ("LEVEL", 11.0),
-            ("RTH", 100.0),
-            ("CTH", 1e-12),
-            ("TD", 2e-11),
-        ]
-        .map(|(name, value)| (name.to_owned(), value))
-        .into_iter()
-        .collect();
-        let active = Bjt::new_npn("q".into(), 1, 2, 3).with_params(&params);
-        let quiet = active
-            .clone()
-            .with_instance_params(&[("SW_ET".to_string(), 0.0)]);
-        let mut reduction = BjtDynamicReduction::default();
-        reduction.internal_voltages[IDX_VCI] = 1.2;
-        reduction.internal_voltages[IDX_VXF2] = 2e-4;
-        reduction.vbic_transport.itzf = 1e-4;
-        let delayed_power = active.vbic_delay_static_thermal_branch(&reduction);
-        assert!((delayed_power.current + 1.2e-4).abs() < 1e-18);
-        assert!(
-            !quiet
-                .vbic_delay_static_thermal_branch(&reduction)
-                .is_active()
-        );
-        assert_eq!(quiet.thermal_sink_branch(20.0).current, 0.2);
-        assert_eq!(quiet.thermal_capacitance(), 1e-12);
-        let delayed_current = quiet.vbic_delay_static_branches(&reduction);
-        assert_eq!(
-            delayed_current[0].current,
-            active.vbic_delay_static_branches(&reduction)[0].current
-        );
     }
 
     #[test]

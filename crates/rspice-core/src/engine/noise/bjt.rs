@@ -61,7 +61,6 @@ impl Engine {
         snapshot: Option<&BjtChargeSnapshot>,
         offset: usize,
         noise_sources: &mut Vec<NoiseSource>,
-        absolute_temperatures: &mut HashMap<crate::analysis::NoiseSourceIdentity, Value>,
     ) -> Result<bool, SimulationError> {
         if !bjt.noise_enabled() {
             return Ok(false);
@@ -79,31 +78,18 @@ impl Engine {
                             .with_identity(crate::analysis::NoiseSourceIdentity::mechanism(
                                 &bjt.name, mechanism,
                             ));
-                    if let Some(constants) = model.physical_constants {
-                        source = source.with_physical_constants(constants);
-                    }
-                    if let Some(temperature) = model.absolute_temperature {
-                        absolute_temperatures.insert(source.identity.clone(), temperature);
-                    } else {
-                        // VBIC 1.3's absolute temperature already includes
-                        // TRISE and its thermal port. Older models use the
-                        // instance offset here, plus their self-heating rise.
-                        source.temperature_offset =
-                            bjt.noise_temperature_offset + model.thermal_temperature_rise;
-                    }
+                    // The instance offset, plus the self-heating rise.
+                    source.temperature_offset =
+                        bjt.noise_temperature_offset + model.thermal_temperature_rise;
                     noise_sources.push(source);
                 }
             }
             for (mechanism, node_pos, node_neg, current) in model.shot {
                 if current != 0.0 {
-                    let mut source =
-                        NoiseSource::shot(bjt.name.clone(), node_pos, node_neg, current)
-                            .with_identity(crate::analysis::NoiseSourceIdentity::mechanism(
-                                &bjt.name, mechanism,
-                            ));
-                    if let Some(constants) = model.physical_constants {
-                        source = source.with_physical_constants(constants);
-                    }
+                    let source = NoiseSource::shot(bjt.name.clone(), node_pos, node_neg, current)
+                        .with_identity(crate::analysis::NoiseSourceIdentity::mechanism(
+                            &bjt.name, mechanism,
+                        ));
                     noise_sources.push(source);
                 }
             }
@@ -116,17 +102,18 @@ impl Engine {
                     )));
                 }
                 for (mechanism, node_pos, node_neg, current, scale) in model.flicker {
-                    if (current != 0.0 || model.flicker_current_floor > 0.0) && scale > 0.0 {
+                    if scale > 0.0 {
                         Self::checked_positive_noise_parameter(
                             &format!("{}:{mechanism}", bjt.name),
                             scale,
                         )?;
                         let total_current = current.abs();
                         let per_copy = total_current / m;
+                        // vbicnoise.c floors the per-copy current at N_MINLOG.
                         let per_copy = if per_copy.is_nan() {
                             per_copy
                         } else {
-                            per_copy.max(model.flicker_current_floor)
+                            per_copy.max(1e-38)
                         };
                         let (current, multiplicity_factor) =
                             if per_copy.is_normal() || total_current == 0.0 {

@@ -83,7 +83,6 @@ struct BjtEvaluationImage {
     vbic_startup_load_pending: bool,
     mna_dissipation_drops: Option<[Value; VBIC_PARASITIC_DROP_DIM]>,
     mna_delay_branches: [BjtCurrentBranch; VBIC_DELAY_BRANCH_COUNT],
-    mna_delay_thermal: BjtCurrentBranch,
     mna_charge_cache: [BjtChargeBranch; BJT_DYNAMIC_CHARGE_COUNT],
     mna_charge_cache_valid: bool,
 }
@@ -149,7 +148,6 @@ impl Bjt {
         image.vbic_startup_load_pending = self.vbic_startup_load_pending;
         image.mna_dissipation_drops = self.mna_dissipation_drops;
         image.mna_delay_branches = self.mna_delay_branches;
-        image.mna_delay_thermal = self.mna_delay_thermal;
         image.mna_charge_cache = self.mna_charge_cache;
         image.mna_charge_cache_valid = self.mna_charge_cache_valid.get();
         state
@@ -226,7 +224,6 @@ impl Bjt {
         self.vbic_startup_load_pending = image.vbic_startup_load_pending;
         self.mna_dissipation_drops = image.mna_dissipation_drops;
         self.mna_delay_branches = image.mna_delay_branches;
-        self.mna_delay_thermal = image.mna_delay_thermal;
         self.mna_charge_cache = image.mna_charge_cache;
         self.mna_charge_cache_valid
             .set(image.mna_charge_cache_valid);

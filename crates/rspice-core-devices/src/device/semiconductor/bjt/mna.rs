@@ -25,22 +25,15 @@ use super::*;
 #[derive(Debug, Clone, Copy)]
 #[doc(hidden)]
 pub struct VbicNoiseOperatingModel {
-    /// Explicit compact-model constants take precedence over dialect defaults.
-    pub physical_constants: Option<crate::constants::NoisePhysicalConstants>,
-    /// VBIC 1.3 evaluates thermal noise at the local operating temperature.
-    pub absolute_temperature: Option<Value>,
-    /// Older VBIC: the self-heating rise the thermal sources add to the
-    /// instance offset (vbicnoise.c since ngspice commit 5c4e9ab1d). VBIC 1.3
-    /// carries its rise inside `absolute_temperature`.
+    /// The self-heating rise the thermal sources add to the instance offset
+    /// (vbicnoise.c since ngspice commit 5c4e9ab1d).
     pub thermal_temperature_rise: Value,
     /// `(mechanism, node+, node−, conductance)`; absent sources have zero strength.
     pub thermal: [(&'static str, NodeId, NodeId, Value); 7],
     /// `(mechanism, node+, node-, noise current)` including model multiplicity.
     pub shot: [(&'static str, NodeId, NodeId, Value); 5],
-    /// Lower bound on per-copy flicker current, before applying AFN.
-    pub flicker_current_floor: Value,
     /// `(mechanism, node+, node-, total current, coefficient scale)` for KFN flicker.
-    pub flicker: [(&'static str, NodeId, NodeId, Value, Value); 3],
+    pub flicker: [(&'static str, NodeId, NodeId, Value, Value); 2],
 }
 
 /// HB owns the RBI port's linear KCL incidence. The native model retains its
@@ -214,11 +207,6 @@ impl<N: MatrixStamper, C: MatrixStamper> MnaLoadTargets for NewtonAndCorrection<
 
 impl Bjt {
     #[doc(hidden)]
-    pub fn uses_three_terminal_vbic(&self) -> bool {
-        self.vbic_three_terminal
-    }
-
-    #[doc(hidden)]
     pub fn noise_enabled(&self) -> bool {
         !self.uses_vbic_dynamic_charges() || self.vbic_noise_enabled
     }
@@ -301,7 +289,7 @@ impl Bjt {
             self.cjep_nominal > 0.0 || (self.tr != 0.0 && self.isp_nominal > 0.0),
             self.cbeo_nominal > 0.0,
             self.cbco_nominal > 0.0,
-            !self.vbic_three_terminal && (self.cjcp_nominal > 0.0 || self.ccso_nominal > 0.0),
+            self.cjcp_nominal > 0.0 || self.ccso_nominal > 0.0,
         ];
         let nodes = [
             (self.node_bi, self.node_ei),
@@ -367,11 +355,10 @@ impl Bjt {
         );
         let branches = self
             .mna_eval
-            .map_or([BranchLinearization::default(); 15], |eval| {
+            .map_or([BranchLinearization::default(); 14], |eval| {
                 [
                     eval.ibe, eval.ibex, eval.ibc, eval.iciei, eval.ircx, eval.irci, eval.irbx,
                     eval.irbi, eval.ire, eval.ibep, eval.irbp, eval.ibcp, eval.iccp, eval.irs,
-                    eval.igcx,
                 ]
             });
         for branch in branches {
@@ -379,11 +366,7 @@ impl Bjt {
             values.extend(branch.d_internal);
             values.extend(branch.d_external);
         }
-        for branch in self
-            .mna_delay_branches
-            .into_iter()
-            .chain([self.mna_delay_thermal])
-        {
+        for branch in self.mna_delay_branches {
             Self::checkpoint_push_charge_branch(
                 &mut values,
                 BjtChargeBranch {
@@ -473,12 +456,11 @@ impl Bjt {
             + EXTERNAL_DIM
             + BJT_INTERNAL_STATE_DIM
             + 12
-            + 15 * (1 + INTERNAL_DIM + EXTERNAL_DIM);
+            + 14 * (1 + INTERNAL_DIM + EXTERNAL_DIM);
         // Derive endpoint incidence from the same branch builders as the
         // runtime, without solving or replacing the captured numerical cache.
         let template = BjtDynamicReduction::default();
         let expected_delay = self.vbic_delay_static_branches(&template);
-        let expected_thermal = self.vbic_delay_static_thermal_branch(&template);
         let expected_charge = if self.uses_legacy_gummel_poon() {
             self.legacy_dynamic_charge_branches(
                 template.external_voltages,
@@ -519,13 +501,11 @@ impl Bjt {
                     self.name
                 ));
             }
-            let expected = if branch <= VBIC_DELAY_BRANCH_COUNT {
+            let expected = if branch < VBIC_DELAY_BRANCH_COUNT {
                 let expected = if flags[0] == 0.0 {
                     BjtCurrentBranch::default()
-                } else if branch < VBIC_DELAY_BRANCH_COUNT {
-                    expected_delay[branch]
                 } else {
-                    expected_thermal
+                    expected_delay[branch]
                 };
                 Some([
                     expected.pos_internal,
@@ -534,7 +514,7 @@ impl Bjt {
                     expected.neg_external,
                 ])
             } else if flags[3] != 0.0 {
-                let expected = expected_charge[branch - VBIC_DELAY_BRANCH_COUNT - 1];
+                let expected = expected_charge[branch - VBIC_DELAY_BRANCH_COUNT];
                 Some([
                     expected.pos_internal,
                     expected.neg_internal,
@@ -606,7 +586,6 @@ impl Bjt {
             ibcp,
             iccp,
             irs,
-            igcx,
         ] = std::array::from_fn(|_| {
             let current = values[cursor];
             cursor += 1;
@@ -633,9 +612,8 @@ impl Bjt {
             ibcp,
             iccp,
             irs,
-            igcx,
         });
-        let [delay0, delay1, delay2, avalanche, thermal] = std::array::from_fn(|_| {
+        let [delay0, delay1, delay2] = std::array::from_fn(|_| {
             let branch = Self::checkpoint_take_charge_branch(values, &mut cursor);
             BjtCurrentBranch {
                 current: branch.charge,
@@ -647,8 +625,7 @@ impl Bjt {
                 neg_external: branch.neg_external,
             }
         });
-        self.mna_delay_branches = [delay0, delay1, delay2, avalanche];
-        self.mna_delay_thermal = thermal;
+        self.mna_delay_branches = [delay0, delay1, delay2];
         self.mna_charge_cache =
             std::array::from_fn(|_| Self::checkpoint_take_charge_branch(values, &mut cursor));
         self.mna_charge_cache_valid.set(flags[3] != 0.0);
@@ -717,8 +694,8 @@ impl Bjt {
         }
         if self.thermal_model_enabled() {
             let h = self.thermal_derivative_step(vrth);
-            let plus = self.with_temperature_derivative_variant(vrth + h, vrth, bare);
-            let minus = self.with_temperature_derivative_variant(vrth - h, vrth, bare);
+            let plus = self.with_temperature_variant(vrth + h, bare);
+            let minus = self.with_temperature_variant(vrth - h, bare);
             let dq_ratio = if linearized.qb > 1e-12 {
                 linearized.dqb_dvrth / qb
             } else {
@@ -730,54 +707,26 @@ impl Bjt {
         resistance
     }
 
-    /// Noise sources at the accepted bias. VBIC 1.3 follows vbic_1p3.va;
-    /// older VBIC retains ngspice's omission of extrinsic B-E flicker, and
-    /// runs its thermal sources at the instance temperature plus the
-    /// self-heating rise, as vbicnoise.c does since commit 5c4e9ab1d. RBP's
-    /// thermal noise sits across RBP itself, branch (bp, cx), in every VBIC:
-    /// that is where vbic_1p3.va puts it, and ngspice moved it there from
-    /// the RE nodes (ei, e) in commit 5c4e9ab1d. RS and Iccp count wherever
-    /// the substrate network exists, as LTspice and Xyce count them and
-    /// ngspice integrates them.
+    /// Noise sources at the accepted bias. This follows ngspice's omission of
+    /// extrinsic B-E flicker, and runs the thermal sources at the instance
+    /// temperature plus the self-heating rise, as vbicnoise.c does since
+    /// commit 5c4e9ab1d. RBP's thermal noise sits across RBP itself, branch
+    /// (bp, cx): ngspice moved it there from the RE nodes (ei, e) in commit
+    /// 5c4e9ab1d. RS and Iccp count wherever the substrate network exists, as
+    /// LTspice and Xyce count them and ngspice integrates them.
     #[doc(hidden)]
     pub fn vbic_noise_operating_model(&self) -> Option<VbicNoiseOperatingModel> {
         if !self.uses_vbic_dynamic_charges() || !self.mna_promoted() {
             return None;
         }
         let eval = self.mna_eval?;
-        let (g_rci, transport_current) = if self.vbic_13 {
-            self.with_temperature_variant(self.vrth, |model| {
-                let p = self.polarity();
-                let transport = model
-                    .transport_charge_state(p * (self.vbi - self.vei), p * (self.vbi - self.vci));
-                let conductance = if Self::series_active(model.rci) {
-                    // Irci already includes M. The VA noise equation multiplies
-                    // it by M again, but Gci's small-voltage floor only once.
-                    (self.m * eval.irci.current.abs() + 1e-10 / model.rci)
-                        / ((self.vcx - self.vci).abs() + 1e-10)
-                } else {
-                    0.0
-                };
-                (conductance, self.m * transport.itzf)
-            })
-        } else {
-            (
-                self.irci_branch_with_self_conductance(self.vcx, self.vci, self.vbi)
-                    .1,
-                eval.iciei.current,
-            )
-        };
-        let shot_scale = if self.vbic_13 { self.m } else { 1.0 };
-        let substrate_noise = !self.vbic_three_terminal;
+        let (g_rci, transport_current) = (
+            self.irci_branch_with_self_conductance(self.vcx, self.vci, self.vbi)
+                .1,
+            eval.iciei.current,
+        );
         Some(VbicNoiseOperatingModel {
-            physical_constants: self
-                .vbic_13
-                .then_some(crate::constants::NoisePhysicalConstants::VBIC_1_3),
-            absolute_temperature: self.vbic_13.then(|| {
-                self.mapped_temperature(self.requested_temperature() + self.vrth)
-                    .0
-            }),
-            thermal_temperature_rise: if !self.vbic_13 && self.thermal_model_enabled() {
+            thermal_temperature_rise: if self.thermal_model_enabled() {
                 self.vrth
             } else {
                 0.0
@@ -824,69 +773,26 @@ impl Bjt {
                     "RS",
                     self.node_si,
                     self.node_substrate,
-                    if substrate_noise {
-                        eval.irs.d_external[EXT_S]
-                    } else {
-                        0.0
-                    },
+                    eval.irs.d_external[EXT_S],
                 ),
             ],
             shot: [
                 ("IC", self.node_ci, self.node_ei, transport_current),
-                (
-                    "IBE",
-                    self.node_bi,
-                    self.node_ei,
-                    shot_scale * eval.ibe.current,
-                ),
-                (
-                    "IBEX",
-                    self.node_bx,
-                    self.node_ei,
-                    shot_scale * eval.ibex.current,
-                ),
-                (
-                    "IBEP",
-                    self.node_bx,
-                    self.node_bp,
-                    shot_scale * eval.ibep.current,
-                ),
-                (
-                    "ICCP",
-                    self.node_bx,
-                    self.node_si,
-                    if substrate_noise {
-                        shot_scale * eval.iccp.current
-                    } else {
-                        0.0
-                    },
-                ),
+                ("IBE", self.node_bi, self.node_ei, eval.ibe.current),
+                ("IBEX", self.node_bx, self.node_ei, eval.ibex.current),
+                ("IBEP", self.node_bx, self.node_bp, eval.ibep.current),
+                ("ICCP", self.node_bx, self.node_si, eval.iccp.current),
             ],
-            // vbicnoise.c uses N_MINLOG; VBIC 1.3 has no current floor.
-            flicker_current_floor: if self.vbic_13 { 0.0 } else { 1e-38 },
             flicker: [
                 ("FN", self.node_bi, self.node_ei, eval.ibe.current, 1.0),
-                (
-                    "FN_BEX",
-                    self.node_bx,
-                    self.node_ei,
-                    eval.ibex.current,
-                    if self.vbic_13 { 1.0 } else { 0.0 },
-                ),
-                (
-                    "FN_BEP",
-                    self.node_bx,
-                    self.node_bp,
-                    eval.ibep.current,
-                    shot_scale,
-                ),
+                ("FN_BEP", self.node_bx, self.node_bp, eval.ibep.current, 1.0),
             ],
         })
     }
 
     #[inline]
     pub(in crate::device::semiconductor::bjt) fn has_substrate_resistance(&self) -> bool {
-        !self.vbic_three_terminal && Self::series_active(self.rs)
+        Self::series_active(self.rs)
     }
 
     /// True when the parasitic (bp) state carries its own KCL row; mirrors the
@@ -941,9 +847,7 @@ impl Bjt {
         } else {
             self.node_cx
         };
-        self.node_si = if self.vbic_three_terminal {
-            0
-        } else if self.has_substrate_resistance() {
+        self.node_si = if self.has_substrate_resistance() {
             alloc("si")
         } else {
             self.node_substrate
@@ -952,14 +856,9 @@ impl Bjt {
             if self.vbic_external_thermal_node {
                 self.node_rth
             } else {
-                // The promoted self-heating unknown is a temperature rise, so
-                // it carries the identity the VBIC 1.3 reference module gives
-                // it: `dt`, the first internal node the generated `vbic13` and
-                // `vbic13_4t` models declare. A card that reroutes to one of
-                // those keeps the same result column and the same checkpointed
-                // state, which is what lets an image written by one build
-                // resume under the other. `rth` is the thermal-resistance
-                // parameter, not the state.
+                // The promoted self-heating unknown is a temperature rise,
+                // named `dt`. `rth` is the thermal-resistance parameter, not
+                // the state.
                 alloc("dt")
             }
         } else {
@@ -1033,7 +932,7 @@ impl Bjt {
             }
             IDX_VEI if !Self::series_active(self.re) => Some(EXT_E),
             IDX_VBP if !self.vbic_solves_vbp() && !Self::series_active(self.rcx) => Some(EXT_C),
-            IDX_VSI if !self.vbic_three_terminal && !self.has_substrate_resistance() => Some(EXT_S),
+            IDX_VSI if !self.has_substrate_resistance() => Some(EXT_S),
             _ => None,
         })
     }
@@ -1145,7 +1044,7 @@ impl Bjt {
             state[IDX_VBP] = state[IDX_VCX];
         }
         if !self.has_substrate_resistance() {
-            state[IDX_VSI] = if self.vbic_three_terminal { 0.0 } else { vs };
+            state[IDX_VSI] = vs;
         }
         if !self.thermal_model_enabled() {
             state[IDX_VRTH] = 0.0;
@@ -1513,7 +1412,6 @@ impl Bjt {
                 self.legacy_dynamic_charge_branches_from(external, internal, false, transport);
             self.mna_charge_cache_valid.set(true);
             self.mna_delay_branches = [BjtCurrentBranch::default(); VBIC_DELAY_BRANCH_COUNT];
-            self.mna_delay_thermal = BjtCurrentBranch::default();
             return;
         }
         let (branches, inputs, d_itzf_d_vrth) =
@@ -1530,10 +1428,8 @@ impl Bjt {
                 ..Default::default()
             };
             self.mna_delay_branches = self.vbic_delay_static_branches(&reduction);
-            self.mna_delay_thermal = self.vbic_delay_static_thermal_branch(&reduction);
         } else {
             self.mna_delay_branches = [BjtCurrentBranch::default(); VBIC_DELAY_BRANCH_COUNT];
-            self.mna_delay_thermal = BjtCurrentBranch::default();
         }
     }
 
@@ -1956,7 +1852,7 @@ impl Bjt {
             } else {
                 bias[IDX_VEI]
             },
-            if self.has_substrate_resistance() || self.vbic_three_terminal {
+            if self.has_substrate_resistance() {
                 raw[EXT_S]
             } else {
                 bias[IDX_VSI]
@@ -2176,11 +2072,7 @@ impl Bjt {
         }
         // Delay equations are affine in the transport-current coordinates.
         // Their linear terms must not disappear into a near-zero DC balance.
-        for branch in self
-            .mna_delay_branches
-            .iter()
-            .chain([&self.mna_delay_thermal])
-        {
+        for branch in &self.mna_delay_branches {
             if !branch.is_active() {
                 continue;
             }
@@ -2438,14 +2330,6 @@ impl Bjt {
         if self.td > 0.0 {
             for branch in &self.mna_delay_branches {
                 self.stamp_vbic_residual_branch(targets, branch, &internal, &external);
-            }
-            if self.thermal_model_enabled() {
-                self.stamp_vbic_residual_branch(
-                    targets,
-                    &self.mna_delay_thermal,
-                    &internal,
-                    &external,
-                );
             }
         }
     }
@@ -2757,13 +2641,7 @@ mod tests {
 
     #[test]
     fn periodic_native_fq_matches_all_physical_mna_derivatives() {
-        for (level, irb) in [
-            (1.0, 0.0),
-            (1.0, 1e-5),
-            (4.0, 0.0),
-            (11.0, 0.0),
-            (12.0, 0.0),
-        ] {
+        for (level, irb) in [(1.0, 0.0), (1.0, 1e-5), (4.0, 0.0)] {
             for p in [1.0, -1.0] {
                 let mut params = std::collections::HashMap::from_iter(
                     [
@@ -3112,16 +2990,6 @@ mod tests {
         ] {
             params.insert(key.to_string(), value);
         }
-        if level == 11.0 {
-            params.insert("TCVEF".into(), 0.05);
-            params.insert("TCVER".into(), -0.01);
-            params.insert("AVC1".into(), 0.2);
-            params.insert("AVC2".into(), 0.3);
-            params.insert("TAVC".into(), 0.01);
-            params.insert("AVCX1".into(), 0.2);
-            params.insert("AVCX2".into(), 0.3);
-            params.insert("TAVCX".into(), 0.01);
-        }
         // Diffamp cascode: collector node 1, base node 2, emitter node 3,
         // substrate tied to the collector node like the deck instances.
         let mut bjt = Bjt::new_pnp("QT".to_string(), 1, 2, 3);
@@ -3134,200 +3002,6 @@ mod tests {
             node
         });
         bjt
-    }
-
-    #[test]
-    fn vbic_direct_correction_retains_currents_at_a_steep_thermal_cutoff() {
-        let coefficient = (Value::EPSILON - 1.0) / 20.0;
-        for level in [11.0, 12.0] {
-            for (model, p) in [
-                (Bjt::new_npn("q".into(), 1, 2, 0), 1.0),
-                (Bjt::new_pnp("q".into(), 1, 2, 0), -1.0),
-            ] {
-                let params = [
-                    ("LEVEL", level),
-                    ("VEF", 1e15),
-                    ("VER", 3.0),
-                    ("TCVEF", coefficient),
-                    ("TCVER", -0.02),
-                    ("IS", 1e-16),
-                    ("IBEI", 1e-18),
-                    ("IBCI", 1e-18),
-                    ("RCX", 1.0),
-                    ("RCI", 1.0),
-                    ("RBX", 1.0),
-                    ("RBI", 1.0),
-                    ("RE", 1.0),
-                    ("RTH", 1000.0),
-                    ("TD", 1e-9),
-                    ("GMIN", 0.0),
-                ]
-                .map(|(name, value)| (name.to_owned(), value))
-                .into_iter()
-                .collect();
-                let mut bjt = model
-                    .with_params(&params)
-                    .with_instance_params(&[("M".into(), 3.0)]);
-                bjt.set_vbic_external_thermal_node(3);
-                let mut next = 4;
-                bjt.assign_vbic_internal_nodes(|_| {
-                    let node = next;
-                    next += 1;
-                    node
-                });
-                let mut bias = vec![0.0; next - 1];
-                bias[0] = p * 0.6;
-                bias[1] = p * 0.7;
-                bias[2] = 20.0;
-                for (index, value) in [0.6, 0.5998, 0.7, 0.69999, 0.0001, 0.6, 0.0]
-                    .into_iter()
-                    .enumerate()
-                {
-                    let node = bjt.mna_internal_node(index);
-                    if node != 0 {
-                        bias[node - 1] = p * value;
-                    }
-                }
-                bias[bjt.node_xf1 - 1] = 1e-4;
-                bias[bjt.node_xf2 - 1] = 2e-4;
-                bjt.update_mna_static_probe(&bias);
-                let internal = bjt.mna_internal_state();
-                let (physical, _) = bjt.intrinsic_state_residual_jacobian(
-                    bias[0],
-                    bias[1],
-                    0.0,
-                    0.0,
-                    internal[..INTERNAL_DIM].try_into().unwrap(),
-                );
-                let mut expected = vec![0.0; bias.len()];
-                for (index, value) in physical.into_iter().enumerate() {
-                    if bjt.mna_internal_row_active(index) {
-                        expected[bjt.mna_internal_node(index) - 1] +=
-                            Bjt::vbic_residual_row_sign(index) * value;
-                    }
-                }
-                for (node, branch) in bjt
-                    .external_terminal_nodes()
-                    .into_iter()
-                    .zip(bjt.external_terminal_branches(bjt.mna_eval.as_ref().unwrap()))
-                {
-                    if node != 0 {
-                        expected[node - 1] += branch.current;
-                    }
-                }
-                for branch in bjt
-                    .mna_delay_branches
-                    .iter()
-                    .chain([&bjt.mna_delay_thermal])
-                {
-                    for (index, sign) in [(branch.pos_internal, 1.0), (branch.neg_internal, -1.0)] {
-                        if let Some(index) = index {
-                            let node = bjt.mna_internal_node(index);
-                            if node != 0 {
-                                expected[node - 1] +=
-                                    sign * Bjt::vbic_residual_row_sign(index) * branch.current;
-                            }
-                        }
-                    }
-                }
-                let mut direct = DenseStamper::new(bias.len());
-                bjt.stamp_mna_correction(&mut direct, &bias);
-                for (row, (&rhs, &physical)) in direct.b.iter().zip(&expected).enumerate() {
-                    assert!(
-                        (rhs + physical).abs() < 1e-12 * physical.abs() + 1e-15,
-                        "LEVEL={level} p={p} row={row}: {:e} != {physical:e}",
-                        -rhs
-                    );
-                }
-                let mut companion = DenseStamper::new(bias.len());
-                bjt.stamp_mna(&mut companion);
-                assert_eq!(direct.a, companion.a);
-                assert!(
-                    companion
-                        .residual(&bias)
-                        .iter()
-                        .zip(expected)
-                        .any(|(actual, expected)| (actual - expected).abs() > 1e-5)
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn vbic13_noise_uses_the_prescribed_temperature_even_with_heat_generation_off() {
-        let params = [("LEVEL", 11.0), ("RCX", 10.0), ("RTH", 100.0)]
-            .map(|(name, value)| (name.to_owned(), value))
-            .into_iter()
-            .collect();
-        let mut bjt = Bjt::new_npn("q".into(), 1, 2, 0)
-            .with_params(&params)
-            .with_instance_params(&[("SW_ET".to_string(), 0.0), ("TRISE".to_string(), 5.0)]);
-        bjt.set_vbic_external_thermal_node(3);
-        let mut next = 4;
-        bjt.assign_vbic_internal_nodes(|_| {
-            let node = next;
-            next += 1;
-            node
-        });
-        let mut v = vec![0.0; next - 1];
-        v[2] = 20.0;
-        bjt.update_mna_static_probe(&v);
-        let noise = bjt.vbic_noise_operating_model().unwrap();
-        assert_eq!(noise.absolute_temperature, Some(325.15));
-        assert!(
-            noise
-                .thermal
-                .iter()
-                .any(|(_, _, _, conductance)| *conductance > 0.0)
-        );
-    }
-
-    #[test]
-    fn three_terminal_vbic_retains_parasitic_base_transport_and_diffusion_charge() {
-        let params = std::collections::HashMap::from([
-            ("LEVEL".to_string(), 11.0),
-            ("RCI".to_string(), 0.0),
-            ("RBI".to_string(), 0.0),
-            ("RBP".to_string(), 100.0),
-            ("ISP".to_string(), 1e-15),
-            ("IKP".to_string(), 1e-4),
-            ("WSP".to_string(), 0.4),
-            ("TR".to_string(), 2e-9),
-            ("CJEP".to_string(), 0.0),
-            ("CJCP".to_string(), 1e-6),
-            ("RS".to_string(), 100.0),
-        ]);
-        let mut bjt = Bjt::new_npn("q1".to_string(), 1, 2, 0).with_params(&params);
-        let mut next = 3;
-        bjt.assign_vbic_internal_nodes(|_| {
-            let node = next;
-            next += 1;
-            node
-        });
-        let mut bias = vec![0.0; next - 1];
-        bias[bjt.node_collector - 1] = 0.1;
-        bias[bjt.node_base - 1] = 0.7;
-        // VBIC 1.3 retains these internal nodes through its resistance floor.
-        for node in [bjt.node_cx, bjt.node_ci] {
-            bias[node - 1] = 0.1;
-        }
-        for node in [bjt.node_bx, bjt.node_bi] {
-            bias[node - 1] = 0.7;
-        }
-        bias[bjt.node_bp - 1] = 0.05;
-        // Independent threeTerminal equations from Xyce vbic_1p3.va:
-        // Ifp remains in both qbp (Rbp) and TR*Ifp (Qbep) without Iccp.
-        let vt = 1.380662e-23 * 300.15 / 1.602189e-19;
-        let ifp = 1e-15 * (0.4 * (0.65_f64 / vt).exp() + 0.6 * (0.6_f64 / vt).exp() - 1.0);
-        let qbp = 0.5 * (1.0 + (1.0 + 4.0 * ifp / 1e-4).sqrt());
-        assert!(qbp > 1.05);
-        let irbp = bjt.irbp_branch(0.7, 0.7, 0.1, 0.1, 0.05, 0.0);
-        assert!((irbp.current - (-0.05 / 100.0) * qbp).abs() < 1e-15);
-        let (charges, _, _) = bjt.mna_charge_state_at_solution(&bias);
-        assert!((charges[4].charge - 2e-9 * ifp).abs() < 1e-22);
-        assert!(!charges[7].is_active());
-        assert_eq!(bjt.electrical_charge_storage_nodes()[7], None);
-        assert_eq!(bjt.node_si, 0);
     }
 
     #[test]
@@ -3361,7 +3035,7 @@ mod tests {
     /// missing Jacobian entry shows up as a first-order mismatch.
     #[test]
     fn promoted_stamp_matches_finite_difference_jacobian() {
-        for level in [4.0, 11.0] {
+        for level in [4.0] {
             assert_promoted_stamp_matches_finite_difference_jacobian(level);
         }
     }
@@ -3448,7 +3122,7 @@ mod tests {
     /// turns on exponentially.
     #[test]
     fn promoted_charge_branches_match_finite_difference() {
-        for level in [4.0, 11.0] {
+        for level in [4.0] {
             assert_promoted_charge_branches_match_finite_difference(level);
         }
     }
@@ -4142,7 +3816,7 @@ mod tests {
         let bias = promoted_bias(&tied, nodes, 0.8, 0.8, 0.0);
         tied.update(&bias);
         loads.push((tied, bias));
-        for level in [4.0, 11.0, 12.0] {
+        for level in [4.0] {
             let mut bjt = diffamp_pnp(level);
             let bias = promoted_bias(&bjt, 13, 2.0, 2.6, 3.3);
             bjt.update(&bias);
@@ -4313,14 +3987,6 @@ mod tests {
             for branch in &bjt.mna_delay_branches {
                 bjt.stamp_vbic_residual_branch(targets, branch, &internal, &external);
             }
-            if bjt.thermal_model_enabled() {
-                bjt.stamp_vbic_residual_branch(
-                    targets,
-                    &bjt.mna_delay_thermal,
-                    &internal,
-                    &external,
-                );
-            }
         }
     }
 
@@ -4418,10 +4084,9 @@ mod tests {
         tied.update(&bias);
         loads.push((tied, bias));
 
-        for level in [4.0, 11.0, 12.0] {
+        for level in [4.0] {
             let mut bjt = diffamp_pnp(level);
-            // LEVEL=11 is the three-terminal VBIC, with no substrate resistor.
-            assert!(bjt.td > 0.0 && (level == 11.0 || bjt.has_substrate_resistance()));
+            assert!(bjt.td > 0.0 && bjt.has_substrate_resistance());
             let bias = promoted_bias(&bjt, 13, 2.0, 2.6, 3.3);
             bjt.update(&bias);
             loads.push((bjt, bias));

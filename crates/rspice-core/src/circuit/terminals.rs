@@ -16,7 +16,7 @@ pub struct MosTerminalLayout {
 }
 
 /// Optional external BJT electrical terminal beyond collector/base/emitter.
-/// LEVEL=11 VBIC's optional fourth thermal pin is not a substrate terminal.
+/// A VBIC card's optional thermal pin is not a substrate terminal.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BjtTerminalLayout {
     /// Explicit electrical substrate pin in the authored flattened node list.

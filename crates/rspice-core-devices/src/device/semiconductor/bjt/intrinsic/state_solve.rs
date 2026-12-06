@@ -114,7 +114,8 @@ impl Bjt {
             || Self::series_active(self.rbp)
             || self.ibeip > 0.0
             || self.ibenp > 0.0
-            || (!self.vbic_three_terminal && (self.ibcip > 0.0 || self.ibcnp > 0.0))
+            || self.ibcip > 0.0
+            || self.ibcnp > 0.0
             || self.thermal_model_enabled()
     }
 
@@ -130,12 +131,8 @@ impl Bjt {
             external[EXT_B],
             external[EXT_E],
             external[EXT_C],
-            if self.vbic_three_terminal {
-                0.0
-            } else {
-                external[EXT_S]
-            },
-            if self.thermal_model_enabled() && !self.vbic_13 {
+            external[EXT_S],
+            if self.thermal_model_enabled() {
                 self.minimum_thermal_rise()
             } else {
                 0.0
@@ -309,7 +306,6 @@ impl Bjt {
             ibcp: self.ibcp_branch(voltages),
             iccp: self.iccp_branch(vbx, vbi, vci, vbp, vsi),
             irs: self.irs_branch(vs, vsi),
-            igcx: self.igcx_branch(vc, vcx, vbx),
         }
     }
 
@@ -351,9 +347,6 @@ impl Bjt {
         rbi_current: Option<Value>,
         transport: Option<&Cell<Option<BiasedTransport>>>,
     ) -> EvaluatedBjtState {
-        let BjtNodeVoltages {
-            vci, vbx, vbi, vei, ..
-        } = voltages;
         let evaluate_into = |model: &Bjt, transport: Option<&Cell<Option<BiasedTransport>>>| {
             let mut state =
                 model.evaluate_state_fixed_temperature_with_transport(voltages, transport);
@@ -379,8 +372,8 @@ impl Bjt {
 
         let evaluate = |model: &Bjt| evaluate_into(model, None);
         let h = self.thermal_derivative_step(vrth);
-        let plus = self.with_temperature_derivative_variant(vrth + h, vrth, evaluate);
-        let minus = self.with_temperature_derivative_variant(vrth - h, vrth, evaluate);
+        let plus = self.with_temperature_variant(vrth + h, evaluate);
+        let minus = self.with_temperature_variant(vrth - h, evaluate);
         let denom = 2.0 * h;
 
         evaluated.linearized.dic_dvrth = (plus.linearized.ic - minus.linearized.ic) / denom;
@@ -400,60 +393,6 @@ impl Bjt {
         Self::apply_thermal_derivative(&mut evaluated.ibcp, plus.ibcp, minus.ibcp, denom);
         Self::apply_thermal_derivative(&mut evaluated.iccp, plus.iccp, minus.iccp, denom);
         Self::apply_thermal_derivative(&mut evaluated.irs, plus.irs, minus.irs, denom);
-        Self::apply_thermal_derivative(&mut evaluated.igcx, plus.igcx, minus.igcx, denom);
-        if !self.vbic_13 || (self.tcvef == 0.0 && self.tcver == 0.0) {
-            return evaluated;
-        }
-        let temperature_slope = self
-            .mapped_temperature(self.requested_temperature() + vrth)
-            .1;
-        self.with_temperature_variant(vrth, |model| {
-            let p = model.polarity();
-            let vbe_eff = p * (vbi - vei);
-            let vbc_eff = p * (vbi - vci);
-            let transport = model.transport_charge_state(vbe_eff, vbc_eff);
-            let early = model.vbic_early_thermal_derivatives(
-                vbe_eff,
-                vbc_eff,
-                transport,
-                temperature_slope,
-            );
-            let d_transport = p * (early.itzf - early.itzr);
-            let avalanche = if model.vbic_13 && model.avc1 > 0.0 {
-                model
-                    .vbic13_avalanche_factor(vbc_eff, model.vjc, model.mjc, model.avc1, model.avc2)
-                    .0
-            } else {
-                0.0
-            };
-            // The kink follows Itzf, and quasi-neutral recombination q1.
-            let kink_slope = model.vbic_base_current_kink(transport, vbc_eff).3;
-            let d_ibc = -avalanche * d_transport - p * kink_slope * early.itzf;
-            let recombination_slope = model.vbic_quasi_neutral_recombination(transport.q1).1;
-            let d_ibe = if recombination_slope > 0.0 {
-                let ideal = model
-                    .vbic_diode_iv(
-                        model.ibei,
-                        vbe_eff,
-                        model.nei,
-                        model.vbic_junction_limits.ibei,
-                    )
-                    .0;
-                p * model.wbe * ideal * recombination_slope * early.q1
-            } else {
-                0.0
-            };
-            evaluated.iciei.d_internal[IDX_VRTH] += d_transport;
-            evaluated.ibc.d_internal[IDX_VRTH] += d_ibc;
-            evaluated.ibe.d_internal[IDX_VRTH] += d_ibe;
-            evaluated.linearized.dic_dvrth += d_transport - d_ibc;
-            evaluated.linearized.dib_dvrth += d_ibc + d_ibe;
-            evaluated.linearized.dqb_dvrth += early.qb;
-            if rbi_current.is_none() && Self::series_active(model.rbi) {
-                evaluated.irbi.d_internal[IDX_VRTH] +=
-                    (vbx - vbi) / model.guarded_series_resistance(model.rbi) * early.qb;
-            }
-        });
         evaluated
     }
 
@@ -524,10 +463,8 @@ impl Bjt {
         let mut anchored = self.with_temperature_variant(vrth, |model| at(model, vrth));
         if self.thermal_model_enabled() {
             let h = self.thermal_derivative_step(vrth);
-            let plus = self
-                .with_temperature_derivative_variant(vrth + h, vrth, |model| at(model, vrth + h));
-            let minus = self
-                .with_temperature_derivative_variant(vrth - h, vrth, |model| at(model, vrth - h));
+            let plus = self.with_temperature_variant(vrth + h, |model| at(model, vrth + h));
+            let minus = self.with_temperature_variant(vrth - h, |model| at(model, vrth - h));
             for ((branch, _), ((upper, _), (lower, _))) in
                 anchored.iter_mut().zip(plus.iter().zip(&minus))
             {
@@ -896,10 +833,7 @@ impl Bjt {
 
         if has_rcx {
             let row = Self::sub_branches(
-                Self::add_branches(
-                    Self::add_branches(eval.ircx, self.parasitic_base_collector_branch(&eval)),
-                    eval.igcx,
-                ),
+                Self::add_branches(eval.ircx, self.parasitic_base_collector_branch(&eval)),
                 if has_rci {
                     eval.irci
                 } else {
@@ -935,7 +869,7 @@ impl Bjt {
                     ),
                     eval.ibep,
                 ),
-                Self::add_branches(eval.iccp, eval.igcx),
+                eval.iccp,
             );
             residual[IDX_VBX] = row.current;
             jacobian[IDX_VBX] = row.d_internal;
@@ -978,7 +912,7 @@ impl Bjt {
             residual[IDX_VSI] = row.current;
             jacobian[IDX_VSI] = row.d_internal;
         } else {
-            residual[IDX_VSI] = vsi - if self.vbic_three_terminal { 0.0 } else { vs };
+            residual[IDX_VSI] = vsi - vs;
             jacobian[IDX_VSI][IDX_VSI] = 1.0;
         }
 
@@ -1052,12 +986,7 @@ impl Bjt {
             (IDX_VBI, Self::series_active(self.rbi), Some(IDX_VBX), None),
             (IDX_VEI, Self::series_active(self.re), None, Some(EXT_E)),
             (IDX_VBP, self.vbic_solves_vbp(), Some(IDX_VCX), None),
-            (
-                IDX_VSI,
-                self.has_substrate_resistance(),
-                None,
-                (!self.vbic_three_terminal).then_some(EXT_S),
-            ),
+            (IDX_VSI, self.has_substrate_resistance(), None, Some(EXT_S)),
             (IDX_VRTH, self.thermal_model_enabled(), None, None),
         ] {
             if !active {
@@ -1112,7 +1041,6 @@ impl Bjt {
                 &[
                     eval.ircx,
                     self.parasitic_base_collector_branch(eval),
-                    eval.igcx,
                     negative(if Self::series_active(self.rci) {
                         eval.irci
                     } else {
@@ -1137,7 +1065,6 @@ impl Bjt {
                     negative(eval.ibex),
                     negative(eval.ibep),
                     negative(eval.iccp),
-                    negative(eval.igcx),
                 ],
             );
         }
@@ -1357,7 +1284,7 @@ mod tests {
 
     #[test]
     fn thermal_rebalance_preserves_equilibrium_across_instance_and_rise_scales() {
-        for level in [4.0, 9.0, 11.0, 12.0] {
+        for level in [4.0, 9.0] {
             for m in [1.0, 1e-12, 1e-20, 1e-100, 1e-200] {
                 let mut bjt = Bjt::new_npn("q".into(), 1, 2, 0)
                     .with_params(
@@ -1428,7 +1355,7 @@ mod tests {
 
     #[test]
     fn private_vbic_cached_bias_preserves_instance_scaling() {
-        for level in [4.0, 9.0, 11.0, 12.0] {
+        for level in [4.0, 9.0] {
             let make = |m| {
                 let mut bjt = Bjt::new_npn("q".into(), 1, 2, 0)
                     .with_params(
@@ -1480,18 +1407,10 @@ mod tests {
 
     #[test]
     fn thermal_rebalance_step_limit_preserves_finite_range() {
-        for level in [4.0, 9.0, 11.0, 12.0] {
-            let mut bjt = Bjt::new_npn("q".into(), 1, 2, 0).with_params(
-                &[("LEVEL".into(), level), ("TMAXCLIP".into(), 100.0)]
-                    .into_iter()
-                    .collect(),
-            );
+        for level in [4.0, 9.0] {
+            let bjt = Bjt::new_npn("q".into(), 1, 2, 0)
+                .with_params(&[("LEVEL".into(), level)].into_iter().collect());
             assert_eq!(bjt.thermal_rebalance_step_limit(1e308), 5e307);
-            if bjt.vbic_13 {
-                bjt.set_temperature(1e308);
-                assert_eq!(bjt.thermal_rebalance_step_limit(1e308), 1e308);
-                assert_eq!(bjt.thermal_rebalance_step_limit(-1e308), 1e308);
-            }
         }
     }
 

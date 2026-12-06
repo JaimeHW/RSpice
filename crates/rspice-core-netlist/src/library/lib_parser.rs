@@ -2073,7 +2073,7 @@ mod tests {
             "* Library header.\n\
              \n\
              * ======\n\
-             * Generic self-heating NPN (native VBIC 1.3).\n\
+             * Generic self-heating NPN (native VBIC).\n\
              * RTH is the one parameter a thermal placement needs.\n\
              .model QTH NPN (LEVEL=4 RTH=50)\n\
              .model QPLAIN NPN (BF=100)\n",
@@ -2091,7 +2091,7 @@ mod tests {
         assert_eq!(
             description("QTH").as_deref(),
             Some(
-                "Generic self-heating NPN (native VBIC 1.3). \
+                "Generic self-heating NPN (native VBIC). \
                  RTH is the one parameter a thermal placement needs."
             )
         );

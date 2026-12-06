@@ -3,50 +3,14 @@
 use super::*;
 
 impl Bjt {
-    /// Current and its exact voltage derivative using VBIC 1.3 expLinA.
-    /// Older families keep their existing junction law.
+    /// Current and its exact voltage derivative for a VBIC junction diode.
     pub(in crate::device::semiconductor::bjt) fn vbic_diode_iv(
         &self,
         isat: Value,
         v: Value,
         n: Value,
-        limit: Value,
     ) -> (Value, Value) {
-        if !self.vbic_13 {
-            return self.diode_iv_with_is(isat, v, n);
-        }
-        if isat <= 0.0 {
-            return (0.0, 0.0);
-        }
-        let nvt = n * self.vt;
-        let (current, conductance) = Self::vbic_scaled_exp_lina(isat, v, nvt, limit);
-        if v < limit && (v / nvt).abs() < 0.5 {
-            (isat * (v / nvt).exp_m1(), conductance)
-        } else {
-            (current - isat, conductance)
-        }
-    }
-
-    pub(in crate::device::semiconductor::bjt) fn vbic_scaled_exp_lina(
-        isat: Value,
-        v: Value,
-        nvt: Value,
-        limit: Value,
-    ) -> (Value, Value) {
-        let arg = v.min(limit) / nvt;
-        // Combine the scale in log space only when exp(arg) would overflow
-        // before multiplication by a small saturation current.
-        let exponential_current = if arg > 700.0 {
-            (isat.ln() + arg).exp()
-        } else {
-            isat * arg.exp()
-        };
-        let conductance = exponential_current / nvt;
-        if v < limit {
-            (exponential_current, conductance)
-        } else {
-            (exponential_current + conductance * (v - limit), conductance)
-        }
+        self.diode_iv_with_is(isat, v, n)
     }
 
     /// Get polarity multiplier (+1 for NPN, -1 for PNP)
@@ -343,78 +307,18 @@ impl Bjt {
     }
 
     /// Normalized B-C depletion charge, intrinsic (Vbci) or parasitic (Vbep),
-    /// and its voltage derivative. VBIC 1.3 holds the capacitance constant
-    /// past the reach-through voltage VRT (vbic_1p3.va `qjrt_z`): regionally
-    /// for AJC <= 0, and through an ART-smoothed blend for AJC > 0.
+    /// and its voltage derivative.
     pub(in crate::device::semiconductor::bjt) fn vbic_bc_depletion_charge_and_derivative(
         &self,
         junction_voltage_eff: Value,
     ) -> (Value, Value) {
-        let (phi, grading, smoothing) = (self.vjc.max(1e-12), self.mjc, self.ajc);
-        let reach_through = self.vbic_13 && self.vrt > 0.0;
-        if !reach_through || (smoothing > 0.0 && self.art <= 0.0) {
-            return self.vbic_depletion_charge_and_derivative(
-                junction_voltage_eff,
-                phi,
-                grading,
-                self.fc,
-                smoothing,
-            );
-        }
-        let vrt = self.vrt;
-        let fc = self.fc.clamp(0.0, 0.999_999);
-        // Constant capacitance beyond reach-through, relative to zero bias.
-        let c_reach = (1.0 + vrt / phi).powf(-grading);
-
-        if smoothing <= 0.0 {
-            if junction_voltage_eff - phi * fc > 0.0 || junction_voltage_eff >= -vrt {
-                return self.vbic_depletion_charge_and_derivative(
-                    junction_voltage_eff,
-                    phi,
-                    grading,
-                    self.fc,
-                    smoothing,
-                );
-            }
-            let charge = Self::depletion_charge_base(phi, grading, -vrt)
-                + (junction_voltage_eff + vrt) * c_reach;
-            return (charge, c_reach);
-        }
-
-        let dv0 = -phi * fc;
-        let span = vrt - dv0;
-        let aj2 = 4.0 * smoothing * smoothing;
-        let art2 = 4.0 * self.art * self.art;
-        // vnl maps the normalized voltage onto (-1, 1): -1 past reach-through,
-        // +1 past the forward linearization point.
-        let limited = |vn: Value| {
-            let lower = ((vn - 1.0) * (vn - 1.0) + aj2).sqrt();
-            let upper = ((vn + 1.0) * (vn + 1.0) + art2).sqrt();
-            let sum = lower + upper;
-            let vnl = 2.0 * vn / sum;
-            let dvnl_dvn =
-                2.0 / sum - 2.0 * vn * ((vn - 1.0) / lower + (vn + 1.0) / upper) / (sum * sum);
-            (vnl, dvnl_dvn)
-        };
-        let (vnl0, _) = limited((vrt + dv0) / span);
-        let vl0 = 0.5 * (vnl0 * span - vrt - dv0);
-        let qlo0 = Self::depletion_charge_base(phi, grading, vl0);
-
-        let (vnl, dvnl_dvn) = limited((2.0 * junction_voltage_eff + vrt + dv0) / span);
-        let dvnl_dv = dvnl_dvn * 2.0 / span;
-        let vl = 0.5 * (vnl * span - vrt - dv0);
-        let dvl_dv = 0.5 * span * dvnl_dv;
-        let qlo = Self::depletion_charge_base(phi, grading, vl);
-        let dqlo_dvl = Self::depletion_capacitance_factor(phi, grading, vl);
-
-        let c_max = (1.0 - fc).max(1e-18).powf(-grading);
-        let select = 0.5 * (vnl + 1.0);
-        let c_blend = (1.0 - select) * c_reach + select * c_max;
-        let dc_blend_dv = (c_max - c_reach) * 0.5 * dvnl_dv;
-        let linear = junction_voltage_eff - vl + vl0;
-        let charge = linear * c_blend + qlo - qlo0;
-        let derivative = (1.0 - dvl_dv) * c_blend + linear * dc_blend_dv + dqlo_dvl * dvl_dv;
-        (charge, derivative.max(0.0))
+        self.vbic_depletion_charge_and_derivative(
+            junction_voltage_eff,
+            self.vjc.max(1e-12),
+            self.mjc,
+            self.fc,
+            self.ajc,
+        )
     }
 
     #[inline]
@@ -422,52 +326,27 @@ impl Bjt {
         resistance.is_finite() && resistance > 0.0
     }
 
-    /// The VBIC 1.3 physical floor is already applied before M scaling;
-    /// a second numerical floor here would corrupt large parallel instances.
     #[inline]
     pub(in crate::device::semiconductor::bjt) fn guarded_series_resistance(
         &self,
         resistance: Value,
     ) -> Value {
-        if self.vbic_13 {
-            resistance
-        } else {
-            resistance.max(1e-12)
-        }
+        resistance.max(1e-12)
     }
 
-    /// High-injection power and derivative with respect to its argument.
-    /// VBIC 1.3 specifies a 1e-8 floor in both qb and qbp; the derivative
-    /// of the floored contribution is zero. Retain the older model's
-    /// numerical guard without applying the 1.3 floor to that family.
+    /// High-injection power and derivative with respect to its argument,
+    /// with a numerical guard at zero.
     pub(in crate::device::semiconductor::bjt) fn vbic_high_injection_power(
         &self,
         argument: Value,
         exponent: Value,
     ) -> (Value, Value) {
-        let floor = if self.vbic_13 { 1e-8 } else { 1e-18 };
+        let floor = 1e-18;
         if argument > floor {
             let value = argument.powf(exponent);
             (value, exponent * value / argument)
         } else {
             (floor.powf(exponent), 0.0)
-        }
-    }
-
-    #[inline]
-    pub(in crate::device::semiconductor::bjt) fn vbic_general_exp(
-        &self,
-        arg: Value,
-    ) -> (Value, Value) {
-        if !self.vbic_13 {
-            return Self::limited_exp(arg);
-        }
-        let limit = self.vbic_maxexp.ln();
-        if arg < limit {
-            let value = arg.exp();
-            (value, value)
-        } else {
-            (self.vbic_maxexp * (1.0 + arg - limit), self.vbic_maxexp)
         }
     }
 
@@ -481,37 +360,5 @@ impl Bjt {
             0.0
         };
         (value, slope)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::HashMap;
-
-    #[test]
-    fn vbic13_pnjmaxi_preserves_zero_and_subnormal_saturation_currents() {
-        for isat in [0.0, 1e-40, 1e-320] {
-            let bjt = Bjt::new_npn("q".into(), 1, 2, 0).with_params(&HashMap::from([
-                ("LEVEL".into(), 11.0),
-                ("IS".into(), isat),
-                ("PNJMAXI".into(), 1e-6),
-            ]));
-            let voltage = bjt.vbic_junction_limits.ifi + bjt.vt;
-            let state = bjt.vbic_transport_charge_state(voltage, 0.0);
-            if isat == 0.0 {
-                assert_eq!((state.ifi, state.gfi), (0.0, 0.0));
-                continue;
-            }
-            // One thermal voltage past the 1uA transition, the continued
-            // current is 2uA, even when exp(V/VT) alone would overflow.
-            assert!((state.ifi - 2e-6).abs() < 1e-17, "IS={isat}: {}", state.ifi);
-            assert!((state.gfi * bjt.vt - 1e-6).abs() < 1e-17);
-            let h = 1e-6;
-            let fd = (bjt.vbic_transport_charge_state(voltage + h, 0.0).ifi
-                - bjt.vbic_transport_charge_state(voltage - h, 0.0).ifi)
-                / (2.0 * h);
-            assert!((fd - state.gfi).abs() < 1e-8 * state.gfi);
-        }
     }
 }

@@ -18,24 +18,6 @@ mod params;
 pub(super) mod rollback;
 mod solve;
 
-/// VBIC 1.3 exponential transition voltages, fixed at instance initialization.
-/// Local self-heating changes the junction slopes, not these limits.
-#[derive(Debug, Clone, Copy, Default)]
-struct VbicJunctionLimits {
-    ifi: Value,
-    iri: Value,
-    ip: Value,
-    ibei: Value,
-    iben: Value,
-    ibci: Value,
-    ibcn: Value,
-    ibeip: Value,
-    ibenp: Value,
-    ibcip: Value,
-    ibcnp: Value,
-    ibbe: Value,
-}
-
 /// BJT transistor type
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BjtType {
@@ -185,22 +167,9 @@ impl std::fmt::Debug for MnaTerminalRows {
     }
 }
 
-/// Early-voltage contribution to thermal-state derivatives. The forward
-/// charge entry differentiates If*(1+QTF*q1)/qb before transit-time modulation.
-#[derive(Debug, Clone, Copy, Default)]
-struct VbicEarlyThermalDerivatives {
-    q1: Value,
-    qb: Value,
-    itzf: Value,
-    itzr: Value,
-    forward_charge: Value,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct BjtThermalVariantKey {
     rise_bits: u64,
-    early_anchor_bits: Option<u64>,
-    resistance_branches: u16,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -572,7 +541,7 @@ pub struct BjtExternalBcCharge {
 pub const BJT_ACCEPTED_NONLINEAR_RUNTIME_TAG: &str = "legacy-gummel-poon-v2";
 const GP_MNA_ACCEPTED_NONLINEAR_RUNTIME_TAG: &str = "promoted-gummel-poon-v1";
 const VBIC_ACCEPTED_NONLINEAR_RUNTIME_TAG: &str = "promoted-vbic-v4";
-const VBIC_DELAY_BRANCH_COUNT: usize = 4;
+const VBIC_DELAY_BRANCH_COUNT: usize = 3;
 
 const BJT_ACCEPTED_SCALAR_VALUE_COUNT: usize = 62;
 const BJT_REDUCED_CHECKPOINT_VALUE_COUNT: usize = INTERNAL_DIM
@@ -610,8 +579,8 @@ pub const VBIC_ACCEPTED_NONLINEAR_STATE_VALUE_COUNT: usize = BJT_ACCEPTED_SCALAR
     + EXTERNAL_DIM
     + BJT_INTERNAL_STATE_DIM
     + 12
-    + 15 * (1 + INTERNAL_DIM + EXTERNAL_DIM)
-    + (VBIC_DELAY_BRANCH_COUNT + 1 + BJT_DYNAMIC_CHARGE_COUNT)
+    + 14 * (1 + INTERNAL_DIM + EXTERNAL_DIM)
+    + (VBIC_DELAY_BRANCH_COUNT + BJT_DYNAMIC_CHARGE_COUNT)
         * BJT_CHARGE_BRANCH_CHECKPOINT_VALUE_COUNT;
 
 /// Fixed-shape wire image of one accepted legacy-GP transient charge snapshot.
@@ -677,7 +646,6 @@ struct EvaluatedBjtState {
     ibcp: BranchLinearization,
     iccp: BranchLinearization,
     irs: BranchLinearization,
-    igcx: BranchLinearization,
 }
 
 type BjtRowCoefficients = [Value; EXTERNAL_DIM];
@@ -848,12 +816,6 @@ pub struct Bjt {
     pub bjt_type: BjtType,
     pub substrate_topology: BjtSubstrateTopology,
     charge_model: BjtChargeModel,
-    /// Xyce LEVEL=11 omits the electrical substrate network; its optional
-    /// fourth terminal is thermal. Other native VBIC levels retain four terminals.
-    vbic_three_terminal: bool,
-    /// Native Xyce VBIC 1.3 variants (LEVEL=11/12) keep a thermal equation
-    /// even with RTH=0 or SW_ET=0; SW_ET controls only generated heat.
-    vbic_13: bool,
     vbic_heat_generation: bool,
     vbic_noise_enabled: bool,
 
@@ -949,9 +911,6 @@ pub struct Bjt {
     pub vaf: Value,
     /// Nominal reverse Early voltage (VAR)
     pub var: Value,
-    /// VBIC 1.3 temperature coefficients of the forward/reverse Early voltages.
-    tcvef: Value,
-    tcver: Value,
     /// Legacy aggregate base resistance
     pub rb: Value,
     /// Legacy aggregate collector resistance
@@ -1085,8 +1044,8 @@ pub struct Bjt {
     pub junction_gmin: Value,
     /// Explicit Xyce VBIC model-card GMIN override.
     ///
-    /// Xyce's generated VBIC 1.3 model uses the device-option GMIN only when
-    /// the model card omits `GMIN`; an authored value (including zero) owns
+    /// Xyce's VBIC uses the device-option GMIN only when the model card omits
+    /// `GMIN`; an authored value (including zero) owns
     /// the six nonlinear shunt branches instead.  Keep the override distinct
     /// from `junction_gmin`, which is updated by the engine's continuation
     /// machinery and remains the ngspice/legacy-BJT contract.
@@ -1278,44 +1237,8 @@ pub struct Bjt {
     rbp_nominal: Value,
     /// Nominal weak avalanche parameter 2 before temperature scaling.
     avc2_nominal: Value,
-    /// VBIC 1.3 extrinsic base-collector avalanche parameters.
-    avcx1: Value,
-    avcx2_nominal: Value,
-    avcx2: Value,
-    tavcx: Value,
-    mcx: Value,
-    /// VBIC 1.3 reach-through voltage, beyond which the intrinsic and
-    /// parasitic B-C depletion capacitances stay constant (0 = off).
-    vrt: Value,
-    /// VBIC 1.3 smoothing of the reach-through transition (AJC > 0 only).
-    art: Value,
-    /// VBIC 1.3 quasi-neutral base recombination share of IBEI.
-    qnibeir: Value,
-    /// VBIC 1.3 SiGe base current kink: Vbci reference voltage (0 = off),
-    /// reference current, exponent and current factor. The two currents
-    /// carry the instance scale once temperature-mapped.
-    vpte: Value,
-    ibk0_nominal: Value,
-    ibk0: Value,
-    abk: Value,
-    bbk_nominal: Value,
-    bbk: Value,
-    /// General exponential transition value for VBIC 1.3.
-    vbic_maxexp: Value,
-    vbic_model_pnjmaxi: Option<Value>,
-    vbic_global_pnjmaxi: Value,
-    vbic_junction_limits: VbicJunctionLimits,
     /// Nominal thermal resistance before multiplicity scaling.
     rth_nominal: Value,
-    /// VBIC 1.3 thermal-resistance temperature coefficient (1/K).
-    tcrth: Value,
-    /// VBIC 1.3 exponential temperature-limit parameters (Celsius).
-    tminclip: Value,
-    tmaxclip: Value,
-    /// VBIC 1.3 ambient-temperature range (Celsius), outside which the
-    /// model warns without changing its result.
-    tmin: Value,
-    tmax: Value,
     /// Nominal thermal capacitance before multiplicity scaling.
     cth_nominal: Value,
     /// Optional per-instance absolute temperature override (K)
@@ -1424,9 +1347,6 @@ pub struct Bjt {
     /// Excess-phase algebraic rows (delta-iciei, ixf1, ixf2) at the limited
     /// MNA bias (TD > 0 only).
     mna_delay_branches: [BjtCurrentBranch; VBIC_DELAY_BRANCH_COUNT],
-    /// Excess-phase correction to the thermal power row (TD > 0 with
-    /// self-heating only).
-    mna_delay_thermal: BjtCurrentBranch,
     /// Dynamic charge branches at the limited MNA bias, computed on demand
     /// for the transient companion and AC passes.
     mna_charge_cache: [BjtChargeBranch; BJT_DYNAMIC_CHARGE_COUNT],
@@ -1435,7 +1355,7 @@ pub struct Bjt {
 }
 
 impl Bjt {
-    const VBIC_CONVERGENCE_BRANCH_COUNT: usize = 11;
+    const VBIC_CONVERGENCE_BRANCH_COUNT: usize = 10;
     const THERMAL_VARIANT_CACHE_CAPACITY: usize = 4;
 
     #[inline]
@@ -2073,8 +1993,6 @@ impl Bjt {
             bjt_type,
             substrate_topology: BjtSubstrateTopology::default_for_type(bjt_type),
             charge_model: BjtChargeModel::LegacyGummelPoon,
-            vbic_three_terminal: false,
-            vbic_13: false,
             vbic_heat_generation: true,
             vbic_noise_enabled: true,
             node_collector: collector,
@@ -2122,12 +2040,10 @@ impl Bjt {
             fc: 0.9,
             vaf: 100.0,         // Forward Early voltage
             var: f64::INFINITY, // Reverse Early voltage
-            tcvef: 0.0,
-            tcver: 0.0,
-            rb: 10.0,  // Base resistance
-            rc: 1.0,   // Collector resistance
-            re: 0.1,   // Emitter resistance
-            rbx: 10.0, // Preserve legacy constant RB via RBX
+            rb: 10.0,           // Base resistance
+            rc: 1.0,            // Collector resistance
+            re: 0.1,            // Emitter resistance
+            rbx: 10.0,          // Preserve legacy constant RB via RBX
             rbi: 0.0,
             irb: 0.0,
             rcx: 1.0, // Preserve legacy constant RC via RCX
@@ -2279,30 +2195,7 @@ impl Bjt {
             rs_nominal: 0.0,
             rbp_nominal: 0.1,
             avc2_nominal: 0.0,
-            avcx1: 0.0,
-            avcx2_nominal: 0.0,
-            avcx2: 0.0,
-            tavcx: 0.0,
-            mcx: 0.33,
-            vrt: 0.0,
-            art: 0.1,
-            qnibeir: 0.0,
-            vpte: 0.0,
-            ibk0_nominal: 0.0,
-            ibk0: 0.0,
-            abk: 1.0,
-            bbk_nominal: 0.0,
-            bbk: 0.0,
-            vbic_maxexp: 1e22,
-            vbic_model_pnjmaxi: None,
-            vbic_global_pnjmaxi: 1.0,
-            vbic_junction_limits: VbicJunctionLimits::default(),
             rth_nominal: 0.0,
-            tcrth: 0.0,
-            tminclip: -100.0,
-            tmaxclip: 500.0,
-            tmin: -100.0,
-            tmax: 500.0,
             cth_nominal: 0.0,
             instance_temp: None,
             instance_dtemp: 0.0,
@@ -2362,7 +2255,6 @@ impl Bjt {
             vbic_startup_load_pending: true,
             mna_dissipation_drops: None,
             mna_delay_branches: [BjtCurrentBranch::default(); VBIC_DELAY_BRANCH_COUNT],
-            mna_delay_thermal: BjtCurrentBranch::default(),
             mna_charge_cache: [BjtChargeBranch::default(); BJT_DYNAMIC_CHARGE_COUNT],
             mna_charge_cache_valid: Cell::new(false),
             thermal_variant_cache: RefCell::new(Vec::new()),
@@ -2450,15 +2342,15 @@ impl Bjt {
 
     /// Conductance carried by each intrinsic nonlinear junction branch.
     ///
-    /// Xyce's VBIC 1.3 model chooses an explicitly given model `GMIN` ahead
-    /// of the device-option value and multiplies the completed branch current
-    /// by instance `M`. Legacy GP multiplies circuit GMIN by M only:
+    /// Xyce's VBIC chooses an explicitly given model `GMIN` ahead of the
+    /// device-option value and multiplies the completed branch current by
+    /// instance `M`. Legacy GP multiplies circuit GMIN by M only:
     /// it is a numerical junction parallel, independent of device AREA.
     #[inline]
     fn nonlinear_branch_gmin(&self) -> Value {
         if self.charge_model == BjtChargeModel::LegacyGummelPoon {
             self.junction_gmin * self.m
-        } else if self.vbic_13 || self.xyce_compatibility {
+        } else if self.xyce_compatibility {
             self.vbic_model_gmin.unwrap_or(self.junction_gmin) * self.instance_scale()
         } else {
             self.junction_gmin
@@ -2506,9 +2398,7 @@ impl Bjt {
         let raw = self
             .instance_temp
             .unwrap_or(self.ambient_temperature + self.instance_dtemp);
-        // VBIC 1.3 clips only after adding the thermal-node rise. Clipping
-        // ambient first changes the model when an external node offsets it.
-        if self.vbic_13 { raw } else { raw.max(1.0) }
+        raw.max(1.0)
     }
 
     /// Effective model temperature and derivative with respect to the raw
@@ -2516,23 +2406,10 @@ impl Bjt {
     /// unit slope and the tails approach the authored limits exponentially.
     #[inline]
     fn mapped_temperature(&self, raw_kelvin: Value) -> (Value, Value) {
-        if !self.vbic_13 {
-            return (
-                raw_kelvin.max(1.0),
-                if raw_kelvin > 1.0 { 1.0 } else { 0.0 },
-            );
-        }
-        let celsius = raw_kelvin - 273.15;
-        if celsius < self.tminclip + 1.0 {
-            let tail = (celsius - self.tminclip - 1.0).exp();
-            (self.tminclip + tail + 273.15, tail)
-        } else if celsius > self.tmaxclip - 1.0 {
-            let tail = (self.tmaxclip - celsius - 1.0).exp();
-            (self.tmaxclip - tail + 273.15, tail)
-        } else {
-            // Preserve the incoming value in the identity region.
-            (raw_kelvin, 1.0)
-        }
+        (
+            raw_kelvin.max(1.0),
+            if raw_kelvin > 1.0 { 1.0 } else { 0.0 },
+        )
     }
 
     #[inline]
@@ -2540,35 +2417,16 @@ impl Bjt {
         // This is structural thermal participation, including an externally
         // prescribed temperature. SW_ET must not remove the thermal F/Q rows.
         self.charge_model == BjtChargeModel::Vbic
-            && (self.vbic_13
-                || (self.rth_nominal > 0.0
-                    && (self.vbic_external_thermal_node
-                        || (self.selft_given && self.selft >= 0.5))))
+            && self.rth_nominal > 0.0
+            && (self.vbic_external_thermal_node || (self.selft_given && self.selft >= 0.5))
     }
 
     #[inline]
-    fn thermal_conductance_at(&self, rise: Value) -> (Value, Value) {
+    fn thermal_conductance(&self) -> Value {
         if !self.thermal_model_enabled() {
-            return (0.0, 0.0);
+            return 0.0;
         }
-        if !self.vbic_13 {
-            return (self.instance_scale() / self.rth_nominal.max(1e-18), 0.0);
-        }
-        let (temperature, slope) = self.mapped_temperature(self.requested_temperature() + rise);
-        let factor = 1.0 + (temperature - self.tnom) * self.tcrth;
-        let resistance = self.rth_nominal * factor;
-        // The reference gives a constant 1 mK/W branch on this side of the
-        // floor; differentiating the unclamped resistance there is incorrect.
-        if resistance <= 1e-3 {
-            return (self.instance_scale() * 1e3, 0.0);
-        }
-        let conductance = self.instance_scale() / resistance;
-        let derivative = if slope == 0.0 {
-            0.0
-        } else {
-            -conductance * (self.tcrth / factor) * slope
-        };
-        (conductance, derivative)
+        self.instance_scale() / self.rth_nominal.max(1e-18)
     }
 
     #[inline]
@@ -2720,7 +2578,7 @@ impl Bjt {
             .copied()
             .filter(|level| level.is_finite())
         {
-            return [4.0, 9.0, 11.0, 12.0, 13.0]
+            return [4.0, 9.0, 13.0]
                 .iter()
                 .any(|expected| (level - expected).abs() <= 1e-9);
         }
@@ -3275,7 +3133,7 @@ mod checkpoint_tests {
             let before = restored.accepted_nonlinear_checkpoint().unwrap();
             let branch_start = VBIC_ACCEPTED_NONLINEAR_STATE_VALUE_COUNT
                 - 1
-                - (4 + BJT_DYNAMIC_CHARGE_COUNT) * BJT_CHARGE_BRANCH_CHECKPOINT_VALUE_COUNT;
+                - (2 + BJT_DYNAMIC_CHARGE_COUNT) * BJT_CHARGE_BRANCH_CHECKPOINT_VALUE_COUNT;
             let endpoint_start = 1 + BJT_INTERNAL_STATE_DIM + EXTERNAL_DIM;
             for (lane, value) in [
                 (BJT_ACCEPTED_SCALAR_VALUE_COUNT + 1, 0.5),
@@ -3291,7 +3149,7 @@ mod checkpoint_tests {
                 ),
                 (branch_start + endpoint_start, IDX_VBI as Value),
                 (
-                    branch_start + 4 * BJT_CHARGE_BRANCH_CHECKPOINT_VALUE_COUNT + endpoint_start,
+                    branch_start + 3 * BJT_CHARGE_BRANCH_CHECKPOINT_VALUE_COUNT + endpoint_start,
                     IDX_VCX as Value,
                 ),
             ] {

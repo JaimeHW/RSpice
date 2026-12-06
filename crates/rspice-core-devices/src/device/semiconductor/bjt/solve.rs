@@ -26,7 +26,7 @@ impl Bjt {
                 vbi: vb,
                 vei: ve,
                 vbp: vc,
-                vsi: if self.vbic_three_terminal { 0.0 } else { vs },
+                vsi: vs,
                 vrth: 0.0,
             };
         }
@@ -73,9 +73,7 @@ impl Bjt {
         } else {
             ve
         };
-        let vsi = if self.vbic_three_terminal {
-            0.0
-        } else if reuse_previous_state {
+        let vsi = if reuse_previous_state {
             self.vsi
         } else if has_rs {
             vs - self.isub * self.rs.max(0.0)
@@ -104,7 +102,7 @@ impl Bjt {
                 first_guess
             } else {
                 (vc * self.ic + vb * self.ib + ve * self.ie + vs * self.isub)
-                    / self.thermal_conductance_at(0.0).0.max(1e-18)
+                    / self.thermal_conductance().max(1e-18)
             }
         } else {
             0.0
@@ -283,10 +281,7 @@ impl Bjt {
 
         if has_rcx {
             let row = Self::sub_branches(
-                Self::add_branches(
-                    Self::add_branches(eval.ircx, self.parasitic_base_collector_branch(&eval)),
-                    eval.igcx,
-                ),
+                Self::add_branches(eval.ircx, self.parasitic_base_collector_branch(&eval)),
                 if has_rci {
                     eval.irci
                 } else {
@@ -320,7 +315,7 @@ impl Bjt {
                     ),
                     eval.ibep,
                 ),
-                Self::add_branches(eval.iccp, eval.igcx),
+                eval.iccp,
             );
             jacobian[IDX_VBX][..INTERNAL_DIM].copy_from_slice(&row.d_internal[..INTERNAL_DIM]);
             external_partials[IDX_VBX] = row.d_external;
@@ -360,9 +355,7 @@ impl Bjt {
             external_partials[IDX_VSI] = row.d_external;
         } else {
             jacobian[IDX_VSI][IDX_VSI] = 1.0;
-            if !self.vbic_three_terminal {
-                external_partials[IDX_VSI][EXT_S] = -1.0;
-            }
+            external_partials[IDX_VSI][EXT_S] = -1.0;
         }
 
         if has_self_heat {
@@ -478,7 +471,6 @@ impl Bjt {
                         collector
                     },
                     negative(self.parasitic_base_collector_branch(eval)),
-                    negative(eval.igcx),
                 ],
             );
         }
@@ -496,7 +488,6 @@ impl Bjt {
                     eval.ibex,
                     eval.ibep,
                     eval.iccp,
-                    eval.igcx,
                 ],
             );
         }
@@ -514,12 +505,12 @@ impl Bjt {
 
     pub(super) fn thermal_sink_branch(&self, vrth: Value) -> BranchLinearization {
         let mut branch = BranchLinearization::default();
-        let (gth, d_gth) = self.thermal_conductance_at(vrth);
+        let gth = self.thermal_conductance();
         if gth <= 0.0 {
             return branch;
         }
         branch.current = gth * vrth;
-        branch.d_internal[IDX_VRTH] = gth + vrth * d_gth;
+        branch.d_internal[IDX_VRTH] = gth;
         branch
     }
 
@@ -569,7 +560,7 @@ impl Bjt {
     /// expansion is restated at `internal` to share the other rows' anchor.
     pub(super) fn thermal_power_branch_about(
         &self,
-        mut eval: EvaluatedBjtState,
+        eval: EvaluatedBjtState,
         external: [Value; EXTERNAL_DIM],
         internal: [Value; INTERNAL_DIM],
         drops: Option<[Value; VBIC_PARASITIC_DROP_DIM]>,
@@ -581,23 +572,6 @@ impl Bjt {
         let [vcx, vci, vbx, vbi, vei, vbp, vsi, vrth] = internal;
         let own_drops = Self::vbic_parasitic_drops(external, internal);
         let anchors = drops.unwrap_or(own_drops);
-        if self.vbic_13 {
-            // Xyce computes power before adding its numerical GMIN parallels.
-            // Igcx is likewise absent from the model's defined power sum.
-            let gmin = self.nonlinear_branch_gmin();
-            let remove = |branch: &mut BranchLinearization, pos: usize, neg: usize| {
-                branch.current -= gmin * (internal[pos] - internal[neg]);
-                branch.d_internal[pos] -= gmin;
-                branch.d_internal[neg] += gmin;
-            };
-            remove(&mut eval.ibe, IDX_VBI, IDX_VEI);
-            remove(&mut eval.ibex, IDX_VBX, IDX_VEI);
-            remove(&mut eval.ibc, IDX_VBI, IDX_VCI);
-            remove(&mut eval.ibep, IDX_VBX, IDX_VBP);
-            if !self.vbic_three_terminal {
-                remove(&mut eval.ibcp, IDX_VSI, IDX_VBP);
-            }
-        }
         let zero_external = [0.0; EXTERNAL_DIM];
         let mut power = BranchLinearization::default();
 
@@ -771,7 +745,7 @@ impl Bjt {
         vs: Value,
         internal: [Value; INTERNAL_DIM],
     ) -> Value {
-        let gth = self.thermal_conductance_at(internal[IDX_VRTH]).0;
+        let gth = self.thermal_conductance();
         if gth <= 0.0 {
             return 0.0;
         }
@@ -798,24 +772,15 @@ impl Bjt {
             / gth
     }
 
-    /// Lower bound on the raw thermal node. VBIC 1.3 limits the mapped
-    /// temperature instead, so its raw node has no lower bound.
+    /// Lower bound on the raw thermal node.
     #[inline]
     pub(crate) fn minimum_thermal_rise(&self) -> Value {
-        if self.vbic_13 {
-            Value::NEG_INFINITY
-        } else {
-            1.0 - self.requested_temperature()
-        }
+        1.0 - self.requested_temperature()
     }
 
     pub(super) fn thermal_rebalance_step_limit(&self, rise: Value) -> Value {
         let minimum = self.minimum_thermal_rise();
-        let half_distance = if minimum.is_finite() {
-            0.5 * rise - 0.5 * minimum
-        } else {
-            0.5 * rise.abs() + 0.5 * self.requested_temperature().abs()
-        };
+        let half_distance = 0.5 * rise - 0.5 * minimum;
         (half_distance + 5.0).max(0.5)
     }
 
@@ -856,11 +821,7 @@ impl Bjt {
             p * (vcx - vci),
             p * (vbx - vbi),
             p * (vbp - vcx),
-            if self.vbic_three_terminal {
-                0.0
-            } else {
-                p * (vsi - vbp)
-            },
+            p * (vsi - vbp),
             p * (vbx - vcx),
         ]
     }
@@ -888,7 +849,7 @@ impl Bjt {
         );
         [
             eval.ibe, eval.ibep, eval.iciei, eval.ibc, eval.irci, eval.irbi, eval.irbp, eval.ibcp,
-            eval.iccp, eval.ibex, eval.igcx,
+            eval.iccp, eval.ibex,
         ]
     }
 

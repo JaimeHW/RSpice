@@ -110,14 +110,12 @@ impl CircuitData {
             ] {
                 visit(&dev.name, label, positive, negative);
             }
-            if !dev.uses_three_terminal_vbic() {
-                for (label, positive) in [
-                    (OpLabel::INTRINSIC_VCSUB, c),
-                    (OpLabel::INTRINSIC_VBSUB, b),
-                    (OpLabel::INTRINSIC_VESUB, e),
-                ] {
-                    visit(&dev.name, label, positive, s);
-                }
+            for (label, positive) in [
+                (OpLabel::INTRINSIC_VCSUB, c),
+                (OpLabel::INTRINSIC_VBSUB, b),
+                (OpLabel::INTRINSIC_VESUB, e),
+            ] {
+                visit(&dev.name, label, positive, s);
             }
         }
         // A split RSW sidewall reports its junction voltage as its owner's

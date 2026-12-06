@@ -581,9 +581,8 @@ fn generated_diode_target(
 /// gives these two levels a model of its own (LTspice refuses them; QSPICE
 /// runs every level it does not know as Gummel-Poon), and ngspice's VBIC is
 /// LEVEL=4/9, so they mean Xyce's VBIC 1.3 in every dialect. A build with the
-/// generated module runs the card on it; a build without it runs the card on
-/// RSpice's native VBIC, which reads every `vbic_1p3.va` parameter at those
-/// two levels (its LEVEL=11 optional fourth terminal is thermal, as Xyce's).
+/// generated module runs the card on it; a build without it refuses the
+/// card, because RSpice has no other VBIC 1.3.
 /// Mextram's LEVEL=504/505 are Xyce's registrations alone. Explicit module
 /// types route to their module in every dialect.
 fn generated_bjt_target(
@@ -2787,8 +2786,8 @@ mod tests {
     ];
 
     /// Xyce's VBIC levels select their exact generated variant in every
-    /// dialect when the build has it, and the native VBIC 1.3 otherwise,
-    /// whatever else is built.
+    /// dialect when the build has it, and a build without it refuses the
+    /// card, whatever else is built.
     #[test]
     fn vbic_q_levels_select_the_exact_registered_variant_in_every_dialect() {
         for dialect in EVERY_DIALECT {

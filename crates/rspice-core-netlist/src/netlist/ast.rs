@@ -5993,7 +5993,6 @@ pub struct SimulationOptions {
     /// The value applies only when the model card omits that parameter.
     pub device_min_capacitance: Option<Value>,
     /// Positive PN-junction exponential continuation current (A).
-    /// Native VBIC 1.3 model PNJMAXI overrides this device option.
     pub device_pnjmaxi: Option<Value>,
     /// Xyce `.options device b3soigminscaling=...`: when enabled, BSIMSOI3
     /// receives `GMIN * 1e-6` in its terminal GMIN branches. Xyce enables this

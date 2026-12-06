@@ -278,23 +278,17 @@ impl Bjt {
         vbe_eff: Value,
         vbc_eff: Value,
     ) -> TransportChargeState {
-        let (ifi, gfi) =
-            self.vbic_diode_iv(self.is, vbe_eff, self.nf, self.vbic_junction_limits.ifi);
-        let (iri, gri) = self.vbic_diode_iv(
-            self.is * self.isrr.max(0.0),
-            vbc_eff,
-            self.nr,
-            self.vbic_junction_limits.iri,
-        );
+        let (ifi, gfi) = self.vbic_diode_iv(self.is, vbe_eff, self.nf);
+        let (iri, gri) = self.vbic_diode_iv(self.is * self.isrr.max(0.0), vbc_eff, self.nr);
 
-        let (q1, dq1_dvbe_eff, dq1_dvbc_eff, _) = self.vbic_low_injection_charge(vbe_eff, vbc_eff);
+        let (q1, dq1_dvbe_eff, dq1_dvbc_eff) = self.vbic_low_injection_charge(vbe_eff, vbc_eff);
         // Divide the already-scaled current by its scaled knee. Forming
         // 1/IKF first overflows for small, valid parallel instances.
         let normalized = |current: Value, knee: Value| {
             if knee > 0.0 { current / knee } else { 0.0 }
         };
         let q2 = normalized(ifi, self.ikf) + normalized(iri, self.ikr);
-        let (qb, dqb_dq1, dqb_dq2, _) = self.vbic_base_charge(q1, q2);
+        let (qb, dqb_dq1, dqb_dq2) = self.vbic_base_charge(q1, q2);
         let dqb_dvbe_eff = dqb_dq1 * dq1_dvbe_eff + dqb_dq2 * normalized(gfi, self.ikf);
         let dqb_dvbc_eff = dqb_dq1 * dq1_dvbc_eff + dqb_dq2 * normalized(gri, self.ikr);
 
@@ -325,13 +319,8 @@ impl Bjt {
         }
     }
 
-    /// Low-injection charge and its voltage partials, plus the local-temperature
-    /// partial due only to the Early voltages (all other mappings held fixed).
-    fn vbic_low_injection_charge(
-        &self,
-        vbe_eff: Value,
-        vbc_eff: Value,
-    ) -> (Value, Value, Value, Value) {
+    /// Low-injection charge and its voltage partials.
+    fn vbic_low_injection_charge(&self, vbe_eff: Value, vbc_eff: Value) -> (Value, Value, Value) {
         let (qdbe, dqdbe_dvbe_eff) = self
             .vbic_depletion_charge_and_derivative(vbe_eff, self.vje, self.mje, self.fc, self.aje);
         let (qdbc, dqdbc_dvbc_eff) = self.vbic_bc_depletion_charge_and_derivative(vbc_eff);
@@ -364,22 +353,11 @@ impl Bjt {
                 0.0
             };
 
-        let early_slope = |charge: Value, mapped: Value, nominal: Value, tc: Value| {
-            if self.vbic_13 && tc != 0.0 && mapped.is_finite() && mapped > 0.0 {
-                -(charge / mapped) * (nominal * tc / mapped)
-            } else {
-                0.0
-            }
-        };
-        let dq1_dt = dq1_dq1z
-            * (early_slope(qdbe, var, self.var, self.tcver)
-                + early_slope(qdbc, vaf, self.vaf, self.tcvef));
-        (q1, dq1_dvbe_eff, dq1_dvbc_eff, dq1_dt)
+        (q1, dq1_dvbe_eff, dq1_dvbc_eff)
     }
 
-    /// Returns qb, its q1/q2 partials, and qb - q1*dqb/dq1. The final
-    /// expression is evaluated without cancellation for transit-time charge.
-    fn vbic_base_charge(&self, q1: Value, q2: Value) -> (Value, Value, Value, Value) {
+    /// Returns qb and its q1/q2 partials.
+    fn vbic_base_charge(&self, q1: Value, q2: Value) -> (Value, Value, Value) {
         let nkf = self.nkf.max(1e-12);
         if self.qbm < 0.5 {
             let inv_nkf = 1.0 / nkf;
@@ -391,11 +369,6 @@ impl Bjt {
                 0.5 * (q1 + xvar4),
                 0.5 * (1.0 + dxvar4 * inv_nkf * xvar3 / q1),
                 2.0 * dxvar4,
-                if dxvar4 == 0.0 {
-                    0.5 * xvar4
-                } else {
-                    2.0 * q2 * (xvar4 / xvar1)
-                },
             )
         } else {
             let xvar1 = 1.0 + 4.0 * q2;
@@ -404,41 +377,7 @@ impl Bjt {
                 0.5 * q1 * (1.0 + xvar2),
                 0.5 * (1.0 + xvar2),
                 2.0 * q1 * dxvar2,
-                0.0,
             )
-        }
-    }
-
-    pub(in crate::device::semiconductor::bjt) fn vbic_early_thermal_derivatives(
-        &self,
-        vbe_eff: Value,
-        vbc_eff: Value,
-        transport: TransportChargeState,
-        temperature_slope: Value,
-    ) -> VbicEarlyThermalDerivatives {
-        if !self.vbic_13 || (self.tcvef == 0.0 && self.tcver == 0.0) || temperature_slope == 0.0 {
-            return VbicEarlyThermalDerivatives::default();
-        }
-        let dq1_dt = self.vbic_low_injection_charge(vbe_eff, vbc_eff).3 * temperature_slope;
-        let q2 = if self.ikf > 0.0 {
-            (1.0 / self.ikf) * transport.ifi
-        } else {
-            0.0
-        } + if self.ikr > 0.0 {
-            (1.0 / self.ikr) * transport.iri
-        } else {
-            0.0
-        };
-        let (_, dqb_dq1, _, tail) = self.vbic_base_charge(transport.q1, q2);
-        let dqb_dt = dqb_dq1 * dq1_dt;
-        VbicEarlyThermalDerivatives {
-            q1: dq1_dt,
-            qb: dqb_dt,
-            itzf: -transport.itzf * (dqb_dt / transport.qb),
-            itzr: -transport.itzr * (dqb_dt / transport.qb),
-            forward_charge: transport.ifi
-                * ((self.qtf * tail - dqb_dq1) / transport.qb)
-                * (dq1_dt / transport.qb),
         }
     }
 
@@ -478,26 +417,21 @@ impl Bjt {
             )
         } else {
             (
-                self.vbic_diode_iv(self.ibci, vbc_eff, self.nci, self.vbic_junction_limits.ibci),
-                self.vbic_diode_iv(self.ibcn, vbc_eff, self.ncn, self.vbic_junction_limits.ibcn),
+                self.vbic_diode_iv(self.ibci, vbc_eff, self.nci),
+                self.vbic_diode_iv(self.ibcn, vbc_eff, self.ncn),
             )
         };
         let ibcj = ibci + ibcn;
         let dibcj_dvbc_eff = gbci + gbcn;
-        let (ibk, dibk_dvbe_eff, dibk_dvbc_eff, _) =
-            self.vbic_base_current_kink(transport, vbc_eff);
-
         if self.avc1 <= 0.0 {
             return BaseCollectorCurrentState {
-                ibc: ibcj - ibk,
-                dibc_dvbe_eff: -dibk_dvbe_eff,
-                dibc_dvbc_eff: dibcj_dvbc_eff - dibk_dvbc_eff,
+                ibc: ibcj,
+                dibc_dvbe_eff: 0.0,
+                dibc_dvbc_eff: dibcj_dvbc_eff,
             };
         }
 
-        let (avalf, davalf_dvbc_eff) = if self.vbic_13 {
-            self.vbic13_avalanche_factor(vbc_eff, self.vjc, self.mjc, self.avc1, self.avc2)
-        } else {
+        let (avalf, davalf_dvbc_eff) = {
             let vl_arg = self.vjc - vbc_eff;
             let vl_sqrt = (vl_arg * vl_arg + 0.01).sqrt().max(1e-18);
             let vl = 0.5 * (vl_sqrt + vl_arg);
@@ -529,68 +463,14 @@ impl Bjt {
             d_transport_minus_ibcj_dvbc_eff * avalf + transport_minus_ibcj * davalf_dvbc_eff;
 
         BaseCollectorCurrentState {
-            ibc: ibcj - igc - ibk,
-            dibc_dvbe_eff: -digc_dvbe_eff - dibk_dvbe_eff,
-            dibc_dvbc_eff: dibcj_dvbc_eff - digc_dvbc_eff - dibk_dvbc_eff,
+            ibc: ibcj - igc,
+            dibc_dvbe_eff: -digc_dvbe_eff,
+            dibc_dvbc_eff: dibcj_dvbc_eff - digc_dvbc_eff,
         }
-    }
-
-    /// VBIC 1.3 quasi-neutral base recombination factor 1 + QNIBEIR*(q1 - 1)
-    /// on the intrinsic ideal B-E current, and its q1 partial.
-    pub(in crate::device::semiconductor::bjt) fn vbic_quasi_neutral_recombination(
-        &self,
-        q1: Value,
-    ) -> (Value, Value) {
-        if self.vbic_13 && self.qnibeir > 0.0 {
-            (1.0 + self.qnibeir * (q1 - 1.0), self.qnibeir)
-        } else {
-            (1.0, 0.0)
-        }
-    }
-
-    /// VBIC 1.3 SiGe base current kink (vbic_1p3.va, after A. Sadovnikov):
-    /// Ibk = BBK*(Itzf/Iibk - 1)^ABK leaves the B-C branch, where Iibk is
-    /// IBK0, scaled by a smoothed 1 - Vbci/VPTE when VPTE > 0. Returns the
-    /// current, its Vbei and Vbci partials, and its partial in Itzf; zero
-    /// unless BBK and IBK0 are positive.
-    pub(in crate::device::semiconductor::bjt) fn vbic_base_current_kink(
-        &self,
-        transport: TransportChargeState,
-        vbc_eff: Value,
-    ) -> (Value, Value, Value, Value) {
-        if !self.vbic_13 || self.bbk <= 0.0 || self.ibk0 <= 0.0 {
-            return (0.0, 0.0, 0.0, 0.0);
-        }
-        let (reference, dreference_dvbc) = if self.vpte > 0.0 {
-            let x = 1.0 - vbc_eff / self.vpte - 0.1;
-            let root = (x * x + 1e-4).sqrt();
-            let factor = 0.1 + 0.5 * (x + root);
-            let dfactor_dvbc = -0.5 * (1.0 + x / root) / self.vpte;
-            (self.ibk0 * factor, self.ibk0 * dfactor_dvbc)
-        } else {
-            (self.ibk0, 0.0)
-        };
-        let excess = transport.itzf / reference - 1.0;
-        let power = excess.powf(self.abk);
-        let dpower_dexcess = if excess == 0.0 {
-            0.0
-        } else {
-            power * self.abk / excess
-        };
-        let dexcess_dvbe = transport.ditzf_dvbe_eff / reference;
-        let dexcess_dvbc = (transport.ditzf_dvbc_eff * reference
-            - transport.itzf * dreference_dvbc)
-            / (reference * reference);
-        (
-            self.bbk * power,
-            self.bbk * dpower_dexcess * dexcess_dvbe,
-            self.bbk * dpower_dexcess * dexcess_dvbc,
-            self.bbk * dpower_dexcess / reference,
-        )
     }
 
     #[inline]
-    fn vbic13_reverse_be_exp_lina(value: Value, max_value: Value, slope: Value) -> (Value, Value) {
+    fn vbic_reverse_be_exp_lina(value: Value, max_value: Value, slope: Value) -> (Value, Value) {
         if !value.is_finite() || !max_value.is_finite() || !slope.is_finite() || slope <= 0.0 {
             return (0.0, 0.0);
         }
@@ -607,7 +487,7 @@ impl Bjt {
         (limit_exp * continuation, limit_exp * slope)
     }
 
-    fn vbic13_reverse_be_breakdown_current(&self, vbe_eff: Value) -> (Value, Value) {
+    fn vbic_reverse_be_breakdown_current(&self, vbe_eff: Value) -> (Value, Value) {
         if self.charge_model != BjtChargeModel::Vbic
             || self.vbbe_nominal <= 0.0
             || self.ibbe <= 0.0
@@ -620,14 +500,9 @@ impl Bjt {
         let denom = self.nbbe * self.vt.max(1e-18);
         let afac = 1.0 / denom;
         let bias = -self.vbbe - vbe_eff;
-        if self.vbic_13 {
-            let (current, conductance) =
-                Self::vbic_scaled_exp_lina(self.ibbe, bias, denom, self.vbic_junction_limits.ibbe);
-            return (self.ibbe * self.ebbe - current, conductance);
-        }
         let model_ibbe = self.ibbe_nominal.max(1e-300);
         let max_value = denom * (self.ebbe.max(0.0) + 1.0 / model_ibbe).ln();
-        let (expx, dexpx_dbias) = Self::vbic13_reverse_be_exp_lina(bias, max_value, afac);
+        let (expx, dexpx_dbias) = Self::vbic_reverse_be_exp_lina(bias, max_value, afac);
         (-self.ibbe * (expx - self.ebbe), self.ibbe * dexpx_dbias)
     }
 
@@ -661,8 +536,7 @@ impl Bjt {
         // Numerical junction parallels participate in continuation and in
         // the same branch currents and derivatives used for Newton loads.
         let gmin = self.nonlinear_branch_gmin();
-        let (ibe_breakdown, dibe_breakdown_dvbe) =
-            self.vbic13_reverse_be_breakdown_current(vbe_eff);
+        let (ibe_breakdown, dibe_breakdown_dvbe) = self.vbic_reverse_be_breakdown_current(vbe_eff);
         let wbe = if self.charge_model == BjtChargeModel::Vbic {
             self.wbe
         } else {
@@ -686,33 +560,13 @@ impl Bjt {
                 0.0,
             )
         } else {
-            let (ibei, gbei) =
-                self.vbic_diode_iv(self.ibei, vbe_eff, self.nei, self.vbic_junction_limits.ibei);
-            let (iben, gben) =
-                self.vbic_diode_iv(self.iben, vbe_eff, self.nen, self.vbic_junction_limits.iben);
-            // VBIC 1.3 quasi-neutral base recombination scales the intrinsic
-            // ideal current by 1 + QNIBEIR*(q1 - 1), so Ibe follows Vbci too.
-            let (recombination, d_recombination_dq1) =
-                self.vbic_quasi_neutral_recombination(transport.q1);
-            (
-                ibei * recombination + iben,
-                gbei * recombination + ibei * d_recombination_dq1 * transport.dq1_dvbe_eff + gben,
-                ibei * d_recombination_dq1 * transport.dq1_dvbc_eff,
-            )
+            let (ibei, gbei) = self.vbic_diode_iv(self.ibei, vbe_eff, self.nei);
+            let (iben, gben) = self.vbic_diode_iv(self.iben, vbe_eff, self.nen);
+            (ibei + iben, gbei + gben, 0.0)
         };
         let (ibex_normal, dibex_normal_dvbex) = if self.charge_model == BjtChargeModel::Vbic {
-            let (ibei, gbei) = self.vbic_diode_iv(
-                self.ibei,
-                vbex_eff,
-                self.nei,
-                self.vbic_junction_limits.ibei,
-            );
-            let (iben, gben) = self.vbic_diode_iv(
-                self.iben,
-                vbex_eff,
-                self.nen,
-                self.vbic_junction_limits.iben,
-            );
+            let (ibei, gbei) = self.vbic_diode_iv(self.ibei, vbex_eff, self.nei);
+            let (iben, gben) = self.vbic_diode_iv(self.iben, vbex_eff, self.nen);
             ((1.0 - wbe) * (ibei + iben), (1.0 - wbe) * (gbei + gben))
         } else {
             (0.0, 0.0)
@@ -944,7 +798,7 @@ mod tests {
 
     #[test]
     fn vbic_signed_transport_and_charge_jacobian_cover_reverse_bias_and_rolloff_floor() {
-        for level in [4.0, 11.0, 12.0] {
+        for level in [4.0] {
             for qbm in [0.0, 1.0] {
                 for knee in [1e-10, 1e-6] {
                     let model = Bjt::new_npn("q".into(), 1, 2, 0).with_params(&HashMap::from([
@@ -967,15 +821,6 @@ mod tests {
                             model.is * model.isrr * (vbc / (model.nr * model.vt)).exp_m1();
                         assert!((state.ifi - expected_if).abs() < 1e-20);
                         assert!((state.iri - expected_ir).abs() < 1e-20);
-                        if level >= 11.0 && knee == 1e-10 && vbe < 0.0 && vbc < 0.0 {
-                            let power = 1e-8_f64.powf(model.nkf);
-                            let expected_qb = if qbm < 0.5 {
-                                0.5 * (state.q1 + power)
-                            } else {
-                                0.5 * state.q1 * (1.0 + power)
-                            };
-                            assert_eq!(state.qb, expected_qb);
-                        }
                         let h = 1e-7;
                         for (column, derivatives) in [
                             [
@@ -1014,104 +859,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    /// Reach-through, quasi-neutral recombination and the SiGe kink keep
-    /// the analytic Jacobian of the VBIC 1.3 base and collector currents,
-    /// and of the B-C depletion charge, equal to finite differences.
-    #[test]
-    fn vbic13_reach_through_recombination_and_kink_jacobians_match_finite_differences() {
-        for (level, ajc) in [(11.0, -0.5), (12.0, 0.1)] {
-            let model = Bjt::new_npn("q".into(), 1, 2, 0).with_params(&HashMap::from([
-                ("LEVEL".into(), level),
-                ("IS".into(), 1e-16),
-                ("IBEI".into(), 1e-18),
-                ("VEF".into(), 5.0),
-                ("VER".into(), 3.0),
-                ("AJC".into(), ajc),
-                ("VRT".into(), 2.0),
-                ("ART".into(), 0.3),
-                ("QNIBEIR".into(), 0.5),
-                ("IBK0".into(), 1e-6),
-                ("BBK".into(), 1e-12),
-                ("ABK".into(), 2.0),
-                ("VPTE".into(), 5.0),
-            ]));
-            let h = 1e-6;
-            for vbc in [-6.0, -2.3, -1.9, -0.5, 0.3, 0.7] {
-                let (_, slope) = model.vbic_bc_depletion_charge_and_derivative(vbc);
-                let fd = (model.vbic_bc_depletion_charge_and_derivative(vbc + h).0
-                    - model.vbic_bc_depletion_charge_and_derivative(vbc - h).0)
-                    / (2.0 * h);
-                assert!(
-                    (slope - fd).abs() < 1e-6 * slope.abs().max(fd.abs()),
-                    "LEVEL={level} Cbc at {vbc}: {slope:e} != {fd:e}"
-                );
-                let vbe = 0.8;
-                let (base, _) = model.linearize_currents_with_branches(vbe, vbe, vbc);
-                for (column, (dic, dib)) in [
-                    (base.dic_dvbe, base.dib_dvbe),
-                    (base.dic_dvbc, base.dib_dvbc),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let shifted = |delta: Value| {
-                        let (vbe, vbc) = if column == 0 {
-                            (vbe + delta, vbc)
-                        } else {
-                            (vbe, vbc + delta)
-                        };
-                        model.linearize_currents_with_branches(vbe, vbe, vbc).0
-                    };
-                    let (plus, minus) = (shifted(h), shifted(-h));
-                    for (name, actual, fd) in [
-                        ("ic", dic, (plus.ic - minus.ic) / (2.0 * h)),
-                        ("ib", dib, (plus.ib - minus.ib) / (2.0 * h)),
-                    ] {
-                        assert!(
-                            (actual - fd).abs() < 1e-5 * actual.abs().max(fd.abs()) + 1e-15,
-                            "LEVEL={level} vbc={vbc} column={column} {name}: {actual:e} != {fd:e}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    /// The VBIC 1.3 parameters leave the older VBIC levels untouched.
-    #[test]
-    fn vbic13_only_parameters_leave_older_vbic_levels_unchanged() {
-        let card = |extra: &[(&str, Value)]| {
-            let mut params = HashMap::from([
-                ("LEVEL".to_string(), 4.0),
-                ("VEF".to_string(), 5.0),
-                ("RBI".to_string(), 3.0),
-                ("RCI".to_string(), 2.0),
-                ("TNOM".to_string(), 27.0),
-            ]);
-            params.extend(extra.iter().map(|(name, value)| (name.to_string(), *value)));
-            Bjt::new_npn("q".into(), 1, 2, 0).with_params(&params)
-        };
-        let plain = card(&[]);
-        let tagged = card(&[
-            ("VRT", 0.5),
-            ("QNIBEIR", 0.5),
-            ("IBK0", 1e-9),
-            ("BBK", 1e-6),
-            ("XRB", 2.0),
-            ("XRC", 2.0),
-        ]);
-        assert_eq!(
-            plain.vbic_bc_depletion_charge_and_derivative(-3.0),
-            tagged.vbic_bc_depletion_charge_and_derivative(-3.0)
-        );
-        let (a, _) = plain.linearize_currents_with_branches(0.8, 0.8, -3.0);
-        let (b, _) = tagged.linearize_currents_with_branches(0.8, 0.8, -3.0);
-        assert_eq!((a.ic, a.ib), (b.ic, b.ib));
-        assert_eq!(
-            plain.vbic_series_resistance_parameters(),
-            tagged.vbic_series_resistance_parameters()
-        );
     }
 }
