@@ -90,6 +90,14 @@ pub fn show(root: &mut Ui, app: &mut impl WorkbenchHost) {
                         on_visible(app);
                     }
                     app.execute(command);
+                    // The keyboard goes back to the canvas for its single
+                    // keys, as from a toolbar button: arriving on the
+                    // schematic from here left R, W and P doing nothing
+                    // until the canvas was clicked.
+                    response.surrender_focus();
+                    crate::workbench::app_state::session::shortcuts::return_engineering_canvas_focus(
+                        ui.ctx(),
+                    );
                     ui.ctx().request_repaint();
                 }
             }

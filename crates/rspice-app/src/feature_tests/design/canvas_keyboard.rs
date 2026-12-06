@@ -122,3 +122,28 @@ fn focused_select_canvas_backspace_deletes_immediately_in_one_undo_entry() {
     assert_eq!(state.model.schematic.document().components.len(), 3);
     assert!(!state.model.schematic.can_undo());
 }
+
+/// Coming back to the schematic from the workspace rail hands the keyboard
+/// to the canvas, as a toolbar tool does: W arms the wire at once, with no
+/// click on the canvas first.
+#[test]
+fn a_rail_switch_to_the_schematic_hands_the_keyboard_to_the_canvas() {
+    use crate::feature_tests::replay::Replay;
+    use crate::workbench::app::RSpiceApp;
+    use egui::accesskit::Role;
+    use rspice_app_state::state::Tool;
+    use rspice_app_state::workbench::workspace::Workspace;
+
+    let mut replay = Replay::of(RSpiceApp::test_instance());
+    replay.app.state.workbench.activate(Workspace::Design);
+    replay.frames(Vec::new());
+    replay.click("Netlist", Role::Button);
+    replay.click("Schematic", Role::Button);
+    replay.frames(Vec::new());
+    replay.key(Key::W, Modifiers::NONE);
+    assert_eq!(
+        replay.app.state.model.schematic.session.editor.tool,
+        Tool::Wire,
+        "W reached the canvas right after the rail"
+    );
+}
