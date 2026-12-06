@@ -7364,22 +7364,15 @@ M1 D G S B N W=10u L=1u AS=0 AD=0 PS=0 PD=0
         );
     }
 
-    /// Output noise of a VBIC deck at each frequency, as the total and the
-    /// two parts of the `Q` devices' noise that Xyce 7.10 scales differently
-    /// with the multiplicity: the flicker noise of the intrinsic junctions,
-    /// which Xyce counts once, and every other source, which it counts twice.
+    /// Output noise of a VBIC deck at each frequency: the total, and the part
+    /// that comes from the `Q` devices.
     #[cfg(all(
         feature = "veriloga-model-vbic13",
         feature = "veriloga-model-vbic13-3t-et",
         feature = "veriloga-model-vbic13-4t",
         feature = "veriloga-builtins-noise"
     ))]
-    fn vbic_noise_split(
-        deck: &str,
-        output: &str,
-        input: &str,
-        frequencies: &[f64],
-    ) -> Vec<(f64, f64, f64)> {
+    fn vbic_noise(deck: &str, output: &str, input: &str, frequencies: &[f64]) -> Vec<(f64, f64)> {
         let netlist = Netlist::parse(deck).unwrap();
         let engine = xyce_engine().resolved_for_netlist(&netlist);
         let circuit = engine.build_circuit(&netlist).unwrap();
@@ -7389,69 +7382,24 @@ M1 D G S B N W=10u L=1u AS=0 AD=0 PS=0 PD=0
             .unwrap()
             .iter()
             .map(|point| {
-                let device = |once: bool| -> f64 {
-                    point
-                        .contributions
-                        .iter()
-                        .filter(|source| {
-                            let intrinsic_flicker = source.noise_type
-                                == crate::analysis::NoiseSourceType::Flicker
-                                && !format!("{:?}", source.identity)
-                                    .to_ascii_lowercase()
-                                    .contains("bep");
-                            source.identity.device.to_ascii_lowercase().starts_with('q')
-                                && intrinsic_flicker == once
-                        })
-                        .map(|source| source.output_contribution)
-                        .sum()
-                };
-                (point.output_noise_density, device(true), device(false))
+                let device = point
+                    .contributions
+                    .iter()
+                    .filter(|source| source.identity.device.to_ascii_lowercase().starts_with('q'))
+                    .map(|source| source.output_contribution)
+                    .sum();
+                (point.output_noise_density, device)
             })
             .collect()
     }
 
-    /// The deck with its `Q1 ... M=m` line written as `m` parallel `M=1`
-    /// copies named `Q1` to `Q{m}`.
-    #[cfg(all(
-        feature = "veriloga-model-vbic13",
-        feature = "veriloga-model-vbic13-3t-et",
-        feature = "veriloga-model-vbic13-4t",
-        feature = "veriloga-builtins-noise"
-    ))]
-    fn vbic_deck_with_parallel_copies(deck: &str, m: usize) -> String {
-        let mut lines = Vec::new();
-        for line in deck.lines() {
-            if line.starts_with("Q1 ") {
-                for copy in 1..=m {
-                    lines.push(
-                        line.replacen("Q1 ", &format!("Q{copy} "), 1)
-                            .replace(&format!("M={m}"), "M=1"),
-                    );
-                }
-            } else {
-                lines.push(line.to_owned());
-            }
-        }
-        lines.join(
-            "
-",
-        ) + "
-"
-    }
-
-    /// Checks a generated VBIC 1.3 noise result for a deck whose `Q1` carries
-    /// `M=m` against Xyce 7.10, and against `m` parallel copies of it.
+    /// Checks the generated VBIC 1.3 noise of a deck whose `Q1` line carries
+    /// `M=1` against Xyce 7.10, and the same deck with `M=3` against three
+    /// parallel `M=1` copies of `Q1`.
     ///
-    /// Xyce applies the multiplicity twice to the noise power of VBIC 1.3
-    /// (`vbic_1p3.va` applies it to the current and again to the noise), except
-    /// for the flicker noise of the intrinsic junctions, where it divides the
-    /// current by `m` again: that noise is `m` times the power of one copy, and
-    /// the power of every other source is `m` times that of `m` parallel
-    /// copies. RSpice defines `__VAMS_COMPACT_MODELING__`, so `M=m` is `m`
-    /// copies: the generated `M=m` run is compared with the parallel copies
-    /// directly, and the Xyce numbers are compared with the generated power
-    /// of the once-counted sources plus `m` times that of the others. The
-    /// noise of everything else in the deck is the same.
+    /// A device of multiplicity M is M devices in parallel. Xyce 7.10 scales
+    /// most of the VBIC 1.3 noise power by M squared instead, so its numbers
+    /// are the reference at `M=1` only.
     #[cfg(all(
         feature = "veriloga-model-vbic13",
         feature = "veriloga-model-vbic13-3t-et",
@@ -7463,40 +7411,59 @@ M1 D G S B N W=10u L=1u AS=0 AD=0 PS=0 PD=0
         deck: &str,
         (output, input): (&str, &str),
         frequencies: &[f64],
-        m: usize,
-        xyce: (&[f64], &[f64]),
-        xyce_tolerance: &[f64],
+        (xyce_total, xyce_device): (&[f64], &[f64]),
     ) {
-        let multiple = vbic_noise_split(deck, output, input, frequencies);
-        let copies = vbic_noise_split(
-            &vbic_deck_with_parallel_copies(deck, m),
-            output,
-            input,
-            frequencies,
-        );
-        for (index, ((total, once, twice), (copies_total, copies_once, copies_twice))) in
-            multiple.into_iter().zip(copies).enumerate()
-        {
-            let frequency = frequencies[index];
-            let device = once + twice;
-            let xyce_device = once + m as f64 * twice;
-            for (label, actual, expected) in [
-                ("total", total - device + xyce_device, xyce.0[index]),
-                ("DNO(Q1)", xyce_device, xyce.1[index]),
-            ] {
-                assert!(
-                    (actual - expected).abs() < xyce_tolerance[index] * expected.abs().max(1e-30),
-                    "{case} {label} at {frequency} Hz against Xyce: {actual:e} != {expected:e}"
-                );
+        let mut multiple_deck = String::new();
+        let mut copies_deck = String::new();
+        for line in deck.lines() {
+            if line.starts_with("Q1 ") {
+                assert!(line.contains(" M=1"), "{case}: Q1 must carry M=1");
+                multiple_deck.push_str(&line.replacen(" M=1", " M=3", 1));
+                multiple_deck.push('\n');
+                for copy in 1..=3 {
+                    copies_deck.push_str(&line.replacen("Q1 ", &format!("Q{copy} "), 1));
+                    copies_deck.push('\n');
+                }
+            } else {
+                for target in [&mut multiple_deck, &mut copies_deck] {
+                    target.push_str(line);
+                    target.push('\n');
+                }
             }
-            for (label, actual, expected) in [
-                ("total", total, copies_total),
-                ("once-counted", once, copies_once),
-                ("twice-counted", twice, copies_twice),
+        }
+        let single = vbic_noise(deck, output, input, frequencies);
+        let multiple = vbic_noise(&multiple_deck, output, input, frequencies);
+        let copies = vbic_noise(&copies_deck, output, input, frequencies);
+        for (index, frequency) in frequencies.iter().enumerate() {
+            for (label, actual, expected, tolerance) in [
+                (
+                    "total against Xyce",
+                    single[index].0,
+                    xyce_total[index],
+                    2e-6,
+                ),
+                (
+                    "DNO(Q1) against Xyce",
+                    single[index].1,
+                    xyce_device[index],
+                    2e-6,
+                ),
+                (
+                    "M=3 total against three copies",
+                    multiple[index].0,
+                    copies[index].0,
+                    1e-6,
+                ),
+                (
+                    "M=3 device noise against three copies",
+                    multiple[index].1,
+                    copies[index].1,
+                    1e-6,
+                ),
             ] {
                 assert!(
-                    (actual - expected).abs() < 1e-6 * expected.abs().max(1e-30),
-                    "{case} {label} at {frequency} Hz against {m} copies: {actual:e} != {expected:e}"
+                    (actual - expected).abs() < tolerance * expected.abs().max(1e-30),
+                    "{case} {label} at {frequency} Hz: {actual:e} != {expected:e}"
                 );
             }
         }
@@ -7519,23 +7486,39 @@ M1 D G S B N W=10u L=1u AS=0 AD=0 PS=0 PD=0
     ))]
     #[test]
     fn vbic13_noise_sources_match_xyce710_across_scaling_temperature_and_substrate() {
-        // Independent total and device PSDs from the Xyce 7.10 executable.
+        // Total and Q1 noise from the Xyce 7.10 executable.
         for (case, deck, output_name, frequencies, total, device) in [
             (
-                "11-NPN-M3-bep",
-                "* VBIC noise source qualification\nVcc vcc 0 0.1\nRc vcc c 1k\nVb drive 0 DC 0.7 AC 1\nRb drive b 1000\nVth th 0 0\nQ1 c b 0 th vm SW_ET=0 M=3\n.model vm NPN(LEVEL=11 IS=1e-40 IBEI=0 IBCI=0 RCX=10 RCI=2 RBX=5 RBI=3 RE=1 RBP=50 RS=0 GMIN=0 IBEIP=1e-16 ISP=0 TNOM=27 KFN=1e-8 AFN=1.5 BFN=0.8)\n.temp 27\n.options gmin=0\n.noise V(c) Vb DEC 1 1 1000000.0\n.end\n",
+                "11-NPN-bep",
+                "* VBIC noise source qualification\nVcc vcc 0 0.1\nRc vcc c 1k\nVb drive 0 DC 0.7 AC 1\nRb drive b 1000\nVth th 0 0\nQ1 c b 0 th vm SW_ET=0 M=1\n.model vm NPN(LEVEL=11 IS=1e-40 IBEI=0 IBCI=0 RCX=10 RCI=2 RBX=5 RBI=3 RE=1 RBP=50 RS=0 GMIN=0 IBEIP=1e-16 ISP=0 TNOM=27 KFN=1e-8 AFN=1.5 BFN=0.8)\n.temp 27\n.options gmin=0\n.noise V(c) Vb DEC 1 1 1000000.0\n.end\n",
                 "c",
                 [1.0, 1000000.0],
-                [5.5741041595232234e-11, 8.991285668942208e-16],
-                [5.574102773780323e-11, 8.8527113788829615e-16],
+                [9.61119913e-12, 1.67965837e-16],
+                [9.61118378e-12, 1.52623822e-16],
             ),
             (
-                "12-PNP-M3-substrate",
-                "* VBIC noise source qualification\nVcc vcc 0 -0.1\nRc vcc c 1k\nVb drive 0 DC -0.7 AC 1\nRb drive b 1000\nVss supply 0 0.2\nRsub supply s 1k\nVth th 0 0\nQ1 c b 0 s th vm SW_ET=0 M=3\n.model vm PNP(LEVEL=12 IS=1e-40 IBEI=0 IBCI=0 RCX=10 RCI=2 RBX=5 RBI=3 RE=1 RBP=30 RS=50 GMIN=0 IBEIP=0 ISP=1e-15 TNOM=27 WSP=0.6 IKP=1e-3 CJCP=1p)\n.temp 27\n.options gmin=0\n.noise V(s) Vb DEC 1 1000.0 10000000.0\n.end\n",
+                "12-NPN-clip",
+                "* VBIC noise source qualification\nVcc vcc 0 5\nRc vcc c 1k\nVb drive 0 DC 0.78 AC 1\nRb drive b 0.001\nVs s 0 0\nVth th 0 74\nQ1 c b 0 s th vm SW_ET=0 M=1\n.model vm NPN(LEVEL=12 IS=1e-16 IBEI=1e-18 IBCI=2e-17 RCX=10 RCI=60 RBX=100 RBI=400 RE=2 RBP=40 RS=20 GMIN=0 IBEIP=0 ISP=0 TNOM=27 IBEN=5e-15 IBCN=5e-15 VEF=10 VER=4 IKF=2e-3 CJE=1e-13 CJC=2e-14 CJEP=1e-13 CJCP=4e-13 VO=2 GAMM=2e-11 HRCF=2 QCO=1e-12 TF=10e-12 TR=100e-12 RTH=1000 TMAXCLIP=100 XRCI=1.5)\n.temp 27\n.options gmin=0\n.noise V(c) Vb DEC 1 100000.0 10000000.0\n.end\n",
+                "c",
+                [100000.0, 10000000.0],
+                [1.02687965e-14, 1.02304878e-14],
+                [1.02537184e-14, 1.02154644e-14],
+            ),
+            (
+                "12-PNP-substrate",
+                "* VBIC noise source qualification\nVcc vcc 0 -0.1\nRc vcc c 1k\nVb drive 0 DC -0.7 AC 1\nRb drive b 1000\nVss supply 0 0.2\nRsub supply s 1k\nVth th 0 0\nQ1 c b 0 s th vm SW_ET=0 M=1\n.model vm PNP(LEVEL=12 IS=1e-40 IBEI=0 IBCI=0 RCX=10 RCI=2 RBX=5 RBI=3 RE=1 RBP=30 RS=50 GMIN=0 IBEIP=0 ISP=1e-15 TNOM=27 WSP=0.6 IKP=1e-3 CJCP=1p)\n.temp 27\n.options gmin=0\n.noise V(s) Vb DEC 1 1000.0 10000000.0\n.end\n",
                 "s",
                 [1000.0, 10000000.0],
-                [2.80802719511406e-17, 2.5038565655801452e-17],
-                [6.047645119144407e-18, 5.331328104397062e-18],
+                [2.01322935e-17, 1.99131763e-17],
+                [1.56914523e-18, 1.55364121e-18],
+            ),
+            (
+                "11-PNP-reverse",
+                "* VBIC noise source qualification\nVcc vcc 0 0.7\nRc vcc c 1k\nVb drive 0 DC 0 AC 1\nRb drive b 1000\nVth th 0 0\nQ1 c b 0 th vm SW_ET=0 M=1\n.model vm PNP(LEVEL=11 IS=1e-16 IBEI=0 IBCI=0 RCX=10 RCI=2 RBX=5 RBI=3 RE=1 RBP=0 RS=0 GMIN=0 IBEIP=0 ISP=0 TNOM=27)\n.temp 27\n.options gmin=0\n.noise V(c) Vb DEC 1 1000.0 10000000.0\n.end\n",
+                "c",
+                [1000.0, 10000000.0],
+                [8.39380663e-18, 8.39380663e-18],
+                [7.27204713e-20, 7.27204713e-20],
             ),
         ] {
             assert_vbic_noise_matches_xyce_and_parallel_copies(
@@ -7543,12 +7526,7 @@ M1 D G S B N W=10u L=1u AS=0 AD=0 PS=0 PD=0
                 deck,
                 (output_name, "Vb"),
                 &frequencies,
-                3,
                 (&total, &device),
-                // The generated module is within 6.5e-6 of Xyce in the first
-                // case, 1.7e-3 in the substrate case total and 8e-3 in its device
-                // share at 1 kHz.
-                &[2e-2, 2e-2],
             );
         }
     }
@@ -7561,43 +7539,31 @@ M1 D G S B N W=10u L=1u AS=0 AD=0 PS=0 PD=0
     ))]
     #[test]
     fn vbic_tnf_noise_temperature_counts_the_instance_offset_once() {
-        for (pnjmaxi, expected) in [
+        // Total and Q1 noise from the Xyce 7.10 executable, at 1 Hz and 1 MHz.
+        for (pnjmaxi, total, device) in [
             (
                 1.0,
-                [
-                    (7.961087277005437e-15, 7.944511522077318e-15),
-                    (6.504582886700624e-17, 4.847007393888768e-17),
-                ],
+                [2.65403090e-15, 2.20170827e-17],
+                [2.63745515e-15, 5.44132777e-18],
             ),
             (
                 1e-9,
-                [
-                    (1.6655824176935968e-17, 8.00692488173953e-20),
-                    (1.6655824049803437e-17, 8.006912168486638e-20),
-                ],
+                [1.65846515e-17, 1.65846515e-17],
+                [8.89661228e-21, 8.89656991e-21],
             ),
         ] {
             for level in [11, 12] {
                 let substrate = if level == 12 { " 0" } else { "" };
                 let deck = format!(
-                    "VBIC local temperature noise\nVcc vcc 0 3\nRc vcc c 1k\nVb b 0 DC 0.7 AC 1\nVth th 0 20\nQ1 c b 0{substrate} th vm SW_ET=0 M=3 TRISE=20\n\
-                 .model vm NPN(LEVEL={level} IS=1e-16 NF=1.1 NR=1.2 ISRR=0.7 TNF=0.001 PNJMAXI={pnjmaxi} XISR=1.8 DEAR=0.1 IBEI=1e-18 IBCI=1e-18 IBEIP=0 ISP=0 RCX=10 RCI=2 RBX=5 RBI=3 RE=1 RBP=0 RS=0 GMIN=0 TNOM=27 KFN=1e-8 AFN=1.5 BFN=0.8)\n.temp 27\n.options gmin=0\n.end\n"
+                    "VBIC local temperature noise\nVcc vcc 0 3\nRc vcc c 1k\nVb b 0 DC 0.7 AC 1\nVth th 0 20\nQ1 c b 0{substrate} th vm SW_ET=0 M=1 TRISE=20\n\
+                     .model vm NPN(LEVEL={level} IS=1e-16 NF=1.1 NR=1.2 ISRR=0.7 TNF=0.001 PNJMAXI={pnjmaxi} XISR=1.8 DEAR=0.1 IBEI=1e-18 IBCI=1e-18 IBEIP=0 ISP=0 RCX=10 RCI=2 RBX=5 RBI=3 RE=1 RBP=0 RS=0 GMIN=0 TNOM=27 KFN=1e-8 AFN=1.5 BFN=0.8)\n.temp 27\n.options gmin=0\n.end\n"
                 );
                 assert_vbic_noise_matches_xyce_and_parallel_copies(
                     &format!("LEVEL={level} PNJMAXI={pnjmaxi}"),
                     &deck,
                     ("c", "Vb"),
                     &[1.0, 1e6],
-                    3,
-                    (
-                        &expected.map(|(total, _)| total),
-                        &expected.map(|(_, device)| device),
-                    ),
-                    // Where TNF and the instance temperature rise meet, the
-                    // generated module is 3.2e-5 from Xyce at 1 Hz, where
-                    // flicker noise dominates, and 3.9e-3 at 1 MHz, where
-                    // thermal noise does (5.2e-3 in the device share).
-                    &[1e-4, 1e-2],
+                    (&total, &device),
                 );
             }
         }
@@ -7615,42 +7581,19 @@ M1 D G S B N W=10u L=1u AS=0 AD=0 PS=0 PD=0
             let substrate = if level == 12 { " 0" } else { "" };
             for (kind, p) in [("NPN", 1.0), ("PNP", -1.0)] {
                 let deck = format!(
-                    "Signed reverse transport shot noise\nVcc vcc 0 {p}\nRc vcc c 1meg\nVb b 0 DC {} AC 1\nQ1 c b 0{substrate} vm SW_ET=0 M=3\n\
+                    "Signed reverse transport shot noise\nVcc vcc 0 {p}\nRc vcc c 1meg\nVb b 0 DC {} AC 1\nQ1 c b 0{substrate} vm SW_ET=0 M=1\n\
                      .model vm {kind}(LEVEL={level} IS=1e-8 IBEI=0 IBCI=0 IBEIP=0 ISP=0 RCX=1 RCI=1 RBX=1 RBI=1 RE=1 RBP=0 RS=0 GMIN=0 TNOM=27)\n.temp 27\n.options gmin=0\n.end\n",
                     -0.1 * p
                 );
-                // Xyce 7.10's total at both frequencies; it has no device
-                // figure for this deck, so the device share is checked
-                // against three parallel copies alone.
-                let frequencies = [1e3, 1e6];
-                let multiple = vbic_noise_split(&deck, "c", "Vb", &frequencies);
-                let copies = vbic_noise_split(
-                    &vbic_deck_with_parallel_copies(&deck, 3),
-                    "c",
-                    "Vb",
-                    &frequencies,
+                // Xyce 7.10 gives the same total and Q1 noise for both
+                // polarities, both levels and both frequencies.
+                assert_vbic_noise_matches_xyce_and_parallel_copies(
+                    &format!("LEVEL={level} {kind}"),
+                    &deck,
+                    ("c", "Vb"),
+                    &[1e3, 1e6],
+                    (&[1.97130421e-14; 2], &[3.13728753e-15; 2]),
                 );
-                let expected = 4.481133081246399e-14;
-                for ((total, once, twice), (copies_total, copies_once, copies_twice)) in
-                    multiple.into_iter().zip(copies)
-                {
-                    // Xyce counts the multiplicity twice in these sources.
-                    let against_xyce = total - twice + 3.0 * twice;
-                    assert!(
-                        (against_xyce - expected).abs() < 2e-6 * expected,
-                        "LEVEL={level} {kind}: {against_xyce:e} != {expected:e}"
-                    );
-                    for (label, actual, copies) in [
-                        ("total", total, copies_total),
-                        ("once-counted", once, copies_once),
-                        ("twice-counted", twice, copies_twice),
-                    ] {
-                        assert!(
-                            (actual - copies).abs() < 1e-6 * copies.abs().max(1e-30),
-                            "LEVEL={level} {kind} {label} against three copies"
-                        );
-                    }
-                }
             }
         }
     }
