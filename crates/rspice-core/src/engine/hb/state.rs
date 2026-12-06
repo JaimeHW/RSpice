@@ -15,6 +15,7 @@ use crate::numerics::integration::LteEstimator;
 use std::collections::BTreeSet;
 use std::f64::consts::TAU;
 
+mod generated;
 mod mosfet;
 mod transmission_line;
 
@@ -46,6 +47,11 @@ pub enum HbEnvelopeStateGuarantee {
     /// Complete physical/SDT state for expression capacitances and the other
     /// supported devices, with a new charge origin and first-order restart.
     ExpressionChargeRestartV1,
+    /// Generated Verilog-A compact models started at the carrier's phase
+    /// zero as an operating point starts them (each `ddt` from its charge
+    /// there, each carried `idt` from the carrier's value of its output),
+    /// with the other supported devices' state and a first-order restart.
+    GeneratedChargeRestartV1,
     /// Complete supported device state plus a full lossless delay window,
     /// sampled with a bound on native interpolation error from the configured
     /// voltage/current tolerances. Expression charge uses a first-order restart.
@@ -273,7 +279,7 @@ impl Engine {
             Some(blockers) => Err(SimulationError::unsupported_capability(
                 "analysis.hb.envelope.continuation",
                 format!(
-                    "HB Envelope continuation is unavailable because the circuit contains {blockers}; the initializer supports R/L/C networks with expression capacitance, fixed mutual inductance, supported diodes/BJTs/JFETs, native classic MOS/BSIM3/BSIM4, lossless delay lines, and independent, controlled or behavioral sources"
+                    "HB Envelope continuation is unavailable because the circuit contains {blockers}; the initializer supports R/L/C networks with expression capacitance, fixed mutual inductance, supported diodes/BJTs/JFETs, native classic MOS/BSIM3/BSIM4, generated Verilog-A compact models, lossless delay lines, and independent, controlled or behavioral sources"
                 ),
             )),
         }
@@ -328,9 +334,17 @@ impl Engine {
             )));
         }
 
+        // A branch no element names, such as a generated model's source
+        // branch, is reported under its ordinal's placeholder name.
+        let canonical = circuit.branch_names_sorted();
         let mut seen_branches = BTreeSet::new();
         for (name, current) in &phase.mna_branch_currents {
-            let Some(branch) = circuit.get_branch_by_name(name) else {
+            let Some(branch) = circuit.get_branch_by_name(name).or_else(|| {
+                canonical
+                    .iter()
+                    .position(|canonical| canonical.eq_ignore_ascii_case(name))
+                    .map(|index| index + 1)
+            }) else {
                 // HB adds exact port-current coordinates for branchless lines.
                 // Their values initialize delay history rather than transient MNA.
                 if current.is_finite()
@@ -539,6 +553,7 @@ impl Engine {
                     .iter()
                     .flat_map(|device| device.periodic_rate_names().into_iter().flatten()),
             )
+            .chain(Self::hb_generated_site_row_names(&circuit))
             .collect::<Vec<_>>();
         let spectra = operating_point.integral_spectra();
         if spectra.len() != auxiliary_names.len()
@@ -551,18 +566,19 @@ impl Engine {
                 "HB Envelope expression-state basis does not match the circuit".into(),
             ));
         }
+        let at_origin = |row: &crate::engine::HbIntegralSpectrum| -> Value {
+            row.coefficients
+                .iter()
+                .enumerate()
+                .map(|(harmonic, coefficient)| {
+                    coefficient.re * if harmonic == 0 { 1.0 } else { 2.0 }
+                })
+                .sum()
+        };
         let integrals = spectra
             .iter()
             .take(integral_names.len())
-            .map(|row| {
-                row.coefficients
-                    .iter()
-                    .enumerate()
-                    .map(|(harmonic, coefficient)| {
-                        coefficient.re * if harmonic == 0 { 1.0 } else { 2.0 }
-                    })
-                    .sum()
-            })
+            .map(at_origin)
             .collect::<Vec<Value>>();
         circuit
             .behavioral_sources
@@ -589,6 +605,9 @@ impl Engine {
                 ),
             )
             .map_err(SimulationError::Circuit)?;
+        Self::hb_seed_generated_continuation(&mut circuit, solutions.last().unwrap(), |name| {
+            spectra.iter().find(|row| row.name == name).map(at_origin)
+        })?;
 
         let junction_history = if circuit.diodes.is_empty()
             && circuit.jfets.is_empty()
@@ -778,6 +797,8 @@ impl Engine {
             HbEnvelopeStateGuarantee::SampledDelayHistoryV1
         } else if original_circuit.capacitors.has_solution_dependent_values() {
             HbEnvelopeStateGuarantee::ExpressionChargeRestartV1
+        } else if Self::hb_has_generated_devices(&original_circuit) {
+            HbEnvelopeStateGuarantee::GeneratedChargeRestartV1
         } else if !original_circuit.mosfets.is_empty() {
             HbEnvelopeStateGuarantee::ExactClassicMosRlcMnaV1
         } else if !original_circuit.bsim4v8.is_empty() {

@@ -385,6 +385,12 @@ const GENERATED_VERILOGA_PSS_STATE: &str = "a model whose generator proved its r
      condition and each voltage contribution that stores flux from its branch current, not \
      both a `ddt` and an `idt` carried as unknowns of their own, no event operator and no \
      variable the next evaluation reads back";
+/// The condition behind the state an HB envelope continuation starts a
+/// generated compact model from at the carrier's phase zero.
+const GENERATED_VERILOGA_ENVELOPE: &str = "a model harmonic balance admits, not both a `ddt` and an \
+     `idt` carried as unknowns of their own: each `ddt` starts from its charge at the \
+     carrier's phase zero, as an operating point starts it, and each carried `idt` from the \
+     carrier's value of its output";
 /// The condition behind an XSPICE instance's period-map state, which the
 /// instance answers from its model's declaration and its ports.
 const XSPICE_MEMORYLESS: &str = "a code model that declares itself memoryless, its outputs \
@@ -721,7 +727,7 @@ pub(crate) const fn periodic_capability_descriptor(
             small_signal: Inapplicable,
             noise: Restricted(GENERATED_VERILOGA_NOISE),
             pss_state: Restricted(GENERATED_VERILOGA_PSS_STATE),
-            envelope: Absent(ENVELOPE_LINEAR_SUBSET),
+            envelope: Restricted(GENERATED_VERILOGA_ENVELOPE),
         },
         // A mixed module refuses all six outright, and for one reason rather
         // than six: its discrete half is a running digital design advanced by
@@ -1509,6 +1515,23 @@ pub(in crate::engine) fn envelope_gaps(circuit: &CircuitData) -> Vec<CapabilityG
                         family,
                         "legacy GP thermal or excess-phase accepted state",
                     ));
+                } else if family == F::GeneratedVerilogA {
+                    // The hold that starts a carried `idt` from the carrier
+                    // also holds a carried `ddt` at zero, so its charge would
+                    // not be seeded; no shipped model carries both.
+                    #[cfg(feature = "veriloga-builtins-base")]
+                    if circuit.generated_veriloga_devices.iter().any(|device| {
+                        device.harmonic_balance_refusal().is_some()
+                            || (device.periodic_integral_count() > 0
+                                && device.periodic_integral_count()
+                                    < device.harmonic_balance_periodic_sites().len())
+                    }) {
+                        gaps.push(CapabilityGap::new(
+                            family,
+                            "generated Verilog-A state outside F(x) + dQ(x)/dt, or both a \
+                             `ddt` and an `idt` carried as unknowns of their own",
+                        ));
+                    }
                 }
             }
         }

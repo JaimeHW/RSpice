@@ -3591,6 +3591,9 @@ pub enum EnvelopeGuaranteeTag {
     ExactClassicMosRlcMnaV1,
     /// Physical and SDT state with a first-order expression-charge restart.
     ExpressionChargeRestartV1,
+    /// Generated Verilog-A charges started at the carrier's phase zero, with a
+    /// first-order restart.
+    GeneratedChargeRestartV1,
     /// Full lossless delay history with bounded interpolation error.
     SampledDelayHistoryV1,
 }
@@ -3606,6 +3609,7 @@ impl From<HbEnvelopeStateGuarantee> for EnvelopeGuaranteeTag {
             HbEnvelopeStateGuarantee::ExactBsim4RlcMnaV1 => Self::ExactBsim4RlcMnaV1,
             HbEnvelopeStateGuarantee::ExactClassicMosRlcMnaV1 => Self::ExactClassicMosRlcMnaV1,
             HbEnvelopeStateGuarantee::ExpressionChargeRestartV1 => Self::ExpressionChargeRestartV1,
+            HbEnvelopeStateGuarantee::GeneratedChargeRestartV1 => Self::GeneratedChargeRestartV1,
             HbEnvelopeStateGuarantee::SampledDelayHistoryV1 => Self::SampledDelayHistoryV1,
         }
     }
@@ -3622,6 +3626,7 @@ impl From<EnvelopeGuaranteeTag> for HbEnvelopeStateGuarantee {
             EnvelopeGuaranteeTag::ExactBsim4RlcMnaV1 => Self::ExactBsim4RlcMnaV1,
             EnvelopeGuaranteeTag::ExactClassicMosRlcMnaV1 => Self::ExactClassicMosRlcMnaV1,
             EnvelopeGuaranteeTag::ExpressionChargeRestartV1 => Self::ExpressionChargeRestartV1,
+            EnvelopeGuaranteeTag::GeneratedChargeRestartV1 => Self::GeneratedChargeRestartV1,
             EnvelopeGuaranteeTag::SampledDelayHistoryV1 => Self::SampledDelayHistoryV1,
         }
     }
