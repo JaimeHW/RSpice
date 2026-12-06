@@ -137,7 +137,6 @@ fn commit(
             b3soi: &mut Default::default(),
             bsim3: &mut Default::default(),
             bsim4: &mut Default::default(),
-            ekv26: &mut Default::default(),
         },
         AcceptedReactiveSnapshots {
             physical_event: None,
@@ -463,7 +462,6 @@ fn gp_phase_event_acceptance_keeps_unselected_devices_smooth_and_survives_restar
                 b3soi: &mut Default::default(),
                 bsim3: &mut Default::default(),
                 bsim4: &mut Default::default(),
-                ekv26: &mut Default::default(),
             },
         )
         .unwrap();

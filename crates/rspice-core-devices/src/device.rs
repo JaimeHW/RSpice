@@ -3,7 +3,7 @@
 //! Provides behavioral models for circuit components, organized into:
 //! - `passive/` - Capacitors, inductors
 //! - `semiconductor/` - Diodes, BJTs
-//! - `mosfet/` - MOSFETs, VDMOSFETs, JFETs, BSIM4, EKV
+//! - `mosfet/` - MOSFETs, VDMOSFETs, JFETs, BSIM4
 //! - `veriloga/` - Verilog-A compiled models (optional feature)
 // Organized device subdirectories
 pub mod mosfet;
@@ -30,9 +30,9 @@ pub mod veriloga_builtins;
 // Re-export from subdirectories for backwards compatibility
 pub use mosfet::{
     B3SoiDd, B3SoiDdModel, B3SoiFd, B3SoiFdModel, B3SoiPd, B3SoiPdModel, BodyMode, Bsim3v3,
-    Bsim3v3Device, Bsim3v3EquationSet, Bsim3v3Model, Bsim4v8, Bsim4v8Device, Bsim4v8Model,
-    EkvMosfet, Jfet, JfetChannelModel, JfetParams, JfetType, MosTerminals, MosType, Mosfet, Vdmos,
-    VdmosRegion, VdmosType,
+    Bsim3v3Device, Bsim3v3EquationSet, Bsim3v3Model, Bsim4v8, Bsim4v8Device, Bsim4v8Model, Jfet,
+    JfetChannelModel, JfetParams, JfetType, MosTerminals, MosType, Mosfet, Vdmos, VdmosRegion,
+    VdmosType,
 };
 #[doc(hidden)]
 pub use mosfet::{B3SoiDdNodes, B3SoiPdNodes, MosBodyJunctionModel};

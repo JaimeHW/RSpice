@@ -95,7 +95,6 @@ fn gp_phase_history_acceptance_uses_actual_time_and_survives_integration_restart
                 b3soi: &mut B3SoiTransientHistory::default(),
                 bsim3: &mut Bsim3TransientHistory::default(),
                 bsim4: &mut Bsim4TransientHistory::default(),
-                ekv26: &mut Ekv26TransientHistory::default(),
             },
         )
         .unwrap();

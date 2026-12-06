@@ -350,10 +350,6 @@ pub(super) fn approx_any(value: f64, candidates: &[f64]) -> bool {
         .any(|candidate| (value - candidate).abs() <= 1.0e-12)
 }
 
-pub(super) fn native_ekv26_level(level: i32) -> bool {
-    level == 260
-}
-
 pub(super) fn known_advanced_mos_level_without_native(level: i32) -> bool {
     matches!(
         level,
@@ -371,6 +367,7 @@ pub(super) fn known_advanced_mos_level_without_native(level: i32) -> bool {
             | 109
             | 110
             | 111
+            | 260
             | 301
             | 1000
             | 1031
@@ -758,23 +755,11 @@ pub(super) fn legacy_gummel_poon_bjt_level(level: f64) -> bool {
 /// The refusal for a device whose voltage limiting Xyce's `DEVICE VOLTLIM=0`
 /// cannot yet switch off. Running it limited instead would silently change
 /// the Newton path the deck asked for.
+#[cfg(feature = "veriloga-builtins-base")]
 pub(super) fn voltage_limiting_cannot_be_disabled(device: &str, family: &str) -> SimulationError {
     SimulationError::Circuit(format!(
         "DEVICE.VOLTLIM=0 is not implemented for {family} device '{device}'; its voltage limiting cannot yet be disabled"
     ))
-}
-
-/// Refuse `DEVICE VOLTLIM=0` on a route whose device always limits.
-pub(super) fn require_voltage_limiting(
-    enabled: bool,
-    device: &str,
-    family: &str,
-) -> Result<(), SimulationError> {
-    if enabled {
-        Ok(())
-    } else {
-        Err(voltage_limiting_cannot_be_disabled(device, family))
-    }
 }
 
 pub(super) fn bjt_level_descriptor(level: f64) -> String {
@@ -1300,22 +1285,6 @@ pub(super) fn warn_unread_instance_params(element_name: &str, reads: InstancePar
     for name in reads.unread() {
         warn_ignored_instance_param(element_name, &name);
     }
-}
-
-/// The instance parameters a device that refuses unknown names can be built
-/// from: `known` is the list the device checks against, and the rest are
-/// reported and dropped.
-pub(super) fn accepted_instance_params(
-    element_name: &str,
-    instance_params: &[(String, f64)],
-    known: &[&str],
-) -> Vec<(String, f64)> {
-    warn_unknown_instance_params(element_name, instance_params, known);
-    instance_params
-        .iter()
-        .filter(|(name, _)| known.iter().any(|known| name.eq_ignore_ascii_case(known)))
-        .cloned()
-        .collect()
 }
 
 pub(super) fn warn_ignored_instance_param(element_name: &str, name: &str) {

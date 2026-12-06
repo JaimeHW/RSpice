@@ -8,7 +8,7 @@
 //! LEVEL=3 routes natively as Berkeley MOS3; LEVEL=9 routes either
 //! to ngspice MOS9 or Xyce BSIM3 by dialect/parameter surface; LEVEL=8/49
 //! route to the native BSIM3v3.3 port, LEVEL=14/54 to the native BSIM4 v4.8
-//! port, LEVEL=260 to EKV 2.6, and LEVEL=301 (EKV3) and the CMC/HiSIM levels
+//! port, and LEVEL=260 (EKV 2.6), LEVEL=301 (EKV3) and the CMC/HiSIM levels
 //! run on their generated Verilog-A modules or are refused by name where the
 //! build does not carry them.
 
@@ -1241,20 +1241,11 @@ fn cmc_mos_levels_fail_closed_as_veriloga_codegen_targets() {
     }
 }
 
-/// LEVEL=260 is EKV 2.6. The crate's native `EKV26` serves it by default; a
-/// build that compiles the generated Verilog-A `ekv_va` routes it there
-/// instead (`generated_model_routing.rs`). Either is the real model — what
-/// the tests below guard against is the simplified-MOS fallback claiming it.
-fn ekv26_device_kind() -> &'static str {
-    if cfg!(feature = "veriloga-model-ekv-va") {
-        "ekv_va"
-    } else {
-        "EKV26"
-    }
-}
-
+/// LEVEL=260 is EKV 2.6, which only the generated `ekv_va` module carries; its
+/// junction storage parameters reach it.
+#[cfg(feature = "veriloga-model-ekv-va")]
 #[test]
-fn ekv26_accepts_native_junction_storage_params() {
+fn ekv26_accepts_junction_storage_params() {
     let deck = op_deck(
         ".model nmod NMOS (LEVEL=260 AVTO=0 XD_MJ=0.5 XD_MJSW=0.4 XD_MJSWG=0.3 \
          XD_PB=0.8 XD_PBSW=0.6 XD_PBSWG=0.55 XD_CJ=2e-3 XD_CJSW=3e-10 \
@@ -1263,37 +1254,50 @@ fn ekv26_accepts_native_junction_storage_params() {
         "",
     );
     let report = run_report(&deck)
-        .unwrap_or_else(|err| panic!("EKV26 junction storage params must run natively: {err}"));
+        .unwrap_or_else(|err| panic!("EKV26 junction storage params must run: {err}"));
     let entry = report
         .entries
         .iter()
         .find(|entry| entry.name.eq_ignore_ascii_case("m1"))
         .expect("m1 OP entry");
     assert_eq!(
-        entry.device_kind,
-        ekv26_device_kind(),
-        "LEVEL=260 with junction storage params must route to the real EKV model"
+        entry.device_kind, "ekv_va",
+        "LEVEL=260 with junction storage params must route to the generated EKV model"
     );
 }
 
+/// A build with `ekv_va` runs a LEVEL=260 card on it; one without refuses it
+/// by name. Neither runs it on the simplified MOS approximation, whatever the
+/// options say.
 #[test]
-fn ekv26_level260_runs_natively_and_ignores_simplified_escape_hatch() {
+fn a_level_260_card_never_runs_on_the_simplified_mos_approximation() {
     let deck = op_deck(
         ".model nmod NMOS (LEVEL=260 AVTO=0 VTO=570.6m TCV=1.194m COX=4.379m XJ=22.53n)",
         ".options allow_simplified_mos=1",
     );
-    let report =
-        run_report(&deck).unwrap_or_else(|err| panic!("LEVEL=260 must run natively: {err}"));
-    let entry = report
-        .entries
-        .iter()
-        .find(|entry| entry.name.eq_ignore_ascii_case("m1"))
-        .expect("m1 OP entry");
-    assert_eq!(
-        entry.device_kind,
-        ekv26_device_kind(),
-        "LEVEL=260 must route to the real EKV model, not simplified MOS"
-    );
+    if cfg!(feature = "veriloga-model-ekv-va") {
+        let report = run_report(&deck)
+            .unwrap_or_else(|err| panic!("a LEVEL=260 card runs on the generated EKV: {err}"));
+        let entry = report
+            .entries
+            .iter()
+            .find(|entry| entry.name.eq_ignore_ascii_case("m1"))
+            .expect("m1 OP entry");
+        assert_eq!(
+            entry.device_kind, "ekv_va",
+            "LEVEL=260 must route to the generated EKV model, not simplified MOS"
+        );
+    } else {
+        let message = run(&deck).expect_err("a build without ekv_va must refuse a LEVEL=260 card");
+        assert!(
+            message.contains("LEVEL=260 (EKV 2.6)"),
+            "the refusal names the family: {message}"
+        );
+        assert!(
+            !message.contains("allow_simplified_mos"),
+            "the refusal must not offer the simplified MOS escape hatch: {message}"
+        );
+    }
 }
 
 #[test]
@@ -2127,7 +2131,6 @@ fn every_native_mos_family_names_an_unknown_instance_parameter_and_builds() {
         ("BSIM3", ".model m nmos level=49 version=3.3", "nrd=2"),
         ("BSIM4", ".model m nmos level=54", "nrs=2"),
         ("B3SOI", ".model m nmos level=55", "nrb=2"),
-        ("EKV26", ".model m nmos level=260 tnom=27", "ns=1"),
         ("VDMOS", ".model m vdmos vto=2 kp=1", "as=1p"),
     ];
     for (family, card, known) in families {

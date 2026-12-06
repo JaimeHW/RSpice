@@ -123,7 +123,6 @@ impl CircuitData {
             || !self.b3soi_pd.is_empty()
             || !self.bsim3v3.is_empty()
             || !self.bsim4v8.is_empty()
-            || !self.ekv26s.is_empty()
             || !self.vdmoses.is_empty()
             || !self.jfets.is_empty()
             || !self.xyce_memristors.is_empty()

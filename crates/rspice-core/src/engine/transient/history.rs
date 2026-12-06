@@ -90,7 +90,6 @@ pub(super) const BJT_EXT_C_INDEX: usize = 0;
 pub(super) const BJT_EXT_B_INDEX: usize = 1;
 pub(super) const BJT_EXT_E_INDEX: usize = 2;
 pub(super) const BJT_EXT_S_INDEX: usize = 3;
-pub(super) const EKV26_DYNAMIC_CHARGE_COUNT: usize = 4;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(in crate::engine) struct JfetTransientHistory {
@@ -1548,16 +1547,6 @@ impl Bsim4TransientHistory {
         self.accepted_dt_prev = dt;
         self.accepted_dt_prev_prev = dt;
     }
-}
-
-#[derive(Debug, Clone, Default)]
-pub(super) struct Ekv26TransientHistory {
-    pub(super) q_prev: Vec<[Value; EKV26_DYNAMIC_CHARGE_COUNT]>,
-    pub(super) q_prev_prev: Vec<[Value; EKV26_DYNAMIC_CHARGE_COUNT]>,
-    pub(super) q_prev_prev_prev: Vec<[Value; EKV26_DYNAMIC_CHARGE_COUNT]>,
-    pub(super) cq_prev: Vec<[Value; EKV26_DYNAMIC_CHARGE_COUNT]>,
-    pub(super) accepted_dt_prev: Value,
-    pub(super) accepted_dt_prev_prev: Value,
 }
 
 #[derive(Debug, Clone, Default)]

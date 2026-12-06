@@ -1,7 +1,7 @@
 //! Struct-of-Arrays storage for bias-dependent semiconductor devices.
 //!
 //! One container per device family — diodes, BJTs, the B3SOI DD/FD/PD
-//! variants, BSIM3v3, BSIM4 v4.8, EKV, and VDMOS — each holding its
+//! variants, BSIM3v3, BSIM4 v4.8 and VDMOS — each holding its
 //! family's per-instance parameters, node bindings, and Newton state in
 //! parallel arrays.
 //!
@@ -372,9 +372,6 @@ pub(crate) type Bsim3v3s = NewtonFamily<crate::device::Bsim3v3Device>;
 /// BSIM4 v4.8 (MOS level 14/54) storage. Its coupled four-terminal charge
 /// companion is integrated by the engine's dedicated BSIM4 transient pass.
 pub(crate) type Bsim4v8s = NewtonFamily<crate::device::Bsim4v8Device>;
-
-/// Native EKV 2.6 LEVEL=260 storage.
-pub(crate) type EkvMosfets = NewtonFamily<EkvMosfet>;
 
 /// Native VDMOS power MOSFET storage. Its internal drain/source resistance
 /// topology is instance-dependent, and the VDMOS direct stamper does not take

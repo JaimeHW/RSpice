@@ -204,16 +204,6 @@ fn family_decks() -> Vec<(&'static str, String)> {
         ("B3SOIDD", b3soi_deck(1)),
         ("B3SOIFD", b3soi_deck(2)),
         (
-            "EKV26",
-            "* EKV 2.6\n\
-             vdd d 0 dc 1.8\n\
-             vg g 0 dc 1.2\n\
-             m1 d g 0 0 ekvm w=10u l=1u\n\
-             .model ekvm nmos level=260\n\
-             .op\n.end\n"
-                .to_owned(),
-        ),
-        (
             "VDMOS",
             "* power VDMOS\n\
              vd d 0 dc 10\n\
@@ -320,12 +310,6 @@ fn family_decks() -> Vec<(&'static str, String)> {
                 .to_owned(),
         ),
     ]
-    .into_iter()
-    // LEVEL=260 routes to the generated `ekv_va` whenever that model is
-    // compiled in (a workspace-unified build carries it), and the generated
-    // catalog is the one emitter this sweep documents as out of reach.
-    .filter(|(family, _)| *family != "EKV26" || !cfg!(feature = "veriloga-model-ekv-va"))
-    .collect()
 }
 
 fn b3soi_deck(soimod: u32) -> String {

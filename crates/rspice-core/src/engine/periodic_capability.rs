@@ -93,7 +93,6 @@ pub(crate) enum PeriodicDeviceFamily {
     B3SoiDd,
     B3SoiFd,
     B3SoiPd,
-    Ekv26,
     Vdmos,
     Jfet,
     XyceMemristor,
@@ -115,7 +114,7 @@ pub(crate) enum PeriodicDeviceFamily {
 }
 
 impl PeriodicDeviceFamily {
-    pub(crate) const ALL: [Self; 37] = [
+    pub(crate) const ALL: [Self; 36] = [
         Self::Resistor,
         Self::ResistorBranch,
         Self::Capacitor,
@@ -134,7 +133,6 @@ impl PeriodicDeviceFamily {
         Self::B3SoiDd,
         Self::B3SoiFd,
         Self::B3SoiPd,
-        Self::Ekv26,
         Self::Vdmos,
         Self::Jfet,
         Self::XyceMemristor,
@@ -176,7 +174,6 @@ impl PeriodicDeviceFamily {
             Self::B3SoiDd => "native B3SOI DD devices",
             Self::B3SoiFd => "native B3SOI FD devices",
             Self::B3SoiPd => "native B3SOI PD devices",
-            Self::Ekv26 => "native EKV 2.6 devices",
             Self::Vdmos => "native VDMOS devices",
             Self::Jfet => "JFET devices",
             Self::XyceMemristor => "native Xyce memristors",
@@ -222,7 +219,6 @@ impl PeriodicDeviceFamily {
             Self::B3SoiDd => circuit.b3soi.len(),
             Self::B3SoiFd => circuit.b3soi_fd.len(),
             Self::B3SoiPd => circuit.b3soi_pd.len(),
-            Self::Ekv26 => circuit.ekv26s.len(),
             Self::Vdmos => circuit.vdmoses.len(),
             Self::Jfet => circuit.jfets.len(),
             Self::XyceMemristor => circuit.xyce_memristors.len(),
@@ -554,17 +550,9 @@ pub(crate) const fn periodic_capability_descriptor(
             pss_state: Absent("BSIMSOI charge history"),
             envelope: Absent(ENVELOPE_LINEAR_SUBSET),
         },
-        // EKV and VDMOS have neither a periodic residual nor a periodic MNA
-        // stamp. Their gap is reported against the descriptor contract, which
-        // is the one the harmonic solver would have to stamp them into.
-        F::Ekv26 => PeriodicCapabilityDescriptor {
-            residual_jacobian: Inapplicable,
-            dynamic_state: Complete,
-            small_signal: Absent("unstamped advanced semiconductor models"),
-            noise: Absent("periodic EKV 2.6 noise sources need an exact periodic residual"),
-            pss_state: Absent("EKV 2.6 charge history"),
-            envelope: Absent(ENVELOPE_LINEAR_SUBSET),
-        },
+        // VDMOS has neither a periodic residual nor a periodic MNA stamp. Its
+        // gap is reported against the descriptor contract, which is the one the
+        // harmonic solver would have to stamp it into.
         F::Vdmos => PeriodicCapabilityDescriptor {
             residual_jacobian: Inapplicable,
             dynamic_state: Complete,

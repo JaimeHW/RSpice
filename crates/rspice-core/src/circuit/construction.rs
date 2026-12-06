@@ -65,7 +65,6 @@ impl CircuitData {
             bsim4v8: Bsim4v8s::new(),
             bsim4_stamp_replay: Default::default(),
             bsim4_charge_replay: Default::default(),
-            ekv26s: EkvMosfets::new(),
             vdmoses: Vdmoses::new(),
             jfets: Vec::new(),
             xyce_memristors: Vec::new(),

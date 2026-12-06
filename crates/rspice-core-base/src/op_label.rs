@@ -137,7 +137,6 @@ op_labels! {
     B3SOIFD = "B3SOIFD",
     B3SOIDD = "B3SOIDD",
     B3SOIPD = "B3SOIPD",
-    EKV26 = "EKV26",
     VDMOS = "VDMOS",
     BJT = "BJT",
     DIODE = "DIODE",

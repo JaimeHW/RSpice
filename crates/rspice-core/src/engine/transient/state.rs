@@ -29,7 +29,6 @@ pub(super) struct TransientDeviceHistories<'a> {
     pub b3soi: &'a mut B3SoiTransientHistory,
     pub bsim3: &'a mut Bsim3TransientHistory,
     pub bsim4: &'a mut Bsim4TransientHistory,
-    pub ekv26: &'a mut Ekv26TransientHistory,
 }
 
 /// Which startup a reactive history is being seeded for.
@@ -208,7 +207,6 @@ impl Engine {
             b3soi: b3soi_history,
             bsim3: bsim3_history,
             bsim4: bsim4_history,
-            ekv26: ekv26_history,
         } = histories;
         let replacement_bjt = match accepted_junction_history_restart {
             AcceptedJunctionHistoryRestart::Reinitialize => Some(Self::initialize_bjt_history(
@@ -283,9 +281,6 @@ impl Engine {
         *bsim4_history = Self::initialize_bsim4_history(circuit, solution);
         bsim4_history.accepted_dt_prev = hinted_max_step;
         bsim4_history.accepted_dt_prev_prev = hinted_max_step;
-        *ekv26_history = Self::initialize_ekv26_history(circuit, solution);
-        ekv26_history.accepted_dt_prev = hinted_max_step;
-        ekv26_history.accepted_dt_prev_prev = hinted_max_step;
         Ok(())
     }
 
@@ -2510,7 +2505,6 @@ mod tests {
                 b3soi: &mut B3SoiTransientHistory::default(),
                 bsim3: &mut Bsim3TransientHistory::default(),
                 bsim4: &mut Bsim4TransientHistory::default(),
-                ekv26: &mut Ekv26TransientHistory::default(),
             },
         )
         .unwrap();

@@ -1,6 +1,6 @@
 //! MOSFET and FET device models
 //!
-//! Includes various MOSFET models (Level 1-3, BSIM3, BSIM4, EKV, VDMOS) and JFETs.
+//! Includes various MOSFET models (Level 1-3, BSIM3, BSIM4, VDMOS) and JFETs.
 //! Also contains the shared smooth region transitions and the ngspice and Xyce FET
 //! step limiters.
 
@@ -133,7 +133,6 @@ pub mod bsim3v3;
 pub mod bsim4v8;
 mod classic;
 mod dual;
-mod ekv;
 mod jfet;
 mod legacy_bsim;
 #[cfg(any(test, feature = "test-support"))]
@@ -158,7 +157,6 @@ pub use classic::{
     MosfetNonlinearState,
 };
 pub use classic::{MosType, Mosfet};
-pub use ekv::EkvMosfet;
 #[doc(hidden)]
 pub use jfet::{AcceptedJfetNonlinearCheckpoint, JFET_CHECKPOINT_RUNTIME_TAGS};
 pub use jfet::{Jfet, JfetChannelModel, JfetParams, JfetType};

@@ -1158,7 +1158,6 @@ mod tests {
                     b3soi: &mut B3SoiTransientHistory::default(),
                     bsim3: &mut Bsim3TransientHistory::default(),
                     bsim4: &mut Bsim4TransientHistory::default(),
-                    ekv26: &mut Ekv26TransientHistory::default(),
                 },
                 bsim4_trnqs_coeff: &coefficients,
                 snapshots: AcceptedReactiveSnapshots {

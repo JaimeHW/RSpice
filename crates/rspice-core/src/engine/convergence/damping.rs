@@ -69,7 +69,6 @@ impl NoGainVoltageBox {
             // Self-heating and SOI body/temperature states are not potentials.
             || circuit.has_b3soi_devices()
             || !circuit.vdmoses.is_empty()
-            || !circuit.ekv26s.is_empty()
             // A transistor is a no-gain element only while its forward and
             // reverse transport currents are the same function of their
             // junction voltages: with NF < NR a saturated collector settles

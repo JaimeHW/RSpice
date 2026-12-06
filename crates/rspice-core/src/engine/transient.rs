@@ -1282,7 +1282,6 @@ struct ChargeHistories<'a> {
     b3soi: &'a B3SoiTransientHistory,
     bsim3: &'a Bsim3TransientHistory,
     bsim4: &'a Bsim4TransientHistory,
-    ekv26: &'a Ekv26TransientHistory,
 }
 
 /// How much of it the run asked to keep.
@@ -4370,10 +4369,6 @@ impl Engine {
                 b3soi,
             ),
             (
-                "EKV2.6 accepted transient integration history is not checkpointed",
-                circuit.ekv26s.devices.first().map(|d| d.name.clone()),
-            ),
-            (
                 "thermal resistor accepted temperature state is not checkpointed",
                 thermal_resistor,
             ),
@@ -7442,9 +7437,6 @@ impl Engine {
         let mut b3soi_history = Self::initialize_b3soi_history(&circuit, &solution);
         b3soi_history.accepted_dt_prev = accepted_dt_seed;
         b3soi_history.accepted_dt_prev_prev = accepted_dt_prev_seed;
-        let mut ekv26_history = Self::initialize_ekv26_history(&circuit, &solution);
-        ekv26_history.accepted_dt_prev = accepted_dt_seed;
-        ekv26_history.accepted_dt_prev_prev = accepted_dt_prev_seed;
         let ideal_output_pairs = circuit.ideal_voltage_output_pairs();
 
         // Xyce OneStep carries the accepted physical static residual into its
@@ -7928,7 +7920,6 @@ impl Engine {
                                 b3soi: &mut b3soi_history,
                                 bsim3: &mut bsim3_history,
                                 bsim4: &mut bsim4_history,
-                                ekv26: &mut ekv26_history,
                             },
                         )?;
                     }
@@ -8056,7 +8047,6 @@ impl Engine {
                             b3soi: &mut b3soi_history,
                             bsim3: &mut bsim3_history,
                             bsim4: &mut bsim4_history,
-                            ekv26: &mut ekv26_history,
                         },
                     )?;
                     if lte_estimator.uses_accepted_solution_reference() {
@@ -8299,7 +8289,6 @@ impl Engine {
                         b3soi: &b3soi_history,
                         bsim3: &bsim3_history,
                         bsim4: &bsim4_history,
-                        ekv26: &ekv26_history,
                     },
                 },
             )?;
@@ -9855,7 +9844,6 @@ impl Engine {
                         && _iter == 0,
                     bsim3_history: &bsim3_history,
                     bsim4_history: &bsim4_history,
-                    ekv26_history: &ekv26_history,
                     suppress_gate_charge,
                     baseline_diag_gmin: transient_baseline_diag_gmin,
                     tline_dc_refs: &tline_dc_refs,
@@ -10792,7 +10780,6 @@ impl Engine {
                                                 && _iter == 0,
                                         bsim3_history: &bsim3_history,
                                         bsim4_history: &bsim4_history,
-                                        ekv26_history: &ekv26_history,
                                         suppress_gate_charge,
                                         baseline_diag_gmin: transient_baseline_diag_gmin,
                                         tline_dc_refs: &tline_dc_refs,
@@ -11013,7 +11000,6 @@ impl Engine {
                             b3soi_zero_first_transient_charge_derivative: false,
                             bsim3_history: &bsim3_history,
                             bsim4_history: &bsim4_history,
-                            ekv26_history: &ekv26_history,
                             suppress_gate_charge,
                             baseline_diag_gmin: transient_baseline_diag_gmin,
                             tline_dc_refs: &tline_dc_refs,
@@ -12557,7 +12543,6 @@ impl Engine {
                                     b3soi: &mut b3soi_history,
                                     bsim3: &mut bsim3_history,
                                     bsim4: &mut bsim4_history,
-                                    ekv26: &mut ekv26_history,
                                 },
                                 bsim4_trnqs_coeff: &bsim4_trnqs_coeff,
                                 snapshots: AcceptedReactiveSnapshots {
@@ -12639,7 +12624,6 @@ impl Engine {
                                 b3soi: &mut b3soi_history,
                                 bsim3: &mut bsim3_history,
                                 bsim4: &mut bsim4_history,
-                                ekv26: &mut ekv26_history,
                             },
                             bsim4_trnqs_coeff: &bsim4_trnqs_coeff,
                             snapshots: AcceptedReactiveSnapshots {
@@ -12822,7 +12806,6 @@ impl Engine {
                                     b3soi: &row.b3soi,
                                     bsim3: &row.bsim3,
                                     bsim4: &row.bsim4,
-                                    ekv26: &row.ekv26,
                                 },
                             },
                         ),
@@ -12840,7 +12823,6 @@ impl Engine {
                                     b3soi: &b3soi_history,
                                     bsim3: &bsim3_history,
                                     bsim4: &bsim4_history,
-                                    ekv26: &ekv26_history,
                                 },
                             },
                         ),
@@ -12902,7 +12884,6 @@ impl Engine {
                                         b3soi: &b3soi_history,
                                         bsim3: &bsim3_history,
                                         bsim4: &bsim4_history,
-                                        ekv26: &ekv26_history,
                                     },
                                 },
                             )?;
@@ -13272,7 +13253,6 @@ impl Engine {
                         &diode_history,
                         &mosfet_history,
                         &vdmos_history,
-                        &ekv26_history,
                         &b3soi_history,
                         &bsim3_history,
                         &bsim4_history,
@@ -13381,7 +13361,6 @@ impl Engine {
                                 b3soi: &mut b3soi_history,
                                 bsim3: &mut bsim3_history,
                                 bsim4: &mut bsim4_history,
-                                ekv26: &mut ekv26_history,
                             },
                             bsim4_trnqs_coeff: &bsim4_trnqs_coeff,
                             snapshots: AcceptedReactiveSnapshots {
@@ -13466,7 +13445,6 @@ impl Engine {
                         b3soi: &mut b3soi_history,
                         bsim3: &mut bsim3_history,
                         bsim4: &mut bsim4_history,
-                        ekv26: &mut ekv26_history,
                     },
                     bsim4_trnqs_coeff: &bsim4_trnqs_coeff,
                     snapshots: AcceptedReactiveSnapshots {
@@ -13650,7 +13628,6 @@ impl Engine {
                             b3soi: &row.b3soi,
                             bsim3: &row.bsim3,
                             bsim4: &row.bsim4,
-                            ekv26: &row.ekv26,
                         },
                     },
                 ),
@@ -13668,7 +13645,6 @@ impl Engine {
                             b3soi: &b3soi_history,
                             bsim3: &bsim3_history,
                             bsim4: &bsim4_history,
-                            ekv26: &ekv26_history,
                         },
                     },
                 ),
@@ -13729,7 +13705,6 @@ impl Engine {
                                 b3soi: &b3soi_history,
                                 bsim3: &bsim3_history,
                                 bsim4: &bsim4_history,
-                                ekv26: &ekv26_history,
                             },
                         },
                     )?;
@@ -18583,7 +18558,6 @@ D1 D 0 DMOD
              M5 m5d m5g 0 m5e NM5\n.model NM5 NMOS level=55\n\
              M6 m6d m6g 0 m6e m6p NM6\n.model NM6 NMOS level=56\n\
              M7 m7d m7g 0 m7e NM7\n.model NM7 NMOS level=57\n\
-             M8 m8d m8g 0 0 NM8\n.model NM8 NMOS level=260\n\
              M9 m9d m9g 0 VDM\n.model VDM VDMOS nchan\n\
              D1 da dk DM\n.model DM D\n\
              R1 dk 0 1k\n.end",
@@ -18597,15 +18571,14 @@ D1 D 0 DMOD
         assert_eq!(circuit.b3soi_fd.devices.len(), 1);
         assert_eq!(circuit.b3soi.devices.len(), 1);
         assert_eq!(circuit.b3soi_pd.devices.len(), 1);
-        assert_eq!(circuit.ekv26s.devices.len(), 1);
         assert_eq!(circuit.vdmoses.devices.len(), 1);
 
         let transistor_nets = solution_indices(
             &circuit,
             &[
                 "qc", "qb", "qe", "m1d", "m1g", "jd", "jg", "m3d", "m3g", "m4d", "m4g", "m4s",
-                "m4b", "m5d", "m5g", "m5e", "m6d", "m6g", "m6e", "m6p", "m7d", "m7g", "m7e", "m8d",
-                "m8g", "m9d", "m9g",
+                "m4b", "m5d", "m5g", "m5e", "m6d", "m6g", "m6e", "m6p", "m7d", "m7g", "m7e", "m9d",
+                "m9g",
             ],
         );
         assert_eq!(

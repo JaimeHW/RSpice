@@ -46,7 +46,6 @@ fn check_core_evaluation_ownership(shared: bool) {
     let b3soi = Engine::initialize_b3soi_history(&circuit, &solution);
     let bsim3 = Engine::initialize_bsim3_history(&circuit, &solution);
     let bsim4 = Engine::initialize_bsim4_history(&circuit, &solution);
-    let ekv = Engine::initialize_ekv26_history(&circuit, &solution);
     let coeff = CompanionCoefficients::backward_euler();
     let ctx = TransientSystemContext {
         #[cfg(feature = "veriloga")]
@@ -70,7 +69,6 @@ fn check_core_evaluation_ownership(shared: bool) {
         b3soi_zero_first_transient_charge_derivative: false,
         bsim3_history: &bsim3,
         bsim4_history: &bsim4,
-        ekv26_history: &ekv,
         suppress_gate_charge: false,
         baseline_diag_gmin: 0.0,
         tline_dc_refs: &[],

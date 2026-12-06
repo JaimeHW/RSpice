@@ -9392,46 +9392,6 @@ impl Engine {
                         continue;
                     }
 
-                    // EKV 2.6 LEVEL=260 has a native validated runtime when
-                    // the generated EKV module is not compiled in. Builds with
-                    // it route before this point; here the native port runs
-                    // the card, and the result says so.
-                    if native_ekv26_level(level)
-                        && let Some(params_map) = params_map.as_ref()
-                    {
-                        require_voltage_limiting(
-                            self.config.device_voltage_limiting,
-                            &element.name,
-                            "EKV26 MOSFET",
-                        )?;
-                        let model_key = native_model_key.clone();
-                        record_native_substitution(
-                            &mut circuit,
-                            &element.name,
-                            &model_key,
-                            ("ekv_va", "veriloga-model-ekv-va"),
-                            "EKV 2.6",
-                        );
-                        reject_deferred_native_mos_model_params(
-                            &element.name,
-                            &model_key,
-                            "EKV26",
-                            params_map,
-                            native_expr_params,
-                            native_string_params,
-                        )?;
-                        Self::build_ekv26(
-                            &mut circuit,
-                            element,
-                            resolved_mos_type,
-                            &model_key,
-                            params_map,
-                            instance_params,
-                            self.config.temperature,
-                        )?;
-                        continue;
-                    }
-
                     // Native VDMOS accepts both compatibility fronts:
                     // Xyce MOS LEVEL=18 (`.model ... NMOS/PMOS level=18`)
                     // and ngspice VDMOS (`.model ... VDMOS nchan/pchan`).
@@ -9492,7 +9452,7 @@ impl Engine {
                             MOS1/MOS2/MOS3/MOS6), 4/5 (legacy BSIM1/BSIM2), \
                              9 (ngspice MOS9), 8/49 plus Xyce-style 9 \
                              (BSIM3v3.3), 14/54 (BSIM4 v4.8), 10/55/56/57 \
-                             (native BSIMSOI), 18 (native VDMOS) and 260 (EKV26). \
+                             (native BSIMSOI) and 18 (native VDMOS). \
                             Unsupported MOS levels must fail closed until native support \
                             and reference-backed validation are added.",
                             element.name, model, descriptor
@@ -13021,16 +12981,6 @@ mod tests {
         Engine::new(config.clone())
             .build_circuit(&vbic)
             .expect("VBIC supports VOLTLIM=0");
-
-        let ekv = Netlist::parse(
-            "unsupported EKV limiting\nV1 d 0 1\nM1 d d 0 0 NMOD\n.model NMOD NMOS LEVEL=260\n.end\n",
-        )
-        .expect("EKV fixture parses");
-        let error = Engine::new(config.clone())
-            .build_circuit(&ekv)
-            .expect_err("VOLTLIM=0 must fail closed for EKV limiting");
-        assert!(error.to_string().contains("DEVICE.VOLTLIM=0"));
-        assert!(error.to_string().contains("'M1'"), "{error}");
 
         config.device_voltage_limiting = true;
         Engine::new(config)

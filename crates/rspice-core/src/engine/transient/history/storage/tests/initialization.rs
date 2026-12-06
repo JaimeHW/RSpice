@@ -140,7 +140,6 @@ fn restart_bjt_initialization_failure_preserves_all_accepted_participants() {
                     b3soi: &mut B3SoiTransientHistory::default(),
                     bsim3: &mut Bsim3TransientHistory::default(),
                     bsim4: &mut Bsim4TransientHistory::default(),
-                    ekv26: &mut Ekv26TransientHistory::default(),
                 },
             )
         })

@@ -1955,18 +1955,6 @@ m1 d g 0 vmod
 .op
 .end
 ",
-        "\
-* EKV, off
-icc 0 vcc 50m
-rcc vcc 0 100
-ig1 0 g 2m
-rg1 g 0 1k
-rd1 vcc d1 10k
-m1 d1 g 0 0 nekv w=1u l=1u off
-.model nekv nmos level=260
-.op
-.end
-",
     ];
 
     /// ngspice opens every operating-point aid on the MODEINITJCT load

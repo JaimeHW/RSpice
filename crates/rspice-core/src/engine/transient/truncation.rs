@@ -2375,86 +2375,6 @@ impl Engine {
         found_branch.then_some(limit)
     }
 
-    /// LTE truncation limit for native EKV 2.6 intrinsic terminal charges.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn ekv26_ngspice_truncation_limit(
-        circuit: &crate::circuit::CircuitData,
-        candidate_solution: &[Value],
-        step: TruncationStep,
-        history: &Ekv26TransientHistory,
-        tolerances: NgspiceTruncationTolerances,
-    ) -> Option<Value> {
-        let TruncationStep {
-            method,
-            trap_order,
-            dt,
-        } = step;
-        let NgspiceTruncationTolerances {
-            reltol,
-            current_abstol,
-            charge_abstol,
-            trtol,
-        } = tolerances;
-        if history.accepted_dt_prev <= 0.0 || !history.accepted_dt_prev.is_finite() {
-            return None;
-        }
-        let effective_method = Self::effective_companion_method(method, trap_order);
-        let coeff = CompanionCoefficients::for_method_with_previous_step(
-            effective_method,
-            dt,
-            history.accepted_dt_prev,
-        );
-        let truncation = NgspiceChargeTruncationContext::new(
-            dt,
-            history.accepted_dt_prev,
-            history.accepted_dt_prev_prev,
-            effective_method,
-            trap_order,
-            NgspiceTruncationTolerances {
-                reltol,
-                current_abstol,
-                charge_abstol,
-                trtol,
-            },
-        )?;
-        let mut limit = 2.0 * dt;
-        let mut found_branch = false;
-
-        for (idx, dev) in circuit.ekv26s.devices.iter().enumerate() {
-            let q_curr = dev.dynamic_charge_vector_at_solution(candidate_solution);
-            for (row, &charge) in q_curr.iter().enumerate().take(EKV26_DYNAMIC_CHARGE_COUNT) {
-                let q_prev = history.q_prev[idx][row];
-                let q_prev_prev = history.q_prev_prev[idx][row];
-                let q_prev_prev_prev = history.q_prev_prev_prev[idx][row];
-                let cq_prev = history.cq_prev[idx][row];
-                let cq_curr = Self::jfet_companion_ccap(
-                    &coeff,
-                    dt,
-                    charge,
-                    BranchChargeHistory {
-                        q_prev,
-                        q_prev_prev,
-                        cq_prev,
-                    },
-                );
-                let Some(branch_limit) = truncation.limit(ChargeSamples {
-                    q_curr: charge,
-                    q_prev,
-                    q_prev_prev,
-                    q_prev_prev_prev,
-                    cq_curr,
-                    cq_prev,
-                }) else {
-                    continue;
-                };
-                found_branch = true;
-                limit = limit.min(branch_limit);
-            }
-        }
-
-        found_branch.then_some(limit)
-    }
-
     /// Hold the step to the local truncation error of every generated
     /// Verilog-A instance's own dynamic charge.
     ///
@@ -2939,7 +2859,6 @@ impl Engine {
         diode_history: &DiodeTransientHistory,
         mosfet_history: &MosfetTransientHistory,
         vdmos_history: &VdmosTransientHistory,
-        ekv26_history: &Ekv26TransientHistory,
         suppress_gate_charge: bool,
         tolerances: NgspiceTruncationTolerances,
         phase_context: bjt::BjtPhaseContext<'_>,
@@ -3110,27 +3029,6 @@ impl Engine {
         } else {
             None
         };
-        let ekv26_limit = if !circuit.ekv26s.is_empty() {
-            Self::ekv26_ngspice_truncation_limit(
-                circuit,
-                candidate_solution,
-                TruncationStep {
-                    method,
-                    trap_order,
-                    dt,
-                },
-                ekv26_history,
-                NgspiceTruncationTolerances {
-                    reltol,
-                    current_abstol,
-                    charge_abstol,
-                    trtol,
-                },
-            )
-            .filter(|limit| limit.is_finite() && *limit > 0.0)
-        } else {
-            None
-        };
         // Verilog-A instances take their previous accepted spans from the same
         // place the capacitor and inductor walks above take theirs: the step
         // geometry is the circuit's, not any one family's.
@@ -3182,10 +3080,7 @@ impl Engine {
                 ),
                 mosfet_limit,
             ),
-            Self::min_truncation_limit(
-                Self::min_truncation_limit(vdmos_limit, ekv26_limit),
-                veriloga_limit,
-            ),
+            Self::min_truncation_limit(vdmos_limit, veriloga_limit),
         )
     }
 
@@ -3542,7 +3437,6 @@ impl Engine {
         diode_history: &DiodeTransientHistory,
         mosfet_history: &MosfetTransientHistory,
         vdmos_history: &VdmosTransientHistory,
-        ekv26_history: &Ekv26TransientHistory,
         b3soi_history: &B3SoiTransientHistory,
         bsim3_history: &Bsim3TransientHistory,
         bsim4_history: &Bsim4TransientHistory,
@@ -3594,7 +3488,6 @@ impl Engine {
                 diode_history,
                 mosfet_history,
                 vdmos_history,
-                ekv26_history,
                 false,
                 NgspiceTruncationTolerances {
                     reltol,
@@ -5320,7 +5213,6 @@ M1 d g s 0 VTRUNC W=1 L=1u
         let mut mosfet_history =
             Engine::initialize_mosfet_history(&circuit, &base, ReactiveHistorySeed::SolvedBias);
         let mut vdmos_history = Engine::initialize_vdmos_history(&circuit, &base);
-        let mut ekv26_history = Engine::initialize_ekv26_history(&circuit, &base);
         let dt = 1.0e-9;
         bjt_history.accepted_dt_prev = dt;
         bjt_history.accepted_dt_prev_prev = dt;
@@ -5332,8 +5224,6 @@ M1 d g s 0 VTRUNC W=1 L=1u
         mosfet_history.accepted_dt_prev_prev = dt;
         vdmos_history.accepted_dt_prev = dt;
         vdmos_history.accepted_dt_prev_prev = dt;
-        ekv26_history.accepted_dt_prev = dt;
-        ekv26_history.accepted_dt_prev_prev = dt;
 
         let gate = circuit.get_node_by_name("g").expect("gate node");
         let mut candidate = base.clone();
@@ -5354,7 +5244,6 @@ M1 d g s 0 VTRUNC W=1 L=1u
             &diode_history,
             &mosfet_history,
             &vdmos_history,
-            &ekv26_history,
             false,
             NgspiceTruncationTolerances {
                 reltol: 1.0e-3,
@@ -5371,12 +5260,11 @@ M1 d g s 0 VTRUNC W=1 L=1u
         );
     }
 
-    /// LEVEL=260 reaches the native EKV 2.6 evaluator or the compiled ekv_va
-    /// artifact depending on whether the build carries the generated catalog,
-    /// so this runs on whichever one serves the card. Either way the deck's
-    /// only charge is this transistor's, and either way the step has to be
-    /// held to it: a device whose charges sit outside timestep control lets
-    /// the same deck accept steps its own accuracy does not support.
+    /// LEVEL=260 runs on the generated ekv_va. The deck's only charge is this
+    /// transistor's, and the step has to be held to it: a device whose charges
+    /// sit outside timestep control lets the same deck accept steps its own
+    /// accuracy does not support.
+    #[cfg(feature = "veriloga-model-ekv-va")]
     #[test]
     fn ekv26_charge_history_participates_in_device_truncation_limit() {
         let deck = "\
@@ -5412,7 +5300,6 @@ VB b 0 -1
         let mut mosfet_history =
             Engine::initialize_mosfet_history(&circuit, &base, ReactiveHistorySeed::SolvedBias);
         let mut vdmos_history = Engine::initialize_vdmos_history(&circuit, &base);
-        let mut ekv26_history = Engine::initialize_ekv26_history(&circuit, &base);
         let dt = 1.0e-9;
         bjt_history.accepted_dt_prev = dt;
         bjt_history.accepted_dt_prev_prev = dt;
@@ -5424,8 +5311,6 @@ VB b 0 -1
         mosfet_history.accepted_dt_prev_prev = dt;
         vdmos_history.accepted_dt_prev = dt;
         vdmos_history.accepted_dt_prev_prev = dt;
-        ekv26_history.accepted_dt_prev = dt;
-        ekv26_history.accepted_dt_prev_prev = dt;
 
         let gate = circuit.get_node_by_name("g").expect("gate node");
         let mut candidate = base.clone();
@@ -5446,7 +5331,6 @@ VB b 0 -1
             &diode_history,
             &mosfet_history,
             &vdmos_history,
-            &ekv26_history,
             false,
             NgspiceTruncationTolerances {
                 reltol: 1.0e-3,
@@ -5495,7 +5379,6 @@ J1 d g s PS area=1
         let mut mosfet_history =
             Engine::initialize_mosfet_history(&circuit, &base, ReactiveHistorySeed::SolvedBias);
         let mut vdmos_history = Engine::initialize_vdmos_history(&circuit, &base);
-        let mut ekv26_history = Engine::initialize_ekv26_history(&circuit, &base);
         let dt = 1.0e-9;
         bjt_history.accepted_dt_prev = dt;
         bjt_history.accepted_dt_prev_prev = dt;
@@ -5507,8 +5390,6 @@ J1 d g s PS area=1
         mosfet_history.accepted_dt_prev_prev = dt;
         vdmos_history.accepted_dt_prev = dt;
         vdmos_history.accepted_dt_prev_prev = dt;
-        ekv26_history.accepted_dt_prev = dt;
-        ekv26_history.accepted_dt_prev_prev = dt;
 
         let drain = circuit.get_node_by_name("d").expect("drain node");
         let mut candidate = base.clone();
@@ -5529,7 +5410,6 @@ J1 d g s PS area=1
             &diode_history,
             &mosfet_history,
             &vdmos_history,
-            &ekv26_history,
             true,
             NgspiceTruncationTolerances {
                 reltol: 1.0e-3,

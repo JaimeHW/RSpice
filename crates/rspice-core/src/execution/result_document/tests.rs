@@ -227,11 +227,11 @@ fn a_document_round_trips_the_code_that_ran_it() {
         digital: vec![DigitalBackend::VerilogHost],
         generated_models: vec!["juncap200".into()],
         substitutions: vec![ModelSubstitution {
-            instance: "M1".into(),
-            model: "nch".into(),
-            requested: "ekv_va".into(),
-            feature: "veriloga-model-ekv-va".into(),
-            ran: "EKV 2.6".into(),
+            instance: "Q1".into(),
+            model: "npn".into(),
+            requested: "vbic13".into(),
+            feature: "veriloga-model-vbic13".into(),
+            ran: "VBIC".into(),
         }],
     };
     let recorded = builder().backends(backends.clone()).build().unwrap();

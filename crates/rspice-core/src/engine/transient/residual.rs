@@ -98,7 +98,6 @@ pub(super) struct TransientSystemContext<'a> {
     pub(super) b3soi_zero_first_transient_charge_derivative: bool,
     pub(super) bsim3_history: &'a Bsim3TransientHistory,
     pub(super) bsim4_history: &'a Bsim4TransientHistory,
-    pub(super) ekv26_history: &'a Ekv26TransientHistory,
     pub(super) suppress_gate_charge: bool,
     pub(super) baseline_diag_gmin: Value,
     pub(super) tline_dc_refs: &'a [(Value, Value)],
@@ -1936,15 +1935,6 @@ impl Engine {
             evaluation_mode
                 == crate::device::veriloga_builtins::GeneratedEvaluationMode::StaticProbe,
         );
-        Self::stamp_ekv26_transient_companions(
-            circuit,
-            matrix,
-            rhs,
-            solution,
-            &companion_coeff,
-            dt,
-            ctx.ekv26_history,
-        );
         Self::stamp_tline_companions_on_side(
             circuit,
             matrix,
@@ -3615,7 +3605,6 @@ D2 in out DMOD
         let b3soi_history = Engine::initialize_b3soi_history(&circuit, &solution);
         let bsim3_history = Engine::initialize_bsim3_history(&circuit, &solution);
         let bsim4_history = Engine::initialize_bsim4_history(&circuit, &solution);
-        let ekv26_history = Engine::initialize_ekv26_history(&circuit, &solution);
         let mosfet_companion_slots = Engine::link_mosfet_companion_slots(&circuit, &matrix);
         let vdmos_companion_slots = Engine::link_vdmos_companion_slots(&circuit, &matrix);
         let coeff = CompanionCoefficients::backward_euler();
@@ -3642,7 +3631,6 @@ D2 in out DMOD
             b3soi_zero_first_transient_charge_derivative: false,
             bsim3_history: &bsim3_history,
             bsim4_history: &bsim4_history,
-            ekv26_history: &ekv26_history,
             suppress_gate_charge: false,
             baseline_diag_gmin,
             tline_dc_refs: &tline_dc_refs,
@@ -3850,7 +3838,6 @@ M1 d g 0 0 NM W=10u L=1u
         let b3soi_history = Engine::initialize_b3soi_history(&circuit, &solution);
         let bsim3_history = Engine::initialize_bsim3_history(&circuit, &solution);
         let bsim4_history = Engine::initialize_bsim4_history(&circuit, &solution);
-        let ekv26_history = Engine::initialize_ekv26_history(&circuit, &solution);
         let mosfet_companion_slots = Engine::link_mosfet_companion_slots(&circuit, &matrix);
         let vdmos_companion_slots = Engine::link_vdmos_companion_slots(&circuit, &matrix);
         let coeff = CompanionCoefficients::backward_euler();
@@ -3877,7 +3864,6 @@ M1 d g 0 0 NM W=10u L=1u
             b3soi_zero_first_transient_charge_derivative: false,
             bsim3_history: &bsim3_history,
             bsim4_history: &bsim4_history,
-            ekv26_history: &ekv26_history,
             suppress_gate_charge: false,
             baseline_diag_gmin,
             tline_dc_refs: &tline_dc_refs,
@@ -4421,7 +4407,6 @@ Q1 c b 0 QN
         let b3soi_history = Engine::initialize_b3soi_history(&circuit, &solution);
         let bsim3_history = Engine::initialize_bsim3_history(&circuit, &solution);
         let bsim4_history = Engine::initialize_bsim4_history(&circuit, &solution);
-        let ekv26_history = Engine::initialize_ekv26_history(&circuit, &solution);
         let mosfet_companion_slots = Engine::link_mosfet_companion_slots(&circuit, &matrix);
         let vdmos_companion_slots = Engine::link_vdmos_companion_slots(&circuit, &matrix);
         let coeff = CompanionCoefficients::backward_euler();
@@ -4447,7 +4432,6 @@ Q1 c b 0 QN
             b3soi_zero_first_transient_charge_derivative: false,
             bsim3_history: &bsim3_history,
             bsim4_history: &bsim4_history,
-            ekv26_history: &ekv26_history,
             suppress_gate_charge: false,
             baseline_diag_gmin: engine.config.convergence_config.gmin_target.max(0.0),
             tline_dc_refs: &tline_dc_refs,
@@ -4629,9 +4613,6 @@ Q1 C B E 0 QN
         let mut bsim4_history = Engine::initialize_bsim4_history(&circuit, &base);
         bsim4_history.accepted_dt_prev = dt;
         bsim4_history.accepted_dt_prev_prev = dt;
-        let mut ekv26_history = Engine::initialize_ekv26_history(&circuit, &base);
-        ekv26_history.accepted_dt_prev = dt;
-        ekv26_history.accepted_dt_prev_prev = dt;
         let mut vbic_snapshot_cache = vec![None; circuit.bjts.devices.len()];
         circuit.set_semiconductor_junction_gmin(
             engine.effective_device_junction_gmin(engine.config.convergence_config.gmin_target),
@@ -4664,7 +4645,6 @@ Q1 C B E 0 QN
             b3soi_zero_first_transient_charge_derivative: false,
             bsim3_history: &bsim3_history,
             bsim4_history: &bsim4_history,
-            ekv26_history: &ekv26_history,
             suppress_gate_charge: false,
             baseline_diag_gmin: engine.config.convergence_config.gmin_target.max(0.0),
             tline_dc_refs: &tline_dc_refs,

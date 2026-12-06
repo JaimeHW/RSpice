@@ -84,7 +84,7 @@ pub struct ModelSubstitution {
     pub requested: String,
     /// The feature that compiles that module in.
     pub feature: String,
-    /// The native device that ran instead (`EKV 2.6`).
+    /// The native device that ran instead (`VBIC`).
     pub ran: String,
 }
 
@@ -303,17 +303,17 @@ mod tests {
             digital: vec![DigitalBackend::VerilogHost],
             generated_models: vec!["JUNCAP200".into()],
             substitutions: vec![ModelSubstitution {
-                instance: "M1".into(),
-                model: "nch".into(),
-                requested: "ekv_va".into(),
-                feature: "veriloga-model-ekv-va".into(),
-                ran: "EKV 2.6".into(),
+                instance: "Q1".into(),
+                model: "npn".into(),
+                requested: "vbic13".into(),
+                feature: "veriloga-model-vbic13".into(),
+                ran: "VBIC".into(),
             }],
         };
         assert_eq!(
             ran.to_string(),
-            "analog: native JIT, generated model (JUNCAP200); digital: Verilog host; M1 ran the \
-             native EKV 2.6 in place of ekv_va (feature veriloga-model-ekv-va)"
+            "analog: native JIT, generated model (JUNCAP200); digital: Verilog host; Q1 ran the \
+             native VBIC in place of vbic13 (feature veriloga-model-vbic13)"
         );
         assert_eq!(
             ExecutionBackends::default().to_string(),

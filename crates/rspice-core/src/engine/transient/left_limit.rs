@@ -23,7 +23,6 @@ pub(super) struct LeftLimitRow {
     pub b3soi: B3SoiTransientHistory,
     pub bsim3: Bsim3TransientHistory,
     pub bsim4: Bsim4TransientHistory,
-    pub ekv26: Ekv26TransientHistory,
 }
 
 /// The event step as the ordinary acceptance would see it.
@@ -64,7 +63,6 @@ impl Engine {
         let mut b3soi = step.histories.b3soi.clone();
         let mut bsim3 = step.histories.bsim3.clone();
         let mut bsim4 = step.histories.bsim4.clone();
-        let mut ekv26 = step.histories.ekv26.clone();
         let mut breakpoints = step.breakpoints.empty_like();
         let mut pending_dynamic_breakpoints = step.pending_dynamic_breakpoints.to_vec();
         self.accept_transient_models(
@@ -91,7 +89,6 @@ impl Engine {
                     b3soi: &mut b3soi,
                     bsim3: &mut bsim3,
                     bsim4: &mut bsim4,
-                    ekv26: &mut ekv26,
                 },
                 bsim4_trnqs_coeff: step.bsim4_trnqs_coeff,
                 snapshots: AcceptedReactiveSnapshots {
@@ -121,7 +118,6 @@ impl Engine {
             b3soi,
             bsim3,
             bsim4,
-            ekv26,
         })
     }
 }

@@ -730,25 +730,6 @@ impl CircuitData {
             ));
         }
 
-        for dev in &self.ekv26s.devices {
-            let op = dev.op_values();
-            entries.push(DeviceOpEntry::new(
-                dev.name.clone(),
-                OpLabel::EKV26,
-                None,
-                vec![
-                    (OpLabel::ID, op.id),
-                    (OpLabel::VGS, op.vgs),
-                    (OpLabel::VDS, op.vds),
-                    (OpLabel::VBS, op.vbs),
-                    (
-                        OpLabel::TEMP,
-                        crate::constants::kelvin_to_celsius(dev.operating_temperature_kelvin()),
-                    ),
-                ],
-            ));
-        }
-
         for vdmos in &self.vdmoses.devices {
             let (id, vgs, vds, diode_id, power, region) = vdmos.op_values();
             entries.push(DeviceOpEntry::new(
@@ -1654,7 +1635,6 @@ impl CircuitData {
             ("b3soidd", self.b3soi.len()),
             ("b3soifd", self.b3soi_fd.len()),
             ("b3soipd", self.b3soi_pd.len()),
-            ("ekv", self.ekv26s.len()),
             ("vdmos", self.vdmoses.len()),
             ("jfet", self.jfets.len()),
             ("memristor", self.xyce_memristors.len()),

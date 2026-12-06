@@ -1733,7 +1733,7 @@ impl BuiltinVerilogAInstance {
     /// `mos1load.c`, `b3ld.c:217`, `b4ld.c:316`, `vdmosload.c:116` and
     /// `bjtload.c` all write outside any compatibility gate — every junction
     /// bias zero, no channel current, no junction current — and the native
-    /// EKV 2.6, MOSFET, VDMOS, JFET and BJT ports of that arm agree.
+    /// MOSFET, VDMOS, JFET and BJT ports of that arm agree.
     #[inline]
     #[doc(hidden)]
     pub fn set_initially_off(&mut self, off: bool) {

@@ -61,7 +61,6 @@ const COVERED_FAMILIES: &[&str] = &[
     "b3soidd",
     "b3soifd",
     "b3soipd",
-    "ekv",
     "vdmos",
     "jfet",
     "memristor",
@@ -1062,18 +1061,6 @@ fn charge_currents(
                     stamp,
                 );
             }
-        }
-        StampedFamily::Ekv26 => {
-            let device = &circuit.ekv26s.devices[index];
-            let charge = device.dynamic_charge_vector_at_solution(solution);
-            let current = charges
-                .ekv26
-                .cq_prev
-                .get(index)
-                .copied()
-                .unwrap_or_default();
-            let history = std::array::from_fn(|row| current[row] - charge[row]);
-            device.stamp_dynamic_companion(solution, 1.0, &history, stamp);
         }
     }
 }

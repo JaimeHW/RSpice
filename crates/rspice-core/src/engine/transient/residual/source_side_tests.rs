@@ -48,7 +48,6 @@ fn source_event_sides_solve_and_prove_distinct_analog_equilibria() {
         b3soi_zero_first_transient_charge_derivative: false,
         bsim3_history: &Default::default(),
         bsim4_history: &Default::default(),
-        ekv26_history: &Default::default(),
         suppress_gate_charge: false,
         baseline_diag_gmin: 0.0,
         tline_dc_refs: &[],

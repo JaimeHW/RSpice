@@ -160,18 +160,16 @@ pub(crate) enum StampedFamily {
     B3soiDd,
     B3soiFd,
     B3soiPd,
-    Ekv26,
 }
 
 impl StampedFamily {
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Vdmos,
         Self::Bsim3,
         Self::Bsim4,
         Self::B3soiDd,
         Self::B3soiFd,
         Self::B3soiPd,
-        Self::Ekv26,
     ];
 
     /// The family's name in [`CircuitData::device_inventory`].
@@ -183,7 +181,6 @@ impl StampedFamily {
             Self::B3soiDd => "b3soidd",
             Self::B3soiFd => "b3soifd",
             Self::B3soiPd => "b3soipd",
-            Self::Ekv26 => "ekv",
         }
     }
 }
@@ -198,7 +195,6 @@ impl CircuitData {
             StampedFamily::B3soiDd => self.b3soi.devices.len(),
             StampedFamily::B3soiFd => self.b3soi_fd.devices.len(),
             StampedFamily::B3soiPd => self.b3soi_pd.devices.len(),
-            StampedFamily::Ekv26 => self.ekv26s.devices.len(),
         }
     }
 
@@ -284,10 +280,6 @@ impl CircuitData {
                 ];
                 (&d.name, nodes, soi_exclusions(d.node_temp, d.instance_ic()))
             }
-            StampedFamily::Ekv26 => {
-                let d = &self.ekv26s.devices[index];
-                (&d.name, d.nodes().to_vec(), Vec::new())
-            }
         };
         let mut rows = Vec::with_capacity(nodes.len());
         for node in nodes {
@@ -345,7 +337,6 @@ impl CircuitData {
                 let d = &self.b3soi_pd.devices[index];
                 currents!(d, soi_exclusions(d.node_temp, d.instance_ic()))
             }
-            StampedFamily::Ekv26 => currents!(self.ekv26s.devices[index], Vec::new()),
         }
     }
 
@@ -385,7 +376,6 @@ impl CircuitData {
             d,
             soi_exclusions(d.node_temp, d.instance_ic())
         );
-        sample!(&self.ekv26s.devices, d, []);
         sample!(&self.vdmoses.devices, d, []);
         sample!(&self.bjts.devices, d, [d.node_rth, d.node_xf1, d.node_xf2]);
         sample!(&self.jfets, d, []);

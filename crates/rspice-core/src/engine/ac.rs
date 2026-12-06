@@ -2128,11 +2128,6 @@ impl Engine {
                 dev.stamp_nonlinear(op_voltages, &mut stamper, &mut rhs_dummy);
             }
         }
-        // EKV26 native AC uses the DC current Jacobian for real small-signal
-        // conductances and the intrinsic terminal-charge Jacobian below.
-        circuit
-            .ekv26s
-            .stamp_all(&mut stamper, &mut rhs_dummy, op_voltages);
         circuit
             .vdmoses
             .stamp_all(&mut stamper, &mut rhs_dummy, op_voltages);
@@ -2677,8 +2672,7 @@ impl Engine {
                 || !circuit.b3soi_fd.is_empty()
                 || !circuit.b3soi_pd.is_empty()
                 || !circuit.bsim3v3.is_empty()
-                || !circuit.bsim4v8.is_empty()
-                || !circuit.ekv26s.is_empty())
+                || !circuit.bsim4v8.is_empty())
         {
             let mut stamper = AcImagStamper { matrix: ac_matrix };
             for dev in &circuit.b3soi.devices {
@@ -2756,9 +2750,6 @@ impl Engine {
                 }
                 let (charge, mode) = dev.charge_at(op_voltages);
                 dev.stamp_ac_charge_matrix(&charge, mode, omega, &mut stamper);
-            }
-            for dev in &circuit.ekv26s.devices {
-                dev.stamp_ac_quasi_static_charge_matrix(op_voltages, omega, &mut stamper);
             }
         }
         if include_reduced_dynamic_stamps {

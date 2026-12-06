@@ -474,11 +474,6 @@ fn compact_models_keep_the_checksum() {
         ("B3SOI FD", "level=55"),
         ("B3SOI DD", "level=56"),
         ("B3SOI PD", "level=57"),
-        (
-            "EKV 2.6",
-            "level=260 cox=4.379e-3 xj=22.53n vto=0.5706 gamma=0.6707 phi=0.45 kp=232.1u \
-             e0=42.216meg ucrit=3.146e6 lambda=0.2283 q0=230u lk=0.4u",
-        ),
     ] {
         let deck = COMPACT_STAGE
             .replace("{family}", family)

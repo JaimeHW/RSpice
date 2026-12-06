@@ -203,9 +203,6 @@ impl CircuitData {
                 &[drain, gate, source, back_gate, body],
             );
         }
-        for dev in &self.ekv26s.devices {
-            Self::add_force_accept_topology_clique(&mut graph, &dev.nodes());
-        }
         for vdmos in &self.vdmoses.devices {
             Self::add_force_accept_topology_clique(
                 &mut graph,

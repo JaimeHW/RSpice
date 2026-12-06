@@ -1017,10 +1017,9 @@ impl Engine {
     /// `veriloga-builtins-models` selects the generated catalog on its own
     /// because the noise schedules are more than half of the checked-in
     /// generated source and a build that never runs a noise analysis should not
-    /// pay for them. The consequence is that a LEVEL=260 card in such a build
-    /// contributes no noise at all where the native port contributes two
-    /// sources, and it does so without saying anything: the descriptor table is
-    /// simply empty. Naming the instances here is what makes a `DNO` against
+    /// pay for them. The consequence is that a generated device in such a build
+    /// contributes no noise at all, and it does so without saying anything: the
+    /// descriptor table is simply empty. Naming the instances here is what makes a `DNO` against
     /// one report the missing feature instead of reporting a device the deck
     /// plainly contains as unknown.
     fn generated_noise_schedules_missing(circuit: &CircuitData) -> Vec<String> {
@@ -2494,54 +2493,6 @@ impl Engine {
                         bsim4_series_noise_conductances
                             .insert(format!("{}.__rs", bsim4.name), effective_g);
                     }
-                }
-            }
-        }
-
-        // EKV 2.6 exports two elementary mechanisms across the same drain-source
-        // pair, so they are a device and a mechanism, not two devices. Folding
-        // the mechanism into the instance name instead — `m1:thermal` as the
-        // device — is what a `DNO(M1)` or `DNI(M1,THERMAL)` probe cannot
-        // resolve, and what makes the ranked contributor table name a device
-        // no deck contains and label it with a source type. The labels
-        // themselves are unchanged; only which field carries them is.
-        for device in &circuit.ekv26s.devices {
-            if let Some((thermal_psd, flicker)) = device.noise_psds_at_solution(dc_solution) {
-                if thermal_psd.is_finite() && thermal_psd > 0.0 {
-                    noise_sources.push(
-                        NoiseSource::white(
-                            device.name.clone(),
-                            device.node_drain,
-                            device.node_source,
-                            thermal_psd,
-                        )
-                        .with_identity(
-                            crate::analysis::NoiseSourceIdentity::mechanism(
-                                &device.name,
-                                "thermal",
-                            ),
-                        ),
-                    );
-                }
-                if let Some((flicker_psd, frequency_exponent)) = flicker
-                    && flicker_psd.is_finite()
-                    && flicker_psd > 0.0
-                {
-                    noise_sources.push(
-                        NoiseSource::flicker_psd(
-                            device.name.clone(),
-                            device.node_drain,
-                            device.node_source,
-                            flicker_psd,
-                            frequency_exponent,
-                        )
-                        .with_identity(
-                            crate::analysis::NoiseSourceIdentity::mechanism(
-                                &device.name,
-                                "flicker",
-                            ),
-                        ),
-                    );
                 }
             }
         }
@@ -7208,12 +7159,9 @@ R2 OUT 0 1k
         assert_noise_matches_oracle(&nlev0_deck, MOS_FLICKER_NLEV0_ORACLE, "nlev0");
     }
 
-    // A build carrying `ekv_va` routes this card to it, and a generated module
-    // exports noise only with the shared noise runtime compiled in.
-    #[cfg(any(
-        not(feature = "veriloga-model-ekv-va"),
-        feature = "veriloga-builtins-noise"
-    ))]
+    // LEVEL=260 runs on the generated `ekv_va`, which exports noise only with
+    // the shared noise runtime compiled in.
+    #[cfg(all(feature = "veriloga-model-ekv-va", feature = "veriloga-builtins-noise"))]
     #[test]
     fn ekv26_noise_sources_match_xyce26_equation_oracle() {
         let deck = "\
@@ -7238,39 +7186,28 @@ M1 D G S B N W=10u L=1u AS=0 AD=0 PS=0 PD=0
         let netlist = Netlist::parse(deck).expect("deck parses");
         let engine = Engine::default().resolved_for_netlist(&netlist);
         let mut circuit = engine.build_circuit(&netlist).expect("circuit builds");
-        #[cfg(feature = "veriloga-model-ekv-va")]
-        {
-            circuit.begin_veriloga_equilibrium_analysis(3).unwrap();
-            circuit
-                .prepare_veriloga_equilibrium_analysis_point(3, true, false)
-                .unwrap();
-        }
+        circuit.begin_veriloga_equilibrium_analysis(3).unwrap();
+        circuit
+            .prepare_veriloga_equilibrium_analysis_point(3, true, false)
+            .unwrap();
         let mut matrix = engine.build_matrix(&circuit).expect("matrix builds");
         circuit.link_indices(&matrix);
         let solution = engine
             .solve_dc_operating_point(&netlist, &mut circuit, &mut matrix)
             .expect("operating point converges");
-        #[cfg(feature = "veriloga-model-ekv-va")]
-        {
-            engine
-                .try_observe_dc_operating_point(&mut circuit, &mut matrix, &solution)
-                .unwrap();
-            circuit.accept_veriloga_analysis_point().unwrap();
-            circuit
-                .finish_veriloga_equilibrium_operating_point(3)
-                .unwrap();
-        }
+        engine
+            .try_observe_dc_operating_point(&mut circuit, &mut matrix, &solution)
+            .unwrap();
+        circuit.accept_veriloga_analysis_point().unwrap();
+        circuit
+            .finish_veriloga_equilibrium_operating_point(3)
+            .unwrap();
         circuit.update_nonlinear(&solution);
 
-        // Which implementation serves LEVEL=260 is a build decision — a build
-        // carrying the generated catalog routes this card to the compiled
-        // `ekv_va` artifact — so both ports are held to the same oracle here.
-        // They present M1's noise differently: the native device as elementary
-        // sources, and the generated module as one grouped process per noise
-        // call, which is what `.NOISE` reports it from. Each port names its
-        // mechanisms in its own canonical vocabulary (`thermal`/`flicker`
-        // against the generated module's upper-cased labels), and what has to
-        // agree is that M1 is the device, that it exports exactly one source
+        // The generated module presents M1's noise as one grouped process per
+        // noise call, which is what `.NOISE` reports it from, and names its
+        // mechanisms in its own upper-cased labels. What has to agree with the
+        // oracle is that M1 is the device, that it exports exactly one source
         // per physical mechanism between the drain and the source with the
         // oracle's density, and that every one of them names a mechanism.
         struct Exported {
@@ -7283,34 +7220,6 @@ M1 D G S B N W=10u L=1u AS=0 AD=0 PS=0 PD=0
             /// The density at 1 Hz and at 10 Hz.
             density: [f64; 2],
         }
-        #[cfg(not(feature = "veriloga-model-ekv-va"))]
-        let exported = {
-            let (sources, _) = Engine::collect_noise_sources(&circuit, &solution);
-            sources
-                .iter()
-                .filter(|source| source.identity.device.eq_ignore_ascii_case("m1"))
-                .map(|source| {
-                    let flicker = source.noise_type == crate::analysis::NoiseSourceType::Flicker;
-                    if flicker {
-                        // The 1 Hz density is the coefficient over a unit current.
-                        assert_eq!(source.af, 1.0);
-                        assert_eq!(source.current, 1.0);
-                    }
-                    Exported {
-                        mechanism: source
-                            .identity
-                            .mechanism
-                            .clone()
-                            .expect("every EKV26 noise source names its mechanism"),
-                        kind: source.noise_type,
-                        nodes: [source.node_pos, source.node_neg],
-                        exponent: flicker.then_some(source.ef),
-                        density: [source.parameter, source.spectral_density(10.0, 300.15)],
-                    }
-                })
-                .collect::<Vec<_>>()
-        };
-        #[cfg(feature = "veriloga-model-ekv-va")]
         let exported = {
             let at = |frequency| {
                 super::collect_noise_processes(&circuit, &solution, frequency)
@@ -7376,14 +7285,14 @@ M1 D G S B N W=10u L=1u AS=0 AD=0 PS=0 PD=0
         };
         let thermal = by_type(crate::analysis::NoiseSourceType::White);
         let flicker = by_type(crate::analysis::NoiseSourceType::Flicker);
-        for (source, native, generated) in [
-            (thermal, "thermal", "WHITE_D_S_THERMAL"),
-            (flicker, "flicker", "FLICKER_D_S_FLICKER"),
+        for (source, expected) in [
+            (thermal, "WHITE_D_S_THERMAL"),
+            (flicker, "FLICKER_D_S_FLICKER"),
         ] {
             let mechanism = source.mechanism.as_str();
             assert!(
-                mechanism.eq_ignore_ascii_case(native) || mechanism.eq_ignore_ascii_case(generated),
-                "M1 must name its mechanism '{native}' or '{generated}', got '{mechanism}'"
+                mechanism.eq_ignore_ascii_case(expected),
+                "M1 must name its mechanism '{expected}', got '{mechanism}'"
             );
             assert!(
                 crate::analysis::is_persistable_noise_mechanism(mechanism),
@@ -7391,18 +7300,15 @@ M1 D G S B N W=10u L=1u AS=0 AD=0 PS=0 PD=0
             );
         }
         // The per-device report lists a grouped process whether or not it is
-        // active at the bias, so a generated M1 keeps both of its rows.
-        #[cfg(feature = "veriloga-model-ekv-va")]
-        {
-            let reported = Engine::veriloga_noise_process_catalog(&circuit)
-                .into_iter()
-                .filter(|identity| identity.device.eq_ignore_ascii_case("m1"))
-                .filter_map(|identity| identity.mechanism)
-                .collect::<Vec<_>>();
-            assert_eq!(reported.len(), 2, "M1's report rows: {reported:?}");
-            for source in [thermal, flicker] {
-                assert!(reported.contains(&source.mechanism), "{reported:?}");
-            }
+        // active at the bias, so M1 keeps both of its rows.
+        let reported = Engine::veriloga_noise_process_catalog(&circuit)
+            .into_iter()
+            .filter(|identity| identity.device.eq_ignore_ascii_case("m1"))
+            .filter_map(|identity| identity.mechanism)
+            .collect::<Vec<_>>();
+        assert_eq!(reported.len(), 2, "M1's report rows: {reported:?}");
+        for source in [thermal, flicker] {
+            assert!(reported.contains(&source.mechanism), "{reported:?}");
         }
 
         let drain_source = [

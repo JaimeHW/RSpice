@@ -148,16 +148,6 @@ impl CircuitData {
                 visit(node);
             }
         }
-        for mos in &self.ekv26s.devices {
-            for node in [
-                mos.node_drain,
-                mos.node_gate,
-                mos.node_source,
-                mos.node_bulk,
-            ] {
-                visit(node);
-            }
-        }
         for mos in &self.vdmoses.devices {
             for node in [mos.drain, mos.gate, mos.source, mos.bulk] {
                 visit(node);

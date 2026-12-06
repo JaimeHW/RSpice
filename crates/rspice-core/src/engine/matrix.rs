@@ -485,19 +485,6 @@ impl Engine {
             }
         }
 
-        // EKV 2.6 LEVEL=260 DC slice stamps the four external terminals with
-        // a numerically linearized Xyce-compatible evaluator.
-        for dev in &circuit.ekv26s.devices {
-            let nodes = dev.nodes();
-            for &row in &nodes {
-                for &col in &nodes {
-                    if row > 0 && col > 0 {
-                        triplets.push((row - 1, col - 1, 0.0));
-                    }
-                }
-            }
-        }
-
         // JFET stamps (3-terminal: include full 3x3 topology to support AC capacitances).
         for jfet in &circuit.jfets {
             let d = jfet.drain;

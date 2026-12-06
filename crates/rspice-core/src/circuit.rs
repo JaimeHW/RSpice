@@ -30,7 +30,7 @@ pub(crate) use storage::{
 // so they stay reachable inside the crate only. `Diodes` is re-exported above
 // because the public `CircuitData::diode_storage` returns one.
 pub(crate) use storage::{
-    B3SoiDds, B3SoiFds, B3SoiPds, Bjts, Bsim3v3s, Bsim4v8s, EkvMosfets, Mosfets,
+    B3SoiDds, B3SoiFds, B3SoiPds, Bjts, Bsim3v3s, Bsim4v8s, Mosfets,
     SolutionDependentCapacitorSpec, SolutionDependentCapacitorState, Vdmoses,
 };
 mod analog_tasks;
@@ -660,7 +660,6 @@ pub struct CircuitData {
     pub(crate) bsim4_stamp_replay: stamp_replay::StampReplay,
     /// Recorded matrix offsets of the BSIM4 transient charge companions.
     pub(crate) bsim4_charge_replay: std::cell::RefCell<stamp_replay::StampReplay>,
-    pub(crate) ekv26s: EkvMosfets,
     pub(crate) vdmoses: Vdmoses,
     pub(crate) jfets: Vec<crate::device::Jfet>,
     pub(crate) xyce_memristors: Vec<XyceMemristorBinding>,

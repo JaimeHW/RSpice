@@ -132,7 +132,6 @@ fn accept(
                 b3soi: &mut Default::default(),
                 bsim3: &mut Default::default(),
                 bsim4: &mut Default::default(),
-                ekv26: &mut Default::default(),
             },
             bsim4_trnqs_coeff: &coefficients,
             snapshots: AcceptedReactiveSnapshots {

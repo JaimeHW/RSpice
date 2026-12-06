@@ -1003,7 +1003,6 @@ impl Engine {
             b3soi: b3soi_history,
             bsim3: bsim3_history,
             bsim4: bsim4_history,
-            ekv26: ekv26_history,
         } = histories;
         let AcceptedReactiveStep {
             accepted_solution,
@@ -1759,7 +1758,6 @@ impl Engine {
             },
             bsim4_history,
         );
-        Self::update_ekv26_history(circuit, accepted_solution, coeff, dt, ekv26_history);
     }
 }
 
@@ -1827,7 +1825,6 @@ mod tests {
                 b3soi: &mut B3SoiTransientHistory::default(),
                 bsim3: &mut Bsim3TransientHistory::default(),
                 bsim4: &mut Bsim4TransientHistory::default(),
-                ekv26: &mut Ekv26TransientHistory::default(),
             },
             AcceptedReactiveSnapshots {
                 physical_event: None,

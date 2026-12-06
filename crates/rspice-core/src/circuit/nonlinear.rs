@@ -122,7 +122,6 @@ pub(crate) struct NonlinearDeviceStateSnapshot {
     b3soi_pd: B3SoiPds,
     bsim3v3: Bsim3v3s,
     bsim4v8: Bsim4v8s,
-    ekv26s: EkvMosfets,
     vdmoses: Vdmoses,
     jfets: Vec<crate::device::Jfet>,
     xyce_memristors: Vec<XyceMemristorBinding>,
@@ -415,7 +414,6 @@ impl CircuitData {
             && self.b3soi_pd.is_empty()
             && self.bsim3v3.is_empty()
             && self.bsim4v8.is_empty()
-            && self.ekv26s.is_empty()
             && self.vdmoses.is_empty()
             && self.jfets.is_empty()
             && self.xyce_memristors.is_empty()
@@ -455,7 +453,6 @@ impl CircuitData {
             && self.b3soi_pd.is_empty()
             && self.bsim3v3.is_empty()
             && self.bsim4v8.is_empty()
-            && self.ekv26s.is_empty()
             && self.vdmoses.is_empty()
             && self.xyce_memristors.is_empty()
             && self.vswitches.is_empty()
@@ -554,7 +551,6 @@ impl CircuitData {
             && self.b3soi_pd.is_empty()
             && self.bsim3v3.is_empty()
             && self.bsim4v8.is_empty()
-            && self.ekv26s.is_empty()
             && self.vdmoses.is_empty()
             && self.jfets.is_empty()
             && self.xyce_memristors.is_empty()
@@ -585,7 +581,6 @@ impl CircuitData {
             || !self.b3soi_pd.is_empty()
             || !self.bsim3v3.is_empty()
             || !self.bsim4v8.is_empty()
-            || !self.ekv26s.is_empty()
             || !self.vdmoses.is_empty()
             || !self.jfets.is_empty()
             || !self.xyce_memristors.is_empty()
@@ -665,7 +660,6 @@ impl CircuitData {
             && self.b3soi_pd.is_empty()
             && self.bsim3v3.is_empty()
             && self.bsim4v8.is_empty()
-            && self.ekv26s.is_empty()
             && self.vdmoses.is_empty()
             && self.jfets.is_empty();
         let models = self.xyce_memristors.is_empty()
@@ -769,7 +763,6 @@ impl CircuitData {
         reopen(&mut self.b3soi_pd.devices);
         reopen(&mut self.bsim3v3.devices);
         reopen(&mut self.bsim4v8.devices);
-        reopen(&mut self.ekv26s.devices);
         reopen(&mut self.vdmoses.devices);
         reopen(&mut self.jfets);
     }
@@ -918,7 +911,6 @@ impl CircuitData {
             || !self.b3soi_pd.is_empty()
             || !self.bsim3v3.is_empty()
             || !self.bsim4v8.is_empty()
-            || !self.ekv26s.is_empty()
             || !self.vdmoses.is_empty()
             || !self.jfets.is_empty()
             || !self.xyce_memristors.is_empty()
@@ -978,7 +970,6 @@ impl CircuitData {
             || !self.b3soi_pd.is_empty()
             || !self.bsim3v3.is_empty()
             || !self.bsim4v8.is_empty()
-            || !self.ekv26s.is_empty()
             || !self.vdmoses.is_empty()
             || !self.xyce_memristors.is_empty()
             || self
@@ -1053,9 +1044,6 @@ impl CircuitData {
         }
         for dev in &mut self.b3soi_pd.devices {
             dev.set_eval_gmin(b3soi_gmin);
-        }
-        for dev in &mut self.ekv26s.devices {
-            dev.set_eval_gmin(gmin);
         }
         #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
         self.generated_simulation_parameters.set_gmin(gmin);
@@ -1151,7 +1139,6 @@ impl CircuitData {
             b3soi_pd: self.b3soi_pd.clone(),
             bsim3v3: self.bsim3v3.clone(),
             bsim4v8: self.bsim4v8.clone(),
-            ekv26s: self.ekv26s.clone(),
             vdmoses: self.vdmoses.clone(),
             jfets: self.jfets.clone(),
             xyce_memristors: self.xyce_memristors.clone(),
@@ -1235,7 +1222,6 @@ impl CircuitData {
         snapshot.b3soi_pd.clone_from(&self.b3soi_pd);
         snapshot.bsim3v3.clone_from(&self.bsim3v3);
         snapshot.bsim4v8.clone_from(&self.bsim4v8);
-        snapshot.ekv26s.clone_from(&self.ekv26s);
         snapshot.vdmoses.clone_from(&self.vdmoses);
         snapshot.jfets.clone_from(&self.jfets);
         snapshot.xyce_memristors.clone_from(&self.xyce_memristors);
@@ -1372,7 +1358,6 @@ impl CircuitData {
         self.b3soi_pd = snapshot.b3soi_pd;
         self.bsim3v3 = snapshot.bsim3v3;
         self.bsim4v8 = snapshot.bsim4v8;
-        self.ekv26s = snapshot.ekv26s;
         self.vdmoses = snapshot.vdmoses;
         self.jfets = snapshot.jfets;
         self.xyce_memristors = snapshot.xyce_memristors;
@@ -1557,7 +1542,6 @@ impl CircuitData {
             let _ = parallel_bsim4_workers;
             self.bsim4v8.update_all(voltages);
         }
-        self.ekv26s.update_all(voltages);
         self.vdmoses.update_all(voltages);
         let mut order: Vec<usize> = (0..self.jfets.len()).collect();
         order.sort_by_key(|&idx| (self.jfets[idx].model_order(), std::cmp::Reverse(idx)));
@@ -1862,7 +1846,6 @@ impl CircuitData {
                 }
             }
         }
-        self.ekv26s.stamp_all(&mut stamper, &mut [], voltages);
         self.vdmoses.stamp_all(&mut stamper, &mut [], voltages);
         for vswitch in &self.vswitches {
             vswitch.stamp_nonlinear(voltages, &mut stamper, &mut []);
@@ -2256,7 +2239,6 @@ impl CircuitData {
             && self.b3soi_pd.all_converged(criteria)
             && self.bsim3v3.all_converged(criteria)
             && self.bsim4v8.all_converged(criteria)
-            && self.ekv26s.all_converged(criteria)
             && self.vdmoses.all_converged(criteria)
             && self.jfets.iter().all(|jfet| jfet.is_converged(criteria))
             && self.vswitches.iter().all(|sw| sw.is_converged(criteria))
@@ -2301,29 +2283,7 @@ impl CircuitData {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::device::{BehavioralVoltageSource, EkvMosfet};
-
-    #[test]
-    fn ekv26_consumes_circuit_junction_gmin() {
-        let mut circuit = CircuitData::new();
-        circuit.ekv26s.add(EkvMosfet::new_nmos(
-            "mekv".to_string(),
-            crate::device::MosTerminals {
-                drain: 1,
-                gate: 2,
-                source: 0,
-                bulk: 0,
-            },
-        ));
-
-        circuit.set_semiconductor_junction_gmin(1.0e-8);
-
-        assert_eq!(circuit.ekv26s.devices[0].eval_gmin(), 1.0e-8);
-
-        circuit.set_semiconductor_junction_gmin(-1.0);
-
-        assert_eq!(circuit.ekv26s.devices[0].eval_gmin(), 0.0);
-    }
+    use crate::device::BehavioralVoltageSource;
 
     #[test]
     fn behavioral_gmin_does_not_follow_junction_continuation() {

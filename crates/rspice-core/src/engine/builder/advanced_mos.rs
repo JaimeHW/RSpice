@@ -1,7 +1,6 @@
 //! Advanced native MOS-family builders used by circuit construction.
 
 use super::*;
-use crate::device::MosTerminals;
 
 /// Everything a device builder needs about the model card behind an element:
 /// which model to look up, its resolved numeric parameters, the instance
@@ -1227,58 +1226,6 @@ impl Engine {
         );
         device.set_voltage_limiting_enabled(voltage_limiting);
         circuit.bsim4v8.add(device);
-        Ok(())
-    }
-
-    pub(super) fn build_ekv26(
-        circuit: &mut CircuitData,
-        element: &crate::netlist::Element,
-        mos_type: crate::netlist::MosType,
-        model_key: &str,
-        params_map: &HashMap<String, f64>,
-        instance_params: &[(String, f64)],
-        circuit_temperature_kelvin: f64,
-    ) -> Result<(), SimulationError> {
-        if element.nodes.len() != 4 {
-            return Err(SimulationError::Circuit(format!(
-                "MOSFET '{}': EKV26 LEVEL=260 native DC slice requires exactly four terminals (drain, gate, source, bulk)",
-                element.name
-            )));
-        }
-
-        let device_mos_type = match mos_type {
-            crate::netlist::MosType::Nmos => crate::device::MosType::Nmos,
-            crate::netlist::MosType::Pmos => crate::device::MosType::Pmos,
-        };
-        let drain = circuit.get_or_create_node(&element.nodes[0]);
-        let gate = circuit.get_or_create_node(&element.nodes[1]);
-        let source = circuit.get_or_create_node(&element.nodes[2]);
-        let bulk = circuit.get_or_create_node(&element.nodes[3]);
-        let instance_params = accepted_instance_params(
-            &element.name,
-            instance_params,
-            crate::device::EkvMosfet::INSTANCE_PARAMS,
-        );
-        let device = crate::device::EkvMosfet::from_params(
-            element.name.clone(),
-            MosTerminals {
-                drain,
-                gate,
-                source,
-                bulk,
-            },
-            device_mos_type,
-            params_map,
-            &instance_params,
-            circuit_temperature_kelvin,
-        )
-        .map_err(|error| {
-            SimulationError::Circuit(format!(
-                "MOSFET '{}': model '{}' {}",
-                element.name, model_key, error
-            ))
-        })?;
-        circuit.ekv26s.add(device);
         Ok(())
     }
 }
