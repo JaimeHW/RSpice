@@ -607,6 +607,13 @@ pub fn schematic_nav_row_indented_drag_response(
     expanded: bool,
     child_guide: bool,
 ) -> Response {
+    // accessibility-pointer-shim: same forwarding wrapper, drag variant.
+    // A finger drawn along a list scrolls it, so on touch the row senses
+    // no drag of its own and its caller carries it sideways.
+    let mut sense = egui::Sense::click();
+    if !Tokens::get(ui.ctx()).metrics.is_touch() {
+        sense |= egui::Sense::DRAG;
+    }
     let response = nav_row_indented_styled_with_metrics(
         ui,
         icon,
@@ -620,14 +627,7 @@ pub fn schematic_nav_row_indented_drag_response(
         SCHEMATIC_NAV_META_SIZE,
         expanded,
         child_guide,
-        // accessibility-pointer-shim: same forwarding wrapper, drag variant.
-        // A finger drawn along a list scrolls it, so on touch the row senses
-        // no drag of its own and its caller carries it sideways.
-        if Tokens::get(ui.ctx()).metrics.is_touch() {
-            egui::Sense::click()
-        } else {
-            egui::Sense::click_and_drag()
-        },
+        sense,
     );
     rail::row(ui, &response, level + 1, None);
     response

@@ -1144,13 +1144,15 @@ pub(super) fn shelf_part_row(
     level: usize,
 ) -> Response {
     let t = Tokens::get(ui.ctx());
+    // On touch the row senses taps only, so a finger drawn along the list
+    // scrolls it.
+    let mut sense = egui::Sense::click();
+    if !t.metrics.is_touch() {
+        sense |= egui::Sense::DRAG;
+    }
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), SCHEMATIC_NAV_ROW_HEIGHT),
-        if t.metrics.is_touch() {
-            egui::Sense::click()
-        } else {
-            egui::Sense::click_and_drag()
-        },
+        sense,
     );
     response.widget_info(|| {
         egui::WidgetInfo::selected(
