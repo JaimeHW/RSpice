@@ -77,7 +77,6 @@ fn prepared_manual_run(source: &str, origin: &Path) -> Vec<Observation> {
             models: &Default::default(),
             resolutions: &Default::default(),
             registry: &Default::default(),
-            layouts: &Default::default(),
         },
         libraries: &Default::default(),
         project_sources: &Default::default(),
