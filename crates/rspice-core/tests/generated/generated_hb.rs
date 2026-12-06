@@ -2560,7 +2560,9 @@ fn quasi_periodic_analysis_carries_a_generated_models_operators() {
 /// MOSFET card to it. On the two-tone stage with noiseless resistors and the
 /// second tone silent, the noise of V(d) at the DC line is periodic noise's
 /// on harmonic balance's orbit within 1e-6 at each offset (measured
-/// 3.5e-16).
+/// 3.5e-16). With both tones driven, a card of multiplicity 2, whose M the
+/// route passes as the instance's multiplicity, is two instances in
+/// parallel within 1e-6 at every output and offset (measured 1.7e-16).
 #[cfg(feature = "veriloga-model-ekv-va")]
 #[test]
 fn quasi_periodic_noise_samples_a_generated_models_noise_with_its_carried_operators() {
@@ -2570,14 +2572,16 @@ fn quasi_periodic_noise_samples_a_generated_models_noise_with_its_carried_operat
         ".QPSS {f1} {f2} HARMS=(8,1)\n\
          .QPNOISE LIN 4 10k 370k OUTS=((V(d),(0,0)),(V(d),(1,0)),(V(d),(-1,1)))\n"
     );
-    let deck = two_tone_ekv(f1, f2, 0.0, &analyses)
-        .replace("RG g2 g 10k\n", "RG g2 g 10k noisy=0\n")
-        .replace("RD vdd d 1k\n", "RD vdd d 1k noisy=0\n")
-        .replace(
-            "XM d g 0 0 ekv_va\n",
-            "M1 d g 0 0 nm\n.model nm nmos (level=260 kf=1e-24)\n",
-        );
-    let quiet = Netlist::parse(&deck).expect("parse");
+    let stage = |second: f64, devices: &str| {
+        two_tone_ekv(f1, f2, second, &analyses)
+            .replace("RG g2 g 10k\n", "RG g2 g 10k noisy=0\n")
+            .replace("RD vdd d 1k\n", "RD vdd d 1k noisy=0\n")
+            .replace(
+                "XM d g 0 0 ekv_va\n",
+                &format!("{devices}.model nm nmos (level=260 kf=1e-24)\n"),
+            )
+    };
+    let quiet = Netlist::parse(&stage(0.0, "M1 d g 0 0 nm\n")).expect("parse");
     let (quasi_periodic, sources) = qpnoise_spectra(&engine(), &quiet);
     for mechanism in ["thermal", "flicker"] {
         assert!(
@@ -2624,6 +2628,17 @@ fn quasi_periodic_noise_samples_a_generated_models_noise_with_its_carried_operat
     let gap = largest_relative_gap(&at_dc, &periodic);
     eprintln!("EKV QPNOISE at the DC line against PNOISE: gap {gap:.3e}");
     assert!(gap <= 1e-6, "QPNOISE {at_dc:?} against PNOISE {periodic:?}");
+
+    let multiple = Netlist::parse(&stage(0.05, "M1 d g 0 0 nm m=2\n")).expect("parse");
+    let pair = Netlist::parse(&stage(0.05, "M1 d g 0 0 nm\nM2 d g 0 0 nm\n")).expect("parse");
+    let (multiple, _) = qpnoise_spectra(&engine(), &multiple);
+    let (pair, _) = qpnoise_spectra(&engine(), &pair);
+    let gap = largest_relative_gap(&multiple, &pair);
+    eprintln!("EKV QPNOISE at m=2 against two instances: gap {gap:.3e}");
+    assert!(
+        gap <= 1e-6,
+        "m=2 {multiple:?} against two instances {pair:?}"
+    );
 }
 
 /// Quasi-periodic analysis carries PSP's non-quasi-static charges, each an
