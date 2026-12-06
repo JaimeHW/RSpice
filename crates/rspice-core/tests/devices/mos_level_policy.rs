@@ -1124,7 +1124,7 @@ fn bsim_level_without_native_model_is_rejected() {
         "error must not advertise a simplified fallback: {message}"
     );
     assert!(
-        message.contains("14/54 (BSIM4"),
+        message.contains("14 and 54 (BSIM4"),
         "error lists the native BSIM4 levels: {message}"
     );
 }

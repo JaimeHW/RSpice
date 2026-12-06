@@ -228,6 +228,25 @@ pub(super) fn native_bulk_mos_level(level: i32) -> bool {
     matches!(level, 1 | 2 | 3 | 4 | 5 | 6 | 9)
 }
 
+/// The MOS levels that run on a native evaluator under `spice_dialect`, as a
+/// refusal lists them. The Best dialect runs LEVEL 5 and 55 on EKV 2.6
+/// ([`selects_ekv26`]), not on the native BSIM2 and BSIM3-SOI FD that the
+/// ngspice and Xyce dialects give them.
+pub(super) fn native_mos_levels(spice_dialect: SpiceDialect) -> &'static str {
+    match spice_dialect {
+        SpiceDialect::BestAvailable => {
+            "1, 2, 3 and 6 (Berkeley MOS1, MOS2, MOS3 and MOS6), 4 (BSIM1), 9 (MOS9, or \
+             BSIM3v3.3 for a Xyce-style card), 8 and 49 (BSIM3v3.3), 14 and 54 (BSIM4 v4.8), \
+             10, 56 and 57 (BSIM-SOI) and 18 (VDMOS)"
+        }
+        SpiceDialect::Ngspice | SpiceDialect::Xyce => {
+            "1, 2, 3 and 6 (Berkeley MOS1, MOS2, MOS3 and MOS6), 4 and 5 (BSIM1 and BSIM2), \
+             9 (MOS9, or BSIM3v3.3 for a Xyce-style card), 8 and 49 (BSIM3v3.3), 14 and 54 \
+             (BSIM4 v4.8), 10, 55, 56 and 57 (BSIM-SOI) and 18 (VDMOS)"
+        }
+    }
+}
+
 pub(super) fn has_any_model_param(
     params: &HashMap<String, f64>,
     expr_params: &[(String, String)],
@@ -2778,6 +2797,22 @@ mod tests {
             message.contains("VAF, VA, VBF"),
             "the diagnostic must identify the complete alias family: {message}"
         );
+    }
+
+    /// The Best dialect runs LEVEL 5 and 55 on EKV 2.6, so its list of native
+    /// levels names neither; the ngspice and Xyce dialects run them natively.
+    #[test]
+    fn the_native_mos_levels_follow_the_dialect() {
+        let best = native_mos_levels(SpiceDialect::BestAvailable);
+        assert!(!best.contains("BSIM2") && !best.contains("55"), "{best}");
+        for dialect in [SpiceDialect::Ngspice, SpiceDialect::Xyce] {
+            let levels = native_mos_levels(dialect);
+            assert!(
+                levels.contains("4 and 5 (BSIM1 and BSIM2)")
+                    && levels.contains("10, 55, 56 and 57 (BSIM-SOI)"),
+                "{dialect:?}: {levels}"
+            );
+        }
     }
 
     #[test]

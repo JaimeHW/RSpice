@@ -9462,15 +9462,13 @@ impl Engine {
                         }
                         let descriptor = mos_level_descriptor(level, self.config.spice_dialect);
                         return Err(SimulationError::Circuit(format!(
-                            "MOSFET '{}': model '{}' requests {} which has no native \
-                             implementation. Supported levels: 1, 2, 3, 6 (Berkeley \
-                            MOS1/MOS2/MOS3/MOS6), 4/5 (legacy BSIM1/BSIM2), \
-                             9 (ngspice MOS9), 8/49 plus Xyce-style 9 \
-                             (BSIM3v3.3), 14/54 (BSIM4 v4.8), 10/55/56/57 \
-                             (native BSIMSOI) and 18 (native VDMOS). \
-                            Unsupported MOS levels must fail closed until native support \
-                            and reference-backed validation are added.",
-                            element.name, model, descriptor
+                            "MOSFET '{}': model '{}' requests {}, which has no native \
+                             implementation. The native MOS levels are {}. A card at any \
+                             other level is refused rather than run on an approximation.",
+                            element.name,
+                            model,
+                            descriptor,
+                            native_mos_levels(self.config.spice_dialect)
                         )));
                     }
 
