@@ -704,9 +704,9 @@ impl SimulationController {
             technology_in_effect: model.technology_inputs().project_technology_in_effect(),
         });
         let mut source = Self::append_plan_measurements_to_generated_netlist(model, &design)?;
-        // A plan nobody has edited runs what its first Run chooses from the
-        // drawing's sources, so the deck carries that choice, not the
-        // placeholder transient the plan holds until then.
+        // A plan nobody has edited runs what Run chooses from the drawing's
+        // sources as it stands, so the deck carries that choice, not the
+        // analysis the plan holds from the last Run or a new project.
         let first_run = crate::workbench::preflight::first_run::first_analysis_plan(model);
         let plan = match &first_run {
             Some((plan, _)) => plan,

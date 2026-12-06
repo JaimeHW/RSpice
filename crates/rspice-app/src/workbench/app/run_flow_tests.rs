@@ -1676,10 +1676,10 @@ fn planned(user: &User) -> Vec<rspice_simulation_contract::analysis_draft::Analy
         .collect()
 }
 
-/// The first Run of a new project's plan runs what its drawing asks for,
-/// once: a 1 kHz sine gives a transient over five of its periods, which the
-/// plan keeps and the Console states, and the next Run runs the plan as it
-/// stands.
+/// The first Run of a new project's plan runs what its drawing asks for: a
+/// 1 kHz sine gives a transient over five of its periods, which the plan
+/// holds and the Console states. The plan stays Run's to choose, and a
+/// second Run of the same drawing leaves it as it stands.
 #[test]
 fn a_new_projects_first_run_shows_five_periods_of_its_sine() {
     use rspice_simulation_contract::analysis_draft::AnalysisDraft;
@@ -1703,7 +1703,10 @@ fn a_new_projects_first_run_shows_five_periods_of_its_sine() {
         panic!("one transient: {analyses:?}");
     };
     assert_eq!(setup.stop, "5m");
-    assert!(!untouched(&user));
+    assert!(
+        untouched(&user),
+        "the plan stays Run's until someone edits it"
+    );
     assert!(
         user.app.state.model.log_buffer.entries().any(|entry| entry
             .message
@@ -1767,6 +1770,150 @@ fn a_new_projects_first_run_settles_a_dc_drawing_and_sweeps_an_ac_one() {
         "{:?}",
         planned(&user)
     );
+}
+
+/// Switch the drawing's source `from` to the function `to`, as the
+/// inspector's Function row does, with `value` and `params` its new card.
+fn switch_source(
+    user: &mut User,
+    from: rspice_app_state::state::ComponentType,
+    to: rspice_app_state::state::ComponentType,
+    value: &str,
+    params: &str,
+) {
+    use rspice_app_state::state::SchematicReplacementTargetSpec;
+    let id = user
+        .app
+        .state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.kind == from)
+        .map(|component| component.id)
+        .expect("the drawing holds the source");
+    let schematic = &mut user.app.state.model.schematic;
+    schematic.session.editor.selection.select_only_component(id);
+    let authority = schematic
+        .replacement_authority()
+        .expect("the source can change its function");
+    schematic
+        .replace_selected_instance(&authority, &SchematicReplacementTargetSpec::primitive(to))
+        .expect("the function changes in place");
+    let placed = user.component(id);
+    let mut set = placed.clone();
+    value.clone_into(&mut set.value);
+    params.clone_into(&mut set.params);
+    user.app
+        .state
+        .model
+        .edit_component_transaction(&placed, set, "edit source")
+        .expect("the source takes its card");
+    user.settle();
+}
+
+/// Run chooses again on every Run until someone edits the plan: a DC
+/// source settles to an operating point, and switched to a 10 ms pulse the
+/// next Run shows five periods of it on the plot. Once the reader edits the
+/// plan, it is theirs, and a Run runs it whatever the drawing holds.
+#[test]
+fn run_chooses_again_from_the_sources_until_the_plan_is_edited() {
+    use rspice_app_state::state::ComponentType;
+    use rspice_app_state::workbench::app_state::design_history::SetupParts;
+    use rspice_simulation_contract::analysis_draft::AnalysisDraft;
+    let end_of_run = |user: &User| {
+        user.app
+            .state
+            .model
+            .simulation
+            .active_run()
+            .expect("a run is open")
+            .analyses
+            .iter()
+            .flat_map(|analysis| &analysis.waveforms)
+            .find_map(|wave| wave.x.samples(..).last())
+            .expect("the run holds a waveform")
+    };
+    let mut user = new_project_driven_by(ComponentType::VoltageSource, "");
+    run_to_its_end(&mut user);
+    assert!(
+        matches!(
+            planned(&user).as_slice(),
+            [AnalysisDraft::OperatingPoint(_)]
+        ),
+        "{:?}",
+        planned(&user)
+    );
+
+    switch_source(
+        &mut user,
+        ComponentType::VoltageSource,
+        ComponentType::VoltageSourcePulse,
+        "0",
+        "v2=5 pw=5m per=10m",
+    );
+    run_to_its_end(&mut user);
+    let analyses = planned(&user);
+    let [AnalysisDraft::Transient(setup)] = analyses.as_slice() else {
+        panic!("one transient: {analyses:?}");
+    };
+    assert_eq!(setup.stop, "50m", "five periods of the pulse");
+    let end = end_of_run(&user);
+    assert!((end - 50e-3).abs() < 1e-6, "the run ends at {end} s");
+    assert!(plot_pane_shown(&user), "the run plots below the drawing");
+    let names = user
+        .app
+        .state
+        .model
+        .simulation
+        .active_run()
+        .expect("a run is open")
+        .analyses
+        .iter()
+        .flat_map(|analysis| &analysis.waveforms)
+        .map(|wave| wave.name.clone())
+        .collect::<Vec<_>>();
+    assert!(
+        names.iter().any(|name| plotted(&user, name)),
+        "a waveform is on the plot: {names:?}"
+    );
+    assert!(
+        user.app.state.model.log_buffer.entries().any(|entry| entry
+            .message
+            .contains("Run chose Transient, 50 ms: five periods of V1")),
+        "the choice is stated"
+    );
+
+    // The reader sets the transient's stop time on the Setup tab.
+    let model = &mut user.app.state.model;
+    let step = model.setup_snapshot(SetupParts::ANALYSES);
+    let plan = model.sim_setup.stable_analysis_plan_mut().expect("a plan");
+    let transient = plan.instances()[0].id();
+    plan.edit(transient, |draft| {
+        if let AnalysisDraft::Transient(setup) = draft {
+            "20m".clone_into(&mut setup.stop);
+        }
+    })
+    .expect("the stop time is edited");
+    model.record_setup_change("Analyses", step);
+    user.settle();
+
+    switch_source(
+        &mut user,
+        ComponentType::VoltageSourcePulse,
+        ComponentType::VoltageSource,
+        "5",
+        "",
+    );
+    run_to_its_end(&mut user);
+    let analyses = planned(&user);
+    assert!(
+        matches!(analyses.as_slice(), [AnalysisDraft::Transient(setup)] if setup.stop == "20m"),
+        "the edited plan runs as the reader left it: {analyses:?}"
+    );
+    let end = end_of_run(&user);
+    assert!((end - 20e-3).abs() < 1e-6, "the run ends at {end} s");
 }
 
 /// A run leaves its cross-probe map current for the drawing it read, as the

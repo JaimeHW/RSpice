@@ -140,18 +140,22 @@ pub fn start(state: &mut impl RunHost, controller: &mut SimulationController, qu
             state.model_mut().simulation.execution.trigger_simulation = false;
             controller.start_simulation(state);
         }
-        // The first Run of a plan nobody has edited picks its analysis from
-        // the drawing's sources. The choice is a plan edit, and the frame that
-        // makes an edit drops every check started in it, so the run is asked
-        // for again and starts on the next frame, against the plan as chosen.
-        if let Some(choice) = first_run::choose_first_analysis(state.model_mut()) {
-            invalidate(&mut state.runs_mut().preflight, controller);
-            state
-                .model_mut()
-                .record(LogSeverity::Info, LogSource::Plan, choice.clone());
+        // A Run of a plan nobody has edited picks its analysis from the
+        // drawing's sources, and says so. A choice that changes the plan is
+        // a plan edit, and the frame that makes an edit drops every check
+        // started in it, so the run is asked for again and starts on the next
+        // frame, against the plan as chosen.
+        if let Some((choice, changed)) = first_run::choose_first_analysis(state.model_mut()) {
+            if changed {
+                invalidate(&mut state.runs_mut().preflight, controller);
+                state
+                    .model_mut()
+                    .record(LogSeverity::Info, LogSource::Plan, choice.clone());
+                state.prompt(choice);
+                state.runs_mut().preflight.request_run_and_queue();
+                return;
+            }
             state.prompt(choice);
-            state.runs_mut().preflight.request_run_and_queue();
-            return;
         }
 
         // A report retained while a check is building decks is the one that

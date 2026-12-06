@@ -1,5 +1,5 @@
-//! The analysis the first Run of a plan nobody has edited runs, chosen once
-//! from the sources the design places and written into the plan.
+//! The analysis a Run of a plan nobody has edited runs, chosen from the
+//! sources the design places and written into the plan.
 //!
 //! A new project's plan holds a one-millisecond transient whatever the
 //! drawing is, which shows a megahertz sine as a solid band, a 50 Hz mains
@@ -8,7 +8,12 @@
 //! an AC magnitude asks for an AC sweep; a pulse, sine or piecewise-linear
 //! source asks for a transient long enough to see it repeat, five periods of
 //! the slowest; anything else settles to an operating point.
+//!
+//! The plan stays Run's to choose until someone edits it, so each Run
+//! chooses again from the drawing as it stands: a DC source switched to a
+//! pulse after the first Run gets its transient on the next.
 
+use crate::product::AnalysisInstanceId;
 use rspice_app_state::state::{Component, ComponentType};
 use rspice_app_state::workbench::app_state::design_history::SetupParts;
 use rspice_app_state::workbench::app_state::model::Model;
@@ -146,9 +151,10 @@ fn period(component: &Component) -> Option<f64> {
     seconds.filter(|seconds| seconds.is_finite() && *seconds > 0.0)
 }
 
-/// The plan the first Run of an untouched plan runs, chosen from the design's
+/// The plan a Run of an untouched plan runs, chosen from the design's
 /// sources and left unapplied, and what the status line says of the choice.
-/// `None` when the plan was edited before or the design places nothing yet.
+/// It keeps the plan's revision when the plan already holds the choice.
+/// `None` when someone has edited the plan or the design places nothing yet.
 pub(crate) fn first_analysis_plan(model: &Model) -> Option<(SimulationPlan, String)> {
     let plan = model.sim_setup.stable_analysis_plan().ok()?;
     if !plan.is_untouched() {
@@ -167,60 +173,101 @@ pub(crate) fn first_analysis_plan(model: &Model) -> Option<(SimulationPlan, Stri
         first_run(components)
     };
     // Every step lands on a copy, and only a copy that took them all becomes
-    // the plan: a refused step leaves the plan as nobody edited it.
+    // the plan: a refused step leaves the plan as it was.
     let mut candidate = plan.clone();
-    let transient = candidate
-        .instances()
-        .iter()
-        .find(|instance| instance.kind() == AnalysisKind::Transient)?
-        .id();
     let words = match &choice {
         FirstRun::Transient { stop, source } => {
             let stop_text = format_engineering_value(*stop);
             let step_text = format_engineering_value(stop / STEPS);
-            candidate
-                .edit(transient, |draft| {
-                    if let AnalysisDraft::Transient(setup) = draft {
-                        setup.stop.clone_from(&stop_text);
-                        setup.step = step_text;
-                    }
-                })
-                .ok()?;
+            let transient = only(&mut candidate, AnalysisKind::Transient)?;
+            let holds = candidate.instance(transient).is_some_and(|instance| {
+                matches!(instance.draft(), AnalysisDraft::Transient(setup)
+                    if setup.stop == stop_text && setup.step == step_text)
+            });
+            if !holds {
+                candidate
+                    .edit(transient, |draft| {
+                        if let AnalysisDraft::Transient(setup) = draft {
+                            setup.stop.clone_from(&stop_text);
+                            setup.step = step_text;
+                        }
+                    })
+                    .ok()?;
+            }
             format!(
                 "Run chose Transient, {}: five periods of {source}. The Setup tab changes it.",
                 rspice_results::verification::format_bound(*stop, "s")
             )
         }
         FirstRun::Ac { source } => {
-            // A sweep linearizes about an operating point, which the plan
-            // runs first and binds to it.
-            let (ac, _) = candidate.insert(AnalysisKind::Ac).ok()?;
-            candidate.repair_dependencies(ac).ok()?;
-            candidate.remove(transient, Vec::new()).ok()?;
+            only(&mut candidate, AnalysisKind::Ac)?;
             format!(
                 "Run chose an AC sweep: {source} carries an AC magnitude. The Setup tab changes it."
             )
         }
         FirstRun::OperatingPoint => {
-            candidate.insert(AnalysisKind::OperatingPoint).ok()?;
-            candidate.remove(transient, Vec::new()).ok()?;
+            only(&mut candidate, AnalysisKind::OperatingPoint)?;
             "Run chose an operating point: no source changes with time. The Setup tab changes it."
                 .to_owned()
         }
     };
+    candidate.keep_untouched();
     Some((candidate, words))
 }
 
-/// Choose the first run's analysis when nobody has edited the active plan,
-/// and write it into the plan as one step the reader can undo. Returns what
-/// the status line says of the choice, or `None` when the plan was edited
-/// before or the design places nothing yet.
-pub(crate) fn choose_first_analysis(model: &mut Model) -> Option<String> {
+/// Make the one analysis of `kind`, with what it reads, all `plan` runs:
+/// the one the plan holds, else a new one, and every other analysis
+/// removed. Its identity.
+fn only(plan: &mut SimulationPlan, kind: AnalysisKind) -> Option<AnalysisInstanceId> {
+    let kept = match plan
+        .instances()
+        .iter()
+        .find(|instance| instance.kind() == kind)
+    {
+        Some(instance) => instance.id(),
+        None => {
+            let (inserted, _) = plan.insert(kind).ok()?;
+            // A sweep linearizes about an operating point, which the plan
+            // binds to it.
+            plan.repair_dependencies(inserted).ok()?;
+            inserted
+        }
+    };
+    let reads = plan
+        .instance(kept)?
+        .dependencies()
+        .iter()
+        .map(|dependency| dependency.target())
+        .collect::<Vec<_>>();
+    // An analysis comes after the ones it reads, so the last goes first.
+    let others = plan
+        .instances()
+        .iter()
+        .rev()
+        .map(|instance| instance.id())
+        .filter(|id| *id != kept && !reads.contains(id))
+        .collect::<Vec<_>>();
+    for id in others {
+        plan.remove(id, Vec::new()).ok()?;
+    }
+    Some(kept)
+}
+
+/// Choose the analysis when nobody has edited the active plan, and write it
+/// into the plan as one step the reader can undo when it changes the plan.
+/// Returns what the status line says of the choice, with whether it changed
+/// the plan, or `None` when someone has edited the plan or the design places
+/// nothing yet.
+pub(crate) fn choose_first_analysis(model: &mut Model) -> Option<(String, bool)> {
     let (candidate, words) = first_analysis_plan(model)?;
+    let plan = model.sim_setup.stable_analysis_plan_mut().ok()?;
+    if candidate.revision() == plan.revision() {
+        return Some((words, false));
+    }
     let step = model.setup_snapshot(SetupParts::ANALYSES);
     *model.sim_setup.stable_analysis_plan_mut().ok()? = candidate;
     model.record_setup_change("first analysis", step);
-    Some(words)
+    Some((words, true))
 }
 
 #[cfg(test)]

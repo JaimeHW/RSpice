@@ -530,8 +530,9 @@ pub struct SimulationPlan {
     revision: ObjectRevision,
     instances: Vec<AnalysisInstance>,
     tombstones: Vec<AnalysisTombstone>,
-    /// Nobody has edited this plan: it is the one a new project starts with.
-    /// Every committed edit clears it, which the revision alone cannot say,
+    /// Nobody has edited this plan: it is the one a new project starts with,
+    /// or the one Run chose for it from the drawing's sources. Every
+    /// committed edit clears it, which the revision alone cannot say,
     /// because a plan built from parts starts at the initial revision too.
     /// Written only while it holds, so an edited plan's stored form and
     /// digest are what they were before the flag existed.
@@ -730,11 +731,19 @@ impl SimulationPlan {
         self.id
     }
 
-    /// Whether nobody has edited this plan since a new project made it: the
-    /// first Run then chooses its analysis from the drawing's sources.
+    /// Whether nobody has edited this plan: a new project made it, or Run
+    /// chose its analysis. Each Run then chooses the analysis again from the
+    /// drawing's sources.
     #[must_use]
     pub const fn is_untouched(&self) -> bool {
         self.untouched
+    }
+
+    /// Leave this plan Run's to choose: it holds the analysis a Run chose
+    /// from the drawing's sources for a plan nobody had edited, and the
+    /// next Run chooses again until someone edits it.
+    pub const fn keep_untouched(&mut self) {
+        self.untouched = true;
     }
 
     #[must_use]
