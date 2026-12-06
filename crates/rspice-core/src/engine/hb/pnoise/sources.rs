@@ -16,6 +16,18 @@ impl Engine {
         analysis: &str,
     ) -> Result<(), SimulationError> {
         validate_resistor_noise_metadata(circuit)?;
+        // Quasi-periodic analysis samples generated models' F and Q, but its
+        // noise catalog samples no generated model's noise sources: a noisy
+        // one would be left out of the result.
+        if analysis == "qpnoise"
+            && let Some(summary) =
+                periodic_capability::summarize(&periodic_capability::generated_noise_gaps(circuit))
+        {
+            return Err(SimulationError::unsupported_capability(
+                "analysis.qpnoise.veriloga_noise",
+                format!("driven qpnoise does not sample the noise of {summary}"),
+            ));
+        }
         let mut gaps = periodic_capability::cyclostationary_noise_gaps(circuit);
         // Quasi-periodic noise samples the native devices alone; a code
         // model's port noise would be left out of its catalog.

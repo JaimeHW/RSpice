@@ -1678,6 +1678,34 @@ pub(in crate::engine) fn dynamic_state_descriptor_gaps(
     gaps
 }
 
+/// Generated compact models that declare noise sources, for an analysis
+/// whose noise catalog does not sample them; every generated model in a
+/// build without the generated noise schedules, which cannot tell.
+#[cfg(feature = "veriloga-builtins-base")]
+pub(in crate::engine) fn generated_noise_gaps(circuit: &CircuitData) -> Vec<CapabilityGap> {
+    circuit
+        .generated_veriloga_devices()
+        .iter()
+        .filter(|device| {
+            cfg!(not(feature = "veriloga-builtins-noise")) || !device.noise_descriptors().is_empty()
+        })
+        .map(|device| {
+            CapabilityGap::new(
+                PeriodicDeviceFamily::GeneratedVerilogA,
+                format!(
+                    "generated Verilog-A instance '{}' (model '{}')",
+                    device.instance_name, device.model_name
+                ),
+            )
+        })
+        .collect()
+}
+
+#[cfg(not(feature = "veriloga-builtins-base"))]
+pub(in crate::engine) fn generated_noise_gaps(_circuit: &CircuitData) -> Vec<CapabilityGap> {
+    Vec::new()
+}
+
 /// Code models that state port noise, for an analysis whose noise catalog
 /// does not sample them.
 pub(in crate::engine) fn code_model_port_noise_gaps(circuit: &CircuitData) -> Vec<CapabilityGap> {

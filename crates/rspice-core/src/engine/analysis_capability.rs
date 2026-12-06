@@ -426,6 +426,26 @@ const fn hb_admissible_generated() -> CellSupport {
     }
 }
 
+const QPSS_GENERATED_EVIDENCE: &[&str] = &[
+    "tests/generated/generated_hb.rs::a_generated_vbic_gives_the_native_vbics_quasi_periodic_spectrum",
+    "tests/generated/generated_hb.rs::a_generated_vbic_gives_the_native_vbics_quasi_periodic_transfers",
+    "tests/generated/generated_hb.rs::a_generated_mextram_reaches_xyces_quasi_periodic_orbit",
+    "tests/generated/generated_hb.rs::quasi_periodic_analysis_carries_a_generated_models_operators",
+    "tests/generated/generated_hb.rs::quasi_periodic_noise_refuses_a_noisy_generated_model",
+];
+
+/// Quasi-periodic analysis samples the generated compact models harmonic
+/// balance takes on its lattice of independent tone phases; its noise
+/// samples none of them.
+const fn qpss_admissible_generated() -> CellSupport {
+    CellSupport::Restricted {
+        gate: InstanceGate::HbAdmissibleVerilogA,
+        token: HB_VERILOGA_OPERATOR,
+        condition: "every generated compact model harmonic balance admits, sampled at each point of the lattice of independent tone phases, each `ddt` and `idt` it carries as unknowns of its own tied at every lattice frequency, and an `idt` whose input has a mean over the orbit refused; quasi-periodic noise refuses a model with noise sources, whose noise it does not sample",
+        evidence: QPSS_GENERATED_EVIDENCE,
+    }
+}
+
 const PSS_GENERATED_EVIDENCE: &[&str] = &[
     "tests/generated/generated_hb.rs::generated_models_reach_the_settled_transients_steady_state_by_shooting",
     "tests/generated/generated_hb.rs::shooting_and_harmonic_balance_agree_on_a_generated_models_integrals",
@@ -758,6 +778,9 @@ pub const fn capability_cell(
                 token: PERIODIC_VERILOGA,
                 reason: periodic_veriloga_reason(analysis, false),
             },
+            F::VerilogAGenerated if matches!(analysis, A::QuasiPeriodic) => {
+                qpss_admissible_generated()
+            }
             F::VerilogAGenerated => CellSupport::Refused {
                 token: PERIODIC_VERILOGA,
                 reason: periodic_veriloga_reason(analysis, true),

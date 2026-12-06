@@ -2095,3 +2095,372 @@ fn pstb_reads_a_generated_diodes_junction_as_its_native_twins() {
         );
     }
 }
+
+/// The two-tone common-emitter stage of the quasi-periodic acceptance deck:
+/// tones at 1 MHz and 1.3 MHz, 10 mV each, into VBIC 1.3 with `card`'s
+/// parameters, then `analyses`.
+#[cfg(feature = "veriloga-model-vbic13")]
+fn two_tone_vbic(card: &str, analyses: &str) -> String {
+    format!(
+        "* two-tone VBIC amplifier\nVCC vcc 0 5\nV1 b1 0 SIN(0.78 10m 1MEG)\n\
+         V2 b1 b2 SIN(0 10m 1.3MEG)\nRB b2 b 100\nRC vcc c 2k\nCC c 0 1p\nQ1 c b 0 qn\n\
+         .model qn npn (level=11 is=1e-16 ibei=1e-18 nei=1 {card})\n\
+         .QPSS 1MEG 1.3MEG HARMS=4\n{analyses}.end\n"
+    )
+}
+
+/// The full card of the two-tone stage: parasitic resistances, junction
+/// charges and transit time.
+#[cfg(feature = "veriloga-model-vbic13")]
+const TWO_TONE_VBIC_CARD: &str = "rbx=10 rbi=40 re=2 rcx=10 rci=20 cje=1e-13 cjc=5e-14 tf=1e-11";
+
+/// An engine in the Xyce dialect, where LEVEL=11 is the generated VBIC 1.3
+/// and LEVEL=504 the generated Mextram 504, or in RSpice's own, where
+/// LEVEL=11 is the native VBIC.
+#[cfg(any(feature = "veriloga-model-vbic13", feature = "veriloga-model-bjt504va"))]
+fn dialect_engine(xyce: bool) -> Engine {
+    Engine::new(SimulationConfig {
+        spice_dialect: if xyce {
+            rspice_core::engine::SpiceDialect::Xyce
+        } else {
+            SimulationConfig::default().spice_dialect
+        },
+        ..SimulationConfig::default()
+    })
+}
+
+/// The deck's `.QPSS` card.
+#[cfg(any(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-bjt504va",
+    feature = "veriloga-model-ekv-va"
+))]
+fn qpss_config(netlist: &Netlist) -> rspice_core::engine::QpssConfig {
+    use rspice_core::netlist::AnalysisCommand;
+    let card = netlist
+        .analyses
+        .iter()
+        .find_map(|analysis| match analysis {
+            AnalysisCommand::Qpss(card) => Some(card.clone()),
+            _ => None,
+        })
+        .expect("a .QPSS card");
+    rspice_core::engine::QpssConfig::from_qpss_card(&card).expect("the card configures")
+}
+
+/// The deck's `.QPSS`, solved by `engine`.
+#[cfg(any(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-bjt504va",
+    feature = "veriloga-model-ekv-va"
+))]
+fn run_qpss(engine: &Engine, netlist: &Netlist) -> rspice_core::engine::QpssOperatingPoint {
+    engine
+        .run_qpss_with_abort(netlist, qpss_config(netlist), &rspice_core::NoAbort)
+        .unwrap_or_else(|error| panic!("QPSS must converge: {error}"))
+}
+
+/// Node `name`'s coefficient at every line of the orbit's lattice, with the
+/// line's tone tuple, in lattice order.
+#[cfg(any(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-bjt504va",
+    feature = "veriloga-model-ekv-va"
+))]
+fn qpss_lines(
+    point: &rspice_core::engine::QpssOperatingPoint,
+    name: &str,
+) -> Vec<(Vec<i32>, Complex64)> {
+    let grid = rspice_core::analysis::quasi_periodic::QuasiPeriodicGrid::new_with_abort(
+        point.resolved_grid_config().expect("the orbit's grid"),
+        &rspice_core::ResourceLimits::default(),
+        &rspice_core::NoAbort,
+    )
+    .expect("the orbit's grid");
+    let row = point
+        .node_names()
+        .iter()
+        .position(|node| node.eq_ignore_ascii_case(name))
+        .unwrap_or_else(|| panic!("node {name} present"));
+    grid.indices()
+        .iter()
+        .cloned()
+        .zip(point.spectra()[row].iter().copied())
+        .collect()
+}
+
+/// The coefficient of `lines` at `tuple`.
+#[cfg(any(feature = "veriloga-model-vbic13", feature = "veriloga-model-bjt504va"))]
+fn line_at(lines: &[(Vec<i32>, Complex64)], tuple: [i32; 2]) -> Complex64 {
+    lines
+        .iter()
+        .find(|(line, _)| line[..] == tuple)
+        .map(|(_, value)| *value)
+        .unwrap_or_else(|| panic!("line {tuple:?} retained"))
+}
+
+/// Each `(tuple, magnitude, tolerance)` of an oracle within `tolerance` of
+/// its magnitude.
+#[cfg(any(feature = "veriloga-model-vbic13", feature = "veriloga-model-bjt504va"))]
+fn assert_oracle_lines(
+    what: &str,
+    lines: &[(Vec<i32>, Complex64)],
+    oracle: &[([i32; 2], f64, f64)],
+) {
+    for &(tuple, magnitude, tolerance) in oracle {
+        let value = line_at(lines, tuple).norm();
+        assert!(
+            (value - magnitude).abs() <= tolerance * magnitude,
+            "{what} at {tuple:?}: {value:e} against Xyce 7.10's {magnitude:e}"
+        );
+    }
+}
+
+/// Every line of V(c) and V(b) of `generated` within 1e-6 of `native`'s
+/// plus 1e-9 V.
+#[cfg(feature = "veriloga-model-vbic13")]
+fn assert_native_lines(
+    generated: &rspice_core::engine::QpssOperatingPoint,
+    native: &rspice_core::engine::QpssOperatingPoint,
+) {
+    for node in ["c", "b"] {
+        for ((tuple, twin), (_, reference)) in qpss_lines(generated, node)
+            .into_iter()
+            .zip(qpss_lines(native, node))
+        {
+            assert!(
+                (twin - reference).norm() <= 1e-6 * reference.norm() + 1e-9,
+                "V({node}) at {tuple:?}: generated {twin} against native {reference}"
+            );
+        }
+    }
+}
+
+/// Quasi-periodic analysis samples the generated VBIC 1.3 on its lattice of
+/// independent tone phases. On the two-tone stage's full card its orbit is
+/// the native VBIC's, every line of V(c) and V(b) within 1e-6 of the
+/// native's plus 1e-9 V, and both meet Xyce 7.10's multi-tone harmonic
+/// balance (`numfreq=9,9 intmodmax=8`): the DC term and the tones to its
+/// seven printed digits, the 0.3 MHz difference to 1e-6 and IM3 at
+/// 0.7 MHz to 2e-5 (both are 1.8e-5 above it).
+#[cfg(feature = "veriloga-model-vbic13")]
+#[test]
+fn a_generated_vbic_gives_the_native_vbics_quasi_periodic_spectrum() {
+    let netlist = Netlist::parse(&two_tone_vbic(TWO_TONE_VBIC_CARD, "")).expect("parse");
+    let generated = run_qpss(&dialect_engine(true), &netlist);
+    assert_native_lines(&generated, &run_qpss(&dialect_engine(false), &netlist));
+    assert_oracle_lines(
+        "the full card's V(c)",
+        &qpss_lines(&generated, "c"),
+        &[
+            ([0, 0], 2.7349148, 1e-6),
+            ([1, 0], 3.7191879e-1, 1e-6),
+            ([0, 1], 3.7188724e-1, 1e-6),
+            ([-1, 1], 5.3399175e-2, 1e-6),
+            ([2, -1], 2.7005936e-3, 2e-5),
+        ],
+    );
+}
+
+/// QPAC and QPXF linearize quasi-periodic analysis's own samples of the
+/// generated VBIC 1.3, so on the two-tone stage's orbit every transfer is
+/// the native VBIC's: QPAC from the 1.3 MHz source to V(c) at the 1 MHz
+/// line and QPXF from every source to V(c) at the 0.3 MHz line, at three
+/// offsets each, within 1e-6 of the largest native transfer. QPAC's
+/// default 1 pA KCL tolerance is below what either model's 1 V drive leaves
+/// on this orbit, so its card accepts 1 nA.
+#[cfg(feature = "veriloga-model-vbic13")]
+#[test]
+fn a_generated_vbic_gives_the_native_vbics_quasi_periodic_transfers() {
+    use rspice_core::NoAbort;
+    use rspice_core::netlist::AnalysisCommand;
+    let netlist = Netlist::parse(&two_tone_vbic(
+        TWO_TONE_VBIC_CARD,
+        ".QPAC LIN 3 10k 100k SOURCE=V2 OUT=V(c) INLATTICE=(0,0) OUTLATTICE=(1,0) \
+         IABSTOL=1e-9\n\
+         .QPXF LIN 3 10k 100k OUT=V(c) OUTLATTICE=(-1,1)\n",
+    ))
+    .expect("parse");
+    let qpac = netlist
+        .analyses
+        .iter()
+        .find_map(|analysis| match analysis {
+            AnalysisCommand::Qpac(card) => Some(card.as_ref().clone()),
+            _ => None,
+        })
+        .expect("a .QPAC card");
+    let qpxf = netlist
+        .analyses
+        .iter()
+        .find_map(|analysis| match analysis {
+            AnalysisCommand::Qpxf(card) => Some(card.as_ref().clone()),
+            _ => None,
+        })
+        .expect("a .QPXF card");
+    let transfers = |xyce: bool| {
+        let engine = dialect_engine(xyce);
+        let point = run_qpss(&engine, &netlist);
+        let qpac = engine
+            .run_qpac_card_from_qpss_with_abort(&netlist, &qpac, &point, &NoAbort)
+            .unwrap_or_else(|error| panic!("QPAC must run: {error}"));
+        let qpxf = engine
+            .run_qpxf_card_from_qpss_with_abort(&netlist, &qpxf, &point, &NoAbort)
+            .unwrap_or_else(|error| panic!("QPXF must run: {error}"));
+        let mut values = qpac.output_transfer;
+        values.extend(
+            qpxf.transfers
+                .iter()
+                .flat_map(|transfer| transfer.values.iter().copied()),
+        );
+        values
+    };
+    let (generated, native) = (transfers(true), transfers(false));
+    assert_eq!(generated.len(), native.len());
+    assert!(native.len() > 3, "{native:?}");
+    let scale = native.iter().map(|value| value.norm()).fold(0.0, f64::max);
+    for (index, (twin, reference)) in generated.iter().zip(&native).enumerate() {
+        assert!(
+            (twin - reference).norm() <= 1e-6 * scale,
+            "transfer {index}: generated {twin} against native {reference}"
+        );
+    }
+}
+
+/// Quasi-periodic noise samples no generated model's noise sources, so it
+/// refuses the generated VBIC 1.3, which declares them, by instance and
+/// model, rather than leave its noise out of the result.
+#[cfg(feature = "veriloga-model-vbic13")]
+#[test]
+fn quasi_periodic_noise_refuses_a_noisy_generated_model() {
+    use rspice_core::netlist::AnalysisCommand;
+    use rspice_core::{NoAbort, SimulationError};
+    let netlist = Netlist::parse(&two_tone_vbic(
+        TWO_TONE_VBIC_CARD,
+        ".QPNOISE LIN 2 10k 100k OUT=V(c) OUTLATTICE=(0,0)\n",
+    ))
+    .expect("parse");
+    let card = netlist
+        .analyses
+        .iter()
+        .find_map(|analysis| match analysis {
+            AnalysisCommand::Qpnoise(card) => Some(card.as_ref().clone()),
+            _ => None,
+        })
+        .expect("a .QPNOISE card");
+    let engine = dialect_engine(true);
+    let point = run_qpss(&engine, &netlist);
+    let error = engine
+        .run_qpnoise_card_from_qpss_with_abort(&netlist, &card, &point, &NoAbort)
+        .expect_err("QPNOISE must refuse the generated VBIC");
+    let SimulationError::UnsupportedCapability(refusal) = &error else {
+        panic!("expected a capability refusal, got {error}");
+    };
+    assert_eq!(
+        refusal.capability, "analysis.qpnoise.veriloga_noise",
+        "{error}"
+    );
+    assert!(
+        refusal.detail.contains("generated Verilog-A instance 'Q1'")
+            && refusal.detail.contains("vbic13"),
+        "{error}"
+    );
+}
+
+/// A common-source EKV 2.6 stage with tones at `f1` and `f2`, the second of
+/// `second` volts, through 10 kOhm into the gate, then `analysis`.
+#[cfg(feature = "veriloga-model-ekv-va")]
+fn two_tone_ekv(f1: f64, f2: f64, second: f64, analysis: &str) -> String {
+    format!(
+        "* two-tone EKV stage\nVDD vdd 0 1\nV1 g1 0 SIN(0.6 0.05 {f1})\n\
+         V2 g1 g2 SIN(0 {second} {f2})\nRG g2 g 10k\nRD vdd d 1k\nXM d g 0 0 ekv_va\n\
+         {analysis}.end\n"
+    )
+}
+
+/// Quasi-periodic analysis carries the generated EKV 2.6's operator sites
+/// (the `ddt` of the drain and source charges its mode switch routes) as
+/// unknowns of their own, tied at every lattice frequency. With the second
+/// tone at zero amplitude the orbit is harmonic balance's at the first:
+/// each line (k, 0) of V(d) and V(g) is half harmonic k, the DC term the
+/// DC term, within 1e-6 of the fundamental, at a low tone ratio (1.3) and
+/// at a high one (1000), where the charge probe steps over 1/ω of a line
+/// a thousand times above harmonic balance's fundamental. With the second
+/// tone driven the solve converges at both ratios.
+#[cfg(feature = "veriloga-model-ekv-va")]
+#[test]
+fn quasi_periodic_analysis_carries_a_generated_models_operators() {
+    for (f1, f2) in [(100.0e6, 130.0e6), (1.0e6, 1.0e9)] {
+        let analysis = format!(".QPSS {f1} {f2} HARMS=(8,1)\n");
+        let quiet = Netlist::parse(&two_tone_ekv(f1, f2, 0.0, &analysis)).expect("parse");
+        let point = run_qpss(&engine(), &quiet);
+        let hb = engine()
+            .run_hb(
+                &quiet,
+                HbConfig::new(f1).with_harmonics(8).with_tolerance(1e-9),
+            )
+            .unwrap_or_else(|error| panic!("HB must run: {error}"));
+        for node in ["d", "g"] {
+            let harmonics = spectrum(&hb, node);
+            let scale = harmonics[1].norm();
+            for (tuple, value) in qpss_lines(&point, node) {
+                let expected = match (tuple[0], tuple[1]) {
+                    (0, 0) => harmonics[0],
+                    (k, 0) if k > 0 => harmonics[k as usize] / 2.0,
+                    (k, 0) => harmonics[(-k) as usize].conj() / 2.0,
+                    _ => Complex64::new(0.0, 0.0),
+                };
+                assert!(
+                    (value - expected).norm() <= 1e-6 * scale,
+                    "f2/f1 = {}: V({node}) at {tuple:?}: QPSS {value} against harmonic balance's \
+                     {expected}",
+                    f2 / f1
+                );
+            }
+        }
+        let driven = Netlist::parse(&two_tone_ekv(f1, f2, 0.05, &analysis)).expect("parse");
+        let point = run_qpss(&engine(), &driven);
+        assert!(point.normalized_residual() <= 1.0);
+        let output = qpss_lines(&point, "d");
+        assert!(
+            output
+                .iter()
+                .any(|(tuple, value)| tuple[..] == [1, 1] && value.norm() > 1e-6),
+            "the stage must mix the tones for the solve to mean anything"
+        );
+    }
+}
+
+/// The two-tone stage with the generated Mextram 504 (four terminals, its
+/// default card) meets Xyce 7.10's multi-tone harmonic balance on the same
+/// deck (`numfreq=9,9 intmodmax=8`) to its seven printed digits on the DC
+/// term, the tones, the 0.3 MHz difference and IM3 at 0.7 MHz.
+#[cfg(feature = "veriloga-model-bjt504va")]
+#[test]
+fn a_generated_mextram_reaches_xyces_quasi_periodic_orbit() {
+    let netlist = Netlist::parse(
+        "* two-tone Mextram amplifier
+VCC vcc 0 5
+V1 b1 0 SIN(0.78 10m 1MEG)
+         V2 b1 b2 SIN(0 10m 1.3MEG)
+RB b2 b 100
+RC vcc c 2k
+CC c 0 1p
+Q1 c b 0 0 qm
+         .model qm npn (level=504)
+.QPSS 1MEG 1.3MEG HARMS=4
+.end
+",
+    )
+    .expect("parse");
+    assert_oracle_lines(
+        "Mextram's V(c)",
+        &qpss_lines(&run_qpss(&dialect_engine(true), &netlist), "c"),
+        &[
+            ([0, 0], 4.4452494, 1e-6),
+            ([1, 0], 9.6382763e-2, 1e-6),
+            ([0, 1], 9.6374569e-2, 1e-6),
+            ([-1, 1], 1.5667059e-2, 1e-6),
+            ([2, -1], 1.0979210e-3, 1e-6),
+        ],
+    );
+}

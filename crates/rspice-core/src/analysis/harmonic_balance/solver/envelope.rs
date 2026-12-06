@@ -49,6 +49,15 @@ impl HbSolver {
 
     fn envelope_storage(&self) -> Result<Vec<JacobianEntry>, Error> {
         self.validate_quasi_periodic_circuit()?;
+        // QPSS samples generated models; the slow-time integration has not
+        // been checked against them, and the capability gate refuses them
+        // before a solver is built.
+        #[cfg(feature = "veriloga-builtins-base")]
+        if !self.generated_nonlinear_devices.is_empty() {
+            return Err(Error::InvalidCircuit(
+                "multirate Envelope does not carry generated Verilog-A integration state".into(),
+            ));
+        }
         // A distributed Y(jw) needs slow-time convolution/state equations.
         // dY/dw alone would approximate it and lose delayed physical history.
         if !self.exact_periodic_networks.is_empty() {
