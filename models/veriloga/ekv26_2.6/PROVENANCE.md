@@ -17,3 +17,11 @@ RSpice integration status:
   Xyce 7.10 EKV compatibility attributes `type="instance"` and
   `xyceAlsoModel="yes"`. These preserve Xyce's instance-override/model-card-
   fallback semantics without changing the published EKV equations.
+- The intrinsic drain and source charges are routed to their physical
+  terminals before `ddt`, not after: upstream integrates `QD` and `QS`, which
+  belong to the effective drain and source and trade terminals with `Mode`. A
+  simulator that keeps history per `ddt` operand then carries one terminal's
+  charge into the other's current whenever a step or Newton iterate crosses
+  `VD = VS`; on a 51-stage ring that cost 77375 Newton iterations and 966
+  failed attempts over 200 ns, against the native EKV 2.6's 24339 and none.
+  Each terminal draws the same current in continuous time.

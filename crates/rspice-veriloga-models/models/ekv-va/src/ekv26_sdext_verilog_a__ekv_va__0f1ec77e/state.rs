@@ -360,7 +360,7 @@ pub struct Instance {
 	pub(crate) ddt_coefficients: GeneratedDdtCoefficients,
 	pub(crate) event_state_accepted: Box<[f64; 1]>,
 	pub(crate) event_state_candidate: Box<[f64; 1]>,
-	pub(crate) canonical_reactive: Box<[f64; 37]>,
+	pub(crate) canonical_reactive: Box<[f64; 27]>,
 	pub(crate) canonical_model_values: Option<std::sync::Arc<CanonicalModelValues>>,
 	pub(crate) canonical_staged: Box<[f64; 95]>,
 	pub(crate) canonical_instance_valid: bool,
@@ -488,15 +488,15 @@ impl Instance {
 	pub const DDT_STATE_COUNT: usize = 5;
 	pub const IDT_STATE_COUNT: usize = 0;
 	pub const IDTMOD_STATE_COUNT: usize = 0;
-	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([89, 31, 93, 9, 128, 244, 190, 151, 219, 47, 239, 172, 149, 18, 224, 12, 60, 48, 172, 12, 19, 122, 235, 89, 230, 160, 37, 226, 54, 32, 44, 137]);
+	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([155, 24, 8, 191, 231, 58, 115, 133, 77, 9, 156, 207, 245, 240, 113, 181, 21, 111, 218, 31, 119, 81, 86, 21, 30, 185, 69, 29, 144, 247, 177, 9]);
 	pub const EVENT_STATE_COUNT: usize = 1;
 	pub const ONE_STEP_DAE_SPLIT_SAFE: bool = false;
 	pub const HB_ADMISSIBLE: bool = true;
 	pub const HB_REFUSAL: Option<&'static str> = None;
-	pub const HB_PERIODIC_SITES: &'static [rspice_veriloga_runtime::GeneratedPeriodicKind] = &[rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative];
+	pub const HB_PERIODIC_SITES: &'static [rspice_veriloga_runtime::GeneratedPeriodicKind] = &[];
 	pub const REQUIRES_NODESET_PHASE: bool = false;
 	pub const GROUND_REFERENCE: rspice_veriloga_runtime::GroundReference<'static> = rspice_veriloga_runtime::GroundReference::Never;
-	pub const CHECKPOINT_MODEL_IDENTITY: &'static str = "d3ef249171eeb0fd8da41a18d7cd45c6c46fd9821703c542847e6cdc9f4809b9";
+	pub const CHECKPOINT_MODEL_IDENTITY: &'static str = "0a589264d50a289f8a1ddd5fc43fa8147949a605650b6c1e55b13b17d73b2b16";
 
 	pub fn new(nodes: &[usize]) -> Self {
 		Self::try_new_with_parameters(nodes, &[]).expect("invalid generated Verilog-A instance defaults")
