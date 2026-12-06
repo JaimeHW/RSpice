@@ -16,7 +16,7 @@ use crate::workbench::lifecycle::project_checkpoint::{
     ProjectCheckpointQuarantine, ProjectCheckpointSummary, budget_bytes, budget_label,
     normalized_note,
 };
-use crate::workbench::project::revision_history::{ProjectAuditRow, set_aside_key};
+use crate::workbench::project::revision_history::set_aside_key;
 use crate::workbench::surfaces::project::history::sentence;
 use crate::workbench::surfaces::project::recovery::{STORE_UNREADABLE, checkpoint_created};
 
@@ -30,8 +30,7 @@ const RETENTION_RULE: &str = "Checkpoints RSpice takes by itself are kept inside
 /// What a checkpoint's note cannot be changed while checkpoint work runs.
 const BUSY: &str = "Checkpoint work is running; wait for it to finish.";
 
-/// The selected row's record: a checkpoint, a damaged one, or a record of
-/// the journal.
+/// The selected row's record: a checkpoint, or a damaged one.
 pub(super) fn history_record(
     ui: &mut Ui,
     inspector: &ProjectInspector<'_>,
@@ -51,8 +50,6 @@ pub(super) fn history_record(
         .find(|artifact| set_aside_key(artifact.label()) == key)
     {
         set_aside_record(ui, inspector, artifact);
-    } else if let Some(record) = inspector.history.rows.iter().find(|row| row.key == key) {
-        journal_record(ui, record);
     }
     None
 }
@@ -106,26 +103,6 @@ fn set_aside_record(
     }
     property_row_wrapped(ui, "Problem", artifact.problem());
     property_row_path(ui, "Where kept", location(inspector));
-}
-
-/// A record of the journal, with everything it keeps.
-fn journal_record(ui: &mut Ui, record: &ProjectAuditRow) {
-    section_header(ui, record.kind.label(), None);
-    if let Some(made) = record.made_unix_ms {
-        let now = crate::time_compat::checked_unix_time_ms().ok();
-        property_row(ui, "When", &checkpoint_created(made, now));
-    }
-    if !record.change.is_empty() {
-        property_row(ui, "Change", &record.change);
-    }
-    property_row(ui, "Revision", &record.revision);
-    if !record.actor.is_empty() {
-        property_row(ui, "Author", &record.actor);
-    }
-    property_row(ui, "Status", &record.status);
-    if !record.affected_evidence.is_empty() {
-        property_row_wrapped(ui, "Evidence", &record.affected_evidence);
-    }
 }
 
 /// Where the project's checkpoints are kept, the space they take, and the

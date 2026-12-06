@@ -13,7 +13,6 @@ use crate::workbench::RSpiceApp;
 use rspice_app_project::workbench::app::dialogs::project::CheckpointJobHold;
 use rspice_app_project::workbench::project::commands::ProjectCommand;
 use rspice_app_project::workbench::project::open_project_launcher;
-use rspice_app_project::workbench::project::revision_history::AUDIT_ROW_BUILDS;
 use rspice_app_project::workbench::project::workspace_state::{ProjectLauncherPage, ProjectPage};
 use rspice_app_project::workbench::surfaces::project::history::HISTORY_ROW_BUILDS;
 use rspice_app_project::workbench::tools::project_launcher::PROJECT_LIST_BUILDS;
@@ -610,8 +609,8 @@ fn a_checkpoint_that_cannot_be_written_raises_a_notice() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// The History page builds its rows when it shows, from the journal and
-/// from the checkpoints; a frame that only paints the page builds nothing.
+/// The History page builds its rows when it shows, from the checkpoints; a
+/// frame that only paints the page builds nothing.
 #[test]
 fn the_history_page_builds_its_rows_when_it_shows_not_every_frame() {
     let (mut app, root) = saved_project("history-page-builds");
@@ -619,18 +618,14 @@ fn the_history_page_builds_its_rows_when_it_shows_not_every_frame() {
     app.execute_command_key(ProjectCommand::RevisionHistory.key());
     assert_eq!(app.state.project.project_page, ProjectPage::History);
     let ctx = offscreen();
-    let journal = || AUDIT_ROW_BUILDS.with(|builds| builds.replace(0));
     let listed = || HISTORY_ROW_BUILDS.with(|builds| builds.replace(0));
 
-    journal();
     listed();
     paint_until(&ctx, &mut app, |text| text.contains("0 checkpoints \u{b7}"));
-    assert_eq!(journal(), 1, "the journal is read once");
     assert!(listed() > 0, "the rows are listed");
     for _ in 0..IDLE_FRAMES {
         app_frame(&ctx, &mut app, Vec::new());
     }
-    assert_eq!(journal(), 0);
     assert_eq!(listed(), 0);
     let _ = std::fs::remove_dir_all(root);
 }

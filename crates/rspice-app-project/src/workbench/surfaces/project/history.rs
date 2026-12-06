@@ -1,9 +1,7 @@
-//! The History page: the project's checkpoints and its revision journal in
-//! one table, newest first.
+//! The History page: the project's checkpoints in one table, newest first.
 //!
-//! A checkpoint is a complete, verified copy of the whole project; the
-//! journal keeps each schematic revision, simulation plan, model or PDK
-//! binding, annotation and hierarchy check. One bar over the table holds
+//! A checkpoint is a complete, verified copy of the whole project. One bar
+//! over the table holds
 //! what the page does: the filter and the kind it lists, Create checkpoint,
 //! and Compare…, Restore…, Pin, Note… and Delete… on the selected row. A
 //! row's context menu holds the same with the same enablement; Enter
@@ -31,8 +29,7 @@ use crate::workbench::lifecycle::project_checkpoint::{
     ProjectCheckpointSummary, TechnologyRestore, normalized_note, technology_restore,
 };
 use crate::workbench::project::revision_history::{
-    HistoryKind, HistoryList, HistoryListSource, HistoryRow, ProjectAuditRow, kept_audit_rows,
-    set_aside_key,
+    HistoryKind, HistoryList, HistoryListSource, HistoryRow, set_aside_key,
 };
 use crate::workbench::slots::ProjectState;
 use rspice_simulation_contract::run_set::format_bytes;
@@ -53,11 +50,7 @@ const NOTHING_SELECTED: &str = "Select a row first.";
 const BUSY: &str = "Checkpoint work is running; wait for it to finish.";
 const ONLY_CHECKPOINTS_PIN: &str = "Only a checkpoint can be pinned.";
 const ONLY_CHECKPOINTS_NOTE: &str = "Only a checkpoint takes a note.";
-const REVISIONS_STAY: &str =
-    "A saved revision stays with the project; only a checkpoint can be deleted.";
 const DAMAGED_UNREADABLE: &str = "A damaged checkpoint cannot be read; delete it.";
-const NOT_COMPARABLE: &str = "Only a checkpoint is compared with the project as it is.";
-const NOT_RESTORABLE: &str = "Only a checkpoint can be restored.";
 const AUTOSAVE_UNPINNED: &str = "The next save removes an autosave, so it cannot be pinned.";
 const UNWRITABLE: &str =
     "The checkpoint folder cannot be read, so no checkpoint can be written to it.";
@@ -94,7 +87,6 @@ impl Asked {
 pub fn history(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) {
     let ctx = ui.ctx().clone();
     recovery::refresh(&ctx, cx);
-    kept_audit_rows(&mut cx.state.history, cx.model, ctx.cumulative_pass_nr());
     let list = listed(cx);
     settle_selection(cx, &list);
     let work = CheckpointWork::read(cx);
@@ -114,13 +106,12 @@ pub fn history(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) {
     }
 }
 
-/// The table's rows, built again only when the journal's rows, the catalog,
-/// the filter or the kind moved since they were.
+/// The table's rows, built again only when the catalog, the filter or the
+/// kind moved since they were.
 fn listed(cx: &mut Cx<'_, ProjectFeature>) -> HistoryList {
     let recovery = &*cx.state.project_checkpoint_recovery;
     let history = &mut *cx.state.history;
     let mut source = HistoryListSource {
-        journal: history.rows_source,
         catalog: catalog_fingerprint(recovery),
         filter: history.filter.trim().to_lowercase(),
         kind: history.kind,
@@ -130,7 +121,7 @@ fn listed(cx: &mut Cx<'_, ProjectFeature>) -> HistoryList {
     {
         return list.clone();
     }
-    let list = build_list(recovery, &history.rows, &source);
+    let list = build_list(recovery, &source);
     // A kind the page no longer has a row of lists everything again, as the
     // kind select then says.
     if source.kind.is_some_and(|kind| !list.kinds.contains(&kind)) {
@@ -161,7 +152,6 @@ fn catalog_fingerprint(recovery: &ProjectCheckpointRecoveryState) -> u64 {
 /// Every row, newest first, and those the filter and the kind let through.
 fn build_list(
     recovery: &ProjectCheckpointRecoveryState,
-    journal: &[ProjectAuditRow],
     source: &HistoryListSource,
 ) -> HistoryList {
     #[cfg(any(test, feature = "test-support"))]
@@ -171,15 +161,6 @@ fn build_list(
         .iter()
         .map(checkpoint_row)
         .chain(recovery.quarantined.iter().map(set_aside_row))
-        // A journal record that keeps no time is no change: it is what the
-        // plan or a library binding was when the project began, which their
-        // own pages say, and a history lists only what happened, and when.
-        .chain(
-            journal
-                .iter()
-                .filter(|row| row.made_unix_ms.is_some())
-                .map(journal_row),
-        )
         .collect::<Vec<_>>();
     // A checkpoint whose record keeps no time follows every row that does,
     // in the order it was listed in.
@@ -261,22 +242,6 @@ fn set_aside_row(artifact: &ProjectCheckpointQuarantine) -> HistoryRow {
         note: String::new(),
         status: damage_words(artifact.damage()).to_owned(),
         detail: artifact.problem().to_owned(),
-    }
-}
-
-fn journal_row(row: &ProjectAuditRow) -> HistoryRow {
-    HistoryRow {
-        key: row.key.clone(),
-        kind: row.kind.history_kind(),
-        made_unix_ms: row.made_unix_ms,
-        when: row.time.clone(),
-        change: row.change.clone(),
-        subject: PROJECT.to_owned(),
-        revision: row.revision.clone(),
-        pinned: false,
-        note: String::new(),
-        status: String::new(),
-        detail: String::new(),
     }
 }
 
@@ -542,17 +507,6 @@ impl RowActions {
                 delete: busy,
                 save_as: None,
             },
-            HistoryKind::SimulationPlan | HistoryKind::ModelsAndPdk | HistoryKind::Annotation => {
-                Self {
-                    compare: refused(NOT_COMPARABLE),
-                    restore: refused(NOT_RESTORABLE),
-                    pin: refused(ONLY_CHECKPOINTS_PIN),
-                    pinned: false,
-                    note: refused(ONLY_CHECKPOINTS_NOTE),
-                    delete: refused(REVISIONS_STAY),
-                    save_as: None,
-                }
-            }
         }
     }
 
@@ -1010,9 +964,6 @@ pub fn record_title(project: &ProjectState) -> &'static str {
     let Some(key) = project.project_history_selection.as_deref() else {
         return "Checkpoint";
     };
-    if let Some(record) = project.history.rows.iter().find(|row| row.key == key) {
-        return record.kind.label();
-    }
     if project
         .project_checkpoint_recovery
         .quarantined
@@ -1363,45 +1314,27 @@ fn saved_copy_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, path: &std:
 mod tests {
     use super::*;
     use crate::workbench::lifecycle::project_checkpoint::{fixture_quarantine, fixture_summary};
-    use crate::workbench::project::revision_history::ProjectAuditArtifactKind;
-
-    /// A simulation plan's record of the journal, made at `made`.
-    fn plan(change: &str, made: u64) -> ProjectAuditRow {
-        ProjectAuditRow {
-            key: "simulation-plan:bias".to_owned(),
-            kind: ProjectAuditArtifactKind::SimulationPlan,
-            revision: "4".to_owned(),
-            time: stamp(made),
-            made_unix_ms: Some(made),
-            actor: String::new(),
-            change: change.to_owned(),
-            affected_evidence: String::new(),
-            status: "Retained".to_owned(),
-        }
-    }
 
     fn shown(
         recovery: &ProjectCheckpointRecoveryState,
-        journal: &[ProjectAuditRow],
         filter: &str,
         kind: Option<HistoryKind>,
     ) -> Vec<String> {
         let source = HistoryListSource {
-            journal: None,
             catalog: 0,
             filter: filter.to_owned(),
             kind,
         };
-        let list = build_list(recovery, journal, &source);
+        let list = build_list(recovery, &source);
         list.visible
             .iter()
             .map(|&index| list.rows[index].change.clone())
             .collect()
     }
 
-    /// Checkpoints, damaged ones and the journal's records are one list,
-    /// newest first, a record that keeps no time last; the filter reads
-    /// every word a row says, and a kind keeps only its own rows.
+    /// Checkpoints and damaged ones are one list, newest first, a record
+    /// that keeps no time last; the filter reads every word a row says, and
+    /// a kind keeps only its own rows.
     #[test]
     fn one_list_newest_first_filtered_by_its_words_and_kind() {
         let now = 1_800_000_000_000;
@@ -1430,30 +1363,29 @@ mod tests {
             )],
             ..ProjectCheckpointRecoveryState::default()
         };
-        let journal = [plan("Bias sweep", now - 600_000)];
         assert_eq!(
-            shown(&recovery, &journal, "", None),
+            shown(&recovery, "", None),
             [
                 "Manual checkpoint",
-                "Bias sweep",
                 "Before technology change",
                 "broken.checkpoint.json"
             ]
         );
-        assert_eq!(shown(&recovery, &journal, "bias", None), ["Bias sweep"]);
         assert_eq!(
-            shown(&recovery, &journal, "damaged", None),
+            shown(&recovery, "technology", None),
+            ["Before technology change"]
+        );
+        assert_eq!(
+            shown(&recovery, "damaged", None),
             ["broken.checkpoint.json"]
         );
         assert_eq!(
-            shown(&recovery, &journal, "", Some(HistoryKind::Checkpoint)),
+            shown(&recovery, "", Some(HistoryKind::Checkpoint)),
             ["Manual checkpoint", "Before technology change"]
         );
         let list = build_list(
             &recovery,
-            &journal,
             &HistoryListSource {
-                journal: None,
                 catalog: 0,
                 filter: String::new(),
                 kind: None,
@@ -1461,11 +1393,7 @@ mod tests {
         );
         assert_eq!(
             list.kinds.as_ref(),
-            [
-                HistoryKind::Checkpoint,
-                HistoryKind::SimulationPlan,
-                HistoryKind::SetAside
-            ]
+            [HistoryKind::Checkpoint, HistoryKind::SetAside]
         );
     }
 }

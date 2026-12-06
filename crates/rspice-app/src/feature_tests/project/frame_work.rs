@@ -14,7 +14,6 @@ use egui::Context;
 
 use crate::workbench::{RSpiceApp, features};
 use rspice_app_project::workbench::project::configuration_state::CONFIGURATION_SCANS;
-use rspice_app_project::workbench::project::revision_history::AUDIT_ROW_BUILDS;
 use rspice_app_project::workbench::project::workspace_state::ProjectPage;
 use rspice_app_project::workbench::project::{DependencyKind, DependencyLibrary};
 use rspice_app_project::workbench::surfaces::library_cellview_manager::CELLVIEW_PROJECTION_BUILDS;
@@ -95,8 +94,7 @@ fn take_work() -> FrameWork {
         net_extractions: design.connectivity_passes,
         library_rows: LIBRARY_ROW_BUILDS.with(|n| n.replace(0))
             + CELLVIEW_PROJECTION_BUILDS.with(|n| n.replace(0)),
-        history_rows: AUDIT_ROW_BUILDS.with(|n| n.replace(0))
-            + HISTORY_ROW_BUILDS.with(|n| n.replace(0)),
+        history_rows: HISTORY_ROW_BUILDS.with(|n| n.replace(0)),
         design_scans: CELL_USAGE_SCANS.with(|n| n.replace(0))
             + CONFIGURATION_SCANS.with(|n| n.replace(0)),
     }
