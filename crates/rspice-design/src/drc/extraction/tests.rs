@@ -1501,6 +1501,35 @@ fn only_an_emitted_instance_can_be_an_unknown_component() {
     assert_eq!(unknown[0].severity, DrcSeverity::Error);
 }
 
+/// A voltage source declares no direction for either terminal, as KiCad's
+/// and Virtuoso's sources do not: an open `+` is an open pin like an open
+/// `-`, never an output that drives nothing.
+#[test]
+fn an_open_voltage_source_terminal_is_an_open_pin() {
+    let mut top = SchematicDocument::default();
+    top.components
+        .push(part(1, ComponentType::VoltageSource, "V1"));
+    let views = buffers([]);
+    let libraries = LibraryCatalog::default();
+    let hierarchy = HierarchySource::from_workspace(&libraries, &views);
+
+    let result = run_check_with_hierarchy(&top, &hierarchy, connectivity_only());
+
+    assert!(
+        of_type(&result, DrcViolationType::UnloadedOutput).is_empty(),
+        "{:?}",
+        result.violations()
+    );
+    let open = of_type(&result, DrcViolationType::UnconnectedPin)
+        .iter()
+        .map(|finding| finding.message.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        open,
+        ["Pin V1.+ is not connected", "Pin V1.- is not connected"]
+    );
+}
+
 /// The set and reset inputs of a built-in flip-flop may stay open: the
 /// netlister writes `null` for them. The clocked inputs may not.
 #[test]

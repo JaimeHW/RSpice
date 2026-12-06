@@ -142,10 +142,9 @@ impl DrcViolationType {
             Self::UnloadedOutput => &DrcRule {
                 code: "DRC-UNLOADED-OUTPUT",
                 title: "Unloaded output",
-                explanation: "A pin the bound cell's interface declares an output, or an \
-                    independent voltage source's positive terminal, drives nothing. The circuit \
-                    still solves; the design just loses the signal it drew. Connect the output, \
-                    or waive the finding where it is meant to be open.",
+                explanation: "A pin the bound cell's interface declares an output drives \
+                    nothing. The circuit still solves; the design just loses the signal it drew. \
+                    Connect the output, or waive the finding where it is meant to be open.",
                 default_severity: DrcSeverity::Warning,
                 floor: ANY,
                 max_severity: DrcSeverity::Critical,

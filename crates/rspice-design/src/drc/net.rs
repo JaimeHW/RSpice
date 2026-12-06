@@ -49,10 +49,6 @@ pub(super) struct NetInfo {
     pub(super) output_drivers: HashSet<String>,
     /// The declared outputs on this node, terminal by terminal.
     pub(super) output_pins: Vec<DrcLocation>,
-    /// The components a declared output other than a source's belongs to.
-    pub(super) declared_output_drivers: HashSet<String>,
-    /// Those outputs, terminal by terminal.
-    pub(super) declared_output_pins: Vec<DrcLocation>,
     /// The terminals on this node an interface declares inputs, in the order
     /// their names sort in. A node every terminal of which is one has
     /// receivers and nothing to drive them.
@@ -148,13 +144,6 @@ pub(super) fn fold_nets(
             if pin.drives() {
                 entry.output_drivers.insert(identity.clone());
                 entry.output_pins.push(terminal.clone());
-                // A source's drive terminal is not a declared output: what
-                // makes sources conflict is a loop among them, which the
-                // source rule finds over their branches rather than per node.
-                if !component.is_voltage_source {
-                    entry.declared_output_drivers.insert(identity.clone());
-                    entry.declared_output_pins.push(terminal.clone());
-                }
             }
             entry.on_node.push(terminal);
         }
@@ -186,7 +175,6 @@ pub(super) fn fold_nets(
         for terminals in [
             &mut net.on_node,
             &mut net.output_pins,
-            &mut net.declared_output_pins,
             &mut net.declared_inputs,
         ] {
             terminals.sort_by_cached_key(|terminal| terminal.object_name(None));

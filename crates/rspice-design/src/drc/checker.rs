@@ -1021,11 +1021,7 @@ impl DrcChecker {
         names.sort();
         for net_name in names {
             let net = &net_map[net_name];
-            let mut drivers = net
-                .declared_output_drivers
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>();
+            let mut drivers = net.output_drivers.iter().cloned().collect::<Vec<_>>();
             drivers.sort();
             if drivers.len() <= 1 {
                 continue;
@@ -1044,7 +1040,7 @@ impl DrcChecker {
                     ),
                     net.location(net_name),
                 )
-                .with_related(related(&net.declared_output_pins, DrcRelation::Output)),
+                .with_related(related(&net.output_pins, DrcRelation::Output)),
             );
         }
     }
@@ -1054,8 +1050,8 @@ impl DrcChecker {
     /// An input waits to be driven, and on this node nothing can drive it:
     /// every terminal on it is a pin an interface declares an input.
     /// Everything else counts as a driver here — a declared output, a
-    /// source's drive terminal, a bidirectional or supply pin, and every
-    /// terminal no interface classified, which is every passive leg and every
+    /// bidirectional or supply pin, and every terminal no interface
+    /// classified, which is every source terminal, every passive leg and every
     /// primitive device terminal, so one resistor to a rail is enough. A node
     /// that continues outside the cellview is driven from there: an interface
     /// port carries the parent's net in, and a global is one node with every

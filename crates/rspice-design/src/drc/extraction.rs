@@ -879,20 +879,13 @@ fn extract_components(
             declared_port_directions(live_interface(comp, hierarchy, context));
 
         for terminal in terminals {
-            let source_drive_terminal = is_voltage_source(comp.kind) && terminal.pin == "+";
-            let direction = if source_drive_terminal {
-                // An independent voltage source binds no cell interface, and
-                // its `+` terminal is the whole declaration it has: that
-                // terminal is what drives the node. This case is checked first
-                // so a source keeps its drive terminal whatever else a binding
-                // might say about a pin spelled `+`.
-                Some(PortDirection::Out)
-            } else {
-                // A symbol pin matches its interface port whatever the case.
-                declared_directions
-                    .get(&terminal.pin.to_ascii_lowercase())
-                    .copied()
-            };
+            // A symbol pin matches its interface port whatever the case. A
+            // source binds no interface, so both its terminals are plain
+            // pins, as KiCad's simulation sources and Virtuoso's analogLib
+            // sources declare them: neither is an output.
+            let direction = declared_directions
+                .get(&terminal.pin.to_ascii_lowercase())
+                .copied();
 
             pins.push(PinInfo {
                 name: terminal.pin.clone(),

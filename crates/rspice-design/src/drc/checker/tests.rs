@@ -95,13 +95,11 @@ fn resistor(id: u64, name: &str, pins: Vec<PinInfo>) -> ComponentInfo {
 }
 
 fn vsource(id: u64, name: &str, plus_net: &str, minus_net: &str) -> ComponentInfo {
-    let mut plus = pin("+", plus_net);
-    plus.direction = Some(PortDirection::Out);
     ComponentInfo {
         id,
         name: name.to_string(),
         component_type: "voltage_source".to_string(),
-        pins: vec![plus, pin("-", minus_net)],
+        pins: vec![pin("+", plus_net), pin("-", minus_net)],
         is_voltage_source: true,
         series_resistance: false,
         is_ground_symbol: false,
@@ -545,8 +543,10 @@ fn declared_outputs_on_one_node_are_shorted_outputs() {
 
 #[test]
 fn duplicate_typed_bus_member_drivers_are_reported_once() {
-    let first = vsource(1, "V1", "DATA[3]", "0");
-    let second = vsource(2, "V2", "DATA[3]", "0");
+    let mut first = resistor(1, "X1", vec![pin("OUT", "DATA[3]")]);
+    first.pins[0].direction = Some(PortDirection::Out);
+    let mut second = resistor(2, "X2", vec![pin("OUT", "DATA[3]")]);
+    second.pins[0].direction = Some(PortDirection::Out);
     let result = check(
         &[first, second],
         DrcConfig {
@@ -557,8 +557,8 @@ fn duplicate_typed_bus_member_drivers_are_reported_once() {
     );
     let drivers = of_type(&result, DrcViolationType::DuplicateBusMemberDriver);
     assert_eq!(drivers.len(), 1);
-    assert!(drivers[0].message.contains("V1"));
-    assert!(drivers[0].message.contains("V2"));
+    assert!(drivers[0].message.contains("X1"));
+    assert!(drivers[0].message.contains("X2"));
 }
 
 #[test]
@@ -756,29 +756,6 @@ fn a_node_that_continues_outside_the_cellview_is_not_floating() {
         config,
     );
     assert_eq!(of_type(&local, DrcViolationType::FloatingNode).len(), 1);
-}
-
-/// A voltage source has no interface to declare its drive terminal, so the `+`
-/// terminal is the declaration. An open one loads nothing; the return terminal
-/// is still unclassified.
-#[test]
-fn an_open_voltage_source_drive_terminal_is_an_unloaded_output() {
-    let mut source = vsource(1, "V1", "vin", "0");
-    source.pins[0].attached = false;
-    source.pins[1].attached = false;
-    let result = check(
-        &[source],
-        DrcConfig {
-            check_missing_ground: false,
-            check_floating_nodes: false,
-            ..DrcConfig::default()
-        },
-    );
-    let outputs = of_type(&result, DrcViolationType::UnloadedOutput);
-    assert_eq!(outputs.len(), 1);
-    assert!(outputs[0].message.contains("V1.+"));
-    assert_eq!(of_type(&result, DrcViolationType::UnconnectedPin).len(), 1);
-    assert!(of_type(&result, DrcViolationType::UndrivenInput).is_empty());
 }
 
 /// A reference the schema refuses is an error only where the deck cannot
