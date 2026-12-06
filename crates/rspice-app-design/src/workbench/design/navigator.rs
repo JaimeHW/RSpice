@@ -36,6 +36,7 @@ use rspice_design::connectivity::summary::DesignNet;
 use rspice_design::connectivity::{deck_bit_name, display_bit_name};
 use rspice_design::schematic::bus::BusNotation;
 use rspice_design::schematic::selection::Selection;
+use rspice_vocabulary::natural_order::natural_cmp;
 
 use crate::workbench::design::commands::DesignCommand;
 use crate::workbench::design_system::{PANEL_SECTION_H, WorkbenchIcon, elide_text};
@@ -1245,12 +1246,11 @@ fn whole_design_rf_ports(model: &Model) -> Vec<crate::simulation::placed_sources
     // Re-sorted across the join: an `.sp` run indexes the flattened design by
     // port number, so a port of a child master belongs beside the root's port
     // of the same number rather than after every one of them.
-    rows.sort_by_key(|port| {
-        (
-            port.port_number,
-            port.occurrence_label(),
-            port.reference.to_ascii_uppercase(),
-        )
+    rows.sort_by(|a, b| {
+        a.port_number
+            .cmp(&b.port_number)
+            .then_with(|| natural_cmp(&a.occurrence_label(), &b.occurrence_label()))
+            .then_with(|| natural_cmp(&a.reference, &b.reference))
     });
     rows
 }

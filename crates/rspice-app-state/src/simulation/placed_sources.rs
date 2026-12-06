@@ -77,6 +77,7 @@
 
 use rspice_design::schematic::document::SchematicDocument;
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
@@ -92,6 +93,7 @@ use rspice_design::connectivity::summary::{
 };
 use rspice_design::parameters::carries_source_value as carries_value;
 pub use rspice_design::rf_ports::RfPortMode;
+use rspice_vocabulary::natural_order::natural_cmp;
 
 /// Net names keyed by (component id, terminal name), as
 /// [`net_names_by_terminal`] resolves them for one schematic.
@@ -345,7 +347,7 @@ pub fn placed_sources(
             Some(with_source_consumers(source, drive, plan))
         })
         .collect();
-    sources.sort_by_key(source_order);
+    sources.sort_by(source_order);
     sources
 }
 
@@ -658,13 +660,11 @@ fn walk_design(
             }
         }
     }
-    sources.sort_by_cached_key(|(source, _)| {
-        (
-            occurrence_order(source.occurrence.as_ref()),
-            source_order(source),
-        )
+    sources.sort_by(|(a, _), (b, _)| {
+        occurrence_order(a.occurrence.as_ref(), b.occurrence.as_ref())
+            .then_with(|| source_order(a, b))
     });
-    ports.sort_by_cached_key(port_order);
+    ports.sort_by(port_order);
     DesignExcitations { sources, ports }
 }
 
@@ -694,25 +694,28 @@ fn materialized<'a>(
         .map(|(_, schematic)| schematic)
 }
 
-/// The row order within one occurrence: reference, case-folded.
-fn source_order(source: &PlacedSource) -> String {
-    source.reference.to_ascii_uppercase()
+/// The row order within one occurrence: reference, counted as a designer
+/// counts (`V2` before `V10`).
+fn source_order(a: &PlacedSource, b: &PlacedSource) -> Ordering {
+    natural_cmp(&a.reference, &b.reference)
 }
 
 /// The row order across occurrences: the folded path, which sorts the design
 /// root first because `/` is a prefix of every path below it.
-fn occurrence_order(occurrence: Option<&InstancePath>) -> String {
-    occurrence.map(InstancePath::fold_key).unwrap_or_default()
+fn occurrence_order(a: Option<&InstancePath>, b: Option<&InstancePath>) -> Ordering {
+    let folded = |occurrence: Option<&InstancePath>| {
+        occurrence.map(InstancePath::fold_key).unwrap_or_default()
+    };
+    natural_cmp(&folded(a), &folded(b))
 }
 
 /// The row order of a port: its matrix index first, then where it is, then its
 /// reference.
-fn port_order(port: &PlacedRfPort) -> (u32, String, String) {
-    (
-        port.port_number,
-        occurrence_order(port.occurrence.as_ref()),
-        port.reference.to_ascii_uppercase(),
-    )
+fn port_order(a: &PlacedRfPort, b: &PlacedRfPort) -> Ordering {
+    a.port_number
+        .cmp(&b.port_number)
+        .then_with(|| occurrence_order(a.occurrence.as_ref(), b.occurrence.as_ref()))
+        .then_with(|| natural_cmp(&a.reference, &b.reference))
 }
 
 /// What this instance's own annotations drive, read once from its parameter
@@ -1368,6 +1371,24 @@ mod tests {
             .map(|source| source.reference.as_str())
             .collect();
         assert_eq!(references, vec!["I1", "V1"]);
+    }
+
+    /// The Excitations rail counts as a designer counts: V2 before V10.
+    #[test]
+    fn sources_are_listed_in_counting_order() {
+        let schematic = schematic_with(
+            ["V10", "V2", "V1"]
+                .into_iter()
+                .zip(1..)
+                .map(|(name, id)| source(id, ComponentType::VoltageSourceSin, name, "freq=1k"))
+                .collect(),
+        );
+        let listed = placed_sources(&schematic, &StimulusLibrary::default(), None);
+        let references: Vec<&str> = listed
+            .iter()
+            .map(|source| source.reference.as_str())
+            .collect();
+        assert_eq!(references, vec!["V1", "V2", "V10"]);
     }
 
     /// The list an S-parameter testbench is made of.

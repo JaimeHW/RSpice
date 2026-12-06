@@ -15,6 +15,7 @@ pub use rspice_core_base::event_net::{EventOnlyNetKind, NetDomain};
 use rspice_core_base::event_net::{NetEndpoints, PortCarrier};
 use rspice_design_model::Point;
 use rspice_design_model::port::PortDirection;
+use rspice_vocabulary::natural_order::natural_cmp;
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
@@ -534,22 +535,16 @@ fn collect_design_nets(
     if crate::interrupt::interrupted() {
         return Vec::new();
     }
-    // Reading order: interface ports, then named nets, then autonamed.
+    // Reading order: interface ports, then named nets, then autonamed, each
+    // counted as a designer counts (`net3` before `net10`).
     let autonamed = |name: &str| {
         name.strip_prefix("net")
             .is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()))
     };
     nets.sort_by(|(a, _), (b, _)| {
-        (
-            !a.is_port(),
-            autonamed(&a.name),
-            a.name.to_ascii_lowercase(),
-        )
-            .cmp(&(
-                !b.is_port(),
-                autonamed(&b.name),
-                b.name.to_ascii_lowercase(),
-            ))
+        (!a.is_port(), autonamed(&a.name))
+            .cmp(&(!b.is_port(), autonamed(&b.name)))
+            .then_with(|| natural_cmp(&a.name, &b.name))
     });
     nets
 }

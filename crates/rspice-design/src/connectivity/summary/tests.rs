@@ -26,6 +26,36 @@ fn ground_nets(nets: &[DesignNet]) -> Vec<&DesignNet> {
     nets.iter().filter(|net| net.name == "0").collect()
 }
 
+/// The nets read in counting order, as the Navigator lists them: a drawing's
+/// net3 comes before its net10, not after it as text sorts.
+#[test]
+fn nets_read_in_counting_order() {
+    let schematic = SchematicDocument {
+        components: (1..=6)
+            .map(|id| {
+                placed(
+                    id,
+                    ComponentType::Resistor,
+                    &format!("R{id}"),
+                    Point::new(id as i32 * 400, 0),
+                )
+            })
+            .collect(),
+        ..SchematicDocument::default()
+    };
+
+    let names = design_nets(&schematic)
+        .iter()
+        .map(|net| net.name.clone())
+        .collect::<Vec<_>>();
+    let numbers = names
+        .iter()
+        .filter_map(|name| name.strip_prefix("net")?.parse::<u32>().ok())
+        .collect::<Vec<_>>();
+    assert!(numbers.len() >= 10, "{names:?}");
+    assert!(numbers.is_sorted(), "{names:?}");
+}
+
 #[test]
 fn separate_ground_symbols_are_one_ground_net() {
     let r1 = placed(1, ComponentType::Resistor, "R1", Point::new(0, 0));
