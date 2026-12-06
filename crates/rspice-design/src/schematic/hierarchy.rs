@@ -1902,24 +1902,39 @@ fn hierarchy_instance_position(
         }
         let mut routes = Vec::<Vec<Point>>::new();
         let mut all_routed = true;
+        let grid = parent.document.grid_size.max(1);
         for (index, (port, terminal)) in plan.ports.iter().zip(terminals).enumerate() {
+            // A wire leaves its pin outward and never crosses the block it
+            // leaves: where the net lies behind the pin, it steps out one
+            // grid first and goes round.
+            let outward = outward_step(terminal, bounds, grid);
             let route = (0..16).find_map(|attempt| {
                 let lane = index.saturating_add(attempt * plan.ports.len().max(1));
-                let route = orthogonal_path(
-                    terminal,
-                    port.parent_anchor,
-                    lane,
-                    parent.document.grid_size.max(1),
-                );
-                route_is_safe(
-                    &route,
-                    port.parent_anchor,
-                    &port.source_net,
-                    plan,
-                    &obstacles,
-                    &routes,
-                )
-                .then_some(route)
+                let direct = orthogonal_path(terminal, port.parent_anchor, lane, grid);
+                let around = outward.map(|step| {
+                    let mut route = vec![terminal];
+                    route.extend(orthogonal_path(
+                        Point::new(
+                            terminal.x.saturating_add(step.x),
+                            terminal.y.saturating_add(step.y),
+                        ),
+                        port.parent_anchor,
+                        lane,
+                        grid,
+                    ));
+                    simplify_path(route)
+                });
+                std::iter::once(direct).chain(around).find(|route| {
+                    route_clears_own_body(route, terminal, bounds)
+                        && route_is_safe(
+                            route,
+                            port.parent_anchor,
+                            &port.source_net,
+                            plan,
+                            &obstacles,
+                            &routes,
+                        )
+                })
             });
             let Some(route) = route else {
                 all_routed = false;
@@ -1932,6 +1947,32 @@ fn hierarchy_instance_position(
         }
     }
     Err(HierarchyExtractionError::NoPlacement)
+}
+
+/// The one-grid step from `terminal` away from the block `bounds` it stands
+/// on the edge of, where it stands on one.
+fn outward_step(terminal: Point, bounds: (i32, i32, i32, i32), grid: i32) -> Option<Point> {
+    if terminal.x >= bounds.2 {
+        Some(Point::new(grid, 0))
+    } else if terminal.x <= bounds.0 {
+        Some(Point::new(-grid, 0))
+    } else if terminal.y <= bounds.1 {
+        Some(Point::new(0, -grid))
+    } else if terminal.y >= bounds.3 {
+        Some(Point::new(0, grid))
+    } else {
+        None
+    }
+}
+
+/// Whether `route` keeps off the block `bounds` its first point is a pin of,
+/// touching it only where it leaves that pin outward.
+fn route_clears_own_body(route: &[Point], terminal: Point, bounds: (i32, i32, i32, i32)) -> bool {
+    route.windows(2).all(|pair| {
+        let segment = (pair[0], pair[1]);
+        !segment_intersects_rect(segment, bounds)
+            || segment_touches_rect_only_at_anchor(segment, terminal, bounds)
+    })
 }
 
 fn route_is_safe(

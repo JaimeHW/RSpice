@@ -1422,7 +1422,8 @@ mod tests {
     /// the check counted each as a new dangling wire. The whole circuit, the
     /// part of it behind V1, and that part where it shares V1's ground on a
     /// rail each become the cell, the sheet keeps no wire only the cell
-    /// needs, and the circuit netlists as it did.
+    /// needs, no wire runs through the new block, and the circuit netlists
+    /// as it did.
     #[test]
     fn a_wired_circuit_with_its_grounds_becomes_a_cell() {
         for (shared, whole) in [(false, true), (false, false), (true, false)] {
@@ -1476,13 +1477,39 @@ mod tests {
             );
             assert_eq!(connections(&netlist(&state.model)), before);
             let sheet = state.model.schematic.document();
-            let left = |point| sheet.wires.iter().any(|wire| wire.points.contains(&point));
+            let left = |(ax, ay), (bx, by)| {
+                let ends = [Point::new(ax, ay), Point::new(bx, by)];
+                sheet
+                    .wires
+                    .iter()
+                    .any(|wire| wire.points == ends || wire.points.iter().rev().eq(ends.iter()))
+            };
             // A ground wire the sheet still needs for V1 stays whole.
             assert!(
-                !left(Point::new(280, 100)) && (shared || !left(Point::new(280, 220))),
+                !left((220, 100), (280, 100))
+                    && !left((280, 100), (280, 180))
+                    && (shared || !left((280, 220), (280, 240))),
                 "the sheet keeps no wire the cell took (shared {shared}, whole {whole})"
             );
             assert_eq!(whole, sheet.wires.is_empty());
+            let block = sheet
+                .components
+                .iter()
+                .find(|component| component.kind == ComponentType::CellInstance)
+                .expect("the new instance")
+                .bounding_box();
+            let across = |low: i32, high: i32, from: i32, to: i32| {
+                from.min(to).max(low) < from.max(to).min(high)
+            };
+            for pair in sheet.wires.iter().flat_map(|wire| wire.points.windows(2)) {
+                let (a, b) = (pair[0], pair[1]);
+                let crosses = if a.y == b.y {
+                    block.1 < a.y && a.y < block.3 && across(block.0, block.2, a.x, b.x)
+                } else {
+                    block.0 < a.x && a.x < block.2 && across(block.1, block.3, a.y, b.y)
+                };
+                assert!(!crosses, "a wire {a:?}-{b:?} runs through the new block");
+            }
         }
     }
 }
