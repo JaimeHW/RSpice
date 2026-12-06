@@ -17,8 +17,8 @@ use crate::state::{
     SchematicPageOrientation, SchematicSheetFormat, drawing_sheet_automatic_zone_counts,
 };
 use crate::workbench::app::drawing_sheet_edit::{
-    DrawingSheetEdit, current_size_choice_label, mixed_size_advisory, sheet_unit_suffix,
-    standard_orientation_advisory, standard_size_choice_label,
+    DrawingSheetEdit, current_size_choice_label, sheet_unit_suffix, standard_orientation_advisory,
+    standard_size_choice_label,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::design_system::{Problem, problem_line};
@@ -53,9 +53,6 @@ pub(super) fn sheet_section(
     }
     let format = &sheet.format;
     size_rows(ui, panel.model, format, identity, editable, edit);
-    if let Some(advisory) = mixed_size_advisory(panel.model, format) {
-        problem_line(ui, Problem::Warning, advisory);
-    }
 
     let orientations = [
         (SchematicPageOrientation::Landscape, "Landscape"),

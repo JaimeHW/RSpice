@@ -825,10 +825,6 @@ fn every_template_letters_a_forty_character_title_whole() {
             DrawingSheetStandard::IsoA4,
             DrawingSheetTitleBlockTemplate::Standard,
         ),
-        (
-            DrawingSheetStandard::AnsiB,
-            DrawingSheetTitleBlockTemplate::AsmeY141,
-        ),
     ] {
         let format =
             SchematicSheetFormat::from_standard(standard, SchematicPageOrientation::Landscape)

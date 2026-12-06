@@ -125,7 +125,7 @@ impl SheetTextVariables {
                             .fields
                             .get(&field)
                             .map_or("", |state| state.value.as_str());
-                        lettered_title_field(format, authority_values, field, authored).value
+                        lettered_title_field(authority_values, field, authored).value
                     }
                     SheetTextVariable::SheetNumber => number.to_string(),
                     SheetTextVariable::SheetCount => count.to_string(),

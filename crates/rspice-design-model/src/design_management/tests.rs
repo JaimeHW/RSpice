@@ -3,7 +3,6 @@
 use super::*;
 
 mod annotation_allocation;
-mod asme_form;
 mod drawing_sheet_release;
 mod frame;
 mod owner_logo;
@@ -239,11 +238,6 @@ fn drawing_sheet_title_contract_matches_field_provenance_and_required_visibility
             .any(|field| field.id == DrawingSheetTitleFieldId::Project)
     };
     assert!(!resolves_project(&with_project));
-    // The ASME form's supplementary strip has one.
-    let asme_with_project = with_project
-        .try_update(|draft| draft.title_block.template = DrawingSheetTitleBlockTemplate::AsmeY141)
-        .unwrap();
-    assert!(resolves_project(&asme_with_project));
     assert!(!resolves_project(&format));
 
     let hidden = format.try_update(|draft| {
@@ -1160,10 +1154,6 @@ fn drawing_sheet_title_cell_budget_is_physical() {
 
     assert_eq!(
         drawing_sheet_title_block_rows(DrawingSheetTitleBlockTemplate::Standard),
-        Some(4)
-    );
-    assert_eq!(
-        drawing_sheet_title_block_rows(DrawingSheetTitleBlockTemplate::AsmeY141),
         Some(4)
     );
     assert_eq!(

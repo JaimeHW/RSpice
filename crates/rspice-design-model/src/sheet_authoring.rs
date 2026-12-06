@@ -73,7 +73,7 @@ pub fn custom_format(
                         snapshot.started_from = Some(DrawingSheetStandardSeries::Ansi);
                     }
                     draft.apply_border_template(DrawingSheetBorderTemplate::Standard);
-                    draft.title_block.template = DrawingSheetTitleBlockTemplate::AsmeY141;
+                    draft.title_block.template = DrawingSheetTitleBlockTemplate::Standard;
                 }
                 StartingFrame::None => {
                     draft.apply_border_template(DrawingSheetBorderTemplate::None);

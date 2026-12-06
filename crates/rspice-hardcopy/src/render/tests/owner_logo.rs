@@ -71,9 +71,8 @@ fn resolved(
 }
 
 /// The forms whose owner cell seats a logo: the compact block's one-line
-/// Owner row, ISO 7200's legal owner with room beneath the name, and ASME
-/// Y14.1's block A.
-fn forms() -> [SchematicSheetFormat; 3] {
+/// Owner row and ISO 7200's legal owner with room beneath the name.
+fn forms() -> [SchematicSheetFormat; 2] {
     [
         (
             DrawingSheetStandard::IsoA4,
@@ -82,10 +81,6 @@ fn forms() -> [SchematicSheetFormat; 3] {
         (
             DrawingSheetStandard::IsoA4,
             DrawingSheetTitleBlockTemplate::Standard,
-        ),
-        (
-            DrawingSheetStandard::AnsiB,
-            DrawingSheetTitleBlockTemplate::AsmeY141,
         ),
     ]
     .map(|(standard, template)| {

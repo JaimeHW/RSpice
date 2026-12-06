@@ -645,7 +645,7 @@ fn the_size_designation_is_lettered_in_the_bottom_border_at_the_right_corner() {
     // the frame's width and clear of the trimming mark in the corner.
     assert!(*y > 292 * MM && *y < 297 * MM);
     assert!(*x > 105 * MM && *x < 200 * MM - 3_000);
-    // ASME formats letter the size in the title block instead.
+    // ASME formats letter no size designation in the border.
     let ansi_d = sheet(
         DrawingSheetStandard::AnsiD,
         SchematicPageOrientation::Landscape,

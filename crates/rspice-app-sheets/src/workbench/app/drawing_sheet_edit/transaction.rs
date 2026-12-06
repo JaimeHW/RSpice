@@ -3,13 +3,11 @@
 use std::collections::BTreeMap;
 
 use crate::state::{
-    AuthoredDrawingSheetSize, DRAWING_SHEET_MIXED_SIZES_ADVISORY, DrawingSheetBorderTemplate,
-    DrawingSheetDisplayUnit, DrawingSheetDocumentControl, DrawingSheetFrameConvention,
-    DrawingSheetInheritance, DrawingSheetOwnerLogo, DrawingSheetReleaseStatus,
-    DrawingSheetStandard, DrawingSheetTitleBlockTemplate, DrawingSheetTitleFieldId,
-    DrawingSheetTransactionKind, DrawingSheetTransactionReceipt, DrawingSheetZoneMode,
-    SchematicPageOrientation, SchematicSheetFormat, SheetId, drawing_sheet_sizes_mixed,
-    entered_text,
+    DrawingSheetBorderTemplate, DrawingSheetDisplayUnit, DrawingSheetDocumentControl,
+    DrawingSheetFrameConvention, DrawingSheetInheritance, DrawingSheetOwnerLogo,
+    DrawingSheetReleaseStatus, DrawingSheetStandard, DrawingSheetTitleBlockTemplate,
+    DrawingSheetTitleFieldId, DrawingSheetTransactionKind, DrawingSheetTransactionReceipt,
+    DrawingSheetZoneMode, SchematicPageOrientation, SchematicSheetFormat, SheetId, entered_text,
 };
 use crate::workbench::app_state::{DesignManagementHistoryEntry, Model};
 use crate::workbench::state::WorkbenchSession;
@@ -449,42 +447,6 @@ impl SheetTransaction {
             None => apply_first_sheet_edit(model, &self, format),
         }
     }
-}
-
-/// The paper every other sheet of the active schematic is drawn on: a sheet
-/// that follows the project default is drawn on the default's.
-fn other_sheet_sizes(model: &Model) -> Vec<AuthoredDrawingSheetSize> {
-    let designs = &model.workspace.content.design_management;
-    let default_size = &designs
-        .drawing_sheet_settings()
-        .default_format
-        .authored_size;
-    designs
-        .sheet_catalog(&model.workspace.content.active_key())
-        .map(|catalog| {
-            let active = catalog.active_sheet_id();
-            catalog
-                .sheets()
-                .iter()
-                .filter(|sheet| Some(sheet.id()) != active)
-                .map(|sheet| match sheet.page_format().inheritance {
-                    DrawingSheetInheritance::ProjectDefault => default_size.clone(),
-                    _ => sheet.page_format().authored_size.clone(),
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// ASME Y14.1's advice when the active sheet, drawn as `format`, leaves an
-/// ANSI or ARCH schematic's sheets on more than one size. ISO 5457 makes no
-/// such recommendation.
-pub fn mixed_size_advisory(model: &Model, format: &SchematicSheetFormat) -> Option<&'static str> {
-    (format.frame_convention() == DrawingSheetFrameConvention::AsmeY141
-        && drawing_sheet_sizes_mixed(
-            std::iter::once(&format.authored_size).chain(&other_sheet_sizes(model)),
-        ))
-    .then_some(DRAWING_SHEET_MIXED_SIZES_ADVISORY)
 }
 
 /// The format `transaction` writes to its sheet: the project's values moved

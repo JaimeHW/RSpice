@@ -590,7 +590,7 @@ impl<'a> SemanticSceneCompiler<'a> {
             "layer:drawing-sheet-title-block",
             StrokeStyle::try_new(
                 SemanticColor::Foreground,
-                Length::from_micrometres(geometry.effective_title_block_template.outline_um()),
+                Length::from_micrometres(DRAWING_SHEET_TITLE_OUTLINE_UM),
                 StrokePattern::Solid,
                 None,
             )?,
@@ -626,29 +626,11 @@ impl<'a> SemanticSceneCompiler<'a> {
         {
             self.drawing_sheet_title_block(
                 format,
-                geometry.effective_title_block_template,
                 title_values,
                 owner_logo,
                 title_block,
                 title_stroke,
             )?;
-            // Sheet one of several on the ASME form says every sheet is at
-            // the same revision, where the canvas letters it.
-            if let Some(note) = title_values
-                .get(&DrawingSheetTitleFieldId::Page)
-                .and_then(|page| format.same_revision_note(&geometry, page))
-            {
-                let baseline_um =
-                    note.seat_um + drawing_sheet_mono_baseline_offset_um(note.lettering_um) as i64;
-                self.add_text_rotated(
-                    self.drawing_sheet_point(note.x_um, baseline_um)?,
-                    note.text,
-                    SceneFont::Monospace,
-                    drawing_sheet_mono_em_um(note.lettering_um),
-                    title_stroke.color,
-                    SceneTextRotation::Upright,
-                )?;
-            }
         }
         if self.schematic_output.includes_paper() {
             self.add_mapping_legend(
@@ -853,25 +835,6 @@ impl<'a> SemanticSceneCompiler<'a> {
             size_um,
             color,
             (TextAnchor::Start, SceneTextRotation::Upright),
-        )
-    }
-
-    fn add_text_rotated(
-        &mut self,
-        origin: ScenePoint,
-        text: &str,
-        font: SceneFont,
-        size_um: u64,
-        color: SemanticColor,
-        rotation: SceneTextRotation,
-    ) -> Result<(), HardcopyRenderError> {
-        self.add_text_placed(
-            origin,
-            text,
-            font,
-            size_um,
-            color,
-            (TextAnchor::Start, rotation),
         )
     }
 

@@ -4,7 +4,8 @@
 //! backend consumes identical geometry. The block always stands upright.
 
 use rspice_design_model::design_management::{
-    DrawingSheetOwnerLogo, DrawingSheetTitleAlign, DrawingSheetTitleMeasure,
+    DRAWING_SHEET_TITLE_OUTLINE_UM, DrawingSheetOwnerLogo, DrawingSheetTitleAlign,
+    DrawingSheetTitleMeasure,
 };
 
 use super::*;
@@ -13,7 +14,6 @@ impl SemanticSceneCompiler<'_> {
     pub(super) fn drawing_sheet_title_block(
         &mut self,
         format: &SchematicSheetFormat,
-        template: DrawingSheetTitleBlockTemplate,
         automatic_values: &BTreeMap<DrawingSheetTitleFieldId, String>,
         owner_logo: Option<&DrawingSheetOwnerLogo>,
         block: DrawingSheetRect,
@@ -27,9 +27,10 @@ impl SemanticSceneCompiler<'_> {
         // The outline is drawn at `stroke`; each rule inside it, and a
         // managed logo's artwork, keeps its standard's proportion to the
         // outline, whatever width a print mapping gives the outline.
-        let outline_um = template.outline_um();
         let rule_of = |width_um: u64| StrokeStyle {
-            width: Length::from_micrometres(stroke.width.micrometres() * width_um / outline_um),
+            width: Length::from_micrometres(
+                stroke.width.micrometres() * width_um / DRAWING_SHEET_TITLE_OUTLINE_UM,
+            ),
             ..stroke
         };
         // The form the canvas and the sheet previews draw too: every rule and

@@ -358,31 +358,7 @@ impl DrawingSheetTitleLayout {
             outline_um: DRAWING_SHEET_TITLE_OUTLINE_UM,
             padding_um: DRAWING_SHEET_TITLE_CELL_PADDING_UM,
         };
-        layout.rules = cell_rules(&layout, |_| DRAWING_SHEET_TITLE_RULE_UM);
-        layout
-    }
-
-    /// The cells of a form whose standard rules some divisions heavier than
-    /// others: `rule_um` gives the width of each stretch of a cell's edge,
-    /// handed over as a rule of zero width, and stretches of one width that
-    /// meet end to end are one rule.
-    pub(super) fn from_weighted_cells(
-        width_um: u64,
-        height_um: u64,
-        cells: Vec<DrawingSheetTitleCell>,
-        outline_um: u64,
-        padding_um: u64,
-        rule_um: impl Fn(DrawingSheetTitleRule) -> u64,
-    ) -> Self {
-        let mut layout = Self {
-            width_um,
-            height_um,
-            rules: Vec::new(),
-            cells,
-            outline_um,
-            padding_um,
-        };
-        layout.rules = cell_rules(&layout, rule_um);
+        layout.rules = cell_rules(&layout);
         layout
     }
 
@@ -651,9 +627,6 @@ pub fn drawing_sheet_title_layout(
         DrawingSheetTitleBlockTemplate::Compact => {
             Some(compact_form_layout(format, width_um, height_um))
         }
-        DrawingSheetTitleBlockTemplate::AsmeY141 => format
-            .asme_title_block_form()
-            .map(|form| asme_y14_1_form_layout(format, form)),
         DrawingSheetTitleBlockTemplate::None => None,
     }
 }
@@ -818,13 +791,9 @@ fn wrap_title_text(text: &str, room: &Room<'_>, max_lines: usize) -> (Vec<String
 }
 
 /// The rules of `layout`'s cells: every edge that is not the outline of the
-/// block or of its field area, each at the width `rule_um` gives it, merged
-/// so that edges of one width meeting end to end, or shared by two cells, are
-/// one rule drawn once.
-fn cell_rules(
-    layout: &DrawingSheetTitleLayout,
-    rule_um: impl Fn(DrawingSheetTitleRule) -> u64,
-) -> Vec<DrawingSheetTitleRule> {
+/// block or of its field area, ISO 128-20's narrow line, merged so that edges
+/// meeting end to end, or shared by two cells, are one rule drawn once.
+fn cell_rules(layout: &DrawingSheetTitleLayout) -> Vec<DrawingSheetTitleRule> {
     let (width_um, height_um) = (layout.width_um, layout.height_um);
     // (position across, width, start, end) for each orientation.
     let mut horizontal = Vec::new();
@@ -841,12 +810,12 @@ fn cell_rules(
         let (right, bottom) = (left + cell.width_um, top + cell.height_um);
         for y in [top, bottom] {
             if y > 0 && y < height_um {
-                horizontal.push((y, rule_um(rule((left, y), (right, y))), left, right));
+                horizontal.push((y, DRAWING_SHEET_TITLE_RULE_UM, left, right));
             }
         }
         for x in [left, right] {
             if x > 0 && x < width_um {
-                vertical.push((x, rule_um(rule((x, top), (x, bottom))), top, bottom));
+                vertical.push((x, DRAWING_SHEET_TITLE_RULE_UM, top, bottom));
             }
         }
     }

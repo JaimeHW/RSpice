@@ -4,9 +4,9 @@ use super::apply_drawing_sheet_edit;
 use crate::workbench::app::RSpiceApp;
 use rspice_app_sheets::workbench::app::drawing_sheet_edit::transaction::*;
 use rspice_app_state::state::{
-    AuthoredDrawingSheetSize, DRAWING_SHEET_MIXED_SIZES_ADVISORY, DrawingSheetInheritance,
-    DrawingSheetStandard, DrawingSheetTitleFieldId, DrawingSheetTransactionKind,
-    DrawingSheetZoneMode, SchematicPageOrientation, SchematicSheetFormat, SheetDefinition, SheetId,
+    AuthoredDrawingSheetSize, DrawingSheetInheritance, DrawingSheetStandard,
+    DrawingSheetTitleFieldId, DrawingSheetTransactionKind, DrawingSheetZoneMode,
+    SchematicPageOrientation, SchematicSheetFormat, SheetDefinition, SheetId,
 };
 
 fn governed_app_with_sheets(count: usize) -> (RSpiceApp, String, Vec<SheetId>) {
@@ -367,32 +367,4 @@ fn an_edit_that_changes_nothing_leaves_no_history() {
     )
     .unwrap();
     assert!(!app.state.model.can_undo_project_design());
-}
-
-/// ASME Y14.1 5.2 recommends one size for every sheet of a drawing: the
-/// sheet advises, and refuses nothing, when an ANSI or ARCH schematic's
-/// sheets stand on more than one size. ISO 5457 makes no such
-/// recommendation.
-#[test]
-fn an_asme_schematic_on_mixed_sizes_is_advised_against() {
-    let (mut app, key, ids) = governed_app_with_sheets(2);
-    let on = |standard| {
-        titled(
-            SchematicSheetFormat::from_standard(standard, SchematicPageOrientation::Landscape),
-            "Sheet",
-        )
-    };
-    put_format(&mut app, &key, ids[1], on(DrawingSheetStandard::AnsiD));
-    let advisory = |app: &RSpiceApp, standard| mixed_size_advisory(&app.state.model, &on(standard));
-    assert_eq!(
-        advisory(&app, DrawingSheetStandard::AnsiB),
-        Some(DRAWING_SHEET_MIXED_SIZES_ADVISORY)
-    );
-    assert_eq!(advisory(&app, DrawingSheetStandard::AnsiD), None);
-    assert_eq!(advisory(&app, DrawingSheetStandard::IsoA3), None);
-    apply_drawing_sheet_edit(
-        &mut app.state,
-        DrawingSheetEdit::Size(DrawingSheetStandard::AnsiB),
-    )
-    .expect("an advisory, not a refusal");
 }

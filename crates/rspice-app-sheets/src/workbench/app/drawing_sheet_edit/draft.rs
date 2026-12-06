@@ -119,16 +119,6 @@ impl DrawingSheetDraft {
                 .default_marks(self.border)
                 .centring;
         }
-        // A block left at the old format's standard one follows the new
-        // format's, and the ASME form leaves a sheet that is no longer in its
-        // format; a block the author chose otherwise stays.
-        let convention = format.frame_convention();
-        if self.title_block == DrawingSheetTitleBlockTemplate::for_convention(previous_convention)
-            || (self.title_block == DrawingSheetTitleBlockTemplate::AsmeY141
-                && convention != DrawingSheetFrameConvention::AsmeY141)
-        {
-            self.title_block = DrawingSheetTitleBlockTemplate::for_convention(convention);
-        }
     }
 
     /// The frame convention a size choice gives the sheet.

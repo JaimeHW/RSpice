@@ -29,8 +29,8 @@ use crate::state::{
     AuthoredDrawingSheetSize, DRAWING_SHEET_OWNER_LOGO_MAX_BYTES,
     DRAWING_SHEET_TITLE_VALUE_CUT_ADVISORY, DrawingSheetOwnerLogo, DrawingSheetReleaseStatus,
     DrawingSheetTitleBlockTemplate, DrawingSheetTitleFieldId, DrawingSheetTitleFieldValueAuthority,
-    NetNamingPolicy, SchematicGridPitch, SchematicSheetFormat, SheetId, drawing_sheet_title_layout,
-    entered_text,
+    NetNamingPolicy, SchematicGridPitch, SchematicSheetFormat, SheetId,
+    drawing_sheet_revision_advisory, drawing_sheet_title_layout, entered_text,
 };
 use crate::ui::widgets::Button;
 use crate::workbench::app::drawing_sheet_edit::{
@@ -65,26 +65,13 @@ pub struct SheetInspector<'a> {
 /// An edit the panel asks for this frame, or why what was typed is refused.
 type PanelEdit = Result<DrawingSheetEdit, String>;
 
-/// The title-block templates `format`'s sheet can choose for itself: the
-/// compact block a new schematic starts on, then the formal forms, ISO
-/// 7200's and ASME Y14.1's on an ANSI or ARCH sheet or one already on it,
-/// or none.
-pub fn template_choices(format: &SchematicSheetFormat) -> Vec<DrawingSheetTitleBlockTemplate> {
-    let current = format.title_block.template;
-    let asme_format =
-        format.frame_convention() == crate::state::DrawingSheetFrameConvention::AsmeY141;
-    [
-        DrawingSheetTitleBlockTemplate::Compact,
-        DrawingSheetTitleBlockTemplate::Standard,
-        DrawingSheetTitleBlockTemplate::AsmeY141,
-        DrawingSheetTitleBlockTemplate::None,
-    ]
-    .into_iter()
-    .filter(|choice| {
-        *choice != DrawingSheetTitleBlockTemplate::AsmeY141 || asme_format || current == *choice
-    })
-    .collect()
-}
+/// The title-block templates a sheet can choose for itself: the compact
+/// block a new schematic starts on, then ISO 7200's form, or none.
+pub const TEMPLATE_CHOICES: [DrawingSheetTitleBlockTemplate; 3] = [
+    DrawingSheetTitleBlockTemplate::Compact,
+    DrawingSheetTitleBlockTemplate::Standard,
+    DrawingSheetTitleBlockTemplate::None,
+];
 
 /// Draw the sheet's section: the inspector with nothing selected.
 pub fn sheet_panel(ui: &mut Ui, mut panel: SheetInspector<'_>) {
@@ -296,10 +283,9 @@ fn title_block_section(
     section_header(ui, "Title block", None);
     let format = &sheet.format;
     let template = format.title_block.template;
-    let templates = template_choices(format)
-        .into_iter()
-        .map(|choice| (choice, template_name(format, choice).to_owned()))
-        .collect::<Vec<_>>();
+    let templates = TEMPLATE_CHOICES
+        .map(|choice| (choice, choice.label().to_owned()))
+        .to_vec();
     if let Some(choice) = choice_row(
         ui,
         editable,
@@ -314,17 +300,10 @@ fn title_block_section(
         problem_line(
             ui,
             Problem::Warning,
-            &match sheet.geometry.physical.effective_title_block_template {
-                DrawingSheetTitleBlockTemplate::None => format!(
-                    "{} doesn't fit this sheet's drawing area; no title block is printed.",
-                    template_name(format, template)
-                ),
-                printed => format!(
-                    "{} doesn't fit this size; {} is printed.",
-                    template_name(format, template),
-                    template_name(format, printed)
-                ),
-            },
+            &format!(
+                "{} doesn't fit this sheet's drawing area; no title block is printed.",
+                template.label()
+            ),
         );
     }
     if template == DrawingSheetTitleBlockTemplate::None {
@@ -723,10 +702,9 @@ fn document_section(
         } else {
             property_row(ui, field.display_label(), or_dash(&stored));
         }
-        // ISO 7200's advice on a revision index, or ASME Y14.35's on the
-        // ASME form.
+        // ISO 7200's advice on a revision index.
         if field == DrawingSheetTitleFieldId::Revision
-            && let Some(advisory) = format.title_block.template.revision_advisory(&stored)
+            && let Some(advisory) = drawing_sheet_revision_advisory(&stored)
         {
             problem_line(ui, Problem::Warning, advisory);
         }
@@ -1061,12 +1039,4 @@ fn checks_section(ui: &mut Ui, model: &Model) {
             findings_problem(&floating_nets),
         );
     }
-}
-
-/// The template's one name on `format`'s sheet, as every surface gives it.
-pub fn template_name(
-    format: &SchematicSheetFormat,
-    template: DrawingSheetTitleBlockTemplate,
-) -> &'static str {
-    format.title_block_template_label(template)
 }

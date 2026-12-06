@@ -248,8 +248,7 @@ fn paint_title_block(
         authored.left_bottom(),
     ];
     // The plot's widths in proportion: ISO 7200's 0.7 mm outline and 0.35 mm
-    // rules draw at 1 and 0.55 points, and the ASME form's thick and thin
-    // lines in the same ratio.
+    // rules draw at 1 and 0.55 points.
     let outline_width =
         layout.outline_um as f32 / crate::state::DRAWING_SHEET_TITLE_OUTLINE_UM as f32;
     let rule_stroke = |width_um: u64| {

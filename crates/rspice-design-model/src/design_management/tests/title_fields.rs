@@ -284,26 +284,19 @@ fn a_new_schematic_starts_on_the_compact_block_and_an_iso_size_on_iso_7200s() {
         narrow.effective_title_block_template(),
         DrawingSheetTitleBlockTemplate::None
     );
-    // An ANSI sheet, and a size started from one, starts on ASME Y14.1's
-    // form instead.
-    for (wide, template) in [
-        (
-            SchematicSheetFormat::from_standard(
-                DrawingSheetStandard::AnsiA,
-                SchematicPageOrientation::Landscape,
-            ),
-            DrawingSheetTitleBlockTemplate::AsmeY141,
+    // An ANSI sheet, and a size started from one, starts on the same block.
+    for wide in [
+        SchematicSheetFormat::from_standard(
+            DrawingSheetStandard::AnsiA,
+            SchematicPageOrientation::Landscape,
         ),
-        (
-            crate::custom_format("Panel", 250_000, 400_000, crate::StartingFrame::IsoA).unwrap(),
-            DrawingSheetTitleBlockTemplate::Standard,
-        ),
-        (
-            crate::custom_format("Panel", 420_000, 297_000, crate::StartingFrame::AnsiA).unwrap(),
-            DrawingSheetTitleBlockTemplate::AsmeY141,
-        ),
+        crate::custom_format("Panel", 250_000, 400_000, crate::StartingFrame::IsoA).unwrap(),
+        crate::custom_format("Panel", 420_000, 297_000, crate::StartingFrame::AnsiA).unwrap(),
     ] {
-        assert_eq!(wide.title_block.template, template);
+        assert_eq!(
+            wide.title_block.template,
+            DrawingSheetTitleBlockTemplate::Standard
+        );
         assert!(!wide.title_block_substituted());
     }
 

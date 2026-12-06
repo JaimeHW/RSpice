@@ -277,15 +277,13 @@ pub const fn iso_7200_typical_chars(field: DrawingSheetTitleFieldId) -> Option<u
 impl DrawingSheetTitleBlockTemplate {
     /// Whether a sheet on this template must show `field`: the fields every
     /// block shows, on ISO 7200's form the fields the standard makes
-    /// mandatory, on ASME Y14.1's every field of its blocks A to L, whose
-    /// cells the form always draws, and on the compact form every field it
-    /// carries. No sheet hides them; their values may stay empty.
+    /// mandatory, and on the compact form every field it carries. No sheet
+    /// hides them; their values may stay empty.
     #[must_use]
     pub fn requires_field(self, field: DrawingSheetTitleFieldId) -> bool {
         field.policy().required_visible
             || (self == Self::Standard && ISO_7200_MANDATORY_FIELDS.contains(&field))
             || (self == Self::Compact && COMPACT_FORM_FIELDS.contains(&field))
-            || (self == Self::AsmeY141 && ASME_Y14_1_FORM_FIELDS.contains(&field))
     }
 
     /// Why a sheet cannot hide a field this template requires.
@@ -294,7 +292,6 @@ impl DrawingSheetTitleBlockTemplate {
         match self {
             Self::Standard => "ISO 7200 makes this field mandatory on its form.",
             Self::Compact => "The compact block always carries this field.",
-            Self::AsmeY141 => "ASME Y14.1's form always carries this field.",
             Self::None => "Every title block carries this field.",
         }
     }
@@ -312,11 +309,7 @@ impl SchematicSheetFormat {
         let on_form = match template {
             DrawingSheetTitleBlockTemplate::Standard => ISO_7200_FORM_FIELDS.contains(&field),
             DrawingSheetTitleBlockTemplate::Compact => COMPACT_FORM_FIELDS.contains(&field),
-            DrawingSheetTitleBlockTemplate::AsmeY141 => {
-                ASME_Y14_1_FORM_FIELDS.contains(&field)
-                    || ASME_Y14_1_SUPPLEMENTARY_FIELDS.contains(&field)
-            }
-            _ => true,
+            DrawingSheetTitleBlockTemplate::None => true,
         };
         if !on_form {
             return false;

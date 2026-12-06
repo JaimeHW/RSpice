@@ -67,18 +67,6 @@ impl SheetPanel {
         panel
     }
 
-    /// A panel on an ANSI B sheet carrying ASME Y14.1's form.
-    fn on_asme_y14_1() -> Self {
-        let mut panel = Self::new();
-        for edit in [
-            DrawingSheetEdit::Size(DrawingSheetStandard::AnsiB),
-            DrawingSheetEdit::TitleBlock(DrawingSheetTitleBlockTemplate::AsmeY141),
-        ] {
-            apply_drawing_sheet_edit(&mut panel.app.state, edit).unwrap();
-        }
-        panel
-    }
-
     fn pass(&mut self, events: Vec<egui::Event>) {
         let output = self.ctx.run_ui(
             egui::RawInput {
@@ -266,56 +254,6 @@ fn with_nothing_selected_the_panel_edits_the_sheet_and_repeats_no_command() {
     );
 }
 
-/// A sheet chooses the compact block, ISO 7200's form, ASME Y14.1's on an
-/// ANSI or ARCH sheet or one already on it, or no block.
-#[test]
-fn a_sheet_is_offered_its_standards_blocks_or_none() {
-    use DrawingSheetTitleBlockTemplate as Template;
-    let on = |standard, template| {
-        SchematicSheetFormat::from_standard(standard, SchematicPageOrientation::Landscape)
-            .try_update(|draft| draft.title_block.template = template)
-            .unwrap()
-    };
-    let a4 = DrawingSheetStandard::IsoA4;
-    for template in [Template::Compact, Template::Standard, Template::None] {
-        assert_eq!(
-            template_choices(&on(a4, template)),
-            [Template::Compact, Template::Standard, Template::None]
-        );
-    }
-    assert_eq!(
-        template_choices(&on(a4, Template::AsmeY141)),
-        [
-            Template::Compact,
-            Template::Standard,
-            Template::AsmeY141,
-            Template::None
-        ]
-    );
-    for standard in [DrawingSheetStandard::AnsiB, DrawingSheetStandard::ArchD] {
-        for template in [Template::Compact, Template::Standard, Template::AsmeY141] {
-            assert_eq!(
-                template_choices(&on(standard, template)),
-                [
-                    Template::Compact,
-                    Template::Standard,
-                    Template::AsmeY141,
-                    Template::None
-                ]
-            );
-        }
-    }
-    // The ASME form is named for the standard, whatever size of block the
-    // sheet carries.
-    assert_eq!(
-        template_name(
-            &on(DrawingSheetStandard::AnsiD, Template::AsmeY141),
-            Template::AsmeY141
-        ),
-        "ASME Y14.1"
-    );
-}
-
 /// A revision index ISO 7200 advises against is flagged where it is typed,
 /// and kept.
 #[test]
@@ -334,29 +272,6 @@ fn a_revision_index_with_an_o_is_flagged_and_kept() {
         ),
         "{painted}"
     );
-}
-
-/// On the ASME form a revision is held to ASME Y14.35's sequence instead,
-/// and flagged, not refused, outside it.
-#[test]
-fn a_revision_outside_y14_35_is_flagged_and_kept_on_an_asme_sheet() {
-    let mut panel = SheetPanel::on_asme_y14_1();
-    panel.enter("Revision", "S");
-    assert_eq!(
-        panel.document_value(DrawingSheetTitleFieldId::Revision),
-        "S"
-    );
-    let painted = painted_panel(|ui| sheet_panel(ui, &mut panel.app.state));
-    assert!(
-        painted.contains(
-            "Revision\nS\nASME Y14.35 letters a revision in capitals from A, without I, O, Q, \
-             S, X or Z.\n"
-        ),
-        "{painted}"
-    );
-    panel.enter("Revision", "B");
-    let painted = painted_panel(|ui| sheet_panel(ui, &mut panel.app.state));
-    assert!(!painted.contains("Y14.35"), "{painted}");
 }
 
 /// The document's values every sheet letters — owner, number, revision —
@@ -426,94 +341,6 @@ fn the_document_date_and_status_are_held_to_the_document_controls_rules() {
     assert!(
         painted.contains("Revision\nA\nDate of issue\n2026-10-18\n"),
         "{painted}"
-    );
-}
-
-/// On an ANSI sheet on ASME Y14.1's form the panel offers every value its
-/// approvals block letters: the engineer and
-/// each signature's date on the sheet, the CAGE code and contract number on
-/// the project. A signature date is held to the document date's form.
-#[test]
-fn the_asme_forms_approvals_are_typed_in_the_panel() {
-    let mut panel = SheetPanel::on_asme_y14_1();
-    let format = panel.app.state.model.active_drawing_sheet().format;
-    assert_eq!(
-        format.title_block.template,
-        DrawingSheetTitleBlockTemplate::AsmeY141
-    );
-    let painted = painted_panel(|ui| sheet_panel(ui, &mut panel.app.state));
-    assert!(painted.contains("Template\nASME Y14.1\n"), "{painted}");
-    for label in [
-        "Created by",
-        "Created date",
-        "Checked by",
-        "Checked date",
-        "Engineer",
-        "Engineer date",
-        "Approved by",
-        "Approved date",
-        "Contract number",
-        "CAGE code",
-    ] {
-        assert!(
-            painted.contains(&format!("{label}\n")),
-            "{label}: {painted}"
-        );
-    }
-    // The ASME form has no document type.
-    assert!(!painted.contains("Document type"), "{painted}");
-
-    panel.enter("Engineer", "R. Okafor");
-    panel.enter("Engineer date", "2026-10-18");
-    panel.enter("Created date", "18/10/2026");
-    assert_eq!(
-        panel.app.state.prompt_text(),
-        Some("The date must be a calendar date written YYYY-MM-DD.")
-    );
-    panel.enter("CAGE code", "1ABC2");
-    panel.enter("Contract number", "N00024-26-C-0001");
-    assert_eq!(
-        panel.title_value(DrawingSheetTitleFieldId::Engineer),
-        "R. Okafor"
-    );
-    assert_eq!(
-        panel.title_value(DrawingSheetTitleFieldId::EngineerDate),
-        "2026-10-18"
-    );
-    assert_eq!(panel.title_value(DrawingSheetTitleFieldId::DrawnDate), "");
-    assert_eq!(
-        panel.document_value(DrawingSheetTitleFieldId::CageCode),
-        "1ABC2"
-    );
-    assert_eq!(
-        panel.document_value(DrawingSheetTitleFieldId::ContractNumber),
-        "N00024-26-C-0001"
-    );
-}
-
-/// The ASME form letters no date of issue, yet a release is refused without
-/// one, so the document's revision, date and status are offered on every
-/// block that has a document section and an ASME sheet can be released.
-#[test]
-fn an_asme_sheet_offers_the_release_record_its_block_does_not_letter() {
-    let mut panel = SheetPanel::on_asme_y14_1();
-    let format = panel.app.state.model.active_drawing_sheet().format;
-    assert!(!format.title_field_shown(DrawingSheetTitleFieldId::Date));
-    let painted = painted_panel(|ui| sheet_panel(ui, &mut panel.app.state));
-    for label in ["Document status\n", "Revision\n", "Date of issue\n"] {
-        assert!(painted.contains(label), "{label}: {painted}");
-    }
-
-    panel.enter("Revision", "A");
-    panel.enter("Date of issue", "2026-10-18");
-    apply_drawing_sheet_edit(
-        &mut panel.app.state,
-        DrawingSheetEdit::Status(DrawingSheetReleaseStatus::Released),
-    )
-    .unwrap();
-    assert_eq!(
-        panel.document_value(DrawingSheetTitleFieldId::Date),
-        "2026-10-18"
     );
 }
 
@@ -1446,21 +1273,11 @@ fn an_imported_logo_stands_in_every_forms_owner_cell_until_it_is_removed() {
     );
 
     let in_every_form = |state: &mut AppState| {
-        for edits in [
-            vec![DrawingSheetEdit::TitleBlock(
-                DrawingSheetTitleBlockTemplate::Compact,
-            )],
-            vec![DrawingSheetEdit::TitleBlock(
-                DrawingSheetTitleBlockTemplate::Standard,
-            )],
-            vec![
-                DrawingSheetEdit::Size(DrawingSheetStandard::AnsiB),
-                DrawingSheetEdit::TitleBlock(DrawingSheetTitleBlockTemplate::AsmeY141),
-            ],
+        for template in [
+            DrawingSheetTitleBlockTemplate::Compact,
+            DrawingSheetTitleBlockTemplate::Standard,
         ] {
-            for edit in edits {
-                let _ = apply_drawing_sheet_edit(state, edit);
-            }
+            let _ = apply_drawing_sheet_edit(state, DrawingSheetEdit::TitleBlock(template));
             let template = state
                 .model
                 .active_drawing_sheet()

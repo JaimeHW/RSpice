@@ -347,7 +347,7 @@ pub fn resolve_drawing_sheet_title_fields(
         .filter_map(|id| {
             let authored = format.title_block.fields.get(&id)?;
             format.title_field_shown(id).then(|| {
-                let mut field = lettered_title_field(format, authority_values, id, &authored.value);
+                let mut field = lettered_title_field(authority_values, id, &authored.value);
                 if field.value.contains("${") {
                     let variables = variables
                         .get_or_insert_with(|| SheetTextVariables::new(format, authority_values));
@@ -361,10 +361,9 @@ pub fn resolve_drawing_sheet_title_fields(
         .collect()
 }
 
-/// The value a sheet of `format` letters for `id`, whose own typed value is
-/// `authored`, whether or not its block shows the field.
+/// The value a sheet letters for `id`, whose own typed value is `authored`,
+/// whether or not its block shows the field.
 pub(super) fn lettered_title_field(
-    format: &SchematicSheetFormat,
     authority_values: &BTreeMap<DrawingSheetTitleFieldId, String>,
     id: DrawingSheetTitleFieldId,
     authored: &str,
@@ -391,15 +390,6 @@ pub(super) fn lettered_title_field(
         id,
         value: match authority {
             _ if !value.trim().is_empty() => value.to_owned(),
-            // ASME Y14.35 letters a dash in REV for a drawing's initial
-            // release, so on the ASME form a revision not yet issued is a
-            // blank cell: a dash there would read as released.
-            DrawingSheetTitleFieldValueAuthority::Automatic
-                if id == DrawingSheetTitleFieldId::Revision
-                    && format.title_block.template == DrawingSheetTitleBlockTemplate::AsmeY141 =>
-            {
-                String::new()
-            }
             // A value RSpice supplies and does not have yet, such as the date
             // of a document never issued, reads as not yet known.
             DrawingSheetTitleFieldValueAuthority::Automatic => "—".to_owned(),

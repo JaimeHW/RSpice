@@ -23,10 +23,9 @@ use egui::{
 
 use crate::state::{
     AuthoredDrawingSheetSize, DrawingSheetBorderTemplate, DrawingSheetDisplayUnit,
-    DrawingSheetFrameConvention, DrawingSheetInheritance, DrawingSheetNewSheetPolicy,
-    DrawingSheetProjectSettings, DrawingSheetStandard, DrawingSheetStandardSeries,
-    DrawingSheetTitleBlock, DrawingSheetTitleBlockTemplate, SchematicPageOrientation,
-    SchematicSheetFormat,
+    DrawingSheetInheritance, DrawingSheetNewSheetPolicy, DrawingSheetProjectSettings,
+    DrawingSheetStandard, DrawingSheetStandardSeries, DrawingSheetTitleBlock,
+    DrawingSheetTitleBlockTemplate, SchematicPageOrientation, SchematicSheetFormat,
 };
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
@@ -571,7 +570,7 @@ fn target_band(
     let small = format!(
         "{} \u{00b7} {}\n{}",
         border_template_label(format.border),
-        format.title_block_template_label(format.title_block.template),
+        format.title_block.template.label(),
         seeds
     );
     let wrap = rect.width() - 22.0;
@@ -979,13 +978,9 @@ fn preview_region(
                     )
                 },
             );
-        let instead = match record.effective_title_block_template() {
-            DrawingSheetTitleBlockTemplate::None => "no title block".to_owned(),
-            printed => format!("the {} block", record.title_block_template_label(printed)),
-        };
         let text = format!(
-            "{} does not fit this page's{area} drawing area; sheets on this default draw {instead} until the format grows.",
-            record.title_block_template_label(record.title_block.template),
+            "{} does not fit this page's{area} drawing area; sheets on this default draw no title block until the format grows.",
+            record.title_block.template.label(),
         );
         let mut job = LayoutJob::simple(
             text,
@@ -1259,26 +1254,14 @@ fn title_frame_block(
     frame_block(ui, width, "Title block", |ui| {
         ui.add_enabled_ui(enabled, |ui| {
             let mut selected = record.title_block.template;
-            // The compact block, which the built-in default carries,
-            // then the formal forms: ISO 7200's, or ASME Y14.1's on an
-            // ANSI or ARCH page, which is offered only there or to a
-            // default already on it.
-            let current = record.title_block.template;
-            let asme_format = record.frame_convention() == DrawingSheetFrameConvention::AsmeY141;
+            // The compact block, which the built-in default carries, then
+            // ISO 7200's form.
             let choices = [
                 DrawingSheetTitleBlockTemplate::Compact,
                 DrawingSheetTitleBlockTemplate::Standard,
-                DrawingSheetTitleBlockTemplate::AsmeY141,
                 DrawingSheetTitleBlockTemplate::None,
             ]
-            .into_iter()
-            .filter(|template| {
-                *template != DrawingSheetTitleBlockTemplate::AsmeY141
-                    || asme_format
-                    || current == *template
-            })
-            .map(|template| (template, record.title_block_template_label(template)))
-            .collect::<Vec<_>>();
+            .map(|template| (template, template.label()));
             enum_combo(
                 ui,
                 "sheet-defaults-title-block",
@@ -1501,18 +1484,7 @@ fn retarget_default(
         })
     };
 
-    // A block left at the old format's standard one follows the new
-    // format's, and the ASME form leaves a page no longer in its format; a
-    // block chosen otherwise stays.
-    let mut title_block = source.title_block.clone();
-    let standard_block = DrawingSheetTitleBlockTemplate::for_convention(source.frame_convention());
-    if title_block.template == standard_block
-        || (title_block.template == DrawingSheetTitleBlockTemplate::AsmeY141
-            && base.frame_convention() != DrawingSheetFrameConvention::AsmeY141)
-    {
-        title_block.template = base.title_block.template;
-    }
-    if let Ok(candidate) = rebuild(title_block) {
+    if let Ok(candidate) = rebuild(source.title_block.clone()) {
         return candidate;
     }
 

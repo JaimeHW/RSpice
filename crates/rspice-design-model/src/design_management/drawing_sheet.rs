@@ -421,55 +421,26 @@ pub enum DrawingSheetTitleBlockTemplate {
     #[serde(rename = "compact-form")]
     Compact,
     None,
-    /// ASME Y14.1's block, drawn as the standard's form: Fig 5-1 on A to C
-    /// sizes and Fig 5-2 on D and larger, upright in the lower right corner.
-    #[serde(rename = "asme-y14-1")]
-    AsmeY141,
 }
 
 impl DrawingSheetTitleBlockTemplate {
-    /// The template's name wherever RSpice offers or reports it without a
-    /// sheet to name it by. A sheet off the ASME sizes names the ASME form
-    /// for the format (see [`SchematicSheetFormat::title_block_template_label`]).
+    /// The template's name wherever RSpice offers or reports it.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Standard => "ISO 7200",
             Self::Compact => "Compact",
             Self::None => "No title block",
-            Self::AsmeY141 => "ASME Y14.1",
         }
     }
 
-    /// The block's size where it does not depend on the sheet. The ASME
-    /// form's does (see [`SchematicSheetFormat::asme_title_block_form`]).
+    /// The block's size on paper.
     #[must_use]
     pub const fn dimensions_um(self) -> Option<(u64, u64)> {
         match self {
             Self::Standard => Some((180_000, 45_000)),
             Self::Compact => Some((110_000, 32_000)),
-            Self::None | Self::AsmeY141 => None,
-        }
-    }
-
-    /// Width of the block's outline on paper: ASME Y14.2's thick line on the
-    /// ASME form, and ISO 128-20's wide line on every other block.
-    #[must_use]
-    pub const fn outline_um(self) -> u64 {
-        match self {
-            Self::AsmeY141 => 600,
-            Self::Standard | Self::Compact | Self::None => DRAWING_SHEET_TITLE_OUTLINE_UM,
-        }
-    }
-
-    /// The formal block of `convention`'s format, which a sheet started from
-    /// one of its standard sizes carries. A new schematic starts on the
-    /// compact block (see [`SchematicSheetFormat::default`]).
-    #[must_use]
-    pub const fn for_convention(convention: DrawingSheetFrameConvention) -> Self {
-        match convention {
-            DrawingSheetFrameConvention::Iso5457 => Self::Standard,
-            DrawingSheetFrameConvention::AsmeY141 => Self::AsmeY141,
+            Self::None => None,
         }
     }
 }
@@ -887,20 +858,12 @@ impl SchematicSheetFormat {
     /// The requested choice is never silently rewritten. A block that does
     /// not fit upright inside the drawing area gives way to no block at all,
     /// and `title_block_substituted` reports that fact to the sheet's
-    /// properties and inspection surfaces: ISO 7200's block is the same on
-    /// every sheet. The ASME form steps down from Fig 5-2's block to Fig
-    /// 5-1's, and gives way only where neither fits.
+    /// properties and inspection surfaces: each block is the same on every
+    /// sheet.
     #[must_use]
     pub fn effective_title_block_template(&self) -> DrawingSheetTitleBlockTemplate {
         let requested = self.title_block.template;
-        if requested == DrawingSheetTitleBlockTemplate::AsmeY141 {
-            return if self.asme_title_block_form().is_some() {
-                requested
-            } else {
-                DrawingSheetTitleBlockTemplate::None
-            };
-        }
-        let Some((width_um, height_um)) = self.title_block_dimensions_um(requested) else {
+        let Some((width_um, height_um)) = requested.dimensions_um() else {
             return DrawingSheetTitleBlockTemplate::None;
         };
         let fits = self
@@ -930,33 +893,14 @@ impl SchematicSheetFormat {
         self.effective_title_block_template() != self.title_block.template
     }
 
-    /// Exact dimensions for the requested/effective template.
-    #[must_use]
-    pub fn title_block_dimensions_um(
-        &self,
-        template: DrawingSheetTitleBlockTemplate,
-    ) -> Option<(u64, u64)> {
-        match template {
-            DrawingSheetTitleBlockTemplate::AsmeY141 => self
-                .asme_title_block_form()
-                .map(AsmeY141TitleBlockForm::dimensions_um),
-            _ => template.dimensions_um(),
-        }
-    }
-
     /// The fields the sheet's title block can carry, in its order: ISO 7200's
-    /// and ASME Y14.1's forms in the order each is read, the compact block in
-    /// its own, and no block every field.
+    /// form in the order it is read, the compact block in its own, and no
+    /// block every field.
     #[must_use]
     pub fn title_block_field_order(&self) -> Vec<DrawingSheetTitleFieldId> {
         match self.title_block.template {
             DrawingSheetTitleBlockTemplate::Standard => ISO_7200_FORM_FIELDS.to_vec(),
             DrawingSheetTitleBlockTemplate::Compact => COMPACT_FORM_FIELDS.to_vec(),
-            // The supplementary strip stands above the block.
-            DrawingSheetTitleBlockTemplate::AsmeY141 => ASME_Y14_1_SUPPLEMENTARY_FIELDS
-                .into_iter()
-                .chain(ASME_Y14_1_FORM_FIELDS)
-                .collect(),
             DrawingSheetTitleBlockTemplate::None => DrawingSheetTitleFieldId::ALL.to_vec(),
         }
     }
@@ -1016,7 +960,7 @@ impl SchematicSheetFormat {
         drawing_area: DrawingSheetRect,
         template: DrawingSheetTitleBlockTemplate,
     ) -> Result<Option<DrawingSheetRect>, DesignManagementError> {
-        let Some((width, height)) = self.title_block_dimensions_um(template) else {
+        let Some((width, height)) = template.dimensions_um() else {
             return Ok(None);
         };
         // A block that does not fit gives way before it is placed (see
@@ -1037,16 +981,13 @@ impl SchematicSheetFormat {
         )))
     }
 
-    /// Start a sheet chosen from a standard on its format's standard title
-    /// block: ISO 7200's 180 mm block on a sheet ISO 5457 frames, which
-    /// holds the standard's 25-character title and 16-character document
-    /// identifier, and ASME Y14.1's form on an ANSI or ARCH sheet, and on a
-    /// custom size the block of the series it was started from. Either is
-    /// the block whether or not the drawing area holds it: a sheet that
-    /// cannot carries no block, and its properties say why.
+    /// Start a sheet chosen from a standard on ISO 7200's 180 mm block,
+    /// which holds the standard's 25-character title and 16-character
+    /// document identifier, whatever the size. It is the block whether or
+    /// not the drawing area holds it: a sheet that cannot carries no block,
+    /// and its properties say why.
     fn start_on_standard_title_block(&mut self) {
-        self.title_block.template =
-            DrawingSheetTitleBlockTemplate::for_convention(self.frame_convention());
+        self.title_block.template = DrawingSheetTitleBlockTemplate::Standard;
     }
 }
 
@@ -1229,8 +1170,6 @@ pub const fn drawing_sheet_title_block_rows(
     match template {
         DrawingSheetTitleBlockTemplate::Standard => Some(4),
         DrawingSheetTitleBlockTemplate::Compact => Some(5),
-        // A, B, the drawing number's row and the bottom row.
-        DrawingSheetTitleBlockTemplate::AsmeY141 => Some(4),
         DrawingSheetTitleBlockTemplate::None => None,
     }
 }
@@ -1352,6 +1291,3 @@ pub use iso_7200_form::*;
 
 pub(super) mod compact_form;
 pub use compact_form::*;
-
-pub(super) mod asme_y14_1_form;
-pub use asme_y14_1_form::*;

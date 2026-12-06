@@ -27,8 +27,8 @@ use rspice_design::schematic::{
 };
 use rspice_design_model::Point;
 use rspice_design_model::design_management::{
-    DRAWING_SHEET_TITLE_BLOCK_LETTERING, DrawingSheetDisplayUnit, DrawingSheetFrameArtwork,
-    DrawingSheetFrameLayer, DrawingSheetFrameMark,
+    DRAWING_SHEET_TITLE_BLOCK_LETTERING, DRAWING_SHEET_TITLE_OUTLINE_UM, DrawingSheetDisplayUnit,
+    DrawingSheetFrameArtwork, DrawingSheetFrameLayer, DrawingSheetFrameMark,
     DrawingSheetGeometry as AuthoredDrawingSheetGeometry, DrawingSheetLettering,
     DrawingSheetOwnerLogo, DrawingSheetRect, DrawingSheetTitleAlign, DrawingSheetTitleLettering,
     DrawingSheetTitleLetteringRole, DrawingSheetTitleMeasure, DrawingSheetZoneLayout,
@@ -619,7 +619,6 @@ pub fn draw_base(
             resolve_title_fields,
             sheet,
         );
-        draw_same_revision_note(painter, viewport, lod, palette, sheet);
     }
     if lod.show_origin {
         draw_origin(painter, paper, viewport.zoom, palette, lettering);
@@ -1418,9 +1417,8 @@ fn draw_title_block(
 ) {
     // The plot's line widths, magnified with the sheet as its lettering is.
     let pixels_per_point = painter.ctx().pixels_per_point();
-    let effective_template = sheet.geometry.physical.effective_title_block_template;
     let outline_stroke = Stroke::new(
-        title_line_width(effective_template.outline_um(), zoom, pixels_per_point),
+        title_line_width(DRAWING_SHEET_TITLE_OUTLINE_UM, zoom, pixels_per_point),
         palette.border,
     );
     let rule_stroke = |width_um: u64| {
@@ -1586,37 +1584,6 @@ fn greek_title_line(
         Rect::from_min_max(pos2(x_at(left_um), top), pos2(x_at(right_um), bottom)),
         0.0,
         ink.gamma_multiply(0.45),
-    );
-}
-
-/// Sheet one of several on the ASME form says every sheet is at the same
-/// revision, above its block, where the plot letters it.
-fn draw_same_revision_note(
-    painter: &Painter,
-    viewport: &Viewport,
-    lod: DrawingSheetLod,
-    palette: DrawingSheetPalette,
-    sheet: &ActiveDrawingSheet,
-) {
-    if !lod.show_title_block_fields {
-        return;
-    }
-    let Some(note) = sheet
-        .format
-        .same_revision_note(&sheet.geometry.physical, &sheet.page_label)
-    else {
-        return;
-    };
-    rspice_ui_kit::text::paint_text(
-        painter,
-        sheet_point_to_screen(viewport, (note.x_um, note.seat_um)),
-        Align2::LEFT_CENTER,
-        note.text,
-        theme::mono(
-            drawing_sheet_font_size(viewport.zoom, authored_lettering(note.lettering_um)),
-            theme::FontWeight::Regular,
-        ),
-        palette.block_ink,
     );
 }
 

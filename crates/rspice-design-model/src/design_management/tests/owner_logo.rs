@@ -33,7 +33,7 @@ fn on(
         .unwrap()
 }
 
-const TEMPLATES: [(DrawingSheetStandard, DrawingSheetTitleBlockTemplate); 3] = [
+const TEMPLATES: [(DrawingSheetStandard, DrawingSheetTitleBlockTemplate); 2] = [
     (
         DrawingSheetStandard::IsoA4,
         DrawingSheetTitleBlockTemplate::Compact,
@@ -41,10 +41,6 @@ const TEMPLATES: [(DrawingSheetStandard, DrawingSheetTitleBlockTemplate); 3] = [
     (
         DrawingSheetStandard::IsoA4,
         DrawingSheetTitleBlockTemplate::Standard,
-    ),
-    (
-        DrawingSheetStandard::AnsiB,
-        DrawingSheetTitleBlockTemplate::AsmeY141,
     ),
 ];
 

@@ -2121,7 +2121,6 @@ fn drawing_sheet_publication_matrix_covers_every_standard_orientation_and_title_
         true,
     );
     let title_templates = [
-        DrawingSheetTitleBlockTemplate::AsmeY141,
         DrawingSheetTitleBlockTemplate::Standard,
         DrawingSheetTitleBlockTemplate::Compact,
         DrawingSheetTitleBlockTemplate::None,
@@ -2204,7 +2203,7 @@ fn drawing_sheet_publication_matrix_covers_every_standard_orientation_and_title_
         }
     }
 
-    assert_eq!(cases, 176);
+    assert_eq!(cases, 132);
 }
 
 #[test]
