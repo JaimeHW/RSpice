@@ -817,8 +817,10 @@ mod tests {
         );
         assert!(parent.session.is_dirty);
         let instance = &parent.design.document().components[0];
+        // The block stands as its pins were faced, whatever turn or flip
+        // placing parts left behind.
         assert_eq!(instance.rotation, Rotation::R0);
-        assert!(instance.mirror_h);
+        assert!(!instance.mirror_h);
         assert!(candidate.child.session.editor.selection.is_empty());
         assert!(candidate.child.session.editor.pending_part_model.is_none());
         assert!(!candidate.child.can_undo());

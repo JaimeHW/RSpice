@@ -907,8 +907,6 @@ impl HierarchySource<'_> {
         library: &str,
         cell: &str,
         view: &str,
-        parent_rotation: Rotation,
-        parent_mirror_h: bool,
     ) -> Result<HierarchyExtractionCandidate, HierarchyExtractionError> {
         if self.topology_version != plan.topology_version {
             return Err(HierarchyExtractionError::InvalidConnectivity(
@@ -1167,19 +1165,16 @@ impl HierarchySource<'_> {
                 .collect();
         }
         let (instance_pos, parent_routes) = hierarchy_instance_position(&parent, plan, &binding)?;
-        let instance_id = parent.add_library_cell_component(
-            instance_pos,
-            binding.clone(),
-            parent_rotation,
-            parent_mirror_h,
-        );
+        // The block stands as its pins were faced: a turn or flip left over
+        // from placing parts would put a pin on the side away from its net.
+        let instance_id =
+            parent.add_library_cell_component(instance_pos, binding.clone(), Rotation::R0, false);
         let instance = parent
             .document
             .components
-            .iter_mut()
+            .iter()
             .find(|component| component.id == instance_id)
             .expect("new hierarchy instance exists");
-        instance.rotation = Rotation::R0;
         let instance_name = instance.name.clone();
         let instance_terminals = instance
             .terminal_positions()
@@ -2810,14 +2805,7 @@ mod tests {
             .plan_hierarchy_extraction(&terminals, &connectivity, &HashMap::new())
             .unwrap();
         let candidate = source
-            .materialize_hierarchy_extraction(
-                &plan,
-                "work",
-                "child",
-                "schematic",
-                Rotation::R0,
-                false,
-            )
+            .materialize_hierarchy_extraction(&plan, "work", "child", "schematic")
             .unwrap();
 
         let child = |name: &str| {
@@ -2883,14 +2871,7 @@ mod tests {
             .plan_hierarchy_extraction(&terminals, &connectivity, &HashMap::new())
             .unwrap();
         let candidate = source
-            .materialize_hierarchy_extraction(
-                &plan,
-                "work",
-                "child",
-                "schematic",
-                Rotation::R90,
-                true,
-            )
+            .materialize_hierarchy_extraction(&plan, "work", "child", "schematic")
             .unwrap();
         assert!(before.is_equal_document(&document));
         assert_eq!(identity.cursor(), cursor);
@@ -2902,20 +2883,13 @@ mod tests {
         let instance = &candidate.parent.document.components[0];
         assert_eq!(instance.id, cursor);
         assert_eq!(instance.rotation, Rotation::R0);
-        assert!(instance.mirror_h);
+        assert!(!instance.mirror_h);
         let stale = HierarchySource {
             topology_version: 8,
             ..source
         };
         assert!(matches!(
-            stale.materialize_hierarchy_extraction(
-                &plan,
-                "work",
-                "child",
-                "schematic",
-                Rotation::R0,
-                false
-            ),
+            stale.materialize_hierarchy_extraction(&plan, "work", "child", "schematic"),
             Err(HierarchyExtractionError::InvalidConnectivity(_))
         ));
         assert!(before.is_equal_document(&document));

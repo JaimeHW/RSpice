@@ -54,14 +54,9 @@ impl SchematicState {
         if self.session.read_only {
             return Err(super::super::hierarchy::HierarchyExtractionError::ReadOnly);
         }
-        let mut candidate = self.hierarchy_source().materialize_hierarchy_extraction(
-            plan,
-            library,
-            cell,
-            view,
-            self.session.editor.preview_rotation,
-            self.session.editor.preview_mirror_h,
-        )?;
+        let mut candidate = self
+            .hierarchy_source()
+            .materialize_hierarchy_extraction(plan, library, cell, view)?;
         let child_step = place_child(&candidate.child.document);
         candidate.child.document.translate(child_step);
         let mut parent =

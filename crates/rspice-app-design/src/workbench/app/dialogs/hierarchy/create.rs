@@ -1333,6 +1333,9 @@ mod tests {
             part(ComponentType::Ground, 280, 250, Rotation::R0)
         };
         schematic.session.editor.preview_rotation = Rotation::R0;
+        // A flip left over from placing parts, which the new block must not
+        // take: it would put each faced pin on the side away from its net.
+        schematic.session.editor.preview_mirror_h = true;
         let mut wires = vec![
             [(100, 180), (100, 100)],
             [(100, 100), (180, 100)],
