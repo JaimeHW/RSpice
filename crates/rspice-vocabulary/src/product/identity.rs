@@ -9,8 +9,6 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
-use super::ProductObjectKind;
-
 macro_rules! define_uuid_id {
     ($name:ident) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -149,48 +147,6 @@ define_derivable_uuid_id!(ModelSourceId);
 #[must_use]
 pub fn short_identity(id: impl fmt::Display) -> String {
     id.to_string().chars().take(8).collect()
-}
-
-/// A type-erased reference used by receipts and cross-domain links. Domain
-/// records retain their strongly typed IDs; erasure occurs only at boundaries
-/// that must carry heterogeneous objects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(try_from = "ObjectRefData")]
-pub struct ObjectRef {
-    kind: ProductObjectKind,
-    id: Uuid,
-}
-
-impl ObjectRef {
-    pub fn new(kind: ProductObjectKind, id: Uuid) -> Result<Self, UuidIdError> {
-        (!id.is_nil())
-            .then_some(Self { kind, id })
-            .ok_or(UuidIdError::Nil)
-    }
-
-    #[must_use]
-    pub const fn kind(self) -> ProductObjectKind {
-        self.kind
-    }
-
-    #[must_use]
-    pub const fn id(self) -> Uuid {
-        self.id
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-struct ObjectRefData {
-    kind: ProductObjectKind,
-    id: Uuid,
-}
-
-impl TryFrom<ObjectRefData> for ObjectRef {
-    type Error = UuidIdError;
-
-    fn try_from(value: ObjectRefData) -> Result<Self, Self::Error> {
-        Self::new(value.kind, value.id)
-    }
 }
 
 /// Monotonic revision of a versioned object. Zero is never a valid persisted
@@ -443,13 +399,6 @@ mod tests {
         assert_eq!(first, second);
         assert_ne!(first, other);
         assert!(!first.as_uuid().is_nil());
-    }
-
-    #[test]
-    fn erased_object_references_reject_nil_identity() {
-        let json = r#"{"kind":"project","id":"00000000-0000-0000-0000-000000000000"}"#;
-
-        assert!(serde_json::from_str::<ObjectRef>(json).is_err());
     }
 
     #[test]

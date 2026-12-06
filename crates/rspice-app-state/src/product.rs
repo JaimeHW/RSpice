@@ -10,7 +10,6 @@ pub use command::CommandId;
 pub use rspice_vocabulary::product::DerivedAnalysisIdentity;
 pub use rspice_vocabulary::product::{
     AnalysisInstanceId, ContentDigest, DatasetBinding, DatasetId, DesignVariableId, ModelSourceId,
-    ObjectRef, ObjectRevision, ProcessCorner, ProductObjectKind, ProjectId, ResultDocumentId,
-    RunId, SavedOutputId, SimulationCampaignId, SimulationPlanId, TransactionId,
-    VerificationEvidenceId,
+    ObjectRevision, ProcessCorner, ProjectId, ResultDocumentId, RunId, SavedOutputId,
+    SimulationCampaignId, SimulationPlanId, TransactionId, VerificationEvidenceId,
 };
