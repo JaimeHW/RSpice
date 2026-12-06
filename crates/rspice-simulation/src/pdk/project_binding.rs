@@ -38,7 +38,8 @@ pub fn project_pdk_package<'a>(
 /// technology this computer does not have says so in its own words.
 fn binding_unavailable(error: TechnologyBindingError) -> String {
     match error {
-        TechnologyBindingError::PdkPackageUnavailable { .. } => error.to_string(),
+        TechnologyBindingError::PdkPackageUnavailable { .. }
+        | TechnologyBindingError::PdkPackageRuntime(_) => error.to_string(),
         error => format!("PDK project binding is unavailable: {error}"),
     }
 }

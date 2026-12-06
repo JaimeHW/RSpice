@@ -492,9 +492,14 @@ pub fn validate_runtime_compatibility(
 ) -> Result<(), PdkTechnologyError> {
     let current_target = current_execution_target();
     if !manifest.compatibility.targets.contains(&current_target) {
+        let app = match current_target {
+            PdkExecutionTarget::Desktop => "the desktop app",
+            PdkExecutionTarget::WebAssembly => "the browser",
+            PdkExecutionTarget::Mobile => "the mobile app",
+        };
         return Err(PdkTechnologyError::IncompatibleRuntime(format!(
-            "{} {} does not permit the current {current_target:?} execution target",
-            manifest.package_id, manifest.revision
+            "{} {} doesn't run in {app}.",
+            manifest.technology_name, manifest.revision
         )));
     }
     let current = semver::Version::parse(env!("CARGO_PKG_VERSION")).map_err(|error| {
@@ -511,8 +516,8 @@ pub fn validate_runtime_compatibility(
         })?;
         if current < minimum {
             return Err(PdkTechnologyError::IncompatibleRuntime(format!(
-                "{} {} requires {component} {minimum} or newer; this build is {current}",
-                manifest.package_id, manifest.revision
+                "{} {} needs RSpice {minimum} or newer; this is {current}.",
+                manifest.technology_name, manifest.revision
             )));
         }
     }

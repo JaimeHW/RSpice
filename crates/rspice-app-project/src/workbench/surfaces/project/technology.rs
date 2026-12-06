@@ -398,11 +398,7 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
                 })
         })
         .transpose();
-    let selected_binding_error = selected_binding
-        .as_ref()
-        .err()
-        .map(ToString::to_string)
-        .or(package_runtime_error.clone());
+    let selected_binding_error = selected_binding.as_ref().err().map(ToString::to_string);
     let selected_binding = selected_binding.ok().flatten();
     let selected_package = selected_package_index.and_then(|index| packages.get(index));
     let migration_preview =
@@ -477,8 +473,10 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
         technology_missing_inputs(selected_index.is_some(), selected_package_index.is_some());
     let still_to_choose =
         (!missing.is_empty()).then(|| format!("Still to choose: {}.", missing.join(", ")));
+    // A PDK this build cannot run says so in a sentence of its own.
     let refusal = validation_error
         .clone()
+        .or_else(|| package_runtime_error.clone())
         .or_else(|| {
             selected_binding_error
                 .as_deref()

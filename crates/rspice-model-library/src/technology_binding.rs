@@ -485,6 +485,7 @@ pub enum TechnologyBindingError {
         package_id: String,
         revision: String,
     },
-    #[error("PDK package is incompatible with this runtime: {0}")]
+    /// Why this build cannot run the pinned PDK: a whole sentence naming it.
+    #[error("{0}")]
     PdkPackageRuntime(String),
 }

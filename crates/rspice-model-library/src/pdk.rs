@@ -64,7 +64,8 @@ pub enum PdkTechnologyError {
     NotRuntimeValidated(String),
     #[error("invalid technology transition: {0}")]
     InvalidTransition(String),
-    #[error("incompatible technology runtime: {0}")]
+    /// Why this build cannot run a package: a whole sentence naming it.
+    #[error("{0}")]
     IncompatibleRuntime(String),
     #[error("technology audit chain is corrupted: {0}")]
     AuditCorrupted(String),

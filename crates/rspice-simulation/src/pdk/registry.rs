@@ -170,12 +170,9 @@ impl PdkTechnologyRegistry {
                 expected_archive_digest
             )));
         }
-        package.runtime_compatibility().map_err(|detail| {
-            PdkTechnologyError::IncompatibleRuntime(format!(
-                "{} {}: {detail}",
-                binding.package_id, binding.revision
-            ))
-        })?;
+        package
+            .runtime_compatibility()
+            .map_err(PdkTechnologyError::IncompatibleRuntime)?;
 
         let matching_archives = self
             .archives
