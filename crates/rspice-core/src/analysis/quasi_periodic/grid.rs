@@ -394,6 +394,14 @@ impl QuasiPeriodicGrid {
     pub fn frequencies_hz(&self) -> &[Value] {
         &self.frequencies
     }
+    /// The largest magnitude among the retained lines' frequencies; zero for
+    /// a lattice that retains DC alone.
+    pub fn highest_frequency_hz(&self) -> Value {
+        self.frequencies
+            .iter()
+            .map(|frequency| frequency.abs())
+            .fold(0.0, Value::max)
+    }
     pub fn len(&self) -> usize {
         self.indices.len()
     }

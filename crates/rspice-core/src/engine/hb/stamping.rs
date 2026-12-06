@@ -50,6 +50,16 @@ impl Engine {
             } => (*autonomous, false, *retained),
             BehavioralBasis::QuasiPeriodic(_) => (false, true, false),
         };
+        // A generated model's charge probe steps over `1/ω` of the highest
+        // line the solve retains; a quasi-periodic registry's own
+        // fundamental is a placeholder no line of its lattice has.
+        #[cfg(feature = "veriloga-builtins-base")]
+        let generated_probe_hz = match &basis {
+            BehavioralBasis::Periodic { .. } => None,
+            BehavioralBasis::QuasiPeriodic(grid) => {
+                Some(grid.highest_frequency_hz()).filter(|&hz| hz > 0.0)
+            }
+        };
         solver
             .set_periodic_capacitors(&circuit.capacitors, autonomous, quasi_periodic, retained)
             .map_err(super::hb_kernel_error)?;
@@ -211,6 +221,7 @@ impl Engine {
                 .try_add_generated_veriloga_device(
                     device.clone(),
                     circuit.generated_simulation_parameters,
+                    generated_probe_hz,
                 )
                 .map_err(super::hb_kernel_error)?;
         }

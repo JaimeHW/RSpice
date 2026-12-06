@@ -187,12 +187,15 @@ impl HbSolver {
 
     /// Add a generated compact model to the F/Q sampler. The generator must
     /// have proved its residual `F(x) + dQ(x)/dt`, which the harmonic-balance
-    /// capability gate checks before the solver is built.
+    /// capability gate checks before the solver is built. `probe_hz` is the
+    /// frequency whose `1/ω` the charge probe steps over: the highest line of
+    /// a quasi-periodic lattice, or `None` for the HB fundamental.
     #[cfg(feature = "veriloga-builtins-base")]
     pub(crate) fn try_add_generated_veriloga_device(
         &mut self,
         device: crate::device::veriloga_builtins::BuiltinVerilogAInstance,
         simparams: rspice_veriloga_runtime::GeneratedSimulationParameters,
+        probe_hz: Option<Value>,
     ) -> Result<(), HbError> {
         // Each carried operator site's input and output are unknowns of
         // their own; a network ties them at every harmonic.
@@ -216,7 +219,7 @@ impl HbSolver {
         let unknowns = self.num_nodes + self.exact_mna_branches().len();
         let (device, transfers) = HbGeneratedDevice::try_new(
             device,
-            self.config.fundamental_freq,
+            probe_hz.unwrap_or(self.config.fundamental_freq),
             self.num_nodes,
             unknowns,
             simparams,

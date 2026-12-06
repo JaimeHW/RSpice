@@ -15,8 +15,12 @@
 //!
 //! Both copies evaluate in probe mode, so no `$limit` enters and neither
 //! publishes accepted state: every sample is independent of the order in
-//! which the solver asks. `h = 1/ω₀` keeps `(Q - Q_ref)/h` on the scale of
-//! the fundamental's displacement current.
+//! which the solver asks. `Q - Q_ref` is read back as `h` times the
+//! difference of the two residuals, so it carries the rounding of the larger
+//! of `F` and `(Q - Q_ref)/h`, times `h`. `h = 1/ω` of the highest line the
+//! solve retains keeps `(Q - Q_ref)/h` on the scale of that line's
+//! displacement current: the fundamental in harmonic balance, the highest
+//! lattice line in a quasi-periodic solve.
 //!
 //! # Operators carried as unknowns of their own
 //!
@@ -118,7 +122,7 @@ pub(super) struct HbGeneratedDevice {
     /// The sink both probes stamp into: every entry among the instance's own
     /// unknowns, over the whole periodic state.
     matrix: StaticMatrix,
-    /// The charge probe's companion interval, `1/ω₀`.
+    /// The charge probe's companion interval, `1/ω` of the probe frequency.
     interval: Value,
     num_nodes: usize,
     simparams: GeneratedSimulationParameters,
@@ -178,13 +182,15 @@ impl std::fmt::Debug for HbGeneratedDevice {
 impl HbGeneratedDevice {
     /// Take an instance into the sampler: begin a transient analysis on two
     /// private copies, evaluate both once at the zero state and accept that
-    /// point, which becomes the charge probe's reference charge.
+    /// point, which becomes the charge probe's reference charge. The charge
+    /// probe steps over `1/ω` of `probe_hz`, the highest line the solve
+    /// retains (see the module notes).
     /// `ports` gives each of `device.harmonic_balance_periodic_sites()`, in
     /// order, the zero-based rows of its input and output unknowns. Returns
     /// the sampler and, per site, its rows and transfer.
     pub(super) fn try_new(
         device: BuiltinVerilogAInstance,
-        fundamental_hz: Value,
+        probe_hz: Value,
         num_nodes: usize,
         unknowns: usize,
         simparams: GeneratedSimulationParameters,
@@ -201,7 +207,7 @@ impl HbGeneratedDevice {
                 "generated Verilog-A device '{name}' cannot be sampled by harmonic balance: {reason}"
             )));
         }
-        let interval = (std::f64::consts::TAU * fundamental_hz).recip();
+        let interval = (std::f64::consts::TAU * probe_hz).recip();
         let companion =
             GeneratedDdtCoefficients::from_companion_values(1.0, -1.0, 0.0, false, false, interval)
                 .map_err(|error| failure("charge-probe setup", &error))?;
