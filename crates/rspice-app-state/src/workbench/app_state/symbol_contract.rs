@@ -11,12 +11,10 @@ use rspice_design::library::metadata::{
 };
 use rspice_design::model_bound_symbol::materialize_symbol_document;
 use rspice_design::symbol::generated::{
-    GENERATED_PORTS_KEY, decode_ports, generated_interface_document, is_generated_symbol,
+    GENERATED_PORTS_KEY, decode_ports, generated_interface_document,
 };
 
-use rspice_design::symbol::publication::{
-    EncodedSymbolEditorBundle, bound_interface, check_symbol_pins,
-};
+use rspice_design::symbol::publication::{bound_interface, check_symbol_pins};
 
 use super::model::{Model, interface_pins, port_electrical_type};
 use crate::state::{
@@ -360,67 +358,7 @@ impl Model {
             .map(|schematic| schematic.content_stamp())
     }
 
-    /// Record the save about to write `reference`: a new revision, dated
-    /// `saved_unix_ms`, when the symbol's artwork differs from what its last
-    /// revision recorded. Returns the revision recorded, if one was.
-    ///
-    /// Only an authored symbol in a library the project writes has a
-    /// revision history; a symbol still drawn from generated ports, or one a
-    /// read-only library holds, records none.
-    pub fn record_symbol_save(
-        &mut self,
-        reference: &CellViewRef,
-        saved_unix_ms: u64,
-    ) -> Result<Option<u64>, String> {
-        let authored = self
-            .library_manager
-            .get_library(&reference.library)
-            .filter(|library| !library.read_only)
-            .and_then(|library| library.get_cell(&reference.cell))
-            .and_then(|cell| cell.get_view(&reference.view))
-            .is_some_and(|view| {
-                view.view_type == ViewType::Symbol
-                    && view.metadata.contains_key(SYMBOL_DOCUMENT_METADATA_KEY)
-                    && !is_generated_symbol(view)
-            });
-        if !authored {
-            return Ok(None);
-        }
-        let document = self.load_symbol_document(reference)?;
-        let mut metadata = self.load_symbol_editor_metadata(reference, &document)?;
-        let Some(revision) = metadata.record_saved_revision(&document, saved_unix_ms) else {
-            return Ok(None);
-        };
-        let bundle = EncodedSymbolEditorBundle::encode(&document, &metadata)?;
-        self.library_manager
-            .edit_library(&reference.library)
-            .and_then(|mut library| {
-                library.store_symbol_editor_bundle(&reference.cell, &reference.view, bundle)
-            })
-            .ok_or_else(|| format!("View '{}' not found", reference.display_path()))?;
-        Ok(Some(revision))
-    }
-
-    /// Every symbol view in a library the project writes.
-    pub fn writable_symbol_views(&self) -> Vec<CellViewRef> {
-        let mut views = Vec::new();
-        for library in self.library_manager.libraries_sorted() {
-            if library.read_only {
-                continue;
-            }
-            for cell in library.cells.values() {
-                for view in cell.views.values() {
-                    if view.view_type == ViewType::Symbol {
-                        views.push(CellViewRef::new(&library.name, &cell.name, &view.name));
-                    }
-                }
-            }
-        }
-        views
-    }
-
-    /// One cell's symbol authoring metadata, which is where its revision
-    /// history is recorded.
+    /// One cell's symbol authoring metadata.
     pub fn load_symbol_editor_metadata(
         &self,
         reference: &CellViewRef,

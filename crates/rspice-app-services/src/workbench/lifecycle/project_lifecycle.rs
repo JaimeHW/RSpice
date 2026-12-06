@@ -1112,7 +1112,6 @@ pub fn save_native(
         // library file or deck moves.
         let design = scope != SaveScope::Results;
         if design {
-            record_saved_symbol_revisions(state, scope);
             record_saved_view_times(state, scope);
         }
         let working = snapshot(state)?;
@@ -1419,38 +1418,6 @@ pub fn take_finished_results_save(
     Some((save, outcome))
 }
 
-/// Give each symbol this save writes changed a revision of its own, dated
-/// now, before the snapshot is taken, so the record is part of what the save
-/// writes.
-///
-/// A project never saved has nothing to compare against: every symbol it
-/// writes is new to its file. A symbol whose artwork its last revision
-/// already holds records nothing, so a save that fails and is tried again
-/// does not record twice.
-fn record_saved_symbol_revisions(state: &mut dyn LifecycleSourceMut, scope: SaveScope) {
-    let saved: Vec<CellViewRef> = {
-        let view = state.lifecycle_view();
-        changed_cell_views(&view, scope).unwrap_or_else(|| view.model.writable_symbol_views())
-    };
-    if saved.is_empty() {
-        return;
-    }
-    let now = rspice_app_state::state::stimulus_library::now_unix_ms();
-    let model = state.lifecycle_parts().model;
-    for reference in saved {
-        if let Err(error) = model.record_symbol_save(&reference, now) {
-            model.record(
-                LogSeverity::Warning,
-                LogSource::Studio,
-                format!(
-                    "The revision of {} was not recorded: {error}",
-                    reference.display_path()
-                ),
-            );
-        }
-    }
-}
-
 /// The cell views a save of `scope` writes with a change, or `None` for a
 /// project never saved, every view of which is new to its file.
 fn changed_cell_views(view: &LifecycleView<'_>, scope: SaveScope) -> Option<Vec<CellViewRef>> {
@@ -1602,7 +1569,6 @@ pub fn prepare_browser_save(
     let saved_document = active_document(state);
     let result = (|| {
         if !project_copy {
-            record_saved_symbol_revisions(state, scope);
             record_saved_view_times(state, scope);
         }
         let working = snapshot(state)?;

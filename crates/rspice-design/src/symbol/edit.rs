@@ -2,9 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use super::{
-    SYMBOL_DOCUMENT_METADATA_KEY, SYMBOL_EDITOR_METADATA_KEY, SymbolDocument, SymbolEditorMetadata,
-};
+use super::{SYMBOL_DOCUMENT_METADATA_KEY, SYMBOL_EDITOR_METADATA_KEY, SymbolDocument};
 use crate::library::View;
 use crate::schematic::component::Component;
 use crate::schematic::document::SchematicDocument;
@@ -584,10 +582,10 @@ pub fn restore_symbol_snapshot_in_view(view: &mut View, snapshot: &SymbolDocumen
             view.metadata.remove(SYMBOL_DOCUMENT_METADATA_KEY);
         }
     }
-    match restored_editor_metadata(view, snapshot) {
+    match &snapshot.symbol_editor_metadata {
         Some(encoded) => {
             view.metadata
-                .insert(SYMBOL_EDITOR_METADATA_KEY.to_owned(), encoded);
+                .insert(SYMBOL_EDITOR_METADATA_KEY.to_owned(), encoded.clone());
         }
         None => {
             view.metadata.remove(SYMBOL_EDITOR_METADATA_KEY);
@@ -610,32 +608,6 @@ pub fn restore_symbol_snapshot_in_view(view: &mut View, snapshot: &SymbolDocumen
             view.metadata.remove("ports");
         }
     }
-}
-
-/// The editor metadata restoring `snapshot` leaves in `view`: the snapshot's
-/// attributes, under the revision history the view holds now.
-///
-/// A revision records a project save, and an undo does not take a save back.
-/// Restoring the snapshot's own history would rewind the counter, and the
-/// next save would number a different drawing with a revision an earlier
-/// save already wrote.
-fn restored_editor_metadata(view: &View, snapshot: &SymbolDocumentSnapshot) -> Option<String> {
-    let history = view
-        .metadata
-        .get(SYMBOL_EDITOR_METADATA_KEY)
-        .and_then(|encoded| serde_json::from_str::<SymbolEditorMetadata>(encoded).ok())
-        .filter(|current| current.revision > 0);
-    let Some(history) = history else {
-        return snapshot.symbol_editor_metadata.clone();
-    };
-    let restored = match &snapshot.symbol_editor_metadata {
-        Some(encoded) => match serde_json::from_str::<SymbolEditorMetadata>(encoded) {
-            Ok(metadata) => metadata,
-            Err(_) => return Some(encoded.clone()),
-        },
-        None => SymbolEditorMetadata::for_document(&snapshot.document),
-    };
-    serde_json::to_string(&restored.with_revision_history_of(&history)).ok()
 }
 
 /// Take the terminals `removed` names, lowercased, off every instance of
@@ -746,46 +718,6 @@ pub fn rename_instance_terminals(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::ViewType;
-
-    fn stored(view: &mut View, document: &SymbolDocument, metadata: &SymbolEditorMetadata) {
-        document.store_in_view(view).expect("the document stores");
-        view.metadata.insert(
-            SYMBOL_EDITOR_METADATA_KEY.to_owned(),
-            metadata.encode().expect("the metadata encodes"),
-        );
-    }
-
-    /// An undo puts the drawing back; it does not take back the save that
-    /// recorded a revision since, so the next save cannot reuse its number.
-    #[test]
-    fn undoing_past_a_save_keeps_the_revision_the_save_recorded() {
-        let before = SymbolDocument::default();
-        let mut view = View::new("symbol", ViewType::Symbol);
-        let metadata = SymbolEditorMetadata::for_document(&before);
-        stored(&mut view, &before, &metadata);
-        let snapshot = symbol_metadata_snapshot_from_view(&view, &before);
-
-        let after = SymbolDocument {
-            origin: Point::new(10, 0),
-            ..SymbolDocument::default()
-        };
-        let mut saved = metadata.clone();
-        assert_eq!(saved.record_saved_revision(&after, 7), Some(1));
-        stored(&mut view, &after, &saved);
-
-        restore_symbol_snapshot_in_view(&mut view, &snapshot);
-
-        assert_eq!(
-            SymbolDocument::load_from_view(&view).expect("the document loads"),
-            before
-        );
-        let restored =
-            SymbolEditorMetadata::load_from_view(&view, &before).expect("the metadata loads");
-        assert_eq!(restored.revision, 1);
-        assert_eq!(restored.revisions.len(), 1);
-        assert_eq!(restored.attributes, metadata.attributes);
-    }
 
     /// A symbol step stands in the one undo order every history draws from:
     /// after a step any other history took before it, and afresh each time

@@ -18,9 +18,6 @@ pub mod publication;
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as ShaDigest, Sha256};
-
-use rspice_vocabulary::product::ContentDigest;
 
 pub use rspice_design_model::symbol_geometry::{
     ARROW_LENGTH, SymbolCurve, SymbolDash, SymbolFill, SymbolShape, SymbolStroke, SymbolStyle,
@@ -58,16 +55,14 @@ thread_local! {
 
 /// Metadata key used by `View::metadata` for the symbol document JSON.
 pub const SYMBOL_DOCUMENT_METADATA_KEY: &str = "rspice.symbol.document.v1";
-/// Metadata key for symbol-editor-only text, attributes and revision history.
+/// Metadata key for symbol-editor-only text and attributes.
 ///
 /// These records are kept beside the geometric document so older renderers
 /// can continue to consume `rspice.symbol.document.v1` without silently
 /// discarding the richer authoring contract.
 pub const SYMBOL_EDITOR_METADATA_KEY: &str = "rspice.symbol.editor.v1";
-/// Schema 4 records each revision as the project save that wrote it: when it
-/// was saved, the digest of the artwork and the ordered pin names, with no
-/// note.
-pub const SYMBOL_EDITOR_METADATA_SCHEMA_VERSION: u16 = 4;
+/// Schema 5 holds the attributes alone; a symbol keeps no revision records.
+pub const SYMBOL_EDITOR_METADATA_SCHEMA_VERSION: u16 = 5;
 
 /// Resource and geometry limits for authored symbol metadata.
 ///
@@ -84,9 +79,6 @@ pub const MAX_SYMBOL_COORDINATE_ABS: i32 = 1_000_000_000;
 pub const MAX_SYMBOL_RADIUS: i32 = 1_000_000_000;
 pub const MAX_SYMBOL_TEXT_OBJECTS: usize = 16_384;
 pub const MAX_SYMBOL_TEXT_BYTES: usize = 16 * 1024;
-/// The revision records a symbol keeps; a save past this many lets the
-/// oldest go.
-pub const MAX_SYMBOL_REVISION_RECORDS: usize = 4_096;
 
 /// Terminal-grid spacing in schematic coordinate units.
 ///
@@ -597,29 +589,6 @@ pub struct SymbolAttribute {
 pub struct SymbolEditorMetadata {
     pub schema_version: u16,
     pub attributes: Vec<SymbolAttribute>,
-    pub revision: u64,
-    pub revisions: Vec<SymbolRevisionRecord>,
-}
-
-/// One saved symbol revision: a project save that wrote changed artwork.
-///
-/// The record identifies what was saved, not how much of it there was.
-/// Counts cannot answer the question a revision history exists to answer —
-/// two documents with three pins and four shapes are routinely different
-/// documents, and a rename changes neither number. The digest settles
-/// whether two revisions are the same artwork, and the ordered pin names are
-/// the netlist contract that downstream instances were wired against.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SymbolRevisionRecord {
-    pub revision: u64,
-    /// When the save that wrote this revision ran, in milliseconds since the
-    /// Unix epoch.
-    pub saved_unix_ms: u64,
-    /// Content digest of the saved document.
-    pub document_digest: String,
-    /// Pin names in netlist order when saved.
-    pub pin_names: Vec<String>,
 }
 
 impl Default for SymbolEditorMetadata {
@@ -627,8 +596,6 @@ impl Default for SymbolEditorMetadata {
         Self {
             schema_version: SYMBOL_EDITOR_METADATA_SCHEMA_VERSION,
             attributes: Vec::new(),
-            revision: 0,
-            revisions: Vec::new(),
         }
     }
 }
@@ -691,31 +658,6 @@ impl SymbolEditorMetadata {
                 self.schema_version
             ));
         }
-        if self.revisions.len() > MAX_SYMBOL_REVISION_RECORDS {
-            return Err(format!(
-                "Invalid symbol editor metadata: {} revision records exceed the limit of {MAX_SYMBOL_REVISION_RECORDS}",
-                self.revisions.len()
-            ));
-        }
-        let mut previous_revision = 0;
-        for record in &self.revisions {
-            for name in &record.pin_names {
-                validate_symbol_text(name, "revision pin name")?;
-            }
-            if record.revision == 0 || record.revision <= previous_revision {
-                return Err(
-                    "Invalid symbol editor metadata: revision history is not strictly ordered"
-                        .to_owned(),
-                );
-            }
-            previous_revision = record.revision;
-        }
-        if previous_revision > self.revision {
-            return Err(
-                "Invalid symbol editor metadata: revision history exceeds the active revision"
-                    .to_owned(),
-            );
-        }
         let mut kinds = HashSet::new();
         for attribute in &self.attributes {
             if !kinds.insert(attribute.kind) {
@@ -773,47 +715,6 @@ impl SymbolEditorMetadata {
         self.attributes
             .iter_mut()
             .find(|attribute| attribute.kind == kind)
-    }
-
-    /// Record that a project save at `saved_unix_ms` writes `document`, and
-    /// answer the new revision number, or `None` when the latest revision is
-    /// already this artwork: a save that changes nothing about the symbol
-    /// records nothing.
-    pub fn record_saved_revision(
-        &mut self,
-        document: &SymbolDocument,
-        saved_unix_ms: u64,
-    ) -> Option<u64> {
-        let digest = document.content_digest();
-        if self
-            .revisions
-            .last()
-            .is_some_and(|latest| latest.document_digest == digest)
-        {
-            return None;
-        }
-        let revision = self.revision.saturating_add(1);
-        self.revision = revision;
-        if self.revisions.len() >= MAX_SYMBOL_REVISION_RECORDS {
-            self.revisions.remove(0);
-        }
-        self.revisions.push(SymbolRevisionRecord {
-            revision,
-            saved_unix_ms,
-            document_digest: digest,
-            pin_names: document.pins.iter().map(|pin| pin.name.clone()).collect(),
-        });
-        Some(revision)
-    }
-
-    /// This metadata with the revision history `from` holds in place of its
-    /// own. The history records project saves, which an undo step does not
-    /// take back: restoring the attributes an earlier edit left must not
-    /// rewind the revision counter past a revision a save already wrote.
-    pub fn with_revision_history_of(mut self, from: &Self) -> Self {
-        self.revision = from.revision;
-        self.revisions.clone_from(&from.revisions);
-        self
     }
 }
 
@@ -1091,18 +992,6 @@ impl SymbolDocument {
         };
         document.validate()?;
         Ok(document)
-    }
-
-    /// Content digest of the whole document — pins, body, origin, anchors.
-    ///
-    /// Two documents share a digest exactly when they would serialize
-    /// identically, so a revision history can say whether a published
-    /// revision is the artwork on screen without storing a second copy of it.
-    pub fn content_digest(&self) -> String {
-        let mut hasher = Sha256::new();
-        hasher.update(b"rspice-symbol-document/v1");
-        hasher.update(serde_json::to_vec(self).unwrap_or_default());
-        ContentDigest::from_bytes(hasher.finalize().into()).to_string()
     }
 
     /// Every authored text run in the body, with the point it hangs off, in
@@ -2198,7 +2087,7 @@ mod validation_tests {
     }
 
     #[test]
-    fn editor_metadata_round_trips_attributes_and_revision_history() {
+    fn editor_metadata_round_trips_attributes() {
         let document = SymbolDocument {
             body: vec![SymbolShape::Text {
                 anchor: Point::new(10, -20),
@@ -2209,10 +2098,7 @@ mod validation_tests {
             }],
             ..SymbolDocument::default()
         };
-        let mut metadata = SymbolEditorMetadata::for_document(&document);
-        let revision = metadata
-            .record_saved_revision(&document, 1_763_000_000_000)
-            .expect("changed artwork records a revision");
+        let metadata = SymbolEditorMetadata::for_document(&document);
         let mut view = View::new("symbol", ViewType::Symbol);
         view.metadata.insert(
             SYMBOL_EDITOR_METADATA_KEY.to_owned(),
@@ -2222,17 +2108,7 @@ mod validation_tests {
         let restored =
             SymbolEditorMetadata::load_from_view(&view, &document).expect("sidecar round trips");
 
-        assert_eq!(revision, 1);
-        assert_eq!(restored.revision, 1);
-        assert_eq!(restored.revisions.len(), 1);
-        assert_eq!(
-            restored.revisions[0].document_digest,
-            document.content_digest(),
-            "a revision identifies the artwork it published, not how many \
-             objects it happened to contain"
-        );
-        assert!(restored.revisions[0].pin_names.is_empty());
-        assert_eq!(restored.revisions[0].saved_unix_ms, 1_763_000_000_000);
+        assert_eq!(restored, metadata);
         assert_eq!(
             restored
                 .attribute(SymbolAttributeKind::Reference)
@@ -2240,58 +2116,6 @@ mod validation_tests {
                 .default_value,
             "U?"
         );
-    }
-
-    #[test]
-    fn a_save_records_a_revision_only_when_the_artwork_changed() {
-        let mut document = SymbolDocument::default();
-        let mut metadata = SymbolEditorMetadata::for_document(&document);
-
-        assert_eq!(metadata.record_saved_revision(&document, 10), Some(1));
-        assert_eq!(
-            metadata.record_saved_revision(&document, 20),
-            None,
-            "saving the same artwork again is not a new revision"
-        );
-        document.pins.push(SymbolPin::new(
-            "A",
-            PortDirection::In,
-            Some(Point::new(-20, 0)),
-        ));
-        assert_eq!(metadata.record_saved_revision(&document, 30), Some(2));
-
-        assert_eq!(metadata.revision, 2);
-        let saved: Vec<(u64, u64)> = metadata
-            .revisions
-            .iter()
-            .map(|record| (record.revision, record.saved_unix_ms))
-            .collect();
-        assert_eq!(saved, [(1, 10), (2, 30)]);
-        assert_eq!(metadata.revisions[1].pin_names, ["A"]);
-        metadata.validate().expect("the history stays valid");
-    }
-
-    #[test]
-    fn a_full_revision_history_lets_the_oldest_record_go() {
-        let mut document = SymbolDocument::default();
-        let mut metadata = SymbolEditorMetadata::for_document(&document);
-        for step in 0..=MAX_SYMBOL_REVISION_RECORDS {
-            document.origin = Point::new(i32::try_from(step).expect("small step"), 0);
-            assert!(
-                metadata.record_saved_revision(&document, 1).is_some(),
-                "a save is never refused for the length of the history"
-            );
-        }
-
-        assert_eq!(metadata.revisions.len(), MAX_SYMBOL_REVISION_RECORDS);
-        assert_eq!(metadata.revisions[0].revision, 2);
-        assert_eq!(
-            metadata.revision,
-            u64::try_from(MAX_SYMBOL_REVISION_RECORDS + 1).expect("fits")
-        );
-        metadata
-            .validate()
-            .expect("the trimmed history stays valid");
     }
 
     #[test]

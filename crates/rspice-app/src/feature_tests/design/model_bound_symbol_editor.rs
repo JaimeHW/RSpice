@@ -363,14 +363,12 @@ fn generate_draws_a_bound_symbol_from_its_model() {
 }
 
 /// Editing the drawing never loses the binding: through an edit, its undo
-/// and redo, a save and the file it writes, and Revert to saved. The save
-/// that wrote the edit records a revision, as a drawn symbol's does.
+/// and redo, a save and the file it writes, and Revert to saved.
 #[test]
 fn editing_a_bound_symbol_keeps_its_binding_through_undo_save_and_revert() {
     let mut fixture = Fixture::new("binding");
     let created = fixture.document();
     let gate = fixture.pin("G").and_then(|pin| pin.position).expect("G");
-    let first_revision = fixture.metadata().revision;
 
     fixture.edit("Move pin", |document| {
         let pin = document
@@ -404,11 +402,6 @@ fn editing_a_bound_symbol_keeps_its_binding_through_undo_save_and_revert() {
     );
     assert_eq!(binding, fixture.binding(), "the file keeps the binding");
     assert!(binding.is_some());
-    assert_eq!(
-        fixture.metadata().revision,
-        first_revision + 1,
-        "the save that wrote the edit recorded it"
-    );
 
     let moved = fixture.document();
     fixture.edit("Move pin", |document| {

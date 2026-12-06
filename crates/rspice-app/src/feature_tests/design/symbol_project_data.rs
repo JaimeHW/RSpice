@@ -275,17 +275,10 @@ impl Drop for Fixture {
 }
 
 /// Save with the symbol in front writes the symbol with the project, asks
-/// nothing, and leaves it as the file holds it after a reopen. The save that
-/// wrote changed artwork recorded a revision, dated, with no note; a save that
-/// wrote nothing new recorded none.
+/// nothing, and leaves it as the file holds it after a reopen.
 #[test]
-fn saving_the_project_writes_the_symbol_and_records_its_revision() {
+fn saving_the_project_writes_the_symbol() {
     let mut fixture = Fixture::new("save", Some(&["IN", "OUT"]), &["IN", "OUT"]);
-    let first = fixture.metadata();
-    assert_eq!(
-        first.revision, 1,
-        "the first save of a project records each symbol it writes"
-    );
 
     fixture.move_pin("OUT", Point::new(0, 20));
     let moved = fixture.pin("OUT");
@@ -310,18 +303,9 @@ fn saving_the_project_writes_the_symbol_and_records_its_revision() {
     let (saved, metadata) = fixture.saved();
     assert_eq!(saved.pin("OUT").and_then(|pin| pin.position), moved);
     assert_eq!(
-        metadata.revision, 2,
-        "the save that wrote the edit recorded it"
-    );
-    let record = metadata.revisions.last().expect("the revision is recorded");
-    assert_eq!(record.revision, 2);
-    assert!(record.saved_unix_ms > 0, "the record is dated");
-
-    fixture.save();
-    assert_eq!(
-        fixture.saved().1.revision,
-        2,
-        "a save that wrote no change to the symbol records nothing"
+        metadata,
+        fixture.metadata(),
+        "the file keeps its attributes"
     );
 }
 

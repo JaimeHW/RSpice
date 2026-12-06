@@ -223,7 +223,10 @@ fn stale_symbol_input_cannot_edit_a_replaced_view_or_revision() {
     let before = state.model.load_active_symbol_document().unwrap();
     let mut metadata =
         crate::workbench::app::load_active_symbol_editor_metadata(&state.model, &before).unwrap();
-    metadata.revision += 1;
+    metadata
+        .attribute_mut(rspice_design::symbol::SymbolAttributeKind::Value)
+        .expect("the value attribute")
+        .default_value = "10k".to_owned();
     state
         .store_active_symbol_editor_bundle(&before, &metadata)
         .unwrap();
