@@ -139,7 +139,7 @@ fn encode(values: &Values<'_>) -> Result<Value, String> {
 }
 
 fn encode_bytes(values: &Values<'_>) -> Result<Vec<u8>, String> {
-    crate::workbench::shortcuts::artifacts::canonical_json_bytes(encode(values)?)
+    crate::workbench::shortcuts::library_persistence::canonical_json_bytes(encode(values)?)
         .map_err(|error| format!("the preferences could not be encoded: {error}"))
 }
 
@@ -694,7 +694,7 @@ impl PreferencesFileParts<'_> {
         ))?;
         let shortcuts = serde_json::to_value(self.model.preferences.shortcut_profiles())
             .map_err(|error| format!("the keyboard shortcuts could not be encoded: {error}"))?;
-        crate::workbench::shortcuts::artifacts::canonical_json_bytes(serde_json::json!({
+        crate::workbench::shortcuts::library_persistence::canonical_json_bytes(serde_json::json!({
             "format": SETTINGS_FORMAT,
             "version": SETTINGS_VERSION,
             PREFERENCES: preferences,

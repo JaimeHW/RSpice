@@ -6,13 +6,14 @@
 //! these bytes. Publication is compare-and-swap so a stale preferences dialog,
 //! import, rollback, process, or browser tab cannot clobber a newer edit.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::state::shortcuts::ShortcutProfileLibrary;
 use crate::workbench::framework::command_registry::Registry;
-use crate::workbench::shortcuts::artifacts::{canonical_json_bytes, hex_digest, sha256};
 
 pub const SHORTCUT_LIBRARY_STORE_FORMAT: &str = "rspice.shortcut-profile-library";
 pub const SHORTCUT_LIBRARY_STORE_SCHEMA_VERSION: u16 = 1;
@@ -26,6 +27,37 @@ const BROWSER_STORAGE_KEY: &str = "rspice.shortcut-profile-library.canonical.v1"
 const BROWSER_LOCK_NAME: &str = "rspice-shortcut-profile-library-canonical-v1";
 #[cfg(target_arch = "wasm32")]
 const BROWSER_WRITE_TIMEOUT_MS: u32 = 15_000;
+
+fn canonicalize_value(value: Value) -> Value {
+    match value {
+        Value::Object(values) => Value::Object(
+            values
+                .into_iter()
+                .map(|(key, value)| (key, canonicalize_value(value)))
+                .collect::<BTreeMap<_, _>>()
+                .into_iter()
+                .collect(),
+        ),
+        Value::Array(values) => Value::Array(values.into_iter().map(canonicalize_value).collect()),
+        scalar => scalar,
+    }
+}
+
+/// `value` as pretty JSON with every object's keys sorted, and a final
+/// newline: the same value always writes the same bytes.
+pub fn canonical_json_bytes(value: Value) -> Result<Vec<u8>, serde_json::Error> {
+    let mut bytes = serde_json::to_vec_pretty(&canonicalize_value(value))?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+pub fn hex_digest(digest: [u8; 32]) -> String {
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShortcutLibraryPersistenceError {

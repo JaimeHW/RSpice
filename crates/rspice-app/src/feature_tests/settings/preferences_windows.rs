@@ -105,7 +105,6 @@ fn route_loss_releases_idle_preferences_child_modals() {
     let ctx = Context::default();
     let mut app = test_app();
     app.state.settings.preferences_open = true;
-    app.state.settings.shortcut_portability.open_import();
     app.state
         .settings
         .workspace_layout_manager
@@ -117,12 +116,6 @@ fn route_loss_releases_idle_preferences_child_modals() {
     });
 
     assert!(!app.state.settings.preferences_open);
-    assert!(
-        !app.state
-            .settings
-            .shortcut_portability
-            .application_modal_open()
-    );
     assert!(!app.state.settings.workspace_layout_manager.open);
     assert!(!app.state.dialog_modal_open());
 }
@@ -247,44 +240,6 @@ fn shortcut_editor_action_opens_an_isolated_profile_draft() {
     );
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn every_shortcut_preferences_action_has_a_retained_executor() {
-    let ctx = Context::default();
-
-    let mut import_app = test_app();
-    preferences_dialogs(&mut import_app.state).execute_preference_page_actions(
-        &ctx,
-        PreferencePageActions {
-            open_shortcut_import: true,
-            ..PreferencePageActions::default()
-        },
-    );
-    assert!(
-        import_app
-            .state
-            .settings
-            .shortcut_portability
-            .application_modal_open()
-    );
-
-    let mut export_app = test_app();
-    preferences_dialogs(&mut export_app.state).execute_preference_page_actions(
-        &ctx,
-        PreferencePageActions {
-            open_shortcut_export: true,
-            ..PreferencePageActions::default()
-        },
-    );
-    assert!(
-        export_app
-            .state
-            .settings
-            .shortcut_portability
-            .application_modal_open()
-    );
-}
-
 /// Export… writes a settings file through the shared picker, and Import…
 /// on another installation puts its contents in force.
 #[cfg(not(target_arch = "wasm32"))]
@@ -339,55 +294,6 @@ fn settings_file_actions_move_settings_between_installations() {
     assert_eq!(
         take_pickers_opened(),
         vec![SETTINGS_FILE.label, SETTINGS_FILE.label]
-    );
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn shortcut_import_and_export_actions_map_to_their_exact_dialogs() {
-    fn rendered_dialog_title(actions: PreferencePageActions) -> String {
-        let ctx = Context::default();
-        rspice_app_workbench::ui::Theme::default().apply(&ctx);
-        ctx.enable_accesskit();
-        let mut app = test_app();
-        preferences_dialogs(&mut app.state).execute_preference_page_actions(&ctx, actions);
-        let output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(900.0, 720.0),
-                )),
-                ..egui::RawInput::default()
-            },
-            |ctx| preferences_dialogs(&mut app.state).render_shortcut_portability_dialogs(ctx),
-        );
-        output
-            .platform_output
-            .accesskit_update
-            .expect("dialog AccessKit update")
-            .nodes
-            .iter()
-            .find_map(|(_, node)| {
-                (node.role() == egui::accesskit::Role::Dialog)
-                    .then(|| node.label().map(str::to_owned))
-                    .flatten()
-            })
-            .expect("exact portability dialog title")
-    }
-
-    assert_eq!(
-        rendered_dialog_title(PreferencePageActions {
-            open_shortcut_import: true,
-            ..PreferencePageActions::default()
-        }),
-        shortcut_portability_dialogs::IMPORT_TITLE
-    );
-    assert_eq!(
-        rendered_dialog_title(PreferencePageActions {
-            open_shortcut_export: true,
-            ..PreferencePageActions::default()
-        }),
-        shortcut_portability_dialogs::EXPORT_TITLE
     );
 }
 

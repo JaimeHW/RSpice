@@ -24,7 +24,7 @@ use crate::workbench::app::dialogs::review_primitives::problem_note;
 use crate::workbench::framework::command_registry::Registry;
 
 use super::preferences_shell::{
-    action_buttons, control_width, preference_row, searchable_row, section_heading, value_column,
+    control_width, preference_row, searchable_row, section_heading, value_column,
 };
 use super::{PreferencePageActions, PreferencesDialogs};
 
@@ -141,23 +141,6 @@ pub fn render_page(
                     actions.open_shortcut_editor = true;
                 }
             });
-        },
-    );
-
-    preference_row(
-        ui,
-        "Shortcut file",
-        "Share key bindings between machines or with your team.",
-        |ui| match action_buttons(
-            ui,
-            &[
-                ("preferences.shortcuts.import", "Import\u{2026}"),
-                ("preferences.shortcuts.export", "Export\u{2026}"),
-            ],
-        ) {
-            Some(0) => actions.open_shortcut_import = true,
-            Some(_) => actions.open_shortcut_export = true,
-            None => {}
         },
     );
 

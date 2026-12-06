@@ -1633,10 +1633,6 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("workbench/app/dialogs/preferences.rs", "preferences_shell"),
             (
                 "workbench/app/dialogs/preferences.rs",
-                "shortcut_portability_dialogs",
-            ),
-            (
-                "workbench/app/dialogs/preferences.rs",
                 "shortcut_preferences",
             ),
             (
@@ -1652,17 +1648,7 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
                 "capture",
             ),
             ("workbench/settings.rs", "commands"),
-            ("workbench/shortcuts.rs", "artifacts"),
             ("workbench/shortcuts.rs", "library_persistence"),
-            ("workbench/shortcuts.rs", "profile_workflow"),
-            ("workbench/shortcuts/artifacts.rs", "import_io"),
-            ("workbench/shortcuts/artifacts.rs", "io"),
-            ("workbench/shortcuts/artifacts.rs", "markdown"),
-            ("workbench/shortcuts/artifacts.rs", "merge"),
-            ("workbench/shortcuts/artifacts.rs", "pdf"),
-            ("workbench/shortcuts/artifacts.rs", "projection"),
-            ("workbench/shortcuts/artifacts.rs", "schema"),
-            ("workbench/shortcuts/artifacts.rs", "vscode"),
         ],
     ),
     (

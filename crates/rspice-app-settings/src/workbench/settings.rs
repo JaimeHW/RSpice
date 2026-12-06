@@ -1,5 +1,5 @@
 //! The settings feature: Preferences, the workspace layout manager and the
-//! keyboard shortcut workflows.
+//! keyboard shortcut editor.
 //!
 //! Its commands and its dialog step run in a [`Cx`] over the feature's own
 //! dialog state, the model, whose preferences it edits, the session, whose
@@ -16,7 +16,6 @@ use crate::workbench::framework::dialogs::DialogKey;
 use crate::workbench::framework::feature::{
     CommandSet, Cx, Feature, FeatureDialog, FeatureRegistry, Reads,
 };
-use crate::workbench::shortcuts::artifacts::VSCODE_COMMAND_MAPPINGS;
 use crate::workbench::slots::SettingsState;
 use crate::workbench::state::WorkbenchSession;
 use crate::workbench::{RouteTransitionSource, SurfaceId, SurfaceRoute};
@@ -44,7 +43,6 @@ const DIALOGS: &[FeatureDialog<SettingsFeature>] = &[FeatureDialog {
     is_open: |settings| {
         settings.preferences_open
             || settings.workspace_layout_manager.open
-            || settings.shortcut_portability.application_modal_open()
             || settings.shortcut_editor.open
     },
     render: render_preferences,
@@ -56,7 +54,6 @@ fn render_preferences(cx: &mut Cx<'_, SettingsFeature>, ctx: &egui::Context) {
     PreferencesDialogs {
         preferences_open: &mut settings.preferences_open,
         workspace_layout_manager: &mut settings.workspace_layout_manager,
-        shortcut_portability: &mut settings.shortcut_portability,
         shortcut_editor: &mut settings.shortcut_editor,
         shortcut_policy_candidate: &mut settings.shortcut_policy_candidate,
         browser_spoken_feedback: &mut settings.browser_spoken_feedback,
@@ -74,13 +71,10 @@ fn render_preferences(cx: &mut Cx<'_, SettingsFeature>, ctx: &egui::Context) {
 }
 
 /// Every command key the feature names as data rather than declares, with
-/// what names it: the commands the VS Code map binds, and the command the
-/// shortcut editor leaves out. The registry checks each is a live key.
+/// what names it: the command the shortcut editor leaves out. The registry
+/// checks each is a live key.
 pub fn named_command_keys() -> impl Iterator<Item = (&'static str, CommandKey)> {
-    VSCODE_COMMAND_MAPPINGS
-        .iter()
-        .map(|mapping| ("the VS Code shortcut map", mapping.rspice_command))
-        .chain([("the shortcut editor", COMMAND_REFERENCE)])
+    [("the shortcut editor", COMMAND_REFERENCE)].into_iter()
 }
 
 impl CommandSet for SettingsCommand {

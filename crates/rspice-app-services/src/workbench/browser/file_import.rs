@@ -20,7 +20,6 @@ pub enum BrowserTextImportKind {
     Project,
     ResultDataset,
     Schematic,
-    ShortcutProfile,
     SymbolDefinition,
     VerilogA,
 }
@@ -33,7 +32,6 @@ impl BrowserTextImportKind {
             Self::Project => "project",
             Self::ResultDataset => "result dataset",
             Self::Schematic => "schematic",
-            Self::ShortcutProfile => "shortcut profile",
             Self::SymbolDefinition => "symbol definition",
             Self::VerilogA => "Verilog-A/AMS source",
         }
@@ -42,7 +40,6 @@ impl BrowserTextImportKind {
     #[cfg(target_arch = "wasm32")]
     pub(crate) const fn max_bytes(self) -> u64 {
         match self {
-            Self::ShortcutProfile => crate::io::file_exchange::MAX_SHORTCUT_PROFILE_BYTES,
             Self::ResultDataset => crate::io::file_exchange::BROWSER_PAGE_BYTES,
             Self::SymbolDefinition => crate::io::file_exchange::MAX_SYMBOL_DEFINITION_IMPORT_BYTES,
             Self::Netlist | Self::Project | Self::Schematic | Self::VerilogA => {

@@ -2,7 +2,7 @@
 name = "rspice-app-settings"
 version.workspace = true
 edition.workspace = true
-description = "The RSpice application's settings feature: Preferences, the preferences file, keyboard shortcuts and their portable artifacts"
+description = "The RSpice application's settings feature: Preferences, the preferences file and keyboard shortcuts"
 license-file.workspace = true
 publish.workspace = true
 rust-version.workspace = true
@@ -11,8 +11,7 @@ rust-version.workspace = true
 doctest = false
 
 [features]
-# Opens the feature's test-only seams to the application's own tests. The
-# browser import's test seam reads the platform services' own.
+# Opens the feature's test-only seams to the application's own tests.
 test-support = ["rspice-app-services/test-support"]
 
 [dependencies]
@@ -25,8 +24,6 @@ serde_json.workspace = true
 sha2 = "0.10"
 log = "0.4"
 unicode-segmentation = "1.12"
-krilla = { version = "0.8.2", default-features = false, features = ["raster-images", "simple-text"] }
-rspice-fonts.workspace = true
 
 [dev-dependencies]
 rspice-app-services = { workspace = true, features = ["test-support"] }

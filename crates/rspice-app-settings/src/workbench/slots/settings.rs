@@ -1,5 +1,5 @@
 //! The settings feature's dialogs: Preferences, the workspace layout manager
-//! and the keyboard shortcut workflows.
+//! and the keyboard shortcut editor.
 
 /// What the settings feature keeps open between frames.
 #[derive(Debug, Clone, Default)]
@@ -10,9 +10,6 @@ pub struct SettingsState {
     /// Device-local workspace layout manager owned by Preferences.
     pub workspace_layout_manager:
         crate::workbench::app::dialogs::preferences::workspace_layout_manager::WorkspaceLayoutManagerState,
-
-    /// Transactional shortcut import/export workflows.
-    pub shortcut_portability: crate::workbench::app::dialogs::preferences::shortcut_portability_dialogs::ShortcutPortabilityDialogsState,
 
     /// Transactional keyboard shortcut editor.
     pub shortcut_editor:

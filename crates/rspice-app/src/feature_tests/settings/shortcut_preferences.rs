@@ -5,7 +5,6 @@ use crate::workbench::app_state::AppState;
 use crate::workbench::commands::vocabulary::CommandRegistry;
 use crate::workbench::commands::vocabulary::command_registry;
 use egui::Context;
-use egui::Modifiers;
 use rspice_app_settings::workbench::app::dialogs::preferences::PreferencePageActions;
 use rspice_app_settings::workbench::app::dialogs::preferences::shortcut_preferences::*;
 use rspice_app_state::state::shortcuts::ChordTimeoutPolicy;
@@ -31,54 +30,6 @@ fn node_bounds(
         .find(|(_, node)| node.role() == role && node.label() == Some(label))
         .and_then(|(_, node)| node.bounds())
         .unwrap_or_else(|| panic!("missing {role:?} node {label}"))
-}
-
-fn click_page_button(label: &str) -> PreferencePageActions {
-    let ctx = Context::default();
-    rspice_app_workbench::ui::Theme::default().apply(&ctx);
-    ctx.enable_accesskit();
-    let mut state = AppState::default();
-    let mut actions = PreferencePageActions::default();
-    let first = ctx.run_ui(input(1_100.0, 900.0), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            render_page(ui, &mut preferences_dialogs(&mut state), &mut actions);
-        });
-    });
-    let nodes = first
-        .platform_output
-        .accesskit_update
-        .expect("AccessKit update")
-        .nodes;
-    let bounds = node_bounds(&nodes, egui::accesskit::Role::Button, label);
-    let position = egui::pos2(
-        ((bounds.x0 + bounds.x1) * 0.5) as f32,
-        ((bounds.y0 + bounds.y1) * 0.5) as f32,
-    );
-
-    for pressed in [true, false] {
-        let events = vec![
-            egui::Event::PointerMoved(position),
-            egui::Event::PointerButton {
-                pos: position,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            },
-        ];
-        let _ = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: input(1_100.0, 900.0).screen_rect,
-                events,
-                ..egui::RawInput::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    render_page(ui, &mut preferences_dialogs(&mut state), &mut actions);
-                });
-            },
-        );
-    }
-    actions
 }
 
 #[test]
@@ -176,22 +127,13 @@ fn desktop_page_publishes_its_rows_its_actions_and_its_policy_heading() {
             && node.label() == Some("Key handling")
             && node.level() == Some(4)
     }));
-    for label in ["Key bindings", "Shortcut file"] {
-        assert!(
-            nodes.iter().any(|(_, node)| {
-                node.role() == egui::accesskit::Role::Label && node.label() == Some(label)
-            }),
-            "missing row label {label}"
-        );
-    }
-    for label in ["Edit shortcuts\u{2026}", "Import\u{2026}", "Export\u{2026}"] {
-        assert!(
-            nodes.iter().any(|(_, node)| {
-                node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
-            }),
-            "missing action {label}"
-        );
-    }
+    assert!(nodes.iter().any(|(_, node)| {
+        node.role() == egui::accesskit::Role::Label && node.label() == Some("Key bindings")
+    }));
+    assert!(nodes.iter().any(|(_, node)| {
+        node.role() == egui::accesskit::Role::Button
+            && node.label() == Some("Edit shortcuts\u{2026}")
+    }));
     // The page no longer opens a table of its own, and no longer offers a
     // resolved-policy review: every row of that review read "User
     // profile", "allowed", unlocked.
@@ -204,44 +146,6 @@ fn desktop_page_publishes_its_rows_its_actions_and_its_policy_heading() {
         node.label() == Some("View resolved policy\u{2026}")
             || node.label() == Some("Protected shortcut registry")
     }));
-
-    let bindings = node_bounds(&nodes, egui::accesskit::Role::Label, "Key bindings");
-    let portable = node_bounds(&nodes, egui::accesskit::Role::Label, "Shortcut file");
-    let edit = node_bounds(
-        &nodes,
-        egui::accesskit::Role::Button,
-        "Edit shortcuts\u{2026}",
-    );
-    let import = node_bounds(&nodes, egui::accesskit::Role::Button, "Import\u{2026}");
-    let export = node_bounds(&nodes, egui::accesskit::Role::Button, "Export\u{2026}");
-
-    assert_eq!(
-        bindings.x0, portable.x0,
-        "the two row labels share one left edge"
-    );
-    assert_eq!(
-        edit.x0, import.x0,
-        "the action on each row starts at the page's control column"
-    );
-    assert!(
-        export.x0 > import.x1,
-        "portable action controls overlap or are reversed: import={import:?}, export={export:?}"
-    );
-    assert_eq!(import.y0, export.y0);
-    assert_eq!(import.y1, export.y1);
-}
-
-#[test]
-fn portable_profile_buttons_emit_distinct_workflow_actions() {
-    let imported = click_page_button("Import\u{2026}");
-    assert!(imported.open_shortcut_import);
-    assert!(!imported.open_shortcut_export);
-    assert!(!imported.open_shortcut_editor);
-
-    let exported = click_page_button("Export\u{2026}");
-    assert!(exported.open_shortcut_export);
-    assert!(!exported.open_shortcut_import);
-    assert!(!exported.open_shortcut_editor);
 }
 
 #[test]

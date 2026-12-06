@@ -1,9 +1,8 @@
 //! The application's settings feature.
 //!
 //! Preferences and the windows it opens, the preferences file, the shortcut
-//! library in use and its device-local store, keyboard shortcut profiles and
-//! their portable artifacts, the settings commands, and the feature's state
-//! slot and registration. It works on the shared model in `rspice-app-state`,
+//! library in use and its device-local store, keyboard shortcut profiles, the
+//! settings commands, and the feature's state slot and registration. It works on the shared model in `rspice-app-state`,
 //! uses the platform services of `rspice-app-services` and registers with the
 //! workbench framework of `rspice-app-workbench`, and it reaches no other
 //! feature: the commands it labels and binds come in through the framework's
@@ -46,11 +45,8 @@ pub mod workbench {
         pub(crate) use rspice_app_services::workbench::slots::platform::PlatformState;
         pub(crate) use rspice_app_state::workbench::app_state::model::Model;
         pub(crate) use rspice_app_state::workbench::app_state::schematic_preferences;
-        pub(crate) use session::shortcuts::runtime_command_platform;
 
         pub mod session {
-            pub(crate) use rspice_app_workbench::workbench::app_state::session::shortcuts;
-
             pub mod preferences_file;
             pub mod shortcut_library;
         }
@@ -58,10 +54,6 @@ pub mod workbench {
     pub(crate) mod browser {
         #[cfg(target_arch = "wasm32")]
         pub(crate) use rspice_app_services::workbench::browser::accessibility;
-        #[cfg(target_arch = "wasm32")]
-        pub(crate) use rspice_app_services::workbench::browser::download;
-        #[cfg(any(test, feature = "test-support", target_arch = "wasm32"))]
-        pub(crate) use rspice_app_services::workbench::browser::file_import;
     }
     // Showing a folder in the file manager, which only the desktop build does
     // for real.

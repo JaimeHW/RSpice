@@ -89,9 +89,7 @@ ALLOWED: dict[str, set[str]] = {
     # The settings feature: the persisted model, the platform services, and the
     # workbench framework it registers with, whose context carries the
     # commands it labels and binds.
-    "rspice-app-settings": {
-        "rspice-app-state", "rspice-app-services", "rspice-app-workbench", "rspice-fonts",
-    },
+    "rspice-app-settings": {"rspice-app-state", "rspice-app-services", "rspice-app-workbench"},
     # The results feature: the persisted model, the platform services, the run
     # tier whose runs it shows, the workbench framework it registers with, and
     # the result, format and painting crates its viewers and exports are built on.

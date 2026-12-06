@@ -61,8 +61,6 @@ fn every_retained_dialog_owner_blocks_background_shortcuts() {
             .workspace_layout_manager
             .open(rspice_app_state::workbench::preferences::WorkspacePreset::Engineering);
     });
-    assert_blocks_shortcuts(|dialogs| dialogs.settings.shortcut_portability.open_import());
-    assert_blocks_shortcuts(|dialogs| dialogs.settings.shortcut_portability.open_export());
     assert_blocks_shortcuts(|dialogs| dialogs.settings.shortcut_editor.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.cloud.license_dialog.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.cloud.publish_web.open = true);
@@ -282,12 +280,6 @@ const DIALOG_GATE: &[DialogRow] = &[
             .settings
             .workspace_layout_manager
             .open(rspice_app_state::workbench::preferences::WorkspacePreset::Engineering);
-    }),
-    ("shortcut_portability (import)", |dialogs| {
-        dialogs.settings.shortcut_portability.open_import();
-    }),
-    ("shortcut_portability (export)", |dialogs| {
-        dialogs.settings.shortcut_portability.open_export();
     }),
     ("shortcut_editor", |dialogs| {
         dialogs.settings.shortcut_editor.open = true

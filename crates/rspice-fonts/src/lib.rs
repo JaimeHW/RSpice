@@ -1,8 +1,7 @@
 //! The faces RSpice embeds and the one table of fallback chains.
 //!
 //! Every crate that letters text takes its faces from here: the egui screen,
-//! the PDF and SVG hardcopy, the shortcut reference, the published page and
-//! its viewer. Each face is therefore embedded once, and screen and print fall
+//! the PDF and SVG hardcopy, the published page and its viewer. Each face is therefore embedded once, and screen and print fall
 //! back through the same chain.
 //!
 //! A [`Role`] is what a run of text asks for: sans or mono, at a weight. Its

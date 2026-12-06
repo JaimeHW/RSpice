@@ -2,22 +2,15 @@
 
 pub mod preference_pages;
 pub mod preferences_shell;
-pub mod shortcut_portability_dialogs;
 pub mod shortcut_preferences;
 pub(crate) mod workspace_layout_manager;
 
 use egui::{Context, Id};
 
 use crate::diagnostics::{LogSeverity, LogSource};
-use crate::state::command_catalog::ShortcutContext;
-use crate::workbench::shortcuts::artifacts::{
-    ShortcutArtifactExportOutcome, ShortcutArtifactImportOutcome, ShortcutImportReceipt,
-    apply_shortcut_import, export_shortcut_artifact,
-};
 use crate::workbench::{RouteTransitionSource, SurfaceId, SurfaceRoute};
 
 use self::preferences_shell::PreferenceCategory;
-use self::shortcut_portability_dialogs::{ShortcutExportEnvironment, ShortcutPortabilityAction};
 use crate::workbench::app_state::session::preferences_file::{
     MAX_SETTINGS_FILE_BYTES, PreferencesFileParts, PreferencesFileRuntime, SETTINGS_FILE,
     stage_settings_import,
@@ -26,7 +19,6 @@ use crate::workbench::app_state::session::shortcut_library::{
     ShortcutLibraryParts, ShortcutLibraryPersistenceRuntime, ShortcutLibraryPublication,
     ShortcutLibraryPublicationContinuation,
 };
-use crate::workbench::app_state::session::shortcuts::ShortcutContextMatch;
 use crate::workbench::app_state::{Model, PlatformState};
 use crate::workbench::framework::command_registry::Registry;
 use crate::workbench::framework::feature::CloudPort;
@@ -58,8 +50,6 @@ pub fn set_pending_restore(ctx: &Context, category: Option<PreferenceCategory>) 
 #[derive(Debug, Default)]
 pub struct PreferencePageActions {
     pub open_shortcut_editor: bool,
-    pub open_shortcut_import: bool,
-    pub open_shortcut_export: bool,
     pub import_settings_file: bool,
     pub export_settings_file: bool,
     pub show_settings_file: bool,
@@ -76,7 +66,6 @@ pub struct PreferencePageActions {
 pub struct PreferencesDialogs<'a> {
     pub preferences_open: &'a mut bool,
     pub workspace_layout_manager: &'a mut workspace_layout_manager::WorkspaceLayoutManagerState,
-    pub shortcut_portability: &'a mut shortcut_portability_dialogs::ShortcutPortabilityDialogsState,
     pub shortcut_editor: &'a mut shortcut_preferences::ShortcutEditorState,
     pub shortcut_policy_candidate: &'a mut Option<crate::state::shortcuts::ShortcutPreferences>,
     pub browser_spoken_feedback: &'a mut bool,
@@ -136,7 +125,6 @@ impl PreferencesDialogs<'_> {
 impl PreferencesDialogs<'_> {
     /// Draw Preferences and the windows it opens for this frame.
     pub fn render(&mut self, ctx: &Context) {
-        self.poll_shortcut_portability_source();
         self.poll_settings_file_transfer(ctx);
         self.finish_shortcut_library_publication();
         let category_id = Id::new(CATEGORY_STATE_ID);
@@ -149,8 +137,6 @@ impl PreferencesDialogs<'_> {
             return;
         }
         if !route_owned {
-            let portability_action = self.shortcut_portability.request_route_close();
-            self.execute_shortcut_portability_action(ctx, portability_action);
             *self.preferences_open = false;
             #[cfg(target_arch = "wasm32")]
             let editor_publication_pending = self.shortcut_editor.persistence_pending;
@@ -191,7 +177,6 @@ impl PreferencesDialogs<'_> {
         // executors is open above it.
         let nested_modal_open = self.cloud.license_dialog_open()
             || self.shortcut_editor.open
-            || self.shortcut_portability.application_modal_open()
             || self.workspace_layout_manager.open
             || pending_restore(ctx).is_some();
         let shell_response = {
@@ -220,7 +205,6 @@ impl PreferencesDialogs<'_> {
         self.execute_preference_page_actions(ctx, actions);
         shortcut_preferences::render_editor(ctx, self);
         workspace_layout_manager::render(ctx, self);
-        self.render_shortcut_portability_dialogs(ctx);
     }
 
     pub fn execute_preference_page_actions(
@@ -231,12 +215,6 @@ impl PreferencesDialogs<'_> {
         if actions.open_shortcut_editor {
             let profile = self.model.preferences.shortcuts().clone();
             self.shortcut_editor.open(&profile);
-        }
-        if actions.open_shortcut_import {
-            self.shortcut_portability.open_import();
-        }
-        if actions.open_shortcut_export {
-            self.shortcut_portability.open_export();
         }
         if actions.import_settings_file {
             self.begin_settings_import(ctx);
@@ -323,125 +301,6 @@ impl PreferencesDialogs<'_> {
         );
     }
 
-    pub fn render_shortcut_portability_dialogs(&mut self, ctx: &Context) {
-        let library = self.model.preferences.shortcut_profiles().clone();
-        let current_contexts = ShortcutContext::ALL
-            .into_iter()
-            .filter(|context| context.matches(self.workbench, self.model))
-            .collect::<Vec<_>>();
-        let environment = ShortcutExportEnvironment {
-            runtime_platform: crate::workbench::app_state::runtime_command_platform(ctx),
-            operating_system: ctx.os(),
-            current_contexts: &current_contexts,
-        };
-        let action = self
-            .shortcut_portability
-            .render(ctx, &library, environment, self.commands);
-        self.execute_shortcut_portability_action(ctx, action);
-    }
-
-    fn execute_shortcut_portability_action(
-        &mut self,
-        ctx: &Context,
-        action: ShortcutPortabilityAction,
-    ) {
-        match action {
-            ShortcutPortabilityAction::None => {}
-            ShortcutPortabilityAction::SelectImportSource => {
-                #[cfg(not(target_arch = "wasm32"))]
-                match crate::workbench::shortcuts::artifacts::import_shortcut_artifact_source(
-                    self.commands,
-                ) {
-                    Ok(ShortcutArtifactImportOutcome::Ready(source)) => {
-                        let library = self.model.preferences.shortcut_profiles().clone();
-                        self.shortcut_portability.accept_import_source(
-                            &library,
-                            *source,
-                            self.commands,
-                        );
-                    }
-                    Ok(ShortcutArtifactImportOutcome::Cancelled) => {
-                        self.shortcut_portability.import_source_cancelled()
-                    }
-                    Err(error) => self
-                        .shortcut_portability
-                        .import_source_failed(error.to_string()),
-                }
-                #[cfg(target_arch = "wasm32")]
-                if let Err(error) =
-                    crate::workbench::shortcuts::artifacts::start_browser_shortcut_artifact_import(
-                        self.commands,
-                    )
-                {
-                    self.shortcut_portability
-                        .import_source_failed(error.to_string());
-                }
-            }
-            ShortcutPortabilityAction::CancelImportSource => {
-                #[cfg(not(target_arch = "wasm32"))]
-                self.shortcut_portability.import_source_cancelled();
-                #[cfg(target_arch = "wasm32")]
-                {
-                    let outcome =
-                        crate::workbench::shortcuts::artifacts::cancel_browser_shortcut_artifact_import(
-                        );
-                    match outcome {
-                        crate::workbench::shortcuts::artifacts::BrowserShortcutArtifactImportCancelOutcome::Cancelled
-                        | crate::workbench::shortcuts::artifacts::BrowserShortcutArtifactImportCancelOutcome::AlreadyReleased => {
-                            self
-                                .shortcut_portability
-                                .import_source_cancelled();
-                        }
-                        crate::workbench::shortcuts::artifacts::BrowserShortcutArtifactImportCancelOutcome::StillOwned => {}
-                    }
-                }
-            }
-            ShortcutPortabilityAction::CommitImport(plan) => {
-                match stage_shortcut_import(self.model.preferences.shortcut_profiles(), &plan) {
-                    Ok((candidate, receipt)) => self.publish_shortcut_candidate(
-                        ctx,
-                        &candidate,
-                        ShortcutLibraryPublicationContinuation::Import(Box::new(receipt)),
-                    ),
-                    Err(error) => self.shortcut_portability.complete_import(Err(error)),
-                }
-            }
-            ShortcutPortabilityAction::CancelImportCommit => {
-                #[cfg(target_arch = "wasm32")]
-                {
-                    let cancelled = self
-                        .shortcut_library_parts()
-                        .cancel_pending_shortcut_library_publication();
-                    if cancelled {
-                        *self.shortcut_library_publication_continuation = None;
-                        self.shortcut_portability.import_commit_cancelled(Ok(()));
-                    } else {
-                        self.shortcut_portability.import_commit_cancelled(Err(
-                            "The import had already been saved and is in effect.".to_owned(),
-                        ));
-                    }
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                self.shortcut_portability.import_commit_cancelled(Err(
-                    "The import was already saved and can no longer be cancelled.".to_owned(),
-                ));
-            }
-            ShortcutPortabilityAction::PublishExport(artifact) => {
-                let result = export_shortcut_artifact(&artifact).map_err(|error| error.to_string());
-                if result.as_ref().is_ok_and(|outcome| {
-                    !matches!(outcome, ShortcutArtifactExportOutcome::Cancelled)
-                }) {
-                    self.record(
-                        LogSeverity::Info,
-                        LogSource::Studio,
-                        "Exported the keyboard shortcut profile.",
-                    );
-                }
-                self.shortcut_portability.complete_export(result);
-            }
-        }
-    }
-
     fn publish_shortcut_candidate(
         &mut self,
         ctx: &Context,
@@ -468,37 +327,6 @@ impl PreferencesDialogs<'_> {
                 *self.shortcut_library_publication_continuation = Some(continuation);
             }
             Err(error) => self.complete_shortcut_library_publication(continuation, Err(error)),
-        }
-    }
-
-    fn poll_shortcut_portability_source(&mut self) {
-        #[cfg(target_arch = "wasm32")]
-        if let Some(result) =
-            crate::workbench::shortcuts::artifacts::poll_browser_shortcut_artifact_import()
-        {
-            match result {
-                Ok(ShortcutArtifactImportOutcome::Ready(source)) => {
-                    let library = self.model.preferences.shortcut_profiles().clone();
-                    self.shortcut_portability.accept_import_source(
-                        &library,
-                        *source,
-                        self.commands,
-                    );
-                }
-                Ok(ShortcutArtifactImportOutcome::Cancelled) => {
-                    self.shortcut_portability.import_source_cancelled()
-                }
-                Err(error) => {
-                    let message = error.to_string();
-                    self.shortcut_portability
-                        .import_source_failed(message.clone());
-                    self.record(
-                        LogSeverity::Error,
-                        LogSource::Studio,
-                        format!("Shortcut profile could not be opened for import: {message}"),
-                    );
-                }
-            }
         }
     }
 
@@ -578,8 +406,6 @@ impl PreferencesDialogs<'_> {
                 self.shortcut_editor.persistence_pending = false;
                 self.shortcut_editor.error_summary = Some(message.to_owned());
                 *self.shortcut_policy_candidate = None;
-                self.shortcut_portability
-                    .complete_import(Err(message.to_owned()));
                 self.record(LogSeverity::Error, LogSource::Studio, message);
             }
             return;
@@ -630,45 +456,12 @@ impl PreferencesDialogs<'_> {
                     }
                 }
             }
-            ShortcutLibraryPublicationContinuation::Import(receipt) => {
-                if result.is_ok() {
-                    self.record(
-                        LogSeverity::Info,
-                        LogSource::Studio,
-                        format!("Imported shortcut profile '{}'.", receipt.source_name()),
-                    );
-                } else if let Err(error) = &result {
-                    self.record(
-                        LogSeverity::Error,
-                        LogSource::Studio,
-                        format!("Shortcut profile import was not saved: {error}"),
-                    );
-                }
-                self.shortcut_portability
-                    .complete_import(result.map(|()| *receipt));
-            }
             ShortcutLibraryPublicationContinuation::SettingsImport(staged) => {
                 self.preferences_file_parts()
                     .finish_settings_import(*staged, result);
             }
         }
     }
-}
-
-fn stage_shortcut_import(
-    base: &crate::state::shortcuts::ShortcutProfileLibrary,
-    plan: &crate::workbench::shortcuts::artifacts::ShortcutImportPlan,
-) -> Result<
-    (
-        crate::state::shortcuts::ShortcutProfileLibrary,
-        ShortcutImportReceipt,
-    ),
-    String,
-> {
-    let mut staged = base.clone();
-    let receipt =
-        apply_shortcut_import(&mut staged, plan, |_| Ok(())).map_err(|error| error.to_string())?;
-    Ok((staged, receipt))
 }
 
 pub fn close_preferences(state: &mut PreferencesDialogs<'_>) {

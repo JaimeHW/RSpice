@@ -98,7 +98,6 @@ pub enum ShortcutLibraryPublication {
 pub enum ShortcutLibraryPublicationContinuation {
     Editor,
     Policy,
-    Import(Box<crate::workbench::shortcuts::artifacts::ShortcutImportReceipt>),
     /// A settings file whose preferences go live once its shortcuts are saved.
     SettingsImport(Box<super::preferences_file::StagedSettingsImport>),
 }
