@@ -48,7 +48,7 @@ jobs:
             "$BUILDER_IMAGE" \
             bash -euo pipefail -c '
               cargo test --locked --release -p rspice-core -p rspice-core-base -p rspice-core-netlist -p rspice-core-devices --lib --tests
-              cargo test --locked --release -p rspice-engine-adapter
+              cargo test --locked --release -p rspice-engine-adapter --features generated-veriloga-catalog
               cargo test --locked --release -p rspice-conformance --lib \
                 --test ngspice_oracle_audit --test y_device_policy
               cargo test --locked --release -p rspice-conformance \
