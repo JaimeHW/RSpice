@@ -742,11 +742,13 @@ fn generated_ekv_ring_starts_from_an_initial_condition() {
         .unwrap_or_else(|error| panic!("the ring starts: {error}"));
     let n0 = result.try_voltage_waveform_named("n0").expect("V(n0)");
     assert!(n0[0].abs() < 1e-6, "V(n0) starts at {}, not 0", n0[0]);
-    // The native EKV 2.6 produced these values. While the model integrated
-    // the charges of its effective drain and source, which trade terminals
-    // whenever VD - VS changes sign, the generated ring sat up to 0.6 mV off
-    // them at these points; integrating each terminal's own charge, it sits
-    // within 0.08 mV.
+    // The native EKV 2.6 port produced these values on this deck before it
+    // was removed. LEVEL=260 now runs only on the generated model, and
+    // LTspice's EKV 2.6 is another implementation that cannot stand in for
+    // them. While the generated model integrated the charges of its
+    // effective drain and source, which trade terminals whenever VD - VS
+    // changes sign, the ring sat up to 0.6 mV off them at these points;
+    // integrating each terminal's own charge, it sits within 0.08 mV.
     for (time, name, native) in [
         (2.6e-9, "n1", 1.634_691_263),
         (3.0e-9, "n2", 1.386_041_578),
