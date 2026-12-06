@@ -2355,6 +2355,30 @@ fn kept_run(
     })
 }
 
+/// The pins left on the parent: the parts' as the source resolved them, and
+/// any ground kept beside them.
+fn kept_terminals(parent: &HierarchyDocument, plan: &HierarchyExtractionPlan) -> HashSet<Point> {
+    let sourced = plan
+        .source_terminals
+        .iter()
+        .map(|terminal| terminal.component_id)
+        .collect::<HashSet<_>>();
+    plan.source_terminals
+        .iter()
+        .filter(|terminal| !plan.source_component_ids.contains(&terminal.component_id))
+        .map(|terminal| terminal.point)
+        .chain(
+            parent
+                .document
+                .components
+                .iter()
+                .filter(|component| !sourced.contains(&component.id))
+                .flat_map(Component::terminal_positions)
+                .map(|(_, point)| point),
+        )
+        .collect()
+}
+
 /// Where the block stands in line with the wires the sheet keeps: each pin
 /// on the run its net's wire makes out of the cut, that wire cut back or
 /// carried on to the pin, so the block takes the parts' place on the same
@@ -2364,31 +2388,11 @@ fn in_line_position(
     parent: &HierarchyDocument,
     plan: &HierarchyExtractionPlan,
     binding: &LibraryCellInstance,
+    terminals: &HashSet<Point>,
     obstacles: &[(i32, i32, i32, i32)],
 ) -> Option<(Point, Vec<(Point, Point)>)> {
     let document = &parent.document;
     let grid = document.grid_size.max(1);
-    // The pins left on the sheet: the parts' as the source resolved them,
-    // and any ground kept beside them.
-    let sourced = plan
-        .source_terminals
-        .iter()
-        .map(|terminal| terminal.component_id)
-        .collect::<HashSet<_>>();
-    let terminals = plan
-        .source_terminals
-        .iter()
-        .filter(|terminal| !plan.source_component_ids.contains(&terminal.component_id))
-        .map(|terminal| terminal.point)
-        .chain(
-            document
-                .components
-                .iter()
-                .filter(|component| !sourced.contains(&component.id))
-                .flat_map(Component::terminal_positions)
-                .map(|(_, point)| point),
-        )
-        .collect::<HashSet<_>>();
     let probe = Component::new(u64::MAX, ComponentType::CellInstance, Point::origin())
         .with_library_cell(binding.clone());
     let body = probe.bounding_box();
@@ -2406,7 +2410,7 @@ fn in_line_position(
         .iter()
         .zip(&offsets)
         .map(|(port, offset)| {
-            let run = kept_run(document, &terminals, port.parent_anchor)?;
+            let run = kept_run(document, terminals, port.parent_anchor)?;
             (outward_step(*offset, body, 1)? == run.along).then_some(run)
         })
         .collect::<Option<Vec<_>>>()?;
@@ -2588,9 +2592,21 @@ fn hierarchy_instance_position(
         .collect::<Vec<_>>();
     // Best of all, the block takes the parts' place on the wires they hung
     // on, which then run straight onto its pins.
-    if let Some((position, moves)) = in_line_position(parent, plan, binding, &obstacles) {
+    let terminals = kept_terminals(parent, plan);
+    if let Some((position, moves)) = in_line_position(parent, plan, binding, &terminals, &obstacles)
+    {
         return Ok((position, Vec::new(), moves));
     }
+    // Across the run each net's kept wire makes out of its cut: the way a
+    // wire comes into the cut without running back along that wire.
+    let across = plan
+        .ports
+        .iter()
+        .map(|port| {
+            kept_run(&parent.document, &terminals, port.parent_anchor)
+                .map(|run| Point::new(run.along.y, run.along.x))
+        })
+        .collect::<Vec<_>>();
     let routed = |position: Point| {
         let candidate = Component::new(u64::MAX, ComponentType::CellInstance, position)
             .with_library_cell(binding.clone());
@@ -2640,6 +2656,17 @@ fn hierarchy_instance_position(
             // leaves: where the net lies behind the pin, it steps out one
             // grid first and goes round.
             let outward = outward_step(terminal, bounds, grid);
+            let fits = |route: &Vec<Point>| {
+                route_clears_own_body(route, terminal, bounds)
+                    && route_is_safe(
+                        route,
+                        port.parent_anchor,
+                        &port.source_net,
+                        plan,
+                        &obstacles,
+                        &routes,
+                    )
+            };
             let route = (0..16).find_map(|attempt| {
                 let lane = index.saturating_add(attempt * plan.ports.len().max(1));
                 let direct = orthogonal_path(terminal, port.parent_anchor, lane, grid);
@@ -2656,16 +2683,28 @@ fn hierarchy_instance_position(
                     ));
                     simplify_path(route)
                 });
-                std::iter::once(direct).chain(around).find(|route| {
-                    route_clears_own_body(route, terminal, bounds)
-                        && route_is_safe(
-                            route,
-                            port.parent_anchor,
-                            &port.source_net,
-                            plan,
-                            &obstacles,
-                            &routes,
-                        )
+                std::iter::once(direct)
+                    .chain(around)
+                    .find(|route| fits(route))
+            });
+            // Where every such wire would come back along the wire its net
+            // keeps, it comes into the cut from the side instead.
+            let route = route.or_else(|| {
+                let across = across[index]?;
+                let start = outward.map_or(Some(terminal), |step| checked_add(terminal, step))?;
+                (1i32..=8).flat_map(|k| [k, -k]).find_map(|k| {
+                    let reach = k.checked_mul(grid)?;
+                    let side = checked_add(
+                        port.parent_anchor,
+                        Point::new(across.x.checked_mul(reach)?, across.y.checked_mul(reach)?),
+                    )?;
+                    (0..4).find_map(|lane| {
+                        let mut route = vec![terminal];
+                        route.extend(orthogonal_path(start, side, lane, grid));
+                        route.push(port.parent_anchor);
+                        let route = simplify_path(route);
+                        fits(&route).then_some(route)
+                    })
                 })
             })?;
             routes.push(route);

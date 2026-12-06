@@ -1862,16 +1862,30 @@ mod tests {
     /// R1 stood on, the wires it hung on cut back to the block's pins.
     /// Before, the block stood above with its wires climbing to it, and the
     /// wire from its output ran back along the kept wire to where R1 was cut,
-    /// leaving a stub that ended on nothing. No wire on the sheet runs back
-    /// along another, no wire end touches nothing, and the netlist is
-    /// unchanged.
+    /// leaving a stub that ended on nothing. Where a part just below R1
+    /// leaves the block no room on that line, it stands elsewhere and its
+    /// wires still never run back along the kept ones. Either way no wire on
+    /// the sheet runs back along another, no wire end touches nothing, and
+    /// the netlist is unchanged.
     #[test]
     fn r1_alone_in_the_rc_lowpass_becomes_a_block_on_its_wire_line() {
+        for blocked in [false, true] {
+            r1_alone_in_the_rc_lowpass(blocked);
+        }
+    }
+
+    fn r1_alone_in_the_rc_lowpass(blocked: bool) {
         let mut state = DesignTestHost::default();
         rspice_app_state::workbench::examples::load_example(
             "RC Lowpass Filter",
             &mut state.model.schematic,
         );
+        if blocked {
+            state
+                .model
+                .schematic
+                .add_component(ComponentType::Resistor, Point::new(200, 120));
+        }
         let deck = |model: &Model| {
             Model::hierarchy_netlist(
                 &model.schematic,
@@ -1909,21 +1923,21 @@ mod tests {
             &mut state.model,
             &state.workbench,
         )
-        .unwrap_or_else(|refusal| panic!("refused: {refusal}"));
+        .unwrap_or_else(|refusal| panic!("refused (blocked {blocked}): {refusal}"));
         assert_eq!(connections(&deck(&state.model)), before);
 
         let (_, pins) = placed_block(&state.model);
         let sides = pins
             .iter()
-            .map(|(name, side, pin)| (name.as_str(), *side, pin.y))
+            .map(|(name, side, pin)| (name.as_str(), *side, pin.y == 100))
             .collect::<Vec<_>>();
         assert_eq!(
             sides,
             [
-                ("R1_p", SymbolPinSide::Left, 100),
-                ("out", SymbolPinSide::Right, 100)
+                ("R1_p", SymbolPinSide::Left, !blocked),
+                ("out", SymbolPinSide::Right, !blocked)
             ],
-            "the block's pins stand on the wire line R1 stood on"
+            "the block's pins stand on the wire line R1 stood on where it has room"
         );
         let sheet = state.model.schematic.document();
         let segments = sheet
@@ -1944,13 +1958,16 @@ mod tests {
                         && b.0.x == b.1.x
                         && a.0.x == b.0.x
                         && shared(a.0.y, a.1.y, b.0.y, b.1.y));
-                assert!(!along, "a wire runs back along another: {a:?} and {b:?}");
+                assert!(
+                    !along,
+                    "a wire runs back along another: {a:?} and {b:?} (blocked {blocked})"
+                );
             }
         }
         assert_eq!(
             open_wire_ends(&state.model, sheet),
             Vec::<Point>::new(),
-            "wire ends on the sheet touching nothing"
+            "wire ends on the sheet touching nothing (blocked {blocked})"
         );
     }
 
