@@ -771,7 +771,7 @@ fn reject_child_netlist_errors(errors: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{ComponentType, Point, SavedOutput, SavedOutputCompatibility};
+    use crate::state::{ComponentType, Point, Rotation, SavedOutput, SavedOutputCompatibility};
     use crate::workbench::design::test_host::DesignTestHost;
 
     fn two_selected_resistors() -> DesignTestHost {
@@ -1222,5 +1222,180 @@ mod tests {
                 .and_then(|library| library.get_cell(&child))
                 .is_none()
         );
+    }
+
+    /// V1 wired up and across to R1, R1 across and down to an upright C1,
+    /// and the grounds under them, each wire one segment as the wire tool
+    /// draws it. With `shared`, one ground on a rail serves V1 and C1.
+    fn source_resistor_capacitor(shared: bool) -> (DesignTestHost, [u64; 3], Vec<u64>) {
+        let mut state = DesignTestHost::default();
+        let schematic = &mut state.model.schematic;
+        let mut part = |kind, x, y, rotation| {
+            schematic.session.editor.preview_rotation = rotation;
+            schematic.add_component(kind, Point::new(x, y))
+        };
+        part(ComponentType::VoltageSource, 100, 200, Rotation::R0);
+        let resistor = part(ComponentType::Resistor, 200, 100, Rotation::R0);
+        let capacitor = part(ComponentType::Capacitor, 280, 200, Rotation::R90);
+        let capacitor_ground = if shared {
+            part(ComponentType::Ground, 190, 250, Rotation::R0)
+        } else {
+            part(ComponentType::Ground, 100, 250, Rotation::R0);
+            part(ComponentType::Ground, 280, 250, Rotation::R0)
+        };
+        schematic.session.editor.preview_rotation = Rotation::R0;
+        let mut wires = vec![
+            [(100, 180), (100, 100)],
+            [(100, 100), (180, 100)],
+            [(220, 100), (280, 100)],
+            [(280, 100), (280, 180)],
+            [(100, 220), (100, 240)],
+            [(280, 220), (280, 240)],
+        ];
+        if shared {
+            wires.push([(100, 240), (280, 240)]);
+        }
+        let wires = wires
+            .into_iter()
+            .map(|ends| {
+                let points = ends.map(|(x, y)| Point::new(x, y)).to_vec();
+                schematic.add_wire(points).expect("wire")
+            })
+            .collect();
+        (state, [resistor, capacitor, capacitor_ground], wires)
+    }
+
+    /// Each two-terminal card of `deck` with its subcircuits written out,
+    /// by its own name, with its nodes numbered in the order they are first
+    /// met and ground kept as ground: two decks that connect the same parts
+    /// the same way read the same.
+    fn connections(deck: &str) -> Vec<(String, [String; 2])> {
+        let mut subcircuits = std::collections::HashMap::<&str, (Vec<&str>, Vec<&str>)>::new();
+        let mut top = Vec::new();
+        let mut open = None;
+        for line in deck.lines().map(str::trim) {
+            let words = line.split_whitespace().collect::<Vec<_>>();
+            match words.first().copied() {
+                Some(".subckt") => {
+                    open = Some(words[1]);
+                    subcircuits.insert(words[1], (words[2..].to_vec(), Vec::new()));
+                }
+                Some(".ends") => open = None,
+                Some(word) if !word.starts_with(['*', '.']) => match open {
+                    Some(name) => subcircuits.get_mut(name).expect("open").1.push(line),
+                    None => top.push(line),
+                },
+                _ => {}
+            }
+        }
+        let mut cards = Vec::new();
+        let mut pending = top
+            .into_iter()
+            .map(|line| (line, String::new(), std::collections::HashMap::new()))
+            .collect::<Vec<_>>();
+        while let Some((line, scope, ports)) = pending.pop() {
+            let words = line.split_whitespace().collect::<Vec<_>>();
+            let node = |name: &str| match ports.get(name) {
+                Some(outer) => String::clone(outer),
+                None if name == "0" => name.to_owned(),
+                None => format!("{scope}{name}"),
+            };
+            if words[0].starts_with('X') {
+                let (formals, body) = &subcircuits[words[words.len() - 1]];
+                let actuals = &words[1..words.len() - 1];
+                let ports = formals
+                    .iter()
+                    .zip(actuals)
+                    .map(|(formal, actual)| ((*formal).to_owned(), node(actual)))
+                    .collect::<std::collections::HashMap<_, _>>();
+                let inner = format!("{scope}{}/", words[0]);
+                pending.extend(
+                    body.iter()
+                        .map(|line| (*line, inner.clone(), ports.clone())),
+                );
+            } else {
+                cards.push((words[0].to_owned(), [node(words[1]), node(words[2])]));
+            }
+        }
+        cards.sort();
+        let mut numbered = std::collections::HashMap::new();
+        for (_, nodes) in &mut cards {
+            for node in nodes {
+                if node != "0" {
+                    let next = numbered.len();
+                    *node = format!("n{}", numbered.entry(node.clone()).or_insert(next));
+                }
+            }
+        }
+        cards
+    }
+
+    /// Parts wired as any ordinary circuit is were refused as a cell: the
+    /// ground wires the cell took stayed on the sheet touching nothing, and
+    /// the check counted each as a new dangling wire. The whole circuit, the
+    /// part of it behind V1, and that part where it shares V1's ground on a
+    /// rail each become the cell, the sheet keeps no wire only the cell
+    /// needs, and the circuit netlists as it did.
+    #[test]
+    fn a_wired_circuit_with_its_grounds_becomes_a_cell() {
+        for (shared, whole) in [(false, true), (false, false), (true, false)] {
+            let (mut state, behind_source, wires) = source_resistor_capacitor(shared);
+            let netlist = |model: &Model| {
+                Model::hierarchy_netlist(
+                    &model.schematic,
+                    &model.workspace.content.schematic_buffers,
+                    &model.library_manager,
+                )
+                .netlist
+            };
+            let before = connections(&netlist(&state.model));
+            let (parts, boxed_wires) = if whole {
+                let every = state.model.schematic.document().components.iter();
+                (every.map(|component| component.id).collect(), wires)
+            } else {
+                (behind_source.to_vec(), vec![wires[2], wires[3], wires[5]])
+            };
+            let selection = &mut state.model.schematic.session.editor.selection;
+            for id in parts {
+                selection.select_component(id);
+            }
+            for wire in boxed_wires {
+                selection.select_wire(wire);
+            }
+            open_create_hierarchy_dialog(
+                &mut state.design.create_hierarchy,
+                &state.model,
+                &mut state.workbench,
+            );
+            assert!(state.design.create_hierarchy.open);
+            state.design.create_hierarchy.cell_name = "rc_filter".to_owned();
+            let library = state.design.create_hierarchy.library.clone();
+            commit_create_hierarchy(
+                &mut state.design.create_hierarchy,
+                &mut state.design.symbol,
+                &mut state.model,
+                &state.workbench,
+            )
+            .unwrap_or_else(|refusal| {
+                panic!("refused (shared {shared}, whole {whole}): {refusal}")
+            });
+            assert!(
+                state
+                    .model
+                    .library_manager
+                    .get_library(&library)
+                    .and_then(|library| library.get_cell("rc_filter"))
+                    .is_some()
+            );
+            assert_eq!(connections(&netlist(&state.model)), before);
+            let sheet = state.model.schematic.document();
+            let left = |point| sheet.wires.iter().any(|wire| wire.points.contains(&point));
+            // A ground wire the sheet still needs for V1 stays whole.
+            assert!(
+                !left(Point::new(280, 100)) && (shared || !left(Point::new(280, 220))),
+                "the sheet keeps no wire the cell took (shared {shared}, whole {whole})"
+            );
+            assert_eq!(whole, sheet.wires.is_empty());
+        }
     }
 }

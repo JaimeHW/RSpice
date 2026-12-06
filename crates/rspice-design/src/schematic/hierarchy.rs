@@ -745,12 +745,34 @@ impl HierarchySource<'_> {
                 !boundary && !global_ground,
                 &external_terminal_points,
             );
-            let parent_segments = if boundary || global_ground {
-                connectivity
-                    .net_segments
-                    .get(&source_name)
-                    .cloned()
-                    .unwrap_or_default()
+            let source_segments = connectivity
+                .net_segments
+                .get(&source_name)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let parent_segments = if boundary {
+                source_segments.to_vec()
+            } else if global_ground {
+                // Ground is global, so its wires are islands the net shares
+                // only by name. An island no terminal left on the sheet
+                // reaches goes into the cell with the parts it served; left
+                // behind, it would be a wire that touches nothing.
+                let mut kept_terminals = terminals
+                    .iter()
+                    .filter(|terminal| {
+                        !selected.contains(&terminal.component_id)
+                            && connectivity.point_to_net.get(&terminal.point) == Some(&source_name)
+                    })
+                    .map(|terminal| terminal.point)
+                    .collect::<Vec<_>>();
+                kept_terminals.extend(
+                    self.document
+                        .bus_taps
+                        .iter()
+                        .map(|tap| tap.connection_point)
+                        .filter(|point| connectivity.point_to_net.get(point) == Some(&source_name)),
+                );
+                segments_reached_from(source_segments, &kept_terminals)
             } else {
                 Vec::new()
             };
@@ -979,20 +1001,84 @@ impl HierarchySource<'_> {
             .document
             .connections
             .retain(|connection| !selected.contains(&connection.component_id));
+        // A ground wire no part left on the sheet reaches went into the cell,
+        // with what stands on it.
+        let ground_wires = plan
+            .nets
+            .iter()
+            .filter(|net| net.global_ground)
+            .filter_map(|net| {
+                let source = plan.source_segments_by_net.get(&net.source_name)?;
+                Some((net.source_name.as_str(), (source, &net.parent_segments)))
+            })
+            .collect::<HashMap<_, _>>();
+        let on_any = |point: Point, segments: &[(Point, Point)]| {
+            segments
+                .iter()
+                .any(|(start, end)| point_on_segment(point, *start, *end))
+        };
+        let moved_ground = |point: Point| {
+            self.net_name_at_point(point, plan)
+                .and_then(|net| ground_wires.get(net))
+                .is_some_and(|(source, kept)| on_any(point, source) && !on_any(point, kept))
+        };
         parent.document.wires.retain(|wire| {
             !wire.points.iter().any(|point| {
                 self.net_name_at_point(*point, plan)
                     .is_some_and(|net| child_only_nets.contains(net))
-            })
+            }) && !wire.points.iter().all(|point| moved_ground(*point))
         });
         parent.document.junctions.retain(|junction| {
             self.net_name_at_point(junction.pos, plan)
                 .is_none_or(|net| !child_only_nets.contains(net))
+                && !moved_ground(junction.pos)
         });
         parent.document.net_labels.retain(|label| {
             self.net_name_at_point(label.pos, plan)
                 .is_none_or(|net| !child_only_nets.contains(net))
+                && !moved_ground(label.pos)
         });
+        // A ground the cell takes stays on the sheet as well where parts left
+        // there reach it and no other ground serves them, or they would float.
+        let kept_terminals = plan
+            .source_terminals
+            .iter()
+            .filter(|terminal| !selected.contains(&terminal.component_id))
+            .map(|terminal| terminal.point)
+            .collect::<HashSet<_>>();
+        let grounds_left = |island: &[(Point, Point)], point: Point| {
+            parent
+                .document
+                .components
+                .iter()
+                .filter(|component| component.kind == ComponentType::Ground)
+                .flat_map(Component::terminal_positions)
+                .any(|(_, ground)| ground == point || on_any(ground, island))
+        };
+        let mut grounds_kept = Vec::new();
+        for ground in self.document.components.iter().filter(|component| {
+            selected.contains(&component.id) && component.kind == ComponentType::Ground
+        }) {
+            let still_needed = ground.terminal_positions().into_iter().any(|(_, point)| {
+                let Some((_, kept)) = self
+                    .net_name_at_point(point, plan)
+                    .and_then(|net| ground_wires.get(net))
+                else {
+                    return kept_terminals.contains(&point) && !grounds_left(&[], point);
+                };
+                let island = segments_reached_from(kept, &[point]);
+                (kept_terminals.contains(&point) || !island.is_empty())
+                    && !grounds_left(&island, point)
+            });
+            if still_needed {
+                grounds_kept.push(ground.clone());
+            }
+        }
+        for mut ground in grounds_kept {
+            ground.id = parent.identity.allocate(&parent.document);
+            parent.document.components.push(ground);
+            parent.topology_changes = parent.topology_changes.wrapping_add(1);
+        }
 
         let ports = plan
             .ports
@@ -1424,6 +1510,30 @@ fn retained_net_geometry(
         }
     }
     retained
+}
+
+/// The segments of every island of `segments` that one of `seeds` lies on.
+fn segments_reached_from(segments: &[(Point, Point)], seeds: &[Point]) -> Vec<(Point, Point)> {
+    let graph = split_segment_graph(segments, seeds);
+    let mut reached = HashSet::new();
+    let mut queue = seeds
+        .iter()
+        .copied()
+        .filter(|seed| graph.contains_key(seed))
+        .collect::<VecDeque<_>>();
+    reached.extend(queue.iter().copied());
+    while let Some(point) = queue.pop_front() {
+        for neighbor in graph.get(&point).into_iter().flatten() {
+            if reached.insert(*neighbor) {
+                queue.push_back(*neighbor);
+            }
+        }
+    }
+    segments
+        .iter()
+        .copied()
+        .filter(|(start, _)| reached.contains(start))
+        .collect()
 }
 
 fn split_segment_graph(
