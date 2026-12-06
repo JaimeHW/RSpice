@@ -57,8 +57,8 @@ const CONTINUATION_ALLOWANCE: f64 = 1e-4;
 ))]
 const SAMPLES_PER_PERIOD: usize = 200;
 
-/// An engine in the Xyce dialect, where LEVEL=11 is the generated VBIC 1.3,
-/// or in RSpice's own, where it is the native VBIC 1.3.
+/// An engine in the Xyce dialect or in RSpice's own; LEVEL=11 is the
+/// generated VBIC 1.3 in both.
 fn engine(xyce: bool) -> Engine {
     Engine::new(SimulationConfig {
         spice_dialect: if xyce {
@@ -427,47 +427,49 @@ fn am_vbic() -> Netlist {
 }
 
 /// The amplitude-modulated VBIC 1.3 amplifier through both envelope engines:
-/// the generated model's collector carrier is the native model's within 1e-4
-/// of the carrier in every 20-period window, continuation's waveform is the
-/// native one's over its first two carrier periods (where the generated
-/// charges' histories, taken from the carrier at phase zero, show), and each
-/// engine's carrier is the ordinary transient's of the same model,
-/// demodulated over the same windows.
+/// the generated model's collector carrier in the Xyce dialect is its
+/// carrier in the default dialect within 1e-4 of the carrier in every
+/// 20-period window, continuation's waveform is the default dialect's over
+/// its first two carrier periods (where the generated charges' histories,
+/// taken from the carrier at phase zero, show), and each engine's carrier is
+/// the ordinary transient's, demodulated over the same windows.
 #[cfg(feature = "veriloga-model-vbic13")]
 #[test]
-fn a_generated_vbic_follows_the_native_vbics_envelope() {
+fn a_generated_vbic_follows_the_same_envelope_in_both_dialects() {
     let netlist = am_vbic();
     let stop = 100.0e-6;
-    let generated = Carriers::new(&engine(true), &netlist, &["VB"], 0.0, stop, "c");
-    let native = Carriers::new(&engine(false), &netlist, &["VB"], 0.0, stop, "c");
-    let scale = amplitude(&native.transient);
-    for (engine, generated, native) in [
-        ("multirate", &generated.multirate, &native.multirate),
-        ("continuation", &generated.continued, &native.continued),
-        ("transient", &generated.transient, &native.transient),
+    let xyce = Carriers::new(&engine(true), &netlist, &["VB"], 0.0, stop, "c");
+    let default = Carriers::new(&engine(false), &netlist, &["VB"], 0.0, stop, "c");
+    let scale = amplitude(&default.transient);
+    for (engine, xyce, default) in [
+        ("multirate", &xyce.multirate, &default.multirate),
+        ("continuation", &xyce.continued, &default.continued),
+        ("transient", &xyce.transient, &default.transient),
     ] {
-        let gap = largest_gap(generated, native) / scale;
-        eprintln!("VBIC 1.3 {engine}: generated against native {gap:e} of the carrier");
+        let gap = largest_gap(xyce, default) / scale;
+        eprintln!("VBIC 1.3 {engine}: Xyce against default dialect {gap:e} of the carrier");
         assert!(
             gap <= 1e-4,
-            "VBIC 1.3 {engine}: the generated carrier strays {gap:e} of the carrier from \
-             the native one\ngenerated: {generated:?}\nnative: {native:?}"
+            "VBIC 1.3 {engine}: the Xyce dialect's carrier strays {gap:e} of the carrier \
+             from the default dialect's\nXyce: {xyce:?}\ndefault: {default:?}"
         );
     }
-    let (time, waveform) = &generated.opening;
+    let (time, waveform) = &xyce.opening;
     let opening = time
         .iter()
         .zip(waveform)
-        .map(|(&t, &v)| (v - interpolate(&native.opening.0, &native.opening.1, t)).abs())
+        .map(|(&t, &v)| (v - interpolate(&default.opening.0, &default.opening.1, t)).abs())
         .fold(0.0, f64::max)
         / scale;
-    eprintln!("VBIC 1.3 continuation's first two periods: generated against native {opening:e}");
+    eprintln!(
+        "VBIC 1.3 continuation's first two periods: Xyce against default dialect {opening:e}"
+    );
     assert!(
         opening <= 1e-4,
-        "VBIC 1.3 continuation opens {opening:e} of the carrier from the native model's"
+        "VBIC 1.3 continuation opens {opening:e} of the carrier from the default dialect's"
     );
-    assert_engines_follow_transient("generated VBIC 1.3", &generated);
-    assert_engines_follow_transient("native VBIC 1.3", &native);
+    assert_engines_follow_transient("VBIC 1.3, Xyce dialect", &xyce);
+    assert_engines_follow_transient("VBIC 1.3, default dialect", &default);
 }
 
 /// An EKV 2.6 common-source stage whose gate bias `VG` swings slowly at

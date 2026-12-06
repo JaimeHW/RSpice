@@ -2114,9 +2114,8 @@ fn two_tone_vbic(card: &str, analyses: &str) -> String {
 #[cfg(feature = "veriloga-model-vbic13")]
 const TWO_TONE_VBIC_CARD: &str = "rbx=10 rbi=40 re=2 rcx=10 rci=20 cje=1e-13 cjc=5e-14 tf=1e-11";
 
-/// An engine in the Xyce dialect, where LEVEL=11 is the generated VBIC 1.3
-/// and LEVEL=504 the generated Mextram 504, or in RSpice's own, where
-/// LEVEL=11 is the native VBIC.
+/// An engine in the Xyce dialect, where LEVEL=504 is the generated Mextram
+/// 504, or in RSpice's own. LEVEL=11 is the generated VBIC 1.3 in both.
 #[cfg(any(feature = "veriloga-model-vbic13", feature = "veriloga-model-bjt504va"))]
 fn dialect_engine(xyce: bool) -> Engine {
     Engine::new(SimulationConfig {
@@ -2219,39 +2218,39 @@ fn assert_oracle_lines(
     }
 }
 
-/// Every line of V(c) and V(b) of `generated` within 1e-6 of `native`'s
-/// plus 1e-9 V.
+/// Every line of V(c) and V(b) of `xyce`, the Xyce dialect's orbit, within
+/// 1e-6 of `default`'s, the default dialect's, plus 1e-9 V.
 #[cfg(feature = "veriloga-model-vbic13")]
-fn assert_native_lines(
-    generated: &rspice_core::engine::QpssOperatingPoint,
-    native: &rspice_core::engine::QpssOperatingPoint,
+fn assert_same_lines_in_both_dialects(
+    xyce: &rspice_core::engine::QpssOperatingPoint,
+    default: &rspice_core::engine::QpssOperatingPoint,
 ) {
     for node in ["c", "b"] {
-        for ((tuple, twin), (_, reference)) in qpss_lines(generated, node)
+        for ((tuple, twin), (_, reference)) in qpss_lines(xyce, node)
             .into_iter()
-            .zip(qpss_lines(native, node))
+            .zip(qpss_lines(default, node))
         {
             assert!(
                 (twin - reference).norm() <= 1e-6 * reference.norm() + 1e-9,
-                "V({node}) at {tuple:?}: generated {twin} against native {reference}"
+                "V({node}) at {tuple:?}: Xyce dialect {twin} against default dialect {reference}"
             );
         }
     }
 }
 
 /// Quasi-periodic analysis samples the generated VBIC 1.3 on its lattice of
-/// independent tone phases. On the two-tone stage's full card its orbit is
-/// the native VBIC's, every line of V(c) and V(b) within 1e-6 of the
-/// native's plus 1e-9 V, and both meet Xyce 7.10's multi-tone harmonic
-/// balance (`numfreq=9,9 intmodmax=8`): the DC term and the tones to its
-/// seven printed digits, the 0.3 MHz difference to 1e-6 and IM3 at
+/// independent tone phases. On the two-tone stage's full card its orbit in
+/// the Xyce dialect is its orbit in the default dialect, every line of V(c)
+/// and V(b) within 1e-6 plus 1e-9 V, and it meets Xyce 7.10's multi-tone
+/// harmonic balance (`numfreq=9,9 intmodmax=8`): the DC term and the tones
+/// to its seven printed digits, the 0.3 MHz difference to 1e-6 and IM3 at
 /// 0.7 MHz to 2e-5 (both are 1.8e-5 above it).
 #[cfg(feature = "veriloga-model-vbic13")]
 #[test]
-fn a_generated_vbic_gives_the_native_vbics_quasi_periodic_spectrum() {
+fn a_generated_vbic_gives_the_same_quasi_periodic_spectrum_in_both_dialects() {
     let netlist = Netlist::parse(&two_tone_vbic(TWO_TONE_VBIC_CARD, "")).expect("parse");
     let generated = run_qpss(&dialect_engine(true), &netlist);
-    assert_native_lines(&generated, &run_qpss(&dialect_engine(false), &netlist));
+    assert_same_lines_in_both_dialects(&generated, &run_qpss(&dialect_engine(false), &netlist));
     assert_oracle_lines(
         "the full card's V(c)",
         &qpss_lines(&generated, "c"),
@@ -2266,15 +2265,15 @@ fn a_generated_vbic_gives_the_native_vbics_quasi_periodic_spectrum() {
 }
 
 /// QPAC and QPXF linearize quasi-periodic analysis's own samples of the
-/// generated VBIC 1.3, so on the two-tone stage's orbit every transfer is
-/// the native VBIC's: QPAC from the 1.3 MHz source to V(c) at the 1 MHz
-/// line and QPXF from every source to V(c) at the 0.3 MHz line, at three
-/// offsets each, within 1e-6 of the largest native transfer. QPAC's
+/// generated VBIC 1.3, so on the two-tone stage's orbit every transfer in
+/// the Xyce dialect is the default dialect's: QPAC from the 1.3 MHz source
+/// to V(c) at the 1 MHz line and QPXF from every source to V(c) at the
+/// 0.3 MHz line, at three offsets each, within 1e-6 of the largest transfer. QPAC's
 /// default 1 pA KCL tolerance is below what either model's 1 V drive leaves
 /// on this orbit, so its card accepts 1 nA.
 #[cfg(feature = "veriloga-model-vbic13")]
 #[test]
-fn a_generated_vbic_gives_the_native_vbics_quasi_periodic_transfers() {
+fn a_generated_vbic_gives_the_same_quasi_periodic_transfers_in_both_dialects() {
     use rspice_core::NoAbort;
     use rspice_core::netlist::AnalysisCommand;
     let netlist = Netlist::parse(&two_tone_vbic(
@@ -2317,14 +2316,14 @@ fn a_generated_vbic_gives_the_native_vbics_quasi_periodic_transfers() {
         );
         values
     };
-    let (generated, native) = (transfers(true), transfers(false));
-    assert_eq!(generated.len(), native.len());
-    assert!(native.len() > 3, "{native:?}");
-    let scale = native.iter().map(|value| value.norm()).fold(0.0, f64::max);
-    for (index, (twin, reference)) in generated.iter().zip(&native).enumerate() {
+    let (xyce, default) = (transfers(true), transfers(false));
+    assert_eq!(xyce.len(), default.len());
+    assert!(default.len() > 3, "{default:?}");
+    let scale = default.iter().map(|value| value.norm()).fold(0.0, f64::max);
+    for (index, (twin, reference)) in xyce.iter().zip(&default).enumerate() {
         assert!(
             (twin - reference).norm() <= 1e-6 * scale,
-            "transfer {index}: generated {twin} against native {reference}"
+            "transfer {index}: Xyce dialect {twin} against default dialect {reference}"
         );
     }
 }
@@ -2442,24 +2441,26 @@ const VBIC_QPNOISE: &str =
 /// each point of its lattice of independent tone phases, as periodic noise
 /// samples them at each collocation sample. On the two-tone stage's full
 /// card, and on the card with flicker noise added, the noise of V(c) at its
-/// DC line, at the 1 MHz tone and at the 0.3 MHz difference is the native
-/// VBIC's within 1e-3 at every offset (measured 1.1e-5, and 9.8e-6 with
-/// flicker noise).
+/// DC line, at the 1 MHz tone and at the 0.3 MHz difference in the Xyce
+/// dialect is the default dialect's within 1e-3 at every offset (measured
+/// 1.1e-5, and 9.8e-6 with flicker noise).
 #[cfg(feature = "veriloga-model-vbic13")]
 #[test]
-fn a_generated_vbic_gives_the_native_vbics_quasi_periodic_noise() {
+fn a_generated_vbic_gives_the_same_quasi_periodic_noise_in_both_dialects() {
     for card in [
         TWO_TONE_VBIC_CARD.to_owned(),
         format!("{TWO_TONE_VBIC_CARD} kfn=1e-12 afn=1"),
     ] {
         let netlist = Netlist::parse(&two_tone_vbic(&card, VBIC_QPNOISE)).expect("parse");
-        let (generated, _) = qpnoise_spectra(&dialect_engine(true), &netlist);
-        let (native, _) = qpnoise_spectra(&dialect_engine(false), &netlist);
-        let gap = largest_relative_gap(&generated, &native);
-        eprintln!("QPNOISE generated against native VBIC on '{card}': gap {gap:.3e}");
+        let (xyce, _) = qpnoise_spectra(&dialect_engine(true), &netlist);
+        let (default, _) = qpnoise_spectra(&dialect_engine(false), &netlist);
+        let gap = largest_relative_gap(&xyce, &default);
+        eprintln!(
+            "QPNOISE of the VBIC in the Xyce against the default dialect on '{card}': gap {gap:.3e}"
+        );
         assert!(
             gap <= 1e-3,
-            "on '{card}': generated {generated:?} against native {native:?}"
+            "on '{card}': Xyce dialect {xyce:?} against default dialect {default:?}"
         );
     }
 }
@@ -2493,11 +2494,11 @@ fn a_generated_vbic_of_multiplicity_two_is_two_instances_in_quasi_periodic_noise
 /// QPSP's noise waves sample the generated VBIC 1.3's noise as QPNOISE
 /// does. On the two-tone stage with a 50 Ohm port at its base and one at
 /// its collector, every noise-wave correlation between the ports at the DC
-/// line and the 1 MHz tone is the native VBIC's within 1e-3 of the largest
-/// (measured 9.1e-6).
+/// line and the 1 MHz tone in the Xyce dialect is the default dialect's
+/// within 1e-3 of the largest (measured 9.1e-6).
 #[cfg(feature = "veriloga-model-vbic13")]
 #[test]
-fn a_generated_vbic_gives_the_native_vbics_quasi_periodic_port_noise() {
+fn a_generated_vbic_gives_the_same_quasi_periodic_port_noise_in_both_dialects() {
     use rspice_core::NoAbort;
     use rspice_core::netlist::AnalysisCommand;
     let netlist = Netlist::parse(&two_tone_vbic(
@@ -2524,19 +2525,21 @@ fn a_generated_vbic_gives_the_native_vbics_quasi_periodic_port_noise() {
             .expect("the noise waves")
             .concat()
     };
-    let (generated, native) = (correlations(true), correlations(false));
-    assert_eq!(generated.len(), native.len());
-    let scale = native.iter().map(|value| value.norm()).fold(0.0, f64::max);
+    let (xyce, default) = (correlations(true), correlations(false));
+    assert_eq!(xyce.len(), default.len());
+    let scale = default.iter().map(|value| value.norm()).fold(0.0, f64::max);
     assert!(scale > 0.0);
-    let gap = generated
+    let gap = xyce
         .iter()
-        .zip(&native)
+        .zip(&default)
         .map(|(twin, reference)| (twin - reference).norm() / scale)
         .fold(0.0, f64::max);
-    eprintln!("QPSP noise waves of the generated against the native VBIC: gap {gap:.3e}");
+    eprintln!(
+        "QPSP noise waves of the VBIC in the Xyce against the default dialect: gap {gap:.3e}"
+    );
     assert!(
         gap <= 1e-3,
-        "generated {generated:?} against native {native:?}"
+        "Xyce dialect {xyce:?} against default dialect {default:?}"
     );
 }
 
@@ -2823,15 +2826,15 @@ fn quasi_periodic_noise_samples_a_generated_models_noise_beside_its_carried_deri
     );
 }
 
-/// On the two-tone stage's bare card, whose zero parasitic resistances
-/// both VBIC 1.3s hold at their 1 mOhm floor, the generated model converges
-/// and its orbit is the native's: every line of V(c) and V(b) within 1e-6
-/// of the native's plus 1e-9 V.
+/// On the two-tone stage's bare card, whose zero parasitic resistances VBIC
+/// 1.3 holds at its 1 mOhm floor, the generated model converges and its
+/// orbit in the Xyce dialect is its orbit in the default dialect: every line
+/// of V(c) and V(b) within 1e-6 plus 1e-9 V.
 #[cfg(feature = "veriloga-model-vbic13")]
 #[test]
-fn a_generated_vbic_on_its_bare_card_gives_the_native_vbics_quasi_periodic_spectrum() {
+fn a_generated_vbic_on_its_bare_card_gives_the_same_quasi_periodic_spectrum_in_both_dialects() {
     let netlist = Netlist::parse(&two_tone_vbic("", "")).expect("parse");
-    assert_native_lines(
+    assert_same_lines_in_both_dialects(
         &run_qpss(&dialect_engine(true), &netlist),
         &run_qpss(&dialect_engine(false), &netlist),
     );
