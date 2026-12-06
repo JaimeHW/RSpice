@@ -2501,10 +2501,10 @@ fn two_tone_ekv(f1: f64, f2: f64, second: f64, analysis: &str) -> String {
     )
 }
 
-/// Quasi-periodic analysis carries the generated EKV 2.6's operator sites
-/// (the `ddt` of the drain and source charges its mode switch routes) as
-/// unknowns of their own, tied at every lattice frequency. With the second
-/// tone at zero amplitude the orbit is harmonic balance's at the first:
+/// Quasi-periodic analysis samples the generated EKV 2.6, which carries no
+/// operator site: each `ddt` takes one terminal's own charge, so its
+/// generated `HB_PERIODIC_SITES` is empty. With the second tone at zero
+/// amplitude the orbit is harmonic balance's at the first:
 /// each line (k, 0) of V(d) and V(g) is half harmonic k, the DC term the
 /// DC term, within 1e-6 of the fundamental, at a low tone ratio (1.3) and
 /// at a high one (1000), where the charge probe steps over 1/ω of a line
@@ -2512,7 +2512,7 @@ fn two_tone_ekv(f1: f64, f2: f64, second: f64, analysis: &str) -> String {
 /// tone driven the solve converges at both ratios.
 #[cfg(feature = "veriloga-model-ekv-va")]
 #[test]
-fn quasi_periodic_analysis_carries_a_generated_models_operators() {
+fn quasi_periodic_analysis_of_a_generated_ekv_with_one_tone_is_harmonic_balance() {
     for (f1, f2) in [(100.0e6, 130.0e6), (1.0e6, 1.0e9)] {
         let analysis = format!(".QPSS {f1} {f2} HARMS=(8,1)\n");
         let quiet = Netlist::parse(&two_tone_ekv(f1, f2, 0.0, &analysis)).expect("parse");
@@ -2555,9 +2555,10 @@ fn quasi_periodic_analysis_carries_a_generated_models_operators() {
 }
 
 /// Quasi-periodic noise samples the generated EKV 2.6's thermal and flicker
-/// noise at each point of its lattice, with the orbit's value of each
-/// operator site it carries as an unknown of its own; LEVEL=260 routes the
-/// MOSFET card to it. On the two-tone stage with noiseless resistors and the
+/// noise at each point of its lattice; LEVEL=260 routes the MOSFET card to
+/// it. The model carries no operator site (its generated
+/// `HB_PERIODIC_SITES` is empty), so no carried operator enters the sampled
+/// frames here. On the two-tone stage with noiseless resistors and the
 /// second tone silent, the noise of V(d) at the DC line is periodic noise's
 /// on harmonic balance's orbit within 1e-6 at each offset (measured
 /// 3.5e-16). With both tones driven, a card of multiplicity 2, whose M the
@@ -2565,7 +2566,7 @@ fn quasi_periodic_analysis_carries_a_generated_models_operators() {
 /// parallel within 1e-6 at every output and offset (measured 1.7e-16).
 #[cfg(feature = "veriloga-model-ekv-va")]
 #[test]
-fn quasi_periodic_noise_samples_a_generated_models_noise_with_its_carried_operators() {
+fn quasi_periodic_noise_samples_a_generated_models_noise() {
     use rspice_core::NoAbort;
     let (f1, f2) = (100.0e6, 130.0e6);
     let analyses = format!(

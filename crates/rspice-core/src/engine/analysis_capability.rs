@@ -431,12 +431,12 @@ const QPSS_GENERATED_EVIDENCE: &[&str] = &[
     "tests/generated/generated_hb.rs::a_generated_vbic_on_its_bare_card_gives_the_native_vbics_quasi_periodic_spectrum",
     "tests/generated/generated_hb.rs::a_generated_vbic_gives_the_native_vbics_quasi_periodic_transfers",
     "tests/generated/generated_hb.rs::a_generated_mextram_reaches_xyces_quasi_periodic_orbit",
-    "tests/generated/generated_hb.rs::quasi_periodic_analysis_carries_a_generated_models_operators",
+    "tests/generated/generated_hb.rs::quasi_periodic_analysis_of_a_generated_ekv_with_one_tone_is_harmonic_balance",
     "tests/generated/generated_hb.rs::quasi_periodic_analysis_carries_a_generated_models_integrals",
     "tests/generated/generated_hb.rs::a_generated_vbic_gives_the_native_vbics_quasi_periodic_noise",
     "tests/generated/generated_hb.rs::a_generated_vbic_of_multiplicity_two_is_two_instances_in_quasi_periodic_noise",
     "tests/generated/generated_hb.rs::a_generated_vbic_gives_the_native_vbics_quasi_periodic_port_noise",
-    "tests/generated/generated_hb.rs::quasi_periodic_noise_samples_a_generated_models_noise_with_its_carried_operators",
+    "tests/generated/generated_hb.rs::quasi_periodic_noise_samples_a_generated_models_noise",
 ];
 
 /// Quasi-periodic analysis samples the generated compact models harmonic
