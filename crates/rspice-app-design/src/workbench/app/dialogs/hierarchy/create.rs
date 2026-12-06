@@ -11,8 +11,8 @@ use egui::Context;
 use crate::diagnostics::{LogSeverity, LogSource};
 use crate::schematic::view::schematic_symbol_context;
 use crate::state::{
-    Cell, CellViewRef, HierarchyExtractionPlan, NetLabel, PortDirection, PortDiscipline, PortSpec,
-    View, ViewType,
+    Cell, CellViewRef, ComponentType, HierarchyExtractionPlan, NetLabel, PortDirection,
+    PortDiscipline, PortSpec, View, ViewType,
 };
 use crate::ui::widgets::{CommandForm, DialogChoice};
 use rspice_design::drc::{DrcConfig, DrcLocation, DrcViolation, run_check_with_hierarchy};
@@ -218,7 +218,7 @@ impl CreateHierarchy<'_> {
         let instances = draft
             .plan
             .as_ref()
-            .map_or_else(String::new, |plan| plan.source_instance_names.join(", "));
+            .map_or_else(String::new, |plan| instances_line(plan, self.model));
         let directions = DIRECTIONS.map(|direction| direction_label(direction).to_owned());
         let mut view = usize::from(draft.target_view == ViewType::Symbol);
         let mut edited = false;
@@ -303,6 +303,50 @@ impl CreateHierarchy<'_> {
             DialogChoice::None => {}
         }
     }
+}
+
+/// The instances the cell takes, as the Instances row states them: each by
+/// its name, then those drawn without one, as grounds are, counted.
+fn instances_line(plan: &HierarchyExtractionPlan, model: &Model) -> String {
+    let components = &model.schematic.document().components;
+    let mut named = Vec::new();
+    let (mut grounds, mut unnamed) = (0usize, 0usize);
+    for (id, name) in plan
+        .source_component_ids
+        .iter()
+        .zip(&plan.source_instance_names)
+    {
+        if !name.trim().is_empty() {
+            named.push(name.trim().to_owned());
+        } else if components
+            .iter()
+            .any(|component| component.id == *id && component.kind == ComponentType::Ground)
+        {
+            grounds += 1;
+        } else {
+            unnamed += 1;
+        }
+    }
+    let counted = |count: usize, one: &str, many: &str| match count {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        count => Some(format!("{count} {many}")),
+    };
+    let tail = [
+        counted(grounds, "ground", "grounds"),
+        counted(unnamed, "unnamed part", "unnamed parts"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    let mut line = named.join(", ");
+    for words in tail {
+        if !line.is_empty() {
+            line.push_str(" and ");
+        }
+        line.push_str(&words);
+    }
+    line
 }
 
 const fn direction_label(direction: PortDirection) -> &'static str {
