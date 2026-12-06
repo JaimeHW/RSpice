@@ -768,3 +768,109 @@ fn generated_ekv_ring_starts_from_an_initial_condition() {
         );
     }
 }
+
+#[cfg(feature = "veriloga-model-ekv-va")]
+#[test]
+fn generated_ekv_inverter_moves_each_terminals_charge_through_its_mode_flips() {
+    use rspice_core::engine::Engine;
+    use rspice_core::netlist::Netlist;
+
+    // Ten 5 ps edges into 1 fF drive the output past both rails on every
+    // edge, through the gate-drain coupling, so each transistor's drain and
+    // source trade roles twice an edge. EKV 2.6 takes `ddt` of its effective
+    // drain's and source's charges and routes them to the physical terminals
+    // by `Mode`, so a history kept per operand would change terminals at each
+    // flip. The input is back at 0 V from 975 ps and the circuit has settled
+    // by 1.3 ns, so the run closes a cycle. A zero-volt source in series with
+    // each terminal reads the current into it.
+    let mut input = String::from("0 0");
+    for pulse in 0..10 {
+        let start = 20 + 100 * pulse;
+        input.push_str(&format!(
+            " {start}p 0 {}p 1.8 {}p 1.8 {}p 0",
+            start + 5,
+            start + 50,
+            start + 55
+        ));
+    }
+    let deck = format!(
+        "* EKV inverter through its mode flips\nVDD vdd 0 1.8\nVIN in 0 PWL({input})\n\
+         MP pd pg ps pb pm W=2u L=0.5u\n\
+         VPD out pd 0\nVPG in pg 0\nVPS vdd ps 0\nVPB vdd pb 0\n\
+         MN nd ng ns nb nm W=1u L=0.5u\n\
+         VND out nd 0\nVNG in ng 0\nVNS 0 ns 0\nVNB 0 nb 0\n\
+         CL out 0 1f\n{EKV_INVERTER_MODELS}.tran 1p 1.3n\n.end\n"
+    );
+    let netlist = Netlist::parse(&deck).expect("parse");
+    let terminals = ["vpd", "vpg", "vps", "vpb", "vnd", "vng", "vns", "vnb"];
+    let stop = 1.3e-9;
+    let run = |max_step: f64| {
+        let result = Engine::default()
+            .run_tran(&netlist, stop, max_step)
+            .unwrap_or_else(|error| panic!("the inverter runs at {max_step:e} s: {error}"));
+        let out = result.try_voltage_waveform_named("out").expect("V(out)");
+        // Entries into reverse mode: the n-channel device's drain below its
+        // grounded source, the p-channel device's above its source at VDD.
+        let entries = |reverse: &dyn Fn(f64) -> bool| {
+            out.windows(2)
+                .filter(|pair| !reverse(pair[0]) && reverse(pair[1]))
+                .count()
+        };
+        let flips = [entries(&|v| v < 0.0), entries(&|v| v > 1.8)];
+        // Net and gross charge into each terminal, by the trapezoid rule over
+        // the run's own time points.
+        let moved: Vec<(f64, f64)> = terminals
+            .iter()
+            .map(|terminal| {
+                let current = result
+                    .try_branch_current_waveform_named(terminal)
+                    .unwrap_or_else(|| panic!("I({terminal})"));
+                result.time.windows(2).zip(current.windows(2)).fold(
+                    (0.0, 0.0),
+                    |(net, gross), (time, current)| {
+                        let step = time[1] - time[0];
+                        (
+                            net + step * (current[0] + current[1]) / 2.0,
+                            gross + step * (current[0].abs() + current[1].abs()) / 2.0,
+                        )
+                    },
+                )
+            })
+            .collect();
+        (flips, moved)
+    };
+    // The dialect's own bound for this stop time, and a step 25 times finer.
+    let (coarse_flips, coarse) = run(stop / 1024.0);
+    let (fine_flips, fine) = run(0.05e-12);
+    for flips in [coarse_flips, fine_flips] {
+        assert!(
+            flips.iter().all(|&count| count >= 10),
+            "reverse-mode entries {flips:?}: each device flips on every edge"
+        );
+    }
+    // The reference closes the cycle: a gate passes current only through its
+    // charge, and ends where it started.
+    for gate in [1, 5] {
+        let (net, gross) = fine[gate];
+        assert!(
+            net.abs() < 1e-3 * gross,
+            "{}: {net:e} C net of {gross:e} C gross at the fine step",
+            terminals[gate]
+        );
+    }
+    // What the coarse run misses is the trapezoid rule over its own samples:
+    // it restarts with backward Euler at each of the input's 40 corners, and
+    // a drain's or source's current is not linear between samples. The
+    // gates, whose charge `Mode` never routes, show that floor at 0.6 % and
+    // 0.9 % of their gross charge; the drains and sources sit at 0.6-1.2 %
+    // beside them, the bulks, with the least gross charge, at 2.2 % and
+    // 2.7 %. The reference's own gates close to 3e-4 of theirs.
+    for (terminal, ((net, _), (reference, gross))) in terminals.iter().zip(coarse.iter().zip(&fine))
+    {
+        assert!(
+            (net - reference).abs() < 0.04 * gross,
+            "{terminal}: {net:e} C net at the coarse step, {reference:e} C at the fine, \
+             of {gross:e} C gross"
+        );
+    }
+}
