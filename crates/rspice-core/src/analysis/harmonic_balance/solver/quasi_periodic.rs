@@ -99,9 +99,35 @@ impl HbSolver {
             None,
             abort,
         )?;
-        solve::solve_autonomous_with_abort(
+        let solution = solve::solve_autonomous_with_abort(
             self, grid, config, oscillator, sources, seed, &limits, abort,
-        )
+        )?;
+        self.check_quasi_periodic_integrals(&solution, config)?;
+        Ok(solution)
+    }
+
+    /// Refuse an orbit on which a generated model's carried `idt` input has
+    /// a mean, as harmonic balance does after its solve: its initial
+    /// condition fixes the output's DC term, so a mean is a ramp.
+    fn check_quasi_periodic_integrals(
+        &self,
+        solution: &QuasiPeriodicSolution,
+        config: &QuasiPeriodicSolveConfig,
+    ) -> Result<(), Error> {
+        #[cfg(feature = "veriloga-builtins-base")]
+        for device in &self.generated_nonlinear_devices {
+            device
+                .check_quasi_periodic_integrals(
+                    solution.spectra(),
+                    solution.grid().dc_index(),
+                    config.relative_tolerance,
+                    config.voltage_absolute_tolerance,
+                )
+                .map_err(device_error)?;
+        }
+        #[cfg(not(feature = "veriloga-builtins-base"))]
+        let _ = (solution, config);
+        Ok(())
     }
 
     /// Solve the registered circuit on independent tone phases. `sources`
@@ -156,7 +182,7 @@ impl HbSolver {
                 abort,
             )
         };
-        result
+        let solution = result
             .map(|solution| solution.with_preparation_iterations(preparation_iterations))
             .map_err(|error| match error {
                 Error::ConvergenceFailed { iterations, merit } => Error::ConvergenceFailed {
@@ -164,7 +190,9 @@ impl HbSolver {
                     merit,
                 },
                 other => other,
-            })
+            })?;
+        self.check_quasi_periodic_integrals(&solution, config)?;
+        Ok(solution)
     }
 
     /// Linearize a real driven QP orbit once, then solve complex translated

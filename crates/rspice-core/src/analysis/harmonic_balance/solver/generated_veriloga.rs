@@ -590,27 +590,71 @@ impl HbGeneratedDevice {
         reltol: Value,
         abstol: Value,
     ) -> Result<(), HbError> {
-        for (site, operator) in self.operators.iter().enumerate() {
-            if !matches!(operator.kind, GeneratedPeriodicKind::Integral) {
-                continue;
-            }
-            let Some((mean, harmonics)) = operator
-                .input
+        self.check_integral_means(false, reltol, abstol, |row| {
+            let (mean, harmonics) = row
                 .checked_sub(self.num_nodes)
                 .and_then(|branch| state.mna_branch_currents.get(branch))
-                .and_then(|spectrum| spectrum.split_first())
-            else {
-                continue;
-            };
+                .and_then(|spectrum| spectrum.split_first())?;
             let scale = harmonics
                 .iter()
                 .map(|value| value.norm())
                 .fold(0.0, Value::max);
+            Some((*mean, scale))
+        })
+    }
+
+    /// [`Self::check_periodic_integrals`] on a quasi-periodic orbit:
+    /// `spectra` holds each unknown's coefficients on the full signed
+    /// lattice, its DC term at `dc`. A line's peak is twice its signed
+    /// coefficient, so the scale is the largest line's peak, as harmonic
+    /// balance's one-sided harmonics give it.
+    pub(super) fn check_quasi_periodic_integrals(
+        &self,
+        spectra: &[Vec<crate::Complex64>],
+        dc: usize,
+        reltol: Value,
+        abstol: Value,
+    ) -> Result<(), HbError> {
+        self.check_integral_means(true, reltol, abstol, |row| {
+            let spectrum = spectra.get(row)?;
+            let mean = *spectrum.get(dc)?;
+            let scale = spectrum
+                .iter()
+                .enumerate()
+                .filter(|&(line, _)| line != dc)
+                .map(|(_, value)| 2.0 * value.norm())
+                .fold(0.0, Value::max);
+            Some((mean, scale))
+        })
+    }
+
+    /// Refuse the first carried `idt` whose input's mean, as `orbit` gives
+    /// it with the scale of its largest line for its input row, exceeds the
+    /// tolerance, naming the quasi-periodic orbit with `quasi_periodic`.
+    fn check_integral_means(
+        &self,
+        quasi_periodic: bool,
+        reltol: Value,
+        abstol: Value,
+        orbit: impl Fn(usize) -> Option<(crate::Complex64, Value)>,
+    ) -> Result<(), HbError> {
+        for (site, operator) in self.operators.iter().enumerate() {
+            if !matches!(operator.kind, GeneratedPeriodicKind::Integral) {
+                continue;
+            }
+            let Some((mean, scale)) = orbit(operator.input) else {
+                continue;
+            };
             if mean.norm() > reltol * scale + abstol {
+                let (analysis, span, steady) = if quasi_periodic {
+                    ("quasi-periodic analysis", "orbit", "quasi-periodic")
+                } else {
+                    ("harmonic balance", "period", "periodic")
+                };
                 return Err(HbError::InvalidCircuit(format!(
-                    "harmonic balance cannot carry `idt` site {site} of generated Verilog-A \
-                     device '{}': its input has mean {:e} over the period, so its output ramps \
-                     and has no periodic steady state",
+                    "{analysis} cannot carry `idt` site {site} of generated Verilog-A device \
+                     '{}': its input has mean {:e} over the {span}, so its output ramps and has \
+                     no {steady} steady state",
                     self.name(),
                     mean.re
                 )));
