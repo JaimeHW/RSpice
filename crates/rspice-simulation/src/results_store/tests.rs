@@ -219,7 +219,7 @@ fn a_stored_waveform_tiles_fits_and_reads_cursors_from_its_store_as_from_its_val
     let windowed = out.extent_over(&axis, Some((x0, x1))).unwrap();
     assert_eq!((windowed.min, windowed.max), finite(&inside));
 
-    // A report figure draws it from the store's tiles: two points to a pixel column at most,
+    // A printed figure draws it from the store's tiles: two points to a pixel column at most,
     // over the whole run's span and value range, as it draws the same samples held in memory.
     use rspice_results::visualization_document::figure_points;
     let held = (
