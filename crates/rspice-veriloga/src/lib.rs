@@ -101,6 +101,7 @@ mod prepared_source;
 mod prepared_virtual_source;
 pub mod preprocessor;
 mod reaching_definition;
+pub mod row_charge;
 pub mod runtime_report;
 #[cfg(feature = "rust-codegen")]
 pub mod rust_backend;
@@ -1008,7 +1009,7 @@ impl VerilogACompiler {
         )?;
         let mut model = model;
         Self::renumber_state_slots(&mut model, &canonical_ir, measurements.control())?;
-        model.periodic_derivative_slots = Self::periodic_derivative_slots(&canonical_ir);
+        Self::plan_charges(&mut model, &canonical_ir);
         Self::locate_analog_tasks(
             &mut model,
             &executable,
@@ -1088,12 +1089,8 @@ impl VerilogACompiler {
     /// body-copy operator names.
     fn periodic_derivative_slots(
         canonical_ir: &canonical_ir::CanonicalIrArtifact,
+        operators: Vec<canonical_ir::ExprId>,
     ) -> Option<Vec<u32>> {
-        let operators = canonical_ir::charge::periodic_derivative_operators(
-            canonical_ir,
-            canonical_ir::charge::MergeReading::Chosen,
-        )
-        .ok()?;
         let hir = &canonical_ir.hir;
         let layout = canonical_ir::state::CanonicalStateLayout::from_hir(hir);
         operators
@@ -1103,6 +1100,27 @@ impl VerilogACompiler {
                 (site.kind == canonical_ir::state::CanonicalStateOperator::Ddt).then_some(site.slot)
             })
             .collect()
+    }
+
+    /// The rows whose charges a transient integrates (see [`row_charge`]),
+    /// and the `ddt` records harmonic balance carries. A model whose rows
+    /// integrate reads a coefficient that routes a charge by operating mode
+    /// as the generated route does; any other keeps each site's own history,
+    /// and harmonic balance carries such a site.
+    fn plan_charges(model: &mut CompiledModel, canonical_ir: &canonical_ir::CanonicalIrArtifact) {
+        use canonical_ir::charge::{MergeReading, periodic_derivative_operators};
+        let routing = periodic_derivative_operators(canonical_ir, MergeReading::Routing);
+        model.row_charges = routing
+            .as_ref()
+            .ok()
+            .and_then(|carried| row_charge::RowChargePlan::build(model, canonical_ir, carried));
+        let carried = if model.row_charges.is_some() {
+            routing.ok()
+        } else {
+            periodic_derivative_operators(canonical_ir, MergeReading::Chosen).ok()
+        };
+        model.periodic_derivative_slots =
+            carried.and_then(|carried| Self::periodic_derivative_slots(canonical_ir, carried));
     }
 
     fn locate_analog_tasks(
@@ -2529,7 +2547,7 @@ impl VerilogACompiler {
         )?;
         let mut model = model;
         Self::renumber_state_slots(&mut model, &canonical_ir, measurements.control())?;
-        model.periodic_derivative_slots = Self::periodic_derivative_slots(&canonical_ir);
+        Self::plan_charges(&mut model, &canonical_ir);
         Self::locate_analog_tasks(
             &mut model,
             &executable,

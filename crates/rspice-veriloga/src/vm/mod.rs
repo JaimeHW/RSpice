@@ -12,8 +12,6 @@ mod filters;
 mod periodic;
 mod small_signal;
 
-#[cfg(any(feature = "native", all(feature = "wasm-jit", test)))]
-pub(crate) use context::INTEGRATION_CANDIDATE_FAILED;
 #[doc(hidden)]
 pub use context::IdtModState;
 #[cfg(feature = "native")]
@@ -24,7 +22,7 @@ pub use context::{
     VmContext, terminal_pair_current_endpoints, terminal_pair_current_index,
     terminal_pair_current_len,
 };
-#[cfg(feature = "native")]
+pub(crate) use context::{INTEGRATION_CANDIDATE_FAILED, INTEGRATION_CANDIDATE_VALID};
 pub(crate) use context::{INTEGRATION_CANDIDATE_IDLE, INTEGRATION_CANDIDATE_NONE};
 #[cfg(feature = "native")]
 pub(crate) use context::{

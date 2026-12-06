@@ -150,6 +150,11 @@ pub struct CompiledModel {
     /// it; `None` when no choice of records leaves it so.
     #[serde(default)]
     pub periodic_derivative_slots: Option<Vec<u32>>,
+    /// The rows whose summed charge a transient integrates with the row's
+    /// own history, and the `ddt` sites whose charge they carry; `None` where
+    /// every site keeps its own.
+    #[serde(default)]
+    pub row_charges: Option<crate::row_charge::RowChargePlan>,
     /// Compiled stamp programs for each contribution
     pub stamp_programs: Vec<StampProgram>,
     /// Lookup tables for $table_model (x_data, y_data pairs)

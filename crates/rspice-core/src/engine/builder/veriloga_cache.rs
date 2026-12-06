@@ -566,7 +566,11 @@ use super::*;
 // of their own because the residual is not `F(x) + dQ(x)/dt` with them in it.
 // An earlier record carries none, which harmonic balance would read as a
 // module it cannot sample.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 184;
+//
+// Version 185 records which rows integrate their summed charge with their own
+// history, and the `ddt` sites whose charge those rows carry. An earlier
+// record carries no rows, so its transient would keep a history per site.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 185;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_RECORD_EXTENSION: &str = "record";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

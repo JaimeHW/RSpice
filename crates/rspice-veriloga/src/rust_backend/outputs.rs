@@ -16,9 +16,7 @@ use crate::canonical_ir::cfg_opt::prune_with_tracking;
 use crate::canonical_ir::schedule::{
     InvalidationClass, natural_loops, schedule_with_parameter_scopes,
 };
-use crate::canonical_ir::{
-    BlockId, CanonicalIrArtifact, CanonicalValueType, HirOutputScaling, ValueId,
-};
+use crate::canonical_ir::{BlockId, CanonicalIrArtifact, HirOutputScaling, ValueId};
 use crate::semantic::ParameterScope;
 
 /// One reported variable, as its declaration describes it.
@@ -30,38 +28,26 @@ pub(super) struct OutputVariable {
 }
 
 /// The variables `artifact` reports, each with its index in
-/// `artifact.hir.variables`: in declaration order, numeric, one per name
-/// compared as a deck compares them. A name the compiler made up has nothing
-/// a deck could ask for it by.
+/// `artifact.hir.variables`, as
+/// [`reported_variables`](crate::canonical_ir::charge::reported_variables)
+/// selects them.
 pub(super) fn select_outputs(artifact: &CanonicalIrArtifact) -> Vec<(usize, OutputVariable)> {
-    let mut selected: Vec<(usize, OutputVariable)> = Vec::new();
-    for (index, variable) in artifact.hir.variables.iter().enumerate() {
-        let Some(output) = &variable.output else {
-            continue;
-        };
-        if variable.name.starts_with("__")
-            || variable.name.contains('@')
-            || !matches!(
-                variable.value_type,
-                CanonicalValueType::Real | CanonicalValueType::Integer
-            )
-            || selected
-                .iter()
-                .any(|(_, known)| known.name.eq_ignore_ascii_case(&variable.name))
-        {
-            continue;
-        }
-        selected.push((
-            index,
-            OutputVariable {
-                name: variable.name.to_string(),
-                units: output.units.to_string(),
-                description: output.description.to_string(),
-                scaling: output.scaling,
-            },
-        ));
-    }
-    selected
+    crate::canonical_ir::charge::reported_variables(artifact)
+        .into_iter()
+        .filter_map(|index| {
+            let variable = &artifact.hir.variables[index];
+            let output = variable.output.as_ref()?;
+            Some((
+                index,
+                OutputVariable {
+                    name: variable.name.to_string(),
+                    units: output.units.to_string(),
+                    description: output.description.to_string(),
+                    scaling: output.scaling,
+                },
+            ))
+        })
+        .collect()
 }
 
 /// The `OUTPUTS` table: one descriptor per reported variable.

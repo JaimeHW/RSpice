@@ -65,6 +65,55 @@ pub(crate) fn recover_stored_charges_holding(
     (charges, first_order_complete)
 }
 
+/// [`recover_stored_charges_holding`] for a transient that integrates the
+/// recovered charges on their rows: `None` unless every residual a `ddt`
+/// outside `held` reaches has its charge, every one of them first order.
+pub(crate) fn row_charges_holding(
+    function: &mut CfgFunction,
+    residuals: &[ValueId],
+    held: &BTreeSet<super::ExprId>,
+) -> Option<Vec<Option<ValueId>>> {
+    let reaches = values_reaching_a_ddt_holding(function, held);
+    let reaching: Vec<bool> = residuals
+        .iter()
+        .map(|residual| reaches[usize::from(*residual)])
+        .collect();
+    let (charges, complete) = recover_stored_charges_holding(function, residuals, held);
+    (complete
+        && reaching
+            .iter()
+            .zip(&charges)
+            .all(|(reaches, charge)| !reaches || charge.is_some()))
+    .then_some(charges)
+}
+
+/// The module variables a device reports, by index into
+/// `artifact.hir.variables`: in declaration order, numeric, one per name
+/// compared as a deck compares them. A name the compiler made up has nothing
+/// a deck could ask for it by.
+pub(crate) fn reported_variables(artifact: &super::CanonicalIrArtifact) -> Vec<usize> {
+    let mut selected: Vec<usize> = Vec::new();
+    for (index, variable) in artifact.hir.variables.iter().enumerate() {
+        if variable.output.is_none()
+            || variable.name.starts_with("__")
+            || variable.name.contains('@')
+            || !matches!(
+                variable.value_type,
+                super::CanonicalValueType::Real | super::CanonicalValueType::Integer
+            )
+            || selected.iter().any(|&known| {
+                artifact.hir.variables[known]
+                    .name
+                    .eq_ignore_ascii_case(&variable.name)
+            })
+        {
+            continue;
+        }
+        selected.push(index);
+    }
+    selected
+}
+
 /// Splice each built instruction in directly after the one it mirrors.
 fn apply_insertions(function: &mut CfgFunction, insertions: &[(ValueId, ValueId)]) {
     if insertions.is_empty() {
@@ -929,7 +978,6 @@ pub(crate) fn periodic_derivative_operators(
 /// proof would otherwise count. A coefficient that routes a charge by
 /// operating mode ([`MergeReading::Routing`]) does not keep a site: the row
 /// charge holds the coefficient's current value.
-#[cfg(feature = "rust-codegen")]
 pub(crate) fn per_site_derivative_operators(
     artifact: &super::CanonicalIrArtifact,
     cfg: &super::CfgModel,
