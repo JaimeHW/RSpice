@@ -74,6 +74,7 @@ pub(crate) use noise_contrib::export_csv as export_noise_contribution_csv;
 pub(crate) use op_inspector::export_csv as export_operating_point_csv;
 pub use optimization::apply_best_to_design;
 pub(crate) use optimization::export_csv as export_optimization_csv;
+pub(crate) use plot_page::plots_nothing;
 pub use plot_page::{plot_page_status, show_on_plot_page, show_plot_page};
 pub use trace_style::{rename_trace, set_trace_style};
 pub(crate) use view_history::{

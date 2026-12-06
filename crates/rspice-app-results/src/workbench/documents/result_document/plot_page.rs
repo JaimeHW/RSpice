@@ -7,6 +7,7 @@ use super::{
     operational_state, waves,
 };
 use crate::product::{AnalysisInstanceId, DatasetId};
+use crate::state::{AnalysisResult, SimulationRun};
 use crate::ui::tokens::Tokens;
 use egui::Ui;
 use rspice_results::result_presentation::SourceWaveformPresentationKey;
@@ -311,20 +312,7 @@ fn read_offer(state: ResultsReads<'_>) -> Vec<(OfferedAnalysis, bool)> {
     run.analyses
         .iter()
         .enumerate()
-        .filter(|(_, analysis)| {
-            ResultViewer::all()
-                .filter(|&sheet| pane_sheet(sheet))
-                .any(|sheet| {
-                    rspice_results::renderability::viewer_can_render(sheet, analysis, |gate| {
-                        super::analysis_answers_structural_gate(
-                            state,
-                            run.dataset_id,
-                            analysis,
-                            gate,
-                        )
-                    })
-                })
-        })
+        .filter(|(_, analysis)| page_draws(state, run, analysis))
         .map(|(index, analysis)| {
             let key = AnalysisPresentationKey::new(run.dataset_id, analysis);
             let plotted = analysis.waveforms.iter().any(|waveform| {
@@ -342,6 +330,27 @@ fn read_offer(state: ResultsReads<'_>) -> Vec<(OfferedAnalysis, bool)> {
             (offered, plotted)
         })
         .collect()
+}
+
+/// Whether a sheet of the page draws `analysis` of `run`.
+fn page_draws(state: ResultsReads<'_>, run: &SimulationRun, analysis: &AnalysisResult) -> bool {
+    ResultViewer::all()
+        .filter(|&sheet| pane_sheet(sheet))
+        .any(|sheet| {
+            rspice_results::renderability::viewer_can_render(sheet, analysis, |gate| {
+                super::analysis_answers_structural_gate(state, run.dataset_id, analysis, gate)
+            })
+        })
+}
+
+/// Whether the shown run holds nothing the page draws: an operating point
+/// alone, whose values are on the drawing.
+pub(crate) fn plots_nothing(state: ResultsReads<'_>) -> bool {
+    state.model.simulation.active_run().is_some_and(|run| {
+        !run.analyses
+            .iter()
+            .any(|analysis| page_draws(state, run, analysis))
+    })
 }
 
 /// Settle the shown run on the analysis the page shows, when the run has not

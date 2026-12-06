@@ -23,10 +23,10 @@ use crate::workbench::documents::result_document::{
     ResultsParts, ResultsReads, ShowingRun, add_pane_available, compare_availability,
     copy_cursor_text, cursor_jump_availability, family_available, fit_gesture_available,
     fit_y_to_visible_x, hide_selected_trace, jump_cursor, linked_cursors, open_create_document,
-    open_dataset_browser, opening_sheet, place_marker_at_cursor, request_view_gesture,
-    selected_trace_on_sheet, settle_shown_analysis, settling_analysis, viewer_is_available,
-    viewer_unavailability_reason, zoom_gesture_available, zoom_next, zoom_next_available,
-    zoom_previous, zoom_previous_available,
+    open_dataset_browser, opening_sheet, place_marker_at_cursor, plots_nothing,
+    request_view_gesture, selected_trace_on_sheet, settle_shown_analysis, settling_analysis,
+    viewer_is_available, viewer_unavailability_reason, zoom_gesture_available, zoom_next,
+    zoom_next_available, zoom_previous, zoom_previous_available,
 };
 use crate::workbench::framework::command_registry::{CommandAvailability, CommandSpec, ids};
 use crate::workbench::framework::dialogs::DialogKey;
@@ -91,8 +91,10 @@ impl ResultsFeature {
     /// showing keeps its sheet, signals and zoom while that analysis offers
     /// the sheet, so a re-run updates the plot in place; a first run opens it
     /// on that analysis' default sheet. A dock the reader collapsed, or left
-    /// on another page, stays as they left it. Returns whether the plot is on
-    /// screen.
+    /// on another page, stays as they left it, and a run with nothing to
+    /// plot, an operating point alone, opens and raises nothing: its values
+    /// are on the drawing and the status line says it ended. Returns whether
+    /// the run's results are on screen.
     pub fn plot_finished_run(cx: &mut Cx<'_, Self>, run_sequence: u64) -> bool {
         if !cx.model.simulation.select_run_by_sequence(run_sequence) {
             return false;
@@ -108,6 +110,9 @@ impl ResultsFeature {
             let sheet =
                 opening_sheet(cx.state.reads(cx.model, cx.wb)).unwrap_or(ResultViewer::Waves);
             cx.state.results.session.viewer = sheet;
+        }
+        if plots_nothing(cx.state.reads(cx.model, cx.wb)) {
+            return true;
         }
         // A plot in its own window is updated where it stands, never
         // brought back from the Dock's minimized windows by a run.

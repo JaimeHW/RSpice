@@ -1140,9 +1140,12 @@ fn a_failed_run_shows_its_problem_and_changes_no_page() {
     assert!(!plot_pane_shown(&user), "a failed run opens no plot");
 }
 
-/// A run with no curve to draw opens where its result can be read.
+/// An operating point alone has nothing to plot: its values are on the
+/// drawing and the status line says the run ended, so the run opens no plot
+/// page, floats nothing over the drawing and leaves nothing unread on the
+/// bell. Results opens on its operating point.
 #[test]
-fn an_operating_point_run_opens_on_its_operating_point() {
+fn an_operating_point_run_opens_no_plot_page() {
     let mut user = example_project();
     let plan = user
         .app
@@ -1166,7 +1169,28 @@ fn an_operating_point_run_opens_on_its_operating_point() {
     run_to_its_end(&mut user);
 
     assert_eq!(user.app.state.workbench.workspace, Workspace::Design);
-    assert!(plot_pane_shown(&user));
+    assert!(
+        !plot_pane_shown(&user),
+        "no page says there is nothing to plot"
+    );
+    assert!(
+        !user
+            .named
+            .iter()
+            .any(|(name, _)| name.starts_with("Open in Results:") || name.starts_with("Show plot:")),
+        "nothing floats over the drawing"
+    );
+    assert!(
+        user.app
+            .state
+            .workbench
+            .toasts
+            .activity()
+            .iter()
+            .filter(|record| record.title() == "Run 1 complete")
+            .all(rspice_app_workbench::ui::widgets::NotificationRecord::is_read),
+        "the bell counts nothing unread for the run"
+    );
     assert_eq!(
         user.app.state.results.results.session.viewer,
         ResultViewer::Op
