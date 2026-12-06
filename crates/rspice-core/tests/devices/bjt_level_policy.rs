@@ -1429,7 +1429,7 @@ fn vbic_noise_parameters_require_finite_values_in_the_model_domain() {
             ".model qmod NPN(LEVEL={level} KFN=1e-8)"
         )))
         .unwrap_err();
-        assert!(error.to_string().contains("native VBIC"));
+        assert!(error.to_string().contains("requires a VBIC model"));
     }
 }
 
