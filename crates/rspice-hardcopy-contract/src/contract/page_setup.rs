@@ -224,13 +224,6 @@ impl PageMargins {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "value", rename_all = "kebab-case")]
-pub enum Bleed {
-    None,
-    Uniform(Length),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Orientation {
     Portrait,
@@ -242,7 +235,6 @@ pub enum Orientation {
 pub struct PhysicalPageSetup {
     pub(super) paper: PaperSize,
     pub(super) margins: PageMargins,
-    pub(super) bleed: Bleed,
     pub(super) orientation: Orientation,
 }
 
@@ -250,13 +242,11 @@ impl PhysicalPageSetup {
     pub fn try_new(
         paper: PaperSize,
         margins: PageMargins,
-        bleed: Bleed,
         orientation: Orientation,
     ) -> Result<Self, HardcopyError> {
         let value = Self {
             paper,
             margins,
-            bleed,
             orientation,
         };
         value.validate()?;
@@ -277,19 +267,6 @@ impl PhysicalPageSetup {
                 validate_margins(width, height, self.margins)?;
             }
         }
-        if let Bleed::Uniform(bleed) = self.bleed
-            && (bleed == Length::ZERO
-                || [
-                    self.margins.top,
-                    self.margins.right,
-                    self.margins.bottom,
-                    self.margins.left,
-                ]
-                .into_iter()
-                .any(|margin| bleed > margin))
-        {
-            return Err(HardcopyError::BleedExceedsMargins);
-        }
         Ok(())
     }
 
@@ -301,11 +278,6 @@ impl PhysicalPageSetup {
     #[must_use]
     pub const fn margins(&self) -> PageMargins {
         self.margins
-    }
-
-    #[must_use]
-    pub const fn bleed(&self) -> Bleed {
-        self.bleed
     }
 
     #[must_use]

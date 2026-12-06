@@ -70,7 +70,7 @@ CI result for each supported architecture.
 
 The automated evidence must cover at least:
 
-- exact micrometre geometry, standard/custom paper limits, margins, bleed,
+- exact micrometre geometry, standard/custom paper limits, margins,
   printable area, orientation, rotation, zones, and title-block placement;
 - project-default inheritance, per-sheet overrides, transaction rollback,
   undo/redo, stable sheet identity, sheet ordering, and mixed sheet sets;
@@ -78,8 +78,8 @@ The automated evidence must cover at least:
   managed logos, preset packages, and tamper rejection;
 - canvas, preview, PDF/PDF-A, SVG, raster, browser-worker, and native-printer
   parity from the same sealed source and plan;
-- clipping versus extent expansion, crop/registration marks, borders, zones,
-  grids, legends, headers, watermarks, and searchable embedded text;
+- clipping versus extent expansion, borders, zones, grids, legends, headers,
+  and searchable embedded text;
 - deterministic digests, bounded worker transfers, cancellation, stale-result
   rejection, truthful receipts, and fail-closed publication errors;
 - every supported standard size, orientation, and title contract in the
@@ -167,7 +167,7 @@ For every row:
    marks. Measure both axes with calibrated equipment. The result must meet the
    product scale requirement and the printer vendor specification; automatic
    fit/shrink is a failure unless explicitly selected by the user.
-3. Verify margins, bleed/clipping, crop marks, border, zones, title block,
+3. Verify margins, clipping, border, zones, title block,
    logo, fine strokes, grayscale/dash redundancy, and readable small text.
 4. Verify page order, sheet/page labels, mixed orientation, duplex edge,
    collation, copies, and tray selection against the sealed plan.

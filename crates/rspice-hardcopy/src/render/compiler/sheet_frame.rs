@@ -33,7 +33,6 @@ impl SemanticSceneCompiler<'_> {
                 DrawingSheetFrameLayer::Zones | DrawingSheetFrameLayer::ZoneLabels => {
                     output.includes_zones()
                 }
-                DrawingSheetFrameLayer::TrimMarks => output.crop_marks(),
             };
             if included {
                 self.drawing_sheet_frame_mark(&item.mark)?;
@@ -75,13 +74,6 @@ impl SemanticSceneCompiler<'_> {
                     rect: self.drawing_sheet_rect(*rect)?,
                     stroke: Some(self.frame_stroke(*width_um)),
                     fill: None,
-                });
-            }
-            DrawingSheetFrameMark::FilledRect { rect } => {
-                self.primitives.push(ScenePrimitive::Rect {
-                    rect: self.drawing_sheet_rect(*rect)?,
-                    stroke: None,
-                    fill: Some(SceneFill::solid(ink)),
                 });
             }
             DrawingSheetFrameMark::FilledPolygon { points } => {

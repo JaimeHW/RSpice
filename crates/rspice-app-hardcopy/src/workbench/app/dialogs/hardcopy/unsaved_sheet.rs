@@ -71,7 +71,6 @@ impl HardcopyDialogState {
         let Ok(page) = PhysicalPageSetup::try_new(
             physical.paper().clone(),
             PageMargins::uniform(widest_unprintable_margin(geometry, dpi, self.display_unit)),
-            physical.bleed(),
             physical.orientation(),
         ) else {
             return;
@@ -182,16 +181,11 @@ impl HardcopyDialogState {
         self.margin_left = format_length(margins.left, unit);
         // Laid out here, not chosen: the Margins row reads them afresh.
         self.margins_choice = None;
-        self.bleed = match physical.bleed() {
-            Bleed::None => "0".to_owned(),
-            Bleed::Uniform(value) => format_length(value, unit),
-        };
         self.scale = layout.scale();
         let decorations = layout.decorations();
         self.include_legends = decorations.includes_legends();
         self.include_header = decorations.includes_header();
         self.include_provenance = decorations.includes_provenance();
-        self.watermark = decorations.watermark().clone();
         self.include_cursors_markers = decorations.includes_cursors_and_markers();
         self.include_notes = decorations.includes_notes();
         let laid_out = self.page_layout().ok();
@@ -302,7 +296,6 @@ fn fitted_to(
         PhysicalPageSetup::try_new(
             paper,
             PageMargins::uniform(margin),
-            Bleed::None,
             as_drawn.physical_page().orientation(),
         )?,
         ScaleMode::FitPrintableArea,

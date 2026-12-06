@@ -4,12 +4,11 @@
 use super::*;
 use rspice_design_model::design_management::{DrawingSheetFrameLayer, DrawingSheetRect};
 
-/// Paper, border and zones, with crop marks as asked.
-fn frame_output(crop_marks: bool) -> SchematicHardcopySetup {
+/// Paper, border and zones.
+fn frame_output() -> SchematicHardcopySetup {
     SchematicHardcopySetup::new(
         SchematicHardcopyExtent::AuthoredDrawingSheet,
         OutsideSheetContentPolicy::Ask,
-        crop_marks,
         true,
         true,
         false,
@@ -51,7 +50,7 @@ fn an_iso_frame_plots_at_iso_5457_line_widths() {
         DrawingSheetStandard::IsoA3,
         SchematicPageOrientation::Landscape,
     );
-    let primitives = plotted(&a3, frame_output(false));
+    let primitives = plotted(&a3, frame_output());
     let widths = stroke_widths(&primitives);
     // 0.18 mm paper edge; 0.7 mm frame and centring marks; 0.35 mm grid
     // reference border and grid lines. Nothing else, and no dashed margin
@@ -88,7 +87,7 @@ fn an_asme_border_plots_at_asme_y14_1_line_widths() {
         DrawingSheetStandard::AnsiD,
         SchematicPageOrientation::Landscape,
     );
-    let widths = stroke_widths(&plotted(&ansi_d, frame_output(false)));
+    let widths = stroke_widths(&plotted(&ansi_d, frame_output()));
     // A 0.6 mm border line and 0.3 mm zone markers.
     assert!(widths.contains(&600) && widths.contains(&300));
     assert!(
@@ -103,7 +102,7 @@ fn the_size_designation_is_plotted_in_the_bottom_border() {
         DrawingSheetStandard::IsoA4,
         SchematicPageOrientation::Portrait,
     );
-    let primitives = plotted(&a4, frame_output(false));
+    let primitives = plotted(&a4, frame_output());
     let designation = primitives
         .iter()
         .find_map(|primitive| match primitive {
@@ -117,28 +116,6 @@ fn the_size_designation_is_plotted_in_the_bottom_border() {
     let baseline_um = designation.y.micrometres();
     assert!(baseline_um > 292_000 && baseline_um < paper_height_um);
     assert!(designation.x.micrometres() > paper_width_um / 2);
-}
-
-#[test]
-fn iso_trimming_marks_are_filled_rectangles_and_only_when_asked() {
-    let a4 = SchematicSheetFormat::default();
-    let filled = |primitives: &[ScenePrimitive]| {
-        primitives
-            .iter()
-            .filter(|primitive| {
-                matches!(
-                    primitive,
-                    ScenePrimitive::Rect {
-                        stroke: None,
-                        fill: Some(_),
-                        ..
-                    }
-                )
-            })
-            .count()
-    };
-    assert_eq!(filled(&plotted(&a4, frame_output(true))), 8);
-    assert_eq!(filled(&plotted(&a4, frame_output(false))), 0);
 }
 
 /// `format`'s sheet plotted 1:1 as a PNG onto `paper` landscape with no
@@ -155,18 +132,16 @@ fn plotted_one_to_one(
         PhysicalPageSetup::try_new(
             PaperSize::Standard(paper),
             PageMargins::uniform(Length::ZERO),
-            Bleed::None,
             Orientation::Landscape,
         )
         .unwrap(),
         ScaleMode::EngineeringOneToOne,
         base.tiling(),
         base.render().clone(),
-        DecorationSetup::try_new(false, false, false, Watermark::None).unwrap(),
+        DecorationSetup::new(false, false, false),
         SchematicHardcopySetup::new(
             SchematicHardcopyExtent::AuthoredDrawingSheet,
             OutsideSheetContentPolicy::Ask,
-            false,
             false,
             true,
             true,
@@ -262,7 +237,6 @@ fn the_grid_stops_at_the_title_block() {
             SchematicHardcopySetup::new(
                 SchematicHardcopyExtent::AuthoredDrawingSheet,
                 OutsideSheetContentPolicy::Ask,
-                false,
                 false,
                 true,
                 title_block,

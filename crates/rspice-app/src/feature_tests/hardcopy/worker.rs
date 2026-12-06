@@ -21,9 +21,9 @@ use rspice_hardcopy::worker::decode_packaged_publication;
 use rspice_hardcopy::worker::execute_request;
 use rspice_hardcopy::worker::publication_part_count;
 use rspice_hardcopy_contract::{
-    BackgroundMode, Bleed, ColorMapping, DecorationSetup, FontPolicy, OutsideSheetContentPolicy,
+    BackgroundMode, ColorMapping, DecorationSetup, FontPolicy, OutsideSheetContentPolicy,
     PageMargins, PhysicalPageSetup, RenderSetup, RenderTarget, ScaleMode, SchematicHardcopyExtent,
-    SchematicHardcopySetup, TilingMode, TilingSetup, Watermark,
+    SchematicHardcopySetup, TilingMode, TilingSetup,
 };
 use rspice_hardcopy_contract::{
     HardcopyPlan, HardcopyPlanId, HardcopyScope, HardcopySetup, OutputFormat,
@@ -83,7 +83,6 @@ fn two_page_setup() -> HardcopySetup {
     let physical_page = PhysicalPageSetup::try_new(
         defaults.physical_page().paper().clone(),
         PageMargins::uniform(rspice_hardcopy_contract::Length::ZERO),
-        Bleed::None,
         defaults.physical_page().orientation(),
     )
     .expect("zero-margin worker fixture page is valid");
@@ -96,12 +95,10 @@ fn two_page_setup() -> HardcopySetup {
         false,
     )
     .expect("two-page tiling is valid");
-    let decorations = DecorationSetup::try_new(false, false, false, Watermark::None)
-        .expect("undecorated worker fixture is valid");
+    let decorations = DecorationSetup::new(false, false, false);
     let schematic = SchematicHardcopySetup::new(
         SchematicHardcopyExtent::CompleteSchematicContent,
         OutsideSheetContentPolicy::ExtendOutput,
-        true,
         true,
         true,
         true,

@@ -542,29 +542,10 @@ impl RenderSetup {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "value", rename_all = "kebab-case")]
-pub enum Watermark {
-    None,
-    Draft,
-    Confidential,
-    Custom(String),
-}
-
-impl Watermark {
-    fn validate(&self) -> Result<(), HardcopyError> {
-        if let Self::Custom(text) = self {
-            validate_text("custom watermark", text, 128)?;
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecorationSetup {
     include_trace_layer_net_marker_legends: bool,
     include_project_revision_sheet_date_page_header: bool,
     include_result_manifest_model_digest_run_provenance: bool,
-    watermark: Watermark,
     /// A plot's cursors and markers, drawn over its traces.
     #[serde(default = "shown", skip_serializing_if = "is_shown")]
     include_cursors_and_markers: bool,
@@ -585,21 +566,19 @@ const fn is_shown(value: &bool) -> bool {
 }
 
 impl DecorationSetup {
-    pub fn try_new(
+    #[must_use]
+    pub const fn new(
         include_trace_layer_net_marker_legends: bool,
         include_project_revision_sheet_date_page_header: bool,
         include_result_manifest_model_digest_run_provenance: bool,
-        watermark: Watermark,
-    ) -> Result<Self, HardcopyError> {
-        watermark.validate()?;
-        Ok(Self {
+    ) -> Self {
+        Self {
             include_trace_layer_net_marker_legends,
             include_project_revision_sheet_date_page_header,
             include_result_manifest_model_digest_run_provenance,
-            watermark,
             include_cursors_and_markers: true,
             include_notes: true,
-        })
+        }
     }
 
     /// The same decorations, with a plot's cursors and markers, and its
@@ -621,10 +600,6 @@ impl DecorationSetup {
         self.include_notes
     }
 
-    fn validate(&self) -> Result<(), HardcopyError> {
-        self.watermark.validate()
-    }
-
     #[must_use]
     pub const fn includes_legends(&self) -> bool {
         self.include_trace_layer_net_marker_legends
@@ -638,11 +613,6 @@ impl DecorationSetup {
     #[must_use]
     pub const fn includes_provenance(&self) -> bool {
         self.include_result_manifest_model_digest_run_provenance
-    }
-
-    #[must_use]
-    pub const fn watermark(&self) -> &Watermark {
-        &self.watermark
     }
 }
 
@@ -678,7 +648,6 @@ pub enum OutsideSheetContentPolicy {
 pub struct SchematicHardcopySetup {
     extent: SchematicHardcopyExtent,
     outside_content: OutsideSheetContentPolicy,
-    crop_marks: bool,
     include_paper: bool,
     include_border: bool,
     include_title_block: bool,
@@ -688,14 +657,9 @@ pub struct SchematicHardcopySetup {
 
 impl SchematicHardcopySetup {
     #[must_use]
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "preserve the existing schematic output constructor during extraction"
-    )]
     pub const fn new(
         extent: SchematicHardcopyExtent,
         outside_content: OutsideSheetContentPolicy,
-        crop_marks: bool,
         include_paper: bool,
         include_border: bool,
         include_title_block: bool,
@@ -705,7 +669,6 @@ impl SchematicHardcopySetup {
         Self {
             extent,
             outside_content,
-            crop_marks,
             include_paper,
             include_border,
             include_title_block,
@@ -722,11 +685,6 @@ impl SchematicHardcopySetup {
     #[must_use]
     pub const fn outside_content(self) -> OutsideSheetContentPolicy {
         self.outside_content
-    }
-
-    #[must_use]
-    pub const fn crop_marks(self) -> bool {
-        self.crop_marks
     }
 
     #[must_use]
@@ -760,7 +718,6 @@ impl Default for SchematicHardcopySetup {
         Self::new(
             SchematicHardcopyExtent::AuthoredDrawingSheet,
             OutsideSheetContentPolicy::Ask,
-            true,
             true,
             true,
             true,
@@ -910,7 +867,6 @@ impl HardcopySetup {
         self.scale.validate()?;
         self.tiling.validate()?;
         self.render.validate()?;
-        self.decorations.validate()?;
         if let Some(range) = self.page_range {
             range.validate()?;
         }
@@ -970,7 +926,6 @@ impl Default for HardcopySetup {
                     bottom: inch("0.450"),
                     left: inch("0.350"),
                 },
-                Bleed::None,
                 Orientation::Landscape,
             )
             .expect("default physical page"),
@@ -986,8 +941,7 @@ impl Default for HardcopySetup {
                 false,
             )
             .expect("default rendering"),
-            DecorationSetup::try_new(true, true, true, Watermark::None)
-                .expect("default decorations"),
+            DecorationSetup::new(true, true, true),
             PrintMappingTable::default(),
         )
         .expect("default hardcopy setup")
@@ -2326,8 +2280,6 @@ pub enum HardcopyError {
     },
     #[error("page margins leave no printable area")]
     MarginsExhaustPage,
-    #[error("bleed must be nonzero and no larger than every page margin")]
-    BleedExceedsMargins,
     #[error("custom scale {0} hundredths of a percent is outside 0.01%..=1000%")]
     InvalidScale(u32),
     #[error("manual tiling {columns} by {rows} is outside the supported page grid")]

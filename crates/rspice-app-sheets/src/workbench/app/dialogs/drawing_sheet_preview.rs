@@ -387,8 +387,6 @@ fn paint_frame(
                 palette.zone_ink
             }
             DrawingSheetFrameLayer::Zones => palette.zone,
-            // Trimming marks belong to output that is cut to size.
-            DrawingSheetFrameLayer::TrimMarks => continue,
         };
         match &item.mark {
             DrawingSheetFrameMark::Line { from, to, width_um } => {
@@ -407,7 +405,6 @@ fn paint_frame(
                     egui::StrokeKind::Middle,
                 );
             }
-            DrawingSheetFrameMark::FilledRect { .. } => {}
             DrawingSheetFrameMark::FilledPolygon { points } => {
                 ui.painter().add(Shape::convex_polygon(
                     points.iter().copied().map(at).collect(),

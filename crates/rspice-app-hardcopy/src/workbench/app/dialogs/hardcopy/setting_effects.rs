@@ -272,11 +272,6 @@ const INK_SETTINGS: &[Setting] = &[
         edit: |draft| draft.margin_left = "1.25".to_owned(),
     },
     Setting {
-        name: "bleed",
-        context: unchanged,
-        edit: |draft| draft.bleed = "0.125".to_owned(),
-    },
-    Setting {
         name: "scale",
         context: unchanged,
         edit: |draft| draft.scale = ScaleMode::EngineeringOneToOne,
@@ -310,11 +305,6 @@ const INK_SETTINGS: &[Setting] = &[
         name: "outside_sheet_content",
         context: unchanged,
         edit: |draft| draft.outside_sheet_content = OutsideSheetContentPolicy::ClipToAuthoredSheet,
-    },
-    Setting {
-        name: "crop_marks",
-        context: unchanged,
-        edit: |draft| draft.crop_marks = !draft.crop_marks,
     },
     Setting {
         name: "include_sheet_paper",
@@ -549,28 +539,6 @@ fn the_manual_grid_decides_how_many_sheets_the_drawing_is_spread_over() {
     );
 }
 
-/// Checked in the artifact because that is where the mark is named rather than
-/// merely present: the rasterised pages prove it is drawn, the text proves it
-/// is the word the setting asks for. `the_watermark_reaches_every_rasterised_page`
-/// is the ink half.
-#[test]
-fn the_watermark_reaches_the_published_artifact() {
-    let mut marked = draft();
-    marked.watermark = Watermark::Draft;
-    let mut plain = draft();
-    plain.watermark = Watermark::None;
-
-    let marked = artifact(&marked).expect("watermarked draft publishes");
-    assert!(
-        String::from_utf8_lossy(&marked).contains("DRAFT"),
-        "the watermark never reached the artifact"
-    );
-    assert!(
-        !String::from_utf8_lossy(&artifact(&plain).expect("plain draft publishes"))
-            .contains("DRAFT")
-    );
-}
-
 #[test]
 fn the_output_format_decides_the_artifact_it_writes() {
     let mut svg = draft();
@@ -604,7 +572,6 @@ fn embedding_fonts_puts_the_typeface_in_the_artifact() {
         draft.include_sheet_title_block = false;
         draft.include_sheet_zones = false;
         draft.include_schematic_grid = false;
-        draft.crop_marks = false;
     };
     let bare = || {
         let mut metadata =

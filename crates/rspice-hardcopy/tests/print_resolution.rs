@@ -12,10 +12,10 @@ use rspice_hardcopy::sources::{
     RetainedQuickViewSource, resolve_results_quick_view_parts,
 };
 use rspice_hardcopy_contract::{
-    BackgroundMode, Bleed, ColorMapping, DecorationSetup, FontPolicy, HardcopyPlan, HardcopyPlanId,
+    BackgroundMode, ColorMapping, DecorationSetup, FontPolicy, HardcopyPlan, HardcopyPlanId,
     HardcopyScope, HardcopySetup, Length, Orientation, OutputFormat, PageMargins, PaperSize,
     PhysicalPageSetup, RenderSetup, RenderTarget, ScaleMode, StandardPaper, TilingMode,
-    TilingSetup, Watermark,
+    TilingSetup,
 };
 use rspice_results::analysis_result::AnalysisResult;
 use rspice_results::analysis_type::AnalysisType;
@@ -122,7 +122,6 @@ fn plan(source: &ResolvedHardcopyDocument, format: OutputFormat) -> HardcopyPlan
         PhysicalPageSetup::try_new(
             PaperSize::Standard(StandardPaper::Letter),
             PageMargins::uniform(Length::from_micrometres(10_000)),
-            Bleed::None,
             Orientation::Landscape,
         )
         .unwrap(),
@@ -137,7 +136,7 @@ fn plan(source: &ResolvedHardcopyDocument, format: OutputFormat) -> HardcopyPlan
             true,
         )
         .unwrap(),
-        DecorationSetup::try_new(true, true, true, Watermark::None).unwrap(),
+        DecorationSetup::new(true, true, true),
         source.default_print_mapping().clone(),
     )
     .unwrap();

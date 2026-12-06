@@ -3,12 +3,11 @@
 use super::*;
 
 fn publication_plan(format: OutputFormat, portrait: bool) -> HardcopyPlan {
-    let base = setup_with_watermark(format, false, Watermark::None);
+    let base = setup(format, false);
     let settings = HardcopySetup::try_new(
         PhysicalPageSetup::try_new(
             PaperSize::Standard(StandardPaper::Letter),
             PageMargins::uniform(Length::from_micrometres(10_000)),
-            Bleed::None,
             if portrait {
                 Orientation::Portrait
             } else {

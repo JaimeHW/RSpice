@@ -107,10 +107,6 @@ fn source() -> ActiveHardcopySource {
 }
 
 fn setup(format: OutputFormat, tiled: bool) -> HardcopySetup {
-    setup_with_watermark(format, tiled, Watermark::Draft)
-}
-
-fn setup_with_watermark(format: OutputFormat, tiled: bool, watermark: Watermark) -> HardcopySetup {
     let target = match format {
         OutputFormat::NativePrinter => RenderTarget::SystemPrinter {
             printer_id: "test-printer".to_owned(),
@@ -135,7 +131,6 @@ fn setup_with_watermark(format: OutputFormat, tiled: bool, watermark: Watermark)
         PhysicalPageSetup::try_new(
             PaperSize::Standard(StandardPaper::Letter),
             PageMargins::uniform(Length::from_micrometres(10_000)),
-            Bleed::None,
             Orientation::Landscape,
         )
         .unwrap(),
@@ -154,7 +149,7 @@ fn setup_with_watermark(format: OutputFormat, tiled: bool, watermark: Watermark)
             true,
         )
         .unwrap(),
-        DecorationSetup::try_new(true, true, true, watermark).unwrap(),
+        DecorationSetup::new(true, true, true),
         PrintMappingTable::try_new(
             PrintMappingSaveScope::Document,
             vec![
@@ -217,7 +212,6 @@ fn aggregate_plan_and_scene(format: OutputFormat) -> (HardcopyPlan, HardcopyScen
         PhysicalPageSetup::try_new(
             PaperSize::Standard(StandardPaper::Letter),
             PageMargins::uniform(Length::from_micrometres(10_000)),
-            Bleed::None,
             Orientation::AutomaticPerPage,
         )
         .unwrap(),
@@ -232,7 +226,7 @@ fn aggregate_plan_and_scene(format: OutputFormat) -> (HardcopyPlan, HardcopyScen
             true,
         )
         .unwrap(),
-        DecorationSetup::try_new(false, false, false, Watermark::None).unwrap(),
+        DecorationSetup::new(false, false, false),
         PrintMappingTable::default(),
     )
     .unwrap();
@@ -1202,68 +1196,6 @@ fn page_text_reaches_the_rasterised_page() {
     );
 }
 
-/// A draft marking that survives export but not printing is worse than none:
-/// it is the mechanism an unreleased sheet is kept from passing as a released
-/// one. It has to be a wash over the drawing rather than a bar across it, so
-/// what it marks stays readable — hence the bound on how far it may move any
-/// channel, which is what the writers' fill opacity allows and no more.
-#[test]
-fn the_watermark_reaches_every_rasterised_page() {
-    let content = extent(100_000, 60_000);
-    let ink = |format, watermark| {
-        let plan = plan_from_setup(setup_with_watermark(format, false, watermark), content);
-        match format {
-            OutputFormat::NativePrinter => {
-                HardcopyRenderer::render_printer_pages(&plan, &scene(content), 72)
-                    .unwrap()
-                    .pages()[0]
-                    .rgba()
-                    .to_vec()
-            }
-            _ => HardcopyRenderer::render(&plan, &scene(content))
-                .unwrap()
-                .single_part()
-                .unwrap()
-                .bytes()
-                .to_vec(),
-        }
-    };
-    for format in [
-        OutputFormat::NativePrinter,
-        OutputFormat::Png { dpi: 72 },
-        OutputFormat::Tiff { dpi: 72 },
-    ] {
-        assert!(
-            ink(format, Watermark::Draft) != ink(format, Watermark::None),
-            "{format:?} published a watermarked plan as an unmarked page"
-        );
-    }
-
-    let marked = ink(OutputFormat::NativePrinter, Watermark::Draft);
-    let plain = ink(OutputFormat::NativePrinter, Watermark::None);
-    let marked_pixels = marked.chunks_exact(4).count();
-    let differing = marked
-        .chunks_exact(4)
-        .zip(plain.chunks_exact(4))
-        .filter(|(under_mark, unmarked)| under_mark != unmarked)
-        .count();
-    assert!(
-        differing * 500 > marked_pixels,
-        "a mark on {differing} of {marked_pixels} pixels is too small to read"
-    );
-    let heaviest = marked
-        .iter()
-        .zip(plain.iter())
-        .map(|(under_mark, unmarked)| i16::from(*under_mark) - i16::from(*unmarked))
-        .map(i16::abs)
-        .max()
-        .unwrap_or_default();
-    assert!(
-        heaviest <= 42,
-        "the watermark moved a channel by {heaviest}, which is a bar over the drawing rather than a wash"
-    );
-}
-
 #[test]
 fn resolved_source_compiles_to_semantic_scene_and_deterministic_preview() {
     let source = resolved_symbol();
@@ -1631,7 +1563,7 @@ fn a_broken_outline_prints_the_pattern_the_canvas_draws() {
     let plan = HardcopyPlan::compile_with_id(
         HardcopyPlanId::try_from_uuid(Uuid::from_u128(78)).unwrap(),
         source.authority().clone(),
-        setup_with_watermark(OutputFormat::Png { dpi: 150 }, false, Watermark::None),
+        setup(OutputFormat::Png { dpi: 150 }, false),
         source.content_extent(),
     )
     .unwrap();
@@ -1813,7 +1745,6 @@ fn schematic_inclusion_contract_gates_real_scene_primitives() {
         false,
         false,
         false,
-        false,
     );
     let excluded_scene = scene_from_resolved(
         &source,
@@ -1827,7 +1758,6 @@ fn schematic_inclusion_contract_gates_real_scene_primitives() {
     let grid_only = SchematicHardcopySetup::new(
         SchematicHardcopyExtent::AuthoredDrawingSheet,
         OutsideSheetContentPolicy::Ask,
-        false,
         false,
         false,
         false,
@@ -1856,7 +1786,6 @@ fn schematic_clipping_policy_compiles_an_authored_sheet() {
     let clipping = SchematicHardcopySetup::new(
         SchematicHardcopyExtent::AuthoredDrawingSheet,
         OutsideSheetContentPolicy::ClipToAuthoredSheet,
-        true,
         true,
         true,
         true,
@@ -1948,7 +1877,6 @@ fn zones_only_output_draws_the_whole_band_and_nothing_else() {
         false,
         false,
         false,
-        false,
         true,
         false,
     );
@@ -1993,7 +1921,6 @@ fn hardcopy_zone_labels_follow_the_edges_the_standard_letters() {
     let schematic = SchematicHardcopySetup::new(
         SchematicHardcopyExtent::AuthoredDrawingSheet,
         OutsideSheetContentPolicy::Ask,
-        false,
         false,
         false,
         false,
@@ -2079,7 +2006,6 @@ fn a_plotted_title_block_declares_no_scale() {
         OutsideSheetContentPolicy::Ask,
         false,
         false,
-        false,
         true,
         false,
         false,
@@ -2128,7 +2054,6 @@ fn hardcopy_zone_alphabet_matches_engineering_drawing_overflow_rules() {
     let zones_only = SchematicHardcopySetup::new(
         SchematicHardcopyExtent::AuthoredDrawingSheet,
         OutsideSheetContentPolicy::Ask,
-        false,
         false,
         false,
         false,
@@ -2195,7 +2120,6 @@ fn clipped_sheet_set_reflows_each_child_and_compiles_with_matching_sections() {
     let clipping = SchematicHardcopySetup::new(
         SchematicHardcopyExtent::AuthoredDrawingSheet,
         OutsideSheetContentPolicy::ClipToAuthoredSheet,
-        false,
         true,
         true,
         true,
@@ -2269,7 +2193,6 @@ fn managed_title_logo_is_digest_bound_and_rendered_as_search_safe_vector_geometr
     let schematic = SchematicHardcopySetup::new(
         SchematicHardcopyExtent::AuthoredDrawingSheet,
         OutsideSheetContentPolicy::Ask,
-        true,
         true,
         true,
         true,
@@ -2407,7 +2330,6 @@ fn drawing_sheet_publication_matrix_covers_every_standard_orientation_and_title_
     let schematic = SchematicHardcopySetup::new(
         SchematicHardcopyExtent::AuthoredDrawingSheet,
         OutsideSheetContentPolicy::Ask,
-        true,
         true,
         true,
         true,

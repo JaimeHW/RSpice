@@ -48,7 +48,6 @@ fn one_to_one_setup(tiling: TilingMode, overlap: Length) -> HardcopySetup {
         PhysicalPageSetup::try_new(
             PaperSize::Standard(StandardPaper::Letter),
             PageMargins::uniform(Length::from_micrometres(10_000)),
-            Bleed::None,
             Orientation::Landscape,
         )
         .unwrap(),
@@ -63,7 +62,7 @@ fn one_to_one_setup(tiling: TilingMode, overlap: Length) -> HardcopySetup {
             true,
         )
         .unwrap(),
-        DecorationSetup::try_new(false, false, false, Watermark::None).unwrap(),
+        DecorationSetup::new(false, false, false),
         PrintMappingTable::default(),
     )
     .unwrap()
@@ -124,7 +123,7 @@ fn scope_is_checked_against_document_kind() {
 }
 
 #[test]
-fn custom_paper_and_bleed_fail_closed() {
+fn custom_paper_keeps_the_unit_it_was_given_in() {
     let paper = CustomPaper::try_new(
         "Engineering custom 11×17",
         Length::parse_decimal("17", LengthUnit::Inches).unwrap(),
@@ -133,15 +132,6 @@ fn custom_paper_and_bleed_fail_closed() {
     )
     .unwrap();
     assert_eq!(paper.display_unit(), LengthUnit::Inches);
-    assert!(
-        PhysicalPageSetup::try_new(
-            PaperSize::Custom(paper),
-            PageMargins::uniform(Length::from_micrometres(5_000)),
-            Bleed::Uniform(Length::from_micrometres(6_000)),
-            Orientation::Landscape,
-        )
-        .is_err()
-    );
 }
 
 #[test]
@@ -519,7 +509,6 @@ fn native_automatic_orientation_resolves_from_the_sealed_driver_geometry() {
         PhysicalPageSetup::try_new(
             PaperSize::Standard(StandardPaper::Letter),
             PageMargins::uniform(Length::from_micrometres(10_000)),
-            Bleed::None,
             Orientation::AutomaticPerPage,
         )
         .unwrap(),
@@ -547,7 +536,7 @@ fn native_automatic_orientation_resolves_from_the_sealed_driver_geometry() {
             true,
         )
         .unwrap(),
-        DecorationSetup::try_new(false, false, false, Watermark::None).unwrap(),
+        DecorationSetup::new(false, false, false),
         PrintMappingTable::default(),
     )
     .unwrap();
@@ -1417,7 +1406,6 @@ fn schematic_output_inclusion_contract_round_trips_and_is_required() {
     let schematic = SchematicHardcopySetup::new(
         SchematicHardcopyExtent::CompleteSchematicContent,
         OutsideSheetContentPolicy::ExtendOutput,
-        false,
         true,
         false,
         true,
@@ -1473,7 +1461,7 @@ fn an_authored_sheet_prints_as_the_page_itself_at_one_to_one() {
     assert_eq!(bands(&HardcopySetup::default()), [true; 3]);
     let sheet = setup.schematic();
     assert!(sheet.includes_border() && sheet.includes_title_block() && sheet.includes_zones());
-    assert!(!sheet.crop_marks() && !sheet.includes_paper());
+    assert!(!sheet.includes_paper());
 
     let sections = vec![
         HardcopyContentSection::try_new(

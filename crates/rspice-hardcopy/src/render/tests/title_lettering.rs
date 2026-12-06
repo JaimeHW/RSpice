@@ -85,7 +85,6 @@ pub(super) fn title_block_setup() -> SchematicHardcopySetup {
         OutsideSheetContentPolicy::Ask,
         false,
         false,
-        false,
         true,
         false,
         false,
@@ -196,7 +195,6 @@ fn only_the_document_identifier_is_plotted_in_the_heavier_weight() {
             SchematicHardcopySetup::new(
                 SchematicHardcopyExtent::AuthoredDrawingSheet,
                 OutsideSheetContentPolicy::Ask,
-                false,
                 false,
                 false,
                 true,
@@ -315,7 +313,6 @@ fn the_title_block_is_outlined_wide_and_ruled_narrow() {
     let schematic = SchematicHardcopySetup::new(
         SchematicHardcopyExtent::AuthoredDrawingSheet,
         OutsideSheetContentPolicy::Ask,
-        false,
         false,
         false,
         true,
@@ -550,7 +547,6 @@ fn plotted_zone_references_stand_centred_in_their_band() {
             false,
             false,
             false,
-            false,
             true,
             false,
         );
@@ -652,7 +648,6 @@ fn an_asme_sheet_plots_the_form_the_canvas_draws_in_its_line_weights() {
         let schematic = SchematicHardcopySetup::new(
             SchematicHardcopyExtent::AuthoredDrawingSheet,
             OutsideSheetContentPolicy::Ask,
-            false,
             false,
             false,
             true,

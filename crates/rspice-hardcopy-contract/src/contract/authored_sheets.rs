@@ -15,8 +15,8 @@ impl HardcopySetup {
     /// Every one of them, like the frame, title block, zones and grid, stays
     /// a toggle.
     ///
-    /// The page is the sheet, so there is nothing outside it to trim or to
-    /// outline: crop marks and the paper edge are off.
+    /// The page is the sheet, so there is nothing outside it to outline: the
+    /// paper edge is off.
     pub fn for_authored_sheets(media: Vec<AuthoredSheetMedia>) -> Result<Self, HardcopyError> {
         let orientation = match media.first().map(AuthoredSheetMedia::dimensions) {
             Some((width, height)) if width > height => Orientation::Landscape,
@@ -28,17 +28,15 @@ impl HardcopySetup {
             PhysicalPageSetup::try_new(
                 PaperSize::MatchAuthoredSheets(media),
                 PageMargins::uniform(Length::ZERO),
-                Bleed::None,
                 orientation,
             )?,
             ScaleMode::EngineeringOneToOne,
             defaults.tiling(),
             defaults.render().clone(),
-            DecorationSetup::try_new(false, false, false, Watermark::None)?,
+            DecorationSetup::new(false, false, false),
             SchematicHardcopySetup::new(
                 SchematicHardcopyExtent::AuthoredDrawingSheet,
                 OutsideSheetContentPolicy::Ask,
-                false,
                 false,
                 sheet.includes_border(),
                 sheet.includes_title_block(),

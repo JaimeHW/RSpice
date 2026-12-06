@@ -14,11 +14,10 @@ use crate::product::ObjectRevision;
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_hardcopy::render::{HardcopyRenderer, HardcopySceneMetadata};
 use rspice_hardcopy_contract::{
-    ActiveHardcopySource, BackgroundMode, Bleed, ColorMapping, ContentExtent, DecorationSetup,
-    FontPolicy, HardcopyDocumentId, HardcopyDocumentKind, HardcopyPlanId, HardcopyScope,
-    HardcopySetup, Length, Orientation, PageMargins, PaperSize, PhysicalPageSetup,
-    PrintMappingTable, PrinterRasterGeometry, RenderSetup, ScaleMode, StandardPaper, TilingMode,
-    TilingSetup, Watermark,
+    ActiveHardcopySource, BackgroundMode, ColorMapping, ContentExtent, DecorationSetup, FontPolicy,
+    HardcopyDocumentId, HardcopyDocumentKind, HardcopyPlanId, HardcopyScope, HardcopySetup, Length,
+    Orientation, PageMargins, PaperSize, PhysicalPageSetup, PrintMappingTable,
+    PrinterRasterGeometry, RenderSetup, ScaleMode, StandardPaper, TilingMode, TilingSetup,
 };
 
 fn digest(value: u8) -> ContentDigest {
@@ -121,7 +120,6 @@ fn native_plan_with_layout(
         PhysicalPageSetup::try_new(
             PaperSize::Standard(StandardPaper::Letter),
             PageMargins::uniform(Length::from_micrometres(10_000)),
-            Bleed::None,
             Orientation::Landscape,
         )
         .unwrap(),
@@ -149,7 +147,7 @@ fn native_plan_with_layout(
             true,
         )
         .unwrap(),
-        DecorationSetup::try_new(false, false, false, Watermark::None).unwrap(),
+        DecorationSetup::new(false, false, false),
         PrintMappingTable::default(),
     )
     .unwrap();
@@ -215,7 +213,6 @@ fn browser_print_plan_and_publication() -> (HardcopyPlan, RenderedHardcopyPublic
         PhysicalPageSetup::try_new(
             PaperSize::Standard(StandardPaper::Letter),
             PageMargins::uniform(Length::from_micrometres(10_000)),
-            Bleed::None,
             Orientation::Landscape,
         )
         .unwrap(),
@@ -230,7 +227,7 @@ fn browser_print_plan_and_publication() -> (HardcopyPlan, RenderedHardcopyPublic
             true,
         )
         .unwrap(),
-        DecorationSetup::try_new(false, false, false, Watermark::None).unwrap(),
+        DecorationSetup::new(false, false, false),
         PrintMappingTable::default(),
     )
     .unwrap();
@@ -340,7 +337,6 @@ fn native_plan_for_exact_mode(
         PhysicalPageSetup::try_new(
             PaperSize::Standard(StandardPaper::Letter),
             PageMargins::uniform(Length::from_micrometres(10_000)),
-            Bleed::None,
             Orientation::Landscape,
         )
         .unwrap(),
@@ -368,7 +364,7 @@ fn native_plan_for_exact_mode(
             true,
         )
         .unwrap(),
-        DecorationSetup::try_new(false, false, false, Watermark::None).unwrap(),
+        DecorationSetup::new(false, false, false),
         PrintMappingTable::default(),
     )
     .unwrap();
@@ -479,7 +475,7 @@ fn device_printable_rectangle_must_contain_all_planned_ink() {
         setup.scale(),
         setup.tiling(),
         setup.render().clone(),
-        DecorationSetup::try_new(false, false, true, Watermark::None).unwrap(),
+        DecorationSetup::new(false, false, true),
         setup.schematic(),
         setup.print_mapping().clone(),
     )

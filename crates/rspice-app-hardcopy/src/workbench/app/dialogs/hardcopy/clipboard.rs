@@ -17,11 +17,10 @@ use rspice_hardcopy::render::{
     HardcopyPublicationTimestamp, HardcopyRenderer, HardcopySceneMetadata,
 };
 use rspice_hardcopy_contract::{
-    BackgroundMode, Bleed, ContentExtent, CustomPaper, DecorationSetup, FontPolicy, HardcopyError,
+    BackgroundMode, ContentExtent, CustomPaper, DecorationSetup, FontPolicy, HardcopyError,
     HardcopyPlan, HardcopyScope, HardcopySetup, Length, LengthUnit, MIN_RASTER_DPI, Orientation,
     OutputFormat, OutsideSheetContentPolicy, PageMargins, PaperSize, PhysicalPageSetup,
     RenderSetup, RenderTarget, ScaleMode, SchematicHardcopySetup, TilingMode, TilingSetup,
-    Watermark,
 };
 
 /// The resolution a picture is drawn at: twice a 96 dpi screen's, so it
@@ -160,7 +159,7 @@ fn picture_dpi(width: Length, height: Length) -> u16 {
 
 /// The drawing's own setup on the picture's page: what it shows and its inks
 /// stay; the page is cut to the content at 1:1 on white, with no decoration
-/// band, crop mark or tile overlap.
+/// band or tile overlap.
 fn picture_setup(
     drawing: &HardcopySetup,
     width: Length,
@@ -183,7 +182,6 @@ fn picture_setup(
                 LengthUnit::Millimetres,
             )?),
             PageMargins::uniform(Length::from_micrometres(BORDER_UM)),
-            Bleed::None,
             orientation,
         )?,
         ScaleMode::EngineeringOneToOne,
@@ -197,11 +195,10 @@ fn picture_setup(
             FontPolicy::new(false, false),
             false,
         )?,
-        DecorationSetup::try_new(false, false, false, Watermark::None)?,
+        DecorationSetup::new(false, false, false),
         SchematicHardcopySetup::new(
             schematic.extent(),
             schematic.outside_content(),
-            false,
             schematic.includes_paper(),
             schematic.includes_border(),
             schematic.includes_title_block(),

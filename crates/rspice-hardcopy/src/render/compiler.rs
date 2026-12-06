@@ -657,10 +657,7 @@ impl<'a> SemanticSceneCompiler<'a> {
                 paper_stroke,
             )?;
         }
-        if self.schematic_output.includes_border()
-            || self.schematic_output.includes_zones()
-            || self.schematic_output.crop_marks()
-        {
+        if self.schematic_output.includes_border() || self.schematic_output.includes_zones() {
             self.add_mapping_legend(
                 PrintObjectKind::Layer,
                 "layer:drawing-sheet-frame",

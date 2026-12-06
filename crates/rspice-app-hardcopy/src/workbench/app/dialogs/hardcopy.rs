@@ -7,12 +7,12 @@
 use crate::workbench::hardcopy_adapters::sources::ResolvedHardcopyDocument;
 use rspice_hardcopy::render::HardcopyRenderError;
 use rspice_hardcopy_contract::{
-    ActiveHardcopySource, AuthoredSheetMedia, BackgroundMode, Bleed, ColorMapping, ContentExtent,
+    ActiveHardcopySource, AuthoredSheetMedia, BackgroundMode, ColorMapping, ContentExtent,
     CustomPaper, DecorationSetup, FontPolicy, HardcopyError, HardcopyPlan, HardcopySetup, Length,
     LengthUnit, Orientation, OutputFormat, OutsideSheetContentPolicy, PageMargins, PaperSize,
     PhysicalPageSetup, PrintMappingSaveScope, PrintMappingTable, PrinterJobSettings, RenderSetup,
     RenderTarget, ScaleMode, SchematicHardcopyExtent, SchematicHardcopySetup, StandardPaper,
-    TilingMode, TilingSetup, Watermark,
+    TilingMode, TilingSetup,
 };
 #[cfg(test)]
 use rspice_hardcopy_contract::{DuplexMode, PrinterMediaSource, PrinterRasterGeometry};
@@ -88,17 +88,10 @@ pub enum HardcopySection {
     Page,
     DrawingSheet,
     Output,
-    Identity,
 }
 
 impl HardcopySection {
-    pub const ALL: [Self; 5] = [
-        Self::Source,
-        Self::Page,
-        Self::DrawingSheet,
-        Self::Output,
-        Self::Identity,
-    ];
+    pub const ALL: [Self; 4] = [Self::Source, Self::Page, Self::DrawingSheet, Self::Output];
 
     pub const fn label(self) -> &'static str {
         match self {
@@ -106,7 +99,6 @@ impl HardcopySection {
             Self::Page => "Page",
             Self::DrawingSheet => "Drawing sheet",
             Self::Output => "Output",
-            Self::Identity => "Page marks",
         }
     }
 }
@@ -121,14 +113,13 @@ impl HardcopySection {
 /// wrong in it costs the operator more than no marker does.
 fn contract_section(error: &HardcopyError) -> Option<HardcopySection> {
     match error {
-        // Paper, orientation, margins, bleed, scale and tiling are authored in
+        // Paper, orientation, margins, scale and tiling are authored in
         // one section, and every length or count this dialog parses is one of
         // them. The pagination refusals belong here too: what they name is the
         // page grid those same controls ask for.
         HardcopyError::InvalidLength(_)
         | HardcopyError::InvalidPageDimension { .. }
         | HardcopyError::MarginsExhaustPage
-        | HardcopyError::BleedExceedsMargins
         | HardcopyError::InvalidScale(_)
         | HardcopyError::ZeroScaleRatio
         | HardcopyError::InvalidManualTiling { .. }
@@ -159,7 +150,6 @@ fn contract_section(error: &HardcopyError) -> Option<HardcopySection> {
         HardcopyError::InvalidText { field, .. } => match *field {
             "custom paper name" => Some(HardcopySection::Page),
             "printer identity" => Some(HardcopySection::Output),
-            "custom watermark" => Some(HardcopySection::Identity),
             _ => None,
         },
         _ => None,
@@ -407,7 +397,6 @@ pub(crate) enum HardcopySubflowSnapshot {
         margin_bottom: String,
         margin_left: String,
         margins_choice: Option<MarginsChoice>,
-        bleed: String,
         overlap: String,
         printer_id: String,
         printer_job: Option<PrinterJobSettings>,
@@ -450,7 +439,6 @@ pub struct HardcopyDialogState {
     /// printer or paper changes under it. `None` until the dialog knows enough
     /// to read it from margins it was opened with.
     pub margins_choice: Option<MarginsChoice>,
-    pub(crate) bleed: String,
     pub(crate) scale: ScaleMode,
     pub(crate) custom_scale_percent: String,
     pub(crate) tiling: TilingMode,
@@ -460,7 +448,6 @@ pub struct HardcopyDialogState {
     pub(crate) registration_marks: bool,
     pub(crate) schematic_extent: SchematicHardcopyExtent,
     pub(crate) outside_sheet_content: OutsideSheetContentPolicy,
-    pub(crate) crop_marks: bool,
     pub(crate) include_sheet_paper: bool,
     pub(crate) include_sheet_border: bool,
     pub(crate) include_sheet_title_block: bool,
@@ -486,7 +473,6 @@ pub struct HardcopyDialogState {
     pub(crate) include_legends: bool,
     pub(crate) include_header: bool,
     pub(crate) include_provenance: bool,
-    pub(crate) watermark: Watermark,
     pub(crate) include_cursors_markers: bool,
     pub(crate) include_notes: bool,
     /// The first and last page published, where not every page is.
@@ -604,10 +590,6 @@ impl HardcopyDialogState {
             margin_bottom: format_length(margins.bottom, display_unit),
             margin_left: format_length(margins.left, display_unit),
             margins_choice: None,
-            bleed: match physical.bleed() {
-                Bleed::None => "0".to_owned(),
-                Bleed::Uniform(value) => format_length(value, display_unit),
-            },
             scale: setup.scale(),
             custom_scale_percent,
             tiling: tiling.mode(),
@@ -623,7 +605,6 @@ impl HardcopyDialogState {
             registration_marks: tiling.registration_marks_and_coordinates(),
             schematic_extent: schematic.extent(),
             outside_sheet_content: schematic.outside_content(),
-            crop_marks: schematic.crop_marks(),
             include_sheet_paper: schematic.includes_paper(),
             include_sheet_border: schematic.includes_border(),
             include_sheet_title_block: schematic.includes_title_block(),
@@ -647,7 +628,6 @@ impl HardcopyDialogState {
             include_legends: decorations.includes_legends(),
             include_header: decorations.includes_header(),
             include_provenance: decorations.includes_provenance(),
-            watermark: decorations.watermark().clone(),
             include_cursors_markers: decorations.includes_cursors_and_markers(),
             include_notes: decorations.includes_notes(),
             page_range: setup
@@ -845,7 +825,6 @@ impl HardcopyDialogState {
                 margin_bottom: self.margin_bottom.clone(),
                 margin_left: self.margin_left.clone(),
                 margins_choice: self.margins_choice,
-                bleed: self.bleed.clone(),
                 overlap: self.overlap.clone(),
                 printer_id: self.printer_id.clone(),
                 printer_job: self.printer_job.clone(),
@@ -944,7 +923,6 @@ impl HardcopyDialogState {
                     margin_bottom,
                     margin_left,
                     margins_choice,
-                    bleed,
                     overlap,
                     printer_id,
                     printer_job,
@@ -958,7 +936,6 @@ impl HardcopyDialogState {
                     self.margin_bottom = margin_bottom;
                     self.margin_left = margin_left;
                     self.margins_choice = margins_choice;
-                    self.bleed = bleed;
                     self.overlap = overlap;
                     self.printer_id = printer_id;
                     self.printer_job = printer_job;
@@ -994,7 +971,6 @@ impl HardcopyDialogState {
         let right = Length::parse_decimal(&self.margin_right, current)?;
         let bottom = Length::parse_decimal(&self.margin_bottom, current)?;
         let left = Length::parse_decimal(&self.margin_left, current)?;
-        let bleed = Length::parse_decimal(&self.bleed, current)?;
         let overlap = Length::parse_decimal(&self.overlap, current)?;
         let custom_dimensions = match &self.paper {
             PaperDraft::Custom { width, height, .. } => Some((
@@ -1009,7 +985,6 @@ impl HardcopyDialogState {
         self.margin_right = format_length(right, unit);
         self.margin_bottom = format_length(bottom, unit);
         self.margin_left = format_length(left, unit);
-        self.bleed = format_length(bleed, unit);
         self.overlap = format_length(overlap, unit);
         if let (PaperDraft::Custom { width, height, .. }, Some((physical_width, physical_height))) =
             (&mut self.paper, custom_dimensions)
@@ -1047,10 +1022,6 @@ impl HardcopyDialogState {
         page_only: bool,
     ) -> Result<HardcopySetup, HardcopyDialogError> {
         let parse = |value: &str| Length::parse_decimal(value, self.display_unit);
-        let bleed = match parse(&self.bleed)? {
-            Length::ZERO => Bleed::None,
-            value => Bleed::Uniform(value),
-        };
         let scale = if matches!(self.scale, ScaleMode::CustomPercent { .. }) {
             let hundredths_percent = parse_percent_hundredths(&self.custom_scale_percent)?;
             ScaleMode::CustomPercent { hundredths_percent }
@@ -1096,7 +1067,6 @@ impl HardcopyDialogState {
                     bottom: parse(&self.margin_bottom)?,
                     left: parse(&self.margin_left)?,
                 },
-                bleed,
                 self.orientation,
             )?,
             scale,
@@ -1109,17 +1079,15 @@ impl HardcopyDialogState {
                 FontPolicy::new(self.embed_fonts, self.searchable_text),
                 self.soft_proof,
             )?,
-            DecorationSetup::try_new(
+            DecorationSetup::new(
                 self.include_legends,
                 self.include_header,
                 self.include_provenance,
-                self.watermark.clone(),
-            )?
+            )
             .with_plot_overlays(self.include_cursors_markers, self.include_notes),
             SchematicHardcopySetup::new(
                 self.schematic_extent,
                 self.outside_sheet_content,
-                self.crop_marks,
                 self.include_sheet_paper,
                 self.include_sheet_border,
                 self.include_sheet_title_block,
@@ -1915,11 +1883,6 @@ mod tests {
         assert_eq!(draft.error_section, Some(HardcopySection::Output));
 
         draft.searchable_text = false;
-        draft.watermark = Watermark::Custom(" untrimmed ".to_owned());
-        draft.refresh_preview();
-        assert_eq!(draft.error_section, Some(HardcopySection::Identity));
-
-        draft.watermark = Watermark::None;
         draft.refresh_preview();
         assert!(draft.error.is_none());
         assert_eq!(draft.error_section, None);
@@ -1976,7 +1939,8 @@ mod tests {
     #[test]
     fn a_refusal_no_single_section_owns_stays_at_the_dialog_level() {
         for error in [
-            // Page geometry and the Identity bands both decide this one.
+            // Page geometry and the header, legend and provenance bands both
+            // decide this one.
             HardcopyError::NoPrintableContentArea,
             HardcopyError::GeometryUnderflow("header, legend, and provenance bands"),
             // The print mapping is edited on a page of its own, not a section.
@@ -2047,7 +2011,6 @@ mod tests {
         draft.searchable_text = true;
         draft.include_legends = true;
         draft.include_provenance = true;
-        draft.watermark = Watermark::Custom("REVIEW ONLY".to_owned());
         draft.refresh_preview();
         let configured = draft.build_setup().expect("the authored draft compiles");
         assert_ne!(configured, HardcopySetup::default());
@@ -2211,8 +2174,8 @@ mod tests {
     }
 
     /// With nothing saved, an authored drawing sheet opens on its own paper
-    /// at 1:1, with no margin, bleed or decoration band, whatever its size or
-    /// orientation: a page that is the sheet has no margin to hold a bleed.
+    /// at 1:1, with no margin or decoration band, whatever its size or
+    /// orientation.
     /// A source without a sheet starts from the general default.
     #[test]
     fn a_sheet_with_nothing_saved_opens_on_its_own_paper_at_one_to_one() {
@@ -2296,7 +2259,6 @@ mod tests {
                 PageMargins::uniform(Length::ZERO),
                 "{name}"
             );
-            assert_eq!(setup.physical_page().bleed(), Bleed::None, "{name}");
             let decorations = setup.decorations();
             assert!(
                 !decorations.includes_header()

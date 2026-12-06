@@ -609,10 +609,9 @@ fn a_table_sheet_prints_the_tables_it_showed() {
 fn a_long_printed_table_prints_a_page_to_a_sheet() {
     use crate::render::{HardcopyRenderer, HardcopySceneMetadata};
     use rspice_hardcopy_contract::{
-        BackgroundMode, Bleed, ColorMapping, DecorationSetup, FontPolicy, HardcopyPlan,
-        HardcopySetup, Length, Orientation, OutputFormat, PageMargins, PaperSize,
-        PhysicalPageSetup, RenderSetup, RenderTarget, ScaleMode, StandardPaper, TilingMode,
-        TilingSetup, Watermark,
+        BackgroundMode, ColorMapping, DecorationSetup, FontPolicy, HardcopyPlan, HardcopySetup,
+        Length, Orientation, OutputFormat, PageMargins, PaperSize, PhysicalPageSetup, RenderSetup,
+        RenderTarget, ScaleMode, StandardPaper, TilingMode, TilingSetup,
     };
     let run = completed(
         AnalysisResult::new(2, AnalysisType::Transient, "TRAN", 0.0).with_waveforms(vec![
@@ -658,7 +657,6 @@ fn a_long_printed_table_prints_a_page_to_a_sheet() {
         PhysicalPageSetup::try_new(
             PaperSize::Standard(StandardPaper::Letter),
             PageMargins::uniform(Length::from_micrometres(10_000)),
-            Bleed::None,
             Orientation::Landscape,
         )
         .unwrap(),
@@ -673,7 +671,7 @@ fn a_long_printed_table_prints_a_page_to_a_sheet() {
             true,
         )
         .unwrap(),
-        DecorationSetup::try_new(true, true, true, Watermark::None).unwrap(),
+        DecorationSetup::new(true, true, true),
         resolved.default_print_mapping().clone(),
     )
     .unwrap();

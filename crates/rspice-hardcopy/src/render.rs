@@ -59,10 +59,10 @@ use rspice_design_model::design_management::{
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_hardcopy_contract::RenderTarget;
 use rspice_hardcopy_contract::{
-    BackgroundMode, Bleed, ColorMapping, ContentExtent, HardcopyArtifactIdentity, HardcopyPlan,
+    BackgroundMode, ColorMapping, ContentExtent, HardcopyArtifactIdentity, HardcopyPlan,
     LegendGrid, Length, MAX_RASTER_DPI, MIN_RASTER_DPI, OutputFormat, OutsideSheetContentPolicy,
     PageRect, PreviewPage, PrintColor, PrintMappingTable, PrintObjectKind, PrintRedundancy,
-    ResolvedOrientation, ScaleRatio, SchematicHardcopyExtent, SchematicHardcopySetup, Watermark,
+    ResolvedOrientation, ScaleRatio, SchematicHardcopyExtent, SchematicHardcopySetup,
 };
 use rspice_hardcopy_contract::{HardcopyDocumentId, HardcopyFace, HardcopyPlanId};
 use rspice_vocabulary::product::ContentDigest;

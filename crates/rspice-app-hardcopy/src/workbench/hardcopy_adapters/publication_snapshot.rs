@@ -836,13 +836,12 @@ fn verify_transform(candidate: &Trace, y_bits: &[u64]) -> Option<TraceTransform>
 
 /// Publication compiles headlessly, so the interactive `Ask` overflow policy
 /// is replaced with `ExtendOutput`: everything the author drew is retained
-/// and the sheet extent grows if content sits outside it. Crop marks and the
-/// editing grid are print apparatus and stay off.
+/// and the sheet extent grows if content sits outside it. The editing grid
+/// is print apparatus and stays off.
 fn publication_schematic_setup() -> rspice_hardcopy_contract::SchematicHardcopySetup {
     rspice_hardcopy_contract::SchematicHardcopySetup::new(
         rspice_hardcopy_contract::SchematicHardcopyExtent::AuthoredDrawingSheet,
         rspice_hardcopy_contract::OutsideSheetContentPolicy::ExtendOutput,
-        false,
         true,
         true,
         true,

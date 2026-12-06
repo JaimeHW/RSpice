@@ -127,19 +127,6 @@ pub(super) fn render_pdf(
         let content = geometry.content_rect();
         let art_box = pdf_rect(content)?;
         page_settings = page_settings.with_art_box(Some(art_box));
-        if let Bleed::Uniform(bleed) = plan.setup().physical_page().bleed() {
-            let inset = um_to_points(bleed.micrometres());
-            let trim = Rect::from_xywh(
-                inset,
-                inset,
-                page_width - 2.0 * inset,
-                page_height - 2.0 * inset,
-            )
-            .ok_or(HardcopyRenderError::RasterDimensionOverflow)?;
-            page_settings = page_settings
-                .with_bleed_box(Some(full))
-                .with_trim_box(Some(trim));
-        }
         let mut page = document.start_page_with(page_settings);
         let mut surface = page.surface();
         if let Some(background) = background_color(plan) {
@@ -173,7 +160,6 @@ pub(super) fn render_pdf(
         surface.pop();
         surface.start_tagged(artifact());
         let decorated = draw_pdf_decorations(&mut surface, &fonts, plan, scene, preview_page);
-        draw_pdf_trim_marks(&mut surface, plan, preview_page);
         surface.end_tagged();
         decorated?;
         surface.finish();
@@ -220,91 +206,6 @@ fn append_pdf_curve(builder: &mut PathBuilder, curve: &SymbolCurve) {
     }
     if curve.is_whole() {
         builder.close();
-    }
-}
-
-pub(super) fn draw_pdf_trim_marks(
-    surface: &mut krilla::surface::Surface<'_>,
-    plan: &HardcopyPlan,
-    page: &PreviewPage,
-) {
-    let Bleed::Uniform(bleed) = plan.setup().physical_page().bleed() else {
-        return;
-    };
-    let (width, height) = page.geometry().physical_size();
-    let inset = bleed.micrometres();
-    let right = width.micrometres().saturating_sub(inset);
-    let bottom = height.micrometres().saturating_sub(inset);
-    let gap = (inset / 4).max(100);
-    let length = (inset.saturating_mul(3) / 4).clamp(500, 5_000);
-    let segments = [
-        (
-            inset.saturating_sub(gap.saturating_add(length)),
-            inset,
-            inset.saturating_sub(gap),
-            inset,
-        ),
-        (
-            inset,
-            inset.saturating_sub(gap.saturating_add(length)),
-            inset,
-            inset.saturating_sub(gap),
-        ),
-        (
-            right.saturating_add(gap),
-            inset,
-            right.saturating_add(gap).saturating_add(length),
-            inset,
-        ),
-        (
-            right,
-            inset.saturating_sub(gap.saturating_add(length)),
-            right,
-            inset.saturating_sub(gap),
-        ),
-        (
-            inset.saturating_sub(gap.saturating_add(length)),
-            bottom,
-            inset.saturating_sub(gap),
-            bottom,
-        ),
-        (
-            inset,
-            bottom.saturating_add(gap),
-            inset,
-            bottom.saturating_add(gap).saturating_add(length),
-        ),
-        (
-            right.saturating_add(gap),
-            bottom,
-            right.saturating_add(gap).saturating_add(length),
-            bottom,
-        ),
-        (
-            right,
-            bottom.saturating_add(gap),
-            right,
-            bottom.saturating_add(gap).saturating_add(length),
-        ),
-    ];
-    let mut builder = PathBuilder::new();
-    for (x1, y1, x2, y2) in segments {
-        builder.move_to(um_to_points(x1), um_to_points(y1));
-        builder.line_to(um_to_points(x2), um_to_points(y2));
-    }
-    surface.set_fill(None);
-    set_pdf_stroke(
-        surface,
-        ResolvedStroke {
-            color: resolve_color(plan, SemanticColor::Foreground),
-            width_um: 150.0,
-            pattern: StrokePattern::Solid,
-            exact_dash_um: None,
-            exact_dot_spacing_um: None,
-        },
-    );
-    if let Some(path) = builder.finish() {
-        surface.draw_path(&path);
     }
 }
 
@@ -972,43 +873,8 @@ pub(super) fn draw_pdf_decorations(
             );
         }
     }
-    draw_pdf_watermark(surface, fonts, plan, page);
     draw_pdf_registration_marks(surface, fonts, plan, page);
     Ok(())
-}
-
-pub(super) fn draw_pdf_watermark(
-    surface: &mut krilla::surface::Surface<'_>,
-    fonts: &PdfFonts,
-    plan: &HardcopyPlan,
-    page: &PreviewPage,
-) {
-    let text = match plan.setup().decorations().watermark() {
-        Watermark::None => return,
-        Watermark::Draft => "DRAFT",
-        Watermark::Confidential => "CONFIDENTIAL",
-        Watermark::Custom(text) => text,
-    };
-    let (width, height) = page.geometry().physical_size();
-    let cx = um_to_points(width.micrometres()) / 2.0;
-    let cy = um_to_points(height.micrometres()) / 2.0;
-    let size = um_to_points(width.micrometres().min(height.micrometres()) / 10);
-    surface.push_transform(&Transform::from_rotate_at(-35.0, cx, cy));
-    draw_pdf_text(
-        surface,
-        fonts,
-        (cx, cy),
-        text,
-        TextAnchor::Middle,
-        PdfTextStyle {
-            font: SceneFont::SansSemibold,
-            size,
-            color: resolve_color(plan, SemanticColor::Secondary),
-            outlined: !plan.setup().render().fonts().preserve_searchable_text(),
-            opacity: NormalizedF32::new(0.16).expect("valid opacity"),
-        },
-    );
-    surface.pop();
 }
 
 pub(super) fn draw_pdf_registration_marks(

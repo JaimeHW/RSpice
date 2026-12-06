@@ -257,8 +257,6 @@ pub fn schematic_bounds(
 
 /// Bounds of the authored sheet: its paper, which bounds every drawing-sheet
 /// primitive the scene compiler emits and governs authored-sheet clipping.
-/// Bleed is the print setup's, laid around the output page rather than the
-/// sheet.
 pub fn authored_sheet_bounds(
     format: &SchematicSheetFormat,
 ) -> Result<SemanticBounds, HardcopySourceError> {

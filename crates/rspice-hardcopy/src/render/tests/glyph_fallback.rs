@@ -236,8 +236,8 @@ fn a_borrowed_glyph_prints_as_its_lending_face_letters_it() {
     assert_ne!(uncovered, page(SceneFont::Sans, "?"));
 }
 
-/// The SVG of `primitives` on a page with no title strip, footer or
-/// watermark, so the only text is the scene's own.
+/// The SVG of `primitives` on a page with no title strip or footer, so the
+/// only text is the scene's own.
 fn undecorated_svg(primitives: Vec<ScenePrimitive>) -> String {
     let content = extent(150_000, 80_000);
     let plan = undecorated_plan(OutputFormat::SvgVector, content);
@@ -245,7 +245,7 @@ fn undecorated_svg(primitives: Vec<ScenePrimitive>) -> String {
     String::from_utf8(publication.single_part().unwrap().bytes().to_vec()).unwrap()
 }
 
-/// A plan in `format` with no title strip, footer or watermark.
+/// A plan in `format` with no title strip or footer.
 pub(super) fn undecorated_plan(format: OutputFormat, content: ContentExtent) -> HardcopyPlan {
     let base = setup(format, false);
     let setup = HardcopySetup::try_new(
@@ -253,7 +253,7 @@ pub(super) fn undecorated_plan(format: OutputFormat, content: ContentExtent) -> 
         base.scale(),
         base.tiling(),
         base.render().clone(),
-        DecorationSetup::try_new(false, false, false, Watermark::None).unwrap(),
+        DecorationSetup::new(false, false, false),
         PrintMappingTable::default(),
     )
     .unwrap();

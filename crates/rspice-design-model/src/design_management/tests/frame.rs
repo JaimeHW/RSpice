@@ -660,27 +660,6 @@ fn the_size_designation_is_lettered_in_the_bottom_border_at_the_right_corner() {
 }
 
 #[test]
-fn iso_trimming_marks_are_two_overlapping_ten_by_five_rectangles() {
-    let a4 = sheet(
-        DrawingSheetStandard::IsoA4,
-        SchematicPageOrientation::Portrait,
-    );
-    let artwork = a4.frame_artwork(&a4.geometry().unwrap());
-    let rects = artwork
-        .layer(DrawingSheetFrameLayer::TrimMarks)
-        .map(|mark| match mark {
-            DrawingSheetFrameMark::FilledRect { rect } => *rect,
-            other => panic!("a trimming mark is filled, not {other:?}"),
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(rects.len(), 8);
-    assert!(rects.contains(&rect(0.0, 0.0, 10.0, 5.0)));
-    assert!(rects.contains(&rect(0.0, 0.0, 5.0, 10.0)));
-    assert!(rects.contains(&rect(200.0, 292.0, 10.0, 5.0)));
-    assert!(rects.contains(&rect(205.0, 287.0, 5.0, 10.0)));
-}
-
-#[test]
 fn a_custom_size_keeps_the_frame_of_the_series_it_was_started_from() {
     let iso = crate::custom_format("Panel", 300_000, 500_000, crate::StartingFrame::IsoA).unwrap();
     assert_eq!(iso.frame_convention(), DrawingSheetFrameConvention::Iso5457);

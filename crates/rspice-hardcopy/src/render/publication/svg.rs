@@ -47,15 +47,9 @@ pub(super) fn render_page_svg(
         scene.primitives.len(),
         96,
     )?);
-    let bleed_um = match plan.setup().physical_page().bleed() {
-        Bleed::None => 0,
-        Bleed::Uniform(value) => value.micrometres(),
-    };
     write!(
         output,
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width_mm:.3}mm\" height=\"{height_mm:.3}mm\" viewBox=\"0 0 {width_um} {height_um}\" data-rspice-bleed-um=\"{bleed_um}\" data-rspice-trim=\"{bleed_um} {bleed_um} {} {}\">",
-        width_um.saturating_sub(bleed_um.saturating_mul(2)),
-        height_um.saturating_sub(bleed_um.saturating_mul(2)),
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width_mm:.3}mm\" height=\"{height_mm:.3}mm\" viewBox=\"0 0 {width_um} {height_um}\">",
     )
     .expect("write to string");
     output.push_str("<title>");
@@ -923,83 +917,8 @@ pub(super) fn write_svg_decorations(
         }
         output.push_str("</g>");
     }
-    write_svg_watermark(output, faces, plan, scene, page);
-    write_svg_trim_marks(output, plan, page);
     write_svg_registration_marks(output, faces, plan, page);
     Ok(())
-}
-
-pub(super) fn write_svg_trim_marks(output: &mut String, plan: &HardcopyPlan, page: &PreviewPage) {
-    let Bleed::Uniform(bleed) = plan.setup().physical_page().bleed() else {
-        return;
-    };
-    let geometry = page.geometry();
-    let (width, height) = geometry.physical_size();
-    let inset = bleed.micrometres();
-    let right = width.micrometres().saturating_sub(inset);
-    let bottom = height.micrometres().saturating_sub(inset);
-    let gap = (inset / 4).max(100);
-    let length = (inset.saturating_mul(3) / 4).clamp(500, 5_000);
-    let color = svg_color(resolve_color(plan, SemanticColor::Foreground));
-    write!(
-        output,
-        "<path data-rspice-decoration=\"trim-marks\" d=\"M {} {inset} H {} M {inset} {} V {} M {} {inset} H {} M {right} {} V {} M {} {bottom} H {} M {inset} {} V {} M {} {bottom} H {} M {right} {} V {}\" fill=\"none\" stroke=\"{color}\" stroke-width=\"150\"/>",
-        inset.saturating_sub(gap.saturating_add(length)),
-        inset.saturating_sub(gap),
-        inset.saturating_sub(gap.saturating_add(length)),
-        inset.saturating_sub(gap),
-        right.saturating_add(gap),
-        right.saturating_add(gap).saturating_add(length),
-        inset.saturating_sub(gap.saturating_add(length)),
-        inset.saturating_sub(gap),
-        inset.saturating_sub(gap.saturating_add(length)),
-        inset.saturating_sub(gap),
-        bottom.saturating_add(gap),
-        bottom.saturating_add(gap).saturating_add(length),
-        right.saturating_add(gap),
-        right.saturating_add(gap).saturating_add(length),
-        bottom.saturating_add(gap),
-        bottom.saturating_add(gap).saturating_add(length),
-    )
-    .expect("write to string");
-}
-
-pub(super) fn write_svg_watermark(
-    output: &mut String,
-    faces: &mut PageFaces,
-    plan: &HardcopyPlan,
-    scene: &HardcopyScene,
-    page: &PreviewPage,
-) {
-    let text = match plan.setup().decorations().watermark() {
-        Watermark::None => return,
-        Watermark::Draft => "DRAFT",
-        Watermark::Confidential => "CONFIDENTIAL",
-        Watermark::Custom(text) => text,
-    };
-    let (width, height) = page.geometry().physical_size();
-    let cx = width.micrometres() / 2;
-    let cy = height.micrometres() / 2;
-    let ink = svg_color(resolve_color(plan, SemanticColor::Secondary));
-    let size = width.micrometres().min(height.micrometres()) / 10;
-    write!(
-        output,
-        "<text x=\"{cx}\" y=\"{cy}\" fill=\"{ink}\" fill-opacity=\"0.16\" font-family=\"{PUBLICATION_SANS}\" font-weight=\"600\" font-size=\"{size}\" text-anchor=\"middle\" transform=\"rotate(-35 {cx} {cy})\">"
-    )
-    .expect("write to string");
-    write_svg_text_runs(
-        output,
-        faces,
-        SceneFont::SansSemibold,
-        text,
-        SvgLine {
-            x: cx as f64,
-            anchor: TextAnchor::Middle,
-            size: size as f64,
-        },
-    );
-    output.push_str("</text>");
-    let _ = scene;
 }
 
 pub(super) fn write_svg_registration_marks(

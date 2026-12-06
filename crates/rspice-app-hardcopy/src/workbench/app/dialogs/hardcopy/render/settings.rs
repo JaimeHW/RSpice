@@ -977,7 +977,6 @@ fn content_rows(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState, action: &m
         draft.include_header
     };
     let mut title_block = shown_title_block;
-    let mut watermark = !matches!(draft.watermark, Watermark::None);
     // A legend is printed from the print mapping's legend entries; a page
     // with none, or a drawing sheet, has no legend to switch.
     let legend = sheet.is_none()
@@ -998,10 +997,8 @@ fn content_rows(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState, action: &m
         checks.push(("Border", &mut draft.include_sheet_border));
         checks.push(("Reference zones", &mut draft.include_sheet_zones));
         checks.push(("Schematic grid", &mut draft.include_schematic_grid));
-        checks.push(("Paper and bleed", &mut draft.include_sheet_paper));
-        checks.push(("Crop marks", &mut draft.crop_marks));
+        checks.push(("Paper", &mut draft.include_sheet_paper));
     }
-    checks.push(("Draft watermark", &mut watermark));
     check_grid(rows, "Show", &mut checks);
     if title_block != shown_title_block {
         if sheet.is_some() {
@@ -1011,15 +1008,6 @@ fn content_rows(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState, action: &m
             draft.include_provenance = title_block;
         }
     }
-    draft.watermark = if watermark {
-        if matches!(draft.watermark, Watermark::None) {
-            Watermark::Draft
-        } else {
-            draft.watermark.clone()
-        }
-    } else {
-        Watermark::None
-    };
 }
 
 /// Checks two to a line, under one label. The second column starts past the

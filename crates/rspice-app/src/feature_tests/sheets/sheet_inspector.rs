@@ -1502,7 +1502,6 @@ fn printed_logo(state: &AppState) -> Option<([u64; 4], [u64; 4])> {
             OutsideSheetContentPolicy::Ask,
             false,
             false,
-            false,
             true,
             false,
             false,

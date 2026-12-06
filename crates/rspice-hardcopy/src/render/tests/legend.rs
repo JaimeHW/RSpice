@@ -42,7 +42,7 @@ fn legend_plan_and_scene(
     orientation: Orientation,
     labels: &[String],
 ) -> (HardcopyPlan, HardcopyScene) {
-    let base = setup_with_watermark(format, false, Watermark::None);
+    let base = setup(format, false);
     let entries = labels
         .iter()
         .enumerate()
@@ -68,7 +68,6 @@ fn legend_plan_and_scene(
         PhysicalPageSetup::try_new(
             PaperSize::Standard(paper),
             PageMargins::uniform(Length::from_micrometres(10_000)),
-            Bleed::None,
             orientation,
         )
         .unwrap(),

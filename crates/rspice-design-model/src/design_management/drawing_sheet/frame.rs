@@ -1,6 +1,6 @@
 //! The frame a drawing-format standard draws around a sheet: the border line,
-//! the zone band with its ticks and labels, centring marks, the size
-//! designation and trimming marks.
+//! the zone band with its ticks and labels, centring marks and the size
+//! designation.
 //!
 //! A sheet follows one of two standards, chosen by the series its size comes
 //! from (see [`DrawingSheetFrameConvention`]). The frame is laid out here once,
@@ -20,9 +20,9 @@ const ISO_5457_CENTRING_LINE_UM: u64 = 700;
 /// ISO 5457 4.3: centring marks run from the grid reference border to
 /// "10 mm beyond the drawing frame".
 const ISO_5457_CENTRING_BEYOND_FRAME_UM: u64 = 10_000;
-/// ISO 5457 4.5: each trimming mark is two overlapping 10 mm × 5 mm
-/// rectangles.
-const ISO_5457_TRIM_MARK_UM: (u64, u64) = (10_000, 5_000);
+/// How far the size designation stands from the paper's right edge: clear
+/// of ISO 5457 4.5's 10 mm trimming-mark corner by 2 mm.
+const ISO_5457_SIZE_DESIGNATION_INSET_UM: i64 = 12_000;
 /// Lettering of the size designation in the bottom border (ISO 5457 3.1),
 /// the height 4.4 gives the grid references beside it.
 const ISO_5457_SIZE_DESIGNATION_UM: u64 = 3_500;
@@ -176,8 +176,6 @@ pub enum DrawingSheetFrameLayer {
     CentringMarks,
     /// The size designation in ISO's bottom border.
     SizeDesignation,
-    /// Trimming marks at the paper corners, drawn only on output.
-    TrimMarks,
 }
 
 /// One piece of frame artwork, in sheet micrometres from the paper's top
@@ -193,13 +191,8 @@ pub enum DrawingSheetFrameMark {
         rect: DrawingSheetRect,
         width_um: u64,
     },
-    FilledRect {
-        rect: DrawingSheetRect,
-    },
     /// A filled convex polygon.
-    FilledPolygon {
-        points: Vec<(i64, i64)>,
-    },
+    FilledPolygon { points: Vec<(i64, i64)> },
     /// One line of upright text centred on `centre`, its capitals
     /// `lettering_um` high.
     Text {
@@ -409,58 +402,6 @@ impl SchematicSheetFormat {
                 self.iso_size_designation(&mut artwork, geometry);
             }
         }
-        if iso_frame {
-            let (long, short) = ISO_5457_TRIM_MARK_UM;
-            let (long_i, short_i) = (long as i64, short as i64);
-            for (x, y) in [
-                (paper.x_um, paper.y_um),
-                (paper_right - long_i, paper.y_um),
-                (paper.x_um, paper_bottom - short_i),
-                (paper_right - long_i, paper_bottom - short_i),
-            ] {
-                artwork.push(
-                    DrawingSheetFrameLayer::TrimMarks,
-                    DrawingSheetFrameMark::FilledRect {
-                        rect: DrawingSheetRect::new(x, y, long, short),
-                    },
-                );
-            }
-            for (x, y) in [
-                (paper.x_um, paper.y_um),
-                (paper_right - short_i, paper.y_um),
-                (paper.x_um, paper_bottom - long_i),
-                (paper_right - short_i, paper_bottom - long_i),
-            ] {
-                artwork.push(
-                    DrawingSheetFrameLayer::TrimMarks,
-                    DrawingSheetFrameMark::FilledRect {
-                        rect: DrawingSheetRect::new(x, y, short, long),
-                    },
-                );
-            }
-        } else {
-            let arm = (paper.width_um.min(paper.height_um) / 8).min(4_000) as i64;
-            for (x, y, dx, dy) in [
-                (paper.x_um, paper.y_um, 1_i64, 1_i64),
-                (paper_right, paper.y_um, -1, 1),
-                (paper.x_um, paper_bottom, 1, -1),
-                (paper_right, paper_bottom, -1, -1),
-            ] {
-                let width_um = convention.zone_line_um();
-                artwork.line(
-                    DrawingSheetFrameLayer::TrimMarks,
-                    (x, y),
-                    (x + dx * arm, y),
-                    width_um,
-                );
-                artwork.line(
-                    DrawingSheetFrameLayer::TrimMarks,
-                    (x, y),
-                    (x, y + dy * arm),
-                    width_um,
-                );
-            }
-        }
         artwork
     }
 
@@ -633,8 +574,7 @@ impl SchematicSheetFormat {
         }
         let width_um =
             (drawing_sheet_mono_advance_um(lettering_um) * text.chars().count() as u64) as i64;
-        // Clear of the trimming mark that occupies the corner by 2 mm.
-        let right = paper_right - ISO_5457_TRIM_MARK_UM.0 as i64 - 2_000;
+        let right = paper_right - ISO_5457_SIZE_DESIGNATION_INSET_UM;
         artwork.push(
             DrawingSheetFrameLayer::SizeDesignation,
             DrawingSheetFrameMark::Text {

@@ -1424,8 +1424,6 @@ fn draw_frame(
                 (lod.show_border && layers.centring_marks, palette.border)
             }
             DrawingSheetFrameLayer::SizeDesignation => (lod.show_zone_labels, palette.zone_ink),
-            // Trimming marks belong to output that is cut to size.
-            DrawingSheetFrameLayer::TrimMarks => (false, palette.zone),
         };
         if !shown {
             continue;
@@ -1443,13 +1441,6 @@ fn draw_frame(
                     0.0,
                     Stroke::new(frame_line_width(*width_um, zoom, pixels_per_point), ink),
                     StrokeKind::Middle,
-                );
-            }
-            DrawingSheetFrameMark::FilledRect { rect } => {
-                painter.rect_filled(
-                    WorldRect::from_physical(*rect).screen_rect(viewport),
-                    0.0,
-                    ink,
                 );
             }
             DrawingSheetFrameMark::FilledPolygon { points } => {

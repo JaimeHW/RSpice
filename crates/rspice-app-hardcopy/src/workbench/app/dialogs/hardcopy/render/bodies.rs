@@ -284,36 +284,6 @@ pub(super) fn custom_paper_body(ui: &mut Ui, draft: &mut HardcopyDialogState) {
             {
                 draft.margins_choice = Some(MarginsChoice::Custom);
             }
-            field(column, "Bleed / crop", |ui| {
-                let bleed_value = if draft.bleed.trim() == "0" { 0 } else { 1 };
-                let mut choice = bleed_value;
-                crate::ui::widgets::Combo::from_id_salt("hardcopy-custom-bleed")
-                    .selected_text(if choice == 0 {
-                        "None"
-                    } else if draft.display_unit == LengthUnit::Inches {
-                        "0.125 in bleed"
-                    } else {
-                        "3.175 mm bleed"
-                    })
-                    .width(ui.available_width())
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut choice, 0, "None");
-                        ui.selectable_value(
-                            &mut choice,
-                            1,
-                            if draft.display_unit == LengthUnit::Inches {
-                                "0.125 in bleed"
-                            } else {
-                                "3.175 mm bleed"
-                            },
-                        );
-                    });
-                draft.bleed = match (choice, draft.display_unit) {
-                    (0, _) => "0".to_owned(),
-                    (_, LengthUnit::Inches) => "0.125".to_owned(),
-                    (_, LengthUnit::Millimetres) => "3.175".to_owned(),
-                };
-            });
             let native_job_ok = reconcile_native_printer_job(draft);
             super::settings::follow_margins_choice(draft);
             let native_target = draft.format == OutputFormat::NativePrinter;

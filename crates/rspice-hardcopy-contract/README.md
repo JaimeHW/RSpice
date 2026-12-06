@@ -17,9 +17,9 @@ winit, wgpu and rfd in its closure.
 - **`contract`**: identities (`HardcopyDocumentId`, `HardcopyPlanId`);
   `HardcopyDocumentKind` and the `HardcopyScope` values each kind admits;
   `ActiveHardcopySource`, the exact revision and content digest a plan is
-  bound to. The setup: `PhysicalPageSetup` (paper, margins, orientation,
-  bleed), scale and tiling, `RenderSetup` with its `OutputFormat` and
-  `RenderTarget` (printer job settings included), decorations and watermarks,
+  bound to. The setup: `PhysicalPageSetup` (paper, margins, orientation),
+  scale and tiling, `RenderSetup` with its `OutputFormat` and
+  `RenderTarget` (printer job settings included), decorations,
   the schematic extent policy, and `PrintMappingTable` for color and object
   mapping.
   `HardcopyPlan` with its `PreviewPagination`; `HardcopyOutcome` and

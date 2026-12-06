@@ -36,7 +36,7 @@ use rspice_hardcopy_contract::{
     LengthUnit, MAX_RASTER_DPI, MIN_RASTER_DPI, Orientation, OutputFormat,
     OutsideSheetContentPolicy, PaperSize, PrintColor, PrintMappingEntry, PrintMappingTable,
     PrintRedundancy, PrinterJobSettings, ResolvedOrientation, ScaleMode, SchematicHardcopyExtent,
-    SchematicHardcopySetup, StandardPaper, TilingMode, Watermark,
+    SchematicHardcopySetup, StandardPaper, TilingMode,
 };
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 use rspice_hardcopy_contract::{DuplexMode, PrinterMediaSource};
@@ -135,7 +135,6 @@ struct ContentInputs {
     display_unit: LengthUnit,
     orientation: Orientation,
     margins: [String; 4],
-    bleed: String,
     scale: ScaleMode,
     custom_scale_percent: String,
     tiling: TilingMode,
@@ -157,7 +156,7 @@ struct RenderingInputs {
     embed_fonts: bool,
     searchable_text: bool,
     soft_proof: bool,
-    decorations: (bool, bool, bool, Watermark),
+    decorations: (bool, bool, bool),
     plot_overlays: (bool, bool),
 }
 
@@ -896,7 +895,6 @@ fn content_inputs(draft: &HardcopyDialogState) -> ContentInputs {
             draft.margin_bottom.clone(),
             draft.margin_left.clone(),
         ],
-        bleed: draft.bleed.clone(),
         scale: draft.scale,
         custom_scale_percent: draft.custom_scale_percent.clone(),
         tiling: draft.tiling,
@@ -907,7 +905,6 @@ fn content_inputs(draft: &HardcopyDialogState) -> ContentInputs {
         schematic: SchematicHardcopySetup::new(
             draft.schematic_extent,
             draft.outside_sheet_content,
-            draft.crop_marks,
             draft.include_sheet_paper,
             draft.include_sheet_border,
             draft.include_sheet_title_block,
@@ -932,7 +929,6 @@ fn rendering_inputs(draft: &HardcopyDialogState) -> RenderingInputs {
             draft.include_legends,
             draft.include_header,
             draft.include_provenance,
-            draft.watermark.clone(),
         ),
         plot_overlays: (draft.include_cursors_markers, draft.include_notes),
     }
