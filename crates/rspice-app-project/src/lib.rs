@@ -129,8 +129,6 @@ pub mod workbench {
         pub mod project_launcher;
     }
     pub mod workflows {
-        pub(crate) use rspice_app_services::workbench::workflows::export_workflow;
-
         pub mod file_workflow;
         pub mod project_workflow;
     }

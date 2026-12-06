@@ -6,7 +6,7 @@
 //! A sound one says nothing more; a problem marks its name and is named at
 //! the right end of its location, in the inspector's words for the same
 //! dependency: both read the rows built once per change of what a status
-//! reads. The exported manifest serializes the same rows.
+//! reads.
 //!
 //! One bar over the table holds what the page does: the filter and the kind
 //! it lists, Add, and Change… and Remove… on the selected row; the row's
@@ -22,8 +22,6 @@ mod include_paths;
 
 use std::sync::Arc;
 
-use serde::Serialize;
-
 pub(crate) use include_paths::{IncludePathEdit, edit_include_paths};
 
 use super::*;
@@ -32,7 +30,7 @@ use crate::ui::widgets::table::{Cell, Column, DataTable, RowKey, SortKey, fitted
 use crate::workbench::app_state::model::LibraryMode;
 use crate::workbench::project::dependency_status::{
     DependencyKind, DependencyLibrary, DependencyRow, DependencyStatusKey, UNSET, dependency_rows,
-    dependency_status_key, refresh_source_drift, reread_files, settle_selection, shown_path,
+    dependency_status_key, refresh_source_drift, reread_files, settle_selection,
     visible_dependency_rows,
 };
 use crate::workbench::project::library_dialogs::library_files::{
@@ -43,36 +41,6 @@ use crate::workbench::project::properties::project_properties_refusal;
 use crate::workbench::surfaces::project::derived::derived;
 use crate::workbench::surfaces::project::overview::Tone;
 use rspice_ui_kit::widgets::{PageBar, PageBarFilter, page_bar_kind};
-
-#[derive(Debug, Clone, Serialize)]
-struct DependencyManifest {
-    schema_version: u16,
-    project_id: String,
-    project_revision: u64,
-    technology: Option<TechnologyManifest>,
-    dependencies: Vec<ManifestDependency>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct TechnologyManifest {
-    label: String,
-    model_library: String,
-    model_file: String,
-    source_files: usize,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct ManifestDependency {
-    name: String,
-    kind: &'static str,
-    version: String,
-    source: String,
-    resolved: Option<String>,
-    access: &'static str,
-    digest: String,
-    status: &'static str,
-    detail: Option<String>,
-}
 
 /// The table as the page reads it: every row, and the rows the filter and
 /// the kind let through, by index.
@@ -102,7 +70,6 @@ enum Asked {
     Change(DependencyLibrary),
     Remove(DependencyLibrary),
     Refresh,
-    Export,
     /// Where the dependency is edited: a design library in the Library
     /// Manager, a model library in Models, a deck in Netlist.
     Open(DependencyLibrary),
@@ -187,7 +154,7 @@ pub fn dependencies(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) {
 }
 
 /// The page's one bar: the filter and the kind on the left, then Add, the
-/// selected row's Change… and Remove…, Refresh and Export manifest…; how
+/// selected row's Change… and Remove…, and Refresh; how
 /// many dependencies there are and whether all are found on the right.
 fn dependency_bar(
     ui: &mut Ui,
@@ -257,9 +224,6 @@ fn dependency_bar(
         }
         if bar_button(ui, "Refresh", None) {
             asked = Some(Asked::Refresh);
-        }
-        if bar_button(ui, "Export manifest\u{2026}", None) {
-            asked = Some(Asked::Export);
         }
         asked
     })
@@ -1054,7 +1018,6 @@ fn run(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, view: &LedgerView, asked:
             remove(cx, &row);
         }
         Asked::Refresh => refresh(ctx, cx),
-        Asked::Export => export_dependency_manifest(cx, &view.rows),
         Asked::Open(library) => open_dependency(ctx, cx, &library),
         Asked::SetAccess(name, mode) => {
             run_library_file_intent(cx, LibraryFileIntent::SetMode(name, mode));
@@ -1462,77 +1425,5 @@ pub(super) fn take_model_library_read(cx: &mut Cx<'_, ProjectFeature>) {
                 .record(LogSeverity::Info, LogSource::Studio, message);
         }
         Err(error) => cx.model.report_failure(failure, error),
-    }
-}
-
-fn dependency_manifest(cx: &Cx<'_, ProjectFeature>, rows: &[DependencyRow]) -> DependencyManifest {
-    let technology = cx
-        .model
-        .workspace
-        .content
-        .project
-        .technology_binding()
-        .map(|binding| TechnologyManifest {
-            label: binding.display_label(),
-            model_library: binding.model_library().to_owned(),
-            model_file: shown_path(binding.root_source()),
-            source_files: binding.source_closure().len(),
-        });
-    DependencyManifest {
-        schema_version: 3,
-        project_id: cx.model.workspace.content.project.id().to_string(),
-        project_revision: cx.model.workspace.content.project.revision().get(),
-        technology,
-        dependencies: rows
-            .iter()
-            .map(|row| ManifestDependency {
-                name: row.library.name.clone(),
-                kind: row.library.kind.label(),
-                version: row.version.clone(),
-                source: row.source.clone(),
-                resolved: row.resolved.clone(),
-                access: row.access,
-                digest: row.digest.clone(),
-                status: row.status.label,
-                detail: row.status.detail.clone(),
-            })
-            .collect(),
-    }
-}
-
-fn export_dependency_manifest(cx: &mut Cx<'_, ProjectFeature>, rows: &[DependencyRow]) {
-    let contents = match serde_json::to_vec_pretty(&dependency_manifest(cx, rows)) {
-        Ok(contents) => contents,
-        Err(error) => {
-            cx.model.report_failure(
-                "Manifest export failed",
-                format!("Dependency manifest serialization failed: {error}"),
-            );
-            return;
-        }
-    };
-    let filename = format!(
-        "{}-dependencies.json",
-        cx.model
-            .workspace
-            .content
-            .project
-            .display_name()
-            .chars()
-            .map(|character| if character.is_alphanumeric() {
-                character
-            } else {
-                '-'
-            })
-            .collect::<String>()
-            .trim_matches('-')
-    );
-
-    match crate::workbench::workflows::export_workflow::publish_project_manifest(
-        &filename, &contents,
-    ) {
-        Ok(Some(exported)) => cx.wb.prompt(exported),
-        Ok(None) => {}
-        Err(error) => cx.model.report_failure("Manifest export failed", error),
     }
 }

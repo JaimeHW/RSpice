@@ -128,8 +128,7 @@ fn technology_facts(ui: &mut Ui, model: &Model, row: &DependencyRow) {
     );
 }
 
-/// A digest by its first characters, which tell two apart; the whole is in
-/// the exported manifest.
+/// A digest by its first characters, which tell two apart.
 fn short_digest(digest: &str) -> String {
     digest.chars().take(8).collect()
 }
