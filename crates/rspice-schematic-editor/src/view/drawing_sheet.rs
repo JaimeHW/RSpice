@@ -1049,28 +1049,6 @@ struct PrintableObjectBounds<'a> {
     route: Option<Cow<'a, [Point]>>,
 }
 
-/// Compact, modal-safe snapshot of one durable object that hardcopy emits.
-///
-/// A sheet preview cannot borrow the live schematic while a modal holds its
-/// own state, so the preview takes this owned representation from the same
-/// object/bounds authority as canvas overflow detection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DrawingSheetPrintablePreviewKind {
-    Component,
-    Conductor,
-    Junction,
-    NetLabel,
-    DesignNote,
-    DocumentationShape,
-}
-
-#[derive(Debug, Clone)]
-pub struct DrawingSheetPrintablePreview {
-    pub kind: DrawingSheetPrintablePreviewKind,
-    pub bounds: WorldRect,
-    pub path: Vec<Point>,
-}
-
 impl PrintableObjectBounds<'_> {
     fn is_contained_by(&self, rect: WorldRect) -> bool {
         self.route.as_ref().map_or_else(
@@ -1290,44 +1268,6 @@ fn object_bounds<'a>(
         }
     }
     bounds
-}
-
-pub fn drawing_sheet_printable_preview(
-    view: &DesignView<'_>,
-    symbol_context: &SchematicSymbolContext,
-) -> Vec<DrawingSheetPrintablePreview> {
-    active_object_bounds(view, symbol_context)
-        .into_iter()
-        .map(|object| {
-            let kind = match object.target {
-                DrawingSheetOverflowTarget::Component(_) => {
-                    DrawingSheetPrintablePreviewKind::Component
-                }
-                DrawingSheetOverflowTarget::Wire(_)
-                | DrawingSheetOverflowTarget::Bus(_)
-                | DrawingSheetOverflowTarget::BusTap(_) => {
-                    DrawingSheetPrintablePreviewKind::Conductor
-                }
-                DrawingSheetOverflowTarget::Junction(_) => {
-                    DrawingSheetPrintablePreviewKind::Junction
-                }
-                DrawingSheetOverflowTarget::NetLabel(_) => {
-                    DrawingSheetPrintablePreviewKind::NetLabel
-                }
-                DrawingSheetOverflowTarget::DesignNote(_) => {
-                    DrawingSheetPrintablePreviewKind::DesignNote
-                }
-                DrawingSheetOverflowTarget::DocumentationShape(_) => {
-                    DrawingSheetPrintablePreviewKind::DocumentationShape
-                }
-            };
-            DrawingSheetPrintablePreview {
-                kind,
-                bounds: object.bounds,
-                path: object.route.map(Cow::into_owned).unwrap_or_default(),
-            }
-        })
-        .collect()
 }
 
 fn points_bounds(points: &[Point]) -> Option<WorldRect> {

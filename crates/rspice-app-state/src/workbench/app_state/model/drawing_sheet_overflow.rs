@@ -20,7 +20,7 @@ use crate::workbench::app_state::diagnostic_store::{
 };
 use rspice_schematic_editor::view::drawing_sheet::{
     self as sheet_view, ActiveDrawingSheet, DrawingSheetGeometry, DrawingSheetOverflowSummary,
-    DrawingSheetOverflowTarget, DrawingSheetPrintablePreview,
+    DrawingSheetOverflowTarget,
 };
 use rspice_schematic_editor::view::symbol_context::SchematicSymbolContext;
 
@@ -321,14 +321,6 @@ impl Model {
         self.held_overflow_summary(symbol_context, sheet)
             .as_ref()
             .clone()
-    }
-
-    /// What the open sheet prints.
-    pub fn drawing_sheet_printable_preview(&self) -> Vec<DrawingSheetPrintablePreview> {
-        sheet_view::drawing_sheet_printable_preview(
-            &model_design_view(self),
-            &self.schematic_symbol_context(),
-        )
     }
 
     /// Recompute at invocation time before selecting and centering a current

@@ -197,15 +197,6 @@ fn sheet_properties_open_the_inspector_on_the_sheet() {
 fn document_sheet_commands_open_their_real_surfaces_only_in_schematic_context() {
     let mut sheets = sheets_on_a_catalogued_drawing(false);
 
-    assert!(
-        sheets
-            .availability(SheetsCommand::SheetFormatManager.key())
-            .is_available()
-    );
-
-    sheets.execute(SheetsCommand::SheetFormatManager.key());
-    assert!(sheets.state.drawing_sheet_support.manager.open);
-
     // The project default is where a format reaches several sheets, so its
     // dialog is a command of its own.
     assert!(
@@ -226,25 +217,7 @@ fn document_sheet_commands_open_their_real_surfaces_only_in_schematic_context() 
     );
     assert!(
         !results
-            .availability(SheetsCommand::SheetFormatManager.key())
-            .is_available()
-    );
-
-    assert!(
-        !results
             .availability(SheetsCommand::SheetDefaults.key())
             .is_available()
     );
-}
-
-#[test]
-fn sheet_format_manager_requires_live_schematic_edit_authority() {
-    let mut sheets = sheets_on_a_catalogued_drawing(true);
-
-    assert_eq!(
-        sheets.availability(SheetsCommand::SheetFormatManager.key()),
-        CommandAvailability::Disabled("the active schematic is read-only")
-    );
-    sheets.execute(SheetsCommand::SheetFormatManager.key());
-    assert!(!sheets.state.drawing_sheet_support.manager.open);
 }

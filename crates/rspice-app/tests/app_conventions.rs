@@ -1659,7 +1659,6 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("lib.rs", "drawing_sheet_edit"),
             ("lib.rs", "drawing_sheet_overflow"),
             ("lib.rs", "drawing_sheet_preview"),
-            ("lib.rs", "drawing_sheet_support"),
             ("lib.rs", "inspector"),
             ("lib.rs", "sheet"),
             ("lib.rs", "sheets"),

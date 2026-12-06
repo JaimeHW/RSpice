@@ -409,7 +409,6 @@ def command_gates(jobs: int, targets: Sequence[str]) -> list[Gate]:
                 # cases beside them were never this gate's.
                 "sheets::commands::sheet_properties_open_the_inspector_on_the_sheet",
                 "sheets::commands::document_sheet_commands_open_their_real_surfaces_only_in_schematic_context",
-                "sheets::commands::sheet_format_manager_requires_live_schematic_edit_authority",
                 "grid_labels_measure_the_pitch_on_the_printed_sheet",
             ),
             runs_tests=True,

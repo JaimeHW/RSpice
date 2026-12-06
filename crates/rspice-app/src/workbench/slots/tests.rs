@@ -54,7 +54,6 @@ fn every_retained_dialog_owner_blocks_background_shortcuts() {
     assert_blocks_shortcuts(|dialogs| dialogs.design.symbol_parameter_form.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.design.pin_table.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.settings.preferences_open = true);
-    assert_blocks_shortcuts(|dialogs| dialogs.sheets.drawing_sheet_support.manager.open = true);
     assert_blocks_shortcuts(|dialogs| {
         dialogs
             .settings
@@ -259,9 +258,6 @@ const DIALOG_GATE: &[DialogRow] = &[
     ("hardcopy", |dialogs| dialogs.hardcopy.hardcopy.open = true),
     ("drawing_sheet_defaults", |dialogs| {
         dialogs.sheets.drawing_sheet_defaults.open = true;
-    }),
-    ("drawing_sheet_support", |dialogs| {
-        dialogs.sheets.drawing_sheet_support.manager.open = true;
     }),
     ("workspace_layout_manager", |dialogs| {
         dialogs

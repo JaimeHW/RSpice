@@ -1,15 +1,12 @@
-//! The sheets feature's dialogs: drawing-sheet defaults, reconciliation, the
-//! overflow review and sheet deletion, and the request to reveal the
-//! inspector's Sheet section.
+//! The sheets feature's dialogs: drawing-sheet defaults, the overflow review
+//! and sheet deletion, and the request to reveal the inspector's Sheet
+//! section.
 
 /// What the sheets feature keeps open between frames.
 #[derive(Debug, Clone, Default)]
 pub struct SheetsState {
     /// Project and personal defaults for future authored drawing sheets.
     pub drawing_sheet_defaults: crate::workbench::app::DrawingSheetDefaultsDialogState,
-
-    /// Document-wide authored-sheet reconciliation and title-field editing.
-    pub drawing_sheet_support: crate::workbench::app::DrawingSheetSupportState,
 
     /// Live advisory review of printable objects outside the authored drawing
     /// area or overlapping the title block.

@@ -3,8 +3,7 @@
 //! The drawing sheet a schematic is drawn on: its properties, formats and
 //! sizes, the sheets of one drawing and the actions that page, add, name,
 //! order and delete them, the inspector's Sheet section, and the dialogs for
-//! drawing-sheet defaults, the format manager, the overflow review and sheet
-//! deletion.
+//! drawing-sheet defaults, the overflow review and sheet deletion.
 //! It works on the shared model in `rspice-app-state` and registers with the
 //! workbench framework of `rspice-app-workbench`, and it reaches no other
 //! feature: what it reads of design it reads through the framework's ports.
@@ -33,9 +32,6 @@ pub mod workbench {
         pub(crate) use dialogs::drawing_sheet_defaults::{
             DrawingSheetDefaultsDialogState, open_drawing_sheet_defaults,
         };
-        pub(crate) use dialogs::drawing_sheet_support::{
-            DrawingSheetSupportState, open_sheet_format_manager,
-        };
         pub(crate) use rspice_app_state::workbench::app::schematic::edit_authority::SchematicEditAuthority;
 
         pub mod actions {
@@ -46,7 +42,6 @@ pub mod workbench {
             pub mod drawing_sheet_defaults;
             pub mod drawing_sheet_overflow;
             pub mod drawing_sheet_preview;
-            pub mod drawing_sheet_support;
         }
         pub mod drawing_sheet_edit;
     }

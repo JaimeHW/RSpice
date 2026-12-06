@@ -7,7 +7,6 @@ mod commands;
 mod drawing_sheet_defaults;
 mod drawing_sheet_overflow;
 mod drawing_sheet_preview;
-mod drawing_sheet_support;
 mod sheet_actions;
 mod sheet_edit;
 // The panel's tests paint through the native-only inspector harness, and

@@ -357,7 +357,6 @@ static COMMAND_ORDER: &[CommandKey] = &[
     SourceCommand::ExportDeck.key(),
     SourceCommand::ExportDeckFiles.key(),
     SheetsCommand::SheetProperties.key(),
-    SheetsCommand::SheetFormatManager.key(),
     SheetsCommand::SheetDefaults.key(),
     HardcopyCommand::PrintHardcopy.key(),
     HardcopyCommand::ExportActiveView.key(),

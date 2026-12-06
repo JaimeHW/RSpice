@@ -21,11 +21,6 @@ fn drawing_sheet_file_commands_keep_the_canonical_palette_identities() {
             "Sheet properties",
         ),
         (
-            SheetsCommand::SheetFormatManager,
-            "sheet-format-manager",
-            "Sheet formats…",
-        ),
-        (
             SheetsCommand::SheetDefaults,
             "sheet-defaults",
             "Sheet defaults…",

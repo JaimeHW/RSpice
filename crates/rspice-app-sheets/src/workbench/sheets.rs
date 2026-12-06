@@ -15,10 +15,9 @@ use crate::workbench::app::dialogs::drawing_sheet_defaults::render_drawing_sheet
 use crate::workbench::app::dialogs::drawing_sheet_overflow::{
     OverflowFollowUp, render_drawing_sheet_overflow_dialog,
 };
-use crate::workbench::app::dialogs::drawing_sheet_support::render_drawing_sheet_support_dialogs;
 use crate::workbench::app::drawing_sheet_edit::drawing_sheet_editable;
+use crate::workbench::app::open_drawing_sheet_defaults;
 use crate::workbench::app::sheets as sheet_actions;
-use crate::workbench::app::{open_drawing_sheet_defaults, open_sheet_format_manager};
 use crate::workbench::app_state::Model;
 use crate::workbench::docks::inspector::design::sheet::{
     SheetInspector, commit_pending_sheet_text, focus_title_field, sheet_panel,
@@ -126,19 +125,6 @@ const DIALOGS: &[FeatureDialog<SheetsFeature>] = &[
             );
         },
     },
-    FeatureDialog {
-        key: DialogKey("sheets.drawing_sheet_support"),
-        is_open: |sheets| sheets.drawing_sheet_support.any_open(),
-        render: |cx, ctx| {
-            render_drawing_sheet_support_dialogs(
-                ctx,
-                &mut cx.state.drawing_sheet_support,
-                cx.model,
-                cx.wb,
-                &mut cx.state.reveal_sheet_section,
-            );
-        },
-    },
 ];
 
 /// The overflow review, and the step it hands on: the sheet's properties, or
@@ -218,26 +204,6 @@ impl CommandSet for SheetsCommand {
                     )
                 },
             ),
-            // A drawing with no sheet catalog yet is offered too: managing
-            // its format is the first use, which creates the catalog.
-            Self::SheetFormatManager => {
-                let manager_open = state.drawing_sheet_support.manager.open;
-                available_or(
-                    editable && !read_only && !manager_open,
-                    if read_only {
-                        CommandAvailability::Disabled("the active schematic is read-only")
-                    } else if !editable {
-                        CommandAvailability::Disabled(
-                            "open an editable schematic or testbench drawing sheet",
-                        )
-                    } else if manager_open {
-                        CommandAvailability::Disabled("Sheet Format Manager is already open")
-                    } else {
-                        UNAVAILABLE
-                    },
-                )
-            }
-
             Self::SheetDefaults => {
                 available_or(editable && !state.drawing_sheet_defaults.open, UNAVAILABLE)
             }
@@ -274,17 +240,6 @@ impl CommandSet for SheetsCommand {
             // Sheet properties and custom sheet sizes are disabled whenever
             // they would refuse, so a refusal here needs no words.
             Self::SheetProperties => reveal_sheet_properties(cx),
-            Self::SheetFormatManager => {
-                if let Err(error) = open_sheet_format_manager(
-                    &mut cx.state.drawing_sheet_support,
-                    cx.model,
-                    cx.wb,
-                    &mut cx.peers,
-                ) {
-                    cx.wb.prompt(error);
-                }
-            }
-
             Self::SheetDefaults => {
                 open_drawing_sheet_defaults(&mut cx.state.drawing_sheet_defaults, cx.model);
             }

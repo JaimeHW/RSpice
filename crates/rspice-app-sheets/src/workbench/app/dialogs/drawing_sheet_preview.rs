@@ -2,10 +2,7 @@
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 
-use rspice_schematic_editor::view::drawing_sheet::{
-    DRAWING_SHEET_ORIGIN, DRAWING_SHEET_UNITS_PER_MM, DrawingSheetPalette,
-    DrawingSheetPrintablePreview, DrawingSheetPrintablePreviewKind, owner_logo_texture,
-};
+use rspice_schematic_editor::view::drawing_sheet::{DrawingSheetPalette, owner_logo_texture};
 
 use crate::state::{
     DrawingSheetFrameLayer, DrawingSheetFrameMark, DrawingSheetOwnerLogo, DrawingSheetRect,
@@ -13,54 +10,6 @@ use crate::state::{
 };
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::workbench::app_state::Model;
-
-/// Immutable schematic geometry captured before a modal borrows its own state.
-///
-/// The sheet-format manager draws it on the open sheet's card, so that card
-/// shows the drawing the format would frame. Surfaces comparing formats
-/// rather than the active drawing omit it.
-#[derive(Debug, Clone, Default)]
-pub struct DrawingSheetPreviewContent {
-    pub objects: Vec<DrawingSheetPrintablePreview>,
-    /// The active sheet's number, as its title block letters it, which
-    /// decides whether the sheet carries the same-revision note.
-    page_label: String,
-}
-
-impl DrawingSheetPreviewContent {
-    /// The open sheet's printable objects and page number.
-    pub fn from_model(model: &Model) -> Self {
-        Self {
-            objects: model.drawing_sheet_printable_preview(),
-            page_label: model.active_drawing_sheet().page_label,
-        }
-    }
-
-    pub(super) fn is_empty(&self) -> bool {
-        self.objects.is_empty()
-    }
-
-    pub fn outside_drawing_count(&self, drawing: DrawingSheetRect) -> usize {
-        let in_drawing = |x: f64, y: f64| {
-            let (origin_x, origin_y) = DRAWING_SHEET_ORIGIN;
-            let units_per_mm = DRAWING_SHEET_UNITS_PER_MM;
-            let x_um = ((x - origin_x) / units_per_mm * 1_000.0).round();
-            let y_um = ((y - origin_y) / units_per_mm * 1_000.0).round();
-            x_um >= drawing.x_um as f64
-                && y_um >= drawing.y_um as f64
-                && x_um <= (drawing.x_um as f64 + drawing.width_um as f64)
-                && y_um <= (drawing.y_um as f64 + drawing.height_um as f64)
-        };
-        self.objects
-            .iter()
-            .filter(|object| {
-                !in_drawing(object.bounds.min_x, object.bounds.min_y)
-                    || !in_drawing(object.bounds.max_x, object.bounds.max_y)
-            })
-            .count()
-    }
-}
 
 /// `format` drawn as the sheet it prints, its title block seating the
 /// project's `owner_logo` where the form has room for one.
@@ -71,7 +20,7 @@ pub fn drawing_sheet_preview(
     label: &str,
     owner_logo: Option<&DrawingSheetOwnerLogo>,
 ) {
-    drawing_sheet_preview_impl(ui, format, height, label, None, None, owner_logo);
+    drawing_sheet_preview_impl(ui, format, height, label, owner_logo);
 }
 
 /// The desk (backdrop) color the preview paints behind the paper, exposed so
@@ -80,44 +29,11 @@ pub(super) fn sheet_desk_color(ctx: &egui::Context) -> Color32 {
     DrawingSheetPalette::resolve(&Tokens::get(ctx)).desk
 }
 
-/// One sheet drawn at the scale its whole set shares.
-///
-/// The ruler is the bounding page of the set — its widest page by its tallest —
-/// so every sheet in a strip is measured against the same rule and an A3 among
-/// A4s still reads as the larger page. Ruling on the longest edge alone squared
-/// the ruler instead, which drew a landscape page at barely half the width of
-/// the card that carried it and left the rest as desk.
-pub(super) fn drawing_sheet_preview_at_common_scale(
-    ui: &mut Ui,
-    format: &SchematicSheetFormat,
-    height: f32,
-    label: &str,
-    content: Option<&DrawingSheetPreviewContent>,
-    common_extent_um: (u64, u64),
-    owner_logo: Option<&DrawingSheetOwnerLogo>,
-) {
-    drawing_sheet_preview_impl(
-        ui,
-        format,
-        height,
-        label,
-        content,
-        Some(common_extent_um),
-        owner_logo,
-    );
-}
-
-/// The share of the ruler kept clear around the drawn page, matching the 6 %
-/// pad a single preview leaves around its own paper.
-pub(super) const DRAWING_SHEET_COMMON_RULER_PAD: f32 = 1.12;
-
 fn drawing_sheet_preview_impl(
     ui: &mut Ui,
     format: &SchematicSheetFormat,
     height: f32,
     label: &str,
-    content: Option<&DrawingSheetPreviewContent>,
-    common_extent_um: Option<(u64, u64)>,
     owner_logo: Option<&DrawingSheetOwnerLogo>,
 ) {
     let t = Tokens::get(ui.ctx());
@@ -157,7 +73,7 @@ fn drawing_sheet_preview_impl(
         paint_caption(ui, stage, caption_height, label, t.color.text_dim);
         return;
     };
-    let accessible_description = preview_accessible_description(format, &geometry, content, label);
+    let accessible_description = preview_accessible_description(format, &geometry, label);
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::WidgetType::Image,
@@ -174,20 +90,9 @@ fn drawing_sheet_preview_impl(
     let max_y_um = paper.height_um as f32 + pad_um;
     let extent_um = vec2(max_x_um - min_x_um, max_y_um - min_y_um);
     let available = canvas.shrink2(vec2(10.0, 9.0));
-    let scale = common_extent_um.map_or_else(
-        || {
-            (available.width() / extent_um.x)
-                .min(available.height() / extent_um.y)
-                .max(f32::EPSILON)
-        },
-        |(ruler_width_um, ruler_height_um)| {
-            let ruler_width = ruler_width_um.max(1) as f32 * DRAWING_SHEET_COMMON_RULER_PAD;
-            let ruler_height = ruler_height_um.max(1) as f32 * DRAWING_SHEET_COMMON_RULER_PAD;
-            (available.width() / ruler_width)
-                .min(available.height() / ruler_height)
-                .max(f32::EPSILON)
-        },
-    );
+    let scale = (available.width() / extent_um.x)
+        .min(available.height() / extent_um.y)
+        .max(f32::EPSILON);
     let extent_screen = Rect::from_center_size(available.center(), extent_um * scale);
     let map = |x_um: f32, y_um: f32| -> Pos2 {
         pos2(
@@ -214,12 +119,7 @@ fn drawing_sheet_preview_impl(
         egui::StrokeKind::Inside,
     );
 
-    let drawing_rect = map_rect(geometry.drawing_area);
     paint_frame(ui, format, &geometry, &map, scale, palette);
-
-    if let Some(content) = content {
-        paint_content_silhouette(ui, content, drawing_rect, &map, palette);
-    }
 
     if let Some(title_block) = geometry.title_block {
         paint_title_block(
@@ -231,27 +131,12 @@ fn drawing_sheet_preview_impl(
             owner_logo,
         );
     }
-    // The same-revision note the canvas and the plot letter, as the value
-    // lines are drawn: a stroke on its line, over its length.
-    if let Some(note) =
-        content.and_then(|content| format.same_revision_note(&geometry, &content.page_label))
-    {
-        let width_um =
-            crate::state::drawing_sheet_mono_advance_um(note.lettering_um) * note.text.len() as u64;
-        let (x, y) = (note.x_um as f32, note.seat_um as f32);
-        ui.painter().line_segment(
-            [map(x, y), map(x + width_um as f32, y)],
-            Stroke::new(0.65, palette.block_ink),
-        );
-    }
-
     paint_caption(ui, stage, caption_height, label, t.color.text_dim);
 }
 
 fn preview_accessible_description(
     format: &SchematicSheetFormat,
     geometry: &crate::state::DrawingSheetGeometry,
-    content: Option<&DrawingSheetPreviewContent>,
     label: &str,
 ) -> String {
     let unit = format.display_unit;
@@ -272,101 +157,9 @@ fn preview_accessible_description(
     } else {
         description.push_str(" No zone grid.");
     }
-    if let Some(content) = content {
-        let outside = content.outside_drawing_count(geometry.drawing_area);
-        if outside == 0 {
-            description.push_str(" All previewed content is inside the drawing area.");
-        } else {
-            description.push_str(&format!(
-                " {outside} previewed content {} outside the drawing area.",
-                if outside == 1 { "item is" } else { "items are" }
-            ));
-        }
-    }
     description
 }
 
-fn paint_content_silhouette(
-    ui: &Ui,
-    content: &DrawingSheetPreviewContent,
-    drawing_rect: Rect,
-    map: &impl Fn(f32, f32) -> Pos2,
-    palette: DrawingSheetPalette,
-) {
-    let map_world = |x: f64, y: f64| {
-        let (origin_x, origin_y) = DRAWING_SHEET_ORIGIN;
-        let units_per_mm = DRAWING_SHEET_UNITS_PER_MM;
-        let sheet_x_mm = (x - origin_x) / units_per_mm;
-        let sheet_y_mm = (y - origin_y) / units_per_mm;
-        map((sheet_x_mm * 1_000.0) as f32, (sheet_y_mm * 1_000.0) as f32)
-    };
-    for object in &content.objects {
-        let bounds = Rect::from_two_pos(
-            map_world(object.bounds.min_x, object.bounds.min_y),
-            map_world(object.bounds.max_x, object.bounds.max_y),
-        );
-        let outside = !drawing_rect.contains(bounds.min) || !drawing_rect.contains(bounds.max);
-        let color = if outside {
-            palette.overflow
-        } else {
-            palette.zone_ink
-        };
-        let stroke = Stroke::new(if outside { 1.2 } else { 0.8 }, color);
-        match object.kind {
-            DrawingSheetPrintablePreviewKind::Component => {
-                ui.painter()
-                    .rect_stroke(bounds, 0.0, stroke, egui::StrokeKind::Inside);
-            }
-            DrawingSheetPrintablePreviewKind::Conductor => {
-                for segment in object.path.windows(2) {
-                    ui.painter().line_segment(
-                        [
-                            map_world(f64::from(segment[0].x), f64::from(segment[0].y)),
-                            map_world(f64::from(segment[1].x), f64::from(segment[1].y)),
-                        ],
-                        stroke,
-                    );
-                }
-            }
-            DrawingSheetPrintablePreviewKind::Junction => {
-                ui.painter()
-                    .circle_filled(bounds.center(), bounds.width().max(2.0) * 0.5, color);
-            }
-            DrawingSheetPrintablePreviewKind::NetLabel => {
-                ui.painter().circle_filled(bounds.left_bottom(), 1.4, color);
-                let baseline_y = (bounds.bottom() - 1.0).max(bounds.top());
-                ui.painter().line_segment(
-                    [
-                        pos2(bounds.left() + 2.0, baseline_y),
-                        pos2(bounds.right(), baseline_y),
-                    ],
-                    stroke,
-                );
-            }
-            DrawingSheetPrintablePreviewKind::DesignNote => {
-                paint_dashed_rect(ui, bounds, stroke, 2.0, 2.0);
-                for fraction in [0.35, 0.65] {
-                    let y = egui::lerp(bounds.top()..=bounds.bottom(), fraction);
-                    ui.painter().line_segment(
-                        [pos2(bounds.left() + 1.5, y), pos2(bounds.right() - 1.5, y)],
-                        Stroke::new(stroke.width * 0.75, color),
-                    );
-                }
-            }
-            DrawingSheetPrintablePreviewKind::DocumentationShape => {
-                ui.painter()
-                    .rect_stroke(bounds, 0.0, stroke, egui::StrokeKind::Inside);
-                ui.painter()
-                    .line_segment([bounds.left_top(), bounds.right_bottom()], stroke);
-            }
-        }
-    }
-}
-
-/// Paint the sheet's frame from the artwork the canvas and the plot draw,
-/// scaled to the preview. Lines keep their physical proportions down to a
-/// hairline, and references are lettered only where the band can carry
-/// legible text.
 fn paint_frame(
     ui: &Ui,
     format: &SchematicSheetFormat,
@@ -550,38 +343,6 @@ fn paint_title_block(
                 );
             }
         }
-    }
-}
-
-fn paint_dashed_rect(ui: &Ui, rect: Rect, stroke: Stroke, dash: f32, gap: f32) {
-    paint_dashed_line(ui, rect.left_top(), rect.right_top(), stroke, dash, gap);
-    paint_dashed_line(ui, rect.right_top(), rect.right_bottom(), stroke, dash, gap);
-    paint_dashed_line(
-        ui,
-        rect.right_bottom(),
-        rect.left_bottom(),
-        stroke,
-        dash,
-        gap,
-    );
-    paint_dashed_line(ui, rect.left_bottom(), rect.left_top(), stroke, dash, gap);
-}
-
-fn paint_dashed_line(ui: &Ui, start: Pos2, end: Pos2, stroke: Stroke, dash: f32, gap: f32) {
-    let delta = end - start;
-    let length = delta.length();
-    if length <= f32::EPSILON {
-        return;
-    }
-    let direction = delta / length;
-    let mut offset = 0.0;
-    while offset < length {
-        let segment_end = (offset + dash).min(length);
-        ui.painter().line_segment(
-            [start + direction * offset, start + direction * segment_end],
-            stroke,
-        );
-        offset += dash + gap;
     }
 }
 

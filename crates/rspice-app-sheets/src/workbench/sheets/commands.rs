@@ -16,7 +16,6 @@ use crate::workbench::framework::command_registry::{CommandFlags, CommandOwner, 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SheetsCommand {
     SheetProperties,
-    SheetFormatManager,
     SheetDefaults,
     NextSheet,
     PreviousSheet,
@@ -64,9 +63,8 @@ const DRAWING_EDIT: CommandFlags = PROJECT_COMMAND
 
 impl SheetsCommand {
     /// Every command of the feature.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 7] = [
         Self::SheetProperties,
-        Self::SheetFormatManager,
         Self::SheetDefaults,
         Self::NextSheet,
         Self::PreviousSheet,
@@ -81,7 +79,6 @@ impl SheetsCommand {
             // The stable ID is the one shortcut profiles saved before the
             // sheet's properties moved into the inspector.
             Self::SheetProperties => ids::SHEET_PROPERTIES,
-            Self::SheetFormatManager => CommandKey::new("sheet-format-manager"),
 
             Self::SheetDefaults => CommandKey::new("sheet-defaults"),
             Self::NextSheet => CommandKey::new("next-sheet"),
@@ -101,13 +98,6 @@ impl SheetsCommand {
                 PROJECT_COMMAND,
                 ShortcutContext::DesignWorkspace,
                 SHEET_PROPERTIES,
-            ),
-            Self::SheetFormatManager => (
-                "Sheet formats…",
-                "Design",
-                PROJECT_COMMAND,
-                ShortcutContext::DesignWorkspace,
-                NONE,
             ),
 
             Self::SheetDefaults => (

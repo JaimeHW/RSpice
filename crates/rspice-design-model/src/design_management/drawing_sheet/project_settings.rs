@@ -11,15 +11,13 @@ pub enum DrawingSheetNewSheetPolicy {
     MatchCurrent,
 }
 
-/// Project-domain evidence for a committed sheet edit or Sheet Format Manager
-/// operation. It is deliberately independent from transient console messages
-/// and undo history so a saved project can explain every multi-sheet format
-/// mutation after reopening.
+/// Project-domain evidence for a committed sheet edit. It is deliberately
+/// independent from transient console messages and undo history so a saved
+/// project can explain every sheet format mutation after reopening.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DrawingSheetTransactionKind {
     PageSetup,
-    SheetFormatManager,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

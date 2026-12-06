@@ -564,7 +564,6 @@ const SHEET_MENU: &[MenuEntry] = &[
     MenuEntry::command_as(SheetsCommand::DeleteSheet.key(), "Delete\u{2026}").access('D'),
     Separator,
     sheets(SheetsCommand::SheetProperties).access('S'),
-    sheets(SheetsCommand::SheetFormatManager).access('F'),
     sheets(SheetsCommand::SheetDefaults).access('H'),
 ];
 

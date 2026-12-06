@@ -468,7 +468,6 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
             "  Delete… | delete-sheet |  | off: the active cell view has a single sheet",
             "  ---",
             "  Sheet properties | page-setup | Ctrl+Alt+Shift+P | on",
-            "  Sheet formats… | sheet-format-manager |  | on",
             "  Sheet defaults… | sheet-defaults |  | on",
             "---",
             "Renumber parts… | renumber-parts |  | on",

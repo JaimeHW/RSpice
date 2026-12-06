@@ -1,14 +1,10 @@
 //! The drawing-sheet preview over a whole application.
 
-use crate::workbench::app_state::AppState;
 use egui::{Pos2, Rect, Shape, vec2};
 use rspice_app_sheets::workbench::app::dialogs::drawing_sheet_preview::*;
 use rspice_app_state::state::{
-    DesignNote, DesignNoteKind, DocumentationShape, DocumentationShapeGeometry,
-    DrawingSheetFrameLayer, DrawingSheetFrameMark, Junction, NetLabel, Point, SchematicProbe,
-    SchematicSheetFormat,
+    DrawingSheetFrameLayer, DrawingSheetFrameMark, SchematicSheetFormat,
 };
-use rspice_schematic_editor::view::drawing_sheet::DrawingSheetPrintablePreviewKind;
 
 #[test]
 fn the_preview_letters_the_zones_the_sheet_model_letters() {
@@ -50,85 +46,6 @@ fn the_preview_letters_the_zones_the_sheet_model_letters() {
     );
 }
 
-#[test]
-fn preview_covers_every_hardcopy_printable_class_but_not_probe_flags() {
-    let mut state = AppState::default();
-    state
-        .model
-        .schematic
-        .document_mut_for_test()
-        .junctions
-        .push(Junction::new(51, Point::new(1_100, 100)));
-    state
-        .model
-        .schematic
-        .document_mut_for_test()
-        .net_labels
-        .push(NetLabel::new(52, Point::new(1_100, 140), "OUTSIDE"));
-    state
-        .model
-        .schematic
-        .document_mut_for_test()
-        .design_notes
-        .push(
-            DesignNote::new(
-                53,
-                Point::new(1_100, 180),
-                DesignNoteKind::PlainText,
-                "outside note",
-            )
-            .expect("valid note"),
-        );
-    state
-        .model
-        .schematic
-        .document_mut_for_test()
-        .documentation_shapes
-        .push(
-            DocumentationShape::new(
-                54,
-                DocumentationShapeGeometry::Line {
-                    start: Point::new(1_100, 220),
-                    end: Point::new(1_140, 240),
-                },
-            )
-            .expect("valid documentation line"),
-        );
-    state.model.schematic.document_mut_for_test().probes.push(
-        SchematicProbe::new(
-            55,
-            Point::new(1_100, 260),
-            "V(out)",
-            Some("V(out)".to_owned()),
-        )
-        .expect("valid probe"),
-    );
-
-    let content = DrawingSheetPreviewContent::from_model(&state.model);
-    let drawing = SchematicSheetFormat::default()
-        .geometry()
-        .expect("default sheet geometry")
-        .drawing_area;
-
-    assert_eq!(content.objects.len(), 4);
-    assert_eq!(content.outside_drawing_count(drawing), 4);
-    assert_eq!(
-        content
-            .objects
-            .iter()
-            .map(|object| object.kind)
-            .collect::<Vec<_>>(),
-        vec![
-            DrawingSheetPrintablePreviewKind::Junction,
-            DrawingSheetPrintablePreviewKind::NetLabel,
-            DrawingSheetPrintablePreviewKind::DesignNote,
-            DrawingSheetPrintablePreviewKind::DocumentationShape,
-        ]
-    );
-}
-
-/// A sheet-format preview seats the project's logo in its title block, as
-/// the canvas and the printed page do, and a project without one shows none.
 #[test]
 fn the_preview_seats_the_projects_logo_in_its_title_block() {
     use rspice_schematic_editor::view::drawing_sheet::DrawingSheetPalette;

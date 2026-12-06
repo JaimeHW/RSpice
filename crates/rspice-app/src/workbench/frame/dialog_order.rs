@@ -262,16 +262,6 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         },
     },
     DialogSpec {
-        key: DialogKey("sheets.drawing_sheet_support"),
-        modality: Modality::Dialog,
-        is_open: Some(|state| {
-            features::dialog_open(state, DialogKey("sheets.drawing_sheet_support"))
-        }),
-        render: |app, ctx| {
-            features::render_dialog(app, ctx, DialogKey("sheets.drawing_sheet_support"))
-        },
-    },
-    DialogSpec {
         key: DialogKey("hardcopy.hardcopy"),
         modality: Modality::Dialog,
         is_open: Some(|state| features::dialog_open(state, DialogKey("hardcopy.hardcopy"))),
