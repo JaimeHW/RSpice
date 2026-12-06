@@ -2,7 +2,7 @@
 use super::*;
 use crate::circuit::{DeviceModelSafety, ModelSafetyValue};
 
-fn is_rating(name: &str) -> bool {
+pub(super) fn is_rating(name: &str) -> bool {
     matches!(
         name,
         "VGS_MAX"

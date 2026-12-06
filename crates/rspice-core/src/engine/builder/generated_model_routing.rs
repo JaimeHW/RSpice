@@ -1907,8 +1907,17 @@ fn should_pass_model_param(target: GeneratedTarget, name: &str) -> bool {
     let consumed_by_routing = (target.consumes_geometry_bin_metadata
         && is_model_binning_metadata(name))
         || (target.consumes_version_metadata && name.eq_ignore_ascii_case("VERSION"))
-        || (!target.pass_level_parameter && name.eq_ignore_ascii_case("LEVEL"));
+        || (!target.pass_level_parameter && name.eq_ignore_ascii_case("LEVEL"))
+        || is_undeclared_safety_rating(target, name);
     !consumed_by_routing
+}
+
+/// A safe-operating-area rating such as VBE_MAX or BVCE is read off the card
+/// by the SOA checks, not by the device. A module that does not declare the
+/// name never receives it, so a rating on the card cannot stop the build.
+fn is_undeclared_safety_rating(target: GeneratedTarget, name: &str) -> bool {
+    model_safety::is_rating(&name.to_ascii_uppercase())
+        && builtins::parameter_scope(target.model_name, name).is_none()
 }
 
 fn is_model_binning_metadata(name: &str) -> bool {
@@ -2777,6 +2786,41 @@ mod tests {
             message.contains("RB") || message.contains("RC"),
             "unexpected undeclared-parameter error: {message}"
         );
+    }
+
+    #[test]
+    fn safety_ratings_on_a_generated_card_are_left_to_the_soa_checks() {
+        let netlist = Netlist::parse(
+            "generated VBIC safety ratings\n\
+             Q1 c b e model\n\
+             .MODEL model NPN LEVEL=11 rbx=2 BVBE=0.5 vbe_max=0.6 VCE_MAX=1.1\n\
+             .END\n",
+        )
+        .expect("VBIC ratings fixture parses");
+        let model = find_model_def(&netlist, "model").expect("fixture model exists");
+        for dialect in EVERY_DIALECT {
+            let assignments = generated_params(
+                GeneratedTarget::new("VBIC13"),
+                Some(model),
+                &[],
+                &[],
+                dialect,
+            )
+            .expect("a rating on the card does not stop the build");
+            assert!(
+                assignments.iter().all(|assignment| !matches_model_type(
+                    &assignment.name,
+                    &["BVBE", "VBE_MAX", "VCE_MAX"]
+                )),
+                "{dialect:?}: the module declares no rating"
+            );
+            assert!(
+                assignments
+                    .iter()
+                    .any(|assignment| assignment.name.eq_ignore_ascii_case("RBX")),
+                "{dialect:?}: declared RBX still reaches the module"
+            );
+        }
     }
 
     const EVERY_DIALECT: [crate::config::SpiceDialect; 3] = [
