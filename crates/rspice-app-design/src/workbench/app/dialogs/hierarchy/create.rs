@@ -15,7 +15,7 @@ use crate::state::{
     View, ViewType,
 };
 use crate::ui::widgets::{CommandForm, DialogChoice};
-use rspice_design::drc::{DrcConfig, DrcViolation, run_check_with_hierarchy};
+use rspice_design::drc::{DrcConfig, DrcLocation, DrcViolation, run_check_with_hierarchy};
 use rspice_design::hierarchy::HierarchySource;
 use rspice_design::schematic::document::SchematicDocument;
 use rspice_design::symbol_resolver::SymbolResolver;
@@ -449,7 +449,7 @@ pub fn commit_create_hierarchy(
             ViewType::Schematic.display_name(),
             |child| child_sheet_step(model, child),
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| sentence(&error.to_string()))?;
 
     let ports = plan
         .ports
@@ -502,11 +502,8 @@ pub fn commit_create_hierarchy(
         .difference(&baseline_failures)
         .cloned()
         .collect::<Vec<_>>();
-    if !new_failures.is_empty() {
-        return Err(format!(
-            "Hierarchy extraction introduces unresolved bindings: {}",
-            new_failures.join("; ")
-        ));
+    if let Some(failure) = new_failures.first() {
+        return Err(format!("Create would break the binding of {failure}."));
     }
     let parent_generation = Model::hierarchy_netlist(
         &candidate.parent,
@@ -518,10 +515,16 @@ pub fn commit_create_hierarchy(
         &next_workspace.content.schematic_buffers,
         &next_libraries,
     );
-    reject_new_netlist_errors(&baseline_generation.errors, &parent_generation.errors)?;
+    reject_new_diagnostics(
+        "netlist error",
+        &cell_name,
+        &baseline_generation.errors,
+        &parent_generation.errors,
+    )?;
     reject_child_netlist_errors(&child_generation.errors)?;
     reject_new_diagnostics(
-        "netlist warnings",
+        "netlist warning",
+        &cell_name,
         &baseline_generation.warnings,
         &parent_generation.warnings,
     )?;
@@ -536,6 +539,7 @@ pub fn commit_create_hierarchy(
         // everywhere else. A ground the extraction moves into the child is
         // still reached through the instance that places it.
         model.design_check_config(&model.workspace.content.active_view),
+        &cell_name,
     )?;
     candidate
         .validate_connectivity(
@@ -543,7 +547,7 @@ pub fn commit_create_hierarchy(
             &parent_generation.point_to_net,
             &child_generation.point_to_net,
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| sentence(&error.to_string()))?;
 
     if descend {
         next_workspace.descend_into(
@@ -661,12 +665,21 @@ fn unresolved_hierarchy(
         .collect()
 }
 
-fn reject_new_netlist_errors(baseline: &[String], candidate: &[String]) -> Result<(), String> {
-    reject_new_diagnostics("netlist errors", baseline, candidate)
+/// What the extraction found wrong, as the footer states it: the sentence
+/// begun with a capital and ended with a stop.
+fn sentence(text: &str) -> String {
+    let text = text.trim().trim_end_matches('.');
+    let mut letters = text.chars();
+    letters.next().map_or_else(String::new, |first| {
+        format!("{}{}.", first.to_uppercase(), letters.as_str())
+    })
 }
 
+/// Refuse the extraction where the parent's netlist would carry a `kind`
+/// (an error or a warning) its netlist does not carry now, naming the first.
 fn reject_new_diagnostics(
     kind: &str,
+    cell: &str,
     baseline: &[String],
     candidate: &[String],
 ) -> Result<(), String> {
@@ -682,19 +695,25 @@ fn reject_new_diagnostics(
             .entry(canonical_hierarchy_diagnostic(error))
             .or_default();
         if *retained == 0 {
-            new.push(error.clone());
+            new.push(error);
         } else {
             *retained -= 1;
         }
     }
-    if new.is_empty() {
-        Ok(())
+    let Some(first) = new.first() else {
+        return Ok(());
+    };
+    let place = if first.trim().starts_with("in cell ") {
+        format!(" inside {cell}")
     } else {
-        Err(format!(
-            "Hierarchy extraction introduces new {kind}: {}",
-            new.join(" ")
-        ))
-    }
+        String::new()
+    };
+    let what = canonical_hierarchy_diagnostic(first);
+    let what = what.trim_end_matches('.');
+    Err(match new.len() {
+        1 => format!("Create would add a {kind}{place}: {what}."),
+        count => format!("Create would add {count} {kind}s, the first{place}: {what}."),
+    })
 }
 
 fn canonical_hierarchy_diagnostic(diagnostic: &str) -> String {
@@ -708,6 +727,7 @@ fn canonical_hierarchy_diagnostic(diagnostic: &str) -> String {
     body.to_owned()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_candidate_drc(
     baseline: &crate::state::SchematicState,
     parent: &crate::state::SchematicState,
@@ -722,6 +742,7 @@ fn validate_candidate_drc(
     baseline_libraries: &crate::state::LibraryManager,
     candidate_libraries: &crate::state::LibraryManager,
     config: DrcConfig,
+    cell: &str,
 ) -> Result<(), String> {
     let baseline_hierarchy =
         HierarchySource::from_workspace(baseline_libraries.catalog(), baseline_buffers);
@@ -736,35 +757,54 @@ fn validate_candidate_drc(
     // says so as a finding the baseline does not have, which is the comparison
     // this guard makes.
     let candidate_result = run_check_with_hierarchy(parent, &candidate_hierarchy, config);
-    let baseline = baseline_result
-        .violations()
-        .iter()
-        .map(drc_diagnostic_key)
-        .collect::<Vec<_>>();
-    let candidate = candidate_result
-        .violations()
-        .iter()
-        .map(drc_diagnostic_key)
-        .collect::<Vec<_>>();
-    reject_new_diagnostics("design-rule findings", &baseline, &candidate)
+    let new = new_findings(baseline_result.violations(), candidate_result.violations());
+    let Some(first) = new.first() else {
+        return Ok(());
+    };
+    let place = if matches!(first.location, DrcLocation::InsideInstance { .. }) {
+        format!("inside {cell}")
+    } else {
+        "on this sheet".to_owned()
+    };
+    let what = first.message.trim().trim_end_matches('.');
+    Err(match new.len() {
+        1 => format!("Create would add a check finding {place}: {what}."),
+        count => format!("Create would add {count} check findings, the first {place}: {what}."),
+    })
 }
 
-fn drc_diagnostic_key(violation: &DrcViolation) -> String {
-    // Auto-generated node names and coordinates legitimately change when the
-    // same topology is translated into the child. Connectivity validation
-    // proves the exact net partition; DRC comparison therefore retains the
-    // stable severity/type multiplicity and rejects any newly added class.
-    format!("{:?}|{:?}", violation.severity, violation.violation_type)
+/// The findings of `candidate` with no counterpart in `baseline`. A finding's
+/// counterpart is one of the same kind and severity: the extraction renames
+/// automatic nets and moves geometry into the cell, so the same finding can
+/// read differently on either side. Findings that read the same are paired
+/// first, so what is left is the finding the extraction added.
+fn new_findings<'a>(
+    baseline: &[DrcViolation],
+    candidate: &'a [DrcViolation],
+) -> Vec<&'a DrcViolation> {
+    let kind = |finding: &DrcViolation| (finding.severity, finding.violation_type);
+    let mut unpaired = baseline.iter().collect::<Vec<_>>();
+    let mut pair = |finding: &DrcViolation, same_words: bool| {
+        let index = unpaired.iter().position(|earlier| {
+            kind(earlier) == kind(finding) && (!same_words || earlier.message == finding.message)
+        });
+        index.map(|index| unpaired.swap_remove(index)).is_some()
+    };
+    let mut new = candidate
+        .iter()
+        .filter(|finding| !pair(finding, true))
+        .collect::<Vec<_>>();
+    new.retain(|finding| !pair(finding, false));
+    new
 }
 
 fn reject_child_netlist_errors(errors: &[String]) -> Result<(), String> {
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "The extracted cell is not netlist-compatible: {}",
-            errors.join(" ")
-        ))
+    match errors {
+        [] => Ok(()),
+        [first, ..] => Err(format!(
+            "Create would make a cell that cannot be netlisted: {}.",
+            first.trim().trim_end_matches('.')
+        )),
     }
 }
 
@@ -1142,7 +1182,10 @@ mod tests {
         let baseline = vec!["Net label 'sense' is not connected".to_owned()];
         let candidate =
             vec!["in cell work/sensor_frontend: Net label 'sense' is not connected".to_owned()];
-        assert!(reject_new_diagnostics("netlist warnings", &baseline, &candidate).is_ok());
+        assert!(
+            reject_new_diagnostics("netlist warning", "sensor_frontend", &baseline, &candidate)
+                .is_ok()
+        );
         assert_eq!(
             canonical_hierarchy_diagnostic(
                 "in cell work/outer: in cell work/inner: retained warning"
