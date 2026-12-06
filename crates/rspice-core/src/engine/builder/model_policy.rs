@@ -947,9 +947,9 @@ pub(super) fn validate_bjt_model_level(
             return Err(SimulationError::Circuit(format!(
                 "BJT '{element_name}': model '{model}' parameter {name} requires {}",
                 if noise_parameter {
-                    "a native VBIC model"
+                    "a VBIC model"
                 } else {
-                    "native VBIC 1.3 LEVEL=11 or LEVEL=12"
+                    "VBIC 1.3, LEVEL=11 or LEVEL=12"
                 }
             )));
         }
@@ -1350,7 +1350,7 @@ pub(super) fn validate_bjt_instance_controls(
             && (!vbic || !value.is_finite() || (switch && *value != 0.0 && *value != 1.0))
         {
             return Err(SimulationError::Circuit(format!(
-                "BJT '{element_name}': {name}={value} requires a native VBIC model and {}",
+                "BJT '{element_name}': {name}={value} requires a VBIC model and {}",
                 if switch {
                     "a binary value (0 or 1)"
                 } else {
@@ -1512,7 +1512,7 @@ pub(super) fn reject_unsupported_vbic13_params(
     if !native_vbic_level {
         return Err(SimulationError::Circuit(format!(
             "BJT '{element_name}': model '{model}' uses VBIC13 parameter(s) {present_list}; \
-             these are unsupported on legacy GP routing, accepted only on native VBIC LEVEL=4, \
+             these are unsupported on legacy GP routing, accepted only on VBIC LEVEL=4, \
              LEVEL=9, LEVEL=11, LEVEL=12, or LEVEL=13 cards, and must not be silently ignored"
         )));
     }

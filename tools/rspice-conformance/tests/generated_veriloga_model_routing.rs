@@ -390,9 +390,8 @@ r1 a 0 rmod
 }
 
 // The three-terminal VBIC artifacts have no `.model` type of their own —
-// `.model x vbic13` selects the four-terminal module — and BJT LEVEL selectors
-// belong to the native VBIC front. Direct instantiation by module name is how
-// a deck asks for them.
+// `.model x vbic13` selects the four-terminal module — so a deck reaches them
+// by a Q card with LEVEL=11 or by instantiating the module by name, as here.
 #[test]
 fn bjt_vbic13_three_terminal_and_external_thermal_variants_instantiate_by_module_name() {
     assert_eq!(builtins::node_count("vbic13"), Some(3));
@@ -433,9 +432,10 @@ x1 c b e thermal vbic13_3t_et
     );
 }
 
-// LEVEL=11 stays on the native VBIC front even here, where the whole
-// generated catalog is compiled in. These two guard that: the catalog must not
-// change what a native VBIC deck solves to.
+// With the whole generated catalog compiled in, a LEVEL=11 card in the
+// default dialect runs on the generated VBIC 1.3: vbic13, or vbic13_3t_et
+// when its fourth node is thermal. These two guard that it solves at zero
+// bias and keeps its NPN polarity forward biased.
 #[test]
 fn bjt_vbic_level_11_zero_bias_operating_points_converge() {
     for transistor in ["q1 c b e qv", "q1 c b e thermal qv"] {
