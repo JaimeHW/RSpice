@@ -113,7 +113,7 @@ fn stated_format(paper: &ForeignPaper) -> Option<SchematicSheetFormat> {
             } else {
                 orientation
             };
-            SchematicSheetFormat::try_custom(&paper.name, width, height, orientation).ok()?
+            SchematicSheetFormat::try_custom(width, height, orientation).ok()?
         }
     };
     format.title_block.template = DrawingSheetTitleBlockTemplate::Standard;

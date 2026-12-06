@@ -32,8 +32,6 @@ pub enum DrawingSheetEdit {
         width_um: u64,
         height_um: u64,
     },
-    /// The name a one-off custom size is known by.
-    CustomSizeName(String),
     Orientation(SchematicPageOrientation),
     /// Take the project default's format and follow it, or keep the format
     /// the sheet has as its own.
@@ -302,12 +300,6 @@ impl SheetTransaction {
                         SchematicPageOrientation::Portrait
                     };
                 }
-            }
-            DrawingSheetEdit::CustomSizeName(name) => {
-                if draft.size != SheetSizeChoice::Custom {
-                    return Err("Only a one-off custom size is named here.".to_owned());
-                }
-                draft.custom_name = name;
             }
             DrawingSheetEdit::Orientation(orientation) => draft.set_orientation(orientation),
             DrawingSheetEdit::FollowProjectDefault(true) => {

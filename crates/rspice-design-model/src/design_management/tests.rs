@@ -47,13 +47,8 @@ fn governed_sheet_page_format_is_revisioned() {
     let original_catalog_revision = catalog.revision();
     let semantic_digest = catalog.find(id).unwrap().semantic_digest();
     let custom = authored_format(
-        SchematicSheetFormat::try_custom(
-            "Review board",
-            457_200,
-            304_800,
-            SchematicPageOrientation::Landscape,
-        )
-        .unwrap(),
+        SchematicSheetFormat::try_custom(457_200, 304_800, SchematicPageOrientation::Landscape)
+            .unwrap(),
         "Input",
     );
 
@@ -149,8 +144,7 @@ fn drawing_sheet_series_margins_and_border_mark_defaults_are_normative() {
         assert_eq!(format.margins(), margins, "{standard:?}");
     }
     // A custom size takes the margins of the series it was started from.
-    let custom =
-        crate::custom_format("Panel", 300_000, 500_000, crate::StartingFrame::AnsiA).unwrap();
+    let custom = crate::custom_format(300_000, 500_000, crate::StartingFrame::AnsiA).unwrap();
     assert_eq!(custom.margins(), asme);
     let bound = custom
         .try_update(|draft| draft.binding_margin = true)
@@ -447,7 +441,6 @@ fn drawing_sheet_title_block_substitution_is_visible_and_non_destructive() {
                     if let Some(width_um) = narrowed_um {
                         draft.authored_size = AuthoredDrawingSheetSize::Custom {
                             snapshot: CustomDrawingSheetSnapshot {
-                                name: "Narrow ANSI".to_owned(),
                                 portrait_width_um: width_um,
                                 portrait_height_um: 279_400,
                                 started_from: Some(DrawingSheetStandardSeries::Ansi),
@@ -506,7 +499,6 @@ fn drawing_sheet_drafts_reject_invalid_edits_atomically() {
     let invalid = original.try_update(|draft| {
         draft.authored_size = AuthoredDrawingSheetSize::Custom {
             snapshot: CustomDrawingSheetSnapshot {
-                name: "Too small".to_owned(),
                 portrait_width_um: 10_000,
                 portrait_height_um: 10_000,
                 started_from: None,

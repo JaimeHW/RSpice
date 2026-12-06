@@ -1010,15 +1010,11 @@ fn new_project_starts_from_the_exact_personal_custom_default() {
 
     let mut state = AppState::default();
     let mut personal = state.model.preferences.drawing_sheet_personal_preferences();
-    personal.default_format = SchematicSheetFormat::try_custom(
-        "Personal lab panel",
-        250_001,
-        400_003,
-        SchematicPageOrientation::Portrait,
-    )
-    .unwrap()
-    .try_update(|draft| draft.inheritance = DrawingSheetInheritance::UserDefault)
-    .unwrap();
+    personal.default_format =
+        SchematicSheetFormat::try_custom(250_001, 400_003, SchematicPageOrientation::Portrait)
+            .unwrap()
+            .try_update(|draft| draft.inheritance = DrawingSheetInheritance::UserDefault)
+            .unwrap();
     state
         .model
         .preferences

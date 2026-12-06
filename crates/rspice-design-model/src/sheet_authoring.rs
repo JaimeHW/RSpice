@@ -45,19 +45,14 @@ pub fn validate_dimensions(width_um: u64, height_um: u64) -> Result<(), String> 
 }
 
 pub fn custom_format(
-    name: &str,
     width_um: u64,
     height_um: u64,
     frame: StartingFrame,
 ) -> Result<SchematicSheetFormat, String> {
     validate_dimensions(width_um, height_um)?;
-    let mut format = SchematicSheetFormat::try_custom(
-        name,
-        width_um,
-        height_um,
-        SchematicPageOrientation::Portrait,
-    )
-    .map_err(|error| error.to_string())?;
+    let mut format =
+        SchematicSheetFormat::try_custom(width_um, height_um, SchematicPageOrientation::Portrait)
+            .map_err(|error| error.to_string())?;
     format = format
         .try_update(|draft| {
             draft.inheritance = DrawingSheetInheritance::Explicit;

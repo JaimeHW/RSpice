@@ -41,7 +41,6 @@ pub(crate) struct DrawingSheetDraft {
     /// The series a custom size keeps the frame of: the one the sheet's
     /// size came from, or the last standard size chosen.
     pub(crate) custom_started_from: Option<DrawingSheetStandardSeries>,
-    pub(crate) custom_name: String,
     /// The sheet's edges as it is drawn, in its orientation.
     pub(crate) width_um: u64,
     pub(crate) height_um: u64,
@@ -60,19 +59,14 @@ pub(crate) struct DrawingSheetDraft {
 
 impl DrawingSheetDraft {
     pub(crate) fn from_format(format: &SchematicSheetFormat) -> Self {
-        let (size, custom_name) = match &format.authored_size {
-            AuthoredDrawingSheetSize::Standard { standard } => {
-                (SheetSizeChoice::Standard(*standard), String::new())
-            }
-            AuthoredDrawingSheetSize::Custom { snapshot } => {
-                (SheetSizeChoice::Custom, snapshot.name.clone())
-            }
+        let size = match &format.authored_size {
+            AuthoredDrawingSheetSize::Standard { standard } => SheetSizeChoice::Standard(*standard),
+            AuthoredDrawingSheetSize::Custom { .. } => SheetSizeChoice::Custom,
         };
         let (width_um, height_um) = format.oriented_dimensions_um();
         Self {
             size,
             custom_started_from: format.authored_size.series_for_custom_size(),
-            custom_name,
             width_um,
             height_um,
             orientation: format.orientation,
@@ -148,22 +142,16 @@ impl DrawingSheetDraft {
 
     /// The size the draft describes, as the model would store it.
     fn authored_size(&self, portrait: [u64; 2]) -> AuthoredDrawingSheetSize {
-        let snapshot = |name: String| CustomDrawingSheetSnapshot {
-            name,
-            portrait_width_um: portrait[0],
-            portrait_height_um: portrait[1],
-            started_from: self.custom_started_from,
-        };
         match &self.size {
             SheetSizeChoice::Standard(standard) => AuthoredDrawingSheetSize::Standard {
                 standard: *standard,
             },
             SheetSizeChoice::Custom => AuthoredDrawingSheetSize::Custom {
-                snapshot: snapshot(if self.custom_name.trim().is_empty() {
-                    ONE_OFF_CUSTOM_SIZE.to_owned()
-                } else {
-                    self.custom_name.trim().to_owned()
-                }),
+                snapshot: CustomDrawingSheetSnapshot {
+                    portrait_width_um: portrait[0],
+                    portrait_height_um: portrait[1],
+                    started_from: self.custom_started_from,
+                },
             },
         }
     }
@@ -240,9 +228,6 @@ impl DrawingSheetDraft {
     }
 }
 
-/// What a one-off custom size is called until it is named.
-const ONE_OFF_CUSTOM_SIZE: &str = "One-off custom size";
-
 /// A one-line note when `size` stands in an orientation its standard does
 /// not use: ISO 5457 draws A0 to A3 in landscape only.
 pub(crate) fn standard_orientation_advisory(
@@ -284,8 +269,8 @@ pub(crate) fn current_size_choice_label(format: &SchematicSheetFormat) -> String
         AuthoredDrawingSheetSize::Standard { standard } => {
             standard_size_choice_label(*standard, format)
         }
-        AuthoredDrawingSheetSize::Custom { snapshot } => format_choice_label(
-            &snapshot.name,
+        AuthoredDrawingSheetSize::Custom { .. } => format_choice_label(
+            format.authored_size.label(),
             format.portrait_dimensions_um(),
             format.orientation,
             format.display_unit,
@@ -555,20 +540,10 @@ mod tests {
     }
 
     #[test]
-    fn a_one_off_custom_size_needs_no_name() {
-        let mut draft = valid_draft();
-        draft.size = SheetSizeChoice::Custom;
-        draft.custom_name.clear();
-        let one_off = draft.validate().unwrap();
-        assert_eq!(one_off.authored_size.label(), "One-off custom size");
-    }
-
-    #[test]
     fn validation_states_every_reason_a_draft_is_refused() {
         let mut draft = valid_draft();
         draft.width_um = 10_000;
         draft.size = SheetSizeChoice::Custom;
-        draft.custom_name = String::new();
 
         let refused = draft.validate().unwrap_err();
 

@@ -10,7 +10,6 @@ pub const DRAWING_SHEET_MIN_EDGE_UM: u64 = 50_800;
 pub const DRAWING_SHEET_MAX_EDGE_UM: u64 = 2_540_000;
 pub const DRAWING_SHEET_MAX_ASPECT_RATIO: u64 = 20;
 pub const DRAWING_SHEET_MIN_DRAWING_EDGE_UM: u64 = 25_000;
-pub const MAX_DRAWING_SHEET_SIZE_NAME_CHARS: usize = 48;
 pub const MAX_DRAWING_SHEET_TRANSACTION_RECEIPTS: usize = 4_096;
 pub const MAX_DRAWING_SHEET_REVISION_BYTES: usize = 64;
 
@@ -197,7 +196,6 @@ pub enum DrawingSheetStandardSeries {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CustomDrawingSheetSnapshot {
-    pub name: String,
     pub portrait_width_um: u64,
     pub portrait_height_um: u64,
     /// The standard series the size was started from, whose frame and zone
@@ -208,8 +206,6 @@ pub struct CustomDrawingSheetSnapshot {
 
 impl CustomDrawingSheetSnapshot {
     fn validate(&self) -> Result<(), DesignManagementError> {
-        validate_name("custom sheet format", &self.name)?;
-        validate_drawing_sheet_size_name(&self.name)?;
         validate_physical_dimensions(
             self.portrait_width_um,
             self.portrait_height_um,
@@ -247,20 +243,21 @@ impl AuthoredDrawingSheetSize {
     }
 
     #[must_use]
-    pub fn label(&self) -> &str {
+    pub const fn label(&self) -> &'static str {
         match self {
             Self::Standard { standard } => standard.label(),
-            Self::Custom { snapshot } => &snapshot.name,
+            Self::Custom { .. } => "Custom size",
         }
     }
 
     /// What a title block's Paper size field calls this sheet: a standard
-    /// size by its designation, a custom one by the name it was given.
+    /// size by its designation, and a custom one, which is its width and
+    /// height alone, plainly as custom.
     #[must_use]
-    pub fn paper_size(&self) -> &str {
+    pub const fn paper_size(&self) -> &'static str {
         match self {
             Self::Standard { standard } => standard.paper_size(),
-            Self::Custom { snapshot } => &snapshot.name,
+            Self::Custom { .. } => "Custom",
         }
     }
 
@@ -753,7 +750,6 @@ impl SchematicSheetFormat {
     }
 
     pub fn try_custom(
-        name: impl Into<String>,
         width_um: u64,
         height_um: u64,
         orientation: SchematicPageOrientation,
@@ -761,7 +757,6 @@ impl SchematicSheetFormat {
         let mut dimensions = [width_um, height_um];
         dimensions.sort_unstable();
         let snapshot = CustomDrawingSheetSnapshot {
-            name: normalize_text(&name.into()),
             portrait_width_um: dimensions[0],
             portrait_height_um: dimensions[1],
             started_from: None,

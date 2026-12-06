@@ -38,14 +38,10 @@ fn paper_size_names_the_sheet_as_iso_7200_writes_it() {
         SchematicSheetFormat::default().authored_size.paper_size(),
         "A4"
     );
-    let custom = SchematicSheetFormat::try_custom(
-        "Review strip",
-        210_000,
-        594_000,
-        SchematicPageOrientation::Portrait,
-    )
-    .unwrap();
-    assert_eq!(custom.authored_size.paper_size(), "Review strip");
+    let custom =
+        SchematicSheetFormat::try_custom(210_000, 594_000, SchematicPageOrientation::Portrait)
+            .unwrap();
+    assert_eq!(custom.authored_size.paper_size(), "Custom");
 }
 
 #[test]
@@ -230,8 +226,7 @@ fn a_new_schematic_starts_on_the_compact_block_and_an_iso_size_on_iso_7200s() {
     // A custom sheet whose drawing area cannot hold that block still asks for
     // it, and carries none; one whose drawing area holds it draws it,
     // whatever its paper is called.
-    let narrow =
-        crate::custom_format("Panel", 200_000, 400_000, crate::StartingFrame::IsoA).unwrap();
+    let narrow = crate::custom_format(200_000, 400_000, crate::StartingFrame::IsoA).unwrap();
     assert!(narrow.geometry().unwrap().drawing_area.width_um < 180_000);
     assert_eq!(
         narrow.title_block.template,
@@ -247,8 +242,8 @@ fn a_new_schematic_starts_on_the_compact_block_and_an_iso_size_on_iso_7200s() {
             DrawingSheetStandard::AnsiA,
             SchematicPageOrientation::Landscape,
         ),
-        crate::custom_format("Panel", 250_000, 400_000, crate::StartingFrame::IsoA).unwrap(),
-        crate::custom_format("Panel", 420_000, 297_000, crate::StartingFrame::AnsiA).unwrap(),
+        crate::custom_format(250_000, 400_000, crate::StartingFrame::IsoA).unwrap(),
+        crate::custom_format(420_000, 297_000, crate::StartingFrame::AnsiA).unwrap(),
     ] {
         assert_eq!(
             wide.title_block.template,
@@ -297,14 +292,13 @@ fn a_title_block_gives_way_only_when_it_does_not_fit_its_drawing_area() {
     // What decides is the drawing area, not the paper: a binding margin
     // leaves a sheet started from ANSI A too narrow for the block, and
     // without it the block fits again.
-    let ansi_portrait =
-        crate::custom_format("Narrow ANSI", 208_000, 279_400, crate::StartingFrame::AnsiA)
-            .unwrap()
-            .try_update(|draft| {
-                draft.title_block.template = DrawingSheetTitleBlockTemplate::Standard;
-                draft.binding_margin = true;
-            })
-            .unwrap();
+    let ansi_portrait = crate::custom_format(208_000, 279_400, crate::StartingFrame::AnsiA)
+        .unwrap()
+        .try_update(|draft| {
+            draft.title_block.template = DrawingSheetTitleBlockTemplate::Standard;
+            draft.binding_margin = true;
+        })
+        .unwrap();
     assert!(ansi_portrait.geometry().unwrap().drawing_area.width_um < 180_000);
     assert!(ansi_portrait.title_block_substituted());
     assert_eq!(
@@ -321,18 +315,14 @@ fn a_title_block_gives_way_only_when_it_does_not_fit_its_drawing_area() {
     assert!(!unbound.title_block_substituted());
 
     // A drawing area too short for the block gives way as well.
-    let short = SchematicSheetFormat::try_custom(
-        "Strip",
-        60_000,
-        297_000,
-        SchematicPageOrientation::Landscape,
-    )
-    .unwrap()
-    .try_update(|draft| {
-        draft.apply_border_template(DrawingSheetBorderTemplate::Standard);
-        draft.title_block.template = DrawingSheetTitleBlockTemplate::Standard;
-    })
-    .unwrap();
+    let short =
+        SchematicSheetFormat::try_custom(60_000, 297_000, SchematicPageOrientation::Landscape)
+            .unwrap()
+            .try_update(|draft| {
+                draft.apply_border_template(DrawingSheetBorderTemplate::Standard);
+                draft.title_block.template = DrawingSheetTitleBlockTemplate::Standard;
+            })
+            .unwrap();
     assert!(short.geometry().unwrap().drawing_area.height_um < 45_000);
     assert!(short.title_block_substituted());
     assert_eq!(

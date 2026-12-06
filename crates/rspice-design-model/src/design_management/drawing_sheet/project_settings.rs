@@ -160,37 +160,6 @@ impl DrawingSheetTransactionReceipt {
     }
 }
 
-/// Refuse a size name the way the person naming the size reads it: which
-/// characters it cannot hold, or how long it can be.
-pub(in crate::design_management) fn validate_drawing_sheet_size_name(
-    name: &str,
-) -> Result<(), DesignManagementError> {
-    if name.chars().any(|character| {
-        matches!(
-            character,
-            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
-        )
-    }) {
-        return Err(DesignManagementError::DocumentControl(
-            "A size name cannot contain \\ / : * ? \" < > or |.",
-        ));
-    }
-    if name.chars().count() > MAX_DRAWING_SHEET_SIZE_NAME_CHARS {
-        return Err(DesignManagementError::DocumentControl(
-            SIZE_NAME_LENGTH_REFUSAL,
-        ));
-    }
-    Ok(())
-}
-
-/// The refusal of a size name longer than
-/// [`MAX_DRAWING_SHEET_SIZE_NAME_CHARS`], which it states in words.
-const SIZE_NAME_LENGTH_REFUSAL: &str = "A size name can be at most 48 characters long.";
-const _: () = assert!(
-    MAX_DRAWING_SHEET_SIZE_NAME_CHARS == 48,
-    "SIZE_NAME_LENGTH_REFUSAL states the limit"
-);
-
 /// What ISO 7200 advises against in a revision index, if `revision` does
 /// it: the letters I and O, which read as the digits 1 and 0, or more than
 /// the two characters it gives the index. An advisory, not a refusal: a

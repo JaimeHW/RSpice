@@ -338,22 +338,21 @@ fn the_first_edit_gives_the_schematic_its_governed_sheet() {
     );
 }
 
-/// A one-off size takes the edges and the name typed for it.
+/// A one-off size takes the edges typed for it.
 #[test]
-fn a_one_off_size_takes_its_edges_and_name() {
+fn a_one_off_size_takes_its_edges() {
     let (mut app, key, ids) = governed_app_with_sheets(1);
-    for edit in [
+    apply_drawing_sheet_edit(
+        &mut app.state,
         DrawingSheetEdit::CustomSize {
             width_um: 250_000,
             height_um: 400_000,
         },
-        DrawingSheetEdit::CustomSizeName("Lab panel".to_owned()),
-    ] {
-        apply_drawing_sheet_edit(&mut app.state, edit).unwrap();
-    }
+    )
+    .unwrap();
 
     let format = saved_format(&app, &key, ids[0]);
-    assert_eq!(format.authored_size.label(), "Lab panel");
+    assert_eq!(format.authored_size.label(), "Custom size");
     assert_eq!(format.oriented_dimensions_um(), (250_000, 400_000));
 }
 

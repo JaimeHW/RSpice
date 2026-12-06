@@ -26,11 +26,11 @@ use super::super::shared::{
 use crate::io::file_exchange::{self, FileKind};
 use crate::state::policy_labels::grid_pitch_label;
 use crate::state::{
-    AuthoredDrawingSheetSize, DRAWING_SHEET_OWNER_LOGO_MAX_BYTES,
-    DRAWING_SHEET_TITLE_VALUE_CUT_ADVISORY, DrawingSheetOwnerLogo, DrawingSheetTitleBlockTemplate,
-    DrawingSheetTitleFieldId, DrawingSheetTitleFieldValueAuthority, NetNamingPolicy,
-    SchematicGridPitch, SchematicSheetFormat, SheetId, drawing_sheet_revision_advisory,
-    drawing_sheet_title_layout, entered_text,
+    DRAWING_SHEET_OWNER_LOGO_MAX_BYTES, DRAWING_SHEET_TITLE_VALUE_CUT_ADVISORY,
+    DrawingSheetOwnerLogo, DrawingSheetTitleBlockTemplate, DrawingSheetTitleFieldId,
+    DrawingSheetTitleFieldValueAuthority, NetNamingPolicy, SchematicGridPitch,
+    SchematicSheetFormat, SheetId, drawing_sheet_revision_advisory, drawing_sheet_title_layout,
+    entered_text,
 };
 use crate::ui::widgets::Button;
 use crate::workbench::app::drawing_sheet_edit::{
@@ -727,13 +727,12 @@ pub fn stored_title_value(
 }
 
 /// A value the panel takes as typed text: a title-block value, or a one-off
-/// custom size's edges and name.
+/// custom size's edges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SheetText {
     Field(DrawingSheetTitleFieldId),
     Width,
     Height,
-    SizeName,
 }
 
 impl SheetText {
@@ -742,7 +741,7 @@ impl SheetText {
         DrawingSheetTitleFieldId::ALL
             .into_iter()
             .map(Self::Field)
-            .chain([Self::Width, Self::Height, Self::SizeName])
+            .chain([Self::Width, Self::Height])
     }
 
     /// The row's label. The edges' rows name the sheet's unit beside it.
@@ -751,7 +750,6 @@ impl SheetText {
             Self::Field(field) => field.display_label(),
             Self::Width => "Width",
             Self::Height => "Height",
-            Self::SizeName => "Size name",
         }
     }
 
@@ -766,10 +764,6 @@ impl SheetText {
             Self::Field(field) => stored_title_value(model, format, field),
             Self::Width => format_sheet_length(width_um, format.display_unit),
             Self::Height => format_sheet_length(height_um, format.display_unit),
-            Self::SizeName => match &format.authored_size {
-                AuthoredDrawingSheetSize::Custom { snapshot } => snapshot.name.clone(),
-                AuthoredDrawingSheetSize::Standard { .. } => String::new(),
-            },
         }
     }
 
@@ -787,7 +781,6 @@ impl SheetText {
                 width_um,
                 height_um: parse_sheet_length(&typed, format.display_unit)?,
             }),
-            Self::SizeName => Ok(DrawingSheetEdit::CustomSizeName(typed)),
         }
     }
 }

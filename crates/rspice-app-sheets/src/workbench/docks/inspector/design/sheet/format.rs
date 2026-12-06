@@ -120,7 +120,7 @@ pub(super) fn sheet_section(
     }
 }
 
-/// The Size menu, and for a one-off size its edges and name.
+/// The Size menu, and for a one-off size its edges.
 fn size_rows(
     ui: &mut Ui,
     model: &Model,
@@ -149,7 +149,7 @@ fn size_rows(
     choices.push((
         SizeChoice::OneOff,
         match (one_off, editable) {
-            // Its edges and its name are the rows under it.
+            // Its edges are the rows under it.
             (true, true) => "Custom size".to_owned(),
             (true, false) => current_size_choice_label(format),
             (false, _) => "Custom size\u{2026}".to_owned(),
@@ -158,8 +158,8 @@ fn size_rows(
     // The field names the size; its dimensions are in the menu and on hover.
     // Name and dimensions together outran the field at the inspector's width
     // for every size. A one-off size being edited is "Custom size", as its
-    // name and edges are the rows under it; one that cannot be edited keeps
-    // its dimensions, since no row gives them.
+    // edges are the rows under it; one that cannot be edited keeps its
+    // dimensions, since no row gives them.
     let shown = match (current, editable) {
         (SizeChoice::OneOff, true) => Some("Custom size"),
         (SizeChoice::OneOff, false) => None,
@@ -190,11 +190,8 @@ fn size_rows(
         return;
     }
     let unit = sheet_unit_suffix(format.display_unit);
-    for text in [SheetText::Width, SheetText::Height, SheetText::SizeName] {
-        let label = match text {
-            SheetText::SizeName => text.label().to_owned(),
-            _ => format!("{} ({unit})", text.label()),
-        };
+    for text in [SheetText::Width, SheetText::Height] {
+        let label = format!("{} ({unit})", text.label());
         if let Some(typed) = text_row(
             ui,
             identity,

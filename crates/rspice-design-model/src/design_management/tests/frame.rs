@@ -661,10 +661,9 @@ fn the_size_designation_is_lettered_in_the_bottom_border_at_the_right_corner() {
 
 #[test]
 fn a_custom_size_keeps_the_frame_of_the_series_it_was_started_from() {
-    let iso = crate::custom_format("Panel", 300_000, 500_000, crate::StartingFrame::IsoA).unwrap();
+    let iso = crate::custom_format(300_000, 500_000, crate::StartingFrame::IsoA).unwrap();
     assert_eq!(iso.frame_convention(), DrawingSheetFrameConvention::Iso5457);
-    let ansi =
-        crate::custom_format("Panel", 300_000, 500_000, crate::StartingFrame::AnsiA).unwrap();
+    let ansi = crate::custom_format(300_000, 500_000, crate::StartingFrame::AnsiA).unwrap();
     assert_eq!(
         ansi.frame_convention(),
         DrawingSheetFrameConvention::AsmeY141
@@ -673,13 +672,9 @@ fn a_custom_size_keeps_the_frame_of_the_series_it_was_started_from() {
     assert_eq!(ansi.geometry().unwrap().drawing_area.x_um, 12_700);
     // A size started from no series is framed to ISO 5457, and one with no
     // record writes none.
-    let plain = SchematicSheetFormat::try_custom(
-        "Panel",
-        300_000,
-        500_000,
-        SchematicPageOrientation::Portrait,
-    )
-    .unwrap();
+    let plain =
+        SchematicSheetFormat::try_custom(300_000, 500_000, SchematicPageOrientation::Portrait)
+            .unwrap();
     assert_eq!(
         plain.frame_convention(),
         DrawingSheetFrameConvention::Iso5457

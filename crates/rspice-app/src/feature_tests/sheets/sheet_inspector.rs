@@ -598,8 +598,8 @@ fn sheet_format(state: &AppState) -> SchematicSheetFormat {
 
 /// A size the standard list does not hold is typed where the size is: the
 /// sheet turns to a one-off size of its own edges, each edge lands as one
-/// undo step, the edges stand the sheet the way they are typed, and the size
-/// is named from the same rows.
+/// undo step, and the edges stand the sheet the way they are typed. A custom
+/// size is its width and height alone, with nothing to name.
 #[test]
 fn a_custom_size_is_typed_in_the_panel() {
     let mut panel = SheetPanel::new();
@@ -614,12 +614,10 @@ fn a_custom_size_is_typed_in_the_panel() {
     .unwrap();
     let painted = painted_panel(|ui| sheet_panel(ui, &mut panel.app.state));
     assert!(
-        painted.contains(
-            "Size\nCustom size\nWidth (mm)\n297\nHeight (mm)\n210\n\
-             Size name\nOne-off custom size\n"
-        ),
+        painted.contains("Size\nCustom size\nWidth (mm)\n297\nHeight (mm)\n210\n"),
         "{painted}"
     );
+    assert!(!painted.contains("Size name"), "{painted}");
 
     panel.enter("Width (mm)", "250");
     panel.enter("Height (mm)", "400");
@@ -631,15 +629,6 @@ fn a_custom_size_is_typed_in_the_panel() {
         sheet_format(&panel.app.state).oriented_dimensions_um(),
         (250_000, 210_000)
     );
-    panel.enter("Height (mm)", "400");
-
-    panel.enter("Size name", "Lab panel");
-    assert_eq!(
-        sheet_format(&panel.app.state).authored_size.label(),
-        "Lab panel"
-    );
-    let painted = painted_panel(|ui| sheet_panel(ui, &mut panel.app.state));
-    assert!(painted.contains("Size name\nLab panel\n"), "{painted}");
 }
 
 /// Today beside the date of issue writes today's date there at once, in the

@@ -37,7 +37,7 @@ without depending on each other.
   `publish_reviewed_candidate` with the expected revision for a reviewed
   whole-catalog transaction.
 - `BusDeclaration::parse` for a declared bus name.
-- `custom_format(name, width_um, height_um, frame)` for a custom sheet.
+- `custom_format(width_um, height_um, frame)` for a custom sheet.
 
 ## Testing
 

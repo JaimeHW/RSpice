@@ -1975,13 +1975,8 @@ mod tests {
         };
         let mut formats = vec![
             SchematicSheetFormat::default(),
-            SchematicSheetFormat::try_custom(
-                "Review board",
-                304_800,
-                457_200,
-                SchematicPageOrientation::Landscape,
-            )
-            .unwrap(),
+            SchematicSheetFormat::try_custom(304_800, 457_200, SchematicPageOrientation::Landscape)
+                .unwrap(),
         ];
         for size in [
             SchematicPageSize::A4,
