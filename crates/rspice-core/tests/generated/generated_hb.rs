@@ -2332,7 +2332,11 @@ fn a_generated_vbic_gives_the_native_vbics_quasi_periodic_transfers() {
 /// The output noise of each of the deck's `.QPNOISE` outputs at each of
 /// its offsets, offset by offset, on `engine`'s QPSS of the deck, and the
 /// names of the noise sources it sampled.
-#[cfg(any(feature = "veriloga-model-vbic13", feature = "veriloga-model-ekv-va"))]
+#[cfg(any(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-ekv-va",
+    feature = "veriloga-model-bjt504va"
+))]
 fn qpnoise_spectra(engine: &Engine, netlist: &Netlist) -> (Vec<f64>, Vec<String>) {
     use rspice_core::NoAbort;
     use rspice_core::netlist::AnalysisCommand;
@@ -2370,7 +2374,11 @@ fn qpnoise_spectra(engine: &Engine, netlist: &Netlist) -> (Vec<f64>, Vec<String>
 
 /// The largest gap between `values` and `references`, each relative to its
 /// reference.
-#[cfg(any(feature = "veriloga-model-vbic13", feature = "veriloga-model-ekv-va"))]
+#[cfg(any(
+    feature = "veriloga-model-vbic13",
+    feature = "veriloga-model-ekv-va",
+    feature = "veriloga-model-bjt504va"
+))]
 fn largest_relative_gap(values: &[f64], references: &[f64]) -> f64 {
     assert_eq!(values.len(), references.len());
     values
@@ -2378,6 +2386,48 @@ fn largest_relative_gap(values: &[f64], references: &[f64]) -> f64 {
         .zip(references)
         .map(|(value, reference)| (value - reference).abs() / reference.abs())
         .fold(0.0, f64::max)
+}
+
+/// Periodic noise of V(`output`) at `offsets` on harmonic balance's orbit of
+/// the deck at `fundamental`, folding `sidebands` sidebands, with the twice
+/// as many harmonics that needs.
+#[cfg(any(feature = "veriloga-model-ekv-va", feature = "veriloga-model-bjt504va"))]
+fn periodic_noise_on_harmonic_balance(
+    netlist: &Netlist,
+    fundamental: f64,
+    output: &str,
+    offsets: &[f64],
+    sidebands: i32,
+) -> Vec<f64> {
+    use rspice_core::NoAbort;
+    let hb = engine()
+        .run_hb(
+            netlist,
+            HbConfig::new(fundamental)
+                .with_harmonics(2 * sidebands.unsigned_abs() as usize)
+                .with_tolerance(1e-9),
+        )
+        .unwrap_or_else(|error| panic!("HB must run: {error}"));
+    engine()
+        .run_pnoise_from_hb_request_with_abort(
+            netlist,
+            &rspice_core::engine::PeriodicNoiseRequest {
+                sampling: None,
+                offsets,
+                output_node: output,
+                output_ref: None,
+                input_source: None,
+                max_sideband: sidebands,
+                sidebands: rspice_core::engine::PeriodicNoiseSidebands {
+                    input: 0,
+                    output: 0,
+                },
+            },
+            &hb.operating_point,
+            &NoAbort,
+        )
+        .unwrap_or_else(|error| panic!("pnoise must run: {error}"))
+        .output_noise
 }
 
 /// QPNOISE of V(c) at the DC line, the 1 MHz tone and the 0.3 MHz
@@ -2567,7 +2617,6 @@ fn quasi_periodic_analysis_of_a_generated_ekv_with_one_tone_is_harmonic_balance(
 #[cfg(feature = "veriloga-model-ekv-va")]
 #[test]
 fn quasi_periodic_noise_samples_a_generated_models_noise() {
-    use rspice_core::NoAbort;
     let (f1, f2) = (100.0e6, 130.0e6);
     let analyses = format!(
         ".QPSS {f1} {f2} HARMS=(8,1)\n\
@@ -2593,34 +2642,13 @@ fn quasi_periodic_noise_samples_a_generated_models_noise() {
             "the EKV's {mechanism} noise among {sources:?}"
         );
     }
-    // Periodic noise folding eight sidebands needs sixteen harmonics.
-    let hb = engine()
-        .run_hb(
-            &quiet,
-            HbConfig::new(f1).with_harmonics(16).with_tolerance(1e-9),
-        )
-        .unwrap_or_else(|error| panic!("HB must run: {error}"));
-    let offsets = [10.0e3, 130.0e3, 250.0e3, 370.0e3];
-    let periodic = engine()
-        .run_pnoise_from_hb_request_with_abort(
-            &quiet,
-            &rspice_core::engine::PeriodicNoiseRequest {
-                sampling: None,
-                offsets: &offsets,
-                output_node: "d",
-                output_ref: None,
-                input_source: None,
-                max_sideband: 8,
-                sidebands: rspice_core::engine::PeriodicNoiseSidebands {
-                    input: 0,
-                    output: 0,
-                },
-            },
-            &hb.operating_point,
-            &NoAbort,
-        )
-        .unwrap_or_else(|error| panic!("pnoise must run: {error}"))
-        .output_noise;
+    let periodic = periodic_noise_on_harmonic_balance(
+        &quiet,
+        f1,
+        "d",
+        &[10.0e3, 130.0e3, 250.0e3, 370.0e3],
+        8,
+    );
     let at_dc = quasi_periodic
         .iter()
         .step_by(3)
@@ -2710,6 +2738,78 @@ Q1 c b 0 0 qm
             ([-1, 1], 1.5667059e-2, 1e-6),
             ([2, -1], 1.0979210e-3, 1e-6),
         ],
+    );
+}
+
+/// Quasi-periodic noise samples the generated Mextram 504 beside the `ddt`
+/// of its noise node's voltage, which harmonic balance carries as an
+/// operator site of its own: each point of the lattice reads that site's
+/// row, and with KC=1 the noise node's current reaches the base through the
+/// carried `ddt`, scaled by the noise transit time over the orbit. On a
+/// two-tone stage pumped at 1 GHz with noiseless resistors, KC=1 changes the
+/// noise of V(c) by at least 1e-3 (measured 7.2e-3); with the second tone
+/// silent, the noise of V(c) at the DC line is periodic noise's on harmonic
+/// balance's orbit within 1e-9 at each offset (measured 3.1e-13); and with
+/// both tones driven, a card of multiplicity 2 is two instances in parallel
+/// within 1e-9 at every output and offset (measured 1.3e-13). The site is
+/// zero over the orbit, as the noise node carries no large signal, and the
+/// model's noise powers do not read it.
+#[cfg(feature = "veriloga-model-bjt504va")]
+#[test]
+fn quasi_periodic_noise_samples_a_generated_models_noise_beside_its_carried_derivative() {
+    let (f1, f2) = (1.0e9, 1.3e9);
+    let stage = |second: f64, kc: u8, devices: &str| {
+        format!(
+            "* two-tone Mextram stage\nVCC vcc 0 5\nV1 b1 0 SIN(0.78 10m {f1})\n\
+             V2 b1 b2 SIN(0 {second} {f2})\nRB b2 b 100 noisy=0\nRC vcc c 2k noisy=0\n\
+             {devices}.model qm mextram504 (kc={kc})\n.QPSS {f1} {f2} HARMS=(4,1)\n\
+             .QPNOISE LIN 4 10k 370k OUTS=((V(c),(0,0)),(V(c),(1,0)),(V(c),(-1,1)))\n.end\n"
+        )
+    };
+    let quiet = Netlist::parse(&stage(0.0, 1, "Q1 c b 0 0 qm\n")).expect("parse");
+    let (quasi_periodic, sources) = qpnoise_spectra(&engine(), &quiet);
+    // The noise node's own source, and the second of two unlabelled noise
+    // calls on the base-emitter branch under an ordinal of its own.
+    for source in ["q1:white_noi_gnd", "q1:flicker_b2_e1#2"] {
+        assert!(
+            sources.iter().any(|name| name.eq_ignore_ascii_case(source)),
+            "{source} among {sources:?}"
+        );
+    }
+    let uncorrelated = Netlist::parse(&stage(0.0, 0, "Q1 c b 0 0 qm\n")).expect("parse");
+    let (uncorrelated, _) = qpnoise_spectra(&engine(), &uncorrelated);
+    let correlation = largest_relative_gap(&quasi_periodic, &uncorrelated);
+    eprintln!("Mextram QPNOISE at KC=1 against KC=0: gap {correlation:.3e}");
+    assert!(
+        correlation >= 1e-3,
+        "KC=1 {quasi_periodic:?} against KC=0 {uncorrelated:?}"
+    );
+
+    let periodic = periodic_noise_on_harmonic_balance(
+        &quiet,
+        f1,
+        "c",
+        &[10.0e3, 130.0e3, 250.0e3, 370.0e3],
+        4,
+    );
+    let at_dc = quasi_periodic
+        .iter()
+        .step_by(3)
+        .copied()
+        .collect::<Vec<_>>();
+    let gap = largest_relative_gap(&at_dc, &periodic);
+    eprintln!("Mextram QPNOISE at the DC line against PNOISE: gap {gap:.3e}");
+    assert!(gap <= 1e-9, "QPNOISE {at_dc:?} against PNOISE {periodic:?}");
+
+    let multiple = Netlist::parse(&stage(0.01, 1, "Q1 c b 0 0 qm m=2\n")).expect("parse");
+    let pair = Netlist::parse(&stage(0.01, 1, "Q1 c b 0 0 qm\nQ2 c b 0 0 qm\n")).expect("parse");
+    let (multiple, _) = qpnoise_spectra(&engine(), &multiple);
+    let (pair, _) = qpnoise_spectra(&engine(), &pair);
+    let gap = largest_relative_gap(&multiple, &pair);
+    eprintln!("Mextram QPNOISE at m=2 against two instances: gap {gap:.3e}");
+    assert!(
+        gap <= 1e-9,
+        "m=2 {multiple:?} against two instances {pair:?}"
     );
 }
 

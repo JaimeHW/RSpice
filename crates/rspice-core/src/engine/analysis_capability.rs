@@ -437,6 +437,7 @@ const QPSS_GENERATED_EVIDENCE: &[&str] = &[
     "tests/generated/generated_hb.rs::a_generated_vbic_of_multiplicity_two_is_two_instances_in_quasi_periodic_noise",
     "tests/generated/generated_hb.rs::a_generated_vbic_gives_the_native_vbics_quasi_periodic_port_noise",
     "tests/generated/generated_hb.rs::quasi_periodic_noise_samples_a_generated_models_noise",
+    "tests/generated/generated_hb.rs::quasi_periodic_noise_samples_a_generated_models_noise_beside_its_carried_derivative",
 ];
 
 /// Quasi-periodic analysis samples the generated compact models harmonic
