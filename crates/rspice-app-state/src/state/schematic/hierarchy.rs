@@ -239,8 +239,10 @@ mod tests {
                 .iter()
                 .any(|label| { label.name == "sense" && label.pos == Point::new(-40, 0) })
         );
+        // The stub that ran on to the moved resistor's pin goes, and with it
+        // the junction its tee needed: the wire turns the corner there now.
         assert!(
-            candidate
+            !candidate
                 .parent
                 .design
                 .document()
@@ -251,10 +253,7 @@ mod tests {
         assert!(
             !candidate.parent.design.document().wires.iter().any(|wire| {
                 wire.segments().any(|segment| {
-                    segment.is_orthogonal()
-                        && segment.contains_point(Point::new(-20, 0))
-                        && segment.start != Point::new(-20, 0)
-                        && segment.end != Point::new(-20, 0)
+                    segment.is_orthogonal() && segment.contains_point(Point::new(-20, 0))
                 })
             })
         );

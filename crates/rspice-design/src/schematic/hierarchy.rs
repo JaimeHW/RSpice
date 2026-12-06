@@ -981,6 +981,17 @@ impl HierarchySource<'_> {
                         .map(move |(name, point)| (component.id, name.to_owned(), point))
                 }),
         );
+        let source_terminals = plan
+            .source_terminals
+            .iter()
+            .map(|terminal| terminal.point)
+            .collect::<HashSet<_>>();
+        let cut_in_source = |point: Point| point_is_cut(self.document, &source_terminals, point);
+        prune_cut_wire_ends(
+            &mut child,
+            &child_terminals.iter().map(|(_, _, point)| *point).collect(),
+            |point| checked_add(point, plan.origin).is_some_and(cut_in_source),
+        );
         terminal_connection::rebuild_connections_from_terminals(
             &mut child.document,
             &child_terminals,
@@ -1138,6 +1149,34 @@ impl HierarchySource<'_> {
             instance_terminals
                 .into_iter()
                 .map(|(name, point)| (instance_id, name, point)),
+        );
+        // The grounds kept on the sheet beside the parts that need them.
+        parent_terminals.extend(
+            parent
+                .document
+                .components
+                .iter()
+                .filter(|component| {
+                    component.id != instance_id
+                        && !plan
+                            .source_terminals
+                            .iter()
+                            .any(|terminal| terminal.component_id == component.id)
+                })
+                .flat_map(|component| {
+                    component
+                        .terminal_positions()
+                        .into_iter()
+                        .map(move |(name, point)| (component.id, name.to_owned(), point))
+                }),
+        );
+        prune_cut_wire_ends(
+            &mut parent,
+            &parent_terminals
+                .iter()
+                .map(|(_, _, point)| *point)
+                .collect(),
+            cut_in_source,
         );
         terminal_connection::rebuild_connections_from_terminals(
             &mut parent.document,
@@ -1510,6 +1549,192 @@ fn retained_net_geometry(
         }
     }
     retained
+}
+
+/// How many wire arms meet at `point`: one for a wire ending there, two for
+/// one running through it.
+fn wire_arms_at(document: &SchematicDocument, point: Point) -> usize {
+    document
+        .wires
+        .iter()
+        .flat_map(|wire| wire.points.windows(2))
+        .filter(|pair| point_on_segment(point, pair[0], pair[1]))
+        .map(|pair| {
+            if point == pair[0] || point == pair[1] {
+                1
+            } else {
+                2
+            }
+        })
+        .sum()
+}
+
+/// Whether something other than a wire rests at `point`: a pin, a bus tap, a
+/// net label or a junction.
+fn rests_on_point(document: &SchematicDocument, terminals: &HashSet<Point>, point: Point) -> bool {
+    terminals.contains(&point)
+        || document
+            .bus_taps
+            .iter()
+            .any(|tap| tap.connection_point == point)
+        || document.net_labels.iter().any(|label| label.pos == point)
+        || document
+            .junctions
+            .iter()
+            .any(|junction| junction.pos == point)
+}
+
+/// Whether a wire ends at `point` touching nothing else.
+fn open_wire_end(document: &SchematicDocument, terminals: &HashSet<Point>, point: Point) -> bool {
+    wire_arms_at(document, point) == 1 && !rests_on_point(document, terminals, point)
+}
+
+/// Whether a wire passes or ends at `point` in `document` and something
+/// there carries it on: where an extraction leaves that wire end open, it
+/// cut the end, which the drawing did not leave open itself.
+fn point_is_cut(document: &SchematicDocument, terminals: &HashSet<Point>, point: Point) -> bool {
+    wire_arms_at(document, point) > 0 && !open_wire_end(document, terminals, point)
+}
+
+/// Trim every wire end the extraction left open back to where something
+/// still rests on the wire, a pin, another wire, a tap, a label or a
+/// junction, and drop a wire that reaches nothing. `cut` says whether an
+/// open end was cut by the extraction; an end the drawing left open stays.
+fn prune_cut_wire_ends(
+    document: &mut HierarchyDocument,
+    terminals: &HashSet<Point>,
+    cut: impl Fn(Point) -> bool,
+) {
+    loop {
+        let open = document
+            .document
+            .wires
+            .iter()
+            .enumerate()
+            .find_map(|(index, wire)| {
+                let first = *wire.points.first()?;
+                let last = *wire.points.last()?;
+                [(first, false), (last, true)]
+                    .into_iter()
+                    .find(|(end, _)| {
+                        open_wire_end(&document.document, terminals, *end) && cut(*end)
+                    })
+                    .map(|(_, from_last)| (index, from_last))
+            });
+        let Some((index, from_last)) = open else {
+            return;
+        };
+        let wire = &document.document.wires[index];
+        let mut walk = wire.points.clone();
+        if from_last {
+            walk.reverse();
+        }
+        let others = OtherWires {
+            wires: &document.document.wires,
+            skip: index,
+        };
+        // The first point along the wire, after its open end, that
+        // something else rests on.
+        let rest = walk.windows(2).enumerate().find_map(|(segment, pair)| {
+            let (start, end) = (pair[0], pair[1]);
+            let mut resting = others
+                .vertices()
+                .chain(terminals.iter().copied())
+                .chain(
+                    document
+                        .document
+                        .bus_taps
+                        .iter()
+                        .map(|tap| tap.connection_point),
+                )
+                .chain(document.document.net_labels.iter().map(|label| label.pos))
+                .chain(
+                    document
+                        .document
+                        .junctions
+                        .iter()
+                        .map(|junction| junction.pos),
+                )
+                .chain(others.touches(end).then_some(end))
+                .filter(|point| *point != walk[0] && point_on_segment(*point, start, end))
+                .collect::<Vec<_>>();
+            resting.sort_by_key(|point| (point.x - start.x).abs() + (point.y - start.y).abs());
+            resting.first().map(|point| (segment, *point))
+        });
+        let (removed, kept) = match rest {
+            Some((segment, point)) => {
+                let mut removed = walk[..=segment].to_vec();
+                removed.push(point);
+                let mut kept = vec![point];
+                kept.extend(
+                    walk[segment + 1..]
+                        .iter()
+                        .copied()
+                        .filter(|next| *next != point),
+                );
+                (removed, kept)
+            }
+            None => (walk, Vec::new()),
+        };
+        if kept.len() < 2 {
+            document.document.wires.remove(index);
+        } else {
+            let mut kept = kept;
+            if from_last {
+                kept.reverse();
+            }
+            document.document.wires[index].points = kept;
+        }
+        // A junction left on the trimmed run, or where fewer than three arms
+        // now meet, marks nothing.
+        let remaining = &document.document;
+        let lone = remaining
+            .junctions
+            .iter()
+            .filter(|junction| {
+                let on_trimmed = removed
+                    .windows(2)
+                    .any(|pair| point_on_segment(junction.pos, pair[0], pair[1]));
+                on_trimmed
+                    && wire_arms_at(remaining, junction.pos)
+                        + usize::from(terminals.contains(&junction.pos))
+                        < 3
+            })
+            .map(|junction| junction.id)
+            .collect::<HashSet<_>>();
+        document
+            .document
+            .junctions
+            .retain(|junction| !lone.contains(&junction.id));
+        document.topology_changes = document.topology_changes.wrapping_add(1);
+    }
+}
+
+/// The wires of a document but one, as a trimmed wire's neighbours.
+struct OtherWires<'a> {
+    wires: &'a [super::wire::Wire],
+    skip: usize,
+}
+
+impl OtherWires<'_> {
+    fn others(&self) -> impl Iterator<Item = &super::wire::Wire> {
+        self.wires
+            .iter()
+            .enumerate()
+            .filter(move |(index, _)| *index != self.skip)
+            .map(|(_, wire)| wire)
+    }
+
+    fn vertices(&self) -> impl Iterator<Item = Point> + '_ {
+        self.others().flat_map(|wire| wire.points.iter().copied())
+    }
+
+    /// Whether one of these wires passes or ends at `point`.
+    fn touches(&self, point: Point) -> bool {
+        self.others()
+            .flat_map(|wire| wire.points.windows(2))
+            .any(|pair| point_on_segment(point, pair[0], pair[1]))
+    }
 }
 
 /// The segments of every island of `segments` that one of `seeds` lies on.

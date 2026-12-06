@@ -1422,8 +1422,9 @@ mod tests {
     /// the check counted each as a new dangling wire. The whole circuit, the
     /// part of it behind V1, and that part where it shares V1's ground on a
     /// rail each become the cell, the sheet keeps no wire only the cell
-    /// needs, no wire runs through the new block, and the circuit netlists
-    /// as it did.
+    /// needs, no wire runs through the new block, no wire end on the sheet
+    /// or in the cell is left touching nothing, and the circuit netlists as
+    /// it did.
     #[test]
     fn a_wired_circuit_with_its_grounds_becomes_a_cell() {
         for (shared, whole) in [(false, true), (false, false), (true, false)] {
@@ -1510,6 +1511,71 @@ mod tests {
                 };
                 assert!(!crosses, "a wire {a:?}-{b:?} runs through the new block");
             }
+            let cell = CellViewRef::new(&library, "rc_filter", "schematic");
+            let buffers = &state.model.workspace.content.schematic_buffers;
+            let child = buffers.get(&cell.key()).expect("the new cell's schematic");
+            for (side, document) in [("sheet", sheet), ("cell", child.document())] {
+                assert_eq!(
+                    open_wire_ends(document),
+                    Vec::<Point>::new(),
+                    "wire ends on the {side} touching nothing (shared {shared}, whole {whole})"
+                );
+            }
+            let check = rspice_design::drc::run_check_with_hierarchy(
+                child,
+                &HierarchySource::from_workspace(state.model.library_manager.catalog(), buffers),
+                state.model.design_check_config(&cell),
+            );
+            let dangling = check
+                .violations()
+                .iter()
+                .filter(|finding| {
+                    finding.violation_type == rspice_design::drc::DrcViolationType::DanglingWire
+                })
+                .map(|finding| finding.message.clone())
+                .collect::<Vec<_>>();
+            assert!(dangling.is_empty(), "the new cell: {dangling:?}");
         }
+    }
+
+    /// Every wire end in `document` that touches no pin, no other wire and
+    /// no bus tap.
+    fn open_wire_ends(document: &SchematicDocument) -> Vec<Point> {
+        let on = |point: Point, a: Point, b: Point| {
+            let between = |value: i32, one: i32, other: i32| {
+                one.min(other) <= value && value <= one.max(other)
+            };
+            (a.x == b.x && point.x == a.x && between(point.y, a.y, b.y))
+                || (a.y == b.y && point.y == a.y && between(point.x, a.x, b.x))
+        };
+        let pins = document
+            .components
+            .iter()
+            .flat_map(|component| component.terminal_positions())
+            .map(|(_, point)| point)
+            .collect::<HashSet<_>>();
+        let mut open = Vec::new();
+        for (index, wire) in document.wires.iter().enumerate() {
+            for end in [wire.points.first(), wire.points.last()]
+                .into_iter()
+                .flatten()
+            {
+                let on_wire = document.wires.iter().enumerate().any(|(other, candidate)| {
+                    other != index
+                        && candidate
+                            .points
+                            .windows(2)
+                            .any(|pair| on(*end, pair[0], pair[1]))
+                });
+                let tapped = document
+                    .bus_taps
+                    .iter()
+                    .any(|tap| tap.connection_point == *end);
+                if !pins.contains(end) && !on_wire && !tapped {
+                    open.push(*end);
+                }
+            }
+        }
+        open
     }
 }
