@@ -14,7 +14,8 @@
 //!   `[ghost] [secondary] [primary]`, or `[secondary] … [ghost] [primary]`
 //!   when the secondary is set apart, with the primary always rightmost,
 //!   always exactly one, accent-filled (or `err` when destructive), plus an
-//!   optional hint on the left: a sentence of at most two lines. A footer
+//!   optional hint on the left: a sentence of at most two lines, or one line
+//!   above the actions where they leave it too little room. A footer
 //!   whose one button is Close commits nothing, so that Close is the neutral
 //!   button; Esc and Enter close it all the same.
 //! - **Body** — the scrolling middle region, laid out inside a stable
@@ -811,8 +812,11 @@ const HINT_MARK_GAP: f32 = PROBLEM_MARK_ADVANCE - PROBLEM_MARK_SIDE;
 const HINT_MAX_ROWS: usize = 2;
 /// One line of a footer hint.
 const HINT_LINE_H: f32 = 14.0;
-/// The most a hint asks of the footer's width before the footer stacks.
+/// The most a hint asks of the footer's width beside the actions before it
+/// stands above them.
 const HINT_TRACK_CAP: f32 = 200.0;
+/// Air between a hint standing above the actions and their row.
+const HINT_ABOVE_GAP: f32 = 6.0;
 
 /// A footer hint's sentence: prose in the sans face, wrapped to `max_rows`
 /// lines in the track it is given, and elided past them with the whole
@@ -1734,9 +1738,14 @@ impl<'a> Dialog<'a> {
             return 48.0;
         }
         if !self.footer_stacks(surface_width) {
-            return large_targets.map_or(48.0, |side| {
+            let row = large_targets.map_or(48.0, |side| {
                 side + 2.0 * f32::from(TOUCH_FOOTER_VERTICAL_MARGIN)
             });
+            return if self.hint_above_actions(surface_width) {
+                row + HINT_LINE_H + HINT_ABOVE_GAP
+            } else {
+                row
+            };
         }
 
         let action_count =
@@ -1777,27 +1786,42 @@ impl<'a> Dialog<'a> {
         if self.secondary_leading && surface_width < SPLIT_FOOTER_MIN_WIDTH {
             return true;
         }
+        // Only the actions decide: a hint that appears never turns the row
+        // of actions into a stack, which would move them under the pointer.
+        self.actions_width() > Self::footer_track(surface_width)
+    }
+
+    /// Whether the hint stands on a line of its own above the actions: when
+    /// the actions keep their row but leave the hint too little of it. A
+    /// hint wraps beside the actions, so it needs the track its longest line
+    /// takes, not its whole sentence's length, and never more than a fixed
+    /// track.
+    fn hint_above_actions(&self, surface_width: f32) -> bool {
+        let Some(hint) = self.hint.as_deref() else {
+            return false;
+        };
+        let track = (hint.chars().count() as f32 * 6.4 / HINT_MAX_ROWS as f32).min(HINT_TRACK_CAP);
+        self.size != DialogSize::ComponentEditor
+            && self.actions_width() + 6.0 + track > Self::footer_track(surface_width)
+    }
+
+    /// The width the footer's actions take in a row, at a generous estimate
+    /// of their labels, with the air between them.
+    fn actions_width(&self) -> f32 {
         let button_width = |label: &str| label.chars().count() as f32 * 6.4 + 20.0;
         let mut required = button_width(&self.primary);
-        let mut items: usize = 1;
         for label in [self.secondary.as_deref(), self.ghost.as_deref()]
             .into_iter()
             .flatten()
         {
-            required += button_width(label);
-            items += 1;
+            required += 6.0 + button_width(label);
         }
-        // A hint wraps beside the actions, so it needs the track its longest
-        // line takes, not its whole sentence's length, and never more than a
-        // fixed track: a long refusal elides there rather than stacking the
-        // footer, which would move the actions as the refusal appears.
-        if let Some(hint) = self.hint.as_deref() {
-            required +=
-                (hint.chars().count() as f32 * 6.4 / HINT_MAX_ROWS as f32).min(HINT_TRACK_CAP);
-            items += 1;
-        }
-        required += items.saturating_sub(1) as f32 * 6.0;
-        required > (surface_width - 2.0 * WORKFLOW_FOOTER_HORIZONTAL_MARGIN as f32).max(1.0)
+        required
+    }
+
+    /// The footer's width inside its margins.
+    fn footer_track(surface_width: f32) -> f32 {
+        (surface_width - 2.0 * WORKFLOW_FOOTER_HORIZONTAL_MARGIN as f32).max(1.0)
     }
 
     /// The transaction strip's height: its title and its detail as they wrap
@@ -1969,6 +1993,7 @@ impl<'a> Dialog<'a> {
         let mut ghost_id = None;
         let component_editor = self.size == DialogSize::ComponentEditor;
         let stack_footer = self.footer_stacks(surface_width);
+        let hint_above = !stack_footer && self.hint_above_actions(surface_width);
         let line_y = ui.cursor().top();
         let footer_rect = dialog_footer_rect(
             ui.max_rect().left(),
@@ -2058,6 +2083,18 @@ impl<'a> Dialog<'a> {
                     }
                     return;
                 }
+                // A hint too long for the track beside the actions takes a
+                // line of its own above them, and the actions keep their row.
+                if hint_above && let Some(hint) = self.hint.as_deref() {
+                    let tone = self.hint_tone;
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = HINT_MARK_GAP;
+                        tone.mark(ui);
+                        hint_sentence(ui, hint, tone.text_color(&c), 1);
+                    });
+                    ui.add_space(HINT_ABOVE_GAP);
+                }
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if self.secondary_leading
@@ -2138,7 +2175,10 @@ impl<'a> Dialog<'a> {
                         // pushing the primary off the footer, and a short one
                         // starts at the footer's left edge behind its mark
                         // instead of floating in the middle.
-                        if !component_editor && let Some(hint) = self.hint.as_deref() {
+                        if !component_editor
+                            && !hint_above
+                            && let Some(hint) = self.hint.as_deref()
+                        {
                             self.hint_tone.hint(ui, hint, self.hint_tone.text_color(&c));
                         }
                     });
