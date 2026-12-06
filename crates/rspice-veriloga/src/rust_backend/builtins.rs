@@ -3879,12 +3879,17 @@ fn write_registry(
                 registry_name.to_ascii_uppercase()
             )?;
 
+            // `m` is the instance's multiplicity unless the module declares an
+            // `m` of its own, which then takes it as an ordinary parameter.
+            // `$mfactor`, the Verilog-AMS name of the multiplicity, is the
+            // multiplicity always: a card route that holds a module's own `m`
+            // at its default passes the instance multiplier by that name.
             out.push_str("            let mut device_params = Vec::with_capacity(params.len());\n");
             out.push_str("            let mut multiplicity = None;\n");
             out.push_str("            for assignment in params {\n");
-            out.push_str("                if assignment.name.eq_ignore_ascii_case(\"m\") && !");
+            out.push_str("                if assignment.name == \"$mfactor\" || (assignment.name.eq_ignore_ascii_case(\"m\") && !");
             out.push_str(&device.folder_name);
-            out.push_str("::Instance::has_parameter(assignment.name) {\n");
+            out.push_str("::Instance::has_parameter(assignment.name)) {\n");
             out.push_str("                    if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {\n");
             out.push_str("                        return Err(\"instance multiplicity 'm' cannot be assigned from model-card scope\".to_string());\n");
             out.push_str("                    }\n");

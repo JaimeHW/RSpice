@@ -6019,7 +6019,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !diode_cmc__diode_cmc__cdfab304::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !diode_cmc__diode_cmc__cdfab304::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6043,7 +6043,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !epfl_hemt__epfl_hemt_10a__671606cd::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !epfl_hemt__epfl_hemt_10a__671606cd::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6067,7 +6067,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !juncap200__juncap200__94ba75b4::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !juncap200__juncap200__94ba75b4::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6091,7 +6091,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !psp102b__psp102bva__2d3129cf::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !psp102b__psp102bva__2d3129cf::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6115,7 +6115,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !psp102e__psp102eva__61740579::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !psp102e__psp102eva__61740579::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6139,7 +6139,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !psp102__psp102va__f1bfc14e::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !psp102__psp102va__f1bfc14e::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6163,7 +6163,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !psp103t__psp103tva__ed4bdd6f::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !psp103t__psp103tva__ed4bdd6f::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6187,7 +6187,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !psp103__psp103va__03c38fd5::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !psp103__psp103va__03c38fd5::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6211,7 +6211,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !psp104t__psp104tva__0878692d::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !psp104t__psp104tva__0878692d::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6235,7 +6235,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !psp104__psp104va__75652357::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !psp104__psp104va__75652357::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6259,7 +6259,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !psp102b_nqs__pspnqs102bva__d6599c5c::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !psp102b_nqs__pspnqs102bva__d6599c5c::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6283,7 +6283,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !psp102e_nqs__pspnqs102eva__0556fd22::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !psp102e_nqs__pspnqs102eva__0556fd22::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6307,7 +6307,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !psp102_nqs__pspnqs102va__b11ebde9::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !psp102_nqs__pspnqs102va__b11ebde9::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6331,7 +6331,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !psp103_nqs__pspnqs103va__fe75f349::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !psp103_nqs__pspnqs103va__fe75f349::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6355,7 +6355,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !psp104_nqs__pspnqs104va__1d25ee14::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !psp104_nqs__pspnqs104va__1d25ee14::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6379,7 +6379,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !angelov__angelov__98b92059::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !angelov__angelov__98b92059::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6403,7 +6403,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !angelov_gan__angelov_gan__98687686::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !angelov_gan__angelov_gan__98687686::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6427,7 +6427,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !asmesd__asmesd__fbe2f3a4::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !asmesd__asmesd__fbe2f3a4::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6451,7 +6451,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !asmesd_dio__asmesd_dio__b913dc15::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !asmesd_dio__asmesd_dio__b913dc15::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6475,7 +6475,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !asmhemt__asmhemt__9d86ed5b::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !asmhemt__asmhemt__9d86ed5b::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6499,7 +6499,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !bjt504t__bjt504tva__82c06ad9::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bjt504t__bjt504tva__82c06ad9::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6523,7 +6523,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !bjt504__bjt504va__b054c2b6::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bjt504__bjt504va__b054c2b6::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6547,7 +6547,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !bjt505__bjt505_va__6ac090e2::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bjt505__bjt505_va__6ac090e2::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6571,7 +6571,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !bjt505t__bjt505t_va__48d754e7::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bjt505t__bjt505t_va__48d754e7::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6595,7 +6595,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !bjtd504t__bjtd504tva__01a204c8::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bjtd504t__bjtd504tva__01a204c8::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6619,7 +6619,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !bjtd504__bjtd504va__60c23fa7::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bjtd504__bjtd504va__60c23fa7::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6643,7 +6643,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !bjtd505__bjtd505_va__3cb9ae22::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bjtd505__bjtd505_va__3cb9ae22::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6667,7 +6667,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !bjtd505t__bjtd505t_va__06e24760::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bjtd505t__bjtd505t_va__06e24760::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6691,7 +6691,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !bsimbulk__bsimbulk__0f953aae::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bsimbulk__bsimbulk__0f953aae::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6715,7 +6715,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !bsimcmg__bsimcmg__2942a719::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bsimcmg__bsimcmg__2942a719::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6739,7 +6739,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !bsimcmg__bsimcmg__fda3bcb1::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bsimcmg__bsimcmg__fda3bcb1::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6763,7 +6763,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !bsimcmg__bsimcmg__30c9f617::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bsimcmg__bsimcmg__30c9f617::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6787,7 +6787,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !bsimcmg__bsimcmg_va__8faa17c3::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bsimcmg__bsimcmg_va__8faa17c3::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6811,7 +6811,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !bsimcmg__bsimcmg_va__f3a4082f::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bsimcmg__bsimcmg_va__f3a4082f::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6835,7 +6835,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !bsimimg__bsimimg__25eb6a31::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bsimimg__bsimimg__25eb6a31::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6859,7 +6859,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !bsimsoi__bsimsoi__18c250bc::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bsimsoi__bsimsoi__18c250bc::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6883,7 +6883,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !bsimsoi__bsimsoi__e2aff994::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bsimsoi__bsimsoi__e2aff994::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6907,7 +6907,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !bsimsoi__bsimsoi_va__3b1f6b5e::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bsimsoi__bsimsoi_va__3b1f6b5e::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6931,7 +6931,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !ekv3__ekv3_rf__958cd2b2::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !ekv3__ekv3_rf__958cd2b2::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6955,7 +6955,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !ekv26_sdext_verilog_a__ekv_va__0f1ec77e::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !ekv26_sdext_verilog_a__ekv_va__0f1ec77e::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -6979,7 +6979,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !hicuml0_v2p1p0__hicuml0va__91cb3377::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !hicuml0_v2p1p0__hicuml0va__91cb3377::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -7003,7 +7003,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !hicuml2_v320__hicuml2va__25e676cf::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !hicuml2_v320__hicuml2va__25e676cf::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -7027,7 +7027,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !hisimhv_n4__hisimhv_n4_va__69344dcf::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !hisimhv_n4__hisimhv_n4_va__69344dcf::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -7051,7 +7051,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !hisimhv_n5__hisimhv_n5_va__89bf8539::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !hisimhv_n5__hisimhv_n5_va__89bf8539::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -7075,7 +7075,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !hisimhv__hisimhv_va__57d0ff0e::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !hisimhv__hisimhv_va__57d0ff0e::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -7099,7 +7099,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !hisimsoi__hisimsoi_va__5be18005::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !hisimsoi__hisimsoi_va__5be18005::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -7123,7 +7123,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !hisimsoi_n4__hisimsoi_va__242bc21d::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !hisimsoi_n4__hisimsoi_va__242bc21d::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -7147,7 +7147,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !hisimsoi_n5__hisimsoi_va__38074d06::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !hisimsoi_n5__hisimsoi_va__38074d06::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -7171,7 +7171,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !hisimsotb__hisimsotb_va__41200697::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !hisimsotb__hisimsotb_va__41200697::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -7195,7 +7195,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !l_utsoi_102__l_utsoi__832ce87d::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !l_utsoi_102__l_utsoi__832ce87d::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -7219,7 +7219,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !l_utsoi_102_nqs__l_utsoi__485e0ac9::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !l_utsoi_102_nqs__l_utsoi__485e0ac9::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -7243,7 +7243,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !mosvar__mosvar__0a88ed4a::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !mosvar__mosvar__0a88ed4a::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -7267,7 +7267,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !mvsg_cmc_4__mvsg_cmc__7d7f784b::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !mvsg_cmc_4__mvsg_cmc__7d7f784b::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -7291,7 +7291,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !r2_cmc__r2_cmc__bc71a915::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !r2_cmc__r2_cmc__bc71a915::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -7315,7 +7315,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !r2_et_cmc__r2_et_cmc__a8425039::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !r2_et_cmc__r2_et_cmc__a8425039::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -7339,7 +7339,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !r3_cmc__r3_cmc__2e3554ae::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !r3_cmc__r3_cmc__2e3554ae::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -7363,7 +7363,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !vbic_3t__vbic13__aa00e2e7::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !vbic_3t__vbic13__aa00e2e7::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -7387,7 +7387,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !vbic_3t_et__vbic13_3t_et__bd2f63d4::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !vbic_3t_et__vbic13_3t_et__bd2f63d4::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -7411,7 +7411,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !vbic_1p3__vbic13_4t__132cb4e0::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !vbic_1p3__vbic13_4t__132cb4e0::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
@@ -7435,7 +7435,7 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
             let mut device_params = Vec::with_capacity(params.len());
             let mut multiplicity = None;
             for assignment in params {
-                if assignment.name.eq_ignore_ascii_case("m") && !vbic_4t_et_cf__vbic_4t_et_cf__3990c5a1::Instance::has_parameter(assignment.name) {
+                if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !vbic_4t_et_cf__vbic_4t_et_cf__3990c5a1::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
                         return Err("instance multiplicity 'm' cannot be assigned from model-card scope".to_string());
                     }
