@@ -111,27 +111,12 @@ pub(super) fn scale_floor(value: u64, scale: ScaleRatio) -> Result<u64, Hardcopy
         .map_err(|_| HardcopyError::ScaledGeometryOverflow)
 }
 
-pub(super) fn minimum_tiles(
-    content: u64,
-    viewport: u64,
-    overlap: u64,
-) -> Result<u16, HardcopyError> {
-    if content <= viewport {
-        return Ok(1);
+pub(super) fn minimum_tiles(content: u64, viewport: u64) -> Result<u16, HardcopyError> {
+    if viewport == 0 {
+        return Err(HardcopyError::NoPrintableContentArea);
     }
-    let step = viewport
-        .checked_sub(overlap)
-        .ok_or(HardcopyError::OverlapExhaustsPage)?;
-    if step == 0 {
-        return Err(HardcopyError::OverlapExhaustsPage);
-    }
-    let remainder = content - viewport;
-    let additional = remainder.div_ceil(step);
-    let count = 1_u64
-        .checked_add(additional)
-        .ok_or(HardcopyError::ScaledGeometryOverflow)?;
-    let count = u16::try_from(count).map_err(|_| HardcopyError::TooManyPages(u32::MAX))?;
-    Ok(count)
+    u16::try_from(content.div_ceil(viewport).max(1))
+        .map_err(|_| HardcopyError::TooManyPages(u32::MAX))
 }
 
 pub(super) fn spreadsheet_column(zero_based: u16) -> String {

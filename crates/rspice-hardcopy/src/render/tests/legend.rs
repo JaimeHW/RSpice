@@ -72,7 +72,6 @@ fn legend_plan_and_scene(
         )
         .unwrap(),
         base.scale(),
-        base.tiling(),
         base.render().clone(),
         base.decorations().clone(),
         PrintMappingTable::try_new(entries).unwrap(),

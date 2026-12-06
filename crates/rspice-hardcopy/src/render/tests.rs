@@ -39,7 +39,7 @@ use rspice_hardcopy_contract::{
     HardcopyDocumentKind, HardcopyScope, HardcopySetup, Orientation, OutsideSheetContentPolicy,
     PageMargins, PaperSize, PhysicalPageSetup, PrintMappingEntry, PrintMappingTable,
     PrintObjectIdentity, PrinterJobSettings, PrinterMediaSource, RenderSetup, ScaleMode,
-    SchematicHardcopyExtent, SchematicHardcopySetup, StandardPaper, TilingMode, TilingSetup,
+    SchematicHardcopyExtent, SchematicHardcopySetup, StandardPaper,
 };
 
 fn digest(byte: u8) -> ContentDigest {
@@ -138,7 +138,6 @@ fn setup(format: OutputFormat, tiled: bool) -> HardcopySetup {
         } else {
             ScaleMode::FitPrintableArea
         },
-        TilingSetup::try_new(TilingMode::Automatic, Length::ZERO, true).unwrap(),
         RenderSetup::try_new(
             target,
             format,
@@ -212,7 +211,6 @@ fn aggregate_plan_and_scene(format: OutputFormat) -> (HardcopyPlan, HardcopyScen
         )
         .unwrap(),
         ScaleMode::EngineeringOneToOne,
-        TilingSetup::try_new(TilingMode::Automatic, Length::ZERO, true).unwrap(),
         RenderSetup::try_new(
             target,
             format,
@@ -502,7 +500,6 @@ fn setup_with_schematic_output(
     HardcopySetup::try_new_with_schematic(
         base.physical_page().clone(),
         base.scale(),
-        base.tiling(),
         base.render().clone(),
         base.decorations().clone(),
         schematic,
@@ -621,7 +618,6 @@ fn a_background_tint_prints_in_every_palette_and_format() {
         let setup = HardcopySetup::try_new(
             base.physical_page().clone(),
             base.scale(),
-            base.tiling(),
             RenderSetup::try_new(
                 RenderTarget::ExportArtifact,
                 format,
@@ -983,29 +979,6 @@ fn each_sheet_exported_is_a_file_named_after_the_sheet() {
     assert_eq!(safe_file_stem("top / schematic"), "top-schematic");
     assert_eq!(safe_file_stem("***"), "rspice-hardcopy");
     assert_eq!(safe_file_stem("afe--out"), "afe-out");
-}
-
-#[test]
-fn only_a_spread_page_carries_registration_marks_and_its_coordinate() {
-    let coordinate_mark = |svg: &str, coordinate: &str| {
-        svg.contains(&format!("font-size=\"2200\">{coordinate}</text>"))
-    };
-    let content = extent(500_000, 100_000);
-
-    let alone = plan(OutputFormat::SvgVector, content, false);
-    assert!(alone.setup().tiling().registration_marks_and_coordinates());
-    assert_eq!(alone.pagination().pages().len(), 1);
-    let publication = HardcopyRenderer::render(&alone, &scene(content)).unwrap();
-    let svg = std::str::from_utf8(publication.single_part().unwrap().bytes()).unwrap();
-    assert!(!coordinate_mark(svg, "A1"));
-
-    let spread = plan(OutputFormat::SvgVector, content, true);
-    let publication = HardcopyRenderer::render(&spread, &scene(content)).unwrap();
-    for (part, page) in publication.parts().iter().zip(spread.pagination().pages()) {
-        let svg = std::str::from_utf8(part.bytes()).unwrap();
-        let coordinate = page.coordinate();
-        assert!(coordinate_mark(svg, coordinate), "{coordinate}");
-    }
 }
 
 #[test]
@@ -2876,7 +2849,6 @@ fn grayscale_trace_policy_adds_redundant_dash_encoding() {
     let setup = HardcopySetup::try_new(
         base.physical_page().clone(),
         base.scale(),
-        base.tiling(),
         RenderSetup::try_new(
             RenderTarget::ExportArtifact,
             OutputFormat::SvgVector,

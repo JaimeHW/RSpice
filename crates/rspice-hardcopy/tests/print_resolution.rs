@@ -14,8 +14,7 @@ use rspice_hardcopy::sources::{
 use rspice_hardcopy_contract::{
     BackgroundMode, ColorMapping, DecorationSetup, FontPolicy, HardcopyPlan, HardcopyPlanId,
     HardcopyScope, HardcopySetup, Length, Orientation, OutputFormat, PageMargins, PaperSize,
-    PhysicalPageSetup, RenderSetup, RenderTarget, ScaleMode, StandardPaper, TilingMode,
-    TilingSetup,
+    PhysicalPageSetup, RenderSetup, RenderTarget, ScaleMode, StandardPaper,
 };
 use rspice_results::analysis_result::AnalysisResult;
 use rspice_results::analysis_type::AnalysisType;
@@ -126,7 +125,6 @@ fn plan(source: &ResolvedHardcopyDocument, format: OutputFormat) -> HardcopyPlan
         )
         .unwrap(),
         ScaleMode::FitPrintableArea,
-        TilingSetup::try_new(TilingMode::Automatic, Length::ZERO, true).unwrap(),
         RenderSetup::try_new(
             RenderTarget::ExportArtifact,
             format,

@@ -31,7 +31,6 @@ impl HardcopySetup {
                 orientation,
             )?,
             ScaleMode::EngineeringOneToOne,
-            defaults.tiling(),
             defaults.render().clone(),
             DecorationSetup::new(false, false, false),
             SchematicHardcopySetup::new(

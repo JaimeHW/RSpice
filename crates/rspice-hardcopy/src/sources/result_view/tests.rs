@@ -611,7 +611,7 @@ fn a_long_printed_table_prints_a_page_to_a_sheet() {
     use rspice_hardcopy_contract::{
         BackgroundMode, ColorMapping, DecorationSetup, FontPolicy, HardcopyPlan, HardcopySetup,
         Length, Orientation, OutputFormat, PageMargins, PaperSize, PhysicalPageSetup, RenderSetup,
-        RenderTarget, ScaleMode, StandardPaper, TilingMode, TilingSetup,
+        RenderTarget, ScaleMode, StandardPaper,
     };
     let run = completed(
         AnalysisResult::new(2, AnalysisType::Transient, "TRAN", 0.0).with_waveforms(vec![
@@ -661,7 +661,6 @@ fn a_long_printed_table_prints_a_page_to_a_sheet() {
         )
         .unwrap(),
         ScaleMode::FitPrintableArea,
-        TilingSetup::try_new(TilingMode::Automatic, Length::ZERO, true).unwrap(),
         RenderSetup::try_new(
             RenderTarget::ExportArtifact,
             OutputFormat::PdfVector,

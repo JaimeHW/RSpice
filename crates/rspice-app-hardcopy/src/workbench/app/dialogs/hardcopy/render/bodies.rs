@@ -318,9 +318,9 @@ pub(super) fn custom_paper_body(ui: &mut Ui, draft: &mut HardcopyDialogState) {
                 },
                 if capability_ok {
                     if native_target {
-                        "Header, provenance footer, legends, and registration marks fit the printer safe area."
+                        "Header, provenance footer and legends fit the printer safe area."
                     } else {
-                        "Header, provenance footer, legends, and registration marks fit the configured page."
+                        "Header, provenance footer and legends fit the configured page."
                     }
                 } else {
                     if native_target {

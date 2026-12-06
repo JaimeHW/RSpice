@@ -1,10 +1,8 @@
-//! Physical page setup: paper, margins, orientation, tiling, printer job.
+//! Physical page setup: paper, margins, orientation, printer job.
 //!
 //! Every dimension here is an exact integer [`Length`] in micrometres, never a
 //! float, so page arithmetic is reproducible and a margin can never round a
-//! tile off the sheet. Tiling derives its grid from the printable area rather
-//! than the paper size, which is what keeps a tiled plot's overlap honest on
-//! printers with different unprintable borders.
+//! page's content off the sheet.
 
 use super::*;
 
@@ -303,83 +301,6 @@ impl ScaleMode {
             return Err(HardcopyError::InvalidScale(hundredths_percent));
         }
         Ok(())
-    }
-}
-
-/// How many sheets the scaled content is spread across.
-///
-/// Scaling belongs to [`ScaleMode`] and is not repeated here: fitting a drawing
-/// onto one sheet is [`ScaleMode::FitPrintableArea`], so a tiling mode that
-/// derived its own scale would be a second spelling of it and would leave two
-/// settings writing one number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "value", rename_all = "kebab-case")]
-pub enum TilingMode {
-    /// The fewest sheets that cover the content, each advancing by exactly the
-    /// declared overlap and the shortfall left on the last sheet.
-    Automatic,
-    /// Refuse to spread the content at all. A guard over the scale rather than
-    /// a scale of its own: it publishes what `Automatic` would and fails closed
-    /// where `Automatic` would quietly reach for a second sheet.
-    SinglePage,
-    /// Spread the content across exactly this grid. Any grid that covers the
-    /// content is legal, so asking for more sheets than the minimum is how an
-    /// operator buys wider seams for trimming and taping; the surplus is
-    /// absorbed by dividing the overhang evenly, which makes the declared
-    /// overlap a floor. A grid below the minimum is refused rather than
-    /// silently clipped, and so is one so fine that a sheet would repeat its
-    /// neighbour.
-    Manual { columns: u16, rows: u16 },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TilingSetup {
-    pub(super) mode: TilingMode,
-    pub(super) overlap: Length,
-    pub(super) registration_marks_and_coordinates: bool,
-}
-
-impl TilingSetup {
-    pub fn try_new(
-        mode: TilingMode,
-        overlap: Length,
-        registration_marks_and_coordinates: bool,
-    ) -> Result<Self, HardcopyError> {
-        let value = Self {
-            mode,
-            overlap,
-            registration_marks_and_coordinates,
-        };
-        value.validate()?;
-        Ok(value)
-    }
-
-    pub(super) fn validate(self) -> Result<(), HardcopyError> {
-        if let TilingMode::Manual { columns, rows } = self.mode
-            && (columns == 0
-                || rows == 0
-                || columns > MAX_MANUAL_AXIS_PAGES
-                || rows > MAX_MANUAL_AXIS_PAGES
-                || u32::from(columns) * u32::from(rows) > MAX_PREVIEW_PAGES)
-        {
-            return Err(HardcopyError::InvalidManualTiling { columns, rows });
-        }
-        Ok(())
-    }
-
-    #[must_use]
-    pub const fn mode(self) -> TilingMode {
-        self.mode
-    }
-
-    #[must_use]
-    pub const fn overlap(self) -> Length {
-        self.overlap
-    }
-
-    #[must_use]
-    pub const fn registration_marks_and_coordinates(self) -> bool {
-        self.registration_marks_and_coordinates
     }
 }
 

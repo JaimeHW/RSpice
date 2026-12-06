@@ -225,7 +225,7 @@ struct Setting {
 fn unchanged(_: &mut HardcopyDialogState) {}
 
 /// Two hundred percent forces the content across a page boundary, which is the
-/// only state in which an overlap, a page grid, or a page coordinate exists.
+/// only state in which a page grid or a page coordinate exists.
 fn tiled(draft: &mut HardcopyDialogState) {
     draft.scale = ScaleMode::CustomPercent {
         hundredths_percent: 20_000,
@@ -277,16 +277,6 @@ const INK_SETTINGS: &[Setting] = &[
         name: "custom_scale_percent",
         context: tiled,
         edit: |draft| draft.custom_scale_percent = "150".to_owned(),
-    },
-    Setting {
-        name: "overlap",
-        context: tiled,
-        edit: |draft| draft.overlap = "0.75".to_owned(),
-    },
-    Setting {
-        name: "registration_marks",
-        context: tiled,
-        edit: |draft| draft.registration_marks = !draft.registration_marks,
     },
     Setting {
         name: "schematic_extent",
@@ -389,46 +379,6 @@ fn every_page_and_scene_setting_moves_the_ink_on_the_page() {
     assert!(inert.is_empty(), "{}", inert.join("\n"));
 }
 
-/// Single-page mode is a guard over the scale, and the scale control is what
-/// makes a drawing fit. Deriving a scale here instead would be a second
-/// spelling of fit-to-printable-area, so what this pins is that the refusal is
-/// real and that the remedy it names is the one that works.
-#[test]
-fn single_page_mode_refuses_overflow_and_the_scale_it_names_publishes_it() {
-    let automatic = draft();
-    let mut single = draft();
-    single.tiling = TilingMode::SinglePage;
-    assert_eq!(
-        ink(&single).expect("content that fits publishes as a single page"),
-        ink(&automatic).expect("automatic tiling publishes"),
-        "single-page mode changed a page that already fit"
-    );
-
-    let mut refused = draft();
-    tiled(&mut refused);
-    refused.tiling = TilingMode::SinglePage;
-    let refusal = plan(&refused).expect_err("content that overflows cannot be one page");
-    assert!(
-        refusal.contains("single-page mode needs"),
-        "single-page mode silently accepted overflowing content"
-    );
-    assert!(
-        refusal.contains("fit-to-printable-area"),
-        "the refusal does not name the control that fixes it: {refusal}"
-    );
-
-    let mut fitted = refused;
-    fitted.scale = ScaleMode::FitPrintableArea;
-    assert_eq!(
-        plan(&fitted)
-            .expect("the named scale publishes what single-page mode refused")
-            .pagination()
-            .pages()
-            .len(),
-        1
-    );
-}
-
 /// Soft proof is an on-screen simulation of print colour, so it must reach the
 /// preview raster and must never reach the artifact.
 #[test]
@@ -460,53 +410,6 @@ fn strip_plan_metadata(artifact: &[u8]) -> Vec<u8> {
     let mut stripped = text[..start].as_bytes().to_vec();
     stripped.extend_from_slice(text[end..].as_bytes());
     stripped
-}
-
-/// The manual grid chooses how many sheets the drawing is spread over, so the
-/// fields have to move ink and not merely restate the automatic answer. A grid
-/// too small to cover is the one thing they may not ask for.
-#[test]
-fn the_manual_grid_decides_how_many_sheets_the_drawing_is_spread_over() {
-    let mut automatic = draft();
-    tiled(&mut automatic);
-    let pagination = plan(&automatic).expect("automatic tiling plans");
-    let (columns, rows) = (
-        pagination.pagination().columns(),
-        pagination.pagination().rows(),
-    );
-    assert!(columns > 1, "the fixture does not tile across");
-
-    let mut manual = draft();
-    tiled(&mut manual);
-    manual.tiling = TilingMode::Manual { columns, rows };
-    manual.manual_columns = (columns + 1).to_string();
-    manual.manual_rows = rows.to_string();
-    let wider = plan(&manual).expect("a grid larger than the minimum covers the content");
-    assert_eq!(
-        wider.pagination().pages().len(),
-        usize::from(columns + 1) * usize::from(rows),
-        "the requested grid is not the grid that was published"
-    );
-    assert_ne!(
-        ink(&manual).expect("the wider grid publishes"),
-        ink(&automatic).expect("automatic tiling publishes"),
-        "asking for more sheets published the same pages"
-    );
-    // The surplus the extra sheet buys is overlap, and the seam it leaves is
-    // wider than the overlap the operator declared rather than equal to it.
-    let declared = Length::parse_decimal(&manual.overlap, manual.display_unit).unwrap();
-    let seam = wider
-        .pagination()
-        .tile_overlap()
-        .expect("a tiled grid has a seam");
-    assert!(seam > declared, "the extra sheet was not spent on the seam");
-
-    manual.manual_columns = (columns - 1).to_string();
-    let refusal = plan(&manual).expect_err("a grid that cannot cover is refused");
-    assert!(
-        refusal.contains("is smaller than the"),
-        "unexpected refusal: {refusal}"
-    );
 }
 
 #[test]

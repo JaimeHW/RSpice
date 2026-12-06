@@ -50,14 +50,6 @@ pub(super) fn scale_key(value: ScaleMode) -> u8 {
     }
 }
 
-pub(super) fn tiling_key(value: TilingMode) -> u8 {
-    match value {
-        TilingMode::Automatic => 0,
-        TilingMode::SinglePage => 1,
-        TilingMode::Manual { .. } => 2,
-    }
-}
-
 pub(super) fn format_label(format: OutputFormat) -> &'static str {
     match format {
         OutputFormat::NativePrinter => "System printer",

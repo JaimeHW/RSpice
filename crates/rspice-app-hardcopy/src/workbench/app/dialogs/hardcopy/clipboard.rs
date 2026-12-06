@@ -20,7 +20,7 @@ use rspice_hardcopy_contract::{
     BackgroundMode, ContentExtent, CustomPaper, DecorationSetup, FontPolicy, HardcopyError,
     HardcopyPlan, HardcopyScope, HardcopySetup, Length, LengthUnit, MIN_RASTER_DPI, Orientation,
     OutputFormat, OutsideSheetContentPolicy, PageMargins, PaperSize, PhysicalPageSetup,
-    RenderSetup, RenderTarget, ScaleMode, SchematicHardcopySetup, TilingMode, TilingSetup,
+    RenderSetup, RenderTarget, ScaleMode, SchematicHardcopySetup,
 };
 
 /// The resolution a picture is drawn at: twice a 96 dpi screen's, so it
@@ -159,7 +159,7 @@ fn picture_dpi(width: Length, height: Length) -> u16 {
 
 /// The drawing's own setup on the picture's page: what it shows and its inks
 /// stay; the page is cut to the content at 1:1 on white, with no decoration
-/// band or tile overlap.
+/// band.
 fn picture_setup(
     drawing: &HardcopySetup,
     width: Length,
@@ -185,7 +185,6 @@ fn picture_setup(
             orientation,
         )?,
         ScaleMode::EngineeringOneToOne,
-        TilingSetup::try_new(TilingMode::Automatic, Length::ZERO, false)?,
         RenderSetup::try_new(
             RenderTarget::ExportArtifact,
             OutputFormat::Png { dpi },

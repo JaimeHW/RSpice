@@ -2,8 +2,8 @@
 //! the page, in five groups of label-left rows beside the page they lay out.
 //!
 //! A row that only means something some of the time (a page range where
-//! there is more than one page, the tiling of a drawing too large for one
-//! page, the four margins of a custom page) is drawn only then, and the
+//! there is more than one page, the four margins of a custom page) is drawn
+//! only then, and the
 //! groups pack from the top with one gap between them. None of these rows
 //! refreshes the preview itself: the body compares the whole draft before and
 //! after the pass.
@@ -97,8 +97,6 @@ fn settings_rows(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState) -> BodyAc
 
     rows.group("Layout");
     scale_row(rows, draft);
-    let tiled = draft.planned_tiles || draft.tiling != TilingMode::Automatic;
-    tiling_rows(rows, draft, tiled);
 
     rows.group("Content");
     content_rows(rows, draft, &mut action);
@@ -892,72 +890,6 @@ fn resolved_percent(draft: &HardcopyDialogState) -> Option<String> {
         .hundredths_percent()
         / 10;
     Some(format!("{}.{}%", tenths / 10, tenths % 10))
-}
-
-/// How a drawing larger than its page is split, where it is: the grid, the
-/// overlap at each seam and the marks that line the pages up.
-fn tiling_rows(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState, tiled: bool) {
-    let mut kind = tiling_key(draft.tiling);
-    rows.row_when(tiled, "Tiling", |ui, width| {
-        let labels = ["Automatic", "Columns × rows", "One page"];
-        let selected = match kind {
-            0 => labels[0],
-            1 => labels[2],
-            _ => labels[1],
-        };
-        crate::ui::widgets::Combo::from_id_salt("hardcopy-tiling")
-            .selected_text(selected)
-            .width((width * 0.55).floor())
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut kind, 0, labels[0]);
-                ui.selectable_value(&mut kind, 2, labels[1]).on_hover_text(
-                    "Print on exactly this many pages. Asking for more than the drawing needs widens every overlap between pages.",
-                );
-                ui.selectable_value(&mut kind, 1, labels[2]).on_hover_text(
-                    "Print on one page or not at all. Choose Fit to page to make the drawing fit.",
-                );
-            });
-        if kind == 2 {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            number_field(
-                ui,
-                egui::Id::new("hardcopy-tiling-columns"),
-                &mut draft.manual_columns,
-                44.0,
-                ("", ""),
-                "Columns",
-            );
-            ui.label("×");
-            number_field(
-                ui,
-                egui::Id::new("hardcopy-tiling-rows"),
-                &mut draft.manual_rows,
-                44.0,
-                ("", ""),
-                "Rows",
-            );
-        }
-    });
-    draft.tiling = match kind {
-        0 => TilingMode::Automatic,
-        1 => TilingMode::SinglePage,
-        _ => TilingMode::Manual {
-            columns: 2,
-            rows: 1,
-        },
-    };
-    let unit = unit_label(draft.display_unit);
-    rows.row_when(tiled, "Overlap", |ui, _| {
-        number_field(
-            ui,
-            egui::Id::new("hardcopy-overlap"),
-            &mut draft.overlap,
-            96.0,
-            ("", unit),
-            "Page overlap",
-        );
-        ui.checkbox(&mut draft.registration_marks, "Registration marks");
-    });
 }
 
 // ---- Content -----------------------------------------------------------------

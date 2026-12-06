@@ -36,7 +36,6 @@ const MAX_PAGE_DIMENSION_UM: u64 = 5_000_000;
 const MIN_PAGE_DIMENSION_UM: u64 = 10_000;
 /// Maximum number of pages accepted by a hardcopy plan or worker response.
 pub const MAX_PREVIEW_PAGES: u32 = 10_000;
-const MAX_MANUAL_AXIS_PAGES: u16 = 512;
 const HEADER_BAND_UM: u64 = 8_000;
 const PROVENANCE_BAND_UM: u64 = 8_000;
 
@@ -731,7 +730,6 @@ impl Default for SchematicHardcopySetup {
 pub struct HardcopySetup {
     physical_page: PhysicalPageSetup,
     scale: ScaleMode,
-    tiling: TilingSetup,
     render: RenderSetup,
     decorations: DecorationSetup,
     schematic: SchematicHardcopySetup,
@@ -745,7 +743,6 @@ pub struct HardcopySetup {
 struct HardcopySetupWire {
     physical_page: PhysicalPageSetup,
     scale: ScaleMode,
-    tiling: TilingSetup,
     render: RenderSetup,
     decorations: DecorationSetup,
     schematic: SchematicHardcopySetup,
@@ -799,7 +796,6 @@ impl<'de> Deserialize<'de> for HardcopySetup {
         Self::try_new_with_schematic(
             wire.physical_page,
             wire.scale,
-            wire.tiling,
             wire.render,
             wire.decorations,
             wire.schematic,
@@ -814,7 +810,6 @@ impl HardcopySetup {
     pub fn try_new(
         physical_page: PhysicalPageSetup,
         scale: ScaleMode,
-        tiling: TilingSetup,
         render: RenderSetup,
         decorations: DecorationSetup,
         print_mapping: PrintMappingTable,
@@ -822,7 +817,6 @@ impl HardcopySetup {
         Self::try_new_with_schematic(
             physical_page,
             scale,
-            tiling,
             render,
             decorations,
             SchematicHardcopySetup::default(),
@@ -833,7 +827,6 @@ impl HardcopySetup {
     pub fn try_new_with_schematic(
         physical_page: PhysicalPageSetup,
         scale: ScaleMode,
-        tiling: TilingSetup,
         render: RenderSetup,
         decorations: DecorationSetup,
         schematic: SchematicHardcopySetup,
@@ -842,7 +835,6 @@ impl HardcopySetup {
         let value = Self {
             physical_page,
             scale,
-            tiling,
             render,
             decorations,
             schematic,
@@ -865,7 +857,6 @@ impl HardcopySetup {
     fn validate(&self) -> Result<(), HardcopyError> {
         self.physical_page.validate()?;
         self.scale.validate()?;
-        self.tiling.validate()?;
         self.render.validate()?;
         if let Some(range) = self.page_range {
             range.validate()?;
@@ -886,11 +877,6 @@ impl HardcopySetup {
     #[must_use]
     pub const fn scale(&self) -> ScaleMode {
         self.scale
-    }
-
-    #[must_use]
-    pub const fn tiling(&self) -> TilingSetup {
-        self.tiling
     }
 
     #[must_use]
@@ -930,8 +916,6 @@ impl Default for HardcopySetup {
             )
             .expect("default physical page"),
             ScaleMode::FitPrintableArea,
-            TilingSetup::try_new(TilingMode::Automatic, inch("0.25"), true)
-                .expect("default tiling"),
             RenderSetup::try_new(
                 RenderTarget::ExportArtifact,
                 OutputFormat::PdfVector,
@@ -1333,48 +1317,11 @@ impl PreviewPage {
     }
 }
 
-/// The most sheets one axis can carry before a sheet would repeat what the one
-/// before it already showed: the first sheet, plus one for every micrometre the
-/// scaled content runs past it.
-fn fillable_tiles(overhang: u64) -> u16 {
-    u16::try_from(overhang.saturating_add(1))
-        .unwrap_or(MAX_MANUAL_AXIS_PAGES)
-        .min(MAX_MANUAL_AXIS_PAGES)
-}
-
-/// Tile origins along one axis of the scaled content, and the widest gap
-/// between two of them.
-///
-/// A derived grid advances by the declared step and leaves the shortfall on the
-/// final sheet, which is what makes the declared overlap the exact overlap. A
-/// grid the operator asked for divides the overhang evenly across the sheets
-/// they asked for instead, so every one of them carries content it alone
-/// carries and the declared overlap becomes the narrowest seam rather than
-/// every seam. Even division also keeps every origin inside the content, which
-/// a fixed step cannot do once the grid is wider than the content requires.
-fn tile_axis(overhang: u64, declared_step: u64, tiles: u16, chosen_grid: bool) -> (u64, Vec<u64>) {
-    let divisions = u64::from(tiles.saturating_sub(1));
-    if divisions == 0 {
-        return (declared_step, vec![0]);
-    }
-    if !chosen_grid {
-        return (
-            declared_step,
-            (0..u64::from(tiles))
-                .map(|index| index * declared_step)
-                .collect(),
-        );
-    }
-    // Split into whole and remainder rather than widening: `whole * index` can
-    // never pass `overhang`, and the remainder term is bounded by the divisor.
-    let whole = overhang / divisions;
-    let remainder = overhang % divisions;
-    (
-        overhang.div_ceil(divisions),
-        (0..u64::from(tiles))
-            .map(|index| whole * index + remainder * index / divisions)
-            .collect(),
-    )
+/// Tile origins along one axis of the scaled content: the fewest pages that
+/// cover it, each advancing by a whole page and leaving the shortfall on the
+/// last.
+fn tile_origins(step: u64, tiles: u16) -> Vec<u64> {
+    (0..u64::from(tiles)).map(|index| index * step).collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1384,10 +1331,6 @@ pub struct PreviewPagination {
     scaled_content: ContentExtent,
     columns: u16,
     rows: u16,
-    /// The widest gap between adjacent tile origins on each axis, which is the
-    /// seam that governs how much a taped joint has to spare.
-    column_step: Length,
-    row_step: Length,
     pages: Vec<PreviewPage>,
     sections: Vec<HardcopyContentSection>,
     /// How many pages the drawing takes, where a page range keeps fewer.
@@ -1454,67 +1397,17 @@ impl PreviewPagination {
             Length(scale_ceil(content.width.0, scale)?),
             Length(scale_ceil(content.height.0, scale)?),
         )?;
-        let overlap = setup.tiling.overlap.0;
-        if overlap >= viewport.width.0 || overlap >= viewport.height.0 {
-            return Err(HardcopyError::OverlapExhaustsPage);
-        }
-        let required_columns = minimum_tiles(scaled_content.width.0, viewport.width.0, overlap)?;
-        let required_rows = minimum_tiles(scaled_content.height.0, viewport.height.0, overlap)?;
-        let horizontal_overhang = scaled_content.width.0.saturating_sub(viewport.width.0);
-        let vertical_overhang = scaled_content.height.0.saturating_sub(viewport.height.0);
-        let (columns, rows) = match setup.tiling.mode {
-            TilingMode::Automatic => (required_columns, required_rows),
-            TilingMode::SinglePage => {
-                if required_columns != 1 || required_rows != 1 {
-                    return Err(HardcopyError::SinglePageOverflow {
-                        required_columns,
-                        required_rows,
-                    });
-                }
-                (1, 1)
-            }
-            TilingMode::Manual { columns, rows } => {
-                if columns < required_columns || rows < required_rows {
-                    return Err(HardcopyError::ManualTilingDoesNotCover {
-                        columns,
-                        rows,
-                        required_columns,
-                        required_rows,
-                    });
-                }
-                let maximum_columns = fillable_tiles(horizontal_overhang);
-                let maximum_rows = fillable_tiles(vertical_overhang);
-                if columns > maximum_columns || rows > maximum_rows {
-                    return Err(HardcopyError::ManualTilingExceedsContent {
-                        columns,
-                        rows,
-                        maximum_columns,
-                        maximum_rows,
-                    });
-                }
-                (columns, rows)
-            }
-        };
+        let columns = minimum_tiles(scaled_content.width.0, viewport.width.0)?;
+        let rows = minimum_tiles(scaled_content.height.0, viewport.height.0)?;
         let page_count = u32::from(columns) * u32::from(rows);
         if page_count == 0 || page_count > MAX_PREVIEW_PAGES {
             return Err(HardcopyError::TooManyPages(page_count));
         }
-        let chosen_grid = matches!(setup.tiling.mode, TilingMode::Manual { .. });
-        let (step_x, column_origins) = tile_axis(
-            horizontal_overhang,
-            viewport.width.0 - overlap,
-            columns,
-            chosen_grid,
-        );
-        let (step_y, row_origins) = tile_axis(
-            vertical_overhang,
-            viewport.height.0 - overlap,
-            rows,
-            chosen_grid,
-        );
+        let column_origins = tile_origins(viewport.width.0, columns);
+        let row_origins = tile_origins(viewport.height.0, rows);
         // A drawing smaller than the printable area stands at its centre, as
         // a print preview or a plotter places it, on each axis it is not
-        // tiled along; tiles keep their corners, so their marks line up.
+        // tiled along; tiles keep their corners, so adjacent pages meet.
         let centred = |room: u64, content: u64, tiles: u16| {
             Length(if tiles == 1 {
                 room.saturating_sub(content) / 2
@@ -1558,8 +1451,6 @@ impl PreviewPagination {
             scaled_content,
             columns,
             rows,
-            column_step: Length(step_x),
-            row_step: Length(step_y),
             pages,
             sections: Vec::new(),
             unranged_pages: None,
@@ -1579,7 +1470,6 @@ impl PreviewPagination {
         let mut pages = Vec::new();
         let mut first_geometry = None;
         let mut first_scale = None;
-        let mut first_steps = None;
         let mut scaled_right = 0_u64;
         let mut scaled_bottom = 0_u64;
         for (index, section) in sections.iter().enumerate() {
@@ -1606,7 +1496,6 @@ impl PreviewPagination {
             if first_geometry.is_none() {
                 first_geometry = Some(child.geometry);
                 first_scale = Some(child.scale);
-                first_steps = Some((child.column_step, child.row_step));
             }
             let scaled_origin_x = scale_floor(origin_x.0, child.scale)?;
             let scaled_origin_y = scale_floor(origin_y.0, child.scale)?;
@@ -1648,9 +1537,6 @@ impl PreviewPagination {
         }
         let aggregate_rows = u16::try_from(pages.len())
             .map_err(|_| HardcopyError::TooManyPages(pages.len() as u32))?;
-        let first_step = first_steps.ok_or(HardcopyError::InvalidContentSections(
-            "aggregate has no tile step",
-        ))?;
         Ok(Self {
             geometry: first_geometry.ok_or(HardcopyError::InvalidContentSections(
                 "aggregate has no page geometry",
@@ -1665,8 +1551,6 @@ impl PreviewPagination {
             // ordered page sequence as one column.
             columns: 1,
             rows: aggregate_rows,
-            column_step: first_step.0,
-            row_step: first_step.1,
             pages,
             sections: sections.to_vec(),
             unranged_pages: None,
@@ -1694,27 +1578,6 @@ impl PreviewPagination {
     #[must_use]
     pub const fn rows(&self) -> u16 {
         self.rows
-    }
-
-    /// The narrowest seam this layout leaves between adjacent sheets, or `None`
-    /// where the grid has no seam. A grid the operator asked for absorbs its
-    /// surplus here, so the declared overlap is the floor and this is the value
-    /// that reaches the paper. Sections carry independent local grids, so their
-    /// aggregate page sequence has no single seam to report.
-    #[must_use]
-    pub fn tile_overlap(&self) -> Option<Length> {
-        if !self.sections.is_empty() {
-            return None;
-        }
-        let viewport = self.geometry.content_rect;
-        let horizontal =
-            (self.columns > 1).then(|| viewport.width.0.saturating_sub(self.column_step.0));
-        let vertical = (self.rows > 1).then(|| viewport.height.0.saturating_sub(self.row_step.0));
-        match (horizontal, vertical) {
-            (Some(across), Some(down)) => Some(Length(across.min(down))),
-            (Some(only), None) | (None, Some(only)) => Some(Length(only)),
-            (None, None) => None,
-        }
     }
 
     #[must_use]
@@ -2282,8 +2145,6 @@ pub enum HardcopyError {
     MarginsExhaustPage,
     #[error("custom scale {0} hundredths of a percent is outside 0.01%..=1000%")]
     InvalidScale(u32),
-    #[error("manual tiling {columns} by {rows} is outside the supported page grid")]
-    InvalidManualTiling { columns: u16, rows: u16 },
     #[error("raster resolution {0} dpi is outside 72..=9600 dpi")]
     InvalidRasterResolution(u16),
     #[error("printer roll width must be between 50 mm and 2 m")]
@@ -2331,39 +2192,12 @@ pub enum HardcopyError {
     GeometryUnderflow(&'static str),
     #[error("page decorations leave no printable content area")]
     NoPrintableContentArea,
-    #[error("tile overlap must be smaller than both printable content dimensions")]
-    OverlapExhaustsPage,
     #[error("scale ratio must be nonzero")]
     ZeroScaleRatio,
     #[error("scaled physical geometry overflowed")]
     ScaledGeometryOverflow,
     #[error("pagination requires {0} pages, above the hard limit")]
     TooManyPages(u32),
-    #[error(
-        "single-page mode needs a {required_columns} by {required_rows} page grid at this scale; the fit-to-printable-area scale is what puts this content on one page"
-    )]
-    SinglePageOverflow {
-        required_columns: u16,
-        required_rows: u16,
-    },
-    #[error(
-        "manual {columns} by {rows} tiling is smaller than the {required_columns} by {required_rows} grid this content covers; ask for a larger grid, or scale the content down to reach fewer pages"
-    )]
-    ManualTilingDoesNotCover {
-        columns: u16,
-        rows: u16,
-        required_columns: u16,
-        required_rows: u16,
-    },
-    #[error(
-        "manual {columns} by {rows} tiling asks for more sheets than the content can fill; at most {maximum_columns} by {maximum_rows} sheets carry content of their own at this scale"
-    )]
-    ManualTilingExceedsContent {
-        columns: u16,
-        rows: u16,
-        maximum_columns: u16,
-        maximum_rows: u16,
-    },
     #[error("could not serialize canonical hardcopy content: {0}")]
     CanonicalSerialization(String),
     #[error("rendered artifact must contain at least one byte")]

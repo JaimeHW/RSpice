@@ -254,7 +254,6 @@ fn printer_pages(
     let printed = HardcopySetup::try_new_with_schematic(
         setup.physical_page().clone(),
         setup.scale(),
-        setup.tiling(),
         RenderSetup::try_new(
             RenderTarget::SystemPrinter {
                 printer_id: "Engineering printer".to_owned(),

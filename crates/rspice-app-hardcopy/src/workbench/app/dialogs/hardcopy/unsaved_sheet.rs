@@ -79,7 +79,6 @@ impl HardcopyDialogState {
         let Ok(inside) = HardcopySetup::try_new_with_schematic(
             page,
             laid_out.scale(),
-            laid_out.tiling(),
             laid_out.render().clone(),
             laid_out.decorations().clone(),
             laid_out.schematic(),
@@ -206,7 +205,6 @@ impl HardcopyDialogState {
 fn same_page(left: &HardcopySetup, right: &HardcopySetup) -> bool {
     left.physical_page() == right.physical_page()
         && left.scale() == right.scale()
-        && left.tiling() == right.tiling()
         && left.decorations() == right.decorations()
         && left.schematic() == right.schematic()
 }
@@ -299,7 +297,6 @@ fn fitted_to(
             as_drawn.physical_page().orientation(),
         )?,
         ScaleMode::FitPrintableArea,
-        as_drawn.tiling(),
         as_drawn.render().clone(),
         as_drawn.decorations().clone(),
         as_drawn.schematic(),

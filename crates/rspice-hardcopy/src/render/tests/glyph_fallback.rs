@@ -251,7 +251,6 @@ pub(super) fn undecorated_plan(format: OutputFormat, content: ContentExtent) -> 
     let setup = HardcopySetup::try_new(
         base.physical_page().clone(),
         base.scale(),
-        base.tiling(),
         base.render().clone(),
         DecorationSetup::new(false, false, false),
         PrintMappingTable::default(),

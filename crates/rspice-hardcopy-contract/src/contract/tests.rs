@@ -43,7 +43,7 @@ fn source() -> ActiveHardcopySource {
     )
 }
 
-fn one_to_one_setup(tiling: TilingMode, overlap: Length) -> HardcopySetup {
+fn one_to_one_setup() -> HardcopySetup {
     HardcopySetup::try_new(
         PhysicalPageSetup::try_new(
             PaperSize::Standard(StandardPaper::Letter),
@@ -52,7 +52,6 @@ fn one_to_one_setup(tiling: TilingMode, overlap: Length) -> HardcopySetup {
         )
         .unwrap(),
         ScaleMode::EngineeringOneToOne,
-        TilingSetup::try_new(tiling, overlap, true).unwrap(),
         RenderSetup::try_new(
             RenderTarget::ExportArtifact,
             OutputFormat::PdfVector,
@@ -169,7 +168,7 @@ fn a_page_range_keeps_each_page_numbered_among_all_of_them() {
         Length::from_micrometres(100_000),
     )
     .unwrap();
-    let setup = || one_to_one_setup(TilingMode::Automatic, Length::from_micrometres(10_000));
+    let setup = one_to_one_setup;
     let whole = HardcopyPlan::compile(source(), setup(), extent).unwrap();
     let total = whole.pagination().total_page_count();
     assert!(total >= 3, "the drawing takes {total} pages");
@@ -210,7 +209,7 @@ fn a_page_range_starts_at_page_one_and_runs_forwards() {
 
 #[test]
 fn automatic_pagination_is_row_major_with_engineering_coordinates() {
-    let setup = one_to_one_setup(TilingMode::Automatic, Length::from_micrometres(10_000));
+    let setup = one_to_one_setup();
     let plan = HardcopyPlan::compile(
         source(),
         setup,
@@ -227,120 +226,13 @@ fn automatic_pagination_is_row_major_with_engineering_coordinates() {
     assert_eq!(plan.pagination().pages()[1].coordinate(), "B1");
     assert_eq!(
         plan.pagination().pages()[1].scaled_content_window().x,
-        Length::from_micrometres(249_400)
+        Length::from_micrometres(259_400)
     );
-}
-
-#[test]
-fn single_page_and_manual_tiling_reject_uncovered_content() {
-    let content = ContentExtent::try_new(
-        Length::from_micrometres(400_000),
-        Length::from_micrometres(100_000),
-    )
-    .unwrap();
-    assert!(matches!(
-        HardcopyPlan::compile(
-            source(),
-            one_to_one_setup(TilingMode::SinglePage, Length::ZERO),
-            content,
-        ),
-        Err(HardcopyError::SinglePageOverflow {
-            required_columns: 2,
-            ..
-        })
-    ));
-    assert!(matches!(
-        HardcopyPlan::compile(
-            source(),
-            one_to_one_setup(
-                TilingMode::Manual {
-                    columns: 1,
-                    rows: 1
-                },
-                Length::from_micrometres(10_000),
-            ),
-            content,
-        ),
-        Err(HardcopyError::ManualTilingDoesNotCover {
-            columns: 1,
-            required_columns: 2,
-            ..
-        })
-    ));
-}
-
-/// A chosen grid wider than the minimum is a covering, not an error: the
-/// overhang divides evenly across the sheets asked for, every sheet carries
-/// content of its own, and the surplus lands on the seams. A grid so fine that
-/// a sheet would repeat its neighbour is where the decision space ends.
-#[test]
-fn manual_tiling_spreads_the_overhang_across_every_sheet_it_is_given() {
-    let plan = HardcopyPlan::compile(
-        source(),
-        one_to_one_setup(
-            TilingMode::Manual {
-                columns: 3,
-                rows: 1,
-            },
-            Length::from_micrometres(10_000),
-        ),
-        ContentExtent::try_new(
-            Length::from_micrometres(400_000),
-            Length::from_micrometres(100_000),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let pagination = plan.pagination();
-    let viewport = pagination.geometry().content_rect().width.micrometres();
-    assert_eq!(pagination.columns(), 3);
-    assert_eq!(pagination.pages().len(), 3);
-    let origins = pagination
-        .pages()
-        .iter()
-        .map(|page| page.scaled_content_window().x.micrometres())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        origins,
-        [0, 70_300, 140_600],
-        "the overhang past the first sheet was not divided evenly"
-    );
-    // The last origin plus one viewport lands exactly on the content edge, so
-    // the grid covers and no sheet reaches past what there is to print.
-    assert_eq!(origins[2] + viewport, 400_000);
-    assert_eq!(
-        pagination.tile_overlap(),
-        Some(Length::from_micrometres(viewport - 70_300)),
-        "the seam the sheets actually leave is not reported"
-    );
-
-    assert!(matches!(
-        HardcopyPlan::compile(
-            source(),
-            one_to_one_setup(
-                TilingMode::Manual {
-                    columns: 102,
-                    rows: 1
-                },
-                Length::from_micrometres(10_000),
-            ),
-            ContentExtent::try_new(
-                Length::from_micrometres(259_500),
-                Length::from_micrometres(100_000),
-            )
-            .unwrap(),
-        ),
-        Err(HardcopyError::ManualTilingExceedsContent {
-            columns: 102,
-            maximum_columns: 101,
-            ..
-        })
-    ));
 }
 
 #[test]
 fn automatic_orientation_follows_selected_content_aspect() {
-    let mut setup = one_to_one_setup(TilingMode::Automatic, Length::ZERO);
+    let mut setup = one_to_one_setup();
     setup.physical_page.orientation = Orientation::AutomaticPerPage;
     let portrait = HardcopyPlan::compile(
         source(),
@@ -374,7 +266,7 @@ fn automatic_orientation_follows_selected_content_aspect() {
 
 #[test]
 fn aggregate_sections_preserve_mixed_automatic_page_orientations() {
-    let mut setup = one_to_one_setup(TilingMode::Automatic, Length::ZERO);
+    let mut setup = one_to_one_setup();
     setup.physical_page.orientation = Orientation::AutomaticPerPage;
     let portrait_extent = ContentExtent::try_new(
         Length::from_micrometres(100_000),
@@ -436,7 +328,7 @@ fn aggregate_sections_preserve_mixed_automatic_page_orientations() {
 
 #[test]
 fn heterogeneous_aggregate_grids_publish_a_truthful_linear_page_summary() {
-    let setup = one_to_one_setup(TilingMode::Automatic, Length::ZERO);
+    let setup = one_to_one_setup();
     let wide_extent = ContentExtent::try_new(
         Length::from_micrometres(400_000),
         Length::from_micrometres(100_000),
@@ -513,7 +405,6 @@ fn native_automatic_orientation_resolves_from_the_sealed_driver_geometry() {
         )
         .unwrap(),
         ScaleMode::EngineeringOneToOne,
-        TilingSetup::try_new(TilingMode::Automatic, Length::ZERO, true).unwrap(),
         RenderSetup::try_new(
             RenderTarget::SystemPrinter {
                 printer_id: "landscape-driver".to_owned(),
@@ -791,20 +682,10 @@ fn fixed_identity_produces_deterministic_plan_digest() {
         Length::from_micrometres(100_000),
     )
     .unwrap();
-    let first = HardcopyPlan::compile_with_id(
-        plan_id,
-        source(),
-        one_to_one_setup(TilingMode::Automatic, Length::ZERO),
-        extent,
-    )
-    .unwrap();
-    let second = HardcopyPlan::compile_with_id(
-        plan_id,
-        source(),
-        one_to_one_setup(TilingMode::Automatic, Length::ZERO),
-        extent,
-    )
-    .unwrap();
+    let first =
+        HardcopyPlan::compile_with_id(plan_id, source(), one_to_one_setup(), extent).unwrap();
+    let second =
+        HardcopyPlan::compile_with_id(plan_id, source(), one_to_one_setup(), extent).unwrap();
     assert_eq!(first.content_digest(), second.content_digest());
     assert_eq!(first.pagination(), second.pagination());
 }
@@ -838,7 +719,7 @@ fn setup_store_is_per_document_and_revisioned_only_on_change() {
     assert_eq!(unchanged.disposition(), SetupSaveDisposition::Unchanged);
     assert_eq!(unchanged.saved().revision(), ObjectRevision::INITIAL);
 
-    let changed = one_to_one_setup(TilingMode::Automatic, Length::ZERO);
+    let changed = one_to_one_setup();
     let updated = store.save(&source, changed).unwrap();
     assert_eq!(updated.disposition(), SetupSaveDisposition::Updated);
     assert_eq!(updated.saved().revision().get(), 2);
@@ -1303,7 +1184,7 @@ fn receipt_ledger_round_trips_and_rejects_tampered_entries() {
 
 #[test]
 fn authored_media_resolves_exact_mixed_sheet_size_and_orientation_per_section() {
-    let mut setup = one_to_one_setup(TilingMode::Automatic, Length::ZERO);
+    let mut setup = one_to_one_setup();
     setup.physical_page.paper = PaperSize::MatchAuthoredSheets(vec![
         AuthoredSheetMedia::try_new(
             0,
@@ -1404,7 +1285,6 @@ fn schematic_output_inclusion_contract_round_trips_and_is_required() {
     let setup = HardcopySetup::try_new_with_schematic(
         base.physical_page().clone(),
         base.scale(),
-        base.tiling(),
         base.render().clone(),
         base.decorations().clone(),
         schematic,

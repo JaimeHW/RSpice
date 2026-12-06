@@ -18,7 +18,7 @@ winit, wgpu and rfd in its closure.
   `HardcopyDocumentKind` and the `HardcopyScope` values each kind admits;
   `ActiveHardcopySource`, the exact revision and content digest a plan is
   bound to. The setup: `PhysicalPageSetup` (paper, margins, orientation),
-  scale and tiling, `RenderSetup` with its `OutputFormat` and
+  scale, `RenderSetup` with its `OutputFormat` and
   `RenderTarget` (printer job settings included), decorations,
   the schematic extent policy, and `PrintMappingTable` for color and object
   mapping.

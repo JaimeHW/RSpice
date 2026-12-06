@@ -11,7 +11,7 @@ use rspice_hardcopy_contract::{
     CustomPaper, DecorationSetup, FontPolicy, HardcopyError, HardcopyPlan, HardcopySetup, Length,
     LengthUnit, Orientation, OutputFormat, OutsideSheetContentPolicy, PageMargins, PaperSize,
     PhysicalPageSetup, PrintMappingTable, PrinterJobSettings, RenderSetup, RenderTarget, ScaleMode,
-    SchematicHardcopyExtent, SchematicHardcopySetup, StandardPaper, TilingMode, TilingSetup,
+    SchematicHardcopyExtent, SchematicHardcopySetup, StandardPaper,
 };
 #[cfg(test)]
 use rspice_hardcopy_contract::{DuplexMode, PrinterMediaSource, PrinterRasterGeometry};
@@ -111,19 +111,15 @@ impl HardcopySection {
 /// wrong in it costs the operator more than no marker does.
 fn contract_section(error: &HardcopyError) -> Option<HardcopySection> {
     match error {
-        // Paper, orientation, margins, scale and tiling are authored in
-        // one section, and every length or count this dialog parses is one of
-        // them. The pagination refusals belong here too: what they name is the
-        // page grid those same controls ask for.
+        // Paper, orientation, margins and scale are authored in one
+        // section, and every length this dialog parses is one of them. The
+        // pagination refusals belong here too: what they name is the page
+        // grid those same controls ask for.
         HardcopyError::InvalidLength(_)
         | HardcopyError::InvalidPageDimension { .. }
         | HardcopyError::MarginsExhaustPage
         | HardcopyError::InvalidScale(_)
         | HardcopyError::ZeroScaleRatio
-        | HardcopyError::InvalidManualTiling { .. }
-        | HardcopyError::ManualTilingDoesNotCover { .. }
-        | HardcopyError::SinglePageOverflow { .. }
-        | HardcopyError::OverlapExhaustsPage
         | HardcopyError::TooManyPages(_)
         | HardcopyError::InvalidAuthoredSheetMedia(_)
         | HardcopyError::AuthoredMediaRequiresSchematicSource => Some(HardcopySection::Page),
@@ -238,8 +234,6 @@ pub enum HardcopyDialogError {
         allow(dead_code)
     )]
     PrinterLacksPaper { paper: String },
-    #[error("{field} must be an unsigned integer from 1 through 65535")]
-    InvalidUnsignedInteger { field: &'static str },
     #[error(
         "something is drawn past the drawing sheet's edge; choose in Extent whether the sheet is clipped at its edge or extended past it"
     )]
@@ -265,13 +259,6 @@ impl HardcopyDialogError {
             Self::MissingPrinterCapabilities => Some(HardcopySection::Output),
             #[cfg(not(target_arch = "wasm32"))]
             Self::PrinterLacksPaper { .. } => Some(HardcopySection::Page),
-            // The only unsigned integers the draft parses are the manual tile
-            // counts. A field added later is reported at the dialog level until
-            // it is given an owner here.
-            Self::InvalidUnsignedInteger { field } => match *field {
-                "manual columns" | "manual rows" => Some(HardcopySection::Page),
-                _ => None,
-            },
             Self::OutsideSheetContentDecisionRequired => Some(HardcopySection::DrawingSheet),
             // Raised when the retained document cannot answer a question about
             // its own drawing sheet, which is a property of the source rather
@@ -395,7 +382,6 @@ pub(crate) enum HardcopySubflowSnapshot {
         margin_bottom: String,
         margin_left: String,
         margins_choice: Option<MarginsChoice>,
-        overlap: String,
         printer_id: String,
         printer_job: Option<PrinterJobSettings>,
         printer_capabilities:
@@ -434,11 +420,6 @@ pub struct HardcopyDialogState {
     pub margins_choice: Option<MarginsChoice>,
     pub(crate) scale: ScaleMode,
     pub(crate) custom_scale_percent: String,
-    pub(crate) tiling: TilingMode,
-    pub(crate) manual_columns: String,
-    pub(crate) manual_rows: String,
-    pub(crate) overlap: String,
-    pub(crate) registration_marks: bool,
     pub(crate) schematic_extent: SchematicHardcopyExtent,
     pub(crate) outside_sheet_content: OutsideSheetContentPolicy,
     pub(crate) include_sheet_paper: bool,
@@ -484,9 +465,6 @@ pub struct HardcopyDialogState {
     /// blocked, the rows that depend on its pages keep this count instead of
     /// leaving the column.
     pub(crate) planned_pages: u32,
-    /// Whether that setup split a sheet or pane over more than one page. A
-    /// page for each sheet is not a tiling, and leaves the tiling rows out.
-    pub(crate) planned_tiles: bool,
     pub preview: Option<std::sync::Arc<rspice_hardcopy::render::HardcopyPreviewPage>>,
     pub preview_adjacent: Option<std::sync::Arc<rspice_hardcopy::render::HardcopyPreviewPage>>,
     pub(crate) metadata: Option<rspice_hardcopy::render::HardcopySceneMetadata>,
@@ -544,7 +522,6 @@ impl HardcopyDialogState {
         let display_unit = LengthUnit::Inches;
         let physical = setup.physical_page();
         let margins = physical.margins();
-        let tiling = setup.tiling();
         let render = setup.render();
         let decorations = setup.decorations();
         let schematic = setup.schematic();
@@ -583,17 +560,6 @@ impl HardcopyDialogState {
             margins_choice: None,
             scale: setup.scale(),
             custom_scale_percent,
-            tiling: tiling.mode(),
-            manual_columns: match tiling.mode() {
-                TilingMode::Manual { columns, .. } => columns.to_string(),
-                _ => "2".to_owned(),
-            },
-            manual_rows: match tiling.mode() {
-                TilingMode::Manual { rows, .. } => rows.to_string(),
-                _ => "1".to_owned(),
-            },
-            overlap: format_length(tiling.overlap(), display_unit),
-            registration_marks: tiling.registration_marks_and_coordinates(),
             schematic_extent: schematic.extent(),
             outside_sheet_content: schematic.outside_content(),
             include_sheet_paper: schematic.includes_paper(),
@@ -633,7 +599,6 @@ impl HardcopyDialogState {
             source_resolution_generation: 0,
             preview_plan: None,
             planned_pages: 1,
-            planned_tiles: false,
             preview: None,
             preview_adjacent: None,
             metadata: None,
@@ -760,7 +725,6 @@ impl HardcopyDialogState {
         self.subflow_snapshot = None;
         self.preview_plan = None;
         self.planned_pages = 1;
-        self.planned_tiles = false;
         self.preview = None;
         self.preview_adjacent = None;
         self.source = None;
@@ -807,7 +771,6 @@ impl HardcopyDialogState {
                 margin_bottom: self.margin_bottom.clone(),
                 margin_left: self.margin_left.clone(),
                 margins_choice: self.margins_choice,
-                overlap: self.overlap.clone(),
                 printer_id: self.printer_id.clone(),
                 printer_job: self.printer_job.clone(),
                 printer_capabilities: self.printer_capabilities.clone(),
@@ -857,7 +820,6 @@ impl HardcopyDialogState {
                     margin_bottom,
                     margin_left,
                     margins_choice,
-                    overlap,
                     printer_id,
                     printer_job,
                     printer_capabilities,
@@ -870,7 +832,6 @@ impl HardcopyDialogState {
                     self.margin_bottom = margin_bottom;
                     self.margin_left = margin_left;
                     self.margins_choice = margins_choice;
-                    self.overlap = overlap;
                     self.printer_id = printer_id;
                     self.printer_job = printer_job;
                     self.printer_capabilities = printer_capabilities;
@@ -896,7 +857,6 @@ impl HardcopyDialogState {
         let right = Length::parse_decimal(&self.margin_right, current)?;
         let bottom = Length::parse_decimal(&self.margin_bottom, current)?;
         let left = Length::parse_decimal(&self.margin_left, current)?;
-        let overlap = Length::parse_decimal(&self.overlap, current)?;
         let custom_dimensions = match &self.paper {
             PaperDraft::Custom { width, height, .. } => Some((
                 Length::parse_decimal(width, current)?,
@@ -910,7 +870,6 @@ impl HardcopyDialogState {
         self.margin_right = format_length(right, unit);
         self.margin_bottom = format_length(bottom, unit);
         self.margin_left = format_length(left, unit);
-        self.overlap = format_length(overlap, unit);
         if let (PaperDraft::Custom { width, height, .. }, Some((physical_width, physical_height))) =
             (&mut self.paper, custom_dimensions)
         {
@@ -941,14 +900,6 @@ impl HardcopyDialogState {
             ScaleMode::CustomPercent { hundredths_percent }
         } else {
             self.scale
-        };
-        let tiling_mode = if matches!(self.tiling, TilingMode::Manual { .. }) {
-            TilingMode::Manual {
-                columns: parse_u16(&self.manual_columns, "manual columns")?,
-                rows: parse_u16(&self.manual_rows, "manual rows")?,
-            }
-        } else {
-            self.tiling
         };
         let (target, format) = if page_only {
             (RenderTarget::ExportArtifact, OutputFormat::PdfVector)
@@ -984,7 +935,6 @@ impl HardcopyDialogState {
                 self.orientation,
             )?,
             scale,
-            TilingSetup::try_new(tiling_mode, parse(&self.overlap)?, self.registration_marks)?,
             RenderSetup::try_new(
                 target,
                 format,
@@ -1131,8 +1081,6 @@ impl HardcopyDialogState {
                     .preview_page
                     .min((plan.pagination().pages().len() as u32).saturating_sub(1));
                 self.planned_pages = plan.pagination().total_page_count();
-                let sections = plan.pagination().sections().len().max(1);
-                self.planned_tiles = self.planned_pages as usize > sections;
                 self.preview_plan = Some(std::sync::Arc::new(plan));
                 self.error = None;
                 self.error_section = None;
@@ -1238,15 +1186,6 @@ const fn runtime_print_format() -> OutputFormat {
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 const fn runtime_print_format() -> OutputFormat {
     OutputFormat::BrowserPrintDocument
-}
-
-fn parse_u16(value: &str, field: &'static str) -> Result<u16, HardcopyDialogError> {
-    value
-        .trim()
-        .parse::<u16>()
-        .ok()
-        .filter(|value| *value > 0)
-        .ok_or(HardcopyDialogError::InvalidUnsignedInteger { field })
 }
 
 fn parse_percent_hundredths(value: &str) -> Result<u32, HardcopyError> {
@@ -1648,11 +1587,10 @@ mod tests {
 
         assert_eq!(before, after);
         assert_eq!(draft.margin_top, "8.89");
-        assert_eq!(draft.overlap, "6.35");
     }
 
     #[test]
-    fn cancelling_custom_page_restores_units_overlap_and_exact_setup() {
+    fn cancelling_custom_page_restores_units_and_exact_setup() {
         let mut draft = HardcopyDialogState::default();
         draft.open(
             HardcopyWorkflow::Export,
@@ -1683,7 +1621,6 @@ mod tests {
         draft
             .set_display_unit(LengthUnit::Millimetres)
             .expect("valid unit conversion");
-        draft.overlap = "12.345".to_owned();
         draft.margin_left = "23.456".to_owned();
         draft.paper = PaperDraft::Custom {
             name: "Temporary page".to_owned(),
@@ -1696,7 +1633,6 @@ mod tests {
 
         assert_eq!(draft.page, HardcopyDialogPage::Main);
         assert_eq!(draft.display_unit, LengthUnit::Inches);
-        assert_eq!(draft.overlap, "0.25");
         assert_eq!(draft.printer_id, "test-printer");
         assert_eq!(draft.printer_job, Some(original_job));
         assert_eq!(draft.build_setup().unwrap(), before);
@@ -1726,15 +1662,6 @@ mod tests {
         assert_eq!(draft.error_section, Some(HardcopySection::Page));
 
         draft.margin_left = "0.35".to_owned();
-        draft.manual_columns = "0".to_owned();
-        draft.tiling = TilingMode::Manual {
-            columns: 2,
-            rows: 1,
-        };
-        draft.refresh_preview();
-        assert_eq!(draft.error_section, Some(HardcopySection::Page));
-
-        draft.tiling = TilingMode::Automatic;
         draft.format = OutputFormat::Png { dpi: 300 };
         draft.searchable_text = true;
         draft.refresh_preview();
@@ -1823,13 +1750,6 @@ mod tests {
             HardcopyDialogError::OutsideSheetContentDecisionRequired.section(),
             Some(HardcopySection::DrawingSheet)
         );
-        assert_eq!(
-            HardcopyDialogError::InvalidUnsignedInteger {
-                field: "manual rows"
-            }
-            .section(),
-            Some(HardcopySection::Page)
-        );
     }
 
     /// Reopening a saved setup has to give back the setup that was saved. A
@@ -1856,14 +1776,6 @@ mod tests {
             hundredths_percent: 7_550,
         };
         draft.custom_scale_percent = "75.5".to_owned();
-        draft.tiling = TilingMode::Manual {
-            columns: 2,
-            rows: 2,
-        };
-        draft.manual_columns = "2".to_owned();
-        draft.manual_rows = "2".to_owned();
-        draft.overlap = "0.125".to_owned();
-        draft.registration_marks = true;
         draft.format = OutputFormat::PdfA;
         draft.embed_fonts = true;
         draft.searchable_text = true;

@@ -81,7 +81,6 @@ pub(crate) fn setup(
     HardcopySetup::try_new_with_schematic(
         base.physical_page().clone(),
         base.scale(),
-        base.tiling(),
         RenderSetup::try_new(
             if format == OutputFormat::BrowserPrintDocument {
                 RenderTarget::BrowserPrintDialog

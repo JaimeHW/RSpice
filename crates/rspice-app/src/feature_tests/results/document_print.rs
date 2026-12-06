@@ -29,8 +29,7 @@ use rspice_hardcopy_contract::{
     BackgroundMode, ColorMapping, DecorationSetup, DuplexMode, FontPolicy, HardcopyPlan,
     HardcopyPlanId, HardcopyScope, HardcopySetup, Length, Orientation, OutputFormat, PageMargins,
     PaperSize, PhysicalPageSetup, PrinterJobSettings, PrinterMediaSource, PrinterRasterGeometry,
-    RenderSetup, RenderTarget, ScaleMode, SchematicHardcopySetup, StandardPaper, TilingMode,
-    TilingSetup,
+    RenderSetup, RenderTarget, ScaleMode, SchematicHardcopySetup, StandardPaper,
 };
 use rspice_results::document_creation::ResultDocumentLayout;
 use rspice_results_ui::create_document::CreateResultDocumentDialogState;
@@ -687,7 +686,6 @@ fn plan(source: &ResolvedHardcopyDocument, format: OutputFormat) -> HardcopyPlan
         )
         .unwrap(),
         ScaleMode::FitPrintableArea,
-        TilingSetup::try_new(TilingMode::Automatic, Length::ZERO, true).unwrap(),
         RenderSetup::try_new(
             RenderTarget::ExportArtifact,
             format,

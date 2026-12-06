@@ -17,7 +17,7 @@ use rspice_hardcopy_contract::{
     ActiveHardcopySource, BackgroundMode, ColorMapping, ContentExtent, DecorationSetup, FontPolicy,
     HardcopyDocumentId, HardcopyDocumentKind, HardcopyPlanId, HardcopyScope, HardcopySetup, Length,
     Orientation, PageMargins, PaperSize, PhysicalPageSetup, PrintMappingTable,
-    PrinterRasterGeometry, RenderSetup, ScaleMode, StandardPaper, TilingMode, TilingSetup,
+    PrinterRasterGeometry, RenderSetup, ScaleMode, StandardPaper,
 };
 
 fn digest(value: u8) -> ContentDigest {
@@ -101,7 +101,6 @@ fn native_plan(
         )
         .unwrap(),
         ScaleMode::FitPrintableArea,
-        TilingMode::SinglePage,
     )
 }
 
@@ -114,7 +113,6 @@ fn native_plan_with_layout(
     collate: bool,
     content_extent: ContentExtent,
     scale: ScaleMode,
-    tiling: TilingMode,
 ) -> HardcopyPlan {
     let setup = HardcopySetup::try_new(
         PhysicalPageSetup::try_new(
@@ -124,7 +122,6 @@ fn native_plan_with_layout(
         )
         .unwrap(),
         scale,
-        TilingSetup::try_new(tiling, Length::ZERO, false).unwrap(),
         RenderSetup::try_new(
             RenderTarget::SystemPrinter {
                 printer_id: capabilities.device_id().to_owned(),
@@ -217,7 +214,6 @@ fn browser_print_plan_and_publication() -> (HardcopyPlan, RenderedHardcopyPublic
         )
         .unwrap(),
         ScaleMode::FitPrintableArea,
-        TilingSetup::try_new(TilingMode::SinglePage, Length::ZERO, false).unwrap(),
         RenderSetup::try_new(
             RenderTarget::BrowserPrintDialog,
             OutputFormat::BrowserPrintDocument,
@@ -341,7 +337,6 @@ fn native_plan_for_exact_mode(
         )
         .unwrap(),
         ScaleMode::FitPrintableArea,
-        TilingSetup::try_new(TilingMode::SinglePage, Length::ZERO, false).unwrap(),
         RenderSetup::try_new(
             RenderTarget::SystemPrinter {
                 printer_id: capabilities.device_id().to_owned(),
@@ -473,7 +468,6 @@ fn device_printable_rectangle_must_contain_all_planned_ink() {
     let banded = HardcopySetup::try_new_with_schematic(
         setup.physical_page().clone(),
         setup.scale(),
-        setup.tiling(),
         setup.render().clone(),
         DecorationSetup::new(false, false, true),
         setup.schematic(),
@@ -690,7 +684,6 @@ fn spool_transaction_aborts_on_write_failure_and_cancellation() {
         )
         .unwrap(),
         ScaleMode::EngineeringOneToOne,
-        TilingMode::Automatic,
     );
     let tiled_pages = rendered_pages(&tiled_plan, 72);
     assert!(tiled_pages.pages().len() > 1);

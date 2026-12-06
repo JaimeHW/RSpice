@@ -917,53 +917,5 @@ pub(super) fn write_svg_decorations(
         }
         output.push_str("</g>");
     }
-    write_svg_registration_marks(output, faces, plan, page);
     Ok(())
-}
-
-pub(super) fn write_svg_registration_marks(
-    output: &mut String,
-    faces: &mut PageFaces,
-    plan: &HardcopyPlan,
-    page: &PreviewPage,
-) {
-    if !page_is_registered(plan, page) {
-        return;
-    }
-    let rect = page.geometry().content_rect();
-    let color = svg_color(resolve_color(plan, SemanticColor::Secondary));
-    let left = rect.x.micrometres();
-    let right = left + rect.width.micrometres();
-    let top = rect.y.micrometres();
-    let bottom = top + rect.height.micrometres();
-    for (x, y) in [(left, top), (right, top), (left, bottom), (right, bottom)] {
-        write!(
-            output,
-            "<path d=\"M {} {y} H {} M {x} {} V {}\" fill=\"none\" stroke=\"{color}\" stroke-width=\"150\"/>",
-            x.saturating_sub(2_000),
-            x + 2_000,
-            y.saturating_sub(2_000),
-            y + 2_000
-        )
-        .expect("write to string");
-    }
-    write!(
-        output,
-        "<text x=\"{}\" y=\"{}\" fill=\"{color}\" font-family=\"{PUBLICATION_MONO}\" font-size=\"2200\">",
-        left + 2_500,
-        top + 3_000,
-    )
-    .expect("write to string");
-    write_svg_text_runs(
-        output,
-        faces,
-        SceneFont::Monospace,
-        page.coordinate(),
-        SvgLine {
-            x: (left + 2_500) as f64,
-            anchor: TextAnchor::Start,
-            size: 2_200.0,
-        },
-    );
-    output.push_str("</text>");
 }

@@ -23,7 +23,7 @@ use rspice_hardcopy::worker::publication_part_count;
 use rspice_hardcopy_contract::{
     BackgroundMode, ColorMapping, DecorationSetup, FontPolicy, OutsideSheetContentPolicy,
     PageMargins, PhysicalPageSetup, RenderSetup, RenderTarget, ScaleMode, SchematicHardcopyExtent,
-    SchematicHardcopySetup, TilingMode, TilingSetup,
+    SchematicHardcopySetup,
 };
 use rspice_hardcopy_contract::{
     HardcopyPlan, HardcopyPlanId, HardcopyScope, HardcopySetup, OutputFormat,
@@ -86,15 +86,6 @@ fn two_page_setup() -> HardcopySetup {
         defaults.physical_page().orientation(),
     )
     .expect("zero-margin worker fixture page is valid");
-    let tiling = TilingSetup::try_new(
-        TilingMode::Manual {
-            columns: 2,
-            rows: 1,
-        },
-        defaults.tiling().overlap(),
-        false,
-    )
-    .expect("two-page tiling is valid");
     let decorations = DecorationSetup::new(false, false, false);
     let schematic = SchematicHardcopySetup::new(
         SchematicHardcopyExtent::CompleteSchematicContent,
@@ -108,7 +99,6 @@ fn two_page_setup() -> HardcopySetup {
     HardcopySetup::try_new_with_schematic(
         physical_page,
         ScaleMode::EngineeringOneToOne,
-        tiling,
         defaults.render().clone(),
         decorations,
         schematic,
@@ -122,7 +112,6 @@ fn two_page_svg_setup() -> HardcopySetup {
     HardcopySetup::try_new_with_schematic(
         defaults.physical_page().clone(),
         defaults.scale(),
-        defaults.tiling(),
         RenderSetup::try_new(
             RenderTarget::ExportArtifact,
             OutputFormat::SvgVector,

@@ -136,7 +136,6 @@ fn plotted_one_to_one(
         )
         .unwrap(),
         ScaleMode::EngineeringOneToOne,
-        base.tiling(),
         base.render().clone(),
         DecorationSetup::new(false, false, false),
         SchematicHardcopySetup::new(

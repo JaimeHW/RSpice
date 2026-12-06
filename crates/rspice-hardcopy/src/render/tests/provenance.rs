@@ -16,7 +16,6 @@ fn publication_plan(format: OutputFormat, portrait: bool) -> HardcopyPlan {
         )
         .unwrap(),
         base.scale(),
-        base.tiling(),
         base.render().clone(),
         base.decorations().clone(),
         base.print_mapping().clone(),

@@ -873,57 +873,5 @@ pub(super) fn draw_pdf_decorations(
             );
         }
     }
-    draw_pdf_registration_marks(surface, fonts, plan, page);
     Ok(())
-}
-
-pub(super) fn draw_pdf_registration_marks(
-    surface: &mut krilla::surface::Surface<'_>,
-    fonts: &PdfFonts,
-    plan: &HardcopyPlan,
-    page: &PreviewPage,
-) {
-    if !page_is_registered(plan, page) {
-        return;
-    }
-    let rect = page.geometry().content_rect();
-    let left = rect.x.micrometres();
-    let right = left + rect.width.micrometres();
-    let top = rect.y.micrometres();
-    let bottom = top + rect.height.micrometres();
-    let mut builder = PathBuilder::new();
-    for (x, y) in [(left, top), (right, top), (left, bottom), (right, bottom)] {
-        builder.move_to(um_to_points(x.saturating_sub(2_000)), um_to_points(y));
-        builder.line_to(um_to_points(x + 2_000), um_to_points(y));
-        builder.move_to(um_to_points(x), um_to_points(y.saturating_sub(2_000)));
-        builder.line_to(um_to_points(x), um_to_points(y + 2_000));
-    }
-    surface.set_fill(None);
-    set_pdf_stroke(
-        surface,
-        ResolvedStroke {
-            color: resolve_color(plan, SemanticColor::Secondary),
-            width_um: 150.0,
-            pattern: StrokePattern::Solid,
-            exact_dash_um: None,
-            exact_dot_spacing_um: None,
-        },
-    );
-    if let Some(path) = builder.finish() {
-        surface.draw_path(&path);
-    }
-    draw_pdf_text(
-        surface,
-        fonts,
-        (um_to_points(left + 2_500), um_to_points(top + 3_000)),
-        page.coordinate(),
-        TextAnchor::Start,
-        PdfTextStyle {
-            font: SceneFont::Monospace,
-            size: um_to_points(2_200),
-            color: resolve_color(plan, SemanticColor::Secondary),
-            outlined: !plan.setup().render().fonts().preserve_searchable_text(),
-            opacity: NormalizedF32::ONE,
-        },
-    );
 }

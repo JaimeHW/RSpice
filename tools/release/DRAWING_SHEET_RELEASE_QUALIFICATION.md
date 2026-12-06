@@ -163,8 +163,8 @@ For every row:
 
 1. Capture printer identity, capability digest, driver, firmware, media,
    resolution, duplex, copies, collation, and source tray before submission.
-2. Print a 1:1 calibration page with orthogonal 100 mm rulers and registration
-   marks. Measure both axes with calibrated equipment. The result must meet the
+2. Print a 1:1 calibration page with orthogonal 100 mm rulers. Measure both
+   axes with calibrated equipment. The result must meet the
    product scale requirement and the printer vendor specification; automatic
    fit/shrink is a failure unless explicitly selected by the user.
 3. Verify margins, clipping, border, zones, title block,

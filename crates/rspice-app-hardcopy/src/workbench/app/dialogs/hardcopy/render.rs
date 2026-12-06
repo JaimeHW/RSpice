@@ -35,7 +35,7 @@ use rspice_hardcopy_contract::{
     AuthoredSheetMedia, BackgroundMode, ColorMapping, HardcopyDocumentKind, HardcopyScope, Length,
     LengthUnit, MAX_RASTER_DPI, MIN_RASTER_DPI, Orientation, OutputFormat,
     OutsideSheetContentPolicy, PaperSize, PrinterJobSettings, ResolvedOrientation, ScaleMode,
-    SchematicHardcopyExtent, SchematicHardcopySetup, StandardPaper, TilingMode,
+    SchematicHardcopyExtent, SchematicHardcopySetup, StandardPaper,
 };
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 use rspice_hardcopy_contract::{DuplexMode, PrinterMediaSource};
@@ -135,11 +135,6 @@ struct ContentInputs {
     margins: [String; 4],
     scale: ScaleMode,
     custom_scale_percent: String,
-    tiling: TilingMode,
-    manual_columns: String,
-    manual_rows: String,
-    overlap: String,
-    registration_marks: bool,
     schematic: SchematicHardcopySetup,
     printer_id: String,
     printer_job: Option<PrinterJobSettings>,
@@ -845,11 +840,6 @@ fn content_inputs(draft: &HardcopyDialogState) -> ContentInputs {
         ],
         scale: draft.scale,
         custom_scale_percent: draft.custom_scale_percent.clone(),
-        tiling: draft.tiling,
-        manual_columns: draft.manual_columns.clone(),
-        manual_rows: draft.manual_rows.clone(),
-        overlap: draft.overlap.clone(),
-        registration_marks: draft.registration_marks,
         schematic: SchematicHardcopySetup::new(
             draft.schematic_extent,
             draft.outside_sheet_content,
