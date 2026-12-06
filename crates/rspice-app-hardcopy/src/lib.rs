@@ -1,13 +1,13 @@
 //! The application's hardcopy feature.
 //!
 //! Page Setup, Print and Export Active View with their workers and print
-//! backends, report authoring, the retained hardcopy sources and the
-//! publication snapshot, with the feature's commands, its state slot and its
-//! registration. It works on the shared model in `rspice-app-state`, uses the
-//! platform services of `rspice-app-services` and the run tier of
-//! `rspice-app-runs`, and registers with the workbench framework of
-//! `rspice-app-workbench`. It reaches no other feature: what it prints of the
-//! results workspace comes in through the framework's results port.
+//! backends, the retained hardcopy sources and the publication snapshot, with
+//! the feature's commands, its state slot and its registration. It works on the
+//! shared model in `rspice-app-state`, uses the platform services of
+//! `rspice-app-services` and the run tier of `rspice-app-runs`, and registers
+//! with the workbench framework of `rspice-app-workbench`. It reaches no other
+//! feature: what it prints of the results workspace comes in through the
+//! framework's results port.
 //!
 //! `rspice-app` re-exports each module at the path it has always had, so the
 //! modules keep the layout they had inside it.
