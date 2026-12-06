@@ -960,6 +960,11 @@ struct ModelPlan {
     function: CfgFunction,
     outputs: Vec<ValueId>,
     conduction: Stamps,
+    /// The current equations whose stamp would write nothing: a residual
+    /// that folded to zero with no Jacobian entry and no limiter correction,
+    /// such as one whose only term was a charge the transient integrates on
+    /// its rows. Parallel to `conduction.rows`; they are not emitted.
+    silent: Vec<bool>,
     /// The linear-ddt fast path; empty for general frequency expressions.
     reactive: Stamps,
     /// Each equation's charge as the transient integrates it on its rows,
@@ -1232,7 +1237,7 @@ impl ModelPlan {
             .collect();
         let correction_lane = limits.then(|| seeds.len() - 1);
 
-        let residuals: Vec<ValueId> = artifact
+        let mut residuals: Vec<ValueId> = artifact
             .mir
             .equations
             .iter()
@@ -1377,13 +1382,11 @@ impl ModelPlan {
                 )
                 .0
             };
-            for value in &mut cfg.function.values {
-                if let CfgValueKind::Ddt { operator, .. } = value.kind
-                    && !held.contains(&operator)
-                {
-                    value.kind = CfgValueKind::RealConstant(0.0);
-                }
-            }
+            crate::canonical_ir::charge::remove_row_integrated_derivatives(
+                &mut cfg.function,
+                &held,
+                residuals.iter_mut().chain(cfg.residuals.iter_mut()),
+            );
             // The sites that keep their own history keep their order.
             let mut kept: Vec<(usize, ExprId)> = ddt_slots
                 .iter()
@@ -1725,6 +1728,19 @@ impl ModelPlan {
         conduction.drop_zeros(&function);
         reactive.drop_zeros(&function);
         row_stamps.drop_zeros(&function);
+        let silent: Vec<bool> = conduction
+            .rows
+            .iter()
+            .map(|row| {
+                row.kind == MirEquationKind::Current
+                    && row.derivatives.is_empty()
+                    && row.correction.is_none()
+                    && matches!(
+                        function.value(row.residual).kind,
+                        CfgValueKind::RealConstant(constant) if constant == 0.0
+                    )
+            })
+            .collect();
         let mut scalar_derivatives = 0usize;
         let mut packed_derivatives = 0usize;
         let mut lane_entries = 0usize;
@@ -2046,6 +2062,7 @@ impl ModelPlan {
             function,
             outputs,
             conduction,
+            silent,
             reactive,
             row_charges,
             row_integrals,
@@ -3685,6 +3702,9 @@ impl ModelPlan {
         self.emit_source_structure(&values, out);
 
         for (index, row) in self.conduction.rows.iter().enumerate() {
+            if self.silent[index] {
+                continue;
+            }
             let (residual, derivatives) = &self.conduction.positions[index];
             let residual = self.corrected_residual(index, &values, *residual);
             let activation = (row.kind != MirEquationKind::Current)
@@ -4681,11 +4701,17 @@ impl ModelPlan {
                  \x20       let row_current_{index} = ddt({slot}, row_charge_{index});",
                 sum(&charge)
             );
+            if !columns.is_empty() || !correction.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "        let row_scale_{index} = ddt_derivative({slot}, row_current_{index}, 1.0);"
+                );
+            }
             let current = if correction.is_empty() {
                 format!("row_current_{index}")
             } else {
                 format!(
-                    "(row_current_{index} - (if ctx.limiting_enabled() {{ ddt_derivative({slot}, row_current_{index}, {}) }} else {{ 0.0 }}))",
+                    "(row_current_{index} - (if ctx.limiting_enabled() {{ ddt_scaled({slot}, row_current_{index}, row_scale_{index}, {}) }} else {{ 0.0 }}))",
                     sum(&correction)
                 )
             };
@@ -4695,7 +4721,7 @@ impl ModelPlan {
             let mut branch_values = Vec::new();
             for (unknown, terms) in &columns {
                 let value = format!(
-                    "ddt_derivative({slot}, row_current_{index}, {})",
+                    "ddt_scaled({slot}, row_current_{index}, row_scale_{index}, {})",
                     sum(terms)
                 );
                 if *unknown < self.node_count {
@@ -5095,6 +5121,19 @@ impl ModelPlan {
                  {pad}        Ok(value) => value,\n\
                  {pad}        Err(source) => {{ ctx.report_ddt_candidate_error(slot, source); 0.0 }}\n\
                  {pad}    }}\n\
+                 {pad}}};"
+            );
+        }
+        if integrates_rows {
+            // A row's companion is linear in the charge it differentiates, so
+            // its scale is taken once per row and each column multiplies it.
+            // A product that is not finite goes back through the full rule,
+            // which reports it exactly as a per-column evaluation would.
+            let _ = writeln!(
+                out,
+                "{pad}let ddt_scaled = |slot: usize, primal: f64, scale: f64, input: f64| -> f64 {{\n\
+                 {pad}    let value = scale * input;\n\
+                 {pad}    if value.is_finite() {{ value }} else {{ ddt_derivative(slot, primal, input) }}\n\
                  {pad}}};"
             );
         }

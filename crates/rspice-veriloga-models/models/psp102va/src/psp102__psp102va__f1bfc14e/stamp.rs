@@ -12215,6 +12215,10 @@ impl Instance {
                 Err(source) => { ctx.report_ddt_candidate_error(slot, source); 0.0 }
             }
         };
+        let ddt_scaled = |slot: usize, primal: f64, scale: f64, input: f64| -> f64 {
+            let value = scale * input;
+            if value.is_finite() { value } else { ddt_derivative(slot, primal, input) }
+        };
         let integration_operators_enabled = ctx.integration_operators_enabled();
         let ddt_coefficients = self.ddt_coefficients;
         let mut ddt = |slot: usize, value: f64| -> f64 {
@@ -12683,16 +12687,6 @@ impl Instance {
 		let FRJ=staged[1418];
 		let FRL=node_potentials[15];
 		let FXF=0f64;
-		let FXG=0f64;
-		let FXH=0f64;
-		let FXI=0f64;
-		let FXJ=0f64;
-		let FXK=0f64;
-		let FXL=0f64;
-		let FXM=0f64;
-		let FXN=0f64;
-		let FXO=0f64;
-		let FXP=0f64;
 		let mut oWT=0.0;
 		let mut oAUO=false;
 		let mut oAUS=false;
@@ -19800,86 +19794,6 @@ impl Instance {
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(6),
-            Some(2),
-            multiplicity * (FXF),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(7),
-            Some(2),
-            multiplicity * (FXG),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(0),
-            Some(2),
-            multiplicity * (FXH),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(6),
-            Some(2),
-            multiplicity * (FXI),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(6),
-            Some(0),
-            multiplicity * (FXJ),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(6),
-            Some(7),
-            multiplicity * (FXK),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(9),
-            Some(2),
-            multiplicity * (FXL),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(10),
-            Some(0),
-            multiplicity * (FXM),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(5),
             None,
@@ -19921,16 +19835,6 @@ impl Instance {
             multiplicity,
         );
         stamper.stamp_current_sparse_local::<0, 0>(
-            Some(4),
-            None,
-            multiplicity * (FXN),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
             Some(0),
             Some(2),
             multiplicity * (staged[1420]),
@@ -19956,26 +19860,6 @@ impl Instance {
             multiplicity * (FOZ),
             [0, 2, 5, 6, 7],
             [FUL, FUM, FUN, FUO, FUP],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(6),
-            Some(2),
-            multiplicity * (FXO),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(6),
-            Some(0),
-            multiplicity * (FXP),
-            [],
-            [],
             [],
             [],
             multiplicity,
@@ -20122,84 +20006,91 @@ impl Instance {
         );
         let row_charge_0 = (FJA) - (FJE) - (FJK) - (FPC);
         let row_current_0 = ddt(0, row_charge_0);
+        let row_scale_0 = ddt_derivative(0, row_current_0, 1.0);
         stamper.stamp_current_sparse_local::<7, 0>(
             Some(0),
             None,
             multiplicity * (row_current_0),
             [0, 2, 4, 6, 7, 9, 10],
-            [ddt_derivative(0, row_current_0, (FWC) - (FWI) - (FWR) - (FXA)), ddt_derivative(0, row_current_0, (FWD) - (FWJ) - (FWS) - (FXB)), ddt_derivative(0, row_current_0, -(FXC)), ddt_derivative(0, row_current_0, (FWE) - (FWK) - (FXD)), ddt_derivative(0, row_current_0, (FWF) - (FXE)), ddt_derivative(0, row_current_0, -(FWT)), ddt_derivative(0, row_current_0, -(FWU))],
+            [ddt_scaled(0, row_current_0, row_scale_0, (FWC) - (FWI) - (FWR) - (FXA)), ddt_scaled(0, row_current_0, row_scale_0, (FWD) - (FWJ) - (FWS) - (FXB)), ddt_scaled(0, row_current_0, row_scale_0, -(FXC)), ddt_scaled(0, row_current_0, row_scale_0, (FWE) - (FWK) - (FXD)), ddt_scaled(0, row_current_0, row_scale_0, (FWF) - (FXE)), ddt_scaled(0, row_current_0, row_scale_0, -(FWT)), ddt_scaled(0, row_current_0, row_scale_0, -(FWU))],
             [],
             [],
             multiplicity,
         );
         let row_charge_1 = -(FIW) - (FIY) - (FJA) - (FJC) - (FJI) - (FPC);
         let row_current_1 = ddt(1, row_charge_1);
+        let row_scale_1 = ddt_derivative(1, row_current_1, 1.0);
         stamper.stamp_current_sparse_local::<6, 0>(
             Some(2),
             None,
             multiplicity * (row_current_1),
             [0, 2, 4, 6, 7, 9],
-            [ddt_derivative(1, row_current_1, -(FVU) - (FVY) - (FWC) - (FXA)), ddt_derivative(1, row_current_1, -(FVV) - (FVZ) - (FWD) - (FWG) - (FWP) - (FXB)), ddt_derivative(1, row_current_1, -(FXC)), ddt_derivative(1, row_current_1, -(FVW) - (FWA) - (FWE) - (FWH) - (FXD)), ddt_derivative(1, row_current_1, -(FVX) - (FWB) - (FWF) - (FXE)), ddt_derivative(1, row_current_1, -(FWQ))],
+            [ddt_scaled(1, row_current_1, row_scale_1, -(FVU) - (FVY) - (FWC) - (FXA)), ddt_scaled(1, row_current_1, row_scale_1, -(FVV) - (FVZ) - (FWD) - (FWG) - (FWP) - (FXB)), ddt_scaled(1, row_current_1, row_scale_1, -(FXC)), ddt_scaled(1, row_current_1, row_scale_1, -(FVW) - (FWA) - (FWE) - (FWH) - (FXD)), ddt_scaled(1, row_current_1, row_scale_1, -(FVX) - (FWB) - (FWF) - (FXE)), ddt_scaled(1, row_current_1, row_scale_1, -(FWQ))],
             [],
             [],
             multiplicity,
         );
         let row_charge_2 = (FOR);
         let row_current_2 = ddt(2, row_charge_2);
+        let row_scale_2 = ddt_derivative(2, row_current_2, 1.0);
         stamper.stamp_current_sparse_local::<5, 0>(
             Some(4),
             None,
             multiplicity * (row_current_2),
             [0, 2, 4, 6, 7],
-            [ddt_derivative(2, row_current_2, (FWV)), ddt_derivative(2, row_current_2, (FWW)), ddt_derivative(2, row_current_2, (FWX)), ddt_derivative(2, row_current_2, (FWY)), ddt_derivative(2, row_current_2, (FWZ))],
+            [ddt_scaled(2, row_current_2, row_scale_2, (FWV)), ddt_scaled(2, row_current_2, row_scale_2, (FWW)), ddt_scaled(2, row_current_2, row_scale_2, (FWX)), ddt_scaled(2, row_current_2, row_scale_2, (FWY)), ddt_scaled(2, row_current_2, row_scale_2, (FWZ))],
             [],
             [],
             multiplicity,
         );
         let row_charge_3 = (FIW) + (FJC) + (FJE) + (FJG) + (FPC) + (FPC);
         let row_current_3 = ddt(3, row_charge_3);
+        let row_scale_3 = ddt_derivative(3, row_current_3, 1.0);
         stamper.stamp_current_sparse_local::<5, 0>(
             Some(6),
             None,
             multiplicity * (row_current_3),
             [0, 2, 4, 6, 7],
-            [ddt_derivative(3, row_current_3, (FVU) + (FWI) + (FWL) + (FXA) + (FXA)), ddt_derivative(3, row_current_3, (FVV) + (FWG) + (FWJ) + (FWM) + (FXB) + (FXB)), ddt_derivative(3, row_current_3, (FXC) + (FXC)), ddt_derivative(3, row_current_3, (FVW) + (FWH) + (FWK) + (FWN) + (FXD) + (FXD)), ddt_derivative(3, row_current_3, (FVX) + (FWO) + (FXE) + (FXE))],
+            [ddt_scaled(3, row_current_3, row_scale_3, (FVU) + (FWI) + (FWL) + (FXA) + (FXA)), ddt_scaled(3, row_current_3, row_scale_3, (FVV) + (FWG) + (FWJ) + (FWM) + (FXB) + (FXB)), ddt_scaled(3, row_current_3, row_scale_3, (FXC) + (FXC)), ddt_scaled(3, row_current_3, row_scale_3, (FVW) + (FWH) + (FWK) + (FWN) + (FXD) + (FXD)), ddt_scaled(3, row_current_3, row_scale_3, (FVX) + (FWO) + (FXE) + (FXE))],
             [],
             [],
             multiplicity,
         );
         let row_charge_4 = (FIY) - (FJG);
         let row_current_4 = ddt(4, row_charge_4);
+        let row_scale_4 = ddt_derivative(4, row_current_4, 1.0);
         stamper.stamp_current_sparse_local::<4, 0>(
             Some(7),
             None,
             multiplicity * (row_current_4),
             [0, 2, 6, 7],
-            [ddt_derivative(4, row_current_4, (FVY) - (FWL)), ddt_derivative(4, row_current_4, (FVZ) - (FWM)), ddt_derivative(4, row_current_4, (FWA) - (FWN)), ddt_derivative(4, row_current_4, (FWB) - (FWO))],
+            [ddt_scaled(4, row_current_4, row_scale_4, (FVY) - (FWL)), ddt_scaled(4, row_current_4, row_scale_4, (FVZ) - (FWM)), ddt_scaled(4, row_current_4, row_scale_4, (FWA) - (FWN)), ddt_scaled(4, row_current_4, row_scale_4, (FWB) - (FWO))],
             [],
             [],
             multiplicity,
         );
         let row_charge_5 = (FJI);
         let row_current_5 = ddt(5, row_charge_5);
+        let row_scale_5 = ddt_derivative(5, row_current_5, 1.0);
         stamper.stamp_current_sparse_local::<2, 0>(
             Some(9),
             None,
             multiplicity * (row_current_5),
             [2, 9],
-            [ddt_derivative(5, row_current_5, (FWP)), ddt_derivative(5, row_current_5, (FWQ))],
+            [ddt_scaled(5, row_current_5, row_scale_5, (FWP)), ddt_scaled(5, row_current_5, row_scale_5, (FWQ))],
             [],
             [],
             multiplicity,
         );
         let row_charge_6 = (FJK);
         let row_current_6 = ddt(6, row_charge_6);
+        let row_scale_6 = ddt_derivative(6, row_current_6, 1.0);
         stamper.stamp_current_sparse_local::<4, 0>(
             Some(10),
             None,
             multiplicity * (row_current_6),
             [0, 2, 9, 10],
-            [ddt_derivative(6, row_current_6, (FWR)), ddt_derivative(6, row_current_6, (FWS)), ddt_derivative(6, row_current_6, (FWT)), ddt_derivative(6, row_current_6, (FWU))],
+            [ddt_scaled(6, row_current_6, row_scale_6, (FWR)), ddt_scaled(6, row_current_6, row_scale_6, (FWS)), ddt_scaled(6, row_current_6, row_scale_6, (FWT)), ddt_scaled(6, row_current_6, row_scale_6, (FWU))],
             [],
             [],
             multiplicity,

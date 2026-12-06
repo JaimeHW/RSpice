@@ -961,6 +961,159 @@ pub(crate) fn per_site_derivative_operators(
         .then_some(held)
 }
 
+/// Takes every `ddt` outside `held` out of the residuals it contributes to,
+/// for a transient that integrates those sites' charges on their rows.
+///
+/// The removed value does not stay behind as a zero: the optimizer rightly
+/// refuses to fold `x * 0`, which is NaN for an infinite `x`, and does not
+/// merge a merge of zeros, so a zero the residual still carried would keep
+/// its arithmetic and stamp every equation it reached. Instead a product or
+/// quotient of a removed value is removed with it, a sum or difference keeps
+/// its other operand, and a merge whose arms are all removed or zero is
+/// removed; a residual that is removed becomes the constant zero. That is the
+/// algebra of moving a term, not of evaluating `x * 0`: every removed site's
+/// value reaches only residuals (`per_site_derivative_operators`), and the
+/// row charges carry the same coefficients, so a non-finite one still
+/// surfaces there. `residuals` are every root that names a residual.
+pub(crate) fn remove_row_integrated_derivatives<'a>(
+    function: &mut CfgFunction,
+    held: &BTreeSet<super::ExprId>,
+    residuals: impl IntoIterator<Item = &'a mut ValueId>,
+) {
+    let incoming = block_parameter_arguments(function);
+    let mut removed = vec![false; function.values.len()];
+    let zero: Vec<bool> = function
+        .values
+        .iter()
+        .map(|value| matches!(value.kind, CfgValueKind::RealConstant(constant) if constant == 0.0))
+        .collect();
+    loop {
+        let mut changed = false;
+        for value in &function.values {
+            let index = usize::from(value.id);
+            if removed[index] {
+                continue;
+            }
+            let gone = |id: &ValueId| removed[usize::from(*id)];
+            let nothing = |id: &ValueId| gone(id) || zero[usize::from(*id)];
+            let now = match &value.kind {
+                CfgValueKind::Ddt { operator, .. } => !held.contains(operator),
+                CfgValueKind::Binary {
+                    op: CfgBinaryOp::Mul,
+                    left,
+                    right,
+                } => gone(left) || gone(right),
+                CfgValueKind::Binary {
+                    op: CfgBinaryOp::Div,
+                    left,
+                    ..
+                } => gone(left),
+                CfgValueKind::Binary {
+                    op: CfgBinaryOp::Add | CfgBinaryOp::Sub,
+                    left,
+                    right,
+                } => (gone(left) || gone(right)) && nothing(left) && nothing(right),
+                CfgValueKind::Unary {
+                    op: CfgUnaryOp::Neg,
+                    input,
+                } => gone(input),
+                CfgValueKind::BlockParameter => incoming
+                    .get(&value.id)
+                    .is_some_and(|args| args.iter().any(gone) && args.iter().all(nothing)),
+                _ => false,
+            };
+            if now {
+                removed[index] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    // The additive identities the optimizer folds for every input: `x + -0`
+    // and `x - +0`.
+    let negative_zero = push_value(
+        function,
+        CfgValueType::Real,
+        CfgValueKind::RealConstant(-0.0),
+    );
+    let positive_zero = push_value(
+        function,
+        CfgValueType::Real,
+        CfgValueKind::RealConstant(0.0),
+    );
+    removed.resize(function.values.len(), false);
+    let gone = |id: ValueId| removed[usize::from(id)];
+    for value in &mut function.values {
+        if gone(value.id) {
+            // A merge keeps its place among its block's parameters, and dies
+            // once nothing reads it.
+            if !matches!(value.kind, CfgValueKind::BlockParameter) {
+                value.kind = CfgValueKind::RealConstant(0.0);
+            }
+            continue;
+        }
+        let CfgValueKind::Binary { op, left, right } = value.kind else {
+            continue;
+        };
+        value.kind = match (op, gone(left), gone(right)) {
+            (CfgBinaryOp::Add, true, false) => CfgValueKind::Binary {
+                op,
+                left: negative_zero,
+                right,
+            },
+            (CfgBinaryOp::Add, false, true) => CfgValueKind::Binary {
+                op,
+                left,
+                right: negative_zero,
+            },
+            (CfgBinaryOp::Sub, false, true) => CfgValueKind::Binary {
+                op,
+                left,
+                right: positive_zero,
+            },
+            (CfgBinaryOp::Sub, true, false) => CfgValueKind::Unary {
+                op: CfgUnaryOp::Neg,
+                input: right,
+            },
+            _ => continue,
+        };
+    }
+    // A removed merge's arguments, and every residual that is removed, read
+    // the constant zero instead.
+    let params: Vec<Vec<ValueId>> = function
+        .blocks
+        .iter()
+        .map(|block| block.params.clone())
+        .collect();
+    for block in &mut function.blocks {
+        let edges: Vec<(BlockId, &mut Vec<ValueId>)> = match &mut block.terminator {
+            CfgTerminator::Jump { target, args } => vec![(*target, args)],
+            CfgTerminator::Branch {
+                then_target,
+                then_args,
+                else_target,
+                else_args,
+                ..
+            } => vec![(*then_target, then_args), (*else_target, else_args)],
+            _ => Vec::new(),
+        };
+        for (target, args) in edges {
+            for (param, argument) in params[usize::from(target)].iter().zip(args.iter_mut()) {
+                if gone(*param) {
+                    *argument = positive_zero;
+                }
+            }
+        }
+    }
+    for residual in residuals {
+        if gone(*residual) {
+            *residual = positive_zero;
+        }
+    }
+}
+
 /// The `ddt` operators whose values reach any of `roots`, through operands
 /// and the arguments a merge chooses among.
 fn derivatives_reached(

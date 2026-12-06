@@ -5149,6 +5149,10 @@ impl Instance {
                 Err(source) => { ctx.report_ddt_candidate_error(slot, source); 0.0 }
             }
         };
+        let ddt_scaled = |slot: usize, primal: f64, scale: f64, input: f64| -> f64 {
+            let value = scale * input;
+            if value.is_finite() { value } else { ddt_derivative(slot, primal, input) }
+        };
         let integration_operators_enabled = ctx.integration_operators_enabled();
         let ddt_coefficients = self.ddt_coefficients;
         let mut ddt = |slot: usize, value: f64| -> f64 {
@@ -7068,16 +7072,6 @@ impl Instance {
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(0),
             Some(1),
-            multiplicity * (AQM),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(0),
-            Some(1),
             multiplicity * (staged[505]),
             [],
             [],
@@ -7087,24 +7081,26 @@ impl Instance {
         );
         let row_charge_0 = (BO);
         let row_current_0 = ddt(0, row_charge_0);
+        let row_scale_0 = ddt_derivative(0, row_current_0, 1.0);
         stamper.stamp_current_sparse_local::<2, 0>(
             Some(0),
             None,
             multiplicity * (row_current_0),
             [0, 1],
-            [ddt_derivative(0, row_current_0, (AQK)), ddt_derivative(0, row_current_0, (AQL))],
+            [ddt_scaled(0, row_current_0, row_scale_0, (AQK)), ddt_scaled(0, row_current_0, row_scale_0, (AQL))],
             [],
             [],
             multiplicity,
         );
         let row_charge_1 = -(BO);
         let row_current_1 = ddt(1, row_charge_1);
+        let row_scale_1 = ddt_derivative(1, row_current_1, 1.0);
         stamper.stamp_current_sparse_local::<2, 0>(
             Some(1),
             None,
             multiplicity * (row_current_1),
             [0, 1],
-            [ddt_derivative(1, row_current_1, -(AQK)), ddt_derivative(1, row_current_1, -(AQL))],
+            [ddt_scaled(1, row_current_1, row_scale_1, -(AQK)), ddt_scaled(1, row_current_1, row_scale_1, -(AQL))],
             [],
             [],
             multiplicity,

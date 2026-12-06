@@ -5,8 +5,8 @@ use super::state::{CanonicalModelValues, Instance, PARAMETER_MODEL_FLAGS};
 use rspice_veriloga_runtime::{GeneratedEvalContext, GeneratedReactiveStamper, GeneratedStamper, install_generated_stage_values, L2, L3, integer, arithmetic::product_div, arithmetic::product_sum_div, arithmetic::sum_products_div, arithmetic::sum_products_div_lanes, rspice_eval_ddt, rspice_eval_idt, rspice_limexp, rspice_limited_exp, rspice_limited_exp_derivative, GeneratedDdtCandidateError, evaluate_generated_ddt_derivative};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-pub(super) const CANONICAL_MODEL_STAGE_SLOTS: [u32; 7] = [5, 6, 4, 1, 3, 18, 19];
-pub(super) const CANONICAL_INSTANCE_STAGE_SLOTS: [u32; 12] = [7, 8, 9, 10, 0, 11, 12, 14, 13, 15, 16, 17];
+pub(super) const CANONICAL_MODEL_STAGE_SLOTS: [u32; 7] = [5, 6, 4, 1, 3, 17, 18];
+pub(super) const CANONICAL_INSTANCE_STAGE_SLOTS: [u32; 11] = [7, 8, 9, 10, 0, 11, 12, 14, 13, 15, 16];
 pub(super) const CANONICAL_TEMPERATURE_STAGE_SLOTS: [u32; 1] = [2];
 
 pub(super) fn canonical_model_preprocess(
@@ -43,7 +43,7 @@ pub(super) fn canonical_instance_preprocess(
     staged: &[f64],
     temperature: f64,
     thermal_voltage: f64,
-) -> [f64; 12] {
+) -> [f64; 11] {
 	let A=parameters[3];
 	let B=parameters[4];
 	let D=parameters[23];
@@ -53,8 +53,6 @@ pub(super) fn canonical_instance_preprocess(
 	let M=parameters[2];
 	let N=parameters[1];
 	let R=parameters[0];
-	let W=parameters[7];
-	let X=0f64;
 	let mut oE=false;
 	let mut oO=false;
 	let mut oP=false;
@@ -105,12 +103,7 @@ pub(super) fn canonical_instance_preprocess(
 	let V=A!=0.0|| B!=0.0;
 	oV=V;
 	}
-	let Y=if W!=0.0{
-	X
-	}else{
-	K
-	};
-    [C as u8 as f64, oE as u8 as f64, I as u8 as f64, oO as u8 as f64, F, oP as u8 as f64, oQ as u8 as f64, oT as u8 as f64, oS as u8 as f64, oU as u8 as f64, oV as u8 as f64, Y]
+    [C as u8 as f64, oE as u8 as f64, I as u8 as f64, oO as u8 as f64, F, oP as u8 as f64, oQ as u8 as f64, oT as u8 as f64, oS as u8 as f64, oU as u8 as f64, oV as u8 as f64]
 }
 
 pub(super) fn canonical_temperature_preprocess(
@@ -272,6 +265,10 @@ impl Instance {
                 Err(source) => { ctx.report_ddt_candidate_error(slot, source); 0.0 }
             }
         };
+        let ddt_scaled = |slot: usize, primal: f64, scale: f64, input: f64| -> f64 {
+            let value = scale * input;
+            if value.is_finite() { value } else { ddt_derivative(slot, primal, input) }
+        };
         let integration_operators_enabled = ctx.integration_operators_enabled();
         let ddt_coefficients = self.ddt_coefficients;
         let mut ddt = |slot: usize, value: f64| -> f64 {
@@ -343,6 +340,7 @@ impl Instance {
 		let HC=L2([0f64;2]);
 		let HU=0f64;
 		let HX=L3([0f64;3]);
+		let IP=0f64;
 		let mut oAT=false;
 		let mut oCF=false;
 		let mut oDK=false;
@@ -866,8 +864,8 @@ impl Instance {
             multiplicity,
         );
         stamper.stamp_current_sparse_local::<0, 0>(
-            Some(2),
-            None,
+            Some(0),
+            Some(1),
             multiplicity * (staged[17]),
             [],
             [],
@@ -885,24 +883,15 @@ impl Instance {
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(0),
-            Some(1),
-            multiplicity * (staged[19]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
         let row_charge_0 = (IE);
         let row_current_0 = ddt(0, row_charge_0);
+        let row_scale_0 = ddt_derivative(0, row_current_0, 1.0);
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(2),
             None,
             multiplicity * (row_current_0),
             [2],
-            [ddt_derivative(0, row_current_0, (IO))],
+            [ddt_scaled(0, row_current_0, row_scale_0, (IO))],
             [],
             [],
             multiplicity,
@@ -913,8 +902,8 @@ impl Instance {
         self.canonical_reactive[3] = IA;
         self.canonical_reactive[4] = IE;
         self.canonical_reactive[5] = IO;
-        self.canonical_reactive[6] = staged[18];
-        self.canonical_reactive[7] = staged[19];
+        self.canonical_reactive[6] = staged[17];
+        self.canonical_reactive[7] = staged[18];
         if ctx.analog_tasks_enabled() && !ctx.evaluation_failed() { self.analog_effects.as_mut().expect("task evaluation began").complete_evaluation(); }
     }
 

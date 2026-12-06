@@ -1170,7 +1170,7 @@ impl<const DDT: usize, const IDT: usize> StampState<DDT, IDT> {
 	}
 }
 
-pub(crate) type CanonicalModelValues = [f64; 564];
+pub(crate) type CanonicalModelValues = [f64; 553];
 pub struct Instance {
 	pub nodes: [usize; 12],
 	pub branches: [usize; 0],
@@ -1189,7 +1189,7 @@ pub struct Instance {
 	pub(crate) canonical_reactive: Box<[f64; 116]>,
 	pub(crate) canonical_output_record: Box<[f64; 120]>,
 	pub(crate) canonical_model_values: Option<std::sync::Arc<CanonicalModelValues>>,
-	pub(crate) canonical_staged: Box<[f64; 565]>,
+	pub(crate) canonical_staged: Box<[f64; 554]>,
 	pub(crate) canonical_instance_valid: bool,
 	pub(crate) canonical_temperature_valid: bool,
 	pub(crate) canonical_temperature: f64,

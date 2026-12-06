@@ -5,7 +5,7 @@ use super::state::{CanonicalModelValues, Instance, PARAMETER_MODEL_FLAGS};
 use rspice_veriloga_runtime::{GeneratedEvalContext, GeneratedReactiveStamper, GeneratedStamper, install_generated_stage_values, L2, L3, L4, L5, L6, L7, integer, arithmetic::product_div, arithmetic::product_sum_div, arithmetic::sum_products_div, arithmetic::sum_products_div_lanes, rspice_eval_ddt, rspice_eval_idt, rspice_limexp, rspice_limited_exp, rspice_limited_exp_derivative, GeneratedDdtCandidateError, evaluate_generated_ddt_derivative};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-pub(super) const CANONICAL_MODEL_STAGE_SLOTS: [u32; 564] = [393, 394, 396, 397, 395, 171, 208, 206, 255, 403, 398, 399, 400, 402, 215, 218, 272, 563, 401, 176, 170, 193, 196, 191, 88, 87, 89, 93, 7, 254, 258, 267, 274, 189, 265, 277, 104, 103, 106, 105, 183, 185, 264, 110, 107, 336, 337, 334, 335, 114, 111, 341, 342, 340, 118, 115, 345, 346, 349, 122, 119, 350, 351, 126, 123, 353, 354, 360, 128, 356, 358, 365, 129, 362, 363, 132, 135, 138, 141, 84, 333, 331, 332, 326, 330, 86, 327, 328, 329, 85, 313, 317, 372, 311, 315, 370, 177, 375, 374, 404, 14, 16, 20, 24, 40, 44, 46, 2, 83, 127, 142, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415, 166, 416, 417, 418, 187, 58, 65, 72, 503, 419, 420, 421, 175, 249, 422, 68, 197, 181, 180, 423, 424, 425, 426, 427, 428, 429, 430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 441, 442, 443, 444, 445, 182, 184, 446, 447, 448, 449, 450, 451, 452, 453, 454, 524, 525, 455, 523, 456, 457, 458, 459, 460, 462, 463, 461, 464, 465, 468, 469, 470, 466, 471, 467, 473, 474, 472, 475, 477, 478, 479, 480, 367, 368, 357, 234, 239, 476, 481, 482, 483, 484, 485, 488, 486, 487, 167, 216, 143, 489, 0, 366, 1, 3, 4, 5, 6, 491, 10, 492, 8, 9, 13, 11, 12, 15, 493, 18, 17, 19, 23, 21, 22, 27, 25, 26, 31, 29, 28, 30, 494, 35, 32, 33, 34, 39, 36, 37, 38, 41, 43, 42, 45, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 62, 59, 60, 61, 63, 64, 66, 67, 69, 70, 71, 73, 74, 78, 75, 76, 77, 81, 79, 80, 82, 92, 90, 91, 96, 94, 95, 100, 98, 97, 99, 102, 101, 108, 109, 112, 113, 116, 117, 120, 121, 124, 125, 130, 131, 133, 134, 136, 137, 139, 140, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 162, 161, 164, 163, 496, 165, 168, 169, 497, 233, 172, 293, 209, 173, 498, 174, 270, 178, 179, 186, 188, 190, 192, 194, 195, 198, 499, 199, 200, 201, 202, 203, 204, 205, 564, 207, 210, 212, 211, 213, 214, 217, 219, 220, 500, 221, 222, 223, 224, 226, 225, 227, 229, 228, 231, 230, 495, 232, 235, 501, 236, 238, 237, 283, 288, 240, 242, 241, 244, 243, 502, 245, 246, 247, 248, 505, 250, 251, 506, 252, 253, 256, 257, 504, 259, 260, 261, 507, 262, 263, 508, 266, 268, 269, 271, 273, 275, 276, 509, 510, 278, 279, 281, 280, 282, 284, 286, 285, 287, 511, 512, 289, 290, 291, 292, 294, 296, 295, 297, 298, 299, 300, 301, 515, 516, 302, 303, 304, 305, 307, 306, 308, 309, 310, 312, 314, 316, 318, 519, 319, 320, 520, 522, 321, 322, 323, 324, 325, 521, 338, 339, 343, 344, 347, 348, 352, 526, 355, 359, 361, 364, 369, 373, 371, 376, 527, 528, 529, 530, 531, 532, 535, 513, 517, 514, 518, 377, 545, 546, 547, 548, 549, 533, 534, 378, 554, 536, 379, 380, 537, 538, 539, 540, 381, 382, 541, 542, 543, 544, 550, 551, 552, 553, 555, 556, 557, 558, 559, 560, 561, 562, 383, 384, 385, 386, 387, 388, 389, 390, 391, 392];
+pub(super) const CANONICAL_MODEL_STAGE_SLOTS: [u32; 553] = [393, 394, 396, 397, 395, 171, 208, 206, 255, 403, 398, 399, 400, 402, 215, 218, 272, 552, 401, 176, 170, 193, 196, 191, 88, 87, 89, 93, 7, 254, 258, 267, 274, 189, 265, 277, 104, 103, 106, 105, 183, 185, 264, 110, 107, 336, 337, 334, 335, 114, 111, 341, 342, 340, 118, 115, 345, 346, 349, 122, 119, 350, 351, 126, 123, 353, 354, 360, 128, 356, 358, 365, 129, 362, 363, 132, 135, 138, 141, 84, 333, 331, 332, 326, 330, 86, 327, 328, 329, 85, 313, 317, 372, 311, 315, 370, 177, 375, 374, 404, 14, 16, 20, 24, 40, 44, 46, 2, 83, 127, 142, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415, 166, 416, 417, 418, 187, 58, 65, 72, 503, 419, 420, 421, 175, 249, 422, 68, 197, 181, 180, 423, 424, 425, 426, 427, 428, 429, 430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 441, 442, 443, 444, 445, 182, 184, 446, 447, 448, 449, 450, 451, 452, 453, 454, 524, 525, 455, 523, 456, 457, 458, 459, 460, 462, 463, 461, 464, 465, 468, 469, 470, 466, 471, 467, 473, 474, 472, 475, 477, 478, 479, 480, 367, 368, 357, 234, 239, 476, 481, 482, 483, 484, 485, 488, 486, 487, 167, 216, 143, 489, 0, 366, 1, 3, 4, 5, 6, 491, 10, 492, 8, 9, 13, 11, 12, 15, 493, 18, 17, 19, 23, 21, 22, 27, 25, 26, 31, 29, 28, 30, 494, 35, 32, 33, 34, 39, 36, 37, 38, 41, 43, 42, 45, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 62, 59, 60, 61, 63, 64, 66, 67, 69, 70, 71, 73, 74, 78, 75, 76, 77, 81, 79, 80, 82, 92, 90, 91, 96, 94, 95, 100, 98, 97, 99, 102, 101, 108, 109, 112, 113, 116, 117, 120, 121, 124, 125, 130, 131, 133, 134, 136, 137, 139, 140, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 162, 161, 164, 163, 496, 165, 168, 169, 497, 233, 172, 293, 209, 173, 498, 174, 270, 178, 179, 186, 188, 190, 192, 194, 195, 198, 499, 199, 200, 201, 202, 203, 204, 205, 553, 207, 210, 212, 211, 213, 214, 217, 219, 220, 500, 221, 222, 223, 224, 226, 225, 227, 229, 228, 231, 230, 495, 232, 235, 501, 236, 238, 237, 283, 288, 240, 242, 241, 244, 243, 502, 245, 246, 247, 248, 505, 250, 251, 506, 252, 253, 256, 257, 504, 259, 260, 261, 507, 262, 263, 508, 266, 268, 269, 271, 273, 275, 276, 509, 510, 278, 279, 281, 280, 282, 284, 286, 285, 287, 511, 512, 289, 290, 291, 292, 294, 296, 295, 297, 298, 299, 300, 301, 515, 516, 302, 303, 304, 305, 307, 306, 308, 309, 310, 312, 314, 316, 318, 519, 319, 320, 520, 522, 321, 322, 323, 324, 325, 521, 338, 339, 343, 344, 347, 348, 352, 526, 355, 359, 361, 364, 369, 373, 371, 376, 527, 528, 529, 530, 531, 532, 535, 513, 517, 514, 518, 377, 533, 534, 378, 545, 536, 379, 380, 537, 538, 539, 540, 381, 382, 541, 542, 543, 544, 546, 547, 548, 549, 550, 551, 383, 384, 385, 386, 387, 388, 389, 390, 391, 392];
 pub(super) const CANONICAL_TEMPERATURE_STAGE_SLOTS: [u32; 1] = [490];
 
 pub(super) fn canonical_model_preprocess(
@@ -17,7 +17,7 @@ pub(super) fn canonical_model_preprocess(
     temperature: f64,
     thermal_voltage: f64,
     ctx: &GeneratedEvalContext<'_>,
-) -> [f64; 564] {
+) -> [f64; 553] {
 	let A=parameters[32];
 	let B=0f64;
 	let D=2f64;
@@ -139,17 +139,13 @@ pub(super) fn canonical_model_preprocess(
 	let AMY=parameters[18];
 	let ANW=parameters[444];
 	let AOB=false;
-	let AOO=0f64;
-	let AOP=0f64;
-	let APA=0f64;
-	let APK=0f64;
-	let APM=0f64;
-	let APO=0f64;
-	let APQ=0f64;
-	let APR=0f64;
-	let AQA=0f64;
-	let AQC=0f64;
-	let AQE=0f64;
+	let AON=0f64;
+	let AOX=0f64;
+	let AOZ=0f64;
+	let APB=0f64;
+	let APJ=0f64;
+	let APL=0f64;
+	let APN=0f64;
 	let mut oL=false;
 	let mut oX=false;
 	let mut oAF=false;
@@ -352,10 +348,10 @@ pub(super) fn canonical_model_preprocess(
 	let mut oANV=false;
 	let mut oANY=false;
 	let mut oAOA=false;
-	let mut oAPC=false;
-	let mut oAPF=false;
-	let mut oAPG=false;
-	let mut oAPH=false;
+	let mut oAOP=false;
+	let mut oAOS=false;
+	let mut oAOT=false;
+	let mut oAOU=false;
 	let C=A== B;
 	let M;
 	let N;
@@ -2425,124 +2421,93 @@ pub(super) fn canonical_model_preprocess(
 	AOG=SF;
 	}
 	let AOH=AOD;
-	let AOI=B+ (AOD* 0f64);
-	let AOJ=B+ (AOD* 0f64);
-	let AOK=B+ (AOD* 0f64);
-	let AOL=B+ (AOD* 0f64);
-	let AOM=B+ (AOD* 0f64);
-	let AON=VI== K;
-	let AOQ;
-	let AOR;
-	if AON{
-	AOQ=AOO;
-	AOR=AOP;
+	let AOI=VI== K;
+	let AOJ=NA== D;
+	let AOK;
+	let AOL;
+	if AOJ{
+	AOK=K;
+	AOL=K;
 	}else{
-	AOQ=B;
-	AOR=B;
+	AOK=B;
+	AOL=B;
 	}
-	let AOU;
-	let AOV;
-	if BJ{
-	let AOS=B+ (AOD* 0f64);
-	let AOT=B+ (AOD* 0f64);
-	AOU=AOS;
-	AOV=AOT;
-	}else{
-	AOU=B;
-	AOV=B;
-	}
-	let AOW=NA== D;
-	let AOX;
-	let AOY;
-	if AOW{
-	AOX=K;
-	AOY=K;
-	}else{
-	AOX=B;
-	AOY=B;
-	}
-	let AOZ=if SG{
+	let AOM=if SG{
 	B
 	}else{
 	K
 	};
-	let APB=B+ APA;
+	let AOO=B+ AON;
+	let AOQ;
+	let AOR;
+	if ANZ{
+	let AOP=ANW== K;
+	oAOP=AOP;
+	if !AOP{
+	let AOS=AOL== B;
+	oAOS=AOS;
+	let AOT=AOK== B;
+	oAOT=AOT;
+	}
+	AOQ=B;
+	AOR=B;
+	}else{
+	AOQ=AOL;
+	AOR=AOK;
+	}
+	let AOV;
+	if SG{
+	let AOU=AOM== B;
+	oAOU=AOU;
+	AOV=B;
+	}else{
+	AOV=AOM;
+	}
+	let AOW=ANW!= D;
 	let APD;
 	let APE;
-	if ANZ{
-	let APC=ANW== K;
-	oAPC=APC;
-	if !APC{
-	let APF=AOY== B;
-	oAPF=APF;
-	let APG=AOX== B;
-	oAPG=APG;
-	}
-	APD=B;
-	APE=B;
-	}else{
+	let APF;
+	if AOW{
+	let AOY=B+ AOX;
 	APD=AOY;
-	APE=AOX;
+	APE=B;
+	APF=B;
+	}else{
+	let APA=B+ AOZ;
+	let APC=B+ APB;
+	APD=B;
+	APE=APA;
+	APF=APC;
 	}
+	let APG;
+	let APH;
 	let API;
-	if SG{
-	let APH=AOZ== B;
-	oAPH=APH;
-	API=B;
-	}else{
-	API=AOZ;
-	}
-	let APJ=ANW!= D;
-	let APS;
-	let APT;
-	let APU;
-	let APV;
-	let APW;
-	if APJ{
-	let APL=B+ APK;
-	APS=APL;
-	APT=B;
-	APU=B;
-	APV=B;
-	APW=B;
-	}else{
-	let APN=B+ APM;
-	let APP=B+ APO;
-	APS=B;
-	APT=APN;
-	APU=APP;
-	APV=APQ;
-	APW=APR;
-	}
-	let APX;
-	let APY;
-	let APZ;
 	if RR{
-	let AQG;
-	let AQH;
-	let AQI;
+	let APP;
+	let APQ;
+	let APR;
 	if BI{
-	let AQB=B+ AQA;
-	AQG=AQB;
-	AQH=B;
-	AQI=B;
+	let APK=B+ APJ;
+	APP=APK;
+	APQ=B;
+	APR=B;
 	}else{
-	let AQD=B+ AQC;
-	let AQF=B+ AQE;
-	AQG=B;
-	AQH=AQD;
-	AQI=AQF;
+	let APM=B+ APL;
+	let APO=B+ APN;
+	APP=B;
+	APQ=APM;
+	APR=APO;
 	}
-	APX=AQG;
-	APY=AQH;
-	APZ=AQI;
+	APG=APP;
+	APH=APQ;
+	API=APR;
 	}else{
-	APX=B;
-	APY=B;
-	APZ=B;
+	APG=B;
+	APH=B;
+	API=B;
 	}
-	let AQJ=!((!(APJ)));
-    [C as u8 as f64, oL as u8 as f64, oX as u8 as f64, oAF as u8 as f64, Q as u8 as f64, AW, BA, BB, BF, BI as u8 as f64, BJ as u8 as f64, BS as u8 as f64, oBU as u8 as f64, oCJ as u8 as f64, M, CD, CF, CG as u8 as f64, CH as u8 as f64, CR, CZ, DA, DG, DL, DM, DN, DP, DR, EC, EE, EF, EJ, EL, EN, FA, FB, FC, FD, FE, FF, FM, FN, FP, FQ, FR, FS, FT, FU, FV, FW, FX, FY, FZ, GA, GB, GC, GD, GE, GF, GG, GH, GI, GJ, GK, GL, GM, GN, GQ, GR, GT, GU, GV, GW, GY, GZ, HA, HB, HC, HD, HE, HF, HG, HH, HI, HJ, HK, HL, HM, HN, HO, HT, HU, HV, HW, HX, HY, HZ, IA, IB, ID as u8 as f64, JN, JO, JP, JQ, JT, JU, JY, KA, KB, KC, KD, KQ as u8 as f64, KX as u8 as f64, LB as u8 as f64, LF as u8 as f64, LJ as u8 as f64, LN as u8 as f64, LR as u8 as f64, LV as u8 as f64, LZ as u8 as f64, MD as u8 as f64, MH as u8 as f64, MK, MM as u8 as f64, oMV as u8 as f64, NB as u8 as f64, NN, NX, NZ, OE, OF as u8 as f64, OG as u8 as f64, oON as u8 as f64, oOQ as u8 as f64, N, O, OU as u8 as f64, OB, LD, LH, LL, OV as u8 as f64, OX as u8 as f64, OZ as u8 as f64, PB as u8 as f64, PD as u8 as f64, PG as u8 as f64, PJ as u8 as f64, PL as u8 as f64, PN as u8 as f64, PP as u8 as f64, PR as u8 as f64, PT as u8 as f64, PV as u8 as f64, PX as u8 as f64, PZ as u8 as f64, QC as u8 as f64, QE as u8 as f64, QH as u8 as f64, QJ as u8 as f64, QM as u8 as f64, QO as u8 as f64, QQ as u8 as f64, QS as u8 as f64, JC, JD, oQY as u8 as f64, oRA as u8 as f64, oRC as u8 as f64, oRE as u8 as f64, RG as u8 as f64, oRI as u8 as f64, RK as u8 as f64, RN as u8 as f64, RP as u8 as f64, RR as u8 as f64, RS as u8 as f64, RU as u8 as f64, RX as u8 as f64, RZ as u8 as f64, SG as u8 as f64, oSK as u8 as f64, SM as u8 as f64, oSU as u8 as f64, oUE as u8 as f64, oUQ as u8 as f64, SY as u8 as f64, UY as u8 as f64, oVA as u8 as f64, oVL as u8 as f64, oVN as u8 as f64, oVP as u8 as f64, oVB as u8 as f64, oVS as u8 as f64, VJ as u8 as f64, oWA as u8 as f64, oWH as u8 as f64, VX as u8 as f64, oWU as u8 as f64, oXQ as u8 as f64, oYP as u8 as f64, oYW as u8 as f64, oAAC as u8 as f64, WY, WZ, XB, XC, XD, XE as u8 as f64, oAAK as u8 as f64, AAN as u8 as f64, oAAS as u8 as f64, AAV as u8 as f64, oABA as u8 as f64, ABF as u8 as f64, ABH as u8 as f64, ABM as u8 as f64, ABL, BL, ACO, ACQ as u8 as f64, ACT, ACU, ACX, oADC, oADD, oADE, oADF, oADH, OW, ADJ as u8 as f64, oADK, oADL, OY, oADM, oADN, PQ, ADQ as u8 as f64, QU, KJ, KK, QA, oADS, oADT, PS, ADU, ADV, QV, oADW, KL, oADX, oADY as u8 as f64, EV, JS, oAEB, oAEC, JE, KM, oAEE, oAEF, PW, QW, KN, PY, oAEI, oAEJ, oAEK, oAEL, oAEM, oAEN, oAEP, oAEQ, AEO, oAER, oAES, JF, oAET, oAEU, oAEV, oAEW, oAEX, oAEZ, oAFA, AEY, oAFB, oAFC, RH, RJ, RM, AFD, oAFE, oAFF, NW, oAGG, oAGH, AFG, PC, AFI, AFJ, PE, AFK, AFL, DY, AFM, DZ, AFN, EA, EB, AFO, AFP, AFQ, AFR, AFS, AFT, AFU, AFV, AFW, AFX, AFY, AFZ, AGA, AGB, AGC, AGD, AGE, AGF, oAGJ, oAGK, oAGL, oAGM, oAGN, oAGO, oAGP, oAGQ, oAGR, oAGS, oAGT, oAGU, oAGV, oAGW, oAGX, oAGY, oAGZ, oAHB, oAHC, oAHD, oAHE, AGI as u8 as f64, AT, oAHF, oAHG, AHH as u8 as f64, ABP, oAII, AHI, AHX, oAIJ, AIH as u8 as f64, oAIM, PK, oAIN, oAIO, NP, JG, JH, JI, QX, PU, AAU, AIR as u8 as f64, AIQ, AIS, ABC, AIU, oAIV, ABV, oAJA, ABW, oAJB, oAIW, oAIX, oAIY, oAIZ, AHY, oAJC, oAJE, oAJF, oAJG as u8 as f64, ABY, AHZ, AIA, oAJH, oAJI, oAJJ, AIB, oAJM, oAJN, oAJK, oAJL, SX, AHJ, AJO, oAJP as u8 as f64, QT, VC, VD, UX, UZ, oAJQ, oAJT, oAJU, oAJR, oAJS, AJV as u8 as f64, oAJW, OH, oAJZ, oAKA, oAKB as u8 as f64, oAKC, oAKD, oAKE as u8 as f64, oAKF, oAKG, oAKI, oAKJ, AJY as u8 as f64, oAKL, oAKM, AIL, AKO as u8 as f64, oAKP, oAKQ, AKR as u8 as f64, PM, AKS, AKT, oAKU, PO, AKV, AKW, AKX as u8 as f64, ALB as u8 as f64, oALC, oALD, VE, oALF, VF, QR, VG, oALH, VH, oALI as u8 as f64, oALJ as u8 as f64, oALM, oALN, AHK, oALO, oALP, oALQ, oALR, oALS, oALT, oALU, oALV, oALW, oALX as u8 as f64, oALY as u8 as f64, oAMB, oAMC, oAMD, oAME, oAMF, oAMG, oAMH, oAMI, oAMJ, oAMK, VV, oAML, VW, AMM as u8 as f64, oAMO, oAMP, oAMQ as u8 as f64, oAMS as u8 as f64, oANA, oANB, oANC, oAND, WV, AMR as u8 as f64, oANE, oANG, oANH, oANI, oANJ, oANK, oANL, ANM as u8 as f64, oANN as u8 as f64, RO, oANO as u8 as f64, RQ, ANP, oANQ, oANR, ANS, ANT as u8 as f64, ANU as u8 as f64, oANV as u8 as f64, ANX as u8 as f64, oANY as u8 as f64, oAOA as u8 as f64, ANZ as u8 as f64, oALK, oALZ, oALL, oAMA, AOD, AOI, AOJ, AOK, AOL, AOM, AON as u8 as f64, AOW as u8 as f64, AOE, APB, oAPC as u8 as f64, AOX, AOY, oAPF as u8 as f64, oAPG as u8 as f64, oAPH as u8 as f64, APJ as u8 as f64, AOF, AOG, AQJ as u8 as f64, APD, API, APE, AOQ, AOR, AOU, AOV, APS, APT, APU, APV, APW, APX, APY, APZ, AOH, ADP, oADR, ADZ, oAEG, AEH, AFH, AIT, oAJX, oAKK]
+	let APS=!((!(AOW)));
+    [C as u8 as f64, oL as u8 as f64, oX as u8 as f64, oAF as u8 as f64, Q as u8 as f64, AW, BA, BB, BF, BI as u8 as f64, BJ as u8 as f64, BS as u8 as f64, oBU as u8 as f64, oCJ as u8 as f64, M, CD, CF, CG as u8 as f64, CH as u8 as f64, CR, CZ, DA, DG, DL, DM, DN, DP, DR, EC, EE, EF, EJ, EL, EN, FA, FB, FC, FD, FE, FF, FM, FN, FP, FQ, FR, FS, FT, FU, FV, FW, FX, FY, FZ, GA, GB, GC, GD, GE, GF, GG, GH, GI, GJ, GK, GL, GM, GN, GQ, GR, GT, GU, GV, GW, GY, GZ, HA, HB, HC, HD, HE, HF, HG, HH, HI, HJ, HK, HL, HM, HN, HO, HT, HU, HV, HW, HX, HY, HZ, IA, IB, ID as u8 as f64, JN, JO, JP, JQ, JT, JU, JY, KA, KB, KC, KD, KQ as u8 as f64, KX as u8 as f64, LB as u8 as f64, LF as u8 as f64, LJ as u8 as f64, LN as u8 as f64, LR as u8 as f64, LV as u8 as f64, LZ as u8 as f64, MD as u8 as f64, MH as u8 as f64, MK, MM as u8 as f64, oMV as u8 as f64, NB as u8 as f64, NN, NX, NZ, OE, OF as u8 as f64, OG as u8 as f64, oON as u8 as f64, oOQ as u8 as f64, N, O, OU as u8 as f64, OB, LD, LH, LL, OV as u8 as f64, OX as u8 as f64, OZ as u8 as f64, PB as u8 as f64, PD as u8 as f64, PG as u8 as f64, PJ as u8 as f64, PL as u8 as f64, PN as u8 as f64, PP as u8 as f64, PR as u8 as f64, PT as u8 as f64, PV as u8 as f64, PX as u8 as f64, PZ as u8 as f64, QC as u8 as f64, QE as u8 as f64, QH as u8 as f64, QJ as u8 as f64, QM as u8 as f64, QO as u8 as f64, QQ as u8 as f64, QS as u8 as f64, JC, JD, oQY as u8 as f64, oRA as u8 as f64, oRC as u8 as f64, oRE as u8 as f64, RG as u8 as f64, oRI as u8 as f64, RK as u8 as f64, RN as u8 as f64, RP as u8 as f64, RR as u8 as f64, RS as u8 as f64, RU as u8 as f64, RX as u8 as f64, RZ as u8 as f64, SG as u8 as f64, oSK as u8 as f64, SM as u8 as f64, oSU as u8 as f64, oUE as u8 as f64, oUQ as u8 as f64, SY as u8 as f64, UY as u8 as f64, oVA as u8 as f64, oVL as u8 as f64, oVN as u8 as f64, oVP as u8 as f64, oVB as u8 as f64, oVS as u8 as f64, VJ as u8 as f64, oWA as u8 as f64, oWH as u8 as f64, VX as u8 as f64, oWU as u8 as f64, oXQ as u8 as f64, oYP as u8 as f64, oYW as u8 as f64, oAAC as u8 as f64, WY, WZ, XB, XC, XD, XE as u8 as f64, oAAK as u8 as f64, AAN as u8 as f64, oAAS as u8 as f64, AAV as u8 as f64, oABA as u8 as f64, ABF as u8 as f64, ABH as u8 as f64, ABM as u8 as f64, ABL, BL, ACO, ACQ as u8 as f64, ACT, ACU, ACX, oADC, oADD, oADE, oADF, oADH, OW, ADJ as u8 as f64, oADK, oADL, OY, oADM, oADN, PQ, ADQ as u8 as f64, QU, KJ, KK, QA, oADS, oADT, PS, ADU, ADV, QV, oADW, KL, oADX, oADY as u8 as f64, EV, JS, oAEB, oAEC, JE, KM, oAEE, oAEF, PW, QW, KN, PY, oAEI, oAEJ, oAEK, oAEL, oAEM, oAEN, oAEP, oAEQ, AEO, oAER, oAES, JF, oAET, oAEU, oAEV, oAEW, oAEX, oAEZ, oAFA, AEY, oAFB, oAFC, RH, RJ, RM, AFD, oAFE, oAFF, NW, oAGG, oAGH, AFG, PC, AFI, AFJ, PE, AFK, AFL, DY, AFM, DZ, AFN, EA, EB, AFO, AFP, AFQ, AFR, AFS, AFT, AFU, AFV, AFW, AFX, AFY, AFZ, AGA, AGB, AGC, AGD, AGE, AGF, oAGJ, oAGK, oAGL, oAGM, oAGN, oAGO, oAGP, oAGQ, oAGR, oAGS, oAGT, oAGU, oAGV, oAGW, oAGX, oAGY, oAGZ, oAHB, oAHC, oAHD, oAHE, AGI as u8 as f64, AT, oAHF, oAHG, AHH as u8 as f64, ABP, oAII, AHI, AHX, oAIJ, AIH as u8 as f64, oAIM, PK, oAIN, oAIO, NP, JG, JH, JI, QX, PU, AAU, AIR as u8 as f64, AIQ, AIS, ABC, AIU, oAIV, ABV, oAJA, ABW, oAJB, oAIW, oAIX, oAIY, oAIZ, AHY, oAJC, oAJE, oAJF, oAJG as u8 as f64, ABY, AHZ, AIA, oAJH, oAJI, oAJJ, AIB, oAJM, oAJN, oAJK, oAJL, SX, AHJ, AJO, oAJP as u8 as f64, QT, VC, VD, UX, UZ, oAJQ, oAJT, oAJU, oAJR, oAJS, AJV as u8 as f64, oAJW, OH, oAJZ, oAKA, oAKB as u8 as f64, oAKC, oAKD, oAKE as u8 as f64, oAKF, oAKG, oAKI, oAKJ, AJY as u8 as f64, oAKL, oAKM, AIL, AKO as u8 as f64, oAKP, oAKQ, AKR as u8 as f64, PM, AKS, AKT, oAKU, PO, AKV, AKW, AKX as u8 as f64, ALB as u8 as f64, oALC, oALD, VE, oALF, VF, QR, VG, oALH, VH, oALI as u8 as f64, oALJ as u8 as f64, oALM, oALN, AHK, oALO, oALP, oALQ, oALR, oALS, oALT, oALU, oALV, oALW, oALX as u8 as f64, oALY as u8 as f64, oAMB, oAMC, oAMD, oAME, oAMF, oAMG, oAMH, oAMI, oAMJ, oAMK, VV, oAML, VW, AMM as u8 as f64, oAMO, oAMP, oAMQ as u8 as f64, oAMS as u8 as f64, oANA, oANB, oANC, oAND, WV, AMR as u8 as f64, oANE, oANG, oANH, oANI, oANJ, oANK, oANL, ANM as u8 as f64, oANN as u8 as f64, RO, oANO as u8 as f64, RQ, ANP, oANQ, oANR, ANS, ANT as u8 as f64, ANU as u8 as f64, oANV as u8 as f64, ANX as u8 as f64, oANY as u8 as f64, oAOA as u8 as f64, ANZ as u8 as f64, oALK, oALZ, oALL, oAMA, AOD, AOI as u8 as f64, AOJ as u8 as f64, AOE, AOO, oAOP as u8 as f64, AOK, AOL, oAOS as u8 as f64, oAOT as u8 as f64, oAOU as u8 as f64, AOW as u8 as f64, AOF, AOG, APS as u8 as f64, AOQ, AOV, AOR, APD, APE, APF, APG, APH, API, AOH, ADP, oADR, ADZ, oAEG, AEH, AFH, AIT, oAJX, oAKK]
 }
 
 pub(super) fn canonical_temperature_preprocess(
@@ -2683,6 +2648,10 @@ impl Instance {
                 Ok(value) => value,
                 Err(source) => { ctx.report_ddt_candidate_error(slot, source); 0.0 }
             }
+        };
+        let ddt_scaled = |slot: usize, primal: f64, scale: f64, input: f64| -> f64 {
+            let value = scale * input;
+            if value.is_finite() { value } else { ddt_derivative(slot, primal, input) }
         };
         let integration_operators_enabled = ctx.integration_operators_enabled();
         let ddt_coefficients = self.ddt_coefficients;
@@ -3274,9 +3243,6 @@ impl Instance {
 		let HXH=staged[544];
 		let HXJ=node_potentials[11];
 		let IGC=0f64;
-		let IGD=0f64;
-		let IGE=0f64;
-		let IGF=0f64;
 		let mut oEVQ=0.0;
 		let mut oEVR=L5([0.0;5]);
 		let mut oEVS=L5([0.0;5]);
@@ -12107,26 +12073,6 @@ impl Instance {
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(4),
-            Some(5),
-            multiplicity * (staged[545]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(6),
-            Some(5),
-            multiplicity * (staged[546]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(4),
             Some(5),
@@ -12328,129 +12274,29 @@ impl Instance {
             multiplicity,
         );
         stamper.stamp_current_sparse_local::<0, 0>(
-            Some(3),
+            Some(4),
+            Some(5),
+            multiplicity * (staged[545]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(4),
+            Some(5),
+            multiplicity * (staged[546]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(4),
             Some(5),
             multiplicity * (staged[547]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(3),
-            Some(4),
-            multiplicity * (staged[548]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(3),
-            Some(6),
-            multiplicity * (staged[549]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(6),
-            Some(5),
-            multiplicity * (IGC),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(6),
-            Some(4),
-            multiplicity * (IGD),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(0),
-            Some(2),
-            multiplicity * (IGE),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(6),
-            Some(2),
-            multiplicity * (staged[550]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(6),
-            Some(0),
-            multiplicity * (staged[551]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(6),
-            Some(5),
-            multiplicity * (staged[552]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(3),
-            Some(5),
-            multiplicity * (staged[553]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(4),
-            Some(5),
-            multiplicity * (staged[554]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(4),
-            Some(5),
-            multiplicity * (staged[555]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(4),
-            Some(5),
-            multiplicity * (staged[556]),
             [],
             [],
             [],
@@ -12470,7 +12316,7 @@ impl Instance {
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(8),
             None,
-            multiplicity * (staged[557]),
+            multiplicity * (staged[548]),
             [],
             [],
             [],
@@ -12483,26 +12329,6 @@ impl Instance {
             multiplicity * (HTQ),
             [3, 4, 5, 6, 7, 8],
             [ICA, ICB, ICC, ICD, ICE, ICF],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(6),
-            Some(5),
-            multiplicity * (staged[558]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(6),
-            Some(4),
-            multiplicity * (staged[559]),
-            [],
-            [],
             [],
             [],
             multiplicity,
@@ -12550,7 +12376,7 @@ impl Instance {
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             Some(3),
-            multiplicity * (staged[560]),
+            multiplicity * (staged[549]),
             [],
             [],
             [],
@@ -12560,7 +12386,7 @@ impl Instance {
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             Some(5),
-            multiplicity * (staged[561]),
+            multiplicity * (staged[550]),
             [],
             [],
             [],
@@ -12570,7 +12396,7 @@ impl Instance {
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             Some(4),
-            multiplicity * (staged[562]),
+            multiplicity * (staged[551]),
             [],
             [],
             [],
@@ -12603,16 +12429,6 @@ impl Instance {
             multiplicity * (HUU),
             [7],
             [ICS],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(7),
-            None,
-            multiplicity * (IGF),
-            [],
-            [],
             [],
             [],
             multiplicity,
@@ -12689,84 +12505,91 @@ impl Instance {
         );
         let row_charge_0 = (FGF) - (HPO);
         let row_current_0 = ddt(0, row_charge_0);
+        let row_scale_0 = ddt_derivative(0, row_current_0, 1.0);
         stamper.stamp_current_sparse_local::<4, 0>(
             Some(0),
             None,
             multiplicity * (row_current_0),
             [0, 2, 4, 6],
-            [ddt_derivative(0, row_current_0, (IFB) - (IFG)), ddt_derivative(0, row_current_0, (IFC)), ddt_derivative(0, row_current_0, -(IFH)), ddt_derivative(0, row_current_0, -(IFI))],
+            [ddt_scaled(0, row_current_0, row_scale_0, (IFB) - (IFG)), ddt_scaled(0, row_current_0, row_scale_0, (IFC)), ddt_scaled(0, row_current_0, row_scale_0, -(IFH)), ddt_scaled(0, row_current_0, row_scale_0, -(IFI))],
             [],
             [],
             multiplicity,
         );
         let row_charge_1 = -(FGF) - (HPN);
         let row_current_1 = ddt(1, row_charge_1);
+        let row_scale_1 = ddt_derivative(1, row_current_1, 1.0);
         stamper.stamp_current_sparse_local::<4, 0>(
             Some(2),
             None,
             multiplicity * (row_current_1),
             [0, 2, 5, 6],
-            [ddt_derivative(1, row_current_1, -(IFB)), ddt_derivative(1, row_current_1, -(IFC) - (IFD)), ddt_derivative(1, row_current_1, -(IFE)), ddt_derivative(1, row_current_1, -(IFF))],
+            [ddt_scaled(1, row_current_1, row_scale_1, -(IFB)), ddt_scaled(1, row_current_1, row_scale_1, -(IFC) - (IFD)), ddt_scaled(1, row_current_1, row_scale_1, -(IFE)), ddt_scaled(1, row_current_1, row_scale_1, -(IFF))],
             [],
             [],
             multiplicity,
         );
         let row_charge_2 = (HPE) + (HPG) + (HPI) + (HPW);
         let row_current_2 = ddt(2, row_charge_2);
+        let row_scale_2 = ddt_derivative(2, row_current_2, 1.0);
         stamper.stamp_current_sparse_local::<5, 0>(
             Some(3),
             None,
             multiplicity * (row_current_2),
             [3, 4, 5, 6, 7],
-            [ddt_derivative(2, row_current_2, (IEI) + (IEL) + (IEO) + (IFM)), ddt_derivative(2, row_current_2, (IEM)), ddt_derivative(2, row_current_2, (IEJ)), ddt_derivative(2, row_current_2, (IEP) + (IFN)), ddt_derivative(2, row_current_2, (IEK) + (IEN) + (IEQ) + (IFO))],
+            [ddt_scaled(2, row_current_2, row_scale_2, (IEI) + (IEL) + (IEO) + (IFM)), ddt_scaled(2, row_current_2, row_scale_2, (IEM)), ddt_scaled(2, row_current_2, row_scale_2, (IEJ)), ddt_scaled(2, row_current_2, row_scale_2, (IEP) + (IFN)), ddt_scaled(2, row_current_2, row_scale_2, (IEK) + (IEN) + (IEQ) + (IFO))],
             [],
             [],
             multiplicity,
         );
         let row_charge_3 = (HLE) - (HPG) - (FFX) - (HTS);
         let row_current_3 = ddt(3, row_charge_3);
+        let row_scale_3 = ddt_derivative(3, row_current_3, 1.0);
         stamper.stamp_current_sparse_local::<6, 0>(
             Some(4),
             None,
             multiplicity * (row_current_3),
             [3, 4, 5, 6, 7, 8],
-            [ddt_derivative(3, row_current_3, (IDY) - (IEL) - (IEW) - (IFV)), ddt_derivative(3, row_current_3, (IDZ) - (IEM) - (IEX) - (IFW)), ddt_derivative(3, row_current_3, (IEA) - (IEY) - (IFX)), ddt_derivative(3, row_current_3, (IEB) - (IEZ) - (IFY)), ddt_derivative(3, row_current_3, (IEC) - (IEN) - (IFA) - (IFZ)), ddt_derivative(3, row_current_3, -(IGA))],
+            [ddt_scaled(3, row_current_3, row_scale_3, (IDY) - (IEL) - (IEW) - (IFV)), ddt_scaled(3, row_current_3, row_scale_3, (IDZ) - (IEM) - (IEX) - (IFW)), ddt_scaled(3, row_current_3, row_scale_3, (IEA) - (IEY) - (IFX)), ddt_scaled(3, row_current_3, row_scale_3, (IEB) - (IEZ) - (IFY)), ddt_scaled(3, row_current_3, row_scale_3, (IEC) - (IEN) - (IFA) - (IFZ)), ddt_scaled(3, row_current_3, row_scale_3, -(IGA))],
             [],
             [],
             multiplicity,
         );
         let row_charge_4 = -(HLE) - (HLG) - (HPE) - (FFW) - (HPV) - (HPW) - (HTR);
         let row_current_4 = ddt(4, row_charge_4);
+        let row_scale_4 = ddt_derivative(4, row_current_4, 1.0);
         stamper.stamp_current_sparse_local::<6, 0>(
             Some(5),
             None,
             multiplicity * (row_current_4),
             [3, 4, 5, 6, 7, 8],
-            [ddt_derivative(4, row_current_4, -(IDY) - (IED) - (IEI) - (IER) - (IFJ) - (IFM) - (IFP)), ddt_derivative(4, row_current_4, -(IDZ) - (IEE) - (IES) - (IFQ)), ddt_derivative(4, row_current_4, -(IEA) - (IEF) - (IEJ) - (IET) - (IFR)), ddt_derivative(4, row_current_4, -(IEB) - (IEG) - (IEU) - (IFK) - (IFN) - (IFS)), ddt_derivative(4, row_current_4, -(IEC) - (IEH) - (IEK) - (IEV) - (IFL) - (IFO) - (IFT)), ddt_derivative(4, row_current_4, -(IFU))],
+            [ddt_scaled(4, row_current_4, row_scale_4, -(IDY) - (IED) - (IEI) - (IER) - (IFJ) - (IFM) - (IFP)), ddt_scaled(4, row_current_4, row_scale_4, -(IDZ) - (IEE) - (IES) - (IFQ)), ddt_scaled(4, row_current_4, row_scale_4, -(IEA) - (IEF) - (IEJ) - (IET) - (IFR)), ddt_scaled(4, row_current_4, row_scale_4, -(IEB) - (IEG) - (IEU) - (IFK) - (IFN) - (IFS)), ddt_scaled(4, row_current_4, row_scale_4, -(IEC) - (IEH) - (IEK) - (IEV) - (IFL) - (IFO) - (IFT)), ddt_scaled(4, row_current_4, row_scale_4, -(IFU))],
             [],
             [],
             multiplicity,
         );
         let row_charge_5 = (HLG) - (HPI) + (FFW) + (FFX) + (HPN) + (HPO) + (HPV) + (HTR) + (HTS);
         let row_current_5 = ddt(5, row_charge_5);
+        let row_scale_5 = ddt_derivative(5, row_current_5, 1.0);
         stamper.stamp_current_sparse_local::<8, 0>(
             Some(6),
             None,
             multiplicity * (row_current_5),
             [0, 2, 3, 4, 5, 6, 7, 8],
-            [ddt_derivative(5, row_current_5, (IFG)), ddt_derivative(5, row_current_5, (IFD)), ddt_derivative(5, row_current_5, (IED) - (IEO) + (IER) + (IEW) + (IFJ) + (IFP) + (IFV)), ddt_derivative(5, row_current_5, (IEE) + (IES) + (IEX) + (IFH) + (IFQ) + (IFW)), ddt_derivative(5, row_current_5, (IEF) + (IET) + (IEY) + (IFE) + (IFR) + (IFX)), ddt_derivative(5, row_current_5, (IEG) - (IEP) + (IEU) + (IEZ) + (IFF) + (IFI) + (IFK) + (IFS) + (IFY)), ddt_derivative(5, row_current_5, (IEH) - (IEQ) + (IEV) + (IFA) + (IFL) + (IFT) + (IFZ)), ddt_derivative(5, row_current_5, (IFU) + (IGA))],
+            [ddt_scaled(5, row_current_5, row_scale_5, (IFG)), ddt_scaled(5, row_current_5, row_scale_5, (IFD)), ddt_scaled(5, row_current_5, row_scale_5, (IED) - (IEO) + (IER) + (IEW) + (IFJ) + (IFP) + (IFV)), ddt_scaled(5, row_current_5, row_scale_5, (IEE) + (IES) + (IEX) + (IFH) + (IFQ) + (IFW)), ddt_scaled(5, row_current_5, row_scale_5, (IEF) + (IET) + (IEY) + (IFE) + (IFR) + (IFX)), ddt_scaled(5, row_current_5, row_scale_5, (IEG) - (IEP) + (IEU) + (IEZ) + (IFF) + (IFI) + (IFK) + (IFS) + (IFY)), ddt_scaled(5, row_current_5, row_scale_5, (IEH) - (IEQ) + (IEV) + (IFA) + (IFL) + (IFT) + (IFZ)), ddt_scaled(5, row_current_5, row_scale_5, (IFU) + (IGA))],
             [],
             [],
             multiplicity,
         );
         let row_charge_6 = (HUW);
         let row_current_6 = ddt(6, row_charge_6);
+        let row_scale_6 = ddt_derivative(6, row_current_6, 1.0);
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(7),
             None,
             multiplicity * (row_current_6),
             [7],
-            [ddt_derivative(6, row_current_6, (IGB))],
+            [ddt_scaled(6, row_current_6, row_scale_6, (IGB))],
             [],
             [],
             multiplicity,
@@ -12848,11 +12671,11 @@ impl Instance {
         self.canonical_reactive[74] = IFM;
         self.canonical_reactive[75] = IFN;
         self.canonical_reactive[76] = IFO;
-        self.canonical_reactive[77] = staged[554];
-        self.canonical_reactive[78] = staged[555];
-        self.canonical_reactive[79] = staged[556];
+        self.canonical_reactive[77] = staged[545];
+        self.canonical_reactive[78] = staged[546];
+        self.canonical_reactive[79] = staged[547];
         self.canonical_reactive[80] = HTP;
-        self.canonical_reactive[81] = staged[557];
+        self.canonical_reactive[81] = staged[548];
         self.canonical_reactive[82] = HTQ;
         self.canonical_reactive[83] = HTR;
         self.canonical_reactive[84] = IFP;
@@ -12872,9 +12695,9 @@ impl Instance {
         self.canonical_reactive[98] = HTY;
         self.canonical_reactive[99] = HTZ;
         self.canonical_reactive[100] = HUA;
-        self.canonical_reactive[101] = staged[560];
-        self.canonical_reactive[102] = staged[561];
-        self.canonical_reactive[103] = staged[562];
+        self.canonical_reactive[101] = staged[549];
+        self.canonical_reactive[102] = staged[550];
+        self.canonical_reactive[103] = staged[551];
         self.canonical_reactive[104] = HUO;
         self.canonical_reactive[105] = HUP;
         self.canonical_reactive[106] = HUU;
@@ -12972,7 +12795,7 @@ impl Instance {
 		let C=0.5f64;
 		let D=staged[218];
 		let E=staged[272];
-		let F=staged[563]!=0.0;
+		let F=staged[552]!=0.0;
 		let G=1e-38f64;
 		let H=staged[487]!=0.0;
 		let I=o10;
@@ -13129,7 +12952,7 @@ impl Instance {
 		BK
 		};
 		let FS=if H{
-		let BM=(o11* ((if !((((staged[208]* staged[208])* (o11* (o11+ ((((5f64* o11)* staged[206])+ (2f64* staged[564]))/ staged[208]))))/ (((3.20438e-19f64* o14)* staged[171])* o11))).is_nan()&&((((staged[208]* staged[208])* (o11* (o11+ ((((5f64* o11)* staged[206])+ (2f64* staged[564]))/ staged[208]))))/ (((3.20438e-19f64* o14)* staged[171])* o11))>=G||(G).is_nan()){(((staged[208]* staged[208])* (o11* (o11+ ((((5f64* o11)* staged[206])+ (2f64* staged[564]))/ staged[208]))))/ (((3.20438e-19f64* o14)* staged[171])* o11))}else{G}).ln()))+ o23;
+		let BM=(o11* ((if !((((staged[208]* staged[208])* (o11* (o11+ ((((5f64* o11)* staged[206])+ (2f64* staged[553]))/ staged[208]))))/ (((3.20438e-19f64* o14)* staged[171])* o11))).is_nan()&&((((staged[208]* staged[208])* (o11* (o11+ ((((5f64* o11)* staged[206])+ (2f64* staged[553]))/ staged[208]))))/ (((3.20438e-19f64* o14)* staged[171])* o11))>=G||(G).is_nan()){(((staged[208]* staged[208])* (o11* (o11+ ((((5f64* o11)* staged[206])+ (2f64* staged[553]))/ staged[208]))))/ (((3.20438e-19f64* o14)* staged[171])* o11))}else{G}).ln()))+ o23;
 		let BN=BL+ (staged[377]* (((((BM+ o19)+ staged[233])+ o11)+ o20)- K));
 		BN
 		}else{

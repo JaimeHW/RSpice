@@ -679,6 +679,10 @@ impl Instance {
                 Err(source) => { ctx.report_ddt_candidate_error(slot, source); 0.0 }
             }
         };
+        let ddt_scaled = |slot: usize, primal: f64, scale: f64, input: f64| -> f64 {
+            let value = scale * input;
+            if value.is_finite() { value } else { ddt_derivative(slot, primal, input) }
+        };
         let integration_operators_enabled = ctx.integration_operators_enabled();
         let ddt_coefficients = self.ddt_coefficients;
         let mut ddt = |slot: usize, value: f64| -> f64 {
@@ -837,8 +841,6 @@ impl Instance {
 		let ASX=staged[98];
 		let ATI=staged[99];
 		let AVH=0f64;
-		let AVI=0f64;
-		let AVJ=0f64;
 		let A=ctx.has_simparam("gmin");
 		let D=if A{
 		let B=ctx.simparam_required("gmin");
@@ -2643,36 +2645,6 @@ impl Instance {
             multiplicity,
         );
         stamper.stamp_current_sparse_local::<0, 0>(
-            Some(1),
-            Some(4),
-            multiplicity * (AVH),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(1),
-            Some(5),
-            multiplicity * (AVI),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(3),
-            None,
-            multiplicity * (AVJ),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
             Some(5),
             Some(4),
             multiplicity * (staged[100]),
@@ -2774,48 +2746,52 @@ impl Instance {
         );
         let row_charge_0 = (ALK) + (ALN);
         let row_current_0 = ddt(0, row_charge_0);
+        let row_scale_0 = ddt_derivative(0, row_current_0, 1.0);
         stamper.stamp_current_sparse_local::<4, 0>(
             Some(1),
             None,
             multiplicity * (row_current_0),
             [1, 3, 4, 5],
-            [ddt_derivative(0, row_current_0, (AVA) + (AVD)), ddt_derivative(0, row_current_0, (AVB) + (AVE)), ddt_derivative(0, row_current_0, (AVC)), ddt_derivative(0, row_current_0, (AVF))],
+            [ddt_scaled(0, row_current_0, row_scale_0, (AVA) + (AVD)), ddt_scaled(0, row_current_0, row_scale_0, (AVB) + (AVE)), ddt_scaled(0, row_current_0, row_scale_0, (AVC)), ddt_scaled(0, row_current_0, row_scale_0, (AVF))],
             [],
             [],
             multiplicity,
         );
         let row_charge_1 = (ALQ);
         let row_current_1 = ddt(1, row_charge_1);
+        let row_scale_1 = ddt_derivative(1, row_current_1, 1.0);
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(3),
             None,
             multiplicity * (row_current_1),
             [3],
-            [ddt_derivative(1, row_current_1, (AVG))],
+            [ddt_scaled(1, row_current_1, row_scale_1, (AVG))],
             [],
             [],
             multiplicity,
         );
         let row_charge_2 = -(ALK);
         let row_current_2 = ddt(2, row_charge_2);
+        let row_scale_2 = ddt_derivative(2, row_current_2, 1.0);
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(4),
             None,
             multiplicity * (row_current_2),
             [1, 3, 4],
-            [ddt_derivative(2, row_current_2, -(AVA)), ddt_derivative(2, row_current_2, -(AVB)), ddt_derivative(2, row_current_2, -(AVC))],
+            [ddt_scaled(2, row_current_2, row_scale_2, -(AVA)), ddt_scaled(2, row_current_2, row_scale_2, -(AVB)), ddt_scaled(2, row_current_2, row_scale_2, -(AVC))],
             [],
             [],
             multiplicity,
         );
         let row_charge_3 = -(ALN);
         let row_current_3 = ddt(3, row_charge_3);
+        let row_scale_3 = ddt_derivative(3, row_current_3, 1.0);
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(5),
             None,
             multiplicity * (row_current_3),
             [1, 3, 5],
-            [ddt_derivative(3, row_current_3, -(AVD)), ddt_derivative(3, row_current_3, -(AVE)), ddt_derivative(3, row_current_3, -(AVF))],
+            [ddt_scaled(3, row_current_3, row_scale_3, -(AVD)), ddt_scaled(3, row_current_3, row_scale_3, -(AVE)), ddt_scaled(3, row_current_3, row_scale_3, -(AVF))],
             [],
             [],
             multiplicity,

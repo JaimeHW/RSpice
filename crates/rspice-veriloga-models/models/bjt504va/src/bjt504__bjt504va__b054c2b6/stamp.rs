@@ -5,8 +5,8 @@ use super::state::{CanonicalModelValues, Instance, PARAMETER_MODEL_FLAGS};
 use rspice_veriloga_runtime::{GeneratedEvalContext, GeneratedReactiveStamper, GeneratedStamper, install_generated_stage_values, L2, L3, L4, L5, L6, L7, L8, L9, integer, arithmetic::product_div, arithmetic::product_sum_div, arithmetic::sum_products_div, arithmetic::sum_products_div_lanes, rspice_eval_ddt, rspice_eval_idt, rspice_limexp, rspice_limited_exp, rspice_limited_exp_derivative, GeneratedDdtCandidateError, evaluate_generated_ddt_derivative};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-pub(super) const CANONICAL_MODEL_STAGE_SLOTS: [u32; 113] = [135, 75, 191, 192, 25, 31, 62, 66, 0, 136, 2, 14, 15, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16, 17, 18, 19, 20, 21, 22, 23, 24, 30, 143, 144, 145, 32, 36, 38, 40, 146, 147, 51, 53, 54, 59, 61, 148, 149, 151, 150, 76, 79, 82, 90, 95, 102, 103, 106, 110, 152, 119, 120, 121, 122, 123, 153, 154, 155, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 156, 157, 128, 158, 129, 159, 160, 161, 162, 163, 164, 165, 166, 167, 186, 187, 188, 189, 190, 130, 131, 132, 133, 134];
-pub(super) const CANONICAL_TEMPERATURE_STAGE_SLOTS: [u32; 83] = [193, 28, 26, 137, 64, 138, 139, 27, 140, 107, 35, 44, 93, 78, 63, 47, 46, 141, 127, 117, 118, 142, 48, 50, 67, 57, 58, 65, 73, 74, 101, 109, 94, 92, 86, 194, 195, 29, 33, 34, 37, 43, 42, 39, 41, 45, 49, 52, 55, 56, 60, 68, 69, 70, 71, 72, 77, 80, 81, 83, 84, 87, 85, 88, 89, 91, 96, 97, 98, 114, 99, 100, 105, 104, 108, 112, 111, 115, 113, 116, 124, 125, 126];
+pub(super) const CANONICAL_MODEL_STAGE_SLOTS: [u32; 106] = [135, 75, 184, 185, 25, 31, 62, 66, 0, 136, 2, 14, 15, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16, 17, 18, 19, 20, 21, 22, 23, 24, 30, 143, 144, 145, 32, 36, 38, 40, 146, 147, 51, 53, 54, 59, 61, 148, 149, 151, 150, 76, 79, 82, 90, 95, 102, 103, 106, 110, 152, 119, 120, 121, 122, 123, 153, 154, 155, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 156, 157, 128, 158, 129, 159, 160, 179, 180, 181, 182, 183, 130, 131, 132, 133, 134];
+pub(super) const CANONICAL_TEMPERATURE_STAGE_SLOTS: [u32; 83] = [186, 28, 26, 137, 64, 138, 139, 27, 140, 107, 35, 44, 93, 78, 63, 47, 46, 141, 127, 117, 118, 142, 48, 50, 67, 57, 58, 65, 73, 74, 101, 109, 94, 92, 86, 187, 188, 29, 33, 34, 37, 43, 42, 39, 41, 45, 49, 52, 55, 56, 60, 68, 69, 70, 71, 72, 77, 80, 81, 83, 84, 87, 85, 88, 89, 91, 96, 97, 98, 114, 99, 100, 105, 104, 108, 112, 111, 115, 113, 116, 124, 125, 126];
 
 pub(super) fn canonical_model_preprocess(
     parameters: &[f64],
@@ -16,7 +16,7 @@ pub(super) fn canonical_model_preprocess(
     staged: &[f64],
     temperature: f64,
     thermal_voltage: f64,
-) -> [f64; 113] {
+) -> [f64; 106] {
 	let A=parameters[88];
 	let B=1f64;
 	let D=1.23e8f64;
@@ -40,14 +40,17 @@ pub(super) fn canonical_model_preprocess(
 	let BU=parameters[14];
 	let CC=parameters[3];
 	let CK=parameters[83];
-	let DJ=0f64;
+	let DB=parameters[75];
+	let DE=0f64;
+	let DG=0f64;
+	let DI=0f64;
 	let DK=0f64;
-	let DL=0f64;
-	let DR=0f64;
+	let DM=0f64;
+	let DO=0f64;
+	let DQ=0f64;
 	let DS=0f64;
-	let DT=0f64;
 	let DU=0f64;
-	let DV=parameters[75];
+	let DW=0f64;
 	let DY=0f64;
 	let EA=0f64;
 	let EC=0f64;
@@ -56,23 +59,13 @@ pub(super) fn canonical_model_preprocess(
 	let EI=0f64;
 	let EK=0f64;
 	let EM=0f64;
-	let EO=0f64;
-	let EQ=0f64;
-	let ES=0f64;
-	let EU=0f64;
-	let EW=0f64;
+	let EV=0f64;
 	let EY=0f64;
 	let FA=0f64;
-	let FC=0f64;
-	let FE=0f64;
-	let FG=0f64;
-	let FP=0f64;
+	let FI=0f64;
+	let FK=0f64;
+	let FN=0f64;
 	let FS=0f64;
-	let FU=0f64;
-	let GC=0f64;
-	let GE=0f64;
-	let GH=0f64;
-	let GM=0f64;
 	let mut oBV=0.0;
 	let mut oBW=0.0;
 	let mut oBX=0.0;
@@ -83,12 +76,12 @@ pub(super) fn canonical_model_preprocess(
 	let mut oCR=0.0;
 	let mut oCU=0.0;
 	let mut oCV=0.0;
-	let mut oDX=false;
-	let mut oFR=false;
-	let mut oGB=false;
-	let mut oGD=0.0;
-	let mut oGG=false;
-	let mut oGN=0.0;
+	let mut oDD=false;
+	let mut oEX=false;
+	let mut oFH=false;
+	let mut oFJ=0.0;
+	let mut oFM=false;
+	let mut oFT=0.0;
 	let C=A== B;
 	let H;
 	let I;
@@ -199,158 +192,117 @@ pub(super) fn canonical_model_preprocess(
 	let CT=A* N;
 	let CW;
 	let CX;
-	let CY;
-	let CZ;
-	let DA;
-	let DB;
-	let DC;
-	let DD;
-	let DE;
 	if BG{
-	let DG;
-	let DH;
-	let DI;
-	if BH{
-	DG=BE;
-	DH=DK;
-	DI=BE;
+	let CZ=if BH{
+	BE
 	}else{
-	DG=B;
-	DH=BE;
-	DI=DL;
-	}
+	B
+	};
 	CW=BE;
-	CX=DG;
-	CY=DJ;
-	CZ=DH;
-	DA=DI;
-	DB=BE;
-	DC=BE;
-	DD=BE;
-	DE=BE;
+	CX=CZ;
 	}else{
-	let DM;
-	let DN;
-	let DO;
-	let DP;
-	let DQ;
-	if BH{
-	DM=BE;
-	DN=DR;
-	DO=DS;
-	DP=BE;
-	DQ=BE;
+	let DA=if BH{
+	BE
 	}else{
-	DM=B;
-	DN=BE;
-	DO=BE;
-	DP=DT;
-	DQ=DU;
-	}
+	B
+	};
 	CW=B;
-	CX=DM;
-	CY=BE;
-	CZ=BE;
-	DA=BE;
-	DB=DN;
-	DC=DO;
-	DD=DP;
-	DE=DQ;
+	CX=DA;
 	}
-	let DF=parameters[74]> BE;
-	let DW=DV== B;
-	if !DW{
-	let DX=DV== Q;
-	oDX=DX;
+	let CY=parameters[74]> BE;
+	let DC=DB== B;
+	if !DC{
+	let DD=DB== Q;
+	oDD=DD;
 	}
+	let DF=BE+ DE;
+	let DH=BE+ DG;
+	let DJ=BE+ DI;
+	let DL=BE+ (-DK);
+	let DN=BE+ (-DM);
+	let DP=BE+ DO;
+	let DR=BE+ DQ;
+	let DT=BE+ DS;
+	let DV=BE+ DU;
+	let DX=BE+ DW;
 	let DZ=BE+ DY;
 	let EB=BE+ EA;
 	let ED=BE+ EC;
-	let EF=BE+ (-EE);
+	let EF=BE+ EE;
 	let EH=BE+ (-EG);
-	let EJ=BE+ EI;
-	let EL=BE+ EK;
-	let EN=BE+ EM;
-	let EP=BE+ EO;
-	let ER=BE+ EQ;
-	let ET=BE+ ES;
-	let EV=BE+ EU;
-	let EX=BE+ EW;
-	let EZ=BE+ EY;
-	let FB=BE+ (-FA);
-	let FD=BE+ (-FC);
-	let FF=BE+ (-FE);
-	let FH=BE+ (-FG);
-	let FI;
-	let FJ;
-	let FK;
-	let FL;
-	let FM;
-	let FN;
-	let FO;
+	let EJ=BE+ (-EI);
+	let EL=BE+ (-EK);
+	let EN=BE+ (-EM);
+	let EO;
+	let EP;
+	let EQ;
+	let ER;
+	let ES;
+	let ET;
+	let EU;
 	if BG{
-	let FW;
-	let FX;
-	let FY;
-	let FZ;
-	let GA;
+	let FC;
+	let FD;
+	let FE;
+	let FF;
+	let FG;
 	if BH{
-	let FQ=BE+ (-FP);
-	let FR=CW== BE;
-	oFR=FR;
-	let GB=CX== BE;
-	oGB=GB;
-	let GD=-GC;
-	oGD=GD;
-	FW=BE;
-	FX=BE;
-	FY=FQ;
-	FZ=BE;
-	GA=BE;
+	let EW=BE+ (-EV);
+	let EX=CW== BE;
+	oEX=EX;
+	let FH=CX== BE;
+	oFH=FH;
+	let FJ=-FI;
+	oFJ=FJ;
+	FC=BE;
+	FD=BE;
+	FE=EW;
+	FF=BE;
+	FG=BE;
 	}else{
-	let FT=BE+ (-FS);
-	let FV=BE+ FU;
-	FW=CX;
-	FX=CW;
-	FY=BE;
-	FZ=FT;
-	GA=FV;
+	let EZ=BE+ (-EY);
+	let FB=BE+ FA;
+	FC=CX;
+	FD=CW;
+	FE=BE;
+	FF=EZ;
+	FG=FB;
 	}
-	FI=FW;
-	FJ=FX;
-	FK=FY;
-	FL=FZ;
-	FM=GA;
-	FN=BE;
-	FO=BE;
+	EO=FC;
+	EP=FD;
+	EQ=FE;
+	ER=FF;
+	ES=FG;
+	ET=BE;
+	EU=BE;
 	}else{
-	let GJ;
-	let GK;
-	let GL;
+	let FP;
+	let FQ;
+	let FR;
 	if BH{
-	let GF=BE+ (-GE);
-	let GG=CX== BE;
-	oGG=GG;
-	let GN=-GM;
-	oGN=GN;
-	GJ=BE;
-	GK=GF;
-	GL=BE;
+	let FL=BE+ (-FK);
+	let FM=CX== BE;
+	oFM=FM;
+	let FT=-FS;
+	oFT=FT;
+	FP=BE;
+	FQ=FL;
+	FR=BE;
 	}else{
-	let GI=BE+ (-GH);
-	GJ=CX;
-	GK=BE;
-	GL=GI;
+	let FO=BE+ (-FN);
+	FP=CX;
+	FQ=BE;
+	FR=FO;
 	}
-	FI=GJ;
-	FJ=CW;
-	FK=BE;
-	FL=BE;
-	FM=BE;
-	FN=GK;
-	FO=GL;
+	EO=FP;
+	EP=CW;
+	EQ=BE;
+	ER=BE;
+	ES=BE;
+	ET=FQ;
+	EU=FR;
 	}
-    [C as u8 as f64, K, M, N, O, P, S, T, U, AA as u8 as f64, AD, AE, AF, AG, AH, AK, AL, AM, AN, AO, AP, AQ, AR, AS, AT, AU, AV, AX, AY, AZ, BA, BB, BC, H, BD, BF as u8 as f64, BG as u8 as f64, BH as u8 as f64, BI, BJ, BN, BP, BR as u8 as f64, BT as u8 as f64, oBV, oBW, oBX, BY, BZ as u8 as f64, CA as u8 as f64, CB as u8 as f64, CD as u8 as f64, CE as u8 as f64, oCF, oCG, oCH, I, CI, CJ, CL, CM, CO, CP as u8 as f64, oCQ, oCU, oCV, CS, CT, DF as u8 as f64, DW as u8 as f64, oDX as u8 as f64, DZ, EB, ED, EF, EH, EJ, EL, EN, EP, ER, ET, EV, EX, EZ, FB, FD, FF, FH, oFR as u8 as f64, oGB as u8 as f64, oGD, oGG as u8 as f64, oGN, FI, FJ, CY, CZ, DA, DB, DC, DD, DE, FK, FL, FM, FN, FO, BL, BO, BQ, CN, oCR]
+    [C as u8 as f64, K, M, N, O, P, S, T, U, AA as u8 as f64, AD, AE, AF, AG, AH, AK, AL, AM, AN, AO, AP, AQ, AR, AS, AT, AU, AV, AX, AY, AZ, BA, BB, BC, H, BD, BF as u8 as f64, BG as u8 as f64, BH as u8 as f64, BI, BJ, BN, BP, BR as u8 as f64, BT as u8 as f64, oBV, oBW, oBX, BY, BZ as u8 as f64, CA as u8 as f64, CB as u8 as f64, CD as u8 as f64, CE as u8 as f64, oCF, oCG, oCH, I, CI, CJ, CL, CM, CO, CP as u8 as f64, oCQ, oCU, oCV, CS, CT, CY as u8 as f64, DC as u8 as f64, oDD as u8 as f64, DF, DH, DJ, DL, DN, DP, DR, DT, DV, DX, DZ, EB, ED, EF, EH, EJ, EL, EN, oEX as u8 as f64, oFH as u8 as f64, oFJ, oFM as u8 as f64, oFT, EO, EP, EQ, ER, ES, ET, EU, BL, BO, BQ, CN, oCR]
 }
 
 pub(super) fn canonical_temperature_preprocess(
@@ -735,6 +687,10 @@ impl Instance {
                 Err(source) => { ctx.report_ddt_candidate_error(slot, source); 0.0 }
             }
         };
+        let ddt_scaled = |slot: usize, primal: f64, scale: f64, input: f64| -> f64 {
+            let value = scale * input;
+            if value.is_finite() { value } else { ddt_derivative(slot, primal, input) }
+        };
         let integration_operators_enabled = ctx.integration_operators_enabled();
         let ddt_coefficients = self.ddt_coefficients;
         let mut ddt = |slot: usize, value: f64| -> f64 {
@@ -943,12 +899,6 @@ impl Instance {
 		let AXL=staged[160];
 		let AXN=node_potentials[25];
 		let BIP=0f64;
-		let BIQ=0f64;
-		let BIR=0f64;
-		let BIS=0f64;
-		let BIT=0f64;
-		let BIU=0f64;
-		let BIV=0f64;
 		let mut oKC=0.0;
 		let G=F* (C- D);
 		let H=(L2([1f64,0.0])- L2([0.0,E]))* F;
@@ -3398,76 +3348,6 @@ impl Instance {
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(6),
-            Some(4),
-            multiplicity * (BIP),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(5),
-            Some(4),
-            multiplicity * (BIQ),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(6),
-            Some(8),
-            multiplicity * (BIR),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(24),
-            None,
-            multiplicity * (BIS),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(5),
-            Some(6),
-            multiplicity * (BIT),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(17),
-            None,
-            multiplicity * (BIU),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(13),
-            None,
-            multiplicity * (BIV),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
         stamper.stamp_current_sparse_local::<9, 0>(
             Some(15),
             None,
@@ -3488,16 +3368,6 @@ impl Instance {
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(15),
-            None,
-            multiplicity * (staged[161]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
         stamper.stamp_current_sparse_local::<5, 0>(
             Some(5),
             Some(10),
@@ -3508,32 +3378,12 @@ impl Instance {
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(5),
-            Some(10),
-            multiplicity * (staged[162]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
         stamper.stamp_current_sparse_local::<5, 0>(
             Some(5),
             Some(7),
             multiplicity * (AOJ),
             [5, 6, 7, 8, 10],
             [BAO, BAP, BAQ, BAR, BAS],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(5),
-            Some(7),
-            multiplicity * (staged[163]),
-            [],
-            [],
             [],
             [],
             multiplicity,
@@ -3578,26 +3428,6 @@ impl Instance {
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(5),
-            Some(10),
-            multiplicity * (staged[164]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(16),
-            None,
-            multiplicity * (staged[165]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
         stamper.stamp_current_sparse_local::<9, 0>(
             Some(14),
             None,
@@ -3628,26 +3458,6 @@ impl Instance {
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(5),
-            Some(7),
-            multiplicity * (staged[166]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(14),
-            None,
-            multiplicity * (staged[167]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(9),
             Some(7),
@@ -3661,7 +3471,7 @@ impl Instance {
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(11),
             None,
-            multiplicity * (staged[168]),
+            multiplicity * (staged[161]),
             [],
             [],
             [],
@@ -3711,7 +3521,7 @@ impl Instance {
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(8),
             Some(6),
-            multiplicity * (staged[169]),
+            multiplicity * (staged[162]),
             [],
             [],
             [],
@@ -3721,7 +3531,7 @@ impl Instance {
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             Some(4),
-            multiplicity * (staged[170]),
+            multiplicity * (staged[163]),
             [],
             [],
             [],
@@ -3731,7 +3541,7 @@ impl Instance {
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(26),
             None,
-            multiplicity * (staged[171]),
+            multiplicity * (staged[164]),
             [],
             [],
             [],
@@ -3741,6 +3551,76 @@ impl Instance {
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(12),
             None,
+            multiplicity * (staged[165]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(5),
+            Some(6),
+            multiplicity * (staged[166]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(6),
+            Some(4),
+            multiplicity * (staged[167]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(6),
+            Some(4),
+            multiplicity * (staged[168]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(4),
+            Some(5),
+            multiplicity * (staged[169]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(4),
+            Some(5),
+            multiplicity * (staged[170]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(5),
+            Some(10),
+            multiplicity * (staged[171]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(5),
+            Some(10),
             multiplicity * (staged[172]),
             [],
             [],
@@ -3750,7 +3630,7 @@ impl Instance {
         );
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(5),
-            Some(6),
+            Some(10),
             multiplicity * (staged[173]),
             [],
             [],
@@ -3759,8 +3639,8 @@ impl Instance {
             multiplicity,
         );
         stamper.stamp_current_sparse_local::<0, 0>(
-            Some(6),
-            Some(4),
+            Some(5),
+            Some(10),
             multiplicity * (staged[174]),
             [],
             [],
@@ -3769,8 +3649,8 @@ impl Instance {
             multiplicity,
         );
         stamper.stamp_current_sparse_local::<0, 0>(
-            Some(6),
-            Some(4),
+            Some(15),
+            None,
             multiplicity * (staged[175]),
             [],
             [],
@@ -3779,79 +3659,9 @@ impl Instance {
             multiplicity,
         );
         stamper.stamp_current_sparse_local::<0, 0>(
-            Some(4),
-            Some(5),
+            Some(15),
+            None,
             multiplicity * (staged[176]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(4),
-            Some(5),
-            multiplicity * (staged[177]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(5),
-            Some(10),
-            multiplicity * (staged[178]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(5),
-            Some(10),
-            multiplicity * (staged[179]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(5),
-            Some(10),
-            multiplicity * (staged[180]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(5),
-            Some(10),
-            multiplicity * (staged[181]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(15),
-            None,
-            multiplicity * (staged[182]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(15),
-            None,
-            multiplicity * (staged[183]),
             [],
             [],
             [],
@@ -3861,7 +3671,7 @@ impl Instance {
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(19),
             None,
-            multiplicity * (staged[184]),
+            multiplicity * (staged[177]),
             [],
             [],
             [],
@@ -3871,7 +3681,7 @@ impl Instance {
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(18),
             None,
-            multiplicity * (staged[185]),
+            multiplicity * (staged[178]),
             [],
             [],
             [],
@@ -3881,7 +3691,7 @@ impl Instance {
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(21),
             None,
-            multiplicity * (staged[186]),
+            multiplicity * (staged[179]),
             [],
             [],
             [],
@@ -3891,7 +3701,7 @@ impl Instance {
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(21),
             None,
-            multiplicity * (staged[187]),
+            multiplicity * (staged[180]),
             [],
             [],
             [],
@@ -3901,7 +3711,7 @@ impl Instance {
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(9),
             Some(7),
-            multiplicity * (staged[188]),
+            multiplicity * (staged[181]),
             [],
             [],
             [],
@@ -3911,7 +3721,7 @@ impl Instance {
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(22),
             None,
-            multiplicity * (staged[189]),
+            multiplicity * (staged[182]),
             [],
             [],
             [],
@@ -3921,7 +3731,7 @@ impl Instance {
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(20),
             None,
-            multiplicity * (staged[190]),
+            multiplicity * (staged[183]),
             [],
             [],
             [],
@@ -4230,144 +4040,156 @@ impl Instance {
         );
         let row_charge_0 = -(ALU) - (ALW);
         let row_current_0 = ddt(1, row_charge_0);
+        let row_scale_0 = ddt_derivative(1, row_current_0, 1.0);
         stamper.stamp_current_sparse_local::<5, 0>(
             Some(4),
             None,
             multiplicity * (row_current_0),
             [4, 5, 6, 7, 8],
-            [ddt_derivative(1, row_current_0, -(BED) - (BEH)), ddt_derivative(1, row_current_0, -(BEI)), ddt_derivative(1, row_current_0, -(BEE)), ddt_derivative(1, row_current_0, -(BEF)), ddt_derivative(1, row_current_0, -(BEG))],
+            [ddt_scaled(1, row_current_0, row_scale_0, -(BED) - (BEH)), ddt_scaled(1, row_current_0, row_scale_0, -(BEI)), ddt_scaled(1, row_current_0, row_scale_0, -(BEE)), ddt_scaled(1, row_current_0, row_scale_0, -(BEF)), ddt_scaled(1, row_current_0, row_scale_0, -(BEG))],
             [],
             [],
             multiplicity,
         );
         let row_charge_1 = (ALW) + (AME) + (APA) + (APB) + (APC) + (APE);
         let row_current_1 = ddt(2, row_charge_1);
+        let row_scale_1 = ddt_derivative(2, row_current_1, 1.0);
         stamper.stamp_current_sparse_local::<6, 0>(
             Some(5),
             None,
             multiplicity * (row_current_1),
             [4, 5, 6, 7, 8, 10],
-            [ddt_derivative(2, row_current_1, (BEH) + (BEP)), ddt_derivative(2, row_current_1, (BEI) + (BEQ) + (BHD) + (BHI) + (BHN) + (BIB)), ddt_derivative(2, row_current_1, (BER) + (BHE) + (BHJ) + (BHO) + (BIC)), ddt_derivative(2, row_current_1, (BES) + (BHF) + (BHK) + (BHP) + (BID)), ddt_derivative(2, row_current_1, (BET) + (BHG) + (BHL) + (BHQ) + (BIE)), ddt_derivative(2, row_current_1, (BHH) + (BHM) + (BHR) + (BIF))],
+            [ddt_scaled(2, row_current_1, row_scale_1, (BEH) + (BEP)), ddt_scaled(2, row_current_1, row_scale_1, (BEI) + (BEQ) + (BHD) + (BHI) + (BHN) + (BIB)), ddt_scaled(2, row_current_1, row_scale_1, (BER) + (BHE) + (BHJ) + (BHO) + (BIC)), ddt_scaled(2, row_current_1, row_scale_1, (BES) + (BHF) + (BHK) + (BHP) + (BID)), ddt_scaled(2, row_current_1, row_scale_1, (BET) + (BHG) + (BHL) + (BHQ) + (BIE)), ddt_scaled(2, row_current_1, row_scale_1, (BHH) + (BHM) + (BHR) + (BIF))],
             [],
             [],
             multiplicity,
         );
         let row_charge_2 = (ALU) + (AMA) - (AME);
         let row_current_2 = ddt(3, row_charge_2);
+        let row_scale_2 = ddt_derivative(3, row_current_2, 1.0);
         stamper.stamp_current_sparse_local::<5, 0>(
             Some(6),
             None,
             multiplicity * (row_current_2),
             [4, 5, 6, 7, 8],
-            [ddt_derivative(3, row_current_2, (BED) + (BEJ) - (BEP)), ddt_derivative(3, row_current_2, -(BEQ)), ddt_derivative(3, row_current_2, (BEE) + (BEK) - (BER)), ddt_derivative(3, row_current_2, (BEF) + (BEL) - (BES)), ddt_derivative(3, row_current_2, (BEG) + (BEM) - (BET))],
+            [ddt_scaled(3, row_current_2, row_scale_2, (BED) + (BEJ) - (BEP)), ddt_scaled(3, row_current_2, row_scale_2, -(BEQ)), ddt_scaled(3, row_current_2, row_scale_2, (BEE) + (BEK) - (BER)), ddt_scaled(3, row_current_2, row_scale_2, (BEF) + (BEL) - (BES)), ddt_scaled(3, row_current_2, row_scale_2, (BEG) + (BEM) - (BET))],
             [],
             [],
             multiplicity,
         );
         let row_charge_3 = -(APB) - (APE);
         let row_current_3 = ddt(4, row_charge_3);
+        let row_scale_3 = ddt_derivative(4, row_current_3, 1.0);
         stamper.stamp_current_sparse_local::<5, 0>(
             Some(7),
             None,
             multiplicity * (row_current_3),
             [5, 6, 7, 8, 10],
-            [ddt_derivative(4, row_current_3, -(BHI) - (BIB)), ddt_derivative(4, row_current_3, -(BHJ) - (BIC)), ddt_derivative(4, row_current_3, -(BHK) - (BID)), ddt_derivative(4, row_current_3, -(BHL) - (BIE)), ddt_derivative(4, row_current_3, -(BHM) - (BIF))],
+            [ddt_scaled(4, row_current_3, row_scale_3, -(BHI) - (BIB)), ddt_scaled(4, row_current_3, row_scale_3, -(BHJ) - (BIC)), ddt_scaled(4, row_current_3, row_scale_3, -(BHK) - (BID)), ddt_scaled(4, row_current_3, row_scale_3, -(BHL) - (BIE)), ddt_scaled(4, row_current_3, row_scale_3, -(BHM) - (BIF))],
             [],
             [],
             multiplicity,
         );
         let row_charge_4 = -(AMA);
         let row_current_4 = ddt(5, row_charge_4);
+        let row_scale_4 = ddt_derivative(5, row_current_4, 1.0);
         stamper.stamp_current_sparse_local::<4, 0>(
             Some(8),
             None,
             multiplicity * (row_current_4),
             [4, 6, 7, 8],
-            [ddt_derivative(5, row_current_4, -(BEJ)), ddt_derivative(5, row_current_4, -(BEK)), ddt_derivative(5, row_current_4, -(BEL)), ddt_derivative(5, row_current_4, -(BEM))],
+            [ddt_scaled(5, row_current_4, row_scale_4, -(BEJ)), ddt_scaled(5, row_current_4, row_scale_4, -(BEK)), ddt_scaled(5, row_current_4, row_scale_4, -(BEL)), ddt_scaled(5, row_current_4, row_scale_4, -(BEM))],
             [],
             [],
             multiplicity,
         );
         let row_charge_5 = -(APA) - (APC);
         let row_current_5 = ddt(6, row_charge_5);
+        let row_scale_5 = ddt_derivative(6, row_current_5, 1.0);
         stamper.stamp_current_sparse_local::<5, 0>(
             Some(10),
             None,
             multiplicity * (row_current_5),
             [5, 6, 7, 8, 10],
-            [ddt_derivative(6, row_current_5, -(BHD) - (BHN)), ddt_derivative(6, row_current_5, -(BHE) - (BHO)), ddt_derivative(6, row_current_5, -(BHF) - (BHP)), ddt_derivative(6, row_current_5, -(BHG) - (BHQ)), ddt_derivative(6, row_current_5, -(BHH) - (BHR))],
+            [ddt_scaled(6, row_current_5, row_scale_5, -(BHD) - (BHN)), ddt_scaled(6, row_current_5, row_scale_5, -(BHE) - (BHO)), ddt_scaled(6, row_current_5, row_scale_5, -(BHF) - (BHP)), ddt_scaled(6, row_current_5, row_scale_5, -(BHG) - (BHQ)), ddt_scaled(6, row_current_5, row_scale_5, -(BHH) - (BHR))],
             [],
             [],
             multiplicity,
         );
         let row_charge_6 = (AMK);
         let row_current_6 = ddt(7, row_charge_6);
+        let row_scale_6 = ddt_derivative(7, row_current_6, 1.0);
         stamper.stamp_current_sparse_local::<2, 0>(
             Some(13),
             None,
             multiplicity * (row_current_6),
             [0, 1],
-            [ddt_derivative(7, row_current_6, (BEW)), ddt_derivative(7, row_current_6, (BEX))],
+            [ddt_scaled(7, row_current_6, row_scale_6, (BEW)), ddt_scaled(7, row_current_6, row_scale_6, (BEX))],
             [],
             [],
             multiplicity,
         );
         let row_charge_7 = (APF);
         let row_current_7 = ddt(8, row_charge_7);
+        let row_scale_7 = ddt_derivative(8, row_current_7, 1.0);
         stamper.stamp_current_sparse_local::<9, 0>(
             Some(14),
             None,
             multiplicity * (row_current_7),
             [0, 1, 3, 5, 6, 7, 8, 9, 10],
-            [ddt_derivative(8, row_current_7, (BIG)), ddt_derivative(8, row_current_7, (BIH)), ddt_derivative(8, row_current_7, (BII)), ddt_derivative(8, row_current_7, (BIJ)), ddt_derivative(8, row_current_7, (BIK)), ddt_derivative(8, row_current_7, (BIL)), ddt_derivative(8, row_current_7, (BIM)), ddt_derivative(8, row_current_7, (BIN)), ddt_derivative(8, row_current_7, (BIO))],
+            [ddt_scaled(8, row_current_7, row_scale_7, (BIG)), ddt_scaled(8, row_current_7, row_scale_7, (BIH)), ddt_scaled(8, row_current_7, row_scale_7, (BII)), ddt_scaled(8, row_current_7, row_scale_7, (BIJ)), ddt_scaled(8, row_current_7, row_scale_7, (BIK)), ddt_scaled(8, row_current_7, row_scale_7, (BIL)), ddt_scaled(8, row_current_7, row_scale_7, (BIM)), ddt_scaled(8, row_current_7, row_scale_7, (BIN)), ddt_scaled(8, row_current_7, row_scale_7, (BIO))],
             [],
             [],
             multiplicity,
         );
         let row_charge_8 = (AOZ);
         let row_current_8 = ddt(9, row_charge_8);
+        let row_scale_8 = ddt_derivative(9, row_current_8, 1.0);
         stamper.stamp_current_sparse_local::<9, 0>(
             Some(15),
             None,
             multiplicity * (row_current_8),
             [0, 1, 3, 5, 6, 7, 8, 9, 10],
-            [ddt_derivative(9, row_current_8, (BGU)), ddt_derivative(9, row_current_8, (BGV)), ddt_derivative(9, row_current_8, (BGW)), ddt_derivative(9, row_current_8, (BGX)), ddt_derivative(9, row_current_8, (BGY)), ddt_derivative(9, row_current_8, (BGZ)), ddt_derivative(9, row_current_8, (BHA)), ddt_derivative(9, row_current_8, (BHB)), ddt_derivative(9, row_current_8, (BHC))],
+            [ddt_scaled(9, row_current_8, row_scale_8, (BGU)), ddt_scaled(9, row_current_8, row_scale_8, (BGV)), ddt_scaled(9, row_current_8, row_scale_8, (BGW)), ddt_scaled(9, row_current_8, row_scale_8, (BGX)), ddt_scaled(9, row_current_8, row_scale_8, (BGY)), ddt_scaled(9, row_current_8, row_scale_8, (BGZ)), ddt_scaled(9, row_current_8, row_scale_8, (BHA)), ddt_scaled(9, row_current_8, row_scale_8, (BHB)), ddt_scaled(9, row_current_8, row_scale_8, (BHC))],
             [],
             [],
             multiplicity,
         );
         let row_charge_9 = (APD);
         let row_current_9 = ddt(10, row_charge_9);
+        let row_scale_9 = ddt_derivative(10, row_current_9, 1.0);
         stamper.stamp_current_sparse_local::<9, 0>(
             Some(16),
             None,
             multiplicity * (row_current_9),
             [0, 1, 3, 5, 6, 7, 8, 9, 10],
-            [ddt_derivative(10, row_current_9, (BHS)), ddt_derivative(10, row_current_9, (BHT)), ddt_derivative(10, row_current_9, (BHU)), ddt_derivative(10, row_current_9, (BHV)), ddt_derivative(10, row_current_9, (BHW)), ddt_derivative(10, row_current_9, (BHX)), ddt_derivative(10, row_current_9, (BHY)), ddt_derivative(10, row_current_9, (BHZ)), ddt_derivative(10, row_current_9, (BIA))],
+            [ddt_scaled(10, row_current_9, row_scale_9, (BHS)), ddt_scaled(10, row_current_9, row_scale_9, (BHT)), ddt_scaled(10, row_current_9, row_scale_9, (BHU)), ddt_scaled(10, row_current_9, row_scale_9, (BHV)), ddt_scaled(10, row_current_9, row_scale_9, (BHW)), ddt_scaled(10, row_current_9, row_scale_9, (BHX)), ddt_scaled(10, row_current_9, row_scale_9, (BHY)), ddt_scaled(10, row_current_9, row_scale_9, (BHZ)), ddt_scaled(10, row_current_9, row_scale_9, (BIA))],
             [],
             [],
             multiplicity,
         );
         let row_charge_10 = (AMH);
         let row_current_10 = ddt(11, row_charge_10);
+        let row_scale_10 = ddt_derivative(11, row_current_10, 1.0);
         stamper.stamp_current_sparse_local::<2, 0>(
             Some(17),
             None,
             multiplicity * (row_current_10),
             [1, 2],
-            [ddt_derivative(11, row_current_10, (BEU)), ddt_derivative(11, row_current_10, (BEV))],
+            [ddt_scaled(11, row_current_10, row_scale_10, (BEU)), ddt_scaled(11, row_current_10, row_scale_10, (BEV))],
             [],
             [],
             multiplicity,
         );
         let row_charge_11 = (AMC);
         let row_current_11 = ddt(12, row_charge_11);
+        let row_scale_11 = ddt_derivative(12, row_current_11, 1.0);
         stamper.stamp_current_sparse_local::<2, 0>(
             Some(24),
             None,
             multiplicity * (row_current_11),
             [3, 7],
-            [ddt_derivative(12, row_current_11, (BEN)), ddt_derivative(12, row_current_11, (BEO))],
+            [ddt_scaled(12, row_current_11, row_scale_11, (BEN)), ddt_scaled(12, row_current_11, row_scale_11, (BEO))],
             [],
             [],
             multiplicity,
@@ -4477,34 +4299,34 @@ impl Instance {
         self.canonical_reactive[102] = BGR;
         self.canonical_reactive[103] = BGS;
         self.canonical_reactive[104] = AOR;
-        self.canonical_reactive[105] = staged[168];
+        self.canonical_reactive[105] = staged[161];
         self.canonical_reactive[106] = AVB;
         self.canonical_reactive[107] = AVH;
         self.canonical_reactive[108] = BGT;
         self.canonical_reactive[109] = AVM;
         self.canonical_reactive[110] = AVB;
-        self.canonical_reactive[111] = staged[169];
-        self.canonical_reactive[112] = staged[170];
-        self.canonical_reactive[113] = staged[171];
-        self.canonical_reactive[114] = staged[172];
-        self.canonical_reactive[115] = staged[173];
-        self.canonical_reactive[116] = staged[174];
-        self.canonical_reactive[117] = staged[175];
-        self.canonical_reactive[118] = staged[176];
-        self.canonical_reactive[119] = staged[177];
-        self.canonical_reactive[120] = staged[178];
-        self.canonical_reactive[121] = staged[179];
-        self.canonical_reactive[122] = staged[180];
-        self.canonical_reactive[123] = staged[181];
-        self.canonical_reactive[124] = staged[182];
-        self.canonical_reactive[125] = staged[183];
-        self.canonical_reactive[126] = staged[184];
-        self.canonical_reactive[127] = staged[185];
-        self.canonical_reactive[128] = staged[186];
-        self.canonical_reactive[129] = staged[187];
-        self.canonical_reactive[130] = staged[188];
-        self.canonical_reactive[131] = staged[189];
-        self.canonical_reactive[132] = staged[190];
+        self.canonical_reactive[111] = staged[162];
+        self.canonical_reactive[112] = staged[163];
+        self.canonical_reactive[113] = staged[164];
+        self.canonical_reactive[114] = staged[165];
+        self.canonical_reactive[115] = staged[166];
+        self.canonical_reactive[116] = staged[167];
+        self.canonical_reactive[117] = staged[168];
+        self.canonical_reactive[118] = staged[169];
+        self.canonical_reactive[119] = staged[170];
+        self.canonical_reactive[120] = staged[171];
+        self.canonical_reactive[121] = staged[172];
+        self.canonical_reactive[122] = staged[173];
+        self.canonical_reactive[123] = staged[174];
+        self.canonical_reactive[124] = staged[175];
+        self.canonical_reactive[125] = staged[176];
+        self.canonical_reactive[126] = staged[177];
+        self.canonical_reactive[127] = staged[178];
+        self.canonical_reactive[128] = staged[179];
+        self.canonical_reactive[129] = staged[180];
+        self.canonical_reactive[130] = staged[181];
+        self.canonical_reactive[131] = staged[182];
+        self.canonical_reactive[132] = staged[183];
         self.canonical_reactive[133] = AWK;
         self.canonical_reactive[134] = AWK;
         self.canonical_reactive[135] = AWL;
@@ -4616,12 +4438,12 @@ impl Instance {
         let node_potentials = [ctx.node_voltage(self.nodes[0]), ctx.node_voltage(self.nodes[1]), ctx.node_voltage(self.nodes[2]), ctx.node_voltage(self.nodes[3]), ctx.node_voltage(self.nodes[4]), ctx.node_voltage(self.nodes[5]), ctx.node_voltage(self.nodes[6]), ctx.node_voltage(self.nodes[7]), ctx.node_voltage(self.nodes[8]), ctx.node_voltage(self.nodes[9]), ctx.node_voltage(self.nodes[10]), ctx.node_voltage(self.nodes[11]), ctx.node_voltage(self.nodes[12]), ctx.node_voltage(self.nodes[13]), ctx.node_voltage(self.nodes[14]), ctx.node_voltage(self.nodes[15]), ctx.node_voltage(self.nodes[16]), ctx.node_voltage(self.nodes[17]), ctx.node_voltage(self.nodes[18]), ctx.node_voltage(self.nodes[19]), ctx.node_voltage(self.nodes[20]), ctx.node_voltage(self.nodes[21]), ctx.node_voltage(self.nodes[22]), ctx.node_voltage(self.nodes[23]), ctx.node_voltage(self.nodes[24]), ctx.node_voltage(self.nodes[25]), ctx.node_voltage(self.nodes[26])];
 		let A=0f64;
 		let B=1f64;
-		let C=staged[193];
+		let C=staged[186];
 		let D=staged[94];
 		let E=staged[92];
 		let F=staged[86];
-		let G=staged[194];
-		let H=staged[195];
+		let G=staged[187];
+		let H=staged[188];
 		let I=o9;
 		let J=o10;
 		let K=o11;
@@ -4793,8 +4615,8 @@ impl Instance {
 		let FC=E+ CY;
 		let FD=(F+ G)+ H;
 		let FE=DQ+ DX;
-		let FF=(((DO+ DM)+ DV)+ (FE* ET))+ staged[191];
-		let FG=((((FE* EU)+ DZ)+ EF)+ EG)+ staged[192];
+		let FF=(((DO+ DM)+ DV)+ (FE* ET))+ staged[184];
+		let FG=((((FE* EU)+ DZ)+ EF)+ EG)+ staged[185];
 		let FH=((CC+ CH)- DB)* CY;
 		let FI=(EV- DC)* CY;
 		let FJ=(FA- DE)* CY;
@@ -4811,7 +4633,7 @@ impl Instance {
 		let FU=((FH* FR)+ (FI* FT))+ (FJ* FS);
 		let FV=FS+ FU;
 		let FW=((FV+ (E* ((((FK+ CH)* FR)+ ((FL+ CI)* FT))+ ((FM+ CK)* FS))))- H)- G;
-		let FX=((((((DM* (FR+ FU))+ ((DO+ DV)* FR))+ (FE* FT))+ ((DS+ DZ)* FS))+ (EF* (FV- H)))+ (EG* FW))+ ((staged[191]+ staged[192])* (FW- F));
+		let FX=((((((DM* (FR+ FU))+ ((DO+ DV)* FR))+ (FE* FT))+ ((DS+ DZ)* FS))+ (EF* (FV- H)))+ (EG* FW))+ ((staged[184]+ staged[185])* (FW- F));
 		let FY=B/ (6.2831852f64* FX);
         outputs[0] = AZ;
         outputs[1] = BC;
