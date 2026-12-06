@@ -14,7 +14,6 @@ mod design_management;
 mod design_net;
 mod drawing_sheet;
 mod drawing_sheet_overflow;
-mod drawing_sheet_presets;
 mod export_name;
 mod generated_instance;
 mod gesture_hold;

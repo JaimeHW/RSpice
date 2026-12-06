@@ -632,7 +632,6 @@ fn record_manager_transaction(
         unchanged_sheet_ids,
         skipped,
         project_default_changed: false,
-        project_preset_saved: false,
         project_settings_changed: false,
     };
     candidate

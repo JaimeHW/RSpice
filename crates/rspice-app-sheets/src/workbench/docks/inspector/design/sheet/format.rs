@@ -13,11 +13,9 @@ use rspice_schematic_editor::view::drawing_sheet::ActiveDrawingSheet;
 
 use crate::state::{
     AuthoredDrawingSheetSize, DrawingSheetBorderTemplate, DrawingSheetDisplayUnit,
-    DrawingSheetFrameConvention, DrawingSheetInheritance, DrawingSheetPreset,
-    DrawingSheetPresetScope, DrawingSheetStandard, SchematicPageOrientation, SchematicSheetFormat,
-    drawing_sheet_automatic_zone_counts,
+    DrawingSheetFrameConvention, DrawingSheetInheritance, DrawingSheetStandard,
+    SchematicPageOrientation, SchematicSheetFormat, drawing_sheet_automatic_zone_counts,
 };
-use crate::ui::widgets::Button;
 use crate::workbench::app::drawing_sheet_edit::{
     DrawingSheetEdit, current_size_choice_label, mixed_size_advisory, sheet_unit_suffix,
     standard_orientation_advisory, standard_size_choice_label,
@@ -26,13 +24,11 @@ use crate::workbench::app_state::Model;
 use crate::workbench::design_system::{Problem, problem_line};
 use rspice_ui_kit::panels::section_header;
 
-/// What the Size menu offers: a standard size, a saved custom size, or a
-/// one-off size the sheet states its own edges for.
+/// What the Size menu offers: a standard size, or a one-off size the sheet
+/// states its own edges for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SizeChoice {
     Standard(DrawingSheetStandard),
-    /// The saved custom size at this index of the menu's list.
-    Saved(usize),
     OneOff,
 }
 
@@ -127,8 +123,7 @@ pub(super) fn sheet_section(
     }
 }
 
-/// The Size menu, and for a one-off size its edges and name and the two
-/// places it can be saved to.
+/// The Size menu, and for a one-off size its edges and name.
 fn size_rows(
     ui: &mut Ui,
     model: &Model,
@@ -137,28 +132,13 @@ fn size_rows(
     editable: bool,
     edit: &mut Option<PanelEdit>,
 ) {
-    let saved = saved_sizes(ui, model);
-    let one_off = match &format.authored_size {
-        AuthoredDrawingSheetSize::Standard { .. } => false,
-        AuthoredDrawingSheetSize::Custom { snapshot } => !saved.iter().any(|preset| {
-            snapshot
-                .preset_id
-                .as_deref()
-                .is_some_and(|id| preset.id.eq_ignore_ascii_case(id))
-        }),
-    };
+    let one_off = matches!(
+        format.authored_size,
+        AuthoredDrawingSheetSize::Custom { .. }
+    );
     let current = match &format.authored_size {
         AuthoredDrawingSheetSize::Standard { standard } => SizeChoice::Standard(*standard),
-        AuthoredDrawingSheetSize::Custom { .. } if one_off => SizeChoice::OneOff,
-        AuthoredDrawingSheetSize::Custom { snapshot } => saved
-            .iter()
-            .position(|preset| {
-                snapshot
-                    .preset_id
-                    .as_deref()
-                    .is_some_and(|id| preset.id.eq_ignore_ascii_case(id))
-            })
-            .map_or(SizeChoice::OneOff, SizeChoice::Saved),
+        AuthoredDrawingSheetSize::Custom { .. } => SizeChoice::OneOff,
     };
     let mut choices = DrawingSheetStandard::ALL
         .into_iter()
@@ -169,23 +149,6 @@ fn size_rows(
             )
         })
         .collect::<Vec<_>>();
-    choices.extend(saved.iter().enumerate().map(|(index, preset)| {
-        (
-            SizeChoice::Saved(index),
-            if current == SizeChoice::Saved(index) {
-                current_size_choice_label(format)
-            } else {
-                format!(
-                    "{} \u{00b7} {}",
-                    preset.name,
-                    match preset.scope {
-                        DrawingSheetPresetScope::User => "personal",
-                        _ => "project",
-                    }
-                )
-            },
-        )
-    }));
     choices.push((
         SizeChoice::OneOff,
         match (one_off, editable) {
@@ -217,9 +180,6 @@ fn size_rows(
         Some(SizeChoice::Standard(standard)) => {
             *edit = Some(Ok(DrawingSheetEdit::Size(standard)));
         }
-        Some(SizeChoice::Saved(index)) => {
-            *edit = Some(Ok(DrawingSheetEdit::Preset(Box::new(saved[index].clone()))));
-        }
         Some(SizeChoice::OneOff) => {
             let (width_um, height_um) = format.oriented_dimensions_um();
             *edit = Some(Ok(DrawingSheetEdit::CustomSize {
@@ -249,70 +209,6 @@ fn size_rows(
             *edit = Some(text.edit(format, typed));
         }
     }
-    // The size saved for reuse: on the project's list, or on the person's
-    // own, from one row.
-    let pressed = rspice_ui_kit::panels::property_row_actions(
-        ui,
-        "Save size",
-        "",
-        vec![
-            Button::new("Project").compact(),
-            Button::new("Personal").compact(),
-        ],
-    );
-    let mut pressed = pressed.into_iter();
-    if pressed.next().is_some_and(|project| {
-        project
-            .on_hover_text("Adds this size to the project's list, for every sheet in the project.")
-            .clicked()
-    }) {
-        *edit = Some(Ok(DrawingSheetEdit::SaveCustomSize(
-            DrawingSheetPresetScope::Project,
-        )));
-    }
-    if pressed.next().is_some_and(|personal| {
-        personal
-            .on_hover_text(
-                "Adds this size to your own list, for any project. This sheet keeps it as its own size.",
-            )
-            .clicked()
-    }) {
-        *edit = Some(Ok(DrawingSheetEdit::SaveCustomSize(
-            DrawingSheetPresetScope::User,
-        )));
-    }
-}
-
-/// The saved custom sizes the Size menu offers: the project's, and the
-/// person's own while a menu is open to show them. Reading the personal ones
-/// parses preferences, which a closed menu has no use for every frame. A
-/// personal size the project already carries, because a sheet picked it, is
-/// offered once, as the project's.
-fn saved_sizes(ui: &Ui, model: &Model) -> Vec<DrawingSheetPreset> {
-    let mut saved = model
-        .workspace
-        .content
-        .design_management
-        .drawing_sheet_settings()
-        .presets
-        .clone();
-    if egui::Popup::is_any_open(ui.ctx()) {
-        let personal = model
-            .preferences
-            .drawing_sheet_personal_preferences()
-            .presets
-            .into_iter()
-            .filter(|preset| !Model::project_carries_personal_preset(&saved, preset))
-            .collect::<Vec<_>>();
-        saved.extend(personal);
-    }
-    saved.retain(|preset| {
-        !matches!(
-            &preset.format.authored_size,
-            AuthoredDrawingSheetSize::Custom { snapshot } if snapshot.source_preset_unavailable
-        )
-    });
-    saved
 }
 
 /// The frame of the sheet's standard, and on it the standard's zones, its

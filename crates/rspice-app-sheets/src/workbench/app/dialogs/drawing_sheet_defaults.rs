@@ -24,9 +24,9 @@ use egui::{
 use crate::state::{
     AuthoredDrawingSheetSize, DrawingSheetBorderTemplate, DrawingSheetDisplayUnit,
     DrawingSheetFrameConvention, DrawingSheetInheritance, DrawingSheetNewSheetPolicy,
-    DrawingSheetPreset, DrawingSheetPresetScope, DrawingSheetProjectSettings, DrawingSheetStandard,
-    DrawingSheetStandardSeries, DrawingSheetTitleBlock, DrawingSheetTitleBlockTemplate,
-    SchematicPageOrientation, SchematicSheetFormat,
+    DrawingSheetProjectSettings, DrawingSheetStandard, DrawingSheetStandardSeries,
+    DrawingSheetTitleBlock, DrawingSheetTitleBlockTemplate, SchematicPageOrientation,
+    SchematicSheetFormat,
 };
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
@@ -93,9 +93,8 @@ pub fn open_drawing_sheet_defaults(
 
 /// Adopt outside changes to either saved record while its draft is untouched.
 ///
-/// The catalog below the dialog can gain a preset (the "New custom size…"
-/// chip stacks the preset library above this dialog) or another surface can
-/// save settings. An untouched draft silently follows so the catalog stays
+/// Another surface can save settings while the dialog is open. An untouched
+/// draft silently follows so the catalog stays
 /// current; a touched draft keeps its baseline and the authority check
 /// reports the conflict instead.
 fn refresh_untouched_baselines(defaults: &mut DrawingSheetDefaultsDialogState, model: &Model) {
@@ -129,12 +128,10 @@ fn refresh_untouched_baselines(defaults: &mut DrawingSheetDefaultsDialogState, m
 const UNCHANGED: &str = "Neither default has changed.";
 
 /// Draw the drawing-sheet defaults while they are open, over the open
-/// drawing's model, opening the custom sheet size library over them when the
-/// reader asks for a new size.
+/// drawing's model.
 pub(crate) fn render_drawing_sheet_defaults_dialog(
     ctx: &Context,
     defaults: &mut DrawingSheetDefaultsDialogState,
-    presets: &mut super::drawing_sheet_presets::DrawingSheetPresetDialogsState,
     model: &mut Model,
     workbench: &mut WorkbenchSession,
 ) {
@@ -162,7 +159,6 @@ pub(crate) fn render_drawing_sheet_defaults_dialog(
         && transaction.draft_personal.validate().is_ok();
     let enabled = valid && project_authority.is_none() && (project_changed || personal_changed);
 
-    let mut open_presets = false;
     let mut dialog = Dialog::new(TITLE, "Save sheet defaults").description(DESCRIPTION);
     if !project_changed && !personal_changed {
         dialog = dialog.hint(UNCHANGED);
@@ -187,12 +183,8 @@ pub(crate) fn render_drawing_sheet_defaults_dialog(
                 project_editable,
                 following_sheets.as_ref(),
                 owner_logo.as_ref(),
-                &mut open_presets,
             );
         });
-    if open_presets {
-        super::drawing_sheet_presets::open_custom_sheet_size_library(presets, model);
-    }
     match choice {
         DialogChoice::Primary => match apply_drawing_sheet_defaults(defaults, model) {
             Ok(message) => {
@@ -290,17 +282,10 @@ const PREVIEW_W_WIDE: f32 = 324.0;
 const PREVIEW_W_NARROW: f32 = 252.0;
 const STACK_BREAKPOINT: f32 = 900.0;
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum ChipAction {
-    Standard(DrawingSheetStandard),
-    Preset(usize),
-    NewPreset,
-}
-
 pub struct ChipSpec {
     pub strong: String,
     pub dims: String,
-    pub action: ChipAction,
+    pub standard: DrawingSheetStandard,
     pub selected: bool,
     pub natural_w: f32,
 }
@@ -313,7 +298,7 @@ struct ChipSeries {
 }
 
 enum RecordEdit {
-    Format(ChipAction),
+    Format(DrawingSheetStandard),
     Orientation(SchematicPageOrientation),
     Unit(DrawingSheetDisplayUnit),
     Border(DrawingSheetBorderTemplate),
@@ -328,7 +313,6 @@ fn drawing_sheet_defaults_body(
     project_editable: bool,
     following_sheets: Option<&DefaultReach>,
     owner_logo: Option<&crate::state::DrawingSheetOwnerLogo>,
-    open_presets: &mut bool,
 ) {
     let t = Tokens::get(ui.ctx());
     let target = state.target;
@@ -343,22 +327,6 @@ fn drawing_sheet_defaults_body(
     let authority = match target {
         DrawingSheetDefaultsTarget::Project => state.baseline_project.default_format.clone(),
         DrawingSheetDefaultsTarget::Personal => state.baseline_personal.default_format.clone(),
-    };
-    let presets: Vec<DrawingSheetPreset> = match target {
-        DrawingSheetDefaultsTarget::Project => state
-            .baseline_project
-            .presets
-            .iter()
-            .filter(|preset| preset.scope == DrawingSheetPresetScope::Project)
-            .cloned()
-            .collect(),
-        DrawingSheetDefaultsTarget::Personal => state
-            .baseline_personal
-            .presets
-            .iter()
-            .filter(|preset| preset.scope == DrawingSheetPresetScope::User)
-            .cloned()
-            .collect(),
     };
 
     let avail = ui.available_width();
@@ -375,7 +343,7 @@ fn drawing_sheet_defaults_body(
         (inner_w - 1.0 - preview_w).max(320.0)
     };
 
-    let series_list = build_chip_series(ui, target, &record, &presets, left_w);
+    let series_list = build_chip_series(ui, &record, left_w);
     let catalog_h = catalog_height(&series_list);
     let frame_h = frame_row_height(&t, stacked);
     let row1_h = shell_row1_height(ui);
@@ -405,11 +373,8 @@ fn drawing_sheet_defaults_body(
         behavior_band(ui, rect, state, project_editable);
         y += band_h + 1.0;
         let rect = Rect::from_min_size(pos2(x0, y), vec2(inner_w, catalog_h));
-        if let Some(action) = catalog_region(ui, rect, &series_list, record_enabled) {
-            match action {
-                ChipAction::NewPreset => *open_presets = true,
-                action => edits.push(RecordEdit::Format(action)),
-            }
+        if let Some(standard) = catalog_region(ui, rect, &series_list, record_enabled) {
+            edits.push(RecordEdit::Format(standard));
         }
         y += catalog_h + 1.0;
         let rect = Rect::from_min_size(pos2(x0, y), vec2(inner_w, preview_h));
@@ -462,11 +427,8 @@ fn drawing_sheet_defaults_body(
 
         let catalog_rect =
             Rect::from_min_size(pos2(x0, y0 + row1_h + 1.0), vec2(left_w, catalog_h));
-        if let Some(action) = catalog_region(ui, catalog_rect, &series_list, record_enabled) {
-            match action {
-                ChipAction::NewPreset => *open_presets = true,
-                action => edits.push(RecordEdit::Format(action)),
-            }
+        if let Some(standard) = catalog_region(ui, catalog_rect, &series_list, record_enabled) {
+            edits.push(RecordEdit::Format(standard));
         }
 
         let preview_rect = Rect::from_min_size(
@@ -501,7 +463,7 @@ fn drawing_sheet_defaults_body(
         state.target = next;
     }
     if record_enabled {
-        apply_record_edits(state, target, &authority, &presets, edits);
+        apply_record_edits(state, target, &authority, edits);
     }
 
     // The strip exists only while there is something to say — an empty
@@ -525,7 +487,6 @@ fn apply_record_edits(
     state: &mut DrawingSheetDefaultsDialogState,
     target: DrawingSheetDefaultsTarget,
     authority: &SchematicSheetFormat,
-    presets: &[DrawingSheetPreset],
     edits: Vec<RecordEdit>,
 ) {
     if edits.is_empty() {
@@ -537,15 +498,9 @@ fn apply_record_edits(
     };
     for edit in edits {
         match edit {
-            RecordEdit::Format(ChipAction::Standard(standard)) => {
+            RecordEdit::Format(standard) => {
                 *record = retarget_default_to_standard(record, standard);
             }
-            RecordEdit::Format(ChipAction::Preset(index)) => {
-                if let Some(preset) = presets.get(index) {
-                    *record = retarget_default(record, preset.format.clone());
-                }
-            }
-            RecordEdit::Format(ChipAction::NewPreset) => {}
             RecordEdit::Orientation(orientation) => {
                 if let Ok(updated) = record.try_update(|draft| draft.orientation = orientation) {
                     *record = updated;
@@ -770,13 +725,7 @@ fn behavior_band(
 
 // ── Row 2: the format chip catalog ──────────────────────────────────────────
 
-fn build_chip_series(
-    ui: &Ui,
-    target: DrawingSheetDefaultsTarget,
-    record: &SchematicSheetFormat,
-    presets: &[DrawingSheetPreset],
-    region_w: f32,
-) -> Vec<ChipSeries> {
+fn build_chip_series(ui: &Ui, record: &SchematicSheetFormat, region_w: f32) -> Vec<ChipSeries> {
     let strong_font = theme::sans(tokens::FS_0, FontWeight::SemiBold);
     let dims_font = theme::sans(tokens::FS_MICRO, FontWeight::Regular);
     let measure = |font: &egui::FontId, text: &str| {
@@ -791,18 +740,14 @@ fn build_chip_series(
         AuthoredDrawingSheetSize::Standard { standard } => Some(standard),
         AuthoredDrawingSheetSize::Custom { .. } => None,
     };
-    let selected_preset_id = match &record.authored_size {
-        AuthoredDrawingSheetSize::Custom { snapshot } => snapshot.preset_id.clone(),
-        AuthoredDrawingSheetSize::Standard { .. } => None,
-    };
 
-    let chip = |strong: String, dims: String, action: ChipAction, selected: bool| {
+    let chip = |strong: String, dims: String, standard: DrawingSheetStandard, selected: bool| {
         let natural_w =
             10.0 + measure(&strong_font, &strong).max(measure(&dims_font, &dims)) + 10.0;
         ChipSpec {
             strong,
             dims,
-            action,
+            standard,
             selected,
             natural_w,
         }
@@ -841,7 +786,7 @@ fn build_chip_series(
                 chip(
                     standard_short_label(standard),
                     oriented_standard_size(standard, record),
-                    ChipAction::Standard(standard),
+                    standard,
                     selected_standard == Some(standard),
                 )
             })
@@ -849,40 +794,6 @@ fn build_chip_series(
         rows: Vec::new(),
     })
     .collect();
-
-    let custom_note = match target {
-        DrawingSheetDefaultsTarget::Project => "project presets \u{00b7} travel with the project",
-        DrawingSheetDefaultsTarget::Personal => {
-            "personal presets \u{00b7} copied into a project on first use"
-        }
-    };
-    let mut custom_chips: Vec<ChipSpec> = presets
-        .iter()
-        .enumerate()
-        .map(|(index, preset)| {
-            chip(
-                preset.name.clone(),
-                oriented_preset_size(preset, record),
-                ChipAction::Preset(index),
-                selected_preset_id.as_deref() == Some(preset.id.as_str()),
-            )
-        })
-        .collect();
-    let add_label = "New custom size\u{2026}".to_owned();
-    let strong_font = theme::sans(tokens::FS_0, FontWeight::Regular);
-    custom_chips.push(ChipSpec {
-        natural_w: 10.0 + 13.0 + 6.0 + measure(&strong_font, &add_label) + 10.0,
-        strong: add_label,
-        dims: String::new(),
-        action: ChipAction::NewPreset,
-        selected: false,
-    });
-    series_list.push(ChipSeries {
-        label: "Custom",
-        note: custom_note.to_owned(),
-        chips: custom_chips,
-        rows: Vec::new(),
-    });
 
     let row_w = region_w - 2.0 * CATALOG_PAD_X;
     let columns = series_columns(&series_list, row_w);
@@ -917,21 +828,13 @@ pub fn pack_chip_rows(count: usize, columns: usize) -> Vec<Vec<usize>> {
 }
 
 fn series_columns(series_list: &[ChipSeries], row_w: f32) -> usize {
-    let sizes = || {
-        series_list
-            .iter()
-            .flat_map(|series| &series.chips)
-            .filter(|chip| chip.action != ChipAction::NewPreset)
-    };
-    let widest = sizes().map(|chip| chip.natural_w).fold(0.0, f32::max);
+    let widest = series_list
+        .iter()
+        .flat_map(|series| &series.chips)
+        .map(|chip| chip.natural_w)
+        .fold(0.0, f32::max);
     let largest_family = series_list
         .iter()
-        .filter(|series| {
-            series
-                .chips
-                .iter()
-                .all(|chip| matches!(chip.action, ChipAction::Standard(_)))
-        })
         .map(|series| series.chips.len())
         .max()
         .unwrap_or(1);
@@ -955,13 +858,13 @@ fn catalog_region(
     rect: Rect,
     series_list: &[ChipSeries],
     enabled: bool,
-) -> Option<ChipAction> {
+) -> Option<DrawingSheetStandard> {
     let t = Tokens::get(ui.ctx());
     ui.painter().rect_filled(rect, 0.0, t.color.bg_panel);
     let alpha = if enabled { 1.0 } else { 0.72 };
     let row_w = rect.width() - 2.0 * CATALOG_PAD_X;
     let cell_w = catalog_cell_width(series_columns(series_list, row_w), row_w);
-    let mut clicked: Option<ChipAction> = None;
+    let mut clicked: Option<DrawingSheetStandard> = None;
     let mut y = rect.top() + CATALOG_PAD_TOP;
     for (series_index, series) in series_list.iter().enumerate() {
         if series_index > 0 {
@@ -984,21 +887,14 @@ fn catalog_region(
         );
         y += SERIES_LABEL_H + 3.0;
         for row in &series.rows {
-            let left = rect.left() + CATALOG_PAD_X;
-            let mut x = left;
+            let mut x = rect.left() + CATALOG_PAD_X;
             for &index in row {
                 let spec = &series.chips[index];
-                // The add tile takes what is left of its row.
-                let width = if spec.action == ChipAction::NewPreset {
-                    left + row_w - x
-                } else {
-                    cell_w
-                };
-                let chip_rect = Rect::from_min_size(pos2(x, y), vec2(width, CHIP_H));
+                let chip_rect = Rect::from_min_size(pos2(x, y), vec2(cell_w, CHIP_H));
                 if chip_button(ui, chip_rect, spec, (series_index, index), enabled, alpha) {
-                    clicked = Some(spec.action);
+                    clicked = Some(spec.standard);
                 }
-                x += width + CHIP_GAP;
+                x += cell_w + CHIP_GAP;
             }
             y += CHIP_H + CHIP_GAP;
         }
@@ -1023,137 +919,54 @@ fn chip_button(
     };
     let response = ui.interact(rect, ui.id().with(("sheet-format-chip", id_salt)), sense);
     let painter = ui.painter();
-    let dashed = spec.action == ChipAction::NewPreset;
     let highlight = spec.selected || (enabled && response.hovered());
-    let fill = if dashed {
-        if enabled && response.hovered() {
-            t.color.bg_hover
-        } else {
-            Color32::TRANSPARENT
-        }
-    } else if highlight {
+    let fill = if highlight {
         t.color.accent.gamma_multiply(0.11)
     } else {
         t.color.bg_inset
     };
     painter.rect_filled(rect, 3.0, fill);
-    let border_color = if highlight && !dashed {
+    let border_color = if highlight {
         t.color.accent.gamma_multiply(0.43)
     } else {
         t.color.border
     };
-    if dashed {
-        dashed_rect(painter, rect.shrink(0.5), Stroke::new(1.0, border_color));
-    } else {
-        painter.rect_stroke(
-            rect,
-            3.0,
-            Stroke::new(1.0, border_color),
-            StrokeKind::Inside,
-        );
-    }
+    painter.rect_stroke(
+        rect,
+        3.0,
+        Stroke::new(1.0, border_color),
+        StrokeKind::Inside,
+    );
 
-    let strong_font = if dashed {
-        theme::sans(tokens::FS_0, FontWeight::Regular)
-    } else {
-        theme::sans(tokens::FS_0, FontWeight::SemiBold)
-    };
-    let dims_font = theme::sans(tokens::FS_MICRO, FontWeight::Regular);
-    let measure = |font: &egui::FontId, text: &str| {
-        ui.fonts_mut(|fonts| {
-            fonts
-                .layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)
-                .size()
-                .x
-        })
-    };
-    let strong_color = if dashed {
-        t.color.text_dim.gamma_multiply(alpha)
-    } else {
-        t.color.text.gamma_multiply(alpha)
-    };
-    if dashed {
-        let glyph_w = 9.0;
-        let text_w = measure(&strong_font, &spec.strong);
-        let start = rect.center().x - (glyph_w + 6.0 + text_w) / 2.0;
-        let glyph_center = pos2(start + glyph_w / 2.0, rect.center().y);
-        let stroke = Stroke::new(1.2, t.color.text_faint.gamma_multiply(alpha));
-        painter.line_segment(
-            [
-                pos2(glyph_center.x - 4.0, glyph_center.y),
-                pos2(glyph_center.x + 4.0, glyph_center.y),
-            ],
-            stroke,
-        );
-        painter.line_segment(
-            [
-                pos2(glyph_center.x, glyph_center.y - 4.0),
-                pos2(glyph_center.x, glyph_center.y + 4.0),
-            ],
-            stroke,
-        );
-        painter.text(
-            pos2(start + glyph_w + 6.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            &spec.strong,
-            strong_font,
-            strong_color,
-        );
-    } else {
-        // The name over its dimensions, both centred in the chip.
-        let (strong_y, dims_y) = if spec.dims.is_empty() {
-            (rect.center().y, rect.center().y)
-        } else {
-            (rect.center().y - 7.0, rect.center().y + 8.0)
-        };
-        painter.text(
-            pos2(rect.center().x, strong_y),
-            Align2::CENTER_CENTER,
-            &spec.strong,
-            strong_font,
-            strong_color,
-        );
-        if !spec.dims.is_empty() {
-            painter.text(
-                pos2(rect.center().x, dims_y),
-                Align2::CENTER_CENTER,
-                &spec.dims,
-                dims_font,
-                t.color.text_dim.gamma_multiply(alpha),
-            );
-        }
-    }
+    // The name over its dimensions, both centred in the chip.
+    painter.text(
+        pos2(rect.center().x, rect.center().y - 7.0),
+        Align2::CENTER_CENTER,
+        &spec.strong,
+        theme::sans(tokens::FS_0, FontWeight::SemiBold),
+        t.color.text.gamma_multiply(alpha),
+    );
+    painter.text(
+        pos2(rect.center().x, rect.center().y + 8.0),
+        Align2::CENTER_CENTER,
+        &spec.dims,
+        theme::sans(tokens::FS_MICRO, FontWeight::Regular),
+        t.color.text_dim.gamma_multiply(alpha),
+    );
 
     if enabled && response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     theme::paint_focus_ring(ui, &response, rect);
     response.widget_info(|| {
-        if spec.action == ChipAction::NewPreset {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, spec.strong.clone())
-        } else {
-            egui::WidgetInfo::selected(
-                egui::WidgetType::RadioButton,
-                enabled,
-                spec.selected,
-                format!("{} \u{00b7} {}", spec.strong, spec.dims),
-            )
-        }
+        egui::WidgetInfo::selected(
+            egui::WidgetType::RadioButton,
+            enabled,
+            spec.selected,
+            format!("{} \u{00b7} {}", spec.strong, spec.dims),
+        )
     });
     enabled && response.clicked()
-}
-
-fn dashed_rect(painter: &egui::Painter, rect: Rect, stroke: Stroke) {
-    let corners = [
-        rect.left_top(),
-        rect.right_top(),
-        rect.right_bottom(),
-        rect.left_bottom(),
-        rect.left_top(),
-    ];
-    for pair in corners.windows(2) {
-        painter.extend(egui::Shape::dashed_line(pair, stroke, 4.0, 3.0));
-    }
 }
 
 // ── Preview column ──────────────────────────────────────────────────────────
@@ -1647,19 +1460,6 @@ fn oriented_standard_size(standard: DrawingSheetStandard, record: &SchematicShee
     oriented_size_text(short, long, record)
 }
 
-fn oriented_preset_size(preset: &DrawingSheetPreset, record: &SchematicSheetFormat) -> String {
-    match &preset.format.authored_size {
-        AuthoredDrawingSheetSize::Custom { snapshot } => oriented_size_text(
-            snapshot.portrait_width_um,
-            snapshot.portrait_height_um,
-            record,
-        ),
-        AuthoredDrawingSheetSize::Standard { standard } => {
-            oriented_standard_size(*standard, record)
-        }
-    }
-}
-
 fn oriented_size_text(portrait_w: u64, portrait_h: u64, record: &SchematicSheetFormat) -> String {
     let (width, height) = match record.orientation {
         SchematicPageOrientation::Landscape => (portrait_h, portrait_w),
@@ -1725,7 +1525,7 @@ pub fn retarget_default_to_standard(
     )
 }
 
-pub fn retarget_default(
+fn retarget_default(
     source: &SchematicSheetFormat,
     base: SchematicSheetFormat,
 ) -> SchematicSheetFormat {

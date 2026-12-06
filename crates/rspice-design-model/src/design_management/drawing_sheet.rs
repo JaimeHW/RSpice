@@ -10,10 +10,7 @@ pub const DRAWING_SHEET_MIN_EDGE_UM: u64 = 50_800;
 pub const DRAWING_SHEET_MAX_EDGE_UM: u64 = 2_540_000;
 pub const DRAWING_SHEET_MAX_ASPECT_RATIO: u64 = 20;
 pub const DRAWING_SHEET_MIN_DRAWING_EDGE_UM: u64 = 25_000;
-pub const MAX_DRAWING_SHEET_PROJECT_PRESETS: usize = 4_096;
-pub const MAX_DRAWING_SHEET_PRESET_NAME_CHARS: usize = 48;
-pub const MAX_DRAWING_SHEET_PRESET_IMPORT_RECEIPTS: usize = 4_096;
-pub const MAX_DRAWING_SHEET_PRESET_IMPORT_CANDIDATES: usize = MAX_DRAWING_SHEET_PROJECT_PRESETS;
+pub const MAX_DRAWING_SHEET_SIZE_NAME_CHARS: usize = 48;
 pub const MAX_DRAWING_SHEET_TRANSACTION_RECEIPTS: usize = 4_096;
 pub const MAX_DRAWING_SHEET_REVISION_BYTES: usize = 64;
 pub const MAX_DRAWING_SHEET_CHANGE_REFERENCE_BYTES: usize = 256;
@@ -206,12 +203,9 @@ pub enum DrawingSheetStandardSeries {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CustomDrawingSheetSnapshot {
-    pub preset_id: Option<String>,
     pub name: String,
     pub portrait_width_um: u64,
     pub portrait_height_um: u64,
-    /// Keeps a captured preset publishable after its source is unavailable.
-    pub source_preset_unavailable: bool,
     /// The standard series the size was started from, whose frame and zone
     /// convention it keeps. A size started from none is framed to ISO 5457.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -221,10 +215,7 @@ pub struct CustomDrawingSheetSnapshot {
 impl CustomDrawingSheetSnapshot {
     fn validate(&self) -> Result<(), DesignManagementError> {
         validate_name("custom sheet format", &self.name)?;
-        validate_drawing_sheet_preset_label(&self.name)?;
-        if let Some(preset_id) = &self.preset_id {
-            validate_name("drawing sheet preset id", preset_id)?;
-        }
+        validate_drawing_sheet_size_name(&self.name)?;
         validate_physical_dimensions(
             self.portrait_width_um,
             self.portrait_height_um,
@@ -1192,21 +1183,6 @@ impl SchematicSheetFormat {
         format
     }
 
-    /// Produce the reusable physical-format payload stored by custom-size
-    /// preset authorities and portable packages.
-    ///
-    /// Presets own geometry, frame/zones, title-block layout and field
-    /// visibility. They never own values authored by a sheet or
-    /// project. Clearing every field value here also prevents responsibility
-    /// text from crossing projects through an export package.
-    #[must_use]
-    pub fn as_reusable_drawing_sheet_preset(&self) -> Self {
-        let mut format = self.clone();
-        clear_all_title_values(&mut format);
-        debug_assert!(format.validate().is_ok());
-        format
-    }
-
     /// Apply this physical/frame format to an existing sheet without
     /// overwriting title-field values owned by that target sheet.
     #[must_use]
@@ -1278,11 +1254,9 @@ impl SchematicSheetFormat {
         let mut dimensions = [width_um, height_um];
         dimensions.sort_unstable();
         let snapshot = CustomDrawingSheetSnapshot {
-            preset_id: None,
             name: normalize_text(&name.into()),
             portrait_width_um: dimensions[0],
             portrait_height_um: dimensions[1],
-            source_preset_unavailable: false,
             started_from: None,
         };
         snapshot.validate()?;
@@ -1859,8 +1833,8 @@ pub use lettering::*;
 pub(super) mod owner_logo;
 pub use owner_logo::*;
 
-pub(super) mod presets;
-pub use presets::*;
+pub(super) mod project_settings;
+pub use project_settings::*;
 
 pub(super) mod title_fields;
 pub use title_fields::*;

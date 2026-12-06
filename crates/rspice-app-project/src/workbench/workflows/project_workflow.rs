@@ -477,16 +477,6 @@ fn seed_new_project_drawing_sheet_default(
         .default_format
         .try_update(|draft| {
             draft.inheritance = crate::state::DrawingSheetInheritance::ProjectDefault;
-            if let crate::state::AuthoredDrawingSheetSize::Custom { snapshot } =
-                &mut draft.authored_size
-            {
-                // A project default is self-contained. Personal preset
-                // identity is captured only when a sheet explicitly uses that
-                // preset; the project's starting format retains exact
-                // dimensions without depending on device-local authority.
-                snapshot.preset_id = None;
-                snapshot.source_preset_unavailable = false;
-            }
         })
         .expect("validated personal drawing-sheet defaults can seed a project")
         .as_drawing_sheet_default();

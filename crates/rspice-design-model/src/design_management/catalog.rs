@@ -1,8 +1,5 @@
 //! Project-level design-management aggregate and transactional lifecycle operations.
 
-use super::drawing_sheet::presets::{
-    normalize_format_preset_reference, validate_drawing_sheet_preset_label,
-};
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,45 +63,6 @@ impl Default for DesignManagementCatalog {
 }
 
 impl DesignManagementCatalog {
-    fn normalize_drawing_sheet_preset_references(&mut self) {
-        let available = self
-            .drawing_sheet_settings
-            .presets
-            .iter()
-            .map(|preset| {
-                (
-                    case_fold(&preset.id),
-                    (
-                        preset.name.clone(),
-                        matches!(
-                            &preset.format.authored_size,
-                            AuthoredDrawingSheetSize::Custom {
-                                snapshot: CustomDrawingSheetSnapshot {
-                                    source_preset_unavailable: true,
-                                    ..
-                                }
-                            }
-                        ),
-                    ),
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
-        normalize_format_preset_reference(
-            &mut self.drawing_sheet_settings.default_format,
-            &available,
-        );
-        if let Some(format) = &mut self.drawing_sheet_settings.last_explicit_format {
-            normalize_format_preset_reference(format, &available);
-        }
-        for sheet in self
-            .sheet_catalogs
-            .values_mut()
-            .flat_map(|catalog| &mut catalog.sheets)
-        {
-            normalize_format_preset_reference(&mut sheet.page_format, &available);
-        }
-    }
-
     #[must_use]
     pub const fn revision(&self) -> u64 {
         self.revision
@@ -141,11 +99,11 @@ impl DesignManagementCatalog {
         &self.drawing_sheet_settings
     }
 
-    /// Atomically replace all project drawing-sheet defaults and presets.
+    /// Atomically replace all project drawing-sheet defaults.
     pub fn update_drawing_sheet_settings(
         &mut self,
         expected_revision: u64,
-        mut settings: DrawingSheetProjectSettings,
+        settings: DrawingSheetProjectSettings,
     ) -> Result<u64, DesignManagementError> {
         self.validate()?;
         require_revision(
@@ -154,7 +112,6 @@ impl DesignManagementCatalog {
             "design management catalog",
             "catalog".to_owned(),
         )?;
-        settings.normalize_preset_references();
         settings.validate()?;
         if self.drawing_sheet_settings == settings {
             return Err(DesignManagementError::NoChanges(
@@ -164,7 +121,6 @@ impl DesignManagementCatalog {
         let default_changed = self.drawing_sheet_settings.default_format != settings.default_format;
         let mut candidate = self.clone();
         candidate.drawing_sheet_settings = settings;
-        candidate.normalize_drawing_sheet_preset_references();
         if default_changed {
             let project_default = candidate.drawing_sheet_settings.default_format.clone();
             for catalog in candidate.sheet_catalogs.values_mut() {
@@ -239,178 +195,6 @@ impl DesignManagementCatalog {
         }
         let mut settings = self.drawing_sheet_settings.clone();
         settings.transaction_receipts.push(receipt);
-        self.update_drawing_sheet_settings(expected_revision, settings)
-    }
-
-    /// Insert or replace a project preset by case-insensitive stable id.
-    pub fn publish_drawing_sheet_preset(
-        &mut self,
-        expected_revision: u64,
-        preset: DrawingSheetPreset,
-    ) -> Result<u64, DesignManagementError> {
-        let mut preset = preset.normalized_for_storage()?;
-        let mut settings = self.drawing_sheet_settings.clone();
-        let preset_key = case_fold(&preset.id);
-        if let Some(index) = settings
-            .presets
-            .iter()
-            .position(|current| case_fold(&current.id) == preset_key)
-        {
-            preset.id.clone_from(&settings.presets[index].id);
-            preset = preset.normalized_for_storage()?;
-            settings.presets[index] = preset;
-        } else {
-            settings.presets.push(preset);
-        }
-        settings.normalize_preset_references();
-        settings.validate()?;
-        self.update_drawing_sheet_settings(expected_revision, settings)
-    }
-
-    /// Rename one project preset and every project-owned reference to it.
-    ///
-    /// Preset references are stable identities, but the embedded display name
-    /// is intentionally repeated in authored snapshots so a sheet remains
-    /// intelligible if its preset library is unavailable. Renaming therefore
-    /// updates those labels atomically without changing any physical geometry.
-    pub fn rename_drawing_sheet_preset(
-        &mut self,
-        expected_revision: u64,
-        preset_id: &str,
-        name: String,
-    ) -> Result<u64, DesignManagementError> {
-        self.validate()?;
-        require_revision(
-            expected_revision,
-            self.revision,
-            "design management catalog",
-            "catalog".to_owned(),
-        )?;
-        validate_name("drawing sheet preset id", preset_id)?;
-        validate_name("drawing sheet preset name", &name)?;
-        validate_drawing_sheet_preset_label(&name)?;
-
-        let mut candidate = self.clone();
-        let preset_key = case_fold(preset_id);
-        let preset_index = candidate
-            .drawing_sheet_settings
-            .presets
-            .iter()
-            .position(|preset| case_fold(&preset.id) == preset_key)
-            .ok_or_else(|| DesignManagementError::MissingReference {
-                domain: "drawing sheet preset",
-                identity: preset_id.to_owned(),
-            })?;
-        if candidate
-            .drawing_sheet_settings
-            .presets
-            .iter()
-            .enumerate()
-            .any(|(index, preset)| {
-                index != preset_index && case_fold(&preset.name) == case_fold(&name)
-            })
-        {
-            return Err(DesignManagementError::DuplicateListEntry {
-                field: "drawing sheet preset name",
-                value: name,
-            });
-        }
-        if candidate.drawing_sheet_settings.presets[preset_index].name == name {
-            return Err(DesignManagementError::NoChanges(
-                "drawing sheet preset name",
-            ));
-        }
-
-        let stable_id = candidate.drawing_sheet_settings.presets[preset_index]
-            .id
-            .clone();
-        candidate.drawing_sheet_settings.presets[preset_index]
-            .name
-            .clone_from(&name);
-        rename_drawing_sheet_preset_reference(
-            &mut candidate.drawing_sheet_settings.presets[preset_index].format,
-            &stable_id,
-            &name,
-        )?;
-        rename_drawing_sheet_preset_reference(
-            &mut candidate.drawing_sheet_settings.default_format,
-            &stable_id,
-            &name,
-        )?;
-        if let Some(format) = &mut candidate.drawing_sheet_settings.last_explicit_format {
-            rename_drawing_sheet_preset_reference(format, &stable_id, &name)?;
-        }
-
-        for catalog in candidate.sheet_catalogs.values_mut() {
-            let mut catalog_changed = false;
-            for sheet in &mut catalog.sheets {
-                if !rename_drawing_sheet_preset_reference(
-                    &mut sheet.page_format,
-                    &stable_id,
-                    &name,
-                )? {
-                    continue;
-                }
-                sheet.revision = next_revision(sheet.revision, "sheet", sheet.id.to_string())?;
-                catalog_changed = true;
-            }
-            if catalog_changed {
-                catalog.revision =
-                    next_revision(catalog.revision, "sheet catalog", "catalog".to_owned())?;
-            }
-        }
-
-        candidate.revision = next_revision(
-            candidate.revision,
-            "design management catalog",
-            "catalog".to_owned(),
-        )?;
-        candidate.validate()?;
-        let revision = candidate.revision;
-        *self = candidate;
-        Ok(revision)
-    }
-
-    /// Remove one project preset by case-insensitive stable id.
-    pub fn remove_drawing_sheet_preset(
-        &mut self,
-        expected_revision: u64,
-        preset_id: &str,
-    ) -> Result<u64, DesignManagementError> {
-        validate_name("drawing sheet preset id", preset_id)?;
-        let sheet_references = self
-            .sheet_catalogs
-            .values()
-            .flat_map(SheetCatalog::sheets)
-            .filter(|sheet| drawing_sheet_format_references_preset(sheet.page_format(), preset_id))
-            .count();
-        let settings_references = usize::from(drawing_sheet_format_references_preset(
-            &self.drawing_sheet_settings.default_format,
-            preset_id,
-        )) + usize::from(
-            self.drawing_sheet_settings
-                .last_explicit_format
-                .as_ref()
-                .is_some_and(|format| drawing_sheet_format_references_preset(format, preset_id)),
-        );
-        let used_by = sheet_references + settings_references;
-        if used_by > 0 {
-            return Err(DesignManagementError::DrawingSheetPresetInUse {
-                identity: preset_id.to_owned(),
-                count: used_by,
-            });
-        }
-        let mut settings = self.drawing_sheet_settings.clone();
-        let preset_key = case_fold(preset_id);
-        let index = settings
-            .presets
-            .iter()
-            .position(|preset| case_fold(&preset.id) == preset_key)
-            .ok_or_else(|| DesignManagementError::MissingReference {
-                domain: "drawing sheet preset",
-                identity: preset_id.to_owned(),
-            })?;
-        settings.presets.remove(index);
         self.update_drawing_sheet_settings(expected_revision, settings)
     }
 
@@ -952,8 +736,8 @@ impl DesignManagementCatalog {
         candidate.validate()?;
         // The electrical semantic digest deliberately excludes drawing-sheet
         // presentation. A reviewed project transaction, however, must still
-        // publish presentation-only changes such as defaults, presets, and
-        // title-block policy. Compare the complete stored aggregate while
+        // publish presentation-only changes such as defaults and title-block
+        // policy. Compare the complete stored aggregate while
         // normalizing only the catalog's transaction revision.
         candidate.revision = self.revision;
         if *self == candidate {
@@ -1029,33 +813,6 @@ impl DesignManagementCatalog {
             }
         }
         self.drawing_sheet_settings.validate()?;
-        let available_presets = self
-            .drawing_sheet_settings
-            .presets
-            .iter()
-            .map(|preset| {
-                (
-                    case_fold(&preset.id),
-                    (
-                        preset.name.clone(),
-                        matches!(
-                            &preset.format.authored_size,
-                            AuthoredDrawingSheetSize::Custom {
-                                snapshot: CustomDrawingSheetSnapshot {
-                                    source_preset_unavailable: true,
-                                    ..
-                                }
-                            }
-                        ),
-                    ),
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
-        for catalog in self.sheet_catalogs.values() {
-            for sheet in &catalog.sheets {
-                validate_format_preset_reference(sheet.page_format(), &available_presets)?;
-            }
-        }
         for receipt in &self.drawing_sheet_settings.transaction_receipts {
             if receipt.catalog_revision > self.revision {
                 return Err(DesignManagementError::RevisionConflict {
@@ -1099,37 +856,6 @@ impl DesignManagementCatalog {
             },
         )
     }
-}
-
-fn drawing_sheet_format_references_preset(format: &SchematicSheetFormat, preset_id: &str) -> bool {
-    matches!(
-        &format.authored_size,
-        AuthoredDrawingSheetSize::Custom { snapshot }
-            if snapshot
-                .preset_id
-                .as_deref()
-                .is_some_and(|id| id.eq_ignore_ascii_case(preset_id))
-    )
-}
-
-fn rename_drawing_sheet_preset_reference(
-    format: &mut SchematicSheetFormat,
-    preset_id: &str,
-    name: &str,
-) -> Result<bool, DesignManagementError> {
-    if !drawing_sheet_format_references_preset(format, preset_id) {
-        return Ok(false);
-    }
-    let renamed = format.try_update(|draft| {
-        if let AuthoredDrawingSheetSize::Custom { snapshot } = &mut draft.authored_size {
-            snapshot.name = name.to_owned();
-        }
-    })?;
-    if *format == renamed {
-        return Ok(false);
-    }
-    *format = renamed;
-    Ok(true)
 }
 
 #[derive(PartialEq, Eq, Serialize)]

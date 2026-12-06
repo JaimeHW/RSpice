@@ -790,9 +790,9 @@ fn sheet_format(state: &AppState) -> SchematicSheetFormat {
 /// A size the standard list does not hold is typed where the size is: the
 /// sheet turns to a one-off size of its own edges, each edge lands as one
 /// undo step, the edges stand the sheet the way they are typed, and the size
-/// is named and saved to the project's custom sizes from the same rows.
+/// is named from the same rows.
 #[test]
-fn a_custom_size_is_typed_in_the_panel_and_saved_to_custom_sizes() {
+fn a_custom_size_is_typed_in_the_panel() {
     let mut panel = SheetPanel::new();
     let (width_um, height_um) = sheet_format(&panel.app.state).oriented_dimensions_um();
     apply_drawing_sheet_edit(
@@ -807,7 +807,7 @@ fn a_custom_size_is_typed_in_the_panel_and_saved_to_custom_sizes() {
     assert!(
         painted.contains(
             "Size\nCustom size\nWidth (mm)\n297\nHeight (mm)\n210\n\
-             Size name\nOne-off custom size\nSave size\nProject\nPersonal\n"
+             Size name\nOne-off custom size\n"
         ),
         "{painted}"
     );
@@ -825,117 +825,12 @@ fn a_custom_size_is_typed_in_the_panel_and_saved_to_custom_sizes() {
     panel.enter("Height (mm)", "400");
 
     panel.enter("Size name", "Lab panel");
-    apply_drawing_sheet_edit(
-        &mut panel.app.state,
-        DrawingSheetEdit::SaveCustomSize(rspice_app_state::state::DrawingSheetPresetScope::Project),
-    )
-    .unwrap();
-    let settings = panel
-        .app
-        .state
-        .model
-        .workspace
-        .content
-        .design_management
-        .drawing_sheet_settings()
-        .clone();
-    assert_eq!(settings.presets.len(), 1);
-    assert_eq!(settings.presets[0].name, "Lab panel");
+    assert_eq!(
+        sheet_format(&panel.app.state).authored_size.label(),
+        "Lab panel"
+    );
     let painted = painted_panel(|ui| sheet_panel(ui, &mut panel.app.state));
-    assert!(
-        painted.contains("Size\nLab panel\nOrientation\nPortrait\n"),
-        "{painted}"
-    );
-    assert!(!painted.contains("Width (mm)"), "{painted}");
-}
-
-fn project_sizes(state: &AppState) -> Vec<String> {
-    state
-        .model
-        .workspace
-        .content
-        .design_management
-        .drawing_sheet_settings()
-        .presets
-        .iter()
-        .map(|preset| preset.name.clone())
-        .collect()
-}
-
-/// Saving a one-off size as a personal size adds it to the person's own list
-/// and nothing to the project's, and the sheet keeps the size under the name
-/// it was saved by. Once a sheet picks it, the project carries a copy, and
-/// the Size menu offers that size once rather than as both the project's and
-/// the person's.
-#[test]
-fn save_as_personal_size_saves_only_that_and_the_menu_lists_each_size_once() {
-    let mut panel = SheetPanel::new();
-    for edit in [
-        DrawingSheetEdit::CustomSize {
-            width_um: 250_000,
-            height_um: 400_000,
-        },
-        DrawingSheetEdit::CustomSizeName("Lab panel".to_owned()),
-        DrawingSheetEdit::SaveCustomSize(rspice_app_state::state::DrawingSheetPresetScope::User),
-    ] {
-        apply_drawing_sheet_edit(&mut panel.app.state, edit).unwrap();
-    }
-    let personal = panel
-        .app
-        .state
-        .model
-        .preferences
-        .drawing_sheet_personal_preferences()
-        .presets;
-    assert_eq!(
-        personal
-            .iter()
-            .map(|preset| preset.name.as_str())
-            .collect::<Vec<_>>(),
-        ["Lab panel"]
-    );
-    assert!(project_sizes(&panel.app.state).is_empty());
-    assert_eq!(
-        sheet_format(&panel.app.state).authored_size.label(),
-        "Lab panel"
-    );
-
-    // Back on a standard size, the menu offers the person's size once.
-    apply_drawing_sheet_edit(
-        &mut panel.app.state,
-        DrawingSheetEdit::Size(DrawingSheetStandard::IsoA4),
-    )
-    .unwrap();
-    panel.open("Size");
-    let offered = |panel: &SheetPanel| {
-        panel
-            .named
-            .iter()
-            .filter(|name| name.contains("Lab panel"))
-            .cloned()
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(offered(&panel), ["Lab panel \u{00b7} personal"]);
-    apply_drawing_sheet_edit(
-        &mut panel.app.state,
-        DrawingSheetEdit::Preset(Box::new(personal[0].clone())),
-    )
-    .unwrap();
-    assert_eq!(project_sizes(&panel.app.state), ["Lab panel"]);
-    assert_eq!(
-        sheet_format(&panel.app.state).authored_size.label(),
-        "Lab panel"
-    );
-
-    // The project's copy and the person's are one size, listed once.
-    apply_drawing_sheet_edit(
-        &mut panel.app.state,
-        DrawingSheetEdit::Size(DrawingSheetStandard::IsoA4),
-    )
-    .unwrap();
-    panel.pass(vec![key(egui::Key::Escape, egui::Modifiers::NONE)]);
-    panel.open("Size");
-    assert_eq!(offered(&panel), ["Lab panel \u{00b7} project"]);
+    assert!(painted.contains("Size name\nLab panel\n"), "{painted}");
 }
 
 /// Today beside the date of issue writes today's date there at once, in the

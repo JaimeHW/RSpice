@@ -19,13 +19,12 @@ Retain one immutable qualification record containing:
 - release version, commit, build provenance, binary/WASM digests, and date;
 - operating-system, browser, printer, driver, firmware, paper, and locale
   versions used by every test;
-- the exact authored project and the preset package it imports;
+- the exact authored project;
 - command output, generated artifacts, screenshots, spool/job evidence, and
   measured physical results;
 - pass, fail, not-applicable, and blocked dispositions with reviewer identity;
 - every deviation, its approved authority, expiry, and corrective-action link;
-- independent reviewer approval for physical scale, document control, and
-  preset results.
+- independent reviewer approval for physical scale and document control.
 
 Screenshots alone are insufficient evidence for dimensions, source identity,
 artifact bytes, printer acceptance, or accessibility semantics.
@@ -75,7 +74,7 @@ The automated evidence must cover at least:
 - project-default inheritance, per-sheet overrides, transaction rollback,
   undo/redo, stable sheet identity, sheet ordering, and mixed sheet sets;
 - title resolution, revision/document-control fields, Unicode, long values,
-  managed logos, preset packages, and tamper rejection;
+  managed logos and tamper rejection;
 - canvas, preview, PDF/PDF-A, SVG, raster, browser-worker, and native-printer
   parity from the same sealed source and plan;
 - clipping versus extent expansion, borders, zones, grids, legends, headers,
@@ -127,8 +126,6 @@ On Windows, macOS, and Linux:
    must restore exact bytes.
 5. Reorder and rename sheets, close/reopen the project, and prove setup stays
    bound to stable identity rather than label or ordinal.
-6. Import valid, tampered, stale-schema, duplicate, and oversized preset
-   packages. Only the valid package may commit.
 
 ## Browser qualification
 
@@ -221,7 +218,7 @@ Release approval requires:
 - all applicable automated commands green on clean supported hosts;
 - no unresolved severity-1 or severity-2 sheet/hardcopy defect;
 - signed independent review of the golden project, physical scale, artifact
-  inspection, preset results, and accessibility results;
+  inspection, and accessibility results;
 - every blocked or not-applicable row explicitly accepted by release authority;
 - no claim for a deferred platform or unqualified printer/browser path.
 

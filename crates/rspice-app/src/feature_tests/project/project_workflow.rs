@@ -1002,7 +1002,7 @@ fn create_new_project_captures_the_personal_drawing_sheet_default() {
 }
 
 #[test]
-fn new_project_custom_default_is_exact_and_has_no_personal_preset_dependency() {
+fn new_project_starts_from_the_exact_personal_custom_default() {
     use rspice_app_state::state::{
         AuthoredDrawingSheetSize, DrawingSheetInheritance, SchematicPageOrientation,
         SchematicSheetFormat,
@@ -1017,13 +1017,7 @@ fn new_project_custom_default_is_exact_and_has_no_personal_preset_dependency() {
         SchematicPageOrientation::Portrait,
     )
     .unwrap()
-    .try_update(|draft| {
-        draft.inheritance = DrawingSheetInheritance::UserDefault;
-        let AuthoredDrawingSheetSize::Custom { snapshot } = &mut draft.authored_size else {
-            unreachable!("the test starts with a custom size");
-        };
-        snapshot.preset_id = Some("personal-lab-panel".to_owned());
-    })
+    .try_update(|draft| draft.inheritance = DrawingSheetInheritance::UserDefault)
     .unwrap();
     state
         .model
@@ -1044,14 +1038,13 @@ fn new_project_custom_default_is_exact_and_has_no_personal_preset_dependency() {
         project_settings.default_format.portrait_dimensions_um(),
         (250_001, 400_003)
     );
-    let AuthoredDrawingSheetSize::Custom { snapshot } =
-        &project_settings.default_format.authored_size
-    else {
-        panic!("the exact custom physical format must be retained");
-    };
-    assert!(snapshot.preset_id.is_none());
-    assert!(!snapshot.source_preset_unavailable);
-    assert!(project_settings.presets.is_empty());
+    assert!(
+        matches!(
+            project_settings.default_format.authored_size,
+            AuthoredDrawingSheetSize::Custom { .. }
+        ),
+        "the exact custom physical format must be retained"
+    );
     assert_eq!(
         state.model.preferences.drawing_sheet_personal_preferences(),
         retained_personal,

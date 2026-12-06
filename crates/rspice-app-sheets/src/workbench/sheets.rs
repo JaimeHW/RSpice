@@ -15,7 +15,6 @@ use crate::workbench::app::dialogs::drawing_sheet_defaults::render_drawing_sheet
 use crate::workbench::app::dialogs::drawing_sheet_overflow::{
     OverflowFollowUp, render_drawing_sheet_overflow_dialog,
 };
-use crate::workbench::app::dialogs::drawing_sheet_presets::PresetDialogs;
 use crate::workbench::app::dialogs::drawing_sheet_support::render_drawing_sheet_support_dialogs;
 use crate::workbench::app::drawing_sheet_edit::drawing_sheet_editable;
 use crate::workbench::app::sheets as sheet_actions;
@@ -122,23 +121,9 @@ const DIALOGS: &[FeatureDialog<SheetsFeature>] = &[
             render_drawing_sheet_defaults_dialog(
                 ctx,
                 &mut cx.state.drawing_sheet_defaults,
-                &mut cx.state.drawing_sheet_presets,
                 cx.model,
                 cx.wb,
             );
-        },
-    },
-    FeatureDialog {
-        key: DialogKey("sheets.drawing_sheet_presets"),
-        is_open: |sheets| sheets.drawing_sheet_presets.any_open(),
-        render: |cx, ctx| {
-            PresetDialogs {
-                dialogs: &mut cx.state.drawing_sheet_presets,
-                model: cx.model,
-                workbench: cx.wb,
-                reveal_sheet_section: &mut cx.state.reveal_sheet_section,
-            }
-            .render(ctx);
         },
     },
     FeatureDialog {

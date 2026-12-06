@@ -5528,10 +5528,8 @@ dependencies = [
  "rspice-app-services",
  "rspice-app-state",
  "rspice-app-workbench",
- "rspice-design-model",
  "rspice-schematic-editor",
  "rspice-ui-kit",
- "uuid",
 ]
 
 [[package]]

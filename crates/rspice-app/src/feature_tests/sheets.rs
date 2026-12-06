@@ -6,7 +6,6 @@
 mod commands;
 mod drawing_sheet_defaults;
 mod drawing_sheet_overflow;
-mod drawing_sheet_presets;
 mod drawing_sheet_preview;
 mod drawing_sheet_support;
 mod sheet_actions;

@@ -5,11 +5,11 @@ use std::collections::BTreeMap;
 use crate::state::{
     AuthoredDrawingSheetSize, DRAWING_SHEET_MIXED_SIZES_ADVISORY, DrawingSheetBorderTemplate,
     DrawingSheetDisplayUnit, DrawingSheetDocumentControl, DrawingSheetFrameConvention,
-    DrawingSheetInheritance, DrawingSheetOwnerLogo, DrawingSheetPreset, DrawingSheetPresetScope,
-    DrawingSheetReleaseStatus, DrawingSheetStandard, DrawingSheetTitleBlockTemplate,
-    DrawingSheetTitleFieldId, DrawingSheetTransactionKind, DrawingSheetTransactionReceipt,
-    DrawingSheetZoneMode, SchematicPageOrientation, SchematicSheetFormat, SheetId,
-    drawing_sheet_sizes_mixed, entered_text,
+    DrawingSheetInheritance, DrawingSheetOwnerLogo, DrawingSheetReleaseStatus,
+    DrawingSheetStandard, DrawingSheetTitleBlockTemplate, DrawingSheetTitleFieldId,
+    DrawingSheetTransactionKind, DrawingSheetTransactionReceipt, DrawingSheetZoneMode,
+    SchematicPageOrientation, SchematicSheetFormat, SheetId, drawing_sheet_sizes_mixed,
+    entered_text,
 };
 use crate::workbench::app_state::{DesignManagementHistoryEntry, Model};
 use crate::workbench::state::WorkbenchSession;
@@ -34,14 +34,8 @@ pub enum DrawingSheetEdit {
         width_um: u64,
         height_um: u64,
     },
-    /// The name a one-off custom size is known and saved by.
+    /// The name a one-off custom size is known by.
     CustomSizeName(String),
-    /// A saved custom size, the project's or the person's own. A personal
-    /// one is copied into the project when the sheet takes it.
-    Preset(Box<DrawingSheetPreset>),
-    /// Save the sheet's one-off custom size to the project's custom sizes or
-    /// the person's own, and put the sheet on the saved size.
-    SaveCustomSize(DrawingSheetPresetScope),
     Orientation(SchematicPageOrientation),
     /// Take the project default's format and follow it, or keep the format
     /// the sheet has as its own.
@@ -209,8 +203,7 @@ fn apply_title_value_to_all_sheets(
             field.display_label()
         ));
     }
-    let personal = model.preferences.drawing_sheet_personal_preferences();
-    commit_sheet_candidate(model, before, candidate, personal.clone(), personal)?;
+    commit_sheet_candidate(model, before, candidate)?;
     Ok(format!("{} applied to all sheets.", field.display_label()))
 }
 
@@ -238,8 +231,7 @@ fn apply_owner_logo(
     candidate
         .update_drawing_sheet_settings(candidate.revision(), settings)
         .map_err(|error| error.to_string())?;
-    let personal = model.preferences.drawing_sheet_personal_preferences();
-    commit_sheet_candidate(model, before, candidate, personal.clone(), personal)?;
+    commit_sheet_candidate(model, before, candidate)?;
     Ok(outcome.to_owned())
 }
 
@@ -327,27 +319,6 @@ impl SheetTransaction {
                     return Err("Only a one-off custom size is named here.".to_owned());
                 }
                 draft.custom_name = name;
-            }
-            DrawingSheetEdit::Preset(preset) => {
-                let preset = *preset;
-                let mut replacement = DrawingSheetDraft::from_format(&preset.format);
-                replacement.title_fields = std::mem::take(&mut draft.title_fields);
-                replacement.size = SheetSizeChoice::CapturedPreset {
-                    id: preset.id,
-                    name: preset.name,
-                    scope: preset.scope,
-                };
-                replacement.enforce_managed_authority(&self.baseline);
-                *draft = replacement;
-            }
-            DrawingSheetEdit::SaveCustomSize(scope) => {
-                if draft.size != SheetSizeChoice::Custom {
-                    return Err(
-                        "Only a one-off custom size can be saved to custom sizes.".to_owned()
-                    );
-                }
-                draft.save_custom_preset = true;
-                draft.custom_preset_scope = scope;
             }
             DrawingSheetEdit::Orientation(orientation) => draft.set_orientation(orientation),
             DrawingSheetEdit::FollowProjectDefault(true) => {
@@ -555,11 +526,9 @@ pub fn mixed_size_advisory(model: &Model, format: &SchematicSheetFormat) -> Opti
 
 /// The format `transaction` writes to its sheet: the organization's block
 /// where the sheet carries one, the project's values moved to the project,
-/// following the project default only while it still matches it, and on a
-/// saved custom size where it takes or saves one.
+/// following the project default only while it still matches it.
 fn edited_sheet_format(
     candidate: &mut crate::state::DesignManagementCatalog,
-    personal: &mut crate::workbench::DrawingSheetPersonalPreferences,
     transaction: &SheetTransaction,
     format: SchematicSheetFormat,
     target_authority: Option<&SchematicSheetFormat>,
@@ -584,21 +553,6 @@ fn edited_sheet_format(
             .try_update(|draft| draft.inheritance = DrawingSheetInheritance::Explicit)
             .map_err(|error| error.to_string())?;
     }
-    capture_selected_personal_preset(
-        candidate,
-        personal,
-        &transaction.draft.size,
-        &mut sheet_format,
-    )?;
-    if transaction.draft.save_custom_preset {
-        save_one_off_custom_preset(
-            candidate,
-            personal,
-            transaction.draft.custom_preset_scope,
-            transaction.draft.custom_name.trim(),
-            &mut sheet_format,
-        )?;
-    }
     remember_explicit_format(candidate, &sheet_format)?;
     Ok(sheet_format)
 }
@@ -616,31 +570,13 @@ fn apply_governed_sheet_edit(
         .map(|sheet| sheet.page_format().clone())
         .ok_or_else(|| "The governed active sheet is unavailable.".to_owned())?;
     let mut candidate = before.clone();
-    let personal_before = model.preferences.drawing_sheet_personal_preferences();
-    let mut personal = personal_before.clone();
-    let sheet_format = edited_sheet_format(
-        &mut candidate,
-        &mut personal,
-        transaction,
-        format,
-        Some(&target_authority),
-    )?;
+    let sheet_format =
+        edited_sheet_format(&mut candidate, transaction, format, Some(&target_authority))?;
     let unchanged = target_authority == sheet_format
         || inherited_sheet_owned_state_matches(&target_authority, &sheet_format);
     let project_settings_changed =
         candidate.drawing_sheet_settings() != before.drawing_sheet_settings();
     if unchanged && !project_settings_changed {
-        // Saving a personal size changes the person's list and nothing in
-        // the project, so it is no step to undo.
-        if personal != personal_before {
-            model
-                .preferences
-                .set_drawing_sheet_personal_preferences(personal)?;
-            return Ok(format!(
-                "Saved \"{}\" to your personal sizes.",
-                transaction.draft.custom_name.trim()
-            ));
-        }
         return Ok("The sheet already had that format.".to_owned());
     }
     if !unchanged {
@@ -666,11 +602,9 @@ fn apply_governed_sheet_edit(
         vec![governed.sheet_id],
         applied,
         unchanged_ids,
-        transaction.draft.save_custom_preset
-            && transaction.draft.custom_preset_scope == DrawingSheetPresetScope::Project,
         project_settings_changed,
     )?;
-    commit_sheet_candidate(model, before, candidate, personal_before, personal)?;
+    commit_sheet_candidate(model, before, candidate)?;
     Ok(format!("Sheet {} changed.", transaction.sheet_name))
 }
 
@@ -682,8 +616,6 @@ fn apply_first_sheet_edit(
 ) -> Result<String, String> {
     let before = (*model.workspace.content.design_management).clone();
     let mut candidate = before.clone();
-    let personal_before = model.preferences.drawing_sheet_personal_preferences();
-    let mut personal = personal_before.clone();
     let owner_key = model.workspace.content.active_key();
     let sheet_id = candidate
         .bootstrap_for_cell_view(
@@ -692,8 +624,7 @@ fn apply_first_sheet_edit(
             all_stable_object_ids(&model.schematic),
         )
         .map_err(|error| error.to_string())?;
-    let sheet_format =
-        edited_sheet_format(&mut candidate, &mut personal, transaction, format, None)?;
+    let sheet_format = edited_sheet_format(&mut candidate, transaction, format, None)?;
     let (sheet_revision, current_page_format) = candidate
         .sheet_catalog(&owner_key)
         .and_then(|catalog| catalog.find(sheet_id))
@@ -715,11 +646,9 @@ fn apply_first_sheet_edit(
         vec![sheet_id],
         vec![sheet_id],
         Vec::new(),
-        transaction.draft.save_custom_preset
-            && transaction.draft.custom_preset_scope == DrawingSheetPresetScope::Project,
         project_settings_changed,
     )?;
-    commit_sheet_candidate(model, before, candidate, personal_before, personal)?;
+    commit_sheet_candidate(model, before, candidate)?;
     Ok("The active schematic now has its own drawing sheet.".to_owned())
 }
 
@@ -730,7 +659,6 @@ fn record_drawing_sheet_transaction(
     selected_sheet_ids: Vec<SheetId>,
     applied_sheet_ids: Vec<SheetId>,
     unchanged_sheet_ids: Vec<SheetId>,
-    project_preset_saved: bool,
     project_settings_changed: bool,
 ) -> Result<(), String> {
     let catalog_revision = candidate
@@ -749,7 +677,6 @@ fn record_drawing_sheet_transaction(
         unchanged_sheet_ids,
         skipped: Vec::new(),
         project_default_changed: false,
-        project_preset_saved,
         project_settings_changed,
     };
     candidate
@@ -758,18 +685,12 @@ fn record_drawing_sheet_transaction(
     Ok(())
 }
 
-/// Publish `candidate` and the person's custom sizes as one undo entry.
+/// Publish `candidate` as one undo entry.
 fn commit_sheet_candidate(
     model: &mut Model,
     before: crate::state::DesignManagementCatalog,
     candidate: crate::state::DesignManagementCatalog,
-    personal_before: crate::workbench::DrawingSheetPersonalPreferences,
-    personal: crate::workbench::DrawingSheetPersonalPreferences,
 ) -> Result<(), String> {
-    let mut preferences = model.preferences.clone();
-    if personal != personal_before {
-        preferences.set_drawing_sheet_personal_preferences(personal)?;
-    }
     candidate.validate().map_err(|error| error.to_string())?;
     let owner = model.workspace.content.active_schematic_reference();
     let committed_revision = model
@@ -788,7 +709,6 @@ fn commit_sheet_candidate(
         references: Default::default(),
         committed_revision,
     });
-    model.preferences = preferences;
     Ok(())
 }
 
@@ -812,8 +732,7 @@ fn same_setup_ignoring_inheritance(
 ) -> Result<bool, String> {
     let mut left = left.clone();
     // Title-field values and visibility are sheet-owned even while the
-    // physical/frame setup follows the project default. They must not make a
-    // support-only action (for example saving a reusable custom size) sever
+    // physical/frame setup follows the project default. They must not sever
     // inheritance on an otherwise unchanged sheet.
     left.title_block
         .fields
@@ -839,187 +758,6 @@ fn inherited_sheet_owned_state_matches(
     left.inheritance == DrawingSheetInheritance::ProjectDefault
         && right.inheritance == DrawingSheetInheritance::ProjectDefault
         && left.title_block.fields == right.title_block.fields
-}
-
-fn unique_preset_id(name: &str, candidate: &crate::state::DesignManagementCatalog) -> String {
-    let stem = preset_id_stem(name);
-    if candidate
-        .drawing_sheet_settings()
-        .find_preset(&stem)
-        .is_none()
-    {
-        return stem;
-    }
-    (2_u32..)
-        .map(|suffix| format!("{stem}-{suffix}"))
-        .find(|id| candidate.drawing_sheet_settings().find_preset(id).is_none())
-        .expect("a finite preset catalog always has a free numeric suffix")
-}
-
-fn unique_personal_preset_id(
-    name: &str,
-    personal: &crate::workbench::DrawingSheetPersonalPreferences,
-) -> String {
-    let stem = preset_id_stem(name);
-    if personal.find_preset(&stem).is_none() {
-        return stem;
-    }
-    (2_u32..)
-        .map(|suffix| format!("{stem}-{suffix}"))
-        .find(|id| personal.find_preset(id).is_none())
-        .expect("a finite preset catalog always has a free numeric suffix")
-}
-
-fn preset_id_stem(name: &str) -> String {
-    let stem = name
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() {
-                character.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>()
-        .split('-')
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>()
-        .join("-");
-    format!("custom-{}", if stem.is_empty() { "sheet" } else { &stem })
-}
-
-fn capture_selected_personal_preset(
-    candidate: &mut crate::state::DesignManagementCatalog,
-    personal: &crate::workbench::DrawingSheetPersonalPreferences,
-    choice: &SheetSizeChoice,
-    sheet_format: &mut SchematicSheetFormat,
-) -> Result<(), String> {
-    let SheetSizeChoice::CapturedPreset {
-        id,
-        scope: DrawingSheetPresetScope::User,
-        ..
-    } = choice
-    else {
-        return Ok(());
-    };
-    let source = personal
-        .find_preset(id)
-        .ok_or_else(|| format!("Personal custom size '{id}' is no longer available."))?;
-    if matches!(
-        &source.format.authored_size,
-        AuthoredDrawingSheetSize::Custom { snapshot } if snapshot.source_preset_unavailable
-    ) {
-        return Err(format!(
-            "Personal custom size '{}' has an unavailable dependency.",
-            source.name
-        ));
-    }
-    let captured = Model::capture_personal_preset_into_project(candidate, source)?;
-    *sheet_format = attach_project_preset(sheet_format, &captured)?;
-    Ok(())
-}
-
-fn save_one_off_custom_preset(
-    candidate: &mut crate::state::DesignManagementCatalog,
-    personal: &mut crate::workbench::DrawingSheetPersonalPreferences,
-    scope: DrawingSheetPresetScope,
-    name: &str,
-    sheet_format: &mut SchematicSheetFormat,
-) -> Result<(), String> {
-    if !matches!(
-        sheet_format.authored_size,
-        AuthoredDrawingSheetSize::Custom { .. }
-    ) {
-        return Err("Only a one-off custom size can be saved as a reusable preset.".to_owned());
-    }
-    let named = |id: &str| {
-        sheet_format
-            .try_update(|draft| {
-                draft.inheritance = DrawingSheetInheritance::Explicit;
-                if let AuthoredDrawingSheetSize::Custom { snapshot } = &mut draft.authored_size {
-                    snapshot.preset_id = Some(id.to_owned());
-                    snapshot.name = name.to_owned();
-                    snapshot.source_preset_unavailable = false;
-                }
-            })
-            .map_err(|error| error.to_string())
-    };
-    match scope {
-        DrawingSheetPresetScope::Project => {
-            if candidate
-                .drawing_sheet_settings()
-                .presets
-                .iter()
-                .any(|preset| preset.name.eq_ignore_ascii_case(name))
-            {
-                return Err(format!(
-                    "A project custom size named '{name}' already exists."
-                ));
-            }
-            let id = unique_preset_id(name, candidate);
-            let preset = DrawingSheetPreset {
-                format: named(&id)?.as_reusable_drawing_sheet_preset(),
-                id,
-                name: name.to_owned(),
-                scope: DrawingSheetPresetScope::Project,
-            };
-            candidate
-                .publish_drawing_sheet_preset(candidate.revision(), preset.clone())
-                .map_err(|error| error.to_string())?;
-            *sheet_format = attach_project_preset(sheet_format, &preset)?;
-            Ok(())
-        }
-        DrawingSheetPresetScope::User => {
-            if personal
-                .presets
-                .iter()
-                .any(|preset| preset.name.eq_ignore_ascii_case(name))
-            {
-                return Err(format!(
-                    "A personal custom size named '{name}' already exists."
-                ));
-            }
-            let id = unique_personal_preset_id(name, personal);
-            let source = DrawingSheetPreset {
-                format: named(&id)?.as_reusable_drawing_sheet_preset(),
-                id,
-                name: name.to_owned(),
-                scope: DrawingSheetPresetScope::User,
-            };
-            personal.presets.push(source);
-            personal.validate()?;
-            // A sheet refers only to the project's sizes, so this one keeps
-            // the size as its own under the name it was saved by, and the
-            // project's list gains nothing: a personal size is the person's
-            // until a sheet picks it from their list.
-            Ok(())
-        }
-    }
-}
-
-fn attach_project_preset(
-    sheet_format: &SchematicSheetFormat,
-    preset: &DrawingSheetPreset,
-) -> Result<SchematicSheetFormat, String> {
-    let AuthoredDrawingSheetSize::Custom {
-        snapshot: source_snapshot,
-    } = &preset.format.authored_size
-    else {
-        return Err(format!(
-            "Custom size '{}' has no authoritative custom snapshot.",
-            preset.name
-        ));
-    };
-    sheet_format
-        .try_update(|draft| {
-            draft.inheritance = DrawingSheetInheritance::Explicit;
-            let mut snapshot = source_snapshot.clone();
-            snapshot.preset_id = Some(preset.id.clone());
-            snapshot.name.clone_from(&preset.name);
-            snapshot.source_preset_unavailable = false;
-            draft.authored_size = AuthoredDrawingSheetSize::Custom { snapshot };
-        })
-        .map_err(|error| error.to_string())
 }
 
 fn migrate_and_canonicalize_project_title_values(

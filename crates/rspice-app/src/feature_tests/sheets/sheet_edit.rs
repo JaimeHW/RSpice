@@ -5,9 +5,9 @@ use crate::workbench::app::RSpiceApp;
 use rspice_app_sheets::workbench::app::drawing_sheet_edit::transaction::*;
 use rspice_app_state::state::{
     AuthoredDrawingSheetSize, DRAWING_SHEET_MIXED_SIZES_ADVISORY, DrawingSheetInheritance,
-    DrawingSheetPreset, DrawingSheetPresetScope, DrawingSheetStandard,
-    DrawingSheetTitleBlockTemplate, DrawingSheetTitleFieldId, DrawingSheetTransactionKind,
-    DrawingSheetZoneMode, SchematicPageOrientation, SchematicSheetFormat, SheetDefinition, SheetId,
+    DrawingSheetStandard, DrawingSheetTitleBlockTemplate, DrawingSheetTitleFieldId,
+    DrawingSheetTransactionKind, DrawingSheetZoneMode, SchematicPageOrientation,
+    SchematicSheetFormat, SheetDefinition, SheetId,
 };
 
 fn governed_app_with_sheets(count: usize) -> (RSpiceApp, String, Vec<SheetId>) {
@@ -455,10 +455,9 @@ fn a_value_the_organization_locks_is_refused_and_changes_nothing() {
     );
 }
 
-/// A one-off size is named and saved to the project's custom sizes, and the
-/// sheet goes onto the saved size.
+/// A one-off size takes the edges and the name typed for it.
 #[test]
-fn a_one_off_size_is_saved_to_the_projects_custom_sizes() {
+fn a_one_off_size_takes_its_edges_and_name() {
     let (mut app, key, ids) = governed_app_with_sheets(1);
     for edit in [
         DrawingSheetEdit::CustomSize {
@@ -466,82 +465,13 @@ fn a_one_off_size_is_saved_to_the_projects_custom_sizes() {
             height_um: 400_000,
         },
         DrawingSheetEdit::CustomSizeName("Lab panel".to_owned()),
-        DrawingSheetEdit::SaveCustomSize(DrawingSheetPresetScope::Project),
     ] {
         apply_drawing_sheet_edit(&mut app.state, edit).unwrap();
     }
 
-    let management = &app.state.model.workspace.content.design_management;
-    let presets = &management.drawing_sheet_settings().presets;
-    assert_eq!(presets.len(), 1);
-    assert_eq!(presets[0].name, "Lab panel");
     let format = saved_format(&app, &key, ids[0]);
     assert_eq!(format.authored_size.label(), "Lab panel");
     assert_eq!(format.oriented_dimensions_um(), (250_000, 400_000));
-}
-
-/// A person's own custom size taken by a sheet is copied into the project
-/// exactly, and the sheet goes onto the copy.
-#[test]
-fn a_personal_size_taken_by_a_sheet_is_copied_into_the_project() {
-    let (mut app, key, ids) = governed_app_with_sheets(1);
-    let personal = DrawingSheetPreset {
-        id: "personal-review-strip".to_owned(),
-        name: "Review strip".to_owned(),
-        scope: DrawingSheetPresetScope::User,
-        format: SchematicSheetFormat::try_custom(
-            "Review strip",
-            210_001,
-            594_002,
-            SchematicPageOrientation::Portrait,
-        )
-        .unwrap()
-        .try_update(|draft| {
-            if let AuthoredDrawingSheetSize::Custom { snapshot } = &mut draft.authored_size {
-                snapshot.preset_id = Some("personal-review-strip".to_owned());
-            }
-        })
-        .unwrap(),
-    };
-    let mut personal_settings = app
-        .state
-        .model
-        .preferences
-        .drawing_sheet_personal_preferences();
-    personal_settings.presets.push(personal.clone());
-    app.state
-        .model
-        .preferences
-        .set_drawing_sheet_personal_preferences(personal_settings)
-        .unwrap();
-
-    apply_drawing_sheet_edit(&mut app.state, DrawingSheetEdit::Preset(Box::new(personal))).unwrap();
-
-    let project_preset = app
-        .state
-        .model
-        .workspace
-        .content
-        .design_management
-        .drawing_sheet_settings()
-        .presets
-        .first()
-        .unwrap()
-        .clone();
-    assert_eq!(project_preset.scope, DrawingSheetPresetScope::Project);
-    assert_eq!(
-        project_preset.format.portrait_dimensions_um(),
-        (210_001, 594_002)
-    );
-    let AuthoredDrawingSheetSize::Custom { snapshot } =
-        saved_format(&app, &key, ids[0]).authored_size
-    else {
-        panic!("a captured personal size stays a custom snapshot");
-    };
-    assert_eq!(
-        snapshot.preset_id.as_deref(),
-        Some(project_preset.id.as_str())
-    );
 }
 
 /// An edit that changes nothing leaves no history.

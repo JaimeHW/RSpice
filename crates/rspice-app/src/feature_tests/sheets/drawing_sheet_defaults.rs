@@ -3,9 +3,9 @@
 use crate::workbench::app::RSpiceApp;
 use rspice_app_sheets::workbench::app::dialogs::drawing_sheet_defaults::*;
 use rspice_app_state::state::{
-    AuthoredDrawingSheetSize, DrawingSheetBorderTemplate, DrawingSheetDisplayUnit,
-    DrawingSheetInheritance, DrawingSheetStandard, DrawingSheetTitleBlockTemplate,
-    SchematicPageOrientation, SchematicSheetFormat,
+    AuthoredDrawingSheetSize, DrawingSheetBorderTemplate, DrawingSheetInheritance,
+    DrawingSheetStandard, DrawingSheetTitleBlockTemplate, SchematicPageOrientation,
+    SchematicSheetFormat,
 };
 
 /// A format reaches several sheets through the project default: a new
@@ -351,37 +351,6 @@ fn changing_default_standard_keeps_the_title_block() {
     retargeted.validate().unwrap();
 }
 
-#[test]
-fn retargeting_to_a_preset_keeps_the_records_presentation() {
-    let source = SchematicSheetFormat::from_standard(
-        DrawingSheetStandard::IsoA4,
-        SchematicPageOrientation::Portrait,
-    )
-    .try_update(|draft| {
-        draft.display_unit = DrawingSheetDisplayUnit::Inches;
-        draft.apply_border_template(DrawingSheetBorderTemplate::None);
-    })
-    .unwrap();
-    let base = SchematicSheetFormat::try_custom(
-        "Lab panel",
-        250_000,
-        400_000,
-        SchematicPageOrientation::Portrait,
-    )
-    .unwrap();
-
-    let retargeted = retarget_default(&source, base);
-
-    assert!(matches!(
-        retargeted.authored_size,
-        AuthoredDrawingSheetSize::Custom { .. }
-    ));
-    assert_eq!(retargeted.orientation, SchematicPageOrientation::Portrait);
-    assert_eq!(retargeted.display_unit, DrawingSheetDisplayUnit::Inches);
-    assert_eq!(retargeted.border, DrawingSheetBorderTemplate::None);
-    retargeted.validate().unwrap();
-}
-
 /// Every size chip in the catalog is one cell of one grid: the families line
 /// up and a family of six fills one row. Packing each row to its own chips
 /// gave ISO A, ANSI, ARCH and JIS B four different chip widths and stretched
@@ -483,7 +452,6 @@ fn the_defaults_speak_in_sentence_case_through_named_selects() {
         "Project default",
         "Personal default",
         "New sheets",
-        "Custom",
         "Neither default has changed.",
     ] {
         assert!(
@@ -491,12 +459,7 @@ fn the_defaults_speak_in_sentence_case_through_named_selects() {
             "{wanted:?} was not painted: {texts:?}"
         );
     }
-    for gone in [
-        "PROJECT DEFAULT",
-        "PERSONAL DEFAULT",
-        "NEW SHEETS",
-        "CUSTOM",
-    ] {
+    for gone in ["PROJECT DEFAULT", "PERSONAL DEFAULT", "NEW SHEETS"] {
         assert!(
             texts.iter().all(|text| text != gone),
             "{gone:?} is still painted"

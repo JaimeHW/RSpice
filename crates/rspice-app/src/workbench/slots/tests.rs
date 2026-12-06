@@ -163,17 +163,6 @@ fn every_retained_dialog_owner_blocks_background_shortcuts() {
     });
 }
 
-fn open_drawing_sheet_presets_alone(dialogs: &mut AppState) {
-    let mut state = crate::workbench::app_state::AppState::default();
-    assert!(
-        rspice_app_sheets::workbench::app::dialogs::drawing_sheet_presets::open_custom_sheet_size_library(
-            &mut state.sheets.drawing_sheet_presets,
-            &state.model
-        )
-    );
-    dialogs.sheets.drawing_sheet_presets = state.sheets.drawing_sheet_presets.clone();
-}
-
 fn open_veriloga_build_settings_alone(dialogs: &mut AppState) {
     use crate::workbench::app::veriloga_design_tests::{
         add_veriloga_cell, open_in_design, open_project_app,
@@ -271,7 +260,6 @@ const DIALOG_GATE: &[DialogRow] = &[
     ("drawing_sheet_defaults", |dialogs| {
         dialogs.sheets.drawing_sheet_defaults.open = true;
     }),
-    ("drawing_sheet_presets", open_drawing_sheet_presets_alone),
     ("drawing_sheet_support", |dialogs| {
         dialogs.sheets.drawing_sheet_support.manager.open = true;
     }),

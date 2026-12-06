@@ -47,7 +47,6 @@ SHEET_SOURCE_SCOPES = (
     "crates/rspice-design-model/src/design_management/drawing_sheet.rs",
     "crates/rspice-design-model/src/design_management/drawing_sheet",
     "crates/rspice-design-model/src/sheet_authoring.rs",
-    "crates/rspice-design-model/src/sheet_package.rs",
     "crates/rspice-app-design/src/schematic/view/drawing_sheet.rs",
     "crates/rspice-app-sheets/src/workbench/app/drawing_sheet_edit.rs",
     "crates/rspice-app-sheets/src/workbench/app/drawing_sheet_edit",
@@ -363,7 +362,7 @@ def command_gates(jobs: int, targets: Sequence[str]) -> list[Gate]:
         ),
         Gate(
             "design-model-drawing-sheet",
-            "Drawing-sheet geometry, preset catalog, and preset package contract",
+            "Drawing-sheet geometry and format contract",
             (
                 "cargo",
                 "test",
@@ -378,7 +377,7 @@ def command_gates(jobs: int, targets: Sequence[str]) -> list[Gate]:
         ),
         Gate(
             "ui-drawing-sheet",
-            "Sheet properties, sheet rendering, and preset dialog tests",
+            "Sheet properties, sheet rendering, and sheet format tests",
             (
                 "cargo",
                 "test",
@@ -389,8 +388,7 @@ def command_gates(jobs: int, targets: Sequence[str]) -> list[Gate]:
                 # feature's.
                 "-p",
                 "rspice-app-design",
-                # The sheet draft's and the custom sizes' own cases are the
-                # sheets feature's.
+                # The sheet draft's own cases are the sheets feature's.
                 "-p",
                 "rspice-app-sheets",
                 # The personal drawing-sheet preferences and the grid labels

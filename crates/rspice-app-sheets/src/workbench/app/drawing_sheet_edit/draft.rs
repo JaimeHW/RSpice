@@ -13,22 +13,16 @@ use crate::state::{
     AuthoredDrawingSheetSize, CustomDrawingSheetSnapshot, DrawingSheetBorderTemplate,
     DrawingSheetDisplayUnit, DrawingSheetFrameConvention, DrawingSheetInheritance,
     DrawingSheetManagedTemplateSnapshot, DrawingSheetMargins, DrawingSheetMarks,
-    DrawingSheetPresetScope, DrawingSheetStandard, DrawingSheetStandardSeries,
-    DrawingSheetTitleBlock, DrawingSheetTitleBlockTemplate, DrawingSheetTitleFieldId,
-    DrawingSheetTitleFieldState, DrawingSheetZoneMode, DrawingSheetZones, SchematicPageOrientation,
-    SchematicSheetFormat, SchematicSheetFormatDraft,
+    DrawingSheetStandard, DrawingSheetStandardSeries, DrawingSheetTitleBlock,
+    DrawingSheetTitleBlockTemplate, DrawingSheetTitleFieldId, DrawingSheetTitleFieldState,
+    DrawingSheetZoneMode, DrawingSheetZones, SchematicPageOrientation, SchematicSheetFormat,
+    SchematicSheetFormatDraft,
 };
 
 /// What the sheet's size is drawn from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SheetSizeChoice {
     Standard(DrawingSheetStandard),
-    /// A saved custom size, the project's or the person's own.
-    CapturedPreset {
-        id: String,
-        name: String,
-        scope: DrawingSheetPresetScope,
-    },
     /// A one-off size the sheet states its own edges for.
     Custom,
 }
@@ -37,7 +31,7 @@ impl SheetSizeChoice {
     pub(crate) const fn standard(&self) -> Option<DrawingSheetStandard> {
         match self {
             Self::Standard(standard) => Some(*standard),
-            Self::CapturedPreset { .. } | Self::Custom => None,
+            Self::Custom => None,
         }
     }
 }
@@ -54,8 +48,6 @@ pub(crate) struct DrawingSheetDraft {
     pub(crate) height_um: u64,
     pub(crate) orientation: SchematicPageOrientation,
     pub(crate) display_unit: DrawingSheetDisplayUnit,
-    pub(crate) save_custom_preset: bool,
-    pub(crate) custom_preset_scope: DrawingSheetPresetScope,
     /// ASME Y14.1 4.1.3's binding margin. The margins are otherwise the
     /// standard's, and nothing here edits them.
     pub(crate) binding_margin: bool,
@@ -74,22 +66,9 @@ impl DrawingSheetDraft {
             AuthoredDrawingSheetSize::Standard { standard } => {
                 (SheetSizeChoice::Standard(*standard), String::new())
             }
-            AuthoredDrawingSheetSize::Custom { snapshot } => (
-                snapshot
-                    .preset_id
-                    .as_ref()
-                    .map_or(SheetSizeChoice::Custom, |id| {
-                        SheetSizeChoice::CapturedPreset {
-                            id: id.clone(),
-                            name: snapshot.name.clone(),
-                            // An authored snapshot cannot retain a personal
-                            // reference. Any personal preset is copied into
-                            // the project before the sheet is committed.
-                            scope: DrawingSheetPresetScope::Project,
-                        }
-                    }),
-                snapshot.name.clone(),
-            ),
+            AuthoredDrawingSheetSize::Custom { snapshot } => {
+                (SheetSizeChoice::Custom, snapshot.name.clone())
+            }
         };
         let (width_um, height_um) = format.oriented_dimensions_um();
         Self {
@@ -100,8 +79,6 @@ impl DrawingSheetDraft {
             height_um,
             orientation: format.orientation,
             display_unit: format.display_unit,
-            save_custom_preset: false,
-            custom_preset_scope: DrawingSheetPresetScope::Project,
             binding_margin: format.binding_margin,
             border: format.border,
             zone_mode: format.zones.mode,
@@ -133,8 +110,6 @@ impl DrawingSheetDraft {
         let previous_convention = self.frame_convention_of(previous);
         self.custom_started_from =
             AuthoredDrawingSheetSize::Standard { standard }.series_for_custom_size();
-        self.save_custom_preset = false;
-        self.custom_preset_scope = DrawingSheetPresetScope::Project;
         let format = SchematicSheetFormat::from_standard(standard, self.orientation);
         (self.width_um, self.height_um) = format.oriented_dimensions_um();
         // Only an ASME Y14.1 format is bound.
@@ -186,30 +161,22 @@ impl DrawingSheetDraft {
 
     /// The size the draft describes, as the model would store it.
     fn authored_size(&self, portrait: [u64; 2]) -> AuthoredDrawingSheetSize {
-        let snapshot = |preset_id: Option<String>, name: String| CustomDrawingSheetSnapshot {
-            preset_id,
+        let snapshot = |name: String| CustomDrawingSheetSnapshot {
             name,
             portrait_width_um: portrait[0],
             portrait_height_um: portrait[1],
-            source_preset_unavailable: false,
             started_from: self.custom_started_from,
         };
         match &self.size {
             SheetSizeChoice::Standard(standard) => AuthoredDrawingSheetSize::Standard {
                 standard: *standard,
             },
-            SheetSizeChoice::CapturedPreset { id, name, .. } => AuthoredDrawingSheetSize::Custom {
-                snapshot: snapshot(Some(id.clone()), name.clone()),
-            },
             SheetSizeChoice::Custom => AuthoredDrawingSheetSize::Custom {
-                snapshot: snapshot(
-                    None,
-                    if self.custom_name.trim().is_empty() {
-                        ONE_OFF_CUSTOM_SIZE.to_owned()
-                    } else {
-                        self.custom_name.trim().to_owned()
-                    },
-                ),
+                snapshot: snapshot(if self.custom_name.trim().is_empty() {
+                    ONE_OFF_CUSTOM_SIZE.to_owned()
+                } else {
+                    self.custom_name.trim().to_owned()
+                }),
             },
         }
     }
@@ -269,23 +236,6 @@ impl DrawingSheetDraft {
                  margins on each edge."
                     .to_owned(),
             );
-        }
-        if self.size == SheetSizeChoice::Custom && self.save_custom_preset {
-            let name = self.custom_name.trim();
-            if name.is_empty() || name == ONE_OFF_CUSTOM_SIZE {
-                problems.push("Name the custom size before saving it.".to_owned());
-            } else if name.chars().count() > 48
-                || name.chars().any(|character| {
-                    matches!(
-                        character,
-                        '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'
-                    )
-                })
-            {
-                problems.push(
-                    "Use at most 48 characters and no filesystem-reserved characters.".to_owned(),
-                );
-            }
         }
         if !problems.is_empty() {
             return Err(problems.join(" "));
@@ -657,27 +607,12 @@ mod tests {
     }
 
     #[test]
-    fn a_one_off_custom_size_needs_a_name_only_when_it_is_saved() {
+    fn a_one_off_custom_size_needs_no_name() {
         let mut draft = valid_draft();
         draft.size = SheetSizeChoice::Custom;
         draft.custom_name.clear();
         let one_off = draft.validate().unwrap();
         assert_eq!(one_off.authored_size.label(), "One-off custom size");
-
-        draft.save_custom_preset = true;
-        assert_eq!(
-            draft.validate().unwrap_err(),
-            "Name the custom size before saving it."
-        );
-        draft.custom_name = "Lab/panel".to_owned();
-        assert!(
-            draft
-                .validate()
-                .unwrap_err()
-                .contains("no filesystem-reserved characters")
-        );
-        draft.custom_name = "Lab panel".to_owned();
-        assert!(draft.validate().is_ok());
     }
 
     #[test]
@@ -685,13 +620,11 @@ mod tests {
         let mut draft = valid_draft();
         draft.width_um = 10_000;
         draft.size = SheetSizeChoice::Custom;
-        draft.save_custom_preset = true;
         draft.custom_name = String::new();
 
         let refused = draft.validate().unwrap_err();
 
         assert!(refused.contains("between 50.8 mm and 2540 mm"), "{refused}");
-        assert!(refused.contains("Name the custom size"), "{refused}");
     }
 
     /// The Title is the sheet's own to type or leave empty: an empty one

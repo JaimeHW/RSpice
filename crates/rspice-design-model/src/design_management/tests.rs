@@ -40,22 +40,6 @@ fn authored_format(format: SchematicSheetFormat, title: &str) -> SchematicSheetF
         .unwrap()
 }
 
-fn drawing_sheet_preset(
-    id: impl Into<String>,
-    name: impl Into<String>,
-    scope: DrawingSheetPresetScope,
-    format: SchematicSheetFormat,
-) -> DrawingSheetPreset {
-    DrawingSheetPreset {
-        id: id.into(),
-        name: name.into(),
-        scope,
-        format,
-    }
-    .normalized_for_storage()
-    .unwrap()
-}
-
 #[test]
 fn governed_sheet_page_format_is_revisioned() {
     let mut catalog = SheetCatalog::default();
@@ -697,11 +681,9 @@ fn drawing_sheet_title_block_substitution_is_visible_and_non_destructive() {
                     if let Some(width_um) = narrowed_um {
                         draft.authored_size = AuthoredDrawingSheetSize::Custom {
                             snapshot: CustomDrawingSheetSnapshot {
-                                preset_id: None,
                                 name: "Narrow ANSI".to_owned(),
                                 portrait_width_um: width_um,
                                 portrait_height_um: 279_400,
-                                source_preset_unavailable: false,
                                 started_from: Some(DrawingSheetStandardSeries::Ansi),
                             },
                         };
@@ -758,11 +740,9 @@ fn drawing_sheet_drafts_reject_invalid_edits_atomically() {
     let invalid = original.try_update(|draft| {
         draft.authored_size = AuthoredDrawingSheetSize::Custom {
             snapshot: CustomDrawingSheetSnapshot {
-                preset_id: None,
                 name: "Too small".to_owned(),
                 portrait_width_um: 10_000,
                 portrait_height_um: 10_000,
-                source_preset_unavailable: false,
                 started_from: None,
             },
         };
@@ -775,7 +755,7 @@ fn drawing_sheet_drafts_reject_invalid_edits_atomically() {
 }
 
 #[test]
-fn project_drawing_sheet_defaults_and_presets_are_revision_guarded() {
+fn project_drawing_sheet_default_is_revision_guarded() {
     let mut catalog = DesignManagementCatalog::default();
     let initial_revision = catalog.revision();
     let semantic_digest = catalog.semantic_digest().unwrap();
@@ -796,47 +776,6 @@ fn project_drawing_sheet_defaults_and_presets_are_revision_guarded() {
         catalog.drawing_sheet_settings().default_format.inheritance,
         DrawingSheetInheritance::ProjectDefault
     );
-
-    let preset = drawing_sheet_preset(
-        "review-board",
-        "Review Board",
-        DrawingSheetPresetScope::Project,
-        SchematicSheetFormat::from_standard(
-            DrawingSheetStandard::ArchB,
-            SchematicPageOrientation::Landscape,
-        ),
-    );
-    let preset_revision = catalog
-        .publish_drawing_sheet_preset(default_revision, preset.clone())
-        .unwrap();
-    assert_eq!(
-        catalog.drawing_sheet_settings().find_preset("REVIEW-BOARD"),
-        Some(&preset)
-    );
-    assert!(matches!(
-        catalog.publish_drawing_sheet_preset(default_revision, preset.clone()),
-        Err(DesignManagementError::RevisionConflict { .. })
-    ));
-
-    let duplicate_name = DrawingSheetPreset {
-        id: "another-id".to_owned(),
-        name: "review board".to_owned(),
-        ..preset
-    };
-    assert!(matches!(
-        catalog.publish_drawing_sheet_preset(preset_revision, duplicate_name),
-        Err(DesignManagementError::DuplicateListEntry { .. })
-    ));
-    let removed_revision = catalog
-        .remove_drawing_sheet_preset(preset_revision, "Review-Board")
-        .unwrap();
-    assert_eq!(removed_revision, preset_revision + 1);
-    assert!(
-        catalog
-            .drawing_sheet_settings()
-            .find_preset("review-board")
-            .is_none()
-    );
 }
 
 #[test]
@@ -844,22 +783,15 @@ fn reviewed_publish_accepts_drawing_sheet_only_project_changes() {
     let mut live = DesignManagementCatalog::default();
     let expected_revision = live.revision();
     let electrical_digest = live.semantic_digest().unwrap();
-    let preset = drawing_sheet_preset(
-        "lab-documentation-panel",
-        "Lab documentation panel",
-        DrawingSheetPresetScope::Project,
-        SchematicSheetFormat::try_custom(
-            "Lab documentation panel",
-            250_000,
-            400_000,
-            SchematicPageOrientation::Portrait,
-        )
-        .unwrap(),
+    let project_default = SchematicSheetFormat::from_standard(
+        DrawingSheetStandard::AnsiC,
+        SchematicPageOrientation::Landscape,
     );
     let mut candidate = live.clone();
     candidate
-        .publish_drawing_sheet_preset(candidate.revision(), preset.clone())
+        .update_drawing_sheet_default(candidate.revision(), project_default)
         .unwrap();
+    let expected_default = candidate.drawing_sheet_settings().default_format.clone();
 
     let published_revision = live
         .publish_reviewed_candidate(expected_revision, candidate)
@@ -867,113 +799,14 @@ fn reviewed_publish_accepts_drawing_sheet_only_project_changes() {
 
     assert_eq!(published_revision, expected_revision + 1);
     assert_eq!(
-        live.drawing_sheet_settings()
-            .find_preset("LAB-DOCUMENTATION-PANEL"),
-        Some(&preset)
+        live.drawing_sheet_settings().default_format,
+        expected_default
     );
     assert_eq!(
         live.semantic_digest().unwrap(),
         electrical_digest,
         "publishing drawing-sheet presentation must preserve electrical semantics"
     );
-}
-
-#[test]
-fn drawing_sheet_preset_rename_updates_every_embedded_reference_without_geometry_changes() {
-    let mut catalog = DesignManagementCatalog::default();
-    let preset_id = "review-panel";
-    let mut format = SchematicSheetFormat::try_custom(
-        "Review panel",
-        210_000,
-        420_000,
-        SchematicPageOrientation::Landscape,
-    )
-    .unwrap();
-    format = format
-        .try_update(|draft| {
-            if let AuthoredDrawingSheetSize::Custom { snapshot } = &mut draft.authored_size {
-                snapshot.preset_id = Some(preset_id.to_owned());
-            }
-        })
-        .unwrap();
-    let geometry = format.geometry().unwrap();
-    catalog
-        .publish_drawing_sheet_preset(
-            catalog.revision(),
-            DrawingSheetPreset {
-                id: preset_id.to_owned(),
-                name: "Review panel".to_owned(),
-                scope: DrawingSheetPresetScope::Project,
-                format: format.clone(),
-            },
-        )
-        .unwrap();
-
-    let mut settings = catalog.drawing_sheet_settings().clone();
-    settings.default_format = format
-        .try_update(|draft| draft.inheritance = DrawingSheetInheritance::ProjectDefault)
-        .unwrap();
-    settings.last_explicit_format = Some(format.clone());
-    catalog
-        .update_drawing_sheet_settings(catalog.revision(), settings)
-        .unwrap();
-    let sheet_id = catalog
-        .bootstrap_for_cell_view("work/top/schematic", "Main", [])
-        .unwrap();
-    let sheet_revision = catalog
-        .sheet_catalog("work/top/schematic")
-        .unwrap()
-        .find(sheet_id)
-        .unwrap()
-        .revision();
-
-    catalog
-        .rename_drawing_sheet_preset(
-            catalog.revision(),
-            preset_id,
-            "Qualification panel".to_owned(),
-        )
-        .unwrap();
-
-    let settings = catalog.drawing_sheet_settings();
-    let referenced_names = [
-        &settings.find_preset(preset_id).unwrap().format,
-        &settings.default_format,
-        settings.last_explicit_format.as_ref().unwrap(),
-        catalog
-            .sheet_catalog("work/top/schematic")
-            .unwrap()
-            .find(sheet_id)
-            .unwrap()
-            .page_format(),
-    ]
-    .map(|format| match &format.authored_size {
-        AuthoredDrawingSheetSize::Custom { snapshot } => snapshot.name.as_str(),
-        AuthoredDrawingSheetSize::Standard { .. } => panic!("expected a custom format"),
-    });
-    assert!(
-        referenced_names
-            .into_iter()
-            .all(|name| name == "Qualification panel")
-    );
-    assert_eq!(
-        settings.find_preset(preset_id).unwrap().name,
-        "Qualification panel"
-    );
-    assert_eq!(settings.default_format.geometry().unwrap(), geometry);
-    assert_eq!(
-        catalog
-            .sheet_catalog("work/top/schematic")
-            .unwrap()
-            .find(sheet_id)
-            .unwrap()
-            .revision(),
-        sheet_revision + 1
-    );
-    assert!(matches!(
-        catalog.remove_drawing_sheet_preset(catalog.revision(), preset_id),
-        Err(DesignManagementError::DrawingSheetPresetInUse { count: 3, .. })
-    ));
 }
 
 #[test]
@@ -1065,196 +898,6 @@ fn project_default_changes_refresh_inherited_fallbacks_without_authored_sheet_re
 }
 
 #[test]
-fn project_drawing_sheet_presets_are_bounded_and_project_owned() {
-    let presets = (0..MAX_DRAWING_SHEET_PROJECT_PRESETS)
-        .map(|index| {
-            drawing_sheet_preset(
-                format!("preset-{index}"),
-                format!("Preset {index}"),
-                DrawingSheetPresetScope::Project,
-                SchematicSheetFormat::default(),
-            )
-        })
-        .collect::<Vec<_>>();
-    let settings = DrawingSheetProjectSettings {
-        default_format: DrawingSheetProjectSettings::default().default_format,
-        presets,
-        ..DrawingSheetProjectSettings::default()
-    };
-    settings.validate().unwrap();
-
-    let mut over_limit = settings.clone();
-    over_limit.presets.push(drawing_sheet_preset(
-        "over-limit",
-        "Over limit",
-        DrawingSheetPresetScope::Project,
-        SchematicSheetFormat::default(),
-    ));
-    assert!(matches!(
-        over_limit.validate(),
-        Err(DesignManagementError::LimitExceeded {
-            domain: "drawing sheet project presets",
-            actual,
-            maximum: MAX_DRAWING_SHEET_PROJECT_PRESETS,
-        }) if actual == MAX_DRAWING_SHEET_PROJECT_PRESETS + 1
-    ));
-    assert!(
-        serde_json::from_value::<DrawingSheetProjectSettings>(
-            serde_json::to_value(&over_limit).unwrap()
-        )
-        .is_err(),
-        "standalone deserialization must enforce the resource bound"
-    );
-
-    let foreign = DrawingSheetProjectSettings {
-        default_format: DrawingSheetProjectSettings::default().default_format,
-        presets: vec![drawing_sheet_preset(
-            "user-owned",
-            "User owned",
-            DrawingSheetPresetScope::User,
-            SchematicSheetFormat::default(),
-        )],
-        ..DrawingSheetProjectSettings::default()
-    };
-    assert!(matches!(
-        foreign.validate(),
-        Err(DesignManagementError::NumericRange(
-            "project drawing sheet preset ownership"
-        ))
-    ));
-}
-
-#[test]
-fn drawing_sheet_preset_import_receipts_are_bounded_and_serde_compatible() {
-    let source = DrawingSheetPresetImportReference {
-        preset_id: "portable-review-strip".to_owned(),
-        scope: DrawingSheetPresetScope::User,
-    };
-    let target = DrawingSheetPresetImportReference {
-        preset_id: "project-review-strip".to_owned(),
-        scope: DrawingSheetPresetScope::Project,
-    };
-    let receipt = DrawingSheetPresetImportReceipt {
-        source_digest_sha256: "a".repeat(64),
-        source_schema: "rspice-sheet-formats".to_owned(),
-        source_schema_version: 1,
-        reviewed_candidate_count: 1,
-        selected_candidates: vec![source.clone()],
-        mappings: vec![DrawingSheetPresetImportMapping {
-            source: source.clone(),
-            target,
-            kind: DrawingSheetPresetImportMappingKind::CreatedProjectPreset,
-        }],
-        conflicts: Vec::new(),
-        skipped_candidates: Vec::new(),
-    };
-    receipt.validate().unwrap();
-
-    let mut settings = DrawingSheetProjectSettings::default();
-    settings.preset_import_receipts.push(receipt.clone());
-    settings.validate().unwrap();
-    let restored: DrawingSheetProjectSettings =
-        serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
-    assert_eq!(restored.preset_import_receipts, vec![receipt]);
-
-    let over_limit = DrawingSheetProjectSettings {
-        preset_import_receipts: vec![
-            DrawingSheetPresetImportReceipt {
-                source_digest_sha256: "b".repeat(64),
-                source_schema: "rspice-sheet-formats".to_owned(),
-                source_schema_version: 1,
-                reviewed_candidate_count: 0,
-                selected_candidates: Vec::new(),
-                mappings: Vec::new(),
-                conflicts: Vec::new(),
-                skipped_candidates: Vec::new(),
-            };
-            MAX_DRAWING_SHEET_PRESET_IMPORT_RECEIPTS + 1
-        ],
-        ..DrawingSheetProjectSettings::default()
-    };
-    assert!(matches!(
-        over_limit.validate(),
-        Err(DesignManagementError::LimitExceeded {
-            domain: "drawing sheet preset import receipts",
-            actual,
-            maximum: MAX_DRAWING_SHEET_PRESET_IMPORT_RECEIPTS,
-        }) if actual == MAX_DRAWING_SHEET_PRESET_IMPORT_RECEIPTS + 1
-    ));
-}
-
-#[test]
-fn drawing_sheet_preset_import_receipt_requires_a_complete_outcome_partition() {
-    let source = DrawingSheetPresetImportReference {
-        preset_id: "portable-review-strip".to_owned(),
-        scope: DrawingSheetPresetScope::User,
-    };
-    let incomplete = DrawingSheetPresetImportReceipt {
-        source_digest_sha256: "c".repeat(64),
-        source_schema: "rspice-sheet-formats".to_owned(),
-        source_schema_version: 1,
-        reviewed_candidate_count: 1,
-        selected_candidates: vec![source],
-        mappings: Vec::new(),
-        conflicts: Vec::new(),
-        skipped_candidates: Vec::new(),
-    };
-    assert!(matches!(
-        incomplete.validate(),
-        Err(DesignManagementError::NumericRange(
-            "drawing sheet preset import selected-candidate outcome"
-        ))
-    ));
-}
-
-#[test]
-fn preset_storage_strips_authored_values_and_canonicalizes_custom_identity() {
-    let mut format = SchematicSheetFormat::from_standard(
-        DrawingSheetStandard::AnsiB,
-        SchematicPageOrientation::Landscape,
-    );
-    format = format
-        .try_update(|draft| {
-            draft
-                .title_block
-                .fields
-                .get_mut(&DrawingSheetTitleFieldId::SheetTitle)
-                .unwrap()
-                .value = "Confidential power tree".to_owned();
-            draft
-                .title_block
-                .fields
-                .get_mut(&DrawingSheetTitleFieldId::DrawnBy)
-                .unwrap()
-                .value = "Engineer A".to_owned();
-        })
-        .unwrap();
-    let preset = DrawingSheetPreset {
-        id: "review-board".to_owned(),
-        name: "Review board".to_owned(),
-        scope: DrawingSheetPresetScope::Project,
-        format,
-    }
-    .normalized_for_storage()
-    .unwrap();
-
-    let AuthoredDrawingSheetSize::Custom { snapshot } = &preset.format.authored_size else {
-        panic!("preset authority must materialize a custom snapshot");
-    };
-    assert_eq!(snapshot.preset_id.as_deref(), Some("review-board"));
-    assert_eq!(snapshot.name, "Review board");
-    assert!(
-        preset
-            .format
-            .title_block
-            .fields
-            .values()
-            .all(|field| field.value.is_empty())
-    );
-    preset.validate().unwrap();
-}
-
-#[test]
 fn a_sheet_title_may_be_cleared_and_is_read_back_as_stored() {
     let mut catalog = SheetCatalog::default();
     let id = catalog.create_sheet(sheet("Control"), None).unwrap();
@@ -1274,45 +917,6 @@ fn a_sheet_title_may_be_cleared_and_is_read_back_as_stored() {
             .value,
         ""
     );
-}
-
-#[test]
-fn import_conflict_resolution_must_match_its_durable_outcome() {
-    let source = DrawingSheetPresetImportReference {
-        preset_id: "managed-panel".to_owned(),
-        scope: DrawingSheetPresetScope::User,
-    };
-    let target = DrawingSheetPresetImportReference {
-        preset_id: "managed-panel-project".to_owned(),
-        scope: DrawingSheetPresetScope::Project,
-    };
-    let mut receipt = DrawingSheetPresetImportReceipt {
-        source_digest_sha256: "d".repeat(64),
-        source_schema: "rspice-sheet-formats".to_owned(),
-        source_schema_version: 1,
-        reviewed_candidate_count: 1,
-        selected_candidates: vec![source.clone()],
-        mappings: vec![DrawingSheetPresetImportMapping {
-            source: source.clone(),
-            target,
-            kind: DrawingSheetPresetImportMappingKind::CreatedProjectPreset,
-        }],
-        conflicts: vec![DrawingSheetPresetImportConflict {
-            source,
-            existing: None,
-            missing_managed_dependency: true,
-            resolution: DrawingSheetPresetImportResolution::ReplaceManagedDependencies,
-        }],
-        skipped_candidates: Vec::new(),
-    };
-    receipt.validate().unwrap();
-    receipt.conflicts[0].resolution = DrawingSheetPresetImportResolution::MapExisting;
-    assert!(matches!(
-        receipt.validate(),
-        Err(DesignManagementError::NumericRange(
-            "drawing sheet preset import existing conflict outcome"
-        ))
-    ));
 }
 
 #[test]
@@ -1738,7 +1342,6 @@ fn drawing_sheet_transactions_retain_complete_revisioned_project_receipts() {
         unchanged_sheet_ids: Vec::new(),
         skipped: Vec::new(),
         project_default_changed: false,
-        project_preset_saved: false,
         project_settings_changed: false,
     };
     assert_eq!(

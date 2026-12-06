@@ -94,7 +94,7 @@ fn a_size_name_is_refused_in_plain_words() {
         named("Panel A/B"),
         Err(r#"A size name cannot contain \ / : * ? " < > or |."#.to_owned())
     );
-    let longest = "P".repeat(MAX_DRAWING_SHEET_PRESET_NAME_CHARS);
+    let longest = "P".repeat(MAX_DRAWING_SHEET_SIZE_NAME_CHARS);
     assert_eq!(named(&longest), Ok(()));
     assert_eq!(
         named(&format!("{longest}Q")),
