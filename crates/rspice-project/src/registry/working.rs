@@ -43,8 +43,8 @@ use rspice_vocabulary::product::{ContentDigest, ObjectRevision, ResultDocumentId
 
 use super::fingerprints::{
     drawing_digest, layout_digest, model_catalog_digest, netlist_source_digest,
-    netlist_source_digest_with, owns_cell_view_sources, reports_digest, simulation_plan_digest,
-    source_digest, stimulus_library_digest, view_digest,
+    netlist_source_digest_with, owns_cell_view_sources, simulation_plan_digest, source_digest,
+    stimulus_library_digest, view_digest,
 };
 use super::{
     DocumentFingerprints, ProjectDocumentId, cell_view_digest, configuration_digest,
@@ -507,9 +507,6 @@ impl WorkingDocuments {
                     .take()
                     .expect("the result history is digested once")()
             })
-        })?;
-        document(ProjectDocumentId::Reports, workspace_moved, &mut || {
-            reports_digest(workspace)
         })?;
         document(
             ProjectDocumentId::StimulusLibrary,

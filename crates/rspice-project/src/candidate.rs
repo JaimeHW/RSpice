@@ -65,9 +65,6 @@ impl ProjectFile {
                 self.workspace.visualization_documents_changed_at =
                     working.workspace.visualization_documents_changed_at.clone();
             }
-            ProjectDocumentId::Reports => {
-                self.workspace.report_documents = working.workspace.report_documents.clone();
-            }
             ProjectDocumentId::StimulusLibrary => {
                 self.workspace.stimulus_library = working.workspace.stimulus_library.clone();
             }

@@ -138,7 +138,6 @@ fn document_digests_with_results_cache(
             )?,
         },
     );
-    insert(ProjectDocumentId::Reports, reports_digest(workspace)?);
     insert(
         ProjectDocumentId::StimulusLibrary,
         stimulus_library_digest(workspace)?,
@@ -187,11 +186,6 @@ fn document_digests_with_results_cache(
     }
 
     Ok(documents)
-}
-
-/// The reports the reader wrote about the results.
-pub(super) fn reports_digest(workspace: &ProjectWorkspace) -> Result<ContentDigest, String> {
-    digest(&workspace.report_documents)
 }
 
 /// The persisted simulation plan and every plan's payload, in plan order.

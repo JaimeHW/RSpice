@@ -15,9 +15,9 @@ pub fn active_document(workspace: Workspace, active_view: &CellViewRef) -> Proje
         Workspace::Design => ProjectDocumentId::CellView(active_view.clone()),
         Workspace::Simulate => ProjectDocumentId::SimulationPlan,
         Workspace::Stimulus => ProjectDocumentId::StimulusLibrary,
-        // What the reader writes in Results is its reports; the runs and the
-        // plots that view them are no document of theirs to save or revert.
-        Workspace::Results => ProjectDocumentId::Reports,
+        // The runs and the plots that view them: kept as they arrive on the
+        // desktop, saved work in the browser, and never reverted.
+        Workspace::Results => ProjectDocumentId::ResultHistory,
         // Specifications are owned by the active named simulation plan so a
         // clone can copy or omit them truthfully as one atomic payload.
         Workspace::Verify => ProjectDocumentId::SimulationPlan,
@@ -196,40 +196,6 @@ mod tests {
             .remove(&ProjectDocumentId::SimulationPlan)
             .unwrap();
         assert_eq!(first_digest, second_digest);
-    }
-
-    #[test]
-    fn report_documents_are_a_document_of_their_own() {
-        let state = ServicesHost::default();
-        let baseline = super::super::snapshot(&state).expect("baseline snapshot");
-        let mut edited = baseline.clone();
-        let mut report =
-            crate::results::report_document::ReportDocument::new("Verification report")
-                .expect("report document");
-        report
-            .transact(
-                report.revision(),
-                vec![crate::results::report_document::ReportEdit::AddPage {
-                    title: "Executive summary".to_owned(),
-                }],
-                1,
-            )
-            .expect("report page transaction");
-        edited.file.workspace.report_documents.push(report);
-
-        let (baseline, edited) = (
-            document_digests(&baseline.file).unwrap(),
-            document_digests(&edited.file).unwrap(),
-        );
-        assert_ne!(
-            baseline[&ProjectDocumentId::Reports],
-            edited[&ProjectDocumentId::Reports]
-        );
-        assert_eq!(
-            baseline[&ProjectDocumentId::ResultHistory],
-            edited[&ProjectDocumentId::ResultHistory],
-            "a report is no part of the results"
-        );
     }
 
     #[test]

@@ -18,10 +18,6 @@ pub enum SimulationConfigurationError {
     InvalidHardcopyReceiptLedger { message: String },
     #[error("project physical-layout document catalog is invalid: {message}")]
     InvalidPhysicalLayoutCatalog { message: String },
-    #[error("report_documents[{index}] is invalid: {message}")]
-    InvalidReportDocument { index: usize, message: String },
-    #[error("report document identity {document_id} is duplicated")]
-    DuplicateReportDocumentIdentity { document_id: ResultDocumentId },
     #[error("visualization_documents[{index}] is invalid: {message}")]
     InvalidVisualizationDocument { index: usize, message: String },
     #[error("visualization document identity {document_id} is duplicated")]

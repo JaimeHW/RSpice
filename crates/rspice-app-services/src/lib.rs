@@ -18,8 +18,6 @@
 )]
 
 // The model's modules, at the paths the services have always named them by.
-#[cfg(test)]
-use rspice_app_state::results;
 use rspice_app_state::{diagnostics, product, state, time_compat};
 
 pub mod build_identity;

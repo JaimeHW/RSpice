@@ -599,22 +599,6 @@ impl ProjectWorkspace {
             .map_err(
                 |message| SimulationConfigurationError::InvalidPhysicalLayoutCatalog { message },
             )?;
-        let mut report_document_ids = std::collections::HashSet::new();
-        for (index, document) in self.report_documents.iter().enumerate() {
-            document.validate().map_err(|error| {
-                SimulationConfigurationError::InvalidReportDocument {
-                    index,
-                    message: error.to_string(),
-                }
-            })?;
-            if !report_document_ids.insert(document.id()) {
-                return Err(
-                    SimulationConfigurationError::DuplicateReportDocumentIdentity {
-                        document_id: document.id(),
-                    },
-                );
-            }
-        }
         let mut visualization_document_ids = std::collections::HashSet::new();
         let mut visualization_document_titles = std::collections::HashMap::<String, usize>::new();
         for (index, document) in self.visualization_documents.iter().enumerate() {

@@ -31,9 +31,6 @@ pub enum ProjectDocumentId {
     CellView(CellViewRef),
     SimulationPlan,
     ResultHistory,
-    /// The reports the reader writes about the results: authored, so saved
-    /// as any written document is, never with the results themselves.
-    Reports,
     ModelCatalog,
     NetlistSource,
     StimulusLibrary,
@@ -46,7 +43,6 @@ impl ProjectDocumentId {
             Self::CellView(reference) => format!("design/{}", reference.key()),
             Self::SimulationPlan => "simulation/plan".to_owned(),
             Self::ResultHistory => "results/history".to_owned(),
-            Self::Reports => "results/reports".to_owned(),
             Self::ModelCatalog => "models/catalog".to_owned(),
             Self::NetlistSource => "netlist/source".to_owned(),
             Self::StimulusLibrary => "stimulus/library".to_owned(),
@@ -62,7 +58,6 @@ impl ProjectDocumentId {
             Self::CellView(reference) => format!("{} \u{b7} {}", reference.cell, reference.view),
             Self::SimulationPlan => "Test".to_owned(),
             Self::ResultHistory => "Result history".to_owned(),
-            Self::Reports => "Reports".to_owned(),
             Self::ModelCatalog => "Model catalog".to_owned(),
             Self::NetlistSource => "Netlist source".to_owned(),
             Self::StimulusLibrary => "Stimulus library".to_owned(),

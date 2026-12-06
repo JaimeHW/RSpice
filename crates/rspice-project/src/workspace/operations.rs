@@ -595,7 +595,6 @@ impl ProjectWorkspace {
         self.decks_dirty = false;
         self.project_sources_dirty = false;
         self.project_metadata_dirty = false;
-        self.report_documents_dirty = false;
         self.visualization_documents_dirty = false;
         self.visualization_documents_modified.clear();
         self.hardcopy_setups_dirty = false;
@@ -612,7 +611,6 @@ impl ProjectWorkspace {
             || self.decks_dirty
             || self.project_sources_dirty
             || self.project_metadata_dirty
-            || self.report_documents_dirty
             || (cfg!(target_arch = "wasm32") && self.visualization_documents_dirty)
             || self.hardcopy_setups_dirty
             || self.hardcopy_receipts_dirty

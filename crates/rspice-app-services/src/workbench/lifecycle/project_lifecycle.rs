@@ -378,10 +378,10 @@ fn active_save_documents(state: &dyn LifecycleSource) -> Vec<ProjectDocumentId> 
 /// [`active_save_documents`] names and the result history with them. On the
 /// desktop the results go with any write of the project, so a save leaves
 /// none of them for their own write; in the browser, where they are saved
-/// work, they go with the reports, the save of the Results workspace.
+/// work, they are the save of the Results workspace.
 fn active_save_candidate(state: &dyn LifecycleSource) -> Vec<ProjectDocumentId> {
     let mut documents = active_save_documents(state);
-    if cfg!(not(target_arch = "wasm32")) || documents[0] == ProjectDocumentId::Reports {
+    if cfg!(not(target_arch = "wasm32")) && documents[0] != ProjectDocumentId::ResultHistory {
         documents.push(ProjectDocumentId::ResultHistory);
     }
     documents
@@ -2524,12 +2524,6 @@ pub fn revert_document_model(
             return Err(ProjectLifecycleError::InvalidState(
                 "the result history is not reverted: runs are kept as they ran".to_owned(),
             ));
-        }
-        ProjectDocumentId::Reports => {
-            state.model.workspace.content.report_documents =
-                baseline.file.workspace.report_documents;
-            state.model.workspace.content.report_documents_dirty = false;
-            RevertFollowUp::None
         }
         ProjectDocumentId::StimulusLibrary => {
             state.model.workspace.content.stimulus_library =

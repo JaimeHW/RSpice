@@ -100,7 +100,7 @@ pub struct ProjectWorkspace {
     physical_layout_documents:
         Stamped<BTreeMap<String, rspice_design::physical_layout::PhysicalLayoutDocument>>,
     /// Versioned, per-document Page Setup contracts used by schematic,
-    /// symbol, result, and report hardcopy workflows. Publication artifacts
+    /// symbol and result hardcopy workflows. Publication artifacts
     /// and transient preview state are intentionally not persisted here.
     #[serde(default)]
     pub hardcopy_setups: rspice_hardcopy_contract::HardcopySetupStore,
@@ -120,11 +120,6 @@ pub struct ProjectWorkspace {
     /// and content digest; stale members fail closed when resolved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     hardcopy_source_sets: Vec<rspice_hardcopy_contract::sources::HardcopySourceSet>,
-    /// Project-owned, versioned engineering report sources. Rendered review
-    /// artifacts are derived from these documents and are never represented
-    /// here unless a publication writer has produced and verified them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub report_documents: Vec<rspice_results::report_document::ReportDocument>,
     /// Project-owned, dataset-bound result documents. Immutable solver
     /// datasets remain owned by result history; each visualization document
     /// pins exact dataset digests and owns only its versioned presentation
@@ -166,11 +161,6 @@ pub struct ProjectWorkspace {
     #[serde(default, skip)]
     #[doc(hidden)]
     pub project_metadata_dirty: bool,
-    /// Runtime dirty projection for project-owned report sources. The report
-    /// documents themselves persist; accepted-baseline comparison remains the
-    /// canonical save/revert authority.
-    #[serde(default, skip)]
-    pub report_documents_dirty: bool,
     /// Runtime dirty projection for project-owned result documents.
     #[serde(default, skip)]
     pub visualization_documents_dirty: bool,
@@ -233,7 +223,6 @@ impl Default for ProjectWorkspace {
                 rspice_hardcopy_contract::PrintMappingCatalogOwner::Project,
             ),
             hardcopy_source_sets: Vec::new(),
-            report_documents: Vec::new(),
             visualization_documents: Vec::new(),
             added_lines: Vec::new(),
             stimulus_library: rspice_design::stimulus_library::library::StimulusLibrary::default(),
@@ -242,7 +231,6 @@ impl Default for ProjectWorkspace {
             decks_dirty: false,
             project_sources_dirty: false,
             project_metadata_dirty: false,
-            report_documents_dirty: false,
             visualization_documents_dirty: false,
             visualization_documents_modified: HashSet::new(),
             visualization_documents_changed_at: BTreeMap::new(),
