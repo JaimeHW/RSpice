@@ -2331,7 +2331,7 @@ fn a_generated_vbic_gives_the_native_vbics_quasi_periodic_transfers() {
 
 /// The output noise of each of the deck's `.QPNOISE` outputs at each of
 /// its offsets, offset by offset, on `engine`'s QPSS of the deck, and the
-/// names of the noise sources it sampled.
+/// names of the noise contributors it reports.
 #[cfg(any(
     feature = "veriloga-model-vbic13",
     feature = "veriloga-model-ekv-va",
@@ -2365,9 +2365,9 @@ fn qpnoise_spectra(engine: &Engine, netlist: &Netlist) -> (Vec<f64>, Vec<String>
         "{noise:?}"
     );
     let sources = result
-        .sources
-        .iter()
-        .map(|source| source.name.clone())
+        .contributors()
+        .into_iter()
+        .map(|contributor| contributor.name)
         .collect();
     (noise, sources)
 }
@@ -2611,8 +2611,8 @@ fn quasi_periodic_analysis_of_a_generated_ekv_with_one_tone_is_harmonic_balance(
 /// frames here. On the two-tone stage with noiseless resistors and the
 /// second tone silent, the noise of V(d) at the DC line is periodic noise's
 /// on harmonic balance's orbit within 1e-6 at each offset (measured
-/// 3.5e-16). With both tones driven, a card of multiplicity 2, whose M the
-/// route passes as the instance's multiplicity, is two instances in
+/// 3.5e-16). With both tones driven, an instance of multiplicity 2, whose M
+/// the route passes as the engine's multiplicity, is two instances in
 /// parallel within 1e-6 at every output and offset (measured 1.7e-16).
 #[cfg(feature = "veriloga-model-ekv-va")]
 #[test]
@@ -2750,10 +2750,12 @@ Q1 c b 0 0 qm
 /// noise of V(c) by at least 1e-3 (measured 7.2e-3); with the second tone
 /// silent, the noise of V(c) at the DC line is periodic noise's on harmonic
 /// balance's orbit within 1e-9 at each offset (measured 3.1e-13); and with
-/// both tones driven, a card of multiplicity 2 is two instances in parallel
-/// within 1e-9 at every output and offset (measured 1.3e-13). The site is
-/// zero over the orbit, as the noise node carries no large signal, and the
-/// model's noise powers do not read it.
+/// both tones driven, an instance of multiplicity 2 is two instances in
+/// parallel within 1e-9 at every output and offset (measured 1.3e-13). The
+/// site is zero over the orbit, as the noise node carries no large signal,
+/// and the model's noise powers do not read it. The base-emitter branch's
+/// two unlabelled flicker calls are one contributor, as `.NOISE` reports
+/// them, and no contributor's name carries an ordinal.
 #[cfg(feature = "veriloga-model-bjt504va")]
 #[test]
 fn quasi_periodic_noise_samples_a_generated_models_noise_beside_its_carried_derivative() {
@@ -2768,14 +2770,22 @@ fn quasi_periodic_noise_samples_a_generated_models_noise_beside_its_carried_deri
     };
     let quiet = Netlist::parse(&stage(0.0, 1, "Q1 c b 0 0 qm\n")).expect("parse");
     let (quasi_periodic, sources) = qpnoise_spectra(&engine(), &quiet);
-    // The noise node's own source, and the second of two unlabelled noise
-    // calls on the base-emitter branch under an ordinal of its own.
-    for source in ["q1:white_noi_gnd", "q1:flicker_b2_e1#2"] {
-        assert!(
-            sources.iter().any(|name| name.eq_ignore_ascii_case(source)),
+    // The noise node's own source; the base-emitter branch's two unlabelled
+    // flicker calls under the one name `.NOISE` gives them.
+    for (source, count) in [("q1:white_noi_gnd", 1), ("q1:flicker_b2_e1", 1)] {
+        assert_eq!(
+            sources
+                .iter()
+                .filter(|name| name.eq_ignore_ascii_case(source))
+                .count(),
+            count,
             "{source} among {sources:?}"
         );
     }
+    assert!(
+        !sources.iter().any(|name| name.contains('#')),
+        "an ordinal among {sources:?}"
+    );
     let uncorrelated = Netlist::parse(&stage(0.0, 0, "Q1 c b 0 0 qm\n")).expect("parse");
     let (uncorrelated, _) = qpnoise_spectra(&engine(), &uncorrelated);
     let correlation = largest_relative_gap(&quasi_periodic, &uncorrelated);
