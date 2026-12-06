@@ -547,7 +547,9 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
             // Another revision of the attached PDK lists what it changes. A
             // first attach has nothing to compare, and two revisions that
             // cannot be compared are a refusal, which the footer states.
-            if let Ok(Some(diff)) = migration_preview.as_ref() {
+            if let Ok(Some(diff)) = migration_preview.as_ref()
+                && !diff.entries.is_empty()
+            {
                 rows.section("What changes");
                 let entries = diff
                     .entries

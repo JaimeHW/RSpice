@@ -9,9 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::contracts::{
-    PdkTechnologyArtifact, PdkTechnologyArtifactKind, PdkTechnologyBinding, PdkTechnologyLayer,
-};
+use super::contracts::{PdkTechnologyArtifact, PdkTechnologyArtifactKind, PdkTechnologyLayer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -58,10 +56,6 @@ pub struct PdkTechnologyDiffEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PdkTechnologyRevisionDiff {
-    pub baseline: PdkTechnologyBinding,
-    pub baseline_archive_digest: rspice_vocabulary::product::ContentDigest,
-    pub candidate: PdkTechnologyBinding,
-    pub candidate_archive_digest: rspice_vocabulary::product::ContentDigest,
     pub same_package_lineage: bool,
     pub entries: Vec<PdkTechnologyDiffEntry>,
 }
@@ -267,23 +261,7 @@ impl PdkTechnologyRevisionDiff {
                 Some(canonical_json(&candidate.manifest_digest())?),
             );
         }
-        if baseline.archive_digest() != candidate.archive_digest() {
-            push_change(
-                &mut entries,
-                PdkTechnologyDiffArea::Artifact,
-                "PDK archive digest",
-                PdkTechnologyDiffKind::Changed,
-                PdkTechnologyDiffImpact::ReviewRequired,
-                Some(canonical_json(&baseline.archive_digest())?),
-                Some(canonical_json(&candidate.archive_digest())?),
-            );
-        }
-
         Ok(Self {
-            baseline: baseline.binding(),
-            baseline_archive_digest: baseline.archive_digest(),
-            candidate: candidate.binding(),
-            candidate_archive_digest: candidate.archive_digest(),
             same_package_lineage: before.package_id.eq_ignore_ascii_case(&after.package_id),
             entries,
         })
