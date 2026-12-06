@@ -3035,7 +3035,8 @@ mod tests {
     /// missing Jacobian entry shows up as a first-order mismatch.
     #[test]
     fn promoted_stamp_matches_finite_difference_jacobian() {
-        for level in [4.0] {
+        {
+            let level = 4.0;
             assert_promoted_stamp_matches_finite_difference_jacobian(level);
         }
     }
@@ -3122,7 +3123,8 @@ mod tests {
     /// turns on exponentially.
     #[test]
     fn promoted_charge_branches_match_finite_difference() {
-        for level in [4.0] {
+        {
+            let level = 4.0;
             assert_promoted_charge_branches_match_finite_difference(level);
         }
     }
@@ -3816,7 +3818,8 @@ mod tests {
         let bias = promoted_bias(&tied, nodes, 0.8, 0.8, 0.0);
         tied.update(&bias);
         loads.push((tied, bias));
-        for level in [4.0] {
+        {
+            let level = 4.0;
             let mut bjt = diffamp_pnp(level);
             let bias = promoted_bias(&bjt, 13, 2.0, 2.6, 3.3);
             bjt.update(&bias);
@@ -4084,7 +4087,8 @@ mod tests {
         tied.update(&bias);
         loads.push((tied, bias));
 
-        for level in [4.0] {
+        {
+            let level = 4.0;
             let mut bjt = diffamp_pnp(level);
             assert!(bjt.td > 0.0 && bjt.has_substrate_resistance());
             let bias = promoted_bias(&bjt, 13, 2.0, 2.6, 3.3);

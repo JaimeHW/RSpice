@@ -593,7 +593,8 @@ mod tests {
         }
         for isat in [1e-14, 1.0, 1e20, 1e100] {
             if isat >= 1.0 {
-                for level in [4.0] {
+                {
+                    let level = 4.0;
                     let vbic = Bjt::new_npn("v".into(), 1, 2, 3).with_params(
                         &std::collections::HashMap::from([
                             ("LEVEL".into(), level),
