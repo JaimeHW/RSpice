@@ -1344,7 +1344,7 @@ impl XyceTestRunner {
             && !Self::source_has_comp_directive(&plan.source)
             && Self::native_transient_uses_standard_startup(netlist)
             && netlist.diagnostics.is_empty()
-            && Self::netlist_is_native_transient_ekv26_pair(netlist)
+            && Self::netlist_is_generated_ekv26_pair(netlist)
             && Self::validate_native_transient_contract_for_purpose(
                 netlist,
                 XyceStaticTranPlanPurpose::AbsoluteOracle,
@@ -5266,9 +5266,7 @@ impl XyceTestRunner {
         has_length && has_width
     }
 
-    pub(super) fn native_transient_ekv26_instance_params_are_valid(
-        params: &[(String, Value)],
-    ) -> bool {
+    pub(super) fn generated_ekv26_instance_params_are_valid(params: &[(String, Value)]) -> bool {
         let mut names = BTreeSet::new();
         let mut has_length = false;
         let mut has_width = false;

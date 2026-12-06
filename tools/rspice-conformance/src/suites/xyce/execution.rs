@@ -5644,10 +5644,10 @@ impl XyceTestRunner {
         let initial_step = Self::xyce_initial_timestep_for_tran(&plan.tran);
         // The reference-backed EKV26 envelope is qualified at the Xyce
         // accepted-breakpoint grid.  Its explicit four-terminal pair and
-        // canonical constructor guard make this deterministic grid an
+        // structural model guard make this deterministic grid an
         // execution contract, while other integrated-RMS decks retain their
         // independent adaptive candidate grid.
-        let locked_time_grid = if Self::netlist_is_native_transient_ekv26_pair(&netlist)
+        let locked_time_grid = if Self::netlist_is_generated_ekv26_pair(&netlist)
             && plan.comparison_mode.uses_integrated_rms_verifier()
         {
             Some(reference_time_grid.clone())

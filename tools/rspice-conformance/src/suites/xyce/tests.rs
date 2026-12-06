@@ -20294,8 +20294,9 @@ MP2 OUT2 OUT1 VDD VDD PM L=5u W=10u
     );
 }
 
+#[cfg(feature = "veriloga-model-ekv-va")]
 #[test]
-fn absolute_ekv26_transient_contract_uses_native_pair_envelope() {
+fn absolute_ekv26_transient_contract_uses_generated_pair_envelope() {
     let source = "\
 validated EKV26 complementary transient subset
 VDD supply 0 3
@@ -20311,30 +20312,17 @@ R1 out 0 1MEG
 ";
     let netlist = Netlist::parse(source).expect("EKV26 transient fixture parses");
     XyceTestRunner::validate_native_transient_contract(&netlist)
-        .expect("native EKV26 complementary pair is eligible");
+        .expect("the EKV26 complementary pair is eligible");
     assert!(
-        XyceTestRunner::netlist_is_native_transient_ekv26_pair(&netlist),
+        XyceTestRunner::netlist_is_generated_ekv26_pair(&netlist),
         "fixture must satisfy the reference-backed complementary EKV26 pair envelope"
     );
     assert!(
         netlist
             .models
             .iter()
-            .all(XyceTestRunner::model_is_native_transient_ekv26),
-        "both fixture models must use the canonical native EKV26 constructor"
-    );
-
-    let mut unknown_parameter = netlist.clone();
-    unknown_parameter
-        .models
-        .iter_mut()
-        .find(|model| model.name.eq_ignore_ascii_case("NM"))
-        .expect("NM model exists")
-        .params
-        .push(("UNQUALIFIED".to_string(), 1.0));
-    assert!(
-        XyceTestRunner::validate_native_transient_contract(&unknown_parameter).is_err(),
-        "unknown EKV26 model parameters remain fail-closed"
+            .all(XyceTestRunner::model_is_generated_ekv26),
+        "both fixture models must be LEVEL=260 cards ekv_va runs"
     );
 
     let mut generated_model = netlist.clone();
@@ -20346,7 +20334,7 @@ R1 out 0 1MEG
         .model_type = "EKV_VA".to_string();
     assert!(
         XyceTestRunner::validate_native_transient_contract(&generated_model).is_err(),
-        "generated Verilog-A EKV model names remain outside the native transient contract"
+        "only NMOS and PMOS LEVEL=260 cards enter the EKV26 pair contract"
     );
 
     let mut non_ekv_level = netlist.clone();
@@ -20362,7 +20350,7 @@ R1 out 0 1MEG
         .1 = 1.0;
     assert!(
         XyceTestRunner::validate_native_transient_contract(&non_ekv_level).is_err(),
-        "non-EKV MOS levels remain outside the native EKV26 transient contract"
+        "non-EKV MOS levels remain outside the EKV26 pair contract"
     );
 
     let mut unsupported_instance = netlist.clone();

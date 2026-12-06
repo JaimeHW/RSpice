@@ -196,7 +196,7 @@ m1 d g s b ekvmod w=1u l=1u
     assert_eq!(
         routed_device_kind(&circuit, "m1"),
         "EKV_VA",
-        "EKV2.6 LEVEL=260 should not also instantiate the native EKV26 evaluator"
+        "EKV2.6 LEVEL=260 should report once, as the generated ekv_va"
     );
 }
 

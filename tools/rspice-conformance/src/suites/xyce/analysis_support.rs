@@ -1245,8 +1245,8 @@ MN1 OUT IN GND GND GND CMOSN w=4u  l=0.15u  AS=6p AD=6p PS=7u PD=7u ic=20000,100
         match plan.comparison_mode {
             XyceStaticTranComparisonMode::Release710IntegratedRms { .. }
             | XyceStaticTranComparisonMode::Release710IntegratedRmsComp { .. } => {
-                let solver_max_step = if Self::netlist_is_native_transient_ekv26_pair(netlist) {
-                    // The native EKV26 evaluator is reference-qualified on a
+                let solver_max_step = if Self::netlist_is_generated_ekv26_pair(netlist) {
+                    // The EKV26 pair is reference-qualified on a
                     // fine oracle step envelope.  Keep the integrated verifier
                     // independent of the candidate output row count while
                     // retaining enough accepted states for the device's

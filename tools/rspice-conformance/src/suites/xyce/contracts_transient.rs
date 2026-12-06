@@ -3782,7 +3782,7 @@ impl XyceTestRunner {
         let has_qualified_level1_cmos_chain = purpose.validates_absolute_device_contract()
             && Self::netlist_is_native_transient_level1_cmos_chain(netlist);
         let has_qualified_ekv26 = purpose.validates_absolute_device_contract()
-            && Self::netlist_is_native_transient_ekv26_pair(netlist);
+            && Self::netlist_is_generated_ekv26_pair(netlist);
         let has_qualified_generated_bsimsoi461 = purpose.validates_absolute_device_contract()
             && elements
                 .iter()
@@ -4058,8 +4058,8 @@ impl XyceTestRunner {
                         ) => {}
                 ElementKind::Mosfet { .. }
                     if purpose.validates_absolute_device_contract()
-                        && Self::netlist_is_native_transient_ekv26_pair(netlist)
-                        && Self::netlist_element_is_native_transient_ekv26(netlist, element) => {}
+                        && Self::netlist_is_generated_ekv26_pair(netlist)
+                        && Self::netlist_element_is_generated_ekv26(netlist, element) => {}
                 ElementKind::Mosfet { .. }
                     if purpose.validates_absolute_device_contract()
                         && Self::netlist_element_is_generated_bsimsoi461(netlist, element) => {}

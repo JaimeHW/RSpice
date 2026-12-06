@@ -4485,16 +4485,13 @@ impl XyceTestRunner {
                 .is_none_or(|model_type| model_type.to_bits() == expected_type.to_bits())
     }
 
-    /// Return true only for an element that is validated by the native EKV
-    /// 2.6 evaluator used by the engine's LEVEL=260 route.
-    ///
-    /// The runner deliberately asks the canonical native constructor to
-    /// validate the numeric model/instance domains instead of maintaining a
-    /// second copy of EKV26's parameter equations here.  The surrounding
-    /// structural checks keep generated Verilog-A model names, deferred
-    /// expressions, compact syntax, and ambiguous geometry out of this
-    /// absolute Xyce oracle contract.
-    pub(super) fn netlist_element_is_native_transient_ekv26(
+    /// Return true for a four-terminal EKV 2.6 instance the generated `ekv_va`
+    /// module runs: a `LEVEL=260` NMOS or PMOS card in a build that links it.
+    /// As for BSIM-CMG, the generated artifact owns the equations and the
+    /// parameter validation; the contract only keeps expressions, string
+    /// parameters, compact syntax, deferred instance values and ambiguous
+    /// geometry out of this absolute Xyce oracle contract.
+    pub(super) fn netlist_element_is_generated_ekv26(
         netlist: &Netlist,
         element: &rspice_core::netlist::Element,
     ) -> bool {
@@ -4508,41 +4505,19 @@ impl XyceTestRunner {
         else {
             return false;
         };
-        if element.nodes.len() != 4
-            || *compact_syntax
-            || !deferred_params.is_empty()
-            || !Self::native_transient_ekv26_instance_params_are_valid(instance_params)
-        {
-            return false;
-        }
-        let Some(model) = Self::find_unique_model_in(&netlist.models, model) else {
-            return false;
-        };
-        let Some((mos_type, model_params)) = Self::native_transient_ekv26_model_params(model)
-        else {
-            return false;
-        };
-        rspice_core::device::EkvMosfet::from_params(
-            "__xyce_ekv26_contract__".to_string(),
-            rspice_core::device::MosTerminals {
-                drain: 0,
-                gate: 0,
-                source: 0,
-                bulk: 0,
-            },
-            mos_type,
-            &model_params,
-            instance_params,
-            300.15,
-        )
-        .is_ok()
+        element.nodes.len() == 4
+            && !compact_syntax
+            && deferred_params.is_empty()
+            && Self::generated_ekv26_instance_params_are_valid(instance_params)
+            && Self::find_unique_model_in(&netlist.models, model)
+                .is_some_and(Self::model_is_generated_ekv26)
     }
 
     /// The validated absolute EKV26 transient envelope is the complementary
     /// two-device inverter topology reference-backed by Xyce 7.10.  Larger
     /// chains and arbitrary same-polarity networks need their own transient
     /// propagation oracle and remain fail-closed.
-    pub(super) fn netlist_is_native_transient_ekv26_pair(netlist: &Netlist) -> bool {
+    pub(super) fn netlist_is_generated_ekv26_pair(netlist: &Netlist) -> bool {
         if netlist
             .elements
             .iter()
@@ -4555,7 +4530,7 @@ impl XyceTestRunner {
             flat_netlist.elements = flattened.elements;
             flat_netlist.models.extend(flattened.scoped_models);
             flat_netlist.subcircuits.clear();
-            return Self::netlist_is_native_transient_ekv26_pair(&flat_netlist);
+            return Self::netlist_is_generated_ekv26_pair(&flat_netlist);
         }
 
         let mosfets = netlist
@@ -4566,7 +4541,7 @@ impl XyceTestRunner {
         if mosfets.len() != 2
             || mosfets
                 .iter()
-                .any(|element| !Self::netlist_element_is_native_transient_ekv26(netlist, element))
+                .any(|element| !Self::netlist_element_is_generated_ekv26(netlist, element))
         {
             return false;
         }
@@ -4579,72 +4554,37 @@ impl XyceTestRunner {
             let Some(model) = Self::find_unique_model_in(&netlist.models, model) else {
                 return false;
             };
-            if !Self::model_is_native_transient_ekv26(model) {
-                return false;
-            }
             model_types.insert(model.model_type.to_ascii_uppercase());
         }
         model_types.len() == 2 && model_types.contains("NMOS") && model_types.contains("PMOS")
     }
 
-    pub(super) fn model_is_native_transient_ekv26(model: &rspice_core::netlist::ModelDef) -> bool {
-        let Some((mos_type, model_params)) = Self::native_transient_ekv26_model_params(model)
-        else {
-            return false;
-        };
-        rspice_core::device::EkvMosfet::from_params(
-            "__xyce_ekv26_contract__".to_string(),
-            rspice_core::device::MosTerminals {
-                drain: 0,
-                gate: 0,
-                source: 0,
-                bulk: 0,
-            },
-            mos_type,
-            &model_params,
-            &[],
-            300.15,
-        )
-        .is_ok()
-    }
-
-    pub(super) fn native_transient_ekv26_model_params(
-        model: &rspice_core::netlist::ModelDef,
-    ) -> Option<(rspice_core::device::MosType, HashMap<String, Value>)> {
-        if !matches!(
-            model.model_type.to_ascii_uppercase().as_str(),
-            "NMOS" | "PMOS"
-        ) || !model.expr_params.is_empty()
+    pub(super) fn model_is_generated_ekv26(model: &rspice_core::netlist::ModelDef) -> bool {
+        if !cfg!(feature = "veriloga-model-ekv-va")
+            || !matches!(
+                model.model_type.to_ascii_uppercase().as_str(),
+                "NMOS" | "PMOS"
+            )
+            || !model.expr_params.is_empty()
             || !model.string_params.is_empty()
             || !model.string_vector_params.is_empty()
             || !model.real_vector_params.is_empty()
             || !model.real_vector_expr_params.is_empty()
             || !model.integer_vector_params.is_empty()
         {
-            return None;
+            return false;
         }
-
         let mut names = BTreeSet::new();
-        let mut model_params = HashMap::with_capacity(model.params.len());
         for (name, value) in &model.params {
-            let normalized = name.to_ascii_uppercase();
-            if !names.insert(normalized.clone()) || !value.is_finite() {
-                return None;
+            if name.trim().is_empty()
+                || !value.is_finite()
+                || !names.insert(name.to_ascii_uppercase())
+            {
+                return false;
             }
-            model_params.insert(normalized, *value);
         }
-        if Self::numeric_param_value(&model.params, "LEVEL")
-            .is_none_or(|level| level.to_bits() != 260.0f64.to_bits())
-        {
-            return None;
-        }
-
-        let mos_type = if model.model_type.eq_ignore_ascii_case("NMOS") {
-            rspice_core::device::MosType::Nmos
-        } else {
-            rspice_core::device::MosType::Pmos
-        };
-        Some((mos_type, model_params))
+        Self::numeric_param_value(&model.params, "LEVEL")
+            .is_some_and(|level| level.to_bits() == 260.0f64.to_bits())
     }
 
     pub(super) fn netlist_device_is_native_legacy_bjt(

@@ -53,9 +53,9 @@ verilog-digital = ["rspice-core/veriloga"]
 # Keep the authoritative default census honest by linking every generated
 # capability required by an admitted deck. Select the canonical VBIC
 # three-terminal, external-thermal, and four-terminal artifacts, Mextram
-# 504.12.1 (bjt504va), PSP 102.5.0 and 103.4.0 (PSP102VA, PSP103VA), and
-# their shared noise runtime. The remaining compact-model catalog stays
-# outside the default build so compile cost remains bounded.
+# 504.12.1 (bjt504va), PSP 102.5.0 and 103.4.0 (PSP102VA, PSP103VA), EKV 2.6
+# (ekv_va), and their shared noise runtime. The remaining compact-model
+# catalog stays outside the default build so compile cost remains bounded.
 circuit-suites = [
     "veriloga-model-diode-cmc",
     "veriloga-model-bsimsoi-va",
@@ -71,6 +71,7 @@ circuit-suites = [
     "veriloga-model-bsimcmg108",
     "veriloga-model-bsimcmg110",
     "veriloga-model-bsimcmg111",
+    "veriloga-model-ekv-va",
 ]
 
 # Forwarded, not local. The ngspice suite marks decks that instantiate a
@@ -152,6 +153,11 @@ veriloga-model-bsimcmg111 = [
     "veriloga-builtins-base",
     "rspice-core/veriloga-model-bsimcmg111",
 ]
+# EKV 2.6, which the Xyce suite's M LEVEL=260 decks run.
+veriloga-model-ekv-va = [
+    "veriloga-builtins-base",
+    "rspice-core/veriloga-model-ekv-va",
+]
 veriloga-builtins-models = [
     "veriloga-builtins-base",
     "rspice-core/veriloga-builtins-models",
@@ -168,6 +174,7 @@ veriloga-builtins-models = [
     "veriloga-model-bsimcmg108",
     "veriloga-model-bsimcmg110",
     "veriloga-model-bsimcmg111",
+    "veriloga-model-ekv-va",
 ]
 # Preserve the compatibility umbrella while exposing the individual VBIC and
 # noise capabilities above for feature-shard builds. Production admission asks
