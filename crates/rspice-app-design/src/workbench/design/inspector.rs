@@ -659,7 +659,13 @@ fn sheet_row(ui: &mut Ui, model: &Model, object_id: u64) {
     else {
         return;
     };
-    property_row(ui, "Sheet", &format!("Sheet {page} \u{00b7} {name}"));
+    // A sheet named by its page number is named once.
+    let numbered = format!("Sheet {page}");
+    if name == numbered {
+        property_row(ui, "Sheet", &numbered);
+    } else {
+        property_row(ui, "Sheet", &format!("{numbered} \u{00b7} {name}"));
+    }
 }
 
 // =============================================================================
