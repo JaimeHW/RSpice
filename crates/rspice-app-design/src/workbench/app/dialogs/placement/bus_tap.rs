@@ -21,9 +21,9 @@ pub struct BusTapDialogState {
 }
 
 impl BusTapDialogState {
-    /// `bus` is the declaration the sheet leaves no doubt about, or empty.
-    /// Nothing else is prefilled: a sample written into a field is a tap the
-    /// reader never asked for.
+    /// `bus` is the declaration the pointer or the sheet leaves no doubt
+    /// about, or empty. Nothing else is prefilled: a sample written into a
+    /// field is a tap the reader never asked for.
     pub fn open(
         &mut self,
         source: rspice_schematic_editor::requests::EditorRequestSource,
@@ -93,10 +93,41 @@ pub(in crate::workbench) fn render_bus_tap_dialog(
     }
 }
 
-pub fn open_bus_tap(dialog: &mut BusTapDialogState, model: &Model) {
+/// Open the form on the bus the pointer rests on, else on the sheet's only
+/// bus. `pointer` is where the canvas last saw the pointer, in grid steps,
+/// or `None` when it is off the canvas.
+pub fn open_bus_tap(dialog: &mut BusTapDialogState, model: &Model, pointer: Option<(f64, f64)>) {
     let source = crate::workbench::app::schematic_editor_request_source(model);
-    let bus = sole_declared_bus(model);
+    let bus = bus_under_pointer(model, pointer).unwrap_or_else(|| sole_declared_bus(model));
     dialog.open(source, bus);
+}
+
+/// The declaration of the bus the pointer rests on, within the reach the
+/// armed tool gives a click: Place bus tap asked with the pointer on a bus
+/// is asked about that bus, as KiCad's keys act on what is under the
+/// pointer.
+fn bus_under_pointer(model: &Model, pointer: Option<(f64, f64)>) -> Option<String> {
+    let (x, y) = pointer?;
+    let schematic = &model.schematic;
+    let grid = f64::from(schematic.document().grid_size.max(1));
+    let at = crate::state::Point::new((x * grid).round() as i32, (y * grid).round() as i32);
+    let reach = (6.0 / schematic.session.editor.zoom.max(0.1)).ceil() as i32;
+    let buses = schematic
+        .document()
+        .buses
+        .iter()
+        .filter(|bus| {
+            crate::schematic::view::sheet_visibility::object_is_on_active_sheet(model, bus.id)
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let hit = rspice_schematic_editor::view::drawing::nearest_bus_hit(&buses, at, reach)?;
+    buses
+        .iter()
+        .find(|bus| bus.id == hit.bus_id)?
+        .declaration
+        .as_ref()
+        .map(ToString::to_string)
 }
 
 /// The bus a tap starts from when the active sheet leaves no doubt: the one
@@ -241,7 +272,7 @@ pub mod tests {
         catalog.set_active(second).unwrap();
         let mut dialog = BusTapDialogState::default();
         let mut opened = |state: &DesignTestHost| {
-            open_bus_tap(&mut dialog, &state.model);
+            open_bus_tap(&mut dialog, &state.model, None);
             dialog.fields.bus.clone()
         };
 

@@ -851,7 +851,7 @@ impl CommandSet for DesignCommand {
             Self::PlaceBus => arm_tool(cx, Tool::Bus),
             Self::PlaceBusTap => {
                 cx.wb.activate(Workspace::Design);
-                open_bus_tap(&mut cx.state.bus_tap, cx.model);
+                open_bus_tap(&mut cx.state.bus_tap, cx.model, cx.state.canvas_hover);
             }
             Self::PlaceJunction => arm_tool(cx, Tool::Junction),
             Self::PlaceNoConnect => arm_tool(cx, Tool::NoConnect),

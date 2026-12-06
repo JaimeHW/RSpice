@@ -7,8 +7,10 @@ use rspice_app_design::workbench::app::dialogs::placement::bus_tap::tests::{
     self as form, key_event,
 };
 use rspice_app_design::workbench::app::dialogs::placement::bus_tap::*;
+use rspice_app_design::workbench::design::commands::DesignCommand;
 use rspice_app_state::state::Tool;
 use rspice_app_state::state::{Bus, BusDeclaration, Point};
+use rspice_app_state::workbench::workspace::Workspace;
 
 /// Draw the form as its dialog step does.
 fn render(app: &mut RSpiceApp, ctx: &Context) {
@@ -41,10 +43,15 @@ fn replace_text(value: &str) -> Vec<egui::Event> {
 
 /// Draw one declared bus on the active sheet.
 fn declare_bus(state: &mut AppState, declaration: &str) {
+    declare_bus_at(state, declaration, 0);
+}
+
+/// Draw one declared bus across the active sheet at height `y`.
+fn declare_bus_at(state: &mut AppState, declaration: &str, y: i32) {
     let id = state.model.schematic.next_id();
     let declaration = BusDeclaration::parse(declaration).expect("declaration");
     state.model.schematic.document_mut_for_test().buses.push(
-        Bus::segment(id, Point::new(0, 0), Point::new(40, 0), Some(declaration))
+        Bus::segment(id, Point::new(0, y), Point::new(40, y), Some(declaration))
             .expect("bus segment"),
     );
 }
@@ -54,7 +61,7 @@ fn opening_input_reaches_the_bus_field() {
     let ctx = Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let mut app = RSpiceApp::test_instance();
-    open_bus_tap(&mut app.state.design.bus_tap, &app.state.model);
+    open_bus_tap(&mut app.state.design.bus_tap, &app.state.model, None);
 
     // The form asks for the caret once its rows exist, so the frame that
     // builds them is the frame before the one that can be typed into.
@@ -81,7 +88,7 @@ fn opening_input_reaches_the_bus_field() {
 #[test]
 fn an_untouched_form_taps_nothing_and_prefills_only_the_one_declared_bus() {
     let mut app = RSpiceApp::test_instance();
-    open_bus_tap(&mut app.state.design.bus_tap, &app.state.model);
+    open_bus_tap(&mut app.state.design.bus_tap, &app.state.model, None);
     assert_eq!(app.state.design.bus_tap.fields.bus, "");
     assert_eq!(app.state.design.bus_tap.fields.slice, "");
     assert!(!app.state.design.bus_tap.fields.validate().can_commit());
@@ -90,7 +97,7 @@ fn an_untouched_form_taps_nothing_and_prefills_only_the_one_declared_bus() {
     // slice is still the reader's, so the form still cannot commit.
     app.state.design.bus_tap.close();
     declare_bus(&mut app.state, "DATA[15:0]");
-    open_bus_tap(&mut app.state.design.bus_tap, &app.state.model);
+    open_bus_tap(&mut app.state.design.bus_tap, &app.state.model, None);
     assert_eq!(app.state.design.bus_tap.fields.bus, "DATA[15:0]");
     assert_eq!(app.state.design.bus_tap.fields.slice, "");
     assert!(!app.state.design.bus_tap.fields.validate().can_commit());
@@ -99,8 +106,32 @@ fn an_untouched_form_taps_nothing_and_prefills_only_the_one_declared_bus() {
     // reader.
     app.state.design.bus_tap.close();
     declare_bus(&mut app.state, "ADDR[7:0]");
-    open_bus_tap(&mut app.state.design.bus_tap, &app.state.model);
+    open_bus_tap(&mut app.state.design.bus_tap, &app.state.model, None);
     assert_eq!(app.state.design.bus_tap.fields.bus, "");
+}
+
+/// Place bus tap asked with the pointer on a bus starts on that bus, even
+/// where the sheet draws several; with the pointer on neither, two buses
+/// are still a choice the form leaves to the reader.
+#[test]
+fn place_bus_tap_starts_on_the_bus_under_the_pointer() {
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    app.state.workbench.activate(Workspace::Design);
+    declare_bus_at(&mut app.state, "DATA[15:0]", 0);
+    declare_bus_at(&mut app.state, "ADDR[7:0]", 400);
+    let grid = f64::from(app.state.model.schematic.document().grid_size.max(1));
+    let opened = |app: &mut RSpiceApp, x: i32, y: i32| {
+        app.state.design.bus_tap.close();
+        app.state.design.canvas_hover = Some((f64::from(x) / grid, f64::from(y) / grid));
+        app.execute_command_key(DesignCommand::PlaceBusTap.key());
+        assert!(app.state.design.bus_tap.open);
+        app.state.design.bus_tap.fields.bus.clone()
+    };
+
+    assert_eq!(opened(&mut app, 20, 400), "ADDR[7:0]");
+    assert_eq!(opened(&mut app, 20, 0), "DATA[15:0]");
+    assert_eq!(opened(&mut app, 20, 200), "", "the pointer is on neither");
 }
 
 /// Escape leaves at once. The draft owns nothing, so there is nothing to
@@ -110,7 +141,7 @@ fn escape_closes_the_form_at_once_and_places_nothing() {
     let ctx = Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let mut app = RSpiceApp::test_instance();
-    open_bus_tap(&mut app.state.design.bus_tap, &app.state.model);
+    open_bus_tap(&mut app.state.design.bus_tap, &app.state.model, None);
     fill(&mut app.state, "DATA[15:0]", "DATA[7:0]");
 
     let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
@@ -136,7 +167,7 @@ fn rendered_primary_revalidates_publishes_and_arms_the_bus_tap_tool() {
     let ctx = Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let mut app = RSpiceApp::test_instance();
-    open_bus_tap(&mut app.state.design.bus_tap, &app.state.model);
+    open_bus_tap(&mut app.state.design.bus_tap, &app.state.model, None);
     fill(&mut app.state, "DATA[15:0]", "DATA[7:0]");
 
     let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
@@ -198,7 +229,7 @@ fn retained_dialog_cannot_arm_after_its_context_or_permission_changes() {
             .design_management
             .bootstrap_for_cell_view(&master.key(), "Sheet 1", [])
             .unwrap();
-        open_bus_tap(&mut app.state.design.bus_tap, &app.state.model);
+        open_bus_tap(&mut app.state.design.bus_tap, &app.state.model, None);
         fill(&mut app.state, "DATA[15:0]", "DATA[7:0]");
         let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
         match change {
