@@ -6,6 +6,8 @@ mod log_capture;
 
 mod compact_model_routing;
 #[cfg(feature = "veriloga-model-ekv-va")]
+mod ekv26_best_levels;
+#[cfg(feature = "veriloga-model-ekv-va")]
 mod ekv26_level260;
 #[cfg(feature = "veriloga-model-ekv3-rf")]
 mod ekv3_level301;

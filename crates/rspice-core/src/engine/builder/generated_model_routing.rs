@@ -18,6 +18,10 @@ struct GeneratedTarget {
     /// before the card's own: the defaults of the simulator whose LEVEL the
     /// card selects, where they differ from the module's.
     card_defaults: &'static [(&'static str, f64)],
+    /// Whether a card that gives no TNOM takes the deck's nominal temperature
+    /// (`.OPTIONS TNOM`, 27 C) rather than the module's own default, as the
+    /// simulator whose LEVEL the card selects does.
+    tnom_defaults_to_the_decks: bool,
 }
 
 impl GeneratedTarget {
@@ -29,6 +33,7 @@ impl GeneratedTarget {
             consumes_version_metadata: false,
             optional_internal_nodes: &[],
             card_defaults: &[],
+            tnom_defaults_to_the_decks: false,
         }
     }
 
@@ -48,6 +53,11 @@ impl GeneratedTarget {
 
     const fn with_card_defaults(mut self, defaults: &'static [(&'static str, f64)]) -> Self {
         self.card_defaults = defaults;
+        self
+    }
+
+    const fn with_tnom_defaulting_to_the_decks(mut self) -> Self {
+        self.tnom_defaults_to_the_decks = true;
         self
     }
 
@@ -715,7 +725,7 @@ fn generated_mos_target(
         // EKV 2.6: Xyce's 260 in every dialect, and in the Best dialect the
         // numbers LTspice and QSPICE give it too. This reads the card's own
         // LEVEL, before Xyce's LEVEL=10 is mapped to a native SOI family.
-        Some(level) if selects_ekv26(spice_dialect, level) => Some(GeneratedTarget::new("ekv_va")),
+        Some(level) if selects_ekv26(spice_dialect, level) => Some(ekv26_target(level, model)),
         // LEVEL=301 is Xyce's number for EKV3, so a card that uses it was
         // written for Xyce and takes Xyce's defaults where it is silent.
         Some(301) => Some(GeneratedTarget::new("ekv3_rf").with_card_defaults(XYCE_EKV3_DEFAULTS)),
@@ -777,6 +787,71 @@ const XYCE_EKV3_DEFAULTS: &[(&str, f64)] = &[
     ("MJSWD", 0.7),
     ("MJSWGD", 0.7),
 ];
+
+/// EKV 2.6 for a card whose LEVEL selects it. LEVEL=260 is Xyce's number, so
+/// such a card takes the Verilog-A's defaults, which are Xyce's. LEVEL 5, 12,
+/// 44 and 55, which only the Best dialect reads as EKV 2.6, are LTspice's and
+/// QSPICE's numbers, so such a card takes their defaults where it is silent
+/// ([`BEST_EKV26_NMOS_DEFAULTS`]), and their nominal temperature, the deck's
+/// TNOM, where the Verilog-A has 25 C.
+fn ekv26_target(level: i32, model: &ModelDef) -> GeneratedTarget {
+    let target = GeneratedTarget::new("ekv_va");
+    if level == 260 {
+        return target;
+    }
+    let defaults = match resolve_mos_type_from_model(&model.model_type) {
+        Some(crate::netlist::MosType::Pmos) => BEST_EKV26_PMOS_DEFAULTS,
+        _ => BEST_EKV26_NMOS_DEFAULTS,
+    };
+    target
+        .with_card_defaults(defaults)
+        .with_tnom_defaulting_to_the_decks()
+}
+
+/// LTspice's and QSPICE's EKV 2.6 model defaults wherever they differ from
+/// the Verilog-A's, for an NMOS card, followed by `$pmos`, the PMOS card's
+/// own. Each was measured one parameter at a time in LTspice 26.1.1 (LEVEL=12)
+/// and QSPICE (LEVEL=12): a card that sets the parameter to the value here
+/// runs at exactly the drain current of one that leaves it out, at a
+/// subthreshold, a linear and a saturation bias, in both. The Verilog-A's own
+/// default follows each.
+///
+/// HDIF, which sizes the Verilog-A's series resistances and junction areas
+/// from RSH and W, has no counterpart in either: LTspice runs an RSH card at
+/// the current of one without it, so HDIF is 0. The Verilog-A reads a PMOS
+/// card's VTO and TCV with their signs, so their PMOS defaults are negative:
+/// its own VTO, 0.5, would make a PMOS card that gives none a depletion
+/// device. LTspice reads the PMOS TCV so too, and QSPICE by its magnitude,
+/// so both default to a threshold whose magnitude falls 1 mV per kelvin.
+macro_rules! best_ekv26_defaults {
+    ($($pmos:expr),* $(,)?) => {
+        &[
+            ("COX", 0.7e-3),   // 2.0e-3 F/m^2
+            ("XJ", 0.1e-6),    // 0.3e-6 m
+            ("GAMMA", 1.0),    // 0.7 V^0.5
+            ("PHI", 0.7),      // 0.5 V
+            ("KP", 50.0e-6),   // 150e-6 A/V^2
+            ("E0", 1.0e12),    // 1.0e8 V/m
+            ("UCRIT", 1.0e8),  // 2.0e6 V/m
+            ("LAMBDA", 0.5),   // 0.8
+            ("DL", 0.0),       // -0.01e-6 m
+            ("DW", 0.0),       // -0.01e-6 m
+            ("WETA", 0.25),    // 0.2
+            ("LETA", 0.1),     // 0.3
+            ("Q0", 0.0),       // 230e-6 C/m^2
+            ("LK", 0.29e-6),   // 0.4e-6 m
+            ("IBA", 0.0),      // 5.0e8 1/m
+            ("IBB", 3.0e8),    // 4.0e8 V/m
+            ("HDIF", 0.0),     // 0.5e-6 m
+            $($pmos),*
+        ]
+    };
+}
+const BEST_EKV26_NMOS_DEFAULTS: &[(&str, f64)] = best_ekv26_defaults!();
+const BEST_EKV26_PMOS_DEFAULTS: &[(&str, f64)] = best_ekv26_defaults!(
+    ("VTO", -0.5),    // 0.5 V
+    ("TCV", -1.0e-3), // 1.0e-3 V/K
+);
 
 /// Whether the card's own VERSION falls in `releases`: the card asks for the
 /// release a built-in is, rather than for the one its LEVEL names.
@@ -990,6 +1065,16 @@ fn add_generated_instance(
         deferred_params,
         spice_dialect,
     )?;
+    if target.tnom_defaults_to_the_decks {
+        // First, so that a TNOM the card gives wins.
+        params.insert(
+            0,
+            BuiltinParameterAssignment::model_card(
+                "TNOM",
+                ParametricValue::Resolved(netlist.options.tnom.unwrap_or(27.0)),
+            ),
+        );
+    }
     if let ElementKind::Resistor {
         value, value_expr, ..
     } = &element.kind
