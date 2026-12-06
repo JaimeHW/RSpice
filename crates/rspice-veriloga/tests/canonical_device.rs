@@ -145,7 +145,8 @@ for _ in 0..2 {
     assert_eq!(sink[2],-3.0,"negative constraint residual");
     assert_eq!(sink[3],-2.0,"negative ddt Jacobian");
     assert_eq!(sink[4],2.0,"positive feedback Jacobian input");
-    assert_eq!(instance.capture_persistent_state().ddt_previous,vec![2.0]);
+    // The branch row integrates its own charge, with the row's sign.
+    assert_eq!(instance.capture_persistent_state().ddt_previous,vec![-2.0]);
     instance.restore_rollback_state(&accepted);
     assert!(!ctx.evaluation_failed());
 }
@@ -4498,9 +4499,10 @@ instance.set_timepoint(1.0, 0.5, runtime::GeneratedDdtCoefficients {{
 }});
 let ctx = runtime::GeneratedEvalContext {{ voltages: &[3.0, 0.0], temperature: 300.15 }};
 for _ in 0..2 {{
-    let mut sink = [0.0; 10];
+    // p's KCL residual: a row-integrated charge stamps p and n apart.
+    let mut sink = [0.0; 32];
     instance.stamp(&ctx, &mut runtime::GeneratedStamper {{ sink: Some(&mut sink) }});
-    assert_eq!(sink[9], {expected:?});
+    assert_eq!(sink[28], {expected:?});
     assert!(!ctx.evaluation_failed());
 }}
 "#
@@ -5020,10 +5022,11 @@ let ctx = runtime::GeneratedEvalContext { voltages: &voltages, temperature: 300.
 assert!(device::state::Instance::ONE_STEP_DAE_SPLIT_SAFE);
 
 let mut dynamic_instance = instance();
-let mut dynamic_sink = [0.0; 10];
+// p's KCL residual: the row-integrated charge stamps p and n apart.
+let mut dynamic_sink = [0.0; 32];
 let mut dynamic_stamper = runtime::GeneratedStamper { sink: Some(&mut dynamic_sink) };
 dynamic_instance.stamp(&ctx, &mut dynamic_stamper);
-assert_eq!(dynamic_sink[9], 8.0, "static plus ddt residual: {dynamic_sink:?}");
+assert_eq!(dynamic_sink[28], 8.0, "static plus ddt residual: {dynamic_sink:?}");
 
 let mut static_instance = instance();
 let mut physical_sink = [0.0; 10];
@@ -5032,12 +5035,12 @@ static_instance.begin_stateful_evaluation();
 static_instance.stamp(&ctx, &mut physical_stamper);
 let rollback_before = static_instance.capture_rollback_state();
 runtime::set_dynamic_operators_enabled(false);
-let mut static_sink = [0.0; 10];
+let mut static_sink = [0.0; 32];
 let mut static_stamper = runtime::GeneratedStamper { sink: Some(&mut static_sink) };
 static_instance.stamp(&ctx, &mut static_stamper);
 runtime::set_dynamic_operators_enabled(true);
 let rollback_after = static_instance.capture_rollback_state();
-assert_eq!(static_sink[9], 2.0, "static probe must retain only F: {static_sink:?}");
+assert_eq!(static_sink[28], 2.0, "static probe must retain only F: {static_sink:?}");
 assert_eq!(rollback_after, rollback_before, "static DAE probe mutated trial history");
 "#;
     run_generated_main("static DAE current probe", &state, &stamp, &noise, body)
@@ -5595,8 +5598,9 @@ let backward_euler = runtime::GeneratedDdtCoefficients {
 };
 instance.set_timepoint(0.5, 0.5, backward_euler);
 let promoted = instance.capture_persistent_state();
-assert_eq!(promoted.ddt_previous, vec![2.0]);
-assert_eq!(promoted.ddt_older, vec![2.0]);
+// One history per KCL row: p integrates V(p, n), n its negative.
+assert_eq!(promoted.ddt_previous, vec![2.0, -2.0]);
+assert_eq!(promoted.ddt_older, vec![2.0, -2.0]);
 assert_eq!(promoted.idt_previous, vec![1.0]);
 assert_eq!(promoted.idt_older, vec![1.0]);
 assert_eq!(promoted.idt_input_previous, vec![2.0]);
@@ -5607,9 +5611,9 @@ assert_eq!(instance.capture_persistent_state(), promoted, "candidate escaped bef
 instance.validate_advance_state().unwrap();
 instance.apply_validated_advance_state();
 let accepted = instance.capture_persistent_state();
-assert_eq!(accepted.ddt_previous, vec![4.0]);
-assert_eq!(accepted.ddt_older, vec![2.0]);
-assert_eq!(accepted.ddt_derivative_previous, vec![4.0]);
+assert_eq!(accepted.ddt_previous, vec![4.0, -4.0]);
+assert_eq!(accepted.ddt_older, vec![2.0, -2.0]);
+assert_eq!(accepted.ddt_derivative_previous, vec![4.0, -4.0]);
 assert_eq!(accepted.idt_previous, vec![3.0]);
 assert_eq!(accepted.idt_older, vec![1.0]);
 assert_eq!(accepted.idt_input_previous, vec![4.0]);
@@ -5625,7 +5629,7 @@ instance.apply_validated_advance_state();
 assert_eq!(instance.capture_persistent_state(), accepted, "failed candidate or skipped retry leaked into accepted state");
 let canonical = instance.capture_rollback_state();
 assert!(canonical.values.iter().all(|value| value.is_finite()));
-assert_eq!(canonical.flags, vec![true, true, false, false]);
+assert_eq!(canonical.flags, vec![true, true, true, false, false, false]);
 
 let mut malformed_op = device::state::Instance::new(&[0, 1]);
 malformed_op.finalize_parameters().unwrap();
