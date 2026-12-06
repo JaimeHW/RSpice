@@ -2419,7 +2419,7 @@ fn a_generated_vbic_gives_the_native_vbics_quasi_periodic_noise() {
 /// each noise power once. On the two-tone stage with half the load, which
 /// keeps each device's bias, QPNOISE of V(c) at multiplicity 2 equals that
 /// of two instances within 1e-6 at every output and offset (measured
-/// 7.6e-10). Native VBIC 1.3 and Xyce scale the power by the square of the
+/// 8.8e-10). Native VBIC 1.3 and Xyce scale the power by the square of the
 /// multiplicity, so neither is the reference.
 #[cfg(feature = "veriloga-model-vbic13")]
 #[test]
