@@ -913,6 +913,7 @@ pub(crate) fn periodic_derivative_operators(
 /// operator's own value. `readbacks` are the values the model reports. `cfg`
 /// must be the body before any charge recovery, whose held coefficients the
 /// proof would otherwise count.
+#[cfg(feature = "rust-codegen")]
 pub(crate) fn per_site_derivative_operators(
     artifact: &super::CanonicalIrArtifact,
     cfg: &super::CfgModel,
@@ -975,6 +976,7 @@ pub(crate) fn per_site_derivative_operators(
 /// value reaches only residuals (`per_site_derivative_operators`), and the
 /// row charges carry the same coefficients, so a non-finite one still
 /// surfaces there. `residuals` are every root that names a residual.
+#[cfg(feature = "rust-codegen")]
 pub(crate) fn remove_row_integrated_derivatives<'a>(
     function: &mut CfgFunction,
     held: &BTreeSet<super::ExprId>,
