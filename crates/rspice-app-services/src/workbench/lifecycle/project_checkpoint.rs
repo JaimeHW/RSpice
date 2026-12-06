@@ -2617,7 +2617,7 @@ mod tests {
             (Reason::LibraryDeletion, false),
             (Reason::Autosave, false),
             (Reason::Save, false),
-            (Reason::Restore, false),
+            (Reason::TechnologyChange, false),
         ];
         let mut published = Vec::new();
         for (index, (reason, pinned)) in plan.into_iter().enumerate() {
@@ -2646,7 +2646,7 @@ mod tests {
         assert_eq!(
             kept,
             [
-                (1_006, "Before restore".to_owned()),
+                (1_006, "Before technology change".to_owned()),
                 (1_005, "Before save".to_owned()),
                 (1_004, "Autosave".to_owned()),
                 (1_001, "Autosave".to_owned()),
