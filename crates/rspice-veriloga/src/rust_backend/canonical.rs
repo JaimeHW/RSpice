@@ -135,7 +135,7 @@ pub(crate) fn generate_device_measured(
         artifact,
         options,
         &parameter_fields,
-        plan.ddt_slots.len(),
+        plan.ddt_state_count(),
         plan.idt_slots.len(),
         plan.one_step_dae_split_safe,
         plan.requires_nodeset_phase,
@@ -962,6 +962,13 @@ struct ModelPlan {
     conduction: Stamps,
     /// The linear-ddt fast path; empty for general frequency expressions.
     reactive: Stamps,
+    /// Each equation's charge as the transient integrates it on its rows,
+    /// with every site that keeps its own history held out; parallel to
+    /// `mir.equations`, and empty when every `ddt` keeps its own history.
+    row_charges: Stamps,
+    /// The equation rows whose summed charge the transient integrates, each
+    /// in the history slot after the per-site ones (`ddt_slots`).
+    row_integrals: Vec<RowIntegral>,
     /// Dynamic Jacobian coefficients for models beyond the linear-ddt fast path.
     frequency: Vec<FrequencyEntry>,
     /// Output positions of the distinct integral-activation flags.
@@ -1033,6 +1040,80 @@ struct ModelPlan {
     /// slot order.
     periodic_idt: HashMap<ExprId, usize>,
     requires_nodeset_phase: bool,
+}
+
+/// One equation row of the device whose reactive quantity the transient
+/// integrates with its own history, companion and truncation error: the KCL
+/// row of a node, or the branch row of a potential or indirect source.
+struct RowIntegral {
+    target: RowTarget,
+    /// The equations whose charge lands on the row, each with its sign there.
+    terms: Vec<(usize, i8)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RowTarget {
+    Node(NodeId),
+    /// A solver branch, with the source group that stamps it.
+    Branch {
+        branch: usize,
+        group: usize,
+    },
+}
+
+/// The rows the charges in `row_equations` land on, nodes in node order,
+/// then branches in branch order.
+fn plan_row_integrals(
+    artifact: &CanonicalIrArtifact,
+    row_equations: &[bool],
+    branch_equations: &[Option<BranchEquationPlan>],
+    source_branch_groups: &[SourceBranchGroup],
+) -> Result<Vec<RowIntegral>, RustBackendError> {
+    let mut rows: std::collections::BTreeMap<RowTarget, Vec<(usize, i8)>> =
+        std::collections::BTreeMap::new();
+    for (equation, mir) in artifact.mir.equations.iter().enumerate() {
+        if !row_equations.get(equation).copied().unwrap_or(false) {
+            continue;
+        }
+        if mir.kind == MirEquationKind::Current {
+            for (node, sign) in [(mir.branch.pos_node, 1), (mir.branch.neg_node, -1)] {
+                if let Some(node) = node {
+                    rows.entry(RowTarget::Node(node))
+                        .or_default()
+                        .push((equation, sign));
+                }
+            }
+            continue;
+        }
+        let plan = branch_equations[equation].ok_or_else(|| {
+            RustBackendError::internal(
+                artifact.metadata.source_package.as_str(),
+                artifact.mir.module_name.as_str(),
+                format!("source equation {equation} stores charge but has no physical branch plan"),
+            )
+        })?;
+        let group = source_branch_groups
+            .iter()
+            .position(|group| group.equations.contains(&equation))
+            .ok_or_else(|| {
+                RustBackendError::internal(
+                    artifact.metadata.source_package.as_str(),
+                    artifact.mir.module_name.as_str(),
+                    format!("source equation {equation} stores charge but has no source group"),
+                )
+            })?;
+        let sign = if plan.sign < 0 { -1 } else { 1 };
+        rows.entry(RowTarget::Branch {
+            branch: plan.branch,
+            group,
+        })
+        .or_default()
+        .push((equation, sign));
+    }
+    Ok(rows
+        .into_iter()
+        .map(|(target, terms)| RowIntegral { target, terms })
+        .collect())
 }
 
 struct FrequencyEntry {
@@ -1179,6 +1260,10 @@ impl ModelPlan {
                     if values_reaching_ddt[usize::from(*condition)]
             )
         });
+        // The body before any charge is recovered, for the row-integration
+        // proof below: the held coefficients this recovery adds would count
+        // against it.
+        let unrecovered = (!ddt_slots.is_empty()).then(|| cfg.clone());
         let (charges, first_order_complete) = recover_stored_charges(&mut cfg.function, &residuals);
         let general_frequency =
             !first_order_complete || !idt_slots.is_empty() || !idtmod_slots.is_empty();
@@ -1248,6 +1333,7 @@ impl ModelPlan {
         // left in the residual, harmonic balance samples it exactly.
         let proved_charge_form = matches!(&periodic_derivatives, Ok(carried) if carried.is_empty());
         let mut carry_every_ddt = proved_charge_form && (ddt_controls_flow || !charges_complete);
+        let transient_carried = periodic_derivatives.as_ref().ok().cloned();
         let residual_split = periodic_derivatives.err();
         let mut harmonic_balance_refusal = harmonic_balance::harmonic_balance_refusal(
             artifact,
@@ -1261,6 +1347,56 @@ impl ModelPlan {
         if harmonic_balance_refusal.is_some() {
             periodic_ddt.clear();
             carry_every_ddt = false;
+        }
+        // A transient integrates each equation row's summed charge with the
+        // row's own history, as ngspice does an OSDI device's reactive
+        // residual (`per_site_derivative_operators`). The sites that keep
+        // their own history stay in the body; every other `ddt` is zero
+        // there, and its charge reaches the rows through `row_charges`.
+        let per_site = unrecovered
+            .as_ref()
+            .zip(transient_carried.as_deref())
+            .and_then(|(unrecovered, carried)| {
+                crate::canonical_ir::charge::per_site_derivative_operators(
+                    artifact,
+                    unrecovered,
+                    carried,
+                    &output_roots,
+                )
+            });
+        drop(unrecovered);
+        let mut row_charges: Vec<Option<ValueId>> = Vec::new();
+        if let Some(held) = per_site.filter(|held| ddt_slots.keys().any(|op| !held.contains(op))) {
+            row_charges = if held.is_empty() {
+                charges.clone()
+            } else {
+                crate::canonical_ir::charge::recover_stored_charges_holding(
+                    &mut cfg.function,
+                    &residuals,
+                    &held,
+                )
+                .0
+            };
+            for value in &mut cfg.function.values {
+                if let CfgValueKind::Ddt { operator, .. } = value.kind
+                    && !held.contains(&operator)
+                {
+                    value.kind = CfgValueKind::RealConstant(0.0);
+                }
+            }
+            // The sites that keep their own history keep their order.
+            let mut kept: Vec<(usize, ExprId)> = ddt_slots
+                .iter()
+                .filter(|(operator, _)| held.contains(operator))
+                .map(|(&operator, &slot)| (slot, operator))
+                .collect();
+            kept.sort_unstable();
+            ddt_slots = kept
+                .into_iter()
+                .enumerate()
+                .map(|(slot, (_, operator))| (operator, slot))
+                .collect();
+            derivative_roots.extend(row_charges.iter().flatten().copied());
         }
         cfg.function
             .validate()
@@ -1309,24 +1445,39 @@ impl ModelPlan {
                 _ => Vec::new(),
             })
             .collect();
+        let row_charge_rows: Vec<Vec<Option<ValueId>>> = row_charges
+            .iter()
+            .map(|charge| match charge {
+                Some(charge) => differentiated.derivative_row(*charge),
+                None => Vec::new(),
+            })
+            .collect();
         let mut frequency = Vec::new();
         if general_frequency {
-            let roots = conduction_rows
-                .iter()
-                .enumerate()
-                .flat_map(|(equation, row)| {
-                    row.iter().enumerate().filter_map(move |(unknown, value)| {
-                        (Some(unknown) != correction_lane)
-                            .then_some(*value)
-                            .flatten()
-                            .map(|value| (equation, unknown, value))
+            // A row-integrated charge's tangent is `dQ/dx`, its admittance
+            // `jω dQ/dx`: its terms enter one power of `ddt` up.
+            let lanes = |rows: &[Vec<Option<ValueId>>], charge: bool| {
+                rows.iter()
+                    .enumerate()
+                    .flat_map(|(equation, row)| {
+                        row.iter().enumerate().filter_map(move |(unknown, value)| {
+                            (Some(unknown) != correction_lane)
+                                .then_some(*value)
+                                .flatten()
+                                .map(|value| (equation, unknown, value, charge))
+                        })
                     })
-                })
-                .collect::<Vec<_>>();
+                    .collect::<Vec<_>>()
+            };
+            let mut roots = lanes(&conduction_rows, false);
+            roots.extend(lanes(&row_charge_rows, true));
             let coefficients = frequency::expand(
                 &mut differentiated.function,
                 cfg.function.values.len(),
-                &roots.iter().map(|(_, _, value)| *value).collect::<Vec<_>>(),
+                &roots
+                    .iter()
+                    .map(|(_, _, value, _)| *value)
+                    .collect::<Vec<_>>(),
                 measurements.control(),
             )
             .map_err(|error| match error {
@@ -1337,10 +1488,23 @@ impl ModelPlan {
                 ),
                 FrequencyError::Unsupported(error) => unsupported(artifact, error),
             })?;
-            for ((equation, unknown, _), coefficients) in roots.into_iter().zip(coefficients) {
+            for ((equation, unknown, _, charge), coefficients) in
+                roots.into_iter().zip(coefficients)
+            {
                 frequency.extend(
                     coefficients
                         .into_iter()
+                        .map(|(power, value)| {
+                            let power = if charge {
+                                DynamicPower {
+                                    ddt: power.ddt + 1,
+                                    idt: power.idt,
+                                }
+                            } else {
+                                power
+                            };
+                            (power, value)
+                        })
                         .filter(|(power, _)| *power != DynamicPower::default())
                         .map(|(power, value)| FrequencyEntry {
                             equation,
@@ -1410,6 +1574,34 @@ impl ModelPlan {
         if !charged || general_frequency {
             reactive.rows.clear();
         }
+        // The charges a transient integrates per row, parallel to
+        // `mir.equations` like the reactive stamps; empty when every `ddt`
+        // keeps its own history.
+        let mut row_stamps = if row_charges.iter().any(Option::is_some) {
+            let values: Vec<ValueId> = row_charges
+                .iter()
+                .zip(&residuals)
+                .map(|(charge, residual)| charge.unwrap_or(*residual))
+                .collect();
+            // Unlike the reactive stamps, these keep a charge's limiter
+            // correction: the row's companion current is a residual, and
+            // linearizing it at the limited point needs the displacement
+            // its charge moved along.
+            let mut plan = plan_stamps(artifact, &values, &row_charge_rows, correction_lane);
+            for (row, charge) in plan.rows.iter_mut().zip(&row_charges) {
+                if charge.is_none() {
+                    row.derivatives.clear();
+                    row.correction = None;
+                }
+            }
+            plan
+        } else {
+            StampPlan {
+                rows: Vec::new(),
+                structurally_absent: 0,
+                folded_to_zero: 0,
+            }
+        };
         measurements.record(PipelinePhase::StampPlanning, phase_started.elapsed());
 
         checkpoint_phase(artifact, measurements, PipelinePhase::CfgOptimization)?;
@@ -1420,6 +1612,8 @@ impl ModelPlan {
         let conduction_wanted = wanted.len();
         let reactive_wanted = reactive.wanted();
         wanted.extend_from_slice(&reactive_wanted);
+        let row_start = wanted.len();
+        wanted.extend(row_stamps.wanted());
         let frequency_start = wanted.len();
         wanted.extend(frequency.iter().map(|entry| entry.value));
         let frequency_end = wanted.len();
@@ -1487,7 +1681,8 @@ impl ModelPlan {
         };
         let stamp_primal_values = tracked[..cfg.function.values.len()].to_vec();
         conduction.remap(&mapped[..conduction_wanted]);
-        reactive.remap(&mapped[conduction_wanted..frequency_start]);
+        reactive.remap(&mapped[conduction_wanted..row_start]);
+        row_stamps.remap(&mapped[row_start..frequency_start]);
         for (entry, value) in frequency
             .iter_mut()
             .zip(&mapped[frequency_start..frequency_end])
@@ -1529,6 +1724,7 @@ impl ModelPlan {
         let output_values = &mapped[output_wanted..];
         conduction.drop_zeros(&function);
         reactive.drop_zeros(&function);
+        row_stamps.drop_zeros(&function);
         let mut scalar_derivatives = 0usize;
         let mut packed_derivatives = 0usize;
         let mut lane_entries = 0usize;
@@ -1560,6 +1756,8 @@ impl ModelPlan {
         let mut outputs = Vec::new();
         let conduction = Stamps::place(conduction, &mut outputs);
         let reactive = Stamps::place(reactive, &mut outputs);
+        let row_equations: Vec<bool> = row_charges.iter().map(Option::is_some).collect();
+        let row_charges = Stamps::place(row_stamps, &mut outputs);
         let mut frequency_activity = Vec::new();
         let mut activity_indices = HashMap::new();
         for entry in &mut frequency {
@@ -1633,8 +1831,31 @@ impl ModelPlan {
             ) || schedule.class(value.id) <= InvalidationClass::Temperature
         });
         one_step_dae_split_safe &= frozen_coefficients_static;
+        // Harmonic balance asks only whether a held coefficient's value moves
+        // with bias, not whether a bias-dependent guard encloses it (see
+        // `Schedule::value_classes`), as the proof that chose the carried
+        // sites did.
+        let held_values = schedule.value_classes(&function, &parameter_scopes);
+        let frozen_coefficients_fixed = function.values.iter().all(|value| match value.kind {
+            CfgValueKind::Unary {
+                op: CfgUnaryOp::FreezeDerivative,
+                input,
+            } => held_values[usize::from(input)] <= InvalidationClass::Temperature,
+            _ => true,
+        });
         carry_every_ddt |=
-            !frozen_coefficients_static && harmonic_balance_refusal.is_none() && proved_charge_form;
+            !frozen_coefficients_fixed && harmonic_balance_refusal.is_none() && proved_charge_form;
+        if carry_every_ddt && !row_charges.rows.is_empty() {
+            // The row-integration proof found every row charge held by
+            // coefficients fixed once the temperature is; this schedule
+            // disagrees, and the zeroed sites cannot be carried.
+            return Err(RustBackendError::internal(
+                artifact.metadata.source_package.as_str(),
+                artifact.mir.module_name.as_str(),
+                "the transient integrates charges per row that harmonic balance would carry \
+                 site by site",
+            ));
+        }
         if carry_every_ddt {
             let mut slots: Vec<(usize, ExprId)> = ddt_slots
                 .iter()
@@ -1747,6 +1968,12 @@ impl ModelPlan {
         }
 
         let (branch_equations, source_branch_groups) = plan_source_branches(artifact)?;
+        let row_integrals = plan_row_integrals(
+            artifact,
+            &row_equations,
+            &branch_equations,
+            &source_branch_groups,
+        )?;
         measurements.record(PipelinePhase::Scheduling, phase_started.elapsed());
 
         let mut initialization = Vec::new();
@@ -1820,6 +2047,8 @@ impl ModelPlan {
             outputs,
             conduction,
             reactive,
+            row_charges,
+            row_integrals,
             frequency,
             frequency_activity,
             stages,
@@ -1892,6 +2121,40 @@ impl ModelPlan {
                     "initialized:bool",
                 ],
             );
+        }
+        // An integrated row has no source operator; it is named by the node
+        // or the branch whose equation it is, after the per-site slots. A
+        // model that integrates no row keeps the shape it always had.
+        if !self.row_integrals.is_empty() {
+            shape.section("ddt-row", self.row_integrals.len());
+        }
+        for (index, row) in self.row_integrals.iter().enumerate() {
+            shape.record("ddt-row");
+            shape.u64(self.row_slot(index) as u64);
+            match row.target {
+                RowTarget::Node(node) => {
+                    shape.field(b"node");
+                    let name = artifact
+                        .mir
+                        .nodes
+                        .get(usize::from(node))
+                        .map(|node| node.name.as_str())
+                        .unwrap_or("");
+                    shape.field(name.as_bytes());
+                }
+                RowTarget::Branch { branch, .. } => {
+                    shape.field(b"branch");
+                    shape.u64(branch as u64);
+                }
+            }
+            for lane in [
+                "previous:f64:finite",
+                "older:f64:finite",
+                "derivative_previous:f64:finite",
+                "initialized:bool",
+            ] {
+                shape.field(lane.as_bytes());
+            }
         }
 
         let idt = ordered(&self.idt_slots, "idt")?;
@@ -2739,7 +3002,7 @@ impl ModelPlan {
             "rspice_limited_exp".to_string(),
             "rspice_limited_exp_derivative".to_string(),
         ]);
-        if !self.ddt_slots.is_empty() {
+        if self.ddt_state_count() > 0 {
             runtime_support.push("GeneratedDdtCandidateError".to_string());
             runtime_support.push("evaluate_generated_ddt_derivative".to_string());
         }
@@ -3006,6 +3269,19 @@ impl ModelPlan {
             for at in rows(equation, row) {
                 for (unknown, _) in &row.derivatives {
                     reactive.insert((at, *unknown));
+                }
+            }
+        }
+        // An integrated row writes its companion only while integrating.
+        for integral in &self.row_integrals {
+            let at = match integral.target {
+                RowTarget::Node(node) => usize::from(node),
+                RowTarget::Branch { branch, .. } => node_count + branch,
+            };
+            rhs_rows.insert(at);
+            for &(equation, _) in &integral.terms {
+                for (unknown, _) in &self.row_charges.rows[equation].derivatives {
+                    dynamic.insert((at, *unknown));
                 }
             }
         }
@@ -3366,7 +3642,14 @@ impl ModelPlan {
             .find(|stage| stage.class == InvalidationClass::Newton);
         let function = newton.map_or(&self.function, |stage| &stage.function);
         let (body, values) = self.newton_outputs(artifact, newton, control)?;
-        self.emit_prologue(artifact, function, 2, out, false)?;
+        self.emit_prologue_with(
+            artifact,
+            function,
+            2,
+            out,
+            false,
+            !self.row_integrals.is_empty(),
+        )?;
         out.push_str(&indent(&body, 2));
         let outputs_method = self.emit_operating_point_outputs(artifact, newton, &values, out)?;
 
@@ -3419,6 +3702,7 @@ impl ModelPlan {
                 out,
             )?;
         }
+        self.emit_row_integrals(&values, out);
 
         // The charge and its derivatives were computed here whether or not
         // anything asked for them, so this is where they are kept.
@@ -4344,6 +4628,129 @@ impl ModelPlan {
         }
     }
 
+    /// The history slot of row integral `index`, after the per-site slots.
+    fn row_slot(&self, index: usize) -> usize {
+        self.ddt_slots.len() + index
+    }
+
+    /// Every history slot the instance keeps for `ddt`: one per site that
+    /// keeps its own, then one per integrated row.
+    fn ddt_state_count(&self) -> usize {
+        self.ddt_slots.len() + self.row_integrals.len()
+    }
+
+    /// Each integrated row's companion current and its Jacobian: the row's
+    /// summed charge goes through the same `ddt` rule a site's operand does,
+    /// with the row's own history, and is stamped into that row alone.
+    fn emit_row_integrals(&self, values: &[String], out: &mut String) {
+        for (index, row) in self.row_integrals.iter().enumerate() {
+            let slot = self.row_slot(index);
+            let sum = |terms: &[(i8, &str)]| -> String {
+                terms
+                    .iter()
+                    .enumerate()
+                    .map(|(at, (sign, value))| match (at == 0, *sign < 0) {
+                        (true, false) => format!("({value})"),
+                        (true, true) => format!("-({value})"),
+                        (false, false) => format!(" + ({value})"),
+                        (false, true) => format!(" - ({value})"),
+                    })
+                    .collect()
+            };
+            let mut charge = Vec::new();
+            let mut correction = Vec::new();
+            let mut columns: std::collections::BTreeMap<usize, Vec<(i8, &str)>> =
+                std::collections::BTreeMap::new();
+            for &(equation, sign) in &row.terms {
+                let stamp = &self.row_charges.rows[equation];
+                let (residual, derivatives) = &self.row_charges.positions[equation];
+                charge.push((sign, values[*residual].as_str()));
+                for ((unknown, _), at) in stamp.derivatives.iter().zip(derivatives) {
+                    columns
+                        .entry(*unknown)
+                        .or_default()
+                        .push((sign, values[*at].as_str()));
+                }
+                if let Some(at) = self.row_charges.corrections[equation] {
+                    correction.push((sign, values[at].as_str()));
+                }
+            }
+            let _ = writeln!(
+                out,
+                "        let row_charge_{index} = {};\n\
+                 \x20       let row_current_{index} = ddt({slot}, row_charge_{index});",
+                sum(&charge)
+            );
+            let current = if correction.is_empty() {
+                format!("row_current_{index}")
+            } else {
+                format!(
+                    "(row_current_{index} - (if ctx.limiting_enabled() {{ ddt_derivative({slot}, row_current_{index}, {}) }} else {{ 0.0 }}))",
+                    sum(&correction)
+                )
+            };
+            let mut nodes = Vec::new();
+            let mut node_values = Vec::new();
+            let mut branches = Vec::new();
+            let mut branch_values = Vec::new();
+            for (unknown, terms) in &columns {
+                let value = format!(
+                    "ddt_derivative({slot}, row_current_{index}, {})",
+                    sum(terms)
+                );
+                if *unknown < self.node_count {
+                    nodes.push(unknown.to_string());
+                    node_values.push(value);
+                } else {
+                    branches.push((unknown - self.node_count).to_string());
+                    branch_values.push(value);
+                }
+            }
+            match row.target {
+                RowTarget::Node(node) => {
+                    let _ = writeln!(
+                        out,
+                        "        stamper.stamp_current_sparse_local::<{}, {}>(\n\
+                         \x20           Some({}),\n            None,\n            multiplicity * ({current}),\n\
+                         \x20           [{}],\n            [{}],\n            [{}],\n            [{}],\n\
+                         \x20           multiplicity,\n        );",
+                        nodes.len(),
+                        branches.len(),
+                        usize::from(node),
+                        nodes.join(", "),
+                        node_values.join(", "),
+                        branches.join(", "),
+                        branch_values.join(", "),
+                    );
+                }
+                RowTarget::Branch { branch, group } => {
+                    let active = self.source_branch_groups[group]
+                        .equations
+                        .iter()
+                        .map(|equation| {
+                            format!("({})", self.activation_expression(*equation, values))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" || ");
+                    let _ = writeln!(
+                        out,
+                        "        if {active} {{\n\
+                         \x20       stamper.stamp_potential_sparse_local::<{}, {}>(\n\
+                         \x20           {branch},\n            {current},\n\
+                         \x20           [{}],\n            [{}],\n            [{}],\n            [{}],\n        );\n\
+                         \x20       }}",
+                        nodes.len(),
+                        branches.len(),
+                        nodes.join(", "),
+                        node_values.join(", "),
+                        branches.join(", "),
+                        branch_values.join(", "),
+                    );
+                }
+            }
+        }
+    }
+
     /// One equation's stamper calls.
     /// The residual as the matrix wants it, with the limiter's displacement
     /// taken back out.
@@ -4523,11 +4930,28 @@ impl ModelPlan {
         out: &mut String,
         initialization: bool,
     ) -> Result<(), RustBackendError> {
+        self.emit_prologue_with(artifact, function, depth, out, initialization, false)
+    }
+
+    /// [`Self::emit_prologue`]; `integrates_rows` binds the `ddt` rule and
+    /// its derivative for [`Self::emit_row_integrals`], which run after the
+    /// body whether or not the body itself has a `ddt` left.
+    fn emit_prologue_with(
+        &self,
+        artifact: &CanonicalIrArtifact,
+        function: &CfgFunction,
+        depth: usize,
+        out: &mut String,
+        initialization: bool,
+        integrates_rows: bool,
+    ) -> Result<(), RustBackendError> {
         let pad = "    ".repeat(depth);
         let mut wants = Wants::default();
         for value in &function.values {
             wants.observe(&value.kind);
         }
+        wants.ddt |= integrates_rows;
+        wants.ddt_derivative |= integrates_rows;
         // Every stamper call scales by it, whether or not the body reads it.
         wants.multiplicity = true;
         // And a stamper call can read a slot the body never touches: an output

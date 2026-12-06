@@ -14605,35 +14605,47 @@ impl Instance {
 		let JGT=L7([0f64;7]);
 		let JGW=staged[648];
 		let JGZ=staged[649];
-		let JHF=staged[650];
-		let JHV=staged[651];
-		let JJN=event_state[21];
-		let JJO=event_state[22];
-		let JJP=event_state[23];
-		let JJQ=event_state[24];
-		let JJR=event_state[25];
-		let JJS=event_state[26];
-		let JKL=0.08333333333333333f64;
-		let JKW=1e-20f64;
-		let JMI=staged[652];
-		let JNI=staged[653];
-		let JQF=node_potentials[5];
-		let JQP=staged[655];
-		let JRG=node_potentials[13];
-		let JRL=staged[1579];
-		let JRN=node_potentials[14];
-		let JSA=staged[1580];
-		let JSC=node_potentials[15];
-		let JSP=staged[1581];
-		let JSR=node_potentials[16];
-		let JTE=staged[1582];
-		let JTG=node_potentials[17];
-		let JTT=staged[1583];
-		let JTV=node_potentials[18];
-		let JUI=staged[1584];
-		let JUK=node_potentials[19];
-		let JUX=staged[1585];
-		let JUZ=node_potentials[20];
+		let JHC=staged[650];
+		let JHS=staged[651];
+		let JIM=event_state[21];
+		let JIN=event_state[22];
+		let JIO=event_state[23];
+		let JIP=event_state[24];
+		let JIQ=event_state[25];
+		let JIR=event_state[26];
+		let JJK=0.08333333333333333f64;
+		let JJV=1e-20f64;
+		let JLH=staged[652];
+		let JMH=staged[653];
+		let JPE=node_potentials[5];
+		let JPL=staged[655];
+		let JPS=node_potentials[13];
+		let JPX=staged[1579];
+		let JPZ=node_potentials[14];
+		let JQM=staged[1580];
+		let JQO=node_potentials[15];
+		let JRB=staged[1581];
+		let JRD=node_potentials[16];
+		let JRQ=staged[1582];
+		let JRS=node_potentials[17];
+		let JSF=staged[1583];
+		let JSH=node_potentials[18];
+		let JSU=staged[1584];
+		let JSW=node_potentials[19];
+		let JTJ=staged[1585];
+		let JTL=node_potentials[20];
+		let KBA=0f64;
+		let KBB=0f64;
+		let KBC=0f64;
+		let KBD=0f64;
+		let KBE=0f64;
+		let KBF=0f64;
+		let KBG=0f64;
+		let KBH=0f64;
+		let KBI=0f64;
+		let KBJ=0f64;
+		let KBK=0f64;
+		let KBL=0f64;
 		let mut oAXT=0.0;
 		let mut oCYH=false;
 		let mut oCZB=0.0;
@@ -14642,9 +14654,9 @@ impl Instance {
 		let mut oDHD=0.0;
 		let mut oDHJ=0.0;
 		let mut oDHV=0.0;
-		let mut oJLF=0.0;
-		let mut oJLO=false;
-		let mut oJPZ=0.0;
+		let mut oJKE=0.0;
+		let mut oJKN=false;
+		let mut oJOY=0.0;
 		let I;
 		let J;
 		let K;
@@ -24834,78 +24846,61 @@ impl Instance {
 		let JGY=AU+ (JGW* JGU);
 		let JHA=JGZ* CZ;
 		let JHB=DC* JGZ;
-		let JHC=ddt(0, JHA);
-		let JHD=ddt_derivative(0,JHC,JHB);
-		let JHE=AU+ JHC;
-		let JHG=(DC* JAD)/ JHF;
-		let JHH=AU+ ((JAD* CZ)/ JHF);
-		let JHI=-((FIA+ FIB)+ FIC);
-		let JHJ=((FID+ FIE)+ FIF)* DT;
-		let JHK=FOY+ FIH;
-		let JHL=FOZ+ FII;
-		let JHM=FPB+ FIK;
-		let JHN=FPC+ FIL;
-		let JHO=((HCB* FQX)+ (HCC* FQY))+ (HCE* FQZ);
-		let JHP=((FRF* HCB)+ (FRG* HCC))+ (FRH* HCE);
-		let JHQ=((INY* FRA)+ (INZ* FRB))+ (IOB* FRC);
-		let JHR=((FRI* INY)+ (FRJ* INZ))+ (FRK* IOB);
-		let JHS=QL< AU;
-		let JHT;
-		let JHU;
-		if JHS{
-		JHT=JHI;
-		JHU=JHJ;
+		let JHD=(DC* JAD)/ JHC;
+		let JHE=AU+ ((JAD* CZ)/ JHC);
+		let JHF=-((FIA+ FIB)+ FIC);
+		let JHG=((FID+ FIE)+ FIF)* DT;
+		let JHH=FOY+ FIH;
+		let JHI=FOZ+ FII;
+		let JHJ=FPB+ FIK;
+		let JHK=FPC+ FIL;
+		let JHL=((HCB* FQX)+ (HCC* FQY))+ (HCE* FQZ);
+		let JHM=((FRF* HCB)+ (FRG* HCC))+ (FRH* HCE);
+		let JHN=((INY* FRA)+ (INZ* FRB))+ (IOB* FRC);
+		let JHO=((FRI* INY)+ (FRJ* INZ))+ (FRK* IOB);
+		let JHP=QL< AU;
+		let JHQ;
+		let JHR;
+		if JHP{
+		JHQ=JHF;
+		JHR=JHG;
 		}else{
-		JHT=FIC;
-		JHU=FIF;
+		JHQ=FIC;
+		JHR=FIF;
 		}
-		let JHW=JHV* FIA;
-		let JHX=FID* JHV;
-		let JHY=ddt(1, JHW);
-		let JHZ=L5(std::array::from_fn(|i| ddt_derivative(1,JHY,(JHX)[i])));
-		let JIA=AU+ JHY;
-		let JIB=JHV* FIB;
-		let JIC=FIE* JHV;
-		let JID=ddt(2, JIB);
-		let JIE=L5(std::array::from_fn(|i| ddt_derivative(2,JID,(JIC)[i])));
-		let JIF=AU+ JID;
-		let JIG=JHV* JHT;
-		let JIH=JHU* JHV;
-		let JII=ddt(3, JIG);
-		let JIJ=L5(std::array::from_fn(|i| ddt_derivative(3,JII,(JIH)[i])));
-		let JIK=AU+ JII;
-		let JIL=JHV* JHK;
-		let JIM=JHL* JHV;
-		let JIN=ddt(4, JIL);
-		let JIO=L2(std::array::from_fn(|i| ddt_derivative(4,JIN,(JIM)[i])));
-		let JIP=AU+ JIN;
-		let JIQ=JHV* JHM;
-		let JIR=JHN* JHV;
-		let JIS=ddt(5, JIQ);
-		let JIT=L3(std::array::from_fn(|i| ddt_derivative(5,JIS,(JIR)[i])));
-		let JIU=AU+ JIS;
-		let JIV=JHV* FOV;
-		let JIW=FOW* JHV;
-		let JIX=ddt(6, JIV);
-		let JIY=L4(std::array::from_fn(|i| ddt_derivative(6,JIX,(JIW)[i])));
-		let JIZ=AU+ JIX;
-		let JJA=JHV* JHO;
-		let JJB=JHP* JHV;
-		let JJC=ddt(7, JJA);
-		let JJD=L2(std::array::from_fn(|i| ddt_derivative(7,JJC,(JJB)[i])));
-		let JJE=AU+ JJC;
-		let JJF=JHV* JHQ;
-		let JJG=JHR* JHV;
-		let JJH=ddt(8, JJF);
-		let JJI=L4(std::array::from_fn(|i| ddt_derivative(8,JJH,(JJG)[i])));
-		let JJJ=AU+ JJH;
-		let JJK=FED* DAR;
-		let JJL=(FEE* DAR)+ (DBI* FED);
-		let JJM=ADR&& (JM> AU);
-		let JJT;
-		let JJU;
-		let JJV;
-		let JJW;
+		let JHT=JHS* FIA;
+		let JHU=FID* JHS;
+		let JHV=JHS* FIB;
+		let JHW=FIE* JHS;
+		let JHX=JHS* JHQ;
+		let JHY=JHR* JHS;
+		let JHZ=JHS* JHH;
+		let JIA=JHI* JHS;
+		let JIB=JHS* JHJ;
+		let JIC=JHK* JHS;
+		let JID=JHS* FOV;
+		let JIE=FOW* JHS;
+		let JIF=JHS* JHL;
+		let JIG=JHM* JHS;
+		let JIH=JHS* JHN;
+		let JII=JHO* JHS;
+		let JIJ=FED* DAR;
+		let JIK=(FEE* DAR)+ (DBI* FED);
+		let JIL=ADR&& (JM> AU);
+		let JIS;
+		let JIT;
+		let JIU;
+		let JIV;
+		let JIW;
+		let JIX;
+		let JIY;
+		let JIZ;
+		let JJA;
+		let JJB;
+		let JJC;
+		let JJD;
+		if JIL{
+		let JJE=JAE> AU;
 		let JJX;
 		let JJY;
 		let JJZ;
@@ -24914,760 +24909,688 @@ impl Instance {
 		let JKC;
 		let JKD;
 		let JKE;
-		if JJM{
-		let JKF=JAE> AU;
-		let JKY;
-		let JKZ;
-		let JLA;
-		let JLB;
+		let JKF;
+		let JKG;
+		let JKH;
+		let JKI;
+		let JKJ;
+		let JKK;
+		let JKL;
+		let JKM;
+		if JJE{
+		let JJF=AWN/ AWL;
+		let JJG=(AXD).product_sum_div(DK,AXB,(-JJF),AWL);
+		let JJH=AWM/ AWN;
+		let JJI=(AXC).product_sum_div(DK,AXD,(-JJH),AWN);
+		let JJJ=AWH/ JJF;
+		let JJL=JJK* JJJ;
+		let JJM=((AWX).product_sum_div(DK,JJG,(-JJJ),JJF))* JJK;
+		let JJN=JJL* JJL;
+		let JJO=JJM* JJL;
+		let JJP=JJO+ JJO;
+		let JJQ=JJF/ BVS;
+		let JJR=(JJG).product_sum_div(DK,BVV,(-JJQ),BVS);
+		let JJS=JJQ- BF;
+		let JJT=BF- (AGT* (JJS* JJN));
+		let JJU=(((JJR* JJN)+ (JJP* JJS))* AGT)* DT;
+		let JJW=JJT> JJV;
+		let JKO;
+		let JKP;
+		if JJW{
+		JKO=JJT;
+		JKP=JJU;
+		}else{
+		JKO=JJV;
+		JKP=VF;
+		}
+		let JKQ=JKO* JKO;
+		let JKR=JKP* JKO;
+		let JKS=BF/ JKQ;
+		let JKT=((JKR+ JKR)).product_div((-JKS),JKQ);
+		let JKU=JM* AWN;
+		let JKV=JKU* BVU;
+		let JKW=((L5([(JN* AWN),0.0,0.0,0.0,0.0])+ (AXD* JM))* BVU)+ (BVX* JKU);
+		let JKX=BF+ JJH;
+		let JKY=JKX* JJN;
+		let JKZ=(JJH+ (AGT* JJN))- (24f64* (JKY* JJS));
+		let JLA=(JJI+ (JJP* AGT))- (((((JJI* JJN)+ (JJP* JKX))* JJS)+ (JJR* JKY))* 24f64);
+		let JLB=JKZ> AJQ;
 		let JLC;
 		let JLD;
-		let JLE;
-		let JLF;
-		let JLG;
-		let JLH;
-		let JLI;
-		let JLJ;
-		let JLK;
-		let JLL;
-		let JLM;
-		let JLN;
-		if JKF{
-		let JKG=AWN/ AWL;
-		let JKH=(AXD).product_sum_div(DK,AXB,(-JKG),AWL);
-		let JKI=AWM/ AWN;
-		let JKJ=(AXC).product_sum_div(DK,AXD,(-JKI),AWN);
-		let JKK=AWH/ JKG;
-		let JKM=JKL* JKK;
-		let JKN=((AWX).product_sum_div(DK,JKH,(-JKK),JKG))* JKL;
-		let JKO=JKM* JKM;
-		let JKP=JKN* JKM;
-		let JKQ=JKP+ JKP;
-		let JKR=JKG/ BVS;
-		let JKS=(JKH).product_sum_div(DK,BVV,(-JKR),BVS);
-		let JKT=JKR- BF;
-		let JKU=BF- (AGT* (JKT* JKO));
-		let JKV=(((JKS* JKO)+ (JKQ* JKT))* AGT)* DT;
-		let JKX=JKU> JKW;
-		let JLP;
+		if JLB{
+		JLC=JKZ;
+		JLD=JLA;
+		}else{
+		JLC=AJQ;
+		JLD=VF;
+		}
+		let JLE=JKV* JKS;
+		let JLF=JLE* JLC;
+		let JLG=(((JKW* JKS)+ (JKT* JKV))* JLC)+ (JLD* JLE);
+		let JLI=JLH> AU;
 		let JLQ;
-		if JKX{
-		JLP=JKU;
-		JLQ=JKV;
+		let JLR;
+		let JLS;
+		let JLT;
+		if JLI{
+		let JLJ=AWS/ AWQ;
+		let JLK=(AXI).product_sum_div(DK,AXG,(-JLJ),AWQ);
+		let JLL=JLJ* JLJ;
+		let JLM=JLK* JLJ;
+		let JLN=JLL* AWH;
+		let JLO=JLN* AWH;
+		let JLP=((((JLM+ JLM)* AWH)+ (AWX* JLL))* AWH)+ (AWX* JLN);
+		let JLZ;
+		let JMA;
+		if CJ{
+		let JLW=BF+ (JLJ* AWH);
+		let JLX=JLO/ JLW;
+		let JLY=(JLP).product_sum_div(DK,((JLK* AWH)+ (AWX* JLJ)),(-JLX),JLW);
+		JLZ=JLX;
+		JMA=JLY;
 		}else{
-		JLP=JKW;
-		JLQ=VF;
+		JLZ=JLO;
+		JMA=JLP;
 		}
-		let JLR=JLP* JLP;
-		let JLS=JLQ* JLP;
-		let JLT=BF/ JLR;
-		let JLU=((JLS+ JLS)).product_div((-JLT),JLR);
-		let JLV=JM* AWN;
-		let JLW=JLV* BVU;
-		let JLX=((L5([(JN* AWN),0.0,0.0,0.0,0.0])+ (AXD* JM))* BVU)+ (BVX* JLV);
-		let JLY=BF+ JKI;
-		let JLZ=JLY* JKO;
-		let JMA=(JKI+ (AGT* JKO))- (24f64* (JLZ* JKT));
-		let JMB=(JKJ+ (JKQ* AGT))- (((((JKJ* JKO)+ (JKQ* JLY))* JKT)+ (JKS* JLZ))* 24f64);
-		let JMC=JMA> AJQ;
-		let JMD;
-		let JME;
-		if JMC{
-		JMD=JMA;
-		JME=JMB;
+		let JMB=(BF+ (BL* JLZ)).sqrt();
+		let JMC=BF+ JMB;
+		let JMD=AZ* (AWQ* JMC);
+		let JME=JMD* JKO;
+		let JMF=AWQ/ JME;
+		let JMG=(AXG).product_sum_div(DK,(((((AXG* JMC)+ (((JMA* BL)* (DK/ (FA* JMB)))* AWQ))* AZ)* JKO)+ (JKP* JMD)),(-JMF),JME);
+		let JMI=JMH* BVT;
+		let JMJ=JMI* AWE;
+		let JMK=JMJ* JMF;
+		let JML=JMK* JMF;
+		let JMM=((((((BVW* JMH)* AWE)+ (AWU* JMI))* JMF)+ (JMG* JMJ))* JMF)+ (JMG* JMK);
+		let JMN=JML/ EH;
+		let JMO=JLF+ JMN;
+		let JMP=JLG+ ((JMM).product_sum_div(DK,L5([EI,0.0,0.0,0.0,0.0]),(-JMN),EH));
+		JLQ=JMO;
+		JLR=JML;
+		JLS=JMP;
+		JLT=JMM;
 		}else{
-		JMD=AJQ;
-		JME=VF;
+		JLQ=JLF;
+		JLR=AU;
+		JLS=JLG;
+		JLT=VF;
 		}
-		let JMF=JLW* JLT;
-		let JMG=JMF* JMD;
-		let JMH=(((JLX* JLT)+ (JLU* JLW))* JMD)+ (JME* JMF);
-		let JMJ=JMI> AU;
-		let JMR;
-		let JMS;
-		let JMT;
-		let JMU;
-		if JMJ{
-		let JMK=AWS/ AWQ;
-		let JML=(AXI).product_sum_div(DK,AXG,(-JMK),AWQ);
-		let JMM=JMK* JMK;
-		let JMN=JML* JMK;
-		let JMO=JMM* AWH;
-		let JMP=JMO* AWH;
-		let JMQ=((((JMN+ JMN)* AWH)+ (AWX* JMM))* AWH)+ (AWX* JMO);
+		let JLU=(LJ* JLQ).sqrt();
+		let JLV=(L5([(LK* JLQ),0.0,0.0,0.0,0.0])+ (JLS* LJ))* (DK/ (FA* JLU));
+		JJX=JJH;
+		JJY=JJN;
+		JJZ=JJS;
+		JKA=JKS;
+		JKB=JKV;
+		JKC=JJL;
+		JKD=JLR;
+		JKE=JLU;
+		JKF=JJI;
+		JKG=JJP;
+		JKH=JJR;
+		JKI=JKT;
+		JKJ=JKW;
+		JKK=JJM;
+		JKL=JLT;
+		JKM=JLV;
+		}else{
+		JJX=JIM;
+		JJY=JIO;
+		JJZ=JIP;
+		JKA=JIQ;
+		JKB=JIR;
+		JKC=JIN;
+		JKD=AU;
+		JKE=AU;
+		JKF=VF;
+		JKG=VF;
+		JKH=VF;
+		JKI=VF;
+		JKJ=VF;
+		JKK=VF;
+		JKL=VF;
+		JKM=VF;
+		}
+		oJKE=JKE;
+		let JKN=(((parameters[50]== BF)&& (LJ> AU))&& JJE)&& (parameters[33]> AU);
+		oJKN=JKN;
+		let JMZ;
 		let JNA;
 		let JNB;
-		if CJ{
-		let JMX=BF+ (JMK* AWH);
-		let JMY=JMP/ JMX;
-		let JMZ=(JMQ).product_sum_div(DK,((JML* AWH)+ (AWX* JMK)),(-JMY),JMX);
-		JNA=JMY;
-		JNB=JMZ;
+		let JNC;
+		let JND;
+		let JNE;
+		if JKN{
+		let JMQ=AGT* JJY;
+		let JMR=JKG* AGT;
+		let JMS=(JJX+ ASH)- JMQ;
+		let JMT=(JKF- JMR)* JJY;
+		let JMU=(JJX+ BF)- JMQ;
+		let JMV=JJY* JMU;
+		let JMW=((JJX/ AGT)- (JJY* JMS))- (1.6f64* (JMV* JJZ));
+		let JMX=((JKF/ AGT)- ((JKG* JMS)+ JMT))- (((((JKG* JMU)+ JMT)* JJZ)+ (JKH* JMV))* 1.6f64);
+		let JMY=JMW> AJQ;
+		let JNF;
+		let JNG;
+		if JMY{
+		JNF=JMW;
+		JNG=JMX;
 		}else{
-		JNA=JMP;
-		JNB=JMQ;
+		JNF=AJQ;
+		JNG=VF;
 		}
-		let JNC=(BF+ (BL* JNA)).sqrt();
-		let JND=BF+ JNC;
-		let JNE=AZ* (AWQ* JND);
-		let JNF=JNE* JLP;
-		let JNG=AWQ/ JNF;
-		let JNH=(AXG).product_sum_div(DK,(((((AXG* JND)+ (((JNB* BL)* (DK/ (FA* JNC)))* AWQ))* AZ)* JLP)+ (JLQ* JNE)),(-JNG),JNF);
-		let JNJ=JNI* BVT;
-		let JNK=JNJ* AWE;
-		let JNL=JNK* JNG;
-		let JNM=JNL* JNG;
-		let JNN=((((((BVW* JNI)* AWE)+ (AWU* JNJ))* JNG)+ (JNH* JNK))* JNG)+ (JNH* JNL);
-		let JNO=JNM/ EH;
-		let JNP=JMG+ JNO;
-		let JNQ=JMH+ ((JNN).product_sum_div(DK,L5([EI,0.0,0.0,0.0,0.0]),(-JNO),EH));
-		JMR=JNP;
-		JMS=JNM;
-		JMT=JNQ;
-		JMU=JNN;
+		let JNH=JKA/ JKB;
+		let JNI=JNH* JNF;
+		let JNJ=(((JKI).product_sum_div(DK,JKJ,(-JNH),JKB))* JNF)+ (JNG* JNH);
+		let JNK=JKA* JKC;
+		let JNL=(JJX+ (19.2f64* JJY))- (AGT* (JJX* JJY));
+		let JNM=(BF- JMQ)- (JNL* JJZ);
+		let JNN=JNK* JNM;
+		let JNO=(((JKI* JKC)+ (JKK* JKA))* JNM)+ (((JMR* DT)- ((((JKF+ (JKG* 19.2f64))- (((JKF* JJY)+ (JKG* JJX))* AGT))* JJZ)+ (JKH* JNL)))* JNK);
+		let JNP=FEP* FEP;
+		let JNQ=FEU* FEP;
+		let JNR=JNP* FED;
+		let JNS=FEQ* FEQ;
+		let JNT=FEV* FEQ;
+		let JNU=(JNR* DAR)/ JNS;
+		let JNV=((((((JNQ+ JNQ)* FED)+ (FEE* JNP))* DAR)+ (DBI* JNR))).product_sum_div(DK,(JNT+ JNT),(-JNU),JNS);
+		let JNW=JLH> AU;
+		let JOK;
+		let JOL;
+		let JOM;
+		let JON;
+		if JNW{
+		let JNX=BF+ JMQ;
+		let JNY=AGT* JKB;
+		let JNZ=JNY* JKB;
+		let JOA=JNZ* EH;
+		let JOB=(JKD* JNX)/ JOA;
+		let JOC=JNI+ JOB;
+		let JOD=JNJ+ ((((JKL* JNX)+ (JMR* JKD))).product_sum_div(DK,(((((JKJ* AGT)* JKB)+ (JKJ* JNY))* EH)+ L5([(EI* JNZ),0.0,0.0,0.0,0.0])),(-JOB),JOA));
+		let JOE=JKD* JKC;
+		let JOF=BF+ JJZ;
+		let JOG=JKB* EH;
+		let JOH=(JOE* JOF)/ JOG;
+		let JOI=JNN- JOH;
+		let JOJ=JNO- ((((((JKL* JKC)+ (JKK* JKD))* JOF)+ (JKH* JOE))).product_sum_div(DK,((JKJ* EH)+ L5([(EI* JKB),0.0,0.0,0.0,0.0])),(-JOH),JOG));
+		JOK=JOC;
+		JOL=JOI;
+		JOM=JOD;
+		JON=JOJ;
 		}else{
-		JMR=JMG;
-		JMS=AU;
-		JMT=JMH;
-		JMU=VF;
+		JOK=JNI;
+		JOL=JNN;
+		JOM=JNJ;
+		JON=JNO;
 		}
-		let JMV=(LJ* JMR).sqrt();
-		let JMW=(L5([(LK* JMR),0.0,0.0,0.0,0.0])+ (JMT* LJ))* (DK/ (FA* JMV));
-		JKY=JKI;
-		JKZ=JKO;
-		JLA=JKT;
-		JLB=JLT;
-		JLC=JLW;
-		JLD=JKM;
-		JLE=JMS;
-		JLF=JMV;
-		JLG=JKJ;
-		JLH=JKQ;
-		JLI=JKS;
-		JLJ=JLU;
-		JLK=JLX;
-		JLL=JKN;
-		JLM=JMU;
-		JLN=JMW;
+		let JOO=LJ/ JOK;
+		let JOP=JOO.sqrt();
+		let JOQ=((L5([LK,0.0,0.0,0.0,0.0])).product_sum_div(DK,JOM,(-JOO),JOK))* (DK/ (FA* JOP));
+		let JOR=JKE<= AU;
+		let JOU;
+		let JOV;
+		if JOR{
+		JOU=AU;
+		JOV=VF;
 		}else{
-		JKY=JJN;
-		JKZ=JJP;
-		JLA=JJQ;
-		JLB=JJR;
-		JLC=JJS;
-		JLD=JJO;
-		JLE=AU;
-		JLF=AU;
-		JLG=VF;
-		JLH=VF;
-		JLI=VF;
-		JLJ=VF;
-		JLK=VF;
-		JLL=VF;
-		JLM=VF;
-		JLN=VF;
+		let JOS=(JOL* JOP)/ JKE;
+		let JOT=(((JON* JOP)+ (JOQ* JOL))).product_sum_div(DK,JKM,(-JOS),JKE);
+		JOU=JOS;
+		JOV=JOT;
 		}
-		oJLF=JLF;
-		let JLO=(((parameters[50]== BF)&& (LJ> AU))&& JKF)&& (parameters[33]> AU);
-		oJLO=JLO;
-		let JOA;
-		let JOB;
-		let JOC;
-		let JOD;
-		let JOE;
-		let JOF;
-		if JLO{
-		let JNR=AGT* JKZ;
-		let JNS=JLH* AGT;
-		let JNT=(JKY+ ASH)- JNR;
-		let JNU=(JLG- JNS)* JKZ;
-		let JNV=(JKY+ BF)- JNR;
-		let JNW=JKZ* JNV;
-		let JNX=((JKY/ AGT)- (JKZ* JNT))- (1.6f64* (JNW* JLA));
-		let JNY=((JLG/ AGT)- ((JLH* JNT)+ JNU))- (((((JLH* JNV)+ JNU)* JLA)+ (JLI* JNW))* 1.6f64);
-		let JNZ=JNX> AJQ;
-		let JOG;
-		let JOH;
-		if JNZ{
-		JOG=JNX;
-		JOH=JNY;
-		}else{
-		JOG=AJQ;
-		JOH=VF;
-		}
-		let JOI=JLB/ JLC;
-		let JOJ=JOI* JOG;
-		let JOK=(((JLJ).product_sum_div(DK,JLK,(-JOI),JLC))* JOG)+ (JOH* JOI);
-		let JOL=JLB* JLD;
-		let JOM=(JKY+ (19.2f64* JKZ))- (AGT* (JKY* JKZ));
-		let JON=(BF- JNR)- (JOM* JLA);
-		let JOO=JOL* JON;
-		let JOP=(((JLJ* JLD)+ (JLL* JLB))* JON)+ (((JNS* DT)- ((((JLG+ (JLH* 19.2f64))- (((JLG* JKZ)+ (JLH* JKY))* AGT))* JLA)+ (JLI* JOM)))* JOL);
-		let JOQ=FEP* FEP;
-		let JOR=FEU* FEP;
-		let JOS=JOQ* FED;
-		let JOT=FEQ* FEQ;
-		let JOU=FEV* FEQ;
-		let JOV=(JOS* DAR)/ JOT;
-		let JOW=((((((JOR+ JOR)* FED)+ (FEE* JOQ))* DAR)+ (DBI* JOS))).product_sum_div(DK,(JOU+ JOU),(-JOV),JOT);
-		let JOX=JMI> AU;
-		let JPL;
-		let JPM;
-		let JPN;
-		let JPO;
+		let JOW=JOU> AU;
+		let JOY;
+		let JOZ;
+		if JOW{
+		let JOX=JOU< BF;
+		let JPC;
+		let JPD;
 		if JOX{
-		let JOY=BF+ JNR;
-		let JOZ=AGT* JLC;
-		let JPA=JOZ* JLC;
-		let JPB=JPA* EH;
-		let JPC=(JLE* JOY)/ JPB;
-		let JPD=JOJ+ JPC;
-		let JPE=JOK+ ((((JLM* JOY)+ (JNS* JLE))).product_sum_div(DK,(((((JLK* AGT)* JLC)+ (JLK* JOZ))* EH)+ L5([(EI* JPA),0.0,0.0,0.0,0.0])),(-JPC),JPB));
-		let JPF=JLE* JLD;
-		let JPG=BF+ JLA;
-		let JPH=JLC* EH;
-		let JPI=(JPF* JPG)/ JPH;
-		let JPJ=JOO- JPI;
-		let JPK=JOP- ((((((JLM* JLD)+ (JLL* JLE))* JPG)+ (JLI* JPF))).product_sum_div(DK,((JLK* EH)+ L5([(EI* JLC),0.0,0.0,0.0,0.0])),(-JPI),JPH));
-		JPL=JPD;
-		JPM=JPJ;
-		JPN=JPE;
-		JPO=JPK;
+		JPC=JOU;
+		JPD=JOV;
 		}else{
-		JPL=JOJ;
-		JPM=JOO;
-		JPN=JOK;
-		JPO=JOP;
+		JPC=BF;
+		JPD=VF;
 		}
-		let JPP=LJ/ JPL;
-		let JPQ=JPP.sqrt();
-		let JPR=((L5([LK,0.0,0.0,0.0,0.0])).product_sum_div(DK,JPN,(-JPP),JPL))* (DK/ (FA* JPQ));
-		let JPS=JLF<= AU;
-		let JPV;
-		let JPW;
-		if JPS{
-		JPV=AU;
-		JPW=VF;
+		JOY=JPC;
+		JOZ=JPD;
 		}else{
-		let JPT=(JPM* JPQ)/ JLF;
-		let JPU=(((JPO* JPQ)+ (JPR* JPM))).product_sum_div(DK,JLN,(-JPT),JLF);
-		JPV=JPT;
-		JPW=JPU;
+		JOY=AU;
+		JOZ=VF;
 		}
-		let JPX=JPV> AU;
-		let JPZ;
-		let JQA;
-		if JPX{
-		let JPY=JPV< BF;
-		let JQD;
-		let JQE;
-		if JPY{
-		JQD=JPV;
-		JQE=JPW;
+		oJOY=JOY;
+		let JPA=(JOY* JKE)/ JOP;
+		let JPB=(((JOZ* JKE)+ (JKM* JOY))).product_sum_div(DK,JOQ,(-JPA),JOP);
+		JMZ=JOK;
+		JNA=JNU;
+		JNB=JPA;
+		JNC=JOM;
+		JND=JNV;
+		JNE=JPB;
 		}else{
-		JQD=BF;
-		JQE=VF;
+		JMZ=AJQ;
+		JNA=JIJ;
+		JNB=AU;
+		JNC=VF;
+		JND=JIK;
+		JNE=VF;
 		}
-		JPZ=JQD;
-		JQA=JQE;
+		JIS=JMZ;
+		JIT=JNA;
+		JIU=JNB;
+		JIV=JJX;
+		JIW=JKC;
+		JIX=JJY;
+		JIY=JJZ;
+		JIZ=JKA;
+		JJA=JKB;
+		JJB=JNC;
+		JJC=JND;
+		JJD=JNE;
 		}else{
-		JPZ=AU;
-		JQA=VF;
+		JIS=AJQ;
+		JIT=JIJ;
+		JIU=AU;
+		JIV=JIM;
+		JIW=JIN;
+		JIX=JIO;
+		JIY=JIP;
+		JIZ=JIQ;
+		JJA=JIR;
+		JJB=VF;
+		JJC=JIK;
+		JJD=VF;
 		}
-		oJPZ=JPZ;
-		let JQB=(JPZ* JLF)/ JPQ;
-		let JQC=(((JQA* JLF)+ (JLN* JPZ))).product_sum_div(DK,JPR,(-JQB),JPQ);
-		JOA=JPL;
-		JOB=JOV;
-		JOC=JQB;
-		JOD=JPN;
-		JOE=JOW;
-		JOF=JQC;
+		let JPF=JPE/ JIS;
+		let JPG=(L6([0.0,1f64,0.0,0.0,0.0,0.0])).product_sum_div(DK,L6([JJB[0],0.0,JJB[1],JJB[2],JJB[3],JJB[4]]),(-JPF),JIS);
+		let JPH=AU+ JPF;
+		let JPI=JIT* JPE;
+		let JPJ=JJC* JPE;
+		let JPK=L6([JPJ[0],0.0,JPJ[1],JPJ[2],JPJ[3],JPJ[4]])+ L6([0.0,(1f64* JIT),0.0,0.0,0.0,0.0]);
+		let JPM=JPL* JIT;
+		let JPN=(JJC* JPL)* JPE;
+		let JPO=-(JPM* JPE);
+		let JPP=(L6([JPN[0],0.0,JPN[1],JPN[2],JPN[3],JPN[4]])+ L6([0.0,(1f64* JPM),0.0,0.0,0.0,0.0]))* DT;
+		let JPQ=QL* staged[656];
+		let JPR=JPQ* JIU;
+		let JPT=(JJD* JPQ)* JPS;
+		let JPU=L6([JPT[0],JPT[1],JPT[2],JPT[3],JPT[4],0.0])+ L6([0.0,0.0,0.0,0.0,0.0,(1f64* JPR)]);
+		let JPV=AU+ (JPR* JPS);
+		let JPW=AU+ JPS;
+		let JQB;
+		let JQC;
+		if JPX!=0.0{
+		let JPY=L3([0.0,0.0,1f64]);
+		JQB=JPZ;
+		JQC=JPY;
 		}else{
-		JOA=AJQ;
-		JOB=JJK;
-		JOC=AU;
-		JOD=VF;
-		JOE=JJL;
-		JOF=VF;
+		let JQA=L3([JFA[0],JFA[1],0.0]);
+		JQB=JEZ;
+		JQC=JQA;
 		}
-		JJT=JOA;
-		JJU=JOB;
-		JJV=JOC;
-		JJW=JKY;
-		JJX=JLD;
-		JJY=JKZ;
-		JJZ=JLA;
-		JKA=JLB;
-		JKB=JLC;
-		JKC=JOD;
-		JKD=JOE;
-		JKE=JOF;
+		let JQD=AU+ JQB;
+		let JQI;
+		let JQJ;
+		if JPX!=0.0{
+		let JQE=JFK- JDR;
+		let JQF=L2([1f64,0.0])- L2([0.0,JDS]);
+		let JQG=L3([JQF[0],JQF[1],0.0]);
+		JQI=JQE;
+		JQJ=JQG;
 		}else{
-		JJT=AJQ;
-		JJU=JJK;
-		JJV=AU;
-		JJW=JJN;
-		JJX=JJO;
-		JJY=JJP;
-		JJZ=JJQ;
-		JKA=JJR;
-		JKB=JJS;
-		JKC=VF;
-		JKD=JJL;
-		JKE=VF;
+		let JQH=L3([0.0,0.0,1f64]);
+		JQI=JPZ;
+		JQJ=JQH;
 		}
-		let JQG=JQF/ JJT;
-		let JQH=(L6([0.0,1f64,0.0,0.0,0.0,0.0])).product_sum_div(DK,L6([JKC[0],0.0,JKC[1],JKC[2],JKC[3],JKC[4]]),(-JQG),JJT);
-		let JQI=AU+ JQG;
-		let JQJ=JJU* JQF;
-		let JQK=JKD* JQF;
-		let JQL=L6([JQK[0],0.0,JQK[1],JQK[2],JQK[3],JQK[4]])+ L6([0.0,(1f64* JJU),0.0,0.0,0.0,0.0]);
-		let JQM=ddt(9, JQJ);
-		let JQN=L6(std::array::from_fn(|i| ddt_derivative(9,JQM,(JQL)[i])));
-		let JQO=AU+ JQM;
-		let JQQ=JQP* JJU;
-		let JQR=JQQ* JQF;
-		let JQS=(JKD* JQP)* JQF;
-		let JQT=L6([JQS[0],0.0,JQS[1],JQS[2],JQS[3],JQS[4]])+ L6([0.0,(1f64* JQQ),0.0,0.0,0.0,0.0]);
-		let JQU=ddt(10, JQR);
-		let JQV=L6(std::array::from_fn(|i| ddt_derivative(10,JQU,(JQT)[i])));
-		let JQW=JQV* DT;
-		let JQX=-JQR;
-		let JQY=JQT* DT;
-		let JQZ=AU+ (-JQU);
-		let JRA=ddt(11, JQR);
-		let JRB=L6(std::array::from_fn(|i| ddt_derivative(11,JRA,(JQT)[i])));
-		let JRC=JRB* DT;
-		let JRD=AU+ (-JRA);
-		let JRE=QL* staged[656];
-		let JRF=JRE* JJV;
-		let JRH=(JKE* JRE)* JRG;
-		let JRI=L6([JRH[0],JRH[1],JRH[2],JRH[3],JRH[4],0.0])+ L6([0.0,0.0,0.0,0.0,0.0,(1f64* JRF)]);
-		let JRJ=AU+ (JRF* JRG);
-		let JRK=AU+ JRG;
-		let JRP;
-		let JRQ;
-		if JRL!=0.0{
-		let JRM=L3([0.0,0.0,1f64]);
-		JRP=JRN;
-		JRQ=JRM;
+		let JQK=JQJ- L3([JFA[0],JFA[1],0.0]);
+		let JQL=AU+ (JQI- JEZ);
+		let JQQ;
+		let JQR;
+		if JQM!=0.0{
+		let JQN=L3([0.0,0.0,1f64]);
+		JQQ=JQO;
+		JQR=JQN;
 		}else{
-		let JRO=L3([JFA[0],JFA[1],0.0]);
-		JRP=JEZ;
-		JRQ=JRO;
+		let JQP=L3([JEO[0],JEO[1],0.0]);
+		JQQ=JEN;
+		JQR=JQP;
 		}
-		let JRR=AU+ JRP;
-		let JRW;
-		let JRX;
-		if JRL!=0.0{
-		let JRS=JFK- JDR;
-		let JRT=L2([1f64,0.0])- L2([0.0,JDS]);
-		let JRU=L3([JRT[0],JRT[1],0.0]);
-		JRW=JRS;
-		JRX=JRU;
+		let JQS=AU+ JQQ;
+		let JQX;
+		let JQY;
+		if JQM!=0.0{
+		let JQT=OQ- JDR;
+		let JQU=L2([0.0,1f64])- L2([JDS,0.0]);
+		let JQV=L3([JQU[0],JQU[1],0.0]);
+		JQX=JQT;
+		JQY=JQV;
 		}else{
-		let JRV=L3([0.0,0.0,1f64]);
-		JRW=JRN;
-		JRX=JRV;
+		let JQW=L3([0.0,0.0,1f64]);
+		JQX=JQO;
+		JQY=JQW;
 		}
-		let JRY=JRX- L3([JFA[0],JFA[1],0.0]);
-		let JRZ=AU+ (JRW- JEZ);
-		let JSE;
-		let JSF;
-		if JSA!=0.0{
-		let JSB=L3([0.0,0.0,1f64]);
-		JSE=JSC;
-		JSF=JSB;
+		let JQZ=JQY- L3([JEO[0],JEO[1],0.0]);
+		let JRA=AU+ (JQX- JEN);
+		let JRF;
+		let JRG;
+		if JRB!=0.0{
+		let JRC=L3([0.0,0.0,1f64]);
+		JRF=JRD;
+		JRG=JRC;
 		}else{
-		let JSD=L3([JEO[0],JEO[1],0.0]);
-		JSE=JEN;
-		JSF=JSD;
+		let JRE=L3([JDQ[0],JDQ[1],0.0]);
+		JRF=JDP;
+		JRG=JRE;
 		}
-		let JSG=AU+ JSE;
-		let JSL;
-		let JSM;
-		if JSA!=0.0{
-		let JSH=OQ- JDR;
-		let JSI=L2([0.0,1f64])- L2([JDS,0.0]);
-		let JSJ=L3([JSI[0],JSI[1],0.0]);
-		JSL=JSH;
-		JSM=JSJ;
+		let JRH=AU+ JRF;
+		let JRM;
+		let JRN;
+		if JRB!=0.0{
+		let JRI=JDR- OJ;
+		let JRJ=L2([0.0,JDS])- L2([OL,0.0]);
+		let JRK=L3([JRJ[0],JRJ[1],0.0]);
+		JRM=JRI;
+		JRN=JRK;
 		}else{
-		let JSK=L3([0.0,0.0,1f64]);
-		JSL=JSC;
-		JSM=JSK;
+		let JRL=L3([0.0,0.0,1f64]);
+		JRM=JRD;
+		JRN=JRL;
 		}
-		let JSN=JSM- L3([JEO[0],JEO[1],0.0]);
-		let JSO=AU+ (JSL- JEN);
-		let JST;
-		let JSU;
-		if JSP!=0.0{
-		let JSQ=L3([0.0,0.0,1f64]);
-		JST=JSR;
-		JSU=JSQ;
+		let JRO=JRN- L3([JDQ[0],JDQ[1],0.0]);
+		let JRP=AU+ (JRM- JDP);
+		let JRU;
+		let JRV;
+		if JRQ!=0.0{
+		let JRR=L3([0.0,0.0,1f64]);
+		JRU=JRS;
+		JRV=JRR;
 		}else{
-		let JSS=L3([JDQ[0],JDQ[1],0.0]);
-		JST=JDP;
-		JSU=JSS;
+		let JRT=L3([JED[0],JED[1],0.0]);
+		JRU=JEC;
+		JRV=JRT;
 		}
-		let JSV=AU+ JST;
-		let JTA;
-		let JTB;
-		if JSP!=0.0{
-		let JSW=JDR- OJ;
-		let JSX=L2([0.0,JDS])- L2([OL,0.0]);
-		let JSY=L3([JSX[0],JSX[1],0.0]);
-		JTA=JSW;
-		JTB=JSY;
+		let JRW=AU+ JRU;
+		let JSB;
+		let JSC;
+		if JRQ!=0.0{
+		let JRX=JDR- ON;
+		let JRY=L2([JDS,0.0])- L2([0.0,1f64]);
+		let JRZ=L3([JRY[0],JRY[1],0.0]);
+		JSB=JRX;
+		JSC=JRZ;
 		}else{
-		let JSZ=L3([0.0,0.0,1f64]);
-		JTA=JSR;
-		JTB=JSZ;
+		let JSA=L3([0.0,0.0,1f64]);
+		JSB=JRS;
+		JSC=JSA;
 		}
-		let JTC=JTB- L3([JDQ[0],JDQ[1],0.0]);
-		let JTD=AU+ (JTA- JDP);
-		let JTI;
-		let JTJ;
-		if JTE!=0.0{
-		let JTF=L3([0.0,0.0,1f64]);
-		JTI=JTG;
-		JTJ=JTF;
+		let JSD=JSC- L3([JED[0],JED[1],0.0]);
+		let JSE=AU+ (JSB- JEC);
+		let JSJ;
+		let JSK;
+		if JSF!=0.0{
+		let JSG=L3([0.0,0.0,1f64]);
+		JSJ=JSH;
+		JSK=JSG;
 		}else{
-		let JTH=L3([JED[0],JED[1],0.0]);
-		JTI=JEC;
-		JTJ=JTH;
+		let JSI=L3([JDD[0],JDD[1],0.0]);
+		JSJ=JDC;
+		JSK=JSI;
 		}
-		let JTK=AU+ JTI;
-		let JTP;
-		let JTQ;
-		if JTE!=0.0{
-		let JTL=JDR- ON;
-		let JTM=L2([JDS,0.0])- L2([0.0,1f64]);
-		let JTN=L3([JTM[0],JTM[1],0.0]);
-		JTP=JTL;
-		JTQ=JTN;
+		let JSL=AU+ JSJ;
+		let JSQ;
+		let JSR;
+		if JSF!=0.0{
+		let JSM=JDE- OF;
+		let JSN=L2([1f64,0.0])- L2([0.0,OH]);
+		let JSO=L3([JSN[0],JSN[1],0.0]);
+		JSQ=JSM;
+		JSR=JSO;
 		}else{
-		let JTO=L3([0.0,0.0,1f64]);
-		JTP=JTG;
-		JTQ=JTO;
+		let JSP=L3([0.0,0.0,1f64]);
+		JSQ=JSH;
+		JSR=JSP;
 		}
-		let JTR=JTQ- L3([JED[0],JED[1],0.0]);
-		let JTS=AU+ (JTP- JEC);
-		let JTX;
-		let JTY;
-		if JTT!=0.0{
-		let JTU=L3([0.0,0.0,1f64]);
-		JTX=JTV;
-		JTY=JTU;
+		let JSS=JSR- L3([JDD[0],JDD[1],0.0]);
+		let JST=AU+ (JSQ- JDC);
+		let JSY;
+		let JSZ;
+		if JSU!=0.0{
+		let JSV=L3([0.0,0.0,1f64]);
+		JSY=JSW;
+		JSZ=JSV;
 		}else{
-		let JTW=L3([JDD[0],JDD[1],0.0]);
-		JTX=JDC;
-		JTY=JTW;
+		let JSX=L3([JCD[0],JCD[1],0.0]);
+		JSY=JCC;
+		JSZ=JSX;
 		}
-		let JTZ=AU+ JTX;
-		let JUE;
-		let JUF;
-		if JTT!=0.0{
-		let JUA=JDE- OF;
-		let JUB=L2([1f64,0.0])- L2([0.0,OH]);
-		let JUC=L3([JUB[0],JUB[1],0.0]);
-		JUE=JUA;
-		JUF=JUC;
+		let JTA=AU+ JSY;
+		let JTF;
+		let JTG;
+		if JSU!=0.0{
+		let JTB=JCE- OA;
+		let JTC=L2([1f64,0.0])- L2([0.0,1f64]);
+		let JTD=L3([JTC[0],JTC[1],0.0]);
+		JTF=JTB;
+		JTG=JTD;
 		}else{
-		let JUD=L3([0.0,0.0,1f64]);
-		JUE=JTV;
-		JUF=JUD;
+		let JTE=L3([0.0,0.0,1f64]);
+		JTF=JSW;
+		JTG=JTE;
 		}
-		let JUG=JUF- L3([JDD[0],JDD[1],0.0]);
-		let JUH=AU+ (JUE- JDC);
-		let JUM;
-		let JUN;
-		if JUI!=0.0{
-		let JUJ=L3([0.0,0.0,1f64]);
-		JUM=JUK;
-		JUN=JUJ;
+		let JTH=JTG- L3([JCD[0],JCD[1],0.0]);
+		let JTI=AU+ (JTF- JCC);
+		let JTN;
+		let JTO;
+		if JTJ!=0.0{
+		let JTK=L3([0.0,0.0,1f64]);
+		JTN=JTL;
+		JTO=JTK;
 		}else{
-		let JUL=L3([JCD[0],JCD[1],0.0]);
-		JUM=JCC;
-		JUN=JUL;
+		let JTM=L3([JCQ[0],JCQ[1],0.0]);
+		JTN=JCP;
+		JTO=JTM;
 		}
-		let JUO=AU+ JUM;
-		let JUT;
-		let JUU;
-		if JUI!=0.0{
-		let JUP=JCE- OA;
-		let JUQ=L2([1f64,0.0])- L2([0.0,1f64]);
-		let JUR=L3([JUQ[0],JUQ[1],0.0]);
-		JUT=JUP;
-		JUU=JUR;
+		let JTP=AU+ JTN;
+		let JTU;
+		let JTV;
+		if JTJ!=0.0{
+		let JTQ=JCR- OB;
+		let JTR=L2([1f64,0.0])- L2([0.0,OD]);
+		let JTS=L3([JTR[0],JTR[1],0.0]);
+		JTU=JTQ;
+		JTV=JTS;
 		}else{
-		let JUS=L3([0.0,0.0,1f64]);
-		JUT=JUK;
-		JUU=JUS;
+		let JTT=L3([0.0,0.0,1f64]);
+		JTU=JTL;
+		JTV=JTT;
 		}
-		let JUV=JUU- L3([JCD[0],JCD[1],0.0]);
-		let JUW=AU+ (JUT- JCC);
-		let JVB;
-		let JVC;
-		if JUX!=0.0{
-		let JUY=L3([0.0,0.0,1f64]);
-		JVB=JUZ;
-		JVC=JUY;
-		}else{
-		let JVA=L3([JCQ[0],JCQ[1],0.0]);
-		JVB=JCP;
-		JVC=JVA;
-		}
-		let JVD=AU+ JVB;
-		let JVI;
-		let JVJ;
-		if JUX!=0.0{
-		let JVE=JCR- OB;
-		let JVF=L2([1f64,0.0])- L2([0.0,OD]);
-		let JVG=L3([JVF[0],JVF[1],0.0]);
-		JVI=JVE;
-		JVJ=JVG;
-		}else{
-		let JVH=L3([0.0,0.0,1f64]);
-		JVI=JUZ;
-		JVJ=JVH;
-		}
-		let JVK=JVJ- L3([JCQ[0],JCQ[1],0.0]);
-		let JVL=AU+ (JVI- JCP);
-		let JVM=JBF[0];
-		let JVN=JBF[1];
-		let JVO=JBF[2];
-		let JVP=JBF[3];
-		let JVQ=JBF[4];
-		let JVR=JBG[0];
-		let JVS=JBG[1];
-		let JVT=JBG[2];
-		let JVU=JBG[3];
-		let JVV=JBG[4];
-		let JVW=JBH[0];
-		let JVX=JBH[1];
-		let JVY=JBH[2];
-		let JVZ=JBH[3];
-		let JWA=JBH[4];
-		let JWB=JBI[0];
-		let JWC=JBI[1];
-		let JWD=JBI[2];
-		let JWE=JBI[3];
-		let JWF=JBI[4];
-		let JWG=JBJ[0];
-		let JWH=JBJ[1];
-		let JWI=JBJ[2];
-		let JWJ=JBJ[3];
-		let JWK=JBJ[4];
-		let JWL=JBK[0];
-		let JWM=JBK[1];
-		let JWN=JBK[2];
-		let JWO=JBK[3];
-		let JWP=JBK[4];
-		let JWQ=JBL[0];
-		let JWR=JBL[1];
-		let JWS=JBL[2];
-		let JWT=JBL[3];
-		let JWU=JBL[4];
-		let JWV=JBM[0];
-		let JWW=JBM[1];
-		let JWX=JBM[2];
-		let JWY=JBM[3];
-		let JWZ=JBM[4];
-		let JXA=JBO[0];
-		let JXB=JBO[1];
-		let JXC=JBO[2];
-		let JXD=JBO[3];
-		let JXE=JBO[4];
-		let JXF=JBQ[0];
-		let JXG=JBQ[1];
-		let JXH=JBS[0];
-		let JXI=JBS[1];
-		let JXJ=JBS[2];
-		let JXK=JBU[0];
-		let JXL=JBU[1];
-		let JXM=JBU[2];
-		let JXN=JBW[0];
-		let JXO=JBW[1];
-		let JXP=JBW[2];
-		let JXQ=JBW[3];
-		let JXR=JBY[0];
-		let JXS=JBY[1];
-		let JXT=JBY[2];
-		let JXU=JBY[3];
-		let JXV=JBY[4];
-		let JXW=JCA[0];
-		let JXX=JCA[1];
-		let JXY=JCA[2];
-		let JXZ=JCA[3];
-		let JYA=JCA[4];
-		let JYB=JCA[5];
-		let JYC=JFE[0];
-		let JYD=JFE[1];
-		let JYE=JFI[0];
-		let JYF=JFI[1];
-		let JYG=JGX[0];
-		let JYH=JGX[1];
-		let JYI=JGX[2];
-		let JYJ=JGX[3];
-		let JYK=JGX[4];
-		let JYL=JGX[5];
-		let JYM=JGX[6];
-		let JYN=JHD;
-		let JYO=JHG;
-		let JYP=JHZ[0];
-		let JYQ=JHZ[1];
-		let JYR=JHZ[2];
-		let JYS=JHZ[3];
-		let JYT=JHZ[4];
-		let JYU=JIE[0];
-		let JYV=JIE[1];
-		let JYW=JIE[2];
-		let JYX=JIE[3];
-		let JYY=JIE[4];
-		let JYZ=JIJ[0];
-		let JZA=JIJ[1];
-		let JZB=JIJ[2];
-		let JZC=JIJ[3];
-		let JZD=JIJ[4];
-		let JZE=JIO[0];
-		let JZF=JIO[1];
-		let JZG=JIT[0];
-		let JZH=JIT[1];
-		let JZI=JIT[2];
-		let JZJ=JIY[0];
-		let JZK=JIY[1];
-		let JZL=JIY[2];
-		let JZM=JIY[3];
-		let JZN=JJD[0];
-		let JZO=JJD[1];
-		let JZP=JJI[0];
-		let JZQ=JJI[1];
-		let JZR=JJI[2];
-		let JZS=JJI[3];
-		let JZT=JQH[0];
-		let JZU=JQH[1];
-		let JZV=JQH[2];
-		let JZW=JQH[3];
-		let JZX=JQH[4];
-		let JZY=JQH[5];
-		let JZZ=JQN[0];
-		let KAA=JQN[1];
-		let KAB=JQN[2];
-		let KAC=JQN[3];
-		let KAD=JQN[4];
-		let KAE=JQN[5];
-		let KAF=JQW[0];
-		let KAG=JQW[1];
-		let KAH=JQW[2];
-		let KAI=JQW[3];
-		let KAJ=JQW[4];
-		let KAK=JQW[5];
-		let KAL=JRC[0];
-		let KAM=JRC[1];
-		let KAN=JRC[2];
-		let KAO=JRC[3];
-		let KAP=JRC[4];
-		let KAQ=JRC[5];
-		let KAR=JRI[0];
-		let KAS=JRI[1];
-		let KAT=JRI[2];
-		let KAU=JRI[3];
-		let KAV=JRI[4];
-		let KAW=JRI[5];
-		let KAX=1f64;
-		let KAY=JRQ[0];
-		let KAZ=JRQ[1];
-		let KBA=JRQ[2];
-		let KBB=JRY[0];
-		let KBC=JRY[1];
-		let KBD=JRY[2];
-		let KBE=JSF[0];
-		let KBF=JSF[1];
-		let KBG=JSF[2];
-		let KBH=JSN[0];
-		let KBI=JSN[1];
-		let KBJ=JSN[2];
-		let KBK=JSU[0];
-		let KBL=JSU[1];
-		let KBM=JSU[2];
-		let KBN=JTC[0];
-		let KBO=JTC[1];
-		let KBP=JTC[2];
-		let KBQ=JTJ[0];
-		let KBR=JTJ[1];
-		let KBS=JTJ[2];
-		let KBT=JTR[0];
-		let KBU=JTR[1];
-		let KBV=JTR[2];
-		let KBW=JTY[0];
-		let KBX=JTY[1];
-		let KBY=JTY[2];
-		let KBZ=JUG[0];
-		let KCA=JUG[1];
-		let KCB=JUG[2];
-		let KCC=JUN[0];
-		let KCD=JUN[1];
-		let KCE=JUN[2];
-		let KCF=JUV[0];
-		let KCG=JUV[1];
-		let KCH=JUV[2];
-		let KCI=JVC[0];
-		let KCJ=JVC[1];
-		let KCK=JVC[2];
-		let KCL=JVK[0];
-		let KCM=JVK[1];
-		let KCN=JVK[2];
-		let KCO=JHB;
-		let KCP=JHX[0];
-		let KCQ=JHX[1];
-		let KCR=JHX[2];
-		let KCS=JHX[3];
-		let KCT=JHX[4];
-		let KCU=JIC[0];
-		let KCV=JIC[1];
-		let KCW=JIC[2];
-		let KCX=JIC[3];
-		let KCY=JIC[4];
-		let KCZ=JIH[0];
-		let KDA=JIH[1];
-		let KDB=JIH[2];
-		let KDC=JIH[3];
-		let KDD=JIH[4];
-		let KDE=JIM[0];
-		let KDF=JIM[1];
-		let KDG=JIR[0];
-		let KDH=JIR[1];
-		let KDI=JIR[2];
-		let KDJ=JIW[0];
-		let KDK=JIW[1];
-		let KDL=JIW[2];
-		let KDM=JIW[3];
-		let KDN=JJB[0];
-		let KDO=JJB[1];
-		let KDP=JJG[0];
-		let KDQ=JJG[1];
-		let KDR=JJG[2];
-		let KDS=JJG[3];
-		let KDT=JQL[0];
-		let KDU=JQL[1];
-		let KDV=JQL[2];
-		let KDW=JQL[3];
-		let KDX=JQL[4];
-		let KDY=JQL[5];
-		let KDZ=JQY[0];
-		let KEA=JQY[1];
-		let KEB=JQY[2];
-		let KEC=JQY[3];
-		let KED=JQY[4];
-		let KEE=JQY[5];
-		let KEF=JQY[0];
-		let KEG=JQY[1];
-		let KEH=JQY[2];
-		let KEI=JQY[3];
-		let KEJ=JQY[4];
-		let KEK=JQY[5];
+		let JTW=JTV- L3([JCQ[0],JCQ[1],0.0]);
+		let JTX=AU+ (JTU- JCP);
+		let JTY=JBF[0];
+		let JTZ=JBF[1];
+		let JUA=JBF[2];
+		let JUB=JBF[3];
+		let JUC=JBF[4];
+		let JUD=JBG[0];
+		let JUE=JBG[1];
+		let JUF=JBG[2];
+		let JUG=JBG[3];
+		let JUH=JBG[4];
+		let JUI=JBH[0];
+		let JUJ=JBH[1];
+		let JUK=JBH[2];
+		let JUL=JBH[3];
+		let JUM=JBH[4];
+		let JUN=JBI[0];
+		let JUO=JBI[1];
+		let JUP=JBI[2];
+		let JUQ=JBI[3];
+		let JUR=JBI[4];
+		let JUS=JBJ[0];
+		let JUT=JBJ[1];
+		let JUU=JBJ[2];
+		let JUV=JBJ[3];
+		let JUW=JBJ[4];
+		let JUX=JBK[0];
+		let JUY=JBK[1];
+		let JUZ=JBK[2];
+		let JVA=JBK[3];
+		let JVB=JBK[4];
+		let JVC=JBL[0];
+		let JVD=JBL[1];
+		let JVE=JBL[2];
+		let JVF=JBL[3];
+		let JVG=JBL[4];
+		let JVH=JBM[0];
+		let JVI=JBM[1];
+		let JVJ=JBM[2];
+		let JVK=JBM[3];
+		let JVL=JBM[4];
+		let JVM=JBO[0];
+		let JVN=JBO[1];
+		let JVO=JBO[2];
+		let JVP=JBO[3];
+		let JVQ=JBO[4];
+		let JVR=JBQ[0];
+		let JVS=JBQ[1];
+		let JVT=JBS[0];
+		let JVU=JBS[1];
+		let JVV=JBS[2];
+		let JVW=JBU[0];
+		let JVX=JBU[1];
+		let JVY=JBU[2];
+		let JVZ=JBW[0];
+		let JWA=JBW[1];
+		let JWB=JBW[2];
+		let JWC=JBW[3];
+		let JWD=JBY[0];
+		let JWE=JBY[1];
+		let JWF=JBY[2];
+		let JWG=JBY[3];
+		let JWH=JBY[4];
+		let JWI=JCA[0];
+		let JWJ=JCA[1];
+		let JWK=JCA[2];
+		let JWL=JCA[3];
+		let JWM=JCA[4];
+		let JWN=JCA[5];
+		let JWO=JFE[0];
+		let JWP=JFE[1];
+		let JWQ=JFI[0];
+		let JWR=JFI[1];
+		let JWS=JGX[0];
+		let JWT=JGX[1];
+		let JWU=JGX[2];
+		let JWV=JGX[3];
+		let JWW=JGX[4];
+		let JWX=JGX[5];
+		let JWY=JGX[6];
+		let JWZ=JHD;
+		let JXA=JPG[0];
+		let JXB=JPG[1];
+		let JXC=JPG[2];
+		let JXD=JPG[3];
+		let JXE=JPG[4];
+		let JXF=JPG[5];
+		let JXG=JPU[0];
+		let JXH=JPU[1];
+		let JXI=JPU[2];
+		let JXJ=JPU[3];
+		let JXK=JPU[4];
+		let JXL=JPU[5];
+		let JXM=1f64;
+		let JXN=JQC[0];
+		let JXO=JQC[1];
+		let JXP=JQC[2];
+		let JXQ=JQK[0];
+		let JXR=JQK[1];
+		let JXS=JQK[2];
+		let JXT=JQR[0];
+		let JXU=JQR[1];
+		let JXV=JQR[2];
+		let JXW=JQZ[0];
+		let JXX=JQZ[1];
+		let JXY=JQZ[2];
+		let JXZ=JRG[0];
+		let JYA=JRG[1];
+		let JYB=JRG[2];
+		let JYC=JRO[0];
+		let JYD=JRO[1];
+		let JYE=JRO[2];
+		let JYF=JRV[0];
+		let JYG=JRV[1];
+		let JYH=JRV[2];
+		let JYI=JSD[0];
+		let JYJ=JSD[1];
+		let JYK=JSD[2];
+		let JYL=JSK[0];
+		let JYM=JSK[1];
+		let JYN=JSK[2];
+		let JYO=JSS[0];
+		let JYP=JSS[1];
+		let JYQ=JSS[2];
+		let JYR=JSZ[0];
+		let JYS=JSZ[1];
+		let JYT=JSZ[2];
+		let JYU=JTH[0];
+		let JYV=JTH[1];
+		let JYW=JTH[2];
+		let JYX=JTO[0];
+		let JYY=JTO[1];
+		let JYZ=JTO[2];
+		let JZA=JTW[0];
+		let JZB=JTW[1];
+		let JZC=JTW[2];
+		let JZD=JHB;
+		let JZE=JHU[0];
+		let JZF=JHU[1];
+		let JZG=JHU[2];
+		let JZH=JHU[3];
+		let JZI=JHU[4];
+		let JZJ=JHW[0];
+		let JZK=JHW[1];
+		let JZL=JHW[2];
+		let JZM=JHW[3];
+		let JZN=JHW[4];
+		let JZO=JHY[0];
+		let JZP=JHY[1];
+		let JZQ=JHY[2];
+		let JZR=JHY[3];
+		let JZS=JHY[4];
+		let JZT=JIA[0];
+		let JZU=JIA[1];
+		let JZV=JIC[0];
+		let JZW=JIC[1];
+		let JZX=JIC[2];
+		let JZY=JIE[0];
+		let JZZ=JIE[1];
+		let KAA=JIE[2];
+		let KAB=JIE[3];
+		let KAC=JIG[0];
+		let KAD=JIG[1];
+		let KAE=JII[0];
+		let KAF=JII[1];
+		let KAG=JII[2];
+		let KAH=JII[3];
+		let KAI=JPK[0];
+		let KAJ=JPK[1];
+		let KAK=JPK[2];
+		let KAL=JPK[3];
+		let KAM=JPK[4];
+		let KAN=JPK[5];
+		let KAO=JPP[0];
+		let KAP=JPP[1];
+		let KAQ=JPP[2];
+		let KAR=JPP[3];
+		let KAS=JPP[4];
+		let KAT=JPP[5];
+		let KAU=JPP[0];
+		let KAV=JPP[1];
+		let KAW=JPP[2];
+		let KAX=JPP[3];
+		let KAY=JPP[4];
+		let KAZ=JPP[5];
         {
             let record = &mut *self.canonical_output_record;
             record[0] = AV;
@@ -25722,20 +25645,20 @@ impl Instance {
             record[49] = FIA;
             record[50] = FIB;
             record[51] = FIC;
-            record[52] = JHI;
-            record[53] = JHK;
-            record[54] = JHM;
-            record[55] = JHO;
-            record[56] = JHQ;
-            record[57] = f64::from(u8::from(JHS));
-            record[58] = JHT;
-            record[59] = f64::from(u8::from(JJM));
+            record[52] = JHF;
+            record[53] = JHH;
+            record[54] = JHJ;
+            record[55] = JHL;
+            record[56] = JHN;
+            record[57] = f64::from(u8::from(JHP));
+            record[58] = JHQ;
+            record[59] = f64::from(u8::from(JIL));
             record[60] = BVU;
-            record[61] = f64::from(u8::from(oJLO));
-            record[62] = oJLF;
-            record[63] = oJPZ;
-            record[64] = JJT;
-            record[65] = JJU;
+            record[61] = f64::from(u8::from(oJKN));
+            record[62] = oJKE;
+            record[63] = oJOY;
+            record[64] = JIS;
+            record[65] = JIT;
             record[66] = BVW.0[0];
             record[67] = BVW.0[1];
             record[68] = BVW.0[2];
@@ -25799,11 +25722,11 @@ impl Instance {
             record[126] = FRE.0[3];
             record[127] = FRE.0[4];
             record[128] = FRE.0[5];
-            record[129] = JHU.0[0];
-            record[130] = JHU.0[1];
-            record[131] = JHU.0[2];
-            record[132] = JHU.0[3];
-            record[133] = JHU.0[4];
+            record[129] = JHR.0[0];
+            record[130] = JHR.0[1];
+            record[131] = JHR.0[2];
+            record[132] = JHR.0[3];
+            record[133] = JHR.0[4];
             record[134] = FOW.0[0];
             record[135] = FOW.0[1];
             record[136] = FOW.0[2];
@@ -25812,22 +25735,22 @@ impl Instance {
             record[139] = JFD.0[1];
             record[140] = JFH.0[0];
             record[141] = JFH.0[1];
-            record[142] = JHJ.0[0];
-            record[143] = JHJ.0[1];
-            record[144] = JHJ.0[2];
-            record[145] = JHJ.0[3];
-            record[146] = JHJ.0[4];
-            record[147] = JHL.0[0];
-            record[148] = JHL.0[1];
-            record[149] = JHN.0[0];
-            record[150] = JHN.0[1];
-            record[151] = JHN.0[2];
-            record[152] = JHP.0[0];
-            record[153] = JHP.0[1];
-            record[154] = JHR.0[0];
-            record[155] = JHR.0[1];
-            record[156] = JHR.0[2];
-            record[157] = JHR.0[3];
+            record[142] = JHG.0[0];
+            record[143] = JHG.0[1];
+            record[144] = JHG.0[2];
+            record[145] = JHG.0[3];
+            record[146] = JHG.0[4];
+            record[147] = JHI.0[0];
+            record[148] = JHI.0[1];
+            record[149] = JHK.0[0];
+            record[150] = JHK.0[1];
+            record[151] = JHK.0[2];
+            record[152] = JHM.0[0];
+            record[153] = JHM.0[1];
+            record[154] = JHO.0[0];
+            record[155] = JHO.0[1];
+            record[156] = JHO.0[2];
+            record[157] = JHO.0[3];
         }
         if ctx.dynamic_operators_enabled() { self.event_state_candidate[0] = L; }
         if ctx.dynamic_operators_enabled() { self.event_state_candidate[1] = K; }
@@ -25850,12 +25773,12 @@ impl Instance {
         if ctx.dynamic_operators_enabled() { self.event_state_candidate[18] = CD; }
         if ctx.dynamic_operators_enabled() { self.event_state_candidate[19] = CE; }
         if ctx.dynamic_operators_enabled() { self.event_state_candidate[20] = CP; }
-        if ctx.dynamic_operators_enabled() { self.event_state_candidate[21] = JJW; }
-        if ctx.dynamic_operators_enabled() { self.event_state_candidate[22] = JJX; }
-        if ctx.dynamic_operators_enabled() { self.event_state_candidate[23] = JJY; }
-        if ctx.dynamic_operators_enabled() { self.event_state_candidate[24] = JJZ; }
-        if ctx.dynamic_operators_enabled() { self.event_state_candidate[25] = JKA; }
-        if ctx.dynamic_operators_enabled() { self.event_state_candidate[26] = JKB; }
+        if ctx.dynamic_operators_enabled() { self.event_state_candidate[21] = JIV; }
+        if ctx.dynamic_operators_enabled() { self.event_state_candidate[22] = JIW; }
+        if ctx.dynamic_operators_enabled() { self.event_state_candidate[23] = JIX; }
+        if ctx.dynamic_operators_enabled() { self.event_state_candidate[24] = JIY; }
+        if ctx.dynamic_operators_enabled() { self.event_state_candidate[25] = JIZ; }
+        if ctx.dynamic_operators_enabled() { self.event_state_candidate[26] = JJA; }
         if ctx.dynamic_operators_enabled() { self.event_state_candidate[27] = staged[1579]; }
         if ctx.dynamic_operators_enabled() { self.event_state_candidate[28] = staged[1580]; }
         if ctx.dynamic_operators_enabled() { self.event_state_candidate[29] = staged[1581]; }
@@ -25868,7 +25791,7 @@ impl Instance {
             Some(9),
             multiplicity * (JAX),
             [4, 6, 7, 8, 9],
-            [JVM, JVN, JVO, JVP, JVQ],
+            [JTY, JTZ, JUA, JUB, JUC],
             [],
             [],
             multiplicity,
@@ -25878,7 +25801,7 @@ impl Instance {
             Some(7),
             multiplicity * (JAY),
             [4, 6, 7, 8, 9],
-            [JVR, JVS, JVT, JVU, JVV],
+            [JUD, JUE, JUF, JUG, JUH],
             [],
             [],
             multiplicity,
@@ -25888,7 +25811,7 @@ impl Instance {
             Some(7),
             multiplicity * (JAZ),
             [4, 6, 7, 8, 9],
-            [JVW, JVX, JVY, JVZ, JWA],
+            [JUI, JUJ, JUK, JUL, JUM],
             [],
             [],
             multiplicity,
@@ -25898,7 +25821,7 @@ impl Instance {
             Some(8),
             multiplicity * (JBA),
             [4, 6, 7, 8, 9],
-            [JWB, JWC, JWD, JWE, JWF],
+            [JUN, JUO, JUP, JUQ, JUR],
             [],
             [],
             multiplicity,
@@ -25908,7 +25831,7 @@ impl Instance {
             Some(9),
             multiplicity * (JBB),
             [4, 6, 7, 8, 9],
-            [JWG, JWH, JWI, JWJ, JWK],
+            [JUS, JUT, JUU, JUV, JUW],
             [],
             [],
             multiplicity,
@@ -25918,7 +25841,7 @@ impl Instance {
             Some(8),
             multiplicity * (JBC),
             [4, 6, 7, 8, 9],
-            [JWL, JWM, JWN, JWO, JWP],
+            [JUX, JUY, JUZ, JVA, JVB],
             [],
             [],
             multiplicity,
@@ -25928,7 +25851,7 @@ impl Instance {
             Some(8),
             multiplicity * (JBD),
             [4, 6, 7, 8, 9],
-            [JWQ, JWR, JWS, JWT, JWU],
+            [JVC, JVD, JVE, JVF, JVG],
             [],
             [],
             multiplicity,
@@ -25938,7 +25861,7 @@ impl Instance {
             Some(7),
             multiplicity * (JBE),
             [4, 6, 7, 8, 9],
-            [JWV, JWW, JWX, JWY, JWZ],
+            [JVH, JVI, JVJ, JVK, JVL],
             [],
             [],
             multiplicity,
@@ -25948,7 +25871,7 @@ impl Instance {
             Some(9),
             multiplicity * (JBP),
             [4, 6, 7, 8, 9],
-            [JXA, JXB, JXC, JXD, JXE],
+            [JVM, JVN, JVO, JVP, JVQ],
             [],
             [],
             multiplicity,
@@ -25958,7 +25881,7 @@ impl Instance {
             Some(7),
             multiplicity * (JBR),
             [6, 7],
-            [JXF, JXG],
+            [JVR, JVS],
             [],
             [],
             multiplicity,
@@ -25968,7 +25891,7 @@ impl Instance {
             Some(8),
             multiplicity * (JBT),
             [6, 7, 8],
-            [JXH, JXI, JXJ],
+            [JVT, JVU, JVV],
             [],
             [],
             multiplicity,
@@ -25978,7 +25901,7 @@ impl Instance {
             Some(9),
             multiplicity * (JBV),
             [6, 7, 9],
-            [JXK, JXL, JXM],
+            [JVW, JVX, JVY],
             [],
             [],
             multiplicity,
@@ -25988,7 +25911,7 @@ impl Instance {
             Some(9),
             multiplicity * (JBX),
             [6, 7, 8, 9],
-            [JXN, JXO, JXP, JXQ],
+            [JVZ, JWA, JWB, JWC],
             [],
             [],
             multiplicity,
@@ -25998,7 +25921,7 @@ impl Instance {
             Some(7),
             multiplicity * (JBZ),
             [6, 7, 8, 9, 11],
-            [JXR, JXS, JXT, JXU, JXV],
+            [JWD, JWE, JWF, JWG, JWH],
             [],
             [],
             multiplicity,
@@ -26008,7 +25931,7 @@ impl Instance {
             Some(8),
             multiplicity * (JCB),
             [6, 7, 8, 9, 11, 12],
-            [JXW, JXX, JXY, JXZ, JYA, JYB],
+            [JWI, JWJ, JWK, JWL, JWM, JWN],
             [],
             [],
             multiplicity,
@@ -26018,7 +25941,7 @@ impl Instance {
             Some(9),
             multiplicity * (JFF),
             [8, 9],
-            [JYC, JYD],
+            [JWO, JWP],
             [],
             [],
             multiplicity,
@@ -26028,7 +25951,7 @@ impl Instance {
             Some(9),
             multiplicity * (JFJ),
             [7, 9],
-            [JYE, JYF],
+            [JWQ, JWR],
             [],
             [],
             multiplicity,
@@ -26038,7 +25961,17 @@ impl Instance {
             None,
             multiplicity * (JGY),
             [0, 2, 4, 6, 7, 8, 9],
-            [JYG, JYH, JYI, JYJ, JYK, JYL, JYM],
+            [JWS, JWT, JWU, JWV, JWW, JWX, JWY],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(4),
+            None,
+            multiplicity * (KBA),
+            [],
+            [],
             [],
             [],
             multiplicity,
@@ -26048,97 +25981,87 @@ impl Instance {
             None,
             multiplicity * (JHE),
             [4],
-            [JYN],
+            [JWZ],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<1, 0>(
-            Some(4),
-            None,
-            multiplicity * (JHH),
-            [4],
-            [JYO],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<5, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             Some(7),
-            multiplicity * (JIA),
-            [4, 6, 7, 8, 9],
-            [JYP, JYQ, JYR, JYS, JYT],
+            multiplicity * (KBB),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<5, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(9),
             Some(7),
-            multiplicity * (JIF),
-            [4, 6, 7, 8, 9],
-            [JYU, JYV, JYW, JYX, JYY],
+            multiplicity * (KBC),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<5, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(8),
             Some(7),
-            multiplicity * (JIK),
-            [4, 6, 7, 8, 9],
-            [JYZ, JZA, JZB, JZC, JZD],
+            multiplicity * (KBD),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<2, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             Some(7),
-            multiplicity * (JIP),
-            [6, 7],
-            [JZE, JZF],
+            multiplicity * (KBE),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<3, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             Some(8),
-            multiplicity * (JIU),
-            [6, 7, 8],
-            [JZG, JZH, JZI],
+            multiplicity * (KBF),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<4, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             Some(9),
-            multiplicity * (JIZ),
-            [4, 6, 7, 9],
-            [JZJ, JZK, JZL, JZM],
+            multiplicity * (KBG),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<2, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(11),
             Some(7),
-            multiplicity * (JJE),
-            [7, 11],
-            [JZN, JZO],
+            multiplicity * (KBH),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<4, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(12),
             Some(8),
-            multiplicity * (JJJ),
-            [7, 8, 11, 12],
-            [JZP, JZQ, JZR, JZS],
+            multiplicity * (KBI),
+            [],
+            [],
             [],
             [],
             multiplicity,
@@ -26156,39 +26079,39 @@ impl Instance {
         stamper.stamp_current_sparse_local::<6, 0>(
             Some(5),
             None,
-            multiplicity * (JQI),
+            multiplicity * (JPH),
             [4, 5, 6, 7, 8, 9],
-            [JZT, JZU, JZV, JZW, JZX, JZY],
+            [JXA, JXB, JXC, JXD, JXE, JXF],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<6, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(5),
             None,
-            multiplicity * (JQO),
-            [4, 5, 6, 7, 8, 9],
-            [JZZ, KAA, KAB, KAC, KAD, KAE],
+            multiplicity * (KBJ),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<6, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             Some(7),
-            multiplicity * (JQZ),
-            [4, 5, 6, 7, 8, 9],
-            [KAF, KAG, KAH, KAI, KAJ, KAK],
+            multiplicity * (KBK),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<6, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             Some(8),
-            multiplicity * (JRD),
-            [4, 5, 6, 7, 8, 9],
-            [KAL, KAM, KAN, KAO, KAP, KAQ],
+            multiplicity * (KBL),
+            [],
+            [],
             [],
             [],
             multiplicity,
@@ -26196,9 +26119,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<6, 0>(
             Some(8),
             Some(7),
-            multiplicity * (JRJ),
+            multiplicity * (JPV),
             [4, 6, 7, 8, 9, 13],
-            [KAR, KAS, KAT, KAU, KAV, KAW],
+            [JXG, JXH, JXI, JXJ, JXK, JXL],
             [],
             [],
             multiplicity,
@@ -26286,9 +26209,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(5),
             None,
-            multiplicity * (JRK),
+            multiplicity * (JPW),
             [13],
-            [KAX],
+            [JXM],
             [],
             [],
             multiplicity,
@@ -26296,9 +26219,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(13),
             None,
-            multiplicity * (JRK),
+            multiplicity * (JPW),
             [13],
-            [KAX],
+            [JXM],
             [],
             [],
             multiplicity,
@@ -26306,9 +26229,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(3),
             Some(10),
-            multiplicity * (JRR),
+            multiplicity * (JQD),
             [3, 10, 14],
-            [KAY, KAZ, KBA],
+            [JXN, JXO, JXP],
             [],
             [],
             multiplicity,
@@ -26316,9 +26239,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(14),
             None,
-            multiplicity * (JRZ),
+            multiplicity * (JQL),
             [3, 10, 14],
-            [KBB, KBC, KBD],
+            [JXQ, JXR, JXS],
             [],
             [],
             multiplicity,
@@ -26326,9 +26249,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(12),
             Some(10),
-            multiplicity * (JSG),
+            multiplicity * (JQS),
             [10, 12, 15],
-            [KBE, KBF, KBG],
+            [JXT, JXU, JXV],
             [],
             [],
             multiplicity,
@@ -26336,9 +26259,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(15),
             None,
-            multiplicity * (JSO),
+            multiplicity * (JRA),
             [10, 12, 15],
-            [KBH, KBI, KBJ],
+            [JXW, JXX, JXY],
             [],
             [],
             multiplicity,
@@ -26346,9 +26269,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(10),
             Some(9),
-            multiplicity * (JSV),
+            multiplicity * (JRH),
             [9, 10, 16],
-            [KBK, KBL, KBM],
+            [JXZ, JYA, JYB],
             [],
             [],
             multiplicity,
@@ -26356,9 +26279,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(16),
             None,
-            multiplicity * (JTD),
+            multiplicity * (JRP),
             [9, 10, 16],
-            [KBN, KBO, KBP],
+            [JYC, JYD, JYE],
             [],
             [],
             multiplicity,
@@ -26366,9 +26289,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(10),
             Some(11),
-            multiplicity * (JTK),
+            multiplicity * (JRW),
             [10, 11, 17],
-            [KBQ, KBR, KBS],
+            [JYF, JYG, JYH],
             [],
             [],
             multiplicity,
@@ -26376,9 +26299,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(17),
             None,
-            multiplicity * (JTS),
+            multiplicity * (JSE),
             [10, 11, 17],
-            [KBT, KBU, KBV],
+            [JYI, JYJ, JYK],
             [],
             [],
             multiplicity,
@@ -26386,9 +26309,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(0),
             Some(8),
-            multiplicity * (JTZ),
+            multiplicity * (JSL),
             [0, 8, 18],
-            [KBW, KBX, KBY],
+            [JYL, JYM, JYN],
             [],
             [],
             multiplicity,
@@ -26396,9 +26319,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(18),
             None,
-            multiplicity * (JUH),
+            multiplicity * (JST),
             [0, 8, 18],
-            [KBZ, KCA, KCB],
+            [JYO, JYP, JYQ],
             [],
             [],
             multiplicity,
@@ -26406,9 +26329,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(1),
             Some(6),
-            multiplicity * (JUO),
+            multiplicity * (JTA),
             [1, 6, 19],
-            [KCC, KCD, KCE],
+            [JYR, JYS, JYT],
             [],
             [],
             multiplicity,
@@ -26416,9 +26339,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(19),
             None,
-            multiplicity * (JUW),
+            multiplicity * (JTI),
             [1, 6, 19],
-            [KCF, KCG, KCH],
+            [JYU, JYV, JYW],
             [],
             [],
             multiplicity,
@@ -26426,9 +26349,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(2),
             Some(7),
-            multiplicity * (JVD),
+            multiplicity * (JTP),
             [2, 7, 20],
-            [KCI, KCJ, KCK],
+            [JYX, JYY, JYZ],
             [],
             [],
             multiplicity,
@@ -26436,9 +26359,105 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(20),
             None,
-            multiplicity * (JVL),
+            multiplicity * (JTX),
             [2, 7, 20],
-            [KCL, KCM, KCN],
+            [JZA, JZB, JZC],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_0 = (JHA);
+        let row_current_0 = ddt(0, row_charge_0);
+        stamper.stamp_current_sparse_local::<1, 0>(
+            Some(4),
+            None,
+            multiplicity * (row_current_0),
+            [4],
+            [ddt_derivative(0, row_current_0, (JZD))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_1 = (JPI);
+        let row_current_1 = ddt(1, row_charge_1);
+        stamper.stamp_current_sparse_local::<6, 0>(
+            Some(5),
+            None,
+            multiplicity * (row_current_1),
+            [4, 5, 6, 7, 8, 9],
+            [ddt_derivative(1, row_current_1, (KAI)), ddt_derivative(1, row_current_1, (KAJ)), ddt_derivative(1, row_current_1, (KAK)), ddt_derivative(1, row_current_1, (KAL)), ddt_derivative(1, row_current_1, (KAM)), ddt_derivative(1, row_current_1, (KAN))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_2 = (JHT) + (JHZ) + (JIB) + (JID) + (JPO) + (JPO);
+        let row_current_2 = ddt(2, row_charge_2);
+        stamper.stamp_current_sparse_local::<6, 0>(
+            Some(6),
+            None,
+            multiplicity * (row_current_2),
+            [4, 5, 6, 7, 8, 9],
+            [ddt_derivative(2, row_current_2, (JZE) + (JZY) + (KAO) + (KAU)), ddt_derivative(2, row_current_2, (KAP) + (KAV)), ddt_derivative(2, row_current_2, (JZF) + (JZT) + (JZV) + (JZZ) + (KAQ) + (KAW)), ddt_derivative(2, row_current_2, (JZG) + (JZU) + (JZW) + (KAA) + (KAR) + (KAX)), ddt_derivative(2, row_current_2, (JZH) + (JZX) + (KAS) + (KAY)), ddt_derivative(2, row_current_2, (JZI) + (KAB) + (KAT) + (KAZ))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_3 = -(JHT) - (JHV) - (JHX) - (JHZ) - (JIF) - (JPO);
+        let row_current_3 = ddt(3, row_charge_3);
+        stamper.stamp_current_sparse_local::<7, 0>(
+            Some(7),
+            None,
+            multiplicity * (row_current_3),
+            [4, 5, 6, 7, 8, 9, 11],
+            [ddt_derivative(3, row_current_3, -(JZE) - (JZJ) - (JZO) - (KAO)), ddt_derivative(3, row_current_3, -(KAP)), ddt_derivative(3, row_current_3, -(JZF) - (JZK) - (JZP) - (JZT) - (KAQ)), ddt_derivative(3, row_current_3, -(JZG) - (JZL) - (JZQ) - (JZU) - (KAC) - (KAR)), ddt_derivative(3, row_current_3, -(JZH) - (JZM) - (JZR) - (KAS)), ddt_derivative(3, row_current_3, -(JZI) - (JZN) - (JZS) - (KAT)), ddt_derivative(3, row_current_3, -(KAD))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_4 = (JHX) - (JIB) - (JIH) - (JPO);
+        let row_current_4 = ddt(4, row_charge_4);
+        stamper.stamp_current_sparse_local::<8, 0>(
+            Some(8),
+            None,
+            multiplicity * (row_current_4),
+            [4, 5, 6, 7, 8, 9, 11, 12],
+            [ddt_derivative(4, row_current_4, (JZO) - (KAU)), ddt_derivative(4, row_current_4, -(KAV)), ddt_derivative(4, row_current_4, (JZP) - (JZV) - (KAW)), ddt_derivative(4, row_current_4, (JZQ) - (JZW) - (KAE) - (KAX)), ddt_derivative(4, row_current_4, (JZR) - (JZX) - (KAF) - (KAY)), ddt_derivative(4, row_current_4, (JZS) - (KAZ)), ddt_derivative(4, row_current_4, -(KAG)), ddt_derivative(4, row_current_4, -(KAH))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_5 = (JHV) - (JID);
+        let row_current_5 = ddt(5, row_charge_5);
+        stamper.stamp_current_sparse_local::<5, 0>(
+            Some(9),
+            None,
+            multiplicity * (row_current_5),
+            [4, 6, 7, 8, 9],
+            [ddt_derivative(5, row_current_5, (JZJ) - (JZY)), ddt_derivative(5, row_current_5, (JZK) - (JZZ)), ddt_derivative(5, row_current_5, (JZL) - (KAA)), ddt_derivative(5, row_current_5, (JZM)), ddt_derivative(5, row_current_5, (JZN) - (KAB))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_6 = (JIF);
+        let row_current_6 = ddt(6, row_charge_6);
+        stamper.stamp_current_sparse_local::<2, 0>(
+            Some(11),
+            None,
+            multiplicity * (row_current_6),
+            [7, 11],
+            [ddt_derivative(6, row_current_6, (KAC)), ddt_derivative(6, row_current_6, (KAD))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_7 = (JIH);
+        let row_current_7 = ddt(7, row_charge_7);
+        stamper.stamp_current_sparse_local::<4, 0>(
+            Some(12),
+            None,
+            multiplicity * (row_current_7),
+            [7, 8, 11, 12],
+            [ddt_derivative(7, row_current_7, (KAE)), ddt_derivative(7, row_current_7, (KAF)), ddt_derivative(7, row_current_7, (KAG)), ddt_derivative(7, row_current_7, (KAH))],
             [],
             [],
             multiplicity,
@@ -26462,70 +26481,70 @@ impl Instance {
         self.canonical_reactive[16] = JFJ;
         self.canonical_reactive[17] = JGY;
         self.canonical_reactive[18] = JHA;
-        self.canonical_reactive[19] = KCO;
-        self.canonical_reactive[20] = JHH;
-        self.canonical_reactive[21] = JHW;
-        self.canonical_reactive[22] = KCP;
-        self.canonical_reactive[23] = KCQ;
-        self.canonical_reactive[24] = KCR;
-        self.canonical_reactive[25] = KCS;
-        self.canonical_reactive[26] = KCT;
-        self.canonical_reactive[27] = JIB;
-        self.canonical_reactive[28] = KCU;
-        self.canonical_reactive[29] = KCV;
-        self.canonical_reactive[30] = KCW;
-        self.canonical_reactive[31] = KCX;
-        self.canonical_reactive[32] = KCY;
-        self.canonical_reactive[33] = JIG;
-        self.canonical_reactive[34] = KCZ;
-        self.canonical_reactive[35] = KDA;
-        self.canonical_reactive[36] = KDB;
-        self.canonical_reactive[37] = KDC;
-        self.canonical_reactive[38] = KDD;
-        self.canonical_reactive[39] = JIL;
-        self.canonical_reactive[40] = KDE;
-        self.canonical_reactive[41] = KDF;
-        self.canonical_reactive[42] = JIQ;
-        self.canonical_reactive[43] = KDG;
-        self.canonical_reactive[44] = KDH;
-        self.canonical_reactive[45] = KDI;
-        self.canonical_reactive[46] = JIV;
-        self.canonical_reactive[47] = KDJ;
-        self.canonical_reactive[48] = KDK;
-        self.canonical_reactive[49] = KDL;
-        self.canonical_reactive[50] = KDM;
-        self.canonical_reactive[51] = JJA;
-        self.canonical_reactive[52] = KDN;
-        self.canonical_reactive[53] = KDO;
-        self.canonical_reactive[54] = JJF;
-        self.canonical_reactive[55] = KDP;
-        self.canonical_reactive[56] = KDQ;
-        self.canonical_reactive[57] = KDR;
-        self.canonical_reactive[58] = KDS;
+        self.canonical_reactive[19] = JZD;
+        self.canonical_reactive[20] = JHE;
+        self.canonical_reactive[21] = JHT;
+        self.canonical_reactive[22] = JZE;
+        self.canonical_reactive[23] = JZF;
+        self.canonical_reactive[24] = JZG;
+        self.canonical_reactive[25] = JZH;
+        self.canonical_reactive[26] = JZI;
+        self.canonical_reactive[27] = JHV;
+        self.canonical_reactive[28] = JZJ;
+        self.canonical_reactive[29] = JZK;
+        self.canonical_reactive[30] = JZL;
+        self.canonical_reactive[31] = JZM;
+        self.canonical_reactive[32] = JZN;
+        self.canonical_reactive[33] = JHX;
+        self.canonical_reactive[34] = JZO;
+        self.canonical_reactive[35] = JZP;
+        self.canonical_reactive[36] = JZQ;
+        self.canonical_reactive[37] = JZR;
+        self.canonical_reactive[38] = JZS;
+        self.canonical_reactive[39] = JHZ;
+        self.canonical_reactive[40] = JZT;
+        self.canonical_reactive[41] = JZU;
+        self.canonical_reactive[42] = JIB;
+        self.canonical_reactive[43] = JZV;
+        self.canonical_reactive[44] = JZW;
+        self.canonical_reactive[45] = JZX;
+        self.canonical_reactive[46] = JID;
+        self.canonical_reactive[47] = JZY;
+        self.canonical_reactive[48] = JZZ;
+        self.canonical_reactive[49] = KAA;
+        self.canonical_reactive[50] = KAB;
+        self.canonical_reactive[51] = JIF;
+        self.canonical_reactive[52] = KAC;
+        self.canonical_reactive[53] = KAD;
+        self.canonical_reactive[54] = JIH;
+        self.canonical_reactive[55] = KAE;
+        self.canonical_reactive[56] = KAF;
+        self.canonical_reactive[57] = KAG;
+        self.canonical_reactive[58] = KAH;
         self.canonical_reactive[59] = staged[1586];
-        self.canonical_reactive[60] = JQI;
-        self.canonical_reactive[61] = JQJ;
-        self.canonical_reactive[62] = KDT;
-        self.canonical_reactive[63] = KDU;
-        self.canonical_reactive[64] = KDV;
-        self.canonical_reactive[65] = KDW;
-        self.canonical_reactive[66] = KDX;
-        self.canonical_reactive[67] = KDY;
-        self.canonical_reactive[68] = JQX;
-        self.canonical_reactive[69] = KDZ;
-        self.canonical_reactive[70] = KEA;
-        self.canonical_reactive[71] = KEB;
-        self.canonical_reactive[72] = KEC;
-        self.canonical_reactive[73] = KED;
-        self.canonical_reactive[74] = KEE;
-        self.canonical_reactive[75] = JQX;
-        self.canonical_reactive[76] = KEF;
-        self.canonical_reactive[77] = KEG;
-        self.canonical_reactive[78] = KEH;
-        self.canonical_reactive[79] = KEI;
-        self.canonical_reactive[80] = KEJ;
-        self.canonical_reactive[81] = KEK;
-        self.canonical_reactive[82] = JRJ;
+        self.canonical_reactive[60] = JPH;
+        self.canonical_reactive[61] = JPI;
+        self.canonical_reactive[62] = KAI;
+        self.canonical_reactive[63] = KAJ;
+        self.canonical_reactive[64] = KAK;
+        self.canonical_reactive[65] = KAL;
+        self.canonical_reactive[66] = KAM;
+        self.canonical_reactive[67] = KAN;
+        self.canonical_reactive[68] = JPO;
+        self.canonical_reactive[69] = KAO;
+        self.canonical_reactive[70] = KAP;
+        self.canonical_reactive[71] = KAQ;
+        self.canonical_reactive[72] = KAR;
+        self.canonical_reactive[73] = KAS;
+        self.canonical_reactive[74] = KAT;
+        self.canonical_reactive[75] = JPO;
+        self.canonical_reactive[76] = KAU;
+        self.canonical_reactive[77] = KAV;
+        self.canonical_reactive[78] = KAW;
+        self.canonical_reactive[79] = KAX;
+        self.canonical_reactive[80] = KAY;
+        self.canonical_reactive[81] = KAZ;
+        self.canonical_reactive[82] = JPV;
         self.canonical_reactive[83] = staged[1587];
         self.canonical_reactive[84] = staged[1588];
         self.canonical_reactive[85] = staged[1589];
@@ -26534,22 +26553,22 @@ impl Instance {
         self.canonical_reactive[88] = staged[1592];
         self.canonical_reactive[89] = staged[1593];
         self.canonical_reactive[90] = staged[1594];
-        self.canonical_reactive[91] = JRK;
-        self.canonical_reactive[92] = JRK;
-        self.canonical_reactive[93] = JRR;
-        self.canonical_reactive[94] = JRZ;
-        self.canonical_reactive[95] = JSG;
-        self.canonical_reactive[96] = JSO;
-        self.canonical_reactive[97] = JSV;
-        self.canonical_reactive[98] = JTD;
-        self.canonical_reactive[99] = JTK;
-        self.canonical_reactive[100] = JTS;
-        self.canonical_reactive[101] = JTZ;
-        self.canonical_reactive[102] = JUH;
-        self.canonical_reactive[103] = JUO;
-        self.canonical_reactive[104] = JUW;
-        self.canonical_reactive[105] = JVD;
-        self.canonical_reactive[106] = JVL;
+        self.canonical_reactive[91] = JPW;
+        self.canonical_reactive[92] = JPW;
+        self.canonical_reactive[93] = JQD;
+        self.canonical_reactive[94] = JQL;
+        self.canonical_reactive[95] = JQS;
+        self.canonical_reactive[96] = JRA;
+        self.canonical_reactive[97] = JRH;
+        self.canonical_reactive[98] = JRP;
+        self.canonical_reactive[99] = JRW;
+        self.canonical_reactive[100] = JSE;
+        self.canonical_reactive[101] = JSL;
+        self.canonical_reactive[102] = JST;
+        self.canonical_reactive[103] = JTA;
+        self.canonical_reactive[104] = JTI;
+        self.canonical_reactive[105] = JTP;
+        self.canonical_reactive[106] = JTX;
     }
 
     #[cold]
@@ -27803,7 +27822,7 @@ impl Instance {
     }
 
 
-    pub const STAMP_PATTERN: rspice_veriloga_runtime::GeneratedVerilogAStampPattern = rspice_veriloga_runtime::GeneratedVerilogAStampPattern { resistive: &[(0, 0), (0, 8), (0, 18), (1, 1), (1, 6), (1, 19), (2, 2), (2, 7), (2, 20), (3, 3), (3, 10), (3, 14), (4, 0), (4, 2), (4, 4), (4, 6), (4, 7), (4, 8), (4, 9), (5, 4), (5, 5), (5, 6), (5, 7), (5, 8), (5, 9), (5, 13), (6, 1), (6, 4), (6, 5), (6, 6), (6, 7), (6, 8), (6, 9), (6, 19), (7, 2), (7, 4), (7, 5), (7, 6), (7, 7), (7, 8), (7, 9), (7, 11), (7, 13), (7, 20), (8, 0), (8, 4), (8, 5), (8, 6), (8, 7), (8, 8), (8, 9), (8, 11), (8, 12), (8, 13), (8, 18), (9, 4), (9, 6), (9, 7), (9, 8), (9, 9), (9, 10), (9, 16), (10, 3), (10, 9), (10, 10), (10, 11), (10, 12), (10, 14), (10, 15), (10, 16), (10, 17), (11, 6), (11, 7), (11, 8), (11, 9), (11, 10), (11, 11), (11, 17), (12, 6), (12, 7), (12, 8), (12, 9), (12, 10), (12, 11), (12, 12), (12, 15), (13, 13), (14, 3), (14, 10), (14, 14), (15, 10), (15, 12), (15, 15), (16, 9), (16, 10), (16, 16), (17, 10), (17, 11), (17, 17), (18, 0), (18, 8), (18, 18), (19, 1), (19, 6), (19, 19), (20, 2), (20, 7), (20, 20)], dynamic: &[], reactive: &[(4, 4), (5, 4), (5, 5), (5, 6), (5, 7), (5, 8), (5, 9), (6, 4), (6, 5), (6, 6), (6, 7), (6, 8), (6, 9), (7, 4), (7, 5), (7, 6), (7, 7), (7, 8), (7, 9), (7, 11), (8, 4), (8, 5), (8, 6), (8, 7), (8, 8), (8, 9), (8, 11), (8, 12), (9, 4), (9, 6), (9, 7), (9, 8), (9, 9), (11, 7), (11, 11), (12, 7), (12, 8), (12, 11), (12, 12)], rhs_rows: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20] };
+    pub const STAMP_PATTERN: rspice_veriloga_runtime::GeneratedVerilogAStampPattern = rspice_veriloga_runtime::GeneratedVerilogAStampPattern { resistive: &[(0, 0), (0, 8), (0, 18), (1, 1), (1, 6), (1, 19), (2, 2), (2, 7), (2, 20), (3, 3), (3, 10), (3, 14), (4, 0), (4, 2), (4, 4), (4, 6), (4, 7), (4, 8), (4, 9), (5, 4), (5, 5), (5, 6), (5, 7), (5, 8), (5, 9), (5, 13), (6, 1), (6, 4), (6, 6), (6, 7), (6, 8), (6, 9), (6, 19), (7, 2), (7, 4), (7, 6), (7, 7), (7, 8), (7, 9), (7, 11), (7, 13), (7, 20), (8, 0), (8, 4), (8, 6), (8, 7), (8, 8), (8, 9), (8, 11), (8, 12), (8, 13), (8, 18), (9, 4), (9, 6), (9, 7), (9, 8), (9, 9), (9, 10), (9, 16), (10, 3), (10, 9), (10, 10), (10, 11), (10, 12), (10, 14), (10, 15), (10, 16), (10, 17), (11, 6), (11, 7), (11, 8), (11, 9), (11, 10), (11, 11), (11, 17), (12, 6), (12, 7), (12, 8), (12, 9), (12, 10), (12, 11), (12, 12), (12, 15), (13, 13), (14, 3), (14, 10), (14, 14), (15, 10), (15, 12), (15, 15), (16, 9), (16, 10), (16, 16), (17, 10), (17, 11), (17, 17), (18, 0), (18, 8), (18, 18), (19, 1), (19, 6), (19, 19), (20, 2), (20, 7), (20, 20)], dynamic: &[(6, 5), (7, 5), (8, 5)], reactive: &[(4, 4), (5, 4), (5, 5), (5, 6), (5, 7), (5, 8), (5, 9), (6, 4), (6, 5), (6, 6), (6, 7), (6, 8), (6, 9), (7, 4), (7, 5), (7, 6), (7, 7), (7, 8), (7, 9), (7, 11), (8, 4), (8, 5), (8, 6), (8, 7), (8, 8), (8, 9), (8, 11), (8, 12), (9, 4), (9, 6), (9, 7), (9, 8), (9, 9), (11, 7), (11, 11), (12, 7), (12, 8), (12, 11), (12, 12)], rhs_rows: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20] };
 
     pub const PRIVATE_SWITCHES: [rspice_veriloga_runtime::GeneratedPrivateSwitch; 7] = [rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 14, pos: Some(3), neg: Some(10), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 15, pos: Some(12), neg: Some(10), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 16, pos: Some(10), neg: Some(9), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 17, pos: Some(10), neg: Some(11), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 18, pos: Some(0), neg: Some(8), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 19, pos: Some(1), neg: Some(6), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 20, pos: Some(2), neg: Some(7), shorts: true }];
 

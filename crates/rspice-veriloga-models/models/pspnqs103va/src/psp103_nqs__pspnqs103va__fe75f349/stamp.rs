@@ -15054,27 +15054,38 @@ impl Instance {
 		let RCO=945725f64;
 		let RCQ=3504517f64;
 		let RCR=90789600f64;
-		let TQK=0.08333333333333333f64;
-		let TQV=1e-20f64;
-		let TSW=staged[680];
-		let TTC=staged[681];
-		let TUX=node_potentials[4];
-		let TVH=staged[685];
-		let TVY=node_potentials[21];
-		let TWD=staged[1654];
-		let TWF=node_potentials[22];
-		let TWS=staged[1655];
-		let TWU=node_potentials[23];
-		let TXH=staged[1656];
-		let TXJ=node_potentials[24];
-		let TXW=staged[1657];
-		let TXY=node_potentials[25];
-		let TYL=staged[1658];
-		let TYN=node_potentials[26];
-		let TZA=staged[1659];
-		let TZC=node_potentials[27];
-		let TZP=staged[1660];
-		let TZR=node_potentials[28];
+		let TPM=0.08333333333333333f64;
+		let TPX=1e-20f64;
+		let TRY=staged[680];
+		let TSE=staged[681];
+		let TTZ=node_potentials[4];
+		let TUG=staged[685];
+		let TUN=node_potentials[21];
+		let TUS=staged[1654];
+		let TUU=node_potentials[22];
+		let TVH=staged[1655];
+		let TVJ=node_potentials[23];
+		let TVW=staged[1656];
+		let TVY=node_potentials[24];
+		let TWL=staged[1657];
+		let TWN=node_potentials[25];
+		let TXA=staged[1658];
+		let TXC=node_potentials[26];
+		let TXP=staged[1659];
+		let TXR=node_potentials[27];
+		let TYE=staged[1660];
+		let TYG=node_potentials[28];
+		let UOT=0f64;
+		let UOU=0f64;
+		let UOV=0f64;
+		let UOW=0f64;
+		let UOX=0f64;
+		let UOY=0f64;
+		let UOZ=0f64;
+		let UPA=0f64;
+		let UPB=0f64;
+		let UPC=0f64;
+		let UPD=0f64;
 		let mut oZD=0.0;
 		let mut oBRJ=0.0;
 		let mut oBVO=0.0;
@@ -15089,18 +15100,18 @@ impl Instance {
 		let mut oFTO=0.0;
 		let mut oGDL=0.0;
 		let mut oGNA=0.0;
-		let mut oTQH=0.0;
-		let mut oTQN=0.0;
-		let mut oTQS=0.0;
-		let mut oTRB=0.0;
-		let mut oTRE=0.0;
-		let mut oTRG=0.0;
-		let mut oTRI=0.0;
-		let mut oTRK=false;
-		let mut oTRV=false;
-		let mut oTTA=0.0;
-		let mut oTUT=0.0;
-		let mut oTUU=0.0;
+		let mut oTPJ=0.0;
+		let mut oTPP=0.0;
+		let mut oTPU=0.0;
+		let mut oTQD=0.0;
+		let mut oTQG=0.0;
+		let mut oTQI=0.0;
+		let mut oTQK=0.0;
+		let mut oTQM=false;
+		let mut oTQX=false;
+		let mut oTSC=0.0;
+		let mut oTTV=0.0;
+		let mut oTTW=0.0;
 		if A{
 		if B{
 		loop{
@@ -34649,969 +34660,858 @@ impl Instance {
 		TOG=NWK;
 		TOH=NWN;
 		}
-		let TOI=NWL* IYW;
-		let TOJ=ddt(0, (IYW* NWI));
-		let TOK=L13(std::array::from_fn(|i| ddt_derivative(0,TOJ,(TOI)[i])));
-		let TOL=TOI* (ctx.checked_derivative_value(TOJ, 1f64));
-		let TOM=BN+ TOJ;
-		let TON=NWM* IYW;
-		let TOO=ddt(1, (IYW* NWJ));
-		let TOP=L13(std::array::from_fn(|i| ddt_derivative(1,TOO,(TON)[i])));
-		let TOQ=TON* (ctx.checked_derivative_value(TOO, 1f64));
-		let TOR=BN+ TOO;
-		let TOS=TOH* IYW;
-		let TOT=ddt(2, (IYW* TOG));
-		let TOU=L13(std::array::from_fn(|i| ddt_derivative(2,TOT,(TOS)[i])));
-		let TOV=TOS* (ctx.checked_derivative_value(TOT, 1f64));
-		let TOW=BN+ TOT;
-		let TOX=NZY* IYW;
-		let TOY=ddt(3, (IYW* NZX));
-		let TOZ=L2(std::array::from_fn(|i| ddt_derivative(3,TOY,(TOX)[i])));
-		let TPA=TOX* (ctx.checked_derivative_value(TOY, 1f64));
-		let TPB=BN+ TOY;
-		let TPC=OAA* IYW;
-		let TPD=ddt(4, (IYW* NZZ));
-		let TPE=L3(std::array::from_fn(|i| ddt_derivative(4,TPD,(TPC)[i])));
-		let TPF=TPC* (ctx.checked_derivative_value(TPD, 1f64));
-		let TPG=BN+ TPD;
-		let TPH=DTQ* IYW;
-		let TPI=ddt(5, (IYW* DTP));
-		let TPJ=L4(std::array::from_fn(|i| ddt_derivative(5,TPI,(TPH)[i])));
-		let TPK=TPH* (ctx.checked_derivative_value(TPI, 1f64));
-		let TPL=BN+ TPI;
-		let TPM=OAC* IYW;
-		let TPN=ddt(6, (IYW* OAB));
-		let TPO=L2(std::array::from_fn(|i| ddt_derivative(6,TPN,(TPM)[i])));
-		let TPP=TPM* (ctx.checked_derivative_value(TPN, 1f64));
-		let TPQ=BN+ TPN;
-		let TPR=OAE* IYW;
-		let TPS=ddt(7, (IYW* OAD));
-		let TPT=L4(std::array::from_fn(|i| ddt_derivative(7,TPS,(TPR)[i])));
-		let TPU=TPR* (ctx.checked_derivative_value(TPS, 1f64));
-		let TPV=BN+ TPS;
-		let TPW=DRQ* CBA;
-		let TPX=(DRR* CBA)+ (CBS* DRQ);
-		let TPY=(VD&& (staged[677]!=0.0))&& (staged[678]!=0.0);
+		let TOI=IYW* NWI;
+		let TOJ=NWL* IYW;
+		let TOK=IYW* NWJ;
+		let TOL=NWM* IYW;
+		let TOM=IYW* TOG;
+		let TON=TOH* IYW;
+		let TOO=IYW* NZX;
+		let TOP=NZY* IYW;
+		let TOQ=IYW* NZZ;
+		let TOR=OAA* IYW;
+		let TOS=IYW* DTP;
+		let TOT=DTQ* IYW;
+		let TOU=IYW* OAB;
+		let TOV=OAC* IYW;
+		let TOW=IYW* OAD;
+		let TOX=OAE* IYW;
+		let TOY=DRQ* CBA;
+		let TOZ=(DRR* CBA)+ (CBS* DRQ);
+		let TPA=(VD&& (staged[677]!=0.0))&& (staged[678]!=0.0);
+		let TPB;
+		let TPC;
+		let TPD;
+		let TPE;
+		let TPF;
+		let TPG;
+		if TPA{
+		let TPH=TJ/ TL;
+		let TPI=(UG).product_sum_div(CI,UI,(-TPH),TL);
+		let TPJ=TK/ TJ;
+		oTPJ=TPJ;
+		let TPK=(UH).product_sum_div(CI,UG,(-TPJ),TJ);
+		let TPL=TS/ TPH;
+		let TPN=TPM* TPL;
+		let TPO=((UP).product_sum_div(CI,TPI,(-TPL),TPH))* TPM;
+		let TPP=TPN* TPN;
+		oTPP=TPP;
+		let TPQ=TPO* TPN;
+		let TPR=TPQ+ TPQ;
+		let TPS=TPH/ TT;
+		let TPT=(TPI).product_sum_div(CI,UQ,(-TPS),TT);
+		let TPU=TPS- BS;
+		oTPU=TPU;
+		let TPV=BS- (LJ* (TPU* TPP));
+		let TPW=(((TPT* TPP)+ (TPR* TPU))* LJ)* AD;
+		let TPY=TPV> TPX;
 		let TPZ;
 		let TQA;
-		let TQB;
-		let TQC;
-		let TQD;
-		let TQE;
 		if TPY{
-		let TQF=TJ/ TL;
-		let TQG=(UG).product_sum_div(CI,UI,(-TQF),TL);
-		let TQH=TK/ TJ;
-		oTQH=TQH;
-		let TQI=(UH).product_sum_div(CI,UG,(-TQH),TJ);
-		let TQJ=TS/ TQF;
-		let TQL=TQK* TQJ;
-		let TQM=((UP).product_sum_div(CI,TQG,(-TQJ),TQF))* TQK;
-		let TQN=TQL* TQL;
-		oTQN=TQN;
-		let TQO=TQM* TQL;
-		let TQP=TQO+ TQO;
-		let TQQ=TQF/ TT;
-		let TQR=(TQG).product_sum_div(CI,UQ,(-TQQ),TT);
-		let TQS=TQQ- BS;
-		oTQS=TQS;
-		let TQT=BS- (LJ* (TQS* TQN));
-		let TQU=(((TQR* TQN)+ (TQP* TQS))* LJ)* AD;
-		let TQW=TQT> TQV;
-		let TQX;
-		let TQY;
-		if TQW{
-		TQX=TQT;
-		TQY=TQU;
+		TPZ=TPV;
+		TQA=TPW;
 		}else{
-		TQX=TQV;
-		TQY=GB;
+		TPZ=TPX;
+		TQA=GB;
 		}
-		let TQZ=TQX* TQX;
-		let TRA=TQY* TQX;
-		let TRB=BS/ TQZ;
-		oTRB=TRB;
-		let TRC=((TRA+ TRA)).product_div((-TRB),TQZ);
-		let TRD=AXM* TJ;
-		let TRE=AXQ* (TRD* TW);
-		oTRE=TRE;
-		let TRF=((((AXN* TJ)+ (UG* AXM))* TW)+ (UT* TRD))* AXQ;
-		let TRG=LJ* TQN;
-		oTRG=TRG;
-		let TRH=TQP* LJ;
-		let TRI=BS+ TQH;
-		oTRI=TRI;
-		let TRJ=TQI* TQN;
-		let TRK=staged[679]> BN;
-		oTRK=TRK;
-		let TRT;
-		let TRU;
-		if TRK{
-		let TRL=TK* UC;
-		let TRM=UZ* TK;
-		let TRN=(UH* UC)+ L4([0.0,TRM[0],TRM[1],TRM[2]]);
-		let TRO=ABV+ TRL;
-		let TRP=TRL/ TRO;
-		let TRQ=ABV* TRP;
-		let TRR=((TRN).product_sum_div(CI,TRN,(-TRP),TRO))* ABV;
-		let TRS=ACA< BN;
-		let TSB;
-		let TSC;
-		if TRS{
-		let TRW=BS- (ACA* TRQ);
-		let TRX=BS/ TRW;
-		let TRY=(((TRR* ACA)* AD)).product_div((-TRX),TRW);
-		TSB=TRX;
-		TSC=TRY;
+		let TQB=TPZ* TPZ;
+		let TQC=TQA* TPZ;
+		let TQD=BS/ TQB;
+		oTQD=TQD;
+		let TQE=((TQC+ TQC)).product_div((-TQD),TQB);
+		let TQF=AXM* TJ;
+		let TQG=AXQ* (TQF* TW);
+		oTQG=TQG;
+		let TQH=((((AXN* TJ)+ (UG* AXM))* TW)+ (UT* TQF))* AXQ;
+		let TQI=LJ* TPP;
+		oTQI=TQI;
+		let TQJ=TPR* LJ;
+		let TQK=BS+ TPJ;
+		oTQK=TQK;
+		let TQL=TPK* TPP;
+		let TQM=staged[679]> BN;
+		oTQM=TQM;
+		let TQV;
+		let TQW;
+		if TQM{
+		let TQN=TK* UC;
+		let TQO=UZ* TK;
+		let TQP=(UH* UC)+ L4([0.0,TQO[0],TQO[1],TQO[2]]);
+		let TQQ=ABV+ TQN;
+		let TQR=TQN/ TQQ;
+		let TQS=ABV* TQR;
+		let TQT=((TQP).product_sum_div(CI,TQP,(-TQR),TQQ))* ABV;
+		let TQU=ACA< BN;
+		let TRD;
+		let TRE;
+		if TQU{
+		let TQY=BS- (ACA* TQS);
+		let TQZ=BS/ TQY;
+		let TRA=(((TQT* ACA)* AD)).product_div((-TQZ),TQY);
+		TRD=TQZ;
+		TRE=TRA;
 		}else{
-		let TRZ=TRR* ACA;
-		let TSA=BS+ (ACA* TRQ);
-		TSB=TSA;
-		TSC=TRZ;
+		let TRB=TQT* ACA;
+		let TRC=BS+ (ACA* TQS);
+		TRD=TRC;
+		TRE=TRB;
 		}
-		let TSD=TSB/ UB;
-		let TSE=ACK* TSD;
-		let TSF=((TSC).product_sum_div(CI,UY,(-TSD),UB))* ACK;
-		let TSG=TSE* TSE;
-		let TSH=TSF* TSE;
-		let TSI=TSG* TS;
-		let TSJ=TSI* TS;
-		let TSK=((((TSH+ TSH)* TS)+ (UP* TSG))* TS)+ (UP* TSI);
+		let TRF=TRD/ UB;
+		let TRG=ACK* TRF;
+		let TRH=((TRE).product_sum_div(CI,UY,(-TRF),UB))* ACK;
+		let TRI=TRG* TRG;
+		let TRJ=TRH* TRG;
+		let TRK=TRI* TS;
+		let TRL=TRK* TS;
+		let TRM=((((TRJ+ TRJ)* TS)+ (UP* TRI))* TS)+ (UP* TRK);
+		let TRQ;
+		let TRR;
+		if D{
+		let TRN=BS+ (TRG* TS);
+		let TRO=TRL/ TRN;
+		let TRP=(TRM).product_sum_div(CI,((TRH* TS)+ (UP* TRG)),(-TRO),TRN);
+		TRQ=TRO;
+		TRR=TRP;
+		}else{
+		TRQ=TRL;
+		TRR=TRM;
+		}
+		let TRS=(BS+ (DK* TRQ)).sqrt();
+		let TRT=BS+ TRS;
+		let TRU=CU* (UB* TRT);
+		let TRV=TRU* TPZ;
+		let TRW=UB/ TRV;
+		let TRX=(UY).product_sum_div(CI,(((((UY* TRT)+ (((TRR* DK)* (CI/ (CH* TRS)))* UB))* CU)* TPZ)+ (TQA* TRU)),(-TRW),TRV);
+		let TRZ=TRY* AXT;
+		let TSA=TRZ* UD;
+		let TSB=TSA* TRW;
+		let TSC=TSB* TRW;
+		oTSC=TSC;
+		let TSD=((((((AXU* TRY)* UD)+ (VA* TRZ))* TRW)+ (TRX* TSA))* TRW)+ (TRX* TSB);
+		TQV=TSC;
+		TQW=TSD;
+		}else{
+		TQV=BN;
+		TQW=GB;
+		}
+		let TQX=staged[683]== BS;
+		oTQX=TQX;
+		let TSM;
+		let TSN;
 		let TSO;
 		let TSP;
-		if D{
-		let TSL=BS+ (TSE* TS);
-		let TSM=TSJ/ TSL;
-		let TSN=(TSK).product_sum_div(CI,((TSF* TS)+ (UP* TSE)),(-TSM),TSL);
-		TSO=TSM;
-		TSP=TSN;
+		let TSQ;
+		let TSR;
+		if TQX{
+		let TSF=(TPJ+ YB)- TQI;
+		let TSG=(TPK- TQJ)* TPP;
+		let TSH=TQK- TQI;
+		let TSI=TPP* TSH;
+		let TSJ=((TPJ/ LJ)- (TPP* TSF))- (1.6f64* (TSI* TPU));
+		let TSK=((TPK/ LJ)- ((TPR* TSF)+ TSG))- (((((TPR* TSH)+ TSG)* TPU)+ (TPT* TSI))* 1.6f64);
+		let TSL=TSJ> OK;
+		let TSS;
+		let TST;
+		if TSL{
+		TSS=TSJ;
+		TST=TSK;
 		}else{
-		TSO=TSJ;
-		TSP=TSK;
+		TSS=OK;
+		TST=GB;
 		}
-		let TSQ=(BS+ (DK* TSO)).sqrt();
-		let TSR=BS+ TSQ;
-		let TSS=CU* (UB* TSR);
-		let TST=TSS* TQX;
-		let TSU=UB/ TST;
-		let TSV=(UY).product_sum_div(CI,(((((UY* TSR)+ (((TSP* DK)* (CI/ (CH* TSQ)))* UB))* CU)* TQX)+ (TQY* TSS)),(-TSU),TST);
-		let TSX=TSW* AXT;
-		let TSY=TSX* UD;
-		let TSZ=TSY* TSU;
-		let TTA=TSZ* TSU;
-		oTTA=TTA;
-		let TTB=((((((AXU* TSW)* UD)+ (VA* TSX))* TSU)+ (TSV* TSY))* TSU)+ (TSV* TSZ);
-		TRT=TTA;
-		TRU=TTB;
+		let TSU=TQD/ TQG;
+		let TSV=TSU* TSS;
+		let TSW=(((TQE).product_sum_div(CI,TQH,(-TSU),TQG))* TSS)+ (TST* TSU);
+		let TSX=TQD* TPN;
+		let TSY=(TPJ+ (19.2f64* TPP))- (LJ* (TPJ* TPP));
+		let TSZ=(BS- TQI)- (TSY* TPU);
+		let TTA=TSX* TSZ;
+		let TTB=(((TQE* TPN)+ (TPO* TQD))* TSZ)+ (((TQJ* AD)- ((((TPK+ (TPR* 19.2f64))- ((TQL+ (TPR* TPJ))* LJ))* TPU)+ (TPT* TSY)))* TSX);
+		let TTC=CBJ* CBJ;
+		let TTD=CCA* CBJ;
+		let TTE=TTC* DRQ;
+		let TTF=CBH* CBH;
+		let TTG=CBY* CBH;
+		let TTH=(TTE* CBA)/ TTF;
+		let TTI=((((((TTD+ TTD)* DRQ)+ (DRR* TTC))* CBA)+ (CBS* TTE))).product_sum_div(CI,(TTG+ TTG),(-TTH),TTF);
+		let TTV;
+		let TTW;
+		let TTX;
+		let TTY;
+		if TQM{
+		let TTJ=BS+ TQI;
+		let TTK=LJ* TQG;
+		let TTL=(TTK* TQG)* TSE;
+		let TTM=(TQV* TTJ)/ TTL;
+		let TTN=TSV+ TTM;
+		let TTO=TSW+ ((((TQW* TTJ)+ (TQJ* TQV))).product_sum_div(CI,((((TQH* LJ)* TQG)+ (TQH* TTK))* TSE),(-TTM),TTL));
+		let TTP=TQV* TPN;
+		let TTQ=BS+ TPU;
+		let TTR=TQG* TSE;
+		let TTS=(TTP* TTQ)/ TTR;
+		let TTT=TTA- TTS;
+		let TTU=TTB- ((((((TQW* TPN)+ (TPO* TQV))* TTQ)+ (TPT* TTP))).product_sum_div(CI,(TQH* TSE),(-TTS),TTR));
+		TTV=TTN;
+		TTW=TTT;
+		TTX=TTO;
+		TTY=TTU;
 		}else{
-		TRT=BN;
-		TRU=GB;
+		TTV=TSV;
+		TTW=TTA;
+		TTX=TSW;
+		TTY=TTB;
 		}
-		let TRV=staged[683]== BS;
-		oTRV=TRV;
-		let TTK;
-		let TTL;
-		let TTM;
-		let TTN;
-		let TTO;
-		let TTP;
-		if TRV{
-		let TTD=(TQH+ YB)- TRG;
-		let TTE=(TQI- TRH)* TQN;
-		let TTF=TRI- TRG;
-		let TTG=TQN* TTF;
-		let TTH=((TQH/ LJ)- (TQN* TTD))- (1.6f64* (TTG* TQS));
-		let TTI=((TQI/ LJ)- ((TQP* TTD)+ TTE))- (((((TQP* TTF)+ TTE)* TQS)+ (TQR* TTG))* 1.6f64);
-		let TTJ=TTH> OK;
-		let TTQ;
-		let TTR;
-		if TTJ{
-		TTQ=TTH;
-		TTR=TTI;
+		oTTV=TTV;
+		oTTW=TTW;
+		TSM=TTV;
+		TSN=TTH;
+		TSO=TTW;
+		TSP=TTX;
+		TSQ=TTI;
+		TSR=TTY;
 		}else{
-		TTQ=OK;
-		TTR=GB;
+		TSM=OK;
+		TSN=TOY;
+		TSO=BN;
+		TSP=GB;
+		TSQ=TOZ;
+		TSR=GB;
 		}
-		let TTS=TRB/ TRE;
-		let TTT=TTS* TTQ;
-		let TTU=(((TRC).product_sum_div(CI,TRF,(-TTS),TRE))* TTQ)+ (TTR* TTS);
-		let TTV=TRB* TQL;
-		let TTW=(TQH+ (19.2f64* TQN))- (LJ* (TQH* TQN));
-		let TTX=(BS- TRG)- (TTW* TQS);
-		let TTY=TTV* TTX;
-		let TTZ=(((TRC* TQL)+ (TQM* TRB))* TTX)+ (((TRH* AD)- ((((TQI+ (TQP* 19.2f64))- ((TRJ+ (TQP* TQH))* LJ))* TQS)+ (TQR* TTW)))* TTV);
-		let TUA=CBJ* CBJ;
-		let TUB=CCA* CBJ;
-		let TUC=TUA* DRQ;
-		let TUD=CBH* CBH;
-		let TUE=CBY* CBH;
-		let TUF=(TUC* CBA)/ TUD;
-		let TUG=((((((TUB+ TUB)* DRQ)+ (DRR* TUA))* CBA)+ (CBS* TUC))).product_sum_div(CI,(TUE+ TUE),(-TUF),TUD);
-		let TUT;
-		let TUU;
-		let TUV;
+		TPB=TSM;
+		TPC=TSN;
+		TPD=TSO;
+		TPE=TSP;
+		TPF=TSQ;
+		TPG=TSR;
+		}else{
+		TPB=OK;
+		TPC=TOY;
+		TPD=BN;
+		TPE=GB;
+		TPF=TOZ;
+		TPG=GB;
+		}
+		let TUA=TTZ/ TPB;
+		let TUB=(L5([1f64,0.0,0.0,0.0,0.0])).product_sum_div(CI,L5([0.0,TPE[0],TPE[1],TPE[2],TPE[3]]),(-TUA),TPB);
+		let TUC=BN+ TUA;
+		let TUD=TPC* TTZ;
+		let TUE=TPF* TTZ;
+		let TUF=L5([0.0,TUE[0],TUE[1],TUE[2],TUE[3]])+ L5([(1f64* TPC),0.0,0.0,0.0,0.0]);
+		let TUH=TUG* TPC;
+		let TUI=(TPF* TUG)* TTZ;
+		let TUJ=-(TUH* TTZ);
+		let TUK=(L5([0.0,TUI[0],TUI[1],TUI[2],TUI[3]])+ L5([(1f64* TUH),0.0,0.0,0.0,0.0]))* AD;
+		let TUL=BW* staged[686];
+		let TUM=TUL* TPD;
+		let TUO=(TPG* TUL)* TUN;
+		let TUP=L5([TUO[0],TUO[1],TUO[2],TUO[3],0.0])+ L5([0.0,0.0,0.0,0.0,(1f64* TUM)]);
+		let TUQ=BN+ (TUM* TUN);
+		let TUR=BN+ TUN;
 		let TUW;
-		if TRK{
-		let TUH=BS+ TRG;
-		let TUI=LJ* TRE;
-		let TUJ=(TUI* TRE)* TTC;
-		let TUK=(TRT* TUH)/ TUJ;
-		let TUL=TTT+ TUK;
-		let TUM=TTU+ ((((TRU* TUH)+ (TRH* TRT))).product_sum_div(CI,((((TRF* LJ)* TRE)+ (TRF* TUI))* TTC),(-TUK),TUJ));
-		let TUN=TRT* TQL;
-		let TUO=BS+ TQS;
-		let TUP=TRE* TTC;
-		let TUQ=(TUN* TUO)/ TUP;
-		let TUR=TTY- TUQ;
-		let TUS=TTZ- ((((((TRU* TQL)+ (TQM* TRT))* TUO)+ (TQR* TUN))).product_sum_div(CI,(TRF* TTC),(-TUQ),TUP));
-		TUT=TUL;
-		TUU=TUR;
-		TUV=TUM;
-		TUW=TUS;
+		let TUX;
+		if TUS!=0.0{
+		let TUT=L3([0.0,0.0,1f64]);
+		TUW=TUU;
+		TUX=TUT;
 		}else{
-		TUT=TTT;
-		TUU=TTY;
-		TUV=TTU;
-		TUW=TTZ;
+		let TUV=L3([JCJ[0],JCJ[1],0.0]);
+		TUW=JCI;
+		TUX=TUV;
 		}
-		oTUT=TUT;
-		oTUU=TUU;
-		TTK=TUT;
-		TTL=TUF;
-		TTM=TUU;
-		TTN=TUV;
-		TTO=TUG;
-		TTP=TUW;
+		let TUY=BN+ TUW;
+		let TVD;
+		let TVE;
+		if TUS!=0.0{
+		let TUZ=JDE- JBA;
+		let TVA=L2([1f64,0.0])- L2([0.0,JBB]);
+		let TVB=L3([TVA[0],TVA[1],0.0]);
+		TVD=TUZ;
+		TVE=TVB;
 		}else{
-		TTK=OK;
-		TTL=TPW;
-		TTM=BN;
-		TTN=GB;
-		TTO=TPX;
-		TTP=GB;
+		let TVC=L3([0.0,0.0,1f64]);
+		TVD=TUU;
+		TVE=TVC;
 		}
-		TPZ=TTK;
-		TQA=TTL;
-		TQB=TTM;
-		TQC=TTN;
-		TQD=TTO;
-		TQE=TTP;
+		let TVF=TVE- L3([JCJ[0],JCJ[1],0.0]);
+		let TVG=BN+ (TVD- JCI);
+		let TVL;
+		let TVM;
+		if TVH!=0.0{
+		let TVI=L3([0.0,0.0,1f64]);
+		TVL=TVJ;
+		TVM=TVI;
 		}else{
-		TPZ=OK;
-		TQA=TPW;
-		TQB=BN;
-		TQC=GB;
-		TQD=TPX;
-		TQE=GB;
+		let TVK=L3([JBX[0],JBX[1],0.0]);
+		TVL=JBW;
+		TVM=TVK;
 		}
-		let TUY=TUX/ TPZ;
-		let TUZ=(L5([1f64,0.0,0.0,0.0,0.0])).product_sum_div(CI,L5([0.0,TQC[0],TQC[1],TQC[2],TQC[3]]),(-TUY),TPZ);
-		let TVA=BN+ TUY;
-		let TVB=TQD* TUX;
-		let TVC=L5([0.0,TVB[0],TVB[1],TVB[2],TVB[3]])+ L5([(1f64* TQA),0.0,0.0,0.0,0.0]);
-		let TVD=ddt(8, (TQA* TUX));
-		let TVE=L5(std::array::from_fn(|i| ddt_derivative(8,TVD,(TVC)[i])));
-		let TVF=TVC* (ctx.checked_derivative_value(TVD, 1f64));
-		let TVG=BN+ TVD;
-		let TVI=TVH* TQA;
-		let TVJ=TVI* TUX;
-		let TVK=(TQD* TVH)* TUX;
-		let TVL=L5([0.0,TVK[0],TVK[1],TVK[2],TVK[3]])+ L5([(1f64* TVI),0.0,0.0,0.0,0.0]);
-		let TVM=ddt(9, TVJ);
-		let TVN=L5(std::array::from_fn(|i| ddt_derivative(9,TVM,(TVL)[i])));
-		let TVO=TVN* AD;
-		let TVP=(TVL* (ctx.checked_derivative_value(TVM, 1f64)))* AD;
-		let TVQ=BN+ (-TVM);
-		let TVR=ddt(10, TVJ);
-		let TVS=L5(std::array::from_fn(|i| ddt_derivative(10,TVR,(TVL)[i])));
-		let TVT=TVS* AD;
-		let TVU=(TVL* (ctx.checked_derivative_value(TVR, 1f64)))* AD;
-		let TVV=BN+ (-TVR);
-		let TVW=BW* staged[686];
-		let TVX=TVW* TQB;
-		let TVZ=(TQE* TVW)* TVY;
-		let TWA=L5([TVZ[0],TVZ[1],TVZ[2],TVZ[3],0.0])+ L5([0.0,0.0,0.0,0.0,(1f64* TVX)]);
-		let TWB=BN+ (TVX* TVY);
-		let TWC=BN+ TVY;
+		let TVN=BN+ TVL;
+		let TVS;
+		let TVT;
+		if TVH!=0.0{
+		let TVO=AF- JBA;
+		let TVP=L2([0.0,1f64])- L2([JBB,0.0]);
+		let TVQ=L3([TVP[0],TVP[1],0.0]);
+		TVS=TVO;
+		TVT=TVQ;
+		}else{
+		let TVR=L3([0.0,0.0,1f64]);
+		TVS=TVJ;
+		TVT=TVR;
+		}
+		let TVU=TVT- L3([JBX[0],JBX[1],0.0]);
+		let TVV=BN+ (TVS- JBW);
+		let TWA;
+		let TWB;
+		if TVW!=0.0{
+		let TVX=L3([0.0,0.0,1f64]);
+		TWA=TVY;
+		TWB=TVX;
+		}else{
+		let TVZ=L3([JAZ[0],JAZ[1],0.0]);
+		TWA=JAY;
+		TWB=TVZ;
+		}
+		let TWC=BN+ TWA;
 		let TWH;
 		let TWI;
-		if TWD!=0.0{
-		let TWE=L3([0.0,0.0,1f64]);
-		TWH=TWF;
-		TWI=TWE;
+		if TVW!=0.0{
+		let TWD=JBA- Y;
+		let TWE=L2([0.0,JBB])- L2([1f64,0.0]);
+		let TWF=L3([TWE[0],TWE[1],0.0]);
+		TWH=TWD;
+		TWI=TWF;
 		}else{
-		let TWG=L3([JCJ[0],JCJ[1],0.0]);
-		TWH=JCI;
+		let TWG=L3([0.0,0.0,1f64]);
+		TWH=TVY;
 		TWI=TWG;
 		}
-		let TWJ=BN+ TWH;
-		let TWO;
+		let TWJ=TWI- L3([JAZ[0],JAZ[1],0.0]);
+		let TWK=BN+ (TWH- JAY);
 		let TWP;
-		if TWD!=0.0{
-		let TWK=JDE- JBA;
-		let TWL=L2([1f64,0.0])- L2([0.0,JBB]);
-		let TWM=L3([TWL[0],TWL[1],0.0]);
-		TWO=TWK;
-		TWP=TWM;
-		}else{
-		let TWN=L3([0.0,0.0,1f64]);
-		TWO=TWF;
+		let TWQ;
+		if TWL!=0.0{
+		let TWM=L3([0.0,0.0,1f64]);
 		TWP=TWN;
+		TWQ=TWM;
+		}else{
+		let TWO=L3([JBM[0],JBM[1],0.0]);
+		TWP=JBL;
+		TWQ=TWO;
 		}
-		let TWQ=TWP- L3([JCJ[0],JCJ[1],0.0]);
-		let TWR=BN+ (TWO- JCI);
+		let TWR=BN+ TWP;
 		let TWW;
 		let TWX;
-		if TWS!=0.0{
-		let TWT=L3([0.0,0.0,1f64]);
-		TWW=TWU;
-		TWX=TWT;
+		if TWL!=0.0{
+		let TWS=JBA- AB;
+		let TWT=L2([JBB,0.0])- L2([0.0,1f64]);
+		let TWU=L3([TWT[0],TWT[1],0.0]);
+		TWW=TWS;
+		TWX=TWU;
 		}else{
-		let TWV=L3([JBX[0],JBX[1],0.0]);
-		TWW=JBW;
+		let TWV=L3([0.0,0.0,1f64]);
+		TWW=TWN;
 		TWX=TWV;
 		}
-		let TWY=BN+ TWW;
-		let TXD;
+		let TWY=TWX- L3([JBM[0],JBM[1],0.0]);
+		let TWZ=BN+ (TWW- JBL);
 		let TXE;
-		if TWS!=0.0{
-		let TWZ=AF- JBA;
-		let TXA=L2([0.0,1f64])- L2([JBB,0.0]);
-		let TXB=L3([TXA[0],TXA[1],0.0]);
-		TXD=TWZ;
-		TXE=TXB;
-		}else{
-		let TXC=L3([0.0,0.0,1f64]);
-		TXD=TWU;
+		let TXF;
+		if TXA!=0.0{
+		let TXB=L3([0.0,0.0,1f64]);
 		TXE=TXC;
+		TXF=TXB;
+		}else{
+		let TXD=L3([JAM[0],JAM[1],0.0]);
+		TXE=JAL;
+		TXF=TXD;
 		}
-		let TXF=TXE- L3([JBX[0],JBX[1],0.0]);
-		let TXG=BN+ (TXD- JBW);
+		let TXG=BN+ TXE;
 		let TXL;
 		let TXM;
-		if TXH!=0.0{
-		let TXI=L3([0.0,0.0,1f64]);
-		TXL=TXJ;
-		TXM=TXI;
+		if TXA!=0.0{
+		let TXH=JAN- U;
+		let TXI=L2([1f64,0.0])- L2([0.0,W]);
+		let TXJ=L3([TXI[0],TXI[1],0.0]);
+		TXL=TXH;
+		TXM=TXJ;
 		}else{
-		let TXK=L3([JAZ[0],JAZ[1],0.0]);
-		TXL=JAY;
+		let TXK=L3([0.0,0.0,1f64]);
+		TXL=TXC;
 		TXM=TXK;
 		}
-		let TXN=BN+ TXL;
-		let TXS;
+		let TXN=TXM- L3([JAM[0],JAM[1],0.0]);
+		let TXO=BN+ (TXL- JAL);
 		let TXT;
-		if TXH!=0.0{
-		let TXO=JBA- Y;
-		let TXP=L2([0.0,JBB])- L2([1f64,0.0]);
-		let TXQ=L3([TXP[0],TXP[1],0.0]);
-		TXS=TXO;
-		TXT=TXQ;
-		}else{
-		let TXR=L3([0.0,0.0,1f64]);
-		TXS=TXJ;
+		let TXU;
+		if TXP!=0.0{
+		let TXQ=L3([0.0,0.0,1f64]);
 		TXT=TXR;
+		TXU=TXQ;
+		}else{
+		let TXS=L3([IZM[0],IZM[1],0.0]);
+		TXT=IZL;
+		TXU=TXS;
 		}
-		let TXU=TXT- L3([JAZ[0],JAZ[1],0.0]);
-		let TXV=BN+ (TXS- JAY);
+		let TXV=BN+ TXT;
 		let TYA;
 		let TYB;
-		if TXW!=0.0{
-		let TXX=L3([0.0,0.0,1f64]);
-		TYA=TXY;
-		TYB=TXX;
+		if TXP!=0.0{
+		let TXW=IZN- P;
+		let TXX=L2([1f64,0.0])- L2([0.0,1f64]);
+		let TXY=L3([TXX[0],TXX[1],0.0]);
+		TYA=TXW;
+		TYB=TXY;
 		}else{
-		let TXZ=L3([JBM[0],JBM[1],0.0]);
-		TYA=JBL;
+		let TXZ=L3([0.0,0.0,1f64]);
+		TYA=TXR;
 		TYB=TXZ;
 		}
-		let TYC=BN+ TYA;
-		let TYH;
+		let TYC=TYB- L3([IZM[0],IZM[1],0.0]);
+		let TYD=BN+ (TYA- IZL);
 		let TYI;
-		if TXW!=0.0{
-		let TYD=JBA- AB;
-		let TYE=L2([JBB,0.0])- L2([0.0,1f64]);
-		let TYF=L3([TYE[0],TYE[1],0.0]);
-		TYH=TYD;
-		TYI=TYF;
-		}else{
-		let TYG=L3([0.0,0.0,1f64]);
-		TYH=TXY;
+		let TYJ;
+		if TYE!=0.0{
+		let TYF=L3([0.0,0.0,1f64]);
 		TYI=TYG;
+		TYJ=TYF;
+		}else{
+		let TYH=L3([IZZ[0],IZZ[1],0.0]);
+		TYI=IZY;
+		TYJ=TYH;
 		}
-		let TYJ=TYI- L3([JBM[0],JBM[1],0.0]);
-		let TYK=BN+ (TYH- JBL);
+		let TYK=BN+ TYI;
 		let TYP;
 		let TYQ;
-		if TYL!=0.0{
-		let TYM=L3([0.0,0.0,1f64]);
-		TYP=TYN;
-		TYQ=TYM;
+		if TYE!=0.0{
+		let TYL=JAA- Q;
+		let TYM=L2([1f64,0.0])- L2([0.0,S]);
+		let TYN=L3([TYM[0],TYM[1],0.0]);
+		TYP=TYL;
+		TYQ=TYN;
 		}else{
-		let TYO=L3([JAM[0],JAM[1],0.0]);
-		TYP=JAL;
+		let TYO=L3([0.0,0.0,1f64]);
+		TYP=TYG;
 		TYQ=TYO;
 		}
-		let TYR=BN+ TYP;
-		let TYW;
-		let TYX;
-		if TYL!=0.0{
-		let TYS=JAN- U;
-		let TYT=L2([1f64,0.0])- L2([0.0,W]);
-		let TYU=L3([TYT[0],TYT[1],0.0]);
-		TYW=TYS;
-		TYX=TYU;
-		}else{
-		let TYV=L3([0.0,0.0,1f64]);
-		TYW=TYN;
-		TYX=TYV;
-		}
-		let TYY=TYX- L3([JAM[0],JAM[1],0.0]);
-		let TYZ=BN+ (TYW- JAL);
-		let TZE;
-		let TZF;
-		if TZA!=0.0{
-		let TZB=L3([0.0,0.0,1f64]);
-		TZE=TZC;
-		TZF=TZB;
-		}else{
-		let TZD=L3([IZM[0],IZM[1],0.0]);
-		TZE=IZL;
-		TZF=TZD;
-		}
-		let TZG=BN+ TZE;
-		let TZL;
-		let TZM;
-		if TZA!=0.0{
-		let TZH=IZN- P;
-		let TZI=L2([1f64,0.0])- L2([0.0,1f64]);
-		let TZJ=L3([TZI[0],TZI[1],0.0]);
-		TZL=TZH;
-		TZM=TZJ;
-		}else{
-		let TZK=L3([0.0,0.0,1f64]);
-		TZL=TZC;
-		TZM=TZK;
-		}
-		let TZN=TZM- L3([IZM[0],IZM[1],0.0]);
-		let TZO=BN+ (TZL- IZL);
-		let TZT;
-		let TZU;
-		if TZP!=0.0{
-		let TZQ=L3([0.0,0.0,1f64]);
-		TZT=TZR;
-		TZU=TZQ;
-		}else{
-		let TZS=L3([IZZ[0],IZZ[1],0.0]);
-		TZT=IZY;
-		TZU=TZS;
-		}
-		let TZV=BN+ TZT;
-		let UAA;
-		let UAB;
-		if TZP!=0.0{
-		let TZW=JAA- Q;
-		let TZX=L2([1f64,0.0])- L2([0.0,S]);
-		let TZY=L3([TZX[0],TZX[1],0.0]);
-		UAA=TZW;
-		UAB=TZY;
-		}else{
-		let TZZ=L3([0.0,0.0,1f64]);
-		UAA=TZR;
-		UAB=TZZ;
-		}
-		let UAC=UAB- L3([IZZ[0],IZZ[1],0.0]);
-		let UAD=BN+ (UAA- IZY);
-		let UAE=IYO[0];
-		let UAF=IYO[1];
-		let UAG=IYO[2];
-		let UAH=IYO[3];
-		let UAI=IYP[0];
-		let UAJ=IYP[1];
-		let UAK=IYP[2];
-		let UAL=IYP[3];
-		let UAM=IYQ[0];
-		let UAN=IYQ[1];
-		let UAO=IYQ[2];
-		let UAP=IYQ[3];
-		let UAQ=IYR[0];
-		let UAR=IYR[1];
-		let UAS=IYR[2];
-		let UAT=IYR[3];
-		let UAU=IYS[0];
-		let UAV=IYS[1];
-		let UAW=IYS[2];
-		let UAX=IYS[3];
-		let UAY=IYT[0];
-		let UAZ=IYT[1];
-		let UBA=IYT[2];
-		let UBB=IYT[3];
-		let UBC=IYU[0];
-		let UBD=IYU[1];
-		let UBE=IYU[2];
-		let UBF=IYU[3];
-		let UBG=IYV[0];
-		let UBH=IYV[1];
-		let UBI=IYV[2];
-		let UBJ=IYV[3];
-		let UBK=IYX[0];
-		let UBL=IYX[1];
-		let UBM=IYX[2];
-		let UBN=IYX[3];
-		let UBO=IYZ[0];
-		let UBP=IYZ[1];
-		let UBQ=IZB[0];
-		let UBR=IZB[1];
-		let UBS=IZB[2];
-		let UBT=IZD[0];
-		let UBU=IZD[1];
-		let UBV=IZD[2];
-		let UBW=IZF[0];
-		let UBX=IZF[1];
-		let UBY=IZF[2];
-		let UBZ=IZF[3];
-		let UCA=IZH[0];
-		let UCB=IZH[1];
-		let UCC=IZJ[0];
-		let UCD=IZJ[1];
-		let UCE=IZJ[2];
-		let UCF=IZJ[3];
-		let UCG=JCK[0];
-		let UCH=JCK[1];
-		let UCI=NWQ;
-		let UCJ=NWY[0];
-		let UCK=NWZ[0];
-		let UCL=NWY[1];
-		let UCM=NWZ[1];
-		let UCN=NWY[2];
-		let UCO=NWZ[2];
-		let UCP=NWY[3];
-		let UCQ=NWZ[3];
-		let UCR=NWY[4];
-		let UCS=NWZ[4];
-		let UCT=NWY[5];
-		let UCU=NWZ[5];
-		let UCV=NWY[6];
-		let UCW=NWZ[6];
-		let UCX=NWY[7];
-		let UCY=NWZ[7];
-		let UCZ=NWY[8];
-		let UDA=NWZ[8];
-		let UDB=NWY[9];
-		let UDC=NWZ[9];
-		let UDD=NWY[10];
-		let UDE=NWZ[10];
-		let UDF=NWY[11];
-		let UDG=NWZ[11];
-		let UDH=NWY[12];
-		let UDI=NWZ[12];
-		let UDJ=NXB;
-		let UDK=NXH[0];
-		let UDL=NXI[0];
-		let UDM=NXH[1];
-		let UDN=NXI[1];
-		let UDO=NXH[2];
-		let UDP=NXI[2];
-		let UDQ=NXH[3];
-		let UDR=NXI[3];
-		let UDS=NXH[4];
-		let UDT=NXI[4];
-		let UDU=NXH[5];
-		let UDV=NXI[5];
-		let UDW=NXH[6];
-		let UDX=NXI[6];
-		let UDY=NXH[7];
-		let UDZ=NXI[7];
-		let UEA=NXH[8];
-		let UEB=NXI[8];
-		let UEC=NXH[9];
-		let UED=NXI[9];
-		let UEE=NXH[10];
-		let UEF=NXI[10];
-		let UEG=NXH[11];
-		let UEH=NXI[11];
-		let UEI=NXH[12];
-		let UEJ=NXI[12];
-		let UEK=NXK;
-		let UEL=NXQ[0];
-		let UEM=NXR[0];
-		let UEN=NXQ[1];
-		let UEO=NXR[1];
-		let UEP=NXQ[2];
-		let UEQ=NXR[2];
-		let UER=NXQ[3];
-		let UES=NXR[3];
-		let UET=NXQ[4];
-		let UEU=NXR[4];
-		let UEV=NXQ[5];
-		let UEW=NXR[5];
-		let UEX=NXQ[6];
-		let UEY=NXR[6];
-		let UEZ=NXQ[7];
-		let UFA=NXR[7];
-		let UFB=NXQ[8];
-		let UFC=NXR[8];
-		let UFD=NXQ[9];
-		let UFE=NXR[9];
-		let UFF=NXQ[10];
-		let UFG=NXR[10];
-		let UFH=NXQ[11];
-		let UFI=NXR[11];
-		let UFJ=NXQ[12];
-		let UFK=NXR[12];
-		let UFL=NXT;
-		let UFM=NXZ[0];
-		let UFN=NYA[0];
-		let UFO=NXZ[1];
-		let UFP=NYA[1];
-		let UFQ=NXZ[2];
-		let UFR=NYA[2];
-		let UFS=NXZ[3];
-		let UFT=NYA[3];
-		let UFU=NXZ[4];
-		let UFV=NYA[4];
-		let UFW=NXZ[5];
-		let UFX=NYA[5];
-		let UFY=NXZ[6];
-		let UFZ=NYA[6];
-		let UGA=NXZ[7];
-		let UGB=NYA[7];
-		let UGC=NXZ[8];
-		let UGD=NYA[8];
-		let UGE=NXZ[9];
-		let UGF=NYA[9];
-		let UGG=NXZ[10];
-		let UGH=NYA[10];
-		let UGI=NXZ[11];
-		let UGJ=NYA[11];
-		let UGK=NXZ[12];
-		let UGL=NYA[12];
-		let UGM=NYC;
-		let UGN=NYI[0];
-		let UGO=NYJ[0];
-		let UGP=NYI[1];
-		let UGQ=NYJ[1];
-		let UGR=NYI[2];
-		let UGS=NYJ[2];
-		let UGT=NYI[3];
-		let UGU=NYJ[3];
-		let UGV=NYI[4];
-		let UGW=NYJ[4];
-		let UGX=NYI[5];
-		let UGY=NYJ[5];
-		let UGZ=NYI[6];
-		let UHA=NYJ[6];
-		let UHB=NYI[7];
-		let UHC=NYJ[7];
-		let UHD=NYI[8];
-		let UHE=NYJ[8];
-		let UHF=NYI[9];
-		let UHG=NYJ[9];
-		let UHH=NYI[10];
-		let UHI=NYJ[10];
-		let UHJ=NYI[11];
-		let UHK=NYJ[11];
-		let UHL=NYI[12];
-		let UHM=NYJ[12];
-		let UHN=NYL;
-		let UHO=NYR[0];
-		let UHP=NYS[0];
-		let UHQ=NYR[1];
-		let UHR=NYS[1];
-		let UHS=NYR[2];
-		let UHT=NYS[2];
-		let UHU=NYR[3];
-		let UHV=NYS[3];
-		let UHW=NYR[4];
-		let UHX=NYS[4];
-		let UHY=NYR[5];
-		let UHZ=NYS[5];
-		let UIA=NYR[6];
-		let UIB=NYS[6];
-		let UIC=NYR[7];
-		let UID=NYS[7];
-		let UIE=NYR[8];
-		let UIF=NYS[8];
-		let UIG=NYR[9];
-		let UIH=NYS[9];
-		let UII=NYR[10];
-		let UIJ=NYS[10];
-		let UIK=NYR[11];
-		let UIL=NYS[11];
-		let UIM=NYR[12];
-		let UIN=NYS[12];
-		let UIO=NYU;
-		let UIP=NZA[0];
-		let UIQ=NZB[0];
-		let UIR=NZA[1];
-		let UIS=NZB[1];
-		let UIT=NZA[2];
-		let UIU=NZB[2];
-		let UIV=NZA[3];
-		let UIW=NZB[3];
-		let UIX=NZA[4];
-		let UIY=NZB[4];
-		let UIZ=NZA[5];
-		let UJA=NZB[5];
-		let UJB=NZA[6];
-		let UJC=NZB[6];
-		let UJD=NZA[7];
-		let UJE=NZB[7];
-		let UJF=NZA[8];
-		let UJG=NZB[8];
-		let UJH=NZA[9];
-		let UJI=NZB[9];
-		let UJJ=NZA[10];
-		let UJK=NZB[10];
-		let UJL=NZA[11];
-		let UJM=NZB[11];
-		let UJN=NZA[12];
-		let UJO=NZB[12];
-		let UJP=NZD;
-		let UJQ=NZJ[0];
-		let UJR=NZK[0];
-		let UJS=NZJ[1];
-		let UJT=NZK[1];
-		let UJU=NZJ[2];
-		let UJV=NZK[2];
-		let UJW=NZJ[3];
-		let UJX=NZK[3];
-		let UJY=NZJ[4];
-		let UJZ=NZK[4];
-		let UKA=NZJ[5];
-		let UKB=NZK[5];
-		let UKC=NZJ[6];
-		let UKD=NZK[6];
-		let UKE=NZJ[7];
-		let UKF=NZK[7];
-		let UKG=NZJ[8];
-		let UKH=NZK[8];
-		let UKI=NZJ[9];
-		let UKJ=NZK[9];
-		let UKK=NZJ[10];
-		let UKL=NZK[10];
-		let UKM=NZJ[11];
-		let UKN=NZK[11];
-		let UKO=NZJ[12];
-		let UKP=NZK[12];
-		let UKQ=NZM;
-		let UKR=NZS[0];
-		let UKS=NZT[0];
-		let UKT=NZS[1];
-		let UKU=NZT[1];
-		let UKV=NZS[2];
-		let UKW=NZT[2];
-		let UKX=NZS[3];
-		let UKY=NZT[3];
-		let UKZ=NZS[4];
-		let ULA=NZT[4];
-		let ULB=NZS[5];
-		let ULC=NZT[5];
-		let ULD=NZS[6];
-		let ULE=NZT[6];
-		let ULF=NZS[7];
-		let ULG=NZT[7];
-		let ULH=NZS[8];
-		let ULI=NZT[8];
-		let ULJ=NZS[9];
-		let ULK=NZT[9];
-		let ULL=NZS[10];
-		let ULM=NZT[10];
-		let ULN=NZS[11];
-		let ULO=NZT[11];
-		let ULP=NZS[12];
-		let ULQ=NZT[12];
-		let ULR=TOK[0];
-		let ULS=TOL[0];
-		let ULT=TOK[1];
-		let ULU=TOL[1];
-		let ULV=TOK[2];
-		let ULW=TOL[2];
-		let ULX=TOK[3];
-		let ULY=TOL[3];
-		let ULZ=TOK[4];
-		let UMA=TOL[4];
-		let UMB=TOK[5];
-		let UMC=TOL[5];
-		let UMD=TOK[6];
-		let UME=TOL[6];
-		let UMF=TOK[7];
-		let UMG=TOL[7];
-		let UMH=TOK[8];
-		let UMI=TOL[8];
-		let UMJ=TOK[9];
-		let UMK=TOL[9];
-		let UML=TOK[10];
-		let UMM=TOL[10];
-		let UMN=TOK[11];
-		let UMO=TOL[11];
-		let UMP=TOK[12];
-		let UMQ=TOL[12];
-		let UMR=TOP[0];
-		let UMS=TOQ[0];
-		let UMT=TOP[1];
-		let UMU=TOQ[1];
-		let UMV=TOP[2];
-		let UMW=TOQ[2];
-		let UMX=TOP[3];
-		let UMY=TOQ[3];
-		let UMZ=TOP[4];
-		let UNA=TOQ[4];
-		let UNB=TOP[5];
-		let UNC=TOQ[5];
-		let UND=TOP[6];
-		let UNE=TOQ[6];
-		let UNF=TOP[7];
-		let UNG=TOQ[7];
-		let UNH=TOP[8];
-		let UNI=TOQ[8];
-		let UNJ=TOP[9];
-		let UNK=TOQ[9];
-		let UNL=TOP[10];
-		let UNM=TOQ[10];
-		let UNN=TOP[11];
-		let UNO=TOQ[11];
-		let UNP=TOP[12];
-		let UNQ=TOQ[12];
-		let UNR=TOU[0];
-		let UNS=TOV[0];
-		let UNT=TOU[1];
-		let UNU=TOV[1];
-		let UNV=TOU[2];
-		let UNW=TOV[2];
-		let UNX=TOU[3];
-		let UNY=TOV[3];
-		let UNZ=TOU[4];
-		let UOA=TOV[4];
-		let UOB=TOU[5];
-		let UOC=TOV[5];
-		let UOD=TOU[6];
-		let UOE=TOV[6];
-		let UOF=TOU[7];
-		let UOG=TOV[7];
-		let UOH=TOU[8];
-		let UOI=TOV[8];
-		let UOJ=TOU[9];
-		let UOK=TOV[9];
-		let UOL=TOU[10];
-		let UOM=TOV[10];
-		let UON=TOU[11];
-		let UOO=TOV[11];
-		let UOP=TOU[12];
-		let UOQ=TOV[12];
-		let UOR=TOZ[0];
-		let UOS=TPA[0];
-		let UOT=TOZ[1];
-		let UOU=TPA[1];
-		let UOV=TPE[0];
-		let UOW=TPF[0];
-		let UOX=TPE[1];
-		let UOY=TPF[1];
-		let UOZ=TPE[2];
-		let UPA=TPF[2];
-		let UPB=TPJ[0];
-		let UPC=TPK[0];
-		let UPD=TPJ[1];
-		let UPE=TPK[1];
-		let UPF=TPJ[2];
-		let UPG=TPK[2];
-		let UPH=TPJ[3];
-		let UPI=TPK[3];
-		let UPJ=TPO[0];
-		let UPK=TPP[0];
-		let UPL=TPO[1];
-		let UPM=TPP[1];
-		let UPN=TPT[0];
-		let UPO=TPU[0];
-		let UPP=TPT[1];
-		let UPQ=TPU[1];
-		let UPR=TPT[2];
-		let UPS=TPU[2];
-		let UPT=TPT[3];
-		let UPU=TPU[3];
-		let UPV=TUZ[0];
-		let UPW=TUZ[1];
-		let UPX=TUZ[2];
-		let UPY=TUZ[3];
-		let UPZ=TUZ[4];
-		let UQA=TVE[0];
-		let UQB=TVF[0];
-		let UQC=TVE[1];
-		let UQD=TVF[1];
-		let UQE=TVE[2];
-		let UQF=TVF[2];
-		let UQG=TVE[3];
-		let UQH=TVF[3];
-		let UQI=TVE[4];
-		let UQJ=TVF[4];
-		let UQK=TVO[0];
-		let UQL=TVP[0];
-		let UQM=TVO[1];
-		let UQN=TVP[1];
-		let UQO=TVO[2];
-		let UQP=TVP[2];
-		let UQQ=TVO[3];
-		let UQR=TVP[3];
-		let UQS=TVO[4];
-		let UQT=TVP[4];
-		let UQU=TVT[0];
-		let UQV=TVU[0];
-		let UQW=TVT[1];
-		let UQX=TVU[1];
-		let UQY=TVT[2];
-		let UQZ=TVU[2];
-		let URA=TVT[3];
-		let URB=TVU[3];
-		let URC=TVT[4];
-		let URD=TVU[4];
-		let URE=TWA[0];
-		let URF=TWA[1];
-		let URG=TWA[2];
-		let URH=TWA[3];
-		let URI=TWA[4];
-		let URJ=1f64;
-		let URK=TWI[0];
-		let URL=TWI[1];
-		let URM=TWI[2];
-		let URN=TWQ[0];
-		let URO=TWQ[1];
-		let URP=TWQ[2];
-		let URQ=TWX[0];
-		let URR=TWX[1];
-		let URS=TWX[2];
-		let URT=TXF[0];
-		let URU=TXF[1];
-		let URV=TXF[2];
-		let URW=TXM[0];
-		let URX=TXM[1];
-		let URY=TXM[2];
-		let URZ=TXU[0];
-		let USA=TXU[1];
-		let USB=TXU[2];
-		let USC=TYB[0];
-		let USD=TYB[1];
-		let USE=TYB[2];
-		let USF=TYJ[0];
-		let USG=TYJ[1];
-		let USH=TYJ[2];
-		let USI=TYQ[0];
-		let USJ=TYQ[1];
-		let USK=TYQ[2];
-		let USL=TYY[0];
-		let USM=TYY[1];
-		let USN=TYY[2];
-		let USO=TZF[0];
-		let USP=TZF[1];
-		let USQ=TZF[2];
-		let USR=TZN[0];
-		let USS=TZN[1];
-		let UST=TZN[2];
-		let USU=TZU[0];
-		let USV=TZU[1];
-		let USW=TZU[2];
-		let USX=UAC[0];
-		let USY=UAC[1];
-		let USZ=UAC[2];
+		let TYR=TYQ- L3([IZZ[0],IZZ[1],0.0]);
+		let TYS=BN+ (TYP- IZY);
+		let TYT=IYO[0];
+		let TYU=IYO[1];
+		let TYV=IYO[2];
+		let TYW=IYO[3];
+		let TYX=IYP[0];
+		let TYY=IYP[1];
+		let TYZ=IYP[2];
+		let TZA=IYP[3];
+		let TZB=IYQ[0];
+		let TZC=IYQ[1];
+		let TZD=IYQ[2];
+		let TZE=IYQ[3];
+		let TZF=IYR[0];
+		let TZG=IYR[1];
+		let TZH=IYR[2];
+		let TZI=IYR[3];
+		let TZJ=IYS[0];
+		let TZK=IYS[1];
+		let TZL=IYS[2];
+		let TZM=IYS[3];
+		let TZN=IYT[0];
+		let TZO=IYT[1];
+		let TZP=IYT[2];
+		let TZQ=IYT[3];
+		let TZR=IYU[0];
+		let TZS=IYU[1];
+		let TZT=IYU[2];
+		let TZU=IYU[3];
+		let TZV=IYV[0];
+		let TZW=IYV[1];
+		let TZX=IYV[2];
+		let TZY=IYV[3];
+		let TZZ=IYX[0];
+		let UAA=IYX[1];
+		let UAB=IYX[2];
+		let UAC=IYX[3];
+		let UAD=IYZ[0];
+		let UAE=IYZ[1];
+		let UAF=IZB[0];
+		let UAG=IZB[1];
+		let UAH=IZB[2];
+		let UAI=IZD[0];
+		let UAJ=IZD[1];
+		let UAK=IZD[2];
+		let UAL=IZF[0];
+		let UAM=IZF[1];
+		let UAN=IZF[2];
+		let UAO=IZF[3];
+		let UAP=IZH[0];
+		let UAQ=IZH[1];
+		let UAR=IZJ[0];
+		let UAS=IZJ[1];
+		let UAT=IZJ[2];
+		let UAU=IZJ[3];
+		let UAV=JCK[0];
+		let UAW=JCK[1];
+		let UAX=NWQ;
+		let UAY=NWY[0];
+		let UAZ=NWZ[0];
+		let UBA=NWY[1];
+		let UBB=NWZ[1];
+		let UBC=NWY[2];
+		let UBD=NWZ[2];
+		let UBE=NWY[3];
+		let UBF=NWZ[3];
+		let UBG=NWY[4];
+		let UBH=NWZ[4];
+		let UBI=NWY[5];
+		let UBJ=NWZ[5];
+		let UBK=NWY[6];
+		let UBL=NWZ[6];
+		let UBM=NWY[7];
+		let UBN=NWZ[7];
+		let UBO=NWY[8];
+		let UBP=NWZ[8];
+		let UBQ=NWY[9];
+		let UBR=NWZ[9];
+		let UBS=NWY[10];
+		let UBT=NWZ[10];
+		let UBU=NWY[11];
+		let UBV=NWZ[11];
+		let UBW=NWY[12];
+		let UBX=NWZ[12];
+		let UBY=NXB;
+		let UBZ=NXH[0];
+		let UCA=NXI[0];
+		let UCB=NXH[1];
+		let UCC=NXI[1];
+		let UCD=NXH[2];
+		let UCE=NXI[2];
+		let UCF=NXH[3];
+		let UCG=NXI[3];
+		let UCH=NXH[4];
+		let UCI=NXI[4];
+		let UCJ=NXH[5];
+		let UCK=NXI[5];
+		let UCL=NXH[6];
+		let UCM=NXI[6];
+		let UCN=NXH[7];
+		let UCO=NXI[7];
+		let UCP=NXH[8];
+		let UCQ=NXI[8];
+		let UCR=NXH[9];
+		let UCS=NXI[9];
+		let UCT=NXH[10];
+		let UCU=NXI[10];
+		let UCV=NXH[11];
+		let UCW=NXI[11];
+		let UCX=NXH[12];
+		let UCY=NXI[12];
+		let UCZ=NXK;
+		let UDA=NXQ[0];
+		let UDB=NXR[0];
+		let UDC=NXQ[1];
+		let UDD=NXR[1];
+		let UDE=NXQ[2];
+		let UDF=NXR[2];
+		let UDG=NXQ[3];
+		let UDH=NXR[3];
+		let UDI=NXQ[4];
+		let UDJ=NXR[4];
+		let UDK=NXQ[5];
+		let UDL=NXR[5];
+		let UDM=NXQ[6];
+		let UDN=NXR[6];
+		let UDO=NXQ[7];
+		let UDP=NXR[7];
+		let UDQ=NXQ[8];
+		let UDR=NXR[8];
+		let UDS=NXQ[9];
+		let UDT=NXR[9];
+		let UDU=NXQ[10];
+		let UDV=NXR[10];
+		let UDW=NXQ[11];
+		let UDX=NXR[11];
+		let UDY=NXQ[12];
+		let UDZ=NXR[12];
+		let UEA=NXT;
+		let UEB=NXZ[0];
+		let UEC=NYA[0];
+		let UED=NXZ[1];
+		let UEE=NYA[1];
+		let UEF=NXZ[2];
+		let UEG=NYA[2];
+		let UEH=NXZ[3];
+		let UEI=NYA[3];
+		let UEJ=NXZ[4];
+		let UEK=NYA[4];
+		let UEL=NXZ[5];
+		let UEM=NYA[5];
+		let UEN=NXZ[6];
+		let UEO=NYA[6];
+		let UEP=NXZ[7];
+		let UEQ=NYA[7];
+		let UER=NXZ[8];
+		let UES=NYA[8];
+		let UET=NXZ[9];
+		let UEU=NYA[9];
+		let UEV=NXZ[10];
+		let UEW=NYA[10];
+		let UEX=NXZ[11];
+		let UEY=NYA[11];
+		let UEZ=NXZ[12];
+		let UFA=NYA[12];
+		let UFB=NYC;
+		let UFC=NYI[0];
+		let UFD=NYJ[0];
+		let UFE=NYI[1];
+		let UFF=NYJ[1];
+		let UFG=NYI[2];
+		let UFH=NYJ[2];
+		let UFI=NYI[3];
+		let UFJ=NYJ[3];
+		let UFK=NYI[4];
+		let UFL=NYJ[4];
+		let UFM=NYI[5];
+		let UFN=NYJ[5];
+		let UFO=NYI[6];
+		let UFP=NYJ[6];
+		let UFQ=NYI[7];
+		let UFR=NYJ[7];
+		let UFS=NYI[8];
+		let UFT=NYJ[8];
+		let UFU=NYI[9];
+		let UFV=NYJ[9];
+		let UFW=NYI[10];
+		let UFX=NYJ[10];
+		let UFY=NYI[11];
+		let UFZ=NYJ[11];
+		let UGA=NYI[12];
+		let UGB=NYJ[12];
+		let UGC=NYL;
+		let UGD=NYR[0];
+		let UGE=NYS[0];
+		let UGF=NYR[1];
+		let UGG=NYS[1];
+		let UGH=NYR[2];
+		let UGI=NYS[2];
+		let UGJ=NYR[3];
+		let UGK=NYS[3];
+		let UGL=NYR[4];
+		let UGM=NYS[4];
+		let UGN=NYR[5];
+		let UGO=NYS[5];
+		let UGP=NYR[6];
+		let UGQ=NYS[6];
+		let UGR=NYR[7];
+		let UGS=NYS[7];
+		let UGT=NYR[8];
+		let UGU=NYS[8];
+		let UGV=NYR[9];
+		let UGW=NYS[9];
+		let UGX=NYR[10];
+		let UGY=NYS[10];
+		let UGZ=NYR[11];
+		let UHA=NYS[11];
+		let UHB=NYR[12];
+		let UHC=NYS[12];
+		let UHD=NYU;
+		let UHE=NZA[0];
+		let UHF=NZB[0];
+		let UHG=NZA[1];
+		let UHH=NZB[1];
+		let UHI=NZA[2];
+		let UHJ=NZB[2];
+		let UHK=NZA[3];
+		let UHL=NZB[3];
+		let UHM=NZA[4];
+		let UHN=NZB[4];
+		let UHO=NZA[5];
+		let UHP=NZB[5];
+		let UHQ=NZA[6];
+		let UHR=NZB[6];
+		let UHS=NZA[7];
+		let UHT=NZB[7];
+		let UHU=NZA[8];
+		let UHV=NZB[8];
+		let UHW=NZA[9];
+		let UHX=NZB[9];
+		let UHY=NZA[10];
+		let UHZ=NZB[10];
+		let UIA=NZA[11];
+		let UIB=NZB[11];
+		let UIC=NZA[12];
+		let UID=NZB[12];
+		let UIE=NZD;
+		let UIF=NZJ[0];
+		let UIG=NZK[0];
+		let UIH=NZJ[1];
+		let UII=NZK[1];
+		let UIJ=NZJ[2];
+		let UIK=NZK[2];
+		let UIL=NZJ[3];
+		let UIM=NZK[3];
+		let UIN=NZJ[4];
+		let UIO=NZK[4];
+		let UIP=NZJ[5];
+		let UIQ=NZK[5];
+		let UIR=NZJ[6];
+		let UIS=NZK[6];
+		let UIT=NZJ[7];
+		let UIU=NZK[7];
+		let UIV=NZJ[8];
+		let UIW=NZK[8];
+		let UIX=NZJ[9];
+		let UIY=NZK[9];
+		let UIZ=NZJ[10];
+		let UJA=NZK[10];
+		let UJB=NZJ[11];
+		let UJC=NZK[11];
+		let UJD=NZJ[12];
+		let UJE=NZK[12];
+		let UJF=NZM;
+		let UJG=NZS[0];
+		let UJH=NZT[0];
+		let UJI=NZS[1];
+		let UJJ=NZT[1];
+		let UJK=NZS[2];
+		let UJL=NZT[2];
+		let UJM=NZS[3];
+		let UJN=NZT[3];
+		let UJO=NZS[4];
+		let UJP=NZT[4];
+		let UJQ=NZS[5];
+		let UJR=NZT[5];
+		let UJS=NZS[6];
+		let UJT=NZT[6];
+		let UJU=NZS[7];
+		let UJV=NZT[7];
+		let UJW=NZS[8];
+		let UJX=NZT[8];
+		let UJY=NZS[9];
+		let UJZ=NZT[9];
+		let UKA=NZS[10];
+		let UKB=NZT[10];
+		let UKC=NZS[11];
+		let UKD=NZT[11];
+		let UKE=NZS[12];
+		let UKF=NZT[12];
+		let UKG=TUB[0];
+		let UKH=TUB[1];
+		let UKI=TUB[2];
+		let UKJ=TUB[3];
+		let UKK=TUB[4];
+		let UKL=TUP[0];
+		let UKM=TUP[1];
+		let UKN=TUP[2];
+		let UKO=TUP[3];
+		let UKP=TUP[4];
+		let UKQ=1f64;
+		let UKR=TUX[0];
+		let UKS=TUX[1];
+		let UKT=TUX[2];
+		let UKU=TVF[0];
+		let UKV=TVF[1];
+		let UKW=TVF[2];
+		let UKX=TVM[0];
+		let UKY=TVM[1];
+		let UKZ=TVM[2];
+		let ULA=TVU[0];
+		let ULB=TVU[1];
+		let ULC=TVU[2];
+		let ULD=TWB[0];
+		let ULE=TWB[1];
+		let ULF=TWB[2];
+		let ULG=TWJ[0];
+		let ULH=TWJ[1];
+		let ULI=TWJ[2];
+		let ULJ=TWQ[0];
+		let ULK=TWQ[1];
+		let ULL=TWQ[2];
+		let ULM=TWY[0];
+		let ULN=TWY[1];
+		let ULO=TWY[2];
+		let ULP=TXF[0];
+		let ULQ=TXF[1];
+		let ULR=TXF[2];
+		let ULS=TXN[0];
+		let ULT=TXN[1];
+		let ULU=TXN[2];
+		let ULV=TXU[0];
+		let ULW=TXU[1];
+		let ULX=TXU[2];
+		let ULY=TYC[0];
+		let ULZ=TYC[1];
+		let UMA=TYC[2];
+		let UMB=TYJ[0];
+		let UMC=TYJ[1];
+		let UMD=TYJ[2];
+		let UME=TYR[0];
+		let UMF=TYR[1];
+		let UMG=TYR[2];
+		let UMH=TOJ[0];
+		let UMI=TOJ[1];
+		let UMJ=TOJ[2];
+		let UMK=TOJ[3];
+		let UML=TOJ[4];
+		let UMM=TOJ[5];
+		let UMN=TOJ[6];
+		let UMO=TOJ[7];
+		let UMP=TOJ[8];
+		let UMQ=TOJ[9];
+		let UMR=TOJ[10];
+		let UMS=TOJ[11];
+		let UMT=TOJ[12];
+		let UMU=TOL[0];
+		let UMV=TOL[1];
+		let UMW=TOL[2];
+		let UMX=TOL[3];
+		let UMY=TOL[4];
+		let UMZ=TOL[5];
+		let UNA=TOL[6];
+		let UNB=TOL[7];
+		let UNC=TOL[8];
+		let UND=TOL[9];
+		let UNE=TOL[10];
+		let UNF=TOL[11];
+		let UNG=TOL[12];
+		let UNH=TON[0];
+		let UNI=TON[1];
+		let UNJ=TON[2];
+		let UNK=TON[3];
+		let UNL=TON[4];
+		let UNM=TON[5];
+		let UNN=TON[6];
+		let UNO=TON[7];
+		let UNP=TON[8];
+		let UNQ=TON[9];
+		let UNR=TON[10];
+		let UNS=TON[11];
+		let UNT=TON[12];
+		let UNU=TOP[0];
+		let UNV=TOP[1];
+		let UNW=TOR[0];
+		let UNX=TOR[1];
+		let UNY=TOR[2];
+		let UNZ=TOT[0];
+		let UOA=TOT[1];
+		let UOB=TOT[2];
+		let UOC=TOT[3];
+		let UOD=TOV[0];
+		let UOE=TOV[1];
+		let UOF=TOX[0];
+		let UOG=TOX[1];
+		let UOH=TOX[2];
+		let UOI=TOX[3];
+		let UOJ=TUF[0];
+		let UOK=TUF[1];
+		let UOL=TUF[2];
+		let UOM=TUF[3];
+		let UON=TUF[4];
+		let UOO=TUK[0];
+		let UOP=TUK[1];
+		let UOQ=TUK[2];
+		let UOR=TUK[3];
+		let UOS=TUK[4];
         {
             let record = &mut *self.canonical_output_record;
             record[0] = BT;
@@ -35672,21 +35572,21 @@ impl Instance {
             record[55] = DVW;
             record[56] = f64::from(u8::from(OAF));
             record[57] = TOG;
-            record[58] = f64::from(u8::from(TPY));
-            record[59] = oTQH;
-            record[60] = oTQN;
-            record[61] = oTQS;
-            record[62] = oTRB;
-            record[63] = oTRE;
-            record[64] = oTRG;
-            record[65] = oTRI;
-            record[66] = f64::from(u8::from(oTRK));
-            record[67] = oTTA;
-            record[68] = f64::from(u8::from(oTRV));
-            record[69] = oTUT;
-            record[70] = oTUU;
-            record[71] = TPZ;
-            record[72] = TQA;
+            record[58] = f64::from(u8::from(TPA));
+            record[59] = oTPJ;
+            record[60] = oTPP;
+            record[61] = oTPU;
+            record[62] = oTQD;
+            record[63] = oTQG;
+            record[64] = oTQI;
+            record[65] = oTQK;
+            record[66] = f64::from(u8::from(oTQM));
+            record[67] = oTSC;
+            record[68] = f64::from(u8::from(oTQX));
+            record[69] = oTTV;
+            record[70] = oTTW;
+            record[71] = TPB;
+            record[72] = TPC;
             record[73] = AXU.0[0];
             record[74] = AXU.0[1];
             record[75] = AXU.0[2];
@@ -35921,7 +35821,7 @@ impl Instance {
             Some(8),
             multiplicity * (IYG),
             [5, 6, 7, 8],
-            [UAE, UAF, UAG, UAH],
+            [TYT, TYU, TYV, TYW],
             [],
             [],
             multiplicity,
@@ -35931,7 +35831,7 @@ impl Instance {
             Some(6),
             multiplicity * (IYH),
             [5, 6, 7, 8],
-            [UAI, UAJ, UAK, UAL],
+            [TYX, TYY, TYZ, TZA],
             [],
             [],
             multiplicity,
@@ -35941,7 +35841,7 @@ impl Instance {
             Some(6),
             multiplicity * (IYI),
             [5, 6, 7, 8],
-            [UAM, UAN, UAO, UAP],
+            [TZB, TZC, TZD, TZE],
             [],
             [],
             multiplicity,
@@ -35951,7 +35851,7 @@ impl Instance {
             Some(7),
             multiplicity * (IYJ),
             [5, 6, 7, 8],
-            [UAQ, UAR, UAS, UAT],
+            [TZF, TZG, TZH, TZI],
             [],
             [],
             multiplicity,
@@ -35961,7 +35861,7 @@ impl Instance {
             Some(8),
             multiplicity * (IYK),
             [5, 6, 7, 8],
-            [UAU, UAV, UAW, UAX],
+            [TZJ, TZK, TZL, TZM],
             [],
             [],
             multiplicity,
@@ -35971,7 +35871,7 @@ impl Instance {
             Some(7),
             multiplicity * (IYL),
             [5, 6, 7, 8],
-            [UAY, UAZ, UBA, UBB],
+            [TZN, TZO, TZP, TZQ],
             [],
             [],
             multiplicity,
@@ -35981,7 +35881,7 @@ impl Instance {
             Some(7),
             multiplicity * (IYM),
             [5, 6, 7, 8],
-            [UBC, UBD, UBE, UBF],
+            [TZR, TZS, TZT, TZU],
             [],
             [],
             multiplicity,
@@ -35991,7 +35891,7 @@ impl Instance {
             Some(6),
             multiplicity * (IYN),
             [5, 6, 7, 8],
-            [UBG, UBH, UBI, UBJ],
+            [TZV, TZW, TZX, TZY],
             [],
             [],
             multiplicity,
@@ -36001,7 +35901,7 @@ impl Instance {
             Some(8),
             multiplicity * (IYY),
             [5, 6, 7, 8],
-            [UBK, UBL, UBM, UBN],
+            [TZZ, UAA, UAB, UAC],
             [],
             [],
             multiplicity,
@@ -36011,7 +35911,7 @@ impl Instance {
             Some(6),
             multiplicity * (IZA),
             [5, 6],
-            [UBO, UBP],
+            [UAD, UAE],
             [],
             [],
             multiplicity,
@@ -36021,7 +35921,7 @@ impl Instance {
             Some(7),
             multiplicity * (IZC),
             [5, 6, 7],
-            [UBQ, UBR, UBS],
+            [UAF, UAG, UAH],
             [],
             [],
             multiplicity,
@@ -36031,7 +35931,7 @@ impl Instance {
             Some(8),
             multiplicity * (IZE),
             [5, 6, 8],
-            [UBT, UBU, UBV],
+            [UAI, UAJ, UAK],
             [],
             [],
             multiplicity,
@@ -36041,7 +35941,7 @@ impl Instance {
             Some(8),
             multiplicity * (IZG),
             [5, 6, 7, 8],
-            [UBW, UBX, UBY, UBZ],
+            [UAL, UAM, UAN, UAO],
             [],
             [],
             multiplicity,
@@ -36051,7 +35951,7 @@ impl Instance {
             Some(6),
             multiplicity * (IZI),
             [6, 10],
-            [UCA, UCB],
+            [UAP, UAQ],
             [],
             [],
             multiplicity,
@@ -36061,7 +35961,7 @@ impl Instance {
             Some(7),
             multiplicity * (IZK),
             [6, 7, 10, 11],
-            [UCC, UCD, UCE, UCF],
+            [UAR, UAS, UAT, UAU],
             [],
             [],
             multiplicity,
@@ -36071,7 +35971,7 @@ impl Instance {
             Some(6),
             multiplicity * (JCL),
             [6, 7],
-            [UCG, UCH],
+            [UAV, UAW],
             [],
             [],
             multiplicity,
@@ -36083,7 +35983,7 @@ impl Instance {
             [],
             [],
             [0],
-            [UCI],
+            [UAX],
         );
         }
         if BS != 0.0 {
@@ -36091,7 +35991,7 @@ impl Instance {
             1,
             NXA,
             [5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-            [UCJ, UCL, UCN, UCP, UCR, UCT, UCV, UCX, UCZ, UDB, UDD, UDF, UDH],
+            [UAY, UBA, UBC, UBE, UBG, UBI, UBK, UBM, UBO, UBQ, UBS, UBU, UBW],
             [],
             [],
         );
@@ -36103,7 +36003,7 @@ impl Instance {
             [],
             [],
             [2],
-            [UDJ],
+            [UBY],
         );
         }
         if BS != 0.0 {
@@ -36111,7 +36011,7 @@ impl Instance {
             3,
             NXJ,
             [5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-            [UDK, UDM, UDO, UDQ, UDS, UDU, UDW, UDY, UEA, UEC, UEE, UEG, UEI],
+            [UBZ, UCB, UCD, UCF, UCH, UCJ, UCL, UCN, UCP, UCR, UCT, UCV, UCX],
             [],
             [],
         );
@@ -36123,7 +36023,7 @@ impl Instance {
             [],
             [],
             [4],
-            [UEK],
+            [UCZ],
         );
         }
         if BS != 0.0 {
@@ -36131,7 +36031,7 @@ impl Instance {
             5,
             NXS,
             [5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-            [UEL, UEN, UEP, UER, UET, UEV, UEX, UEZ, UFB, UFD, UFF, UFH, UFJ],
+            [UDA, UDC, UDE, UDG, UDI, UDK, UDM, UDO, UDQ, UDS, UDU, UDW, UDY],
             [],
             [],
         );
@@ -36143,7 +36043,7 @@ impl Instance {
             [],
             [],
             [6],
-            [UFL],
+            [UEA],
         );
         }
         if BS != 0.0 {
@@ -36151,7 +36051,7 @@ impl Instance {
             7,
             NYB,
             [5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-            [UFM, UFO, UFQ, UFS, UFU, UFW, UFY, UGA, UGC, UGE, UGG, UGI, UGK],
+            [UEB, UED, UEF, UEH, UEJ, UEL, UEN, UEP, UER, UET, UEV, UEX, UEZ],
             [],
             [],
         );
@@ -36163,7 +36063,7 @@ impl Instance {
             [],
             [],
             [8],
-            [UGM],
+            [UFB],
         );
         }
         if BS != 0.0 {
@@ -36171,7 +36071,7 @@ impl Instance {
             9,
             NYK,
             [5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-            [UGN, UGP, UGR, UGT, UGV, UGX, UGZ, UHB, UHD, UHF, UHH, UHJ, UHL],
+            [UFC, UFE, UFG, UFI, UFK, UFM, UFO, UFQ, UFS, UFU, UFW, UFY, UGA],
             [],
             [],
         );
@@ -36183,7 +36083,7 @@ impl Instance {
             [],
             [],
             [10],
-            [UHN],
+            [UGC],
         );
         }
         if BS != 0.0 {
@@ -36191,7 +36091,7 @@ impl Instance {
             11,
             NYT,
             [5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-            [UHO, UHQ, UHS, UHU, UHW, UHY, UIA, UIC, UIE, UIG, UII, UIK, UIM],
+            [UGD, UGF, UGH, UGJ, UGL, UGN, UGP, UGR, UGT, UGV, UGX, UGZ, UHB],
             [],
             [],
         );
@@ -36203,7 +36103,7 @@ impl Instance {
             [],
             [],
             [12],
-            [UIO],
+            [UHD],
         );
         }
         if BS != 0.0 {
@@ -36211,7 +36111,7 @@ impl Instance {
             13,
             NZC,
             [5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-            [UIP, UIR, UIT, UIV, UIX, UIZ, UJB, UJD, UJF, UJH, UJJ, UJL, UJN],
+            [UHE, UHG, UHI, UHK, UHM, UHO, UHQ, UHS, UHU, UHW, UHY, UIA, UIC],
             [],
             [],
         );
@@ -36223,7 +36123,7 @@ impl Instance {
             [],
             [],
             [14],
-            [UJP],
+            [UIE],
         );
         }
         if BS != 0.0 {
@@ -36231,7 +36131,7 @@ impl Instance {
             15,
             NZL,
             [5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-            [UJQ, UJS, UJU, UJW, UJY, UKA, UKC, UKE, UKG, UKI, UKK, UKM, UKO],
+            [UIF, UIH, UIJ, UIL, UIN, UIP, UIR, UIT, UIV, UIX, UIZ, UJB, UJD],
             [],
             [],
         );
@@ -36243,7 +36143,7 @@ impl Instance {
             [],
             [],
             [16],
-            [UKQ],
+            [UJF],
         );
         }
         if BS != 0.0 {
@@ -36251,87 +36151,87 @@ impl Instance {
             17,
             NZU,
             [5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-            [UKR, UKT, UKV, UKX, UKZ, ULB, ULD, ULF, ULH, ULJ, ULL, ULN, ULP],
+            [UJG, UJI, UJK, UJM, UJO, UJQ, UJS, UJU, UJW, UJY, UKA, UKC, UKE],
             [],
             [],
         );
         }
-        stamper.stamp_current_sparse_local::<13, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(5),
             Some(6),
-            multiplicity * (TOM),
-            [5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-            [ULR, ULT, ULV, ULX, ULZ, UMB, UMD, UMF, UMH, UMJ, UML, UMN, UMP],
+            multiplicity * (UOT),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<13, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(8),
             Some(6),
-            multiplicity * (TOR),
-            [5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-            [UMR, UMT, UMV, UMX, UMZ, UNB, UND, UNF, UNH, UNJ, UNL, UNN, UNP],
+            multiplicity * (UOU),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<13, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(7),
             Some(6),
-            multiplicity * (TOW),
-            [5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-            [UNR, UNT, UNV, UNX, UNZ, UOB, UOD, UOF, UOH, UOJ, UOL, UON, UOP],
+            multiplicity * (UOV),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<2, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(5),
             Some(6),
-            multiplicity * (TPB),
-            [5, 6],
-            [UOR, UOT],
+            multiplicity * (UOW),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<3, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(5),
             Some(7),
-            multiplicity * (TPG),
-            [5, 6, 7],
-            [UOV, UOX, UOZ],
+            multiplicity * (UOX),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<4, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(5),
             Some(8),
-            multiplicity * (TPL),
-            [5, 6, 7, 8],
-            [UPB, UPD, UPF, UPH],
+            multiplicity * (UOY),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<2, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(10),
             Some(6),
-            multiplicity * (TPQ),
-            [6, 10],
-            [UPJ, UPL],
+            multiplicity * (UOZ),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<4, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(11),
             Some(7),
-            multiplicity * (TPV),
-            [6, 7, 10, 11],
-            [UPN, UPP, UPR, UPT],
+            multiplicity * (UPA),
+            [],
+            [],
             [],
             [],
             multiplicity,
@@ -36349,39 +36249,39 @@ impl Instance {
         stamper.stamp_current_sparse_local::<5, 0>(
             Some(4),
             None,
-            multiplicity * (TVA),
+            multiplicity * (TUC),
             [4, 5, 6, 7, 8],
-            [UPV, UPW, UPX, UPY, UPZ],
+            [UKG, UKH, UKI, UKJ, UKK],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<5, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(4),
             None,
-            multiplicity * (TVG),
-            [4, 5, 6, 7, 8],
-            [UQA, UQC, UQE, UQG, UQI],
+            multiplicity * (UPB),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<5, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(5),
             Some(6),
-            multiplicity * (TVQ),
-            [4, 5, 6, 7, 8],
-            [UQK, UQM, UQO, UQQ, UQS],
+            multiplicity * (UPC),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<5, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(5),
             Some(7),
-            multiplicity * (TVV),
-            [4, 5, 6, 7, 8],
-            [UQU, UQW, UQY, URA, URC],
+            multiplicity * (UPD),
+            [],
+            [],
             [],
             [],
             multiplicity,
@@ -36389,9 +36289,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<5, 0>(
             Some(7),
             Some(6),
-            multiplicity * (TWB),
+            multiplicity * (TUQ),
             [5, 6, 7, 8, 21],
-            [URE, URF, URG, URH, URI],
+            [UKL, UKM, UKN, UKO, UKP],
             [],
             [],
             multiplicity,
@@ -36479,9 +36379,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(4),
             None,
-            multiplicity * (TWC),
+            multiplicity * (TUR),
             [21],
-            [URJ],
+            [UKQ],
             [],
             [],
             multiplicity,
@@ -36489,9 +36389,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(21),
             None,
-            multiplicity * (TWC),
+            multiplicity * (TUR),
             [21],
-            [URJ],
+            [UKQ],
             [],
             [],
             multiplicity,
@@ -36499,9 +36399,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(3),
             Some(9),
-            multiplicity * (TWJ),
+            multiplicity * (TUY),
             [3, 9, 22],
-            [URK, URL, URM],
+            [UKR, UKS, UKT],
             [],
             [],
             multiplicity,
@@ -36509,9 +36409,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(22),
             None,
-            multiplicity * (TWR),
+            multiplicity * (TVG),
             [3, 9, 22],
-            [URN, URO, URP],
+            [UKU, UKV, UKW],
             [],
             [],
             multiplicity,
@@ -36519,9 +36419,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(11),
             Some(9),
-            multiplicity * (TWY),
+            multiplicity * (TVN),
             [9, 11, 23],
-            [URQ, URR, URS],
+            [UKX, UKY, UKZ],
             [],
             [],
             multiplicity,
@@ -36529,9 +36429,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(23),
             None,
-            multiplicity * (TXG),
+            multiplicity * (TVV),
             [9, 11, 23],
-            [URT, URU, URV],
+            [ULA, ULB, ULC],
             [],
             [],
             multiplicity,
@@ -36539,9 +36439,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(9),
             Some(8),
-            multiplicity * (TXN),
+            multiplicity * (TWC),
             [8, 9, 24],
-            [URW, URX, URY],
+            [ULD, ULE, ULF],
             [],
             [],
             multiplicity,
@@ -36549,9 +36449,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(24),
             None,
-            multiplicity * (TXV),
+            multiplicity * (TWK),
             [8, 9, 24],
-            [URZ, USA, USB],
+            [ULG, ULH, ULI],
             [],
             [],
             multiplicity,
@@ -36559,9 +36459,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(9),
             Some(10),
-            multiplicity * (TYC),
+            multiplicity * (TWR),
             [9, 10, 25],
-            [USC, USD, USE],
+            [ULJ, ULK, ULL],
             [],
             [],
             multiplicity,
@@ -36569,9 +36469,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(25),
             None,
-            multiplicity * (TYK),
+            multiplicity * (TWZ),
             [9, 10, 25],
-            [USF, USG, USH],
+            [ULM, ULN, ULO],
             [],
             [],
             multiplicity,
@@ -36579,9 +36479,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(0),
             Some(7),
-            multiplicity * (TYR),
+            multiplicity * (TXG),
             [0, 7, 26],
-            [USI, USJ, USK],
+            [ULP, ULQ, ULR],
             [],
             [],
             multiplicity,
@@ -36589,9 +36489,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(26),
             None,
-            multiplicity * (TYZ),
+            multiplicity * (TXO),
             [0, 7, 26],
-            [USL, USM, USN],
+            [ULS, ULT, ULU],
             [],
             [],
             multiplicity,
@@ -36599,9 +36499,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(1),
             Some(5),
-            multiplicity * (TZG),
+            multiplicity * (TXV),
             [1, 5, 27],
-            [USO, USP, USQ],
+            [ULV, ULW, ULX],
             [],
             [],
             multiplicity,
@@ -36609,9 +36509,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(27),
             None,
-            multiplicity * (TZO),
+            multiplicity * (TYD),
             [1, 5, 27],
-            [USR, USS, UST],
+            [ULY, ULZ, UMA],
             [],
             [],
             multiplicity,
@@ -36619,9 +36519,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(2),
             Some(6),
-            multiplicity * (TZV),
+            multiplicity * (TYK),
             [2, 6, 28],
-            [USU, USV, USW],
+            [UMB, UMC, UMD],
             [],
             [],
             multiplicity,
@@ -36629,199 +36529,283 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(28),
             None,
-            multiplicity * (UAD),
+            multiplicity * (TYS),
             [2, 6, 28],
-            [USX, USY, USZ],
+            [UME, UMF, UMG],
             [],
             [],
             multiplicity,
         );
-        self.canonical_reactive[0] = UCK;
-        self.canonical_reactive[1] = UCM;
-        self.canonical_reactive[2] = UCO;
-        self.canonical_reactive[3] = UCQ;
-        self.canonical_reactive[4] = UCS;
-        self.canonical_reactive[5] = UCU;
-        self.canonical_reactive[6] = UCW;
-        self.canonical_reactive[7] = UCY;
-        self.canonical_reactive[8] = UDA;
-        self.canonical_reactive[9] = UDC;
-        self.canonical_reactive[10] = UDE;
-        self.canonical_reactive[11] = UDG;
-        self.canonical_reactive[12] = UDI;
-        self.canonical_reactive[13] = UDL;
-        self.canonical_reactive[14] = UDN;
-        self.canonical_reactive[15] = UDP;
-        self.canonical_reactive[16] = UDR;
-        self.canonical_reactive[17] = UDT;
-        self.canonical_reactive[18] = UDV;
-        self.canonical_reactive[19] = UDX;
-        self.canonical_reactive[20] = UDZ;
-        self.canonical_reactive[21] = UEB;
-        self.canonical_reactive[22] = UED;
-        self.canonical_reactive[23] = UEF;
-        self.canonical_reactive[24] = UEH;
-        self.canonical_reactive[25] = UEJ;
-        self.canonical_reactive[26] = UEM;
-        self.canonical_reactive[27] = UEO;
-        self.canonical_reactive[28] = UEQ;
-        self.canonical_reactive[29] = UES;
-        self.canonical_reactive[30] = UEU;
-        self.canonical_reactive[31] = UEW;
-        self.canonical_reactive[32] = UEY;
-        self.canonical_reactive[33] = UFA;
-        self.canonical_reactive[34] = UFC;
-        self.canonical_reactive[35] = UFE;
-        self.canonical_reactive[36] = UFG;
-        self.canonical_reactive[37] = UFI;
-        self.canonical_reactive[38] = UFK;
-        self.canonical_reactive[39] = UFN;
-        self.canonical_reactive[40] = UFP;
-        self.canonical_reactive[41] = UFR;
-        self.canonical_reactive[42] = UFT;
-        self.canonical_reactive[43] = UFV;
-        self.canonical_reactive[44] = UFX;
-        self.canonical_reactive[45] = UFZ;
-        self.canonical_reactive[46] = UGB;
-        self.canonical_reactive[47] = UGD;
-        self.canonical_reactive[48] = UGF;
-        self.canonical_reactive[49] = UGH;
-        self.canonical_reactive[50] = UGJ;
-        self.canonical_reactive[51] = UGL;
-        self.canonical_reactive[52] = UGO;
-        self.canonical_reactive[53] = UGQ;
-        self.canonical_reactive[54] = UGS;
-        self.canonical_reactive[55] = UGU;
-        self.canonical_reactive[56] = UGW;
-        self.canonical_reactive[57] = UGY;
-        self.canonical_reactive[58] = UHA;
-        self.canonical_reactive[59] = UHC;
-        self.canonical_reactive[60] = UHE;
-        self.canonical_reactive[61] = UHG;
-        self.canonical_reactive[62] = UHI;
-        self.canonical_reactive[63] = UHK;
-        self.canonical_reactive[64] = UHM;
-        self.canonical_reactive[65] = UHP;
-        self.canonical_reactive[66] = UHR;
-        self.canonical_reactive[67] = UHT;
-        self.canonical_reactive[68] = UHV;
-        self.canonical_reactive[69] = UHX;
-        self.canonical_reactive[70] = UHZ;
-        self.canonical_reactive[71] = UIB;
-        self.canonical_reactive[72] = UID;
-        self.canonical_reactive[73] = UIF;
-        self.canonical_reactive[74] = UIH;
-        self.canonical_reactive[75] = UIJ;
-        self.canonical_reactive[76] = UIL;
-        self.canonical_reactive[77] = UIN;
-        self.canonical_reactive[78] = UIQ;
-        self.canonical_reactive[79] = UIS;
-        self.canonical_reactive[80] = UIU;
-        self.canonical_reactive[81] = UIW;
-        self.canonical_reactive[82] = UIY;
-        self.canonical_reactive[83] = UJA;
-        self.canonical_reactive[84] = UJC;
-        self.canonical_reactive[85] = UJE;
-        self.canonical_reactive[86] = UJG;
-        self.canonical_reactive[87] = UJI;
-        self.canonical_reactive[88] = UJK;
-        self.canonical_reactive[89] = UJM;
-        self.canonical_reactive[90] = UJO;
-        self.canonical_reactive[91] = UJR;
-        self.canonical_reactive[92] = UJT;
-        self.canonical_reactive[93] = UJV;
-        self.canonical_reactive[94] = UJX;
-        self.canonical_reactive[95] = UJZ;
-        self.canonical_reactive[96] = UKB;
-        self.canonical_reactive[97] = UKD;
-        self.canonical_reactive[98] = UKF;
-        self.canonical_reactive[99] = UKH;
-        self.canonical_reactive[100] = UKJ;
-        self.canonical_reactive[101] = UKL;
-        self.canonical_reactive[102] = UKN;
-        self.canonical_reactive[103] = UKP;
-        self.canonical_reactive[104] = UKS;
-        self.canonical_reactive[105] = UKU;
-        self.canonical_reactive[106] = UKW;
-        self.canonical_reactive[107] = UKY;
-        self.canonical_reactive[108] = ULA;
-        self.canonical_reactive[109] = ULC;
-        self.canonical_reactive[110] = ULE;
-        self.canonical_reactive[111] = ULG;
-        self.canonical_reactive[112] = ULI;
-        self.canonical_reactive[113] = ULK;
-        self.canonical_reactive[114] = ULM;
-        self.canonical_reactive[115] = ULO;
-        self.canonical_reactive[116] = ULQ;
-        self.canonical_reactive[117] = ULS;
-        self.canonical_reactive[118] = ULU;
-        self.canonical_reactive[119] = ULW;
-        self.canonical_reactive[120] = ULY;
-        self.canonical_reactive[121] = UMA;
-        self.canonical_reactive[122] = UMC;
-        self.canonical_reactive[123] = UME;
-        self.canonical_reactive[124] = UMG;
-        self.canonical_reactive[125] = UMI;
-        self.canonical_reactive[126] = UMK;
-        self.canonical_reactive[127] = UMM;
-        self.canonical_reactive[128] = UMO;
-        self.canonical_reactive[129] = UMQ;
-        self.canonical_reactive[130] = UMS;
-        self.canonical_reactive[131] = UMU;
+        let row_charge_0 = (TUD);
+        let row_current_0 = ddt(0, row_charge_0);
+        stamper.stamp_current_sparse_local::<5, 0>(
+            Some(4),
+            None,
+            multiplicity * (row_current_0),
+            [4, 5, 6, 7, 8],
+            [ddt_derivative(0, row_current_0, (UOJ)), ddt_derivative(0, row_current_0, (UOK)), ddt_derivative(0, row_current_0, (UOL)), ddt_derivative(0, row_current_0, (UOM)), ddt_derivative(0, row_current_0, (UON))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_1 = (TOI) + (TOO) + (TOQ) + (TOS) + (TUJ) + (TUJ);
+        let row_current_1 = ddt(1, row_charge_1);
+        stamper.stamp_current_sparse_local::<14, 0>(
+            Some(5),
+            None,
+            multiplicity * (row_current_1),
+            [4, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+            [ddt_derivative(1, row_current_1, (UOO) + (UOO)), ddt_derivative(1, row_current_1, (UMH) + (UNU) + (UNW) + (UNZ) + (UOP) + (UOP)), ddt_derivative(1, row_current_1, (UMI) + (UNV) + (UNX) + (UOA) + (UOQ) + (UOQ)), ddt_derivative(1, row_current_1, (UMJ) + (UNY) + (UOB) + (UOR) + (UOR)), ddt_derivative(1, row_current_1, (UMK) + (UOC) + (UOS) + (UOS)), ddt_derivative(1, row_current_1, (UML)), ddt_derivative(1, row_current_1, (UMM)), ddt_derivative(1, row_current_1, (UMN)), ddt_derivative(1, row_current_1, (UMO)), ddt_derivative(1, row_current_1, (UMP)), ddt_derivative(1, row_current_1, (UMQ)), ddt_derivative(1, row_current_1, (UMR)), ddt_derivative(1, row_current_1, (UMS)), ddt_derivative(1, row_current_1, (UMT))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_2 = -(TOI) - (TOK) - (TOM) - (TOO) - (TOU) - (TUJ);
+        let row_current_2 = ddt(2, row_charge_2);
+        stamper.stamp_current_sparse_local::<15, 0>(
+            Some(6),
+            None,
+            multiplicity * (row_current_2),
+            [4, 5, 6, 7, 8, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+            [ddt_derivative(2, row_current_2, -(UOO)), ddt_derivative(2, row_current_2, -(UMH) - (UMU) - (UNH) - (UNU) - (UOP)), ddt_derivative(2, row_current_2, -(UMI) - (UMV) - (UNI) - (UNV) - (UOD) - (UOQ)), ddt_derivative(2, row_current_2, -(UMJ) - (UMW) - (UNJ) - (UOR)), ddt_derivative(2, row_current_2, -(UMK) - (UMX) - (UNK) - (UOS)), ddt_derivative(2, row_current_2, -(UOE)), ddt_derivative(2, row_current_2, -(UML) - (UMY) - (UNL)), ddt_derivative(2, row_current_2, -(UMM) - (UMZ) - (UNM)), ddt_derivative(2, row_current_2, -(UMN) - (UNA) - (UNN)), ddt_derivative(2, row_current_2, -(UMO) - (UNB) - (UNO)), ddt_derivative(2, row_current_2, -(UMP) - (UNC) - (UNP)), ddt_derivative(2, row_current_2, -(UMQ) - (UND) - (UNQ)), ddt_derivative(2, row_current_2, -(UMR) - (UNE) - (UNR)), ddt_derivative(2, row_current_2, -(UMS) - (UNF) - (UNS)), ddt_derivative(2, row_current_2, -(UMT) - (UNG) - (UNT))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_3 = (TOM) - (TOQ) - (TOW) - (TUJ);
+        let row_current_3 = ddt(3, row_charge_3);
+        stamper.stamp_current_sparse_local::<16, 0>(
+            Some(7),
+            None,
+            multiplicity * (row_current_3),
+            [4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+            [ddt_derivative(3, row_current_3, -(UOO)), ddt_derivative(3, row_current_3, (UNH) - (UNW) - (UOP)), ddt_derivative(3, row_current_3, (UNI) - (UNX) - (UOF) - (UOQ)), ddt_derivative(3, row_current_3, (UNJ) - (UNY) - (UOG) - (UOR)), ddt_derivative(3, row_current_3, (UNK) - (UOS)), ddt_derivative(3, row_current_3, -(UOH)), ddt_derivative(3, row_current_3, -(UOI)), ddt_derivative(3, row_current_3, (UNL)), ddt_derivative(3, row_current_3, (UNM)), ddt_derivative(3, row_current_3, (UNN)), ddt_derivative(3, row_current_3, (UNO)), ddt_derivative(3, row_current_3, (UNP)), ddt_derivative(3, row_current_3, (UNQ)), ddt_derivative(3, row_current_3, (UNR)), ddt_derivative(3, row_current_3, (UNS)), ddt_derivative(3, row_current_3, (UNT))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_4 = (TOK) - (TOS);
+        let row_current_4 = ddt(4, row_charge_4);
+        stamper.stamp_current_sparse_local::<13, 0>(
+            Some(8),
+            None,
+            multiplicity * (row_current_4),
+            [5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+            [ddt_derivative(4, row_current_4, (UMU) - (UNZ)), ddt_derivative(4, row_current_4, (UMV) - (UOA)), ddt_derivative(4, row_current_4, (UMW) - (UOB)), ddt_derivative(4, row_current_4, (UMX) - (UOC)), ddt_derivative(4, row_current_4, (UMY)), ddt_derivative(4, row_current_4, (UMZ)), ddt_derivative(4, row_current_4, (UNA)), ddt_derivative(4, row_current_4, (UNB)), ddt_derivative(4, row_current_4, (UNC)), ddt_derivative(4, row_current_4, (UND)), ddt_derivative(4, row_current_4, (UNE)), ddt_derivative(4, row_current_4, (UNF)), ddt_derivative(4, row_current_4, (UNG))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_5 = (TOU);
+        let row_current_5 = ddt(5, row_charge_5);
+        stamper.stamp_current_sparse_local::<2, 0>(
+            Some(10),
+            None,
+            multiplicity * (row_current_5),
+            [6, 10],
+            [ddt_derivative(5, row_current_5, (UOD)), ddt_derivative(5, row_current_5, (UOE))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_6 = (TOW);
+        let row_current_6 = ddt(6, row_charge_6);
+        stamper.stamp_current_sparse_local::<4, 0>(
+            Some(11),
+            None,
+            multiplicity * (row_current_6),
+            [6, 7, 10, 11],
+            [ddt_derivative(6, row_current_6, (UOF)), ddt_derivative(6, row_current_6, (UOG)), ddt_derivative(6, row_current_6, (UOH)), ddt_derivative(6, row_current_6, (UOI))],
+            [],
+            [],
+            multiplicity,
+        );
+        self.canonical_reactive[0] = UAZ;
+        self.canonical_reactive[1] = UBB;
+        self.canonical_reactive[2] = UBD;
+        self.canonical_reactive[3] = UBF;
+        self.canonical_reactive[4] = UBH;
+        self.canonical_reactive[5] = UBJ;
+        self.canonical_reactive[6] = UBL;
+        self.canonical_reactive[7] = UBN;
+        self.canonical_reactive[8] = UBP;
+        self.canonical_reactive[9] = UBR;
+        self.canonical_reactive[10] = UBT;
+        self.canonical_reactive[11] = UBV;
+        self.canonical_reactive[12] = UBX;
+        self.canonical_reactive[13] = UCA;
+        self.canonical_reactive[14] = UCC;
+        self.canonical_reactive[15] = UCE;
+        self.canonical_reactive[16] = UCG;
+        self.canonical_reactive[17] = UCI;
+        self.canonical_reactive[18] = UCK;
+        self.canonical_reactive[19] = UCM;
+        self.canonical_reactive[20] = UCO;
+        self.canonical_reactive[21] = UCQ;
+        self.canonical_reactive[22] = UCS;
+        self.canonical_reactive[23] = UCU;
+        self.canonical_reactive[24] = UCW;
+        self.canonical_reactive[25] = UCY;
+        self.canonical_reactive[26] = UDB;
+        self.canonical_reactive[27] = UDD;
+        self.canonical_reactive[28] = UDF;
+        self.canonical_reactive[29] = UDH;
+        self.canonical_reactive[30] = UDJ;
+        self.canonical_reactive[31] = UDL;
+        self.canonical_reactive[32] = UDN;
+        self.canonical_reactive[33] = UDP;
+        self.canonical_reactive[34] = UDR;
+        self.canonical_reactive[35] = UDT;
+        self.canonical_reactive[36] = UDV;
+        self.canonical_reactive[37] = UDX;
+        self.canonical_reactive[38] = UDZ;
+        self.canonical_reactive[39] = UEC;
+        self.canonical_reactive[40] = UEE;
+        self.canonical_reactive[41] = UEG;
+        self.canonical_reactive[42] = UEI;
+        self.canonical_reactive[43] = UEK;
+        self.canonical_reactive[44] = UEM;
+        self.canonical_reactive[45] = UEO;
+        self.canonical_reactive[46] = UEQ;
+        self.canonical_reactive[47] = UES;
+        self.canonical_reactive[48] = UEU;
+        self.canonical_reactive[49] = UEW;
+        self.canonical_reactive[50] = UEY;
+        self.canonical_reactive[51] = UFA;
+        self.canonical_reactive[52] = UFD;
+        self.canonical_reactive[53] = UFF;
+        self.canonical_reactive[54] = UFH;
+        self.canonical_reactive[55] = UFJ;
+        self.canonical_reactive[56] = UFL;
+        self.canonical_reactive[57] = UFN;
+        self.canonical_reactive[58] = UFP;
+        self.canonical_reactive[59] = UFR;
+        self.canonical_reactive[60] = UFT;
+        self.canonical_reactive[61] = UFV;
+        self.canonical_reactive[62] = UFX;
+        self.canonical_reactive[63] = UFZ;
+        self.canonical_reactive[64] = UGB;
+        self.canonical_reactive[65] = UGE;
+        self.canonical_reactive[66] = UGG;
+        self.canonical_reactive[67] = UGI;
+        self.canonical_reactive[68] = UGK;
+        self.canonical_reactive[69] = UGM;
+        self.canonical_reactive[70] = UGO;
+        self.canonical_reactive[71] = UGQ;
+        self.canonical_reactive[72] = UGS;
+        self.canonical_reactive[73] = UGU;
+        self.canonical_reactive[74] = UGW;
+        self.canonical_reactive[75] = UGY;
+        self.canonical_reactive[76] = UHA;
+        self.canonical_reactive[77] = UHC;
+        self.canonical_reactive[78] = UHF;
+        self.canonical_reactive[79] = UHH;
+        self.canonical_reactive[80] = UHJ;
+        self.canonical_reactive[81] = UHL;
+        self.canonical_reactive[82] = UHN;
+        self.canonical_reactive[83] = UHP;
+        self.canonical_reactive[84] = UHR;
+        self.canonical_reactive[85] = UHT;
+        self.canonical_reactive[86] = UHV;
+        self.canonical_reactive[87] = UHX;
+        self.canonical_reactive[88] = UHZ;
+        self.canonical_reactive[89] = UIB;
+        self.canonical_reactive[90] = UID;
+        self.canonical_reactive[91] = UIG;
+        self.canonical_reactive[92] = UII;
+        self.canonical_reactive[93] = UIK;
+        self.canonical_reactive[94] = UIM;
+        self.canonical_reactive[95] = UIO;
+        self.canonical_reactive[96] = UIQ;
+        self.canonical_reactive[97] = UIS;
+        self.canonical_reactive[98] = UIU;
+        self.canonical_reactive[99] = UIW;
+        self.canonical_reactive[100] = UIY;
+        self.canonical_reactive[101] = UJA;
+        self.canonical_reactive[102] = UJC;
+        self.canonical_reactive[103] = UJE;
+        self.canonical_reactive[104] = UJH;
+        self.canonical_reactive[105] = UJJ;
+        self.canonical_reactive[106] = UJL;
+        self.canonical_reactive[107] = UJN;
+        self.canonical_reactive[108] = UJP;
+        self.canonical_reactive[109] = UJR;
+        self.canonical_reactive[110] = UJT;
+        self.canonical_reactive[111] = UJV;
+        self.canonical_reactive[112] = UJX;
+        self.canonical_reactive[113] = UJZ;
+        self.canonical_reactive[114] = UKB;
+        self.canonical_reactive[115] = UKD;
+        self.canonical_reactive[116] = UKF;
+        self.canonical_reactive[117] = UMH;
+        self.canonical_reactive[118] = UMI;
+        self.canonical_reactive[119] = UMJ;
+        self.canonical_reactive[120] = UMK;
+        self.canonical_reactive[121] = UML;
+        self.canonical_reactive[122] = UMM;
+        self.canonical_reactive[123] = UMN;
+        self.canonical_reactive[124] = UMO;
+        self.canonical_reactive[125] = UMP;
+        self.canonical_reactive[126] = UMQ;
+        self.canonical_reactive[127] = UMR;
+        self.canonical_reactive[128] = UMS;
+        self.canonical_reactive[129] = UMT;
+        self.canonical_reactive[130] = UMU;
+        self.canonical_reactive[131] = UMV;
         self.canonical_reactive[132] = UMW;
-        self.canonical_reactive[133] = UMY;
-        self.canonical_reactive[134] = UNA;
-        self.canonical_reactive[135] = UNC;
-        self.canonical_reactive[136] = UNE;
-        self.canonical_reactive[137] = UNG;
-        self.canonical_reactive[138] = UNI;
-        self.canonical_reactive[139] = UNK;
-        self.canonical_reactive[140] = UNM;
-        self.canonical_reactive[141] = UNO;
-        self.canonical_reactive[142] = UNQ;
-        self.canonical_reactive[143] = UNS;
-        self.canonical_reactive[144] = UNU;
-        self.canonical_reactive[145] = UNW;
-        self.canonical_reactive[146] = UNY;
-        self.canonical_reactive[147] = UOA;
-        self.canonical_reactive[148] = UOC;
-        self.canonical_reactive[149] = UOE;
-        self.canonical_reactive[150] = UOG;
-        self.canonical_reactive[151] = UOI;
-        self.canonical_reactive[152] = UOK;
-        self.canonical_reactive[153] = UOM;
-        self.canonical_reactive[154] = UOO;
-        self.canonical_reactive[155] = UOQ;
-        self.canonical_reactive[156] = UOS;
-        self.canonical_reactive[157] = UOU;
-        self.canonical_reactive[158] = UOW;
-        self.canonical_reactive[159] = UOY;
-        self.canonical_reactive[160] = UPA;
-        self.canonical_reactive[161] = UPC;
-        self.canonical_reactive[162] = UPE;
-        self.canonical_reactive[163] = UPG;
-        self.canonical_reactive[164] = UPI;
-        self.canonical_reactive[165] = UPK;
-        self.canonical_reactive[166] = UPM;
-        self.canonical_reactive[167] = UPO;
-        self.canonical_reactive[168] = UPQ;
-        self.canonical_reactive[169] = UPS;
-        self.canonical_reactive[170] = UPU;
-        self.canonical_reactive[171] = UQB;
-        self.canonical_reactive[172] = UQD;
-        self.canonical_reactive[173] = UQF;
-        self.canonical_reactive[174] = UQH;
-        self.canonical_reactive[175] = UQJ;
-        self.canonical_reactive[176] = UQL;
-        self.canonical_reactive[177] = UQN;
-        self.canonical_reactive[178] = UQP;
-        self.canonical_reactive[179] = UQR;
-        self.canonical_reactive[180] = UQT;
-        self.canonical_reactive[181] = UQV;
-        self.canonical_reactive[182] = UQX;
-        self.canonical_reactive[183] = UQZ;
-        self.canonical_reactive[184] = URB;
-        self.canonical_reactive[185] = URD;
+        self.canonical_reactive[133] = UMX;
+        self.canonical_reactive[134] = UMY;
+        self.canonical_reactive[135] = UMZ;
+        self.canonical_reactive[136] = UNA;
+        self.canonical_reactive[137] = UNB;
+        self.canonical_reactive[138] = UNC;
+        self.canonical_reactive[139] = UND;
+        self.canonical_reactive[140] = UNE;
+        self.canonical_reactive[141] = UNF;
+        self.canonical_reactive[142] = UNG;
+        self.canonical_reactive[143] = UNH;
+        self.canonical_reactive[144] = UNI;
+        self.canonical_reactive[145] = UNJ;
+        self.canonical_reactive[146] = UNK;
+        self.canonical_reactive[147] = UNL;
+        self.canonical_reactive[148] = UNM;
+        self.canonical_reactive[149] = UNN;
+        self.canonical_reactive[150] = UNO;
+        self.canonical_reactive[151] = UNP;
+        self.canonical_reactive[152] = UNQ;
+        self.canonical_reactive[153] = UNR;
+        self.canonical_reactive[154] = UNS;
+        self.canonical_reactive[155] = UNT;
+        self.canonical_reactive[156] = UNU;
+        self.canonical_reactive[157] = UNV;
+        self.canonical_reactive[158] = UNW;
+        self.canonical_reactive[159] = UNX;
+        self.canonical_reactive[160] = UNY;
+        self.canonical_reactive[161] = UNZ;
+        self.canonical_reactive[162] = UOA;
+        self.canonical_reactive[163] = UOB;
+        self.canonical_reactive[164] = UOC;
+        self.canonical_reactive[165] = UOD;
+        self.canonical_reactive[166] = UOE;
+        self.canonical_reactive[167] = UOF;
+        self.canonical_reactive[168] = UOG;
+        self.canonical_reactive[169] = UOH;
+        self.canonical_reactive[170] = UOI;
+        self.canonical_reactive[171] = UOJ;
+        self.canonical_reactive[172] = UOK;
+        self.canonical_reactive[173] = UOL;
+        self.canonical_reactive[174] = UOM;
+        self.canonical_reactive[175] = UON;
+        self.canonical_reactive[176] = UOO;
+        self.canonical_reactive[177] = UOP;
+        self.canonical_reactive[178] = UOQ;
+        self.canonical_reactive[179] = UOR;
+        self.canonical_reactive[180] = UOS;
+        self.canonical_reactive[181] = UOO;
+        self.canonical_reactive[182] = UOP;
+        self.canonical_reactive[183] = UOQ;
+        self.canonical_reactive[184] = UOR;
+        self.canonical_reactive[185] = UOS;
     }
 
     #[cold]
@@ -38829,7 +38813,7 @@ impl Instance {
     }
 
 
-    pub const STAMP_PATTERN: rspice_veriloga_runtime::GeneratedVerilogAStampPattern = rspice_veriloga_runtime::GeneratedVerilogAStampPattern { resistive: &[(0, 0), (0, 7), (0, 26), (1, 1), (1, 5), (1, 27), (2, 2), (2, 6), (2, 28), (3, 3), (3, 9), (3, 22), (4, 4), (4, 5), (4, 6), (4, 7), (4, 8), (4, 21), (5, 1), (5, 4), (5, 5), (5, 6), (5, 7), (5, 8), (5, 27), (6, 2), (6, 4), (6, 5), (6, 6), (6, 7), (6, 8), (6, 10), (6, 21), (6, 28), (7, 0), (7, 4), (7, 5), (7, 6), (7, 7), (7, 8), (7, 10), (7, 11), (7, 21), (7, 26), (8, 5), (8, 6), (8, 7), (8, 8), (8, 9), (8, 24), (9, 3), (9, 8), (9, 9), (9, 10), (9, 11), (9, 22), (9, 23), (9, 24), (9, 25), (10, 6), (10, 9), (10, 10), (10, 25), (11, 6), (11, 7), (11, 9), (11, 10), (11, 11), (11, 23), (12, 29), (12, 30), (13, 31), (13, 32), (14, 33), (14, 34), (15, 35), (15, 36), (16, 37), (16, 38), (17, 39), (17, 40), (18, 41), (18, 42), (19, 43), (19, 44), (20, 45), (20, 46), (21, 21), (22, 3), (22, 9), (22, 22), (23, 9), (23, 11), (23, 23), (24, 8), (24, 9), (24, 24), (25, 9), (25, 10), (25, 25), (26, 0), (26, 7), (26, 26), (27, 1), (27, 5), (27, 27), (28, 2), (28, 6), (28, 28), (29, 12), (29, 29), (30, 5), (30, 6), (30, 7), (30, 8), (30, 12), (30, 13), (30, 14), (30, 15), (30, 16), (30, 17), (30, 18), (30, 19), (30, 20), (30, 30), (31, 13), (31, 31), (32, 5), (32, 6), (32, 7), (32, 8), (32, 12), (32, 13), (32, 14), (32, 15), (32, 16), (32, 17), (32, 18), (32, 19), (32, 20), (32, 32), (33, 14), (33, 33), (34, 5), (34, 6), (34, 7), (34, 8), (34, 12), (34, 13), (34, 14), (34, 15), (34, 16), (34, 17), (34, 18), (34, 19), (34, 20), (34, 34), (35, 15), (35, 35), (36, 5), (36, 6), (36, 7), (36, 8), (36, 12), (36, 13), (36, 14), (36, 15), (36, 16), (36, 17), (36, 18), (36, 19), (36, 20), (36, 36), (37, 16), (37, 37), (38, 5), (38, 6), (38, 7), (38, 8), (38, 12), (38, 13), (38, 14), (38, 15), (38, 16), (38, 17), (38, 18), (38, 19), (38, 20), (38, 38), (39, 17), (39, 39), (40, 5), (40, 6), (40, 7), (40, 8), (40, 12), (40, 13), (40, 14), (40, 15), (40, 16), (40, 17), (40, 18), (40, 19), (40, 20), (40, 40), (41, 18), (41, 41), (42, 5), (42, 6), (42, 7), (42, 8), (42, 12), (42, 13), (42, 14), (42, 15), (42, 16), (42, 17), (42, 18), (42, 19), (42, 20), (42, 42), (43, 19), (43, 43), (44, 5), (44, 6), (44, 7), (44, 8), (44, 12), (44, 13), (44, 14), (44, 15), (44, 16), (44, 17), (44, 18), (44, 19), (44, 20), (44, 44), (45, 20), (45, 45), (46, 5), (46, 6), (46, 7), (46, 8), (46, 12), (46, 13), (46, 14), (46, 15), (46, 16), (46, 17), (46, 18), (46, 19), (46, 20), (46, 46)], dynamic: &[(5, 12), (5, 13), (5, 14), (5, 15), (5, 16), (5, 17), (5, 18), (5, 19), (5, 20), (6, 12), (6, 13), (6, 14), (6, 15), (6, 16), (6, 17), (6, 18), (6, 19), (6, 20), (7, 12), (7, 13), (7, 14), (7, 15), (7, 16), (7, 17), (7, 18), (7, 19), (7, 20), (8, 12), (8, 13), (8, 14), (8, 15), (8, 16), (8, 17), (8, 18), (8, 19), (8, 20)], reactive: &[(4, 4), (4, 5), (4, 6), (4, 7), (4, 8), (5, 4), (5, 5), (5, 6), (5, 7), (5, 8), (5, 12), (5, 13), (5, 14), (5, 15), (5, 16), (5, 17), (5, 18), (5, 19), (5, 20), (6, 4), (6, 5), (6, 6), (6, 7), (6, 8), (6, 10), (6, 12), (6, 13), (6, 14), (6, 15), (6, 16), (6, 17), (6, 18), (6, 19), (6, 20), (7, 4), (7, 5), (7, 6), (7, 7), (7, 8), (7, 10), (7, 11), (7, 12), (7, 13), (7, 14), (7, 15), (7, 16), (7, 17), (7, 18), (7, 19), (7, 20), (8, 5), (8, 6), (8, 7), (8, 8), (8, 12), (8, 13), (8, 14), (8, 15), (8, 16), (8, 17), (8, 18), (8, 19), (8, 20), (10, 6), (10, 10), (11, 6), (11, 7), (11, 10), (11, 11), (30, 5), (30, 6), (30, 7), (30, 8), (30, 12), (30, 13), (30, 14), (30, 15), (30, 16), (30, 17), (30, 18), (30, 19), (30, 20), (32, 5), (32, 6), (32, 7), (32, 8), (32, 12), (32, 13), (32, 14), (32, 15), (32, 16), (32, 17), (32, 18), (32, 19), (32, 20), (34, 5), (34, 6), (34, 7), (34, 8), (34, 12), (34, 13), (34, 14), (34, 15), (34, 16), (34, 17), (34, 18), (34, 19), (34, 20), (36, 5), (36, 6), (36, 7), (36, 8), (36, 12), (36, 13), (36, 14), (36, 15), (36, 16), (36, 17), (36, 18), (36, 19), (36, 20), (38, 5), (38, 6), (38, 7), (38, 8), (38, 12), (38, 13), (38, 14), (38, 15), (38, 16), (38, 17), (38, 18), (38, 19), (38, 20), (40, 5), (40, 6), (40, 7), (40, 8), (40, 12), (40, 13), (40, 14), (40, 15), (40, 16), (40, 17), (40, 18), (40, 19), (40, 20), (42, 5), (42, 6), (42, 7), (42, 8), (42, 12), (42, 13), (42, 14), (42, 15), (42, 16), (42, 17), (42, 18), (42, 19), (42, 20), (44, 5), (44, 6), (44, 7), (44, 8), (44, 12), (44, 13), (44, 14), (44, 15), (44, 16), (44, 17), (44, 18), (44, 19), (44, 20), (46, 5), (46, 6), (46, 7), (46, 8), (46, 12), (46, 13), (46, 14), (46, 15), (46, 16), (46, 17), (46, 18), (46, 19), (46, 20)], rhs_rows: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46] };
+    pub const STAMP_PATTERN: rspice_veriloga_runtime::GeneratedVerilogAStampPattern = rspice_veriloga_runtime::GeneratedVerilogAStampPattern { resistive: &[(0, 0), (0, 7), (0, 26), (1, 1), (1, 5), (1, 27), (2, 2), (2, 6), (2, 28), (3, 3), (3, 9), (3, 22), (4, 4), (4, 5), (4, 6), (4, 7), (4, 8), (4, 21), (5, 1), (5, 5), (5, 6), (5, 7), (5, 8), (5, 27), (6, 2), (6, 5), (6, 6), (6, 7), (6, 8), (6, 10), (6, 21), (6, 28), (7, 0), (7, 5), (7, 6), (7, 7), (7, 8), (7, 10), (7, 11), (7, 21), (7, 26), (8, 5), (8, 6), (8, 7), (8, 8), (8, 9), (8, 24), (9, 3), (9, 8), (9, 9), (9, 10), (9, 11), (9, 22), (9, 23), (9, 24), (9, 25), (10, 6), (10, 9), (10, 10), (10, 25), (11, 6), (11, 7), (11, 9), (11, 10), (11, 11), (11, 23), (12, 29), (12, 30), (13, 31), (13, 32), (14, 33), (14, 34), (15, 35), (15, 36), (16, 37), (16, 38), (17, 39), (17, 40), (18, 41), (18, 42), (19, 43), (19, 44), (20, 45), (20, 46), (21, 21), (22, 3), (22, 9), (22, 22), (23, 9), (23, 11), (23, 23), (24, 8), (24, 9), (24, 24), (25, 9), (25, 10), (25, 25), (26, 0), (26, 7), (26, 26), (27, 1), (27, 5), (27, 27), (28, 2), (28, 6), (28, 28), (29, 12), (29, 29), (30, 5), (30, 6), (30, 7), (30, 8), (30, 12), (30, 13), (30, 14), (30, 15), (30, 16), (30, 17), (30, 18), (30, 19), (30, 20), (30, 30), (31, 13), (31, 31), (32, 5), (32, 6), (32, 7), (32, 8), (32, 12), (32, 13), (32, 14), (32, 15), (32, 16), (32, 17), (32, 18), (32, 19), (32, 20), (32, 32), (33, 14), (33, 33), (34, 5), (34, 6), (34, 7), (34, 8), (34, 12), (34, 13), (34, 14), (34, 15), (34, 16), (34, 17), (34, 18), (34, 19), (34, 20), (34, 34), (35, 15), (35, 35), (36, 5), (36, 6), (36, 7), (36, 8), (36, 12), (36, 13), (36, 14), (36, 15), (36, 16), (36, 17), (36, 18), (36, 19), (36, 20), (36, 36), (37, 16), (37, 37), (38, 5), (38, 6), (38, 7), (38, 8), (38, 12), (38, 13), (38, 14), (38, 15), (38, 16), (38, 17), (38, 18), (38, 19), (38, 20), (38, 38), (39, 17), (39, 39), (40, 5), (40, 6), (40, 7), (40, 8), (40, 12), (40, 13), (40, 14), (40, 15), (40, 16), (40, 17), (40, 18), (40, 19), (40, 20), (40, 40), (41, 18), (41, 41), (42, 5), (42, 6), (42, 7), (42, 8), (42, 12), (42, 13), (42, 14), (42, 15), (42, 16), (42, 17), (42, 18), (42, 19), (42, 20), (42, 42), (43, 19), (43, 43), (44, 5), (44, 6), (44, 7), (44, 8), (44, 12), (44, 13), (44, 14), (44, 15), (44, 16), (44, 17), (44, 18), (44, 19), (44, 20), (44, 44), (45, 20), (45, 45), (46, 5), (46, 6), (46, 7), (46, 8), (46, 12), (46, 13), (46, 14), (46, 15), (46, 16), (46, 17), (46, 18), (46, 19), (46, 20), (46, 46)], dynamic: &[(5, 4), (5, 12), (5, 13), (5, 14), (5, 15), (5, 16), (5, 17), (5, 18), (5, 19), (5, 20), (6, 4), (6, 12), (6, 13), (6, 14), (6, 15), (6, 16), (6, 17), (6, 18), (6, 19), (6, 20), (7, 4), (7, 12), (7, 13), (7, 14), (7, 15), (7, 16), (7, 17), (7, 18), (7, 19), (7, 20), (8, 12), (8, 13), (8, 14), (8, 15), (8, 16), (8, 17), (8, 18), (8, 19), (8, 20)], reactive: &[(4, 4), (4, 5), (4, 6), (4, 7), (4, 8), (5, 4), (5, 5), (5, 6), (5, 7), (5, 8), (5, 12), (5, 13), (5, 14), (5, 15), (5, 16), (5, 17), (5, 18), (5, 19), (5, 20), (6, 4), (6, 5), (6, 6), (6, 7), (6, 8), (6, 10), (6, 12), (6, 13), (6, 14), (6, 15), (6, 16), (6, 17), (6, 18), (6, 19), (6, 20), (7, 4), (7, 5), (7, 6), (7, 7), (7, 8), (7, 10), (7, 11), (7, 12), (7, 13), (7, 14), (7, 15), (7, 16), (7, 17), (7, 18), (7, 19), (7, 20), (8, 5), (8, 6), (8, 7), (8, 8), (8, 12), (8, 13), (8, 14), (8, 15), (8, 16), (8, 17), (8, 18), (8, 19), (8, 20), (10, 6), (10, 10), (11, 6), (11, 7), (11, 10), (11, 11), (30, 5), (30, 6), (30, 7), (30, 8), (30, 12), (30, 13), (30, 14), (30, 15), (30, 16), (30, 17), (30, 18), (30, 19), (30, 20), (32, 5), (32, 6), (32, 7), (32, 8), (32, 12), (32, 13), (32, 14), (32, 15), (32, 16), (32, 17), (32, 18), (32, 19), (32, 20), (34, 5), (34, 6), (34, 7), (34, 8), (34, 12), (34, 13), (34, 14), (34, 15), (34, 16), (34, 17), (34, 18), (34, 19), (34, 20), (36, 5), (36, 6), (36, 7), (36, 8), (36, 12), (36, 13), (36, 14), (36, 15), (36, 16), (36, 17), (36, 18), (36, 19), (36, 20), (38, 5), (38, 6), (38, 7), (38, 8), (38, 12), (38, 13), (38, 14), (38, 15), (38, 16), (38, 17), (38, 18), (38, 19), (38, 20), (40, 5), (40, 6), (40, 7), (40, 8), (40, 12), (40, 13), (40, 14), (40, 15), (40, 16), (40, 17), (40, 18), (40, 19), (40, 20), (42, 5), (42, 6), (42, 7), (42, 8), (42, 12), (42, 13), (42, 14), (42, 15), (42, 16), (42, 17), (42, 18), (42, 19), (42, 20), (44, 5), (44, 6), (44, 7), (44, 8), (44, 12), (44, 13), (44, 14), (44, 15), (44, 16), (44, 17), (44, 18), (44, 19), (44, 20), (46, 5), (46, 6), (46, 7), (46, 8), (46, 12), (46, 13), (46, 14), (46, 15), (46, 16), (46, 17), (46, 18), (46, 19), (46, 20)], rhs_rows: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46] };
 
     pub const PRIVATE_SWITCHES: [rspice_veriloga_runtime::GeneratedPrivateSwitch; 7] = [rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 22, pos: Some(3), neg: Some(9), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 23, pos: Some(11), neg: Some(9), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 24, pos: Some(9), neg: Some(8), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 25, pos: Some(9), neg: Some(10), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 26, pos: Some(0), neg: Some(7), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 27, pos: Some(1), neg: Some(5), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 28, pos: Some(2), neg: Some(6), shorts: true }];
 

@@ -2,11 +2,11 @@
 {
   "schema_version": 7,
   "source_tree_digest": "552aa69cd9daa5a5a092d3e339bb4cb5f9fc5a0a98486c5ff4a57973098e5fc2",
-  "generator_digest": "e83b2f9c6590e92640e73552752e7048ade70ff5a6932227b4dc6bea7cc78d4b",
-  "bundle_digest": "96a6bb18724839d98572397eca38a041aca3b7caa9f4d706cabb310552d2a98d",
+  "generator_digest": "2b179ac231abc6ba1c74519300b29f1ac25d3d552d3a9a68a257c33212092927",
+  "bundle_digest": "8ece4e325e33bf4760963d9375138730b9a7c485f6414417000f0e4420141ea6",
   "device_count": 60,
   "file_count": 544,
-  "source_bytes": 53312519,
+  "source_bytes": 53378427,
   "devices": [
     {
       "module_name": "DIODE_CMC",
@@ -15,7 +15,7 @@
       "feature_name": "veriloga-model-diode-cmc",
       "package_name": "rspice-veriloga-model-diode-cmc",
       "file_count": 6,
-      "source_bytes": 475072,
+      "source_bytes": 477758,
       "workspace": {
         "abi_version": 3,
         "variable_count": 970,
@@ -28,7 +28,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 216,
+        "stamp_state_payload_bytes_per_instance": 336,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -42,7 +42,7 @@
       "feature_name": "veriloga-model-epfl-hemt-10a",
       "package_name": "rspice-veriloga-model-epfl-hemt-10a",
       "file_count": 6,
-      "source_bytes": 79671,
+      "source_bytes": 79927,
       "workspace": {
         "abi_version": 3,
         "variable_count": 199,
@@ -69,7 +69,7 @@
       "feature_name": "veriloga-model-juncap200",
       "package_name": "rspice-veriloga-model-juncap200",
       "file_count": 6,
-      "source_bytes": 301326,
+      "source_bytes": 301990,
       "workspace": {
         "abi_version": 3,
         "variable_count": 668,
@@ -82,7 +82,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 48,
+        "stamp_state_payload_bytes_per_instance": 88,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -96,7 +96,7 @@
       "feature_name": "veriloga-model-psp102bva",
       "package_name": "rspice-veriloga-model-psp102bva",
       "file_count": 6,
-      "source_bytes": 884822,
+      "source_bytes": 886863,
       "workspace": {
         "abi_version": 3,
         "variable_count": 2143,
@@ -109,7 +109,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 464,
+        "stamp_state_payload_bytes_per_instance": 296,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -123,7 +123,7 @@
       "feature_name": "veriloga-model-psp102eva",
       "package_name": "rspice-veriloga-model-psp102eva",
       "file_count": 6,
-      "source_bytes": 842253,
+      "source_bytes": 844292,
       "workspace": {
         "abi_version": 3,
         "variable_count": 1983,
@@ -136,7 +136,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 464,
+        "stamp_state_payload_bytes_per_instance": 296,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -150,7 +150,7 @@
       "feature_name": "veriloga-model-psp102va",
       "package_name": "rspice-veriloga-model-psp102va",
       "file_count": 6,
-      "source_bytes": 881560,
+      "source_bytes": 883600,
       "workspace": {
         "abi_version": 3,
         "variable_count": 2156,
@@ -163,7 +163,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 464,
+        "stamp_state_payload_bytes_per_instance": 296,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -177,7 +177,7 @@
       "feature_name": "veriloga-model-psp103tva",
       "package_name": "rspice-veriloga-model-psp103tva",
       "file_count": 6,
-      "source_bytes": 1158150,
+      "source_bytes": 1160499,
       "workspace": {
         "abi_version": 3,
         "variable_count": 2597,
@@ -190,7 +190,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 504,
+        "stamp_state_payload_bytes_per_instance": 336,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -204,7 +204,7 @@
       "feature_name": "veriloga-model-psp103va",
       "package_name": "rspice-veriloga-model-psp103va",
       "file_count": 6,
-      "source_bytes": 1138086,
+      "source_bytes": 1140054,
       "workspace": {
         "abi_version": 3,
         "variable_count": 2578,
@@ -217,7 +217,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 464,
+        "stamp_state_payload_bytes_per_instance": 296,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -231,7 +231,7 @@
       "feature_name": "veriloga-model-psp104tva",
       "package_name": "rspice-veriloga-model-psp104tva",
       "file_count": 6,
-      "source_bytes": 1248122,
+      "source_bytes": 1250481,
       "workspace": {
         "abi_version": 3,
         "variable_count": 2946,
@@ -244,7 +244,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 504,
+        "stamp_state_payload_bytes_per_instance": 336,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -258,7 +258,7 @@
       "feature_name": "veriloga-model-psp104va",
       "package_name": "rspice-veriloga-model-psp104va",
       "file_count": 6,
-      "source_bytes": 1223456,
+      "source_bytes": 1225436,
       "workspace": {
         "abi_version": 3,
         "variable_count": 2927,
@@ -271,7 +271,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 464,
+        "stamp_state_payload_bytes_per_instance": 296,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -285,7 +285,7 @@
       "feature_name": "veriloga-model-pspnqs102bva",
       "package_name": "rspice-veriloga-model-pspnqs102bva",
       "file_count": 6,
-      "source_bytes": 1297925,
+      "source_bytes": 1300388,
       "workspace": {
         "abi_version": 3,
         "variable_count": 2663,
@@ -298,7 +298,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 912,
+        "stamp_state_payload_bytes_per_instance": 744,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 9,
@@ -312,7 +312,7 @@
       "feature_name": "veriloga-model-pspnqs102eva",
       "package_name": "rspice-veriloga-model-pspnqs102eva",
       "file_count": 6,
-      "source_bytes": 1255202,
+      "source_bytes": 1257662,
       "workspace": {
         "abi_version": 3,
         "variable_count": 2502,
@@ -325,7 +325,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 912,
+        "stamp_state_payload_bytes_per_instance": 744,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 9,
@@ -339,7 +339,7 @@
       "feature_name": "veriloga-model-pspnqs102va",
       "package_name": "rspice-veriloga-model-pspnqs102va",
       "file_count": 6,
-      "source_bytes": 1294542,
+      "source_bytes": 1296993,
       "workspace": {
         "abi_version": 3,
         "variable_count": 2676,
@@ -352,7 +352,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 912,
+        "stamp_state_payload_bytes_per_instance": 744,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 9,
@@ -366,7 +366,7 @@
       "feature_name": "veriloga-model-pspnqs103va",
       "package_name": "rspice-veriloga-model-pspnqs103va",
       "file_count": 6,
-      "source_bytes": 1551593,
+      "source_bytes": 1554009,
       "workspace": {
         "abi_version": 3,
         "variable_count": 3107,
@@ -379,7 +379,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 912,
+        "stamp_state_payload_bytes_per_instance": 744,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 9,
@@ -393,7 +393,7 @@
       "feature_name": "veriloga-model-pspnqs104va",
       "package_name": "rspice-veriloga-model-pspnqs104va",
       "file_count": 6,
-      "source_bytes": 1636295,
+      "source_bytes": 1638806,
       "workspace": {
         "abi_version": 3,
         "variable_count": 3452,
@@ -406,7 +406,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 912,
+        "stamp_state_payload_bytes_per_instance": 744,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 9,
@@ -420,66 +420,12 @@
       "feature_name": "veriloga-model-angelov",
       "package_name": "rspice-veriloga-model-angelov",
       "file_count": 6,
-      "source_bytes": 209310,
+      "source_bytes": 212782,
       "workspace": {
         "abi_version": 3,
         "variable_count": 144,
         "node_count": 20,
         "branch_count": 5,
-        "transient_active_node_rows": 0,
-        "transient_active_branch_rows": 0,
-        "reactive_active_node_rows": 0,
-        "reactive_active_branch_rows": 0,
-        "retained_workspace_bytes_per_instance": 0,
-        "pooled_workspace_payload_bytes_per_thread": 0,
-        "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 720,
-        "stamp_state_heap_allocations_per_instance": 1,
-        "stamp_state_pointer_slots_per_instance": 1,
-        "legacy_stamp_state_heap_allocations_per_instance": 6,
-        "legacy_stamp_state_pointer_slots_per_instance": 9
-      }
-    },
-    {
-      "module_name": "angelov_gan",
-      "public_model_name": "angelov_gan",
-      "folder_name": "angelov_gan__angelov_gan__98687686",
-      "feature_name": "veriloga-model-angelov-gan",
-      "package_name": "rspice-veriloga-model-angelov-gan",
-      "file_count": 6,
-      "source_bytes": 251519,
-      "workspace": {
-        "abi_version": 3,
-        "variable_count": 164,
-        "node_count": 23,
-        "branch_count": 8,
-        "transient_active_node_rows": 0,
-        "transient_active_branch_rows": 0,
-        "reactive_active_node_rows": 0,
-        "reactive_active_branch_rows": 0,
-        "retained_workspace_bytes_per_instance": 0,
-        "pooled_workspace_payload_bytes_per_thread": 0,
-        "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 720,
-        "stamp_state_heap_allocations_per_instance": 1,
-        "stamp_state_pointer_slots_per_instance": 1,
-        "legacy_stamp_state_heap_allocations_per_instance": 6,
-        "legacy_stamp_state_pointer_slots_per_instance": 9
-      }
-    },
-    {
-      "module_name": "asmesd",
-      "public_model_name": "asmesd",
-      "folder_name": "asmesd__asmesd__fbe2f3a4",
-      "feature_name": "veriloga-model-asmesd",
-      "package_name": "rspice-veriloga-model-asmesd",
-      "file_count": 6,
-      "source_bytes": 152486,
-      "workspace": {
-        "abi_version": 3,
-        "variable_count": 170,
-        "node_count": 15,
-        "branch_count": 1,
         "transient_active_node_rows": 0,
         "transient_active_branch_rows": 0,
         "reactive_active_node_rows": 0,
@@ -495,13 +441,67 @@
       }
     },
     {
+      "module_name": "angelov_gan",
+      "public_model_name": "angelov_gan",
+      "folder_name": "angelov_gan__angelov_gan__98687686",
+      "feature_name": "veriloga-model-angelov-gan",
+      "package_name": "rspice-veriloga-model-angelov-gan",
+      "file_count": 6,
+      "source_bytes": 254006,
+      "workspace": {
+        "abi_version": 3,
+        "variable_count": 164,
+        "node_count": 23,
+        "branch_count": 8,
+        "transient_active_node_rows": 0,
+        "transient_active_branch_rows": 0,
+        "reactive_active_node_rows": 0,
+        "reactive_active_branch_rows": 0,
+        "retained_workspace_bytes_per_instance": 0,
+        "pooled_workspace_payload_bytes_per_thread": 0,
+        "legacy_dense_workspace_payload_bytes_per_instance": 0,
+        "stamp_state_payload_bytes_per_instance": 760,
+        "stamp_state_heap_allocations_per_instance": 1,
+        "stamp_state_pointer_slots_per_instance": 1,
+        "legacy_stamp_state_heap_allocations_per_instance": 6,
+        "legacy_stamp_state_pointer_slots_per_instance": 9
+      }
+    },
+    {
+      "module_name": "asmesd",
+      "public_model_name": "asmesd",
+      "folder_name": "asmesd__asmesd__fbe2f3a4",
+      "feature_name": "veriloga-model-asmesd",
+      "package_name": "rspice-veriloga-model-asmesd",
+      "file_count": 6,
+      "source_bytes": 156042,
+      "workspace": {
+        "abi_version": 3,
+        "variable_count": 170,
+        "node_count": 15,
+        "branch_count": 1,
+        "transient_active_node_rows": 0,
+        "transient_active_branch_rows": 0,
+        "reactive_active_node_rows": 0,
+        "reactive_active_branch_rows": 0,
+        "retained_workspace_bytes_per_instance": 0,
+        "pooled_workspace_payload_bytes_per_thread": 0,
+        "legacy_dense_workspace_payload_bytes_per_instance": 0,
+        "stamp_state_payload_bytes_per_instance": 464,
+        "stamp_state_heap_allocations_per_instance": 1,
+        "stamp_state_pointer_slots_per_instance": 1,
+        "legacy_stamp_state_heap_allocations_per_instance": 6,
+        "legacy_stamp_state_pointer_slots_per_instance": 9
+      }
+    },
+    {
       "module_name": "asmesd_dio",
       "public_model_name": "asmesd_dio",
       "folder_name": "asmesd_dio__asmesd_dio__b913dc15",
       "feature_name": "veriloga-model-asmesd-dio",
       "package_name": "rspice-veriloga-model-asmesd-dio",
       "file_count": 6,
-      "source_bytes": 105917,
+      "source_bytes": 108413,
       "workspace": {
         "abi_version": 3,
         "variable_count": 91,
@@ -514,7 +514,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 256,
+        "stamp_state_payload_bytes_per_instance": 296,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -528,7 +528,7 @@
       "feature_name": "veriloga-model-asmhemt",
       "package_name": "rspice-veriloga-model-asmhemt",
       "file_count": 6,
-      "source_bytes": 1258090,
+      "source_bytes": 1226320,
       "workspace": {
         "abi_version": 3,
         "variable_count": 1200,
@@ -541,7 +541,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 5088,
+        "stamp_state_payload_bytes_per_instance": 2144,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -555,7 +555,7 @@
       "feature_name": "veriloga-model-bjt504tva",
       "package_name": "rspice-veriloga-model-bjt504tva",
       "file_count": 6,
-      "source_bytes": 345339,
+      "source_bytes": 350938,
       "workspace": {
         "abi_version": 3,
         "variable_count": 506,
@@ -568,7 +568,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 672,
+        "stamp_state_payload_bytes_per_instance": 592,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -582,7 +582,7 @@
       "feature_name": "veriloga-model-bjt504va",
       "package_name": "rspice-veriloga-model-bjt504va",
       "file_count": 6,
-      "source_bytes": 311935,
+      "source_bytes": 316927,
       "workspace": {
         "abi_version": 3,
         "variable_count": 498,
@@ -595,7 +595,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 632,
+        "stamp_state_payload_bytes_per_instance": 552,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -609,7 +609,7 @@
       "feature_name": "veriloga-model-bjt505-va",
       "package_name": "rspice-veriloga-model-bjt505-va",
       "file_count": 6,
-      "source_bytes": 366411,
+      "source_bytes": 369175,
       "workspace": {
         "abi_version": 3,
         "variable_count": 620,
@@ -636,7 +636,7 @@
       "feature_name": "veriloga-model-bjt505t-va",
       "package_name": "rspice-veriloga-model-bjt505t-va",
       "file_count": 6,
-      "source_bytes": 391446,
+      "source_bytes": 394516,
       "workspace": {
         "abi_version": 3,
         "variable_count": 634,
@@ -663,7 +663,7 @@
       "feature_name": "veriloga-model-bjtd504tva",
       "package_name": "rspice-veriloga-model-bjtd504tva",
       "file_count": 6,
-      "source_bytes": 315251,
+      "source_bytes": 320453,
       "workspace": {
         "abi_version": 3,
         "variable_count": 460,
@@ -676,7 +676,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 632,
+        "stamp_state_payload_bytes_per_instance": 552,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -690,7 +690,7 @@
       "feature_name": "veriloga-model-bjtd504va",
       "package_name": "rspice-veriloga-model-bjtd504va",
       "file_count": 6,
-      "source_bytes": 285139,
+      "source_bytes": 289757,
       "workspace": {
         "abi_version": 3,
         "variable_count": 452,
@@ -703,7 +703,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 592,
+        "stamp_state_payload_bytes_per_instance": 504,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -717,7 +717,7 @@
       "feature_name": "veriloga-model-bjtd505-va",
       "package_name": "rspice-veriloga-model-bjtd505-va",
       "file_count": 6,
-      "source_bytes": 332453,
+      "source_bytes": 334961,
       "workspace": {
         "abi_version": 3,
         "variable_count": 575,
@@ -744,7 +744,7 @@
       "feature_name": "veriloga-model-bjtd505t-va",
       "package_name": "rspice-veriloga-model-bjtd505t-va",
       "file_count": 6,
-      "source_bytes": 354222,
+      "source_bytes": 357025,
       "workspace": {
         "abi_version": 3,
         "variable_count": 589,
@@ -771,7 +771,7 @@
       "feature_name": "veriloga-model-bsimbulk",
       "package_name": "rspice-veriloga-model-bsimbulk",
       "file_count": 6,
-      "source_bytes": 1075537,
+      "source_bytes": 1078583,
       "workspace": {
         "abi_version": 3,
         "variable_count": 1913,
@@ -784,7 +784,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 672,
+        "stamp_state_payload_bytes_per_instance": 464,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -798,12 +798,201 @@
       "feature_name": "veriloga-model-bsimcmg107",
       "package_name": "rspice-veriloga-model-bsimcmg107",
       "file_count": 6,
-      "source_bytes": 662726,
+      "source_bytes": 664201,
       "workspace": {
         "abi_version": 3,
         "variable_count": 1172,
         "node_count": 6,
         "branch_count": 0,
+        "transient_active_node_rows": 0,
+        "transient_active_branch_rows": 0,
+        "reactive_active_node_rows": 0,
+        "reactive_active_branch_rows": 0,
+        "retained_workspace_bytes_per_instance": 0,
+        "pooled_workspace_payload_bytes_per_thread": 0,
+        "legacy_dense_workspace_payload_bytes_per_instance": 0,
+        "stamp_state_payload_bytes_per_instance": 256,
+        "stamp_state_heap_allocations_per_instance": 1,
+        "stamp_state_pointer_slots_per_instance": 1,
+        "legacy_stamp_state_heap_allocations_per_instance": 6,
+        "legacy_stamp_state_pointer_slots_per_instance": 9
+      }
+    },
+    {
+      "module_name": "bsimcmg",
+      "public_model_name": "bsimcmg108",
+      "folder_name": "bsimcmg__bsimcmg__fda3bcb1",
+      "feature_name": "veriloga-model-bsimcmg108",
+      "package_name": "rspice-veriloga-model-bsimcmg108",
+      "file_count": 6,
+      "source_bytes": 1000961,
+      "workspace": {
+        "abi_version": 3,
+        "variable_count": 1429,
+        "node_count": 12,
+        "branch_count": 0,
+        "transient_active_node_rows": 0,
+        "transient_active_branch_rows": 0,
+        "reactive_active_node_rows": 0,
+        "reactive_active_branch_rows": 0,
+        "retained_workspace_bytes_per_instance": 0,
+        "pooled_workspace_payload_bytes_per_thread": 0,
+        "legacy_dense_workspace_payload_bytes_per_instance": 0,
+        "stamp_state_payload_bytes_per_instance": 296,
+        "stamp_state_heap_allocations_per_instance": 1,
+        "stamp_state_pointer_slots_per_instance": 1,
+        "legacy_stamp_state_heap_allocations_per_instance": 6,
+        "legacy_stamp_state_pointer_slots_per_instance": 9
+      }
+    },
+    {
+      "module_name": "bsimcmg",
+      "public_model_name": "bsimcmg110",
+      "folder_name": "bsimcmg__bsimcmg__30c9f617",
+      "feature_name": "veriloga-model-bsimcmg110",
+      "package_name": "rspice-veriloga-model-bsimcmg110",
+      "file_count": 6,
+      "source_bytes": 760797,
+      "workspace": {
+        "abi_version": 3,
+        "variable_count": 1333,
+        "node_count": 13,
+        "branch_count": 0,
+        "transient_active_node_rows": 0,
+        "transient_active_branch_rows": 0,
+        "reactive_active_node_rows": 0,
+        "reactive_active_branch_rows": 0,
+        "retained_workspace_bytes_per_instance": 0,
+        "pooled_workspace_payload_bytes_per_thread": 0,
+        "legacy_dense_workspace_payload_bytes_per_instance": 0,
+        "stamp_state_payload_bytes_per_instance": 296,
+        "stamp_state_heap_allocations_per_instance": 1,
+        "stamp_state_pointer_slots_per_instance": 1,
+        "legacy_stamp_state_heap_allocations_per_instance": 6,
+        "legacy_stamp_state_pointer_slots_per_instance": 9
+      }
+    },
+    {
+      "module_name": "bsimcmg_va",
+      "public_model_name": "bsimcmg111",
+      "folder_name": "bsimcmg__bsimcmg_va__8faa17c3",
+      "feature_name": "veriloga-model-bsimcmg111",
+      "package_name": "rspice-veriloga-model-bsimcmg111",
+      "file_count": 6,
+      "source_bytes": 1423664,
+      "workspace": {
+        "abi_version": 3,
+        "variable_count": 1689,
+        "node_count": 22,
+        "branch_count": 0,
+        "transient_active_node_rows": 0,
+        "transient_active_branch_rows": 0,
+        "reactive_active_node_rows": 0,
+        "reactive_active_branch_rows": 0,
+        "retained_workspace_bytes_per_instance": 0,
+        "pooled_workspace_payload_bytes_per_thread": 0,
+        "legacy_dense_workspace_payload_bytes_per_instance": 0,
+        "stamp_state_payload_bytes_per_instance": 464,
+        "stamp_state_heap_allocations_per_instance": 1,
+        "stamp_state_pointer_slots_per_instance": 1,
+        "legacy_stamp_state_heap_allocations_per_instance": 6,
+        "legacy_stamp_state_pointer_slots_per_instance": 9
+      }
+    },
+    {
+      "module_name": "bsimcmg_va",
+      "public_model_name": "bsimcmg_va",
+      "folder_name": "bsimcmg__bsimcmg_va__f3a4082f",
+      "feature_name": "veriloga-model-bsimcmg-va",
+      "package_name": "rspice-veriloga-model-bsimcmg-va",
+      "file_count": 6,
+      "source_bytes": 1551818,
+      "workspace": {
+        "abi_version": 3,
+        "variable_count": 2698,
+        "node_count": 30,
+        "branch_count": 0,
+        "transient_active_node_rows": 0,
+        "transient_active_branch_rows": 0,
+        "reactive_active_node_rows": 0,
+        "reactive_active_branch_rows": 0,
+        "retained_workspace_bytes_per_instance": 0,
+        "pooled_workspace_payload_bytes_per_thread": 0,
+        "legacy_dense_workspace_payload_bytes_per_instance": 0,
+        "stamp_state_payload_bytes_per_instance": 592,
+        "stamp_state_heap_allocations_per_instance": 1,
+        "stamp_state_pointer_slots_per_instance": 1,
+        "legacy_stamp_state_heap_allocations_per_instance": 6,
+        "legacy_stamp_state_pointer_slots_per_instance": 9
+      }
+    },
+    {
+      "module_name": "bsimimg",
+      "public_model_name": "bsimimg",
+      "folder_name": "bsimimg__bsimimg__25eb6a31",
+      "feature_name": "veriloga-model-bsimimg",
+      "package_name": "rspice-veriloga-model-bsimimg",
+      "file_count": 6,
+      "source_bytes": 526572,
+      "workspace": {
+        "abi_version": 3,
+        "variable_count": 684,
+        "node_count": 13,
+        "branch_count": 1,
+        "transient_active_node_rows": 0,
+        "transient_active_branch_rows": 0,
+        "reactive_active_node_rows": 0,
+        "reactive_active_branch_rows": 0,
+        "retained_workspace_bytes_per_instance": 0,
+        "pooled_workspace_payload_bytes_per_thread": 0,
+        "legacy_dense_workspace_payload_bytes_per_instance": 0,
+        "stamp_state_payload_bytes_per_instance": 256,
+        "stamp_state_heap_allocations_per_instance": 1,
+        "stamp_state_pointer_slots_per_instance": 1,
+        "legacy_stamp_state_heap_allocations_per_instance": 6,
+        "legacy_stamp_state_pointer_slots_per_instance": 9
+      }
+    },
+    {
+      "module_name": "bsimsoi",
+      "public_model_name": "bsimsoi",
+      "folder_name": "bsimsoi__bsimsoi__18c250bc",
+      "feature_name": "veriloga-model-bsimsoi-18c250bc",
+      "package_name": "rspice-veriloga-model-bsimsoi-18c250bc",
+      "file_count": 6,
+      "source_bytes": 972805,
+      "workspace": {
+        "abi_version": 3,
+        "variable_count": 1606,
+        "node_count": 25,
+        "branch_count": 0,
+        "transient_active_node_rows": 0,
+        "transient_active_branch_rows": 0,
+        "reactive_active_node_rows": 0,
+        "reactive_active_branch_rows": 0,
+        "retained_workspace_bytes_per_instance": 0,
+        "pooled_workspace_payload_bytes_per_thread": 0,
+        "legacy_dense_workspace_payload_bytes_per_instance": 0,
+        "stamp_state_payload_bytes_per_instance": 592,
+        "stamp_state_heap_allocations_per_instance": 1,
+        "stamp_state_pointer_slots_per_instance": 1,
+        "legacy_stamp_state_heap_allocations_per_instance": 6,
+        "legacy_stamp_state_pointer_slots_per_instance": 9
+      }
+    },
+    {
+      "module_name": "bsimsoi",
+      "public_model_name": "bsimsoi",
+      "folder_name": "bsimsoi__bsimsoi__e2aff994",
+      "feature_name": "veriloga-model-bsimsoi-e2aff994",
+      "package_name": "rspice-veriloga-model-bsimsoi-e2aff994",
+      "file_count": 6,
+      "source_bytes": 1628558,
+      "workspace": {
+        "abi_version": 3,
+        "variable_count": 2293,
+        "node_count": 22,
+        "branch_count": 2,
         "transient_active_node_rows": 0,
         "transient_active_branch_rows": 0,
         "reactive_active_node_rows": 0,
@@ -819,70 +1008,16 @@
       }
     },
     {
-      "module_name": "bsimcmg",
-      "public_model_name": "bsimcmg108",
-      "folder_name": "bsimcmg__bsimcmg__fda3bcb1",
-      "feature_name": "veriloga-model-bsimcmg108",
-      "package_name": "rspice-veriloga-model-bsimcmg108",
+      "module_name": "bsimsoi_va",
+      "public_model_name": "bsimsoi_va",
+      "folder_name": "bsimsoi__bsimsoi_va__3b1f6b5e",
+      "feature_name": "veriloga-model-bsimsoi-va",
+      "package_name": "rspice-veriloga-model-bsimsoi-va",
       "file_count": 6,
-      "source_bytes": 999385,
+      "source_bytes": 813963,
       "workspace": {
         "abi_version": 3,
-        "variable_count": 1429,
-        "node_count": 12,
-        "branch_count": 0,
-        "transient_active_node_rows": 0,
-        "transient_active_branch_rows": 0,
-        "reactive_active_node_rows": 0,
-        "reactive_active_branch_rows": 0,
-        "retained_workspace_bytes_per_instance": 0,
-        "pooled_workspace_payload_bytes_per_thread": 0,
-        "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 632,
-        "stamp_state_heap_allocations_per_instance": 1,
-        "stamp_state_pointer_slots_per_instance": 1,
-        "legacy_stamp_state_heap_allocations_per_instance": 6,
-        "legacy_stamp_state_pointer_slots_per_instance": 9
-      }
-    },
-    {
-      "module_name": "bsimcmg",
-      "public_model_name": "bsimcmg110",
-      "folder_name": "bsimcmg__bsimcmg__30c9f617",
-      "feature_name": "veriloga-model-bsimcmg110",
-      "package_name": "rspice-veriloga-model-bsimcmg110",
-      "file_count": 6,
-      "source_bytes": 759258,
-      "workspace": {
-        "abi_version": 3,
-        "variable_count": 1333,
-        "node_count": 13,
-        "branch_count": 0,
-        "transient_active_node_rows": 0,
-        "transient_active_branch_rows": 0,
-        "reactive_active_node_rows": 0,
-        "reactive_active_branch_rows": 0,
-        "retained_workspace_bytes_per_instance": 0,
-        "pooled_workspace_payload_bytes_per_thread": 0,
-        "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 632,
-        "stamp_state_heap_allocations_per_instance": 1,
-        "stamp_state_pointer_slots_per_instance": 1,
-        "legacy_stamp_state_heap_allocations_per_instance": 6,
-        "legacy_stamp_state_pointer_slots_per_instance": 9
-      }
-    },
-    {
-      "module_name": "bsimcmg_va",
-      "public_model_name": "bsimcmg111",
-      "folder_name": "bsimcmg__bsimcmg_va__8faa17c3",
-      "feature_name": "veriloga-model-bsimcmg111",
-      "package_name": "rspice-veriloga-model-bsimcmg111",
-      "file_count": 6,
-      "source_bytes": 1427658,
-      "workspace": {
-        "abi_version": 3,
-        "variable_count": 1689,
+        "variable_count": 1903,
         "node_count": 22,
         "branch_count": 0,
         "transient_active_node_rows": 0,
@@ -892,7 +1027,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 720,
+        "stamp_state_payload_bytes_per_instance": 464,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -900,71 +1035,17 @@
       }
     },
     {
-      "module_name": "bsimcmg_va",
-      "public_model_name": "bsimcmg_va",
-      "folder_name": "bsimcmg__bsimcmg_va__f3a4082f",
-      "feature_name": "veriloga-model-bsimcmg-va",
-      "package_name": "rspice-veriloga-model-bsimcmg-va",
+      "module_name": "ekv3_rf",
+      "public_model_name": "ekv3_rf",
+      "folder_name": "ekv3__ekv3_rf__958cd2b2",
+      "feature_name": "veriloga-model-ekv3-rf",
+      "package_name": "rspice-veriloga-model-ekv3-rf",
       "file_count": 6,
-      "source_bytes": 1557694,
+      "source_bytes": 321631,
       "workspace": {
         "abi_version": 3,
-        "variable_count": 2698,
-        "node_count": 30,
-        "branch_count": 0,
-        "transient_active_node_rows": 0,
-        "transient_active_branch_rows": 0,
-        "reactive_active_node_rows": 0,
-        "reactive_active_branch_rows": 0,
-        "retained_workspace_bytes_per_instance": 0,
-        "pooled_workspace_payload_bytes_per_thread": 0,
-        "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 1176,
-        "stamp_state_heap_allocations_per_instance": 1,
-        "stamp_state_pointer_slots_per_instance": 1,
-        "legacy_stamp_state_heap_allocations_per_instance": 6,
-        "legacy_stamp_state_pointer_slots_per_instance": 9
-      }
-    },
-    {
-      "module_name": "bsimimg",
-      "public_model_name": "bsimimg",
-      "folder_name": "bsimimg__bsimimg__25eb6a31",
-      "feature_name": "veriloga-model-bsimimg",
-      "package_name": "rspice-veriloga-model-bsimimg",
-      "file_count": 6,
-      "source_bytes": 524607,
-      "workspace": {
-        "abi_version": 3,
-        "variable_count": 684,
-        "node_count": 13,
-        "branch_count": 1,
-        "transient_active_node_rows": 0,
-        "transient_active_branch_rows": 0,
-        "reactive_active_node_rows": 0,
-        "reactive_active_branch_rows": 0,
-        "retained_workspace_bytes_per_instance": 0,
-        "pooled_workspace_payload_bytes_per_thread": 0,
-        "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 336,
-        "stamp_state_heap_allocations_per_instance": 1,
-        "stamp_state_pointer_slots_per_instance": 1,
-        "legacy_stamp_state_heap_allocations_per_instance": 6,
-        "legacy_stamp_state_pointer_slots_per_instance": 9
-      }
-    },
-    {
-      "module_name": "bsimsoi",
-      "public_model_name": "bsimsoi",
-      "folder_name": "bsimsoi__bsimsoi__18c250bc",
-      "feature_name": "veriloga-model-bsimsoi-18c250bc",
-      "package_name": "rspice-veriloga-model-bsimsoi-18c250bc",
-      "file_count": 6,
-      "source_bytes": 978033,
-      "workspace": {
-        "abi_version": 3,
-        "variable_count": 1606,
-        "node_count": 25,
+        "variable_count": 654,
+        "node_count": 11,
         "branch_count": 0,
         "transient_active_node_rows": 0,
         "transient_active_branch_rows": 0,
@@ -981,94 +1062,13 @@
       }
     },
     {
-      "module_name": "bsimsoi",
-      "public_model_name": "bsimsoi",
-      "folder_name": "bsimsoi__bsimsoi__e2aff994",
-      "feature_name": "veriloga-model-bsimsoi-e2aff994",
-      "package_name": "rspice-veriloga-model-bsimsoi-e2aff994",
-      "file_count": 6,
-      "source_bytes": 1625593,
-      "workspace": {
-        "abi_version": 3,
-        "variable_count": 2293,
-        "node_count": 22,
-        "branch_count": 2,
-        "transient_active_node_rows": 0,
-        "transient_active_branch_rows": 0,
-        "reactive_active_node_rows": 0,
-        "reactive_active_branch_rows": 0,
-        "retained_workspace_bytes_per_instance": 0,
-        "pooled_workspace_payload_bytes_per_thread": 0,
-        "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 968,
-        "stamp_state_heap_allocations_per_instance": 1,
-        "stamp_state_pointer_slots_per_instance": 1,
-        "legacy_stamp_state_heap_allocations_per_instance": 6,
-        "legacy_stamp_state_pointer_slots_per_instance": 9
-      }
-    },
-    {
-      "module_name": "bsimsoi_va",
-      "public_model_name": "bsimsoi_va",
-      "folder_name": "bsimsoi__bsimsoi_va__3b1f6b5e",
-      "feature_name": "veriloga-model-bsimsoi-va",
-      "package_name": "rspice-veriloga-model-bsimsoi-va",
-      "file_count": 6,
-      "source_bytes": 815032,
-      "workspace": {
-        "abi_version": 3,
-        "variable_count": 1903,
-        "node_count": 22,
-        "branch_count": 0,
-        "transient_active_node_rows": 0,
-        "transient_active_branch_rows": 0,
-        "reactive_active_node_rows": 0,
-        "reactive_active_branch_rows": 0,
-        "retained_workspace_bytes_per_instance": 0,
-        "pooled_workspace_payload_bytes_per_thread": 0,
-        "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 632,
-        "stamp_state_heap_allocations_per_instance": 1,
-        "stamp_state_pointer_slots_per_instance": 1,
-        "legacy_stamp_state_heap_allocations_per_instance": 6,
-        "legacy_stamp_state_pointer_slots_per_instance": 9
-      }
-    },
-    {
-      "module_name": "ekv3_rf",
-      "public_model_name": "ekv3_rf",
-      "folder_name": "ekv3__ekv3_rf__958cd2b2",
-      "feature_name": "veriloga-model-ekv3-rf",
-      "package_name": "rspice-veriloga-model-ekv3-rf",
-      "file_count": 6,
-      "source_bytes": 320019,
-      "workspace": {
-        "abi_version": 3,
-        "variable_count": 654,
-        "node_count": 11,
-        "branch_count": 0,
-        "transient_active_node_rows": 0,
-        "transient_active_branch_rows": 0,
-        "reactive_active_node_rows": 0,
-        "reactive_active_branch_rows": 0,
-        "retained_workspace_bytes_per_instance": 0,
-        "pooled_workspace_payload_bytes_per_thread": 0,
-        "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 1008,
-        "stamp_state_heap_allocations_per_instance": 1,
-        "stamp_state_pointer_slots_per_instance": 1,
-        "legacy_stamp_state_heap_allocations_per_instance": 6,
-        "legacy_stamp_state_pointer_slots_per_instance": 9
-      }
-    },
-    {
       "module_name": "ekv_va",
       "public_model_name": "ekv_va",
       "folder_name": "ekv26_sdext_verilog_a__ekv_va__0f1ec77e",
       "feature_name": "veriloga-model-ekv-va",
       "package_name": "rspice-veriloga-model-ekv-va",
       "file_count": 6,
-      "source_bytes": 121980,
+      "source_bytes": 123228,
       "workspace": {
         "abi_version": 3,
         "variable_count": 272,
@@ -1081,7 +1081,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 216,
+        "stamp_state_payload_bytes_per_instance": 168,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -1095,7 +1095,7 @@
       "feature_name": "veriloga-model-hicuml0va",
       "package_name": "rspice-veriloga-model-hicuml0va",
       "file_count": 6,
-      "source_bytes": 248477,
+      "source_bytes": 251460,
       "workspace": {
         "abi_version": 3,
         "variable_count": 388,
@@ -1108,7 +1108,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 384,
+        "stamp_state_payload_bytes_per_instance": 424,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -1122,7 +1122,7 @@
       "feature_name": "veriloga-model-hicuml2va",
       "package_name": "rspice-veriloga-model-hicuml2va",
       "file_count": 6,
-      "source_bytes": 391092,
+      "source_bytes": 396171,
       "workspace": {
         "abi_version": 3,
         "variable_count": 574,
@@ -1135,7 +1135,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 840,
+        "stamp_state_payload_bytes_per_instance": 760,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -1149,7 +1149,7 @@
       "feature_name": "veriloga-model-hisimhv-n4-va",
       "package_name": "rspice-veriloga-model-hisimhv-n4-va",
       "file_count": 6,
-      "source_bytes": 3663581,
+      "source_bytes": 3670057,
       "workspace": {
         "abi_version": 3,
         "variable_count": 3510,
@@ -1176,7 +1176,7 @@
       "feature_name": "veriloga-model-hisimhv-n5-va",
       "package_name": "rspice-veriloga-model-hisimhv-n5-va",
       "file_count": 6,
-      "source_bytes": 3709995,
+      "source_bytes": 3716550,
       "workspace": {
         "abi_version": 3,
         "variable_count": 3512,
@@ -1203,7 +1203,7 @@
       "feature_name": "veriloga-model-hisimhv-va",
       "package_name": "rspice-veriloga-model-hisimhv-va",
       "file_count": 6,
-      "source_bytes": 3710329,
+      "source_bytes": 3716878,
       "workspace": {
         "abi_version": 3,
         "variable_count": 3514,
@@ -1230,7 +1230,7 @@
       "feature_name": "veriloga-model-hisimsoi-va-5be18005",
       "package_name": "rspice-veriloga-model-hisimsoi-va-5be18005",
       "file_count": 6,
-      "source_bytes": 1543149,
+      "source_bytes": 1539630,
       "workspace": {
         "abi_version": 3,
         "variable_count": 1916,
@@ -1243,7 +1243,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 632,
+        "stamp_state_payload_bytes_per_instance": 592,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -1257,7 +1257,7 @@
       "feature_name": "veriloga-model-hisimsoi-va-242bc21d",
       "package_name": "rspice-veriloga-model-hisimsoi-va-242bc21d",
       "file_count": 6,
-      "source_bytes": 1540741,
+      "source_bytes": 1537250,
       "workspace": {
         "abi_version": 3,
         "variable_count": 1912,
@@ -1270,7 +1270,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 632,
+        "stamp_state_payload_bytes_per_instance": 592,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -1284,7 +1284,7 @@
       "feature_name": "veriloga-model-hisimsoi-va-38074d06",
       "package_name": "rspice-veriloga-model-hisimsoi-va-38074d06",
       "file_count": 6,
-      "source_bytes": 1541532,
+      "source_bytes": 1538038,
       "workspace": {
         "abi_version": 3,
         "variable_count": 1914,
@@ -1297,7 +1297,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 632,
+        "stamp_state_payload_bytes_per_instance": 592,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -1311,12 +1311,66 @@
       "feature_name": "veriloga-model-hisimsotb-va",
       "package_name": "rspice-veriloga-model-hisimsotb-va",
       "file_count": 6,
-      "source_bytes": 918957,
+      "source_bytes": 924280,
       "workspace": {
         "abi_version": 3,
         "variable_count": 1144,
         "node_count": 20,
         "branch_count": 1,
+        "transient_active_node_rows": 0,
+        "transient_active_branch_rows": 0,
+        "reactive_active_node_rows": 0,
+        "reactive_active_branch_rows": 0,
+        "retained_workspace_bytes_per_instance": 0,
+        "pooled_workspace_payload_bytes_per_thread": 0,
+        "legacy_dense_workspace_payload_bytes_per_instance": 0,
+        "stamp_state_payload_bytes_per_instance": 504,
+        "stamp_state_heap_allocations_per_instance": 1,
+        "stamp_state_pointer_slots_per_instance": 1,
+        "legacy_stamp_state_heap_allocations_per_instance": 6,
+        "legacy_stamp_state_pointer_slots_per_instance": 9
+      }
+    },
+    {
+      "module_name": "l_utsoi",
+      "public_model_name": "l_utsoi",
+      "folder_name": "l_utsoi_102__l_utsoi__832ce87d",
+      "feature_name": "veriloga-model-l-utsoi-832ce87d",
+      "package_name": "rspice-veriloga-model-l-utsoi-832ce87d",
+      "file_count": 6,
+      "source_bytes": 899432,
+      "workspace": {
+        "abi_version": 3,
+        "variable_count": 1909,
+        "node_count": 15,
+        "branch_count": 0,
+        "transient_active_node_rows": 0,
+        "transient_active_branch_rows": 0,
+        "reactive_active_node_rows": 0,
+        "reactive_active_branch_rows": 0,
+        "retained_workspace_bytes_per_instance": 0,
+        "pooled_workspace_payload_bytes_per_thread": 0,
+        "legacy_dense_workspace_payload_bytes_per_instance": 0,
+        "stamp_state_payload_bytes_per_instance": 256,
+        "stamp_state_heap_allocations_per_instance": 1,
+        "stamp_state_pointer_slots_per_instance": 1,
+        "legacy_stamp_state_heap_allocations_per_instance": 6,
+        "legacy_stamp_state_pointer_slots_per_instance": 9
+      }
+    },
+    {
+      "module_name": "l_utsoi",
+      "public_model_name": "l_utsoi",
+      "folder_name": "l_utsoi_102_nqs__l_utsoi__485e0ac9",
+      "feature_name": "veriloga-model-l-utsoi-485e0ac9",
+      "package_name": "rspice-veriloga-model-l-utsoi-485e0ac9",
+      "file_count": 6,
+      "source_bytes": 912226,
+      "workspace": {
+        "abi_version": 3,
+        "variable_count": 1919,
+        "node_count": 18,
+        "branch_count": 0,
         "transient_active_node_rows": 0,
         "transient_active_branch_rows": 0,
         "reactive_active_node_rows": 0,
@@ -1332,67 +1386,13 @@
       }
     },
     {
-      "module_name": "l_utsoi",
-      "public_model_name": "l_utsoi",
-      "folder_name": "l_utsoi_102__l_utsoi__832ce87d",
-      "feature_name": "veriloga-model-l-utsoi-832ce87d",
-      "package_name": "rspice-veriloga-model-l-utsoi-832ce87d",
-      "file_count": 6,
-      "source_bytes": 898910,
-      "workspace": {
-        "abi_version": 3,
-        "variable_count": 1909,
-        "node_count": 15,
-        "branch_count": 0,
-        "transient_active_node_rows": 0,
-        "transient_active_branch_rows": 0,
-        "reactive_active_node_rows": 0,
-        "reactive_active_branch_rows": 0,
-        "retained_workspace_bytes_per_instance": 0,
-        "pooled_workspace_payload_bytes_per_thread": 0,
-        "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 800,
-        "stamp_state_heap_allocations_per_instance": 1,
-        "stamp_state_pointer_slots_per_instance": 1,
-        "legacy_stamp_state_heap_allocations_per_instance": 6,
-        "legacy_stamp_state_pointer_slots_per_instance": 9
-      }
-    },
-    {
-      "module_name": "l_utsoi",
-      "public_model_name": "l_utsoi",
-      "folder_name": "l_utsoi_102_nqs__l_utsoi__485e0ac9",
-      "feature_name": "veriloga-model-l-utsoi-485e0ac9",
-      "package_name": "rspice-veriloga-model-l-utsoi-485e0ac9",
-      "file_count": 6,
-      "source_bytes": 910777,
-      "workspace": {
-        "abi_version": 3,
-        "variable_count": 1919,
-        "node_count": 18,
-        "branch_count": 0,
-        "transient_active_node_rows": 0,
-        "transient_active_branch_rows": 0,
-        "reactive_active_node_rows": 0,
-        "reactive_active_branch_rows": 0,
-        "retained_workspace_bytes_per_instance": 0,
-        "pooled_workspace_payload_bytes_per_thread": 0,
-        "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 1008,
-        "stamp_state_heap_allocations_per_instance": 1,
-        "stamp_state_pointer_slots_per_instance": 1,
-        "legacy_stamp_state_heap_allocations_per_instance": 6,
-        "legacy_stamp_state_pointer_slots_per_instance": 9
-      }
-    },
-    {
       "module_name": "mosvar",
       "public_model_name": "mosvar",
       "folder_name": "mosvar__mosvar__0a88ed4a",
       "feature_name": "veriloga-model-mosvar",
       "package_name": "rspice-veriloga-model-mosvar",
       "file_count": 6,
-      "source_bytes": 252168,
+      "source_bytes": 253850,
       "workspace": {
         "abi_version": 3,
         "variable_count": 439,
@@ -1405,7 +1405,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 128,
+        "stamp_state_payload_bytes_per_instance": 216,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -1419,7 +1419,7 @@
       "feature_name": "veriloga-model-mvsg-cmc",
       "package_name": "rspice-veriloga-model-mvsg-cmc",
       "file_count": 6,
-      "source_bytes": 859460,
+      "source_bytes": 837660,
       "workspace": {
         "abi_version": 3,
         "variable_count": 4034,
@@ -1432,7 +1432,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 6136,
+        "stamp_state_payload_bytes_per_instance": 1136,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -1473,7 +1473,7 @@
       "feature_name": "veriloga-model-r2-et-cmc",
       "package_name": "rspice-veriloga-model-r2-et-cmc",
       "file_count": 6,
-      "source_bytes": 101040,
+      "source_bytes": 101344,
       "workspace": {
         "abi_version": 3,
         "variable_count": 105,
@@ -1500,7 +1500,7 @@
       "feature_name": "veriloga-model-r3-cmc",
       "package_name": "rspice-veriloga-model-r3-cmc",
       "file_count": 6,
-      "source_bytes": 192478,
+      "source_bytes": 193830,
       "workspace": {
         "abi_version": 3,
         "variable_count": 344,
@@ -1513,7 +1513,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 128,
+        "stamp_state_payload_bytes_per_instance": 168,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -1527,7 +1527,7 @@
       "feature_name": "veriloga-model-vbic13",
       "package_name": "rspice-veriloga-model-vbic13",
       "file_count": 6,
-      "source_bytes": 374531,
+      "source_bytes": 379066,
       "workspace": {
         "abi_version": 3,
         "variable_count": 343,
@@ -1540,7 +1540,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 424,
+        "stamp_state_payload_bytes_per_instance": 504,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -1554,7 +1554,7 @@
       "feature_name": "veriloga-model-vbic13-3t-et",
       "package_name": "rspice-veriloga-model-vbic13-3t-et",
       "file_count": 6,
-      "source_bytes": 374680,
+      "source_bytes": 379218,
       "workspace": {
         "abi_version": 3,
         "variable_count": 343,
@@ -1567,7 +1567,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 424,
+        "stamp_state_payload_bytes_per_instance": 504,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -1581,7 +1581,7 @@
       "feature_name": "veriloga-model-vbic13-4t",
       "package_name": "rspice-veriloga-model-vbic13-4t",
       "file_count": 6,
-      "source_bytes": 394197,
+      "source_bytes": 399135,
       "workspace": {
         "abi_version": 3,
         "variable_count": 361,
@@ -1594,7 +1594,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 464,
+        "stamp_state_payload_bytes_per_instance": 552,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -1608,7 +1608,7 @@
       "feature_name": "veriloga-model-vbic-4t-et-cf",
       "package_name": "rspice-veriloga-model-vbic-4t-et-cf",
       "file_count": 6,
-      "source_bytes": 149162,
+      "source_bytes": 153350,
       "workspace": {
         "abi_version": 3,
         "variable_count": 171,
@@ -1621,7 +1621,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 384,
+        "stamp_state_payload_bytes_per_instance": 464,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -1663,7 +1663,7 @@
     {
       "relative_path": "models/angelov-gan/src/angelov_gan__angelov_gan__98687686/noise.rs",
       "bytes": 89565,
-      "blake3": "4a6869ca8308eabb63e825c55aff7d0eadbdd596ade51f7ecbfdd2aed3b90ee6"
+      "blake3": "80d24a57f13b63d3639c591bcaac549863f08c3fb89264cff769633c337d7259"
     },
     {
       "relative_path": "models/angelov-gan/src/angelov_gan__angelov_gan__98687686/outputs.rs",
@@ -1672,13 +1672,13 @@
     },
     {
       "relative_path": "models/angelov-gan/src/angelov_gan__angelov_gan__98687686/stamp.rs",
-      "bytes": 89844,
-      "blake3": "bd18714fbea5080a075312aed22d6e5a63c275b8c43fdb22510d968087f58ab1"
+      "bytes": 92332,
+      "blake3": "a38e6e6040a29c76242e69d47eaf7afabcfaff2ea4bdac38a8eed609cb1f5f93"
     },
     {
       "relative_path": "models/angelov-gan/src/angelov_gan__angelov_gan__98687686/state.rs",
-      "bytes": 69817,
-      "blake3": "6d6867fa28bb1696619fea503cbfefcfb17b8d198e7c96f3e83b6e669e0a0a3d"
+      "bytes": 69816,
+      "blake3": "5751d2d57c9c9205a6bdc54fd156196e789b3cd96d58a101e9f69f6c68e59ea5"
     },
     {
       "relative_path": "models/angelov-gan/src/lib.rs",
@@ -1708,7 +1708,7 @@
     {
       "relative_path": "models/angelov/src/angelov__angelov__98b92059/noise.rs",
       "bytes": 74672,
-      "blake3": "2827ca27eafb46ad28d29f249fe111fa7f6633346f5c591d70353007a50f3e61"
+      "blake3": "7f782f1e0619eaeea48853e7dc6d607340a38e8ae25ddb67166afa6f08ba2ef7"
     },
     {
       "relative_path": "models/angelov/src/angelov__angelov__98b92059/outputs.rs",
@@ -1717,13 +1717,13 @@
     },
     {
       "relative_path": "models/angelov/src/angelov__angelov__98b92059/stamp.rs",
-      "bytes": 72105,
-      "blake3": "b07a90daea29b368e5cb9e67fa43d3ec364e5f4be93cc2868c184dba06ca5af3"
+      "bytes": 75569,
+      "blake3": "fa1d222a8595e1b0c4efa153055b298254def6ccd209a5633223bf36dd50a475"
     },
     {
       "relative_path": "models/angelov/src/angelov__angelov__98b92059/state.rs",
-      "bytes": 60620,
-      "blake3": "593644457a71bef388bb325d182c50392b285d4a5951637e471ec76b1b180e70"
+      "bytes": 60628,
+      "blake3": "261b209651c255c325fc8cc40347c179cda6f003d6997863078504e072187b66"
     },
     {
       "relative_path": "models/angelov/src/lib.rs",
@@ -1762,13 +1762,13 @@
     },
     {
       "relative_path": "models/asmesd-dio/src/asmesd_dio__asmesd_dio__b913dc15/stamp.rs",
-      "bytes": 32506,
-      "blake3": "349bdfbeb3db8bb921f567ad79cfbb769cf3286184191f83843d543e46feb2be"
+      "bytes": 35003,
+      "blake3": "84cd6474df737d6571aa3563cb6c7367a9889e3c972000b5b94d7071046ffcac"
     },
     {
       "relative_path": "models/asmesd-dio/src/asmesd_dio__asmesd_dio__b913dc15/state.rs",
-      "bytes": 53696,
-      "blake3": "6deb83c9274ba231ad6c00095bd70ab46f41cd0ff871b229939e86fee14a28c3"
+      "bytes": 53695,
+      "blake3": "cd684a53a02ff70aaeb1cf548ba647022a4e272a10ecc6ea07bf07f4f05fc227"
     },
     {
       "relative_path": "models/asmesd-dio/src/lib.rs",
@@ -1807,13 +1807,13 @@
     },
     {
       "relative_path": "models/asmesd/src/asmesd__asmesd__fbe2f3a4/stamp.rs",
-      "bytes": 61163,
-      "blake3": "aa7ab714d685db1f8e11c67c6400092a004ba719a2a27c2035e7cbddd0c1548c"
+      "bytes": 64722,
+      "blake3": "77619e3738ec415fcd3a16cec97c94c69b6edf7aa37e26bb1777f423a6f6e892"
     },
     {
       "relative_path": "models/asmesd/src/asmesd__asmesd__fbe2f3a4/state.rs",
-      "bytes": 61204,
-      "blake3": "70633dde4361768a891f9a62927e88cdf3f959a8a6c5df1226c57e23134b6361"
+      "bytes": 61201,
+      "blake3": "979b2779c48d503ef241a6a13912e03c28d5a5723944bc1e930a99f93ec1becd"
     },
     {
       "relative_path": "models/asmesd/src/lib.rs",
@@ -1852,13 +1852,13 @@
     },
     {
       "relative_path": "models/asmhemt/src/asmhemt__asmhemt__9d86ed5b/stamp.rs",
-      "bytes": 899268,
-      "blake3": "2dccd03b44f388f9e7f76802502c0846d200275434cfec111af98bf65f6f4ca7"
+      "bytes": 867501,
+      "blake3": "14cf3e8af99bc9eb1640c76f06f9b08981302aa5e78e5276760719823052393f"
     },
     {
       "relative_path": "models/asmhemt/src/asmhemt__asmhemt__9d86ed5b/state.rs",
-      "bytes": 110660,
-      "blake3": "0f61760c69a59fd8f5b9d8596e4e909f1525118f418b47a2b571d45dbde58ec9"
+      "bytes": 110657,
+      "blake3": "117d09a5174989b640c348af6fdfc79f31e536eb700f55679b008d04fe47ab52"
     },
     {
       "relative_path": "models/asmhemt/src/lib.rs",
@@ -1897,13 +1897,13 @@
     },
     {
       "relative_path": "models/bjt504tva/src/bjt504t__bjt504tva__82c06ad9/stamp.rs",
-      "bytes": 141341,
-      "blake3": "2d7c62a7b0a20c67ce5b45f23dddae4da360abceaafca9b004896e422138582e"
+      "bytes": 146939,
+      "blake3": "b14bfbcd6064ebbe71380e2d9d2ded99744ae6f384e64e02464cf7c574d2777e"
     },
     {
       "relative_path": "models/bjt504tva/src/bjt504t__bjt504tva__82c06ad9/state.rs",
-      "bytes": 77229,
-      "blake3": "e323027ce70de1397e37af30330cfd32decaf3ca9ad62b8adc220324e95e7d10"
+      "bytes": 77230,
+      "blake3": "0f2fdbe247f285990ecead426360defc29f1658269abe9435048eda619657055"
     },
     {
       "relative_path": "models/bjt504tva/src/lib.rs",
@@ -1933,7 +1933,7 @@
     {
       "relative_path": "models/bjt504va/src/bjt504__bjt504va__b054c2b6/noise.rs",
       "bytes": 99686,
-      "blake3": "6389caaac4555fa3f6a893bbbfa6fcacabd66f5f5df9ba2af923bb481a2a567f"
+      "blake3": "23fc96b732272dac5aafa108a391a4163618b0e1ed4b154b1c0dcaef85a14a1c"
     },
     {
       "relative_path": "models/bjt504va/src/bjt504__bjt504va__b054c2b6/outputs.rs",
@@ -1942,13 +1942,13 @@
     },
     {
       "relative_path": "models/bjt504va/src/bjt504__bjt504va__b054c2b6/stamp.rs",
-      "bytes": 125241,
-      "blake3": "3027474b74de8dc5fac15333f9542a7e1f07c5ee83016f7e27da3be84f750291"
+      "bytes": 130235,
+      "blake3": "6291333a9249b57cc785f9993fb404386b576cb892c45ecdac1501affb11c970"
     },
     {
       "relative_path": "models/bjt504va/src/bjt504__bjt504va__b054c2b6/state.rs",
-      "bytes": 62986,
-      "blake3": "b80a30a096b1ad05af8c887be76593cdb7f4b240804a7bab0e39307847c7f8bd"
+      "bytes": 62984,
+      "blake3": "59e3936ae83fafb10a62db2ebd603fdbf5c0cf9fa26a211d92860b93b8cd6460"
     },
     {
       "relative_path": "models/bjt504va/src/lib.rs",
@@ -1978,7 +1978,7 @@
     {
       "relative_path": "models/bjt505-va/src/bjt505__bjt505_va__6ac090e2/noise.rs",
       "bytes": 123607,
-      "blake3": "0e9fd90981358fb8bb63711e8af4507772d2ada84f8c5012e0fa673e57e98258"
+      "blake3": "dbd65090ea8f2cad7f898fd38449cf1e7ce140cd44e605157ff9506582756b1d"
     },
     {
       "relative_path": "models/bjt505-va/src/bjt505__bjt505_va__6ac090e2/outputs.rs",
@@ -1987,13 +1987,13 @@
     },
     {
       "relative_path": "models/bjt505-va/src/bjt505__bjt505_va__6ac090e2/stamp.rs",
-      "bytes": 139897,
-      "blake3": "e762a4fe389264fdfa367e30ea85c96834f8b2c36cf2ceeaad23eada65df0b0f"
+      "bytes": 142654,
+      "blake3": "a73971a68a9376d0c80202a25657b0a67e6940f4da3b6dd57473fb25fef0d1f5"
     },
     {
       "relative_path": "models/bjt505-va/src/bjt505__bjt505_va__6ac090e2/state.rs",
-      "bytes": 78394,
-      "blake3": "d957c82b61026605fc9315e0ee076d6eba367d6c381ab944c86860178ae96b37"
+      "bytes": 78401,
+      "blake3": "a2450c1034e978a14017bf088172d2fd001d6445d1799719aff3d7038638b65a"
     },
     {
       "relative_path": "models/bjt505-va/src/lib.rs",
@@ -2032,13 +2032,13 @@
     },
     {
       "relative_path": "models/bjt505t-va/src/bjt505t__bjt505t_va__48d754e7/stamp.rs",
-      "bytes": 159248,
-      "blake3": "cc97fd2b331df9af3154e1b5912a99e7c4248021426c5badae81b472fe64e1aa"
+      "bytes": 162314,
+      "blake3": "fdad429a668be45c3d3786ff129dc734abc76deaea7aa3534bad121df310fab9"
     },
     {
       "relative_path": "models/bjt505t-va/src/bjt505t__bjt505t_va__48d754e7/state.rs",
-      "bytes": 78007,
-      "blake3": "653f286d195afd0ae0a11504b633adbca087266c324e965f5727f977f67c0419"
+      "bytes": 78011,
+      "blake3": "dbd317e0916f326b9393a4dc915a83627f1f794319382a9b02c75f3a9b749119"
     },
     {
       "relative_path": "models/bjt505t-va/src/lib.rs",
@@ -2077,13 +2077,13 @@
     },
     {
       "relative_path": "models/bjtd504tva/src/bjtd504t__bjtd504tva__01a204c8/stamp.rs",
-      "bytes": 124183,
-      "blake3": "bf2e7692e95a9745674f9384fee94d8573ab5116694cdcb8e719fd7dfdd8a4fd"
+      "bytes": 129385,
+      "blake3": "7e053aeb33317c36b65c2a50e31905801710bdddf79632c36319805a4bfde248"
     },
     {
       "relative_path": "models/bjtd504tva/src/bjtd504t__bjtd504tva__01a204c8/state.rs",
       "bytes": 74857,
-      "blake3": "40222035d9bd0a62e469fe5b532e912b1eb08089c8bd105be7f6bb0ee9ed741f"
+      "blake3": "4d2165cc886d6fb84c7d535458fa8797109796917b7e7e693988db7fd1443967"
     },
     {
       "relative_path": "models/bjtd504tva/src/lib.rs",
@@ -2113,7 +2113,7 @@
     {
       "relative_path": "models/bjtd504va/src/bjtd504__bjtd504va__60c23fa7/noise.rs",
       "bytes": 92127,
-      "blake3": "ef6361a44720349d79bc5144986eff6e99b4d90fe37e82cad8f1b8943fffef9a"
+      "blake3": "96f10074ad01366338d5f301037d5e1f827aa0c1599d0c249ea822c642b9d26a"
     },
     {
       "relative_path": "models/bjtd504va/src/bjtd504__bjtd504va__60c23fa7/outputs.rs",
@@ -2122,13 +2122,13 @@
     },
     {
       "relative_path": "models/bjtd504va/src/bjtd504__bjtd504va__60c23fa7/stamp.rs",
-      "bytes": 110914,
-      "blake3": "d01cac7981eac1565e89b0c6c05c2bfb889ba78ab811209eaa3b7fefe45b7eff"
+      "bytes": 115534,
+      "blake3": "7e6646ad58b00f8dda30a6907101ce8a6b4eebb3e0d6e2b01dba3b04d369601e"
     },
     {
       "relative_path": "models/bjtd504va/src/bjtd504__bjtd504va__60c23fa7/state.rs",
-      "bytes": 60731,
-      "blake3": "1968a0d0412d37ac8406130bbf105d5daa3bc3cc9c9240977cbc27bf80f766bf"
+      "bytes": 60729,
+      "blake3": "64d5802d1ce95264184f5ad1d3b541a355d75aaea70dbd6ed25334c1afbcfe16"
     },
     {
       "relative_path": "models/bjtd504va/src/lib.rs",
@@ -2158,7 +2158,7 @@
     {
       "relative_path": "models/bjtd505-va/src/bjtd505__bjtd505_va__3cb9ae22/noise.rs",
       "bytes": 112357,
-      "blake3": "a993d97787885ac6ca038eb47ba15d691a287ef27c610915dc60bb17d882f8fb"
+      "blake3": "70eb3e198d4ef485100174c9005b65d8d6f09f109e5bbe7a40e1a3094e15d02e"
     },
     {
       "relative_path": "models/bjtd505-va/src/bjtd505__bjtd505_va__3cb9ae22/outputs.rs",
@@ -2167,13 +2167,13 @@
     },
     {
       "relative_path": "models/bjtd505-va/src/bjtd505__bjtd505_va__3cb9ae22/stamp.rs",
-      "bytes": 122842,
-      "blake3": "a4f823f86719d43a32faa79646268001e31da796464d25f27da566ab35829a02"
+      "bytes": 125350,
+      "blake3": "4aa72029566463be072459bb8baeaa84ed7869ca36d3b204ce24f4b214752ec5"
     },
     {
       "relative_path": "models/bjtd505-va/src/bjtd505__bjtd505_va__3cb9ae22/state.rs",
       "bytes": 75361,
-      "blake3": "6977f04448bc0b2aafd68acfd71861507e48cad2652b76769952604eb10e680b"
+      "blake3": "152bc636a9a077d8d870da956e0d225fe913c03bed69cc65ec66a9592656f370"
     },
     {
       "relative_path": "models/bjtd505-va/src/lib.rs",
@@ -2212,13 +2212,13 @@
     },
     {
       "relative_path": "models/bjtd505t-va/src/bjtd505t__bjtd505t_va__06e24760/stamp.rs",
-      "bytes": 139278,
-      "blake3": "5f5debcaaf0a6cae8c55f693aa2bd96619c777170853833528543d5314f9b559"
+      "bytes": 142087,
+      "blake3": "3386cfa7af56337d378f0973fda2b2aee70050adea13f44a41f3b6bb4481d2df"
     },
     {
       "relative_path": "models/bjtd505t-va/src/bjtd505t__bjtd505t_va__06e24760/state.rs",
-      "bytes": 74982,
-      "blake3": "28ca2c76d53cbe4a3e581f628deb6363f927d9c76cb6660ab87933ae5804600f"
+      "bytes": 74976,
+      "blake3": "28c83246baf14f69b4821ab05730df59f79a57fc4571a085fb17d012e878bc6f"
     },
     {
       "relative_path": "models/bjtd505t-va/src/lib.rs",
@@ -2248,7 +2248,7 @@
     {
       "relative_path": "models/bsimbulk/src/bsimbulk__bsimbulk__0f953aae/noise.rs",
       "bytes": 305710,
-      "blake3": "8895c919ebb15a714da18f6227cf644bbf9131004f8f5a4f0fead34854d20bdf"
+      "blake3": "e67afbe16eba1ed4ece72e5009ff12b0606b6879397615085c7a8d809803f87b"
     },
     {
       "relative_path": "models/bsimbulk/src/bsimbulk__bsimbulk__0f953aae/outputs.rs",
@@ -2257,13 +2257,13 @@
     },
     {
       "relative_path": "models/bsimbulk/src/bsimbulk__bsimbulk__0f953aae/stamp.rs",
-      "bytes": 435159,
-      "blake3": "7a0718f65a9a8339f0ea656bb4ac3bc4b24898b211e230f04d437ac2fc7b3f0f"
+      "bytes": 438197,
+      "blake3": "1c780c8e20724a355a1e2e17660c7f464429e4f81337d11011e07703b8093add"
     },
     {
       "relative_path": "models/bsimbulk/src/bsimbulk__bsimbulk__0f953aae/state.rs",
-      "bytes": 317346,
-      "blake3": "2e6bdb7715d426af408dea40d1a4ec2982b05759654bd7d882e7d969a7e7f5c2"
+      "bytes": 317354,
+      "blake3": "e98e3455f0cab678882586d35b5d2b976d0ada0aaaa946df5b867e2fde611722"
     },
     {
       "relative_path": "models/bsimbulk/src/lib.rs",
@@ -2292,8 +2292,8 @@
     },
     {
       "relative_path": "models/bsimcmg-va/src/bsimcmg__bsimcmg_va__f3a4082f/noise.rs",
-      "bytes": 360769,
-      "blake3": "d36c2650418fd5e3fbe9daccc22535a25129a0b839a0eb98e3aa9ec21c2cea73"
+      "bytes": 360771,
+      "blake3": "14282633e06d6e01e664b924915632eeee456966b6f191d3aa48a4d606a5db00"
     },
     {
       "relative_path": "models/bsimcmg-va/src/bsimcmg__bsimcmg_va__f3a4082f/outputs.rs",
@@ -2302,13 +2302,13 @@
     },
     {
       "relative_path": "models/bsimcmg-va/src/bsimcmg__bsimcmg_va__f3a4082f/stamp.rs",
-      "bytes": 626058,
-      "blake3": "cde4a7add993166be23e90e36f72fb300439872ee2990653483fb85ebb42f999"
+      "bytes": 620183,
+      "blake3": "427d881b0d210fc9cae6bb587af755c355437cc1c5ea2d9d6650f7915950bf9a"
     },
     {
       "relative_path": "models/bsimcmg-va/src/bsimcmg__bsimcmg_va__f3a4082f/state.rs",
-      "bytes": 545174,
-      "blake3": "4ec9d146ac01c851372a29af59e30c35e5b3463c69bdbf6a99d022dd63eef6f7"
+      "bytes": 545171,
+      "blake3": "877c1357b856461f43ddef3970831864fb6532f48e8884f6456d41f7b68a6625"
     },
     {
       "relative_path": "models/bsimcmg-va/src/lib.rs",
@@ -2338,7 +2338,7 @@
     {
       "relative_path": "models/bsimcmg107/src/bsimcmg__bsimcmg__2942a719/noise.rs",
       "bytes": 160055,
-      "blake3": "eed9ac32ef37b90467db5e636f79f3e6b575afecc6ed2deb2e6bd827d5dc47d4"
+      "blake3": "73ac5078854b4e60361b5997db5da3c9ba082b686a3ca0716931a9c268a08c27"
     },
     {
       "relative_path": "models/bsimcmg107/src/bsimcmg__bsimcmg__2942a719/outputs.rs",
@@ -2347,13 +2347,13 @@
     },
     {
       "relative_path": "models/bsimcmg107/src/bsimcmg__bsimcmg__2942a719/stamp.rs",
-      "bytes": 281792,
-      "blake3": "94d2c42355e17c804e7c370901db0888843a84dab85e18c278201160209d8fea"
+      "bytes": 283267,
+      "blake3": "815c2a2f6ca0f65fbcc26bcc44e7c9d4836b89d1f45c0a29ada60fa1449c09d1"
     },
     {
       "relative_path": "models/bsimcmg107/src/bsimcmg__bsimcmg__2942a719/state.rs",
       "bytes": 206445,
-      "blake3": "a67b90a39878b97cb333c6233c668e0edff1215fda0f7d97644683b9880d15bf"
+      "blake3": "f5d7858078879eeac03c31f4bf9ff05b35a2f963f85e2347727e89a145c83645"
     },
     {
       "relative_path": "models/bsimcmg107/src/lib.rs",
@@ -2383,7 +2383,7 @@
     {
       "relative_path": "models/bsimcmg108/src/bsimcmg__bsimcmg__fda3bcb1/noise.rs",
       "bytes": 385684,
-      "blake3": "7e18d4e2fcae02dc10b91696457ae6f16ce4dd69dd95dd003efbb566f00108b2"
+      "blake3": "b5b57032e858e9badc3a94fa5a20bdf98317f50189e3d9bf3a4312339a74ae4e"
     },
     {
       "relative_path": "models/bsimcmg108/src/bsimcmg__bsimcmg__fda3bcb1/outputs.rs",
@@ -2392,13 +2392,13 @@
     },
     {
       "relative_path": "models/bsimcmg108/src/bsimcmg__bsimcmg__fda3bcb1/stamp.rs",
-      "bytes": 353347,
-      "blake3": "fdf40c9891138483ea96b13ccd3c56678e5f59569d41cab5452124783e80a740"
+      "bytes": 354923,
+      "blake3": "ba2f116d6e29e4908cca17121042c1003568002cfa4bcf8fdce41ec65fa835c8"
     },
     {
       "relative_path": "models/bsimcmg108/src/bsimcmg__bsimcmg__fda3bcb1/state.rs",
       "bytes": 245721,
-      "blake3": "b7964fd52bced1346c6b54e86b5f888b0f5fb4850533931072a6b99b4504d6de"
+      "blake3": "93f633f854a798c231230c93023fd2fbe655b116c3cfbd09be1abe8cd37d1509"
     },
     {
       "relative_path": "models/bsimcmg108/src/lib.rs",
@@ -2428,7 +2428,7 @@
     {
       "relative_path": "models/bsimcmg110/src/bsimcmg__bsimcmg__30c9f617/noise.rs",
       "bytes": 138903,
-      "blake3": "c7eab10ffbfcc5d434bb56a336feb5c9ef1241bdacc9b00ef84bcace15e28526"
+      "blake3": "77b1010c0c6bdb29b726c0b3ab84a05357ec3c267051bd7481c10bce4365dbf8"
     },
     {
       "relative_path": "models/bsimcmg110/src/bsimcmg__bsimcmg__30c9f617/outputs.rs",
@@ -2437,13 +2437,13 @@
     },
     {
       "relative_path": "models/bsimcmg110/src/bsimcmg__bsimcmg__30c9f617/stamp.rs",
-      "bytes": 294276,
-      "blake3": "c6455e5d93bb112bc3a816ec0d9c1d05ecd66d611110b8d7c1bcd7ec673d181e"
+      "bytes": 295811,
+      "blake3": "de84d439921ddd7dbc6aba3801b505a00968873ddd46d0e0dc5ef691e1658106"
     },
     {
       "relative_path": "models/bsimcmg110/src/bsimcmg__bsimcmg__30c9f617/state.rs",
-      "bytes": 303103,
-      "blake3": "66f75631476f7104480289d29a2035edfe7eb92b9e467c2c4fcf8ee428eeec19"
+      "bytes": 303107,
+      "blake3": "e75a0c581d94e66a07df52d65dcf5e191aeb3e18e6cc6580877e89d0363dfa0d"
     },
     {
       "relative_path": "models/bsimcmg110/src/lib.rs",
@@ -2472,8 +2472,8 @@
     },
     {
       "relative_path": "models/bsimcmg111/src/bsimcmg__bsimcmg_va__8faa17c3/noise.rs",
-      "bytes": 303709,
-      "blake3": "fc808b4fc22ffc7e391565d9e4c2a07632b699848ab8758630d0c468a463a243"
+      "bytes": 303710,
+      "blake3": "a3582059bae8c579d789a968d9d1054304d39a9dd3e473c17e2ae56a4949b69f"
     },
     {
       "relative_path": "models/bsimcmg111/src/bsimcmg__bsimcmg_va__8faa17c3/outputs.rs",
@@ -2482,13 +2482,13 @@
     },
     {
       "relative_path": "models/bsimcmg111/src/bsimcmg__bsimcmg_va__8faa17c3/stamp.rs",
-      "bytes": 570269,
-      "blake3": "50736c0f3907a67623d3c363eff3583b522659966e3900557d64a5ee2d8d2439"
+      "bytes": 566267,
+      "blake3": "5c4b1e5b5329864f455daace261cf174799cd82043e7816c03813c19634edda3"
     },
     {
       "relative_path": "models/bsimcmg111/src/bsimcmg__bsimcmg_va__8faa17c3/state.rs",
-      "bytes": 527987,
-      "blake3": "2e669b52827cb74e796ce2e23cde336d00253c562342b190453a4948f3ccd324"
+      "bytes": 527994,
+      "blake3": "72e975994dda7da5d3885741046a946619ebb369ccafbe1f13a1809511c2f898"
     },
     {
       "relative_path": "models/bsimcmg111/src/lib.rs",
@@ -2518,7 +2518,7 @@
     {
       "relative_path": "models/bsimimg/src/bsimimg__bsimimg__25eb6a31/noise.rs",
       "bytes": 135913,
-      "blake3": "0be1b103ea6488df56db8cce30a835a3d61b6ff870713d4ae52e52051ede7bac"
+      "blake3": "01481a8d32f3188b7b4ed42515a34f8e65803ae05b7b27a83490338ab7aac86b"
     },
     {
       "relative_path": "models/bsimimg/src/bsimimg__bsimimg__25eb6a31/outputs.rs",
@@ -2527,13 +2527,13 @@
     },
     {
       "relative_path": "models/bsimimg/src/bsimimg__bsimimg__25eb6a31/stamp.rs",
-      "bytes": 177134,
-      "blake3": "f90cdcd0c8f9e8fe9f8e6807bf4b478c9c9b3102c7e0b1bf1736ed6285c3f258"
+      "bytes": 179100,
+      "blake3": "58267b6fe6bd72ef0481aa49081668e34e8f58e436051c559b7b2efceb6b890a"
     },
     {
       "relative_path": "models/bsimimg/src/bsimimg__bsimimg__25eb6a31/state.rs",
-      "bytes": 198219,
-      "blake3": "06bad873f8d02d763bb32a8115bb51ca8c030d0151ef5ee566d68d36aaf7d430"
+      "bytes": 198218,
+      "blake3": "5368f37010c93a444efda1ca9b3c67a04d70e3b617f31b80b6d453f1e0fe0dbd"
     },
     {
       "relative_path": "models/bsimimg/src/lib.rs",
@@ -2563,7 +2563,7 @@
     {
       "relative_path": "models/bsimsoi-18c250bc/src/bsimsoi__bsimsoi__18c250bc/noise.rs",
       "bytes": 277192,
-      "blake3": "ea6511bdd78886a3c3e6b757aaab3b3bc2015e6ee4bc61f6f6ee2cb7604cc95f"
+      "blake3": "f38310237b4388dfb2f14f558986402c2b589cad48ad76928320bc272236b0c0"
     },
     {
       "relative_path": "models/bsimsoi-18c250bc/src/bsimsoi__bsimsoi__18c250bc/outputs.rs",
@@ -2572,13 +2572,13 @@
     },
     {
       "relative_path": "models/bsimsoi-18c250bc/src/bsimsoi__bsimsoi__18c250bc/stamp.rs",
-      "bytes": 343231,
-      "blake3": "6fee9bd990e6028a602816c067b69b646885129687f7556187a6c7aeff207363"
+      "bytes": 337999,
+      "blake3": "a83f1205a7f688fcb36748bb155a0b0194502f7ef6a7726fb3661d299c5dcfa2"
     },
     {
       "relative_path": "models/bsimsoi-18c250bc/src/bsimsoi__bsimsoi__18c250bc/state.rs",
-      "bytes": 349010,
-      "blake3": "177b063e71dbdd921afed3a2a102cf3d2d2867d4d8aa96b6c357854034465873"
+      "bytes": 349014,
+      "blake3": "e73311b77a8e0af778cf9f046f9804c418d8e7ad16edd96d2511d4aeaa625325"
     },
     {
       "relative_path": "models/bsimsoi-18c250bc/src/lib.rs",
@@ -2607,8 +2607,8 @@
     },
     {
       "relative_path": "models/bsimsoi-e2aff994/src/bsimsoi__bsimsoi__e2aff994/noise.rs",
-      "bytes": 390909,
-      "blake3": "5415ae74313fb55534a332e10e8459597a4b33b4b3f5ee100ffc9cef2ade1dee"
+      "bytes": 390911,
+      "blake3": "656156b589264680cc961fa36384c294094d81c420331647218e04a5bc99a786"
     },
     {
       "relative_path": "models/bsimsoi-e2aff994/src/bsimsoi__bsimsoi__e2aff994/outputs.rs",
@@ -2617,13 +2617,13 @@
     },
     {
       "relative_path": "models/bsimsoi-e2aff994/src/bsimsoi__bsimsoi__e2aff994/stamp.rs",
-      "bytes": 823597,
-      "blake3": "2f092e6e4d563291d68493851d2171336f05bc0648d074fc4f6176bed5e9a20b"
+      "bytes": 826559,
+      "blake3": "1d684563c0d9a0fbbb9ec631eb645796fddce3911de2de48bc49fa9bf2d86642"
     },
     {
       "relative_path": "models/bsimsoi-e2aff994/src/bsimsoi__bsimsoi__e2aff994/state.rs",
-      "bytes": 393452,
-      "blake3": "2d126e120d563d6e2c8c78d503bd711bd8fa427c8aba5182f638f8d30e2d73ac"
+      "bytes": 393453,
+      "blake3": "26ae196fcc9292e1593721704305d7862dca58be9ef8656c6e0153b2d23fa744"
     },
     {
       "relative_path": "models/bsimsoi-e2aff994/src/lib.rs",
@@ -2653,7 +2653,7 @@
     {
       "relative_path": "models/bsimsoi-va/src/bsimsoi__bsimsoi_va__3b1f6b5e/noise.rs",
       "bytes": 248880,
-      "blake3": "644190aa73704cba41183806a1b97cc9cdac5307ffc5cfa8f3e8a9b123aab875"
+      "blake3": "05b3e70e227c0ea9b019054954df73a7bc328eafb8a5f71bf61b7e9d46c196ab"
     },
     {
       "relative_path": "models/bsimsoi-va/src/bsimsoi__bsimsoi_va__3b1f6b5e/outputs.rs",
@@ -2662,13 +2662,13 @@
     },
     {
       "relative_path": "models/bsimsoi-va/src/bsimsoi__bsimsoi_va__3b1f6b5e/stamp.rs",
-      "bytes": 293562,
-      "blake3": "88c9fbee095c866c87f1a7b505b11ca3c92df5203b587566f0d584840179f7e5"
+      "bytes": 292490,
+      "blake3": "bbf46abba229dd430caa710d44c968dfaa746dcde43216d9d0801d997467be67"
     },
     {
       "relative_path": "models/bsimsoi-va/src/bsimsoi__bsimsoi_va__3b1f6b5e/state.rs",
-      "bytes": 264394,
-      "blake3": "b7115be5f4bd42500641a833bd20f03149ace00b3881d65dbe91a401062a9ba5"
+      "bytes": 264397,
+      "blake3": "a6444d5be1e36e604cf8a37226a8656ae04d4cbd405f0c26a813675273f954af"
     },
     {
       "relative_path": "models/bsimsoi-va/src/lib.rs",
@@ -2707,13 +2707,13 @@
     },
     {
       "relative_path": "models/diode-cmc/src/diode_cmc__diode_cmc__cdfab304/stamp.rs",
-      "bytes": 226079,
-      "blake3": "ddf81535366c968abc09cd2d2e7d3b63a31444fd13ae60c81c75b6da289a6e46"
+      "bytes": 228763,
+      "blake3": "6fd9db0dd3fb95315114dfcb106c04043fa156d7bc7fb7b920e335dbc541be07"
     },
     {
       "relative_path": "models/diode-cmc/src/diode_cmc__diode_cmc__cdfab304/state.rs",
-      "bytes": 67725,
-      "blake3": "144145093f5bca40158bf35f59599ceb63bcbfcf3bf78827f1c38fe2f65e0042"
+      "bytes": 67727,
+      "blake3": "182ecb6f5e9fe936f118c4151395e591872c85b71119bf712be22b7752fb8a7a"
     },
     {
       "relative_path": "models/diode-cmc/src/lib.rs",
@@ -2742,8 +2742,8 @@
     },
     {
       "relative_path": "models/ekv-va/src/ekv26_sdext_verilog_a__ekv_va__0f1ec77e/noise.rs",
-      "bytes": 22928,
-      "blake3": "96b23200fdc170ad742e31182b6b83850ca7d5b9db6b4afc6d8a57c706c5b4ac"
+      "bytes": 22929,
+      "blake3": "ab977dc6e600865c877040266f42d0e8a5d0e5395740deb7eb0babd8c7d89aeb"
     },
     {
       "relative_path": "models/ekv-va/src/ekv26_sdext_verilog_a__ekv_va__0f1ec77e/outputs.rs",
@@ -2752,13 +2752,13 @@
     },
     {
       "relative_path": "models/ekv-va/src/ekv26_sdext_verilog_a__ekv_va__0f1ec77e/stamp.rs",
-      "bytes": 45301,
-      "blake3": "2cb869c3eed11f19b6a40a169e65b68f9bf9742cb1f9ffbc9ac64a1e365f0a9a"
+      "bytes": 46546,
+      "blake3": "42edf4f1e0d813dfd86c0a4b17a188c275cc7e0347e976faa2954bab36c05bf1"
     },
     {
       "relative_path": "models/ekv-va/src/ekv26_sdext_verilog_a__ekv_va__0f1ec77e/state.rs",
-      "bytes": 52800,
-      "blake3": "b884886420fbadc6bfa4a0330156c3f99919f3d5dcccb00d1386bf9a6c1364ab"
+      "bytes": 52802,
+      "blake3": "ac1596b8193e82c38704562b67be5a35f53be40e41dc767313808b6ca6073a89"
     },
     {
       "relative_path": "models/ekv-va/src/lib.rs",
@@ -2788,7 +2788,7 @@
     {
       "relative_path": "models/ekv3-rf/src/ekv3__ekv3_rf__958cd2b2/noise.rs",
       "bytes": 74140,
-      "blake3": "f18f93f2a33481ae0cc968155ccd084e7e5ecd6acfcad9b032261dfb3bb61737"
+      "blake3": "99fccb19e09f2eee4f72bc2e4e5e1263ed0782cbb52040eb9ecd41708f8082eb"
     },
     {
       "relative_path": "models/ekv3-rf/src/ekv3__ekv3_rf__958cd2b2/outputs.rs",
@@ -2797,13 +2797,13 @@
     },
     {
       "relative_path": "models/ekv3-rf/src/ekv3__ekv3_rf__958cd2b2/stamp.rs",
-      "bytes": 130723,
-      "blake3": "1c286537f68d8223c6aff13c2971f130dc2059d6ea4cddc1a546b3bfd3002681"
+      "bytes": 132333,
+      "blake3": "b2bf4a90de3aa1a1a2d590f37fd35b83b2cc82e6d43cdc588f4235db28d74619"
     },
     {
       "relative_path": "models/ekv3-rf/src/ekv3__ekv3_rf__958cd2b2/state.rs",
-      "bytes": 100778,
-      "blake3": "4cf75c0acf507e1ef5e5a41b280cd4c74d0b0a4c06446788acaf53f31396fe92"
+      "bytes": 100780,
+      "blake3": "587131bed3c29e16d14f6eaf2b255431c4f1ca8101b74b820822b736a73c0750"
     },
     {
       "relative_path": "models/ekv3-rf/src/lib.rs",
@@ -2842,13 +2842,13 @@
     },
     {
       "relative_path": "models/epfl-hemt-10a/src/epfl_hemt__epfl_hemt_10a__671606cd/stamp.rs",
-      "bytes": 30880,
-      "blake3": "4a7b60dcddb9d7495da96c7481947c9c1782397b501cc647e068bfbcd50a7f00"
+      "bytes": 31138,
+      "blake3": "14c5e5b9b77a5068af6f23377addbe0e4a99c598aa4c2e696c22d8ad681aa417"
     },
     {
       "relative_path": "models/epfl-hemt-10a/src/epfl_hemt__epfl_hemt_10a__671606cd/state.rs",
-      "bytes": 46291,
-      "blake3": "3af78e30d58b6b558f29b42303489243f55cf119094ab638460f75343dd961f1"
+      "bytes": 46289,
+      "blake3": "fe21ca72d7f63b3f39d03f247b48a6ef946b9162b3f22e79611900e4ff70c000"
     },
     {
       "relative_path": "models/epfl-hemt-10a/src/lib.rs",
@@ -2878,7 +2878,7 @@
     {
       "relative_path": "models/hicuml0va/src/hicuml0_v2p1p0__hicuml0va__91cb3377/noise.rs",
       "bytes": 47946,
-      "blake3": "af3ad1a5ee4503b7f45ee58bdc128b8bd006ebe8414746bf2e672b492c31bd2d"
+      "blake3": "27d0dec9196d54dedd945125566025c308556b9336c737fd20f54d1eb02d5823"
     },
     {
       "relative_path": "models/hicuml0va/src/hicuml0_v2p1p0__hicuml0va__91cb3377/outputs.rs",
@@ -2887,13 +2887,13 @@
     },
     {
       "relative_path": "models/hicuml0va/src/hicuml0_v2p1p0__hicuml0va__91cb3377/stamp.rs",
-      "bytes": 116583,
-      "blake3": "5300339a62da258f0c4b2006c4f613f34f699da2f7002c1f2af2a4f0aff8b5d9"
+      "bytes": 119566,
+      "blake3": "64f39c3faea48524f6ea2f37b876afcd91a002b422dc9bdf9a989c1be373a68e"
     },
     {
       "relative_path": "models/hicuml0va/src/hicuml0_v2p1p0__hicuml0va__91cb3377/state.rs",
       "bytes": 75903,
-      "blake3": "52bf347eaf32cfd0e656912e30005222b244feea688480fb8c132e1195da96d2"
+      "blake3": "acdd7db46f84d8d82e37b356c3e839199243199c1dda8add941ca7afe2d1e5bd"
     },
     {
       "relative_path": "models/hicuml0va/src/lib.rs",
@@ -2923,7 +2923,7 @@
     {
       "relative_path": "models/hicuml2va/src/hicuml2_v320__hicuml2va__25e676cf/noise.rs",
       "bytes": 111445,
-      "blake3": "0a63907ee4062362f6783d917ac81f3e403b491ba5be4074663ab76341a313ee"
+      "blake3": "bacb1e75699c0196865bbbede778e2e08e0480ec030e74e7cc0749e3009fb0e9"
     },
     {
       "relative_path": "models/hicuml2va/src/hicuml2_v320__hicuml2va__25e676cf/outputs.rs",
@@ -2932,13 +2932,13 @@
     },
     {
       "relative_path": "models/hicuml2va/src/hicuml2_v320__hicuml2va__25e676cf/stamp.rs",
-      "bytes": 194580,
-      "blake3": "9b07188458d316cb913ad558ebb012c08505801e67855959ee7033dfef3dcfe9"
+      "bytes": 199661,
+      "blake3": "4065010e5927d471c7e9eb2c0c90c550b243637aaaa158ef99661613f4884f8f"
     },
     {
       "relative_path": "models/hicuml2va/src/hicuml2_v320__hicuml2va__25e676cf/state.rs",
-      "bytes": 77379,
-      "blake3": "5b46a3eced16e166a9892c36a0a51aa80fe2dc8104f21dff8d92f3caf63a3efc"
+      "bytes": 77377,
+      "blake3": "f08e9e30216eaf9b9a7801d9bb2a35a73cf53f584bc1b21e6c87236636b5301d"
     },
     {
       "relative_path": "models/hicuml2va/src/lib.rs",
@@ -2967,8 +2967,8 @@
     },
     {
       "relative_path": "models/hisimhv-n4-va/src/hisimhv_n4__hisimhv_n4_va__69344dcf/noise.rs",
-      "bytes": 1456115,
-      "blake3": "9373b967d04e6f20ab4c6dda4b2cccdbc1f549a623dd22fe643558bc56bb4821"
+      "bytes": 1459116,
+      "blake3": "d8562b0783051be2008ad268f562879667d49173465c173045a88789cceb6ed8"
     },
     {
       "relative_path": "models/hisimhv-n4-va/src/hisimhv_n4__hisimhv_n4_va__69344dcf/outputs.rs",
@@ -2977,13 +2977,13 @@
     },
     {
       "relative_path": "models/hisimhv-n4-va/src/hisimhv_n4__hisimhv_n4_va__69344dcf/stamp.rs",
-      "bytes": 1942803,
-      "blake3": "be6c01782b978bf86cc6aa9ae8e3eb230adf81449c94abd72973327e81ee6c30"
+      "bytes": 1947535,
+      "blake3": "474178e841177d02a327179e85bb98b1b345b93d206ae095a24bc3a832151e0f"
     },
     {
       "relative_path": "models/hisimhv-n4-va/src/hisimhv_n4__hisimhv_n4_va__69344dcf/state.rs",
-      "bytes": 248815,
-      "blake3": "8e140e6d80b02f702cf5c6a6ce5c416dbb9be2ea49c618511461121892078853"
+      "bytes": 247558,
+      "blake3": "b89f189ac2f5c56364486982c3809a64ae1123e25af54fcb081a4d06a75e0cec"
     },
     {
       "relative_path": "models/hisimhv-n4-va/src/lib.rs",
@@ -3012,8 +3012,8 @@
     },
     {
       "relative_path": "models/hisimhv-n5-va/src/hisimhv_n5__hisimhv_n5_va__89bf8539/noise.rs",
-      "bytes": 1456420,
-      "blake3": "d2f1c478038147a3227d0e6fef0d6a3d02239ebfacdc6654b1ce3209fc9908ce"
+      "bytes": 1459423,
+      "blake3": "fca4095ebf03e6c4824cd36725f8e8fd7dc0d454c35aa790c6cba12f711a1110"
     },
     {
       "relative_path": "models/hisimhv-n5-va/src/hisimhv_n5__hisimhv_n5_va__89bf8539/outputs.rs",
@@ -3022,13 +3022,13 @@
     },
     {
       "relative_path": "models/hisimhv-n5-va/src/hisimhv_n5__hisimhv_n5_va__89bf8539/stamp.rs",
-      "bytes": 1977033,
-      "blake3": "6a7d7f527ee4ce8f7daa4a1291a68586667216eb282852e0286c436a2786dfd6"
+      "bytes": 1981840,
+      "blake3": "cd6c58db933d61385abd754eb1f708a080dfcc25cecad950188434e7f20afd29"
     },
     {
       "relative_path": "models/hisimhv-n5-va/src/hisimhv_n5__hisimhv_n5_va__89bf8539/state.rs",
-      "bytes": 260694,
-      "blake3": "6ad06771331250b366710ec08cb7396e3cbc45251c5cab9161e71191b17f0fbf"
+      "bytes": 259439,
+      "blake3": "abb7f475a444461c68d09afe04e6ee9149e92f828f09d50e6fa2731bccd0cdd5"
     },
     {
       "relative_path": "models/hisimhv-n5-va/src/lib.rs",
@@ -3057,8 +3057,8 @@
     },
     {
       "relative_path": "models/hisimhv-va/src/hisimhv__hisimhv_va__57d0ff0e/noise.rs",
-      "bytes": 1456420,
-      "blake3": "d2f1c478038147a3227d0e6fef0d6a3d02239ebfacdc6654b1ce3209fc9908ce"
+      "bytes": 1459423,
+      "blake3": "fca4095ebf03e6c4824cd36725f8e8fd7dc0d454c35aa790c6cba12f711a1110"
     },
     {
       "relative_path": "models/hisimhv-va/src/hisimhv__hisimhv_va__57d0ff0e/outputs.rs",
@@ -3067,13 +3067,13 @@
     },
     {
       "relative_path": "models/hisimhv-va/src/hisimhv__hisimhv_va__57d0ff0e/stamp.rs",
-      "bytes": 1977084,
-      "blake3": "9e068301bfded93ae176bc9b36886113095c0943f15fc4e3876e004cd58a557f"
+      "bytes": 1981891,
+      "blake3": "cf962a8f3aee798ed26b1ac1719a5dfc2219a6a581409c5b5254f8739092a27d"
     },
     {
       "relative_path": "models/hisimhv-va/src/hisimhv__hisimhv_va__57d0ff0e/state.rs",
-      "bytes": 260977,
-      "blake3": "d099ff1d587bcb7d0932964a910e0f5b3e4d0ae1cd54d661991860d224089007"
+      "bytes": 259716,
+      "blake3": "416478302036950a2806071e987ae5a023f82e3157aaad8d71c012d473a42fe5"
     },
     {
       "relative_path": "models/hisimhv-va/src/lib.rs",
@@ -3102,8 +3102,8 @@
     },
     {
       "relative_path": "models/hisimsoi-va-242bc21d/src/hisimsoi_n4__hisimsoi_va__242bc21d/noise.rs",
-      "bytes": 565100,
-      "blake3": "289dfcafea371f39897b3ab157c0b23ba2ecb0d36dfc1c436d6246b7d5badde7"
+      "bytes": 566022,
+      "blake3": "1e3fbfb64ca2952c9b0fa4444166129f1fff4e222a68cfdb43b3ecacb7a9b36e"
     },
     {
       "relative_path": "models/hisimsoi-va-242bc21d/src/hisimsoi_n4__hisimsoi_va__242bc21d/outputs.rs",
@@ -3112,13 +3112,13 @@
     },
     {
       "relative_path": "models/hisimsoi-va-242bc21d/src/hisimsoi_n4__hisimsoi_va__242bc21d/stamp.rs",
-      "bytes": 828855,
-      "blake3": "909c5c54e867069d33a58acf726df454b0824992c819d66b6ae9ea2e9b1eaa2d"
+      "bytes": 824438,
+      "blake3": "ad48e74c78e06b5d612a6c9d59876a793642b2cbf315bf4222ca84a561beaee7"
     },
     {
       "relative_path": "models/hisimsoi-va-242bc21d/src/hisimsoi_n4__hisimsoi_va__242bc21d/state.rs",
-      "bytes": 137984,
-      "blake3": "d4d2eb590db513ef64d0c8878e76eb58a21d406504c665f69809062fd1879f55"
+      "bytes": 137988,
+      "blake3": "0feff2e614b6775e8ab8797f45b7a4dcbd770a06bc23a95e25d5fee801168996"
     },
     {
       "relative_path": "models/hisimsoi-va-242bc21d/src/lib.rs",
@@ -3147,8 +3147,8 @@
     },
     {
       "relative_path": "models/hisimsoi-va-38074d06/src/hisimsoi_n5__hisimsoi_va__38074d06/noise.rs",
-      "bytes": 565224,
-      "blake3": "2c32aa5c6ec67d3f231e3311394acdcd41b42353d4bf7f2b7f9b51dceda3554a"
+      "bytes": 566146,
+      "blake3": "4640711596656129f7cf9d231c3ec44d80a60ad947180eca48b49d3f039559f5"
     },
     {
       "relative_path": "models/hisimsoi-va-38074d06/src/hisimsoi_n5__hisimsoi_va__38074d06/outputs.rs",
@@ -3157,13 +3157,13 @@
     },
     {
       "relative_path": "models/hisimsoi-va-38074d06/src/hisimsoi_n5__hisimsoi_va__38074d06/stamp.rs",
-      "bytes": 828997,
-      "blake3": "4071d78a6b30e622386d8e2de9f8a6bd8aacd379e6d743ee7fd1cf77aed48f43"
+      "bytes": 824578,
+      "blake3": "ea3052d4b3fe2b80f004211d3a853dd17ed3bec35420606054b5bfa47ce4fcd5"
     },
     {
       "relative_path": "models/hisimsoi-va-38074d06/src/hisimsoi_n5__hisimsoi_va__38074d06/state.rs",
-      "bytes": 138509,
-      "blake3": "c2b298a04f1b960d40b112b44b3ad27dcc0745ba57ce509bfcf34c1787a5bcf9"
+      "bytes": 138512,
+      "blake3": "b7ff9caee28a84a7d03a43e5d0c7229a13f29825d10f6fb047dc34912d30a6f3"
     },
     {
       "relative_path": "models/hisimsoi-va-38074d06/src/lib.rs",
@@ -3192,8 +3192,8 @@
     },
     {
       "relative_path": "models/hisimsoi-va-5be18005/src/hisimsoi__hisimsoi_va__5be18005/noise.rs",
-      "bytes": 565264,
-      "blake3": "0708b956274c2a343c9403280bff0e3910ea930c20bb778c2b6a1c54af1b375e"
+      "bytes": 566186,
+      "blake3": "acf5a10f92e9f5213e80b3a605d8257d2f219b515d7af7428372933af808975d"
     },
     {
       "relative_path": "models/hisimsoi-va-5be18005/src/hisimsoi__hisimsoi_va__5be18005/outputs.rs",
@@ -3202,13 +3202,13 @@
     },
     {
       "relative_path": "models/hisimsoi-va-5be18005/src/hisimsoi__hisimsoi_va__5be18005/stamp.rs",
-      "bytes": 829781,
-      "blake3": "7a929f96b1a04ee9d57545a69ab000f2aa32a0826e3c04a6e07fcf4b7b502347"
+      "bytes": 825339,
+      "blake3": "951655610f6d47e764a4b9e69afff3a40d48b5e1bcdb4f466620d2abee731b96"
     },
     {
       "relative_path": "models/hisimsoi-va-5be18005/src/hisimsoi__hisimsoi_va__5be18005/state.rs",
-      "bytes": 139302,
-      "blake3": "83347a34a70c1b110126ab6af430df4b8d834a3103a3c70cdc05c15bf8dac30a"
+      "bytes": 139303,
+      "blake3": "18e985657ff814f319b5b417f3fbc96a44c8d26956d99c62aba9a301217763bb"
     },
     {
       "relative_path": "models/hisimsoi-va-5be18005/src/lib.rs",
@@ -3237,8 +3237,8 @@
     },
     {
       "relative_path": "models/hisimsotb-va/src/hisimsotb__hisimsotb_va__41200697/noise.rs",
-      "bytes": 350342,
-      "blake3": "922ec4188f3ced5c1716ad223e8c55fac3c16eea5b4277fc417c6f93e711caa9"
+      "bytes": 350912,
+      "blake3": "2673ca8fbb550c03fc909f574935fca4d3d57fe4763294b744c4a2690f6dec65"
     },
     {
       "relative_path": "models/hisimsotb-va/src/hisimsotb__hisimsotb_va__41200697/outputs.rs",
@@ -3247,13 +3247,13 @@
     },
     {
       "relative_path": "models/hisimsotb-va/src/hisimsotb__hisimsotb_va__41200697/stamp.rs",
-      "bytes": 447778,
-      "blake3": "38347eca4c7a567177942bf2bf6a3dbaa8ed7b829946dfb4dac72cb9918adf54"
+      "bytes": 452531,
+      "blake3": "5c5b76c9bf89237149b1fc0542c8d1882c326c4f0ca9ab8e1c26b1b9a1b6d97c"
     },
     {
       "relative_path": "models/hisimsotb-va/src/hisimsotb__hisimsotb_va__41200697/state.rs",
       "bytes": 113933,
-      "blake3": "c2d9cfd036f4d9aa0478af8a815a21d15f20b8893921c8150071e5adf3c9cd41"
+      "blake3": "32500714f2558673b58cc2defc8ac736807b49aa42ddda9cf832cdcd764024ec"
     },
     {
       "relative_path": "models/hisimsotb-va/src/lib.rs",
@@ -3292,13 +3292,13 @@
     },
     {
       "relative_path": "models/juncap200/src/juncap200__juncap200__94ba75b4/stamp.rs",
-      "bytes": 141643,
-      "blake3": "556852fea98da14b1efcc9186c40331dedc3428de6d8bf160102d2efe8ae52d6"
+      "bytes": 142304,
+      "blake3": "48d5b4118d791e4442c8db547bfc6fa12a171d36bafbdb006ebb5b73d311bc9a"
     },
     {
       "relative_path": "models/juncap200/src/juncap200__juncap200__94ba75b4/state.rs",
-      "bytes": 57778,
-      "blake3": "d1cd6a32f626fab620fde2aa5fc389de7dcc35c19141f316d15f56a934163e48"
+      "bytes": 57781,
+      "blake3": "952ee003b324e332f4761466e5334ec29391148579f628aacf416562064575bd"
     },
     {
       "relative_path": "models/juncap200/src/lib.rs",
@@ -3328,7 +3328,7 @@
     {
       "relative_path": "models/l-utsoi-485e0ac9/src/l_utsoi_102_nqs__l_utsoi__485e0ac9/noise.rs",
       "bytes": 233217,
-      "blake3": "30e5cae989f36cc7baca2e758aa8785fb6af934ace44a7c876d81183e30d6173"
+      "blake3": "26aff70b6cb2306de228d7a50544d2386dfc3cdf9018aecf03ea333415173aa0"
     },
     {
       "relative_path": "models/l-utsoi-485e0ac9/src/l_utsoi_102_nqs__l_utsoi__485e0ac9/outputs.rs",
@@ -3337,13 +3337,13 @@
     },
     {
       "relative_path": "models/l-utsoi-485e0ac9/src/l_utsoi_102_nqs__l_utsoi__485e0ac9/stamp.rs",
-      "bytes": 516535,
-      "blake3": "a35195da4803b3698b8089fe223129f1b6f78da24dd732d041124dae942d8346"
+      "bytes": 517993,
+      "blake3": "b24e23a928a71023078f0edd52a3b0ae13fca57b32dfca156594a7a6b789e4e3"
     },
     {
       "relative_path": "models/l-utsoi-485e0ac9/src/l_utsoi_102_nqs__l_utsoi__485e0ac9/state.rs",
-      "bytes": 148002,
-      "blake3": "72ee641da0cb9318ffe9d9deac70da729e85846f35dbc915df1e486c743efe8a"
+      "bytes": 147993,
+      "blake3": "dc954b368cd938cf34b2d553b783adb4ed3b4057877ab17a7b2ba53d5ca83b95"
     },
     {
       "relative_path": "models/l-utsoi-485e0ac9/src/lib.rs",
@@ -3373,7 +3373,7 @@
     {
       "relative_path": "models/l-utsoi-832ce87d/src/l_utsoi_102__l_utsoi__832ce87d/noise.rs",
       "bytes": 233013,
-      "blake3": "6c14881d5e31ef966ca9b2e7fcdf413c64b5e21d3aa652e4e24390f5398c411b"
+      "blake3": "00ccbc005199a1c55189e47fd72bdeade41d3597e15819527e247712561b2b61"
     },
     {
       "relative_path": "models/l-utsoi-832ce87d/src/l_utsoi_102__l_utsoi__832ce87d/outputs.rs",
@@ -3382,13 +3382,13 @@
     },
     {
       "relative_path": "models/l-utsoi-832ce87d/src/l_utsoi_102__l_utsoi__832ce87d/stamp.rs",
-      "bytes": 507273,
-      "blake3": "a39b0a07d613ac1b18010a5546d69d916a3df8b1f31dc42fc3f6f691643c10d2"
+      "bytes": 507798,
+      "blake3": "5ffc2b135307a3d2963cea75ca1afc0fc5db78e903af6f2c1faf0c06bf8bf6da"
     },
     {
       "relative_path": "models/l-utsoi-832ce87d/src/l_utsoi_102__l_utsoi__832ce87d/state.rs",
-      "bytes": 145601,
-      "blake3": "327dbd8094ce58bcabcc00eb2849594d3344ac2544152f79a729305b1beaea0c"
+      "bytes": 145598,
+      "blake3": "13032262d6a870b5536847c4e7b7c6df9a3262025e68398bf9599a2aedde7a21"
     },
     {
       "relative_path": "models/l-utsoi-832ce87d/src/lib.rs",
@@ -3432,13 +3432,13 @@
     },
     {
       "relative_path": "models/mosvar/src/mosvar__mosvar__0a88ed4a/stamp.rs",
-      "bytes": 104447,
-      "blake3": "8e67752d27562e1a8557ddfc598f7d341159b304e3f7a31cf7003f40a495d525"
+      "bytes": 106123,
+      "blake3": "8496123fece5f6b34add6c432f1e026f3ea051196291fb6fb1e951c6f1eba0bd"
     },
     {
       "relative_path": "models/mosvar/src/mosvar__mosvar__0a88ed4a/state.rs",
-      "bytes": 55916,
-      "blake3": "8097d0cf46d7862e4869e86109adb74e415edbfa14ed41769a0e39726652acd3"
+      "bytes": 55922,
+      "blake3": "a6469067de8288dd627d52291eac85618f7c9bd9013d911817a787557ee9ba0b"
     },
     {
       "relative_path": "models/mvsg-cmc/.rspice-veriloga-model-package",
@@ -3477,13 +3477,13 @@
     },
     {
       "relative_path": "models/mvsg-cmc/src/mvsg_cmc_4__mvsg_cmc__7d7f784b/stamp.rs",
-      "bytes": 615158,
-      "blake3": "a03ce9e09c89ed605b2cd63532aa0372c4a1b0132bbdcb23674912a639af3b77"
+      "bytes": 593364,
+      "blake3": "fd5d58398fcdcbf461df3e846f89d452384365ae9dc6868438dfda25943fcc8d"
     },
     {
       "relative_path": "models/mvsg-cmc/src/mvsg_cmc_4__mvsg_cmc__7d7f784b/state.rs",
-      "bytes": 126262,
-      "blake3": "dbb922a1b5a1c880e9ca1888af57132d5e264d28b48cce91a7480d6d95920005"
+      "bytes": 126256,
+      "blake3": "e14ab7121f96d867a42e739f42405dc24857eec19ada47514911e8e0f85a0296"
     },
     {
       "relative_path": "models/psp102bva/.rspice-veriloga-model-package",
@@ -3522,13 +3522,13 @@
     },
     {
       "relative_path": "models/psp102bva/src/psp102b__psp102bva__2d3129cf/stamp.rs",
-      "bytes": 443936,
-      "blake3": "e5b4c0d544d2f8a6323e573ec5bdda3e8534b30bae2fc17d96a074e2a7f58520"
+      "bytes": 445975,
+      "blake3": "6bdf74a6396e4b1d43ecf91182734f62288e1cc359c2126052cdf1c326c7689b"
     },
     {
       "relative_path": "models/psp102bva/src/psp102b__psp102bva__2d3129cf/state.rs",
-      "bytes": 90077,
-      "blake3": "7dcc7c6a17beb4cd16311d173342f3298636ec27fa4209b6189cac8bedb40dfe"
+      "bytes": 90079,
+      "blake3": "c8234cf71575e68b760061d2488323138d6e7f20e867d521e56555eb471d75b7"
     },
     {
       "relative_path": "models/psp102eva/.rspice-veriloga-model-package",
@@ -3567,13 +3567,13 @@
     },
     {
       "relative_path": "models/psp102eva/src/psp102e__psp102eva__61740579/stamp.rs",
-      "bytes": 433079,
-      "blake3": "6a43bfdeb3d79f68412e3df163d1350780d32fdf31d7e6b06636e0b80a58d627"
+      "bytes": 435118,
+      "blake3": "e51fca5140808b05d547738ad907eb43444faced857900edfa88663798de66bf"
     },
     {
       "relative_path": "models/psp102eva/src/psp102e__psp102eva__61740579/state.rs",
       "bytes": 67700,
-      "blake3": "a6abb8a0ab6621a61bcd3a9ab32d3269d8df8ca7cb928d5e5a54d341eaba7f72"
+      "blake3": "93476951fdb9158fe4b05470926becabafbecda2d7bbf4544ee7ad7aeaa81228"
     },
     {
       "relative_path": "models/psp102va/.rspice-veriloga-model-package",
@@ -3612,13 +3612,13 @@
     },
     {
       "relative_path": "models/psp102va/src/psp102__psp102va__f1bfc14e/stamp.rs",
-      "bytes": 445709,
-      "blake3": "09927288dee3ae7a5e72ece9a7f1df316141b85a36f356a30cb3fa345b455383"
+      "bytes": 447748,
+      "blake3": "cb7677b2c64d4211b5282130e81c308d1d0ca05c73f2bb1ded663a72fa0a63a7"
     },
     {
       "relative_path": "models/psp102va/src/psp102__psp102va__f1bfc14e/state.rs",
-      "bytes": 82875,
-      "blake3": "bf4e4be43f7739a662b39eb250c85f9b4d52bcb419e98616cbf58dcf646e7376"
+      "bytes": 82876,
+      "blake3": "acb2185e5bd554488538a933963fd7c3b1a86cf424b656cea3e9427b34f336c6"
     },
     {
       "relative_path": "models/psp103tva/.rspice-veriloga-model-package",
@@ -3657,13 +3657,13 @@
     },
     {
       "relative_path": "models/psp103tva/src/psp103t__psp103tva__ed4bdd6f/stamp.rs",
-      "bytes": 545673,
-      "blake3": "f153d2885f0e9df6f7deaa8b2308b05f183e3223ec7c3ca30ef671b4479ccf8f"
+      "bytes": 548032,
+      "blake3": "55cc64ff8dcbd5d6b5737ff8302865aa0c60f2907ee1d88bb472a884a8b9ae84"
     },
     {
       "relative_path": "models/psp103tva/src/psp103t__psp103tva__ed4bdd6f/state.rs",
-      "bytes": 208329,
-      "blake3": "eb933b2c5fede7c4d962493e95a988fe914633b64f8765b169165c807736cb9e"
+      "bytes": 208319,
+      "blake3": "9c0b06d42e86f08b1ad1fef449a9aa787ac59d0ac1429b6772fca01ef9bc9c1c"
     },
     {
       "relative_path": "models/psp103va/.rspice-veriloga-model-package",
@@ -3702,13 +3702,13 @@
     },
     {
       "relative_path": "models/psp103va/src/psp103__psp103va__03c38fd5/stamp.rs",
-      "bytes": 531551,
-      "blake3": "88ede77814a662c26bfca315748bc699ee27ee7bf1da01f3ec8879c658f6798e"
+      "bytes": 533521,
+      "blake3": "4e3dfa1ad1530bf6c8cb4eb1e18cb9e7f2bd3d6ef3fb0632ea8fcf0051bf9643"
     },
     {
       "relative_path": "models/psp103va/src/psp103__psp103va__03c38fd5/state.rs",
-      "bytes": 205978,
-      "blake3": "b87a18d945429a688540e1a97aead8079fcd2049e148ef0da9bd428d1706ae13"
+      "bytes": 205976,
+      "blake3": "375073bb4143256efe3ebc9d6beef494a6e6fcdcb60a4b3df290af824d49f065"
     },
     {
       "relative_path": "models/psp104tva/.rspice-veriloga-model-package",
@@ -3747,13 +3747,13 @@
     },
     {
       "relative_path": "models/psp104tva/src/psp104t__psp104tva__0878692d/stamp.rs",
-      "bytes": 609180,
-      "blake3": "1cf827e552605f66567e99199d811b1a9912a1548bc3b2c3264f5d7b420f57d6"
+      "bytes": 611539,
+      "blake3": "020a9e7b6171178445580e232e3f14223e846e2b90414198df64c3e9cf692cae"
     },
     {
       "relative_path": "models/psp104tva/src/psp104t__psp104tva__0878692d/state.rs",
       "bytes": 247513,
-      "blake3": "52b3057e9bd21b3133627f69e4957d4955ac9e1cc57c665b60ba7be3c99b8142"
+      "blake3": "71322041810f9cc1f503bcaf310e9a363f193db0954ea213d31b57ac1b87fb3a"
     },
     {
       "relative_path": "models/psp104va/.rspice-veriloga-model-package",
@@ -3792,13 +3792,13 @@
     },
     {
       "relative_path": "models/psp104va/src/psp104__psp104va__75652357/stamp.rs",
-      "bytes": 591663,
-      "blake3": "42b5bcdbf56d3e9fe086011257d3788e421342b4051198d65c11f2587ed02c88"
+      "bytes": 593643,
+      "blake3": "05cd4c2c768bc5b89af547d4d61ba0645137546791f83c56b8f846b84d5861f0"
     },
     {
       "relative_path": "models/psp104va/src/psp104__psp104va__75652357/state.rs",
       "bytes": 242845,
-      "blake3": "a2544f79dc239699ed2053594c9b7ab72f248c4d6e5397dd074aeea8baee4462"
+      "blake3": "21463d45f7d832a2cfce46f8b87a236e5cc6377d85d27de4bf62023c7594fb6d"
     },
     {
       "relative_path": "models/pspnqs102bva/.rspice-veriloga-model-package",
@@ -3837,13 +3837,13 @@
     },
     {
       "relative_path": "models/pspnqs102bva/src/psp102b_nqs__pspnqs102bva__d6599c5c/stamp.rs",
-      "bytes": 854356,
-      "blake3": "cda456cc9f8ad4397b020614231753c85a6c04c9c93f04cd9f1d3f385d0e6f13"
+      "bytes": 856817,
+      "blake3": "da2b5b5bbf3dbc57c5f910834e8f01d9fb33be37a1429bf0d5beb0c743765fd9"
     },
     {
       "relative_path": "models/pspnqs102bva/src/psp102b_nqs__pspnqs102bva__d6599c5c/state.rs",
-      "bytes": 91295,
-      "blake3": "6dc305f5b84e302e57813a1f41434bc24519a2e3260227aeaaae2f8c61bee12a"
+      "bytes": 91297,
+      "blake3": "850844e03e2c145db5c394def6a7a660a304e389e3435bd04260ca43ea90e838"
     },
     {
       "relative_path": "models/pspnqs102eva/.rspice-veriloga-model-package",
@@ -3882,13 +3882,13 @@
     },
     {
       "relative_path": "models/pspnqs102eva/src/psp102e_nqs__pspnqs102eva__0556fd22/stamp.rs",
-      "bytes": 843312,
-      "blake3": "00cd711dab5d3d8a056cbd5c34b03cf97e7dfec8b2328e6c4bdb171821cf7346"
+      "bytes": 845773,
+      "blake3": "678b16557f35c5a525fb95f1a7bd0c810842b019a1daebbeb51df5a139e3803b"
     },
     {
       "relative_path": "models/pspnqs102eva/src/psp102e_nqs__pspnqs102eva__0556fd22/state.rs",
-      "bytes": 68939,
-      "blake3": "e555d2126015fc9322d0d974845876502b90426266900575ff162f7271a30ed7"
+      "bytes": 68938,
+      "blake3": "743df38982741a95cd3e560b8ae6c6db5456bfb909321aeffdce06e273bdd3e9"
     },
     {
       "relative_path": "models/pspnqs102va/.rspice-veriloga-model-package",
@@ -3927,13 +3927,13 @@
     },
     {
       "relative_path": "models/pspnqs102va/src/psp102_nqs__pspnqs102va__b11ebde9/stamp.rs",
-      "bytes": 856143,
-      "blake3": "6be0f70c6670277e86eea76f15730debccff7f90a311fcc1ed28771001977c26"
+      "bytes": 858604,
+      "blake3": "e50a3bc0db23f82f84ac3682d3c5e2dc8612c7f71f53cdc047b22bb747b5d52b"
     },
     {
       "relative_path": "models/pspnqs102va/src/psp102_nqs__pspnqs102va__b11ebde9/state.rs",
-      "bytes": 84100,
-      "blake3": "e3c003c012a2625f10ee4cab424c7c0b82f094d0264b7b459096c4d6a02ef6a4"
+      "bytes": 84090,
+      "blake3": "e70c40f01c487eee070c77632859687b3c5fa11d25608d2d07e5b472b13e757c"
     },
     {
       "relative_path": "models/pspnqs103va/.rspice-veriloga-model-package",
@@ -3972,13 +3972,13 @@
     },
     {
       "relative_path": "models/pspnqs103va/src/psp103_nqs__pspnqs103va__fe75f349/stamp.rs",
-      "bytes": 941853,
-      "blake3": "cd8ddf215841d27ca8f8500abc3a4d403315c7bb54e9e0adf708659020158a60"
+      "bytes": 944270,
+      "blake3": "9346df7863da05e061334c92486d94b1e80f766d489c867356fb22b59b4e17ea"
     },
     {
       "relative_path": "models/pspnqs103va/src/psp103_nqs__pspnqs103va__fe75f349/state.rs",
-      "bytes": 207650,
-      "blake3": "707fad34c3980690379141bbaabacf7f06df7ccda23f64ff99d1fdc9fd4fb03b"
+      "bytes": 207649,
+      "blake3": "d266fe33e0b72f130e973ef3839b2b936c3969ff81fc20378cc8d5d8e6fe7d9b"
     },
     {
       "relative_path": "models/pspnqs104va/.rspice-veriloga-model-package",
@@ -4017,13 +4017,13 @@
     },
     {
       "relative_path": "models/pspnqs104va/src/psp104_nqs__pspnqs104va__1d25ee14/stamp.rs",
-      "bytes": 1001076,
-      "blake3": "d91ce5b01fedfaaa50210322e3b219941f487f051a8090c7b3109c5d70f3be87"
+      "bytes": 1003593,
+      "blake3": "b75e704415d9be8b7168703bf9f116d5637a16b5b48ae9ac1c2d6aa4dd5d5b91"
     },
     {
       "relative_path": "models/pspnqs104va/src/psp104_nqs__pspnqs104va__1d25ee14/state.rs",
-      "bytes": 245347,
-      "blake3": "fa85bb052935501534e58123558eae76a901d1d48d0e5bf931fa07a15210e66e"
+      "bytes": 245341,
+      "blake3": "177916f3aad9c1a5987400eb7b10bd37979877921ba043c94e4d2d8b11c7daa5"
     },
     {
       "relative_path": "models/r2-cmc/.rspice-veriloga-model-package",
@@ -4098,7 +4098,7 @@
     {
       "relative_path": "models/r2-et-cmc/src/r2_et_cmc__r2_et_cmc__a8425039/noise.rs",
       "bytes": 20584,
-      "blake3": "18e10d3ad4951e70da8cebde29f96a3c3c3528ed3f8282f137815c810fa19b98"
+      "blake3": "1d09b64c2e5fffe4a677cca730242415a44d9f4deb783013b46c0f2f00768fe8"
     },
     {
       "relative_path": "models/r2-et-cmc/src/r2_et_cmc__r2_et_cmc__a8425039/outputs.rs",
@@ -4107,13 +4107,13 @@
     },
     {
       "relative_path": "models/r2-et-cmc/src/r2_et_cmc__r2_et_cmc__a8425039/stamp.rs",
-      "bytes": 24789,
-      "blake3": "b0facfd4b4b133a09a1ea0ca1f242fae22e35515ee4ba476d3e13a5adef5524b"
+      "bytes": 25091,
+      "blake3": "beee12cc1c5f34037b2aceba1c772121eedc7b6d6ec2a04b1f9214d30f61781a"
     },
     {
       "relative_path": "models/r2-et-cmc/src/r2_et_cmc__r2_et_cmc__a8425039/state.rs",
-      "bytes": 52298,
-      "blake3": "77b57528f836acf34dcc2b026d8b389a5ea3937b7e9ce61645c7536cfe13deae"
+      "bytes": 52300,
+      "blake3": "8f8e98bd696389c094e2385de9e7e5f13868a27f84ceeadcc188a12a4334cc2f"
     },
     {
       "relative_path": "models/r3-cmc/.rspice-veriloga-model-package",
@@ -4152,13 +4152,13 @@
     },
     {
       "relative_path": "models/r3-cmc/src/r3_cmc__r3_cmc__2e3554ae/stamp.rs",
-      "bytes": 69675,
-      "blake3": "91f0b66a376b180acc85413f9e90b14ef9f30fe10c84aa628b8158a3ef1c56ca"
+      "bytes": 71034,
+      "blake3": "ca0ea6d23a79ff4f784e215532eacdb7754be14f65eaad3e647fc304176a2474"
     },
     {
       "relative_path": "models/r3-cmc/src/r3_cmc__r3_cmc__2e3554ae/state.rs",
-      "bytes": 71494,
-      "blake3": "6d461d02b93e4cc58d1cb2b16071abd75a0f86357fd768eb57da6fbaef48add2"
+      "bytes": 71487,
+      "blake3": "fef673b207b70d923ee86940068e17dd5ce0bf8e255954cb2c0eb363197a3f80"
     },
     {
       "relative_path": "models/vbic-4t-et-cf/.rspice-veriloga-model-package",
@@ -4197,13 +4197,13 @@
     },
     {
       "relative_path": "models/vbic-4t-et-cf/src/vbic_4t_et_cf__vbic_4t_et_cf__3990c5a1/stamp.rs",
-      "bytes": 89886,
-      "blake3": "8de8707157171a2909f548dda0f753856365e2a97e573606119073264aed481e"
+      "bytes": 94079,
+      "blake3": "402dd40237ad2b5fe60a4371fe69640614ee072a94f7811371434fcf73d493be"
     },
     {
       "relative_path": "models/vbic-4t-et-cf/src/vbic_4t_et_cf__vbic_4t_et_cf__3990c5a1/state.rs",
-      "bytes": 56776,
-      "blake3": "b144261fa879ae4a97bfb1b6cda221e9fd6d279921b975586f822d1c770f40ab"
+      "bytes": 56771,
+      "blake3": "4137e7ba43adf0ae0fb4fcd2e9a87c02000c45ef944e087f7cf50994c69ccfdd"
     },
     {
       "relative_path": "models/vbic13-3t-et/.rspice-veriloga-model-package",
@@ -4242,13 +4242,13 @@
     },
     {
       "relative_path": "models/vbic13-3t-et/src/vbic_3t_et__vbic13_3t_et__bd2f63d4/stamp.rs",
-      "bytes": 146711,
-      "blake3": "c18bbdeac04113b422b04fc07d937c37edffdf653427b39fe8196a0e898244e4"
+      "bytes": 151250,
+      "blake3": "2792e33fb4ec0d7049095eab991853507668ec2cabeb317128c5650633267bb5"
     },
     {
       "relative_path": "models/vbic13-3t-et/src/vbic_3t_et__vbic13_3t_et__bd2f63d4/state.rs",
-      "bytes": 68368,
-      "blake3": "5baf76256c46f38d54055a4fb58413397a8929253baa4418e31d8eb7bbfb8a1b"
+      "bytes": 68367,
+      "blake3": "1c9bc390f8744c99fb35a11a12abddf44117becf3b94655586155ca5b0e1fa14"
     },
     {
       "relative_path": "models/vbic13-4t/.rspice-veriloga-model-package",
@@ -4287,13 +4287,13 @@
     },
     {
       "relative_path": "models/vbic13-4t/src/vbic_1p3__vbic13_4t__132cb4e0/stamp.rs",
-      "bytes": 159117,
-      "blake3": "39677cd3d2674044b1781a6a65af5648cfc715d190cf291c9f75e6de8684cc6c"
+      "bytes": 164060,
+      "blake3": "72d09627d132fc17b0269869c30cc8ff7bb7da3f89221fe21385423e05152e10"
     },
     {
       "relative_path": "models/vbic13-4t/src/vbic_1p3__vbic13_4t__132cb4e0/state.rs",
-      "bytes": 68384,
-      "blake3": "1f4fc4acf90f45d7e895b7e134c5d3f1c69e2ff63173cdbcb08c4d28ae6f215c"
+      "bytes": 68379,
+      "blake3": "75786da635812dcb19d53246a0bccf4da741b3a1bfbfdfc49c30cfc18225cd51"
     },
     {
       "relative_path": "models/vbic13/.rspice-veriloga-model-package",
@@ -4332,13 +4332,13 @@
     },
     {
       "relative_path": "models/vbic13/src/vbic_3t__vbic13__aa00e2e7/stamp.rs",
-      "bytes": 146711,
-      "blake3": "c18bbdeac04113b422b04fc07d937c37edffdf653427b39fe8196a0e898244e4"
+      "bytes": 151250,
+      "blake3": "2792e33fb4ec0d7049095eab991853507668ec2cabeb317128c5650633267bb5"
     },
     {
       "relative_path": "models/vbic13/src/vbic_3t__vbic13__aa00e2e7/state.rs",
-      "bytes": 68219,
-      "blake3": "d27ea8f766b3af47779906ecd543a39732687f4808eeb0c07d0b204c3afdffb0"
+      "bytes": 68215,
+      "blake3": "936a122c9d6cc93b1750018370457799620faff7ebf3f1c38faad858db101206"
     },
     {
       "relative_path": "src/lib.rs",

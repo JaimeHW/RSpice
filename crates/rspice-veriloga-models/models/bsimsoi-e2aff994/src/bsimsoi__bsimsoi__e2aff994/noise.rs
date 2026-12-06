@@ -33,7 +33,7 @@ impl Instance {
 		if !self.multiplicity.is_finite() || self.multiplicity <= 0.0 {
 			return Err(GeneratedNoiseEvaluationError::InvalidMultiplicity { value: self.multiplicity });
 		}
-		let mut prepared = [0.0; 1098];
+		let mut prepared = [0.0; 1113];
 		let produced = canonical_model_preprocess(
 			&self.params.values,
 			&self.param_given[..],
@@ -250,28 +250,28 @@ impl Instance {
 		let CFK=staged[441];
 		let CFU=staged[442];
 		let CGF=staged[443];
-		let CJI=staged[972]!=0.0;
+		let CJI=staged[975]!=0.0;
 		let CKB=1.804851387e-35f64;
-		let CLT=staged[973]!=0.0;
-		let CMC=staged[974]!=0.0;
-		let CMV=staged[975]!=0.0;
-		let CMZ=staged[976]!=0.0;
-		let CNW=staged[977]!=0.0;
+		let CLT=staged[976]!=0.0;
+		let CMC=staged[977]!=0.0;
+		let CMV=staged[978]!=0.0;
+		let CMZ=staged[979]!=0.0;
+		let CNW=staged[980]!=0.0;
 		let COJ=staged[448];
-		let COR=staged[995]!=0.0;
-		let COS=staged[994]!=0.0;
-		let CPF=staged[998]!=0.0;
-		let CPT=staged[999]!=0.0;
-		let CQN=staged[1000]!=0.0;
-		let CRP=staged[1009]!=0.0;
-		let CSE=staged[1010]!=0.0;
+		let COR=staged[998]!=0.0;
+		let COS=staged[997]!=0.0;
+		let CPF=staged[1001]!=0.0;
+		let CPT=staged[1002]!=0.0;
+		let CQN=staged[1003]!=0.0;
+		let CRP=staged[1012]!=0.0;
+		let CSE=staged[1013]!=0.0;
 		let CSF=parameters[1320];
-		let CSG=staged[1011]!=0.0;
+		let CSG=staged[1014]!=0.0;
 		let CTI=1.804851387e-35f64;
 		let CWK=staged[515];
-		let CWO=staged[1012]!=0.0;
-		let CWT=staged[1013]!=0.0;
-		let CXU=staged[1025]!=0.0;
+		let CWO=staged[1015]!=0.0;
+		let CWT=staged[1016]!=0.0;
+		let CXU=staged[1028]!=0.0;
 		let CZS=1.804851387e-35f64;
 		let DAZ=1.804851387e-35f64;
 		let DCC=parameters[1316];

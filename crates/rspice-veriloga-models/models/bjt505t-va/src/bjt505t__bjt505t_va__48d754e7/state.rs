@@ -648,7 +648,7 @@ impl Instance {
 	pub const DDT_STATE_COUNT: usize = 11;
 	pub const IDT_STATE_COUNT: usize = 0;
 	pub const IDTMOD_STATE_COUNT: usize = 0;
-	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([58, 12, 75, 112, 19, 21, 124, 68, 147, 144, 22, 206, 213, 63, 99, 241, 133, 208, 230, 244, 42, 244, 48, 232, 141, 141, 202, 6, 232, 118, 127, 129]);
+	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([140, 93, 194, 247, 160, 10, 213, 215, 159, 128, 222, 164, 26, 43, 166, 67, 220, 114, 240, 86, 56, 218, 194, 142, 51, 221, 113, 156, 233, 221, 155, 79]);
 	pub const EVENT_STATE_COUNT: usize = 2;
 	pub const ONE_STEP_DAE_SPLIT_SAFE: bool = false;
 	pub const HB_ADMISSIBLE: bool = true;

@@ -5,8 +5,8 @@ use super::state::{CanonicalModelValues, Instance, PARAMETER_MODEL_FLAGS};
 use rspice_veriloga_runtime::{GeneratedEvalContext, GeneratedReactiveStamper, GeneratedStamper, install_generated_stage_values, L2, L3, L4, L5, L6, L7, L8, L9, integer, arithmetic::product_div, arithmetic::product_sum_div, arithmetic::sum_products_div, arithmetic::sum_products_div_lanes, rspice_eval_ddt, rspice_eval_idt, rspice_limexp, rspice_limited_exp, rspice_limited_exp_derivative, GeneratedDdtCandidateError, evaluate_generated_ddt_derivative};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-pub(super) const CANONICAL_MODEL_STAGE_SLOTS: [u32; 106] = [135, 75, 184, 185, 25, 31, 62, 66, 0, 136, 2, 14, 15, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16, 17, 18, 19, 20, 21, 22, 23, 24, 30, 143, 144, 145, 32, 36, 38, 40, 146, 147, 51, 53, 54, 59, 61, 148, 149, 151, 150, 76, 79, 82, 90, 95, 102, 103, 106, 110, 152, 119, 120, 121, 122, 123, 153, 154, 155, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 156, 157, 128, 158, 129, 159, 160, 179, 180, 181, 182, 183, 130, 131, 132, 133, 134];
-pub(super) const CANONICAL_TEMPERATURE_STAGE_SLOTS: [u32; 83] = [186, 28, 26, 137, 64, 138, 139, 27, 140, 107, 35, 44, 93, 78, 63, 47, 46, 141, 127, 117, 118, 142, 48, 50, 67, 57, 58, 65, 73, 74, 101, 109, 94, 92, 86, 187, 188, 29, 33, 34, 37, 43, 42, 39, 41, 45, 49, 52, 55, 56, 60, 68, 69, 70, 71, 72, 77, 80, 81, 83, 84, 87, 85, 88, 89, 91, 96, 97, 98, 114, 99, 100, 105, 104, 108, 112, 111, 115, 113, 116, 124, 125, 126];
+pub(super) const CANONICAL_MODEL_STAGE_SLOTS: [u32; 113] = [135, 75, 191, 192, 25, 31, 62, 66, 0, 136, 2, 14, 15, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16, 17, 18, 19, 20, 21, 22, 23, 24, 30, 143, 144, 145, 32, 36, 38, 40, 146, 147, 51, 53, 54, 59, 61, 148, 149, 151, 150, 76, 79, 82, 90, 95, 102, 103, 106, 110, 152, 119, 120, 121, 122, 123, 153, 154, 155, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 156, 157, 128, 158, 129, 159, 160, 161, 162, 163, 164, 165, 166, 167, 186, 187, 188, 189, 190, 130, 131, 132, 133, 134];
+pub(super) const CANONICAL_TEMPERATURE_STAGE_SLOTS: [u32; 83] = [193, 28, 26, 137, 64, 138, 139, 27, 140, 107, 35, 44, 93, 78, 63, 47, 46, 141, 127, 117, 118, 142, 48, 50, 67, 57, 58, 65, 73, 74, 101, 109, 94, 92, 86, 194, 195, 29, 33, 34, 37, 43, 42, 39, 41, 45, 49, 52, 55, 56, 60, 68, 69, 70, 71, 72, 77, 80, 81, 83, 84, 87, 85, 88, 89, 91, 96, 97, 98, 114, 99, 100, 105, 104, 108, 112, 111, 115, 113, 116, 124, 125, 126];
 
 pub(super) fn canonical_model_preprocess(
     parameters: &[f64],
@@ -16,7 +16,7 @@ pub(super) fn canonical_model_preprocess(
     staged: &[f64],
     temperature: f64,
     thermal_voltage: f64,
-) -> [f64; 106] {
+) -> [f64; 113] {
 	let A=parameters[88];
 	let B=1f64;
 	let D=1.23e8f64;
@@ -40,17 +40,14 @@ pub(super) fn canonical_model_preprocess(
 	let BU=parameters[14];
 	let CC=parameters[3];
 	let CK=parameters[83];
-	let DB=parameters[75];
-	let DE=0f64;
-	let DG=0f64;
-	let DI=0f64;
+	let DJ=0f64;
 	let DK=0f64;
-	let DM=0f64;
-	let DO=0f64;
-	let DQ=0f64;
+	let DL=0f64;
+	let DR=0f64;
 	let DS=0f64;
+	let DT=0f64;
 	let DU=0f64;
-	let DW=0f64;
+	let DV=parameters[75];
 	let DY=0f64;
 	let EA=0f64;
 	let EC=0f64;
@@ -59,13 +56,23 @@ pub(super) fn canonical_model_preprocess(
 	let EI=0f64;
 	let EK=0f64;
 	let EM=0f64;
-	let EV=0f64;
+	let EO=0f64;
+	let EQ=0f64;
+	let ES=0f64;
+	let EU=0f64;
+	let EW=0f64;
 	let EY=0f64;
 	let FA=0f64;
-	let FI=0f64;
-	let FK=0f64;
-	let FN=0f64;
+	let FC=0f64;
+	let FE=0f64;
+	let FG=0f64;
+	let FP=0f64;
 	let FS=0f64;
+	let FU=0f64;
+	let GC=0f64;
+	let GE=0f64;
+	let GH=0f64;
+	let GM=0f64;
 	let mut oBV=0.0;
 	let mut oBW=0.0;
 	let mut oBX=0.0;
@@ -76,12 +83,12 @@ pub(super) fn canonical_model_preprocess(
 	let mut oCR=0.0;
 	let mut oCU=0.0;
 	let mut oCV=0.0;
-	let mut oDD=false;
-	let mut oEX=false;
-	let mut oFH=false;
-	let mut oFJ=0.0;
-	let mut oFM=false;
-	let mut oFT=0.0;
+	let mut oDX=false;
+	let mut oFR=false;
+	let mut oGB=false;
+	let mut oGD=0.0;
+	let mut oGG=false;
+	let mut oGN=0.0;
 	let C=A== B;
 	let H;
 	let I;
@@ -192,117 +199,158 @@ pub(super) fn canonical_model_preprocess(
 	let CT=A* N;
 	let CW;
 	let CX;
+	let CY;
+	let CZ;
+	let DA;
+	let DB;
+	let DC;
+	let DD;
+	let DE;
 	if BG{
-	let CZ=if BH{
-	BE
+	let DG;
+	let DH;
+	let DI;
+	if BH{
+	DG=BE;
+	DH=DK;
+	DI=BE;
 	}else{
-	B
-	};
+	DG=B;
+	DH=BE;
+	DI=DL;
+	}
 	CW=BE;
-	CX=CZ;
+	CX=DG;
+	CY=DJ;
+	CZ=DH;
+	DA=DI;
+	DB=BE;
+	DC=BE;
+	DD=BE;
+	DE=BE;
 	}else{
-	let DA=if BH{
-	BE
+	let DM;
+	let DN;
+	let DO;
+	let DP;
+	let DQ;
+	if BH{
+	DM=BE;
+	DN=DR;
+	DO=DS;
+	DP=BE;
+	DQ=BE;
 	}else{
-	B
-	};
+	DM=B;
+	DN=BE;
+	DO=BE;
+	DP=DT;
+	DQ=DU;
+	}
 	CW=B;
-	CX=DA;
+	CX=DM;
+	CY=BE;
+	CZ=BE;
+	DA=BE;
+	DB=DN;
+	DC=DO;
+	DD=DP;
+	DE=DQ;
 	}
-	let CY=parameters[74]> BE;
-	let DC=DB== B;
-	if !DC{
-	let DD=DB== Q;
-	oDD=DD;
+	let DF=parameters[74]> BE;
+	let DW=DV== B;
+	if !DW{
+	let DX=DV== Q;
+	oDX=DX;
 	}
-	let DF=BE+ DE;
-	let DH=BE+ DG;
-	let DJ=BE+ DI;
-	let DL=BE+ (-DK);
-	let DN=BE+ (-DM);
-	let DP=BE+ DO;
-	let DR=BE+ DQ;
-	let DT=BE+ DS;
-	let DV=BE+ DU;
-	let DX=BE+ DW;
 	let DZ=BE+ DY;
 	let EB=BE+ EA;
 	let ED=BE+ EC;
-	let EF=BE+ EE;
+	let EF=BE+ (-EE);
 	let EH=BE+ (-EG);
-	let EJ=BE+ (-EI);
-	let EL=BE+ (-EK);
-	let EN=BE+ (-EM);
-	let EO;
-	let EP;
-	let EQ;
-	let ER;
-	let ES;
-	let ET;
-	let EU;
+	let EJ=BE+ EI;
+	let EL=BE+ EK;
+	let EN=BE+ EM;
+	let EP=BE+ EO;
+	let ER=BE+ EQ;
+	let ET=BE+ ES;
+	let EV=BE+ EU;
+	let EX=BE+ EW;
+	let EZ=BE+ EY;
+	let FB=BE+ (-FA);
+	let FD=BE+ (-FC);
+	let FF=BE+ (-FE);
+	let FH=BE+ (-FG);
+	let FI;
+	let FJ;
+	let FK;
+	let FL;
+	let FM;
+	let FN;
+	let FO;
 	if BG{
-	let FC;
-	let FD;
-	let FE;
-	let FF;
-	let FG;
+	let FW;
+	let FX;
+	let FY;
+	let FZ;
+	let GA;
 	if BH{
-	let EW=BE+ (-EV);
-	let EX=CW== BE;
-	oEX=EX;
-	let FH=CX== BE;
-	oFH=FH;
-	let FJ=-FI;
-	oFJ=FJ;
-	FC=BE;
-	FD=BE;
-	FE=EW;
-	FF=BE;
-	FG=BE;
+	let FQ=BE+ (-FP);
+	let FR=CW== BE;
+	oFR=FR;
+	let GB=CX== BE;
+	oGB=GB;
+	let GD=-GC;
+	oGD=GD;
+	FW=BE;
+	FX=BE;
+	FY=FQ;
+	FZ=BE;
+	GA=BE;
 	}else{
-	let EZ=BE+ (-EY);
-	let FB=BE+ FA;
-	FC=CX;
-	FD=CW;
-	FE=BE;
-	FF=EZ;
-	FG=FB;
+	let FT=BE+ (-FS);
+	let FV=BE+ FU;
+	FW=CX;
+	FX=CW;
+	FY=BE;
+	FZ=FT;
+	GA=FV;
 	}
-	EO=FC;
-	EP=FD;
-	EQ=FE;
-	ER=FF;
-	ES=FG;
-	ET=BE;
-	EU=BE;
+	FI=FW;
+	FJ=FX;
+	FK=FY;
+	FL=FZ;
+	FM=GA;
+	FN=BE;
+	FO=BE;
 	}else{
-	let FP;
-	let FQ;
-	let FR;
+	let GJ;
+	let GK;
+	let GL;
 	if BH{
-	let FL=BE+ (-FK);
-	let FM=CX== BE;
-	oFM=FM;
-	let FT=-FS;
-	oFT=FT;
-	FP=BE;
-	FQ=FL;
-	FR=BE;
+	let GF=BE+ (-GE);
+	let GG=CX== BE;
+	oGG=GG;
+	let GN=-GM;
+	oGN=GN;
+	GJ=BE;
+	GK=GF;
+	GL=BE;
 	}else{
-	let FO=BE+ (-FN);
-	FP=CX;
-	FQ=BE;
-	FR=FO;
+	let GI=BE+ (-GH);
+	GJ=CX;
+	GK=BE;
+	GL=GI;
 	}
-	EO=FP;
-	EP=CW;
-	EQ=BE;
-	ER=BE;
-	ES=BE;
-	ET=FQ;
-	EU=FR;
+	FI=GJ;
+	FJ=CW;
+	FK=BE;
+	FL=BE;
+	FM=BE;
+	FN=GK;
+	FO=GL;
 	}
-    [C as u8 as f64, K, M, N, O, P, S, T, U, AA as u8 as f64, AD, AE, AF, AG, AH, AK, AL, AM, AN, AO, AP, AQ, AR, AS, AT, AU, AV, AX, AY, AZ, BA, BB, BC, H, BD, BF as u8 as f64, BG as u8 as f64, BH as u8 as f64, BI, BJ, BN, BP, BR as u8 as f64, BT as u8 as f64, oBV, oBW, oBX, BY, BZ as u8 as f64, CA as u8 as f64, CB as u8 as f64, CD as u8 as f64, CE as u8 as f64, oCF, oCG, oCH, I, CI, CJ, CL, CM, CO, CP as u8 as f64, oCQ, oCU, oCV, CS, CT, CY as u8 as f64, DC as u8 as f64, oDD as u8 as f64, DF, DH, DJ, DL, DN, DP, DR, DT, DV, DX, DZ, EB, ED, EF, EH, EJ, EL, EN, oEX as u8 as f64, oFH as u8 as f64, oFJ, oFM as u8 as f64, oFT, EO, EP, EQ, ER, ES, ET, EU, BL, BO, BQ, CN, oCR]
+    [C as u8 as f64, K, M, N, O, P, S, T, U, AA as u8 as f64, AD, AE, AF, AG, AH, AK, AL, AM, AN, AO, AP, AQ, AR, AS, AT, AU, AV, AX, AY, AZ, BA, BB, BC, H, BD, BF as u8 as f64, BG as u8 as f64, BH as u8 as f64, BI, BJ, BN, BP, BR as u8 as f64, BT as u8 as f64, oBV, oBW, oBX, BY, BZ as u8 as f64, CA as u8 as f64, CB as u8 as f64, CD as u8 as f64, CE as u8 as f64, oCF, oCG, oCH, I, CI, CJ, CL, CM, CO, CP as u8 as f64, oCQ, oCU, oCV, CS, CT, DF as u8 as f64, DW as u8 as f64, oDX as u8 as f64, DZ, EB, ED, EF, EH, EJ, EL, EN, EP, ER, ET, EV, EX, EZ, FB, FD, FF, FH, oFR as u8 as f64, oGB as u8 as f64, oGD, oGG as u8 as f64, oGN, FI, FJ, CY, CZ, DA, DB, DC, DD, DE, FK, FL, FM, FN, FO, BL, BO, BQ, CN, oCR]
 }
 
 pub(super) fn canonical_temperature_preprocess(
@@ -867,33 +915,40 @@ impl Instance {
 		let AKG=staged[152]!=0.0;
 		let AKH=staged[119];
 		let AKL=L5([0f64;5]);
-		let AMV=staged[122];
-		let ANE=staged[123];
-		let AOL=staged[120];
-		let AOO=parameters[76];
-		let AOS=parameters[53];
-		let AOV=staged[121];
-		let APA=staged[124];
-		let ARR=staged[153]!=0.0;
-		let ASK=L5([0f64;5]);
-		let ASL=staged[125];
-		let ASQ=staged[126];
-		let ATH=0f64;
-		let AUW=0f64;
-		let AWF=0f64;
-		let AWO=staged[127];
-		let AWU=staged[154]!=0.0;
-		let AWX=staged[155]!=0.0;
-		let AXA=parameters[77];
-		let AXF=node_potentials[11];
-		let AXW=staged[156]!=0.0;
-		let AYD=0f64;
-		let AYF=staged[157]!=0.0;
-		let AYJ=staged[158]!=0.0;
-		let AZA=staged[159];
-		let AZC=node_potentials[23];
-		let AZQ=staged[160];
-		let AZS=node_potentials[25];
+		let AMG=staged[122];
+		let AMJ=staged[123];
+		let ANK=staged[120];
+		let ANN=parameters[76];
+		let ANR=parameters[53];
+		let ANU=staged[121];
+		let ANZ=staged[124];
+		let AQK=staged[153]!=0.0;
+		let ARD=L5([0f64;5]);
+		let ARE=staged[125];
+		let ARJ=staged[126];
+		let ARU=0f64;
+		let ATJ=0f64;
+		let AUA=0f64;
+		let AUJ=staged[127];
+		let AUP=staged[154]!=0.0;
+		let AUS=staged[155]!=0.0;
+		let AUV=parameters[77];
+		let AVA=node_potentials[11];
+		let AVR=staged[156]!=0.0;
+		let AVY=0f64;
+		let AWA=staged[157]!=0.0;
+		let AWE=staged[158]!=0.0;
+		let AWV=staged[159];
+		let AWX=node_potentials[23];
+		let AXL=staged[160];
+		let AXN=node_potentials[25];
+		let BIP=0f64;
+		let BIQ=0f64;
+		let BIR=0f64;
+		let BIS=0f64;
+		let BIT=0f64;
+		let BIU=0f64;
+		let BIV=0f64;
 		let mut oKC=0.0;
 		let G=F* (C- D);
 		let H=(L2([1f64,0.0])- L2([0.0,E]))* F;
@@ -2125,54 +2180,54 @@ impl Instance {
 		let AKI=OG* (AKH* (OL.powf(staged[134])));
 		let AKJ=(OF.powf(AKH))- OP;
 		let AKK=IS< BT;
-		let ANW;
-		let ANX;
+		let AMV;
+		let AMW;
 		if AKK{
-		let ANN=IS.exp();
-		let ANO=CG+ ANN;
-		let ANP=CG/ ANO;
-		let ANQ=((IT* ANN)).product_div((-ANP),ANO);
-		ANW=ANP;
-		ANX=ANQ;
+		let AMM=IS.exp();
+		let AMN=CG+ AMM;
+		let AMO=CG/ AMN;
+		let AMP=((IT* AMM)).product_div((-AMO),AMN);
+		AMV=AMO;
+		AMW=AMP;
 		}else{
-		let ANR=(-IS).exp();
-		let ANS=(IT* AR)* ANR;
-		let ANT=CG+ ANR;
-		let ANU=ANR/ ANT;
-		let ANV=(ANS).product_sum_div(HD,ANS,(-ANU),ANT);
-		ANW=ANU;
-		ANX=ANV;
+		let AMQ=(-IS).exp();
+		let AMR=(IT* AR)* AMQ;
+		let AMS=CG+ AMQ;
+		let AMT=AMQ/ AMS;
+		let AMU=(AMR).product_sum_div(HD,AMR,(-AMT),AMS);
+		AMV=AMT;
+		AMW=AMU;
 		}
-		let ANY=((AKI* ANW)+ (ANX* AKJ))* AFC;
-		let ANZ=QD* BD;
-		let AOA=JB/ QF;
-		let AOB=ANZ* AOA;
-		let AOC=AFZ* ABH;
-		let AOD=(((QE* BD)* AOA)+ (((QG).product_div((-AOA),QF))* ANZ))* AOC;
-		let AOE=AJD/ AIQ;
-		let AOF=JH* R;
-		let AOG=((AFC* ((AKJ* ANW)+ OP))+ (AOC* AOB))+ (AJC/ AIQ);
-		let AOH=AOF* AOG;
-		let AOI=(S* JH)* AOG;
-		let AOJ=((L4([ANY[0],ANY[1],0.0,0.0])+ (((ABI* AFZ)* AOB)+ L4([AOD[0],AOD[1],0.0,0.0])))+ L4([AOE[0],AOE[1],0.0,0.0]))* AOF;
-		let AOK=L5([0.0,AOI[0],AOI[1],0.0,0.0])+ L5([AOJ[0],0.0,AOJ[1],AOJ[2],AOJ[3]]);
-		let AOM=AOL* AJC;
-		let AON=AJD* AOL;
-		let AOP=AJD* AOO;
-		let AOQ=AGB+ (AOO* AJC);
-		let AOR=AGD+ L4([AOP[0],AOP[1],0.0,0.0]);
-		let AOT=(AOS* AOQ)+ AGF;
-		let AOU=(AOR* AOS)+ AGH;
-		let AOW=AOV* AOQ;
-		let AOX=AOR* AOV;
-		AKM=AOW;
-		AKN=AOM;
-		AKO=AOT;
-		AKP=AOH;
-		AKQ=AOX;
-		AKR=AON;
-		AKS=AOU;
-		AKT=AOK;
+		let AMX=((AKI* AMV)+ (AMW* AKJ))* AFC;
+		let AMY=QD* BD;
+		let AMZ=JB/ QF;
+		let ANA=AMY* AMZ;
+		let ANB=AFZ* ABH;
+		let ANC=(((QE* BD)* AMZ)+ (((QG).product_div((-AMZ),QF))* AMY))* ANB;
+		let AND=AJD/ AIQ;
+		let ANE=JH* R;
+		let ANF=((AFC* ((AKJ* AMV)+ OP))+ (ANB* ANA))+ (AJC/ AIQ);
+		let ANG=ANE* ANF;
+		let ANH=(S* JH)* ANF;
+		let ANI=((L4([AMX[0],AMX[1],0.0,0.0])+ (((ABI* AFZ)* ANA)+ L4([ANC[0],ANC[1],0.0,0.0])))+ L4([AND[0],AND[1],0.0,0.0]))* ANE;
+		let ANJ=L5([0.0,ANH[0],ANH[1],0.0,0.0])+ L5([ANI[0],0.0,ANI[1],ANI[2],ANI[3]]);
+		let ANL=ANK* AJC;
+		let ANM=AJD* ANK;
+		let ANO=AJD* ANN;
+		let ANP=AGB+ (ANN* AJC);
+		let ANQ=AGD+ L4([ANO[0],ANO[1],0.0,0.0]);
+		let ANS=(ANR* ANP)+ AGF;
+		let ANT=(ANQ* ANR)+ AGH;
+		let ANV=ANU* ANP;
+		let ANW=ANQ* ANU;
+		AKM=ANV;
+		AKN=ANL;
+		AKO=ANS;
+		AKP=ANG;
+		AKQ=ANW;
+		AKR=ANM;
+		AKS=ANT;
+		AKT=ANJ;
 		}else{
 		AKM=AGB;
 		AKN=AJC;
@@ -2211,47 +2266,53 @@ impl Instance {
 		let ALT=(L4([AFE[0],AFE[1],0.0,0.0])+ AKQ)+ L4([AKR[0],AKR[1],0.0,0.0]);
 		let ALU=F* ALS;
 		let ALV=ALT* F;
-		let ALW=ddt(0, ALU);
-		let ALX=L4(std::array::from_fn(|i| ddt_derivative(0,ALW,(ALV)[i])));
-		let ALY=BT+ ALW;
-		let ALZ=F* AFU;
-		let AMA=AFV* F;
-		let AMB=ddt(1, ALZ);
-		let AMC=L2(std::array::from_fn(|i| ddt_derivative(1,AMB,(AMA)[i])));
-		let AMD=BT+ AMB;
-		let AME=(AFX+ AKO)+ AJH;
-		let AMF=(L4([0.0,AFY[0],AFY[1],AFY[2]])+ AKS)+ L4([0.0,AJI[0],AJI[1],AJI[2]]);
-		let AMG=F* AME;
-		let AMH=AMF* F;
-		let AMI=ddt(2, AMG);
-		let AMJ=L4(std::array::from_fn(|i| ddt_derivative(2,AMI,(AMH)[i])));
-		let AMK=BT+ AMI;
-		let AML=F* AIO;
-		let AMM=AIP* F;
-		let AMN=ddt(3, AML);
-		let AMO=L2(std::array::from_fn(|i| ddt_derivative(3,AMN,(AMM)[i])));
-		let AMP=BT+ AMN;
-		let AMQ=F* AKP;
-		let AMR=AKT* F;
-		let AMS=ddt(4, AMQ);
-		let AMT=L5(std::array::from_fn(|i| ddt_derivative(4,AMS,(AMR)[i])));
-		let AMU=BT+ AMS;
-		let AMW=AMV* AE;
-		let AMX=AF* AMV;
-		let AMY=ddt(5, AMW);
-		let AMZ=L2(std::array::from_fn(|i| ddt_derivative(5,AMY,(AMX)[i])));
-		let ANA=AMZ* AR;
-		let ANB=-AMW;
-		let ANC=AMX* AR;
-		let AND=BT+ (-AMY);
-		let ANF=ANE* AH;
-		let ANG=AI* ANE;
-		let ANH=ddt(6, ANF);
-		let ANI=L2(std::array::from_fn(|i| ddt_derivative(6,ANH,(ANG)[i])));
-		let ANJ=ANI* AR;
-		let ANK=-ANF;
-		let ANL=ANG* AR;
-		let ANM=BT+ (-ANH);
+		let ALW=F* AFU;
+		let ALX=AFV* F;
+		let ALY=(AFX+ AKO)+ AJH;
+		let ALZ=(L4([0.0,AFY[0],AFY[1],AFY[2]])+ AKS)+ L4([0.0,AJI[0],AJI[1],AJI[2]]);
+		let AMA=F* ALY;
+		let AMB=ALZ* F;
+		let AMC=F* AIO;
+		let AMD=AIP* F;
+		let AME=F* AKP;
+		let AMF=AKT* F;
+		let AMH=-(AMG* AE);
+		let AMI=(AF* AMG)* AR;
+		let AMK=-(AMJ* AH);
+		let AML=(AI* AMJ)* AR;
+		let AOE;
+		let AOF;
+		let AOG;
+		let AOH;
+		let AOI;
+		let AOJ;
+		let AOK;
+		let AOL;
+		let AOM;
+		let AON;
+		let AOO;
+		let AOP;
+		let AOQ;
+		let AOR;
+		let AOS;
+		let AOT;
+		let AOU;
+		let AOV;
+		let AOW;
+		let AOX;
+		let AOY;
+		let AOZ;
+		let APA;
+		let APB;
+		let APC;
+		let APD;
+		let APE;
+		let APF;
+		let APG;
+		let APH;
+		let API;
+		let APJ;
+		let APK;
 		let APL;
 		let APM;
 		let APN;
@@ -2275,9 +2336,13 @@ impl Instance {
 		let AQF;
 		let AQG;
 		let AQH;
-		let AQI;
-		let AQJ;
-		let AQK;
+		if A{
+		let ANX=(YY* F)* AR;
+		let ANY=BT+ (-(F* YS));
+		let AOA=((AW* F)* ANZ)* AR;
+		let AOB=BT+ (-((F* AV)* ANZ));
+		let AOC=-(F* (AHS+ AKC));
+		let AOD=((L9([AHT[0],AHT[1],0.0,AHT[2],AHT[3],AHT[4],AHT[5],AHT[6],AHT[7]])+ AKE)* F)* AR;
 		let AQL;
 		let AQM;
 		let AQN;
@@ -2296,42 +2361,116 @@ impl Instance {
 		let ARA;
 		let ARB;
 		let ARC;
-		let ARD;
-		let ARE;
-		let ARF;
-		let ARG;
-		let ARH;
-		let ARI;
-		let ARJ;
-		let ARK;
-		let ARL;
-		let ARM;
-		let ARN;
-		let ARO;
-		if A{
-		let AOY=(YY* F)* AR;
-		let AOZ=BT+ (-(F* YS));
-		let APB=((AW* F)* APA)* AR;
-		let APC=BT+ (-((F* AV)* APA));
-		let APD=F* (AHS+ AKC);
-		let APE=(L9([AHT[0],AHT[1],0.0,AHT[2],AHT[3],AHT[4],AHT[5],AHT[6],AHT[7]])+ AKE)* F;
-		let APF=ddt(7, APD);
-		let APG=L9(std::array::from_fn(|i| ddt_derivative(7,APF,(APE)[i])));
-		let APH=APG* AR;
-		let API=-APD;
-		let APJ=APE* AR;
-		let APK=BT+ (-APF);
-		let ARS;
-		let ART;
-		let ARU;
-		let ARV;
-		let ARW;
-		let ARX;
-		let ARY;
-		let ARZ;
-		let ASA;
-		let ASB;
-		let ASC;
+		if B{
+		let ARF=((AL* F)* ARE)* AR;
+		let ARG=0f64+ (-((F* AJ)* ARE));
+		let ARH=(UF+ YZ)* F;
+		let ARI=BT+ (F* (UE+ YT));
+		let ARK=(AM* F)* ARJ;
+		let ARL=0f64+ ((F* AK)* ARJ);
+		let ARM=F* (AHA+ AKD);
+		let ARN=(AHB+ AKF)* F;
+		AQL=ARL;
+		AQM=ARG;
+		AQN=ARI;
+		AQO=BT;
+		AQP=BT;
+		AQQ=ARM;
+		AQR=BT;
+		AQS=ARM;
+		AQT=BT;
+		AQU=ARK;
+		AQV=ARF;
+		AQW=ARH;
+		AQX=ARD;
+		AQY=CD;
+		AQZ=ARN;
+		ARA=ARD;
+		ARB=ARN;
+		ARC=ARD;
+		}else{
+		let ARO=(UF+ YZ)* F;
+		let ARP=BT+ (F* (UE+ YT));
+		let ARQ=F* (AHA+ AKD);
+		let ARR=(AHB+ AKF)* F;
+		let ARS=(AM* F)* ARJ;
+		let ART=BT+ ((F* AK)* ARJ);
+		AQL=BT;
+		AQM=ARU;
+		AQN=BT;
+		AQO=ARP;
+		AQP=ART;
+		AQQ=BT;
+		AQR=ARQ;
+		AQS=BT;
+		AQT=ARQ;
+		AQU=CD;
+		AQV=BU;
+		AQW=ARD;
+		AQX=ARO;
+		AQY=ARS;
+		AQZ=ARD;
+		ARA=ARR;
+		ARB=ARD;
+		ARC=ARR;
+		}
+		AOE=AQL;
+		AOF=AQM;
+		AOG=ANY;
+		AOH=AOB;
+		AOI=AQN;
+		AOJ=AQO;
+		AOK=AQP;
+		AOL=BT;
+		AOM=BT;
+		AON=BT;
+		AOO=BT;
+		AOP=BT;
+		AOQ=BT;
+		AOR=BT;
+		AOS=AOC;
+		AOT=AQQ;
+		AOU=AQR;
+		AOV=BT;
+		AOW=BT;
+		AOX=BT;
+		AOY=BT;
+		AOZ=AOC;
+		APA=AQS;
+		APB=AQT;
+		APC=BT;
+		APD=BT;
+		APE=BT;
+		APF=BT;
+		APG=AQU;
+		APH=AQV;
+		API=ANX;
+		APJ=AOA;
+		APK=AQW;
+		APL=AQX;
+		APM=AQY;
+		APN=YM;
+		APO=YN;
+		APP=ARD;
+		APQ=YM;
+		APR=YN;
+		APS=ARD;
+		APT=CD;
+		APU=AOD;
+		APV=AQZ;
+		APW=ARA;
+		APX=ARD;
+		APY=YM;
+		APZ=ARD;
+		AQA=YM;
+		AQB=AOD;
+		AQC=ARB;
+		AQD=ARC;
+		AQE=ARD;
+		AQF=YM;
+		AQG=ARD;
+		AQH=YM;
+		}else{
 		let ASD;
 		let ASE;
 		let ASF;
@@ -2339,814 +2478,652 @@ impl Instance {
 		let ASH;
 		let ASI;
 		let ASJ;
+		let ASK;
+		let ASL;
+		let ASM;
+		let ASN;
+		let ASO;
+		let ASP;
+		let ASQ;
+		let ASR;
+		let ASS;
+		let AST;
+		let ASU;
+		let ASV;
+		let ASW;
+		let ASX;
+		let ASY;
+		let ASZ;
+		let ATA;
+		let ATB;
+		let ATC;
+		let ATD;
+		let ATE;
+		let ATF;
+		let ATG;
+		let ATH;
+		let ATI;
 		if B{
-		let ASM=((AL* F)* ASL)* AR;
-		let ASN=0f64+ (-((F* AJ)* ASL));
-		let ASO=(UF+ YZ)* F;
-		let ASP=BT+ (F* (UE+ YT));
-		let ASR=(AM* F)* ASQ;
-		let ASS=0f64+ ((F* AK)* ASQ);
-		let AST=F* (AHA+ AKD);
-		let ASU=(AHB+ AKF)* F;
-		let ASV=ddt(8, AST);
-		let ASW=L5(std::array::from_fn(|i| ddt_derivative(8,ASV,(ASU)[i])));
-		let ASX=BT+ ASV;
-		ARS=ASS;
-		ART=ASN;
-		ARU=ASP;
-		ARV=ASX;
-		ARW=BT;
-		ARX=BT;
-		ARY=BT;
-		ARZ=AST;
-		ASA=BT;
-		ASB=ASR;
-		ASC=ASM;
-		ASD=ASO;
-		ASE=ASW;
-		ASF=ASK;
-		ASG=ASK;
-		ASH=CD;
-		ASI=ASU;
-		ASJ=ASK;
+		let ARV=(YY* F)* AR;
+		let ARW=BT+ (-(F* YS));
+		let ARX=((AW* F)* ANZ)* AR;
+		let ARY=BT+ (-((F* AV)* ANZ));
+		let ATK=((AL* F)* ARE)* AR;
+		let ATL=0f64+ (-((F* AJ)* ARE));
+		let ATM=(UF+ YZ)* F;
+		let ATN=BT+ (F* (UE+ YT));
+		let ATO=F* (AHA+ AKD);
+		let ATP=(AHB+ AKF)* F;
+		let ATQ=-(F* (AHS+ AKC));
+		let ATR=((L9([AHT[0],AHT[1],0.0,AHT[2],AHT[3],AHT[4],AHT[5],AHT[6],AHT[7]])+ AKE)* F)* AR;
+		ASD=ATL;
+		ASE=ARW;
+		ASF=ARY;
+		ASG=ATN;
+		ASH=BT;
+		ASI=BT;
+		ASJ=BT;
+		ASK=BT;
+		ASL=ATO;
+		ASM=ATQ;
+		ASN=BT;
+		ASO=BT;
+		ASP=ATO;
+		ASQ=ATQ;
+		ASR=BT;
+		ASS=BT;
+		AST=ATK;
+		ASU=ARV;
+		ASV=ARX;
+		ASW=ATM;
+		ASX=YM;
+		ASY=YN;
+		ASZ=ARD;
+		ATA=CD;
+		ATB=ATP;
+		ATC=ATR;
+		ATD=ARD;
+		ATE=YM;
+		ATF=ATP;
+		ATG=ATR;
+		ATH=ARD;
+		ATI=YM;
 		}else{
-		let ASY=(UF+ YZ)* F;
-		let ASZ=BT+ (F* (UE+ YT));
-		let ATA=F* (AHA+ AKD);
-		let ATB=(AHB+ AKF)* F;
-		let ATC=ddt(9, ATA);
-		let ATD=L5(std::array::from_fn(|i| ddt_derivative(9,ATC,(ATB)[i])));
-		let ATE=BT+ ATC;
-		let ATF=(AM* F)* ASQ;
-		let ATG=BT+ ((F* AK)* ASQ);
-		ARS=BT;
-		ART=ATH;
-		ARU=BT;
-		ARV=BT;
-		ARW=ASZ;
-		ARX=ATE;
-		ARY=ATG;
-		ARZ=BT;
-		ASA=ATA;
-		ASB=CD;
-		ASC=BU;
-		ASD=ASK;
-		ASE=ASK;
-		ASF=ASY;
-		ASG=ATD;
-		ASH=ATF;
-		ASI=ASK;
-		ASJ=ATB;
+		let ARZ=(YY* F)* AR;
+		let ASA=BT+ (-(F* YS));
+		let ASB=((AW* F)* ANZ)* AR;
+		let ASC=BT+ (-((F* AV)* ANZ));
+		let ATS=(UF+ YZ)* F;
+		let ATT=BT+ (F* (UE+ YT));
+		let ATU=F* (AHA+ AKD);
+		let ATV=(AHB+ AKF)* F;
+		let ATW=-(F* (AHS+ AKC));
+		let ATX=((L9([AHT[0],AHT[1],0.0,AHT[2],AHT[3],AHT[4],AHT[5],AHT[6],AHT[7]])+ AKE)* F)* AR;
+		let ATY=(AM* F)* ARJ;
+		let ATZ=BT+ ((F* AK)* ARJ);
+		ASD=AUA;
+		ASE=BT;
+		ASF=BT;
+		ASG=BT;
+		ASH=ASA;
+		ASI=ASC;
+		ASJ=ATT;
+		ASK=ATZ;
+		ASL=BT;
+		ASM=BT;
+		ASN=ATU;
+		ASO=ATW;
+		ASP=BT;
+		ASQ=BT;
+		ASR=ATU;
+		ASS=ATW;
+		AST=BU;
+		ASU=YM;
+		ASV=YN;
+		ASW=ARD;
+		ASX=ARZ;
+		ASY=ASB;
+		ASZ=ATS;
+		ATA=ATY;
+		ATB=ARD;
+		ATC=YM;
+		ATD=ATV;
+		ATE=ATX;
+		ATF=ARD;
+		ATG=YM;
+		ATH=ATV;
+		ATI=ATX;
 		}
-		APL=ARS;
-		APM=ART;
-		APN=AOZ;
-		APO=APC;
-		APP=APK;
-		APQ=ARU;
-		APR=ARV;
-		APS=ARW;
-		APT=ARX;
-		APU=ARY;
-		APV=BT;
-		APW=BT;
-		APX=BT;
-		APY=BT;
-		APZ=BT;
-		AQA=BT;
-		AQB=BT;
-		AQC=BT;
-		AQD=BT;
-		AQE=BT;
-		AQF=BT;
-		AQG=API;
-		AQH=ARZ;
-		AQI=ASA;
-		AQJ=BT;
-		AQK=BT;
-		AQL=BT;
-		AQM=BT;
-		AQN=ASB;
-		AQO=ASC;
-		AQP=AOY;
-		AQQ=APB;
-		AQR=APH;
-		AQS=ASD;
-		AQT=ASE;
-		AQU=ASF;
-		AQV=ASG;
-		AQW=ASH;
-		AQX=YM;
-		AQY=YN;
-		AQZ=ASK;
-		ARA=ASK;
-		ARB=YM;
-		ARC=YM;
-		ARD=YN;
-		ARE=ASK;
-		ARF=ASK;
-		ARG=YM;
-		ARH=CD;
-		ARI=APJ;
-		ARJ=ASI;
-		ARK=ASJ;
-		ARL=ASK;
-		ARM=YM;
-		ARN=ASK;
-		ARO=YM;
-		}else{
-		let ATQ;
-		let ATR;
-		let ATS;
-		let ATT;
-		let ATU;
-		let ATV;
-		let ATW;
-		let ATX;
-		let ATY;
-		let ATZ;
-		let AUA;
-		let AUB;
-		let AUC;
-		let AUD;
+		AOE=ATJ;
+		AOF=ASD;
+		AOG=BT;
+		AOH=BT;
+		AOI=BT;
+		AOJ=BT;
+		AOK=BT;
+		AOL=ASE;
+		AOM=ASF;
+		AON=ASG;
+		AOO=ASH;
+		AOP=ASI;
+		AOQ=ASJ;
+		AOR=ASK;
+		AOS=BT;
+		AOT=BT;
+		AOU=BT;
+		AOV=ASL;
+		AOW=ASM;
+		AOX=ASN;
+		AOY=ASO;
+		AOZ=BT;
+		APA=BT;
+		APB=BT;
+		APC=ASP;
+		APD=ASQ;
+		APE=ASR;
+		APF=ASS;
+		APG=CD;
+		APH=AST;
+		API=YM;
+		APJ=YN;
+		APK=ARD;
+		APL=ARD;
+		APM=CD;
+		APN=ASU;
+		APO=ASV;
+		APP=ASW;
+		APQ=ASX;
+		APR=ASY;
+		APS=ASZ;
+		APT=ATA;
+		APU=YM;
+		APV=ARD;
+		APW=ARD;
+		APX=ATB;
+		APY=ATC;
+		APZ=ATD;
+		AQA=ATE;
+		AQB=YM;
+		AQC=ARD;
+		AQD=ARD;
+		AQE=ATF;
+		AQF=ATG;
+		AQG=ATH;
+		AQH=ATI;
+		}
+		let AQI=(SC+ SA)/ RX;
+		let AQJ=((SE+ SF)).product_sum_div(HD,RY,(-AQI),RX);
 		let AUE;
 		let AUF;
-		let AUG;
-		let AUH;
-		let AUI;
-		let AUJ;
-		let AUK;
-		let AUL;
-		let AUM;
+		if AQK{
+		let AUB=ACB/ AQI;
+		let AUC=AUB.abs();
+		let AUD=((ACC).product_sum_div(HD,AQJ,(-AUB),AQI))* ((HC* ((AUB>= OJ) as u8 as f64))- HD);
+		AUE=AUC;
+		AUF=AUD;
+		}else{
+		AUE=BT;
+		AUF=ACA;
+		}
+		let AUG=AQI> BT;
 		let AUN;
 		let AUO;
-		let AUP;
-		let AUQ;
-		let AUR;
-		let AUS;
+		if AUG{
+		let AUH=(AKM+ AKO)/ AQI;
+		let AUI=((AKQ+ AKS)).product_sum_div(HD,AQJ,(-AUH),AQI);
+		AUN=AUH;
+		AUO=AUI;
+		}else{
+		let AUK=AUJ* ABH;
+		let AUL=AUK* RX;
+		let AUM=((ABI* AUJ)* RX)+ (RY* AUK);
+		AUN=AUL;
+		AUO=AUM;
+		}
 		let AUT;
 		let AUU;
-		let AUV;
-		if B{
-		let ATI=(YY* F)* AR;
-		let ATJ=BT+ (-(F* YS));
-		let ATK=((AW* F)* APA)* AR;
-		let ATL=BT+ (-((F* AV)* APA));
-		let AUX=((AL* F)* ASL)* AR;
-		let AUY=0f64+ (-((F* AJ)* ASL));
-		let AUZ=(UF+ YZ)* F;
-		let AVA=BT+ (F* (UE+ YT));
-		let AVB=F* (AHA+ AKD);
-		let AVC=(AHB+ AKF)* F;
-		let AVD=ddt(10, AVB);
-		let AVE=L5(std::array::from_fn(|i| ddt_derivative(10,AVD,(AVC)[i])));
-		let AVF=BT+ AVD;
-		let AVG=F* (AHS+ AKC);
-		let AVH=(L9([AHT[0],AHT[1],0.0,AHT[2],AHT[3],AHT[4],AHT[5],AHT[6],AHT[7]])+ AKE)* F;
-		let AVI=ddt(11, AVG);
-		let AVJ=L9(std::array::from_fn(|i| ddt_derivative(11,AVI,(AVH)[i])));
-		let AVK=AVJ* AR;
-		let AVL=-AVG;
-		let AVM=AVH* AR;
-		let AVN=BT+ (-AVI);
-		ATQ=AUY;
-		ATR=ATJ;
-		ATS=ATL;
-		ATT=AVA;
-		ATU=AVF;
-		ATV=AVN;
-		ATW=BT;
-		ATX=BT;
-		ATY=BT;
-		ATZ=BT;
-		AUA=BT;
-		AUB=BT;
-		AUC=AVB;
-		AUD=AVL;
-		AUE=BT;
-		AUF=BT;
-		AUG=AUX;
-		AUH=ATI;
-		AUI=ATK;
-		AUJ=AUZ;
-		AUK=AVE;
-		AUL=AVK;
-		AUM=YM;
-		AUN=YN;
-		AUO=ASK;
-		AUP=ASK;
-		AUQ=YM;
-		AUR=CD;
-		AUS=AVC;
-		AUT=AVM;
-		AUU=ASK;
-		AUV=YM;
+		if AUP{
+		let AUQ=ANR* AUN;
+		let AUR=AUO* ANR;
+		AUT=AUQ;
+		AUU=AUR;
 		}else{
-		let ATM=(YY* F)* AR;
-		let ATN=BT+ (-(F* YS));
-		let ATO=((AW* F)* APA)* AR;
-		let ATP=BT+ (-((F* AV)* APA));
-		let AVO=(UF+ YZ)* F;
-		let AVP=BT+ (F* (UE+ YT));
-		let AVQ=F* (AHA+ AKD);
-		let AVR=(AHB+ AKF)* F;
-		let AVS=ddt(12, AVQ);
-		let AVT=L5(std::array::from_fn(|i| ddt_derivative(12,AVS,(AVR)[i])));
-		let AVU=BT+ AVS;
-		let AVV=F* (AHS+ AKC);
-		let AVW=(L9([AHT[0],AHT[1],0.0,AHT[2],AHT[3],AHT[4],AHT[5],AHT[6],AHT[7]])+ AKE)* F;
-		let AVX=ddt(13, AVV);
-		let AVY=L9(std::array::from_fn(|i| ddt_derivative(13,AVX,(AVW)[i])));
-		let AVZ=AVY* AR;
-		let AWA=-AVV;
-		let AWB=AVW* AR;
-		let AWC=BT+ (-AVX);
-		let AWD=(AM* F)* ASQ;
-		let AWE=BT+ ((F* AK)* ASQ);
-		ATQ=AWF;
-		ATR=BT;
-		ATS=BT;
-		ATT=BT;
-		ATU=BT;
-		ATV=BT;
-		ATW=ATN;
-		ATX=ATP;
-		ATY=AVP;
-		ATZ=AVU;
-		AUA=AWC;
-		AUB=AWE;
-		AUC=BT;
-		AUD=BT;
-		AUE=AVQ;
-		AUF=AWA;
-		AUG=BU;
-		AUH=YM;
-		AUI=YN;
-		AUJ=ASK;
-		AUK=ASK;
-		AUL=YM;
-		AUM=ATM;
-		AUN=ATO;
-		AUO=AVO;
-		AUP=AVT;
-		AUQ=AVZ;
-		AUR=AWD;
-		AUS=ASK;
-		AUT=YM;
-		AUU=AVR;
-		AUV=AWB;
-		}
-		APL=AUW;
-		APM=ATQ;
-		APN=BT;
-		APO=BT;
-		APP=BT;
-		APQ=BT;
-		APR=BT;
-		APS=BT;
-		APT=BT;
-		APU=BT;
-		APV=ATR;
-		APW=ATS;
-		APX=ATT;
-		APY=ATU;
-		APZ=ATV;
-		AQA=ATW;
-		AQB=ATX;
-		AQC=ATY;
-		AQD=ATZ;
-		AQE=AUA;
-		AQF=AUB;
-		AQG=BT;
-		AQH=BT;
-		AQI=BT;
-		AQJ=AUC;
-		AQK=AUD;
-		AQL=AUE;
-		AQM=AUF;
-		AQN=CD;
-		AQO=AUG;
-		AQP=YM;
-		AQQ=YN;
-		AQR=YM;
-		AQS=ASK;
-		AQT=ASK;
-		AQU=ASK;
-		AQV=ASK;
-		AQW=CD;
-		AQX=AUH;
-		AQY=AUI;
-		AQZ=AUJ;
-		ARA=AUK;
-		ARB=AUL;
-		ARC=AUM;
-		ARD=AUN;
-		ARE=AUO;
-		ARF=AUP;
-		ARG=AUQ;
-		ARH=AUR;
-		ARI=YM;
-		ARJ=ASK;
-		ARK=ASK;
-		ARL=AUS;
-		ARM=AUT;
-		ARN=AUU;
-		ARO=AUV;
-		}
-		let ARP=(SC+ SA)/ RX;
-		let ARQ=((SE+ SF)).product_sum_div(HD,RY,(-ARP),RX);
-		let AWJ;
-		let AWK;
-		if ARR{
-		let AWG=ACB/ ARP;
-		let AWH=AWG.abs();
-		let AWI=((ACC).product_sum_div(HD,ARQ,(-AWG),ARP))* ((HC* ((AWG>= OJ) as u8 as f64))- HD);
-		AWJ=AWH;
-		AWK=AWI;
+		let AUY;
+		let AUZ;
+		if AUS{
+		let AUW=AUV* AUN;
+		let AUX=AUO* AUV;
+		AUY=AUW;
+		AUZ=AUX;
 		}else{
-		AWJ=BT;
-		AWK=ACA;
+		AUY=BT;
+		AUZ=ACA;
 		}
-		let AWL=ARP> BT;
-		let AWS;
-		let AWT;
-		if AWL{
-		let AWM=(AKM+ AKO)/ ARP;
-		let AWN=((AKQ+ AKS)).product_sum_div(HD,ARQ,(-AWM),ARP);
-		AWS=AWM;
-		AWT=AWN;
-		}else{
-		let AWP=AWO* ABH;
-		let AWQ=AWP* RX;
-		let AWR=((ABI* AWO)* RX)+ (RY* AWP);
-		AWS=AWQ;
-		AWT=AWR;
+		AUT=AUY;
+		AUU=AUZ;
 		}
-		let AWY;
-		let AWZ;
-		if AWU{
-		let AWV=AOS* AWS;
-		let AWW=AWT* AOS;
-		AWY=AWV;
-		AWZ=AWW;
-		}else{
-		let AXD;
-		let AXE;
-		if AWX{
-		let AXB=AXA* AWS;
-		let AXC=AWT* AXA;
-		AXD=AXB;
-		AXE=AXC;
-		}else{
-		AXD=BT;
-		AXE=ACA;
-		}
-		AWY=AXD;
-		AWZ=AXE;
-		}
-		let AXG=BT+ AXF;
-		let AXH=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(0, AXF, 0.0), None => ddt(14, AXF) };
-		let AXI=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(0, 1f64, 0.0, 11u32), None => ddt_derivative(14,AXH,1f64) };
-		let AXJ=AWZ* AXH;
-		let AXK=L5([AXJ[0],AXJ[1],AXJ[2],AXJ[3],0.0])+ L5([0.0,0.0,0.0,0.0,(AXI* AWY)]);
-		let AXL=AWY;
-		let AXM=AXL* AXF;
-		let AXN=1f64* AXL;
-		let AXO=BT+ (AWY* AXH);
-		let AXP=AWK* AXF;
-		let AXQ=L5([AXP[0],AXP[1],AXP[2],AXP[3],0.0])+ L5([0.0,0.0,0.0,0.0,(1f64* AWJ)]);
-		let AXR=BT+ (AWJ* AXF);
-		let AXS;
-		let AXT;
-		let AXU;
-		let AXV;
+		let AVB=BT+ AVA;
+		let AVC=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.primal(0, AVA, 0.0), None => ddt(0, AVA) };
+		let AVD=match ctx.periodic_frame() { Some(periodic_frame) => periodic_frame.derivative(0, 1f64, 0.0, 11u32), None => ddt_derivative(0,AVC,1f64) };
+		let AVE=AUU* AVC;
+		let AVF=L5([AVE[0],AVE[1],AVE[2],AVE[3],0.0])+ L5([0.0,0.0,0.0,0.0,(AVD* AUT)]);
+		let AVG=AUT;
+		let AVH=AVG* AVA;
+		let AVI=1f64* AVG;
+		let AVJ=BT+ (AUT* AVC);
+		let AVK=AUF* AVA;
+		let AVL=L5([AVK[0],AVK[1],AVK[2],AVK[3],0.0])+ L5([0.0,0.0,0.0,0.0,(1f64* AUE)]);
+		let AVM=BT+ (AUE* AVA);
+		let AVN;
+		let AVO;
+		let AVP;
+		let AVQ;
 		if A{
+		let AVS;
+		let AVT;
+		let AVU;
+		let AVV;
+		if B{
+		let AVW;
+		let AVX;
+		if AVR{
+		AVW=AOE;
+		AVX=APG;
+		}else{
+		AVW=BT;
+		AVX=CD;
+		}
+		let AVZ=(ctx.checked_derivative_value(AOE, AVW))+ AVY;
+		let AWB;
+		let AWC;
+		if AWA{
+		AWB=AOF;
+		AWC=APH;
+		}else{
+		AWB=BT;
+		AWC=BU;
+		}
+		let AWD=(ctx.checked_derivative_value(AOF, AWB))+ staged[128];
+		AVS=AWD;
+		AVT=AVZ;
+		AVU=AWC;
+		AVV=AVX;
+		}else{
+		AVS=AOF;
+		AVT=AOE;
+		AVU=APH;
+		AVV=APG;
+		}
+		AVN=AVS;
+		AVO=AVT;
+		AVP=AVU;
+		AVQ=AVV;
+		}else{
+		let AWF;
+		let AWG;
+		if B{
+		let AWH;
+		let AWI;
+		if AWE{
+		AWH=AOF;
+		AWI=APH;
+		}else{
+		AWH=BT;
+		AWI=BU;
+		}
+		let AWJ=(ctx.checked_derivative_value(AOF, AWH))+ staged[129];
+		AWF=AWJ;
+		AWG=AWI;
+		}else{
+		AWF=AOF;
+		AWG=APH;
+		}
+		AVN=AWF;
+		AVO=AOE;
+		AVP=AWG;
+		AVQ=APG;
+		}
+		let AWK=BT+ node_potentials[12];
+		let AWL=BT+ node_potentials[13];
+		let AWM=BT+ node_potentials[14];
+		let AWN=BT+ node_potentials[15];
+		let AWO=BT+ node_potentials[16];
+		let AWP=BT+ node_potentials[17];
+		let AWQ=BT+ node_potentials[18];
+		let AWR=BT+ node_potentials[19];
+		let AWS=BT+ node_potentials[20];
+		let AWT=BT+ node_potentials[21];
+		let AWU=BT+ node_potentials[22];
+		let AWZ;
+		let AXA;
+		if AWV!=0.0{
+		let AWW=L3([0.0,0.0,1f64]);
+		AWZ=AWX;
+		AXA=AWW;
+		}else{
+		let AWY=L3([AVP[0],AVP[1],0.0]);
+		AWZ=AVN;
+		AXA=AWY;
+		}
+		let AXB=BT+ AWZ;
+		let AXG;
+		let AXH;
+		if AWV!=0.0{
+		let AXC=D- BI;
+		let AXD=L2([E,0.0])- L2([0.0,BJ]);
+		let AXE=L3([AXD[0],AXD[1],0.0]);
+		AXG=AXC;
+		AXH=AXE;
+		}else{
+		let AXF=L3([0.0,0.0,1f64]);
+		AXG=AWX;
+		AXH=AXF;
+		}
+		let AXI=AXH- L3([AVP[0],AVP[1],0.0]);
+		let AXJ=BT+ (AXG- AVN);
+		let AXK=BT+ node_potentials[24];
+		let AXP;
+		let AXQ;
+		if AXL!=0.0{
+		let AXM=L4([0.0,0.0,0.0,1f64]);
+		AXP=AXN;
+		AXQ=AXM;
+		}else{
+		let AXO=L4([AVQ[0],AVQ[1],AVQ[2],0.0]);
+		AXP=AVO;
+		AXQ=AXO;
+		}
+		let AXR=BT+ AXP;
+		let AXW;
 		let AXX;
-		let AXY;
-		let AXZ;
-		let AYA;
-		if B{
-		let AYB;
-		let AYC;
-		if AXW{
-		AYB=APL;
-		AYC=AQN;
+		if AXL!=0.0{
+		let AXS=BM- BI;
+		let AXT=L2([1f64,0.0])- L2([0.0,BJ]);
+		let AXU=L3([AXT[0],AXT[1],0.0]);
+		AXW=AXS;
+		AXX=AXU;
 		}else{
-		AYB=BT;
-		AYC=CD;
+		let AXV=L3([0.0,0.0,1f64]);
+		AXW=AXN;
+		AXX=AXV;
 		}
-		let AYE=(ctx.checked_derivative_value(APL, AYB))+ AYD;
-		let AYG;
-		let AYH;
-		if AYF{
-		AYG=APM;
-		AYH=AQO;
-		}else{
-		AYG=BT;
-		AYH=BU;
-		}
-		let AYI=(ctx.checked_derivative_value(APM, AYG))+ staged[128];
-		AXX=AYI;
-		AXY=AYE;
-		AXZ=AYH;
-		AYA=AYC;
-		}else{
-		AXX=APM;
-		AXY=APL;
-		AXZ=AQO;
-		AYA=AQN;
-		}
-		AXS=AXX;
-		AXT=AXY;
-		AXU=AXZ;
-		AXV=AYA;
-		}else{
-		let AYK;
-		let AYL;
-		if B{
-		let AYM;
-		let AYN;
-		if AYJ{
-		AYM=APM;
-		AYN=AQO;
-		}else{
-		AYM=BT;
-		AYN=BU;
-		}
-		let AYO=(ctx.checked_derivative_value(APM, AYM))+ staged[129];
-		AYK=AYO;
-		AYL=AYN;
-		}else{
-		AYK=APM;
-		AYL=AQO;
-		}
-		AXS=AYK;
-		AXT=APL;
-		AXU=AYL;
-		AXV=AQN;
-		}
-		let AYP=BT+ node_potentials[12];
-		let AYQ=BT+ node_potentials[13];
-		let AYR=BT+ node_potentials[14];
-		let AYS=BT+ node_potentials[15];
-		let AYT=BT+ node_potentials[16];
-		let AYU=BT+ node_potentials[17];
-		let AYV=BT+ node_potentials[18];
-		let AYW=BT+ node_potentials[19];
-		let AYX=BT+ node_potentials[20];
-		let AYY=BT+ node_potentials[21];
-		let AYZ=BT+ node_potentials[22];
-		let AZE;
-		let AZF;
-		if AZA!=0.0{
-		let AZB=L3([0.0,0.0,1f64]);
-		AZE=AZC;
-		AZF=AZB;
-		}else{
-		let AZD=L3([AXU[0],AXU[1],0.0]);
-		AZE=AXS;
-		AZF=AZD;
-		}
-		let AZG=BT+ AZE;
-		let AZL;
-		let AZM;
-		if AZA!=0.0{
-		let AZH=D- BI;
-		let AZI=L2([E,0.0])- L2([0.0,BJ]);
-		let AZJ=L3([AZI[0],AZI[1],0.0]);
-		AZL=AZH;
-		AZM=AZJ;
-		}else{
-		let AZK=L3([0.0,0.0,1f64]);
-		AZL=AZC;
-		AZM=AZK;
-		}
-		let AZN=AZM- L3([AXU[0],AXU[1],0.0]);
-		let AZO=BT+ (AZL- AXS);
-		let AZP=BT+ node_potentials[24];
-		let AZU;
-		let AZV;
-		if AZQ!=0.0{
-		let AZR=L4([0.0,0.0,0.0,1f64]);
-		AZU=AZS;
-		AZV=AZR;
-		}else{
-		let AZT=L4([AXV[0],AXV[1],AXV[2],0.0]);
-		AZU=AXT;
-		AZV=AZT;
-		}
-		let AZW=BT+ AZU;
-		let BAB;
-		let BAC;
-		if AZQ!=0.0{
-		let AZX=BM- BI;
-		let AZY=L2([1f64,0.0])- L2([0.0,BJ]);
-		let AZZ=L3([AZY[0],AZY[1],0.0]);
-		BAB=AZX;
-		BAC=AZZ;
-		}else{
-		let BAA=L3([0.0,0.0,1f64]);
-		BAB=AZS;
-		BAC=BAA;
-		}
-		let BAD=L4([0.0,BAC[0],BAC[1],BAC[2]])- L4([AXV[0],AXV[1],AXV[2],0.0]);
-		let BAE=BT+ (BAB- AXT);
-		let BAF=BT+ node_potentials[26];
-		let BAG=AKU[0];
-		let BAH=AKU[1];
-		let BAI=AKU[2];
-		let BAJ=AKW[0];
-		let BAK=AKW[1];
-		let BAL=AKW[2];
-		let BAM=AKW[3];
-		let BAN=AKY[0];
-		let BAO=AKY[1];
-		let BAP=ALC[0];
-		let BAQ=ALC[1];
-		let BAR=ALC[2];
-		let BAS=ALC[3];
-		let BAT=ALE[0];
-		let BAU=ALE[1];
-		let BAV=ALE[2];
-		let BAW=ALE[3];
-		let BAX=ALE[4];
-		let BAY=ALE[5];
-		let BAZ=ALG[0];
-		let BBA=ALG[1];
-		let BBB=ALG[2];
-		let BBC=ALG[3];
-		let BBD=ALG[4];
-		let BBE=ALG[5];
-		let BBF=ALG[6];
-		let BBG=ALG[7];
-		let BBH=ALG[8];
-		let BBI=ALI[0];
-		let BBJ=ALI[1];
-		let BBK=ALK[0];
-		let BBL=ALK[1];
-		let BBM=ALK[2];
-		let BBN=ALK[3];
-		let BBO=ALK[4];
-		let BBP=ALM[0];
-		let BBQ=ALM[1];
-		let BBR=ALM[2];
-		let BBS=ALM[3];
-		let BBT=ALO[0];
-		let BBU=ALO[1];
-		let BBV=ALQ[0];
-		let BBW=ALQ[1];
-		let BBX=ALX[0];
-		let BBY=ALX[1];
-		let BBZ=ALX[2];
-		let BCA=ALX[3];
-		let BCB=AMC[0];
-		let BCC=AMC[1];
-		let BCD=AMJ[0];
-		let BCE=AMJ[1];
-		let BCF=AMJ[2];
-		let BCG=AMJ[3];
-		let BCH=AMO[0];
-		let BCI=AMO[1];
-		let BCJ=AMT[0];
-		let BCK=AMT[1];
-		let BCL=AMT[2];
-		let BCM=AMT[3];
-		let BCN=AMT[4];
-		let BCO=ANA[0];
-		let BCP=ANA[1];
-		let BCQ=ANJ[0];
-		let BCR=ANJ[1];
-		let BCS=AQP[0];
-		let BCT=AQP[1];
-		let BCU=AQP[2];
-		let BCV=AQP[3];
-		let BCW=AQP[4];
-		let BCX=AQP[5];
-		let BCY=AQP[6];
-		let BCZ=AQP[7];
-		let BDA=AQP[8];
-		let BDB=AQQ[0];
-		let BDC=AQQ[1];
-		let BDD=AQQ[2];
-		let BDE=AQQ[3];
-		let BDF=AQQ[4];
-		let BDG=AQQ[5];
-		let BDH=AQQ[6];
-		let BDI=AQQ[7];
-		let BDJ=AQR[0];
-		let BDK=AQR[1];
-		let BDL=AQR[2];
-		let BDM=AQR[3];
-		let BDN=AQR[4];
-		let BDO=AQR[5];
-		let BDP=AQR[6];
-		let BDQ=AQR[7];
-		let BDR=AQR[8];
-		let BDS=AQS[0];
-		let BDT=AQS[1];
-		let BDU=AQS[2];
-		let BDV=AQS[3];
-		let BDW=AQS[4];
-		let BDX=AQT[0];
-		let BDY=AQT[1];
-		let BDZ=AQT[2];
-		let BEA=AQT[3];
-		let BEB=AQT[4];
-		let BEC=AQU[0];
-		let BED=AQU[1];
-		let BEE=AQU[2];
-		let BEF=AQU[3];
-		let BEG=AQU[4];
-		let BEH=AQV[0];
-		let BEI=AQV[1];
-		let BEJ=AQV[2];
-		let BEK=AQV[3];
-		let BEL=AQV[4];
-		let BEM=AQW[0];
-		let BEN=AQW[1];
-		let BEO=AQW[2];
-		let BEP=AQX[0];
-		let BEQ=AQX[1];
-		let BER=AQX[2];
-		let BES=AQX[3];
-		let BET=AQX[4];
-		let BEU=AQX[5];
-		let BEV=AQX[6];
-		let BEW=AQX[7];
-		let BEX=AQX[8];
-		let BEY=AQY[0];
-		let BEZ=AQY[1];
-		let BFA=AQY[2];
-		let BFB=AQY[3];
-		let BFC=AQY[4];
-		let BFD=AQY[5];
-		let BFE=AQY[6];
-		let BFF=AQY[7];
-		let BFG=AQZ[0];
-		let BFH=AQZ[1];
-		let BFI=AQZ[2];
-		let BFJ=AQZ[3];
-		let BFK=AQZ[4];
-		let BFL=ARA[0];
-		let BFM=ARA[1];
-		let BFN=ARA[2];
-		let BFO=ARA[3];
-		let BFP=ARA[4];
-		let BFQ=ARB[0];
-		let BFR=ARB[1];
-		let BFS=ARB[2];
-		let BFT=ARB[3];
-		let BFU=ARB[4];
-		let BFV=ARB[5];
-		let BFW=ARB[6];
-		let BFX=ARB[7];
-		let BFY=ARB[8];
-		let BFZ=ARC[0];
-		let BGA=ARC[1];
-		let BGB=ARC[2];
-		let BGC=ARC[3];
-		let BGD=ARC[4];
-		let BGE=ARC[5];
-		let BGF=ARC[6];
-		let BGG=ARC[7];
-		let BGH=ARC[8];
-		let BGI=ARD[0];
-		let BGJ=ARD[1];
-		let BGK=ARD[2];
-		let BGL=ARD[3];
-		let BGM=ARD[4];
-		let BGN=ARD[5];
-		let BGO=ARD[6];
-		let BGP=ARD[7];
-		let BGQ=ARE[0];
-		let BGR=ARE[1];
-		let BGS=ARE[2];
-		let BGT=ARE[3];
-		let BGU=ARE[4];
-		let BGV=ARF[0];
-		let BGW=ARF[1];
-		let BGX=ARF[2];
-		let BGY=ARF[3];
-		let BGZ=ARF[4];
-		let BHA=ARG[0];
-		let BHB=ARG[1];
-		let BHC=ARG[2];
-		let BHD=ARG[3];
-		let BHE=ARG[4];
-		let BHF=ARG[5];
-		let BHG=ARG[6];
-		let BHH=ARG[7];
-		let BHI=ARG[8];
-		let BHJ=ARH[0];
-		let BHK=ARH[1];
-		let BHL=ARH[2];
-		let BHM=1f64;
-		let BHN=AXK[0];
-		let BHO=AXK[1];
-		let BHP=AXK[2];
-		let BHQ=AXK[3];
-		let BHR=AXK[4];
-		let BHS=AXQ[0];
-		let BHT=AXQ[1];
-		let BHU=AXQ[2];
-		let BHV=AXQ[3];
-		let BHW=AXQ[4];
-		let BHX=1f64;
-		let BHY=1f64;
-		let BHZ=1f64;
-		let BIA=1f64;
-		let BIB=1f64;
-		let BIC=1f64;
-		let BID=1f64;
-		let BIE=1f64;
-		let BIF=1f64;
-		let BIG=1f64;
-		let BIH=1f64;
-		let BII=AZF[0];
-		let BIJ=AZF[1];
-		let BIK=AZF[2];
-		let BIL=AZN[0];
-		let BIM=AZN[1];
-		let BIN=AZN[2];
-		let BIO=1f64;
-		let BIP=AZV[0];
-		let BIQ=AZV[1];
-		let BIR=AZV[2];
-		let BIS=AZV[3];
-		let BIT=BAD[0];
-		let BIU=BAD[1];
-		let BIV=BAD[2];
-		let BIW=BAD[3];
-		let BIX=1f64;
-		let BIY=ALV[0];
-		let BIZ=ALV[1];
-		let BJA=ALV[2];
-		let BJB=ALV[3];
-		let BJC=AMA[0];
-		let BJD=AMA[1];
-		let BJE=AMH[0];
-		let BJF=AMH[1];
-		let BJG=AMH[2];
-		let BJH=AMH[3];
-		let BJI=AMM[0];
-		let BJJ=AMM[1];
-		let BJK=AMR[0];
-		let BJL=AMR[1];
-		let BJM=AMR[2];
-		let BJN=AMR[3];
-		let BJO=AMR[4];
-		let BJP=ANC[0];
-		let BJQ=ANC[1];
-		let BJR=ANL[0];
-		let BJS=ANL[1];
-		let BJT=ARI[0];
-		let BJU=ARI[1];
-		let BJV=ARI[2];
-		let BJW=ARI[3];
-		let BJX=ARI[4];
-		let BJY=ARI[5];
-		let BJZ=ARI[6];
-		let BKA=ARI[7];
-		let BKB=ARI[8];
-		let BKC=ARJ[0];
-		let BKD=ARJ[1];
-		let BKE=ARJ[2];
-		let BKF=ARJ[3];
-		let BKG=ARJ[4];
-		let BKH=ARK[0];
-		let BKI=ARK[1];
-		let BKJ=ARK[2];
-		let BKK=ARK[3];
-		let BKL=ARK[4];
-		let BKM=ARL[0];
-		let BKN=ARL[1];
-		let BKO=ARL[2];
-		let BKP=ARL[3];
-		let BKQ=ARL[4];
-		let BKR=ARM[0];
-		let BKS=ARM[1];
-		let BKT=ARM[2];
-		let BKU=ARM[3];
-		let BKV=ARM[4];
-		let BKW=ARM[5];
-		let BKX=ARM[6];
-		let BKY=ARM[7];
-		let BKZ=ARM[8];
-		let BLA=ARN[0];
-		let BLB=ARN[1];
-		let BLC=ARN[2];
-		let BLD=ARN[3];
-		let BLE=ARN[4];
-		let BLF=ARO[0];
-		let BLG=ARO[1];
-		let BLH=ARO[2];
-		let BLI=ARO[3];
-		let BLJ=ARO[4];
-		let BLK=ARO[5];
-		let BLL=ARO[6];
-		let BLM=ARO[7];
-		let BLN=ARO[8];
-		let BLO=AXN;
+		let AXY=L4([0.0,AXX[0],AXX[1],AXX[2]])- L4([AVQ[0],AVQ[1],AVQ[2],0.0]);
+		let AXZ=BT+ (AXW- AVO);
+		let AYA=BT+ node_potentials[26];
+		let AYB=AKU[0];
+		let AYC=AKU[1];
+		let AYD=AKU[2];
+		let AYE=AKW[0];
+		let AYF=AKW[1];
+		let AYG=AKW[2];
+		let AYH=AKW[3];
+		let AYI=AKY[0];
+		let AYJ=AKY[1];
+		let AYK=ALC[0];
+		let AYL=ALC[1];
+		let AYM=ALC[2];
+		let AYN=ALC[3];
+		let AYO=ALE[0];
+		let AYP=ALE[1];
+		let AYQ=ALE[2];
+		let AYR=ALE[3];
+		let AYS=ALE[4];
+		let AYT=ALE[5];
+		let AYU=ALG[0];
+		let AYV=ALG[1];
+		let AYW=ALG[2];
+		let AYX=ALG[3];
+		let AYY=ALG[4];
+		let AYZ=ALG[5];
+		let AZA=ALG[6];
+		let AZB=ALG[7];
+		let AZC=ALG[8];
+		let AZD=ALI[0];
+		let AZE=ALI[1];
+		let AZF=ALK[0];
+		let AZG=ALK[1];
+		let AZH=ALK[2];
+		let AZI=ALK[3];
+		let AZJ=ALK[4];
+		let AZK=ALM[0];
+		let AZL=ALM[1];
+		let AZM=ALM[2];
+		let AZN=ALM[3];
+		let AZO=ALO[0];
+		let AZP=ALO[1];
+		let AZQ=ALQ[0];
+		let AZR=ALQ[1];
+		let AZS=API[0];
+		let AZT=API[1];
+		let AZU=API[2];
+		let AZV=API[3];
+		let AZW=API[4];
+		let AZX=API[5];
+		let AZY=API[6];
+		let AZZ=API[7];
+		let BAA=API[8];
+		let BAB=APJ[0];
+		let BAC=APJ[1];
+		let BAD=APJ[2];
+		let BAE=APJ[3];
+		let BAF=APJ[4];
+		let BAG=APJ[5];
+		let BAH=APJ[6];
+		let BAI=APJ[7];
+		let BAJ=APK[0];
+		let BAK=APK[1];
+		let BAL=APK[2];
+		let BAM=APK[3];
+		let BAN=APK[4];
+		let BAO=APL[0];
+		let BAP=APL[1];
+		let BAQ=APL[2];
+		let BAR=APL[3];
+		let BAS=APL[4];
+		let BAT=APM[0];
+		let BAU=APM[1];
+		let BAV=APM[2];
+		let BAW=APN[0];
+		let BAX=APN[1];
+		let BAY=APN[2];
+		let BAZ=APN[3];
+		let BBA=APN[4];
+		let BBB=APN[5];
+		let BBC=APN[6];
+		let BBD=APN[7];
+		let BBE=APN[8];
+		let BBF=APO[0];
+		let BBG=APO[1];
+		let BBH=APO[2];
+		let BBI=APO[3];
+		let BBJ=APO[4];
+		let BBK=APO[5];
+		let BBL=APO[6];
+		let BBM=APO[7];
+		let BBN=APP[0];
+		let BBO=APP[1];
+		let BBP=APP[2];
+		let BBQ=APP[3];
+		let BBR=APP[4];
+		let BBS=APQ[0];
+		let BBT=APQ[1];
+		let BBU=APQ[2];
+		let BBV=APQ[3];
+		let BBW=APQ[4];
+		let BBX=APQ[5];
+		let BBY=APQ[6];
+		let BBZ=APQ[7];
+		let BCA=APQ[8];
+		let BCB=APR[0];
+		let BCC=APR[1];
+		let BCD=APR[2];
+		let BCE=APR[3];
+		let BCF=APR[4];
+		let BCG=APR[5];
+		let BCH=APR[6];
+		let BCI=APR[7];
+		let BCJ=APS[0];
+		let BCK=APS[1];
+		let BCL=APS[2];
+		let BCM=APS[3];
+		let BCN=APS[4];
+		let BCO=APT[0];
+		let BCP=APT[1];
+		let BCQ=APT[2];
+		let BCR=1f64;
+		let BCS=AVF[0];
+		let BCT=AVF[1];
+		let BCU=AVF[2];
+		let BCV=AVF[3];
+		let BCW=AVF[4];
+		let BCX=AVL[0];
+		let BCY=AVL[1];
+		let BCZ=AVL[2];
+		let BDA=AVL[3];
+		let BDB=AVL[4];
+		let BDC=1f64;
+		let BDD=1f64;
+		let BDE=1f64;
+		let BDF=1f64;
+		let BDG=1f64;
+		let BDH=1f64;
+		let BDI=1f64;
+		let BDJ=1f64;
+		let BDK=1f64;
+		let BDL=1f64;
+		let BDM=1f64;
+		let BDN=AXA[0];
+		let BDO=AXA[1];
+		let BDP=AXA[2];
+		let BDQ=AXI[0];
+		let BDR=AXI[1];
+		let BDS=AXI[2];
+		let BDT=1f64;
+		let BDU=AXQ[0];
+		let BDV=AXQ[1];
+		let BDW=AXQ[2];
+		let BDX=AXQ[3];
+		let BDY=AXY[0];
+		let BDZ=AXY[1];
+		let BEA=AXY[2];
+		let BEB=AXY[3];
+		let BEC=1f64;
+		let BED=ALV[0];
+		let BEE=ALV[1];
+		let BEF=ALV[2];
+		let BEG=ALV[3];
+		let BEH=ALX[0];
+		let BEI=ALX[1];
+		let BEJ=AMB[0];
+		let BEK=AMB[1];
+		let BEL=AMB[2];
+		let BEM=AMB[3];
+		let BEN=AMD[0];
+		let BEO=AMD[1];
+		let BEP=AMF[0];
+		let BEQ=AMF[1];
+		let BER=AMF[2];
+		let BES=AMF[3];
+		let BET=AMF[4];
+		let BEU=AMI[0];
+		let BEV=AMI[1];
+		let BEW=AML[0];
+		let BEX=AML[1];
+		let BEY=APU[0];
+		let BEZ=APU[1];
+		let BFA=APU[2];
+		let BFB=APU[3];
+		let BFC=APU[4];
+		let BFD=APU[5];
+		let BFE=APU[6];
+		let BFF=APU[7];
+		let BFG=APU[8];
+		let BFH=APV[0];
+		let BFI=APV[1];
+		let BFJ=APV[2];
+		let BFK=APV[3];
+		let BFL=APV[4];
+		let BFM=APW[0];
+		let BFN=APW[1];
+		let BFO=APW[2];
+		let BFP=APW[3];
+		let BFQ=APW[4];
+		let BFR=APX[0];
+		let BFS=APX[1];
+		let BFT=APX[2];
+		let BFU=APX[3];
+		let BFV=APX[4];
+		let BFW=APY[0];
+		let BFX=APY[1];
+		let BFY=APY[2];
+		let BFZ=APY[3];
+		let BGA=APY[4];
+		let BGB=APY[5];
+		let BGC=APY[6];
+		let BGD=APY[7];
+		let BGE=APY[8];
+		let BGF=APZ[0];
+		let BGG=APZ[1];
+		let BGH=APZ[2];
+		let BGI=APZ[3];
+		let BGJ=APZ[4];
+		let BGK=AQA[0];
+		let BGL=AQA[1];
+		let BGM=AQA[2];
+		let BGN=AQA[3];
+		let BGO=AQA[4];
+		let BGP=AQA[5];
+		let BGQ=AQA[6];
+		let BGR=AQA[7];
+		let BGS=AQA[8];
+		let BGT=AVI;
+		let BGU=AQB[0];
+		let BGV=AQB[1];
+		let BGW=AQB[2];
+		let BGX=AQB[3];
+		let BGY=AQB[4];
+		let BGZ=AQB[5];
+		let BHA=AQB[6];
+		let BHB=AQB[7];
+		let BHC=AQB[8];
+		let BHD=AQC[0];
+		let BHE=AQC[1];
+		let BHF=AQC[2];
+		let BHG=AQC[3];
+		let BHH=AQC[4];
+		let BHI=AQD[0];
+		let BHJ=AQD[1];
+		let BHK=AQD[2];
+		let BHL=AQD[3];
+		let BHM=AQD[4];
+		let BHN=AQE[0];
+		let BHO=AQE[1];
+		let BHP=AQE[2];
+		let BHQ=AQE[3];
+		let BHR=AQE[4];
+		let BHS=AQF[0];
+		let BHT=AQF[1];
+		let BHU=AQF[2];
+		let BHV=AQF[3];
+		let BHW=AQF[4];
+		let BHX=AQF[5];
+		let BHY=AQF[6];
+		let BHZ=AQF[7];
+		let BIA=AQF[8];
+		let BIB=AQG[0];
+		let BIC=AQG[1];
+		let BID=AQG[2];
+		let BIE=AQG[3];
+		let BIF=AQG[4];
+		let BIG=AQH[0];
+		let BIH=AQH[1];
+		let BII=AQH[2];
+		let BIJ=AQH[3];
+		let BIK=AQH[4];
+		let BIL=AQH[5];
+		let BIM=AQH[6];
+		let BIN=AQH[7];
+		let BIO=AQH[8];
         {
             let record = &mut *self.canonical_output_record;
             record[0] = G;
@@ -3188,7 +3165,7 @@ impl Instance {
             record[36] = AKN;
             record[37] = ALS;
             record[38] = AKO;
-            record[39] = AME;
+            record[39] = ALY;
             record[40] = AKP;
             record[41] = YS;
             record[42] = AKC;
@@ -3304,10 +3281,10 @@ impl Instance {
             record[152] = ALT.0[1];
             record[153] = ALT.0[2];
             record[154] = ALT.0[3];
-            record[155] = AMF.0[0];
-            record[156] = AMF.0[1];
-            record[157] = AMF.0[2];
-            record[158] = AMF.0[3];
+            record[155] = ALZ.0[0];
+            record[156] = ALZ.0[1];
+            record[157] = ALZ.0[2];
+            record[158] = ALZ.0[3];
         }
         if ctx.dynamic_operators_enabled() { self.event_state_candidate[0] = staged[159]; }
         if ctx.dynamic_operators_enabled() { self.event_state_candidate[1] = staged[160]; }
@@ -3316,7 +3293,7 @@ impl Instance {
             Some(8),
             multiplicity * (AKV),
             [6, 7, 8],
-            [BAG, BAH, BAI],
+            [AYB, AYC, AYD],
             [],
             [],
             multiplicity,
@@ -3326,7 +3303,7 @@ impl Instance {
             Some(4),
             multiplicity * (AKX),
             [4, 6, 7, 8],
-            [BAJ, BAK, BAL, BAM],
+            [AYE, AYF, AYG, AYH],
             [],
             [],
             multiplicity,
@@ -3336,7 +3313,7 @@ impl Instance {
             Some(4),
             multiplicity * (AKZ),
             [4, 5],
-            [BAN, BAO],
+            [AYI, AYJ],
             [],
             [],
             multiplicity,
@@ -3346,7 +3323,7 @@ impl Instance {
             Some(4),
             multiplicity * (ALD),
             [4, 6, 7, 8],
-            [BAP, BAQ, BAR, BAS],
+            [AYK, AYL, AYM, AYN],
             [],
             [],
             multiplicity,
@@ -3356,7 +3333,7 @@ impl Instance {
             None,
             multiplicity * (ALF),
             [3, 5, 6, 7, 8, 10],
-            [BAT, BAU, BAV, BAW, BAX, BAY],
+            [AYO, AYP, AYQ, AYR, AYS, AYT],
             [],
             [],
             multiplicity,
@@ -3366,7 +3343,7 @@ impl Instance {
             None,
             multiplicity * (ALH),
             [0, 1, 3, 5, 6, 7, 8, 9, 10],
-            [BAZ, BBA, BBB, BBC, BBD, BBE, BBF, BBG, BBH],
+            [AYU, AYV, AYW, AYX, AYY, AYZ, AZA, AZB, AZC],
             [],
             [],
             multiplicity,
@@ -3376,7 +3353,7 @@ impl Instance {
             None,
             multiplicity * (ALJ),
             [3, 7],
-            [BBI, BBJ],
+            [AZD, AZE],
             [],
             [],
             multiplicity,
@@ -3386,7 +3363,7 @@ impl Instance {
             Some(6),
             multiplicity * (ALL),
             [4, 5, 6, 7, 8],
-            [BBK, BBL, BBM, BBN, BBO],
+            [AZF, AZG, AZH, AZI, AZJ],
             [],
             [],
             multiplicity,
@@ -3396,7 +3373,7 @@ impl Instance {
             Some(8),
             multiplicity * (ALN),
             [4, 6, 7, 8],
-            [BBP, BBQ, BBR, BBS],
+            [AZK, AZL, AZM, AZN],
             [],
             [],
             multiplicity,
@@ -3406,7 +3383,7 @@ impl Instance {
             None,
             multiplicity * (ALP),
             [2, 4],
-            [BBT, BBU],
+            [AZO, AZP],
             [],
             [],
             multiplicity,
@@ -3416,77 +3393,77 @@ impl Instance {
             None,
             multiplicity * (ALR),
             [1, 5],
-            [BBV, BBW],
+            [AZQ, AZR],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<4, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             Some(4),
-            multiplicity * (ALY),
-            [4, 6, 7, 8],
-            [BBX, BBY, BBZ, BCA],
+            multiplicity * (BIP),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<2, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(5),
             Some(4),
-            multiplicity * (AMD),
-            [4, 5],
-            [BCB, BCC],
+            multiplicity * (BIQ),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<4, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             Some(8),
-            multiplicity * (AMK),
-            [4, 6, 7, 8],
-            [BCD, BCE, BCF, BCG],
+            multiplicity * (BIR),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<2, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(24),
             None,
-            multiplicity * (AMP),
-            [3, 7],
-            [BCH, BCI],
+            multiplicity * (BIS),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<5, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(5),
             Some(6),
-            multiplicity * (AMU),
-            [4, 5, 6, 7, 8],
-            [BCJ, BCK, BCL, BCM, BCN],
+            multiplicity * (BIT),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<2, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(17),
             None,
-            multiplicity * (AND),
-            [1, 2],
-            [BCO, BCP],
+            multiplicity * (BIU),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<2, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(13),
             None,
-            multiplicity * (ANM),
-            [0, 1],
-            [BCQ, BCR],
+            multiplicity * (BIV),
+            [],
+            [],
             [],
             [],
             multiplicity,
@@ -3494,9 +3471,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<9, 0>(
             Some(15),
             None,
-            multiplicity * (APN),
+            multiplicity * (AOG),
             [0, 1, 3, 5, 6, 7, 8, 9, 10],
-            [BCS, BCT, BCU, BCV, BCW, BCX, BCY, BCZ, BDA],
+            [AZS, AZT, AZU, AZV, AZW, AZX, AZY, AZZ, BAA],
             [],
             [],
             multiplicity,
@@ -3504,185 +3481,15 @@ impl Instance {
         stamper.stamp_current_sparse_local::<8, 0>(
             Some(21),
             None,
-            multiplicity * (APO),
+            multiplicity * (AOH),
             [0, 1, 5, 6, 7, 8, 9, 10],
-            [BDB, BDC, BDD, BDE, BDF, BDG, BDH, BDI],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<9, 0>(
-            Some(15),
-            None,
-            multiplicity * (APP),
-            [0, 1, 3, 5, 6, 7, 8, 9, 10],
-            [BDJ, BDK, BDL, BDM, BDN, BDO, BDP, BDQ, BDR],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<5, 0>(
-            Some(5),
-            Some(10),
-            multiplicity * (APQ),
-            [5, 6, 7, 8, 10],
-            [BDS, BDT, BDU, BDV, BDW],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<5, 0>(
-            Some(5),
-            Some(10),
-            multiplicity * (APR),
-            [5, 6, 7, 8, 10],
-            [BDX, BDY, BDZ, BEA, BEB],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<5, 0>(
-            Some(5),
-            Some(7),
-            multiplicity * (APS),
-            [5, 6, 7, 8, 10],
-            [BEC, BED, BEE, BEF, BEG],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<5, 0>(
-            Some(5),
-            Some(7),
-            multiplicity * (APT),
-            [5, 6, 7, 8, 10],
-            [BEH, BEI, BEJ, BEK, BEL],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<3, 0>(
-            Some(9),
-            Some(7),
-            multiplicity * (APU),
-            [7, 9, 10],
-            [BEM, BEN, BEO],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<9, 0>(
-            Some(16),
-            None,
-            multiplicity * (APV),
-            [0, 1, 3, 5, 6, 7, 8, 9, 10],
-            [BEP, BEQ, BER, BES, BET, BEU, BEV, BEW, BEX],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<8, 0>(
-            Some(22),
-            None,
-            multiplicity * (APW),
-            [0, 1, 5, 6, 7, 8, 9, 10],
-            [BEY, BEZ, BFA, BFB, BFC, BFD, BFE, BFF],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<5, 0>(
-            Some(5),
-            Some(10),
-            multiplicity * (APX),
-            [5, 6, 7, 8, 10],
-            [BFG, BFH, BFI, BFJ, BFK],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<5, 0>(
-            Some(5),
-            Some(10),
-            multiplicity * (APY),
-            [5, 6, 7, 8, 10],
-            [BFL, BFM, BFN, BFO, BFP],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<9, 0>(
-            Some(16),
-            None,
-            multiplicity * (APZ),
-            [0, 1, 3, 5, 6, 7, 8, 9, 10],
-            [BFQ, BFR, BFS, BFT, BFU, BFV, BFW, BFX, BFY],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<9, 0>(
-            Some(14),
-            None,
-            multiplicity * (AQA),
-            [0, 1, 3, 5, 6, 7, 8, 9, 10],
-            [BFZ, BGA, BGB, BGC, BGD, BGE, BGF, BGG, BGH],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<8, 0>(
-            Some(20),
-            None,
-            multiplicity * (AQB),
-            [0, 1, 5, 6, 7, 8, 9, 10],
-            [BGI, BGJ, BGK, BGL, BGM, BGN, BGO, BGP],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<5, 0>(
-            Some(5),
-            Some(7),
-            multiplicity * (AQC),
-            [5, 6, 7, 8, 10],
-            [BGQ, BGR, BGS, BGT, BGU],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<5, 0>(
-            Some(5),
-            Some(7),
-            multiplicity * (AQD),
-            [5, 6, 7, 8, 10],
-            [BGV, BGW, BGX, BGY, BGZ],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<9, 0>(
-            Some(14),
-            None,
-            multiplicity * (AQE),
-            [0, 1, 3, 5, 6, 7, 8, 9, 10],
-            [BHA, BHB, BHC, BHD, BHE, BHF, BHG, BHH, BHI],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<3, 0>(
-            Some(9),
-            Some(7),
-            multiplicity * (AQF),
-            [7, 9, 10],
-            [BHJ, BHK, BHL],
+            [BAB, BAC, BAD, BAE, BAF, BAG, BAH, BAI],
             [],
             [],
             multiplicity,
         );
         stamper.stamp_current_sparse_local::<0, 0>(
-            Some(11),
+            Some(15),
             None,
             multiplicity * (staged[161]),
             [],
@@ -3691,49 +3498,19 @@ impl Instance {
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<1, 0>(
-            Some(11),
-            None,
-            multiplicity * (AXG),
-            [11],
-            [BHM],
-            [],
-            [],
-            multiplicity,
-        );
         stamper.stamp_current_sparse_local::<5, 0>(
-            Some(6),
-            Some(4),
-            multiplicity * (AXO),
-            [4, 6, 7, 8, 11],
-            [BHN, BHO, BHP, BHQ, BHR],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<5, 0>(
-            Some(8),
-            Some(6),
-            multiplicity * (AXR),
-            [4, 6, 7, 8, 11],
-            [BHS, BHT, BHU, BHV, BHW],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<1, 0>(
-            Some(8),
-            Some(4),
-            multiplicity * (AXG),
-            [11],
-            [BHM],
+            Some(5),
+            Some(10),
+            multiplicity * (AOI),
+            [5, 6, 7, 8, 10],
+            [BAJ, BAK, BAL, BAM, BAN],
             [],
             [],
             multiplicity,
         );
         stamper.stamp_current_sparse_local::<0, 0>(
-            Some(8),
-            Some(6),
+            Some(5),
+            Some(10),
             multiplicity * (staged[162]),
             [],
             [],
@@ -3741,10 +3518,210 @@ impl Instance {
             [],
             multiplicity,
         );
+        stamper.stamp_current_sparse_local::<5, 0>(
+            Some(5),
+            Some(7),
+            multiplicity * (AOJ),
+            [5, 6, 7, 8, 10],
+            [BAO, BAP, BAQ, BAR, BAS],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(5),
+            Some(7),
+            multiplicity * (staged[163]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<3, 0>(
+            Some(9),
+            Some(7),
+            multiplicity * (AOK),
+            [7, 9, 10],
+            [BAT, BAU, BAV],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<9, 0>(
+            Some(16),
+            None,
+            multiplicity * (AOL),
+            [0, 1, 3, 5, 6, 7, 8, 9, 10],
+            [BAW, BAX, BAY, BAZ, BBA, BBB, BBC, BBD, BBE],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<8, 0>(
+            Some(22),
+            None,
+            multiplicity * (AOM),
+            [0, 1, 5, 6, 7, 8, 9, 10],
+            [BBF, BBG, BBH, BBI, BBJ, BBK, BBL, BBM],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<5, 0>(
+            Some(5),
+            Some(10),
+            multiplicity * (AON),
+            [5, 6, 7, 8, 10],
+            [BBN, BBO, BBP, BBQ, BBR],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(5),
+            Some(10),
+            multiplicity * (staged[164]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(16),
+            None,
+            multiplicity * (staged[165]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<9, 0>(
+            Some(14),
+            None,
+            multiplicity * (AOO),
+            [0, 1, 3, 5, 6, 7, 8, 9, 10],
+            [BBS, BBT, BBU, BBV, BBW, BBX, BBY, BBZ, BCA],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<8, 0>(
+            Some(20),
+            None,
+            multiplicity * (AOP),
+            [0, 1, 5, 6, 7, 8, 9, 10],
+            [BCB, BCC, BCD, BCE, BCF, BCG, BCH, BCI],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<5, 0>(
+            Some(5),
+            Some(7),
+            multiplicity * (AOQ),
+            [5, 6, 7, 8, 10],
+            [BCJ, BCK, BCL, BCM, BCN],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(5),
+            Some(7),
+            multiplicity * (staged[166]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(14),
+            None,
+            multiplicity * (staged[167]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<3, 0>(
+            Some(9),
+            Some(7),
+            multiplicity * (AOR),
+            [7, 9, 10],
+            [BCO, BCP, BCQ],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(11),
+            None,
+            multiplicity * (staged[168]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<1, 0>(
+            Some(11),
+            None,
+            multiplicity * (AVB),
+            [11],
+            [BCR],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<5, 0>(
+            Some(6),
+            Some(4),
+            multiplicity * (AVJ),
+            [4, 6, 7, 8, 11],
+            [BCS, BCT, BCU, BCV, BCW],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<5, 0>(
+            Some(8),
+            Some(6),
+            multiplicity * (AVM),
+            [4, 6, 7, 8, 11],
+            [BCX, BCY, BCZ, BDA, BDB],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<1, 0>(
+            Some(8),
+            Some(4),
+            multiplicity * (AVB),
+            [11],
+            [BCR],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(8),
+            Some(6),
+            multiplicity * (staged[169]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             Some(4),
-            multiplicity * (staged[163]),
+            multiplicity * (staged[170]),
             [],
             [],
             [],
@@ -3754,7 +3731,7 @@ impl Instance {
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(26),
             None,
-            multiplicity * (staged[164]),
+            multiplicity * (staged[171]),
             [],
             [],
             [],
@@ -3764,76 +3741,6 @@ impl Instance {
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(12),
             None,
-            multiplicity * (staged[165]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(5),
-            Some(6),
-            multiplicity * (staged[166]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(6),
-            Some(4),
-            multiplicity * (staged[167]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(6),
-            Some(4),
-            multiplicity * (staged[168]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(4),
-            Some(5),
-            multiplicity * (staged[169]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(4),
-            Some(5),
-            multiplicity * (staged[170]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(5),
-            Some(10),
-            multiplicity * (staged[171]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(5),
-            Some(10),
             multiplicity * (staged[172]),
             [],
             [],
@@ -3843,8 +3750,48 @@ impl Instance {
         );
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(5),
-            Some(10),
+            Some(6),
             multiplicity * (staged[173]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(6),
+            Some(4),
+            multiplicity * (staged[174]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(6),
+            Some(4),
+            multiplicity * (staged[175]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(4),
+            Some(5),
+            multiplicity * (staged[176]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(4),
+            Some(5),
+            multiplicity * (staged[177]),
             [],
             [],
             [],
@@ -3854,46 +3801,6 @@ impl Instance {
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(5),
             Some(10),
-            multiplicity * (staged[174]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(15),
-            None,
-            multiplicity * (staged[175]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(15),
-            None,
-            multiplicity * (staged[176]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(19),
-            None,
-            multiplicity * (staged[177]),
-            [],
-            [],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<0, 0>(
-            Some(18),
-            None,
             multiplicity * (staged[178]),
             [],
             [],
@@ -3902,8 +3809,8 @@ impl Instance {
             multiplicity,
         );
         stamper.stamp_current_sparse_local::<0, 0>(
-            Some(21),
-            None,
+            Some(5),
+            Some(10),
             multiplicity * (staged[179]),
             [],
             [],
@@ -3912,8 +3819,8 @@ impl Instance {
             multiplicity,
         );
         stamper.stamp_current_sparse_local::<0, 0>(
-            Some(21),
-            None,
+            Some(5),
+            Some(10),
             multiplicity * (staged[180]),
             [],
             [],
@@ -3922,8 +3829,8 @@ impl Instance {
             multiplicity,
         );
         stamper.stamp_current_sparse_local::<0, 0>(
-            Some(9),
-            Some(7),
+            Some(5),
+            Some(10),
             multiplicity * (staged[181]),
             [],
             [],
@@ -3932,7 +3839,7 @@ impl Instance {
             multiplicity,
         );
         stamper.stamp_current_sparse_local::<0, 0>(
-            Some(22),
+            Some(15),
             None,
             multiplicity * (staged[182]),
             [],
@@ -3942,7 +3849,7 @@ impl Instance {
             multiplicity,
         );
         stamper.stamp_current_sparse_local::<0, 0>(
-            Some(20),
+            Some(15),
             None,
             multiplicity * (staged[183]),
             [],
@@ -3951,12 +3858,82 @@ impl Instance {
             [],
             multiplicity,
         );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(19),
+            None,
+            multiplicity * (staged[184]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(18),
+            None,
+            multiplicity * (staged[185]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(21),
+            None,
+            multiplicity * (staged[186]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(21),
+            None,
+            multiplicity * (staged[187]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(9),
+            Some(7),
+            multiplicity * (staged[188]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(22),
+            None,
+            multiplicity * (staged[189]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(20),
+            None,
+            multiplicity * (staged[190]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(1),
             Some(5),
-            multiplicity * (AYP),
+            multiplicity * (AWK),
             [12],
-            [BHX],
+            [BDC],
             [],
             [],
             multiplicity,
@@ -3964,9 +3941,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(12),
             None,
-            multiplicity * (AYP),
+            multiplicity * (AWK),
             [12],
-            [BHX],
+            [BDC],
             [],
             [],
             multiplicity,
@@ -3974,9 +3951,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(1),
             Some(0),
-            multiplicity * (AYQ),
+            multiplicity * (AWL),
             [13],
-            [BHY],
+            [BDD],
             [],
             [],
             multiplicity,
@@ -3984,9 +3961,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(13),
             None,
-            multiplicity * (AYQ),
+            multiplicity * (AWL),
             [13],
-            [BHY],
+            [BDD],
             [],
             [],
             multiplicity,
@@ -3994,9 +3971,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(1),
             Some(7),
-            multiplicity * (AYR),
+            multiplicity * (AWM),
             [14],
-            [BHZ],
+            [BDE],
             [],
             [],
             multiplicity,
@@ -4004,9 +3981,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(14),
             None,
-            multiplicity * (AYR),
+            multiplicity * (AWM),
             [14],
-            [BHZ],
+            [BDE],
             [],
             [],
             multiplicity,
@@ -4014,9 +3991,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(1),
             Some(9),
-            multiplicity * (AYS),
+            multiplicity * (AWN),
             [15],
-            [BIA],
+            [BDF],
             [],
             [],
             multiplicity,
@@ -4024,9 +4001,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(15),
             None,
-            multiplicity * (AYS),
+            multiplicity * (AWN),
             [15],
-            [BIA],
+            [BDF],
             [],
             [],
             multiplicity,
@@ -4034,9 +4011,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(1),
             Some(10),
-            multiplicity * (AYT),
+            multiplicity * (AWO),
             [16],
-            [BIB],
+            [BDG],
             [],
             [],
             multiplicity,
@@ -4044,9 +4021,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(16),
             None,
-            multiplicity * (AYT),
+            multiplicity * (AWO),
             [16],
-            [BIB],
+            [BDG],
             [],
             [],
             multiplicity,
@@ -4054,9 +4031,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(1),
             Some(2),
-            multiplicity * (AYU),
+            multiplicity * (AWP),
             [17],
-            [BIC],
+            [BDH],
             [],
             [],
             multiplicity,
@@ -4064,9 +4041,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(17),
             None,
-            multiplicity * (AYU),
+            multiplicity * (AWP),
             [17],
-            [BIC],
+            [BDH],
             [],
             [],
             multiplicity,
@@ -4074,9 +4051,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(1),
             Some(3),
-            multiplicity * (AYV),
+            multiplicity * (AWQ),
             [18],
-            [BID],
+            [BDI],
             [],
             [],
             multiplicity,
@@ -4084,9 +4061,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(18),
             None,
-            multiplicity * (AYV),
+            multiplicity * (AWQ),
             [18],
-            [BID],
+            [BDI],
             [],
             [],
             multiplicity,
@@ -4094,9 +4071,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(5),
             Some(3),
-            multiplicity * (AYW),
+            multiplicity * (AWR),
             [19],
-            [BIE],
+            [BDJ],
             [],
             [],
             multiplicity,
@@ -4104,9 +4081,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(19),
             None,
-            multiplicity * (AYW),
+            multiplicity * (AWR),
             [19],
-            [BIE],
+            [BDJ],
             [],
             [],
             multiplicity,
@@ -4114,9 +4091,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(0),
             Some(7),
-            multiplicity * (AYX),
+            multiplicity * (AWS),
             [20],
-            [BIF],
+            [BDK],
             [],
             [],
             multiplicity,
@@ -4124,9 +4101,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(20),
             None,
-            multiplicity * (AYX),
+            multiplicity * (AWS),
             [20],
-            [BIF],
+            [BDK],
             [],
             [],
             multiplicity,
@@ -4134,9 +4111,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(0),
             Some(9),
-            multiplicity * (AYY),
+            multiplicity * (AWT),
             [21],
-            [BIG],
+            [BDL],
             [],
             [],
             multiplicity,
@@ -4144,9 +4121,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(21),
             None,
-            multiplicity * (AYY),
+            multiplicity * (AWT),
             [21],
-            [BIG],
+            [BDL],
             [],
             [],
             multiplicity,
@@ -4154,9 +4131,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(0),
             Some(10),
-            multiplicity * (AYZ),
+            multiplicity * (AWU),
             [22],
-            [BIH],
+            [BDM],
             [],
             [],
             multiplicity,
@@ -4164,9 +4141,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(22),
             None,
-            multiplicity * (AYZ),
+            multiplicity * (AWU),
             [22],
-            [BIH],
+            [BDM],
             [],
             [],
             multiplicity,
@@ -4174,9 +4151,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(7),
             Some(10),
-            multiplicity * (AZG),
+            multiplicity * (AXB),
             [7, 10, 23],
-            [BII, BIJ, BIK],
+            [BDN, BDO, BDP],
             [],
             [],
             multiplicity,
@@ -4184,9 +4161,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(23),
             None,
-            multiplicity * (AZO),
+            multiplicity * (AXJ),
             [7, 10, 23],
-            [BIL, BIM, BIN],
+            [BDQ, BDR, BDS],
             [],
             [],
             multiplicity,
@@ -4194,9 +4171,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(7),
             Some(3),
-            multiplicity * (AZP),
+            multiplicity * (AXK),
             [24],
-            [BIO],
+            [BDT],
             [],
             [],
             multiplicity,
@@ -4204,9 +4181,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(24),
             None,
-            multiplicity * (AZP),
+            multiplicity * (AXK),
             [24],
-            [BIO],
+            [BDT],
             [],
             [],
             multiplicity,
@@ -4214,9 +4191,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<4, 0>(
             Some(9),
             Some(10),
-            multiplicity * (AZW),
+            multiplicity * (AXR),
             [7, 9, 10, 25],
-            [BIP, BIQ, BIR, BIS],
+            [BDU, BDV, BDW, BDX],
             [],
             [],
             multiplicity,
@@ -4224,9 +4201,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<4, 0>(
             Some(25),
             None,
-            multiplicity * (BAE),
+            multiplicity * (AXZ),
             [7, 9, 10, 25],
-            [BIT, BIU, BIV, BIW],
+            [BDY, BDZ, BEA, BEB],
             [],
             [],
             multiplicity,
@@ -4234,9 +4211,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(2),
             Some(4),
-            multiplicity * (BAF),
+            multiplicity * (AYA),
             [26],
-            [BIX],
+            [BEC],
             [],
             [],
             multiplicity,
@@ -4244,9 +4221,153 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(26),
             None,
-            multiplicity * (BAF),
+            multiplicity * (AYA),
             [26],
-            [BIX],
+            [BEC],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_0 = -(ALU) - (ALW);
+        let row_current_0 = ddt(1, row_charge_0);
+        stamper.stamp_current_sparse_local::<5, 0>(
+            Some(4),
+            None,
+            multiplicity * (row_current_0),
+            [4, 5, 6, 7, 8],
+            [ddt_derivative(1, row_current_0, -(BED) - (BEH)), ddt_derivative(1, row_current_0, -(BEI)), ddt_derivative(1, row_current_0, -(BEE)), ddt_derivative(1, row_current_0, -(BEF)), ddt_derivative(1, row_current_0, -(BEG))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_1 = (ALW) + (AME) + (APA) + (APB) + (APC) + (APE);
+        let row_current_1 = ddt(2, row_charge_1);
+        stamper.stamp_current_sparse_local::<6, 0>(
+            Some(5),
+            None,
+            multiplicity * (row_current_1),
+            [4, 5, 6, 7, 8, 10],
+            [ddt_derivative(2, row_current_1, (BEH) + (BEP)), ddt_derivative(2, row_current_1, (BEI) + (BEQ) + (BHD) + (BHI) + (BHN) + (BIB)), ddt_derivative(2, row_current_1, (BER) + (BHE) + (BHJ) + (BHO) + (BIC)), ddt_derivative(2, row_current_1, (BES) + (BHF) + (BHK) + (BHP) + (BID)), ddt_derivative(2, row_current_1, (BET) + (BHG) + (BHL) + (BHQ) + (BIE)), ddt_derivative(2, row_current_1, (BHH) + (BHM) + (BHR) + (BIF))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_2 = (ALU) + (AMA) - (AME);
+        let row_current_2 = ddt(3, row_charge_2);
+        stamper.stamp_current_sparse_local::<5, 0>(
+            Some(6),
+            None,
+            multiplicity * (row_current_2),
+            [4, 5, 6, 7, 8],
+            [ddt_derivative(3, row_current_2, (BED) + (BEJ) - (BEP)), ddt_derivative(3, row_current_2, -(BEQ)), ddt_derivative(3, row_current_2, (BEE) + (BEK) - (BER)), ddt_derivative(3, row_current_2, (BEF) + (BEL) - (BES)), ddt_derivative(3, row_current_2, (BEG) + (BEM) - (BET))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_3 = -(APB) - (APE);
+        let row_current_3 = ddt(4, row_charge_3);
+        stamper.stamp_current_sparse_local::<5, 0>(
+            Some(7),
+            None,
+            multiplicity * (row_current_3),
+            [5, 6, 7, 8, 10],
+            [ddt_derivative(4, row_current_3, -(BHI) - (BIB)), ddt_derivative(4, row_current_3, -(BHJ) - (BIC)), ddt_derivative(4, row_current_3, -(BHK) - (BID)), ddt_derivative(4, row_current_3, -(BHL) - (BIE)), ddt_derivative(4, row_current_3, -(BHM) - (BIF))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_4 = -(AMA);
+        let row_current_4 = ddt(5, row_charge_4);
+        stamper.stamp_current_sparse_local::<4, 0>(
+            Some(8),
+            None,
+            multiplicity * (row_current_4),
+            [4, 6, 7, 8],
+            [ddt_derivative(5, row_current_4, -(BEJ)), ddt_derivative(5, row_current_4, -(BEK)), ddt_derivative(5, row_current_4, -(BEL)), ddt_derivative(5, row_current_4, -(BEM))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_5 = -(APA) - (APC);
+        let row_current_5 = ddt(6, row_charge_5);
+        stamper.stamp_current_sparse_local::<5, 0>(
+            Some(10),
+            None,
+            multiplicity * (row_current_5),
+            [5, 6, 7, 8, 10],
+            [ddt_derivative(6, row_current_5, -(BHD) - (BHN)), ddt_derivative(6, row_current_5, -(BHE) - (BHO)), ddt_derivative(6, row_current_5, -(BHF) - (BHP)), ddt_derivative(6, row_current_5, -(BHG) - (BHQ)), ddt_derivative(6, row_current_5, -(BHH) - (BHR))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_6 = (AMK);
+        let row_current_6 = ddt(7, row_charge_6);
+        stamper.stamp_current_sparse_local::<2, 0>(
+            Some(13),
+            None,
+            multiplicity * (row_current_6),
+            [0, 1],
+            [ddt_derivative(7, row_current_6, (BEW)), ddt_derivative(7, row_current_6, (BEX))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_7 = (APF);
+        let row_current_7 = ddt(8, row_charge_7);
+        stamper.stamp_current_sparse_local::<9, 0>(
+            Some(14),
+            None,
+            multiplicity * (row_current_7),
+            [0, 1, 3, 5, 6, 7, 8, 9, 10],
+            [ddt_derivative(8, row_current_7, (BIG)), ddt_derivative(8, row_current_7, (BIH)), ddt_derivative(8, row_current_7, (BII)), ddt_derivative(8, row_current_7, (BIJ)), ddt_derivative(8, row_current_7, (BIK)), ddt_derivative(8, row_current_7, (BIL)), ddt_derivative(8, row_current_7, (BIM)), ddt_derivative(8, row_current_7, (BIN)), ddt_derivative(8, row_current_7, (BIO))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_8 = (AOZ);
+        let row_current_8 = ddt(9, row_charge_8);
+        stamper.stamp_current_sparse_local::<9, 0>(
+            Some(15),
+            None,
+            multiplicity * (row_current_8),
+            [0, 1, 3, 5, 6, 7, 8, 9, 10],
+            [ddt_derivative(9, row_current_8, (BGU)), ddt_derivative(9, row_current_8, (BGV)), ddt_derivative(9, row_current_8, (BGW)), ddt_derivative(9, row_current_8, (BGX)), ddt_derivative(9, row_current_8, (BGY)), ddt_derivative(9, row_current_8, (BGZ)), ddt_derivative(9, row_current_8, (BHA)), ddt_derivative(9, row_current_8, (BHB)), ddt_derivative(9, row_current_8, (BHC))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_9 = (APD);
+        let row_current_9 = ddt(10, row_charge_9);
+        stamper.stamp_current_sparse_local::<9, 0>(
+            Some(16),
+            None,
+            multiplicity * (row_current_9),
+            [0, 1, 3, 5, 6, 7, 8, 9, 10],
+            [ddt_derivative(10, row_current_9, (BHS)), ddt_derivative(10, row_current_9, (BHT)), ddt_derivative(10, row_current_9, (BHU)), ddt_derivative(10, row_current_9, (BHV)), ddt_derivative(10, row_current_9, (BHW)), ddt_derivative(10, row_current_9, (BHX)), ddt_derivative(10, row_current_9, (BHY)), ddt_derivative(10, row_current_9, (BHZ)), ddt_derivative(10, row_current_9, (BIA))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_10 = (AMH);
+        let row_current_10 = ddt(11, row_charge_10);
+        stamper.stamp_current_sparse_local::<2, 0>(
+            Some(17),
+            None,
+            multiplicity * (row_current_10),
+            [1, 2],
+            [ddt_derivative(11, row_current_10, (BEU)), ddt_derivative(11, row_current_10, (BEV))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_11 = (AMC);
+        let row_current_11 = ddt(12, row_charge_11);
+        stamper.stamp_current_sparse_local::<2, 0>(
+            Some(24),
+            None,
+            multiplicity * (row_current_11),
+            [3, 7],
+            [ddt_derivative(12, row_current_11, (BEN)), ddt_derivative(12, row_current_11, (BEO))],
             [],
             [],
             multiplicity,
@@ -4263,157 +4384,157 @@ impl Instance {
         self.canonical_reactive[9] = ALP;
         self.canonical_reactive[10] = ALR;
         self.canonical_reactive[11] = ALU;
-        self.canonical_reactive[12] = BIY;
-        self.canonical_reactive[13] = BIZ;
-        self.canonical_reactive[14] = BJA;
-        self.canonical_reactive[15] = BJB;
-        self.canonical_reactive[16] = ALZ;
-        self.canonical_reactive[17] = BJC;
-        self.canonical_reactive[18] = BJD;
-        self.canonical_reactive[19] = AMG;
-        self.canonical_reactive[20] = BJE;
-        self.canonical_reactive[21] = BJF;
-        self.canonical_reactive[22] = BJG;
-        self.canonical_reactive[23] = BJH;
-        self.canonical_reactive[24] = AML;
-        self.canonical_reactive[25] = BJI;
-        self.canonical_reactive[26] = BJJ;
-        self.canonical_reactive[27] = AMQ;
-        self.canonical_reactive[28] = BJK;
-        self.canonical_reactive[29] = BJL;
-        self.canonical_reactive[30] = BJM;
-        self.canonical_reactive[31] = BJN;
-        self.canonical_reactive[32] = BJO;
-        self.canonical_reactive[33] = ANB;
-        self.canonical_reactive[34] = BJP;
-        self.canonical_reactive[35] = BJQ;
-        self.canonical_reactive[36] = ANK;
-        self.canonical_reactive[37] = BJR;
-        self.canonical_reactive[38] = BJS;
-        self.canonical_reactive[39] = APN;
-        self.canonical_reactive[40] = APO;
-        self.canonical_reactive[41] = AQG;
-        self.canonical_reactive[42] = BJT;
-        self.canonical_reactive[43] = BJU;
-        self.canonical_reactive[44] = BJV;
-        self.canonical_reactive[45] = BJW;
-        self.canonical_reactive[46] = BJX;
-        self.canonical_reactive[47] = BJY;
-        self.canonical_reactive[48] = BJZ;
-        self.canonical_reactive[49] = BKA;
-        self.canonical_reactive[50] = BKB;
-        self.canonical_reactive[51] = APQ;
-        self.canonical_reactive[52] = AQH;
-        self.canonical_reactive[53] = BKC;
-        self.canonical_reactive[54] = BKD;
-        self.canonical_reactive[55] = BKE;
-        self.canonical_reactive[56] = BKF;
-        self.canonical_reactive[57] = BKG;
-        self.canonical_reactive[58] = APS;
-        self.canonical_reactive[59] = AQI;
-        self.canonical_reactive[60] = BKH;
-        self.canonical_reactive[61] = BKI;
-        self.canonical_reactive[62] = BKJ;
-        self.canonical_reactive[63] = BKK;
-        self.canonical_reactive[64] = BKL;
-        self.canonical_reactive[65] = APU;
-        self.canonical_reactive[66] = APV;
-        self.canonical_reactive[67] = APW;
-        self.canonical_reactive[68] = APX;
-        self.canonical_reactive[69] = AQJ;
-        self.canonical_reactive[70] = BKM;
-        self.canonical_reactive[71] = BKN;
-        self.canonical_reactive[72] = BKO;
-        self.canonical_reactive[73] = BKP;
-        self.canonical_reactive[74] = BKQ;
-        self.canonical_reactive[75] = AQK;
-        self.canonical_reactive[76] = BKR;
-        self.canonical_reactive[77] = BKS;
-        self.canonical_reactive[78] = BKT;
-        self.canonical_reactive[79] = BKU;
-        self.canonical_reactive[80] = BKV;
-        self.canonical_reactive[81] = BKW;
-        self.canonical_reactive[82] = BKX;
-        self.canonical_reactive[83] = BKY;
-        self.canonical_reactive[84] = BKZ;
-        self.canonical_reactive[85] = AQA;
-        self.canonical_reactive[86] = AQB;
-        self.canonical_reactive[87] = AQC;
-        self.canonical_reactive[88] = AQL;
-        self.canonical_reactive[89] = BLA;
-        self.canonical_reactive[90] = BLB;
-        self.canonical_reactive[91] = BLC;
-        self.canonical_reactive[92] = BLD;
-        self.canonical_reactive[93] = BLE;
-        self.canonical_reactive[94] = AQM;
-        self.canonical_reactive[95] = BLF;
-        self.canonical_reactive[96] = BLG;
-        self.canonical_reactive[97] = BLH;
-        self.canonical_reactive[98] = BLI;
-        self.canonical_reactive[99] = BLJ;
-        self.canonical_reactive[100] = BLK;
-        self.canonical_reactive[101] = BLL;
-        self.canonical_reactive[102] = BLM;
-        self.canonical_reactive[103] = BLN;
-        self.canonical_reactive[104] = AQF;
-        self.canonical_reactive[105] = staged[161];
-        self.canonical_reactive[106] = AXG;
-        self.canonical_reactive[107] = AXM;
-        self.canonical_reactive[108] = BLO;
-        self.canonical_reactive[109] = AXR;
-        self.canonical_reactive[110] = AXG;
-        self.canonical_reactive[111] = staged[162];
-        self.canonical_reactive[112] = staged[163];
-        self.canonical_reactive[113] = staged[164];
-        self.canonical_reactive[114] = staged[165];
-        self.canonical_reactive[115] = staged[166];
-        self.canonical_reactive[116] = staged[167];
-        self.canonical_reactive[117] = staged[168];
-        self.canonical_reactive[118] = staged[169];
-        self.canonical_reactive[119] = staged[170];
-        self.canonical_reactive[120] = staged[171];
-        self.canonical_reactive[121] = staged[172];
-        self.canonical_reactive[122] = staged[173];
-        self.canonical_reactive[123] = staged[174];
-        self.canonical_reactive[124] = staged[175];
-        self.canonical_reactive[125] = staged[176];
-        self.canonical_reactive[126] = staged[177];
-        self.canonical_reactive[127] = staged[178];
-        self.canonical_reactive[128] = staged[179];
-        self.canonical_reactive[129] = staged[180];
-        self.canonical_reactive[130] = staged[181];
-        self.canonical_reactive[131] = staged[182];
-        self.canonical_reactive[132] = staged[183];
-        self.canonical_reactive[133] = AYP;
-        self.canonical_reactive[134] = AYP;
-        self.canonical_reactive[135] = AYQ;
-        self.canonical_reactive[136] = AYQ;
-        self.canonical_reactive[137] = AYR;
-        self.canonical_reactive[138] = AYR;
-        self.canonical_reactive[139] = AYS;
-        self.canonical_reactive[140] = AYS;
-        self.canonical_reactive[141] = AYT;
-        self.canonical_reactive[142] = AYT;
-        self.canonical_reactive[143] = AYU;
-        self.canonical_reactive[144] = AYU;
-        self.canonical_reactive[145] = AYV;
-        self.canonical_reactive[146] = AYV;
-        self.canonical_reactive[147] = AYW;
-        self.canonical_reactive[148] = AYW;
-        self.canonical_reactive[149] = AYX;
-        self.canonical_reactive[150] = AYX;
-        self.canonical_reactive[151] = AYY;
-        self.canonical_reactive[152] = AYY;
-        self.canonical_reactive[153] = AYZ;
-        self.canonical_reactive[154] = AYZ;
-        self.canonical_reactive[155] = AZG;
-        self.canonical_reactive[156] = AZO;
-        self.canonical_reactive[157] = AZP;
-        self.canonical_reactive[158] = AZP;
-        self.canonical_reactive[159] = AZW;
-        self.canonical_reactive[160] = BAE;
-        self.canonical_reactive[161] = BAF;
-        self.canonical_reactive[162] = BAF;
+        self.canonical_reactive[12] = BED;
+        self.canonical_reactive[13] = BEE;
+        self.canonical_reactive[14] = BEF;
+        self.canonical_reactive[15] = BEG;
+        self.canonical_reactive[16] = ALW;
+        self.canonical_reactive[17] = BEH;
+        self.canonical_reactive[18] = BEI;
+        self.canonical_reactive[19] = AMA;
+        self.canonical_reactive[20] = BEJ;
+        self.canonical_reactive[21] = BEK;
+        self.canonical_reactive[22] = BEL;
+        self.canonical_reactive[23] = BEM;
+        self.canonical_reactive[24] = AMC;
+        self.canonical_reactive[25] = BEN;
+        self.canonical_reactive[26] = BEO;
+        self.canonical_reactive[27] = AME;
+        self.canonical_reactive[28] = BEP;
+        self.canonical_reactive[29] = BEQ;
+        self.canonical_reactive[30] = BER;
+        self.canonical_reactive[31] = BES;
+        self.canonical_reactive[32] = BET;
+        self.canonical_reactive[33] = AMH;
+        self.canonical_reactive[34] = BEU;
+        self.canonical_reactive[35] = BEV;
+        self.canonical_reactive[36] = AMK;
+        self.canonical_reactive[37] = BEW;
+        self.canonical_reactive[38] = BEX;
+        self.canonical_reactive[39] = AOG;
+        self.canonical_reactive[40] = AOH;
+        self.canonical_reactive[41] = AOS;
+        self.canonical_reactive[42] = BEY;
+        self.canonical_reactive[43] = BEZ;
+        self.canonical_reactive[44] = BFA;
+        self.canonical_reactive[45] = BFB;
+        self.canonical_reactive[46] = BFC;
+        self.canonical_reactive[47] = BFD;
+        self.canonical_reactive[48] = BFE;
+        self.canonical_reactive[49] = BFF;
+        self.canonical_reactive[50] = BFG;
+        self.canonical_reactive[51] = AOI;
+        self.canonical_reactive[52] = AOT;
+        self.canonical_reactive[53] = BFH;
+        self.canonical_reactive[54] = BFI;
+        self.canonical_reactive[55] = BFJ;
+        self.canonical_reactive[56] = BFK;
+        self.canonical_reactive[57] = BFL;
+        self.canonical_reactive[58] = AOJ;
+        self.canonical_reactive[59] = AOU;
+        self.canonical_reactive[60] = BFM;
+        self.canonical_reactive[61] = BFN;
+        self.canonical_reactive[62] = BFO;
+        self.canonical_reactive[63] = BFP;
+        self.canonical_reactive[64] = BFQ;
+        self.canonical_reactive[65] = AOK;
+        self.canonical_reactive[66] = AOL;
+        self.canonical_reactive[67] = AOM;
+        self.canonical_reactive[68] = AON;
+        self.canonical_reactive[69] = AOV;
+        self.canonical_reactive[70] = BFR;
+        self.canonical_reactive[71] = BFS;
+        self.canonical_reactive[72] = BFT;
+        self.canonical_reactive[73] = BFU;
+        self.canonical_reactive[74] = BFV;
+        self.canonical_reactive[75] = AOW;
+        self.canonical_reactive[76] = BFW;
+        self.canonical_reactive[77] = BFX;
+        self.canonical_reactive[78] = BFY;
+        self.canonical_reactive[79] = BFZ;
+        self.canonical_reactive[80] = BGA;
+        self.canonical_reactive[81] = BGB;
+        self.canonical_reactive[82] = BGC;
+        self.canonical_reactive[83] = BGD;
+        self.canonical_reactive[84] = BGE;
+        self.canonical_reactive[85] = AOO;
+        self.canonical_reactive[86] = AOP;
+        self.canonical_reactive[87] = AOQ;
+        self.canonical_reactive[88] = AOX;
+        self.canonical_reactive[89] = BGF;
+        self.canonical_reactive[90] = BGG;
+        self.canonical_reactive[91] = BGH;
+        self.canonical_reactive[92] = BGI;
+        self.canonical_reactive[93] = BGJ;
+        self.canonical_reactive[94] = AOY;
+        self.canonical_reactive[95] = BGK;
+        self.canonical_reactive[96] = BGL;
+        self.canonical_reactive[97] = BGM;
+        self.canonical_reactive[98] = BGN;
+        self.canonical_reactive[99] = BGO;
+        self.canonical_reactive[100] = BGP;
+        self.canonical_reactive[101] = BGQ;
+        self.canonical_reactive[102] = BGR;
+        self.canonical_reactive[103] = BGS;
+        self.canonical_reactive[104] = AOR;
+        self.canonical_reactive[105] = staged[168];
+        self.canonical_reactive[106] = AVB;
+        self.canonical_reactive[107] = AVH;
+        self.canonical_reactive[108] = BGT;
+        self.canonical_reactive[109] = AVM;
+        self.canonical_reactive[110] = AVB;
+        self.canonical_reactive[111] = staged[169];
+        self.canonical_reactive[112] = staged[170];
+        self.canonical_reactive[113] = staged[171];
+        self.canonical_reactive[114] = staged[172];
+        self.canonical_reactive[115] = staged[173];
+        self.canonical_reactive[116] = staged[174];
+        self.canonical_reactive[117] = staged[175];
+        self.canonical_reactive[118] = staged[176];
+        self.canonical_reactive[119] = staged[177];
+        self.canonical_reactive[120] = staged[178];
+        self.canonical_reactive[121] = staged[179];
+        self.canonical_reactive[122] = staged[180];
+        self.canonical_reactive[123] = staged[181];
+        self.canonical_reactive[124] = staged[182];
+        self.canonical_reactive[125] = staged[183];
+        self.canonical_reactive[126] = staged[184];
+        self.canonical_reactive[127] = staged[185];
+        self.canonical_reactive[128] = staged[186];
+        self.canonical_reactive[129] = staged[187];
+        self.canonical_reactive[130] = staged[188];
+        self.canonical_reactive[131] = staged[189];
+        self.canonical_reactive[132] = staged[190];
+        self.canonical_reactive[133] = AWK;
+        self.canonical_reactive[134] = AWK;
+        self.canonical_reactive[135] = AWL;
+        self.canonical_reactive[136] = AWL;
+        self.canonical_reactive[137] = AWM;
+        self.canonical_reactive[138] = AWM;
+        self.canonical_reactive[139] = AWN;
+        self.canonical_reactive[140] = AWN;
+        self.canonical_reactive[141] = AWO;
+        self.canonical_reactive[142] = AWO;
+        self.canonical_reactive[143] = AWP;
+        self.canonical_reactive[144] = AWP;
+        self.canonical_reactive[145] = AWQ;
+        self.canonical_reactive[146] = AWQ;
+        self.canonical_reactive[147] = AWR;
+        self.canonical_reactive[148] = AWR;
+        self.canonical_reactive[149] = AWS;
+        self.canonical_reactive[150] = AWS;
+        self.canonical_reactive[151] = AWT;
+        self.canonical_reactive[152] = AWT;
+        self.canonical_reactive[153] = AWU;
+        self.canonical_reactive[154] = AWU;
+        self.canonical_reactive[155] = AXB;
+        self.canonical_reactive[156] = AXJ;
+        self.canonical_reactive[157] = AXK;
+        self.canonical_reactive[158] = AXK;
+        self.canonical_reactive[159] = AXR;
+        self.canonical_reactive[160] = AXZ;
+        self.canonical_reactive[161] = AYA;
+        self.canonical_reactive[162] = AYA;
     }
 
     #[cold]
@@ -4495,12 +4616,12 @@ impl Instance {
         let node_potentials = [ctx.node_voltage(self.nodes[0]), ctx.node_voltage(self.nodes[1]), ctx.node_voltage(self.nodes[2]), ctx.node_voltage(self.nodes[3]), ctx.node_voltage(self.nodes[4]), ctx.node_voltage(self.nodes[5]), ctx.node_voltage(self.nodes[6]), ctx.node_voltage(self.nodes[7]), ctx.node_voltage(self.nodes[8]), ctx.node_voltage(self.nodes[9]), ctx.node_voltage(self.nodes[10]), ctx.node_voltage(self.nodes[11]), ctx.node_voltage(self.nodes[12]), ctx.node_voltage(self.nodes[13]), ctx.node_voltage(self.nodes[14]), ctx.node_voltage(self.nodes[15]), ctx.node_voltage(self.nodes[16]), ctx.node_voltage(self.nodes[17]), ctx.node_voltage(self.nodes[18]), ctx.node_voltage(self.nodes[19]), ctx.node_voltage(self.nodes[20]), ctx.node_voltage(self.nodes[21]), ctx.node_voltage(self.nodes[22]), ctx.node_voltage(self.nodes[23]), ctx.node_voltage(self.nodes[24]), ctx.node_voltage(self.nodes[25]), ctx.node_voltage(self.nodes[26])];
 		let A=0f64;
 		let B=1f64;
-		let C=staged[186];
+		let C=staged[193];
 		let D=staged[94];
 		let E=staged[92];
 		let F=staged[86];
-		let G=staged[187];
-		let H=staged[188];
+		let G=staged[194];
+		let H=staged[195];
 		let I=o9;
 		let J=o10;
 		let K=o11;
@@ -4672,8 +4793,8 @@ impl Instance {
 		let FC=E+ CY;
 		let FD=(F+ G)+ H;
 		let FE=DQ+ DX;
-		let FF=(((DO+ DM)+ DV)+ (FE* ET))+ staged[184];
-		let FG=((((FE* EU)+ DZ)+ EF)+ EG)+ staged[185];
+		let FF=(((DO+ DM)+ DV)+ (FE* ET))+ staged[191];
+		let FG=((((FE* EU)+ DZ)+ EF)+ EG)+ staged[192];
 		let FH=((CC+ CH)- DB)* CY;
 		let FI=(EV- DC)* CY;
 		let FJ=(FA- DE)* CY;
@@ -4690,7 +4811,7 @@ impl Instance {
 		let FU=((FH* FR)+ (FI* FT))+ (FJ* FS);
 		let FV=FS+ FU;
 		let FW=((FV+ (E* ((((FK+ CH)* FR)+ ((FL+ CI)* FT))+ ((FM+ CK)* FS))))- H)- G;
-		let FX=((((((DM* (FR+ FU))+ ((DO+ DV)* FR))+ (FE* FT))+ ((DS+ DZ)* FS))+ (EF* (FV- H)))+ (EG* FW))+ ((staged[184]+ staged[185])* (FW- F));
+		let FX=((((((DM* (FR+ FU))+ ((DO+ DV)* FR))+ (FE* FT))+ ((DS+ DZ)* FS))+ (EF* (FV- H)))+ (EG* FW))+ ((staged[191]+ staged[192])* (FW- F));
 		let FY=B/ (6.2831852f64* FX);
         outputs[0] = AZ;
         outputs[1] = BC;
@@ -4938,7 +5059,7 @@ impl Instance {
     }
 
 
-    pub const STAMP_PATTERN: rspice_veriloga_runtime::GeneratedVerilogAStampPattern = rspice_veriloga_runtime::GeneratedVerilogAStampPattern { resistive: &[(0, 13), (0, 20), (0, 21), (0, 22), (1, 12), (1, 13), (1, 14), (1, 15), (1, 16), (1, 17), (1, 18), (2, 17), (2, 26), (3, 18), (3, 19), (3, 24), (4, 4), (4, 5), (4, 6), (4, 7), (4, 8), (4, 11), (4, 26), (5, 4), (5, 5), (5, 6), (5, 7), (5, 8), (5, 10), (5, 12), (5, 19), (6, 4), (6, 5), (6, 6), (6, 7), (6, 8), (6, 11), (7, 5), (7, 6), (7, 7), (7, 8), (7, 9), (7, 10), (7, 14), (7, 20), (7, 23), (7, 24), (8, 4), (8, 6), (8, 7), (8, 8), (8, 11), (9, 7), (9, 9), (9, 10), (9, 15), (9, 21), (9, 25), (10, 5), (10, 6), (10, 7), (10, 8), (10, 9), (10, 10), (10, 16), (10, 22), (10, 23), (10, 25), (11, 11), (12, 1), (12, 5), (12, 12), (13, 0), (13, 1), (13, 13), (14, 0), (14, 1), (14, 3), (14, 5), (14, 6), (14, 7), (14, 8), (14, 9), (14, 10), (14, 14), (15, 0), (15, 1), (15, 3), (15, 5), (15, 6), (15, 7), (15, 8), (15, 9), (15, 10), (15, 15), (16, 0), (16, 1), (16, 3), (16, 5), (16, 6), (16, 7), (16, 8), (16, 9), (16, 10), (16, 16), (17, 1), (17, 2), (17, 17), (18, 0), (18, 1), (18, 3), (18, 5), (18, 6), (18, 7), (18, 8), (18, 9), (18, 10), (18, 18), (19, 3), (19, 5), (19, 6), (19, 7), (19, 8), (19, 10), (19, 19), (20, 0), (20, 1), (20, 5), (20, 6), (20, 7), (20, 8), (20, 9), (20, 10), (20, 20), (21, 0), (21, 1), (21, 5), (21, 6), (21, 7), (21, 8), (21, 9), (21, 10), (21, 21), (22, 0), (22, 1), (22, 5), (22, 6), (22, 7), (22, 8), (22, 9), (22, 10), (22, 22), (23, 7), (23, 10), (23, 23), (24, 3), (24, 7), (24, 24), (25, 7), (25, 9), (25, 10), (25, 25), (26, 2), (26, 4), (26, 26)], dynamic: &[], reactive: &[(4, 4), (4, 5), (4, 6), (4, 7), (4, 8), (4, 11), (5, 4), (5, 5), (5, 6), (5, 7), (5, 8), (5, 10), (6, 4), (6, 5), (6, 6), (6, 7), (6, 8), (6, 11), (7, 5), (7, 6), (7, 7), (7, 8), (7, 10), (8, 4), (8, 6), (8, 7), (8, 8), (10, 5), (10, 6), (10, 7), (10, 8), (10, 10), (13, 0), (13, 1), (14, 0), (14, 1), (14, 3), (14, 5), (14, 6), (14, 7), (14, 8), (14, 9), (14, 10), (15, 0), (15, 1), (15, 3), (15, 5), (15, 6), (15, 7), (15, 8), (15, 9), (15, 10), (16, 0), (16, 1), (16, 3), (16, 5), (16, 6), (16, 7), (16, 8), (16, 9), (16, 10), (17, 1), (17, 2), (24, 3), (24, 7)], rhs_rows: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26] };
+    pub const STAMP_PATTERN: rspice_veriloga_runtime::GeneratedVerilogAStampPattern = rspice_veriloga_runtime::GeneratedVerilogAStampPattern { resistive: &[(0, 13), (0, 20), (0, 21), (0, 22), (1, 12), (1, 13), (1, 14), (1, 15), (1, 16), (1, 17), (1, 18), (2, 17), (2, 26), (3, 18), (3, 19), (3, 24), (4, 4), (4, 5), (4, 6), (4, 7), (4, 8), (4, 11), (4, 26), (5, 4), (5, 5), (5, 6), (5, 7), (5, 8), (5, 10), (5, 12), (5, 19), (6, 4), (6, 5), (6, 6), (6, 7), (6, 8), (6, 11), (7, 5), (7, 6), (7, 7), (7, 8), (7, 9), (7, 10), (7, 14), (7, 20), (7, 23), (7, 24), (8, 4), (8, 6), (8, 7), (8, 8), (8, 11), (9, 7), (9, 9), (9, 10), (9, 15), (9, 21), (9, 25), (10, 5), (10, 6), (10, 7), (10, 8), (10, 9), (10, 10), (10, 16), (10, 22), (10, 23), (10, 25), (11, 11), (12, 1), (12, 5), (12, 12), (13, 13), (14, 0), (14, 1), (14, 3), (14, 5), (14, 6), (14, 7), (14, 8), (14, 9), (14, 10), (14, 14), (15, 0), (15, 1), (15, 3), (15, 5), (15, 6), (15, 7), (15, 8), (15, 9), (15, 10), (15, 15), (16, 0), (16, 1), (16, 3), (16, 5), (16, 6), (16, 7), (16, 8), (16, 9), (16, 10), (16, 16), (17, 17), (18, 0), (18, 1), (18, 3), (18, 5), (18, 6), (18, 7), (18, 8), (18, 9), (18, 10), (18, 18), (19, 3), (19, 5), (19, 6), (19, 7), (19, 8), (19, 10), (19, 19), (20, 0), (20, 1), (20, 5), (20, 6), (20, 7), (20, 8), (20, 9), (20, 10), (20, 20), (21, 0), (21, 1), (21, 5), (21, 6), (21, 7), (21, 8), (21, 9), (21, 10), (21, 21), (22, 0), (22, 1), (22, 5), (22, 6), (22, 7), (22, 8), (22, 9), (22, 10), (22, 22), (23, 7), (23, 10), (23, 23), (24, 3), (24, 7), (24, 24), (25, 7), (25, 9), (25, 10), (25, 25), (26, 2), (26, 4), (26, 26)], dynamic: &[(13, 0), (13, 1), (17, 1), (17, 2)], reactive: &[(4, 4), (4, 5), (4, 6), (4, 7), (4, 8), (4, 11), (5, 4), (5, 5), (5, 6), (5, 7), (5, 8), (5, 10), (6, 4), (6, 5), (6, 6), (6, 7), (6, 8), (6, 11), (7, 5), (7, 6), (7, 7), (7, 8), (7, 10), (8, 4), (8, 6), (8, 7), (8, 8), (10, 5), (10, 6), (10, 7), (10, 8), (10, 10), (13, 0), (13, 1), (14, 0), (14, 1), (14, 3), (14, 5), (14, 6), (14, 7), (14, 8), (14, 9), (14, 10), (15, 0), (15, 1), (15, 3), (15, 5), (15, 6), (15, 7), (15, 8), (15, 9), (15, 10), (16, 0), (16, 1), (16, 3), (16, 5), (16, 6), (16, 7), (16, 8), (16, 9), (16, 10), (17, 1), (17, 2), (24, 3), (24, 7)], rhs_rows: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26] };
 
     pub const PRIVATE_SWITCHES: [rspice_veriloga_runtime::GeneratedPrivateSwitch; 2] = [rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 23, pos: Some(7), neg: Some(10), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 25, pos: Some(9), neg: Some(10), shorts: true }];
 

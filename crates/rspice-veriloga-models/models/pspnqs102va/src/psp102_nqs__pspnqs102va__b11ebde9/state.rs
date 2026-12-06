@@ -555,7 +555,7 @@ pub struct Instance {
 	model_param_given: Box<[bool; 319]>,
 	pub(crate) multiplicity: f64,
 	pub(crate) port_connected: [bool; 4],
-	pub(crate) stamp_state: Box<StampState<11, 9>>,
+	pub(crate) stamp_state: Box<StampState<7, 9>>,
 	pub(crate) time: f64,
 	pub(crate) timestep: f64,
 	pub(crate) ddt_coefficients: GeneratedDdtCoefficients,
@@ -932,10 +932,10 @@ impl Instance {
 	pub const BRANCH_COUNT: usize = 18;
 	pub const PARAMETER_COUNT: usize = 319;
 	pub const VARIABLE_COUNT: usize = 2676;
-	pub const DDT_STATE_COUNT: usize = 11;
+	pub const DDT_STATE_COUNT: usize = 7;
 	pub const IDT_STATE_COUNT: usize = 9;
 	pub const IDTMOD_STATE_COUNT: usize = 0;
-	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([34, 21, 28, 29, 141, 126, 67, 137, 99, 213, 131, 60, 128, 171, 248, 4, 100, 177, 235, 139, 242, 209, 236, 208, 208, 129, 210, 199, 223, 108, 106, 238]);
+	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([143, 9, 51, 79, 211, 9, 121, 140, 181, 36, 43, 47, 130, 146, 135, 224, 11, 7, 109, 60, 72, 227, 29, 213, 216, 108, 172, 231, 248, 184, 8, 146]);
 	pub const EVENT_STATE_COUNT: usize = 18;
 	pub const ONE_STEP_DAE_SPLIT_SAFE: bool = false;
 	pub const HB_ADMISSIBLE: bool = true;
@@ -991,7 +991,7 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn capture_rollback_state(&self) -> GeneratedVerilogARollbackState {
-		let mut values = Vec::with_capacity(324);
+		let mut values = Vec::with_capacity(304);
 		values.extend_from_slice(&self.stamp_state.ddt_current);
 		values.extend_from_slice(&self.stamp_state.ddt_previous);
 		values.extend_from_slice(&self.stamp_state.ddt_older);
@@ -1006,7 +1006,7 @@ impl Instance {
 		values.extend_from_slice(&*self.event_state_accepted);
 		values.extend_from_slice(&*self.event_state_candidate);
 		values.extend_from_slice(&*self.canonical_output_record);
-		let mut flags = Vec::with_capacity(40);
+		let mut flags = Vec::with_capacity(32);
 		flags.extend_from_slice(&self.stamp_state.ddt_initialized);
 		flags.extend_from_slice(&self.stamp_state.idt_initialized);
 		flags.extend_from_slice(&self.stamp_state.ddt_candidate_valid);
@@ -1016,8 +1016,8 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn restore_rollback_state(&mut self, state: &GeneratedVerilogARollbackState) {
-		debug_assert_eq!(state.values.len(), 324);
-		debug_assert_eq!(state.flags.len(), 40);
+		debug_assert_eq!(state.values.len(), 304);
+		debug_assert_eq!(state.flags.len(), 32);
 		debug_assert_eq!(state.idtmod.len(), Self::IDTMOD_STATE_COUNT);
 		let mut rollback_values = state.values.as_slice();
 		let (field, remaining) = rollback_values.split_at(Self::DDT_STATE_COUNT);

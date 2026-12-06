@@ -1193,7 +1193,7 @@ impl<const DDT: usize, const IDT: usize> StampState<DDT, IDT> {
 	}
 }
 
-pub(crate) type CanonicalModelValues = [f64; 138];
+pub(crate) type CanonicalModelValues = [f64; 151];
 pub struct Instance {
 	pub nodes: [usize; 25],
 	pub branches: [usize; 0],
@@ -1203,16 +1203,16 @@ pub struct Instance {
 	model_param_given: Box<[bool; 1044]>,
 	pub(crate) multiplicity: f64,
 	pub(crate) port_connected: [bool; 7],
-	pub(crate) stamp_state: Box<StampState<22, 0>>,
+	pub(crate) stamp_state: Box<StampState<14, 0>>,
 	pub(crate) time: f64,
 	pub(crate) timestep: f64,
 	pub(crate) ddt_coefficients: GeneratedDdtCoefficients,
 	pub(crate) event_state_accepted: Box<[f64; 11]>,
 	pub(crate) event_state_candidate: Box<[f64; 11]>,
-	pub(crate) canonical_reactive: Box<[f64; 124]>,
-	pub(crate) canonical_output_record: Box<[f64; 76]>,
+	pub(crate) canonical_reactive: Box<[f64; 94]>,
+	pub(crate) canonical_output_record: Box<[f64; 72]>,
 	pub(crate) canonical_model_values: Option<std::sync::Arc<CanonicalModelValues>>,
-	pub(crate) canonical_staged: Box<[f64; 767]>,
+	pub(crate) canonical_staged: Box<[f64; 780]>,
 	pub(crate) canonical_instance_valid: bool,
 	pub(crate) canonical_temperature_valid: bool,
 	pub(crate) canonical_temperature: f64,
@@ -2305,10 +2305,10 @@ impl Instance {
 	pub const BRANCH_COUNT: usize = 0;
 	pub const PARAMETER_COUNT: usize = 1044;
 	pub const VARIABLE_COUNT: usize = 1606;
-	pub const DDT_STATE_COUNT: usize = 22;
+	pub const DDT_STATE_COUNT: usize = 14;
 	pub const IDT_STATE_COUNT: usize = 0;
 	pub const IDTMOD_STATE_COUNT: usize = 0;
-	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([203, 138, 8, 163, 81, 176, 238, 1, 153, 194, 73, 211, 10, 64, 15, 28, 102, 94, 185, 202, 66, 255, 19, 246, 188, 38, 189, 209, 26, 97, 186, 0]);
+	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([136, 182, 6, 166, 168, 38, 255, 124, 163, 14, 112, 193, 229, 225, 251, 163, 86, 4, 48, 217, 36, 41, 179, 254, 225, 124, 0, 169, 97, 112, 120, 187]);
 	pub const EVENT_STATE_COUNT: usize = 11;
 	pub const ONE_STEP_DAE_SPLIT_SAFE: bool = false;
 	pub const HB_ADMISSIBLE: bool = true;
@@ -2364,7 +2364,7 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn capture_rollback_state(&self) -> GeneratedVerilogARollbackState {
-		let mut values = Vec::with_capacity(208);
+		let mut values = Vec::with_capacity(164);
 		values.extend_from_slice(&self.stamp_state.ddt_current);
 		values.extend_from_slice(&self.stamp_state.ddt_previous);
 		values.extend_from_slice(&self.stamp_state.ddt_older);
@@ -2379,7 +2379,7 @@ impl Instance {
 		values.extend_from_slice(&*self.event_state_accepted);
 		values.extend_from_slice(&*self.event_state_candidate);
 		values.extend_from_slice(&*self.canonical_output_record);
-		let mut flags = Vec::with_capacity(44);
+		let mut flags = Vec::with_capacity(28);
 		flags.extend_from_slice(&self.stamp_state.ddt_initialized);
 		flags.extend_from_slice(&self.stamp_state.idt_initialized);
 		flags.extend_from_slice(&self.stamp_state.ddt_candidate_valid);
@@ -2389,8 +2389,8 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn restore_rollback_state(&mut self, state: &GeneratedVerilogARollbackState) {
-		debug_assert_eq!(state.values.len(), 208);
-		debug_assert_eq!(state.flags.len(), 44);
+		debug_assert_eq!(state.values.len(), 164);
+		debug_assert_eq!(state.flags.len(), 28);
 		debug_assert_eq!(state.idtmod.len(), Self::IDTMOD_STATE_COUNT);
 		let mut rollback_values = state.values.as_slice();
 		let (field, remaining) = rollback_values.split_at(Self::DDT_STATE_COUNT);
@@ -2445,7 +2445,7 @@ impl Instance {
 		let (field, remaining) = rollback_flags.split_at(Self::IDT_STATE_COUNT);
 		self.stamp_state.idt_candidate_valid.copy_from_slice(field);
 		rollback_flags = remaining;
-		let (record, remaining) = rollback_values.split_at(76);
+		let (record, remaining) = rollback_values.split_at(72);
 		self.canonical_output_record.copy_from_slice(record);
 		rollback_values = remaining;
 		debug_assert!(rollback_values.is_empty());

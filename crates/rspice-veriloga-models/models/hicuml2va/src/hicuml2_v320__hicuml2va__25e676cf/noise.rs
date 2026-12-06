@@ -34,7 +34,7 @@ impl Instance {
 		if !self.multiplicity.is_finite() || self.multiplicity <= 0.0 {
 			return Err(GeneratedNoiseEvaluationError::InvalidMultiplicity { value: self.multiplicity });
 		}
-		let mut prepared = [0.0; 241];
+		let mut prepared = [0.0; 243];
 		let produced = canonical_model_preprocess(
 			&self.params.values,
 			&self.param_given[..],
@@ -85,7 +85,7 @@ impl Instance {
 		let AF=parameters[115];
 		let AG=0.01f64;
 		let AH=parameters[116];
-		let AI=staged[240];
+		let AI=staged[242];
 		let AJ=staged[117];
 		let AK=staged[121];
 		let AL=parameters[39];

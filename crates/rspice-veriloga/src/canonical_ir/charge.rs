@@ -4,7 +4,7 @@ use super::{
     BlockId, CfgBinaryOp, CfgFunction, CfgInstruction, CfgTerminator, CfgUnaryOp, CfgValue,
     CfgValueKind, CfgValueType, ValueId,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// Recover reactive terms through arithmetic and guards, leaving conduction
 /// in the original residual. This projection alone does not certify a complete
@@ -35,7 +35,19 @@ pub(crate) fn recover_stored_charges(
     function: &mut CfgFunction,
     residuals: &[ValueId],
 ) -> (Vec<Option<ValueId>>, bool) {
-    let reaches = values_reaching_a_ddt(function);
+    recover_stored_charges_holding(function, residuals, &BTreeSet::new())
+}
+
+/// [`recover_stored_charges`] with every `ddt` of `held` read as an opaque
+/// input, as [`holding_derivatives`] reads it: its value stores no charge and
+/// stays in the residual as conduction. A transient that keeps those sites'
+/// own histories integrates only the charges recovered here.
+pub(crate) fn recover_stored_charges_holding(
+    function: &mut CfgFunction,
+    residuals: &[ValueId],
+    held: &BTreeSet<super::ExprId>,
+) -> (Vec<Option<ValueId>>, bool) {
+    let reaches = values_reaching_a_ddt_holding(function, held);
     let mut insertions: Vec<(ValueId, ValueId)> = Vec::new();
     let mut first_order_complete = true;
     let charges: Vec<Option<ValueId>> = residuals
@@ -172,6 +184,14 @@ impl Charge {
 /// DAG as a tree — which on a compact model is both exponential and, if it were
 /// bounded to stop that, silently wrong for anything deeper than the bound.
 pub(crate) fn values_reaching_a_ddt(function: &CfgFunction) -> Vec<bool> {
+    values_reaching_a_ddt_holding(function, &BTreeSet::new())
+}
+
+/// [`values_reaching_a_ddt`], where a `ddt` of `held` is not a derivative.
+fn values_reaching_a_ddt_holding(
+    function: &CfgFunction,
+    held: &BTreeSet<super::ExprId>,
+) -> Vec<bool> {
     let incoming = block_parameter_arguments(function);
     let mut reaches = vec![false; function.values.len()];
     loop {
@@ -182,6 +202,7 @@ pub(crate) fn values_reaching_a_ddt(function: &CfgFunction) -> Vec<bool> {
                 continue;
             }
             let reached = match &value.kind {
+                CfgValueKind::Ddt { operator, .. } if held.contains(operator) => false,
                 CfgValueKind::Ddt { .. } => true,
                 CfgValueKind::BlockParameter => incoming
                     .get(&value.id)
@@ -720,14 +741,25 @@ fn lowered_charge_split_obstacle(
         .map(|parameter| parameter.scope)
         .collect();
     let schedule = super::schedule::schedule_with_parameter_scopes(&cfg.function, &scopes);
+    // OneStep's split (`observed`) also holds a coefficient to the guards it
+    // sits under. Harmonic balance and the transient's row integration ask
+    // only whether its value moves with bias: `TYPE * ddt(QD)` inside
+    // `if (Mode == FWD)` is the derivative of the charge `TYPE * QD` on every
+    // evaluation that takes that arm.
+    let values = (!observed).then(|| schedule.value_classes(&cfg.function, &scopes));
     let frozen_varies = cfg.function.values.iter().any(|value| {
-        matches!(
-            value.kind,
-            CfgValueKind::Unary {
-                op: CfgUnaryOp::FreezeDerivative,
-                ..
-            }
-        ) && schedule.class(value.id) > super::schedule::InvalidationClass::Temperature
+        let CfgValueKind::Unary {
+            op: CfgUnaryOp::FreezeDerivative,
+            input,
+        } = value.kind
+        else {
+            return false;
+        };
+        let class = match &values {
+            Some(values) => values[usize::from(input)],
+            None => schedule.class(value.id),
+        };
+        class > super::schedule::InvalidationClass::Temperature
     });
     frozen_varies.then_some(ChargeSplitObstacle::BiasScaledDerivative)
 }
@@ -822,7 +854,8 @@ pub(crate) fn periodic_derivative_operators(
         // Every site of an equation whose charge is unrecovered, and every
         // site a quantity that varies with bias scales.
         let reaches = values_reaching_a_ddt(&held.function);
-        let schedule = super::schedule::schedule_with_parameter_scopes(&held.function, &scopes);
+        let schedule = super::schedule::schedule_with_parameter_scopes(&held.function, &scopes)
+            .value_classes(&held.function, &scopes);
         let held_incoming = block_parameter_arguments(&held.function);
         let mut more = BTreeSet::new();
         for &residual in &held.residuals {
@@ -836,7 +869,8 @@ pub(crate) fn periodic_derivative_operators(
                     .held_coefficients()
                     .into_iter()
                     .filter(|&(_, value)| {
-                        schedule.class(value) > super::schedule::InvalidationClass::Temperature
+                        schedule[usize::from(value)]
+                            > super::schedule::InvalidationClass::Temperature
                     })
                     .map(|(anchor, _)| anchor)
                     .collect(),
@@ -857,6 +891,74 @@ pub(crate) fn periodic_derivative_operators(
             carried.clone_from(&everything);
         }
     }
+}
+
+/// The `ddt` sites a transient keeps a history for one by one, given the
+/// sites harmonic balance carries; `None` when the residual is not
+/// `F(x, y) + dQ(x, y)/dt` with them held, and every site keeps its own.
+///
+/// ngspice integrates an OSDI device's reactive residual per equation row:
+/// the model reports each row's summed charge and its Jacobian, and the
+/// history, the companion current and the truncation error are the row's.
+/// Which `ddt` carried which part of that charge does not matter there, and
+/// a model that routes one charge to different terminals by operating mode
+/// (EKV 2.6's `QD` and `QS`) integrates each terminal's charge, not the
+/// operand's. A `ddt` can only take part in that if its value is the
+/// derivative of a charge the residual contributes and nothing else reads
+/// it. So the sites kept are the carried ones (a value that steers control,
+/// feeds another stateful operator, sits beside a branch-current probe or is
+/// not a contributed charge's derivative) and every site whose value a
+/// readback, an event-state candidate, a timestep bound, a discontinuity, a
+/// noise magnitude or an analog task reads: each of those sees the
+/// operator's own value. `readbacks` are the values the model reports. `cfg`
+/// must be the body before any charge recovery, whose held coefficients the
+/// proof would otherwise count.
+pub(crate) fn per_site_derivative_operators(
+    artifact: &super::CanonicalIrArtifact,
+    cfg: &super::CfgModel,
+    carried: &[super::ExprId],
+    readbacks: &[ValueId],
+) -> Option<BTreeSet<super::ExprId>> {
+    let incoming = block_parameter_arguments(&cfg.function);
+    let mut roots: Vec<ValueId> = cfg
+        .event_state_candidates
+        .iter()
+        .chain(readbacks)
+        .chain(cfg.timestep_bound.iter())
+        .chain(cfg.discontinuity.iter())
+        .copied()
+        .collect();
+    for source in &cfg.noise {
+        roots.extend([source.active, source.psd]);
+        roots.extend(source.exponent);
+        roots.extend(source.table.iter().copied());
+    }
+    for process in &cfg.noise_processes {
+        roots.extend([process.active, process.psd]);
+        roots.extend(process.exponent);
+        roots.extend(process.table.iter().copied());
+        if let Some(site) = &process.site {
+            roots.push(site.psd);
+            roots.extend(site.exponent);
+        }
+    }
+    for value in &cfg.function.values {
+        if matches!(
+            value.kind,
+            CfgValueKind::AnalogTask(_) | CfgValueKind::AnalogCounter { .. }
+        ) {
+            roots.extend(value.kind.operands());
+        }
+    }
+    let mut held: BTreeSet<super::ExprId> = carried.iter().copied().collect();
+    held.extend(derivatives_reached(
+        &cfg.function,
+        &incoming,
+        &mut roots.into_iter(),
+    ));
+    lowered_charge_split_obstacle(artifact, holding_derivatives(cfg, &held), false)
+        .is_none()
+        .then_some(held)
 }
 
 /// The `ddt` operators whose values reach any of `roots`, through operands

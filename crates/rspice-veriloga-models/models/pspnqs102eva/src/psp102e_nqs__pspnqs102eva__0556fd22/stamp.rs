@@ -12545,23 +12545,34 @@ impl Instance {
 		let PIU=945725f64;
 		let PIW=3504517f64;
 		let PIX=90789600f64;
-		let RWN=0.08333333333333333f64;
-		let RWY=1e-20f64;
-		let RZY=staged[558];
-		let SAE=staged[559];
-		let SAU=node_potentials[5];
-		let SBA=node_potentials[4];
-		let SBQ=staged[562];
-		let SCD=staged[1389];
-		let SCF=node_potentials[20];
-		let SCQ=staged[1390];
-		let SCS=node_potentials[21];
-		let SDD=staged[1391];
-		let SDF=node_potentials[22];
-		let SDS=staged[1392];
-		let SDU=node_potentials[23];
-		let SEH=staged[1393];
-		let SEJ=node_potentials[24];
+		let RVP=0.08333333333333333f64;
+		let RWA=1e-20f64;
+		let RZA=staged[558];
+		let RZG=staged[559];
+		let RZW=node_potentials[5];
+		let SAC=node_potentials[4];
+		let SAP=staged[562];
+		let SAU=staged[1389];
+		let SAW=node_potentials[20];
+		let SBH=staged[1390];
+		let SBJ=node_potentials[21];
+		let SBU=staged[1391];
+		let SBW=node_potentials[22];
+		let SCJ=staged[1392];
+		let SCL=node_potentials[23];
+		let SCY=staged[1393];
+		let SDA=node_potentials[24];
+		let STE=0f64;
+		let STF=0f64;
+		let STG=0f64;
+		let STH=0f64;
+		let STI=0f64;
+		let STJ=0f64;
+		let STK=0f64;
+		let STL=0f64;
+		let STM=0f64;
+		let STN=0f64;
+		let STO=0f64;
 		let mut oXB=0.0;
 		let mut oAUW=false;
 		let mut oAVA=false;
@@ -12572,17 +12583,17 @@ impl Instance {
 		let mut oECJ=0.0;
 		let mut oEMH=0.0;
 		let mut oEVX=0.0;
-		let mut oRWK=0.0;
-		let mut oRWQ=0.0;
-		let mut oRWV=0.0;
-		let mut oRXE=0.0;
-		let mut oRXH=0.0;
-		let mut oRXQ=0.0;
-		let mut oRXS=0.0;
-		let mut oRYL=false;
-		let mut oRYU=0.0;
-		let mut oRYV=0.0;
-		let mut oSAC=0.0;
+		let mut oRVM=0.0;
+		let mut oRVS=0.0;
+		let mut oRVX=0.0;
+		let mut oRWG=0.0;
+		let mut oRWJ=0.0;
+		let mut oRWS=0.0;
+		let mut oRWU=0.0;
+		let mut oRXN=false;
+		let mut oRXW=0.0;
+		let mut oRXX=0.0;
+		let mut oRZE=0.0;
 		let J=node_potentials[1]- I;
 		let K=L2([1f64,0.0])- L2([0.0,1f64]);
 		let N=L- M;
@@ -30483,876 +30494,767 @@ impl Instance {
 		RUJ=MCN;
 		RUK=MCT;
 		}
-		let RUL=MCR* HGE;
-		let RUM=ddt(0, (HGE* MCL));
-		let RUN=L13(std::array::from_fn(|i| ddt_derivative(0,RUM,(RUL)[i])));
-		let RUO=RUL* (ctx.checked_derivative_value(RUM, 1f64));
-		let RUP=BW+ RUM;
-		let RUQ=MCS* HGE;
-		let RUR=ddt(1, (HGE* MCM));
-		let RUS=L13(std::array::from_fn(|i| ddt_derivative(1,RUR,(RUQ)[i])));
-		let RUT=RUQ* (ctx.checked_derivative_value(RUR, 1f64));
-		let RUU=BW+ RUR;
-		let RUV=RUK* HGE;
-		let RUW=ddt(2, (HGE* RUJ));
-		let RUX=L13(std::array::from_fn(|i| ddt_derivative(2,RUW,(RUV)[i])));
-		let RUY=RUV* (ctx.checked_derivative_value(RUW, 1f64));
-		let RUZ=BW+ RUW;
-		let RVA=MGE* HGE;
-		let RVB=ddt(3, (HGE* MGD));
-		let RVC=L2(std::array::from_fn(|i| ddt_derivative(3,RVB,(RVA)[i])));
-		let RVD=RVA* (ctx.checked_derivative_value(RVB, 1f64));
-		let RVE=BW+ RVB;
-		let RVF=MGG* HGE;
-		let RVG=ddt(4, (HGE* MGF));
-		let RVH=L3(std::array::from_fn(|i| ddt_derivative(4,RVG,(RVF)[i])));
-		let RVI=RVF* (ctx.checked_derivative_value(RVG, 1f64));
-		let RVJ=BW+ RVG;
-		let RVK=CCI* HGE;
-		let RVL=ddt(5, (HGE* CCH));
-		let RVM=L4(std::array::from_fn(|i| ddt_derivative(5,RVL,(RVK)[i])));
-		let RVN=RVK* (ctx.checked_derivative_value(RVL, 1f64));
-		let RVO=BW+ RVL;
-		let RVP=MGI* HGE;
-		let RVQ=ddt(6, (HGE* MGH));
-		let RVR=L2(std::array::from_fn(|i| ddt_derivative(6,RVQ,(RVP)[i])));
-		let RVS=RVP* (ctx.checked_derivative_value(RVQ, 1f64));
-		let RVT=BW+ RVQ;
-		let RVU=MGK* HGE;
-		let RVV=ddt(7, (HGE* MGJ));
-		let RVW=L4(std::array::from_fn(|i| ddt_derivative(7,RVV,(RVU)[i])));
-		let RVX=RVU* (ctx.checked_derivative_value(RVV, 1f64));
-		let RVY=BW+ RVV;
-		let RVZ=CAJ* RT;
-		let RWA=(CAK* RT)+ (SQ* CAJ);
-		let RWB=((DR> BW)&& (staged[555]!=0.0))&& (staged[556]!=0.0);
+		let RUL=HGE* MCL;
+		let RUM=MCR* HGE;
+		let RUN=HGE* MCM;
+		let RUO=MCS* HGE;
+		let RUP=HGE* RUJ;
+		let RUQ=RUK* HGE;
+		let RUR=HGE* MGD;
+		let RUS=MGE* HGE;
+		let RUT=HGE* MGF;
+		let RUU=MGG* HGE;
+		let RUV=HGE* CCH;
+		let RUW=CCI* HGE;
+		let RUX=HGE* MGH;
+		let RUY=MGI* HGE;
+		let RUZ=HGE* MGJ;
+		let RVA=MGK* HGE;
+		let RVB=CAJ* RT;
+		let RVC=(CAK* RT)+ (SQ* CAJ);
+		let RVD=((DR> BW)&& (staged[555]!=0.0))&& (staged[556]!=0.0);
+		let RVE;
+		let RVF;
+		let RVG;
+		let RVH;
+		let RVI;
+		let RVJ;
+		if RVD{
+		let RVK=RZ/ RS;
+		let RVL=(SW).product_sum_div(CQ,SP,(-RVK),RS);
+		let RVM=RR/ RZ;
+		oRVM=RVM;
+		let RVN=(SO).product_sum_div(CQ,SW,(-RVM),RZ);
+		let RVO=RN/ RVK;
+		let RVQ=RVP* RVO;
+		let RVR=((SK).product_sum_div(CQ,RVL,(-RVO),RVK))* RVP;
+		let RVS=RVQ* RVQ;
+		oRVS=RVS;
+		let RVT=RVR* RVQ;
+		let RVU=RVT+ RVT;
+		let RVV=RVK/ RO;
+		let RVW=(RVL).product_sum_div(CQ,SL,(-RVV),RO);
+		let RVX=RVV- CB;
+		oRVX=RVX;
+		let RVY=CB- (JJ* (RVX* RVS));
+		let RVZ=(((RVW* RVS)+ (RVU* RVX))* JJ)* AN;
+		let RWB=RVY> RWA;
 		let RWC;
 		let RWD;
-		let RWE;
-		let RWF;
-		let RWG;
-		let RWH;
 		if RWB{
-		let RWI=RZ/ RS;
-		let RWJ=(SW).product_sum_div(CQ,SP,(-RWI),RS);
-		let RWK=RR/ RZ;
-		oRWK=RWK;
-		let RWL=(SO).product_sum_div(CQ,SW,(-RWK),RZ);
-		let RWM=RN/ RWI;
-		let RWO=RWN* RWM;
-		let RWP=((SK).product_sum_div(CQ,RWJ,(-RWM),RWI))* RWN;
-		let RWQ=RWO* RWO;
-		oRWQ=RWQ;
-		let RWR=RWP* RWO;
-		let RWS=RWR+ RWR;
-		let RWT=RWI/ RO;
-		let RWU=(RWJ).product_sum_div(CQ,SL,(-RWT),RO);
-		let RWV=RWT- CB;
-		oRWV=RWV;
-		let RWW=CB- (JJ* (RWV* RWQ));
-		let RWX=(((RWU* RWQ)+ (RWS* RWV))* JJ)* AN;
-		let RWZ=RWW> RWY;
-		let RXA;
-		let RXB;
-		if RWZ{
-		RXA=RWW;
-		RXB=RWX;
+		RWC=RVY;
+		RWD=RVZ;
 		}else{
-		RXA=RWY;
-		RXB=EE;
+		RWC=RWA;
+		RWD=EE;
 		}
-		let RXC=RXA* RXA;
-		let RXD=RXB* RXA;
-		let RXE=CB/ RXC;
-		oRXE=RXE;
-		let RXF=((RXD+ RXD)).product_div((-RXE),RXC);
-		let RXG=SB* RZ;
-		let RXH=AUK* (RXG* SA);
-		oRXH=RXH;
-		let RXI=((((SY* RZ)+ (SW* SB))* SA)+ (SX* RXG))* AUK;
-		let RXJ=SC* SC;
-		let RXK=SZ* SC;
-		let RXL=RXJ* CAJ;
-		let RXM=RX* RX;
-		let RXN=SU* RX;
-		let RXO=(RXL* RT)/ RXM;
-		let RXP=((((((RXK+ RXK)* CAJ)+ (CAK* RXJ))* RT)+ (SQ* RXL))).product_sum_div(CQ,(RXN+ RXN),(-RXO),RXM);
-		let RXQ=JJ* RWQ;
-		oRXQ=RXQ;
-		let RXR=RWS* JJ;
-		let RXS=CB+ RWK;
-		oRXS=RXS;
-		let RXT=RWL* RWQ;
-		let RXU=(RWK+ WB)- RXQ;
-		let RXV=(RWL- RXR)* RWQ;
-		let RXW=RXS- RXQ;
-		let RXX=RWQ* RXW;
-		let RXY=((RWK/ JJ)- (RWQ* RXU))- (1.6f64* (RXX* RWV));
-		let RXZ=((RWL/ JJ)- ((RWS* RXU)+ RXV))- (((((RWS* RXW)+ RXV)* RWV)+ (RWU* RXX))* 1.6f64);
-		let RYA=RXY> MK;
-		let RYB;
-		let RYC;
-		if RYA{
-		RYB=RXY;
-		RYC=RXZ;
+		let RWE=RWC* RWC;
+		let RWF=RWD* RWC;
+		let RWG=CB/ RWE;
+		oRWG=RWG;
+		let RWH=((RWF+ RWF)).product_div((-RWG),RWE);
+		let RWI=SB* RZ;
+		let RWJ=AUK* (RWI* SA);
+		oRWJ=RWJ;
+		let RWK=((((SY* RZ)+ (SW* SB))* SA)+ (SX* RWI))* AUK;
+		let RWL=SC* SC;
+		let RWM=SZ* SC;
+		let RWN=RWL* CAJ;
+		let RWO=RX* RX;
+		let RWP=SU* RX;
+		let RWQ=(RWN* RT)/ RWO;
+		let RWR=((((((RWM+ RWM)* CAJ)+ (CAK* RWL))* RT)+ (SQ* RWN))).product_sum_div(CQ,(RWP+ RWP),(-RWQ),RWO);
+		let RWS=JJ* RVS;
+		oRWS=RWS;
+		let RWT=RVU* JJ;
+		let RWU=CB+ RVM;
+		oRWU=RWU;
+		let RWV=RVN* RVS;
+		let RWW=(RVM+ WB)- RWS;
+		let RWX=(RVN- RWT)* RVS;
+		let RWY=RWU- RWS;
+		let RWZ=RVS* RWY;
+		let RXA=((RVM/ JJ)- (RVS* RWW))- (1.6f64* (RWZ* RVX));
+		let RXB=((RVN/ JJ)- ((RVU* RWW)+ RWX))- (((((RVU* RWY)+ RWX)* RVX)+ (RVW* RWZ))* 1.6f64);
+		let RXC=RXA> MK;
+		let RXD;
+		let RXE;
+		if RXC{
+		RXD=RXA;
+		RXE=RXB;
 		}else{
-		RYB=MK;
-		RYC=EE;
+		RXD=MK;
+		RXE=EE;
 		}
-		let RYD=RXE/ RXH;
-		let RYE=RYD* RYB;
-		let RYF=(((RXF).product_sum_div(CQ,RXI,(-RYD),RXH))* RYB)+ (RYC* RYD);
-		let RYG=RXE* RWO;
-		let RYH=(RWK+ (19.2f64* RWQ))- (JJ* (RWK* RWQ));
-		let RYI=(CB- RXQ)- (RYH* RWV);
-		let RYJ=RYG* RYI;
-		let RYK=(((RXF* RWO)+ (RWP* RXE))* RYI)+ (((RXR* AN)- ((((RWL+ (RWS* 19.2f64))- ((RXT+ (RWS* RWK))* JJ))* RWV)+ (RWU* RYH)))* RYG);
-		let RYL=staged[557]> BW;
-		oRYL=RYL;
-		let RYU;
-		let RYV;
-		let RYW;
-		let RYX;
-		if RYL{
-		let RYM=RR* SD;
-		let RYN=TA* RR;
-		let RYO=(SO* SD)+ L4([RYN[0],RYN[1],0.0,RYN[2]]);
-		let RYP=ZR+ RYM;
-		let RYQ=RYM/ RYP;
-		let RYR=ZR* RYQ;
-		let RYS=((RYO).product_sum_div(CQ,RYO,(-RYQ),RYP))* ZR;
-		let RYT=ZW< BW;
-		let RZD;
-		let RZE;
-		if RYT{
-		let RYY=CB- (ZW* RYR);
-		let RYZ=CB/ RYY;
-		let RZA=(((RYS* ZW)* AN)).product_div((-RYZ),RYY);
-		RZD=RYZ;
-		RZE=RZA;
+		let RXF=RWG/ RWJ;
+		let RXG=RXF* RXD;
+		let RXH=(((RWH).product_sum_div(CQ,RWK,(-RXF),RWJ))* RXD)+ (RXE* RXF);
+		let RXI=RWG* RVQ;
+		let RXJ=(RVM+ (19.2f64* RVS))- (JJ* (RVM* RVS));
+		let RXK=(CB- RWS)- (RXJ* RVX);
+		let RXL=RXI* RXK;
+		let RXM=(((RWH* RVQ)+ (RVR* RWG))* RXK)+ (((RWT* AN)- ((((RVN+ (RVU* 19.2f64))- ((RWV+ (RVU* RVM))* JJ))* RVX)+ (RVW* RXJ)))* RXI);
+		let RXN=staged[557]> BW;
+		oRXN=RXN;
+		let RXW;
+		let RXX;
+		let RXY;
+		let RXZ;
+		if RXN{
+		let RXO=RR* SD;
+		let RXP=TA* RR;
+		let RXQ=(SO* SD)+ L4([RXP[0],RXP[1],0.0,RXP[2]]);
+		let RXR=ZR+ RXO;
+		let RXS=RXO/ RXR;
+		let RXT=ZR* RXS;
+		let RXU=((RXQ).product_sum_div(CQ,RXQ,(-RXS),RXR))* ZR;
+		let RXV=ZW< BW;
+		let RYF;
+		let RYG;
+		if RXV{
+		let RYA=CB- (ZW* RXT);
+		let RYB=CB/ RYA;
+		let RYC=(((RXU* ZW)* AN)).product_div((-RYB),RYA);
+		RYF=RYB;
+		RYG=RYC;
 		}else{
-		let RZB=RYS* ZW;
-		let RZC=CB+ (ZW* RYR);
-		RZD=RZC;
-		RZE=RZB;
+		let RYD=RXU* ZW;
+		let RYE=CB+ (ZW* RXT);
+		RYF=RYE;
+		RYG=RYD;
 		}
-		let RZF=RZD/ SE;
-		let RZG=AAG* RZF;
-		let RZH=((RZE).product_sum_div(CQ,TB,(-RZF),SE))* AAG;
-		let RZI=RZG* RZG;
-		let RZJ=RZH* RZG;
-		let RZK=RZI* RN;
-		let RZL=RZK* RN;
-		let RZM=((((RZJ+ RZJ)* RN)+ (SK* RZI))* RN)+ (SK* RZK);
-		let RZQ;
-		let RZR;
+		let RYH=RYF/ SE;
+		let RYI=AAG* RYH;
+		let RYJ=((RYG).product_sum_div(CQ,TB,(-RYH),SE))* AAG;
+		let RYK=RYI* RYI;
+		let RYL=RYJ* RYI;
+		let RYM=RYK* RN;
+		let RYN=RYM* RN;
+		let RYO=((((RYL+ RYL)* RN)+ (SK* RYK))* RN)+ (SK* RYM);
+		let RYS;
+		let RYT;
 		if A{
-		let RZN=CB+ (RZG* RN);
-		let RZO=RZL/ RZN;
-		let RZP=(RZM).product_sum_div(CQ,((RZH* RN)+ (SK* RZG)),(-RZO),RZN);
-		RZQ=RZO;
-		RZR=RZP;
+		let RYP=CB+ (RYI* RN);
+		let RYQ=RYN/ RYP;
+		let RYR=(RYO).product_sum_div(CQ,((RYJ* RN)+ (SK* RYI)),(-RYQ),RYP);
+		RYS=RYQ;
+		RYT=RYR;
 		}else{
-		RZQ=RZL;
-		RZR=RZM;
+		RYS=RYN;
+		RYT=RYO;
 		}
-		let RZS=(CB+ (GU* RZQ)).sqrt();
-		let RZT=CB+ RZS;
-		let RZU=CR* (SE* RZT);
-		let RZV=RZU* RXA;
-		let RZW=SE/ RZV;
-		let RZX=(TB).product_sum_div(CQ,(((((TB* RZT)+ (((RZR* GU)* (CQ/ (CP* RZS)))* SE))* CR)* RXA)+ (RXB* RZU)),(-RZW),RZV);
-		let RZZ=RZY* RW;
-		let SAA=RZZ* SF;
-		let SAB=SAA* RZW;
-		let SAC=SAB* RZW;
-		oSAC=SAC;
-		let SAD=((((((ST* RZY)* SF)+ (TC* RZZ))* RZW)+ (RZX* SAA))* RZW)+ (RZX* SAB);
-		let SAF=CB+ RXQ;
-		let SAG=JJ* RXH;
-		let SAH=(SAG* RXH)* SAE;
-		let SAI=(SAC* SAF)/ SAH;
-		let SAJ=RYE+ SAI;
-		let SAK=RYF+ ((((SAD* SAF)+ (RXR* SAC))).product_sum_div(CQ,((((RXI* JJ)* RXH)+ (RXI* SAG))* SAE),(-SAI),SAH));
-		let SAL=SAC* RWO;
-		let SAM=CB+ RWV;
-		let SAN=RXH* SAE;
-		let SAO=(SAL* SAM)/ SAN;
-		let SAP=RYJ- SAO;
-		let SAQ=RYK- ((((((SAD* RWO)+ (RWP* SAC))* SAM)+ (RWU* SAL))).product_sum_div(CQ,(RXI* SAE),(-SAO),SAN));
-		RYU=SAJ;
-		RYV=SAP;
-		RYW=SAK;
-		RYX=SAQ;
+		let RYU=(CB+ (GU* RYS)).sqrt();
+		let RYV=CB+ RYU;
+		let RYW=CR* (SE* RYV);
+		let RYX=RYW* RWC;
+		let RYY=SE/ RYX;
+		let RYZ=(TB).product_sum_div(CQ,(((((TB* RYV)+ (((RYT* GU)* (CQ/ (CP* RYU)))* SE))* CR)* RWC)+ (RWD* RYW)),(-RYY),RYX);
+		let RZB=RZA* RW;
+		let RZC=RZB* SF;
+		let RZD=RZC* RYY;
+		let RZE=RZD* RYY;
+		oRZE=RZE;
+		let RZF=((((((ST* RZA)* SF)+ (TC* RZB))* RYY)+ (RYZ* RZC))* RYY)+ (RYZ* RZD);
+		let RZH=CB+ RWS;
+		let RZI=JJ* RWJ;
+		let RZJ=(RZI* RWJ)* RZG;
+		let RZK=(RZE* RZH)/ RZJ;
+		let RZL=RXG+ RZK;
+		let RZM=RXH+ ((((RZF* RZH)+ (RWT* RZE))).product_sum_div(CQ,((((RWK* JJ)* RWJ)+ (RWK* RZI))* RZG),(-RZK),RZJ));
+		let RZN=RZE* RVQ;
+		let RZO=CB+ RVX;
+		let RZP=RWJ* RZG;
+		let RZQ=(RZN* RZO)/ RZP;
+		let RZR=RXL- RZQ;
+		let RZS=RXM- ((((((RZF* RVQ)+ (RVR* RZE))* RZO)+ (RVW* RZN))).product_sum_div(CQ,(RWK* RZG),(-RZQ),RZP));
+		RXW=RZL;
+		RXX=RZR;
+		RXY=RZM;
+		RXZ=RZS;
 		}else{
-		RYU=RYE;
-		RYV=RYJ;
-		RYW=RYF;
-		RYX=RYK;
+		RXW=RXG;
+		RXX=RXL;
+		RXY=RXH;
+		RXZ=RXM;
 		}
-		oRYU=RYU;
-		oRYV=RYV;
-		RWC=RXO;
-		RWD=RYU;
-		RWE=RYV;
-		RWF=RXP;
-		RWG=RYW;
-		RWH=RYX;
+		oRXW=RXW;
+		oRXX=RXX;
+		RVE=RWQ;
+		RVF=RXW;
+		RVG=RXX;
+		RVH=RWR;
+		RVI=RXY;
+		RVJ=RXZ;
 		}else{
-		RWC=RVZ;
-		RWD=MK;
-		RWE=BW;
-		RWF=RWA;
-		RWG=EE;
-		RWH=EE;
+		RVE=RVB;
+		RVF=MK;
+		RVG=BW;
+		RVH=RVC;
+		RVI=EE;
+		RVJ=EE;
 		}
-		let SAR=1e6f64* RWC;
-		let SAS=SAR* RWD;
-		let SAT=((RWF* 1e6f64)* RWD)+ (RWG* SAR);
-		let SAV=BW+ SAU;
-		let SAW=(-SAU)/ SAS;
-		let SAX=L5([SAT[0],SAT[1],0.0,SAT[2],SAT[3]]);
-		let SAY=(L5([0.0,0.0,(1f64* AN),0.0,0.0])).product_sum_div(CQ,SAX,(-SAW),SAS);
-		let SAZ=BW+ SAW;
-		let SBB=SBA/ RWD;
-		let SBC=(L5([0.0,0.0,1f64,0.0,0.0])).product_sum_div(CQ,L5([RWG[0],RWG[1],0.0,RWG[2],RWG[3]]),(-SBB),RWD);
-		let SBD=BW+ SBB;
-		let SBE=RWF* SBA;
-		let SBF=L5([SBE[0],SBE[1],0.0,SBE[2],SBE[3]])+ L5([0.0,0.0,(1f64* RWC),0.0,0.0]);
-		let SBG=ddt(8, (RWC* SBA));
-		let SBH=L5(std::array::from_fn(|i| ddt_derivative(8,SBG,(SBF)[i])));
-		let SBI=SBF* (ctx.checked_derivative_value(SBG, 1f64));
-		let SBJ=BW+ SBG;
-		let SBK=CF* staged[561];
-		let SBL=SBK* RWE;
-		let SBM=(RWH* SBK)* SAU;
-		let SBN=(SBL* SAU)/ SAS;
-		let SBO=((L5([SBM[0],SBM[1],0.0,SBM[2],SBM[3]])+ L5([0.0,0.0,(1f64* SBL),0.0,0.0]))).product_sum_div(CQ,SAX,(-SBN),SAS);
-		let SBP=BW+ SBN;
-		let SBR=SBQ* RWC;
-		let SBS=SBR* SBA;
-		let SBT=(RWF* SBQ)* SBA;
-		let SBU=L5([SBT[0],SBT[1],0.0,SBT[2],SBT[3]])+ L5([0.0,0.0,(1f64* SBR),0.0,0.0]);
-		let SBV=ddt(9, SBS);
-		let SBW=L5(std::array::from_fn(|i| ddt_derivative(9,SBV,(SBU)[i])));
-		let SBX=SBU* (ctx.checked_derivative_value(SBV, 1f64));
-		let SBY=BW+ SBV;
-		let SBZ=ddt(10, SBS);
-		let SCA=L5(std::array::from_fn(|i| ddt_derivative(10,SBZ,(SBU)[i])));
-		let SCB=SBU* (ctx.checked_derivative_value(SBZ, 1f64));
-		let SCC=BW+ SBZ;
-		let SCH;
-		let SCI;
-		if SCD!=0.0{
+		let RZT=1e6f64* RVE;
+		let RZU=RZT* RVF;
+		let RZV=((RVH* 1e6f64)* RVF)+ (RVI* RZT);
+		let RZX=BW+ RZW;
+		let RZY=(-RZW)/ RZU;
+		let RZZ=L5([RZV[0],RZV[1],0.0,RZV[2],RZV[3]]);
+		let SAA=(L5([0.0,0.0,(1f64* AN),0.0,0.0])).product_sum_div(CQ,RZZ,(-RZY),RZU);
+		let SAB=BW+ RZY;
+		let SAD=SAC/ RVF;
+		let SAE=(L5([0.0,0.0,1f64,0.0,0.0])).product_sum_div(CQ,L5([RVI[0],RVI[1],0.0,RVI[2],RVI[3]]),(-SAD),RVF);
+		let SAF=BW+ SAD;
+		let SAG=RVE* SAC;
+		let SAH=RVH* SAC;
+		let SAI=L5([SAH[0],SAH[1],0.0,SAH[2],SAH[3]])+ L5([0.0,0.0,(1f64* RVE),0.0,0.0]);
+		let SAJ=CF* staged[561];
+		let SAK=SAJ* RVG;
+		let SAL=(RVJ* SAJ)* RZW;
+		let SAM=(SAK* RZW)/ RZU;
+		let SAN=((L5([SAL[0],SAL[1],0.0,SAL[2],SAL[3]])+ L5([0.0,0.0,(1f64* SAK),0.0,0.0]))).product_sum_div(CQ,RZZ,(-SAM),RZU);
+		let SAO=BW+ SAM;
+		let SAQ=SAP* RVE;
+		let SAR=SAQ* SAC;
+		let SAS=(RVH* SAP)* SAC;
+		let SAT=L5([SAS[0],SAS[1],0.0,SAS[2],SAS[3]])+ L5([0.0,0.0,(1f64* SAQ),0.0,0.0]);
+		let SAY;
+		let SAZ;
+		if SAU!=0.0{
+		let SAV=L3([0.0,0.0,1f64]);
+		SAY=SAW;
+		SAZ=SAV;
+		}else{
+		let SAX=L3([HIO[0],HIO[1],0.0]);
+		SAY=HIN;
+		SAZ=SAX;
+		}
+		let SBA=BW+ SAY;
+		let SBD;
+		let SBE;
+		if SAU!=0.0{
+		let SBB=L3([AA[0],AA[1],0.0]);
+		SBD=Z;
+		SBE=SBB;
+		}else{
+		let SBC=L3([0.0,0.0,1f64]);
+		SBD=SAW;
+		SBE=SBC;
+		}
+		let SBF=SBE- L3([HIO[0],HIO[1],0.0]);
+		let SBG=BW+ (SBD- HIN);
+		let SBL;
+		let SBM;
+		if SBH!=0.0{
+		let SBI=L3([0.0,0.0,1f64]);
+		SBL=SBJ;
+		SBM=SBI;
+		}else{
+		let SBK=L3([HIC[0],HIC[1],0.0]);
+		SBL=HIB;
+		SBM=SBK;
+		}
+		let SBN=BW+ SBL;
+		let SBQ;
+		let SBR;
+		if SBH!=0.0{
+		let SBO=L3([T[0],T[1],0.0]);
+		SBQ=S;
+		SBR=SBO;
+		}else{
+		let SBP=L3([0.0,0.0,1f64]);
+		SBQ=SBJ;
+		SBR=SBP;
+		}
+		let SBS=SBR- L3([HIC[0],HIC[1],0.0]);
+		let SBT=BW+ (SBQ- HIB);
+		let SBY;
+		let SBZ;
+		if SBU!=0.0{
+		let SBV=L3([0.0,0.0,1f64]);
+		SBY=SBW;
+		SBZ=SBV;
+		}else{
+		let SBX=L3([HHG[0],HHG[1],0.0]);
+		SBY=HHF;
+		SBZ=SBX;
+		}
+		let SCA=BW+ SBY;
+		let SCF;
+		let SCG;
+		if SBU!=0.0{
+		let SCB=M- U;
+		let SCC=X- W;
+		let SCD=L3([SCC[0],SCC[1],0.0]);
+		SCF=SCB;
+		SCG=SCD;
+		}else{
 		let SCE=L3([0.0,0.0,1f64]);
-		SCH=SCF;
-		SCI=SCE;
-		}else{
-		let SCG=L3([HIO[0],HIO[1],0.0]);
-		SCH=HIN;
-		SCI=SCG;
+		SCF=SBW;
+		SCG=SCE;
 		}
-		let SCJ=BW+ SCH;
-		let SCM;
+		let SCH=SCG- L3([HHG[0],HHG[1],0.0]);
+		let SCI=BW+ (SCF- HHF);
 		let SCN;
-		if SCD!=0.0{
-		let SCK=L3([AA[0],AA[1],0.0]);
-		SCM=Z;
-		SCN=SCK;
-		}else{
-		let SCL=L3([0.0,0.0,1f64]);
-		SCM=SCF;
+		let SCO;
+		if SCJ!=0.0{
+		let SCK=L3([0.0,0.0,1f64]);
 		SCN=SCL;
+		SCO=SCK;
+		}else{
+		let SCM=L3([HHR[0],HHR[1],0.0]);
+		SCN=HHQ;
+		SCO=SCM;
 		}
-		let SCO=SCN- L3([HIO[0],HIO[1],0.0]);
-		let SCP=BW+ (SCM- HIN);
+		let SCP=BW+ SCN;
 		let SCU;
 		let SCV;
-		if SCQ!=0.0{
-		let SCR=L3([0.0,0.0,1f64]);
-		SCU=SCS;
-		SCV=SCR;
+		if SCJ!=0.0{
+		let SCQ=M- L;
+		let SCR=P- O;
+		let SCS=L3([SCR[0],SCR[1],0.0]);
+		SCU=SCQ;
+		SCV=SCS;
 		}else{
-		let SCT=L3([HIC[0],HIC[1],0.0]);
-		SCU=HIB;
+		let SCT=L3([0.0,0.0,1f64]);
+		SCU=SCL;
 		SCV=SCT;
 		}
-		let SCW=BW+ SCU;
-		let SCZ;
-		let SDA;
-		if SCQ!=0.0{
-		let SCX=L3([T[0],T[1],0.0]);
-		SCZ=S;
-		SDA=SCX;
+		let SCW=SCV- L3([HHR[0],HHR[1],0.0]);
+		let SCX=BW+ (SCU- HHQ);
+		let SDC;
+		let SDD;
+		if SCY!=0.0{
+		let SCZ=L3([0.0,0.0,1f64]);
+		SDC=SDA;
+		SDD=SCZ;
 		}else{
-		let SCY=L3([0.0,0.0,1f64]);
-		SCZ=SCS;
-		SDA=SCY;
+		let SDB=L3([HGU[0],HGU[1],0.0]);
+		SDC=HGT;
+		SDD=SDB;
 		}
-		let SDB=SDA- L3([HIC[0],HIC[1],0.0]);
-		let SDC=BW+ (SCZ- HIB);
+		let SDE=BW+ SDC;
 		let SDH;
 		let SDI;
-		if SDD!=0.0{
-		let SDE=L3([0.0,0.0,1f64]);
-		SDH=SDF;
-		SDI=SDE;
+		if SCY!=0.0{
+		let SDF=L3([K[0],K[1],0.0]);
+		SDH=J;
+		SDI=SDF;
 		}else{
-		let SDG=L3([HHG[0],HHG[1],0.0]);
-		SDH=HHF;
+		let SDG=L3([0.0,0.0,1f64]);
+		SDH=SDA;
 		SDI=SDG;
 		}
-		let SDJ=BW+ SDH;
-		let SDO;
-		let SDP;
-		if SDD!=0.0{
-		let SDK=M- U;
-		let SDL=X- W;
-		let SDM=L3([SDL[0],SDL[1],0.0]);
-		SDO=SDK;
-		SDP=SDM;
-		}else{
-		let SDN=L3([0.0,0.0,1f64]);
-		SDO=SDF;
-		SDP=SDN;
-		}
-		let SDQ=SDP- L3([HHG[0],HHG[1],0.0]);
-		let SDR=BW+ (SDO- HHF);
-		let SDW;
-		let SDX;
-		if SDS!=0.0{
-		let SDT=L3([0.0,0.0,1f64]);
-		SDW=SDU;
-		SDX=SDT;
-		}else{
-		let SDV=L3([HHR[0],HHR[1],0.0]);
-		SDW=HHQ;
-		SDX=SDV;
-		}
-		let SDY=BW+ SDW;
-		let SED;
-		let SEE;
-		if SDS!=0.0{
-		let SDZ=M- L;
-		let SEA=P- O;
-		let SEB=L3([SEA[0],SEA[1],0.0]);
-		SED=SDZ;
-		SEE=SEB;
-		}else{
-		let SEC=L3([0.0,0.0,1f64]);
-		SED=SDU;
-		SEE=SEC;
-		}
-		let SEF=SEE- L3([HHR[0],HHR[1],0.0]);
-		let SEG=BW+ (SED- HHQ);
-		let SEL;
-		let SEM;
-		if SEH!=0.0{
-		let SEI=L3([0.0,0.0,1f64]);
-		SEL=SEJ;
-		SEM=SEI;
-		}else{
-		let SEK=L3([HGU[0],HGU[1],0.0]);
-		SEL=HGT;
-		SEM=SEK;
-		}
-		let SEN=BW+ SEL;
-		let SEQ;
-		let SER;
-		if SEH!=0.0{
-		let SEO=L3([K[0],K[1],0.0]);
-		SEQ=J;
-		SER=SEO;
-		}else{
-		let SEP=L3([0.0,0.0,1f64]);
-		SEQ=SEJ;
-		SER=SEP;
-		}
-		let SES=SER- L3([HGU[0],HGU[1],0.0]);
-		let SET=BW+ (SEQ- HGT);
-		let SEU=HFW[0];
-		let SEV=HFW[1];
-		let SEW=HFW[2];
-		let SEX=HFW[3];
-		let SEY=HFX[0];
-		let SEZ=HFX[1];
-		let SFA=HFX[2];
-		let SFB=HFX[3];
-		let SFC=HFY[0];
-		let SFD=HFY[1];
-		let SFE=HFY[2];
-		let SFF=HFY[3];
-		let SFG=HFZ[0];
-		let SFH=HFZ[1];
-		let SFI=HFZ[2];
-		let SFJ=HFZ[3];
-		let SFK=HGA[0];
-		let SFL=HGA[1];
-		let SFM=HGA[2];
-		let SFN=HGA[3];
-		let SFO=HGB[0];
-		let SFP=HGB[1];
-		let SFQ=HGB[2];
-		let SFR=HGB[3];
-		let SFS=HGC[0];
-		let SFT=HGC[1];
-		let SFU=HGC[2];
-		let SFV=HGC[3];
-		let SFW=HGD[0];
-		let SFX=HGD[1];
-		let SFY=HGD[2];
-		let SFZ=HGD[3];
-		let SGA=HGF[0];
-		let SGB=HGF[1];
-		let SGC=HGF[2];
-		let SGD=HGF[3];
-		let SGE=HGH[0];
-		let SGF=HGH[1];
-		let SGG=HGJ[0];
-		let SGH=HGJ[1];
-		let SGI=HGJ[2];
-		let SGJ=HGL[0];
-		let SGK=HGL[1];
-		let SGL=HGL[2];
-		let SGM=HGN[0];
-		let SGN=HGN[1];
-		let SGO=HGN[2];
-		let SGP=HGN[3];
-		let SGQ=HGP[0];
-		let SGR=HGP[1];
-		let SGS=HGR[0];
-		let SGT=HGR[1];
-		let SGU=HGR[2];
-		let SGV=HGR[3];
-		let SGW=HIP[0];
-		let SGX=HIP[1];
-		let SGY=MCW;
-		let SGZ=MDE[0];
-		let SHA=MDF[0];
-		let SHB=MDE[1];
-		let SHC=MDF[1];
-		let SHD=MDE[2];
-		let SHE=MDF[2];
-		let SHF=MDE[3];
-		let SHG=MDF[3];
-		let SHH=MDE[4];
-		let SHI=MDF[4];
-		let SHJ=MDE[5];
-		let SHK=MDF[5];
-		let SHL=MDE[6];
-		let SHM=MDF[6];
-		let SHN=MDE[7];
-		let SHO=MDF[7];
-		let SHP=MDE[8];
-		let SHQ=MDF[8];
-		let SHR=MDE[9];
-		let SHS=MDF[9];
-		let SHT=MDE[10];
-		let SHU=MDF[10];
-		let SHV=MDE[11];
-		let SHW=MDF[11];
-		let SHX=MDE[12];
-		let SHY=MDF[12];
-		let SHZ=MDH;
-		let SIA=MDN[0];
-		let SIB=MDO[0];
-		let SIC=MDN[1];
-		let SID=MDO[1];
-		let SIE=MDN[2];
-		let SIF=MDO[2];
-		let SIG=MDN[3];
-		let SIH=MDO[3];
-		let SII=MDN[4];
-		let SIJ=MDO[4];
-		let SIK=MDN[5];
-		let SIL=MDO[5];
-		let SIM=MDN[6];
-		let SIN=MDO[6];
-		let SIO=MDN[7];
-		let SIP=MDO[7];
-		let SIQ=MDN[8];
-		let SIR=MDO[8];
-		let SIS=MDN[9];
-		let SIT=MDO[9];
-		let SIU=MDN[10];
-		let SIV=MDO[10];
-		let SIW=MDN[11];
-		let SIX=MDO[11];
-		let SIY=MDN[12];
-		let SIZ=MDO[12];
-		let SJA=MDQ;
-		let SJB=MDW[0];
-		let SJC=MDX[0];
-		let SJD=MDW[1];
-		let SJE=MDX[1];
-		let SJF=MDW[2];
-		let SJG=MDX[2];
-		let SJH=MDW[3];
-		let SJI=MDX[3];
-		let SJJ=MDW[4];
-		let SJK=MDX[4];
-		let SJL=MDW[5];
-		let SJM=MDX[5];
-		let SJN=MDW[6];
-		let SJO=MDX[6];
-		let SJP=MDW[7];
-		let SJQ=MDX[7];
-		let SJR=MDW[8];
-		let SJS=MDX[8];
-		let SJT=MDW[9];
-		let SJU=MDX[9];
-		let SJV=MDW[10];
-		let SJW=MDX[10];
-		let SJX=MDW[11];
-		let SJY=MDX[11];
-		let SJZ=MDW[12];
-		let SKA=MDX[12];
-		let SKB=MDZ;
-		let SKC=MEF[0];
-		let SKD=MEG[0];
-		let SKE=MEF[1];
-		let SKF=MEG[1];
-		let SKG=MEF[2];
-		let SKH=MEG[2];
-		let SKI=MEF[3];
-		let SKJ=MEG[3];
-		let SKK=MEF[4];
-		let SKL=MEG[4];
-		let SKM=MEF[5];
-		let SKN=MEG[5];
-		let SKO=MEF[6];
-		let SKP=MEG[6];
-		let SKQ=MEF[7];
-		let SKR=MEG[7];
-		let SKS=MEF[8];
-		let SKT=MEG[8];
-		let SKU=MEF[9];
-		let SKV=MEG[9];
-		let SKW=MEF[10];
-		let SKX=MEG[10];
-		let SKY=MEF[11];
-		let SKZ=MEG[11];
-		let SLA=MEF[12];
-		let SLB=MEG[12];
-		let SLC=MEI;
-		let SLD=MEO[0];
-		let SLE=MEP[0];
-		let SLF=MEO[1];
-		let SLG=MEP[1];
-		let SLH=MEO[2];
-		let SLI=MEP[2];
-		let SLJ=MEO[3];
-		let SLK=MEP[3];
-		let SLL=MEO[4];
-		let SLM=MEP[4];
-		let SLN=MEO[5];
-		let SLO=MEP[5];
-		let SLP=MEO[6];
-		let SLQ=MEP[6];
-		let SLR=MEO[7];
-		let SLS=MEP[7];
-		let SLT=MEO[8];
-		let SLU=MEP[8];
-		let SLV=MEO[9];
-		let SLW=MEP[9];
-		let SLX=MEO[10];
-		let SLY=MEP[10];
-		let SLZ=MEO[11];
-		let SMA=MEP[11];
-		let SMB=MEO[12];
-		let SMC=MEP[12];
-		let SMD=MER;
-		let SME=MEX[0];
-		let SMF=MEY[0];
-		let SMG=MEX[1];
-		let SMH=MEY[1];
-		let SMI=MEX[2];
-		let SMJ=MEY[2];
-		let SMK=MEX[3];
-		let SML=MEY[3];
-		let SMM=MEX[4];
-		let SMN=MEY[4];
-		let SMO=MEX[5];
-		let SMP=MEY[5];
-		let SMQ=MEX[6];
-		let SMR=MEY[6];
-		let SMS=MEX[7];
-		let SMT=MEY[7];
-		let SMU=MEX[8];
-		let SMV=MEY[8];
-		let SMW=MEX[9];
-		let SMX=MEY[9];
-		let SMY=MEX[10];
-		let SMZ=MEY[10];
-		let SNA=MEX[11];
-		let SNB=MEY[11];
-		let SNC=MEX[12];
-		let SND=MEY[12];
-		let SNE=MFA;
-		let SNF=MFG[0];
-		let SNG=MFH[0];
-		let SNH=MFG[1];
-		let SNI=MFH[1];
-		let SNJ=MFG[2];
-		let SNK=MFH[2];
-		let SNL=MFG[3];
-		let SNM=MFH[3];
-		let SNN=MFG[4];
-		let SNO=MFH[4];
-		let SNP=MFG[5];
-		let SNQ=MFH[5];
-		let SNR=MFG[6];
-		let SNS=MFH[6];
-		let SNT=MFG[7];
-		let SNU=MFH[7];
-		let SNV=MFG[8];
-		let SNW=MFH[8];
-		let SNX=MFG[9];
-		let SNY=MFH[9];
-		let SNZ=MFG[10];
-		let SOA=MFH[10];
-		let SOB=MFG[11];
-		let SOC=MFH[11];
-		let SOD=MFG[12];
-		let SOE=MFH[12];
-		let SOF=MFJ;
-		let SOG=MFP[0];
-		let SOH=MFQ[0];
-		let SOI=MFP[1];
-		let SOJ=MFQ[1];
-		let SOK=MFP[2];
-		let SOL=MFQ[2];
-		let SOM=MFP[3];
-		let SON=MFQ[3];
-		let SOO=MFP[4];
-		let SOP=MFQ[4];
-		let SOQ=MFP[5];
-		let SOR=MFQ[5];
-		let SOS=MFP[6];
-		let SOT=MFQ[6];
-		let SOU=MFP[7];
-		let SOV=MFQ[7];
-		let SOW=MFP[8];
-		let SOX=MFQ[8];
-		let SOY=MFP[9];
-		let SOZ=MFQ[9];
-		let SPA=MFP[10];
-		let SPB=MFQ[10];
-		let SPC=MFP[11];
-		let SPD=MFQ[11];
-		let SPE=MFP[12];
-		let SPF=MFQ[12];
-		let SPG=MFS;
-		let SPH=MFY[0];
-		let SPI=MFZ[0];
-		let SPJ=MFY[1];
-		let SPK=MFZ[1];
-		let SPL=MFY[2];
-		let SPM=MFZ[2];
-		let SPN=MFY[3];
-		let SPO=MFZ[3];
-		let SPP=MFY[4];
-		let SPQ=MFZ[4];
-		let SPR=MFY[5];
-		let SPS=MFZ[5];
-		let SPT=MFY[6];
-		let SPU=MFZ[6];
-		let SPV=MFY[7];
-		let SPW=MFZ[7];
-		let SPX=MFY[8];
-		let SPY=MFZ[8];
-		let SPZ=MFY[9];
-		let SQA=MFZ[9];
-		let SQB=MFY[10];
-		let SQC=MFZ[10];
-		let SQD=MFY[11];
-		let SQE=MFZ[11];
-		let SQF=MFY[12];
-		let SQG=MFZ[12];
-		let SQH=RUN[0];
-		let SQI=RUO[0];
-		let SQJ=RUN[1];
-		let SQK=RUO[1];
-		let SQL=RUN[2];
-		let SQM=RUO[2];
-		let SQN=RUN[3];
-		let SQO=RUO[3];
-		let SQP=RUN[4];
-		let SQQ=RUO[4];
-		let SQR=RUN[5];
-		let SQS=RUO[5];
-		let SQT=RUN[6];
-		let SQU=RUO[6];
-		let SQV=RUN[7];
-		let SQW=RUO[7];
-		let SQX=RUN[8];
-		let SQY=RUO[8];
-		let SQZ=RUN[9];
-		let SRA=RUO[9];
-		let SRB=RUN[10];
-		let SRC=RUO[10];
-		let SRD=RUN[11];
-		let SRE=RUO[11];
-		let SRF=RUN[12];
-		let SRG=RUO[12];
-		let SRH=RUS[0];
-		let SRI=RUT[0];
-		let SRJ=RUS[1];
-		let SRK=RUT[1];
-		let SRL=RUS[2];
-		let SRM=RUT[2];
-		let SRN=RUS[3];
-		let SRO=RUT[3];
-		let SRP=RUS[4];
-		let SRQ=RUT[4];
-		let SRR=RUS[5];
-		let SRS=RUT[5];
-		let SRT=RUS[6];
-		let SRU=RUT[6];
-		let SRV=RUS[7];
-		let SRW=RUT[7];
-		let SRX=RUS[8];
-		let SRY=RUT[8];
-		let SRZ=RUS[9];
-		let SSA=RUT[9];
-		let SSB=RUS[10];
-		let SSC=RUT[10];
-		let SSD=RUS[11];
-		let SSE=RUT[11];
-		let SSF=RUS[12];
-		let SSG=RUT[12];
-		let SSH=RUX[0];
-		let SSI=RUY[0];
-		let SSJ=RUX[1];
-		let SSK=RUY[1];
-		let SSL=RUX[2];
-		let SSM=RUY[2];
-		let SSN=RUX[3];
-		let SSO=RUY[3];
-		let SSP=RUX[4];
-		let SSQ=RUY[4];
-		let SSR=RUX[5];
-		let SSS=RUY[5];
-		let SST=RUX[6];
-		let SSU=RUY[6];
-		let SSV=RUX[7];
-		let SSW=RUY[7];
-		let SSX=RUX[8];
-		let SSY=RUY[8];
-		let SSZ=RUX[9];
-		let STA=RUY[9];
-		let STB=RUX[10];
-		let STC=RUY[10];
-		let STD=RUX[11];
-		let STE=RUY[11];
-		let STF=RUX[12];
-		let STG=RUY[12];
-		let STH=RVC[0];
-		let STI=RVD[0];
-		let STJ=RVC[1];
-		let STK=RVD[1];
-		let STL=RVH[0];
-		let STM=RVI[0];
-		let STN=RVH[1];
-		let STO=RVI[1];
-		let STP=RVH[2];
-		let STQ=RVI[2];
-		let STR=RVM[0];
-		let STS=RVN[0];
-		let STT=RVM[1];
-		let STU=RVN[1];
-		let STV=RVM[2];
-		let STW=RVN[2];
-		let STX=RVM[3];
-		let STY=RVN[3];
-		let STZ=RVR[0];
-		let SUA=RVS[0];
-		let SUB=RVR[1];
-		let SUC=RVS[1];
-		let SUD=RVW[0];
-		let SUE=RVX[0];
-		let SUF=RVW[1];
-		let SUG=RVX[1];
-		let SUH=RVW[2];
-		let SUI=RVX[2];
-		let SUJ=RVW[3];
-		let SUK=RVX[3];
-		let SUL=1f64;
-		let SUM=SAY[0];
-		let SUN=SAY[1];
-		let SUO=SAY[2];
-		let SUP=SAY[3];
-		let SUQ=SAY[4];
-		let SUR=SBC[0];
-		let SUS=SBC[1];
-		let SUT=SBC[2];
-		let SUU=SBC[3];
-		let SUV=SBC[4];
-		let SUW=SBH[0];
-		let SUX=SBI[0];
-		let SUY=SBH[1];
-		let SUZ=SBI[1];
-		let SVA=SBH[2];
-		let SVB=SBI[2];
-		let SVC=SBH[3];
-		let SVD=SBI[3];
-		let SVE=SBH[4];
-		let SVF=SBI[4];
-		let SVG=SBO[0];
-		let SVH=SBO[1];
-		let SVI=SBO[2];
-		let SVJ=SBO[3];
-		let SVK=SBO[4];
-		let SVL=SBW[0];
-		let SVM=SBX[0];
-		let SVN=SBW[1];
-		let SVO=SBX[1];
-		let SVP=SBW[2];
-		let SVQ=SBX[2];
-		let SVR=SBW[3];
-		let SVS=SBX[3];
-		let SVT=SBW[4];
-		let SVU=SBX[4];
-		let SVV=SCA[0];
-		let SVW=SCB[0];
-		let SVX=SCA[1];
-		let SVY=SCB[1];
-		let SVZ=SCA[2];
-		let SWA=SCB[2];
-		let SWB=SCA[3];
-		let SWC=SCB[3];
-		let SWD=SCA[4];
-		let SWE=SCB[4];
-		let SWF=SCI[0];
-		let SWG=SCI[1];
-		let SWH=SCI[2];
-		let SWI=SCO[0];
-		let SWJ=SCO[1];
-		let SWK=SCO[2];
-		let SWL=SCV[0];
-		let SWM=SCV[1];
-		let SWN=SCV[2];
-		let SWO=SDB[0];
-		let SWP=SDB[1];
-		let SWQ=SDB[2];
-		let SWR=SDI[0];
-		let SWS=SDI[1];
-		let SWT=SDI[2];
-		let SWU=SDQ[0];
-		let SWV=SDQ[1];
-		let SWW=SDQ[2];
-		let SWX=SDX[0];
-		let SWY=SDX[1];
-		let SWZ=SDX[2];
-		let SXA=SEF[0];
-		let SXB=SEF[1];
-		let SXC=SEF[2];
-		let SXD=SEM[0];
-		let SXE=SEM[1];
-		let SXF=SEM[2];
-		let SXG=SES[0];
-		let SXH=SES[1];
-		let SXI=SES[2];
+		let SDJ=SDI- L3([HGU[0],HGU[1],0.0]);
+		let SDK=BW+ (SDH- HGT);
+		let SDL=HFW[0];
+		let SDM=HFW[1];
+		let SDN=HFW[2];
+		let SDO=HFW[3];
+		let SDP=HFX[0];
+		let SDQ=HFX[1];
+		let SDR=HFX[2];
+		let SDS=HFX[3];
+		let SDT=HFY[0];
+		let SDU=HFY[1];
+		let SDV=HFY[2];
+		let SDW=HFY[3];
+		let SDX=HFZ[0];
+		let SDY=HFZ[1];
+		let SDZ=HFZ[2];
+		let SEA=HFZ[3];
+		let SEB=HGA[0];
+		let SEC=HGA[1];
+		let SED=HGA[2];
+		let SEE=HGA[3];
+		let SEF=HGB[0];
+		let SEG=HGB[1];
+		let SEH=HGB[2];
+		let SEI=HGB[3];
+		let SEJ=HGC[0];
+		let SEK=HGC[1];
+		let SEL=HGC[2];
+		let SEM=HGC[3];
+		let SEN=HGD[0];
+		let SEO=HGD[1];
+		let SEP=HGD[2];
+		let SEQ=HGD[3];
+		let SER=HGF[0];
+		let SES=HGF[1];
+		let SET=HGF[2];
+		let SEU=HGF[3];
+		let SEV=HGH[0];
+		let SEW=HGH[1];
+		let SEX=HGJ[0];
+		let SEY=HGJ[1];
+		let SEZ=HGJ[2];
+		let SFA=HGL[0];
+		let SFB=HGL[1];
+		let SFC=HGL[2];
+		let SFD=HGN[0];
+		let SFE=HGN[1];
+		let SFF=HGN[2];
+		let SFG=HGN[3];
+		let SFH=HGP[0];
+		let SFI=HGP[1];
+		let SFJ=HGR[0];
+		let SFK=HGR[1];
+		let SFL=HGR[2];
+		let SFM=HGR[3];
+		let SFN=HIP[0];
+		let SFO=HIP[1];
+		let SFP=MCW;
+		let SFQ=MDE[0];
+		let SFR=MDF[0];
+		let SFS=MDE[1];
+		let SFT=MDF[1];
+		let SFU=MDE[2];
+		let SFV=MDF[2];
+		let SFW=MDE[3];
+		let SFX=MDF[3];
+		let SFY=MDE[4];
+		let SFZ=MDF[4];
+		let SGA=MDE[5];
+		let SGB=MDF[5];
+		let SGC=MDE[6];
+		let SGD=MDF[6];
+		let SGE=MDE[7];
+		let SGF=MDF[7];
+		let SGG=MDE[8];
+		let SGH=MDF[8];
+		let SGI=MDE[9];
+		let SGJ=MDF[9];
+		let SGK=MDE[10];
+		let SGL=MDF[10];
+		let SGM=MDE[11];
+		let SGN=MDF[11];
+		let SGO=MDE[12];
+		let SGP=MDF[12];
+		let SGQ=MDH;
+		let SGR=MDN[0];
+		let SGS=MDO[0];
+		let SGT=MDN[1];
+		let SGU=MDO[1];
+		let SGV=MDN[2];
+		let SGW=MDO[2];
+		let SGX=MDN[3];
+		let SGY=MDO[3];
+		let SGZ=MDN[4];
+		let SHA=MDO[4];
+		let SHB=MDN[5];
+		let SHC=MDO[5];
+		let SHD=MDN[6];
+		let SHE=MDO[6];
+		let SHF=MDN[7];
+		let SHG=MDO[7];
+		let SHH=MDN[8];
+		let SHI=MDO[8];
+		let SHJ=MDN[9];
+		let SHK=MDO[9];
+		let SHL=MDN[10];
+		let SHM=MDO[10];
+		let SHN=MDN[11];
+		let SHO=MDO[11];
+		let SHP=MDN[12];
+		let SHQ=MDO[12];
+		let SHR=MDQ;
+		let SHS=MDW[0];
+		let SHT=MDX[0];
+		let SHU=MDW[1];
+		let SHV=MDX[1];
+		let SHW=MDW[2];
+		let SHX=MDX[2];
+		let SHY=MDW[3];
+		let SHZ=MDX[3];
+		let SIA=MDW[4];
+		let SIB=MDX[4];
+		let SIC=MDW[5];
+		let SID=MDX[5];
+		let SIE=MDW[6];
+		let SIF=MDX[6];
+		let SIG=MDW[7];
+		let SIH=MDX[7];
+		let SII=MDW[8];
+		let SIJ=MDX[8];
+		let SIK=MDW[9];
+		let SIL=MDX[9];
+		let SIM=MDW[10];
+		let SIN=MDX[10];
+		let SIO=MDW[11];
+		let SIP=MDX[11];
+		let SIQ=MDW[12];
+		let SIR=MDX[12];
+		let SIS=MDZ;
+		let SIT=MEF[0];
+		let SIU=MEG[0];
+		let SIV=MEF[1];
+		let SIW=MEG[1];
+		let SIX=MEF[2];
+		let SIY=MEG[2];
+		let SIZ=MEF[3];
+		let SJA=MEG[3];
+		let SJB=MEF[4];
+		let SJC=MEG[4];
+		let SJD=MEF[5];
+		let SJE=MEG[5];
+		let SJF=MEF[6];
+		let SJG=MEG[6];
+		let SJH=MEF[7];
+		let SJI=MEG[7];
+		let SJJ=MEF[8];
+		let SJK=MEG[8];
+		let SJL=MEF[9];
+		let SJM=MEG[9];
+		let SJN=MEF[10];
+		let SJO=MEG[10];
+		let SJP=MEF[11];
+		let SJQ=MEG[11];
+		let SJR=MEF[12];
+		let SJS=MEG[12];
+		let SJT=MEI;
+		let SJU=MEO[0];
+		let SJV=MEP[0];
+		let SJW=MEO[1];
+		let SJX=MEP[1];
+		let SJY=MEO[2];
+		let SJZ=MEP[2];
+		let SKA=MEO[3];
+		let SKB=MEP[3];
+		let SKC=MEO[4];
+		let SKD=MEP[4];
+		let SKE=MEO[5];
+		let SKF=MEP[5];
+		let SKG=MEO[6];
+		let SKH=MEP[6];
+		let SKI=MEO[7];
+		let SKJ=MEP[7];
+		let SKK=MEO[8];
+		let SKL=MEP[8];
+		let SKM=MEO[9];
+		let SKN=MEP[9];
+		let SKO=MEO[10];
+		let SKP=MEP[10];
+		let SKQ=MEO[11];
+		let SKR=MEP[11];
+		let SKS=MEO[12];
+		let SKT=MEP[12];
+		let SKU=MER;
+		let SKV=MEX[0];
+		let SKW=MEY[0];
+		let SKX=MEX[1];
+		let SKY=MEY[1];
+		let SKZ=MEX[2];
+		let SLA=MEY[2];
+		let SLB=MEX[3];
+		let SLC=MEY[3];
+		let SLD=MEX[4];
+		let SLE=MEY[4];
+		let SLF=MEX[5];
+		let SLG=MEY[5];
+		let SLH=MEX[6];
+		let SLI=MEY[6];
+		let SLJ=MEX[7];
+		let SLK=MEY[7];
+		let SLL=MEX[8];
+		let SLM=MEY[8];
+		let SLN=MEX[9];
+		let SLO=MEY[9];
+		let SLP=MEX[10];
+		let SLQ=MEY[10];
+		let SLR=MEX[11];
+		let SLS=MEY[11];
+		let SLT=MEX[12];
+		let SLU=MEY[12];
+		let SLV=MFA;
+		let SLW=MFG[0];
+		let SLX=MFH[0];
+		let SLY=MFG[1];
+		let SLZ=MFH[1];
+		let SMA=MFG[2];
+		let SMB=MFH[2];
+		let SMC=MFG[3];
+		let SMD=MFH[3];
+		let SME=MFG[4];
+		let SMF=MFH[4];
+		let SMG=MFG[5];
+		let SMH=MFH[5];
+		let SMI=MFG[6];
+		let SMJ=MFH[6];
+		let SMK=MFG[7];
+		let SML=MFH[7];
+		let SMM=MFG[8];
+		let SMN=MFH[8];
+		let SMO=MFG[9];
+		let SMP=MFH[9];
+		let SMQ=MFG[10];
+		let SMR=MFH[10];
+		let SMS=MFG[11];
+		let SMT=MFH[11];
+		let SMU=MFG[12];
+		let SMV=MFH[12];
+		let SMW=MFJ;
+		let SMX=MFP[0];
+		let SMY=MFQ[0];
+		let SMZ=MFP[1];
+		let SNA=MFQ[1];
+		let SNB=MFP[2];
+		let SNC=MFQ[2];
+		let SND=MFP[3];
+		let SNE=MFQ[3];
+		let SNF=MFP[4];
+		let SNG=MFQ[4];
+		let SNH=MFP[5];
+		let SNI=MFQ[5];
+		let SNJ=MFP[6];
+		let SNK=MFQ[6];
+		let SNL=MFP[7];
+		let SNM=MFQ[7];
+		let SNN=MFP[8];
+		let SNO=MFQ[8];
+		let SNP=MFP[9];
+		let SNQ=MFQ[9];
+		let SNR=MFP[10];
+		let SNS=MFQ[10];
+		let SNT=MFP[11];
+		let SNU=MFQ[11];
+		let SNV=MFP[12];
+		let SNW=MFQ[12];
+		let SNX=MFS;
+		let SNY=MFY[0];
+		let SNZ=MFZ[0];
+		let SOA=MFY[1];
+		let SOB=MFZ[1];
+		let SOC=MFY[2];
+		let SOD=MFZ[2];
+		let SOE=MFY[3];
+		let SOF=MFZ[3];
+		let SOG=MFY[4];
+		let SOH=MFZ[4];
+		let SOI=MFY[5];
+		let SOJ=MFZ[5];
+		let SOK=MFY[6];
+		let SOL=MFZ[6];
+		let SOM=MFY[7];
+		let SON=MFZ[7];
+		let SOO=MFY[8];
+		let SOP=MFZ[8];
+		let SOQ=MFY[9];
+		let SOR=MFZ[9];
+		let SOS=MFY[10];
+		let SOT=MFZ[10];
+		let SOU=MFY[11];
+		let SOV=MFZ[11];
+		let SOW=MFY[12];
+		let SOX=MFZ[12];
+		let SOY=1f64;
+		let SOZ=SAA[0];
+		let SPA=SAA[1];
+		let SPB=SAA[2];
+		let SPC=SAA[3];
+		let SPD=SAA[4];
+		let SPE=SAE[0];
+		let SPF=SAE[1];
+		let SPG=SAE[2];
+		let SPH=SAE[3];
+		let SPI=SAE[4];
+		let SPJ=SAN[0];
+		let SPK=SAN[1];
+		let SPL=SAN[2];
+		let SPM=SAN[3];
+		let SPN=SAN[4];
+		let SPO=SAZ[0];
+		let SPP=SAZ[1];
+		let SPQ=SAZ[2];
+		let SPR=SBF[0];
+		let SPS=SBF[1];
+		let SPT=SBF[2];
+		let SPU=SBM[0];
+		let SPV=SBM[1];
+		let SPW=SBM[2];
+		let SPX=SBS[0];
+		let SPY=SBS[1];
+		let SPZ=SBS[2];
+		let SQA=SBZ[0];
+		let SQB=SBZ[1];
+		let SQC=SBZ[2];
+		let SQD=SCH[0];
+		let SQE=SCH[1];
+		let SQF=SCH[2];
+		let SQG=SCO[0];
+		let SQH=SCO[1];
+		let SQI=SCO[2];
+		let SQJ=SCW[0];
+		let SQK=SCW[1];
+		let SQL=SCW[2];
+		let SQM=SDD[0];
+		let SQN=SDD[1];
+		let SQO=SDD[2];
+		let SQP=SDJ[0];
+		let SQQ=SDJ[1];
+		let SQR=SDJ[2];
+		let SQS=RUM[0];
+		let SQT=RUM[1];
+		let SQU=RUM[2];
+		let SQV=RUM[3];
+		let SQW=RUM[4];
+		let SQX=RUM[5];
+		let SQY=RUM[6];
+		let SQZ=RUM[7];
+		let SRA=RUM[8];
+		let SRB=RUM[9];
+		let SRC=RUM[10];
+		let SRD=RUM[11];
+		let SRE=RUM[12];
+		let SRF=RUO[0];
+		let SRG=RUO[1];
+		let SRH=RUO[2];
+		let SRI=RUO[3];
+		let SRJ=RUO[4];
+		let SRK=RUO[5];
+		let SRL=RUO[6];
+		let SRM=RUO[7];
+		let SRN=RUO[8];
+		let SRO=RUO[9];
+		let SRP=RUO[10];
+		let SRQ=RUO[11];
+		let SRR=RUO[12];
+		let SRS=RUQ[0];
+		let SRT=RUQ[1];
+		let SRU=RUQ[2];
+		let SRV=RUQ[3];
+		let SRW=RUQ[4];
+		let SRX=RUQ[5];
+		let SRY=RUQ[6];
+		let SRZ=RUQ[7];
+		let SSA=RUQ[8];
+		let SSB=RUQ[9];
+		let SSC=RUQ[10];
+		let SSD=RUQ[11];
+		let SSE=RUQ[12];
+		let SSF=RUS[0];
+		let SSG=RUS[1];
+		let SSH=RUU[0];
+		let SSI=RUU[1];
+		let SSJ=RUU[2];
+		let SSK=RUW[0];
+		let SSL=RUW[1];
+		let SSM=RUW[2];
+		let SSN=RUW[3];
+		let SSO=RUY[0];
+		let SSP=RUY[1];
+		let SSQ=RVA[0];
+		let SSR=RVA[1];
+		let SSS=RVA[2];
+		let SST=RVA[3];
+		let SSU=SAI[0];
+		let SSV=SAI[1];
+		let SSW=SAI[2];
+		let SSX=SAI[3];
+		let SSY=SAI[4];
+		let SSZ=SAT[0];
+		let STA=SAT[1];
+		let STB=SAT[2];
+		let STC=SAT[3];
+		let STD=SAT[4];
         {
             let record = &mut *self.canonical_output_record;
             record[0] = CC;
@@ -31400,22 +31302,22 @@ impl Instance {
             record[42] = CEO;
             record[43] = f64::from(u8::from(MGL));
             record[44] = RUJ;
-            record[45] = f64::from(u8::from(RWB));
+            record[45] = f64::from(u8::from(RVD));
             record[46] = RZ;
             record[47] = SA;
-            record[48] = oRWK;
-            record[49] = oRWQ;
-            record[50] = oRWV;
-            record[51] = oRXE;
-            record[52] = oRXH;
-            record[53] = oRXQ;
-            record[54] = oRXS;
-            record[55] = f64::from(u8::from(oRYL));
-            record[56] = oSAC;
-            record[57] = oRYU;
-            record[58] = oRYV;
-            record[59] = RWC;
-            record[60] = RWD;
+            record[48] = oRVM;
+            record[49] = oRVS;
+            record[50] = oRVX;
+            record[51] = oRWG;
+            record[52] = oRWJ;
+            record[53] = oRWS;
+            record[54] = oRWU;
+            record[55] = f64::from(u8::from(oRXN));
+            record[56] = oRZE;
+            record[57] = oRXW;
+            record[58] = oRXX;
+            record[59] = RVE;
+            record[60] = RVF;
             record[61] = SS.0[0];
             record[62] = SS.0[1];
             record[63] = SS.0[2];
@@ -31648,7 +31550,7 @@ impl Instance {
             Some(7),
             multiplicity * (HFO),
             [0, 2, 6, 7],
-            [SEU, SEV, SEW, SEX],
+            [SDL, SDM, SDN, SDO],
             [],
             [],
             multiplicity,
@@ -31658,7 +31560,7 @@ impl Instance {
             Some(2),
             multiplicity * (HFP),
             [0, 2, 6, 7],
-            [SEY, SEZ, SFA, SFB],
+            [SDP, SDQ, SDR, SDS],
             [],
             [],
             multiplicity,
@@ -31668,7 +31570,7 @@ impl Instance {
             Some(2),
             multiplicity * (HFQ),
             [0, 2, 6, 7],
-            [SFC, SFD, SFE, SFF],
+            [SDT, SDU, SDV, SDW],
             [],
             [],
             multiplicity,
@@ -31678,7 +31580,7 @@ impl Instance {
             Some(0),
             multiplicity * (HFR),
             [0, 2, 6, 7],
-            [SFG, SFH, SFI, SFJ],
+            [SDX, SDY, SDZ, SEA],
             [],
             [],
             multiplicity,
@@ -31688,7 +31590,7 @@ impl Instance {
             Some(7),
             multiplicity * (HFS),
             [0, 2, 6, 7],
-            [SFK, SFL, SFM, SFN],
+            [SEB, SEC, SED, SEE],
             [],
             [],
             multiplicity,
@@ -31698,7 +31600,7 @@ impl Instance {
             Some(0),
             multiplicity * (HFT),
             [0, 2, 6, 7],
-            [SFO, SFP, SFQ, SFR],
+            [SEF, SEG, SEH, SEI],
             [],
             [],
             multiplicity,
@@ -31708,7 +31610,7 @@ impl Instance {
             Some(0),
             multiplicity * (HFU),
             [0, 2, 6, 7],
-            [SFS, SFT, SFU, SFV],
+            [SEJ, SEK, SEL, SEM],
             [],
             [],
             multiplicity,
@@ -31718,7 +31620,7 @@ impl Instance {
             Some(2),
             multiplicity * (HFV),
             [0, 2, 6, 7],
-            [SFW, SFX, SFY, SFZ],
+            [SEN, SEO, SEP, SEQ],
             [],
             [],
             multiplicity,
@@ -31728,7 +31630,7 @@ impl Instance {
             Some(7),
             multiplicity * (HGG),
             [0, 2, 6, 7],
-            [SGA, SGB, SGC, SGD],
+            [SER, SES, SET, SEU],
             [],
             [],
             multiplicity,
@@ -31738,7 +31640,7 @@ impl Instance {
             Some(2),
             multiplicity * (HGI),
             [2, 6],
-            [SGE, SGF],
+            [SEV, SEW],
             [],
             [],
             multiplicity,
@@ -31748,7 +31650,7 @@ impl Instance {
             Some(0),
             multiplicity * (HGK),
             [0, 2, 6],
-            [SGG, SGH, SGI],
+            [SEX, SEY, SEZ],
             [],
             [],
             multiplicity,
@@ -31758,7 +31660,7 @@ impl Instance {
             Some(7),
             multiplicity * (HGM),
             [2, 6, 7],
-            [SGJ, SGK, SGL],
+            [SFA, SFB, SFC],
             [],
             [],
             multiplicity,
@@ -31768,7 +31670,7 @@ impl Instance {
             Some(7),
             multiplicity * (HGO),
             [0, 2, 6, 7],
-            [SGM, SGN, SGO, SGP],
+            [SFD, SFE, SFF, SFG],
             [],
             [],
             multiplicity,
@@ -31778,7 +31680,7 @@ impl Instance {
             Some(2),
             multiplicity * (HGQ),
             [2, 9],
-            [SGQ, SGR],
+            [SFH, SFI],
             [],
             [],
             multiplicity,
@@ -31788,7 +31690,7 @@ impl Instance {
             Some(0),
             multiplicity * (HGS),
             [0, 2, 9, 10],
-            [SGS, SGT, SGU, SGV],
+            [SFJ, SFK, SFL, SFM],
             [],
             [],
             multiplicity,
@@ -31798,7 +31700,7 @@ impl Instance {
             Some(2),
             multiplicity * (HIQ),
             [0, 2],
-            [SGW, SGX],
+            [SFN, SFO],
             [],
             [],
             multiplicity,
@@ -31810,7 +31712,7 @@ impl Instance {
             [],
             [],
             [0],
-            [SGY],
+            [SFP],
         );
         }
         if CB != 0.0 {
@@ -31818,7 +31720,7 @@ impl Instance {
             1,
             MDG,
             [0, 2, 6, 7, 11, 12, 13, 14, 15, 16, 17, 18, 19],
-            [SGZ, SHB, SHD, SHF, SHH, SHJ, SHL, SHN, SHP, SHR, SHT, SHV, SHX],
+            [SFQ, SFS, SFU, SFW, SFY, SGA, SGC, SGE, SGG, SGI, SGK, SGM, SGO],
             [],
             [],
         );
@@ -31830,7 +31732,7 @@ impl Instance {
             [],
             [],
             [2],
-            [SHZ],
+            [SGQ],
         );
         }
         if CB != 0.0 {
@@ -31838,7 +31740,7 @@ impl Instance {
             3,
             MDP,
             [0, 2, 6, 7, 11, 12, 13, 14, 15, 16, 17, 18, 19],
-            [SIA, SIC, SIE, SIG, SII, SIK, SIM, SIO, SIQ, SIS, SIU, SIW, SIY],
+            [SGR, SGT, SGV, SGX, SGZ, SHB, SHD, SHF, SHH, SHJ, SHL, SHN, SHP],
             [],
             [],
         );
@@ -31850,7 +31752,7 @@ impl Instance {
             [],
             [],
             [4],
-            [SJA],
+            [SHR],
         );
         }
         if CB != 0.0 {
@@ -31858,7 +31760,7 @@ impl Instance {
             5,
             MDY,
             [0, 2, 6, 7, 11, 12, 13, 14, 15, 16, 17, 18, 19],
-            [SJB, SJD, SJF, SJH, SJJ, SJL, SJN, SJP, SJR, SJT, SJV, SJX, SJZ],
+            [SHS, SHU, SHW, SHY, SIA, SIC, SIE, SIG, SII, SIK, SIM, SIO, SIQ],
             [],
             [],
         );
@@ -31870,7 +31772,7 @@ impl Instance {
             [],
             [],
             [6],
-            [SKB],
+            [SIS],
         );
         }
         if CB != 0.0 {
@@ -31878,7 +31780,7 @@ impl Instance {
             7,
             MEH,
             [0, 2, 6, 7, 11, 12, 13, 14, 15, 16, 17, 18, 19],
-            [SKC, SKE, SKG, SKI, SKK, SKM, SKO, SKQ, SKS, SKU, SKW, SKY, SLA],
+            [SIT, SIV, SIX, SIZ, SJB, SJD, SJF, SJH, SJJ, SJL, SJN, SJP, SJR],
             [],
             [],
         );
@@ -31890,7 +31792,7 @@ impl Instance {
             [],
             [],
             [8],
-            [SLC],
+            [SJT],
         );
         }
         if CB != 0.0 {
@@ -31898,7 +31800,7 @@ impl Instance {
             9,
             MEQ,
             [0, 2, 6, 7, 11, 12, 13, 14, 15, 16, 17, 18, 19],
-            [SLD, SLF, SLH, SLJ, SLL, SLN, SLP, SLR, SLT, SLV, SLX, SLZ, SMB],
+            [SJU, SJW, SJY, SKA, SKC, SKE, SKG, SKI, SKK, SKM, SKO, SKQ, SKS],
             [],
             [],
         );
@@ -31910,7 +31812,7 @@ impl Instance {
             [],
             [],
             [10],
-            [SMD],
+            [SKU],
         );
         }
         if CB != 0.0 {
@@ -31918,7 +31820,7 @@ impl Instance {
             11,
             MEZ,
             [0, 2, 6, 7, 11, 12, 13, 14, 15, 16, 17, 18, 19],
-            [SME, SMG, SMI, SMK, SMM, SMO, SMQ, SMS, SMU, SMW, SMY, SNA, SNC],
+            [SKV, SKX, SKZ, SLB, SLD, SLF, SLH, SLJ, SLL, SLN, SLP, SLR, SLT],
             [],
             [],
         );
@@ -31930,7 +31832,7 @@ impl Instance {
             [],
             [],
             [12],
-            [SNE],
+            [SLV],
         );
         }
         if CB != 0.0 {
@@ -31938,7 +31840,7 @@ impl Instance {
             13,
             MFI,
             [0, 2, 6, 7, 11, 12, 13, 14, 15, 16, 17, 18, 19],
-            [SNF, SNH, SNJ, SNL, SNN, SNP, SNR, SNT, SNV, SNX, SNZ, SOB, SOD],
+            [SLW, SLY, SMA, SMC, SME, SMG, SMI, SMK, SMM, SMO, SMQ, SMS, SMU],
             [],
             [],
         );
@@ -31950,7 +31852,7 @@ impl Instance {
             [],
             [],
             [14],
-            [SOF],
+            [SMW],
         );
         }
         if CB != 0.0 {
@@ -31958,7 +31860,7 @@ impl Instance {
             15,
             MFR,
             [0, 2, 6, 7, 11, 12, 13, 14, 15, 16, 17, 18, 19],
-            [SOG, SOI, SOK, SOM, SOO, SOQ, SOS, SOU, SOW, SOY, SPA, SPC, SPE],
+            [SMX, SMZ, SNB, SND, SNF, SNH, SNJ, SNL, SNN, SNP, SNR, SNT, SNV],
             [],
             [],
         );
@@ -31970,7 +31872,7 @@ impl Instance {
             [],
             [],
             [16],
-            [SPG],
+            [SNX],
         );
         }
         if CB != 0.0 {
@@ -31978,87 +31880,87 @@ impl Instance {
             17,
             MGA,
             [0, 2, 6, 7, 11, 12, 13, 14, 15, 16, 17, 18, 19],
-            [SPH, SPJ, SPL, SPN, SPP, SPR, SPT, SPV, SPX, SPZ, SQB, SQD, SQF],
+            [SNY, SOA, SOC, SOE, SOG, SOI, SOK, SOM, SOO, SOQ, SOS, SOU, SOW],
             [],
             [],
         );
         }
-        stamper.stamp_current_sparse_local::<13, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             Some(2),
-            multiplicity * (RUP),
-            [0, 2, 6, 7, 11, 12, 13, 14, 15, 16, 17, 18, 19],
-            [SQH, SQJ, SQL, SQN, SQP, SQR, SQT, SQV, SQX, SQZ, SRB, SRD, SRF],
+            multiplicity * (STE),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<13, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(7),
             Some(2),
-            multiplicity * (RUU),
-            [0, 2, 6, 7, 11, 12, 13, 14, 15, 16, 17, 18, 19],
-            [SRH, SRJ, SRL, SRN, SRP, SRR, SRT, SRV, SRX, SRZ, SSB, SSD, SSF],
+            multiplicity * (STF),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<13, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(0),
             Some(2),
-            multiplicity * (RUZ),
-            [0, 2, 6, 7, 11, 12, 13, 14, 15, 16, 17, 18, 19],
-            [SSH, SSJ, SSL, SSN, SSP, SSR, SST, SSV, SSX, SSZ, STB, STD, STF],
+            multiplicity * (STG),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<2, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             Some(2),
-            multiplicity * (RVE),
-            [2, 6],
-            [STH, STJ],
+            multiplicity * (STH),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<3, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             Some(0),
-            multiplicity * (RVJ),
-            [0, 2, 6],
-            [STL, STN, STP],
+            multiplicity * (STI),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<4, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             Some(7),
-            multiplicity * (RVO),
-            [0, 2, 6, 7],
-            [STR, STT, STV, STX],
+            multiplicity * (STJ),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<2, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(9),
             Some(2),
-            multiplicity * (RVT),
-            [2, 9],
-            [STZ, SUB],
+            multiplicity * (STK),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<4, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(10),
             Some(0),
-            multiplicity * (RVY),
-            [0, 2, 9, 10],
-            [SUD, SUF, SUH, SUJ],
+            multiplicity * (STL),
+            [],
+            [],
             [],
             [],
             multiplicity,
@@ -32066,9 +31968,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(5),
             None,
-            multiplicity * (SAV),
+            multiplicity * (RZX),
             [5],
-            [SUL],
+            [SOY],
             [],
             [],
             multiplicity,
@@ -32086,9 +31988,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<5, 0>(
             Some(4),
             None,
-            multiplicity * (SAZ),
+            multiplicity * (SAB),
             [0, 2, 5, 6, 7],
-            [SUM, SUN, SUO, SUP, SUQ],
+            [SOZ, SPA, SPB, SPC, SPD],
             [],
             [],
             multiplicity,
@@ -32096,19 +31998,19 @@ impl Instance {
         stamper.stamp_current_sparse_local::<5, 0>(
             Some(4),
             None,
-            multiplicity * (SBD),
+            multiplicity * (SAF),
             [0, 2, 4, 6, 7],
-            [SUR, SUS, SUT, SUU, SUV],
+            [SPE, SPF, SPG, SPH, SPI],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<5, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(4),
             None,
-            multiplicity * (SBJ),
-            [0, 2, 4, 6, 7],
-            [SUW, SUY, SVA, SVC, SVE],
+            multiplicity * (STM),
+            [],
+            [],
             [],
             [],
             multiplicity,
@@ -32136,29 +32038,29 @@ impl Instance {
         stamper.stamp_current_sparse_local::<5, 0>(
             Some(0),
             Some(2),
-            multiplicity * (SBP),
+            multiplicity * (SAO),
             [0, 2, 5, 6, 7],
-            [SVG, SVH, SVI, SVJ, SVK],
+            [SPJ, SPK, SPL, SPM, SPN],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<5, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             Some(2),
-            multiplicity * (SBY),
-            [0, 2, 4, 6, 7],
-            [SVL, SVN, SVP, SVR, SVT],
+            multiplicity * (STN),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<5, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             Some(0),
-            multiplicity * (SCC),
-            [0, 2, 4, 6, 7],
-            [SVV, SVX, SVZ, SWB, SWD],
+            multiplicity * (STO),
+            [],
+            [],
             [],
             [],
             multiplicity,
@@ -32206,9 +32108,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(3),
             Some(8),
-            multiplicity * (SCJ),
+            multiplicity * (SBA),
             [3, 8, 20],
-            [SWF, SWG, SWH],
+            [SPO, SPP, SPQ],
             [],
             [],
             multiplicity,
@@ -32216,9 +32118,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(20),
             None,
-            multiplicity * (SCP),
+            multiplicity * (SBG),
             [3, 8, 20],
-            [SWI, SWJ, SWK],
+            [SPR, SPS, SPT],
             [],
             [],
             multiplicity,
@@ -32226,9 +32128,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(10),
             Some(8),
-            multiplicity * (SCW),
+            multiplicity * (SBN),
             [8, 10, 21],
-            [SWL, SWM, SWN],
+            [SPU, SPV, SPW],
             [],
             [],
             multiplicity,
@@ -32236,9 +32138,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(21),
             None,
-            multiplicity * (SDC),
+            multiplicity * (SBT),
             [8, 10, 21],
-            [SWO, SWP, SWQ],
+            [SPX, SPY, SPZ],
             [],
             [],
             multiplicity,
@@ -32246,9 +32148,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(8),
             Some(7),
-            multiplicity * (SDJ),
+            multiplicity * (SCA),
             [7, 8, 22],
-            [SWR, SWS, SWT],
+            [SQA, SQB, SQC],
             [],
             [],
             multiplicity,
@@ -32256,9 +32158,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(22),
             None,
-            multiplicity * (SDR),
+            multiplicity * (SCI),
             [7, 8, 22],
-            [SWU, SWV, SWW],
+            [SQD, SQE, SQF],
             [],
             [],
             multiplicity,
@@ -32266,9 +32168,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(8),
             Some(9),
-            multiplicity * (SDY),
+            multiplicity * (SCP),
             [8, 9, 23],
-            [SWX, SWY, SWZ],
+            [SQG, SQH, SQI],
             [],
             [],
             multiplicity,
@@ -32276,9 +32178,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(23),
             None,
-            multiplicity * (SEG),
+            multiplicity * (SCX),
             [8, 9, 23],
-            [SXA, SXB, SXC],
+            [SQJ, SQK, SQL],
             [],
             [],
             multiplicity,
@@ -32286,9 +32188,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(1),
             Some(6),
-            multiplicity * (SEN),
+            multiplicity * (SDE),
             [1, 6, 24],
-            [SXD, SXE, SXF],
+            [SQM, SQN, SQO],
             [],
             [],
             multiplicity,
@@ -32296,199 +32198,283 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(24),
             None,
-            multiplicity * (SET),
+            multiplicity * (SDK),
             [1, 6, 24],
-            [SXG, SXH, SXI],
+            [SQP, SQQ, SQR],
             [],
             [],
             multiplicity,
         );
-        self.canonical_reactive[0] = SHA;
-        self.canonical_reactive[1] = SHC;
-        self.canonical_reactive[2] = SHE;
-        self.canonical_reactive[3] = SHG;
-        self.canonical_reactive[4] = SHI;
-        self.canonical_reactive[5] = SHK;
-        self.canonical_reactive[6] = SHM;
-        self.canonical_reactive[7] = SHO;
-        self.canonical_reactive[8] = SHQ;
-        self.canonical_reactive[9] = SHS;
-        self.canonical_reactive[10] = SHU;
-        self.canonical_reactive[11] = SHW;
-        self.canonical_reactive[12] = SHY;
-        self.canonical_reactive[13] = SIB;
-        self.canonical_reactive[14] = SID;
-        self.canonical_reactive[15] = SIF;
-        self.canonical_reactive[16] = SIH;
-        self.canonical_reactive[17] = SIJ;
-        self.canonical_reactive[18] = SIL;
-        self.canonical_reactive[19] = SIN;
-        self.canonical_reactive[20] = SIP;
-        self.canonical_reactive[21] = SIR;
-        self.canonical_reactive[22] = SIT;
-        self.canonical_reactive[23] = SIV;
-        self.canonical_reactive[24] = SIX;
-        self.canonical_reactive[25] = SIZ;
-        self.canonical_reactive[26] = SJC;
-        self.canonical_reactive[27] = SJE;
-        self.canonical_reactive[28] = SJG;
-        self.canonical_reactive[29] = SJI;
-        self.canonical_reactive[30] = SJK;
-        self.canonical_reactive[31] = SJM;
-        self.canonical_reactive[32] = SJO;
-        self.canonical_reactive[33] = SJQ;
-        self.canonical_reactive[34] = SJS;
-        self.canonical_reactive[35] = SJU;
-        self.canonical_reactive[36] = SJW;
-        self.canonical_reactive[37] = SJY;
-        self.canonical_reactive[38] = SKA;
-        self.canonical_reactive[39] = SKD;
-        self.canonical_reactive[40] = SKF;
-        self.canonical_reactive[41] = SKH;
-        self.canonical_reactive[42] = SKJ;
-        self.canonical_reactive[43] = SKL;
-        self.canonical_reactive[44] = SKN;
-        self.canonical_reactive[45] = SKP;
-        self.canonical_reactive[46] = SKR;
-        self.canonical_reactive[47] = SKT;
-        self.canonical_reactive[48] = SKV;
-        self.canonical_reactive[49] = SKX;
-        self.canonical_reactive[50] = SKZ;
-        self.canonical_reactive[51] = SLB;
-        self.canonical_reactive[52] = SLE;
-        self.canonical_reactive[53] = SLG;
-        self.canonical_reactive[54] = SLI;
-        self.canonical_reactive[55] = SLK;
-        self.canonical_reactive[56] = SLM;
-        self.canonical_reactive[57] = SLO;
-        self.canonical_reactive[58] = SLQ;
-        self.canonical_reactive[59] = SLS;
-        self.canonical_reactive[60] = SLU;
-        self.canonical_reactive[61] = SLW;
-        self.canonical_reactive[62] = SLY;
-        self.canonical_reactive[63] = SMA;
-        self.canonical_reactive[64] = SMC;
-        self.canonical_reactive[65] = SMF;
-        self.canonical_reactive[66] = SMH;
-        self.canonical_reactive[67] = SMJ;
-        self.canonical_reactive[68] = SML;
-        self.canonical_reactive[69] = SMN;
-        self.canonical_reactive[70] = SMP;
-        self.canonical_reactive[71] = SMR;
-        self.canonical_reactive[72] = SMT;
-        self.canonical_reactive[73] = SMV;
-        self.canonical_reactive[74] = SMX;
-        self.canonical_reactive[75] = SMZ;
-        self.canonical_reactive[76] = SNB;
-        self.canonical_reactive[77] = SND;
-        self.canonical_reactive[78] = SNG;
-        self.canonical_reactive[79] = SNI;
-        self.canonical_reactive[80] = SNK;
-        self.canonical_reactive[81] = SNM;
-        self.canonical_reactive[82] = SNO;
-        self.canonical_reactive[83] = SNQ;
-        self.canonical_reactive[84] = SNS;
-        self.canonical_reactive[85] = SNU;
-        self.canonical_reactive[86] = SNW;
-        self.canonical_reactive[87] = SNY;
-        self.canonical_reactive[88] = SOA;
-        self.canonical_reactive[89] = SOC;
-        self.canonical_reactive[90] = SOE;
-        self.canonical_reactive[91] = SOH;
-        self.canonical_reactive[92] = SOJ;
-        self.canonical_reactive[93] = SOL;
-        self.canonical_reactive[94] = SON;
-        self.canonical_reactive[95] = SOP;
-        self.canonical_reactive[96] = SOR;
-        self.canonical_reactive[97] = SOT;
-        self.canonical_reactive[98] = SOV;
-        self.canonical_reactive[99] = SOX;
-        self.canonical_reactive[100] = SOZ;
-        self.canonical_reactive[101] = SPB;
-        self.canonical_reactive[102] = SPD;
-        self.canonical_reactive[103] = SPF;
-        self.canonical_reactive[104] = SPI;
-        self.canonical_reactive[105] = SPK;
-        self.canonical_reactive[106] = SPM;
-        self.canonical_reactive[107] = SPO;
-        self.canonical_reactive[108] = SPQ;
-        self.canonical_reactive[109] = SPS;
-        self.canonical_reactive[110] = SPU;
-        self.canonical_reactive[111] = SPW;
-        self.canonical_reactive[112] = SPY;
-        self.canonical_reactive[113] = SQA;
-        self.canonical_reactive[114] = SQC;
-        self.canonical_reactive[115] = SQE;
-        self.canonical_reactive[116] = SQG;
-        self.canonical_reactive[117] = SQI;
-        self.canonical_reactive[118] = SQK;
-        self.canonical_reactive[119] = SQM;
-        self.canonical_reactive[120] = SQO;
-        self.canonical_reactive[121] = SQQ;
-        self.canonical_reactive[122] = SQS;
-        self.canonical_reactive[123] = SQU;
-        self.canonical_reactive[124] = SQW;
-        self.canonical_reactive[125] = SQY;
-        self.canonical_reactive[126] = SRA;
+        let row_charge_0 = (RUP) - (RUT) - (RUZ) - (SAR);
+        let row_current_0 = ddt(0, row_charge_0);
+        stamper.stamp_current_sparse_local::<16, 0>(
+            Some(0),
+            None,
+            multiplicity * (row_current_0),
+            [0, 2, 4, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
+            [ddt_derivative(0, row_current_0, (SRS) - (SSH) - (SSQ) - (SSZ)), ddt_derivative(0, row_current_0, (SRT) - (SSI) - (SSR) - (STA)), ddt_derivative(0, row_current_0, -(STB)), ddt_derivative(0, row_current_0, (SRU) - (SSJ) - (STC)), ddt_derivative(0, row_current_0, (SRV) - (STD)), ddt_derivative(0, row_current_0, -(SSS)), ddt_derivative(0, row_current_0, -(SST)), ddt_derivative(0, row_current_0, (SRW)), ddt_derivative(0, row_current_0, (SRX)), ddt_derivative(0, row_current_0, (SRY)), ddt_derivative(0, row_current_0, (SRZ)), ddt_derivative(0, row_current_0, (SSA)), ddt_derivative(0, row_current_0, (SSB)), ddt_derivative(0, row_current_0, (SSC)), ddt_derivative(0, row_current_0, (SSD)), ddt_derivative(0, row_current_0, (SSE))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_1 = -(RUL) - (RUN) - (RUP) - (RUR) - (RUX) - (SAR);
+        let row_current_1 = ddt(1, row_charge_1);
+        stamper.stamp_current_sparse_local::<15, 0>(
+            Some(2),
+            None,
+            multiplicity * (row_current_1),
+            [0, 2, 4, 6, 7, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19],
+            [ddt_derivative(1, row_current_1, -(SQS) - (SRF) - (SRS) - (SSZ)), ddt_derivative(1, row_current_1, -(SQT) - (SRG) - (SRT) - (SSF) - (SSO) - (STA)), ddt_derivative(1, row_current_1, -(STB)), ddt_derivative(1, row_current_1, -(SQU) - (SRH) - (SRU) - (SSG) - (STC)), ddt_derivative(1, row_current_1, -(SQV) - (SRI) - (SRV) - (STD)), ddt_derivative(1, row_current_1, -(SSP)), ddt_derivative(1, row_current_1, -(SQW) - (SRJ) - (SRW)), ddt_derivative(1, row_current_1, -(SQX) - (SRK) - (SRX)), ddt_derivative(1, row_current_1, -(SQY) - (SRL) - (SRY)), ddt_derivative(1, row_current_1, -(SQZ) - (SRM) - (SRZ)), ddt_derivative(1, row_current_1, -(SRA) - (SRN) - (SSA)), ddt_derivative(1, row_current_1, -(SRB) - (SRO) - (SSB)), ddt_derivative(1, row_current_1, -(SRC) - (SRP) - (SSC)), ddt_derivative(1, row_current_1, -(SRD) - (SRQ) - (SSD)), ddt_derivative(1, row_current_1, -(SRE) - (SRR) - (SSE))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_2 = (SAG);
+        let row_current_2 = ddt(2, row_charge_2);
+        stamper.stamp_current_sparse_local::<5, 0>(
+            Some(4),
+            None,
+            multiplicity * (row_current_2),
+            [0, 2, 4, 6, 7],
+            [ddt_derivative(2, row_current_2, (SSU)), ddt_derivative(2, row_current_2, (SSV)), ddt_derivative(2, row_current_2, (SSW)), ddt_derivative(2, row_current_2, (SSX)), ddt_derivative(2, row_current_2, (SSY))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_3 = (RUL) + (RUR) + (RUT) + (RUV) + (SAR) + (SAR);
+        let row_current_3 = ddt(3, row_charge_3);
+        stamper.stamp_current_sparse_local::<14, 0>(
+            Some(6),
+            None,
+            multiplicity * (row_current_3),
+            [0, 2, 4, 6, 7, 11, 12, 13, 14, 15, 16, 17, 18, 19],
+            [ddt_derivative(3, row_current_3, (SQS) + (SSH) + (SSK) + (SSZ) + (SSZ)), ddt_derivative(3, row_current_3, (SQT) + (SSF) + (SSI) + (SSL) + (STA) + (STA)), ddt_derivative(3, row_current_3, (STB) + (STB)), ddt_derivative(3, row_current_3, (SQU) + (SSG) + (SSJ) + (SSM) + (STC) + (STC)), ddt_derivative(3, row_current_3, (SQV) + (SSN) + (STD) + (STD)), ddt_derivative(3, row_current_3, (SQW)), ddt_derivative(3, row_current_3, (SQX)), ddt_derivative(3, row_current_3, (SQY)), ddt_derivative(3, row_current_3, (SQZ)), ddt_derivative(3, row_current_3, (SRA)), ddt_derivative(3, row_current_3, (SRB)), ddt_derivative(3, row_current_3, (SRC)), ddt_derivative(3, row_current_3, (SRD)), ddt_derivative(3, row_current_3, (SRE))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_4 = (RUN) - (RUV);
+        let row_current_4 = ddt(4, row_charge_4);
+        stamper.stamp_current_sparse_local::<13, 0>(
+            Some(7),
+            None,
+            multiplicity * (row_current_4),
+            [0, 2, 6, 7, 11, 12, 13, 14, 15, 16, 17, 18, 19],
+            [ddt_derivative(4, row_current_4, (SRF) - (SSK)), ddt_derivative(4, row_current_4, (SRG) - (SSL)), ddt_derivative(4, row_current_4, (SRH) - (SSM)), ddt_derivative(4, row_current_4, (SRI) - (SSN)), ddt_derivative(4, row_current_4, (SRJ)), ddt_derivative(4, row_current_4, (SRK)), ddt_derivative(4, row_current_4, (SRL)), ddt_derivative(4, row_current_4, (SRM)), ddt_derivative(4, row_current_4, (SRN)), ddt_derivative(4, row_current_4, (SRO)), ddt_derivative(4, row_current_4, (SRP)), ddt_derivative(4, row_current_4, (SRQ)), ddt_derivative(4, row_current_4, (SRR))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_5 = (RUX);
+        let row_current_5 = ddt(5, row_charge_5);
+        stamper.stamp_current_sparse_local::<2, 0>(
+            Some(9),
+            None,
+            multiplicity * (row_current_5),
+            [2, 9],
+            [ddt_derivative(5, row_current_5, (SSO)), ddt_derivative(5, row_current_5, (SSP))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_6 = (RUZ);
+        let row_current_6 = ddt(6, row_charge_6);
+        stamper.stamp_current_sparse_local::<4, 0>(
+            Some(10),
+            None,
+            multiplicity * (row_current_6),
+            [0, 2, 9, 10],
+            [ddt_derivative(6, row_current_6, (SSQ)), ddt_derivative(6, row_current_6, (SSR)), ddt_derivative(6, row_current_6, (SSS)), ddt_derivative(6, row_current_6, (SST))],
+            [],
+            [],
+            multiplicity,
+        );
+        self.canonical_reactive[0] = SFR;
+        self.canonical_reactive[1] = SFT;
+        self.canonical_reactive[2] = SFV;
+        self.canonical_reactive[3] = SFX;
+        self.canonical_reactive[4] = SFZ;
+        self.canonical_reactive[5] = SGB;
+        self.canonical_reactive[6] = SGD;
+        self.canonical_reactive[7] = SGF;
+        self.canonical_reactive[8] = SGH;
+        self.canonical_reactive[9] = SGJ;
+        self.canonical_reactive[10] = SGL;
+        self.canonical_reactive[11] = SGN;
+        self.canonical_reactive[12] = SGP;
+        self.canonical_reactive[13] = SGS;
+        self.canonical_reactive[14] = SGU;
+        self.canonical_reactive[15] = SGW;
+        self.canonical_reactive[16] = SGY;
+        self.canonical_reactive[17] = SHA;
+        self.canonical_reactive[18] = SHC;
+        self.canonical_reactive[19] = SHE;
+        self.canonical_reactive[20] = SHG;
+        self.canonical_reactive[21] = SHI;
+        self.canonical_reactive[22] = SHK;
+        self.canonical_reactive[23] = SHM;
+        self.canonical_reactive[24] = SHO;
+        self.canonical_reactive[25] = SHQ;
+        self.canonical_reactive[26] = SHT;
+        self.canonical_reactive[27] = SHV;
+        self.canonical_reactive[28] = SHX;
+        self.canonical_reactive[29] = SHZ;
+        self.canonical_reactive[30] = SIB;
+        self.canonical_reactive[31] = SID;
+        self.canonical_reactive[32] = SIF;
+        self.canonical_reactive[33] = SIH;
+        self.canonical_reactive[34] = SIJ;
+        self.canonical_reactive[35] = SIL;
+        self.canonical_reactive[36] = SIN;
+        self.canonical_reactive[37] = SIP;
+        self.canonical_reactive[38] = SIR;
+        self.canonical_reactive[39] = SIU;
+        self.canonical_reactive[40] = SIW;
+        self.canonical_reactive[41] = SIY;
+        self.canonical_reactive[42] = SJA;
+        self.canonical_reactive[43] = SJC;
+        self.canonical_reactive[44] = SJE;
+        self.canonical_reactive[45] = SJG;
+        self.canonical_reactive[46] = SJI;
+        self.canonical_reactive[47] = SJK;
+        self.canonical_reactive[48] = SJM;
+        self.canonical_reactive[49] = SJO;
+        self.canonical_reactive[50] = SJQ;
+        self.canonical_reactive[51] = SJS;
+        self.canonical_reactive[52] = SJV;
+        self.canonical_reactive[53] = SJX;
+        self.canonical_reactive[54] = SJZ;
+        self.canonical_reactive[55] = SKB;
+        self.canonical_reactive[56] = SKD;
+        self.canonical_reactive[57] = SKF;
+        self.canonical_reactive[58] = SKH;
+        self.canonical_reactive[59] = SKJ;
+        self.canonical_reactive[60] = SKL;
+        self.canonical_reactive[61] = SKN;
+        self.canonical_reactive[62] = SKP;
+        self.canonical_reactive[63] = SKR;
+        self.canonical_reactive[64] = SKT;
+        self.canonical_reactive[65] = SKW;
+        self.canonical_reactive[66] = SKY;
+        self.canonical_reactive[67] = SLA;
+        self.canonical_reactive[68] = SLC;
+        self.canonical_reactive[69] = SLE;
+        self.canonical_reactive[70] = SLG;
+        self.canonical_reactive[71] = SLI;
+        self.canonical_reactive[72] = SLK;
+        self.canonical_reactive[73] = SLM;
+        self.canonical_reactive[74] = SLO;
+        self.canonical_reactive[75] = SLQ;
+        self.canonical_reactive[76] = SLS;
+        self.canonical_reactive[77] = SLU;
+        self.canonical_reactive[78] = SLX;
+        self.canonical_reactive[79] = SLZ;
+        self.canonical_reactive[80] = SMB;
+        self.canonical_reactive[81] = SMD;
+        self.canonical_reactive[82] = SMF;
+        self.canonical_reactive[83] = SMH;
+        self.canonical_reactive[84] = SMJ;
+        self.canonical_reactive[85] = SML;
+        self.canonical_reactive[86] = SMN;
+        self.canonical_reactive[87] = SMP;
+        self.canonical_reactive[88] = SMR;
+        self.canonical_reactive[89] = SMT;
+        self.canonical_reactive[90] = SMV;
+        self.canonical_reactive[91] = SMY;
+        self.canonical_reactive[92] = SNA;
+        self.canonical_reactive[93] = SNC;
+        self.canonical_reactive[94] = SNE;
+        self.canonical_reactive[95] = SNG;
+        self.canonical_reactive[96] = SNI;
+        self.canonical_reactive[97] = SNK;
+        self.canonical_reactive[98] = SNM;
+        self.canonical_reactive[99] = SNO;
+        self.canonical_reactive[100] = SNQ;
+        self.canonical_reactive[101] = SNS;
+        self.canonical_reactive[102] = SNU;
+        self.canonical_reactive[103] = SNW;
+        self.canonical_reactive[104] = SNZ;
+        self.canonical_reactive[105] = SOB;
+        self.canonical_reactive[106] = SOD;
+        self.canonical_reactive[107] = SOF;
+        self.canonical_reactive[108] = SOH;
+        self.canonical_reactive[109] = SOJ;
+        self.canonical_reactive[110] = SOL;
+        self.canonical_reactive[111] = SON;
+        self.canonical_reactive[112] = SOP;
+        self.canonical_reactive[113] = SOR;
+        self.canonical_reactive[114] = SOT;
+        self.canonical_reactive[115] = SOV;
+        self.canonical_reactive[116] = SOX;
+        self.canonical_reactive[117] = SQS;
+        self.canonical_reactive[118] = SQT;
+        self.canonical_reactive[119] = SQU;
+        self.canonical_reactive[120] = SQV;
+        self.canonical_reactive[121] = SQW;
+        self.canonical_reactive[122] = SQX;
+        self.canonical_reactive[123] = SQY;
+        self.canonical_reactive[124] = SQZ;
+        self.canonical_reactive[125] = SRA;
+        self.canonical_reactive[126] = SRB;
         self.canonical_reactive[127] = SRC;
-        self.canonical_reactive[128] = SRE;
-        self.canonical_reactive[129] = SRG;
-        self.canonical_reactive[130] = SRI;
-        self.canonical_reactive[131] = SRK;
-        self.canonical_reactive[132] = SRM;
-        self.canonical_reactive[133] = SRO;
-        self.canonical_reactive[134] = SRQ;
-        self.canonical_reactive[135] = SRS;
-        self.canonical_reactive[136] = SRU;
-        self.canonical_reactive[137] = SRW;
-        self.canonical_reactive[138] = SRY;
-        self.canonical_reactive[139] = SSA;
-        self.canonical_reactive[140] = SSC;
-        self.canonical_reactive[141] = SSE;
-        self.canonical_reactive[142] = SSG;
-        self.canonical_reactive[143] = SSI;
-        self.canonical_reactive[144] = SSK;
-        self.canonical_reactive[145] = SSM;
-        self.canonical_reactive[146] = SSO;
-        self.canonical_reactive[147] = SSQ;
-        self.canonical_reactive[148] = SSS;
-        self.canonical_reactive[149] = SSU;
-        self.canonical_reactive[150] = SSW;
-        self.canonical_reactive[151] = SSY;
-        self.canonical_reactive[152] = STA;
-        self.canonical_reactive[153] = STC;
-        self.canonical_reactive[154] = STE;
-        self.canonical_reactive[155] = STG;
-        self.canonical_reactive[156] = STI;
-        self.canonical_reactive[157] = STK;
-        self.canonical_reactive[158] = STM;
-        self.canonical_reactive[159] = STO;
-        self.canonical_reactive[160] = STQ;
-        self.canonical_reactive[161] = STS;
-        self.canonical_reactive[162] = STU;
-        self.canonical_reactive[163] = STW;
-        self.canonical_reactive[164] = STY;
-        self.canonical_reactive[165] = SUA;
-        self.canonical_reactive[166] = SUC;
-        self.canonical_reactive[167] = SUE;
-        self.canonical_reactive[168] = SUG;
-        self.canonical_reactive[169] = SUI;
-        self.canonical_reactive[170] = SUK;
-        self.canonical_reactive[171] = SUX;
-        self.canonical_reactive[172] = SUZ;
-        self.canonical_reactive[173] = SVB;
-        self.canonical_reactive[174] = SVD;
-        self.canonical_reactive[175] = SVF;
-        self.canonical_reactive[176] = SVM;
-        self.canonical_reactive[177] = SVO;
-        self.canonical_reactive[178] = SVQ;
-        self.canonical_reactive[179] = SVS;
-        self.canonical_reactive[180] = SVU;
-        self.canonical_reactive[181] = SVW;
-        self.canonical_reactive[182] = SVY;
-        self.canonical_reactive[183] = SWA;
-        self.canonical_reactive[184] = SWC;
-        self.canonical_reactive[185] = SWE;
+        self.canonical_reactive[128] = SRD;
+        self.canonical_reactive[129] = SRE;
+        self.canonical_reactive[130] = SRF;
+        self.canonical_reactive[131] = SRG;
+        self.canonical_reactive[132] = SRH;
+        self.canonical_reactive[133] = SRI;
+        self.canonical_reactive[134] = SRJ;
+        self.canonical_reactive[135] = SRK;
+        self.canonical_reactive[136] = SRL;
+        self.canonical_reactive[137] = SRM;
+        self.canonical_reactive[138] = SRN;
+        self.canonical_reactive[139] = SRO;
+        self.canonical_reactive[140] = SRP;
+        self.canonical_reactive[141] = SRQ;
+        self.canonical_reactive[142] = SRR;
+        self.canonical_reactive[143] = SRS;
+        self.canonical_reactive[144] = SRT;
+        self.canonical_reactive[145] = SRU;
+        self.canonical_reactive[146] = SRV;
+        self.canonical_reactive[147] = SRW;
+        self.canonical_reactive[148] = SRX;
+        self.canonical_reactive[149] = SRY;
+        self.canonical_reactive[150] = SRZ;
+        self.canonical_reactive[151] = SSA;
+        self.canonical_reactive[152] = SSB;
+        self.canonical_reactive[153] = SSC;
+        self.canonical_reactive[154] = SSD;
+        self.canonical_reactive[155] = SSE;
+        self.canonical_reactive[156] = SSF;
+        self.canonical_reactive[157] = SSG;
+        self.canonical_reactive[158] = SSH;
+        self.canonical_reactive[159] = SSI;
+        self.canonical_reactive[160] = SSJ;
+        self.canonical_reactive[161] = SSK;
+        self.canonical_reactive[162] = SSL;
+        self.canonical_reactive[163] = SSM;
+        self.canonical_reactive[164] = SSN;
+        self.canonical_reactive[165] = SSO;
+        self.canonical_reactive[166] = SSP;
+        self.canonical_reactive[167] = SSQ;
+        self.canonical_reactive[168] = SSR;
+        self.canonical_reactive[169] = SSS;
+        self.canonical_reactive[170] = SST;
+        self.canonical_reactive[171] = SSU;
+        self.canonical_reactive[172] = SSV;
+        self.canonical_reactive[173] = SSW;
+        self.canonical_reactive[174] = SSX;
+        self.canonical_reactive[175] = SSY;
+        self.canonical_reactive[176] = SSZ;
+        self.canonical_reactive[177] = STA;
+        self.canonical_reactive[178] = STB;
+        self.canonical_reactive[179] = STC;
+        self.canonical_reactive[180] = STD;
+        self.canonical_reactive[181] = SSZ;
+        self.canonical_reactive[182] = STA;
+        self.canonical_reactive[183] = STB;
+        self.canonical_reactive[184] = STC;
+        self.canonical_reactive[185] = STD;
     }
 
     #[cold]

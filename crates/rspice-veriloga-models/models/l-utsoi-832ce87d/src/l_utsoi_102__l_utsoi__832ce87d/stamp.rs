@@ -5,9 +5,9 @@ use super::state::{CanonicalModelValues, Instance, PARAMETER_MODEL_FLAGS};
 use rspice_veriloga_runtime::{GeneratedEvalContext, GeneratedReactiveStamper, GeneratedStamper, install_generated_stage_values, L2, L3, L4, L5, L6, integer, arithmetic::product_div, arithmetic::product_sum_div, arithmetic::sum_products_div, arithmetic::sum_products_div_lanes, rspice_eval_ddt, rspice_eval_idt, rspice_limexp, rspice_limited_exp, rspice_limited_exp_derivative, GeneratedDdtCandidateError, evaluate_generated_ddt_derivative};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-pub(super) const CANONICAL_MODEL_STAGE_SLOTS: [u32; 252] = [0, 297, 299, 298, 300, 303, 310, 315, 306, 312, 316, 317, 304, 305, 321, 322, 323, 324, 325, 326, 1, 2, 301, 327, 3, 4, 5, 6, 7, 8, 330, 331, 333, 334, 335, 336, 337, 338, 10, 9, 12, 11, 13, 14, 15, 339, 340, 17, 16, 341, 342, 343, 19, 18, 20, 344, 345, 346, 21, 22, 23, 347, 348, 349, 350, 351, 26, 25, 24, 27, 28, 352, 353, 354, 355, 356, 33, 30, 29, 32, 31, 357, 358, 359, 360, 361, 35, 34, 36, 38, 37, 39, 40, 41, 42, 43, 44, 363, 45, 46, 302, 119, 118, 221, 56, 474, 63, 55, 58, 57, 101, 377, 59, 60, 62, 61, 64, 479, 65, 307, 308, 72, 75, 73, 379, 76, 309, 380, 80, 81, 381, 382, 82, 83, 85, 87, 88, 311, 91, 92, 93, 94, 97, 98, 99, 183, 184, 383, 178, 179, 102, 313, 314, 106, 112, 220, 206, 214, 218, 384, 219, 210, 385, 208, 209, 386, 207, 115, 116, 117, 120, 121, 122, 124, 123, 125, 128, 133, 132, 260, 135, 137, 391, 139, 140, 143, 144, 151, 158, 170, 174, 175, 177, 180, 181, 182, 186, 445, 446, 185, 187, 188, 189, 190, 447, 194, 448, 195, 196, 449, 450, 198, 199, 201, 202, 204, 211, 212, 213, 215, 217, 224, 453, 230, 237, 238, 454, 246, 455, 318, 319, 320, 250, 459, 460, 259, 264, 269, 463, 468, 469, 470, 471, 472, 473, 282, 283, 284, 285, 289, 294, 296];
-pub(super) const CANONICAL_INSTANCE_STAGE_SLOTS: [u32; 138] = [328, 329, 50, 367, 368, 51, 369, 332, 362, 364, 365, 366, 371, 47, 48, 49, 52, 372, 373, 375, 53, 374, 376, 54, 108, 113, 110, 222, 265, 261, 378, 200, 169, 74, 156, 153, 152, 480, 66, 67, 68, 69, 70, 71, 77, 78, 79, 84, 86, 89, 90, 95, 96, 100, 103, 191, 255, 104, 370, 105, 107, 109, 111, 114, 223, 226, 126, 127, 129, 130, 131, 134, 136, 280, 482, 387, 483, 388, 484, 389, 485, 390, 141, 171, 172, 197, 442, 157, 154, 155, 173, 192, 193, 203, 451, 205, 266, 452, 216, 225, 235, 236, 233, 234, 241, 242, 240, 244, 245, 253, 254, 258, 456, 249, 247, 248, 256, 257, 461, 262, 263, 267, 268, 270, 271, 272, 274, 273, 275, 276, 277, 278, 279, 462, 464, 465, 466, 467];
-pub(super) const CANONICAL_TEMPERATURE_STAGE_SLOTS: [u32; 96] = [138, 420, 415, 475, 476, 426, 398, 477, 478, 414, 392, 399, 401, 402, 395, 396, 434, 435, 403, 162, 163, 164, 165, 160, 159, 166, 481, 441, 393, 145, 394, 432, 146, 433, 404, 147, 411, 148, 412, 409, 406, 407, 405, 410, 408, 149, 397, 150, 436, 413, 424, 416, 418, 417, 419, 422, 423, 425, 421, 427, 428, 429, 430, 227, 239, 228, 229, 437, 438, 439, 440, 431, 281, 142, 443, 444, 161, 167, 168, 400, 176, 231, 232, 243, 457, 458, 251, 252, 286, 287, 288, 290, 291, 292, 293, 295];
+pub(super) const CANONICAL_MODEL_STAGE_SLOTS: [u32; 258] = [0, 297, 299, 298, 300, 303, 310, 315, 306, 312, 316, 317, 304, 305, 321, 322, 323, 324, 325, 326, 1, 2, 301, 327, 3, 4, 5, 6, 7, 8, 330, 331, 333, 334, 335, 336, 337, 338, 10, 9, 12, 11, 13, 14, 15, 339, 340, 17, 16, 341, 342, 343, 19, 18, 20, 344, 345, 346, 21, 22, 23, 347, 348, 349, 350, 351, 26, 25, 24, 27, 28, 352, 353, 354, 355, 356, 33, 30, 29, 32, 31, 357, 358, 359, 360, 361, 35, 34, 36, 38, 37, 39, 40, 41, 42, 43, 44, 363, 45, 46, 302, 119, 118, 221, 56, 480, 63, 55, 58, 57, 101, 377, 59, 60, 62, 61, 64, 485, 65, 307, 308, 72, 75, 73, 379, 76, 309, 380, 80, 81, 381, 382, 82, 83, 85, 87, 88, 311, 91, 92, 93, 94, 97, 98, 99, 183, 184, 383, 178, 179, 102, 313, 314, 106, 112, 220, 206, 214, 218, 384, 219, 210, 385, 208, 209, 386, 207, 115, 116, 117, 120, 121, 122, 124, 123, 125, 128, 133, 132, 260, 135, 137, 391, 139, 140, 143, 144, 151, 158, 170, 174, 175, 177, 180, 181, 182, 186, 445, 446, 185, 187, 188, 189, 190, 447, 194, 448, 195, 196, 449, 450, 198, 199, 201, 202, 204, 211, 212, 213, 215, 217, 224, 453, 230, 237, 238, 454, 246, 455, 318, 319, 320, 250, 459, 460, 259, 264, 269, 468, 469, 470, 471, 472, 473, 463, 474, 475, 476, 477, 478, 479, 282, 283, 284, 285, 289, 294, 296];
+pub(super) const CANONICAL_INSTANCE_STAGE_SLOTS: [u32; 138] = [328, 329, 50, 367, 368, 51, 369, 332, 362, 364, 365, 366, 371, 47, 48, 49, 52, 372, 373, 375, 53, 374, 376, 54, 108, 113, 110, 222, 265, 261, 378, 200, 169, 74, 156, 153, 152, 486, 66, 67, 68, 69, 70, 71, 77, 78, 79, 84, 86, 89, 90, 95, 96, 100, 103, 191, 255, 104, 370, 105, 107, 109, 111, 114, 223, 226, 126, 127, 129, 130, 131, 134, 136, 280, 488, 387, 489, 388, 490, 389, 491, 390, 141, 171, 172, 197, 442, 157, 154, 155, 173, 192, 193, 203, 451, 205, 266, 452, 216, 225, 235, 236, 233, 234, 241, 242, 240, 244, 245, 253, 254, 258, 456, 249, 247, 248, 256, 257, 461, 262, 263, 267, 268, 270, 271, 272, 274, 273, 275, 276, 277, 278, 279, 462, 464, 465, 466, 467];
+pub(super) const CANONICAL_TEMPERATURE_STAGE_SLOTS: [u32; 96] = [138, 420, 415, 481, 482, 426, 398, 483, 484, 414, 392, 399, 401, 402, 395, 396, 434, 435, 403, 162, 163, 164, 165, 160, 159, 166, 487, 441, 393, 145, 394, 432, 146, 433, 404, 147, 411, 148, 412, 409, 406, 407, 405, 410, 408, 149, 397, 150, 436, 413, 424, 416, 418, 417, 419, 422, 423, 425, 421, 427, 428, 429, 430, 227, 239, 228, 229, 437, 438, 439, 440, 431, 281, 142, 443, 444, 161, 167, 168, 400, 176, 231, 232, 243, 457, 458, 251, 252, 286, 287, 288, 290, 291, 292, 293, 295];
 
 pub(super) fn canonical_model_preprocess(
     parameters: &[f64],
@@ -17,7 +17,7 @@ pub(super) fn canonical_model_preprocess(
     staged: &[f64],
     temperature: f64,
     thermal_voltage: f64,
-) -> [f64; 252] {
+) -> [f64; 258] {
 	let B=1f64;
 	let D=parameters[0];
 	let E=0f64;
@@ -252,12 +252,12 @@ pub(super) fn canonical_model_preprocess(
 	let RO=0.4f64;
 	let RP=1.27520989f64;
 	let RS=1.5412087f64;
-	let TS=0f64;
-	let TU=0f64;
-	let TW=0f64;
 	let TY=0f64;
 	let UA=0f64;
 	let UC=0f64;
+	let UE=0f64;
+	let UG=0f64;
+	let UI=0f64;
 	let mut oK=false;
 	let mut oM=0.0;
 	let mut oN=0.0;
@@ -378,10 +378,10 @@ pub(super) fn canonical_model_preprocess(
 	let mut oTN=0.0;
 	let mut oTO=false;
 	let mut oTP=false;
-	let mut oUG=0.0;
-	let mut oUH=0.0;
-	let mut oUI=0.0;
-	let mut oUJ=0.0;
+	let mut oUM=0.0;
+	let mut oUN=0.0;
+	let mut oUO=0.0;
+	let mut oUP=0.0;
 	let A=273.15f64+ parameters[15];
 	let C=parameters[10]== B;
 	let F=D== E;
@@ -1217,35 +1217,41 @@ pub(super) fn canonical_model_preprocess(
 	}
 	}
 	let TQ=RH;
-	let TR=parameters[6]> E;
-	let TT=E+ (-TS);
-	let TV=E+ TU;
-	let TX=E+ TW;
-	let TZ=E+ TY;
+	let TR=E+ (RH* 0f64);
+	let TS=E+ (RH* 0f64);
+	let TT=E+ (RH* 0f64);
+	let TU=E+ (RH* 0f64);
+	let TV=E+ (RH* 0f64);
+	let TW=E+ (RH* 0f64);
+	let TX=parameters[6]> E;
+	let TZ=E+ (-TY);
 	let UB=E+ UA;
 	let UD=E+ UC;
-	let UE=-0.4f64* QE;
-	let UF=AA* A;
+	let UF=E+ UE;
+	let UH=E+ UG;
+	let UJ=E+ UI;
+	let UK=-0.4f64* QE;
+	let UL=AA* A;
 	if RG{
 	if RM{
-	let UG=(RO* QM)* RP;
-	oUG=UG;
+	let UM=(RO* QM)* RP;
+	oUM=UM;
 	}else{
-	let UH=(RO* QM)* RS;
-	oUH=UH;
+	let UN=(RO* QM)* RS;
+	oUN=UN;
 	}
 	}
 	if RC{
-	let UI=RH* AE;
-	oUI=UI;
+	let UO=RH* AE;
+	oUO=UO;
 	}
 	if TM{
 	if RC{
-	let UJ=RH* AE;
-	oUJ=UJ;
+	let UP=RH* AE;
+	oUP=UP;
 	}
 	}
-    [A, C as u8 as f64, F as u8 as f64, G as u8 as f64, oK as u8 as f64, oCT as u8 as f64, oCZ, oDE, oDI, oDJ, oDK, oDL, oDO as u8 as f64, oDP as u8 as f64, oGS as u8 as f64, oGV as u8 as f64, oGZ as u8 as f64, oHD as u8 as f64, oHG as u8 as f64, oHJ as u8 as f64, oM, oN, oP as u8 as f64, oHQ as u8 as f64, oHZ, oIH, oIJ, oIL, oIM, oIN, oIP as u8 as f64, oIQ as u8 as f64, oIX as u8 as f64, oJB as u8 as f64, oJF as u8 as f64, oJJ as u8 as f64, oJN as u8 as f64, oJR as u8 as f64, oJA, oJE, oJQ, oJU, oIW, oJI, oJM, oJV as u8 as f64, oJZ as u8 as f64, oJY, oKC, oKD as u8 as f64, oKG as u8 as f64, oKK as u8 as f64, oKO, oKJ, oKN, oKP as u8 as f64, oKT as u8 as f64, oKX as u8 as f64, oKW, oLA, oKS, oLB as u8 as f64, oLF as u8 as f64, oLJ as u8 as f64, oLN as u8 as f64, oLR as u8 as f64, oLE, oLI, oLM, oLQ, oLU, oLV as u8 as f64, oLZ as u8 as f64, oMD as u8 as f64, oMH as u8 as f64, oML as u8 as f64, oLY, oMC, oMG, oMK, oMO, oMP as u8 as f64, oMT as u8 as f64, oMX as u8 as f64, oNB as u8 as f64, oNF as u8 as f64, oMS, oMW, oNI, oNA, oNE, oIR, oIS, oIT, oNJ, oNK, oNL, oNN as u8 as f64, oNO, oNP as u8 as f64, CN as u8 as f64, R, S, T, U, QE, QF, QG, QH, QI, W, QL as u8 as f64, QW, QX, QY, AA, QZ, AB, RA, oDV, oDW, AC, AD, RB, RC as u8 as f64, AE, oDX, RD as u8 as f64, RE, RF, RG as u8 as f64, oRI as u8 as f64, oRQ, oRT, RJ, QU, QV, oDY, AF, AG, AH, AI, AJ, AK, AL, RK, RL, RM as u8 as f64, RX, RY, AP, oDZ, oEA, RZ, SA, AS, SB, SC, AU, SD as u8 as f64, AV, AW, SG as u8 as f64, AX, AY, SJ as u8 as f64, AZ, BA, BB, SM, SN, QA, QB, BE, SO, BG, BH, BI, SP, SQ, BJ, BK, SR as u8 as f64, oSS, oST, oSV, oSW, oSU, oSX, BL, BM, BN, BO, BP, BQ, BR, BS, SY as u8 as f64, oSZ as u8 as f64, BT, BU, BV, BW, BX, oTA as u8 as f64, BY, TB as u8 as f64, BZ, CA, TC as u8 as f64, TD as u8 as f64, TE, TF, TG as u8 as f64, TH as u8 as f64, TI, SL, SI, CD, CE, SF, QD, TJ as u8 as f64, CG, CH, CI, TK as u8 as f64, oTL, TM as u8 as f64, oEB, oEC, oED, oTN, oTO as u8 as f64, oTP as u8 as f64, CJ, CK, CL, TR as u8 as f64, TT, TV, TX, TZ, UB, UD, UE, UF, oUG, oUH, oUI, oUJ, TQ]
+    [A, C as u8 as f64, F as u8 as f64, G as u8 as f64, oK as u8 as f64, oCT as u8 as f64, oCZ, oDE, oDI, oDJ, oDK, oDL, oDO as u8 as f64, oDP as u8 as f64, oGS as u8 as f64, oGV as u8 as f64, oGZ as u8 as f64, oHD as u8 as f64, oHG as u8 as f64, oHJ as u8 as f64, oM, oN, oP as u8 as f64, oHQ as u8 as f64, oHZ, oIH, oIJ, oIL, oIM, oIN, oIP as u8 as f64, oIQ as u8 as f64, oIX as u8 as f64, oJB as u8 as f64, oJF as u8 as f64, oJJ as u8 as f64, oJN as u8 as f64, oJR as u8 as f64, oJA, oJE, oJQ, oJU, oIW, oJI, oJM, oJV as u8 as f64, oJZ as u8 as f64, oJY, oKC, oKD as u8 as f64, oKG as u8 as f64, oKK as u8 as f64, oKO, oKJ, oKN, oKP as u8 as f64, oKT as u8 as f64, oKX as u8 as f64, oKW, oLA, oKS, oLB as u8 as f64, oLF as u8 as f64, oLJ as u8 as f64, oLN as u8 as f64, oLR as u8 as f64, oLE, oLI, oLM, oLQ, oLU, oLV as u8 as f64, oLZ as u8 as f64, oMD as u8 as f64, oMH as u8 as f64, oML as u8 as f64, oLY, oMC, oMG, oMK, oMO, oMP as u8 as f64, oMT as u8 as f64, oMX as u8 as f64, oNB as u8 as f64, oNF as u8 as f64, oMS, oMW, oNI, oNA, oNE, oIR, oIS, oIT, oNJ, oNK, oNL, oNN as u8 as f64, oNO, oNP as u8 as f64, CN as u8 as f64, R, S, T, U, QE, QF, QG, QH, QI, W, QL as u8 as f64, QW, QX, QY, AA, QZ, AB, RA, oDV, oDW, AC, AD, RB, RC as u8 as f64, AE, oDX, RD as u8 as f64, RE, RF, RG as u8 as f64, oRI as u8 as f64, oRQ, oRT, RJ, QU, QV, oDY, AF, AG, AH, AI, AJ, AK, AL, RK, RL, RM as u8 as f64, RX, RY, AP, oDZ, oEA, RZ, SA, AS, SB, SC, AU, SD as u8 as f64, AV, AW, SG as u8 as f64, AX, AY, SJ as u8 as f64, AZ, BA, BB, SM, SN, QA, QB, BE, SO, BG, BH, BI, SP, SQ, BJ, BK, SR as u8 as f64, oSS, oST, oSV, oSW, oSU, oSX, BL, BM, BN, BO, BP, BQ, BR, BS, SY as u8 as f64, oSZ as u8 as f64, BT, BU, BV, BW, BX, oTA as u8 as f64, BY, TB as u8 as f64, BZ, CA, TC as u8 as f64, TD as u8 as f64, TE, TF, TG as u8 as f64, TH as u8 as f64, TI, SL, SI, CD, CE, SF, QD, TJ as u8 as f64, CG, CH, CI, TK as u8 as f64, oTL, TM as u8 as f64, oEB, oEC, oED, oTN, oTO as u8 as f64, oTP as u8 as f64, CJ, CK, CL, TR, TS, TT, TU, TV, TW, TX as u8 as f64, TZ, UB, UD, UF, UH, UJ, UK, UL, oUM, oUN, oUO, oUP, TQ]
 }
 
 pub(super) fn canonical_instance_preprocess(
@@ -3212,23 +3218,27 @@ impl Instance {
 		let PKT=L2([0f64;2]);
 		let PKW=0f64;
 		let PKY=0f64;
-		let PLX=staged[296];
-		let POM=-0.1666666666667f64;
-		let PPM=staged[462]!=0.0;
-		let PQA=staged[463]!=0.0;
-		let PQQ=node_potentials[5];
-		let PRP=node_potentials[10];
-		let PSB=staged[464];
-		let PSD=node_potentials[11];
-		let PSQ=staged[465];
-		let PSS=node_potentials[12];
-		let PTF=staged[466];
-		let PTH=node_potentials[13];
-		let PTU=staged[467];
-		let PTW=node_potentials[14];
-		let QAT=0f64;
-		let QAU=0f64;
-		let QAV=0f64;
+		let PLQ=staged[296];
+		let PMT=-0.1666666666667f64;
+		let PNT=staged[462]!=0.0;
+		let POH=staged[463]!=0.0;
+		let POX=node_potentials[5];
+		let PPN=node_potentials[10];
+		let PPZ=staged[464];
+		let PQB=node_potentials[11];
+		let PQO=staged[465];
+		let PQQ=node_potentials[12];
+		let PRD=staged[466];
+		let PRF=node_potentials[13];
+		let PRS=staged[467];
+		let PRU=node_potentials[14];
+		let PWV=0f64;
+		let PWW=0f64;
+		let PWX=0f64;
+		let PWY=0f64;
+		let PWZ=0f64;
+		let PXA=0f64;
+		let PXB=0f64;
 		let mut oV=0.0;
 		let mut oJIX=0.0;
 		let mut oJJV=0.0;
@@ -19118,466 +19128,364 @@ impl Instance {
 		PLL=PJL;
 		PLM=PKL;
 		}
-		let PLN=ddt(0, PJI);
-		let PLO=L5(std::array::from_fn(|i| ddt_derivative(0,PLN,(PJJ)[i])));
-		let PLP=ddt(1, PKG);
-		let PLQ=L2(std::array::from_fn(|i| ddt_derivative(1,PLP,(PKH)[i])));
-		let PLR=PJI+ PKG;
-		let PLS=L5([0.0,PKH[0],0.0,PKH[1],0.0]);
-		let PLT=PJJ+ PLS;
-		let PLU=ddt(2, PLB);
-		let PLV=L5(std::array::from_fn(|i| ddt_derivative(2,PLU,(PLH)[i])));
-		let PLW=((PLO+ L5([0.0,PLQ[0],0.0,PLQ[1],0.0]))+ PLV)* IY;
-		let PLY=PLX* (PLR+ PLB);
-		let PLZ=(PLT+ PLH)* PLX;
-		let PMA=D+ (IY* ((PLN+ PLP)+ PLU));
-		let PMB=ddt(3, PJY);
-		let PMC=L3(std::array::from_fn(|i| ddt_derivative(3,PMB,(PJZ)[i])));
-		let PMD=ddt(4, PKC);
-		let PME=L5(std::array::from_fn(|i| ddt_derivative(4,PMD,(PKD)[i])));
-		let PMF=L5([0.0,PJZ[0],PJZ[1],0.0,PJZ[2]]);
-		let PMG=ddt(5, PLC);
-		let PMH=L5(std::array::from_fn(|i| ddt_derivative(5,PMG,(PLI)[i])));
-		let PMI=((L5([0.0,PMC[0],PMC[1],0.0,PMC[2]])+ PME)+ PMH)* IY;
-		let PMJ=PLX* ((PJY+ PKC)+ PLC);
-		let PMK=((PMF+ PKD)+ PLI)* PLX;
-		let PML=D+ (IY* ((PMB+ PMD)+ PMG));
-		let PMM=ddt(6, PKI);
-		let PMN=L3(std::array::from_fn(|i| ddt_derivative(6,PMM,(PKJ)[i])));
-		let PMO=ddt(7, PLD);
-		let PMP=L5(std::array::from_fn(|i| ddt_derivative(7,PMO,(PLJ)[i])));
-		let PMQ=L5([0.0,PKJ[0],PKJ[1],PKJ[2],0.0]);
-		let PMR=(L5([0.0,PMN[0],PMN[1],PMN[2],0.0])+ PMP)* IY;
-		let PMS=PLX* (PKI+ PLD);
-		let PMT=(PMQ+ PLJ)* PLX;
-		let PMU=D+ (IY* (PMM+ PMO));
-		let PMV=ddt(8, PKE);
-		let PMW=L4(std::array::from_fn(|i| ddt_derivative(8,PMV,(PKF)[i])));
-		let PMX=PMW* IY;
-		let PMY=PLX* PKE;
-		let PMZ=PKF* PLX;
-		let PNA=D+ (IY* PMV);
-		let PNB=ddt(9, PJG);
-		let PNC=L5(std::array::from_fn(|i| ddt_derivative(9,PNB,(PJH)[i])));
-		let PND=ddt(10, PJW);
-		let PNE=L2(std::array::from_fn(|i| ddt_derivative(10,PND,(PJX)[i])));
-		let PNF=PJG+ PJW;
-		let PNG=L5([0.0,PJX[0],0.0,0.0,PJX[1]]);
-		let PNH=PJH+ PNG;
-		let PNI=ddt(11, PKA);
-		let PNJ=L5(std::array::from_fn(|i| ddt_derivative(11,PNI,(PKB)[i])));
-		let PNK=ddt(12, PLE);
-		let PNL=L5(std::array::from_fn(|i| ddt_derivative(12,PNK,(PLK)[i])));
-		let PNM=(((PNC+ L5([0.0,PNE[0],0.0,0.0,PNE[1]]))+ PNJ)+ PNL)* IY;
-		let PNN=PLX* ((PNF+ PKA)+ PLE);
-		let PNO=((PNH+ PKB)+ PLK)* PLX;
-		let PNP=D+ (IY* (((PNB+ PND)+ PNI)+ PNK));
-		let PNQ=ddt(13, PLF);
-		let PNR=L5(std::array::from_fn(|i| ddt_derivative(13,PNQ,(PLL)[i])));
-		let PNS=ddt(14, PLG);
-		let PNT=L2(std::array::from_fn(|i| ddt_derivative(14,PNS,(PLM)[i])));
-		let PNU=PLF+ PLG;
-		let PNV=L5([0.0,PLM[0],PLM[1],0.0,0.0]);
-		let PNW=PLL+ PNV;
-		let PNX=(PNR+ L5([0.0,PNT[0],PNT[1],0.0,0.0]))* IY;
-		let PNY=PLX* PNU;
-		let PNZ=PNW* PLX;
-		let POA=D+ (IY* (PNQ+ PNS));
-		let POB=ddt(15, PKM);
-		let POC=ddt_derivative(15,POB,PKN);
-		let POD=D+ POB;
-		let POE=FKE+ (-0.5f64* (DAK+ FTQ));
-		let POF=FKF+ ((DAN+ FTS)* -0.5f64);
-		let POG=FKE/ POE;
-		let POH=(FKF).product_sum_div(GG,POF,(-POG),POE);
-		let POI=POH* POG;
-		let POJ=((POG* POG)+ DDC).sqrt();
-		let POK=GQ* ((POG+ D)+ POJ);
-		let POL=(POH+ ((POI+ POI)* (GG/ (GZ* POJ))))* GQ;
-		let PON=POM* FYH;
-		let POO=PON* FYA;
-		let POP=((FYI* POM)* FYA)+ (FYC* PON);
-		let POQ=POO* POO;
-		let POR=POP* POO;
-		let POS=POR+ POR;
-		let POT=FSQ- AH;
-		let POU=XR* POT;
-		let POV=AH- (POU* POQ);
-		let POW=if !(POV).is_nan()&&(POV>=DDC||(DDC).is_nan()){POV}else{DDC};
-		let POX=if (POW== POV){((((FSR* XR)* POQ)+ (POS* POU))* GI)}else{AAD};
-		let POY=POW* POW;
-		let POZ=POX* POW;
-		let PPA=AH/ POY;
-		let PPB=((POZ+ POZ)).product_div((-PPA),POY);
-		let PPC=FYP* AFH;
-		let PPD=PPC* DE;
-		let PPE=PPD* POE;
-		let PPF=(PPE* FYW)/ FYY;
-		let PPG=PPF/ FZZ;
-		let PPH=(((((((((((FYQ* AFH)+ (AFN* FYP))* DE)+ L5([(FC* PPC),0.0,0.0,0.0,0.0]))* POE)+ (POF* PPD))* FYW)+ (FYX* PPE))).product_sum_div(GG,FYZ,(-PPF),FYY))).product_sum_div(GG,GAA,(-PPG),FZZ);
-		let PPI=XR* POQ;
-		let PPJ=POS* XR;
-		let PPK=AH+ POK;
-		let PPL=(PPG* PPA)* (if !(((POK+ PPI)- (((LA* PPK)* PPI)* POT))).is_nan()&&(((POK+ PPI)- (((LA* PPK)* PPI)* POT))>=AAB||(AAB).is_nan()){((POK+ PPI)- (((LA* PPK)* PPI)* POT))}else{AAB});
-		let PPP=if PPM{
-		let PPN=FSH/ FPQ;
-		let PPO=PPL+ (((((staged[280]* GAI)* DGK)* DK)/ (((AH+ (PPN* PPN))* POW)* POW))/ staged[281]);
-		PPO
+		let PLN=PJI+ PKG;
+		let PLO=L5([0.0,PKH[0],0.0,PKH[1],0.0]);
+		let PLP=PJJ+ PLO;
+		let PLR=PLQ* (PLN+ PLB);
+		let PLS=(PLP+ PLH)* PLQ;
+		let PLT=L5([0.0,PJZ[0],PJZ[1],0.0,PJZ[2]]);
+		let PLU=PLQ* ((PJY+ PKC)+ PLC);
+		let PLV=((PLT+ PKD)+ PLI)* PLQ;
+		let PLW=L5([0.0,PKJ[0],PKJ[1],PKJ[2],0.0]);
+		let PLX=PLQ* (PKI+ PLD);
+		let PLY=(PLW+ PLJ)* PLQ;
+		let PLZ=PLQ* PKE;
+		let PMA=PKF* PLQ;
+		let PMB=PJG+ PJW;
+		let PMC=L5([0.0,PJX[0],0.0,0.0,PJX[1]]);
+		let PMD=PJH+ PMC;
+		let PME=PLQ* ((PMB+ PKA)+ PLE);
+		let PMF=((PMD+ PKB)+ PLK)* PLQ;
+		let PMG=PLF+ PLG;
+		let PMH=L5([0.0,PLM[0],PLM[1],0.0,0.0]);
+		let PMI=PLL+ PMH;
+		let PMJ=PLQ* PMG;
+		let PMK=PMI* PLQ;
+		let PML=FKE+ (-0.5f64* (DAK+ FTQ));
+		let PMM=FKF+ ((DAN+ FTS)* -0.5f64);
+		let PMN=FKE/ PML;
+		let PMO=(FKF).product_sum_div(GG,PMM,(-PMN),PML);
+		let PMP=PMO* PMN;
+		let PMQ=((PMN* PMN)+ DDC).sqrt();
+		let PMR=GQ* ((PMN+ D)+ PMQ);
+		let PMS=(PMO+ ((PMP+ PMP)* (GG/ (GZ* PMQ))))* GQ;
+		let PMU=PMT* FYH;
+		let PMV=PMU* FYA;
+		let PMW=((FYI* PMT)* FYA)+ (FYC* PMU);
+		let PMX=PMV* PMV;
+		let PMY=PMW* PMV;
+		let PMZ=PMY+ PMY;
+		let PNA=FSQ- AH;
+		let PNB=XR* PNA;
+		let PNC=AH- (PNB* PMX);
+		let PND=if !(PNC).is_nan()&&(PNC>=DDC||(DDC).is_nan()){PNC}else{DDC};
+		let PNE=if (PND== PNC){((((FSR* XR)* PMX)+ (PMZ* PNB))* GI)}else{AAD};
+		let PNF=PND* PND;
+		let PNG=PNE* PND;
+		let PNH=AH/ PNF;
+		let PNI=((PNG+ PNG)).product_div((-PNH),PNF);
+		let PNJ=FYP* AFH;
+		let PNK=PNJ* DE;
+		let PNL=PNK* PML;
+		let PNM=(PNL* FYW)/ FYY;
+		let PNN=PNM/ FZZ;
+		let PNO=(((((((((((FYQ* AFH)+ (AFN* FYP))* DE)+ L5([(FC* PNJ),0.0,0.0,0.0,0.0]))* PML)+ (PMM* PNK))* FYW)+ (FYX* PNL))).product_sum_div(GG,FYZ,(-PNM),FYY))).product_sum_div(GG,GAA,(-PNN),FZZ);
+		let PNP=XR* PMX;
+		let PNQ=PMZ* XR;
+		let PNR=AH+ PMR;
+		let PNS=(PNN* PNH)* (if !(((PMR+ PNP)- (((LA* PNR)* PNP)* PNA))).is_nan()&&(((PMR+ PNP)- (((LA* PNR)* PNP)* PNA))>=AAB||(AAB).is_nan()){((PMR+ PNP)- (((LA* PNR)* PNP)* PNA))}else{AAB});
+		let PNW=if PNT{
+		let PNU=FSH/ FPQ;
+		let PNV=PNS+ (((((staged[280]* GAI)* DGK)* DK)/ (((AH+ (PNU* PNU))* PND)* PND))/ staged[281]);
+		PNV
 		}else{
-		PPL
+		PNS
 		};
-		let PPQ=((IUC* ITX)* OB)/ ITP;
-		let PPR=AH+ IUJ;
-		let PPS=PPR* PPQ;
-		let PPT=(IVM* PPQ)+ ((((((IVF* ITX)+ (IVA* IUC))* OB)).product_sum_div(GG,IUS,(-PPQ),ITP))* PPR);
-		let PPU=YY* QS;
-		let PPV=GQ- (PPU* POO);
-		let PPW=PPS* PPV;
-		let PPX=(PPT* PPV)+ (((POP* PPU)* GI)* PPS);
-		let PPY=PPS- PPW;
-		let PPZ=PPT- PPX;
-		let PQM;
-		let PQN;
-		let PQO;
-		let PQP;
-		if PQA{
-		let PQB=(POK+ CTS)- PPI;
-		let PQC=POL- PPJ;
-		let PQD=1.6f64* POQ;
-		let PQE=PPK- PPI;
-		let PQF=PQD* PQE;
-		let PQG=((POK/ XR)- (POQ* PQB))- (PQF* POT);
-		let PQH=if !(PQG).is_nan()&&(PQG>=AAB||(AAB).is_nan()){PQG}else{AAB};
-		let PQI=PPG* POW;
-		let PQJ=(PQI* POW)/ PQH;
-		let PQK=(((((PPH* POW)+ (POX* PPG))* POW)+ (POX* PQI))).product_sum_div(GG,(if (PQH== PQG){(((POL/ XR)- ((POS* PQB)+ (PQC* POQ)))- (((((POS* 1.6f64)* PQE)+ (PQC* PQD))* POT)+ (FSR* PQF)))}else{AAD}),(-PQJ),PQH);
-		let PQL=PPP> D;
-		let PRY;
-		let PRZ;
-		if PQL{
-		let PRT=PPA* POO;
-		let PRU=(POK+ (19.2f64* POQ))- (POK* PPI);
-		let PRV=(AH- PPI)- (PRU* POT);
-		let PRW=PRT* PRV;
-		let PRX=(((PPB* POO)+ (POP* PPA))* PRV)+ (((PPJ* GI)- ((((POL+ (POS* 19.2f64))- ((POL* PPI)+ (PPJ* POK)))* POT)+ (FSR* PRU)))* PRT);
-		PRY=PRW;
-		PRZ=PRX;
+		let PNX=((IUC* ITX)* OB)/ ITP;
+		let PNY=AH+ IUJ;
+		let PNZ=PNY* PNX;
+		let POA=(IVM* PNX)+ ((((((IVF* ITX)+ (IVA* IUC))* OB)).product_sum_div(GG,IUS,(-PNX),ITP))* PNY);
+		let POB=YY* QS;
+		let POC=GQ- (POB* PMV);
+		let POD=PNZ* POC;
+		let POE=(POA* POC)+ (((PMW* POB)* GI)* PNZ);
+		let POF=PNZ- POD;
+		let POG=POA- POE;
+		let POT;
+		let POU;
+		let POV;
+		let POW;
+		if POH{
+		let POI=(PMR+ CTS)- PNP;
+		let POJ=PMS- PNQ;
+		let POK=1.6f64* PMX;
+		let POL=PNR- PNP;
+		let POM=POK* POL;
+		let PON=((PMR/ XR)- (PMX* POI))- (POM* PNA);
+		let POO=if !(PON).is_nan()&&(PON>=AAB||(AAB).is_nan()){PON}else{AAB};
+		let POP=PNN* PND;
+		let POQ=(POP* PND)/ POO;
+		let POR=(((((PNO* PND)+ (PNE* PNN))* PND)+ (PNE* POP))).product_sum_div(GG,(if (POO== PON){(((PMS/ XR)- ((PMZ* POI)+ (POJ* PMX)))- (((((PMZ* 1.6f64)* POL)+ (POJ* POK))* PNA)+ (FSR* POM)))}else{AAD}),(-POQ),POO);
+		let POS=PNW> D;
+		let PPW;
+		let PPX;
+		if POS{
+		let PPR=PNH* PMV;
+		let PPS=(PMR+ (19.2f64* PMX))- (PMR* PNP);
+		let PPT=(AH- PNP)- (PPS* PNA);
+		let PPU=PPR* PPT;
+		let PPV=(((PNI* PMV)+ (PMW* PNH))* PPT)+ (((PNQ* GI)- ((((PMS+ (PMZ* 19.2f64))- ((PMS* PNP)+ (PNQ* PMR)))* PNA)+ (FSR* PPS)))* PPR);
+		PPW=PPU;
+		PPX=PPV;
 		}else{
-		PRY=D;
-		PRZ=AAD;
+		PPW=D;
+		PPX=AAD;
 		}
-		PQM=PQJ;
-		PQN=PRY;
-		PQO=PQK;
-		PQP=PRZ;
+		POT=POQ;
+		POU=PPW;
+		POV=POR;
+		POW=PPX;
 		}else{
-		PQM=AH;
-		PQN=D;
-		PQO=AAD;
-		PQP=AAD;
+		POT=AH;
+		POU=D;
+		POV=AAD;
+		POW=AAD;
 		}
-		let PQR=PQO* PQQ;
-		let PQS=L6([PQR[0],0.0,PQR[1],PQR[2],PQR[3],PQR[4]])+ L6([0.0,(1f64* PQM),0.0,0.0,0.0,0.0]);
-		let PQT=D+ (PQM* PQQ);
-		let PQU=PPS* PQQ;
-		let PQV=PPT* PQQ;
-		let PQW=L6([PQV[0],0.0,PQV[1],PQV[2],PQV[3],PQV[4]])+ L6([0.0,(1f64* PPS),0.0,0.0,0.0,0.0]);
-		let PQX=ddt(16, PQU);
-		let PQY=L6(std::array::from_fn(|i| ddt_derivative(16,PQX,(PQW)[i])));
-		let PQZ=D+ PQX;
-		let PRA=-PPY;
-		let PRB=PRA* PQQ;
-		let PRC=(PPZ* GI)* PQQ;
-		let PRD=L6([PRC[0],0.0,PRC[1],PRC[2],PRC[3],PRC[4]])+ L6([0.0,(1f64* PRA),0.0,0.0,0.0,0.0]);
-		let PRE=ddt(17, PRB);
-		let PRF=L6(std::array::from_fn(|i| ddt_derivative(17,PRE,(PRD)[i])));
-		let PRG=D+ PRE;
-		let PRH=-PPW;
-		let PRI=PRH* PQQ;
-		let PRJ=(PPX* GI)* PQQ;
-		let PRK=L6([PRJ[0],0.0,PRJ[1],PRJ[2],PRJ[3],PRJ[4]])+ L6([0.0,(1f64* PRH),0.0,0.0,0.0,0.0]);
-		let PRL=ddt(18, PRI);
-		let PRM=L6(std::array::from_fn(|i| ddt_derivative(18,PRL,(PRK)[i])));
-		let PRN=D+ PRL;
-		let PRO=QS* PQN;
-		let PRQ=(PQP* QS)* PRP;
-		let PRR=L6([PRQ[0],PRQ[1],PRQ[2],PRQ[3],PRQ[4],0.0])+ L6([0.0,0.0,0.0,0.0,0.0,(1f64* PRO)]);
-		let PRS=D+ (PRO* PRP);
-		let PSA=D+ PRP;
-		let PSF;
-		let PSG;
-		if PSB!=0.0{
+		let POY=POV* POX;
+		let POZ=L6([POY[0],0.0,POY[1],POY[2],POY[3],POY[4]])+ L6([0.0,(1f64* POT),0.0,0.0,0.0,0.0]);
+		let PPA=D+ (POT* POX);
+		let PPB=PNZ* POX;
+		let PPC=POA* POX;
+		let PPD=L6([PPC[0],0.0,PPC[1],PPC[2],PPC[3],PPC[4]])+ L6([0.0,(1f64* PNZ),0.0,0.0,0.0,0.0]);
+		let PPE=-POF;
+		let PPF=PPE* POX;
+		let PPG=(POG* GI)* POX;
+		let PPH=L6([PPG[0],0.0,PPG[1],PPG[2],PPG[3],PPG[4]])+ L6([0.0,(1f64* PPE),0.0,0.0,0.0,0.0]);
+		let PPI=-POD;
+		let PPJ=PPI* POX;
+		let PPK=(POE* GI)* POX;
+		let PPL=L6([PPK[0],0.0,PPK[1],PPK[2],PPK[3],PPK[4]])+ L6([0.0,(1f64* PPI),0.0,0.0,0.0,0.0]);
+		let PPM=QS* POU;
+		let PPO=(POW* QS)* PPN;
+		let PPP=L6([PPO[0],PPO[1],PPO[2],PPO[3],PPO[4],0.0])+ L6([0.0,0.0,0.0,0.0,0.0,(1f64* PPM)]);
+		let PPQ=D+ (PPM* PPN);
+		let PPY=D+ PPN;
+		let PQD;
+		let PQE;
+		if PPZ!=0.0{
+		let PQA=L3([0.0,0.0,1f64]);
+		PQD=PQB;
+		PQE=PQA;
+		}else{
+		let PQC=L3([PJE[0],PJE[1],0.0]);
+		PQD=PJD;
+		PQE=PQC;
+		}
+		let PQF=D+ PQD;
+		let PQK;
+		let PQL;
+		if PPZ!=0.0{
+		let PQG=PKO- PQ;
+		let PQH=L2([1f64,0.0])- L2([0.0,1f64]);
+		let PQI=L3([PQH[0],PQH[1],0.0]);
+		PQK=PQG;
+		PQL=PQI;
+		}else{
+		let PQJ=L3([0.0,0.0,1f64]);
+		PQK=PQB;
+		PQL=PQJ;
+		}
+		let PQM=PQL- L3([PJE[0],PJE[1],0.0]);
+		let PQN=D+ (PQK- PJD);
+		let PQS;
+		let PQT;
+		if PQO!=0.0{
+		let PQP=L3([0.0,0.0,1f64]);
+		PQS=PQQ;
+		PQT=PQP;
+		}else{
+		let PQR=L3([PIR[0],PIR[1],0.0]);
+		PQS=PIQ;
+		PQT=PQR;
+		}
+		let PQU=D+ PQS;
+		let PQZ;
+		let PRA;
+		if PQO!=0.0{
+		let PQV=PIS- PM;
+		let PQW=L2([1f64,0.0])- L2([0.0,PO]);
+		let PQX=L3([PQW[0],PQW[1],0.0]);
+		PQZ=PQV;
+		PRA=PQX;
+		}else{
+		let PQY=L3([0.0,0.0,1f64]);
+		PQZ=PQQ;
+		PRA=PQY;
+		}
+		let PRB=PRA- L3([PIR[0],PIR[1],0.0]);
+		let PRC=D+ (PQZ- PIQ);
+		let PRH;
+		let PRI;
+		if PRD!=0.0{
+		let PRE=L3([0.0,0.0,1f64]);
+		PRH=PRF;
+		PRI=PRE;
+		}else{
+		let PRG=L3([PHR[0],PHR[1],0.0]);
+		PRH=PHQ;
+		PRI=PRG;
+		}
+		let PRJ=D+ PRH;
+		let PRO;
+		let PRP;
+		if PRD!=0.0{
+		let PRK=PHS- PH;
+		let PRL=L2([1f64,0.0])- L2([0.0,1f64]);
+		let PRM=L3([PRL[0],PRL[1],0.0]);
+		PRO=PRK;
+		PRP=PRM;
+		}else{
+		let PRN=L3([0.0,0.0,1f64]);
+		PRO=PRF;
+		PRP=PRN;
+		}
+		let PRQ=PRP- L3([PHR[0],PHR[1],0.0]);
+		let PRR=D+ (PRO- PHQ);
+		let PRW;
+		let PRX;
+		if PRS!=0.0{
+		let PRT=L3([0.0,0.0,1f64]);
+		PRW=PRU;
+		PRX=PRT;
+		}else{
+		let PRV=L3([PIE[0],PIE[1],0.0]);
+		PRW=PID;
+		PRX=PRV;
+		}
+		let PRY=D+ PRW;
+		let PSD;
+		let PSE;
+		if PRS!=0.0{
+		let PRZ=PIF- PI;
+		let PSA=L2([1f64,0.0])- L2([0.0,PK]);
+		let PSB=L3([PSA[0],PSA[1],0.0]);
+		PSD=PRZ;
+		PSE=PSB;
+		}else{
 		let PSC=L3([0.0,0.0,1f64]);
-		PSF=PSD;
-		PSG=PSC;
-		}else{
-		let PSE=L3([PJE[0],PJE[1],0.0]);
-		PSF=PJD;
-		PSG=PSE;
+		PSD=PRU;
+		PSE=PSC;
 		}
-		let PSH=D+ PSF;
-		let PSM;
-		let PSN;
-		if PSB!=0.0{
-		let PSI=PKO- PQ;
-		let PSJ=L2([1f64,0.0])- L2([0.0,1f64]);
-		let PSK=L3([PSJ[0],PSJ[1],0.0]);
-		PSM=PSI;
-		PSN=PSK;
-		}else{
-		let PSL=L3([0.0,0.0,1f64]);
-		PSM=PSD;
-		PSN=PSL;
-		}
-		let PSO=PSN- L3([PJE[0],PJE[1],0.0]);
-		let PSP=D+ (PSM- PJD);
-		let PSU;
-		let PSV;
-		if PSQ!=0.0{
-		let PSR=L3([0.0,0.0,1f64]);
-		PSU=PSS;
-		PSV=PSR;
-		}else{
-		let PST=L3([PIR[0],PIR[1],0.0]);
-		PSU=PIQ;
-		PSV=PST;
-		}
-		let PSW=D+ PSU;
-		let PTB;
-		let PTC;
-		if PSQ!=0.0{
-		let PSX=PIS- PM;
-		let PSY=L2([1f64,0.0])- L2([0.0,PO]);
-		let PSZ=L3([PSY[0],PSY[1],0.0]);
-		PTB=PSX;
-		PTC=PSZ;
-		}else{
-		let PTA=L3([0.0,0.0,1f64]);
-		PTB=PSS;
-		PTC=PTA;
-		}
-		let PTD=PTC- L3([PIR[0],PIR[1],0.0]);
-		let PTE=D+ (PTB- PIQ);
-		let PTJ;
-		let PTK;
-		if PTF!=0.0{
-		let PTG=L3([0.0,0.0,1f64]);
-		PTJ=PTH;
-		PTK=PTG;
-		}else{
-		let PTI=L3([PHR[0],PHR[1],0.0]);
-		PTJ=PHQ;
-		PTK=PTI;
-		}
-		let PTL=D+ PTJ;
-		let PTQ;
-		let PTR;
-		if PTF!=0.0{
-		let PTM=PHS- PH;
-		let PTN=L2([1f64,0.0])- L2([0.0,1f64]);
-		let PTO=L3([PTN[0],PTN[1],0.0]);
-		PTQ=PTM;
-		PTR=PTO;
-		}else{
-		let PTP=L3([0.0,0.0,1f64]);
-		PTQ=PTH;
-		PTR=PTP;
-		}
-		let PTS=PTR- L3([PHR[0],PHR[1],0.0]);
-		let PTT=D+ (PTQ- PHQ);
-		let PTY;
-		let PTZ;
-		if PTU!=0.0{
-		let PTV=L3([0.0,0.0,1f64]);
-		PTY=PTW;
-		PTZ=PTV;
-		}else{
-		let PTX=L3([PIE[0],PIE[1],0.0]);
-		PTY=PID;
-		PTZ=PTX;
-		}
-		let PUA=D+ PTY;
-		let PUF;
-		let PUG;
-		if PTU!=0.0{
-		let PUB=PIF- PI;
-		let PUC=L2([1f64,0.0])- L2([0.0,PK]);
-		let PUD=L3([PUC[0],PUC[1],0.0]);
-		PUF=PUB;
-		PUG=PUD;
-		}else{
-		let PUE=L3([0.0,0.0,1f64]);
-		PUF=PTW;
-		PUG=PUE;
-		}
-		let PUH=PUG- L3([PIE[0],PIE[1],0.0]);
-		let PUI=D+ (PUF- PID);
-		let PUJ=PHD[0];
-		let PUK=PHD[1];
-		let PUL=PHD[2];
-		let PUM=PHD[3];
-		let PUN=PHD[4];
-		let PUO=PHE[0];
-		let PUP=PHE[1];
-		let PUQ=PHE[2];
-		let PUR=PHE[3];
-		let PUS=PHE[4];
-		let PUT=PHF[0];
-		let PUU=PHF[1];
-		let PUV=PHF[2];
-		let PUW=PHF[3];
-		let PUX=PHF[4];
-		let PUY=PHH[0];
-		let PUZ=PHH[1];
-		let PVA=PHH[2];
-		let PVB=PHH[3];
-		let PVC=PHH[4];
-		let PVD=PHJ[0];
-		let PVE=PHJ[1];
-		let PVF=PHJ[2];
-		let PVG=PHJ[3];
-		let PVH=PHJ[4];
-		let PVI=PHM[0];
-		let PVJ=PHM[1];
-		let PVK=PGT[0];
-		let PVL=PGT[1];
-		let PVM=PGT[2];
-		let PVN=PGT[3];
-		let PVO=PGT[4];
-		let PVP=PGV;
-		let PVQ=PLW[0];
-		let PVR=PLW[1];
-		let PVS=PLW[2];
-		let PVT=PLW[3];
-		let PVU=PLW[4];
-		let PVV=PMI[0];
-		let PVW=PMI[1];
-		let PVX=PMI[2];
-		let PVY=PMI[3];
-		let PVZ=PMI[4];
-		let PWA=PMR[0];
-		let PWB=PMR[1];
-		let PWC=PMR[2];
-		let PWD=PMR[3];
-		let PWE=PMR[4];
-		let PWF=PMX[0];
-		let PWG=PMX[1];
-		let PWH=PMX[2];
-		let PWI=PMX[3];
-		let PWJ=PNM[0];
-		let PWK=PNM[1];
-		let PWL=PNM[2];
-		let PWM=PNM[3];
-		let PWN=PNM[4];
-		let PWO=PNX[0];
-		let PWP=PNX[1];
-		let PWQ=PNX[2];
-		let PWR=PNX[3];
-		let PWS=PNX[4];
-		let PWT=POC;
-		let PWU=PQS[0];
-		let PWV=PQS[1];
-		let PWW=PQS[2];
-		let PWX=PQS[3];
-		let PWY=PQS[4];
-		let PWZ=PQS[5];
-		let PXA=PQY[0];
-		let PXB=PQY[1];
-		let PXC=PQY[2];
-		let PXD=PQY[3];
-		let PXE=PQY[4];
-		let PXF=PQY[5];
-		let PXG=PRF[0];
-		let PXH=PRF[1];
-		let PXI=PRF[2];
-		let PXJ=PRF[3];
-		let PXK=PRF[4];
-		let PXL=PRF[5];
-		let PXM=PRM[0];
-		let PXN=PRM[1];
-		let PXO=PRM[2];
-		let PXP=PRM[3];
-		let PXQ=PRM[4];
-		let PXR=PRM[5];
-		let PXS=PRR[0];
-		let PXT=PRR[1];
-		let PXU=PRR[2];
-		let PXV=PRR[3];
-		let PXW=PRR[4];
-		let PXX=PRR[5];
-		let PXY=1f64;
-		let PXZ=PSG[0];
-		let PYA=PSG[1];
-		let PYB=PSG[2];
-		let PYC=PSO[0];
-		let PYD=PSO[1];
-		let PYE=PSO[2];
-		let PYF=PSV[0];
-		let PYG=PSV[1];
-		let PYH=PSV[2];
-		let PYI=PTD[0];
-		let PYJ=PTD[1];
-		let PYK=PTD[2];
-		let PYL=PTK[0];
-		let PYM=PTK[1];
-		let PYN=PTK[2];
-		let PYO=PTS[0];
-		let PYP=PTS[1];
-		let PYQ=PTS[2];
-		let PYR=PTZ[0];
-		let PYS=PTZ[1];
-		let PYT=PTZ[2];
-		let PYU=PUH[0];
-		let PYV=PUH[1];
-		let PYW=PUH[2];
-		let PYX=PLZ[0];
-		let PYY=PLZ[1];
-		let PYZ=PLZ[2];
-		let PZA=PLZ[3];
-		let PZB=PLZ[4];
-		let PZC=PMK[0];
-		let PZD=PMK[1];
-		let PZE=PMK[2];
-		let PZF=PMK[3];
-		let PZG=PMK[4];
-		let PZH=PMT[0];
-		let PZI=PMT[1];
-		let PZJ=PMT[2];
-		let PZK=PMT[3];
-		let PZL=PMT[4];
-		let PZM=PMZ[0];
-		let PZN=PMZ[1];
-		let PZO=PMZ[2];
-		let PZP=PMZ[3];
-		let PZQ=PNO[0];
-		let PZR=PNO[1];
-		let PZS=PNO[2];
-		let PZT=PNO[3];
-		let PZU=PNO[4];
-		let PZV=PNZ[0];
-		let PZW=PNZ[1];
-		let PZX=PNZ[2];
-		let PZY=PNZ[3];
-		let PZZ=PNZ[4];
-		let QAA=PKN;
-		let QAB=PQW[0];
-		let QAC=PQW[1];
-		let QAD=PQW[2];
-		let QAE=PQW[3];
-		let QAF=PQW[4];
-		let QAG=PQW[5];
-		let QAH=PRD[0];
-		let QAI=PRD[1];
-		let QAJ=PRD[2];
-		let QAK=PRD[3];
-		let QAL=PRD[4];
-		let QAM=PRD[5];
-		let QAN=PRK[0];
-		let QAO=PRK[1];
-		let QAP=PRK[2];
-		let QAQ=PRK[3];
-		let QAR=PRK[4];
-		let QAS=PRK[5];
+		let PSF=PSE- L3([PIE[0],PIE[1],0.0]);
+		let PSG=D+ (PSD- PID);
+		let PSH=PHD[0];
+		let PSI=PHD[1];
+		let PSJ=PHD[2];
+		let PSK=PHD[3];
+		let PSL=PHD[4];
+		let PSM=PHE[0];
+		let PSN=PHE[1];
+		let PSO=PHE[2];
+		let PSP=PHE[3];
+		let PSQ=PHE[4];
+		let PSR=PHF[0];
+		let PSS=PHF[1];
+		let PST=PHF[2];
+		let PSU=PHF[3];
+		let PSV=PHF[4];
+		let PSW=PHH[0];
+		let PSX=PHH[1];
+		let PSY=PHH[2];
+		let PSZ=PHH[3];
+		let PTA=PHH[4];
+		let PTB=PHJ[0];
+		let PTC=PHJ[1];
+		let PTD=PHJ[2];
+		let PTE=PHJ[3];
+		let PTF=PHJ[4];
+		let PTG=PHM[0];
+		let PTH=PHM[1];
+		let PTI=PGT[0];
+		let PTJ=PGT[1];
+		let PTK=PGT[2];
+		let PTL=PGT[3];
+		let PTM=PGT[4];
+		let PTN=PGV;
+		let PTO=POZ[0];
+		let PTP=POZ[1];
+		let PTQ=POZ[2];
+		let PTR=POZ[3];
+		let PTS=POZ[4];
+		let PTT=POZ[5];
+		let PTU=PPP[0];
+		let PTV=PPP[1];
+		let PTW=PPP[2];
+		let PTX=PPP[3];
+		let PTY=PPP[4];
+		let PTZ=PPP[5];
+		let PUA=1f64;
+		let PUB=PQE[0];
+		let PUC=PQE[1];
+		let PUD=PQE[2];
+		let PUE=PQM[0];
+		let PUF=PQM[1];
+		let PUG=PQM[2];
+		let PUH=PQT[0];
+		let PUI=PQT[1];
+		let PUJ=PQT[2];
+		let PUK=PRB[0];
+		let PUL=PRB[1];
+		let PUM=PRB[2];
+		let PUN=PRI[0];
+		let PUO=PRI[1];
+		let PUP=PRI[2];
+		let PUQ=PRQ[0];
+		let PUR=PRQ[1];
+		let PUS=PRQ[2];
+		let PUT=PRX[0];
+		let PUU=PRX[1];
+		let PUV=PRX[2];
+		let PUW=PSF[0];
+		let PUX=PSF[1];
+		let PUY=PSF[2];
+		let PUZ=PLS[0];
+		let PVA=PLS[1];
+		let PVB=PLS[2];
+		let PVC=PLS[3];
+		let PVD=PLS[4];
+		let PVE=PLV[0];
+		let PVF=PLV[1];
+		let PVG=PLV[2];
+		let PVH=PLV[3];
+		let PVI=PLV[4];
+		let PVJ=PLY[0];
+		let PVK=PLY[1];
+		let PVL=PLY[2];
+		let PVM=PLY[3];
+		let PVN=PLY[4];
+		let PVO=PMA[0];
+		let PVP=PMA[1];
+		let PVQ=PMA[2];
+		let PVR=PMA[3];
+		let PVS=PMF[0];
+		let PVT=PMF[1];
+		let PVU=PMF[2];
+		let PVV=PMF[3];
+		let PVW=PMF[4];
+		let PVX=PMK[0];
+		let PVY=PMK[1];
+		let PVZ=PMK[2];
+		let PWA=PMK[3];
+		let PWB=PMK[4];
+		let PWC=PKN;
+		let PWD=PPD[0];
+		let PWE=PPD[1];
+		let PWF=PPD[2];
+		let PWG=PPD[3];
+		let PWH=PPD[4];
+		let PWI=PPD[5];
+		let PWJ=PPH[0];
+		let PWK=PPH[1];
+		let PWL=PPH[2];
+		let PWM=PPH[3];
+		let PWN=PPH[4];
+		let PWO=PPH[5];
+		let PWP=PPL[0];
+		let PWQ=PPL[1];
+		let PWR=PPL[2];
+		let PWS=PPL[3];
+		let PWT=PPL[4];
+		let PWU=PPL[5];
         {
             let record = &mut *self.canonical_output_record;
             record[0] = oV;
@@ -19633,9 +19541,9 @@ impl Instance {
             record[50] = PLD;
             record[51] = PLE;
             record[52] = PLG;
-            record[53] = PLR;
-            record[54] = PNF;
-            record[55] = PNU;
+            record[53] = PLN;
+            record[54] = PMB;
+            record[55] = PMG;
             record[56] = PLH.0[0];
             record[57] = PLH.0[1];
             record[58] = PLH.0[2];
@@ -19705,46 +19613,46 @@ impl Instance {
             record[122] = PKF.0[1];
             record[123] = PKF.0[2];
             record[124] = PKF.0[3];
-            record[125] = PLS.0[0];
-            record[126] = PLS.0[1];
-            record[127] = PLS.0[2];
-            record[128] = PLS.0[3];
-            record[129] = PLS.0[4];
-            record[130] = PLT.0[0];
-            record[131] = PLT.0[1];
-            record[132] = PLT.0[2];
-            record[133] = PLT.0[3];
-            record[134] = PLT.0[4];
-            record[135] = PMF.0[0];
-            record[136] = PMF.0[1];
-            record[137] = PMF.0[2];
-            record[138] = PMF.0[3];
-            record[139] = PMF.0[4];
-            record[140] = PMQ.0[0];
-            record[141] = PMQ.0[1];
-            record[142] = PMQ.0[2];
-            record[143] = PMQ.0[3];
-            record[144] = PMQ.0[4];
-            record[145] = PNG.0[0];
-            record[146] = PNG.0[1];
-            record[147] = PNG.0[2];
-            record[148] = PNG.0[3];
-            record[149] = PNG.0[4];
-            record[150] = PNH.0[0];
-            record[151] = PNH.0[1];
-            record[152] = PNH.0[2];
-            record[153] = PNH.0[3];
-            record[154] = PNH.0[4];
-            record[155] = PNV.0[0];
-            record[156] = PNV.0[1];
-            record[157] = PNV.0[2];
-            record[158] = PNV.0[3];
-            record[159] = PNV.0[4];
-            record[160] = PNW.0[0];
-            record[161] = PNW.0[1];
-            record[162] = PNW.0[2];
-            record[163] = PNW.0[3];
-            record[164] = PNW.0[4];
+            record[125] = PLO.0[0];
+            record[126] = PLO.0[1];
+            record[127] = PLO.0[2];
+            record[128] = PLO.0[3];
+            record[129] = PLO.0[4];
+            record[130] = PLP.0[0];
+            record[131] = PLP.0[1];
+            record[132] = PLP.0[2];
+            record[133] = PLP.0[3];
+            record[134] = PLP.0[4];
+            record[135] = PLT.0[0];
+            record[136] = PLT.0[1];
+            record[137] = PLT.0[2];
+            record[138] = PLT.0[3];
+            record[139] = PLT.0[4];
+            record[140] = PLW.0[0];
+            record[141] = PLW.0[1];
+            record[142] = PLW.0[2];
+            record[143] = PLW.0[3];
+            record[144] = PLW.0[4];
+            record[145] = PMC.0[0];
+            record[146] = PMC.0[1];
+            record[147] = PMC.0[2];
+            record[148] = PMC.0[3];
+            record[149] = PMC.0[4];
+            record[150] = PMD.0[0];
+            record[151] = PMD.0[1];
+            record[152] = PMD.0[2];
+            record[153] = PMD.0[3];
+            record[154] = PMD.0[4];
+            record[155] = PMH.0[0];
+            record[156] = PMH.0[1];
+            record[157] = PMH.0[2];
+            record[158] = PMH.0[3];
+            record[159] = PMH.0[4];
+            record[160] = PMI.0[0];
+            record[161] = PMI.0[1];
+            record[162] = PMI.0[2];
+            record[163] = PMI.0[3];
+            record[164] = PMI.0[4];
         }
         if ctx.dynamic_operators_enabled() { self.event_state_candidate[0] = staged[464]; }
         if ctx.dynamic_operators_enabled() { self.event_state_candidate[1] = staged[465]; }
@@ -19755,7 +19663,7 @@ impl Instance {
             Some(7),
             multiplicity * (PHB),
             [4, 6, 7, 8, 9],
-            [PUJ, PUK, PUL, PUM, PUN],
+            [PSH, PSI, PSJ, PSK, PSL],
             [],
             [],
             multiplicity,
@@ -19765,7 +19673,7 @@ impl Instance {
             Some(6),
             multiplicity * (PHC),
             [4, 6, 7, 8, 9],
-            [PUO, PUP, PUQ, PUR, PUS],
+            [PSM, PSN, PSO, PSP, PSQ],
             [],
             [],
             multiplicity,
@@ -19775,7 +19683,7 @@ impl Instance {
             Some(6),
             multiplicity * (PHG),
             [4, 6, 7, 8, 9],
-            [PUT, PUU, PUV, PUW, PUX],
+            [PSR, PSS, PST, PSU, PSV],
             [],
             [],
             multiplicity,
@@ -19785,7 +19693,7 @@ impl Instance {
             Some(6),
             multiplicity * (PHI),
             [4, 6, 7, 8, 9],
-            [PUY, PUZ, PVA, PVB, PVC],
+            [PSW, PSX, PSY, PSZ, PTA],
             [],
             [],
             multiplicity,
@@ -19795,7 +19703,7 @@ impl Instance {
             Some(7),
             multiplicity * (PHK),
             [4, 6, 7, 8, 9],
-            [PVD, PVE, PVF, PVG, PVH],
+            [PTB, PTC, PTD, PTE, PTF],
             [],
             [],
             multiplicity,
@@ -19803,7 +19711,7 @@ impl Instance {
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             Some(8),
-            multiplicity * (QAT),
+            multiplicity * (PWV),
             [],
             [],
             [],
@@ -19813,7 +19721,7 @@ impl Instance {
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(7),
             Some(8),
-            multiplicity * (QAU),
+            multiplicity * (PWW),
             [],
             [],
             [],
@@ -19823,7 +19731,7 @@ impl Instance {
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(9),
             Some(8),
-            multiplicity * (QAV),
+            multiplicity * (PWX),
             [],
             [],
             [],
@@ -19835,7 +19743,7 @@ impl Instance {
             Some(6),
             multiplicity * (PHN),
             [6, 7],
-            [PVI, PVJ],
+            [PTG, PTH],
             [],
             [],
             multiplicity,
@@ -19845,7 +19753,7 @@ impl Instance {
             None,
             multiplicity * (PHO),
             [4, 6, 7, 8, 9],
-            [PVK, PVL, PVM, PVN, PVO],
+            [PTI, PTJ, PTK, PTL, PTM],
             [],
             [],
             multiplicity,
@@ -19855,84 +19763,14 @@ impl Instance {
             None,
             multiplicity * (PHP),
             [4],
-            [PVP],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<5, 0>(
-            Some(8),
-            Some(6),
-            multiplicity * (PMA),
-            [4, 6, 7, 8, 9],
-            [PVQ, PVR, PVS, PVT, PVU],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<5, 0>(
-            Some(9),
-            Some(7),
-            multiplicity * (PML),
-            [4, 6, 7, 8, 9],
-            [PVV, PVW, PVX, PVY, PVZ],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<5, 0>(
-            Some(8),
-            Some(7),
-            multiplicity * (PMU),
-            [4, 6, 7, 8, 9],
-            [PWA, PWB, PWC, PWD, PWE],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<4, 0>(
-            Some(9),
-            Some(8),
-            multiplicity * (PNA),
-            [6, 7, 8, 9],
-            [PWF, PWG, PWH, PWI],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<5, 0>(
-            Some(9),
-            Some(6),
-            multiplicity * (PNP),
-            [4, 6, 7, 8, 9],
-            [PWJ, PWK, PWL, PWM, PWN],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<5, 0>(
-            Some(7),
-            Some(6),
-            multiplicity * (POA),
-            [4, 6, 7, 8, 9],
-            [PWO, PWP, PWQ, PWR, PWS],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<1, 0>(
-            Some(4),
-            None,
-            multiplicity * (POD),
-            [4],
-            [PWT],
+            [PTN],
             [],
             [],
             multiplicity,
         );
         stamper.stamp_current_sparse_local::<0, 0>(
-            Some(10),
-            None,
+            Some(8),
+            Some(6),
             multiplicity * (staged[468]),
             [],
             [],
@@ -19940,49 +19778,9 @@ impl Instance {
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<6, 0>(
-            Some(5),
-            None,
-            multiplicity * (PQT),
-            [4, 5, 6, 7, 8, 9],
-            [PWU, PWV, PWW, PWX, PWY, PWZ],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<6, 0>(
-            Some(5),
-            None,
-            multiplicity * (PQZ),
-            [4, 5, 6, 7, 8, 9],
-            [PXA, PXB, PXC, PXD, PXE, PXF],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<6, 0>(
-            Some(9),
-            Some(6),
-            multiplicity * (PRG),
-            [4, 5, 6, 7, 8, 9],
-            [PXG, PXH, PXI, PXJ, PXK, PXL],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<6, 0>(
-            Some(9),
-            Some(7),
-            multiplicity * (PRN),
-            [4, 5, 6, 7, 8, 9],
-            [PXM, PXN, PXO, PXP, PXQ, PXR],
-            [],
-            [],
-            multiplicity,
-        );
         stamper.stamp_current_sparse_local::<0, 0>(
+            Some(9),
             Some(7),
-            Some(6),
             multiplicity * (staged[469]),
             [],
             [],
@@ -19990,19 +19788,9 @@ impl Instance {
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<6, 0>(
-            Some(7),
-            Some(6),
-            multiplicity * (PRS),
-            [4, 6, 7, 8, 9, 10],
-            [PXS, PXT, PXU, PXV, PXW, PXX],
-            [],
-            [],
-            multiplicity,
-        );
         stamper.stamp_current_sparse_local::<0, 0>(
+            Some(8),
             Some(7),
-            Some(6),
             multiplicity * (staged[470]),
             [],
             [],
@@ -20012,7 +19800,7 @@ impl Instance {
         );
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(9),
-            Some(6),
+            Some(8),
             multiplicity * (staged[471]),
             [],
             [],
@@ -20022,7 +19810,7 @@ impl Instance {
         );
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(9),
-            Some(7),
+            Some(6),
             multiplicity * (staged[472]),
             [],
             [],
@@ -20040,12 +19828,132 @@ impl Instance {
             [],
             multiplicity,
         );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(4),
+            None,
+            multiplicity * (PWY),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(10),
+            None,
+            multiplicity * (staged[474]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<6, 0>(
+            Some(5),
+            None,
+            multiplicity * (PPA),
+            [4, 5, 6, 7, 8, 9],
+            [PTO, PTP, PTQ, PTR, PTS, PTT],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(5),
+            None,
+            multiplicity * (PWZ),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(9),
+            Some(6),
+            multiplicity * (PXA),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(9),
+            Some(7),
+            multiplicity * (PXB),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(7),
+            Some(6),
+            multiplicity * (staged[475]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<6, 0>(
+            Some(7),
+            Some(6),
+            multiplicity * (PPQ),
+            [4, 6, 7, 8, 9, 10],
+            [PTU, PTV, PTW, PTX, PTY, PTZ],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(7),
+            Some(6),
+            multiplicity * (staged[476]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(9),
+            Some(6),
+            multiplicity * (staged[477]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(9),
+            Some(7),
+            multiplicity * (staged[478]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(7),
+            Some(6),
+            multiplicity * (staged[479]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(5),
             None,
-            multiplicity * (PSA),
+            multiplicity * (PPY),
             [10],
-            [PXY],
+            [PUA],
             [],
             [],
             multiplicity,
@@ -20053,9 +19961,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(10),
             None,
-            multiplicity * (PSA),
+            multiplicity * (PPY),
             [10],
-            [PXY],
+            [PUA],
             [],
             [],
             multiplicity,
@@ -20063,9 +19971,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(3),
             Some(8),
-            multiplicity * (PSH),
+            multiplicity * (PQF),
             [3, 8, 11],
-            [PXZ, PYA, PYB],
+            [PUB, PUC, PUD],
             [],
             [],
             multiplicity,
@@ -20073,9 +19981,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(11),
             None,
-            multiplicity * (PSP),
+            multiplicity * (PQN),
             [3, 8, 11],
-            [PYC, PYD, PYE],
+            [PUE, PUF, PUG],
             [],
             [],
             multiplicity,
@@ -20083,9 +19991,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(0),
             Some(7),
-            multiplicity * (PSW),
+            multiplicity * (PQU),
             [0, 7, 12],
-            [PYF, PYG, PYH],
+            [PUH, PUI, PUJ],
             [],
             [],
             multiplicity,
@@ -20093,9 +20001,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(12),
             None,
-            multiplicity * (PTE),
+            multiplicity * (PRC),
             [0, 7, 12],
-            [PYI, PYJ, PYK],
+            [PUK, PUL, PUM],
             [],
             [],
             multiplicity,
@@ -20103,9 +20011,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(1),
             Some(9),
-            multiplicity * (PTL),
+            multiplicity * (PRJ),
             [1, 9, 13],
-            [PYL, PYM, PYN],
+            [PUN, PUO, PUP],
             [],
             [],
             multiplicity,
@@ -20113,9 +20021,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(13),
             None,
-            multiplicity * (PTT),
+            multiplicity * (PRR),
             [1, 9, 13],
-            [PYO, PYP, PYQ],
+            [PUQ, PUR, PUS],
             [],
             [],
             multiplicity,
@@ -20123,9 +20031,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(2),
             Some(6),
-            multiplicity * (PUA),
+            multiplicity * (PRY),
             [2, 6, 14],
-            [PYR, PYS, PYT],
+            [PUT, PUU, PUV],
             [],
             [],
             multiplicity,
@@ -20133,9 +20041,81 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(14),
             None,
-            multiplicity * (PUI),
+            multiplicity * (PSG),
             [2, 6, 14],
-            [PYU, PYV, PYW],
+            [PUW, PUX, PUY],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_0 = (PKM);
+        let row_current_0 = ddt(0, row_charge_0);
+        stamper.stamp_current_sparse_local::<1, 0>(
+            Some(4),
+            None,
+            multiplicity * (row_current_0),
+            [4],
+            [ddt_derivative(0, row_current_0, (PWC))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_1 = (PPB);
+        let row_current_1 = ddt(1, row_charge_1);
+        stamper.stamp_current_sparse_local::<6, 0>(
+            Some(5),
+            None,
+            multiplicity * (row_current_1),
+            [4, 5, 6, 7, 8, 9],
+            [ddt_derivative(1, row_current_1, (PWD)), ddt_derivative(1, row_current_1, (PWE)), ddt_derivative(1, row_current_1, (PWF)), ddt_derivative(1, row_current_1, (PWG)), ddt_derivative(1, row_current_1, (PWH)), ddt_derivative(1, row_current_1, (PWI))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_2 = -(PLR) - (PME) - (PMJ) - (PPF);
+        let row_current_2 = ddt(2, row_charge_2);
+        stamper.stamp_current_sparse_local::<6, 0>(
+            Some(6),
+            None,
+            multiplicity * (row_current_2),
+            [4, 5, 6, 7, 8, 9],
+            [ddt_derivative(2, row_current_2, -(PUZ) - (PVS) - (PVX) - (PWJ)), ddt_derivative(2, row_current_2, -(PWK)), ddt_derivative(2, row_current_2, -(PVA) - (PVT) - (PVY) - (PWL)), ddt_derivative(2, row_current_2, -(PVB) - (PVU) - (PVZ) - (PWM)), ddt_derivative(2, row_current_2, -(PVC) - (PVV) - (PWA) - (PWN)), ddt_derivative(2, row_current_2, -(PVD) - (PVW) - (PWB) - (PWO))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_3 = -(PLU) - (PLX) + (PMJ) - (PPJ);
+        let row_current_3 = ddt(3, row_charge_3);
+        stamper.stamp_current_sparse_local::<6, 0>(
+            Some(7),
+            None,
+            multiplicity * (row_current_3),
+            [4, 5, 6, 7, 8, 9],
+            [ddt_derivative(3, row_current_3, -(PVE) - (PVJ) + (PVX) - (PWP)), ddt_derivative(3, row_current_3, -(PWQ)), ddt_derivative(3, row_current_3, -(PVF) - (PVK) + (PVY) - (PWR)), ddt_derivative(3, row_current_3, -(PVG) - (PVL) + (PVZ) - (PWS)), ddt_derivative(3, row_current_3, -(PVH) - (PVM) + (PWA) - (PWT)), ddt_derivative(3, row_current_3, -(PVI) - (PVN) + (PWB) - (PWU))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_4 = (PLR) + (PLX) - (PLZ);
+        let row_current_4 = ddt(4, row_charge_4);
+        stamper.stamp_current_sparse_local::<5, 0>(
+            Some(8),
+            None,
+            multiplicity * (row_current_4),
+            [4, 6, 7, 8, 9],
+            [ddt_derivative(4, row_current_4, (PUZ) + (PVJ)), ddt_derivative(4, row_current_4, (PVA) + (PVK) - (PVO)), ddt_derivative(4, row_current_4, (PVB) + (PVL) - (PVP)), ddt_derivative(4, row_current_4, (PVC) + (PVM) - (PVQ)), ddt_derivative(4, row_current_4, (PVD) + (PVN) - (PVR))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_5 = (PLU) + (PLZ) + (PME) + (PPF) + (PPJ);
+        let row_current_5 = ddt(5, row_charge_5);
+        stamper.stamp_current_sparse_local::<6, 0>(
+            Some(9),
+            None,
+            multiplicity * (row_current_5),
+            [4, 5, 6, 7, 8, 9],
+            [ddt_derivative(5, row_current_5, (PVE) + (PVS) + (PWJ) + (PWP)), ddt_derivative(5, row_current_5, (PWK) + (PWQ)), ddt_derivative(5, row_current_5, (PVF) + (PVO) + (PVT) + (PWL) + (PWR)), ddt_derivative(5, row_current_5, (PVG) + (PVP) + (PVU) + (PWM) + (PWS)), ddt_derivative(5, row_current_5, (PVH) + (PVQ) + (PVV) + (PWN) + (PWT)), ddt_derivative(5, row_current_5, (PVI) + (PVR) + (PVW) + (PWO) + (PWU))],
             [],
             [],
             multiplicity,
@@ -20145,88 +20125,88 @@ impl Instance {
         self.canonical_reactive[2] = PHG;
         self.canonical_reactive[3] = PHI;
         self.canonical_reactive[4] = PHK;
-        self.canonical_reactive[5] = QAT;
-        self.canonical_reactive[6] = QAU;
-        self.canonical_reactive[7] = QAV;
+        self.canonical_reactive[5] = PWV;
+        self.canonical_reactive[6] = PWW;
+        self.canonical_reactive[7] = PWX;
         self.canonical_reactive[8] = PHN;
         self.canonical_reactive[9] = PHO;
         self.canonical_reactive[10] = PHP;
-        self.canonical_reactive[11] = PLY;
-        self.canonical_reactive[12] = PYX;
-        self.canonical_reactive[13] = PYY;
-        self.canonical_reactive[14] = PYZ;
-        self.canonical_reactive[15] = PZA;
-        self.canonical_reactive[16] = PZB;
-        self.canonical_reactive[17] = PMJ;
-        self.canonical_reactive[18] = PZC;
-        self.canonical_reactive[19] = PZD;
-        self.canonical_reactive[20] = PZE;
-        self.canonical_reactive[21] = PZF;
-        self.canonical_reactive[22] = PZG;
-        self.canonical_reactive[23] = PMS;
-        self.canonical_reactive[24] = PZH;
-        self.canonical_reactive[25] = PZI;
-        self.canonical_reactive[26] = PZJ;
-        self.canonical_reactive[27] = PZK;
-        self.canonical_reactive[28] = PZL;
-        self.canonical_reactive[29] = PMY;
-        self.canonical_reactive[30] = PZM;
-        self.canonical_reactive[31] = PZN;
-        self.canonical_reactive[32] = PZO;
-        self.canonical_reactive[33] = PZP;
-        self.canonical_reactive[34] = PNN;
-        self.canonical_reactive[35] = PZQ;
-        self.canonical_reactive[36] = PZR;
-        self.canonical_reactive[37] = PZS;
-        self.canonical_reactive[38] = PZT;
-        self.canonical_reactive[39] = PZU;
-        self.canonical_reactive[40] = PNY;
-        self.canonical_reactive[41] = PZV;
-        self.canonical_reactive[42] = PZW;
-        self.canonical_reactive[43] = PZX;
-        self.canonical_reactive[44] = PZY;
-        self.canonical_reactive[45] = PZZ;
+        self.canonical_reactive[11] = PLR;
+        self.canonical_reactive[12] = PUZ;
+        self.canonical_reactive[13] = PVA;
+        self.canonical_reactive[14] = PVB;
+        self.canonical_reactive[15] = PVC;
+        self.canonical_reactive[16] = PVD;
+        self.canonical_reactive[17] = PLU;
+        self.canonical_reactive[18] = PVE;
+        self.canonical_reactive[19] = PVF;
+        self.canonical_reactive[20] = PVG;
+        self.canonical_reactive[21] = PVH;
+        self.canonical_reactive[22] = PVI;
+        self.canonical_reactive[23] = PLX;
+        self.canonical_reactive[24] = PVJ;
+        self.canonical_reactive[25] = PVK;
+        self.canonical_reactive[26] = PVL;
+        self.canonical_reactive[27] = PVM;
+        self.canonical_reactive[28] = PVN;
+        self.canonical_reactive[29] = PLZ;
+        self.canonical_reactive[30] = PVO;
+        self.canonical_reactive[31] = PVP;
+        self.canonical_reactive[32] = PVQ;
+        self.canonical_reactive[33] = PVR;
+        self.canonical_reactive[34] = PME;
+        self.canonical_reactive[35] = PVS;
+        self.canonical_reactive[36] = PVT;
+        self.canonical_reactive[37] = PVU;
+        self.canonical_reactive[38] = PVV;
+        self.canonical_reactive[39] = PVW;
+        self.canonical_reactive[40] = PMJ;
+        self.canonical_reactive[41] = PVX;
+        self.canonical_reactive[42] = PVY;
+        self.canonical_reactive[43] = PVZ;
+        self.canonical_reactive[44] = PWA;
+        self.canonical_reactive[45] = PWB;
         self.canonical_reactive[46] = PKM;
-        self.canonical_reactive[47] = QAA;
-        self.canonical_reactive[48] = staged[468];
-        self.canonical_reactive[49] = PQT;
-        self.canonical_reactive[50] = PQU;
-        self.canonical_reactive[51] = QAB;
-        self.canonical_reactive[52] = QAC;
-        self.canonical_reactive[53] = QAD;
-        self.canonical_reactive[54] = QAE;
-        self.canonical_reactive[55] = QAF;
-        self.canonical_reactive[56] = QAG;
-        self.canonical_reactive[57] = PRB;
-        self.canonical_reactive[58] = QAH;
-        self.canonical_reactive[59] = QAI;
-        self.canonical_reactive[60] = QAJ;
-        self.canonical_reactive[61] = QAK;
-        self.canonical_reactive[62] = QAL;
-        self.canonical_reactive[63] = QAM;
-        self.canonical_reactive[64] = PRI;
-        self.canonical_reactive[65] = QAN;
-        self.canonical_reactive[66] = QAO;
-        self.canonical_reactive[67] = QAP;
-        self.canonical_reactive[68] = QAQ;
-        self.canonical_reactive[69] = QAR;
-        self.canonical_reactive[70] = QAS;
-        self.canonical_reactive[71] = staged[469];
-        self.canonical_reactive[72] = PRS;
-        self.canonical_reactive[73] = staged[470];
-        self.canonical_reactive[74] = staged[471];
-        self.canonical_reactive[75] = staged[472];
-        self.canonical_reactive[76] = staged[473];
-        self.canonical_reactive[77] = PSA;
-        self.canonical_reactive[78] = PSA;
-        self.canonical_reactive[79] = PSH;
-        self.canonical_reactive[80] = PSP;
-        self.canonical_reactive[81] = PSW;
-        self.canonical_reactive[82] = PTE;
-        self.canonical_reactive[83] = PTL;
-        self.canonical_reactive[84] = PTT;
-        self.canonical_reactive[85] = PUA;
-        self.canonical_reactive[86] = PUI;
+        self.canonical_reactive[47] = PWC;
+        self.canonical_reactive[48] = staged[474];
+        self.canonical_reactive[49] = PPA;
+        self.canonical_reactive[50] = PPB;
+        self.canonical_reactive[51] = PWD;
+        self.canonical_reactive[52] = PWE;
+        self.canonical_reactive[53] = PWF;
+        self.canonical_reactive[54] = PWG;
+        self.canonical_reactive[55] = PWH;
+        self.canonical_reactive[56] = PWI;
+        self.canonical_reactive[57] = PPF;
+        self.canonical_reactive[58] = PWJ;
+        self.canonical_reactive[59] = PWK;
+        self.canonical_reactive[60] = PWL;
+        self.canonical_reactive[61] = PWM;
+        self.canonical_reactive[62] = PWN;
+        self.canonical_reactive[63] = PWO;
+        self.canonical_reactive[64] = PPJ;
+        self.canonical_reactive[65] = PWP;
+        self.canonical_reactive[66] = PWQ;
+        self.canonical_reactive[67] = PWR;
+        self.canonical_reactive[68] = PWS;
+        self.canonical_reactive[69] = PWT;
+        self.canonical_reactive[70] = PWU;
+        self.canonical_reactive[71] = staged[475];
+        self.canonical_reactive[72] = PPQ;
+        self.canonical_reactive[73] = staged[476];
+        self.canonical_reactive[74] = staged[477];
+        self.canonical_reactive[75] = staged[478];
+        self.canonical_reactive[76] = staged[479];
+        self.canonical_reactive[77] = PPY;
+        self.canonical_reactive[78] = PPY;
+        self.canonical_reactive[79] = PQF;
+        self.canonical_reactive[80] = PQN;
+        self.canonical_reactive[81] = PQU;
+        self.canonical_reactive[82] = PRC;
+        self.canonical_reactive[83] = PRJ;
+        self.canonical_reactive[84] = PRR;
+        self.canonical_reactive[85] = PRY;
+        self.canonical_reactive[86] = PSG;
     }
 
     #[cold]
@@ -20333,10 +20313,10 @@ impl Instance {
 		let P=parameters[14];
 		let Q=parameters[34];
 		let R=staged[383]!=0.0;
-		let S=staged[482];
-		let T=staged[483];
-		let U=staged[484];
-		let V=staged[485];
+		let S=staged[488];
+		let T=staged[489];
+		let U=staged[490];
+		let V=staged[491];
 		let W=staged[391]!=0.0;
 		let X=o48;
 		let Y=o49;
@@ -20407,17 +20387,17 @@ impl Instance {
 		IR=AX;
 		LD=LN;
 		}
-		let AY=1.17f64- (((4.73e-4f64* D)* D)/ staged[475]);
-		let AZ=(((0.744f64- (((4.774e-4f64* D)* D)/ staged[476]))- AY)+ (-0.4f64* staged[474]))* staged[56];
+		let AY=1.17f64- (((4.73e-4f64* D)* D)/ staged[481]);
+		let AZ=(((0.744f64- (((4.774e-4f64* D)* D)/ staged[482]))- AY)+ (-0.4f64* staged[480]))* staged[56];
 		let BA=(C* (AY+ AZ))* staged[415];
 		let BB=staged[57]- (C* AZ);
 		let BC=staged[415]/ (B+ ((staged[61]* staged[0])/ D));
-		let BD=((3.20435313e-19f64* staged[477])* staged[63])* BC;
+		let BD=((3.20435313e-19f64* staged[483])* staged[63])* BC;
 		let BE=(((staged[64]/ BD).ln())- L)+ BA;
-		let BF=(((8.010882825e-20f64* staged[479])* staged[101])/ staged[480])* BC;
+		let BF=(((8.010882825e-20f64* staged[485])* staged[101])/ staged[486])* BC;
 		let BG=staged[72]* BC;
 		let BT=if N{
-		let BH=(B/ staged[415])* ((staged[79]/ staged[478]).ln());
+		let BH=(B/ staged[415])* ((staged[79]/ staged[484]).ln());
 		BH
 		}else{
 		A
@@ -20443,10 +20423,10 @@ impl Instance {
 		let BP=(BO* (((((o68* BO)* AH)/ AG).ln())+ E))- (AF* BM);
 		let BQ=((B+ (B/ BN))* (((((o69* (B+ BN))* AH)/ AG).ln())+ E))- (AF/ BN);
 		let BR=BP- BQ;
-		let BU=(((P* ((staged[86]+ BB)+ staged[87]))+ staged[481])+ Q)- BT;
+		let BU=(((P* ((staged[86]+ BB)+ staged[87]))+ staged[487])+ Q)- BT;
 		let BV=(((o75* ((((((((C* ((BP+ BQ)- (((BR* BR)+ BS).sqrt())))- AE)/ staged[175])+ AE)- AC)/ o60)- AD)+ AC))+ o53)- BU)* BC;
 		let BW=BV- BL;
-		let BX=((o56- ((P* ((staged[145]+ BB)+ staged[88]))+ staged[481]))* BC)- BL;
+		let BX=((o56- ((P* ((staged[145]+ BB)+ staged[88]))+ staged[487]))* BC)- BL;
 		let CF;
 		if M{
 		let BY=P* staged[76];
@@ -20561,10 +20541,10 @@ impl Instance {
 		let EX=(ET* (((((o88* ET)* EU)/ EV).ln())+ E))- (EW* ER);
 		let EY=((B+ (B/ ES))* (((((o90* (B+ ES))* EU)/ EV).ln())+ E))- (EW/ ES);
 		let EZ=EX- EY;
-		let FD=(((P* ((staged[89]+ BB)+ staged[87]))+ staged[481])+ Q)- BT;
+		let FD=(((P* ((staged[89]+ BB)+ staged[87]))+ staged[487])+ Q)- BT;
 		let FE=(((o75* ((((((((C* ((EX+ EY)- (((EZ* EZ)+ BS).sqrt())))- FA)/ staged[175])+ FA)- FB)/ o89)- FC)+ FB))+ o79)- FD)* BC;
 		let FF=FE- BL;
-		let FG=((o56- ((P* ((staged[146]+ BB)+ staged[88]))+ staged[481]))* BC)- BL;
+		let FG=((o56- ((P* ((staged[146]+ BB)+ staged[88]))+ staged[487]))* BC)- BL;
 		let FO;
 		if M{
 		let FH=P* staged[76];
@@ -20981,7 +20961,7 @@ impl Instance {
     }
 
 
-    pub const STAMP_PATTERN: rspice_veriloga_runtime::GeneratedVerilogAStampPattern = rspice_veriloga_runtime::GeneratedVerilogAStampPattern { resistive: &[(0, 0), (0, 7), (0, 12), (1, 1), (1, 9), (1, 13), (2, 2), (2, 6), (2, 14), (3, 3), (3, 8), (3, 11), (4, 4), (4, 6), (4, 7), (4, 8), (4, 9), (5, 4), (5, 5), (5, 6), (5, 7), (5, 8), (5, 9), (5, 10), (6, 2), (6, 4), (6, 6), (6, 7), (6, 8), (6, 9), (6, 10), (6, 14), (7, 0), (7, 4), (7, 6), (7, 7), (7, 8), (7, 9), (7, 10), (7, 12), (8, 3), (8, 4), (8, 6), (8, 7), (8, 8), (8, 9), (8, 11), (9, 1), (9, 4), (9, 6), (9, 7), (9, 8), (9, 9), (9, 13), (10, 10), (11, 3), (11, 8), (11, 11), (12, 0), (12, 7), (12, 12), (13, 1), (13, 9), (13, 13), (14, 2), (14, 6), (14, 14)], dynamic: &[(6, 5), (7, 5), (9, 5)], reactive: &[(4, 4), (5, 4), (5, 5), (5, 6), (5, 7), (5, 8), (5, 9), (6, 4), (6, 5), (6, 6), (6, 7), (6, 8), (6, 9), (7, 4), (7, 5), (7, 6), (7, 7), (7, 8), (7, 9), (8, 4), (8, 6), (8, 7), (8, 8), (8, 9), (9, 4), (9, 5), (9, 6), (9, 7), (9, 8), (9, 9)], rhs_rows: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14] };
+    pub const STAMP_PATTERN: rspice_veriloga_runtime::GeneratedVerilogAStampPattern = rspice_veriloga_runtime::GeneratedVerilogAStampPattern { resistive: &[(0, 0), (0, 7), (0, 12), (1, 1), (1, 9), (1, 13), (2, 2), (2, 6), (2, 14), (3, 3), (3, 8), (3, 11), (4, 4), (4, 6), (4, 7), (4, 8), (4, 9), (5, 4), (5, 5), (5, 6), (5, 7), (5, 8), (5, 9), (5, 10), (6, 2), (6, 4), (6, 6), (6, 7), (6, 8), (6, 9), (6, 10), (6, 14), (7, 0), (7, 4), (7, 6), (7, 7), (7, 8), (7, 9), (7, 10), (7, 12), (8, 3), (8, 8), (8, 11), (9, 1), (9, 4), (9, 6), (9, 7), (9, 8), (9, 9), (9, 13), (10, 10), (11, 3), (11, 8), (11, 11), (12, 0), (12, 7), (12, 12), (13, 1), (13, 9), (13, 13), (14, 2), (14, 6), (14, 14)], dynamic: &[(6, 5), (7, 5), (8, 4), (8, 6), (8, 7), (8, 9), (9, 5)], reactive: &[(4, 4), (5, 4), (5, 5), (5, 6), (5, 7), (5, 8), (5, 9), (6, 4), (6, 5), (6, 6), (6, 7), (6, 8), (6, 9), (7, 4), (7, 5), (7, 6), (7, 7), (7, 8), (7, 9), (8, 4), (8, 6), (8, 7), (8, 8), (8, 9), (9, 4), (9, 5), (9, 6), (9, 7), (9, 8), (9, 9)], rhs_rows: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14] };
 
     pub const PRIVATE_SWITCHES: [rspice_veriloga_runtime::GeneratedPrivateSwitch; 4] = [rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 11, pos: Some(3), neg: Some(8), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 12, pos: Some(0), neg: Some(7), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 13, pos: Some(1), neg: Some(9), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 14, pos: Some(2), neg: Some(6), shorts: true }];
 

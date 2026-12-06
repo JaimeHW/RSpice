@@ -5,8 +5,8 @@ use super::state::{CanonicalModelValues, Instance, PARAMETER_MODEL_FLAGS};
 use rspice_veriloga_runtime::{GeneratedEvalContext, GeneratedReactiveStamper, GeneratedStamper, install_generated_stage_values, L2, L3, integer, arithmetic::product_div, arithmetic::product_sum_div, arithmetic::sum_products_div, arithmetic::sum_products_div_lanes, rspice_eval_ddt, rspice_eval_idt, rspice_limexp, rspice_limited_exp, rspice_limited_exp_derivative, GeneratedDdtCandidateError, evaluate_generated_ddt_derivative};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-pub(super) const CANONICAL_MODEL_STAGE_SLOTS: [u32; 7] = [5, 6, 4, 1, 3, 17, 18];
-pub(super) const CANONICAL_INSTANCE_STAGE_SLOTS: [u32; 11] = [7, 8, 9, 10, 0, 11, 12, 14, 13, 15, 16];
+pub(super) const CANONICAL_MODEL_STAGE_SLOTS: [u32; 7] = [5, 6, 4, 1, 3, 18, 19];
+pub(super) const CANONICAL_INSTANCE_STAGE_SLOTS: [u32; 12] = [7, 8, 9, 10, 0, 11, 12, 14, 13, 15, 16, 17];
 pub(super) const CANONICAL_TEMPERATURE_STAGE_SLOTS: [u32; 1] = [2];
 
 pub(super) fn canonical_model_preprocess(
@@ -43,7 +43,7 @@ pub(super) fn canonical_instance_preprocess(
     staged: &[f64],
     temperature: f64,
     thermal_voltage: f64,
-) -> [f64; 11] {
+) -> [f64; 12] {
 	let A=parameters[3];
 	let B=parameters[4];
 	let D=parameters[23];
@@ -53,6 +53,8 @@ pub(super) fn canonical_instance_preprocess(
 	let M=parameters[2];
 	let N=parameters[1];
 	let R=parameters[0];
+	let W=parameters[7];
+	let X=0f64;
 	let mut oE=false;
 	let mut oO=false;
 	let mut oP=false;
@@ -103,7 +105,12 @@ pub(super) fn canonical_instance_preprocess(
 	let V=A!=0.0|| B!=0.0;
 	oV=V;
 	}
-    [C as u8 as f64, oE as u8 as f64, I as u8 as f64, oO as u8 as f64, F, oP as u8 as f64, oQ as u8 as f64, oT as u8 as f64, oS as u8 as f64, oU as u8 as f64, oV as u8 as f64]
+	let Y=if W!=0.0{
+	X
+	}else{
+	K
+	};
+    [C as u8 as f64, oE as u8 as f64, I as u8 as f64, oO as u8 as f64, F, oP as u8 as f64, oQ as u8 as f64, oT as u8 as f64, oS as u8 as f64, oU as u8 as f64, oV as u8 as f64, Y]
 }
 
 pub(super) fn canonical_temperature_preprocess(
@@ -777,34 +784,24 @@ impl Instance {
 		IC=HX;
 		ID=HV;
 		}
-		let IH;
-		let II;
-		let IJ;
-		let IK;
+		let IE;
+		let IF;
 		if FE!=0.0{
-		let IE=ddt(0, HP);
-		let IF=ddt_derivative(0,IE,HQ);
-		let IG=O+ IE;
-		IH=IG;
-		II=HP;
-		IJ=IF;
-		IK=HQ;
+		IE=HP;
+		IF=HQ;
 		}else{
-		IH=O;
-		II=O;
-		IJ=HU;
-		IK=HU;
+		IE=O;
+		IF=HU;
 		}
-		let IL=HI[0];
-		let IM=HI[1];
-		let IN=HI[2];
-		let IO=IB;
-		let IP=IC[0];
-		let IQ=IC[1];
-		let IR=IC[2];
-		let IS=ID;
-		let IT=IJ;
-		let IU=IK;
+		let IG=HI[0];
+		let IH=HI[1];
+		let II=HI[2];
+		let IJ=IB;
+		let IK=IC[0];
+		let IL=IC[1];
+		let IM=IC[2];
+		let IN=ID;
+		let IO=IF;
         {
             let record = &mut *self.canonical_output_record;
             record[0] = f64::from(u8::from(oAT));
@@ -833,7 +830,7 @@ impl Instance {
             Some(1),
             multiplicity * (HR),
             [0, 1, 2],
-            [IL, IM, IN],
+            [IG, IH, II],
             [],
             [],
             multiplicity,
@@ -843,7 +840,7 @@ impl Instance {
             None,
             multiplicity * (HY),
             [2],
-            [IO],
+            [IJ],
             [],
             [],
             multiplicity,
@@ -853,7 +850,7 @@ impl Instance {
             None,
             multiplicity * (HZ),
             [0, 1, 2],
-            [IP, IQ, IR],
+            [IK, IL, IM],
             [],
             [],
             multiplicity,
@@ -863,24 +860,14 @@ impl Instance {
             None,
             multiplicity * (IA),
             [2],
-            [IS],
-            [],
-            [],
-            multiplicity,
-        );
-        stamper.stamp_current_sparse_local::<1, 0>(
-            Some(2),
-            None,
-            multiplicity * (IH),
-            [2],
-            [IT],
+            [IN],
             [],
             [],
             multiplicity,
         );
         stamper.stamp_current_sparse_local::<0, 0>(
-            Some(0),
-            Some(1),
+            Some(2),
+            None,
             multiplicity * (staged[17]),
             [],
             [],
@@ -898,14 +885,36 @@ impl Instance {
             [],
             multiplicity,
         );
+        stamper.stamp_current_sparse_local::<0, 0>(
+            Some(0),
+            Some(1),
+            multiplicity * (staged[19]),
+            [],
+            [],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_0 = (IE);
+        let row_current_0 = ddt(0, row_charge_0);
+        stamper.stamp_current_sparse_local::<1, 0>(
+            Some(2),
+            None,
+            multiplicity * (row_current_0),
+            [2],
+            [ddt_derivative(0, row_current_0, (IO))],
+            [],
+            [],
+            multiplicity,
+        );
         self.canonical_reactive[0] = HR;
         self.canonical_reactive[1] = HY;
         self.canonical_reactive[2] = HZ;
         self.canonical_reactive[3] = IA;
-        self.canonical_reactive[4] = II;
-        self.canonical_reactive[5] = IU;
-        self.canonical_reactive[6] = staged[17];
-        self.canonical_reactive[7] = staged[18];
+        self.canonical_reactive[4] = IE;
+        self.canonical_reactive[5] = IO;
+        self.canonical_reactive[6] = staged[18];
+        self.canonical_reactive[7] = staged[19];
         if ctx.analog_tasks_enabled() && !ctx.evaluation_failed() { self.analog_effects.as_mut().expect("task evaluation began").complete_evaluation(); }
     }
 

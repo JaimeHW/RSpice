@@ -12665,23 +12665,34 @@ impl Instance {
 		let FIO=L2([0f64;2]);
 		let FIR=0f64;
 		let FIT=0f64;
-		let FKY=0.08333333333333333f64;
-		let FLJ=1e-20f64;
-		let FOJ=staged[566];
-		let FOP=staged[567];
-		let FPF=node_potentials[5];
-		let FPL=node_potentials[4];
-		let FQB=staged[570];
-		let FQM=staged[1414];
-		let FQO=node_potentials[11];
-		let FQZ=staged[1415];
-		let FRB=node_potentials[12];
-		let FRM=staged[1416];
-		let FRO=node_potentials[13];
-		let FSB=staged[1417];
-		let FSD=node_potentials[14];
-		let FSQ=staged[1418];
-		let FSS=node_potentials[15];
+		let FKA=0.08333333333333333f64;
+		let FKL=1e-20f64;
+		let FNL=staged[566];
+		let FNR=staged[567];
+		let FOH=node_potentials[5];
+		let FON=node_potentials[4];
+		let FPA=staged[570];
+		let FPF=staged[1414];
+		let FPH=node_potentials[11];
+		let FPS=staged[1415];
+		let FPU=node_potentials[12];
+		let FQF=staged[1416];
+		let FQH=node_potentials[13];
+		let FQU=staged[1417];
+		let FQW=node_potentials[14];
+		let FRJ=staged[1418];
+		let FRL=node_potentials[15];
+		let FXF=0f64;
+		let FXG=0f64;
+		let FXH=0f64;
+		let FXI=0f64;
+		let FXJ=0f64;
+		let FXK=0f64;
+		let FXL=0f64;
+		let FXM=0f64;
+		let FXN=0f64;
+		let FXO=0f64;
+		let FXP=0f64;
 		let mut oWT=0.0;
 		let mut oAUO=false;
 		let mut oAUS=false;
@@ -12692,17 +12703,17 @@ impl Instance {
 		let mut oEAV=0.0;
 		let mut oEKT=0.0;
 		let mut oEUJ=0.0;
-		let mut oFKV=0.0;
-		let mut oFLB=0.0;
-		let mut oFLG=0.0;
-		let mut oFLP=0.0;
-		let mut oFLS=0.0;
-		let mut oFMB=0.0;
-		let mut oFMD=0.0;
-		let mut oFMW=false;
-		let mut oFNF=0.0;
-		let mut oFNG=0.0;
-		let mut oFON=0.0;
+		let mut oFJX=0.0;
+		let mut oFKD=0.0;
+		let mut oFKI=0.0;
+		let mut oFKR=0.0;
+		let mut oFKU=0.0;
+		let mut oFLD=0.0;
+		let mut oFLF=0.0;
+		let mut oFLY=false;
+		let mut oFMH=0.0;
+		let mut oFMI=0.0;
+		let mut oFNP=0.0;
 		if A{
 		loop{
 		if !B{
@@ -18989,570 +19000,495 @@ impl Instance {
 		}
 		let FIW=FFM* CBJ;
 		let FIX=CBK* FFM;
-		let FIY=ddt(0, FIW);
-		let FIZ=L4(std::array::from_fn(|i| ddt_derivative(0,FIY,(FIX)[i])));
-		let FJA=BY+ FIY;
-		let FJB=FFM* CBP;
-		let FJC=CBQ* FFM;
-		let FJD=ddt(1, FJB);
-		let FJE=L4(std::array::from_fn(|i| ddt_derivative(1,FJD,(FJC)[i])));
-		let FJF=BY+ FJD;
-		let FJG=FFM* FIU;
-		let FJH=FIV* FFM;
-		let FJI=ddt(2, FJG);
-		let FJJ=L4(std::array::from_fn(|i| ddt_derivative(2,FJI,(FJH)[i])));
-		let FJK=BY+ FJI;
-		let FJL=FFM* FIB;
-		let FJM=FIC* FFM;
-		let FJN=ddt(3, FJL);
-		let FJO=L2(std::array::from_fn(|i| ddt_derivative(3,FJN,(FJM)[i])));
-		let FJP=BY+ FJN;
-		let FJQ=FFM* FID;
-		let FJR=FIE* FFM;
-		let FJS=ddt(4, FJQ);
-		let FJT=L3(std::array::from_fn(|i| ddt_derivative(4,FJS,(FJR)[i])));
-		let FJU=BY+ FJS;
-		let FJV=FFM* CBY;
-		let FJW=CBZ* FFM;
-		let FJX=ddt(5, FJV);
-		let FJY=L4(std::array::from_fn(|i| ddt_derivative(5,FJX,(FJW)[i])));
-		let FJZ=BY+ FJX;
-		let FKA=FFM* FIF;
-		let FKB=FIG* FFM;
-		let FKC=ddt(6, FKA);
-		let FKD=L2(std::array::from_fn(|i| ddt_derivative(6,FKC,(FKB)[i])));
-		let FKE=BY+ FKC;
-		let FKF=FFM* FIH;
-		let FKG=FII* FFM;
-		let FKH=ddt(7, FKF);
-		let FKI=L4(std::array::from_fn(|i| ddt_derivative(7,FKH,(FKG)[i])));
-		let FKJ=BY+ FKH;
-		let FKK=CAA* RP;
-		let FKL=(CAB* RP)+ (SK* CAA);
-		let FKM=((DT> BY)&& (staged[563]!=0.0))&& (staged[564]!=0.0);
+		let FIY=FFM* CBP;
+		let FIZ=CBQ* FFM;
+		let FJA=FFM* FIU;
+		let FJB=FIV* FFM;
+		let FJC=FFM* FIB;
+		let FJD=FIC* FFM;
+		let FJE=FFM* FID;
+		let FJF=FIE* FFM;
+		let FJG=FFM* CBY;
+		let FJH=CBZ* FFM;
+		let FJI=FFM* FIF;
+		let FJJ=FIG* FFM;
+		let FJK=FFM* FIH;
+		let FJL=FII* FFM;
+		let FJM=CAA* RP;
+		let FJN=(CAB* RP)+ (SK* CAA);
+		let FJO=((DT> BY)&& (staged[563]!=0.0))&& (staged[564]!=0.0);
+		let FJP;
+		let FJQ;
+		let FJR;
+		let FJS;
+		let FJT;
+		let FJU;
+		if FJO{
+		let FJV=RS/ RO;
+		let FJW=(SN).product_sum_div(CS,SJ,(-FJV),RO);
+		let FJX=RN/ RS;
+		oFJX=FJX;
+		let FJY=(SI).product_sum_div(CS,SN,(-FJX),RS);
+		let FJZ=RJ/ FJV;
+		let FKB=FKA* FJZ;
+		let FKC=((SE).product_sum_div(CS,FJW,(-FJZ),FJV))* FKA;
+		let FKD=FKB* FKB;
+		oFKD=FKD;
+		let FKE=FKC* FKB;
+		let FKF=FKE+ FKE;
+		let FKG=FJV/ RK;
+		let FKH=(FJW).product_sum_div(CS,SF,(-FKG),RK);
+		let FKI=FKG- CD;
+		oFKI=FKI;
+		let FKJ=CD- (JI* (FKI* FKD));
+		let FKK=(((FKH* FKD)+ (FKF* FKI))* JI)* AP;
+		let FKM=FKJ> FKL;
 		let FKN;
 		let FKO;
-		let FKP;
-		let FKQ;
-		let FKR;
-		let FKS;
 		if FKM{
-		let FKT=RS/ RO;
-		let FKU=(SN).product_sum_div(CS,SJ,(-FKT),RO);
-		let FKV=RN/ RS;
-		oFKV=FKV;
-		let FKW=(SI).product_sum_div(CS,SN,(-FKV),RS);
-		let FKX=RJ/ FKT;
-		let FKZ=FKY* FKX;
-		let FLA=((SE).product_sum_div(CS,FKU,(-FKX),FKT))* FKY;
-		let FLB=FKZ* FKZ;
-		oFLB=FLB;
-		let FLC=FLA* FKZ;
-		let FLD=FLC+ FLC;
-		let FLE=FKT/ RK;
-		let FLF=(FKU).product_sum_div(CS,SF,(-FLE),RK);
-		let FLG=FLE- CD;
-		oFLG=FLG;
-		let FLH=CD- (JI* (FLG* FLB));
-		let FLI=(((FLF* FLB)+ (FLD* FLG))* JI)* AP;
-		let FLK=FLH> FLJ;
-		let FLL;
-		let FLM;
-		if FLK{
-		FLL=FLH;
-		FLM=FLI;
+		FKN=FKJ;
+		FKO=FKK;
 		}else{
-		FLL=FLJ;
-		FLM=EG;
+		FKN=FKL;
+		FKO=EG;
 		}
-		let FLN=FLL* FLL;
-		let FLO=FLM* FLL;
-		let FLP=CD/ FLN;
-		oFLP=FLP;
-		let FLQ=((FLO+ FLO)).product_div((-FLP),FLN);
-		let FLR=RU* RS;
-		let FLS=AUC* (FLR* RT);
-		oFLS=FLS;
-		let FLT=((((SP* RS)+ (SN* RU))* RT)+ (SO* FLR))* AUC;
-		let FLU=RV* RV;
-		let FLV=SQ* RV;
-		let FLW=FLU* CAA;
-		let FLX=RW* RW;
-		let FLY=SR* RW;
-		let FLZ=(FLW* RP)/ FLX;
-		let FMA=((((((FLV+ FLV)* CAA)+ (CAB* FLU))* RP)+ (SK* FLW))).product_sum_div(CS,(FLY+ FLY),(-FLZ),FLX);
-		let FMB=JI* FLB;
-		oFMB=FMB;
-		let FMC=FLD* JI;
-		let FMD=CD+ FKV;
-		oFMD=FMD;
-		let FME=FKW* FLB;
-		let FMF=(FKV+ VT)- FMB;
-		let FMG=(FKW- FMC)* FLB;
-		let FMH=FMD- FMB;
-		let FMI=FLB* FMH;
-		let FMJ=((FKV/ JI)- (FLB* FMF))- (1.6f64* (FMI* FLG));
-		let FMK=((FKW/ JI)- ((FLD* FMF)+ FMG))- (((((FLD* FMH)+ FMG)* FLG)+ (FLF* FMI))* 1.6f64);
-		let FML=FMJ> MI;
-		let FMM;
-		let FMN;
-		if FML{
-		FMM=FMJ;
-		FMN=FMK;
+		let FKP=FKN* FKN;
+		let FKQ=FKO* FKN;
+		let FKR=CD/ FKP;
+		oFKR=FKR;
+		let FKS=((FKQ+ FKQ)).product_div((-FKR),FKP);
+		let FKT=RU* RS;
+		let FKU=AUC* (FKT* RT);
+		oFKU=FKU;
+		let FKV=((((SP* RS)+ (SN* RU))* RT)+ (SO* FKT))* AUC;
+		let FKW=RV* RV;
+		let FKX=SQ* RV;
+		let FKY=FKW* CAA;
+		let FKZ=RW* RW;
+		let FLA=SR* RW;
+		let FLB=(FKY* RP)/ FKZ;
+		let FLC=((((((FKX+ FKX)* CAA)+ (CAB* FKW))* RP)+ (SK* FKY))).product_sum_div(CS,(FLA+ FLA),(-FLB),FKZ);
+		let FLD=JI* FKD;
+		oFLD=FLD;
+		let FLE=FKF* JI;
+		let FLF=CD+ FJX;
+		oFLF=FLF;
+		let FLG=FJY* FKD;
+		let FLH=(FJX+ VT)- FLD;
+		let FLI=(FJY- FLE)* FKD;
+		let FLJ=FLF- FLD;
+		let FLK=FKD* FLJ;
+		let FLL=((FJX/ JI)- (FKD* FLH))- (1.6f64* (FLK* FKI));
+		let FLM=((FJY/ JI)- ((FKF* FLH)+ FLI))- (((((FKF* FLJ)+ FLI)* FKI)+ (FKH* FLK))* 1.6f64);
+		let FLN=FLL> MI;
+		let FLO;
+		let FLP;
+		if FLN{
+		FLO=FLL;
+		FLP=FLM;
 		}else{
-		FMM=MI;
-		FMN=EG;
+		FLO=MI;
+		FLP=EG;
 		}
-		let FMO=FLP/ FLS;
-		let FMP=FMO* FMM;
-		let FMQ=(((FLQ).product_sum_div(CS,FLT,(-FMO),FLS))* FMM)+ (FMN* FMO);
-		let FMR=FLP* FKZ;
-		let FMS=(FKV+ (19.2f64* FLB))- (JI* (FKV* FLB));
-		let FMT=(CD- FMB)- (FMS* FLG);
-		let FMU=FMR* FMT;
-		let FMV=(((FLQ* FKZ)+ (FLA* FLP))* FMT)+ (((FMC* AP)- ((((FKW+ (FLD* 19.2f64))- ((FME+ (FLD* FKV))* JI))* FLG)+ (FLF* FMS)))* FMR);
-		let FMW=staged[565]> BY;
-		oFMW=FMW;
-		let FNF;
-		let FNG;
-		let FNH;
-		let FNI;
-		if FMW{
-		let FMX=RN* RX;
-		let FMY=SS* RN;
-		let FMZ=(SI* RX)+ L4([FMY[0],FMY[1],0.0,FMY[2]]);
-		let FNA=ZJ+ FMX;
-		let FNB=FMX/ FNA;
-		let FNC=ZJ* FNB;
-		let FND=((FMZ).product_sum_div(CS,FMZ,(-FNB),FNA))* ZJ;
-		let FNE=ZO< BY;
-		let FNO;
-		let FNP;
-		if FNE{
-		let FNJ=CD- (ZO* FNC);
-		let FNK=CD/ FNJ;
-		let FNL=(((FND* ZO)* AP)).product_div((-FNK),FNJ);
-		FNO=FNK;
-		FNP=FNL;
+		let FLQ=FKR/ FKU;
+		let FLR=FLQ* FLO;
+		let FLS=(((FKS).product_sum_div(CS,FKV,(-FLQ),FKU))* FLO)+ (FLP* FLQ);
+		let FLT=FKR* FKB;
+		let FLU=(FJX+ (19.2f64* FKD))- (JI* (FJX* FKD));
+		let FLV=(CD- FLD)- (FLU* FKI);
+		let FLW=FLT* FLV;
+		let FLX=(((FKS* FKB)+ (FKC* FKR))* FLV)+ (((FLE* AP)- ((((FJY+ (FKF* 19.2f64))- ((FLG+ (FKF* FJX))* JI))* FKI)+ (FKH* FLU)))* FLT);
+		let FLY=staged[565]> BY;
+		oFLY=FLY;
+		let FMH;
+		let FMI;
+		let FMJ;
+		let FMK;
+		if FLY{
+		let FLZ=RN* RX;
+		let FMA=SS* RN;
+		let FMB=(SI* RX)+ L4([FMA[0],FMA[1],0.0,FMA[2]]);
+		let FMC=ZJ+ FLZ;
+		let FMD=FLZ/ FMC;
+		let FME=ZJ* FMD;
+		let FMF=((FMB).product_sum_div(CS,FMB,(-FMD),FMC))* ZJ;
+		let FMG=ZO< BY;
+		let FMQ;
+		let FMR;
+		if FMG{
+		let FML=CD- (ZO* FME);
+		let FMM=CD/ FML;
+		let FMN=(((FMF* ZO)* AP)).product_div((-FMM),FML);
+		FMQ=FMM;
+		FMR=FMN;
 		}else{
-		let FNM=FND* ZO;
-		let FNN=CD+ (ZO* FNC);
-		FNO=FNN;
-		FNP=FNM;
+		let FMO=FMF* ZO;
+		let FMP=CD+ (ZO* FME);
+		FMQ=FMP;
+		FMR=FMO;
 		}
-		let FNQ=FNO/ RY;
-		let FNR=ZY* FNQ;
-		let FNS=((FNP).product_sum_div(CS,ST,(-FNQ),RY))* ZY;
-		let FNT=FNR* FNR;
-		let FNU=FNS* FNR;
-		let FNV=FNT* RJ;
-		let FNW=FNV* RJ;
-		let FNX=((((FNU+ FNU)* RJ)+ (SE* FNT))* RJ)+ (SE* FNV);
-		let FOB;
-		let FOC;
+		let FMS=FMQ/ RY;
+		let FMT=ZY* FMS;
+		let FMU=((FMR).product_sum_div(CS,ST,(-FMS),RY))* ZY;
+		let FMV=FMT* FMT;
+		let FMW=FMU* FMT;
+		let FMX=FMV* RJ;
+		let FMY=FMX* RJ;
+		let FMZ=((((FMW+ FMW)* RJ)+ (SE* FMV))* RJ)+ (SE* FMX);
+		let FND;
+		let FNE;
 		if C{
-		let FNY=CD+ (FNR* RJ);
-		let FNZ=FNW/ FNY;
-		let FOA=(FNX).product_sum_div(CS,((FNS* RJ)+ (SE* FNR)),(-FNZ),FNY);
-		FOB=FNZ;
-		FOC=FOA;
+		let FNA=CD+ (FMT* RJ);
+		let FNB=FMY/ FNA;
+		let FNC=(FMZ).product_sum_div(CS,((FMU* RJ)+ (SE* FMT)),(-FNB),FNA);
+		FND=FNB;
+		FNE=FNC;
 		}else{
-		FOB=FNW;
-		FOC=FNX;
+		FND=FMY;
+		FNE=FMZ;
 		}
-		let FOD=(CD+ (GT* FOB)).sqrt();
-		let FOE=CD+ FOD;
-		let FOF=CT* (RY* FOE);
-		let FOG=FOF* FLL;
-		let FOH=RY/ FOG;
-		let FOI=(ST).product_sum_div(CS,(((((ST* FOE)+ (((FOC* GT)* (CS/ (CR* FOD)))* RY))* CT)* FLL)+ (FLM* FOF)),(-FOH),FOG);
-		let FOK=FOJ* RR;
-		let FOL=FOK* RZ;
-		let FOM=FOL* FOH;
-		let FON=FOM* FOH;
-		oFON=FON;
-		let FOO=((((((SM* FOJ)* RZ)+ (SU* FOK))* FOH)+ (FOI* FOL))* FOH)+ (FOI* FOM);
-		let FOQ=CD+ FMB;
-		let FOR=JI* FLS;
-		let FOS=(FOR* FLS)* FOP;
-		let FOT=(FON* FOQ)/ FOS;
-		let FOU=FMP+ FOT;
-		let FOV=FMQ+ ((((FOO* FOQ)+ (FMC* FON))).product_sum_div(CS,((((FLT* JI)* FLS)+ (FLT* FOR))* FOP),(-FOT),FOS));
-		let FOW=FON* FKZ;
-		let FOX=CD+ FLG;
-		let FOY=FLS* FOP;
-		let FOZ=(FOW* FOX)/ FOY;
-		let FPA=FMU- FOZ;
-		let FPB=FMV- ((((((FOO* FKZ)+ (FLA* FON))* FOX)+ (FLF* FOW))).product_sum_div(CS,(FLT* FOP),(-FOZ),FOY));
-		FNF=FOU;
-		FNG=FPA;
-		FNH=FOV;
-		FNI=FPB;
+		let FNF=(CD+ (GT* FND)).sqrt();
+		let FNG=CD+ FNF;
+		let FNH=CT* (RY* FNG);
+		let FNI=FNH* FKN;
+		let FNJ=RY/ FNI;
+		let FNK=(ST).product_sum_div(CS,(((((ST* FNG)+ (((FNE* GT)* (CS/ (CR* FNF)))* RY))* CT)* FKN)+ (FKO* FNH)),(-FNJ),FNI);
+		let FNM=FNL* RR;
+		let FNN=FNM* RZ;
+		let FNO=FNN* FNJ;
+		let FNP=FNO* FNJ;
+		oFNP=FNP;
+		let FNQ=((((((SM* FNL)* RZ)+ (SU* FNM))* FNJ)+ (FNK* FNN))* FNJ)+ (FNK* FNO);
+		let FNS=CD+ FLD;
+		let FNT=JI* FKU;
+		let FNU=(FNT* FKU)* FNR;
+		let FNV=(FNP* FNS)/ FNU;
+		let FNW=FLR+ FNV;
+		let FNX=FLS+ ((((FNQ* FNS)+ (FLE* FNP))).product_sum_div(CS,((((FKV* JI)* FKU)+ (FKV* FNT))* FNR),(-FNV),FNU));
+		let FNY=FNP* FKB;
+		let FNZ=CD+ FKI;
+		let FOA=FKU* FNR;
+		let FOB=(FNY* FNZ)/ FOA;
+		let FOC=FLW- FOB;
+		let FOD=FLX- ((((((FNQ* FKB)+ (FKC* FNP))* FNZ)+ (FKH* FNY))).product_sum_div(CS,(FKV* FNR),(-FOB),FOA));
+		FMH=FNW;
+		FMI=FOC;
+		FMJ=FNX;
+		FMK=FOD;
 		}else{
-		FNF=FMP;
-		FNG=FMU;
-		FNH=FMQ;
-		FNI=FMV;
+		FMH=FLR;
+		FMI=FLW;
+		FMJ=FLS;
+		FMK=FLX;
 		}
-		oFNF=FNF;
-		oFNG=FNG;
-		FKN=FLZ;
-		FKO=FNF;
-		FKP=FNG;
-		FKQ=FMA;
-		FKR=FNH;
-		FKS=FNI;
+		oFMH=FMH;
+		oFMI=FMI;
+		FJP=FLB;
+		FJQ=FMH;
+		FJR=FMI;
+		FJS=FLC;
+		FJT=FMJ;
+		FJU=FMK;
 		}else{
-		FKN=FKK;
-		FKO=MI;
-		FKP=BY;
-		FKQ=FKL;
-		FKR=EG;
-		FKS=EG;
+		FJP=FJM;
+		FJQ=MI;
+		FJR=BY;
+		FJS=FJN;
+		FJT=EG;
+		FJU=EG;
 		}
-		let FPC=1e6f64* FKN;
-		let FPD=FPC* FKO;
-		let FPE=((FKQ* 1e6f64)* FKO)+ (FKR* FPC);
-		let FPG=BY+ FPF;
-		let FPH=(-FPF)/ FPD;
-		let FPI=L5([FPE[0],FPE[1],0.0,FPE[2],FPE[3]]);
-		let FPJ=(L5([0.0,0.0,(1f64* AP),0.0,0.0])).product_sum_div(CS,FPI,(-FPH),FPD);
-		let FPK=BY+ FPH;
-		let FPM=FPL/ FKO;
-		let FPN=(L5([0.0,0.0,1f64,0.0,0.0])).product_sum_div(CS,L5([FKR[0],FKR[1],0.0,FKR[2],FKR[3]]),(-FPM),FKO);
-		let FPO=BY+ FPM;
-		let FPP=FKN* FPL;
-		let FPQ=FKQ* FPL;
-		let FPR=L5([FPQ[0],FPQ[1],0.0,FPQ[2],FPQ[3]])+ L5([0.0,0.0,(1f64* FKN),0.0,0.0]);
-		let FPS=ddt(8, FPP);
-		let FPT=L5(std::array::from_fn(|i| ddt_derivative(8,FPS,(FPR)[i])));
-		let FPU=BY+ FPS;
-		let FPV=CH* staged[569];
-		let FPW=FPV* FKP;
-		let FPX=(FKS* FPV)* FPF;
-		let FPY=(FPW* FPF)/ FPD;
-		let FPZ=((L5([FPX[0],FPX[1],0.0,FPX[2],FPX[3]])+ L5([0.0,0.0,(1f64* FPW),0.0,0.0]))).product_sum_div(CS,FPI,(-FPY),FPD);
-		let FQA=BY+ FPY;
-		let FQC=FQB* FKN;
-		let FQD=FQC* FPL;
-		let FQE=(FKQ* FQB)* FPL;
-		let FQF=L5([FQE[0],FQE[1],0.0,FQE[2],FQE[3]])+ L5([0.0,0.0,(1f64* FQC),0.0,0.0]);
-		let FQG=ddt(9, FQD);
-		let FQH=L5(std::array::from_fn(|i| ddt_derivative(9,FQG,(FQF)[i])));
-		let FQI=BY+ FQG;
-		let FQJ=ddt(10, FQD);
-		let FQK=L5(std::array::from_fn(|i| ddt_derivative(10,FQJ,(FQF)[i])));
+		let FOE=1e6f64* FJP;
+		let FOF=FOE* FJQ;
+		let FOG=((FJS* 1e6f64)* FJQ)+ (FJT* FOE);
+		let FOI=BY+ FOH;
+		let FOJ=(-FOH)/ FOF;
+		let FOK=L5([FOG[0],FOG[1],0.0,FOG[2],FOG[3]]);
+		let FOL=(L5([0.0,0.0,(1f64* AP),0.0,0.0])).product_sum_div(CS,FOK,(-FOJ),FOF);
+		let FOM=BY+ FOJ;
+		let FOO=FON/ FJQ;
+		let FOP=(L5([0.0,0.0,1f64,0.0,0.0])).product_sum_div(CS,L5([FJT[0],FJT[1],0.0,FJT[2],FJT[3]]),(-FOO),FJQ);
+		let FOQ=BY+ FOO;
+		let FOR=FJP* FON;
+		let FOS=FJS* FON;
+		let FOT=L5([FOS[0],FOS[1],0.0,FOS[2],FOS[3]])+ L5([0.0,0.0,(1f64* FJP),0.0,0.0]);
+		let FOU=CH* staged[569];
+		let FOV=FOU* FJR;
+		let FOW=(FJU* FOU)* FOH;
+		let FOX=(FOV* FOH)/ FOF;
+		let FOY=((L5([FOW[0],FOW[1],0.0,FOW[2],FOW[3]])+ L5([0.0,0.0,(1f64* FOV),0.0,0.0]))).product_sum_div(CS,FOK,(-FOX),FOF);
+		let FOZ=BY+ FOX;
+		let FPB=FPA* FJP;
+		let FPC=FPB* FON;
+		let FPD=(FJS* FPA)* FON;
+		let FPE=L5([FPD[0],FPD[1],0.0,FPD[2],FPD[3]])+ L5([0.0,0.0,(1f64* FPB),0.0,0.0]);
+		let FPJ;
+		let FPK;
+		if FPF!=0.0{
+		let FPG=L3([0.0,0.0,1f64]);
+		FPJ=FPH;
+		FPK=FPG;
+		}else{
+		let FPI=L3([FHW[0],FHW[1],0.0]);
+		FPJ=FHV;
+		FPK=FPI;
+		}
+		let FPL=BY+ FPJ;
+		let FPO;
+		let FPP;
+		if FPF!=0.0{
+		let FPM=L3([AC[0],AC[1],0.0]);
+		FPO=AB;
+		FPP=FPM;
+		}else{
+		let FPN=L3([0.0,0.0,1f64]);
+		FPO=FPH;
+		FPP=FPN;
+		}
+		let FPQ=FPP- L3([FHW[0],FHW[1],0.0]);
+		let FPR=BY+ (FPO- FHV);
+		let FPW;
+		let FPX;
+		if FPS!=0.0{
+		let FPT=L3([0.0,0.0,1f64]);
+		FPW=FPU;
+		FPX=FPT;
+		}else{
+		let FPV=L3([FHK[0],FHK[1],0.0]);
+		FPW=FHJ;
+		FPX=FPV;
+		}
+		let FPY=BY+ FPW;
+		let FQB;
+		let FQC;
+		if FPS!=0.0{
+		let FPZ=L3([V[0],V[1],0.0]);
+		FQB=U;
+		FQC=FPZ;
+		}else{
+		let FQA=L3([0.0,0.0,1f64]);
+		FQB=FPU;
+		FQC=FQA;
+		}
+		let FQD=FQC- L3([FHK[0],FHK[1],0.0]);
+		let FQE=BY+ (FQB- FHJ);
+		let FQJ;
+		let FQK;
+		if FQF!=0.0{
+		let FQG=L3([0.0,0.0,1f64]);
+		FQJ=FQH;
+		FQK=FQG;
+		}else{
+		let FQI=L3([FGO[0],FGO[1],0.0]);
+		FQJ=FGN;
+		FQK=FQI;
+		}
 		let FQL=BY+ FQJ;
 		let FQQ;
 		let FQR;
-		if FQM!=0.0{
-		let FQN=L3([0.0,0.0,1f64]);
-		FQQ=FQO;
-		FQR=FQN;
+		if FQF!=0.0{
+		let FQM=O- W;
+		let FQN=Z- Y;
+		let FQO=L3([FQN[0],FQN[1],0.0]);
+		FQQ=FQM;
+		FQR=FQO;
 		}else{
-		let FQP=L3([FHW[0],FHW[1],0.0]);
-		FQQ=FHV;
+		let FQP=L3([0.0,0.0,1f64]);
+		FQQ=FQH;
 		FQR=FQP;
 		}
-		let FQS=BY+ FQQ;
-		let FQV;
-		let FQW;
-		if FQM!=0.0{
-		let FQT=L3([AC[0],AC[1],0.0]);
-		FQV=AB;
-		FQW=FQT;
+		let FQS=FQR- L3([FGO[0],FGO[1],0.0]);
+		let FQT=BY+ (FQQ- FGN);
+		let FQY;
+		let FQZ;
+		if FQU!=0.0{
+		let FQV=L3([0.0,0.0,1f64]);
+		FQY=FQW;
+		FQZ=FQV;
 		}else{
-		let FQU=L3([0.0,0.0,1f64]);
-		FQV=FQO;
-		FQW=FQU;
+		let FQX=L3([FGZ[0],FGZ[1],0.0]);
+		FQY=FGY;
+		FQZ=FQX;
 		}
-		let FQX=FQW- L3([FHW[0],FHW[1],0.0]);
-		let FQY=BY+ (FQV- FHV);
-		let FRD;
-		let FRE;
-		if FQZ!=0.0{
-		let FRA=L3([0.0,0.0,1f64]);
-		FRD=FRB;
-		FRE=FRA;
+		let FRA=BY+ FQY;
+		let FRF;
+		let FRG;
+		if FQU!=0.0{
+		let FRB=O- N;
+		let FRC=R- Q;
+		let FRD=L3([FRC[0],FRC[1],0.0]);
+		FRF=FRB;
+		FRG=FRD;
 		}else{
-		let FRC=L3([FHK[0],FHK[1],0.0]);
-		FRD=FHJ;
-		FRE=FRC;
+		let FRE=L3([0.0,0.0,1f64]);
+		FRF=FQW;
+		FRG=FRE;
 		}
-		let FRF=BY+ FRD;
-		let FRI;
-		let FRJ;
-		if FQZ!=0.0{
-		let FRG=L3([V[0],V[1],0.0]);
-		FRI=U;
-		FRJ=FRG;
+		let FRH=FRG- L3([FGZ[0],FGZ[1],0.0]);
+		let FRI=BY+ (FRF- FGY);
+		let FRN;
+		let FRO;
+		if FRJ!=0.0{
+		let FRK=L3([0.0,0.0,1f64]);
+		FRN=FRL;
+		FRO=FRK;
 		}else{
-		let FRH=L3([0.0,0.0,1f64]);
-		FRI=FRB;
-		FRJ=FRH;
+		let FRM=L3([FGC[0],FGC[1],0.0]);
+		FRN=FGB;
+		FRO=FRM;
 		}
-		let FRK=FRJ- L3([FHK[0],FHK[1],0.0]);
-		let FRL=BY+ (FRI- FHJ);
-		let FRQ;
-		let FRR;
-		if FRM!=0.0{
-		let FRN=L3([0.0,0.0,1f64]);
-		FRQ=FRO;
-		FRR=FRN;
+		let FRP=BY+ FRN;
+		let FRS;
+		let FRT;
+		if FRJ!=0.0{
+		let FRQ=L3([M[0],M[1],0.0]);
+		FRS=L;
+		FRT=FRQ;
 		}else{
-		let FRP=L3([FGO[0],FGO[1],0.0]);
-		FRQ=FGN;
-		FRR=FRP;
+		let FRR=L3([0.0,0.0,1f64]);
+		FRS=FRL;
+		FRT=FRR;
 		}
-		let FRS=BY+ FRQ;
-		let FRX;
-		let FRY;
-		if FRM!=0.0{
-		let FRT=O- W;
-		let FRU=Z- Y;
-		let FRV=L3([FRU[0],FRU[1],0.0]);
-		FRX=FRT;
-		FRY=FRV;
-		}else{
-		let FRW=L3([0.0,0.0,1f64]);
-		FRX=FRO;
-		FRY=FRW;
-		}
-		let FRZ=FRY- L3([FGO[0],FGO[1],0.0]);
-		let FSA=BY+ (FRX- FGN);
-		let FSF;
-		let FSG;
-		if FSB!=0.0{
-		let FSC=L3([0.0,0.0,1f64]);
-		FSF=FSD;
-		FSG=FSC;
-		}else{
-		let FSE=L3([FGZ[0],FGZ[1],0.0]);
-		FSF=FGY;
-		FSG=FSE;
-		}
-		let FSH=BY+ FSF;
-		let FSM;
-		let FSN;
-		if FSB!=0.0{
-		let FSI=O- N;
-		let FSJ=R- Q;
-		let FSK=L3([FSJ[0],FSJ[1],0.0]);
-		FSM=FSI;
-		FSN=FSK;
-		}else{
-		let FSL=L3([0.0,0.0,1f64]);
-		FSM=FSD;
-		FSN=FSL;
-		}
-		let FSO=FSN- L3([FGZ[0],FGZ[1],0.0]);
-		let FSP=BY+ (FSM- FGY);
-		let FSU;
-		let FSV;
-		if FSQ!=0.0{
-		let FSR=L3([0.0,0.0,1f64]);
-		FSU=FSS;
-		FSV=FSR;
-		}else{
-		let FST=L3([FGC[0],FGC[1],0.0]);
-		FSU=FGB;
-		FSV=FST;
-		}
-		let FSW=BY+ FSU;
-		let FSZ;
-		let FTA;
-		if FSQ!=0.0{
-		let FSX=L3([M[0],M[1],0.0]);
-		FSZ=L;
-		FTA=FSX;
-		}else{
-		let FSY=L3([0.0,0.0,1f64]);
-		FSZ=FSS;
-		FTA=FSY;
-		}
-		let FTB=FTA- L3([FGC[0],FGC[1],0.0]);
-		let FTC=BY+ (FSZ- FGB);
-		let FTD=FFE[0];
-		let FTE=FFE[1];
-		let FTF=FFE[2];
-		let FTG=FFE[3];
-		let FTH=FFF[0];
-		let FTI=FFF[1];
-		let FTJ=FFF[2];
-		let FTK=FFF[3];
-		let FTL=FFG[0];
-		let FTM=FFG[1];
-		let FTN=FFG[2];
-		let FTO=FFG[3];
-		let FTP=FFH[0];
-		let FTQ=FFH[1];
-		let FTR=FFH[2];
-		let FTS=FFH[3];
-		let FTT=FFI[0];
-		let FTU=FFI[1];
-		let FTV=FFI[2];
-		let FTW=FFI[3];
-		let FTX=FFJ[0];
-		let FTY=FFJ[1];
-		let FTZ=FFJ[2];
-		let FUA=FFJ[3];
-		let FUB=FFK[0];
-		let FUC=FFK[1];
-		let FUD=FFK[2];
-		let FUE=FFK[3];
-		let FUF=FFL[0];
-		let FUG=FFL[1];
-		let FUH=FFL[2];
-		let FUI=FFL[3];
-		let FUJ=FFN[0];
-		let FUK=FFN[1];
-		let FUL=FFN[2];
-		let FUM=FFN[3];
-		let FUN=FFP[0];
-		let FUO=FFP[1];
-		let FUP=FFR[0];
-		let FUQ=FFR[1];
-		let FUR=FFR[2];
-		let FUS=FFT[0];
-		let FUT=FFT[1];
-		let FUU=FFT[2];
-		let FUV=FFV[0];
-		let FUW=FFV[1];
-		let FUX=FFV[2];
-		let FUY=FFV[3];
-		let FUZ=FFX[0];
-		let FVA=FFX[1];
-		let FVB=FFZ[0];
-		let FVC=FFZ[1];
-		let FVD=FFZ[2];
-		let FVE=FFZ[3];
-		let FVF=FHX[0];
-		let FVG=FHX[1];
-		let FVH=FIZ[0];
-		let FVI=FIZ[1];
-		let FVJ=FIZ[2];
-		let FVK=FIZ[3];
-		let FVL=FJE[0];
-		let FVM=FJE[1];
-		let FVN=FJE[2];
-		let FVO=FJE[3];
-		let FVP=FJJ[0];
-		let FVQ=FJJ[1];
-		let FVR=FJJ[2];
-		let FVS=FJJ[3];
-		let FVT=FJO[0];
-		let FVU=FJO[1];
-		let FVV=FJT[0];
-		let FVW=FJT[1];
-		let FVX=FJT[2];
-		let FVY=FJY[0];
-		let FVZ=FJY[1];
-		let FWA=FJY[2];
-		let FWB=FJY[3];
-		let FWC=FKD[0];
-		let FWD=FKD[1];
-		let FWE=FKI[0];
-		let FWF=FKI[1];
-		let FWG=FKI[2];
-		let FWH=FKI[3];
-		let FWI=1f64;
-		let FWJ=FPJ[0];
-		let FWK=FPJ[1];
-		let FWL=FPJ[2];
-		let FWM=FPJ[3];
-		let FWN=FPJ[4];
-		let FWO=FPN[0];
-		let FWP=FPN[1];
-		let FWQ=FPN[2];
-		let FWR=FPN[3];
-		let FWS=FPN[4];
-		let FWT=FPT[0];
-		let FWU=FPT[1];
-		let FWV=FPT[2];
-		let FWW=FPT[3];
-		let FWX=FPT[4];
-		let FWY=FPZ[0];
-		let FWZ=FPZ[1];
-		let FXA=FPZ[2];
-		let FXB=FPZ[3];
-		let FXC=FPZ[4];
-		let FXD=FQH[0];
-		let FXE=FQH[1];
-		let FXF=FQH[2];
-		let FXG=FQH[3];
-		let FXH=FQH[4];
-		let FXI=FQK[0];
-		let FXJ=FQK[1];
-		let FXK=FQK[2];
-		let FXL=FQK[3];
-		let FXM=FQK[4];
-		let FXN=FQR[0];
-		let FXO=FQR[1];
-		let FXP=FQR[2];
-		let FXQ=FQX[0];
-		let FXR=FQX[1];
-		let FXS=FQX[2];
-		let FXT=FRE[0];
-		let FXU=FRE[1];
-		let FXV=FRE[2];
-		let FXW=FRK[0];
-		let FXX=FRK[1];
-		let FXY=FRK[2];
-		let FXZ=FRR[0];
-		let FYA=FRR[1];
-		let FYB=FRR[2];
-		let FYC=FRZ[0];
-		let FYD=FRZ[1];
-		let FYE=FRZ[2];
-		let FYF=FSG[0];
-		let FYG=FSG[1];
-		let FYH=FSG[2];
-		let FYI=FSO[0];
-		let FYJ=FSO[1];
-		let FYK=FSO[2];
-		let FYL=FSV[0];
-		let FYM=FSV[1];
-		let FYN=FSV[2];
-		let FYO=FTB[0];
-		let FYP=FTB[1];
-		let FYQ=FTB[2];
-		let FYR=FIX[0];
-		let FYS=FIX[1];
-		let FYT=FIX[2];
-		let FYU=FIX[3];
-		let FYV=FJC[0];
-		let FYW=FJC[1];
-		let FYX=FJC[2];
-		let FYY=FJC[3];
-		let FYZ=FJH[0];
-		let FZA=FJH[1];
-		let FZB=FJH[2];
-		let FZC=FJH[3];
-		let FZD=FJM[0];
-		let FZE=FJM[1];
-		let FZF=FJR[0];
-		let FZG=FJR[1];
-		let FZH=FJR[2];
-		let FZI=FJW[0];
-		let FZJ=FJW[1];
-		let FZK=FJW[2];
-		let FZL=FJW[3];
-		let FZM=FKB[0];
-		let FZN=FKB[1];
-		let FZO=FKG[0];
-		let FZP=FKG[1];
-		let FZQ=FKG[2];
-		let FZR=FKG[3];
-		let FZS=FPR[0];
-		let FZT=FPR[1];
-		let FZU=FPR[2];
-		let FZV=FPR[3];
-		let FZW=FPR[4];
-		let FZX=FQF[0];
-		let FZY=FQF[1];
-		let FZZ=FQF[2];
-		let GAA=FQF[3];
-		let GAB=FQF[4];
+		let FRU=FRT- L3([FGC[0],FGC[1],0.0]);
+		let FRV=BY+ (FRS- FGB);
+		let FRW=FFE[0];
+		let FRX=FFE[1];
+		let FRY=FFE[2];
+		let FRZ=FFE[3];
+		let FSA=FFF[0];
+		let FSB=FFF[1];
+		let FSC=FFF[2];
+		let FSD=FFF[3];
+		let FSE=FFG[0];
+		let FSF=FFG[1];
+		let FSG=FFG[2];
+		let FSH=FFG[3];
+		let FSI=FFH[0];
+		let FSJ=FFH[1];
+		let FSK=FFH[2];
+		let FSL=FFH[3];
+		let FSM=FFI[0];
+		let FSN=FFI[1];
+		let FSO=FFI[2];
+		let FSP=FFI[3];
+		let FSQ=FFJ[0];
+		let FSR=FFJ[1];
+		let FSS=FFJ[2];
+		let FST=FFJ[3];
+		let FSU=FFK[0];
+		let FSV=FFK[1];
+		let FSW=FFK[2];
+		let FSX=FFK[3];
+		let FSY=FFL[0];
+		let FSZ=FFL[1];
+		let FTA=FFL[2];
+		let FTB=FFL[3];
+		let FTC=FFN[0];
+		let FTD=FFN[1];
+		let FTE=FFN[2];
+		let FTF=FFN[3];
+		let FTG=FFP[0];
+		let FTH=FFP[1];
+		let FTI=FFR[0];
+		let FTJ=FFR[1];
+		let FTK=FFR[2];
+		let FTL=FFT[0];
+		let FTM=FFT[1];
+		let FTN=FFT[2];
+		let FTO=FFV[0];
+		let FTP=FFV[1];
+		let FTQ=FFV[2];
+		let FTR=FFV[3];
+		let FTS=FFX[0];
+		let FTT=FFX[1];
+		let FTU=FFZ[0];
+		let FTV=FFZ[1];
+		let FTW=FFZ[2];
+		let FTX=FFZ[3];
+		let FTY=FHX[0];
+		let FTZ=FHX[1];
+		let FUA=1f64;
+		let FUB=FOL[0];
+		let FUC=FOL[1];
+		let FUD=FOL[2];
+		let FUE=FOL[3];
+		let FUF=FOL[4];
+		let FUG=FOP[0];
+		let FUH=FOP[1];
+		let FUI=FOP[2];
+		let FUJ=FOP[3];
+		let FUK=FOP[4];
+		let FUL=FOY[0];
+		let FUM=FOY[1];
+		let FUN=FOY[2];
+		let FUO=FOY[3];
+		let FUP=FOY[4];
+		let FUQ=FPK[0];
+		let FUR=FPK[1];
+		let FUS=FPK[2];
+		let FUT=FPQ[0];
+		let FUU=FPQ[1];
+		let FUV=FPQ[2];
+		let FUW=FPX[0];
+		let FUX=FPX[1];
+		let FUY=FPX[2];
+		let FUZ=FQD[0];
+		let FVA=FQD[1];
+		let FVB=FQD[2];
+		let FVC=FQK[0];
+		let FVD=FQK[1];
+		let FVE=FQK[2];
+		let FVF=FQS[0];
+		let FVG=FQS[1];
+		let FVH=FQS[2];
+		let FVI=FQZ[0];
+		let FVJ=FQZ[1];
+		let FVK=FQZ[2];
+		let FVL=FRH[0];
+		let FVM=FRH[1];
+		let FVN=FRH[2];
+		let FVO=FRO[0];
+		let FVP=FRO[1];
+		let FVQ=FRO[2];
+		let FVR=FRU[0];
+		let FVS=FRU[1];
+		let FVT=FRU[2];
+		let FVU=FIX[0];
+		let FVV=FIX[1];
+		let FVW=FIX[2];
+		let FVX=FIX[3];
+		let FVY=FIZ[0];
+		let FVZ=FIZ[1];
+		let FWA=FIZ[2];
+		let FWB=FIZ[3];
+		let FWC=FJB[0];
+		let FWD=FJB[1];
+		let FWE=FJB[2];
+		let FWF=FJB[3];
+		let FWG=FJD[0];
+		let FWH=FJD[1];
+		let FWI=FJF[0];
+		let FWJ=FJF[1];
+		let FWK=FJF[2];
+		let FWL=FJH[0];
+		let FWM=FJH[1];
+		let FWN=FJH[2];
+		let FWO=FJH[3];
+		let FWP=FJJ[0];
+		let FWQ=FJJ[1];
+		let FWR=FJL[0];
+		let FWS=FJL[1];
+		let FWT=FJL[2];
+		let FWU=FJL[3];
+		let FWV=FOT[0];
+		let FWW=FOT[1];
+		let FWX=FOT[2];
+		let FWY=FOT[3];
+		let FWZ=FOT[4];
+		let FXA=FPE[0];
+		let FXB=FPE[1];
+		let FXC=FPE[2];
+		let FXD=FPE[3];
+		let FXE=FPE[4];
         {
             let record = &mut *self.canonical_output_record;
             record[0] = CE;
@@ -19600,22 +19536,22 @@ impl Instance {
             record[42] = CCZ;
             record[43] = f64::from(u8::from(FIJ));
             record[44] = FIU;
-            record[45] = f64::from(u8::from(FKM));
+            record[45] = f64::from(u8::from(FJO));
             record[46] = RS;
             record[47] = RT;
-            record[48] = oFKV;
-            record[49] = oFLB;
-            record[50] = oFLG;
-            record[51] = oFLP;
-            record[52] = oFLS;
-            record[53] = oFMB;
-            record[54] = oFMD;
-            record[55] = f64::from(u8::from(oFMW));
-            record[56] = oFON;
-            record[57] = oFNF;
-            record[58] = oFNG;
-            record[59] = FKN;
-            record[60] = FKO;
+            record[48] = oFJX;
+            record[49] = oFKD;
+            record[50] = oFKI;
+            record[51] = oFKR;
+            record[52] = oFKU;
+            record[53] = oFLD;
+            record[54] = oFLF;
+            record[55] = f64::from(u8::from(oFLY));
+            record[56] = oFNP;
+            record[57] = oFMH;
+            record[58] = oFMI;
+            record[59] = FJP;
+            record[60] = FJQ;
             record[61] = SL.0[0];
             record[62] = SL.0[1];
             record[63] = SL.0[2];
@@ -19709,7 +19645,7 @@ impl Instance {
             Some(7),
             multiplicity * (FEW),
             [0, 2, 6, 7],
-            [FTD, FTE, FTF, FTG],
+            [FRW, FRX, FRY, FRZ],
             [],
             [],
             multiplicity,
@@ -19719,7 +19655,7 @@ impl Instance {
             Some(2),
             multiplicity * (FEX),
             [0, 2, 6, 7],
-            [FTH, FTI, FTJ, FTK],
+            [FSA, FSB, FSC, FSD],
             [],
             [],
             multiplicity,
@@ -19729,7 +19665,7 @@ impl Instance {
             Some(2),
             multiplicity * (FEY),
             [0, 2, 6, 7],
-            [FTL, FTM, FTN, FTO],
+            [FSE, FSF, FSG, FSH],
             [],
             [],
             multiplicity,
@@ -19739,7 +19675,7 @@ impl Instance {
             Some(0),
             multiplicity * (FEZ),
             [0, 2, 6, 7],
-            [FTP, FTQ, FTR, FTS],
+            [FSI, FSJ, FSK, FSL],
             [],
             [],
             multiplicity,
@@ -19749,7 +19685,7 @@ impl Instance {
             Some(7),
             multiplicity * (FFA),
             [0, 2, 6, 7],
-            [FTT, FTU, FTV, FTW],
+            [FSM, FSN, FSO, FSP],
             [],
             [],
             multiplicity,
@@ -19759,7 +19695,7 @@ impl Instance {
             Some(0),
             multiplicity * (FFB),
             [0, 2, 6, 7],
-            [FTX, FTY, FTZ, FUA],
+            [FSQ, FSR, FSS, FST],
             [],
             [],
             multiplicity,
@@ -19769,7 +19705,7 @@ impl Instance {
             Some(0),
             multiplicity * (FFC),
             [0, 2, 6, 7],
-            [FUB, FUC, FUD, FUE],
+            [FSU, FSV, FSW, FSX],
             [],
             [],
             multiplicity,
@@ -19779,7 +19715,7 @@ impl Instance {
             Some(2),
             multiplicity * (FFD),
             [0, 2, 6, 7],
-            [FUF, FUG, FUH, FUI],
+            [FSY, FSZ, FTA, FTB],
             [],
             [],
             multiplicity,
@@ -19789,7 +19725,7 @@ impl Instance {
             Some(7),
             multiplicity * (FFO),
             [0, 2, 6, 7],
-            [FUJ, FUK, FUL, FUM],
+            [FTC, FTD, FTE, FTF],
             [],
             [],
             multiplicity,
@@ -19799,7 +19735,7 @@ impl Instance {
             Some(2),
             multiplicity * (FFQ),
             [2, 6],
-            [FUN, FUO],
+            [FTG, FTH],
             [],
             [],
             multiplicity,
@@ -19809,7 +19745,7 @@ impl Instance {
             Some(0),
             multiplicity * (FFS),
             [0, 2, 6],
-            [FUP, FUQ, FUR],
+            [FTI, FTJ, FTK],
             [],
             [],
             multiplicity,
@@ -19819,7 +19755,7 @@ impl Instance {
             Some(7),
             multiplicity * (FFU),
             [2, 6, 7],
-            [FUS, FUT, FUU],
+            [FTL, FTM, FTN],
             [],
             [],
             multiplicity,
@@ -19829,7 +19765,7 @@ impl Instance {
             Some(7),
             multiplicity * (FFW),
             [0, 2, 6, 7],
-            [FUV, FUW, FUX, FUY],
+            [FTO, FTP, FTQ, FTR],
             [],
             [],
             multiplicity,
@@ -19839,7 +19775,7 @@ impl Instance {
             Some(2),
             multiplicity * (FFY),
             [2, 9],
-            [FUZ, FVA],
+            [FTS, FTT],
             [],
             [],
             multiplicity,
@@ -19849,7 +19785,7 @@ impl Instance {
             Some(0),
             multiplicity * (FGA),
             [0, 2, 9, 10],
-            [FVB, FVC, FVD, FVE],
+            [FTU, FTV, FTW, FTX],
             [],
             [],
             multiplicity,
@@ -19859,87 +19795,87 @@ impl Instance {
             Some(2),
             multiplicity * (FHY),
             [0, 2],
-            [FVF, FVG],
+            [FTY, FTZ],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<4, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             Some(2),
-            multiplicity * (FJA),
-            [0, 2, 6, 7],
-            [FVH, FVI, FVJ, FVK],
+            multiplicity * (FXF),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<4, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(7),
             Some(2),
-            multiplicity * (FJF),
-            [0, 2, 6, 7],
-            [FVL, FVM, FVN, FVO],
+            multiplicity * (FXG),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<4, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(0),
             Some(2),
-            multiplicity * (FJK),
-            [0, 2, 6, 7],
-            [FVP, FVQ, FVR, FVS],
+            multiplicity * (FXH),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<2, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             Some(2),
-            multiplicity * (FJP),
-            [2, 6],
-            [FVT, FVU],
+            multiplicity * (FXI),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<3, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             Some(0),
-            multiplicity * (FJU),
-            [0, 2, 6],
-            [FVV, FVW, FVX],
+            multiplicity * (FXJ),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<4, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             Some(7),
-            multiplicity * (FJZ),
-            [0, 2, 6, 7],
-            [FVY, FVZ, FWA, FWB],
+            multiplicity * (FXK),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<2, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(9),
             Some(2),
-            multiplicity * (FKE),
-            [2, 9],
-            [FWC, FWD],
+            multiplicity * (FXL),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<4, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(10),
             Some(0),
-            multiplicity * (FKJ),
-            [0, 2, 9, 10],
-            [FWE, FWF, FWG, FWH],
+            multiplicity * (FXM),
+            [],
+            [],
             [],
             [],
             multiplicity,
@@ -19947,9 +19883,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(5),
             None,
-            multiplicity * (FPG),
+            multiplicity * (FOI),
             [5],
-            [FWI],
+            [FUA],
             [],
             [],
             multiplicity,
@@ -19967,9 +19903,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<5, 0>(
             Some(4),
             None,
-            multiplicity * (FPK),
+            multiplicity * (FOM),
             [0, 2, 5, 6, 7],
-            [FWJ, FWK, FWL, FWM, FWN],
+            [FUB, FUC, FUD, FUE, FUF],
             [],
             [],
             multiplicity,
@@ -19977,19 +19913,19 @@ impl Instance {
         stamper.stamp_current_sparse_local::<5, 0>(
             Some(4),
             None,
-            multiplicity * (FPO),
+            multiplicity * (FOQ),
             [0, 2, 4, 6, 7],
-            [FWO, FWP, FWQ, FWR, FWS],
+            [FUG, FUH, FUI, FUJ, FUK],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<5, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(4),
             None,
-            multiplicity * (FPU),
-            [0, 2, 4, 6, 7],
-            [FWT, FWU, FWV, FWW, FWX],
+            multiplicity * (FXN),
+            [],
+            [],
             [],
             [],
             multiplicity,
@@ -20017,29 +19953,29 @@ impl Instance {
         stamper.stamp_current_sparse_local::<5, 0>(
             Some(0),
             Some(2),
-            multiplicity * (FQA),
+            multiplicity * (FOZ),
             [0, 2, 5, 6, 7],
-            [FWY, FWZ, FXA, FXB, FXC],
+            [FUL, FUM, FUN, FUO, FUP],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<5, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             Some(2),
-            multiplicity * (FQI),
-            [0, 2, 4, 6, 7],
-            [FXD, FXE, FXF, FXG, FXH],
+            multiplicity * (FXO),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<5, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             Some(0),
-            multiplicity * (FQL),
-            [0, 2, 4, 6, 7],
-            [FXI, FXJ, FXK, FXL, FXM],
+            multiplicity * (FXP),
+            [],
+            [],
             [],
             [],
             multiplicity,
@@ -20087,9 +20023,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(3),
             Some(8),
-            multiplicity * (FQS),
+            multiplicity * (FPL),
             [3, 8, 11],
-            [FXN, FXO, FXP],
+            [FUQ, FUR, FUS],
             [],
             [],
             multiplicity,
@@ -20097,9 +20033,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(11),
             None,
-            multiplicity * (FQY),
+            multiplicity * (FPR),
             [3, 8, 11],
-            [FXQ, FXR, FXS],
+            [FUT, FUU, FUV],
             [],
             [],
             multiplicity,
@@ -20107,9 +20043,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(10),
             Some(8),
-            multiplicity * (FRF),
+            multiplicity * (FPY),
             [8, 10, 12],
-            [FXT, FXU, FXV],
+            [FUW, FUX, FUY],
             [],
             [],
             multiplicity,
@@ -20117,9 +20053,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(12),
             None,
-            multiplicity * (FRL),
+            multiplicity * (FQE),
             [8, 10, 12],
-            [FXW, FXX, FXY],
+            [FUZ, FVA, FVB],
             [],
             [],
             multiplicity,
@@ -20127,9 +20063,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(8),
             Some(7),
-            multiplicity * (FRS),
+            multiplicity * (FQL),
             [7, 8, 13],
-            [FXZ, FYA, FYB],
+            [FVC, FVD, FVE],
             [],
             [],
             multiplicity,
@@ -20137,9 +20073,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(13),
             None,
-            multiplicity * (FSA),
+            multiplicity * (FQT),
             [7, 8, 13],
-            [FYC, FYD, FYE],
+            [FVF, FVG, FVH],
             [],
             [],
             multiplicity,
@@ -20147,9 +20083,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(8),
             Some(9),
-            multiplicity * (FSH),
+            multiplicity * (FRA),
             [8, 9, 14],
-            [FYF, FYG, FYH],
+            [FVI, FVJ, FVK],
             [],
             [],
             multiplicity,
@@ -20157,9 +20093,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(14),
             None,
-            multiplicity * (FSP),
+            multiplicity * (FRI),
             [8, 9, 14],
-            [FYI, FYJ, FYK],
+            [FVL, FVM, FVN],
             [],
             [],
             multiplicity,
@@ -20167,9 +20103,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(1),
             Some(6),
-            multiplicity * (FSW),
+            multiplicity * (FRP),
             [1, 6, 15],
-            [FYL, FYM, FYN],
+            [FVO, FVP, FVQ],
             [],
             [],
             multiplicity,
@@ -20177,9 +20113,93 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(15),
             None,
-            multiplicity * (FTC),
+            multiplicity * (FRV),
             [1, 6, 15],
-            [FYO, FYP, FYQ],
+            [FVR, FVS, FVT],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_0 = (FJA) - (FJE) - (FJK) - (FPC);
+        let row_current_0 = ddt(0, row_charge_0);
+        stamper.stamp_current_sparse_local::<7, 0>(
+            Some(0),
+            None,
+            multiplicity * (row_current_0),
+            [0, 2, 4, 6, 7, 9, 10],
+            [ddt_derivative(0, row_current_0, (FWC) - (FWI) - (FWR) - (FXA)), ddt_derivative(0, row_current_0, (FWD) - (FWJ) - (FWS) - (FXB)), ddt_derivative(0, row_current_0, -(FXC)), ddt_derivative(0, row_current_0, (FWE) - (FWK) - (FXD)), ddt_derivative(0, row_current_0, (FWF) - (FXE)), ddt_derivative(0, row_current_0, -(FWT)), ddt_derivative(0, row_current_0, -(FWU))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_1 = -(FIW) - (FIY) - (FJA) - (FJC) - (FJI) - (FPC);
+        let row_current_1 = ddt(1, row_charge_1);
+        stamper.stamp_current_sparse_local::<6, 0>(
+            Some(2),
+            None,
+            multiplicity * (row_current_1),
+            [0, 2, 4, 6, 7, 9],
+            [ddt_derivative(1, row_current_1, -(FVU) - (FVY) - (FWC) - (FXA)), ddt_derivative(1, row_current_1, -(FVV) - (FVZ) - (FWD) - (FWG) - (FWP) - (FXB)), ddt_derivative(1, row_current_1, -(FXC)), ddt_derivative(1, row_current_1, -(FVW) - (FWA) - (FWE) - (FWH) - (FXD)), ddt_derivative(1, row_current_1, -(FVX) - (FWB) - (FWF) - (FXE)), ddt_derivative(1, row_current_1, -(FWQ))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_2 = (FOR);
+        let row_current_2 = ddt(2, row_charge_2);
+        stamper.stamp_current_sparse_local::<5, 0>(
+            Some(4),
+            None,
+            multiplicity * (row_current_2),
+            [0, 2, 4, 6, 7],
+            [ddt_derivative(2, row_current_2, (FWV)), ddt_derivative(2, row_current_2, (FWW)), ddt_derivative(2, row_current_2, (FWX)), ddt_derivative(2, row_current_2, (FWY)), ddt_derivative(2, row_current_2, (FWZ))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_3 = (FIW) + (FJC) + (FJE) + (FJG) + (FPC) + (FPC);
+        let row_current_3 = ddt(3, row_charge_3);
+        stamper.stamp_current_sparse_local::<5, 0>(
+            Some(6),
+            None,
+            multiplicity * (row_current_3),
+            [0, 2, 4, 6, 7],
+            [ddt_derivative(3, row_current_3, (FVU) + (FWI) + (FWL) + (FXA) + (FXA)), ddt_derivative(3, row_current_3, (FVV) + (FWG) + (FWJ) + (FWM) + (FXB) + (FXB)), ddt_derivative(3, row_current_3, (FXC) + (FXC)), ddt_derivative(3, row_current_3, (FVW) + (FWH) + (FWK) + (FWN) + (FXD) + (FXD)), ddt_derivative(3, row_current_3, (FVX) + (FWO) + (FXE) + (FXE))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_4 = (FIY) - (FJG);
+        let row_current_4 = ddt(4, row_charge_4);
+        stamper.stamp_current_sparse_local::<4, 0>(
+            Some(7),
+            None,
+            multiplicity * (row_current_4),
+            [0, 2, 6, 7],
+            [ddt_derivative(4, row_current_4, (FVY) - (FWL)), ddt_derivative(4, row_current_4, (FVZ) - (FWM)), ddt_derivative(4, row_current_4, (FWA) - (FWN)), ddt_derivative(4, row_current_4, (FWB) - (FWO))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_5 = (FJI);
+        let row_current_5 = ddt(5, row_charge_5);
+        stamper.stamp_current_sparse_local::<2, 0>(
+            Some(9),
+            None,
+            multiplicity * (row_current_5),
+            [2, 9],
+            [ddt_derivative(5, row_current_5, (FWP)), ddt_derivative(5, row_current_5, (FWQ))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_6 = (FJK);
+        let row_current_6 = ddt(6, row_charge_6);
+        stamper.stamp_current_sparse_local::<4, 0>(
+            Some(10),
+            None,
+            multiplicity * (row_current_6),
+            [0, 2, 9, 10],
+            [ddt_derivative(6, row_current_6, (FWR)), ddt_derivative(6, row_current_6, (FWS)), ddt_derivative(6, row_current_6, (FWT)), ddt_derivative(6, row_current_6, (FWU))],
             [],
             [],
             multiplicity,
@@ -20201,79 +20221,79 @@ impl Instance {
         self.canonical_reactive[14] = FGA;
         self.canonical_reactive[15] = FHY;
         self.canonical_reactive[16] = FIW;
-        self.canonical_reactive[17] = FYR;
-        self.canonical_reactive[18] = FYS;
-        self.canonical_reactive[19] = FYT;
-        self.canonical_reactive[20] = FYU;
-        self.canonical_reactive[21] = FJB;
-        self.canonical_reactive[22] = FYV;
-        self.canonical_reactive[23] = FYW;
-        self.canonical_reactive[24] = FYX;
-        self.canonical_reactive[25] = FYY;
-        self.canonical_reactive[26] = FJG;
-        self.canonical_reactive[27] = FYZ;
-        self.canonical_reactive[28] = FZA;
-        self.canonical_reactive[29] = FZB;
-        self.canonical_reactive[30] = FZC;
-        self.canonical_reactive[31] = FJL;
-        self.canonical_reactive[32] = FZD;
-        self.canonical_reactive[33] = FZE;
-        self.canonical_reactive[34] = FJQ;
-        self.canonical_reactive[35] = FZF;
-        self.canonical_reactive[36] = FZG;
-        self.canonical_reactive[37] = FZH;
-        self.canonical_reactive[38] = FJV;
-        self.canonical_reactive[39] = FZI;
-        self.canonical_reactive[40] = FZJ;
-        self.canonical_reactive[41] = FZK;
-        self.canonical_reactive[42] = FZL;
-        self.canonical_reactive[43] = FKA;
-        self.canonical_reactive[44] = FZM;
-        self.canonical_reactive[45] = FZN;
-        self.canonical_reactive[46] = FKF;
-        self.canonical_reactive[47] = FZO;
-        self.canonical_reactive[48] = FZP;
-        self.canonical_reactive[49] = FZQ;
-        self.canonical_reactive[50] = FZR;
-        self.canonical_reactive[51] = FPG;
+        self.canonical_reactive[17] = FVU;
+        self.canonical_reactive[18] = FVV;
+        self.canonical_reactive[19] = FVW;
+        self.canonical_reactive[20] = FVX;
+        self.canonical_reactive[21] = FIY;
+        self.canonical_reactive[22] = FVY;
+        self.canonical_reactive[23] = FVZ;
+        self.canonical_reactive[24] = FWA;
+        self.canonical_reactive[25] = FWB;
+        self.canonical_reactive[26] = FJA;
+        self.canonical_reactive[27] = FWC;
+        self.canonical_reactive[28] = FWD;
+        self.canonical_reactive[29] = FWE;
+        self.canonical_reactive[30] = FWF;
+        self.canonical_reactive[31] = FJC;
+        self.canonical_reactive[32] = FWG;
+        self.canonical_reactive[33] = FWH;
+        self.canonical_reactive[34] = FJE;
+        self.canonical_reactive[35] = FWI;
+        self.canonical_reactive[36] = FWJ;
+        self.canonical_reactive[37] = FWK;
+        self.canonical_reactive[38] = FJG;
+        self.canonical_reactive[39] = FWL;
+        self.canonical_reactive[40] = FWM;
+        self.canonical_reactive[41] = FWN;
+        self.canonical_reactive[42] = FWO;
+        self.canonical_reactive[43] = FJI;
+        self.canonical_reactive[44] = FWP;
+        self.canonical_reactive[45] = FWQ;
+        self.canonical_reactive[46] = FJK;
+        self.canonical_reactive[47] = FWR;
+        self.canonical_reactive[48] = FWS;
+        self.canonical_reactive[49] = FWT;
+        self.canonical_reactive[50] = FWU;
+        self.canonical_reactive[51] = FOI;
         self.canonical_reactive[52] = staged[1419];
-        self.canonical_reactive[53] = FPK;
-        self.canonical_reactive[54] = FPO;
-        self.canonical_reactive[55] = FPP;
-        self.canonical_reactive[56] = FZS;
-        self.canonical_reactive[57] = FZT;
-        self.canonical_reactive[58] = FZU;
-        self.canonical_reactive[59] = FZV;
-        self.canonical_reactive[60] = FZW;
+        self.canonical_reactive[53] = FOM;
+        self.canonical_reactive[54] = FOQ;
+        self.canonical_reactive[55] = FOR;
+        self.canonical_reactive[56] = FWV;
+        self.canonical_reactive[57] = FWW;
+        self.canonical_reactive[58] = FWX;
+        self.canonical_reactive[59] = FWY;
+        self.canonical_reactive[60] = FWZ;
         self.canonical_reactive[61] = staged[1420];
         self.canonical_reactive[62] = staged[1421];
-        self.canonical_reactive[63] = FQA;
-        self.canonical_reactive[64] = FQD;
-        self.canonical_reactive[65] = FZX;
-        self.canonical_reactive[66] = FZY;
-        self.canonical_reactive[67] = FZZ;
-        self.canonical_reactive[68] = GAA;
-        self.canonical_reactive[69] = GAB;
-        self.canonical_reactive[70] = FQD;
-        self.canonical_reactive[71] = FZX;
-        self.canonical_reactive[72] = FZY;
-        self.canonical_reactive[73] = FZZ;
-        self.canonical_reactive[74] = GAA;
-        self.canonical_reactive[75] = GAB;
+        self.canonical_reactive[63] = FOZ;
+        self.canonical_reactive[64] = FPC;
+        self.canonical_reactive[65] = FXA;
+        self.canonical_reactive[66] = FXB;
+        self.canonical_reactive[67] = FXC;
+        self.canonical_reactive[68] = FXD;
+        self.canonical_reactive[69] = FXE;
+        self.canonical_reactive[70] = FPC;
+        self.canonical_reactive[71] = FXA;
+        self.canonical_reactive[72] = FXB;
+        self.canonical_reactive[73] = FXC;
+        self.canonical_reactive[74] = FXD;
+        self.canonical_reactive[75] = FXE;
         self.canonical_reactive[76] = staged[1422];
         self.canonical_reactive[77] = staged[1423];
         self.canonical_reactive[78] = staged[1424];
         self.canonical_reactive[79] = staged[1425];
-        self.canonical_reactive[80] = FQS;
-        self.canonical_reactive[81] = FQY;
-        self.canonical_reactive[82] = FRF;
-        self.canonical_reactive[83] = FRL;
-        self.canonical_reactive[84] = FRS;
-        self.canonical_reactive[85] = FSA;
-        self.canonical_reactive[86] = FSH;
-        self.canonical_reactive[87] = FSP;
-        self.canonical_reactive[88] = FSW;
-        self.canonical_reactive[89] = FTC;
+        self.canonical_reactive[80] = FPL;
+        self.canonical_reactive[81] = FPR;
+        self.canonical_reactive[82] = FPY;
+        self.canonical_reactive[83] = FQE;
+        self.canonical_reactive[84] = FQL;
+        self.canonical_reactive[85] = FQT;
+        self.canonical_reactive[86] = FRA;
+        self.canonical_reactive[87] = FRI;
+        self.canonical_reactive[88] = FRP;
+        self.canonical_reactive[89] = FRV;
     }
 
     #[cold]

@@ -867,6 +867,9 @@ impl Instance {
 		let CHT=L2([0f64;2]);
 		let CHU=L4([0f64;4]);
 		let CHV=L2([0f64;2]);
+		let CJI=0f64;
+		let CJJ=0f64;
+		let CJK=0f64;
 		let F=D- E;
 		let H=G* (F- parameters[27]);
 		let I=(L2([1f64,0.0])- L2([0.0,1f64]))* G;
@@ -3972,53 +3975,38 @@ impl Instance {
 		let CIF=S+ (G* BPF);
 		let CIG=BPI* G;
 		let CIH=S+ (G* BPG);
-		let CII=ddt(0, BPM);
-		let CIJ=L3(std::array::from_fn(|i| ddt_derivative(0,CII,(BPN)[i])));
-		let CIK=S+ CII;
-		let CIL=AGD* V;
-		let CIM=S+ (-AGC);
-		let CIN=ddt(1, BPP);
-		let CIO=ddt_derivative(1,CIN,BPQ);
-		let CIP=S+ CIN;
-		let CIQ=ddt(2, BPT);
-		let CIR=L2(std::array::from_fn(|i| ddt_derivative(2,CIQ,(BPU)[i])));
-		let CIS=S+ CIQ;
-		let CIT=BPN[0];
-		let CIU=AGH;
-		let CIV=CIA[0];
-		let CIW=CIA[1];
-		let CIX=CIB[0];
-		let CIY=CIB[1];
-		let CIZ=CIC[0];
-		let CJA=CIC[1];
-		let CJB=CIC[2];
-		let CJC=CIC[3];
-		let CJD=CID[0];
-		let CJE=CID[1];
-		let CJF=CIE[0];
-		let CJG=CIE[1];
-		let CJH=CIE[2];
-		let CJI=CIG[0];
-		let CJJ=CIG[1];
-		let CJK=CIJ[0];
-		let CJL=CIJ[1];
-		let CJM=CIJ[2];
-		let CJN=CIL[0];
-		let CJO=CIL[1];
-		let CJP=CIO;
-		let CJQ=CIR[0];
-		let CJR=CIR[1];
-		let CJS=BPN[1];
-		let CJT=BPN[2];
-		let CJU=BPQ;
-		let CJV=BPU[0];
-		let CJW=BPU[1];
+		let CII=AGD* V;
+		let CIJ=S+ (-AGC);
+		let CIK=BPN[0];
+		let CIL=AGH;
+		let CIM=CIA[0];
+		let CIN=CIA[1];
+		let CIO=CIB[0];
+		let CIP=CIB[1];
+		let CIQ=CIC[0];
+		let CIR=CIC[1];
+		let CIS=CIC[2];
+		let CIT=CIC[3];
+		let CIU=CID[0];
+		let CIV=CID[1];
+		let CIW=CIE[0];
+		let CIX=CIE[1];
+		let CIY=CIE[2];
+		let CIZ=CIG[0];
+		let CJA=CIG[1];
+		let CJB=CII[0];
+		let CJC=CII[1];
+		let CJD=BPN[1];
+		let CJE=BPN[2];
+		let CJF=BPQ;
+		let CJG=BPU[0];
+		let CJH=BPU[1];
         {
             let record = &mut *self.canonical_output_record;
             record[0] = BPM;
             record[1] = BPF;
             record[2] = BPG;
-            record[3] = CIT;
+            record[3] = CIK;
         }
         if (staged[118] != 0.0) {
             stamper.stamp_potential_branch_local(Some(0), Some(3), 0, multiplicity);
@@ -4045,7 +4033,7 @@ impl Instance {
             None,
             multiplicity * (BPV),
             [6],
-            [CIU],
+            [CIL],
             [],
             [],
             multiplicity,
@@ -4055,7 +4043,7 @@ impl Instance {
             Some(3),
             multiplicity * (CHW),
             [0, 3],
-            [CIV, CIW],
+            [CIM, CIN],
             [],
             [],
             multiplicity,
@@ -4065,7 +4053,7 @@ impl Instance {
             Some(4),
             multiplicity * (CHX),
             [3, 4],
-            [CIX, CIY],
+            [CIO, CIP],
             [],
             [],
             multiplicity,
@@ -4075,7 +4063,7 @@ impl Instance {
             Some(1),
             multiplicity * (CHY),
             [1, 4, 5, 6],
-            [CIZ, CJA, CJB, CJC],
+            [CIQ, CIR, CIS, CIT],
             [],
             [],
             multiplicity,
@@ -4085,7 +4073,7 @@ impl Instance {
             Some(2),
             multiplicity * (CHZ),
             [1, 2],
-            [CJD, CJE],
+            [CIU, CIV],
             [],
             [],
             multiplicity,
@@ -4135,7 +4123,7 @@ impl Instance {
             Some(5),
             multiplicity * (CIF),
             [4, 5, 6],
-            [CJF, CJG, CJH],
+            [CIW, CIX, CIY],
             [],
             [],
             multiplicity,
@@ -4145,17 +4133,17 @@ impl Instance {
             Some(1),
             multiplicity * (CIH),
             [1, 4],
-            [CJI, CJJ],
+            [CIZ, CJA],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<3, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(4),
             Some(5),
-            multiplicity * (CIK),
-            [4, 5, 6],
-            [CJK, CJL, CJM],
+            multiplicity * (CJI),
+            [],
+            [],
             [],
             [],
             multiplicity,
@@ -4163,29 +4151,29 @@ impl Instance {
         stamper.stamp_current_sparse_local::<2, 0>(
             Some(6),
             None,
-            multiplicity * (CIM),
+            multiplicity * (CIJ),
             [4, 5],
-            [CJN, CJO],
+            [CJB, CJC],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<1, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(6),
             None,
-            multiplicity * (CIP),
-            [6],
-            [CJP],
+            multiplicity * (CJJ),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<2, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(3),
             Some(1),
-            multiplicity * (CIS),
-            [1, 3],
-            [CJQ, CJR],
+            multiplicity * (CJK),
+            [],
+            [],
             [],
             [],
             multiplicity,
@@ -4260,6 +4248,66 @@ impl Instance {
             [],
             multiplicity,
         );
+        let row_charge_0 = -(BPT);
+        let row_current_0 = ddt(0, row_charge_0);
+        stamper.stamp_current_sparse_local::<2, 0>(
+            Some(1),
+            None,
+            multiplicity * (row_current_0),
+            [1, 3],
+            [ddt_derivative(0, row_current_0, -(CJG)), ddt_derivative(0, row_current_0, -(CJH))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_1 = (BPT);
+        let row_current_1 = ddt(1, row_charge_1);
+        stamper.stamp_current_sparse_local::<2, 0>(
+            Some(3),
+            None,
+            multiplicity * (row_current_1),
+            [1, 3],
+            [ddt_derivative(1, row_current_1, (CJG)), ddt_derivative(1, row_current_1, (CJH))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_2 = (BPM);
+        let row_current_2 = ddt(2, row_charge_2);
+        stamper.stamp_current_sparse_local::<3, 0>(
+            Some(4),
+            None,
+            multiplicity * (row_current_2),
+            [4, 5, 6],
+            [ddt_derivative(2, row_current_2, (CIK)), ddt_derivative(2, row_current_2, (CJD)), ddt_derivative(2, row_current_2, (CJE))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_3 = -(BPM);
+        let row_current_3 = ddt(3, row_charge_3);
+        stamper.stamp_current_sparse_local::<3, 0>(
+            Some(5),
+            None,
+            multiplicity * (row_current_3),
+            [4, 5, 6],
+            [ddt_derivative(3, row_current_3, -(CIK)), ddt_derivative(3, row_current_3, -(CJD)), ddt_derivative(3, row_current_3, -(CJE))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_4 = (BPP);
+        let row_current_4 = ddt(4, row_charge_4);
+        stamper.stamp_current_sparse_local::<1, 0>(
+            Some(6),
+            None,
+            multiplicity * (row_current_4),
+            [6],
+            [ddt_derivative(4, row_current_4, (CJF))],
+            [],
+            [],
+            multiplicity,
+        );
         self.canonical_reactive[0] = BPV;
         self.canonical_reactive[1] = CHW;
         self.canonical_reactive[2] = CHX;
@@ -4272,15 +4320,15 @@ impl Instance {
         self.canonical_reactive[9] = CIF;
         self.canonical_reactive[10] = CIH;
         self.canonical_reactive[11] = BPM;
-        self.canonical_reactive[12] = CIT;
-        self.canonical_reactive[13] = CJS;
-        self.canonical_reactive[14] = CJT;
-        self.canonical_reactive[15] = CIM;
+        self.canonical_reactive[12] = CIK;
+        self.canonical_reactive[13] = CJD;
+        self.canonical_reactive[14] = CJE;
+        self.canonical_reactive[15] = CIJ;
         self.canonical_reactive[16] = BPP;
-        self.canonical_reactive[17] = CJU;
+        self.canonical_reactive[17] = CJF;
         self.canonical_reactive[18] = BPT;
-        self.canonical_reactive[19] = CJV;
-        self.canonical_reactive[20] = CJW;
+        self.canonical_reactive[19] = CJG;
+        self.canonical_reactive[20] = CJH;
         self.canonical_reactive[21] = staged[111];
         self.canonical_reactive[22] = staged[112];
         self.canonical_reactive[23] = staged[113];

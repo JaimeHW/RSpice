@@ -15209,35 +15209,46 @@ impl Instance {
 		let SUK=3504517f64;
 		let SUL=90789600f64;
 		let VFZ=staged[700];
-		let VHR=event_state[21];
-		let VHS=event_state[22];
-		let VHT=event_state[23];
-		let VHU=event_state[24];
-		let VHV=event_state[25];
-		let VHW=event_state[26];
-		let VIP=0.08333333333333333f64;
-		let VJA=1e-20f64;
-		let VJS=staged[705];
-		let VKN=staged[702];
-		let VLN=staged[703];
-		let VLT=staged[704];
-		let VOJ=node_potentials[4];
-		let VOT=staged[707];
-		let VPK=node_potentials[21];
-		let VPP=staged[1670];
-		let VPR=node_potentials[22];
-		let VQE=staged[1671];
-		let VQG=node_potentials[23];
-		let VQT=staged[1672];
-		let VQV=node_potentials[24];
-		let VRI=staged[1673];
-		let VRK=node_potentials[25];
-		let VRX=staged[1674];
-		let VRZ=node_potentials[26];
-		let VSM=staged[1675];
-		let VSO=node_potentials[27];
-		let VTB=staged[1676];
-		let VTD=node_potentials[28];
+		let VGT=event_state[21];
+		let VGU=event_state[22];
+		let VGV=event_state[23];
+		let VGW=event_state[24];
+		let VGX=event_state[25];
+		let VGY=event_state[26];
+		let VHR=0.08333333333333333f64;
+		let VIC=1e-20f64;
+		let VIU=staged[705];
+		let VJP=staged[702];
+		let VKP=staged[703];
+		let VKV=staged[704];
+		let VNL=node_potentials[4];
+		let VNS=staged[707];
+		let VNZ=node_potentials[21];
+		let VOE=staged[1670];
+		let VOG=node_potentials[22];
+		let VOT=staged[1671];
+		let VOV=node_potentials[23];
+		let VPI=staged[1672];
+		let VPK=node_potentials[24];
+		let VPX=staged[1673];
+		let VPZ=node_potentials[25];
+		let VQM=staged[1674];
+		let VQO=node_potentials[26];
+		let VRB=staged[1675];
+		let VRD=node_potentials[27];
+		let VRQ=staged[1676];
+		let VRS=node_potentials[28];
+		let WIQ=0f64;
+		let WIR=0f64;
+		let WIS=0f64;
+		let WIT=0f64;
+		let WIU=0f64;
+		let WIV=0f64;
+		let WIW=0f64;
+		let WIX=0f64;
+		let WIY=0f64;
+		let WIZ=0f64;
+		let WJA=0f64;
 		let mut oAMQ=0.0;
 		let mut oCMT=false;
 		let mut oCNO=0.0;
@@ -15245,9 +15256,9 @@ impl Instance {
 		let mut oCVB=0.0;
 		let mut oCVH=0.0;
 		let mut oCVT=0.0;
-		let mut oVJJ=0.0;
-		let mut oVJT=false;
-		let mut oVOD=0.0;
+		let mut oVIL=0.0;
+		let mut oVIV=false;
+		let mut oVNF=0.0;
 		let I;
 		let J;
 		let K;
@@ -36653,1075 +36664,970 @@ impl Instance {
 		VFX=POF;
 		VFY=POI;
 		}
-		let VGA=POG* VFZ;
-		let VGB=ddt(0, (VFZ* POD));
-		let VGC=L13(std::array::from_fn(|i| ddt_derivative(0,VGB,(VGA)[i])));
-		let VGD=VGA* (ctx.checked_derivative_value(VGB, 1f64));
-		let VGE=AU+ VGB;
-		let VGF=POH* VFZ;
-		let VGG=ddt(1, (VFZ* POE));
-		let VGH=L13(std::array::from_fn(|i| ddt_derivative(1,VGG,(VGF)[i])));
-		let VGI=VGF* (ctx.checked_derivative_value(VGG, 1f64));
-		let VGJ=AU+ VGG;
-		let VGK=VFY* VFZ;
-		let VGL=ddt(2, (VFZ* VFX));
-		let VGM=L13(std::array::from_fn(|i| ddt_derivative(2,VGL,(VGK)[i])));
-		let VGN=VGK* (ctx.checked_derivative_value(VGL, 1f64));
-		let VGO=AU+ VGL;
-		let VGP=PRS* VFZ;
-		let VGQ=ddt(3, (VFZ* PRR));
-		let VGR=L2(std::array::from_fn(|i| ddt_derivative(3,VGQ,(VGP)[i])));
-		let VGS=VGP* (ctx.checked_derivative_value(VGQ, 1f64));
-		let VGT=AU+ VGQ;
-		let VGU=PRU* VFZ;
-		let VGV=ddt(4, (VFZ* PRT));
-		let VGW=L3(std::array::from_fn(|i| ddt_derivative(4,VGV,(VGU)[i])));
-		let VGX=VGU* (ctx.checked_derivative_value(VGV, 1f64));
-		let VGY=AU+ VGV;
-		let VGZ=FCR* VFZ;
-		let VHA=ddt(5, (VFZ* FCQ));
-		let VHB=L3(std::array::from_fn(|i| ddt_derivative(5,VHA,(VGZ)[i])));
-		let VHC=VGZ* (ctx.checked_derivative_value(VHA, 1f64));
-		let VHD=AU+ VHA;
-		let VHE=PRW* VFZ;
-		let VHF=ddt(6, (VFZ* PRV));
-		let VHG=L2(std::array::from_fn(|i| ddt_derivative(6,VHF,(VHE)[i])));
-		let VHH=VHE* (ctx.checked_derivative_value(VHF, 1f64));
-		let VHI=AU+ VHF;
-		let VHJ=PRY* VFZ;
-		let VHK=ddt(7, (VFZ* PRX));
-		let VHL=L4(std::array::from_fn(|i| ddt_derivative(7,VHK,(VHJ)[i])));
-		let VHM=VHJ* (ctx.checked_derivative_value(VHK, 1f64));
-		let VHN=AU+ VHK;
-		let VHO=ERW* CPE;
-		let VHP=(ERX* CPE)+ (CQA* ERW);
-		let VHQ=SG&& (staged[701]!=0.0);
-		let VHX;
-		let VHY;
-		let VHZ;
-		let VIA;
-		let VIB;
-		let VIC;
-		let VID;
+		let VGA=VFZ* POD;
+		let VGB=POG* VFZ;
+		let VGC=VFZ* POE;
+		let VGD=POH* VFZ;
+		let VGE=VFZ* VFX;
+		let VGF=VFY* VFZ;
+		let VGG=VFZ* PRR;
+		let VGH=PRS* VFZ;
+		let VGI=VFZ* PRT;
+		let VGJ=PRU* VFZ;
+		let VGK=VFZ* FCQ;
+		let VGL=FCR* VFZ;
+		let VGM=VFZ* PRV;
+		let VGN=PRW* VFZ;
+		let VGO=VFZ* PRX;
+		let VGP=PRY* VFZ;
+		let VGQ=ERW* CPE;
+		let VGR=(ERX* CPE)+ (CQA* ERW);
+		let VGS=SG&& (staged[701]!=0.0);
+		let VGZ;
+		let VHA;
+		let VHB;
+		let VHC;
+		let VHD;
+		let VHE;
+		let VHF;
+		let VHG;
+		let VHH;
+		let VHI;
+		let VHJ;
+		let VHK;
+		if VGS{
+		let VHL=KPE> AU;
 		let VIE;
 		let VIF;
 		let VIG;
 		let VIH;
 		let VII;
-		if VHQ{
-		let VIJ=KPE> AU;
-		let VJC;
-		let VJD;
-		let VJE;
-		let VJF;
-		let VJG;
-		let VJH;
-		let VJI;
-		let VJJ;
+		let VIJ;
+		let VIK;
+		let VIL;
+		let VIM;
+		let VIN;
+		let VIO;
+		let VIP;
+		let VIQ;
+		let VIR;
+		let VIS;
+		let VIT;
+		if VHL{
+		let VHM=ALI/ ALG;
+		let VHN=(ALZ).product_sum_div(FX,ALX,(-VHM),ALG);
+		let VHO=ALH/ ALI;
+		let VHP=(ALY).product_sum_div(FX,ALZ,(-VHO),ALI);
+		let VHQ=ALC/ VHM;
+		let VHS=VHR* VHQ;
+		let VHT=((ALT).product_sum_div(FX,VHN,(-VHQ),VHM))* VHR;
+		let VHU=VHS* VHS;
+		let VHV=VHT* VHS;
+		let VHW=VHV+ VHV;
+		let VHX=VHM/ BKG;
+		let VHY=(VHN).product_sum_div(FX,BKJ,(-VHX),BKG);
+		let VHZ=VHX- BF;
+		let VIA=BF- (VK* (VHZ* VHU));
+		let VIB=(((VHY* VHU)+ (VHW* VHZ))* VK)* DP;
+		let VID=VIA> VIC;
+		let VIW;
+		let VIX;
+		if VID{
+		VIW=VIA;
+		VIX=VIB;
+		}else{
+		VIW=VIC;
+		VIX=JT;
+		}
+		let VIY=VIW* VIW;
+		let VIZ=VIX* VIW;
+		let VJA=BF/ VIY;
+		let VJB=((VIZ+ VIZ)).product_div((-VJA),VIY);
+		let VJC=BLE* ALI;
+		let VJD=VJC* BKI;
+		let VJE=((ALZ* BLE)* BKI)+ (BKL* VJC);
+		let VJF=BF+ VHO;
+		let VJG=VJF* VHU;
+		let VJH=(VHO+ (VK* VHU))- (KXO* (VJG* VHZ));
+		let VJI=(VHP+ (VHW* VK))- (((((VHP* VHU)+ (VHW* VJF))* VHZ)+ (VHY* VJG))* KXO);
+		let VJJ=VJH> YH;
 		let VJK;
 		let VJL;
-		let VJM;
-		let VJN;
-		let VJO;
-		let VJP;
-		let VJQ;
-		let VJR;
-		if VIJ{
-		let VIK=ALI/ ALG;
-		let VIL=(ALZ).product_sum_div(FX,ALX,(-VIK),ALG);
-		let VIM=ALH/ ALI;
-		let VIN=(ALY).product_sum_div(FX,ALZ,(-VIM),ALI);
-		let VIO=ALC/ VIK;
-		let VIQ=VIP* VIO;
-		let VIR=((ALT).product_sum_div(FX,VIL,(-VIO),VIK))* VIP;
-		let VIS=VIQ* VIQ;
-		let VIT=VIR* VIQ;
-		let VIU=VIT+ VIT;
-		let VIV=VIK/ BKG;
-		let VIW=(VIL).product_sum_div(FX,BKJ,(-VIV),BKG);
-		let VIX=VIV- BF;
-		let VIY=BF- (VK* (VIX* VIS));
-		let VIZ=(((VIW* VIS)+ (VIU* VIX))* VK)* DP;
-		let VJB=VIY> VJA;
-		let VJU;
-		let VJV;
-		if VJB{
-		VJU=VIY;
-		VJV=VIZ;
+		if VJJ{
+		VJK=VJH;
+		VJL=VJI;
 		}else{
-		VJU=VJA;
-		VJV=JT;
-		}
-		let VJW=VJU* VJU;
-		let VJX=VJV* VJU;
-		let VJY=BF/ VJW;
-		let VJZ=((VJX+ VJX)).product_div((-VJY),VJW);
-		let VKA=BLE* ALI;
-		let VKB=VKA* BKI;
-		let VKC=((ALZ* BLE)* BKI)+ (BKL* VKA);
-		let VKD=BF+ VIM;
-		let VKE=VKD* VIS;
-		let VKF=(VIM+ (VK* VIS))- (KXO* (VKE* VIX));
-		let VKG=(VIN+ (VIU* VK))- (((((VIN* VIS)+ (VIU* VKD))* VIX)+ (VIW* VKE))* KXO);
-		let VKH=VKF> YH;
-		let VKI;
-		let VKJ;
-		if VKH{
-		VKI=VKF;
-		VKJ=VKG;
-		}else{
-		VKI=YH;
-		VKJ=JT;
-		}
-		let VKK=VKB* VJY;
-		let VKL=VKK* VKI;
-		let VKM=(((VKC* VJY)+ (VJZ* VKB))* VKI)+ (VKJ* VKK);
-		let VKO=VKN> AU;
-		let VKW;
-		let VKX;
-		let VKY;
-		let VKZ;
-		if VKO{
-		let VKP=ALN/ ALL;
-		let VKQ=(AME).product_sum_div(FX,AMC,(-VKP),ALL);
-		let VKR=VKP* VKP;
-		let VKS=VKQ* VKP;
-		let VKT=VKR* ALC;
-		let VKU=VKT* ALC;
-		let VKV=((((VKS+ VKS)* ALC)+ (ALT* VKR))* ALC)+ (ALT* VKT);
-		let VLF;
-		let VLG;
-		if CI{
-		let VLC=BF+ (VKP* ALC);
-		let VLD=VKU/ VLC;
-		let VLE=(VKV).product_sum_div(FX,((VKQ* ALC)+ (ALT* VKP)),(-VLD),VLC);
-		VLF=VLD;
-		VLG=VLE;
-		}else{
-		VLF=VKU;
-		VLG=VKV;
-		}
-		let VLH=(BF+ (BL* VLF)).sqrt();
-		let VLI=BF+ VLH;
-		let VLJ=AZ* (ALL* VLI);
-		let VLK=VLJ* VJU;
-		let VLL=ALL/ VLK;
-		let VLM=(AMC).product_sum_div(FX,(((((AMC* VLI)+ (((VLG* BL)* (FX/ (FW* VLH)))* ALL))* AZ)* VJU)+ (VJV* VLJ)),(-VLL),VLK);
-		let VLO=VLN* BKH;
-		let VLP=VLO* AKZ;
-		let VLQ=VLP* VLL;
-		let VLR=VLQ* VLL;
-		let VLS=((((((BKK* VLN)* AKZ)+ (ALQ* VLO))* VLL)+ (VLM* VLP))* VLL)+ (VLM* VLQ);
-		let VLU=VKL+ (VLR/ VLT);
-		let VLV=VKM+ (VLS/ VLT);
-		VKW=VLU;
-		VKX=VLR;
-		VKY=VLV;
-		VKZ=VLS;
-		}else{
-		VKW=VKL;
-		VKX=AU;
-		VKY=VKM;
-		VKZ=JT;
-		}
-		let VLA=(VJS* VKW).sqrt();
-		let VLB=(VKY* VJS)* (FX/ (FW* VLA));
-		VJC=VIM;
-		VJD=VIS;
-		VJE=VIX;
-		VJF=VJY;
-		VJG=VKB;
-		VJH=VIQ;
-		VJI=VKX;
-		VJJ=VLA;
-		VJK=VIN;
-		VJL=VIU;
-		VJM=VIW;
-		VJN=VJZ;
-		VJO=VKC;
-		VJP=VIR;
-		VJQ=VKZ;
-		VJR=VLB;
-		}else{
-		VJC=VHR;
-		VJD=VHT;
-		VJE=VHU;
-		VJF=VHV;
-		VJG=VHW;
-		VJH=VHS;
-		VJI=AU;
-		VJJ=AU;
-		VJK=JT;
+		VJK=YH;
 		VJL=JT;
-		VJM=JT;
-		VJN=JT;
-		VJO=JT;
-		VJP=JT;
-		VJQ=JT;
-		VJR=JT;
 		}
-		oVJJ=VJJ;
-		let VJT=(((parameters[50]== BF)&& (VJS> AU))&& VIJ)&& (parameters[33]> AU);
-		oVJT=VJT;
-		let VMF;
-		let VMG;
-		let VMH;
-		let VMI;
-		let VMJ;
-		let VMK;
-		if VJT{
-		let VLW=VK* VJD;
-		let VLX=VJL* VK;
-		let VLY=(VJC+ AGY)- VLW;
-		let VLZ=(VJK- VLX)* VJD;
-		let VMA=(VJC+ BF)- VLW;
-		let VMB=VJD* VMA;
-		let VMC=((VJC/ VK)- (VJD* VLY))- (1.6f64* (VMB* VJE));
-		let VMD=((VJK/ VK)- ((VJL* VLY)+ VLZ))- (((((VJL* VMA)+ VLZ)* VJE)+ (VJM* VMB))* 1.6f64);
-		let VME=VMC> YH;
-		let VML;
-		let VMM;
+		let VJM=VJD* VJA;
+		let VJN=VJM* VJK;
+		let VJO=(((VJE* VJA)+ (VJB* VJD))* VJK)+ (VJL* VJM);
+		let VJQ=VJP> AU;
+		let VJY;
+		let VJZ;
+		let VKA;
+		let VKB;
+		if VJQ{
+		let VJR=ALN/ ALL;
+		let VJS=(AME).product_sum_div(FX,AMC,(-VJR),ALL);
+		let VJT=VJR* VJR;
+		let VJU=VJS* VJR;
+		let VJV=VJT* ALC;
+		let VJW=VJV* ALC;
+		let VJX=((((VJU+ VJU)* ALC)+ (ALT* VJT))* ALC)+ (ALT* VJV);
+		let VKH;
+		let VKI;
+		if CI{
+		let VKE=BF+ (VJR* ALC);
+		let VKF=VJW/ VKE;
+		let VKG=(VJX).product_sum_div(FX,((VJS* ALC)+ (ALT* VJR)),(-VKF),VKE);
+		VKH=VKF;
+		VKI=VKG;
+		}else{
+		VKH=VJW;
+		VKI=VJX;
+		}
+		let VKJ=(BF+ (BL* VKH)).sqrt();
+		let VKK=BF+ VKJ;
+		let VKL=AZ* (ALL* VKK);
+		let VKM=VKL* VIW;
+		let VKN=ALL/ VKM;
+		let VKO=(AMC).product_sum_div(FX,(((((AMC* VKK)+ (((VKI* BL)* (FX/ (FW* VKJ)))* ALL))* AZ)* VIW)+ (VIX* VKL)),(-VKN),VKM);
+		let VKQ=VKP* BKH;
+		let VKR=VKQ* AKZ;
+		let VKS=VKR* VKN;
+		let VKT=VKS* VKN;
+		let VKU=((((((BKK* VKP)* AKZ)+ (ALQ* VKQ))* VKN)+ (VKO* VKR))* VKN)+ (VKO* VKS);
+		let VKW=VJN+ (VKT/ VKV);
+		let VKX=VJO+ (VKU/ VKV);
+		VJY=VKW;
+		VJZ=VKT;
+		VKA=VKX;
+		VKB=VKU;
+		}else{
+		VJY=VJN;
+		VJZ=AU;
+		VKA=VJO;
+		VKB=JT;
+		}
+		let VKC=(VIU* VJY).sqrt();
+		let VKD=(VKA* VIU)* (FX/ (FW* VKC));
+		VIE=VHO;
+		VIF=VHU;
+		VIG=VHZ;
+		VIH=VJA;
+		VII=VJD;
+		VIJ=VHS;
+		VIK=VJZ;
+		VIL=VKC;
+		VIM=VHP;
+		VIN=VHW;
+		VIO=VHY;
+		VIP=VJB;
+		VIQ=VJE;
+		VIR=VHT;
+		VIS=VKB;
+		VIT=VKD;
+		}else{
+		VIE=VGT;
+		VIF=VGV;
+		VIG=VGW;
+		VIH=VGX;
+		VII=VGY;
+		VIJ=VGU;
+		VIK=AU;
+		VIL=AU;
+		VIM=JT;
+		VIN=JT;
+		VIO=JT;
+		VIP=JT;
+		VIQ=JT;
+		VIR=JT;
+		VIS=JT;
+		VIT=JT;
+		}
+		oVIL=VIL;
+		let VIV=(((parameters[50]== BF)&& (VIU> AU))&& VHL)&& (parameters[33]> AU);
+		oVIV=VIV;
+		let VLH;
+		let VLI;
+		let VLJ;
+		let VLK;
+		let VLL;
+		let VLM;
+		if VIV{
+		let VKY=VK* VIF;
+		let VKZ=VIN* VK;
+		let VLA=(VIE+ AGY)- VKY;
+		let VLB=(VIM- VKZ)* VIF;
+		let VLC=(VIE+ BF)- VKY;
+		let VLD=VIF* VLC;
+		let VLE=((VIE/ VK)- (VIF* VLA))- (1.6f64* (VLD* VIG));
+		let VLF=((VIM/ VK)- ((VIN* VLA)+ VLB))- (((((VIN* VLC)+ VLB)* VIG)+ (VIO* VLD))* 1.6f64);
+		let VLG=VLE> YH;
+		let VLN;
+		let VLO;
+		if VLG{
+		VLN=VLE;
+		VLO=VLF;
+		}else{
+		VLN=YH;
+		VLO=JT;
+		}
+		let VLP=VIH/ VII;
+		let VLQ=VLP* VLN;
+		let VLR=(((VIP).product_sum_div(FX,VIQ,(-VLP),VII))* VLN)+ (VLO* VLP);
+		let VLS=VIH* VIJ;
+		let VLT=(VIE+ (19.2f64* VIF))- (VK* (VIE* VIF));
+		let VLU=(BF- VKY)- (VLT* VIG);
+		let VLV=VLS* VLU;
+		let VLW=(((VIP* VIJ)+ (VIR* VIH))* VLU)+ (((VKZ* DP)- ((((VIM+ (VIN* 19.2f64))- (((VIM* VIF)+ (VIN* VIE))* VK))* VIG)+ (VIO* VLT)))* VLS);
+		let VLX=ESL* ESL;
+		let VLY=ESS* ESL;
+		let VLZ=VLX* ERW;
+		let VMA=ESJ* ESJ;
+		let VMB=ESQ* ESJ;
+		let VMC=(VLZ* CPE)/ VMA;
+		let VMD=((((((VLY+ VLY)* ERW)+ (ERX* VLX))* CPE)+ (CQA* VLZ))).product_sum_div(FX,(VMB+ VMB),(-VMC),VMA);
+		let VME=VJP> AU;
+		let VMR;
+		let VMS;
+		let VMT;
+		let VMU;
 		if VME{
-		VML=VMC;
-		VMM=VMD;
+		let VMF=BF+ VKY;
+		let VMG=VK* VII;
+		let VMH=(VMG* VII)* VKV;
+		let VMI=(VIK* VMF)/ VMH;
+		let VMJ=VLQ+ VMI;
+		let VMK=VLR+ ((((VIS* VMF)+ (VKZ* VIK))).product_sum_div(FX,((((VIQ* VK)* VII)+ (VIQ* VMG))* VKV),(-VMI),VMH));
+		let VML=VIK* VIJ;
+		let VMM=BF+ VIG;
+		let VMN=VII* VKV;
+		let VMO=(VML* VMM)/ VMN;
+		let VMP=VLV- VMO;
+		let VMQ=VLW- ((((((VIS* VIJ)+ (VIR* VIK))* VMM)+ (VIO* VML))).product_sum_div(FX,(VIQ* VKV),(-VMO),VMN));
+		VMR=VMJ;
+		VMS=VMP;
+		VMT=VMK;
+		VMU=VMQ;
 		}else{
-		VML=YH;
-		VMM=JT;
+		VMR=VLQ;
+		VMS=VLV;
+		VMT=VLR;
+		VMU=VLW;
 		}
-		let VMN=VJF/ VJG;
-		let VMO=VMN* VML;
-		let VMP=(((VJN).product_sum_div(FX,VJO,(-VMN),VJG))* VML)+ (VMM* VMN);
-		let VMQ=VJF* VJH;
-		let VMR=(VJC+ (19.2f64* VJD))- (VK* (VJC* VJD));
-		let VMS=(BF- VLW)- (VMR* VJE);
-		let VMT=VMQ* VMS;
-		let VMU=(((VJN* VJH)+ (VJP* VJF))* VMS)+ (((VLX* DP)- ((((VJK+ (VJL* 19.2f64))- (((VJK* VJD)+ (VJL* VJC))* VK))* VJE)+ (VJM* VMR)))* VMQ);
-		let VMV=ESL* ESL;
-		let VMW=ESS* ESL;
-		let VMX=VMV* ERW;
-		let VMY=ESJ* ESJ;
-		let VMZ=ESQ* ESJ;
-		let VNA=(VMX* CPE)/ VMY;
-		let VNB=((((((VMW+ VMW)* ERW)+ (ERX* VMV))* CPE)+ (CQA* VMX))).product_sum_div(FX,(VMZ+ VMZ),(-VNA),VMY);
-		let VNC=VKN> AU;
-		let VNP;
-		let VNQ;
-		let VNR;
-		let VNS;
-		if VNC{
-		let VND=BF+ VLW;
-		let VNE=VK* VJG;
-		let VNF=(VNE* VJG)* VLT;
-		let VNG=(VJI* VND)/ VNF;
-		let VNH=VMO+ VNG;
-		let VNI=VMP+ ((((VJQ* VND)+ (VLX* VJI))).product_sum_div(FX,((((VJO* VK)* VJG)+ (VJO* VNE))* VLT),(-VNG),VNF));
-		let VNJ=VJI* VJH;
-		let VNK=BF+ VJE;
-		let VNL=VJG* VLT;
-		let VNM=(VNJ* VNK)/ VNL;
-		let VNN=VMT- VNM;
-		let VNO=VMU- ((((((VJQ* VJH)+ (VJP* VJI))* VNK)+ (VJM* VNJ))).product_sum_div(FX,(VJO* VLT),(-VNM),VNL));
-		VNP=VNH;
-		VNQ=VNN;
-		VNR=VNI;
-		VNS=VNO;
+		let VMV=VIU/ VMR;
+		let VMW=VMV.sqrt();
+		let VMX=((VMT).product_div((-VMV),VMR))* (FX/ (FW* VMW));
+		let VMY=VIL<= AU;
+		let VNB;
+		let VNC;
+		if VMY{
+		VNB=AU;
+		VNC=JT;
 		}else{
-		VNP=VMO;
-		VNQ=VMT;
-		VNR=VMP;
-		VNS=VMU;
+		let VMZ=(VMS* VMW)/ VIL;
+		let VNA=(((VMU* VMW)+ (VMX* VMS))).product_sum_div(FX,VIT,(-VMZ),VIL);
+		VNB=VMZ;
+		VNC=VNA;
 		}
-		let VNT=VJS/ VNP;
-		let VNU=VNT.sqrt();
-		let VNV=((VNR).product_div((-VNT),VNP))* (FX/ (FW* VNU));
-		let VNW=VJJ<= AU;
-		let VNZ;
-		let VOA;
-		if VNW{
-		VNZ=AU;
-		VOA=JT;
+		let VND=VNB> AU;
+		let VNF;
+		let VNG;
+		if VND{
+		let VNE=VNB< BF;
+		let VNJ;
+		let VNK;
+		if VNE{
+		VNJ=VNB;
+		VNK=VNC;
 		}else{
-		let VNX=(VNQ* VNU)/ VJJ;
-		let VNY=(((VNS* VNU)+ (VNV* VNQ))).product_sum_div(FX,VJR,(-VNX),VJJ);
-		VNZ=VNX;
-		VOA=VNY;
+		VNJ=BF;
+		VNK=JT;
 		}
-		let VOB=VNZ> AU;
-		let VOD;
-		let VOE;
-		if VOB{
-		let VOC=VNZ< BF;
-		let VOH;
+		VNF=VNJ;
+		VNG=VNK;
+		}else{
+		VNF=AU;
+		VNG=JT;
+		}
+		oVNF=VNF;
+		let VNH=(VNF* VIL)/ VMW;
+		let VNI=(((VNG* VIL)+ (VIT* VNF))).product_sum_div(FX,VMX,(-VNH),VMW);
+		VLH=VMR;
+		VLI=VMC;
+		VLJ=VNH;
+		VLK=VMT;
+		VLL=VMD;
+		VLM=VNI;
+		}else{
+		VLH=YH;
+		VLI=VGQ;
+		VLJ=AU;
+		VLK=JT;
+		VLL=VGR;
+		VLM=JT;
+		}
+		VGZ=VLH;
+		VHA=VLI;
+		VHB=VLJ;
+		VHC=VIE;
+		VHD=VIJ;
+		VHE=VIF;
+		VHF=VIG;
+		VHG=VIH;
+		VHH=VII;
+		VHI=VLK;
+		VHJ=VLL;
+		VHK=VLM;
+		}else{
+		VGZ=YH;
+		VHA=VGQ;
+		VHB=AU;
+		VHC=VGT;
+		VHD=VGU;
+		VHE=VGV;
+		VHF=VGW;
+		VHG=VGX;
+		VHH=VGY;
+		VHI=JT;
+		VHJ=VGR;
+		VHK=JT;
+		}
+		let VNM=VNL/ VGZ;
+		let VNN=(L5([1f64,0.0,0.0,0.0,0.0])).product_sum_div(FX,L5([0.0,VHI[0],VHI[1],VHI[2],VHI[3]]),(-VNM),VGZ);
+		let VNO=AU+ VNM;
+		let VNP=VHA* VNL;
+		let VNQ=VHJ* VNL;
+		let VNR=L5([0.0,VNQ[0],VNQ[1],VNQ[2],VNQ[3]])+ L5([(1f64* VHA),0.0,0.0,0.0,0.0]);
+		let VNT=VNS* VHA;
+		let VNU=(VHJ* VNS)* VNL;
+		let VNV=-(VNT* VNL);
+		let VNW=(L5([0.0,VNU[0],VNU[1],VNU[2],VNU[3]])+ L5([(1f64* VNT),0.0,0.0,0.0,0.0]))* DP;
+		let VNX=FM* staged[708];
+		let VNY=VNX* VHB;
+		let VOA=(VHK* VNX)* VNZ;
+		let VOB=L5([VOA[0],VOA[1],VOA[2],VOA[3],0.0])+ L5([0.0,0.0,0.0,0.0,(1f64* VNY)]);
+		let VOC=AU+ (VNY* VNZ);
+		let VOD=AU+ VNZ;
 		let VOI;
-		if VOC{
-		VOH=VNZ;
-		VOI=VOA;
+		let VOJ;
+		if VOE!=0.0{
+		let VOF=L3([0.0,0.0,1f64]);
+		VOI=VOG;
+		VOJ=VOF;
 		}else{
-		VOH=BF;
-		VOI=JT;
+		let VOH=L3([KUA[0],KUA[1],0.0]);
+		VOI=KTZ;
+		VOJ=VOH;
 		}
-		VOD=VOH;
-		VOE=VOI;
+		let VOK=AU+ VOI;
+		let VOP;
+		let VOQ;
+		if VOE!=0.0{
+		let VOL=KVC- KSR;
+		let VOM=L2([1f64,0.0])- L2([0.0,KSS]);
+		let VON=L3([VOM[0],VOM[1],0.0]);
+		VOP=VOL;
+		VOQ=VON;
 		}else{
-		VOD=AU;
-		VOE=JT;
+		let VOO=L3([0.0,0.0,1f64]);
+		VOP=VOG;
+		VOQ=VOO;
 		}
-		oVOD=VOD;
-		let VOF=(VOD* VJJ)/ VNU;
-		let VOG=(((VOE* VJJ)+ (VJR* VOD))).product_sum_div(FX,VNV,(-VOF),VNU);
-		VMF=VNP;
-		VMG=VNA;
-		VMH=VOF;
-		VMI=VNR;
-		VMJ=VNB;
-		VMK=VOG;
+		let VOR=VOQ- L3([KUA[0],KUA[1],0.0]);
+		let VOS=AU+ (VOP- KTZ);
+		let VOX;
+		let VOY;
+		if VOT!=0.0{
+		let VOU=L3([0.0,0.0,1f64]);
+		VOX=VOV;
+		VOY=VOU;
 		}else{
-		VMF=YH;
-		VMG=VHO;
-		VMH=AU;
-		VMI=JT;
-		VMJ=VHP;
-		VMK=JT;
+		let VOW=L3([KTO[0],KTO[1],0.0]);
+		VOX=KTN;
+		VOY=VOW;
 		}
-		VHX=VMF;
-		VHY=VMG;
-		VHZ=VMH;
-		VIA=VJC;
-		VIB=VJH;
-		VIC=VJD;
-		VID=VJE;
-		VIE=VJF;
-		VIF=VJG;
-		VIG=VMI;
-		VIH=VMJ;
-		VII=VMK;
+		let VOZ=AU+ VOX;
+		let VPE;
+		let VPF;
+		if VOT!=0.0{
+		let VPA=DR- KSR;
+		let VPB=L2([0.0,1f64])- L2([KSS,0.0]);
+		let VPC=L3([VPB[0],VPB[1],0.0]);
+		VPE=VPA;
+		VPF=VPC;
 		}else{
-		VHX=YH;
-		VHY=VHO;
-		VHZ=AU;
-		VIA=VHR;
-		VIB=VHS;
-		VIC=VHT;
-		VID=VHU;
-		VIE=VHV;
-		VIF=VHW;
-		VIG=JT;
-		VIH=VHP;
-		VII=JT;
+		let VPD=L3([0.0,0.0,1f64]);
+		VPE=VOV;
+		VPF=VPD;
 		}
-		let VOK=VOJ/ VHX;
-		let VOL=(L5([1f64,0.0,0.0,0.0,0.0])).product_sum_div(FX,L5([0.0,VIG[0],VIG[1],VIG[2],VIG[3]]),(-VOK),VHX);
-		let VOM=AU+ VOK;
-		let VON=VIH* VOJ;
-		let VOO=L5([0.0,VON[0],VON[1],VON[2],VON[3]])+ L5([(1f64* VHY),0.0,0.0,0.0,0.0]);
-		let VOP=ddt(8, (VHY* VOJ));
-		let VOQ=L5(std::array::from_fn(|i| ddt_derivative(8,VOP,(VOO)[i])));
-		let VOR=VOO* (ctx.checked_derivative_value(VOP, 1f64));
-		let VOS=AU+ VOP;
-		let VOU=VOT* VHY;
-		let VOV=VOU* VOJ;
-		let VOW=(VIH* VOT)* VOJ;
-		let VOX=L5([0.0,VOW[0],VOW[1],VOW[2],VOW[3]])+ L5([(1f64* VOU),0.0,0.0,0.0,0.0]);
-		let VOY=ddt(9, VOV);
-		let VOZ=L5(std::array::from_fn(|i| ddt_derivative(9,VOY,(VOX)[i])));
-		let VPA=VOZ* DP;
-		let VPB=(VOX* (ctx.checked_derivative_value(VOY, 1f64)))* DP;
-		let VPC=AU+ (-VOY);
-		let VPD=ddt(10, VOV);
-		let VPE=L5(std::array::from_fn(|i| ddt_derivative(10,VPD,(VOX)[i])));
-		let VPF=VPE* DP;
-		let VPG=(VOX* (ctx.checked_derivative_value(VPD, 1f64)))* DP;
-		let VPH=AU+ (-VPD);
-		let VPI=FM* staged[708];
-		let VPJ=VPI* VHZ;
-		let VPL=(VII* VPI)* VPK;
-		let VPM=L5([VPL[0],VPL[1],VPL[2],VPL[3],0.0])+ L5([0.0,0.0,0.0,0.0,(1f64* VPJ)]);
-		let VPN=AU+ (VPJ* VPK);
-		let VPO=AU+ VPK;
+		let VPG=VPF- L3([KTO[0],KTO[1],0.0]);
+		let VPH=AU+ (VPE- KTN);
+		let VPM;
+		let VPN;
+		if VPI!=0.0{
+		let VPJ=L3([0.0,0.0,1f64]);
+		VPM=VPK;
+		VPN=VPJ;
+		}else{
+		let VPL=L3([KSQ[0],KSQ[1],0.0]);
+		VPM=KSP;
+		VPN=VPL;
+		}
+		let VPO=AU+ VPM;
 		let VPT;
 		let VPU;
-		if VPP!=0.0{
-		let VPQ=L3([0.0,0.0,1f64]);
-		VPT=VPR;
-		VPU=VPQ;
+		if VPI!=0.0{
+		let VPP=KSR- DJ;
+		let VPQ=L2([0.0,KSS])- L2([DL,0.0]);
+		let VPR=L3([VPQ[0],VPQ[1],0.0]);
+		VPT=VPP;
+		VPU=VPR;
 		}else{
-		let VPS=L3([KUA[0],KUA[1],0.0]);
-		VPT=KTZ;
+		let VPS=L3([0.0,0.0,1f64]);
+		VPT=VPK;
 		VPU=VPS;
 		}
-		let VPV=AU+ VPT;
-		let VQA;
+		let VPV=VPU- L3([KSQ[0],KSQ[1],0.0]);
+		let VPW=AU+ (VPT- KSP);
 		let VQB;
-		if VPP!=0.0{
-		let VPW=KVC- KSR;
-		let VPX=L2([1f64,0.0])- L2([0.0,KSS]);
-		let VPY=L3([VPX[0],VPX[1],0.0]);
-		VQA=VPW;
-		VQB=VPY;
-		}else{
-		let VPZ=L3([0.0,0.0,1f64]);
-		VQA=VPR;
+		let VQC;
+		if VPX!=0.0{
+		let VPY=L3([0.0,0.0,1f64]);
 		VQB=VPZ;
+		VQC=VPY;
+		}else{
+		let VQA=L3([KTD[0],KTD[1],0.0]);
+		VQB=KTC;
+		VQC=VQA;
 		}
-		let VQC=VQB- L3([KUA[0],KUA[1],0.0]);
-		let VQD=AU+ (VQA- KTZ);
+		let VQD=AU+ VQB;
 		let VQI;
 		let VQJ;
-		if VQE!=0.0{
-		let VQF=L3([0.0,0.0,1f64]);
-		VQI=VQG;
-		VQJ=VQF;
+		if VPX!=0.0{
+		let VQE=KSR- DN;
+		let VQF=L2([KSS,0.0])- L2([0.0,1f64]);
+		let VQG=L3([VQF[0],VQF[1],0.0]);
+		VQI=VQE;
+		VQJ=VQG;
 		}else{
-		let VQH=L3([KTO[0],KTO[1],0.0]);
-		VQI=KTN;
+		let VQH=L3([0.0,0.0,1f64]);
+		VQI=VPZ;
 		VQJ=VQH;
 		}
-		let VQK=AU+ VQI;
-		let VQP;
+		let VQK=VQJ- L3([KTD[0],KTD[1],0.0]);
+		let VQL=AU+ (VQI- KTC);
 		let VQQ;
-		if VQE!=0.0{
-		let VQL=DR- KSR;
-		let VQM=L2([0.0,1f64])- L2([KSS,0.0]);
-		let VQN=L3([VQM[0],VQM[1],0.0]);
-		VQP=VQL;
-		VQQ=VQN;
-		}else{
-		let VQO=L3([0.0,0.0,1f64]);
-		VQP=VQG;
+		let VQR;
+		if VQM!=0.0{
+		let VQN=L3([0.0,0.0,1f64]);
 		VQQ=VQO;
+		VQR=VQN;
+		}else{
+		let VQP=L3([KSD[0],KSD[1],0.0]);
+		VQQ=KSC;
+		VQR=VQP;
 		}
-		let VQR=VQQ- L3([KTO[0],KTO[1],0.0]);
-		let VQS=AU+ (VQP- KTN);
+		let VQS=AU+ VQQ;
 		let VQX;
 		let VQY;
-		if VQT!=0.0{
-		let VQU=L3([0.0,0.0,1f64]);
-		VQX=VQV;
-		VQY=VQU;
+		if VQM!=0.0{
+		let VQT=KSE- DF;
+		let VQU=L2([1f64,0.0])- L2([0.0,DH]);
+		let VQV=L3([VQU[0],VQU[1],0.0]);
+		VQX=VQT;
+		VQY=VQV;
 		}else{
-		let VQW=L3([KSQ[0],KSQ[1],0.0]);
-		VQX=KSP;
+		let VQW=L3([0.0,0.0,1f64]);
+		VQX=VQO;
 		VQY=VQW;
 		}
-		let VQZ=AU+ VQX;
-		let VRE;
+		let VQZ=VQY- L3([KSD[0],KSD[1],0.0]);
+		let VRA=AU+ (VQX- KSC);
 		let VRF;
-		if VQT!=0.0{
-		let VRA=KSR- DJ;
-		let VRB=L2([0.0,KSS])- L2([DL,0.0]);
-		let VRC=L3([VRB[0],VRB[1],0.0]);
-		VRE=VRA;
-		VRF=VRC;
-		}else{
-		let VRD=L3([0.0,0.0,1f64]);
-		VRE=VQV;
+		let VRG;
+		if VRB!=0.0{
+		let VRC=L3([0.0,0.0,1f64]);
 		VRF=VRD;
+		VRG=VRC;
+		}else{
+		let VRE=L3([KRD[0],KRD[1],0.0]);
+		VRF=KRC;
+		VRG=VRE;
 		}
-		let VRG=VRF- L3([KSQ[0],KSQ[1],0.0]);
-		let VRH=AU+ (VRE- KSP);
+		let VRH=AU+ VRF;
 		let VRM;
 		let VRN;
-		if VRI!=0.0{
-		let VRJ=L3([0.0,0.0,1f64]);
-		VRM=VRK;
-		VRN=VRJ;
+		if VRB!=0.0{
+		let VRI=KRE- DA;
+		let VRJ=L2([1f64,0.0])- L2([0.0,1f64]);
+		let VRK=L3([VRJ[0],VRJ[1],0.0]);
+		VRM=VRI;
+		VRN=VRK;
 		}else{
-		let VRL=L3([KTD[0],KTD[1],0.0]);
-		VRM=KTC;
+		let VRL=L3([0.0,0.0,1f64]);
+		VRM=VRD;
 		VRN=VRL;
 		}
-		let VRO=AU+ VRM;
-		let VRT;
+		let VRO=VRN- L3([KRD[0],KRD[1],0.0]);
+		let VRP=AU+ (VRM- KRC);
 		let VRU;
-		if VRI!=0.0{
-		let VRP=KSR- DN;
-		let VRQ=L2([KSS,0.0])- L2([0.0,1f64]);
-		let VRR=L3([VRQ[0],VRQ[1],0.0]);
-		VRT=VRP;
-		VRU=VRR;
-		}else{
-		let VRS=L3([0.0,0.0,1f64]);
-		VRT=VRK;
+		let VRV;
+		if VRQ!=0.0{
+		let VRR=L3([0.0,0.0,1f64]);
 		VRU=VRS;
+		VRV=VRR;
+		}else{
+		let VRT=L3([KRQ[0],KRQ[1],0.0]);
+		VRU=KRP;
+		VRV=VRT;
 		}
-		let VRV=VRU- L3([KTD[0],KTD[1],0.0]);
-		let VRW=AU+ (VRT- KTC);
+		let VRW=AU+ VRU;
 		let VSB;
 		let VSC;
-		if VRX!=0.0{
-		let VRY=L3([0.0,0.0,1f64]);
-		VSB=VRZ;
-		VSC=VRY;
+		if VRQ!=0.0{
+		let VRX=KRR- DB;
+		let VRY=L2([1f64,0.0])- L2([0.0,DD]);
+		let VRZ=L3([VRY[0],VRY[1],0.0]);
+		VSB=VRX;
+		VSC=VRZ;
 		}else{
-		let VSA=L3([KSD[0],KSD[1],0.0]);
-		VSB=KSC;
+		let VSA=L3([0.0,0.0,1f64]);
+		VSB=VRS;
 		VSC=VSA;
 		}
-		let VSD=AU+ VSB;
-		let VSI;
-		let VSJ;
-		if VRX!=0.0{
-		let VSE=KSE- DF;
-		let VSF=L2([1f64,0.0])- L2([0.0,DH]);
-		let VSG=L3([VSF[0],VSF[1],0.0]);
-		VSI=VSE;
-		VSJ=VSG;
-		}else{
-		let VSH=L3([0.0,0.0,1f64]);
-		VSI=VRZ;
-		VSJ=VSH;
-		}
-		let VSK=VSJ- L3([KSD[0],KSD[1],0.0]);
-		let VSL=AU+ (VSI- KSC);
-		let VSQ;
-		let VSR;
-		if VSM!=0.0{
-		let VSN=L3([0.0,0.0,1f64]);
-		VSQ=VSO;
-		VSR=VSN;
-		}else{
-		let VSP=L3([KRD[0],KRD[1],0.0]);
-		VSQ=KRC;
-		VSR=VSP;
-		}
-		let VSS=AU+ VSQ;
-		let VSX;
-		let VSY;
-		if VSM!=0.0{
-		let VST=KRE- DA;
-		let VSU=L2([1f64,0.0])- L2([0.0,1f64]);
-		let VSV=L3([VSU[0],VSU[1],0.0]);
-		VSX=VST;
-		VSY=VSV;
-		}else{
-		let VSW=L3([0.0,0.0,1f64]);
-		VSX=VSO;
-		VSY=VSW;
-		}
-		let VSZ=VSY- L3([KRD[0],KRD[1],0.0]);
-		let VTA=AU+ (VSX- KRC);
-		let VTF;
-		let VTG;
-		if VTB!=0.0{
-		let VTC=L3([0.0,0.0,1f64]);
-		VTF=VTD;
-		VTG=VTC;
-		}else{
-		let VTE=L3([KRQ[0],KRQ[1],0.0]);
-		VTF=KRP;
-		VTG=VTE;
-		}
-		let VTH=AU+ VTF;
-		let VTM;
-		let VTN;
-		if VTB!=0.0{
-		let VTI=KRR- DB;
-		let VTJ=L2([1f64,0.0])- L2([0.0,DD]);
-		let VTK=L3([VTJ[0],VTJ[1],0.0]);
-		VTM=VTI;
-		VTN=VTK;
-		}else{
-		let VTL=L3([0.0,0.0,1f64]);
-		VTM=VTD;
-		VTN=VTL;
-		}
-		let VTO=VTN- L3([KRQ[0],KRQ[1],0.0]);
-		let VTP=AU+ (VTM- KRP);
-		let VTQ=KQF[0];
-		let VTR=KQF[1];
-		let VTS=KQF[2];
-		let VTT=KQF[3];
-		let VTU=KQG[0];
-		let VTV=KQG[1];
-		let VTW=KQG[2];
-		let VTX=KQG[3];
-		let VTY=KQH[0];
-		let VTZ=KQH[1];
-		let VUA=KQH[2];
-		let VUB=KQH[3];
-		let VUC=KQI[0];
-		let VUD=KQI[1];
-		let VUE=KQI[2];
-		let VUF=KQI[3];
-		let VUG=KQJ[0];
-		let VUH=KQJ[1];
-		let VUI=KQJ[2];
-		let VUJ=KQJ[3];
-		let VUK=KQK[0];
-		let VUL=KQK[1];
-		let VUM=KQK[2];
-		let VUN=KQK[3];
-		let VUO=KQL[0];
-		let VUP=KQL[1];
-		let VUQ=KQL[2];
-		let VUR=KQL[3];
-		let VUS=KQM[0];
-		let VUT=KQM[1];
-		let VUU=KQM[2];
-		let VUV=KQM[3];
-		let VUW=KQO[0];
-		let VUX=KQO[1];
-		let VUY=KQO[2];
-		let VUZ=KQO[3];
-		let VVA=KQQ[0];
-		let VVB=KQQ[1];
-		let VVC=KQS[0];
-		let VVD=KQS[1];
-		let VVE=KQS[2];
-		let VVF=KQU[0];
-		let VVG=KQU[1];
-		let VVH=KQU[2];
-		let VVI=KQW[0];
-		let VVJ=KQW[1];
-		let VVK=KQW[2];
-		let VVL=KQW[3];
-		let VVM=KQY[0];
-		let VVN=KQY[1];
-		let VVO=KQY[2];
-		let VVP=KQY[3];
-		let VVQ=KQY[4];
-		let VVR=KRA[0];
-		let VVS=KRA[1];
-		let VVT=KRA[2];
-		let VVU=KRA[3];
-		let VVV=KRA[4];
-		let VVW=KRA[5];
-		let VVX=KUE[0];
-		let VVY=KUE[1];
-		let VVZ=KUI[0];
-		let VWA=KUI[1];
-		let VWB=POK;
-		let VWC=POS[0];
-		let VWD=POT[0];
-		let VWE=POS[1];
-		let VWF=POT[1];
-		let VWG=POS[2];
-		let VWH=POT[2];
-		let VWI=POS[3];
-		let VWJ=POT[3];
-		let VWK=POS[4];
-		let VWL=POT[4];
-		let VWM=POS[5];
-		let VWN=POT[5];
-		let VWO=POS[6];
-		let VWP=POT[6];
-		let VWQ=POS[7];
-		let VWR=POT[7];
-		let VWS=POS[8];
-		let VWT=POT[8];
-		let VWU=POS[9];
-		let VWV=POT[9];
-		let VWW=POS[10];
-		let VWX=POT[10];
-		let VWY=POS[11];
-		let VWZ=POT[11];
-		let VXA=POS[12];
-		let VXB=POT[12];
-		let VXC=POV;
-		let VXD=PPB[0];
-		let VXE=PPC[0];
-		let VXF=PPB[1];
-		let VXG=PPC[1];
-		let VXH=PPB[2];
-		let VXI=PPC[2];
-		let VXJ=PPB[3];
-		let VXK=PPC[3];
-		let VXL=PPB[4];
-		let VXM=PPC[4];
-		let VXN=PPB[5];
-		let VXO=PPC[5];
-		let VXP=PPB[6];
-		let VXQ=PPC[6];
-		let VXR=PPB[7];
-		let VXS=PPC[7];
-		let VXT=PPB[8];
-		let VXU=PPC[8];
-		let VXV=PPB[9];
-		let VXW=PPC[9];
-		let VXX=PPB[10];
-		let VXY=PPC[10];
-		let VXZ=PPB[11];
-		let VYA=PPC[11];
-		let VYB=PPB[12];
-		let VYC=PPC[12];
-		let VYD=PPE;
-		let VYE=PPK[0];
-		let VYF=PPL[0];
-		let VYG=PPK[1];
-		let VYH=PPL[1];
-		let VYI=PPK[2];
-		let VYJ=PPL[2];
-		let VYK=PPK[3];
-		let VYL=PPL[3];
-		let VYM=PPK[4];
-		let VYN=PPL[4];
-		let VYO=PPK[5];
-		let VYP=PPL[5];
-		let VYQ=PPK[6];
-		let VYR=PPL[6];
-		let VYS=PPK[7];
-		let VYT=PPL[7];
-		let VYU=PPK[8];
-		let VYV=PPL[8];
-		let VYW=PPK[9];
-		let VYX=PPL[9];
-		let VYY=PPK[10];
-		let VYZ=PPL[10];
-		let VZA=PPK[11];
-		let VZB=PPL[11];
-		let VZC=PPK[12];
-		let VZD=PPL[12];
-		let VZE=PPN;
-		let VZF=PPT[0];
-		let VZG=PPU[0];
-		let VZH=PPT[1];
-		let VZI=PPU[1];
-		let VZJ=PPT[2];
-		let VZK=PPU[2];
-		let VZL=PPT[3];
-		let VZM=PPU[3];
-		let VZN=PPT[4];
-		let VZO=PPU[4];
-		let VZP=PPT[5];
-		let VZQ=PPU[5];
-		let VZR=PPT[6];
-		let VZS=PPU[6];
-		let VZT=PPT[7];
-		let VZU=PPU[7];
-		let VZV=PPT[8];
-		let VZW=PPU[8];
-		let VZX=PPT[9];
-		let VZY=PPU[9];
-		let VZZ=PPT[10];
-		let WAA=PPU[10];
-		let WAB=PPT[11];
-		let WAC=PPU[11];
-		let WAD=PPT[12];
-		let WAE=PPU[12];
-		let WAF=PPW;
-		let WAG=PQC[0];
-		let WAH=PQD[0];
-		let WAI=PQC[1];
-		let WAJ=PQD[1];
-		let WAK=PQC[2];
-		let WAL=PQD[2];
-		let WAM=PQC[3];
-		let WAN=PQD[3];
-		let WAO=PQC[4];
-		let WAP=PQD[4];
-		let WAQ=PQC[5];
-		let WAR=PQD[5];
-		let WAS=PQC[6];
-		let WAT=PQD[6];
-		let WAU=PQC[7];
-		let WAV=PQD[7];
-		let WAW=PQC[8];
-		let WAX=PQD[8];
-		let WAY=PQC[9];
-		let WAZ=PQD[9];
-		let WBA=PQC[10];
-		let WBB=PQD[10];
-		let WBC=PQC[11];
-		let WBD=PQD[11];
-		let WBE=PQC[12];
-		let WBF=PQD[12];
-		let WBG=PQF;
-		let WBH=PQL[0];
-		let WBI=PQM[0];
-		let WBJ=PQL[1];
-		let WBK=PQM[1];
-		let WBL=PQL[2];
-		let WBM=PQM[2];
-		let WBN=PQL[3];
-		let WBO=PQM[3];
-		let WBP=PQL[4];
-		let WBQ=PQM[4];
-		let WBR=PQL[5];
-		let WBS=PQM[5];
-		let WBT=PQL[6];
-		let WBU=PQM[6];
-		let WBV=PQL[7];
-		let WBW=PQM[7];
-		let WBX=PQL[8];
-		let WBY=PQM[8];
-		let WBZ=PQL[9];
-		let WCA=PQM[9];
-		let WCB=PQL[10];
-		let WCC=PQM[10];
-		let WCD=PQL[11];
-		let WCE=PQM[11];
-		let WCF=PQL[12];
-		let WCG=PQM[12];
-		let WCH=PQO;
-		let WCI=PQU[0];
-		let WCJ=PQV[0];
-		let WCK=PQU[1];
-		let WCL=PQV[1];
-		let WCM=PQU[2];
-		let WCN=PQV[2];
-		let WCO=PQU[3];
-		let WCP=PQV[3];
-		let WCQ=PQU[4];
-		let WCR=PQV[4];
-		let WCS=PQU[5];
-		let WCT=PQV[5];
-		let WCU=PQU[6];
-		let WCV=PQV[6];
-		let WCW=PQU[7];
-		let WCX=PQV[7];
-		let WCY=PQU[8];
-		let WCZ=PQV[8];
-		let WDA=PQU[9];
-		let WDB=PQV[9];
-		let WDC=PQU[10];
-		let WDD=PQV[10];
-		let WDE=PQU[11];
-		let WDF=PQV[11];
-		let WDG=PQU[12];
-		let WDH=PQV[12];
-		let WDI=PQX;
-		let WDJ=PRD[0];
-		let WDK=PRE[0];
-		let WDL=PRD[1];
-		let WDM=PRE[1];
-		let WDN=PRD[2];
-		let WDO=PRE[2];
-		let WDP=PRD[3];
-		let WDQ=PRE[3];
-		let WDR=PRD[4];
-		let WDS=PRE[4];
-		let WDT=PRD[5];
-		let WDU=PRE[5];
-		let WDV=PRD[6];
-		let WDW=PRE[6];
-		let WDX=PRD[7];
-		let WDY=PRE[7];
-		let WDZ=PRD[8];
-		let WEA=PRE[8];
-		let WEB=PRD[9];
-		let WEC=PRE[9];
-		let WED=PRD[10];
-		let WEE=PRE[10];
-		let WEF=PRD[11];
-		let WEG=PRE[11];
-		let WEH=PRD[12];
-		let WEI=PRE[12];
-		let WEJ=PRG;
-		let WEK=PRM[0];
-		let WEL=PRN[0];
-		let WEM=PRM[1];
-		let WEN=PRN[1];
-		let WEO=PRM[2];
-		let WEP=PRN[2];
-		let WEQ=PRM[3];
-		let WER=PRN[3];
-		let WES=PRM[4];
-		let WET=PRN[4];
-		let WEU=PRM[5];
-		let WEV=PRN[5];
-		let WEW=PRM[6];
-		let WEX=PRN[6];
-		let WEY=PRM[7];
-		let WEZ=PRN[7];
-		let WFA=PRM[8];
-		let WFB=PRN[8];
-		let WFC=PRM[9];
-		let WFD=PRN[9];
-		let WFE=PRM[10];
-		let WFF=PRN[10];
-		let WFG=PRM[11];
-		let WFH=PRN[11];
-		let WFI=PRM[12];
-		let WFJ=PRN[12];
-		let WFK=VGC[0];
-		let WFL=VGD[0];
-		let WFM=VGC[1];
-		let WFN=VGD[1];
-		let WFO=VGC[2];
-		let WFP=VGD[2];
-		let WFQ=VGC[3];
-		let WFR=VGD[3];
-		let WFS=VGC[4];
-		let WFT=VGD[4];
-		let WFU=VGC[5];
-		let WFV=VGD[5];
-		let WFW=VGC[6];
-		let WFX=VGD[6];
-		let WFY=VGC[7];
-		let WFZ=VGD[7];
-		let WGA=VGC[8];
-		let WGB=VGD[8];
-		let WGC=VGC[9];
-		let WGD=VGD[9];
-		let WGE=VGC[10];
-		let WGF=VGD[10];
-		let WGG=VGC[11];
-		let WGH=VGD[11];
-		let WGI=VGC[12];
-		let WGJ=VGD[12];
-		let WGK=VGH[0];
-		let WGL=VGI[0];
-		let WGM=VGH[1];
-		let WGN=VGI[1];
-		let WGO=VGH[2];
-		let WGP=VGI[2];
-		let WGQ=VGH[3];
-		let WGR=VGI[3];
-		let WGS=VGH[4];
-		let WGT=VGI[4];
-		let WGU=VGH[5];
-		let WGV=VGI[5];
-		let WGW=VGH[6];
-		let WGX=VGI[6];
-		let WGY=VGH[7];
-		let WGZ=VGI[7];
-		let WHA=VGH[8];
-		let WHB=VGI[8];
-		let WHC=VGH[9];
-		let WHD=VGI[9];
-		let WHE=VGH[10];
-		let WHF=VGI[10];
-		let WHG=VGH[11];
-		let WHH=VGI[11];
-		let WHI=VGH[12];
-		let WHJ=VGI[12];
-		let WHK=VGM[0];
-		let WHL=VGN[0];
-		let WHM=VGM[1];
-		let WHN=VGN[1];
-		let WHO=VGM[2];
-		let WHP=VGN[2];
-		let WHQ=VGM[3];
-		let WHR=VGN[3];
-		let WHS=VGM[4];
-		let WHT=VGN[4];
-		let WHU=VGM[5];
-		let WHV=VGN[5];
-		let WHW=VGM[6];
-		let WHX=VGN[6];
-		let WHY=VGM[7];
-		let WHZ=VGN[7];
-		let WIA=VGM[8];
-		let WIB=VGN[8];
-		let WIC=VGM[9];
-		let WID=VGN[9];
-		let WIE=VGM[10];
-		let WIF=VGN[10];
-		let WIG=VGM[11];
-		let WIH=VGN[11];
-		let WII=VGM[12];
-		let WIJ=VGN[12];
-		let WIK=VGR[0];
-		let WIL=VGS[0];
-		let WIM=VGR[1];
-		let WIN=VGS[1];
-		let WIO=VGW[0];
-		let WIP=VGX[0];
-		let WIQ=VGW[1];
-		let WIR=VGX[1];
-		let WIS=VGW[2];
-		let WIT=VGX[2];
-		let WIU=VHB[0];
-		let WIV=VHC[0];
-		let WIW=VHB[1];
-		let WIX=VHC[1];
-		let WIY=VHB[2];
-		let WIZ=VHC[2];
-		let WJA=VHG[0];
-		let WJB=VHH[0];
-		let WJC=VHG[1];
-		let WJD=VHH[1];
-		let WJE=VHL[0];
-		let WJF=VHM[0];
-		let WJG=VHL[1];
-		let WJH=VHM[1];
-		let WJI=VHL[2];
-		let WJJ=VHM[2];
-		let WJK=VHL[3];
-		let WJL=VHM[3];
-		let WJM=VOL[0];
-		let WJN=VOL[1];
-		let WJO=VOL[2];
-		let WJP=VOL[3];
-		let WJQ=VOL[4];
-		let WJR=VOQ[0];
-		let WJS=VOR[0];
-		let WJT=VOQ[1];
-		let WJU=VOR[1];
-		let WJV=VOQ[2];
-		let WJW=VOR[2];
-		let WJX=VOQ[3];
-		let WJY=VOR[3];
-		let WJZ=VOQ[4];
-		let WKA=VOR[4];
-		let WKB=VPA[0];
-		let WKC=VPB[0];
-		let WKD=VPA[1];
-		let WKE=VPB[1];
-		let WKF=VPA[2];
-		let WKG=VPB[2];
-		let WKH=VPA[3];
-		let WKI=VPB[3];
-		let WKJ=VPA[4];
-		let WKK=VPB[4];
-		let WKL=VPF[0];
-		let WKM=VPG[0];
-		let WKN=VPF[1];
-		let WKO=VPG[1];
-		let WKP=VPF[2];
-		let WKQ=VPG[2];
-		let WKR=VPF[3];
-		let WKS=VPG[3];
-		let WKT=VPF[4];
-		let WKU=VPG[4];
-		let WKV=VPM[0];
-		let WKW=VPM[1];
-		let WKX=VPM[2];
-		let WKY=VPM[3];
-		let WKZ=VPM[4];
-		let WLA=1f64;
-		let WLB=VPU[0];
-		let WLC=VPU[1];
-		let WLD=VPU[2];
-		let WLE=VQC[0];
-		let WLF=VQC[1];
-		let WLG=VQC[2];
-		let WLH=VQJ[0];
-		let WLI=VQJ[1];
-		let WLJ=VQJ[2];
-		let WLK=VQR[0];
-		let WLL=VQR[1];
-		let WLM=VQR[2];
-		let WLN=VQY[0];
-		let WLO=VQY[1];
-		let WLP=VQY[2];
-		let WLQ=VRG[0];
-		let WLR=VRG[1];
-		let WLS=VRG[2];
-		let WLT=VRN[0];
-		let WLU=VRN[1];
-		let WLV=VRN[2];
-		let WLW=VRV[0];
-		let WLX=VRV[1];
-		let WLY=VRV[2];
-		let WLZ=VSC[0];
-		let WMA=VSC[1];
-		let WMB=VSC[2];
-		let WMC=VSK[0];
-		let WMD=VSK[1];
-		let WME=VSK[2];
-		let WMF=VSR[0];
-		let WMG=VSR[1];
-		let WMH=VSR[2];
-		let WMI=VSZ[0];
-		let WMJ=VSZ[1];
-		let WMK=VSZ[2];
-		let WML=VTG[0];
-		let WMM=VTG[1];
-		let WMN=VTG[2];
-		let WMO=VTO[0];
-		let WMP=VTO[1];
-		let WMQ=VTO[2];
+		let VSD=VSC- L3([KRQ[0],KRQ[1],0.0]);
+		let VSE=AU+ (VSB- KRP);
+		let VSF=KQF[0];
+		let VSG=KQF[1];
+		let VSH=KQF[2];
+		let VSI=KQF[3];
+		let VSJ=KQG[0];
+		let VSK=KQG[1];
+		let VSL=KQG[2];
+		let VSM=KQG[3];
+		let VSN=KQH[0];
+		let VSO=KQH[1];
+		let VSP=KQH[2];
+		let VSQ=KQH[3];
+		let VSR=KQI[0];
+		let VSS=KQI[1];
+		let VST=KQI[2];
+		let VSU=KQI[3];
+		let VSV=KQJ[0];
+		let VSW=KQJ[1];
+		let VSX=KQJ[2];
+		let VSY=KQJ[3];
+		let VSZ=KQK[0];
+		let VTA=KQK[1];
+		let VTB=KQK[2];
+		let VTC=KQK[3];
+		let VTD=KQL[0];
+		let VTE=KQL[1];
+		let VTF=KQL[2];
+		let VTG=KQL[3];
+		let VTH=KQM[0];
+		let VTI=KQM[1];
+		let VTJ=KQM[2];
+		let VTK=KQM[3];
+		let VTL=KQO[0];
+		let VTM=KQO[1];
+		let VTN=KQO[2];
+		let VTO=KQO[3];
+		let VTP=KQQ[0];
+		let VTQ=KQQ[1];
+		let VTR=KQS[0];
+		let VTS=KQS[1];
+		let VTT=KQS[2];
+		let VTU=KQU[0];
+		let VTV=KQU[1];
+		let VTW=KQU[2];
+		let VTX=KQW[0];
+		let VTY=KQW[1];
+		let VTZ=KQW[2];
+		let VUA=KQW[3];
+		let VUB=KQY[0];
+		let VUC=KQY[1];
+		let VUD=KQY[2];
+		let VUE=KQY[3];
+		let VUF=KQY[4];
+		let VUG=KRA[0];
+		let VUH=KRA[1];
+		let VUI=KRA[2];
+		let VUJ=KRA[3];
+		let VUK=KRA[4];
+		let VUL=KRA[5];
+		let VUM=KUE[0];
+		let VUN=KUE[1];
+		let VUO=KUI[0];
+		let VUP=KUI[1];
+		let VUQ=POK;
+		let VUR=POS[0];
+		let VUS=POT[0];
+		let VUT=POS[1];
+		let VUU=POT[1];
+		let VUV=POS[2];
+		let VUW=POT[2];
+		let VUX=POS[3];
+		let VUY=POT[3];
+		let VUZ=POS[4];
+		let VVA=POT[4];
+		let VVB=POS[5];
+		let VVC=POT[5];
+		let VVD=POS[6];
+		let VVE=POT[6];
+		let VVF=POS[7];
+		let VVG=POT[7];
+		let VVH=POS[8];
+		let VVI=POT[8];
+		let VVJ=POS[9];
+		let VVK=POT[9];
+		let VVL=POS[10];
+		let VVM=POT[10];
+		let VVN=POS[11];
+		let VVO=POT[11];
+		let VVP=POS[12];
+		let VVQ=POT[12];
+		let VVR=POV;
+		let VVS=PPB[0];
+		let VVT=PPC[0];
+		let VVU=PPB[1];
+		let VVV=PPC[1];
+		let VVW=PPB[2];
+		let VVX=PPC[2];
+		let VVY=PPB[3];
+		let VVZ=PPC[3];
+		let VWA=PPB[4];
+		let VWB=PPC[4];
+		let VWC=PPB[5];
+		let VWD=PPC[5];
+		let VWE=PPB[6];
+		let VWF=PPC[6];
+		let VWG=PPB[7];
+		let VWH=PPC[7];
+		let VWI=PPB[8];
+		let VWJ=PPC[8];
+		let VWK=PPB[9];
+		let VWL=PPC[9];
+		let VWM=PPB[10];
+		let VWN=PPC[10];
+		let VWO=PPB[11];
+		let VWP=PPC[11];
+		let VWQ=PPB[12];
+		let VWR=PPC[12];
+		let VWS=PPE;
+		let VWT=PPK[0];
+		let VWU=PPL[0];
+		let VWV=PPK[1];
+		let VWW=PPL[1];
+		let VWX=PPK[2];
+		let VWY=PPL[2];
+		let VWZ=PPK[3];
+		let VXA=PPL[3];
+		let VXB=PPK[4];
+		let VXC=PPL[4];
+		let VXD=PPK[5];
+		let VXE=PPL[5];
+		let VXF=PPK[6];
+		let VXG=PPL[6];
+		let VXH=PPK[7];
+		let VXI=PPL[7];
+		let VXJ=PPK[8];
+		let VXK=PPL[8];
+		let VXL=PPK[9];
+		let VXM=PPL[9];
+		let VXN=PPK[10];
+		let VXO=PPL[10];
+		let VXP=PPK[11];
+		let VXQ=PPL[11];
+		let VXR=PPK[12];
+		let VXS=PPL[12];
+		let VXT=PPN;
+		let VXU=PPT[0];
+		let VXV=PPU[0];
+		let VXW=PPT[1];
+		let VXX=PPU[1];
+		let VXY=PPT[2];
+		let VXZ=PPU[2];
+		let VYA=PPT[3];
+		let VYB=PPU[3];
+		let VYC=PPT[4];
+		let VYD=PPU[4];
+		let VYE=PPT[5];
+		let VYF=PPU[5];
+		let VYG=PPT[6];
+		let VYH=PPU[6];
+		let VYI=PPT[7];
+		let VYJ=PPU[7];
+		let VYK=PPT[8];
+		let VYL=PPU[8];
+		let VYM=PPT[9];
+		let VYN=PPU[9];
+		let VYO=PPT[10];
+		let VYP=PPU[10];
+		let VYQ=PPT[11];
+		let VYR=PPU[11];
+		let VYS=PPT[12];
+		let VYT=PPU[12];
+		let VYU=PPW;
+		let VYV=PQC[0];
+		let VYW=PQD[0];
+		let VYX=PQC[1];
+		let VYY=PQD[1];
+		let VYZ=PQC[2];
+		let VZA=PQD[2];
+		let VZB=PQC[3];
+		let VZC=PQD[3];
+		let VZD=PQC[4];
+		let VZE=PQD[4];
+		let VZF=PQC[5];
+		let VZG=PQD[5];
+		let VZH=PQC[6];
+		let VZI=PQD[6];
+		let VZJ=PQC[7];
+		let VZK=PQD[7];
+		let VZL=PQC[8];
+		let VZM=PQD[8];
+		let VZN=PQC[9];
+		let VZO=PQD[9];
+		let VZP=PQC[10];
+		let VZQ=PQD[10];
+		let VZR=PQC[11];
+		let VZS=PQD[11];
+		let VZT=PQC[12];
+		let VZU=PQD[12];
+		let VZV=PQF;
+		let VZW=PQL[0];
+		let VZX=PQM[0];
+		let VZY=PQL[1];
+		let VZZ=PQM[1];
+		let WAA=PQL[2];
+		let WAB=PQM[2];
+		let WAC=PQL[3];
+		let WAD=PQM[3];
+		let WAE=PQL[4];
+		let WAF=PQM[4];
+		let WAG=PQL[5];
+		let WAH=PQM[5];
+		let WAI=PQL[6];
+		let WAJ=PQM[6];
+		let WAK=PQL[7];
+		let WAL=PQM[7];
+		let WAM=PQL[8];
+		let WAN=PQM[8];
+		let WAO=PQL[9];
+		let WAP=PQM[9];
+		let WAQ=PQL[10];
+		let WAR=PQM[10];
+		let WAS=PQL[11];
+		let WAT=PQM[11];
+		let WAU=PQL[12];
+		let WAV=PQM[12];
+		let WAW=PQO;
+		let WAX=PQU[0];
+		let WAY=PQV[0];
+		let WAZ=PQU[1];
+		let WBA=PQV[1];
+		let WBB=PQU[2];
+		let WBC=PQV[2];
+		let WBD=PQU[3];
+		let WBE=PQV[3];
+		let WBF=PQU[4];
+		let WBG=PQV[4];
+		let WBH=PQU[5];
+		let WBI=PQV[5];
+		let WBJ=PQU[6];
+		let WBK=PQV[6];
+		let WBL=PQU[7];
+		let WBM=PQV[7];
+		let WBN=PQU[8];
+		let WBO=PQV[8];
+		let WBP=PQU[9];
+		let WBQ=PQV[9];
+		let WBR=PQU[10];
+		let WBS=PQV[10];
+		let WBT=PQU[11];
+		let WBU=PQV[11];
+		let WBV=PQU[12];
+		let WBW=PQV[12];
+		let WBX=PQX;
+		let WBY=PRD[0];
+		let WBZ=PRE[0];
+		let WCA=PRD[1];
+		let WCB=PRE[1];
+		let WCC=PRD[2];
+		let WCD=PRE[2];
+		let WCE=PRD[3];
+		let WCF=PRE[3];
+		let WCG=PRD[4];
+		let WCH=PRE[4];
+		let WCI=PRD[5];
+		let WCJ=PRE[5];
+		let WCK=PRD[6];
+		let WCL=PRE[6];
+		let WCM=PRD[7];
+		let WCN=PRE[7];
+		let WCO=PRD[8];
+		let WCP=PRE[8];
+		let WCQ=PRD[9];
+		let WCR=PRE[9];
+		let WCS=PRD[10];
+		let WCT=PRE[10];
+		let WCU=PRD[11];
+		let WCV=PRE[11];
+		let WCW=PRD[12];
+		let WCX=PRE[12];
+		let WCY=PRG;
+		let WCZ=PRM[0];
+		let WDA=PRN[0];
+		let WDB=PRM[1];
+		let WDC=PRN[1];
+		let WDD=PRM[2];
+		let WDE=PRN[2];
+		let WDF=PRM[3];
+		let WDG=PRN[3];
+		let WDH=PRM[4];
+		let WDI=PRN[4];
+		let WDJ=PRM[5];
+		let WDK=PRN[5];
+		let WDL=PRM[6];
+		let WDM=PRN[6];
+		let WDN=PRM[7];
+		let WDO=PRN[7];
+		let WDP=PRM[8];
+		let WDQ=PRN[8];
+		let WDR=PRM[9];
+		let WDS=PRN[9];
+		let WDT=PRM[10];
+		let WDU=PRN[10];
+		let WDV=PRM[11];
+		let WDW=PRN[11];
+		let WDX=PRM[12];
+		let WDY=PRN[12];
+		let WDZ=VNN[0];
+		let WEA=VNN[1];
+		let WEB=VNN[2];
+		let WEC=VNN[3];
+		let WED=VNN[4];
+		let WEE=VOB[0];
+		let WEF=VOB[1];
+		let WEG=VOB[2];
+		let WEH=VOB[3];
+		let WEI=VOB[4];
+		let WEJ=1f64;
+		let WEK=VOJ[0];
+		let WEL=VOJ[1];
+		let WEM=VOJ[2];
+		let WEN=VOR[0];
+		let WEO=VOR[1];
+		let WEP=VOR[2];
+		let WEQ=VOY[0];
+		let WER=VOY[1];
+		let WES=VOY[2];
+		let WET=VPG[0];
+		let WEU=VPG[1];
+		let WEV=VPG[2];
+		let WEW=VPN[0];
+		let WEX=VPN[1];
+		let WEY=VPN[2];
+		let WEZ=VPV[0];
+		let WFA=VPV[1];
+		let WFB=VPV[2];
+		let WFC=VQC[0];
+		let WFD=VQC[1];
+		let WFE=VQC[2];
+		let WFF=VQK[0];
+		let WFG=VQK[1];
+		let WFH=VQK[2];
+		let WFI=VQR[0];
+		let WFJ=VQR[1];
+		let WFK=VQR[2];
+		let WFL=VQZ[0];
+		let WFM=VQZ[1];
+		let WFN=VQZ[2];
+		let WFO=VRG[0];
+		let WFP=VRG[1];
+		let WFQ=VRG[2];
+		let WFR=VRO[0];
+		let WFS=VRO[1];
+		let WFT=VRO[2];
+		let WFU=VRV[0];
+		let WFV=VRV[1];
+		let WFW=VRV[2];
+		let WFX=VSD[0];
+		let WFY=VSD[1];
+		let WFZ=VSD[2];
+		let WGA=VGB[0];
+		let WGB=VGB[1];
+		let WGC=VGB[2];
+		let WGD=VGB[3];
+		let WGE=VGB[4];
+		let WGF=VGB[5];
+		let WGG=VGB[6];
+		let WGH=VGB[7];
+		let WGI=VGB[8];
+		let WGJ=VGB[9];
+		let WGK=VGB[10];
+		let WGL=VGB[11];
+		let WGM=VGB[12];
+		let WGN=VGD[0];
+		let WGO=VGD[1];
+		let WGP=VGD[2];
+		let WGQ=VGD[3];
+		let WGR=VGD[4];
+		let WGS=VGD[5];
+		let WGT=VGD[6];
+		let WGU=VGD[7];
+		let WGV=VGD[8];
+		let WGW=VGD[9];
+		let WGX=VGD[10];
+		let WGY=VGD[11];
+		let WGZ=VGD[12];
+		let WHA=VGF[0];
+		let WHB=VGF[1];
+		let WHC=VGF[2];
+		let WHD=VGF[3];
+		let WHE=VGF[4];
+		let WHF=VGF[5];
+		let WHG=VGF[6];
+		let WHH=VGF[7];
+		let WHI=VGF[8];
+		let WHJ=VGF[9];
+		let WHK=VGF[10];
+		let WHL=VGF[11];
+		let WHM=VGF[12];
+		let WHN=VGH[0];
+		let WHO=VGH[1];
+		let WHP=VGJ[0];
+		let WHQ=VGJ[1];
+		let WHR=VGJ[2];
+		let WHS=VGL[0];
+		let WHT=VGL[1];
+		let WHU=VGL[2];
+		let WHV=VGN[0];
+		let WHW=VGN[1];
+		let WHX=VGP[0];
+		let WHY=VGP[1];
+		let WHZ=VGP[2];
+		let WIA=VGP[3];
+		let WIB=VNR[0];
+		let WIC=VNR[1];
+		let WID=VNR[2];
+		let WIE=VNR[3];
+		let WIF=VNR[4];
+		let WIG=VNW[0];
+		let WIH=VNW[1];
+		let WII=VNW[2];
+		let WIJ=VNW[3];
+		let WIK=VNW[4];
+		let WIL=VNW[0];
+		let WIM=VNW[1];
+		let WIN=VNW[2];
+		let WIO=VNW[3];
+		let WIP=VNW[4];
         {
             let record = &mut *self.canonical_output_record;
             record[0] = AV;
@@ -37772,13 +37678,13 @@ impl Instance {
             record[45] = PRX;
             record[46] = f64::from(u8::from(PRZ));
             record[47] = VFX;
-            record[48] = f64::from(u8::from(VHQ));
+            record[48] = f64::from(u8::from(VGS));
             record[49] = BKI;
-            record[50] = f64::from(u8::from(oVJT));
-            record[51] = oVJJ;
-            record[52] = oVOD;
-            record[53] = VHX;
-            record[54] = VHY;
+            record[50] = f64::from(u8::from(oVIV));
+            record[51] = oVIL;
+            record[52] = oVNF;
+            record[53] = VGZ;
+            record[54] = VHA;
             record[55] = BKK.0[0];
             record[56] = BKK.0[1];
             record[57] = BKK.0[2];
@@ -37927,12 +37833,12 @@ impl Instance {
         if ctx.dynamic_operators_enabled() { self.event_state_candidate[18] = CD; }
         if ctx.dynamic_operators_enabled() { self.event_state_candidate[19] = CE; }
         if ctx.dynamic_operators_enabled() { self.event_state_candidate[20] = CP; }
-        if ctx.dynamic_operators_enabled() { self.event_state_candidate[21] = VIA; }
-        if ctx.dynamic_operators_enabled() { self.event_state_candidate[22] = VIB; }
-        if ctx.dynamic_operators_enabled() { self.event_state_candidate[23] = VIC; }
-        if ctx.dynamic_operators_enabled() { self.event_state_candidate[24] = VID; }
-        if ctx.dynamic_operators_enabled() { self.event_state_candidate[25] = VIE; }
-        if ctx.dynamic_operators_enabled() { self.event_state_candidate[26] = VIF; }
+        if ctx.dynamic_operators_enabled() { self.event_state_candidate[21] = VHC; }
+        if ctx.dynamic_operators_enabled() { self.event_state_candidate[22] = VHD; }
+        if ctx.dynamic_operators_enabled() { self.event_state_candidate[23] = VHE; }
+        if ctx.dynamic_operators_enabled() { self.event_state_candidate[24] = VHF; }
+        if ctx.dynamic_operators_enabled() { self.event_state_candidate[25] = VHG; }
+        if ctx.dynamic_operators_enabled() { self.event_state_candidate[26] = VHH; }
         if ctx.dynamic_operators_enabled() { self.event_state_candidate[27] = staged[1670]; }
         if ctx.dynamic_operators_enabled() { self.event_state_candidate[28] = staged[1671]; }
         if ctx.dynamic_operators_enabled() { self.event_state_candidate[29] = staged[1672]; }
@@ -38035,7 +37941,7 @@ impl Instance {
             Some(8),
             multiplicity * (KPX),
             [5, 6, 7, 8],
-            [VTQ, VTR, VTS, VTT],
+            [VSF, VSG, VSH, VSI],
             [],
             [],
             multiplicity,
@@ -38045,7 +37951,7 @@ impl Instance {
             Some(6),
             multiplicity * (KPY),
             [5, 6, 7, 8],
-            [VTU, VTV, VTW, VTX],
+            [VSJ, VSK, VSL, VSM],
             [],
             [],
             multiplicity,
@@ -38055,7 +37961,7 @@ impl Instance {
             Some(6),
             multiplicity * (KPZ),
             [5, 6, 7, 8],
-            [VTY, VTZ, VUA, VUB],
+            [VSN, VSO, VSP, VSQ],
             [],
             [],
             multiplicity,
@@ -38065,7 +37971,7 @@ impl Instance {
             Some(7),
             multiplicity * (KQA),
             [5, 6, 7, 8],
-            [VUC, VUD, VUE, VUF],
+            [VSR, VSS, VST, VSU],
             [],
             [],
             multiplicity,
@@ -38075,7 +37981,7 @@ impl Instance {
             Some(8),
             multiplicity * (KQB),
             [5, 6, 7, 8],
-            [VUG, VUH, VUI, VUJ],
+            [VSV, VSW, VSX, VSY],
             [],
             [],
             multiplicity,
@@ -38085,7 +37991,7 @@ impl Instance {
             Some(7),
             multiplicity * (KQC),
             [5, 6, 7, 8],
-            [VUK, VUL, VUM, VUN],
+            [VSZ, VTA, VTB, VTC],
             [],
             [],
             multiplicity,
@@ -38095,7 +38001,7 @@ impl Instance {
             Some(7),
             multiplicity * (KQD),
             [5, 6, 7, 8],
-            [VUO, VUP, VUQ, VUR],
+            [VTD, VTE, VTF, VTG],
             [],
             [],
             multiplicity,
@@ -38105,7 +38011,7 @@ impl Instance {
             Some(6),
             multiplicity * (KQE),
             [5, 6, 7, 8],
-            [VUS, VUT, VUU, VUV],
+            [VTH, VTI, VTJ, VTK],
             [],
             [],
             multiplicity,
@@ -38115,7 +38021,7 @@ impl Instance {
             Some(8),
             multiplicity * (KQP),
             [5, 6, 7, 8],
-            [VUW, VUX, VUY, VUZ],
+            [VTL, VTM, VTN, VTO],
             [],
             [],
             multiplicity,
@@ -38125,7 +38031,7 @@ impl Instance {
             Some(6),
             multiplicity * (KQR),
             [5, 6],
-            [VVA, VVB],
+            [VTP, VTQ],
             [],
             [],
             multiplicity,
@@ -38135,7 +38041,7 @@ impl Instance {
             Some(7),
             multiplicity * (KQT),
             [5, 6, 7],
-            [VVC, VVD, VVE],
+            [VTR, VTS, VTT],
             [],
             [],
             multiplicity,
@@ -38145,7 +38051,7 @@ impl Instance {
             Some(8),
             multiplicity * (KQV),
             [5, 6, 8],
-            [VVF, VVG, VVH],
+            [VTU, VTV, VTW],
             [],
             [],
             multiplicity,
@@ -38155,7 +38061,7 @@ impl Instance {
             Some(8),
             multiplicity * (KQX),
             [5, 6, 7, 8],
-            [VVI, VVJ, VVK, VVL],
+            [VTX, VTY, VTZ, VUA],
             [],
             [],
             multiplicity,
@@ -38165,7 +38071,7 @@ impl Instance {
             Some(6),
             multiplicity * (KQZ),
             [5, 6, 7, 8, 10],
-            [VVM, VVN, VVO, VVP, VVQ],
+            [VUB, VUC, VUD, VUE, VUF],
             [],
             [],
             multiplicity,
@@ -38175,7 +38081,7 @@ impl Instance {
             Some(7),
             multiplicity * (KRB),
             [5, 6, 7, 8, 10, 11],
-            [VVR, VVS, VVT, VVU, VVV, VVW],
+            [VUG, VUH, VUI, VUJ, VUK, VUL],
             [],
             [],
             multiplicity,
@@ -38185,7 +38091,7 @@ impl Instance {
             Some(8),
             multiplicity * (KUF),
             [7, 8],
-            [VVX, VVY],
+            [VUM, VUN],
             [],
             [],
             multiplicity,
@@ -38195,7 +38101,7 @@ impl Instance {
             Some(8),
             multiplicity * (KUJ),
             [6, 8],
-            [VVZ, VWA],
+            [VUO, VUP],
             [],
             [],
             multiplicity,
@@ -38207,7 +38113,7 @@ impl Instance {
             [],
             [],
             [0],
-            [VWB],
+            [VUQ],
         );
         }
         if BF != 0.0 {
@@ -38215,7 +38121,7 @@ impl Instance {
             1,
             POU,
             [5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-            [VWC, VWE, VWG, VWI, VWK, VWM, VWO, VWQ, VWS, VWU, VWW, VWY, VXA],
+            [VUR, VUT, VUV, VUX, VUZ, VVB, VVD, VVF, VVH, VVJ, VVL, VVN, VVP],
             [],
             [],
         );
@@ -38227,7 +38133,7 @@ impl Instance {
             [],
             [],
             [2],
-            [VXC],
+            [VVR],
         );
         }
         if BF != 0.0 {
@@ -38235,7 +38141,7 @@ impl Instance {
             3,
             PPD,
             [5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-            [VXD, VXF, VXH, VXJ, VXL, VXN, VXP, VXR, VXT, VXV, VXX, VXZ, VYB],
+            [VVS, VVU, VVW, VVY, VWA, VWC, VWE, VWG, VWI, VWK, VWM, VWO, VWQ],
             [],
             [],
         );
@@ -38247,7 +38153,7 @@ impl Instance {
             [],
             [],
             [4],
-            [VYD],
+            [VWS],
         );
         }
         if BF != 0.0 {
@@ -38255,7 +38161,7 @@ impl Instance {
             5,
             PPM,
             [5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-            [VYE, VYG, VYI, VYK, VYM, VYO, VYQ, VYS, VYU, VYW, VYY, VZA, VZC],
+            [VWT, VWV, VWX, VWZ, VXB, VXD, VXF, VXH, VXJ, VXL, VXN, VXP, VXR],
             [],
             [],
         );
@@ -38267,7 +38173,7 @@ impl Instance {
             [],
             [],
             [6],
-            [VZE],
+            [VXT],
         );
         }
         if BF != 0.0 {
@@ -38275,7 +38181,7 @@ impl Instance {
             7,
             PPV,
             [5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-            [VZF, VZH, VZJ, VZL, VZN, VZP, VZR, VZT, VZV, VZX, VZZ, WAB, WAD],
+            [VXU, VXW, VXY, VYA, VYC, VYE, VYG, VYI, VYK, VYM, VYO, VYQ, VYS],
             [],
             [],
         );
@@ -38287,7 +38193,7 @@ impl Instance {
             [],
             [],
             [8],
-            [WAF],
+            [VYU],
         );
         }
         if BF != 0.0 {
@@ -38295,7 +38201,7 @@ impl Instance {
             9,
             PQE,
             [5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-            [WAG, WAI, WAK, WAM, WAO, WAQ, WAS, WAU, WAW, WAY, WBA, WBC, WBE],
+            [VYV, VYX, VYZ, VZB, VZD, VZF, VZH, VZJ, VZL, VZN, VZP, VZR, VZT],
             [],
             [],
         );
@@ -38307,7 +38213,7 @@ impl Instance {
             [],
             [],
             [10],
-            [WBG],
+            [VZV],
         );
         }
         if BF != 0.0 {
@@ -38315,7 +38221,7 @@ impl Instance {
             11,
             PQN,
             [5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-            [WBH, WBJ, WBL, WBN, WBP, WBR, WBT, WBV, WBX, WBZ, WCB, WCD, WCF],
+            [VZW, VZY, WAA, WAC, WAE, WAG, WAI, WAK, WAM, WAO, WAQ, WAS, WAU],
             [],
             [],
         );
@@ -38327,7 +38233,7 @@ impl Instance {
             [],
             [],
             [12],
-            [WCH],
+            [WAW],
         );
         }
         if BF != 0.0 {
@@ -38335,7 +38241,7 @@ impl Instance {
             13,
             PQW,
             [5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-            [WCI, WCK, WCM, WCO, WCQ, WCS, WCU, WCW, WCY, WDA, WDC, WDE, WDG],
+            [WAX, WAZ, WBB, WBD, WBF, WBH, WBJ, WBL, WBN, WBP, WBR, WBT, WBV],
             [],
             [],
         );
@@ -38347,7 +38253,7 @@ impl Instance {
             [],
             [],
             [14],
-            [WDI],
+            [WBX],
         );
         }
         if BF != 0.0 {
@@ -38355,7 +38261,7 @@ impl Instance {
             15,
             PRF,
             [5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-            [WDJ, WDL, WDN, WDP, WDR, WDT, WDV, WDX, WDZ, WEB, WED, WEF, WEH],
+            [WBY, WCA, WCC, WCE, WCG, WCI, WCK, WCM, WCO, WCQ, WCS, WCU, WCW],
             [],
             [],
         );
@@ -38367,7 +38273,7 @@ impl Instance {
             [],
             [],
             [16],
-            [WEJ],
+            [WCY],
         );
         }
         if BF != 0.0 {
@@ -38375,87 +38281,87 @@ impl Instance {
             17,
             PRO,
             [5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-            [WEK, WEM, WEO, WEQ, WES, WEU, WEW, WEY, WFA, WFC, WFE, WFG, WFI],
+            [WCZ, WDB, WDD, WDF, WDH, WDJ, WDL, WDN, WDP, WDR, WDT, WDV, WDX],
             [],
             [],
         );
         }
-        stamper.stamp_current_sparse_local::<13, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(5),
             Some(6),
-            multiplicity * (VGE),
-            [5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-            [WFK, WFM, WFO, WFQ, WFS, WFU, WFW, WFY, WGA, WGC, WGE, WGG, WGI],
+            multiplicity * (WIQ),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<13, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(8),
             Some(6),
-            multiplicity * (VGJ),
-            [5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-            [WGK, WGM, WGO, WGQ, WGS, WGU, WGW, WGY, WHA, WHC, WHE, WHG, WHI],
+            multiplicity * (WIR),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<13, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(7),
             Some(6),
-            multiplicity * (VGO),
-            [5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-            [WHK, WHM, WHO, WHQ, WHS, WHU, WHW, WHY, WIA, WIC, WIE, WIG, WII],
+            multiplicity * (WIS),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<2, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(5),
             Some(6),
-            multiplicity * (VGT),
-            [5, 6],
-            [WIK, WIM],
+            multiplicity * (WIT),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<3, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(5),
             Some(7),
-            multiplicity * (VGY),
-            [5, 6, 7],
-            [WIO, WIQ, WIS],
+            multiplicity * (WIU),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<3, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(5),
             Some(8),
-            multiplicity * (VHD),
-            [5, 6, 8],
-            [WIU, WIW, WIY],
+            multiplicity * (WIV),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<2, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(10),
             Some(6),
-            multiplicity * (VHI),
-            [6, 10],
-            [WJA, WJC],
+            multiplicity * (WIW),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<4, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(11),
             Some(7),
-            multiplicity * (VHN),
-            [6, 7, 10, 11],
-            [WJE, WJG, WJI, WJK],
+            multiplicity * (WIX),
+            [],
+            [],
             [],
             [],
             multiplicity,
@@ -38473,39 +38379,39 @@ impl Instance {
         stamper.stamp_current_sparse_local::<5, 0>(
             Some(4),
             None,
-            multiplicity * (VOM),
+            multiplicity * (VNO),
             [4, 5, 6, 7, 8],
-            [WJM, WJN, WJO, WJP, WJQ],
+            [WDZ, WEA, WEB, WEC, WED],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<5, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(4),
             None,
-            multiplicity * (VOS),
-            [4, 5, 6, 7, 8],
-            [WJR, WJT, WJV, WJX, WJZ],
+            multiplicity * (WIY),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<5, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(5),
             Some(6),
-            multiplicity * (VPC),
-            [4, 5, 6, 7, 8],
-            [WKB, WKD, WKF, WKH, WKJ],
+            multiplicity * (WIZ),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<5, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(5),
             Some(7),
-            multiplicity * (VPH),
-            [4, 5, 6, 7, 8],
-            [WKL, WKN, WKP, WKR, WKT],
+            multiplicity * (WJA),
+            [],
+            [],
             [],
             [],
             multiplicity,
@@ -38513,9 +38419,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<5, 0>(
             Some(7),
             Some(6),
-            multiplicity * (VPN),
+            multiplicity * (VOC),
             [5, 6, 7, 8, 21],
-            [WKV, WKW, WKX, WKY, WKZ],
+            [WEE, WEF, WEG, WEH, WEI],
             [],
             [],
             multiplicity,
@@ -38603,9 +38509,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(4),
             None,
-            multiplicity * (VPO),
+            multiplicity * (VOD),
             [21],
-            [WLA],
+            [WEJ],
             [],
             [],
             multiplicity,
@@ -38613,9 +38519,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(21),
             None,
-            multiplicity * (VPO),
+            multiplicity * (VOD),
             [21],
-            [WLA],
+            [WEJ],
             [],
             [],
             multiplicity,
@@ -38623,9 +38529,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(3),
             Some(9),
-            multiplicity * (VPV),
+            multiplicity * (VOK),
             [3, 9, 22],
-            [WLB, WLC, WLD],
+            [WEK, WEL, WEM],
             [],
             [],
             multiplicity,
@@ -38633,9 +38539,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(22),
             None,
-            multiplicity * (VQD),
+            multiplicity * (VOS),
             [3, 9, 22],
-            [WLE, WLF, WLG],
+            [WEN, WEO, WEP],
             [],
             [],
             multiplicity,
@@ -38643,9 +38549,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(11),
             Some(9),
-            multiplicity * (VQK),
+            multiplicity * (VOZ),
             [9, 11, 23],
-            [WLH, WLI, WLJ],
+            [WEQ, WER, WES],
             [],
             [],
             multiplicity,
@@ -38653,9 +38559,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(23),
             None,
-            multiplicity * (VQS),
+            multiplicity * (VPH),
             [9, 11, 23],
-            [WLK, WLL, WLM],
+            [WET, WEU, WEV],
             [],
             [],
             multiplicity,
@@ -38663,9 +38569,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(9),
             Some(8),
-            multiplicity * (VQZ),
+            multiplicity * (VPO),
             [8, 9, 24],
-            [WLN, WLO, WLP],
+            [WEW, WEX, WEY],
             [],
             [],
             multiplicity,
@@ -38673,9 +38579,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(24),
             None,
-            multiplicity * (VRH),
+            multiplicity * (VPW),
             [8, 9, 24],
-            [WLQ, WLR, WLS],
+            [WEZ, WFA, WFB],
             [],
             [],
             multiplicity,
@@ -38683,9 +38589,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(9),
             Some(10),
-            multiplicity * (VRO),
+            multiplicity * (VQD),
             [9, 10, 25],
-            [WLT, WLU, WLV],
+            [WFC, WFD, WFE],
             [],
             [],
             multiplicity,
@@ -38693,9 +38599,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(25),
             None,
-            multiplicity * (VRW),
+            multiplicity * (VQL),
             [9, 10, 25],
-            [WLW, WLX, WLY],
+            [WFF, WFG, WFH],
             [],
             [],
             multiplicity,
@@ -38703,9 +38609,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(0),
             Some(7),
-            multiplicity * (VSD),
+            multiplicity * (VQS),
             [0, 7, 26],
-            [WLZ, WMA, WMB],
+            [WFI, WFJ, WFK],
             [],
             [],
             multiplicity,
@@ -38713,9 +38619,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(26),
             None,
-            multiplicity * (VSL),
+            multiplicity * (VRA),
             [0, 7, 26],
-            [WMC, WMD, WME],
+            [WFL, WFM, WFN],
             [],
             [],
             multiplicity,
@@ -38723,9 +38629,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(1),
             Some(5),
-            multiplicity * (VSS),
+            multiplicity * (VRH),
             [1, 5, 27],
-            [WMF, WMG, WMH],
+            [WFO, WFP, WFQ],
             [],
             [],
             multiplicity,
@@ -38733,9 +38639,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(27),
             None,
-            multiplicity * (VTA),
+            multiplicity * (VRP),
             [1, 5, 27],
-            [WMI, WMJ, WMK],
+            [WFR, WFS, WFT],
             [],
             [],
             multiplicity,
@@ -38743,9 +38649,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(2),
             Some(6),
-            multiplicity * (VTH),
+            multiplicity * (VRW),
             [2, 6, 28],
-            [WML, WMM, WMN],
+            [WFU, WFV, WFW],
             [],
             [],
             multiplicity,
@@ -38753,198 +38659,282 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(28),
             None,
-            multiplicity * (VTP),
+            multiplicity * (VSE),
             [2, 6, 28],
-            [WMO, WMP, WMQ],
+            [WFX, WFY, WFZ],
             [],
             [],
             multiplicity,
         );
-        self.canonical_reactive[0] = VWD;
-        self.canonical_reactive[1] = VWF;
-        self.canonical_reactive[2] = VWH;
-        self.canonical_reactive[3] = VWJ;
-        self.canonical_reactive[4] = VWL;
-        self.canonical_reactive[5] = VWN;
-        self.canonical_reactive[6] = VWP;
-        self.canonical_reactive[7] = VWR;
-        self.canonical_reactive[8] = VWT;
-        self.canonical_reactive[9] = VWV;
-        self.canonical_reactive[10] = VWX;
-        self.canonical_reactive[11] = VWZ;
-        self.canonical_reactive[12] = VXB;
-        self.canonical_reactive[13] = VXE;
-        self.canonical_reactive[14] = VXG;
-        self.canonical_reactive[15] = VXI;
-        self.canonical_reactive[16] = VXK;
-        self.canonical_reactive[17] = VXM;
-        self.canonical_reactive[18] = VXO;
-        self.canonical_reactive[19] = VXQ;
-        self.canonical_reactive[20] = VXS;
-        self.canonical_reactive[21] = VXU;
-        self.canonical_reactive[22] = VXW;
-        self.canonical_reactive[23] = VXY;
-        self.canonical_reactive[24] = VYA;
-        self.canonical_reactive[25] = VYC;
-        self.canonical_reactive[26] = VYF;
-        self.canonical_reactive[27] = VYH;
-        self.canonical_reactive[28] = VYJ;
-        self.canonical_reactive[29] = VYL;
-        self.canonical_reactive[30] = VYN;
-        self.canonical_reactive[31] = VYP;
-        self.canonical_reactive[32] = VYR;
-        self.canonical_reactive[33] = VYT;
-        self.canonical_reactive[34] = VYV;
-        self.canonical_reactive[35] = VYX;
-        self.canonical_reactive[36] = VYZ;
-        self.canonical_reactive[37] = VZB;
-        self.canonical_reactive[38] = VZD;
-        self.canonical_reactive[39] = VZG;
-        self.canonical_reactive[40] = VZI;
-        self.canonical_reactive[41] = VZK;
-        self.canonical_reactive[42] = VZM;
-        self.canonical_reactive[43] = VZO;
-        self.canonical_reactive[44] = VZQ;
-        self.canonical_reactive[45] = VZS;
-        self.canonical_reactive[46] = VZU;
-        self.canonical_reactive[47] = VZW;
-        self.canonical_reactive[48] = VZY;
-        self.canonical_reactive[49] = WAA;
-        self.canonical_reactive[50] = WAC;
-        self.canonical_reactive[51] = WAE;
-        self.canonical_reactive[52] = WAH;
-        self.canonical_reactive[53] = WAJ;
-        self.canonical_reactive[54] = WAL;
-        self.canonical_reactive[55] = WAN;
-        self.canonical_reactive[56] = WAP;
-        self.canonical_reactive[57] = WAR;
-        self.canonical_reactive[58] = WAT;
-        self.canonical_reactive[59] = WAV;
-        self.canonical_reactive[60] = WAX;
-        self.canonical_reactive[61] = WAZ;
-        self.canonical_reactive[62] = WBB;
-        self.canonical_reactive[63] = WBD;
-        self.canonical_reactive[64] = WBF;
-        self.canonical_reactive[65] = WBI;
-        self.canonical_reactive[66] = WBK;
-        self.canonical_reactive[67] = WBM;
-        self.canonical_reactive[68] = WBO;
-        self.canonical_reactive[69] = WBQ;
-        self.canonical_reactive[70] = WBS;
-        self.canonical_reactive[71] = WBU;
-        self.canonical_reactive[72] = WBW;
-        self.canonical_reactive[73] = WBY;
-        self.canonical_reactive[74] = WCA;
-        self.canonical_reactive[75] = WCC;
-        self.canonical_reactive[76] = WCE;
-        self.canonical_reactive[77] = WCG;
-        self.canonical_reactive[78] = WCJ;
-        self.canonical_reactive[79] = WCL;
-        self.canonical_reactive[80] = WCN;
-        self.canonical_reactive[81] = WCP;
-        self.canonical_reactive[82] = WCR;
-        self.canonical_reactive[83] = WCT;
-        self.canonical_reactive[84] = WCV;
-        self.canonical_reactive[85] = WCX;
-        self.canonical_reactive[86] = WCZ;
-        self.canonical_reactive[87] = WDB;
-        self.canonical_reactive[88] = WDD;
-        self.canonical_reactive[89] = WDF;
-        self.canonical_reactive[90] = WDH;
-        self.canonical_reactive[91] = WDK;
-        self.canonical_reactive[92] = WDM;
-        self.canonical_reactive[93] = WDO;
-        self.canonical_reactive[94] = WDQ;
-        self.canonical_reactive[95] = WDS;
-        self.canonical_reactive[96] = WDU;
-        self.canonical_reactive[97] = WDW;
-        self.canonical_reactive[98] = WDY;
-        self.canonical_reactive[99] = WEA;
-        self.canonical_reactive[100] = WEC;
-        self.canonical_reactive[101] = WEE;
-        self.canonical_reactive[102] = WEG;
-        self.canonical_reactive[103] = WEI;
-        self.canonical_reactive[104] = WEL;
-        self.canonical_reactive[105] = WEN;
-        self.canonical_reactive[106] = WEP;
-        self.canonical_reactive[107] = WER;
-        self.canonical_reactive[108] = WET;
-        self.canonical_reactive[109] = WEV;
-        self.canonical_reactive[110] = WEX;
-        self.canonical_reactive[111] = WEZ;
-        self.canonical_reactive[112] = WFB;
-        self.canonical_reactive[113] = WFD;
-        self.canonical_reactive[114] = WFF;
-        self.canonical_reactive[115] = WFH;
-        self.canonical_reactive[116] = WFJ;
-        self.canonical_reactive[117] = WFL;
-        self.canonical_reactive[118] = WFN;
-        self.canonical_reactive[119] = WFP;
-        self.canonical_reactive[120] = WFR;
-        self.canonical_reactive[121] = WFT;
-        self.canonical_reactive[122] = WFV;
-        self.canonical_reactive[123] = WFX;
-        self.canonical_reactive[124] = WFZ;
-        self.canonical_reactive[125] = WGB;
-        self.canonical_reactive[126] = WGD;
-        self.canonical_reactive[127] = WGF;
-        self.canonical_reactive[128] = WGH;
-        self.canonical_reactive[129] = WGJ;
-        self.canonical_reactive[130] = WGL;
-        self.canonical_reactive[131] = WGN;
+        let row_charge_0 = (VNP);
+        let row_current_0 = ddt(0, row_charge_0);
+        stamper.stamp_current_sparse_local::<5, 0>(
+            Some(4),
+            None,
+            multiplicity * (row_current_0),
+            [4, 5, 6, 7, 8],
+            [ddt_derivative(0, row_current_0, (WIB)), ddt_derivative(0, row_current_0, (WIC)), ddt_derivative(0, row_current_0, (WID)), ddt_derivative(0, row_current_0, (WIE)), ddt_derivative(0, row_current_0, (WIF))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_1 = (VGA) + (VGG) + (VGI) + (VGK) + (VNV) + (VNV);
+        let row_current_1 = ddt(1, row_charge_1);
+        stamper.stamp_current_sparse_local::<14, 0>(
+            Some(5),
+            None,
+            multiplicity * (row_current_1),
+            [4, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+            [ddt_derivative(1, row_current_1, (WIG) + (WIL)), ddt_derivative(1, row_current_1, (WGA) + (WHN) + (WHP) + (WHS) + (WIH) + (WIM)), ddt_derivative(1, row_current_1, (WGB) + (WHO) + (WHQ) + (WHT) + (WII) + (WIN)), ddt_derivative(1, row_current_1, (WGC) + (WHR) + (WIJ) + (WIO)), ddt_derivative(1, row_current_1, (WGD) + (WHU) + (WIK) + (WIP)), ddt_derivative(1, row_current_1, (WGE)), ddt_derivative(1, row_current_1, (WGF)), ddt_derivative(1, row_current_1, (WGG)), ddt_derivative(1, row_current_1, (WGH)), ddt_derivative(1, row_current_1, (WGI)), ddt_derivative(1, row_current_1, (WGJ)), ddt_derivative(1, row_current_1, (WGK)), ddt_derivative(1, row_current_1, (WGL)), ddt_derivative(1, row_current_1, (WGM))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_2 = -(VGA) - (VGC) - (VGE) - (VGG) - (VGM) - (VNV);
+        let row_current_2 = ddt(2, row_charge_2);
+        stamper.stamp_current_sparse_local::<15, 0>(
+            Some(6),
+            None,
+            multiplicity * (row_current_2),
+            [4, 5, 6, 7, 8, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+            [ddt_derivative(2, row_current_2, -(WIG)), ddt_derivative(2, row_current_2, -(WGA) - (WGN) - (WHA) - (WHN) - (WIH)), ddt_derivative(2, row_current_2, -(WGB) - (WGO) - (WHB) - (WHO) - (WHV) - (WII)), ddt_derivative(2, row_current_2, -(WGC) - (WGP) - (WHC) - (WIJ)), ddt_derivative(2, row_current_2, -(WGD) - (WGQ) - (WHD) - (WIK)), ddt_derivative(2, row_current_2, -(WHW)), ddt_derivative(2, row_current_2, -(WGE) - (WGR) - (WHE)), ddt_derivative(2, row_current_2, -(WGF) - (WGS) - (WHF)), ddt_derivative(2, row_current_2, -(WGG) - (WGT) - (WHG)), ddt_derivative(2, row_current_2, -(WGH) - (WGU) - (WHH)), ddt_derivative(2, row_current_2, -(WGI) - (WGV) - (WHI)), ddt_derivative(2, row_current_2, -(WGJ) - (WGW) - (WHJ)), ddt_derivative(2, row_current_2, -(WGK) - (WGX) - (WHK)), ddt_derivative(2, row_current_2, -(WGL) - (WGY) - (WHL)), ddt_derivative(2, row_current_2, -(WGM) - (WGZ) - (WHM))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_3 = (VGE) - (VGI) - (VGO) - (VNV);
+        let row_current_3 = ddt(3, row_charge_3);
+        stamper.stamp_current_sparse_local::<16, 0>(
+            Some(7),
+            None,
+            multiplicity * (row_current_3),
+            [4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+            [ddt_derivative(3, row_current_3, -(WIL)), ddt_derivative(3, row_current_3, (WHA) - (WHP) - (WIM)), ddt_derivative(3, row_current_3, (WHB) - (WHQ) - (WHX) - (WIN)), ddt_derivative(3, row_current_3, (WHC) - (WHR) - (WHY) - (WIO)), ddt_derivative(3, row_current_3, (WHD) - (WIP)), ddt_derivative(3, row_current_3, -(WHZ)), ddt_derivative(3, row_current_3, -(WIA)), ddt_derivative(3, row_current_3, (WHE)), ddt_derivative(3, row_current_3, (WHF)), ddt_derivative(3, row_current_3, (WHG)), ddt_derivative(3, row_current_3, (WHH)), ddt_derivative(3, row_current_3, (WHI)), ddt_derivative(3, row_current_3, (WHJ)), ddt_derivative(3, row_current_3, (WHK)), ddt_derivative(3, row_current_3, (WHL)), ddt_derivative(3, row_current_3, (WHM))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_4 = (VGC) - (VGK);
+        let row_current_4 = ddt(4, row_charge_4);
+        stamper.stamp_current_sparse_local::<13, 0>(
+            Some(8),
+            None,
+            multiplicity * (row_current_4),
+            [5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+            [ddt_derivative(4, row_current_4, (WGN) - (WHS)), ddt_derivative(4, row_current_4, (WGO) - (WHT)), ddt_derivative(4, row_current_4, (WGP)), ddt_derivative(4, row_current_4, (WGQ) - (WHU)), ddt_derivative(4, row_current_4, (WGR)), ddt_derivative(4, row_current_4, (WGS)), ddt_derivative(4, row_current_4, (WGT)), ddt_derivative(4, row_current_4, (WGU)), ddt_derivative(4, row_current_4, (WGV)), ddt_derivative(4, row_current_4, (WGW)), ddt_derivative(4, row_current_4, (WGX)), ddt_derivative(4, row_current_4, (WGY)), ddt_derivative(4, row_current_4, (WGZ))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_5 = (VGM);
+        let row_current_5 = ddt(5, row_charge_5);
+        stamper.stamp_current_sparse_local::<2, 0>(
+            Some(10),
+            None,
+            multiplicity * (row_current_5),
+            [6, 10],
+            [ddt_derivative(5, row_current_5, (WHV)), ddt_derivative(5, row_current_5, (WHW))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_6 = (VGO);
+        let row_current_6 = ddt(6, row_charge_6);
+        stamper.stamp_current_sparse_local::<4, 0>(
+            Some(11),
+            None,
+            multiplicity * (row_current_6),
+            [6, 7, 10, 11],
+            [ddt_derivative(6, row_current_6, (WHX)), ddt_derivative(6, row_current_6, (WHY)), ddt_derivative(6, row_current_6, (WHZ)), ddt_derivative(6, row_current_6, (WIA))],
+            [],
+            [],
+            multiplicity,
+        );
+        self.canonical_reactive[0] = VUS;
+        self.canonical_reactive[1] = VUU;
+        self.canonical_reactive[2] = VUW;
+        self.canonical_reactive[3] = VUY;
+        self.canonical_reactive[4] = VVA;
+        self.canonical_reactive[5] = VVC;
+        self.canonical_reactive[6] = VVE;
+        self.canonical_reactive[7] = VVG;
+        self.canonical_reactive[8] = VVI;
+        self.canonical_reactive[9] = VVK;
+        self.canonical_reactive[10] = VVM;
+        self.canonical_reactive[11] = VVO;
+        self.canonical_reactive[12] = VVQ;
+        self.canonical_reactive[13] = VVT;
+        self.canonical_reactive[14] = VVV;
+        self.canonical_reactive[15] = VVX;
+        self.canonical_reactive[16] = VVZ;
+        self.canonical_reactive[17] = VWB;
+        self.canonical_reactive[18] = VWD;
+        self.canonical_reactive[19] = VWF;
+        self.canonical_reactive[20] = VWH;
+        self.canonical_reactive[21] = VWJ;
+        self.canonical_reactive[22] = VWL;
+        self.canonical_reactive[23] = VWN;
+        self.canonical_reactive[24] = VWP;
+        self.canonical_reactive[25] = VWR;
+        self.canonical_reactive[26] = VWU;
+        self.canonical_reactive[27] = VWW;
+        self.canonical_reactive[28] = VWY;
+        self.canonical_reactive[29] = VXA;
+        self.canonical_reactive[30] = VXC;
+        self.canonical_reactive[31] = VXE;
+        self.canonical_reactive[32] = VXG;
+        self.canonical_reactive[33] = VXI;
+        self.canonical_reactive[34] = VXK;
+        self.canonical_reactive[35] = VXM;
+        self.canonical_reactive[36] = VXO;
+        self.canonical_reactive[37] = VXQ;
+        self.canonical_reactive[38] = VXS;
+        self.canonical_reactive[39] = VXV;
+        self.canonical_reactive[40] = VXX;
+        self.canonical_reactive[41] = VXZ;
+        self.canonical_reactive[42] = VYB;
+        self.canonical_reactive[43] = VYD;
+        self.canonical_reactive[44] = VYF;
+        self.canonical_reactive[45] = VYH;
+        self.canonical_reactive[46] = VYJ;
+        self.canonical_reactive[47] = VYL;
+        self.canonical_reactive[48] = VYN;
+        self.canonical_reactive[49] = VYP;
+        self.canonical_reactive[50] = VYR;
+        self.canonical_reactive[51] = VYT;
+        self.canonical_reactive[52] = VYW;
+        self.canonical_reactive[53] = VYY;
+        self.canonical_reactive[54] = VZA;
+        self.canonical_reactive[55] = VZC;
+        self.canonical_reactive[56] = VZE;
+        self.canonical_reactive[57] = VZG;
+        self.canonical_reactive[58] = VZI;
+        self.canonical_reactive[59] = VZK;
+        self.canonical_reactive[60] = VZM;
+        self.canonical_reactive[61] = VZO;
+        self.canonical_reactive[62] = VZQ;
+        self.canonical_reactive[63] = VZS;
+        self.canonical_reactive[64] = VZU;
+        self.canonical_reactive[65] = VZX;
+        self.canonical_reactive[66] = VZZ;
+        self.canonical_reactive[67] = WAB;
+        self.canonical_reactive[68] = WAD;
+        self.canonical_reactive[69] = WAF;
+        self.canonical_reactive[70] = WAH;
+        self.canonical_reactive[71] = WAJ;
+        self.canonical_reactive[72] = WAL;
+        self.canonical_reactive[73] = WAN;
+        self.canonical_reactive[74] = WAP;
+        self.canonical_reactive[75] = WAR;
+        self.canonical_reactive[76] = WAT;
+        self.canonical_reactive[77] = WAV;
+        self.canonical_reactive[78] = WAY;
+        self.canonical_reactive[79] = WBA;
+        self.canonical_reactive[80] = WBC;
+        self.canonical_reactive[81] = WBE;
+        self.canonical_reactive[82] = WBG;
+        self.canonical_reactive[83] = WBI;
+        self.canonical_reactive[84] = WBK;
+        self.canonical_reactive[85] = WBM;
+        self.canonical_reactive[86] = WBO;
+        self.canonical_reactive[87] = WBQ;
+        self.canonical_reactive[88] = WBS;
+        self.canonical_reactive[89] = WBU;
+        self.canonical_reactive[90] = WBW;
+        self.canonical_reactive[91] = WBZ;
+        self.canonical_reactive[92] = WCB;
+        self.canonical_reactive[93] = WCD;
+        self.canonical_reactive[94] = WCF;
+        self.canonical_reactive[95] = WCH;
+        self.canonical_reactive[96] = WCJ;
+        self.canonical_reactive[97] = WCL;
+        self.canonical_reactive[98] = WCN;
+        self.canonical_reactive[99] = WCP;
+        self.canonical_reactive[100] = WCR;
+        self.canonical_reactive[101] = WCT;
+        self.canonical_reactive[102] = WCV;
+        self.canonical_reactive[103] = WCX;
+        self.canonical_reactive[104] = WDA;
+        self.canonical_reactive[105] = WDC;
+        self.canonical_reactive[106] = WDE;
+        self.canonical_reactive[107] = WDG;
+        self.canonical_reactive[108] = WDI;
+        self.canonical_reactive[109] = WDK;
+        self.canonical_reactive[110] = WDM;
+        self.canonical_reactive[111] = WDO;
+        self.canonical_reactive[112] = WDQ;
+        self.canonical_reactive[113] = WDS;
+        self.canonical_reactive[114] = WDU;
+        self.canonical_reactive[115] = WDW;
+        self.canonical_reactive[116] = WDY;
+        self.canonical_reactive[117] = WGA;
+        self.canonical_reactive[118] = WGB;
+        self.canonical_reactive[119] = WGC;
+        self.canonical_reactive[120] = WGD;
+        self.canonical_reactive[121] = WGE;
+        self.canonical_reactive[122] = WGF;
+        self.canonical_reactive[123] = WGG;
+        self.canonical_reactive[124] = WGH;
+        self.canonical_reactive[125] = WGI;
+        self.canonical_reactive[126] = WGJ;
+        self.canonical_reactive[127] = WGK;
+        self.canonical_reactive[128] = WGL;
+        self.canonical_reactive[129] = WGM;
+        self.canonical_reactive[130] = WGN;
+        self.canonical_reactive[131] = WGO;
         self.canonical_reactive[132] = WGP;
-        self.canonical_reactive[133] = WGR;
-        self.canonical_reactive[134] = WGT;
-        self.canonical_reactive[135] = WGV;
-        self.canonical_reactive[136] = WGX;
-        self.canonical_reactive[137] = WGZ;
-        self.canonical_reactive[138] = WHB;
-        self.canonical_reactive[139] = WHD;
-        self.canonical_reactive[140] = WHF;
-        self.canonical_reactive[141] = WHH;
-        self.canonical_reactive[142] = WHJ;
-        self.canonical_reactive[143] = WHL;
-        self.canonical_reactive[144] = WHN;
-        self.canonical_reactive[145] = WHP;
-        self.canonical_reactive[146] = WHR;
-        self.canonical_reactive[147] = WHT;
-        self.canonical_reactive[148] = WHV;
-        self.canonical_reactive[149] = WHX;
-        self.canonical_reactive[150] = WHZ;
-        self.canonical_reactive[151] = WIB;
-        self.canonical_reactive[152] = WID;
-        self.canonical_reactive[153] = WIF;
-        self.canonical_reactive[154] = WIH;
-        self.canonical_reactive[155] = WIJ;
-        self.canonical_reactive[156] = WIL;
-        self.canonical_reactive[157] = WIN;
-        self.canonical_reactive[158] = WIP;
-        self.canonical_reactive[159] = WIR;
-        self.canonical_reactive[160] = WIT;
-        self.canonical_reactive[161] = WIV;
-        self.canonical_reactive[162] = WIX;
-        self.canonical_reactive[163] = WIZ;
-        self.canonical_reactive[164] = WJB;
-        self.canonical_reactive[165] = WJD;
-        self.canonical_reactive[166] = WJF;
-        self.canonical_reactive[167] = WJH;
-        self.canonical_reactive[168] = WJJ;
-        self.canonical_reactive[169] = WJL;
-        self.canonical_reactive[170] = WJS;
-        self.canonical_reactive[171] = WJU;
-        self.canonical_reactive[172] = WJW;
-        self.canonical_reactive[173] = WJY;
-        self.canonical_reactive[174] = WKA;
-        self.canonical_reactive[175] = WKC;
-        self.canonical_reactive[176] = WKE;
-        self.canonical_reactive[177] = WKG;
-        self.canonical_reactive[178] = WKI;
-        self.canonical_reactive[179] = WKK;
-        self.canonical_reactive[180] = WKM;
-        self.canonical_reactive[181] = WKO;
-        self.canonical_reactive[182] = WKQ;
-        self.canonical_reactive[183] = WKS;
-        self.canonical_reactive[184] = WKU;
+        self.canonical_reactive[133] = WGQ;
+        self.canonical_reactive[134] = WGR;
+        self.canonical_reactive[135] = WGS;
+        self.canonical_reactive[136] = WGT;
+        self.canonical_reactive[137] = WGU;
+        self.canonical_reactive[138] = WGV;
+        self.canonical_reactive[139] = WGW;
+        self.canonical_reactive[140] = WGX;
+        self.canonical_reactive[141] = WGY;
+        self.canonical_reactive[142] = WGZ;
+        self.canonical_reactive[143] = WHA;
+        self.canonical_reactive[144] = WHB;
+        self.canonical_reactive[145] = WHC;
+        self.canonical_reactive[146] = WHD;
+        self.canonical_reactive[147] = WHE;
+        self.canonical_reactive[148] = WHF;
+        self.canonical_reactive[149] = WHG;
+        self.canonical_reactive[150] = WHH;
+        self.canonical_reactive[151] = WHI;
+        self.canonical_reactive[152] = WHJ;
+        self.canonical_reactive[153] = WHK;
+        self.canonical_reactive[154] = WHL;
+        self.canonical_reactive[155] = WHM;
+        self.canonical_reactive[156] = WHN;
+        self.canonical_reactive[157] = WHO;
+        self.canonical_reactive[158] = WHP;
+        self.canonical_reactive[159] = WHQ;
+        self.canonical_reactive[160] = WHR;
+        self.canonical_reactive[161] = WHS;
+        self.canonical_reactive[162] = WHT;
+        self.canonical_reactive[163] = WHU;
+        self.canonical_reactive[164] = WHV;
+        self.canonical_reactive[165] = WHW;
+        self.canonical_reactive[166] = WHX;
+        self.canonical_reactive[167] = WHY;
+        self.canonical_reactive[168] = WHZ;
+        self.canonical_reactive[169] = WIA;
+        self.canonical_reactive[170] = WIB;
+        self.canonical_reactive[171] = WIC;
+        self.canonical_reactive[172] = WID;
+        self.canonical_reactive[173] = WIE;
+        self.canonical_reactive[174] = WIF;
+        self.canonical_reactive[175] = WIG;
+        self.canonical_reactive[176] = WIH;
+        self.canonical_reactive[177] = WII;
+        self.canonical_reactive[178] = WIJ;
+        self.canonical_reactive[179] = WIK;
+        self.canonical_reactive[180] = WIL;
+        self.canonical_reactive[181] = WIM;
+        self.canonical_reactive[182] = WIN;
+        self.canonical_reactive[183] = WIO;
+        self.canonical_reactive[184] = WIP;
     }
 
     #[cold]
@@ -40628,7 +40618,7 @@ impl Instance {
     }
 
 
-    pub const STAMP_PATTERN: rspice_veriloga_runtime::GeneratedVerilogAStampPattern = rspice_veriloga_runtime::GeneratedVerilogAStampPattern { resistive: &[(0, 0), (0, 7), (0, 26), (1, 1), (1, 5), (1, 27), (2, 2), (2, 6), (2, 28), (3, 3), (3, 9), (3, 22), (4, 4), (4, 5), (4, 6), (4, 7), (4, 8), (4, 21), (5, 1), (5, 4), (5, 5), (5, 6), (5, 7), (5, 8), (5, 27), (6, 2), (6, 4), (6, 5), (6, 6), (6, 7), (6, 8), (6, 10), (6, 21), (6, 28), (7, 0), (7, 4), (7, 5), (7, 6), (7, 7), (7, 8), (7, 10), (7, 11), (7, 21), (7, 26), (8, 5), (8, 6), (8, 7), (8, 8), (8, 9), (8, 24), (9, 3), (9, 8), (9, 9), (9, 10), (9, 11), (9, 22), (9, 23), (9, 24), (9, 25), (10, 5), (10, 6), (10, 7), (10, 8), (10, 9), (10, 10), (10, 25), (11, 5), (11, 6), (11, 7), (11, 8), (11, 9), (11, 10), (11, 11), (11, 23), (12, 29), (12, 30), (13, 31), (13, 32), (14, 33), (14, 34), (15, 35), (15, 36), (16, 37), (16, 38), (17, 39), (17, 40), (18, 41), (18, 42), (19, 43), (19, 44), (20, 45), (20, 46), (21, 21), (22, 3), (22, 9), (22, 22), (23, 9), (23, 11), (23, 23), (24, 8), (24, 9), (24, 24), (25, 9), (25, 10), (25, 25), (26, 0), (26, 7), (26, 26), (27, 1), (27, 5), (27, 27), (28, 2), (28, 6), (28, 28), (29, 12), (29, 29), (30, 5), (30, 6), (30, 7), (30, 8), (30, 12), (30, 13), (30, 14), (30, 15), (30, 16), (30, 17), (30, 18), (30, 19), (30, 20), (30, 30), (31, 13), (31, 31), (32, 5), (32, 6), (32, 7), (32, 8), (32, 12), (32, 13), (32, 14), (32, 15), (32, 16), (32, 17), (32, 18), (32, 19), (32, 20), (32, 32), (33, 14), (33, 33), (34, 5), (34, 6), (34, 7), (34, 8), (34, 12), (34, 13), (34, 14), (34, 15), (34, 16), (34, 17), (34, 18), (34, 19), (34, 20), (34, 34), (35, 15), (35, 35), (36, 5), (36, 6), (36, 7), (36, 8), (36, 12), (36, 13), (36, 14), (36, 15), (36, 16), (36, 17), (36, 18), (36, 19), (36, 20), (36, 36), (37, 16), (37, 37), (38, 5), (38, 6), (38, 7), (38, 8), (38, 12), (38, 13), (38, 14), (38, 15), (38, 16), (38, 17), (38, 18), (38, 19), (38, 20), (38, 38), (39, 17), (39, 39), (40, 5), (40, 6), (40, 7), (40, 8), (40, 12), (40, 13), (40, 14), (40, 15), (40, 16), (40, 17), (40, 18), (40, 19), (40, 20), (40, 40), (41, 18), (41, 41), (42, 5), (42, 6), (42, 7), (42, 8), (42, 12), (42, 13), (42, 14), (42, 15), (42, 16), (42, 17), (42, 18), (42, 19), (42, 20), (42, 42), (43, 19), (43, 43), (44, 5), (44, 6), (44, 7), (44, 8), (44, 12), (44, 13), (44, 14), (44, 15), (44, 16), (44, 17), (44, 18), (44, 19), (44, 20), (44, 44), (45, 20), (45, 45), (46, 5), (46, 6), (46, 7), (46, 8), (46, 12), (46, 13), (46, 14), (46, 15), (46, 16), (46, 17), (46, 18), (46, 19), (46, 20), (46, 46)], dynamic: &[(5, 12), (5, 13), (5, 14), (5, 15), (5, 16), (5, 17), (5, 18), (5, 19), (5, 20), (6, 12), (6, 13), (6, 14), (6, 15), (6, 16), (6, 17), (6, 18), (6, 19), (6, 20), (7, 12), (7, 13), (7, 14), (7, 15), (7, 16), (7, 17), (7, 18), (7, 19), (7, 20), (8, 12), (8, 13), (8, 14), (8, 15), (8, 16), (8, 17), (8, 18), (8, 19), (8, 20)], reactive: &[(4, 4), (4, 5), (4, 6), (4, 7), (4, 8), (5, 4), (5, 5), (5, 6), (5, 7), (5, 8), (5, 12), (5, 13), (5, 14), (5, 15), (5, 16), (5, 17), (5, 18), (5, 19), (5, 20), (6, 4), (6, 5), (6, 6), (6, 7), (6, 8), (6, 10), (6, 12), (6, 13), (6, 14), (6, 15), (6, 16), (6, 17), (6, 18), (6, 19), (6, 20), (7, 4), (7, 5), (7, 6), (7, 7), (7, 8), (7, 10), (7, 11), (7, 12), (7, 13), (7, 14), (7, 15), (7, 16), (7, 17), (7, 18), (7, 19), (7, 20), (8, 5), (8, 6), (8, 7), (8, 8), (8, 12), (8, 13), (8, 14), (8, 15), (8, 16), (8, 17), (8, 18), (8, 19), (8, 20), (10, 6), (10, 10), (11, 6), (11, 7), (11, 10), (11, 11), (30, 5), (30, 6), (30, 7), (30, 8), (30, 12), (30, 13), (30, 14), (30, 15), (30, 16), (30, 17), (30, 18), (30, 19), (30, 20), (32, 5), (32, 6), (32, 7), (32, 8), (32, 12), (32, 13), (32, 14), (32, 15), (32, 16), (32, 17), (32, 18), (32, 19), (32, 20), (34, 5), (34, 6), (34, 7), (34, 8), (34, 12), (34, 13), (34, 14), (34, 15), (34, 16), (34, 17), (34, 18), (34, 19), (34, 20), (36, 5), (36, 6), (36, 7), (36, 8), (36, 12), (36, 13), (36, 14), (36, 15), (36, 16), (36, 17), (36, 18), (36, 19), (36, 20), (38, 5), (38, 6), (38, 7), (38, 8), (38, 12), (38, 13), (38, 14), (38, 15), (38, 16), (38, 17), (38, 18), (38, 19), (38, 20), (40, 5), (40, 6), (40, 7), (40, 8), (40, 12), (40, 13), (40, 14), (40, 15), (40, 16), (40, 17), (40, 18), (40, 19), (40, 20), (42, 5), (42, 6), (42, 7), (42, 8), (42, 12), (42, 13), (42, 14), (42, 15), (42, 16), (42, 17), (42, 18), (42, 19), (42, 20), (44, 5), (44, 6), (44, 7), (44, 8), (44, 12), (44, 13), (44, 14), (44, 15), (44, 16), (44, 17), (44, 18), (44, 19), (44, 20), (46, 5), (46, 6), (46, 7), (46, 8), (46, 12), (46, 13), (46, 14), (46, 15), (46, 16), (46, 17), (46, 18), (46, 19), (46, 20)], rhs_rows: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46] };
+    pub const STAMP_PATTERN: rspice_veriloga_runtime::GeneratedVerilogAStampPattern = rspice_veriloga_runtime::GeneratedVerilogAStampPattern { resistive: &[(0, 0), (0, 7), (0, 26), (1, 1), (1, 5), (1, 27), (2, 2), (2, 6), (2, 28), (3, 3), (3, 9), (3, 22), (4, 4), (4, 5), (4, 6), (4, 7), (4, 8), (4, 21), (5, 1), (5, 5), (5, 6), (5, 7), (5, 8), (5, 27), (6, 2), (6, 5), (6, 6), (6, 7), (6, 8), (6, 10), (6, 21), (6, 28), (7, 0), (7, 5), (7, 6), (7, 7), (7, 8), (7, 10), (7, 11), (7, 21), (7, 26), (8, 5), (8, 6), (8, 7), (8, 8), (8, 9), (8, 24), (9, 3), (9, 8), (9, 9), (9, 10), (9, 11), (9, 22), (9, 23), (9, 24), (9, 25), (10, 5), (10, 6), (10, 7), (10, 8), (10, 9), (10, 10), (10, 25), (11, 5), (11, 6), (11, 7), (11, 8), (11, 9), (11, 10), (11, 11), (11, 23), (12, 29), (12, 30), (13, 31), (13, 32), (14, 33), (14, 34), (15, 35), (15, 36), (16, 37), (16, 38), (17, 39), (17, 40), (18, 41), (18, 42), (19, 43), (19, 44), (20, 45), (20, 46), (21, 21), (22, 3), (22, 9), (22, 22), (23, 9), (23, 11), (23, 23), (24, 8), (24, 9), (24, 24), (25, 9), (25, 10), (25, 25), (26, 0), (26, 7), (26, 26), (27, 1), (27, 5), (27, 27), (28, 2), (28, 6), (28, 28), (29, 12), (29, 29), (30, 5), (30, 6), (30, 7), (30, 8), (30, 12), (30, 13), (30, 14), (30, 15), (30, 16), (30, 17), (30, 18), (30, 19), (30, 20), (30, 30), (31, 13), (31, 31), (32, 5), (32, 6), (32, 7), (32, 8), (32, 12), (32, 13), (32, 14), (32, 15), (32, 16), (32, 17), (32, 18), (32, 19), (32, 20), (32, 32), (33, 14), (33, 33), (34, 5), (34, 6), (34, 7), (34, 8), (34, 12), (34, 13), (34, 14), (34, 15), (34, 16), (34, 17), (34, 18), (34, 19), (34, 20), (34, 34), (35, 15), (35, 35), (36, 5), (36, 6), (36, 7), (36, 8), (36, 12), (36, 13), (36, 14), (36, 15), (36, 16), (36, 17), (36, 18), (36, 19), (36, 20), (36, 36), (37, 16), (37, 37), (38, 5), (38, 6), (38, 7), (38, 8), (38, 12), (38, 13), (38, 14), (38, 15), (38, 16), (38, 17), (38, 18), (38, 19), (38, 20), (38, 38), (39, 17), (39, 39), (40, 5), (40, 6), (40, 7), (40, 8), (40, 12), (40, 13), (40, 14), (40, 15), (40, 16), (40, 17), (40, 18), (40, 19), (40, 20), (40, 40), (41, 18), (41, 41), (42, 5), (42, 6), (42, 7), (42, 8), (42, 12), (42, 13), (42, 14), (42, 15), (42, 16), (42, 17), (42, 18), (42, 19), (42, 20), (42, 42), (43, 19), (43, 43), (44, 5), (44, 6), (44, 7), (44, 8), (44, 12), (44, 13), (44, 14), (44, 15), (44, 16), (44, 17), (44, 18), (44, 19), (44, 20), (44, 44), (45, 20), (45, 45), (46, 5), (46, 6), (46, 7), (46, 8), (46, 12), (46, 13), (46, 14), (46, 15), (46, 16), (46, 17), (46, 18), (46, 19), (46, 20), (46, 46)], dynamic: &[(5, 4), (5, 12), (5, 13), (5, 14), (5, 15), (5, 16), (5, 17), (5, 18), (5, 19), (5, 20), (6, 4), (6, 12), (6, 13), (6, 14), (6, 15), (6, 16), (6, 17), (6, 18), (6, 19), (6, 20), (7, 4), (7, 12), (7, 13), (7, 14), (7, 15), (7, 16), (7, 17), (7, 18), (7, 19), (7, 20), (8, 12), (8, 13), (8, 14), (8, 15), (8, 16), (8, 17), (8, 18), (8, 19), (8, 20)], reactive: &[(4, 4), (4, 5), (4, 6), (4, 7), (4, 8), (5, 4), (5, 5), (5, 6), (5, 7), (5, 8), (5, 12), (5, 13), (5, 14), (5, 15), (5, 16), (5, 17), (5, 18), (5, 19), (5, 20), (6, 4), (6, 5), (6, 6), (6, 7), (6, 8), (6, 10), (6, 12), (6, 13), (6, 14), (6, 15), (6, 16), (6, 17), (6, 18), (6, 19), (6, 20), (7, 4), (7, 5), (7, 6), (7, 7), (7, 8), (7, 10), (7, 11), (7, 12), (7, 13), (7, 14), (7, 15), (7, 16), (7, 17), (7, 18), (7, 19), (7, 20), (8, 5), (8, 6), (8, 7), (8, 8), (8, 12), (8, 13), (8, 14), (8, 15), (8, 16), (8, 17), (8, 18), (8, 19), (8, 20), (10, 6), (10, 10), (11, 6), (11, 7), (11, 10), (11, 11), (30, 5), (30, 6), (30, 7), (30, 8), (30, 12), (30, 13), (30, 14), (30, 15), (30, 16), (30, 17), (30, 18), (30, 19), (30, 20), (32, 5), (32, 6), (32, 7), (32, 8), (32, 12), (32, 13), (32, 14), (32, 15), (32, 16), (32, 17), (32, 18), (32, 19), (32, 20), (34, 5), (34, 6), (34, 7), (34, 8), (34, 12), (34, 13), (34, 14), (34, 15), (34, 16), (34, 17), (34, 18), (34, 19), (34, 20), (36, 5), (36, 6), (36, 7), (36, 8), (36, 12), (36, 13), (36, 14), (36, 15), (36, 16), (36, 17), (36, 18), (36, 19), (36, 20), (38, 5), (38, 6), (38, 7), (38, 8), (38, 12), (38, 13), (38, 14), (38, 15), (38, 16), (38, 17), (38, 18), (38, 19), (38, 20), (40, 5), (40, 6), (40, 7), (40, 8), (40, 12), (40, 13), (40, 14), (40, 15), (40, 16), (40, 17), (40, 18), (40, 19), (40, 20), (42, 5), (42, 6), (42, 7), (42, 8), (42, 12), (42, 13), (42, 14), (42, 15), (42, 16), (42, 17), (42, 18), (42, 19), (42, 20), (44, 5), (44, 6), (44, 7), (44, 8), (44, 12), (44, 13), (44, 14), (44, 15), (44, 16), (44, 17), (44, 18), (44, 19), (44, 20), (46, 5), (46, 6), (46, 7), (46, 8), (46, 12), (46, 13), (46, 14), (46, 15), (46, 16), (46, 17), (46, 18), (46, 19), (46, 20)], rhs_rows: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46] };
 
     pub const PRIVATE_SWITCHES: [rspice_veriloga_runtime::GeneratedPrivateSwitch; 7] = [rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 22, pos: Some(3), neg: Some(9), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 23, pos: Some(11), neg: Some(9), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 24, pos: Some(9), neg: Some(8), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 25, pos: Some(9), neg: Some(10), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 26, pos: Some(0), neg: Some(7), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 27, pos: Some(1), neg: Some(5), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 28, pos: Some(2), neg: Some(6), shorts: true }];
 

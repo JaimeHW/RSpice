@@ -108,6 +108,56 @@ impl Schedule {
         }
         counts
     }
+
+    /// Each value's class by what its value depends on, wherever it is
+    /// computed: [`Self::class`] without the guards a value merely sits
+    /// under. `TYPE` read inside `if (V(d, s) > 0)` holds the same value on
+    /// every evaluation that computes it, so it is a parameter here, where
+    /// `class` makes it as volatile as the bias that guards it. A merge
+    /// keeps its full class: which argument it holds is part of its value,
+    /// and the branch that chose decides that.
+    pub fn value_classes(
+        &self,
+        function: &CfgFunction,
+        parameter_scopes: &[ParameterScope],
+    ) -> Vec<InvalidationClass> {
+        let mut classes: Vec<InvalidationClass> = function
+            .values
+            .iter()
+            .map(|value| {
+                if matches!(value.kind, CfgValueKind::BlockParameter) {
+                    self.class(value.id)
+                } else if value.value_type.shape().is_some() {
+                    InvalidationClass::Newton
+                } else {
+                    leaf_class(&value.kind, parameter_scopes)
+                }
+            })
+            .collect();
+        loop {
+            let mut changed = false;
+            for value in &function.values {
+                if matches!(value.kind, CfgValueKind::BlockParameter) {
+                    continue;
+                }
+                let index = usize::from(value.id);
+                let class = value
+                    .kind
+                    .operands()
+                    .into_iter()
+                    .fold(classes[index], |class, operand| {
+                        class.join(classes[usize::from(operand)])
+                    });
+                if classes[index] != class {
+                    classes[index] = class;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return classes;
+            }
+        }
+    }
 }
 
 /// One parameter read by a model/instance-static branch condition.

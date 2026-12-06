@@ -438,7 +438,7 @@ pub struct Instance {
 	pub(crate) canonical_reactive: Box<[f64; 100]>,
 	pub(crate) canonical_output_record: Box<[f64; 128]>,
 	pub(crate) canonical_model_values: Option<std::sync::Arc<CanonicalModelValues>>,
-	pub(crate) canonical_staged: Box<[f64; 216]>,
+	pub(crate) canonical_staged: Box<[f64; 224]>,
 	pub(crate) canonical_instance_valid: bool,
 	pub(crate) canonical_temperature_valid: bool,
 	pub(crate) canonical_temperature: f64,
@@ -633,7 +633,7 @@ impl Instance {
 	pub const DDT_STATE_COUNT: usize = 9;
 	pub const IDT_STATE_COUNT: usize = 0;
 	pub const IDTMOD_STATE_COUNT: usize = 0;
-	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([28, 215, 40, 93, 18, 102, 203, 5, 109, 120, 163, 131, 77, 199, 90, 17, 202, 68, 63, 130, 139, 12, 223, 124, 6, 163, 239, 162, 88, 21, 77, 71]);
+	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([136, 174, 66, 45, 134, 39, 171, 33, 211, 211, 202, 248, 88, 228, 156, 28, 133, 161, 5, 5, 234, 47, 192, 208, 1, 63, 86, 94, 243, 212, 3, 170]);
 	pub const EVENT_STATE_COUNT: usize = 2;
 	pub const ONE_STEP_DAE_SPLIT_SAFE: bool = false;
 	pub const HB_ADMISSIBLE: bool = true;

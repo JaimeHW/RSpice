@@ -14614,27 +14614,38 @@ impl Instance {
 		let GZU=L2([0f64;2]);
 		let GZX=0f64;
 		let GZZ=0f64;
-		let HCE=0.08333333333333333f64;
-		let HCP=1e-20f64;
-		let HEQ=staged[678];
-		let HEW=staged[679];
-		let HGR=node_potentials[4];
-		let HHB=staged[683];
-		let HHS=node_potentials[12];
-		let HHX=staged[1612];
-		let HHZ=node_potentials[13];
-		let HIM=staged[1613];
-		let HIO=node_potentials[14];
-		let HJB=staged[1614];
-		let HJD=node_potentials[15];
-		let HJQ=staged[1615];
-		let HJS=node_potentials[16];
-		let HKF=staged[1616];
-		let HKH=node_potentials[17];
-		let HKU=staged[1617];
-		let HKW=node_potentials[18];
-		let HLJ=staged[1618];
-		let HLL=node_potentials[19];
+		let HBG=0.08333333333333333f64;
+		let HBR=1e-20f64;
+		let HDS=staged[678];
+		let HDY=staged[679];
+		let HFT=node_potentials[4];
+		let HGA=staged[683];
+		let HGH=node_potentials[12];
+		let HGM=staged[1612];
+		let HGO=node_potentials[13];
+		let HHB=staged[1613];
+		let HHD=node_potentials[14];
+		let HHQ=staged[1614];
+		let HHS=node_potentials[15];
+		let HIF=staged[1615];
+		let HIH=node_potentials[16];
+		let HIU=staged[1616];
+		let HIW=node_potentials[17];
+		let HJJ=staged[1617];
+		let HJL=node_potentials[18];
+		let HJY=staged[1618];
+		let HKA=node_potentials[19];
+		let HQD=0f64;
+		let HQE=0f64;
+		let HQF=0f64;
+		let HQG=0f64;
+		let HQH=0f64;
+		let HQI=0f64;
+		let HQJ=0f64;
+		let HQK=0f64;
+		let HQL=0f64;
+		let HQM=0f64;
+		let HQN=0f64;
 		let mut oYW=0.0;
 		let mut oBRB=0.0;
 		let mut oBVG=0.0;
@@ -14650,18 +14661,18 @@ impl Instance {
 		let mut oFRA=0.0;
 		let mut oGAX=0.0;
 		let mut oGKM=0.0;
-		let mut oHCB=0.0;
-		let mut oHCH=0.0;
-		let mut oHCM=0.0;
-		let mut oHCV=0.0;
-		let mut oHCY=0.0;
-		let mut oHDA=0.0;
-		let mut oHDC=0.0;
-		let mut oHDE=false;
-		let mut oHDP=false;
-		let mut oHEU=0.0;
-		let mut oHGN=0.0;
-		let mut oHGO=0.0;
+		let mut oHBD=0.0;
+		let mut oHBJ=0.0;
+		let mut oHBO=0.0;
+		let mut oHBX=0.0;
+		let mut oHCA=0.0;
+		let mut oHCC=0.0;
+		let mut oHCE=0.0;
+		let mut oHCG=false;
+		let mut oHCR=false;
+		let mut oHDW=0.0;
+		let mut oHFP=0.0;
+		let mut oHFQ=0.0;
 		if A{
 		if B{
 		loop{
@@ -22475,665 +22486,586 @@ impl Instance {
 		}
 		let HAC=GVO* DRR;
 		let HAD=DRS* GVO;
-		let HAE=ddt(0, HAC);
-		let HAF=L4(std::array::from_fn(|i| ddt_derivative(0,HAE,(HAD)[i])));
-		let HAG=BN+ HAE;
-		let HAH=GVO* DRX;
-		let HAI=DRY* GVO;
-		let HAJ=ddt(1, HAH);
-		let HAK=L4(std::array::from_fn(|i| ddt_derivative(1,HAJ,(HAI)[i])));
-		let HAL=BN+ HAJ;
-		let HAM=GVO* HAA;
-		let HAN=HAB* GVO;
-		let HAO=ddt(2, HAM);
-		let HAP=L4(std::array::from_fn(|i| ddt_derivative(2,HAO,(HAN)[i])));
-		let HAQ=BN+ HAO;
-		let HAR=GVO* GZG;
-		let HAS=GZH* GVO;
-		let HAT=ddt(3, HAR);
-		let HAU=L2(std::array::from_fn(|i| ddt_derivative(3,HAT,(HAS)[i])));
-		let HAV=BN+ HAT;
-		let HAW=GVO* GZI;
-		let HAX=GZJ* GVO;
-		let HAY=ddt(4, HAW);
-		let HAZ=L3(std::array::from_fn(|i| ddt_derivative(4,HAY,(HAX)[i])));
-		let HBA=BN+ HAY;
-		let HBB=GVO* DSG;
-		let HBC=DSH* GVO;
-		let HBD=ddt(5, HBB);
-		let HBE=L4(std::array::from_fn(|i| ddt_derivative(5,HBD,(HBC)[i])));
-		let HBF=BN+ HBD;
-		let HBG=GVO* GZK;
-		let HBH=GZL* GVO;
-		let HBI=ddt(6, HBG);
-		let HBJ=L2(std::array::from_fn(|i| ddt_derivative(6,HBI,(HBH)[i])));
-		let HBK=BN+ HBI;
-		let HBL=GVO* GZM;
-		let HBM=GZN* GVO;
-		let HBN=ddt(7, HBL);
-		let HBO=L4(std::array::from_fn(|i| ddt_derivative(7,HBN,(HBM)[i])));
-		let HBP=BN+ HBN;
-		let HBQ=DQH* CAS;
-		let HBR=(DQI* CAS)+ (CBC* DQH);
-		let HBS=(UW&& (staged[675]!=0.0))&& (staged[676]!=0.0);
+		let HAE=GVO* DRX;
+		let HAF=DRY* GVO;
+		let HAG=GVO* HAA;
+		let HAH=HAB* GVO;
+		let HAI=GVO* GZG;
+		let HAJ=GZH* GVO;
+		let HAK=GVO* GZI;
+		let HAL=GZJ* GVO;
+		let HAM=GVO* DSG;
+		let HAN=DSH* GVO;
+		let HAO=GVO* GZK;
+		let HAP=GZL* GVO;
+		let HAQ=GVO* GZM;
+		let HAR=GZN* GVO;
+		let HAS=DQH* CAS;
+		let HAT=(DQI* CAS)+ (CBC* DQH);
+		let HAU=(UW&& (staged[675]!=0.0))&& (staged[676]!=0.0);
+		let HAV;
+		let HAW;
+		let HAX;
+		let HAY;
+		let HAZ;
+		let HBA;
+		if HAU{
+		let HBB=TG/ TI;
+		let HBC=(UB).product_sum_div(CI,UD,(-HBB),TI);
+		let HBD=TH/ TG;
+		oHBD=HBD;
+		let HBE=(UC).product_sum_div(CI,UB,(-HBD),TG);
+		let HBF=TP/ HBB;
+		let HBH=HBG* HBF;
+		let HBI=((UK).product_sum_div(CI,HBC,(-HBF),HBB))* HBG;
+		let HBJ=HBH* HBH;
+		oHBJ=HBJ;
+		let HBK=HBI* HBH;
+		let HBL=HBK+ HBK;
+		let HBM=HBB/ TQ;
+		let HBN=(HBC).product_sum_div(CI,UL,(-HBM),TQ);
+		let HBO=HBM- BS;
+		oHBO=HBO;
+		let HBP=BS- (LH* (HBO* HBJ));
+		let HBQ=(((HBN* HBJ)+ (HBL* HBO))* LH)* AD;
+		let HBS=HBP> HBR;
 		let HBT;
 		let HBU;
-		let HBV;
-		let HBW;
-		let HBX;
-		let HBY;
 		if HBS{
-		let HBZ=TG/ TI;
-		let HCA=(UB).product_sum_div(CI,UD,(-HBZ),TI);
-		let HCB=TH/ TG;
-		oHCB=HCB;
-		let HCC=(UC).product_sum_div(CI,UB,(-HCB),TG);
-		let HCD=TP/ HBZ;
-		let HCF=HCE* HCD;
-		let HCG=((UK).product_sum_div(CI,HCA,(-HCD),HBZ))* HCE;
-		let HCH=HCF* HCF;
-		oHCH=HCH;
-		let HCI=HCG* HCF;
-		let HCJ=HCI+ HCI;
-		let HCK=HBZ/ TQ;
-		let HCL=(HCA).product_sum_div(CI,UL,(-HCK),TQ);
-		let HCM=HCK- BS;
-		oHCM=HCM;
-		let HCN=BS- (LH* (HCM* HCH));
-		let HCO=(((HCL* HCH)+ (HCJ* HCM))* LH)* AD;
-		let HCQ=HCN> HCP;
-		let HCR;
-		let HCS;
-		if HCQ{
-		HCR=HCN;
-		HCS=HCO;
+		HBT=HBP;
+		HBU=HBQ;
 		}else{
-		HCR=HCP;
-		HCS=GB;
+		HBT=HBR;
+		HBU=GB;
 		}
-		let HCT=HCR* HCR;
-		let HCU=HCS* HCR;
-		let HCV=BS/ HCT;
-		oHCV=HCV;
-		let HCW=((HCU+ HCU)).product_div((-HCV),HCT);
-		let HCX=AXF* TG;
-		let HCY=AXJ* (HCX* TT);
-		oHCY=HCY;
-		let HCZ=((((AXG* TG)+ (UB* AXF))* TT)+ (UO* HCX))* AXJ;
-		let HDA=LH* HCH;
-		oHDA=HDA;
-		let HDB=HCJ* LH;
-		let HDC=BS+ HCB;
-		oHDC=HDC;
-		let HDD=HCC* HCH;
-		let HDE=staged[677]> BN;
-		oHDE=HDE;
-		let HDN;
-		let HDO;
-		if HDE{
-		let HDF=TH* TZ;
-		let HDG=UU* TH;
-		let HDH=(UC* TZ)+ L4([0.0,HDG[0],HDG[1],HDG[2]]);
-		let HDI=ABO+ HDF;
-		let HDJ=HDF/ HDI;
-		let HDK=ABO* HDJ;
-		let HDL=((HDH).product_sum_div(CI,HDH,(-HDJ),HDI))* ABO;
-		let HDM=ABT< BN;
-		let HDV;
-		let HDW;
-		if HDM{
-		let HDQ=BS- (ABT* HDK);
-		let HDR=BS/ HDQ;
-		let HDS=(((HDL* ABT)* AD)).product_div((-HDR),HDQ);
-		HDV=HDR;
-		HDW=HDS;
+		let HBV=HBT* HBT;
+		let HBW=HBU* HBT;
+		let HBX=BS/ HBV;
+		oHBX=HBX;
+		let HBY=((HBW+ HBW)).product_div((-HBX),HBV);
+		let HBZ=AXF* TG;
+		let HCA=AXJ* (HBZ* TT);
+		oHCA=HCA;
+		let HCB=((((AXG* TG)+ (UB* AXF))* TT)+ (UO* HBZ))* AXJ;
+		let HCC=LH* HBJ;
+		oHCC=HCC;
+		let HCD=HBL* LH;
+		let HCE=BS+ HBD;
+		oHCE=HCE;
+		let HCF=HBE* HBJ;
+		let HCG=staged[677]> BN;
+		oHCG=HCG;
+		let HCP;
+		let HCQ;
+		if HCG{
+		let HCH=TH* TZ;
+		let HCI=UU* TH;
+		let HCJ=(UC* TZ)+ L4([0.0,HCI[0],HCI[1],HCI[2]]);
+		let HCK=ABO+ HCH;
+		let HCL=HCH/ HCK;
+		let HCM=ABO* HCL;
+		let HCN=((HCJ).product_sum_div(CI,HCJ,(-HCL),HCK))* ABO;
+		let HCO=ABT< BN;
+		let HCX;
+		let HCY;
+		if HCO{
+		let HCS=BS- (ABT* HCM);
+		let HCT=BS/ HCS;
+		let HCU=(((HCN* ABT)* AD)).product_div((-HCT),HCS);
+		HCX=HCT;
+		HCY=HCU;
 		}else{
-		let HDT=HDL* ABT;
-		let HDU=BS+ (ABT* HDK);
-		HDV=HDU;
-		HDW=HDT;
+		let HCV=HCN* ABT;
+		let HCW=BS+ (ABT* HCM);
+		HCX=HCW;
+		HCY=HCV;
 		}
-		let HDX=HDV/ TY;
-		let HDY=ACD* HDX;
-		let HDZ=((HDW).product_sum_div(CI,UT,(-HDX),TY))* ACD;
-		let HEA=HDY* HDY;
-		let HEB=HDZ* HDY;
-		let HEC=HEA* TP;
-		let HED=HEC* TP;
-		let HEE=((((HEB+ HEB)* TP)+ (UK* HEA))* TP)+ (UK* HEC);
+		let HCZ=HCX/ TY;
+		let HDA=ACD* HCZ;
+		let HDB=((HCY).product_sum_div(CI,UT,(-HCZ),TY))* ACD;
+		let HDC=HDA* HDA;
+		let HDD=HDB* HDA;
+		let HDE=HDC* TP;
+		let HDF=HDE* TP;
+		let HDG=((((HDD+ HDD)* TP)+ (UK* HDC))* TP)+ (UK* HDE);
+		let HDK;
+		let HDL;
+		if D{
+		let HDH=BS+ (HDA* TP);
+		let HDI=HDF/ HDH;
+		let HDJ=(HDG).product_sum_div(CI,((HDB* TP)+ (UK* HDA)),(-HDI),HDH);
+		HDK=HDI;
+		HDL=HDJ;
+		}else{
+		HDK=HDF;
+		HDL=HDG;
+		}
+		let HDM=(BS+ (DK* HDK)).sqrt();
+		let HDN=BS+ HDM;
+		let HDO=CU* (TY* HDN);
+		let HDP=HDO* HBT;
+		let HDQ=TY/ HDP;
+		let HDR=(UT).product_sum_div(CI,(((((UT* HDN)+ (((HDL* DK)* (CI/ (CH* HDM)))* TY))* CU)* HBT)+ (HBU* HDO)),(-HDQ),HDP);
+		let HDT=HDS* AXM;
+		let HDU=HDT* UA;
+		let HDV=HDU* HDQ;
+		let HDW=HDV* HDQ;
+		oHDW=HDW;
+		let HDX=((((((AXN* HDS)* UA)+ (UV* HDT))* HDQ)+ (HDR* HDU))* HDQ)+ (HDR* HDV);
+		HCP=HDW;
+		HCQ=HDX;
+		}else{
+		HCP=BN;
+		HCQ=GB;
+		}
+		let HCR=staged[681]== BS;
+		oHCR=HCR;
+		let HEG;
+		let HEH;
 		let HEI;
 		let HEJ;
-		if D{
-		let HEF=BS+ (HDY* TP);
-		let HEG=HED/ HEF;
-		let HEH=(HEE).product_sum_div(CI,((HDZ* TP)+ (UK* HDY)),(-HEG),HEF);
-		HEI=HEG;
-		HEJ=HEH;
+		let HEK;
+		let HEL;
+		if HCR{
+		let HDZ=(HBD+ XU)- HCC;
+		let HEA=(HBE- HCD)* HBJ;
+		let HEB=HCE- HCC;
+		let HEC=HBJ* HEB;
+		let HED=((HBD/ LH)- (HBJ* HDZ))- (1.6f64* (HEC* HBO));
+		let HEE=((HBE/ LH)- ((HBL* HDZ)+ HEA))- (((((HBL* HEB)+ HEA)* HBO)+ (HBN* HEC))* 1.6f64);
+		let HEF=HED> OI;
+		let HEM;
+		let HEN;
+		if HEF{
+		HEM=HED;
+		HEN=HEE;
 		}else{
-		HEI=HED;
-		HEJ=HEE;
+		HEM=OI;
+		HEN=GB;
 		}
-		let HEK=(BS+ (DK* HEI)).sqrt();
-		let HEL=BS+ HEK;
-		let HEM=CU* (TY* HEL);
-		let HEN=HEM* HCR;
-		let HEO=TY/ HEN;
-		let HEP=(UT).product_sum_div(CI,(((((UT* HEL)+ (((HEJ* DK)* (CI/ (CH* HEK)))* TY))* CU)* HCR)+ (HCS* HEM)),(-HEO),HEN);
-		let HER=HEQ* AXM;
-		let HES=HER* UA;
-		let HET=HES* HEO;
-		let HEU=HET* HEO;
-		oHEU=HEU;
-		let HEV=((((((AXN* HEQ)* UA)+ (UV* HER))* HEO)+ (HEP* HES))* HEO)+ (HEP* HET);
-		HDN=HEU;
-		HDO=HEV;
+		let HEO=HBX/ HCA;
+		let HEP=HEO* HEM;
+		let HEQ=(((HBY).product_sum_div(CI,HCB,(-HEO),HCA))* HEM)+ (HEN* HEO);
+		let HER=HBX* HBH;
+		let HES=(HBD+ (19.2f64* HBJ))- (LH* (HBD* HBJ));
+		let HET=(BS- HCC)- (HES* HBO);
+		let HEU=HER* HET;
+		let HEV=(((HBY* HBH)+ (HBI* HBX))* HET)+ (((HCD* AD)- ((((HBE+ (HBL* 19.2f64))- ((HCF+ (HBL* HBD))* LH))* HBO)+ (HBN* HES)))* HER);
+		let HEW=CAT* CAT;
+		let HEX=CBD* CAT;
+		let HEY=HEW* DQH;
+		let HEZ=CAU* CAU;
+		let HFA=CBE* CAU;
+		let HFB=(HEY* CAS)/ HEZ;
+		let HFC=((((((HEX+ HEX)* DQH)+ (DQI* HEW))* CAS)+ (CBC* HEY))).product_sum_div(CI,(HFA+ HFA),(-HFB),HEZ);
+		let HFP;
+		let HFQ;
+		let HFR;
+		let HFS;
+		if HCG{
+		let HFD=BS+ HCC;
+		let HFE=LH* HCA;
+		let HFF=(HFE* HCA)* HDY;
+		let HFG=(HCP* HFD)/ HFF;
+		let HFH=HEP+ HFG;
+		let HFI=HEQ+ ((((HCQ* HFD)+ (HCD* HCP))).product_sum_div(CI,((((HCB* LH)* HCA)+ (HCB* HFE))* HDY),(-HFG),HFF));
+		let HFJ=HCP* HBH;
+		let HFK=BS+ HBO;
+		let HFL=HCA* HDY;
+		let HFM=(HFJ* HFK)/ HFL;
+		let HFN=HEU- HFM;
+		let HFO=HEV- ((((((HCQ* HBH)+ (HBI* HCP))* HFK)+ (HBN* HFJ))).product_sum_div(CI,(HCB* HDY),(-HFM),HFL));
+		HFP=HFH;
+		HFQ=HFN;
+		HFR=HFI;
+		HFS=HFO;
 		}else{
-		HDN=BN;
-		HDO=GB;
+		HFP=HEP;
+		HFQ=HEU;
+		HFR=HEQ;
+		HFS=HEV;
 		}
-		let HDP=staged[681]== BS;
-		oHDP=HDP;
-		let HFE;
-		let HFF;
-		let HFG;
-		let HFH;
-		let HFI;
-		let HFJ;
-		if HDP{
-		let HEX=(HCB+ XU)- HDA;
-		let HEY=(HCC- HDB)* HCH;
-		let HEZ=HDC- HDA;
-		let HFA=HCH* HEZ;
-		let HFB=((HCB/ LH)- (HCH* HEX))- (1.6f64* (HFA* HCM));
-		let HFC=((HCC/ LH)- ((HCJ* HEX)+ HEY))- (((((HCJ* HEZ)+ HEY)* HCM)+ (HCL* HFA))* 1.6f64);
-		let HFD=HFB> OI;
-		let HFK;
-		let HFL;
-		if HFD{
-		HFK=HFB;
-		HFL=HFC;
+		oHFP=HFP;
+		oHFQ=HFQ;
+		HEG=HFP;
+		HEH=HFB;
+		HEI=HFQ;
+		HEJ=HFR;
+		HEK=HFC;
+		HEL=HFS;
 		}else{
-		HFK=OI;
-		HFL=GB;
+		HEG=OI;
+		HEH=HAS;
+		HEI=BN;
+		HEJ=GB;
+		HEK=HAT;
+		HEL=GB;
 		}
-		let HFM=HCV/ HCY;
-		let HFN=HFM* HFK;
-		let HFO=(((HCW).product_sum_div(CI,HCZ,(-HFM),HCY))* HFK)+ (HFL* HFM);
-		let HFP=HCV* HCF;
-		let HFQ=(HCB+ (19.2f64* HCH))- (LH* (HCB* HCH));
-		let HFR=(BS- HDA)- (HFQ* HCM);
-		let HFS=HFP* HFR;
-		let HFT=(((HCW* HCF)+ (HCG* HCV))* HFR)+ (((HDB* AD)- ((((HCC+ (HCJ* 19.2f64))- ((HDD+ (HCJ* HCB))* LH))* HCM)+ (HCL* HFQ)))* HFP);
-		let HFU=CAT* CAT;
-		let HFV=CBD* CAT;
-		let HFW=HFU* DQH;
-		let HFX=CAU* CAU;
-		let HFY=CBE* CAU;
-		let HFZ=(HFW* CAS)/ HFX;
-		let HGA=((((((HFV+ HFV)* DQH)+ (DQI* HFU))* CAS)+ (CBC* HFW))).product_sum_div(CI,(HFY+ HFY),(-HFZ),HFX);
-		let HGN;
-		let HGO;
-		let HGP;
+		HAV=HEG;
+		HAW=HEH;
+		HAX=HEI;
+		HAY=HEJ;
+		HAZ=HEK;
+		HBA=HEL;
+		}else{
+		HAV=OI;
+		HAW=HAS;
+		HAX=BN;
+		HAY=GB;
+		HAZ=HAT;
+		HBA=GB;
+		}
+		let HFU=HFT/ HAV;
+		let HFV=(L5([1f64,0.0,0.0,0.0,0.0])).product_sum_div(CI,L5([0.0,HAY[0],HAY[1],HAY[2],HAY[3]]),(-HFU),HAV);
+		let HFW=BN+ HFU;
+		let HFX=HAW* HFT;
+		let HFY=HAZ* HFT;
+		let HFZ=L5([0.0,HFY[0],HFY[1],HFY[2],HFY[3]])+ L5([(1f64* HAW),0.0,0.0,0.0,0.0]);
+		let HGB=HGA* HAW;
+		let HGC=(HAZ* HGA)* HFT;
+		let HGD=-(HGB* HFT);
+		let HGE=(L5([0.0,HGC[0],HGC[1],HGC[2],HGC[3]])+ L5([(1f64* HGB),0.0,0.0,0.0,0.0]))* AD;
+		let HGF=BW* staged[684];
+		let HGG=HGF* HAX;
+		let HGI=(HBA* HGF)* HGH;
+		let HGJ=L5([HGI[0],HGI[1],HGI[2],HGI[3],0.0])+ L5([0.0,0.0,0.0,0.0,(1f64* HGG)]);
+		let HGK=BN+ (HGG* HGH);
+		let HGL=BN+ HGH;
 		let HGQ;
-		if HDE{
-		let HGB=BS+ HDA;
-		let HGC=LH* HCY;
-		let HGD=(HGC* HCY)* HEW;
-		let HGE=(HDN* HGB)/ HGD;
-		let HGF=HFN+ HGE;
-		let HGG=HFO+ ((((HDO* HGB)+ (HDB* HDN))).product_sum_div(CI,((((HCZ* LH)* HCY)+ (HCZ* HGC))* HEW),(-HGE),HGD));
-		let HGH=HDN* HCF;
-		let HGI=BS+ HCM;
-		let HGJ=HCY* HEW;
-		let HGK=(HGH* HGI)/ HGJ;
-		let HGL=HFS- HGK;
-		let HGM=HFT- ((((((HDO* HCF)+ (HCG* HDN))* HGI)+ (HCL* HGH))).product_sum_div(CI,(HCZ* HEW),(-HGK),HGJ));
-		HGN=HGF;
-		HGO=HGL;
-		HGP=HGG;
-		HGQ=HGM;
+		let HGR;
+		if HGM!=0.0{
+		let HGN=L3([0.0,0.0,1f64]);
+		HGQ=HGO;
+		HGR=HGN;
 		}else{
-		HGN=HFN;
-		HGO=HFS;
-		HGP=HFO;
-		HGQ=HFT;
+		let HGP=L3([GZB[0],GZB[1],0.0]);
+		HGQ=GZA;
+		HGR=HGP;
 		}
-		oHGN=HGN;
-		oHGO=HGO;
-		HFE=HGN;
-		HFF=HFZ;
-		HFG=HGO;
-		HFH=HGP;
-		HFI=HGA;
-		HFJ=HGQ;
+		let HGS=BN+ HGQ;
+		let HGX;
+		let HGY;
+		if HGM!=0.0{
+		let HGT=GZP- GXS;
+		let HGU=L2([1f64,0.0])- L2([0.0,GXT]);
+		let HGV=L3([HGU[0],HGU[1],0.0]);
+		HGX=HGT;
+		HGY=HGV;
 		}else{
-		HFE=OI;
-		HFF=HBQ;
-		HFG=BN;
-		HFH=GB;
-		HFI=HBR;
-		HFJ=GB;
+		let HGW=L3([0.0,0.0,1f64]);
+		HGX=HGO;
+		HGY=HGW;
 		}
-		HBT=HFE;
-		HBU=HFF;
-		HBV=HFG;
-		HBW=HFH;
-		HBX=HFI;
-		HBY=HFJ;
+		let HGZ=HGY- L3([GZB[0],GZB[1],0.0]);
+		let HHA=BN+ (HGX- GZA);
+		let HHF;
+		let HHG;
+		if HHB!=0.0{
+		let HHC=L3([0.0,0.0,1f64]);
+		HHF=HHD;
+		HHG=HHC;
 		}else{
-		HBT=OI;
-		HBU=HBQ;
-		HBV=BN;
-		HBW=GB;
-		HBX=HBR;
-		HBY=GB;
+		let HHE=L3([GYP[0],GYP[1],0.0]);
+		HHF=GYO;
+		HHG=HHE;
 		}
-		let HGS=HGR/ HBT;
-		let HGT=(L5([1f64,0.0,0.0,0.0,0.0])).product_sum_div(CI,L5([0.0,HBW[0],HBW[1],HBW[2],HBW[3]]),(-HGS),HBT);
-		let HGU=BN+ HGS;
-		let HGV=HBU* HGR;
-		let HGW=HBX* HGR;
-		let HGX=L5([0.0,HGW[0],HGW[1],HGW[2],HGW[3]])+ L5([(1f64* HBU),0.0,0.0,0.0,0.0]);
-		let HGY=ddt(8, HGV);
-		let HGZ=L5(std::array::from_fn(|i| ddt_derivative(8,HGY,(HGX)[i])));
-		let HHA=BN+ HGY;
-		let HHC=HHB* HBU;
-		let HHD=HHC* HGR;
-		let HHE=(HBX* HHB)* HGR;
-		let HHF=L5([0.0,HHE[0],HHE[1],HHE[2],HHE[3]])+ L5([(1f64* HHC),0.0,0.0,0.0,0.0]);
-		let HHG=ddt(9, HHD);
-		let HHH=L5(std::array::from_fn(|i| ddt_derivative(9,HHG,(HHF)[i])));
-		let HHI=HHH* AD;
-		let HHJ=-HHD;
-		let HHK=HHF* AD;
-		let HHL=BN+ (-HHG);
-		let HHM=ddt(10, HHD);
-		let HHN=L5(std::array::from_fn(|i| ddt_derivative(10,HHM,(HHF)[i])));
-		let HHO=HHN* AD;
-		let HHP=BN+ (-HHM);
-		let HHQ=BW* staged[684];
-		let HHR=HHQ* HBV;
-		let HHT=(HBY* HHQ)* HHS;
-		let HHU=L5([HHT[0],HHT[1],HHT[2],HHT[3],0.0])+ L5([0.0,0.0,0.0,0.0,(1f64* HHR)]);
-		let HHV=BN+ (HHR* HHS);
-		let HHW=BN+ HHS;
+		let HHH=BN+ HHF;
+		let HHM;
+		let HHN;
+		if HHB!=0.0{
+		let HHI=AF- GXS;
+		let HHJ=L2([0.0,1f64])- L2([GXT,0.0]);
+		let HHK=L3([HHJ[0],HHJ[1],0.0]);
+		HHM=HHI;
+		HHN=HHK;
+		}else{
+		let HHL=L3([0.0,0.0,1f64]);
+		HHM=HHD;
+		HHN=HHL;
+		}
+		let HHO=HHN- L3([GYP[0],GYP[1],0.0]);
+		let HHP=BN+ (HHM- GYO);
+		let HHU;
+		let HHV;
+		if HHQ!=0.0{
+		let HHR=L3([0.0,0.0,1f64]);
+		HHU=HHS;
+		HHV=HHR;
+		}else{
+		let HHT=L3([GXR[0],GXR[1],0.0]);
+		HHU=GXQ;
+		HHV=HHT;
+		}
+		let HHW=BN+ HHU;
 		let HIB;
 		let HIC;
-		if HHX!=0.0{
-		let HHY=L3([0.0,0.0,1f64]);
-		HIB=HHZ;
-		HIC=HHY;
+		if HHQ!=0.0{
+		let HHX=GXS- Y;
+		let HHY=L2([0.0,GXT])- L2([1f64,0.0]);
+		let HHZ=L3([HHY[0],HHY[1],0.0]);
+		HIB=HHX;
+		HIC=HHZ;
 		}else{
-		let HIA=L3([GZB[0],GZB[1],0.0]);
-		HIB=GZA;
+		let HIA=L3([0.0,0.0,1f64]);
+		HIB=HHS;
 		HIC=HIA;
 		}
-		let HID=BN+ HIB;
-		let HII;
+		let HID=HIC- L3([GXR[0],GXR[1],0.0]);
+		let HIE=BN+ (HIB- GXQ);
 		let HIJ;
-		if HHX!=0.0{
-		let HIE=GZP- GXS;
-		let HIF=L2([1f64,0.0])- L2([0.0,GXT]);
-		let HIG=L3([HIF[0],HIF[1],0.0]);
-		HII=HIE;
-		HIJ=HIG;
-		}else{
-		let HIH=L3([0.0,0.0,1f64]);
-		HII=HHZ;
+		let HIK;
+		if HIF!=0.0{
+		let HIG=L3([0.0,0.0,1f64]);
 		HIJ=HIH;
+		HIK=HIG;
+		}else{
+		let HII=L3([GYE[0],GYE[1],0.0]);
+		HIJ=GYD;
+		HIK=HII;
 		}
-		let HIK=HIJ- L3([GZB[0],GZB[1],0.0]);
-		let HIL=BN+ (HII- GZA);
+		let HIL=BN+ HIJ;
 		let HIQ;
 		let HIR;
-		if HIM!=0.0{
-		let HIN=L3([0.0,0.0,1f64]);
-		HIQ=HIO;
-		HIR=HIN;
+		if HIF!=0.0{
+		let HIM=GXS- AB;
+		let HIN=L2([GXT,0.0])- L2([0.0,1f64]);
+		let HIO=L3([HIN[0],HIN[1],0.0]);
+		HIQ=HIM;
+		HIR=HIO;
 		}else{
-		let HIP=L3([GYP[0],GYP[1],0.0]);
-		HIQ=GYO;
+		let HIP=L3([0.0,0.0,1f64]);
+		HIQ=HIH;
 		HIR=HIP;
 		}
-		let HIS=BN+ HIQ;
-		let HIX;
+		let HIS=HIR- L3([GYE[0],GYE[1],0.0]);
+		let HIT=BN+ (HIQ- GYD);
 		let HIY;
-		if HIM!=0.0{
-		let HIT=AF- GXS;
-		let HIU=L2([0.0,1f64])- L2([GXT,0.0]);
-		let HIV=L3([HIU[0],HIU[1],0.0]);
-		HIX=HIT;
-		HIY=HIV;
-		}else{
-		let HIW=L3([0.0,0.0,1f64]);
-		HIX=HIO;
+		let HIZ;
+		if HIU!=0.0{
+		let HIV=L3([0.0,0.0,1f64]);
 		HIY=HIW;
+		HIZ=HIV;
+		}else{
+		let HIX=L3([GXE[0],GXE[1],0.0]);
+		HIY=GXD;
+		HIZ=HIX;
 		}
-		let HIZ=HIY- L3([GYP[0],GYP[1],0.0]);
-		let HJA=BN+ (HIX- GYO);
+		let HJA=BN+ HIY;
 		let HJF;
 		let HJG;
-		if HJB!=0.0{
-		let HJC=L3([0.0,0.0,1f64]);
-		HJF=HJD;
-		HJG=HJC;
+		if HIU!=0.0{
+		let HJB=GXF- U;
+		let HJC=L2([1f64,0.0])- L2([0.0,W]);
+		let HJD=L3([HJC[0],HJC[1],0.0]);
+		HJF=HJB;
+		HJG=HJD;
 		}else{
-		let HJE=L3([GXR[0],GXR[1],0.0]);
-		HJF=GXQ;
+		let HJE=L3([0.0,0.0,1f64]);
+		HJF=HIW;
 		HJG=HJE;
 		}
-		let HJH=BN+ HJF;
-		let HJM;
+		let HJH=HJG- L3([GXE[0],GXE[1],0.0]);
+		let HJI=BN+ (HJF- GXD);
 		let HJN;
-		if HJB!=0.0{
-		let HJI=GXS- Y;
-		let HJJ=L2([0.0,GXT])- L2([1f64,0.0]);
-		let HJK=L3([HJJ[0],HJJ[1],0.0]);
-		HJM=HJI;
-		HJN=HJK;
-		}else{
-		let HJL=L3([0.0,0.0,1f64]);
-		HJM=HJD;
+		let HJO;
+		if HJJ!=0.0{
+		let HJK=L3([0.0,0.0,1f64]);
 		HJN=HJL;
+		HJO=HJK;
+		}else{
+		let HJM=L3([GWE[0],GWE[1],0.0]);
+		HJN=GWD;
+		HJO=HJM;
 		}
-		let HJO=HJN- L3([GXR[0],GXR[1],0.0]);
-		let HJP=BN+ (HJM- GXQ);
+		let HJP=BN+ HJN;
 		let HJU;
 		let HJV;
-		if HJQ!=0.0{
-		let HJR=L3([0.0,0.0,1f64]);
-		HJU=HJS;
-		HJV=HJR;
+		if HJJ!=0.0{
+		let HJQ=GWF- P;
+		let HJR=L2([1f64,0.0])- L2([0.0,1f64]);
+		let HJS=L3([HJR[0],HJR[1],0.0]);
+		HJU=HJQ;
+		HJV=HJS;
 		}else{
-		let HJT=L3([GYE[0],GYE[1],0.0]);
-		HJU=GYD;
+		let HJT=L3([0.0,0.0,1f64]);
+		HJU=HJL;
 		HJV=HJT;
 		}
-		let HJW=BN+ HJU;
-		let HKB;
+		let HJW=HJV- L3([GWE[0],GWE[1],0.0]);
+		let HJX=BN+ (HJU- GWD);
 		let HKC;
-		if HJQ!=0.0{
-		let HJX=GXS- AB;
-		let HJY=L2([GXT,0.0])- L2([0.0,1f64]);
-		let HJZ=L3([HJY[0],HJY[1],0.0]);
-		HKB=HJX;
-		HKC=HJZ;
-		}else{
-		let HKA=L3([0.0,0.0,1f64]);
-		HKB=HJS;
+		let HKD;
+		if HJY!=0.0{
+		let HJZ=L3([0.0,0.0,1f64]);
 		HKC=HKA;
+		HKD=HJZ;
+		}else{
+		let HKB=L3([GWR[0],GWR[1],0.0]);
+		HKC=GWQ;
+		HKD=HKB;
 		}
-		let HKD=HKC- L3([GYE[0],GYE[1],0.0]);
-		let HKE=BN+ (HKB- GYD);
+		let HKE=BN+ HKC;
 		let HKJ;
 		let HKK;
-		if HKF!=0.0{
-		let HKG=L3([0.0,0.0,1f64]);
-		HKJ=HKH;
-		HKK=HKG;
+		if HJY!=0.0{
+		let HKF=GWS- Q;
+		let HKG=L2([1f64,0.0])- L2([0.0,S]);
+		let HKH=L3([HKG[0],HKG[1],0.0]);
+		HKJ=HKF;
+		HKK=HKH;
 		}else{
-		let HKI=L3([GXE[0],GXE[1],0.0]);
-		HKJ=GXD;
+		let HKI=L3([0.0,0.0,1f64]);
+		HKJ=HKA;
 		HKK=HKI;
 		}
-		let HKL=BN+ HKJ;
-		let HKQ;
-		let HKR;
-		if HKF!=0.0{
-		let HKM=GXF- U;
-		let HKN=L2([1f64,0.0])- L2([0.0,W]);
-		let HKO=L3([HKN[0],HKN[1],0.0]);
-		HKQ=HKM;
-		HKR=HKO;
-		}else{
-		let HKP=L3([0.0,0.0,1f64]);
-		HKQ=HKH;
-		HKR=HKP;
-		}
-		let HKS=HKR- L3([GXE[0],GXE[1],0.0]);
-		let HKT=BN+ (HKQ- GXD);
-		let HKY;
-		let HKZ;
-		if HKU!=0.0{
-		let HKV=L3([0.0,0.0,1f64]);
-		HKY=HKW;
-		HKZ=HKV;
-		}else{
-		let HKX=L3([GWE[0],GWE[1],0.0]);
-		HKY=GWD;
-		HKZ=HKX;
-		}
-		let HLA=BN+ HKY;
-		let HLF;
-		let HLG;
-		if HKU!=0.0{
-		let HLB=GWF- P;
-		let HLC=L2([1f64,0.0])- L2([0.0,1f64]);
-		let HLD=L3([HLC[0],HLC[1],0.0]);
-		HLF=HLB;
-		HLG=HLD;
-		}else{
-		let HLE=L3([0.0,0.0,1f64]);
-		HLF=HKW;
-		HLG=HLE;
-		}
-		let HLH=HLG- L3([GWE[0],GWE[1],0.0]);
-		let HLI=BN+ (HLF- GWD);
-		let HLN;
-		let HLO;
-		if HLJ!=0.0{
-		let HLK=L3([0.0,0.0,1f64]);
-		HLN=HLL;
-		HLO=HLK;
-		}else{
-		let HLM=L3([GWR[0],GWR[1],0.0]);
-		HLN=GWQ;
-		HLO=HLM;
-		}
-		let HLP=BN+ HLN;
-		let HLU;
-		let HLV;
-		if HLJ!=0.0{
-		let HLQ=GWS- Q;
-		let HLR=L2([1f64,0.0])- L2([0.0,S]);
-		let HLS=L3([HLR[0],HLR[1],0.0]);
-		HLU=HLQ;
-		HLV=HLS;
-		}else{
-		let HLT=L3([0.0,0.0,1f64]);
-		HLU=HLL;
-		HLV=HLT;
-		}
-		let HLW=HLV- L3([GWR[0],GWR[1],0.0]);
-		let HLX=BN+ (HLU- GWQ);
-		let HLY=GVG[0];
-		let HLZ=GVG[1];
-		let HMA=GVG[2];
-		let HMB=GVG[3];
-		let HMC=GVH[0];
-		let HMD=GVH[1];
-		let HME=GVH[2];
-		let HMF=GVH[3];
-		let HMG=GVI[0];
-		let HMH=GVI[1];
-		let HMI=GVI[2];
-		let HMJ=GVI[3];
-		let HMK=GVJ[0];
-		let HML=GVJ[1];
-		let HMM=GVJ[2];
-		let HMN=GVJ[3];
-		let HMO=GVK[0];
-		let HMP=GVK[1];
-		let HMQ=GVK[2];
-		let HMR=GVK[3];
-		let HMS=GVL[0];
-		let HMT=GVL[1];
-		let HMU=GVL[2];
-		let HMV=GVL[3];
-		let HMW=GVM[0];
-		let HMX=GVM[1];
-		let HMY=GVM[2];
-		let HMZ=GVM[3];
-		let HNA=GVN[0];
-		let HNB=GVN[1];
-		let HNC=GVN[2];
-		let HND=GVN[3];
-		let HNE=GVP[0];
-		let HNF=GVP[1];
-		let HNG=GVP[2];
-		let HNH=GVP[3];
-		let HNI=GVR[0];
-		let HNJ=GVR[1];
-		let HNK=GVT[0];
-		let HNL=GVT[1];
-		let HNM=GVT[2];
-		let HNN=GVV[0];
-		let HNO=GVV[1];
-		let HNP=GVV[2];
-		let HNQ=GVX[0];
-		let HNR=GVX[1];
-		let HNS=GVX[2];
-		let HNT=GVX[3];
-		let HNU=GVZ[0];
-		let HNV=GVZ[1];
-		let HNW=GWB[0];
-		let HNX=GWB[1];
-		let HNY=GWB[2];
-		let HNZ=GWB[3];
-		let HOA=GZC[0];
-		let HOB=GZC[1];
-		let HOC=HAF[0];
-		let HOD=HAF[1];
-		let HOE=HAF[2];
-		let HOF=HAF[3];
-		let HOG=HAK[0];
-		let HOH=HAK[1];
-		let HOI=HAK[2];
-		let HOJ=HAK[3];
-		let HOK=HAP[0];
-		let HOL=HAP[1];
-		let HOM=HAP[2];
-		let HON=HAP[3];
-		let HOO=HAU[0];
-		let HOP=HAU[1];
-		let HOQ=HAZ[0];
-		let HOR=HAZ[1];
-		let HOS=HAZ[2];
-		let HOT=HBE[0];
-		let HOU=HBE[1];
-		let HOV=HBE[2];
-		let HOW=HBE[3];
-		let HOX=HBJ[0];
-		let HOY=HBJ[1];
-		let HOZ=HBO[0];
-		let HPA=HBO[1];
-		let HPB=HBO[2];
-		let HPC=HBO[3];
-		let HPD=HGT[0];
-		let HPE=HGT[1];
-		let HPF=HGT[2];
-		let HPG=HGT[3];
-		let HPH=HGT[4];
-		let HPI=HGZ[0];
-		let HPJ=HGZ[1];
-		let HPK=HGZ[2];
-		let HPL=HGZ[3];
-		let HPM=HGZ[4];
-		let HPN=HHI[0];
-		let HPO=HHI[1];
-		let HPP=HHI[2];
-		let HPQ=HHI[3];
-		let HPR=HHI[4];
-		let HPS=HHO[0];
-		let HPT=HHO[1];
-		let HPU=HHO[2];
-		let HPV=HHO[3];
-		let HPW=HHO[4];
-		let HPX=HHU[0];
-		let HPY=HHU[1];
-		let HPZ=HHU[2];
-		let HQA=HHU[3];
-		let HQB=HHU[4];
-		let HQC=1f64;
-		let HQD=HIC[0];
-		let HQE=HIC[1];
-		let HQF=HIC[2];
-		let HQG=HIK[0];
-		let HQH=HIK[1];
-		let HQI=HIK[2];
-		let HQJ=HIR[0];
-		let HQK=HIR[1];
-		let HQL=HIR[2];
-		let HQM=HIZ[0];
-		let HQN=HIZ[1];
-		let HQO=HIZ[2];
-		let HQP=HJG[0];
-		let HQQ=HJG[1];
-		let HQR=HJG[2];
-		let HQS=HJO[0];
-		let HQT=HJO[1];
-		let HQU=HJO[2];
-		let HQV=HJV[0];
-		let HQW=HJV[1];
-		let HQX=HJV[2];
-		let HQY=HKD[0];
-		let HQZ=HKD[1];
-		let HRA=HKD[2];
-		let HRB=HKK[0];
-		let HRC=HKK[1];
-		let HRD=HKK[2];
-		let HRE=HKS[0];
-		let HRF=HKS[1];
-		let HRG=HKS[2];
-		let HRH=HKZ[0];
-		let HRI=HKZ[1];
-		let HRJ=HKZ[2];
-		let HRK=HLH[0];
-		let HRL=HLH[1];
-		let HRM=HLH[2];
-		let HRN=HLO[0];
-		let HRO=HLO[1];
-		let HRP=HLO[2];
-		let HRQ=HLW[0];
-		let HRR=HLW[1];
-		let HRS=HLW[2];
-		let HRT=HAD[0];
-		let HRU=HAD[1];
-		let HRV=HAD[2];
-		let HRW=HAD[3];
-		let HRX=HAI[0];
-		let HRY=HAI[1];
-		let HRZ=HAI[2];
-		let HSA=HAI[3];
-		let HSB=HAN[0];
-		let HSC=HAN[1];
-		let HSD=HAN[2];
-		let HSE=HAN[3];
-		let HSF=HAS[0];
-		let HSG=HAS[1];
-		let HSH=HAX[0];
-		let HSI=HAX[1];
-		let HSJ=HAX[2];
-		let HSK=HBC[0];
-		let HSL=HBC[1];
-		let HSM=HBC[2];
-		let HSN=HBC[3];
-		let HSO=HBH[0];
-		let HSP=HBH[1];
-		let HSQ=HBM[0];
-		let HSR=HBM[1];
-		let HSS=HBM[2];
-		let HST=HBM[3];
-		let HSU=HGX[0];
-		let HSV=HGX[1];
-		let HSW=HGX[2];
-		let HSX=HGX[3];
-		let HSY=HGX[4];
-		let HSZ=HHK[0];
-		let HTA=HHK[1];
-		let HTB=HHK[2];
-		let HTC=HHK[3];
-		let HTD=HHK[4];
+		let HKL=HKK- L3([GWR[0],GWR[1],0.0]);
+		let HKM=BN+ (HKJ- GWQ);
+		let HKN=GVG[0];
+		let HKO=GVG[1];
+		let HKP=GVG[2];
+		let HKQ=GVG[3];
+		let HKR=GVH[0];
+		let HKS=GVH[1];
+		let HKT=GVH[2];
+		let HKU=GVH[3];
+		let HKV=GVI[0];
+		let HKW=GVI[1];
+		let HKX=GVI[2];
+		let HKY=GVI[3];
+		let HKZ=GVJ[0];
+		let HLA=GVJ[1];
+		let HLB=GVJ[2];
+		let HLC=GVJ[3];
+		let HLD=GVK[0];
+		let HLE=GVK[1];
+		let HLF=GVK[2];
+		let HLG=GVK[3];
+		let HLH=GVL[0];
+		let HLI=GVL[1];
+		let HLJ=GVL[2];
+		let HLK=GVL[3];
+		let HLL=GVM[0];
+		let HLM=GVM[1];
+		let HLN=GVM[2];
+		let HLO=GVM[3];
+		let HLP=GVN[0];
+		let HLQ=GVN[1];
+		let HLR=GVN[2];
+		let HLS=GVN[3];
+		let HLT=GVP[0];
+		let HLU=GVP[1];
+		let HLV=GVP[2];
+		let HLW=GVP[3];
+		let HLX=GVR[0];
+		let HLY=GVR[1];
+		let HLZ=GVT[0];
+		let HMA=GVT[1];
+		let HMB=GVT[2];
+		let HMC=GVV[0];
+		let HMD=GVV[1];
+		let HME=GVV[2];
+		let HMF=GVX[0];
+		let HMG=GVX[1];
+		let HMH=GVX[2];
+		let HMI=GVX[3];
+		let HMJ=GVZ[0];
+		let HMK=GVZ[1];
+		let HML=GWB[0];
+		let HMM=GWB[1];
+		let HMN=GWB[2];
+		let HMO=GWB[3];
+		let HMP=GZC[0];
+		let HMQ=GZC[1];
+		let HMR=HFV[0];
+		let HMS=HFV[1];
+		let HMT=HFV[2];
+		let HMU=HFV[3];
+		let HMV=HFV[4];
+		let HMW=HGJ[0];
+		let HMX=HGJ[1];
+		let HMY=HGJ[2];
+		let HMZ=HGJ[3];
+		let HNA=HGJ[4];
+		let HNB=1f64;
+		let HNC=HGR[0];
+		let HND=HGR[1];
+		let HNE=HGR[2];
+		let HNF=HGZ[0];
+		let HNG=HGZ[1];
+		let HNH=HGZ[2];
+		let HNI=HHG[0];
+		let HNJ=HHG[1];
+		let HNK=HHG[2];
+		let HNL=HHO[0];
+		let HNM=HHO[1];
+		let HNN=HHO[2];
+		let HNO=HHV[0];
+		let HNP=HHV[1];
+		let HNQ=HHV[2];
+		let HNR=HID[0];
+		let HNS=HID[1];
+		let HNT=HID[2];
+		let HNU=HIK[0];
+		let HNV=HIK[1];
+		let HNW=HIK[2];
+		let HNX=HIS[0];
+		let HNY=HIS[1];
+		let HNZ=HIS[2];
+		let HOA=HIZ[0];
+		let HOB=HIZ[1];
+		let HOC=HIZ[2];
+		let HOD=HJH[0];
+		let HOE=HJH[1];
+		let HOF=HJH[2];
+		let HOG=HJO[0];
+		let HOH=HJO[1];
+		let HOI=HJO[2];
+		let HOJ=HJW[0];
+		let HOK=HJW[1];
+		let HOL=HJW[2];
+		let HOM=HKD[0];
+		let HON=HKD[1];
+		let HOO=HKD[2];
+		let HOP=HKL[0];
+		let HOQ=HKL[1];
+		let HOR=HKL[2];
+		let HOS=HAD[0];
+		let HOT=HAD[1];
+		let HOU=HAD[2];
+		let HOV=HAD[3];
+		let HOW=HAF[0];
+		let HOX=HAF[1];
+		let HOY=HAF[2];
+		let HOZ=HAF[3];
+		let HPA=HAH[0];
+		let HPB=HAH[1];
+		let HPC=HAH[2];
+		let HPD=HAH[3];
+		let HPE=HAJ[0];
+		let HPF=HAJ[1];
+		let HPG=HAL[0];
+		let HPH=HAL[1];
+		let HPI=HAL[2];
+		let HPJ=HAN[0];
+		let HPK=HAN[1];
+		let HPL=HAN[2];
+		let HPM=HAN[3];
+		let HPN=HAP[0];
+		let HPO=HAP[1];
+		let HPP=HAR[0];
+		let HPQ=HAR[1];
+		let HPR=HAR[2];
+		let HPS=HAR[3];
+		let HPT=HFZ[0];
+		let HPU=HFZ[1];
+		let HPV=HFZ[2];
+		let HPW=HFZ[3];
+		let HPX=HFZ[4];
+		let HPY=HGE[0];
+		let HPZ=HGE[1];
+		let HQA=HGE[2];
+		let HQB=HGE[3];
+		let HQC=HGE[4];
         {
             let record = &mut *self.canonical_output_record;
             record[0] = BT;
@@ -23194,21 +23126,21 @@ impl Instance {
             record[55] = DTH;
             record[56] = f64::from(u8::from(GZO));
             record[57] = HAA;
-            record[58] = f64::from(u8::from(HBS));
-            record[59] = oHCB;
-            record[60] = oHCH;
-            record[61] = oHCM;
-            record[62] = oHCV;
-            record[63] = oHCY;
-            record[64] = oHDA;
-            record[65] = oHDC;
-            record[66] = f64::from(u8::from(oHDE));
-            record[67] = oHEU;
-            record[68] = f64::from(u8::from(oHDP));
-            record[69] = oHGN;
-            record[70] = oHGO;
-            record[71] = HBT;
-            record[72] = HBU;
+            record[58] = f64::from(u8::from(HAU));
+            record[59] = oHBD;
+            record[60] = oHBJ;
+            record[61] = oHBO;
+            record[62] = oHBX;
+            record[63] = oHCA;
+            record[64] = oHCC;
+            record[65] = oHCE;
+            record[66] = f64::from(u8::from(oHCG));
+            record[67] = oHDW;
+            record[68] = f64::from(u8::from(oHCR));
+            record[69] = oHFP;
+            record[70] = oHFQ;
+            record[71] = HAV;
+            record[72] = HAW;
             record[73] = AXN.0[0];
             record[74] = AXN.0[1];
             record[75] = AXN.0[2];
@@ -23308,7 +23240,7 @@ impl Instance {
             Some(8),
             multiplicity * (GUY),
             [5, 6, 7, 8],
-            [HLY, HLZ, HMA, HMB],
+            [HKN, HKO, HKP, HKQ],
             [],
             [],
             multiplicity,
@@ -23318,7 +23250,7 @@ impl Instance {
             Some(6),
             multiplicity * (GUZ),
             [5, 6, 7, 8],
-            [HMC, HMD, HME, HMF],
+            [HKR, HKS, HKT, HKU],
             [],
             [],
             multiplicity,
@@ -23328,7 +23260,7 @@ impl Instance {
             Some(6),
             multiplicity * (GVA),
             [5, 6, 7, 8],
-            [HMG, HMH, HMI, HMJ],
+            [HKV, HKW, HKX, HKY],
             [],
             [],
             multiplicity,
@@ -23338,7 +23270,7 @@ impl Instance {
             Some(7),
             multiplicity * (GVB),
             [5, 6, 7, 8],
-            [HMK, HML, HMM, HMN],
+            [HKZ, HLA, HLB, HLC],
             [],
             [],
             multiplicity,
@@ -23348,7 +23280,7 @@ impl Instance {
             Some(8),
             multiplicity * (GVC),
             [5, 6, 7, 8],
-            [HMO, HMP, HMQ, HMR],
+            [HLD, HLE, HLF, HLG],
             [],
             [],
             multiplicity,
@@ -23358,7 +23290,7 @@ impl Instance {
             Some(7),
             multiplicity * (GVD),
             [5, 6, 7, 8],
-            [HMS, HMT, HMU, HMV],
+            [HLH, HLI, HLJ, HLK],
             [],
             [],
             multiplicity,
@@ -23368,7 +23300,7 @@ impl Instance {
             Some(7),
             multiplicity * (GVE),
             [5, 6, 7, 8],
-            [HMW, HMX, HMY, HMZ],
+            [HLL, HLM, HLN, HLO],
             [],
             [],
             multiplicity,
@@ -23378,7 +23310,7 @@ impl Instance {
             Some(6),
             multiplicity * (GVF),
             [5, 6, 7, 8],
-            [HNA, HNB, HNC, HND],
+            [HLP, HLQ, HLR, HLS],
             [],
             [],
             multiplicity,
@@ -23388,7 +23320,7 @@ impl Instance {
             Some(8),
             multiplicity * (GVQ),
             [5, 6, 7, 8],
-            [HNE, HNF, HNG, HNH],
+            [HLT, HLU, HLV, HLW],
             [],
             [],
             multiplicity,
@@ -23398,7 +23330,7 @@ impl Instance {
             Some(6),
             multiplicity * (GVS),
             [5, 6],
-            [HNI, HNJ],
+            [HLX, HLY],
             [],
             [],
             multiplicity,
@@ -23408,7 +23340,7 @@ impl Instance {
             Some(7),
             multiplicity * (GVU),
             [5, 6, 7],
-            [HNK, HNL, HNM],
+            [HLZ, HMA, HMB],
             [],
             [],
             multiplicity,
@@ -23418,7 +23350,7 @@ impl Instance {
             Some(8),
             multiplicity * (GVW),
             [5, 6, 8],
-            [HNN, HNO, HNP],
+            [HMC, HMD, HME],
             [],
             [],
             multiplicity,
@@ -23428,7 +23360,7 @@ impl Instance {
             Some(8),
             multiplicity * (GVY),
             [5, 6, 7, 8],
-            [HNQ, HNR, HNS, HNT],
+            [HMF, HMG, HMH, HMI],
             [],
             [],
             multiplicity,
@@ -23438,7 +23370,7 @@ impl Instance {
             Some(6),
             multiplicity * (GWA),
             [6, 10],
-            [HNU, HNV],
+            [HMJ, HMK],
             [],
             [],
             multiplicity,
@@ -23448,7 +23380,7 @@ impl Instance {
             Some(7),
             multiplicity * (GWC),
             [6, 7, 10, 11],
-            [HNW, HNX, HNY, HNZ],
+            [HML, HMM, HMN, HMO],
             [],
             [],
             multiplicity,
@@ -23458,87 +23390,87 @@ impl Instance {
             Some(6),
             multiplicity * (GZD),
             [6, 7],
-            [HOA, HOB],
+            [HMP, HMQ],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<4, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(5),
             Some(6),
-            multiplicity * (HAG),
-            [5, 6, 7, 8],
-            [HOC, HOD, HOE, HOF],
+            multiplicity * (HQD),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<4, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(8),
             Some(6),
-            multiplicity * (HAL),
-            [5, 6, 7, 8],
-            [HOG, HOH, HOI, HOJ],
+            multiplicity * (HQE),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<4, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(7),
             Some(6),
-            multiplicity * (HAQ),
-            [5, 6, 7, 8],
-            [HOK, HOL, HOM, HON],
+            multiplicity * (HQF),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<2, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(5),
             Some(6),
-            multiplicity * (HAV),
-            [5, 6],
-            [HOO, HOP],
+            multiplicity * (HQG),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<3, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(5),
             Some(7),
-            multiplicity * (HBA),
-            [5, 6, 7],
-            [HOQ, HOR, HOS],
+            multiplicity * (HQH),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<4, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(5),
             Some(8),
-            multiplicity * (HBF),
-            [5, 6, 7, 8],
-            [HOT, HOU, HOV, HOW],
+            multiplicity * (HQI),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<2, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(10),
             Some(6),
-            multiplicity * (HBK),
-            [6, 10],
-            [HOX, HOY],
+            multiplicity * (HQJ),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<4, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(11),
             Some(7),
-            multiplicity * (HBP),
-            [6, 7, 10, 11],
-            [HOZ, HPA, HPB, HPC],
+            multiplicity * (HQK),
+            [],
+            [],
             [],
             [],
             multiplicity,
@@ -23556,39 +23488,39 @@ impl Instance {
         stamper.stamp_current_sparse_local::<5, 0>(
             Some(4),
             None,
-            multiplicity * (HGU),
+            multiplicity * (HFW),
             [4, 5, 6, 7, 8],
-            [HPD, HPE, HPF, HPG, HPH],
+            [HMR, HMS, HMT, HMU, HMV],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<5, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(4),
             None,
-            multiplicity * (HHA),
-            [4, 5, 6, 7, 8],
-            [HPI, HPJ, HPK, HPL, HPM],
+            multiplicity * (HQL),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<5, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(5),
             Some(6),
-            multiplicity * (HHL),
-            [4, 5, 6, 7, 8],
-            [HPN, HPO, HPP, HPQ, HPR],
+            multiplicity * (HQM),
+            [],
+            [],
             [],
             [],
             multiplicity,
         );
-        stamper.stamp_current_sparse_local::<5, 0>(
+        stamper.stamp_current_sparse_local::<0, 0>(
             Some(5),
             Some(7),
-            multiplicity * (HHP),
-            [4, 5, 6, 7, 8],
-            [HPS, HPT, HPU, HPV, HPW],
+            multiplicity * (HQN),
+            [],
+            [],
             [],
             [],
             multiplicity,
@@ -23596,9 +23528,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<5, 0>(
             Some(7),
             Some(6),
-            multiplicity * (HHV),
+            multiplicity * (HGK),
             [5, 6, 7, 8, 12],
-            [HPX, HPY, HPZ, HQA, HQB],
+            [HMW, HMX, HMY, HMZ, HNA],
             [],
             [],
             multiplicity,
@@ -23686,9 +23618,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(4),
             None,
-            multiplicity * (HHW),
+            multiplicity * (HGL),
             [12],
-            [HQC],
+            [HNB],
             [],
             [],
             multiplicity,
@@ -23696,9 +23628,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(12),
             None,
-            multiplicity * (HHW),
+            multiplicity * (HGL),
             [12],
-            [HQC],
+            [HNB],
             [],
             [],
             multiplicity,
@@ -23706,9 +23638,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(3),
             Some(9),
-            multiplicity * (HID),
+            multiplicity * (HGS),
             [3, 9, 13],
-            [HQD, HQE, HQF],
+            [HNC, HND, HNE],
             [],
             [],
             multiplicity,
@@ -23716,9 +23648,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(13),
             None,
-            multiplicity * (HIL),
+            multiplicity * (HHA),
             [3, 9, 13],
-            [HQG, HQH, HQI],
+            [HNF, HNG, HNH],
             [],
             [],
             multiplicity,
@@ -23726,9 +23658,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(11),
             Some(9),
-            multiplicity * (HIS),
+            multiplicity * (HHH),
             [9, 11, 14],
-            [HQJ, HQK, HQL],
+            [HNI, HNJ, HNK],
             [],
             [],
             multiplicity,
@@ -23736,9 +23668,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(14),
             None,
-            multiplicity * (HJA),
+            multiplicity * (HHP),
             [9, 11, 14],
-            [HQM, HQN, HQO],
+            [HNL, HNM, HNN],
             [],
             [],
             multiplicity,
@@ -23746,9 +23678,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(9),
             Some(8),
-            multiplicity * (HJH),
+            multiplicity * (HHW),
             [8, 9, 15],
-            [HQP, HQQ, HQR],
+            [HNO, HNP, HNQ],
             [],
             [],
             multiplicity,
@@ -23756,9 +23688,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(15),
             None,
-            multiplicity * (HJP),
+            multiplicity * (HIE),
             [8, 9, 15],
-            [HQS, HQT, HQU],
+            [HNR, HNS, HNT],
             [],
             [],
             multiplicity,
@@ -23766,9 +23698,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(9),
             Some(10),
-            multiplicity * (HJW),
+            multiplicity * (HIL),
             [9, 10, 16],
-            [HQV, HQW, HQX],
+            [HNU, HNV, HNW],
             [],
             [],
             multiplicity,
@@ -23776,9 +23708,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(16),
             None,
-            multiplicity * (HKE),
+            multiplicity * (HIT),
             [9, 10, 16],
-            [HQY, HQZ, HRA],
+            [HNX, HNY, HNZ],
             [],
             [],
             multiplicity,
@@ -23786,9 +23718,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(0),
             Some(7),
-            multiplicity * (HKL),
+            multiplicity * (HJA),
             [0, 7, 17],
-            [HRB, HRC, HRD],
+            [HOA, HOB, HOC],
             [],
             [],
             multiplicity,
@@ -23796,9 +23728,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(17),
             None,
-            multiplicity * (HKT),
+            multiplicity * (HJI),
             [0, 7, 17],
-            [HRE, HRF, HRG],
+            [HOD, HOE, HOF],
             [],
             [],
             multiplicity,
@@ -23806,9 +23738,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(1),
             Some(5),
-            multiplicity * (HLA),
+            multiplicity * (HJP),
             [1, 5, 18],
-            [HRH, HRI, HRJ],
+            [HOG, HOH, HOI],
             [],
             [],
             multiplicity,
@@ -23816,9 +23748,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(18),
             None,
-            multiplicity * (HLI),
+            multiplicity * (HJX),
             [1, 5, 18],
-            [HRK, HRL, HRM],
+            [HOJ, HOK, HOL],
             [],
             [],
             multiplicity,
@@ -23826,9 +23758,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(2),
             Some(6),
-            multiplicity * (HLP),
+            multiplicity * (HKE),
             [2, 6, 19],
-            [HRN, HRO, HRP],
+            [HOM, HON, HOO],
             [],
             [],
             multiplicity,
@@ -23836,9 +23768,93 @@ impl Instance {
         stamper.stamp_current_sparse_local::<3, 0>(
             Some(19),
             None,
-            multiplicity * (HLX),
+            multiplicity * (HKM),
             [2, 6, 19],
-            [HRQ, HRR, HRS],
+            [HOP, HOQ, HOR],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_0 = (HFX);
+        let row_current_0 = ddt(0, row_charge_0);
+        stamper.stamp_current_sparse_local::<5, 0>(
+            Some(4),
+            None,
+            multiplicity * (row_current_0),
+            [4, 5, 6, 7, 8],
+            [ddt_derivative(0, row_current_0, (HPT)), ddt_derivative(0, row_current_0, (HPU)), ddt_derivative(0, row_current_0, (HPV)), ddt_derivative(0, row_current_0, (HPW)), ddt_derivative(0, row_current_0, (HPX))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_1 = (HAC) + (HAI) + (HAK) + (HAM) + (HGD) + (HGD);
+        let row_current_1 = ddt(1, row_charge_1);
+        stamper.stamp_current_sparse_local::<5, 0>(
+            Some(5),
+            None,
+            multiplicity * (row_current_1),
+            [4, 5, 6, 7, 8],
+            [ddt_derivative(1, row_current_1, (HPY) + (HPY)), ddt_derivative(1, row_current_1, (HOS) + (HPE) + (HPG) + (HPJ) + (HPZ) + (HPZ)), ddt_derivative(1, row_current_1, (HOT) + (HPF) + (HPH) + (HPK) + (HQA) + (HQA)), ddt_derivative(1, row_current_1, (HOU) + (HPI) + (HPL) + (HQB) + (HQB)), ddt_derivative(1, row_current_1, (HOV) + (HPM) + (HQC) + (HQC))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_2 = -(HAC) - (HAE) - (HAG) - (HAI) - (HAO) - (HGD);
+        let row_current_2 = ddt(2, row_charge_2);
+        stamper.stamp_current_sparse_local::<6, 0>(
+            Some(6),
+            None,
+            multiplicity * (row_current_2),
+            [4, 5, 6, 7, 8, 10],
+            [ddt_derivative(2, row_current_2, -(HPY)), ddt_derivative(2, row_current_2, -(HOS) - (HOW) - (HPA) - (HPE) - (HPZ)), ddt_derivative(2, row_current_2, -(HOT) - (HOX) - (HPB) - (HPF) - (HPN) - (HQA)), ddt_derivative(2, row_current_2, -(HOU) - (HOY) - (HPC) - (HQB)), ddt_derivative(2, row_current_2, -(HOV) - (HOZ) - (HPD) - (HQC)), ddt_derivative(2, row_current_2, -(HPO))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_3 = (HAG) - (HAK) - (HAQ) - (HGD);
+        let row_current_3 = ddt(3, row_charge_3);
+        stamper.stamp_current_sparse_local::<7, 0>(
+            Some(7),
+            None,
+            multiplicity * (row_current_3),
+            [4, 5, 6, 7, 8, 10, 11],
+            [ddt_derivative(3, row_current_3, -(HPY)), ddt_derivative(3, row_current_3, (HPA) - (HPG) - (HPZ)), ddt_derivative(3, row_current_3, (HPB) - (HPH) - (HPP) - (HQA)), ddt_derivative(3, row_current_3, (HPC) - (HPI) - (HPQ) - (HQB)), ddt_derivative(3, row_current_3, (HPD) - (HQC)), ddt_derivative(3, row_current_3, -(HPR)), ddt_derivative(3, row_current_3, -(HPS))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_4 = (HAE) - (HAM);
+        let row_current_4 = ddt(4, row_charge_4);
+        stamper.stamp_current_sparse_local::<4, 0>(
+            Some(8),
+            None,
+            multiplicity * (row_current_4),
+            [5, 6, 7, 8],
+            [ddt_derivative(4, row_current_4, (HOW) - (HPJ)), ddt_derivative(4, row_current_4, (HOX) - (HPK)), ddt_derivative(4, row_current_4, (HOY) - (HPL)), ddt_derivative(4, row_current_4, (HOZ) - (HPM))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_5 = (HAO);
+        let row_current_5 = ddt(5, row_charge_5);
+        stamper.stamp_current_sparse_local::<2, 0>(
+            Some(10),
+            None,
+            multiplicity * (row_current_5),
+            [6, 10],
+            [ddt_derivative(5, row_current_5, (HPN)), ddt_derivative(5, row_current_5, (HPO))],
+            [],
+            [],
+            multiplicity,
+        );
+        let row_charge_6 = (HAQ);
+        let row_current_6 = ddt(6, row_charge_6);
+        stamper.stamp_current_sparse_local::<4, 0>(
+            Some(11),
+            None,
+            multiplicity * (row_current_6),
+            [6, 7, 10, 11],
+            [ddt_derivative(6, row_current_6, (HPP)), ddt_derivative(6, row_current_6, (HPQ)), ddt_derivative(6, row_current_6, (HPR)), ddt_derivative(6, row_current_6, (HPS))],
             [],
             [],
             multiplicity,
@@ -23860,61 +23876,61 @@ impl Instance {
         self.canonical_reactive[14] = GWC;
         self.canonical_reactive[15] = GZD;
         self.canonical_reactive[16] = HAC;
-        self.canonical_reactive[17] = HRT;
-        self.canonical_reactive[18] = HRU;
-        self.canonical_reactive[19] = HRV;
-        self.canonical_reactive[20] = HRW;
-        self.canonical_reactive[21] = HAH;
-        self.canonical_reactive[22] = HRX;
-        self.canonical_reactive[23] = HRY;
-        self.canonical_reactive[24] = HRZ;
-        self.canonical_reactive[25] = HSA;
-        self.canonical_reactive[26] = HAM;
-        self.canonical_reactive[27] = HSB;
-        self.canonical_reactive[28] = HSC;
-        self.canonical_reactive[29] = HSD;
-        self.canonical_reactive[30] = HSE;
-        self.canonical_reactive[31] = HAR;
-        self.canonical_reactive[32] = HSF;
-        self.canonical_reactive[33] = HSG;
-        self.canonical_reactive[34] = HAW;
-        self.canonical_reactive[35] = HSH;
-        self.canonical_reactive[36] = HSI;
-        self.canonical_reactive[37] = HSJ;
-        self.canonical_reactive[38] = HBB;
-        self.canonical_reactive[39] = HSK;
-        self.canonical_reactive[40] = HSL;
-        self.canonical_reactive[41] = HSM;
-        self.canonical_reactive[42] = HSN;
-        self.canonical_reactive[43] = HBG;
-        self.canonical_reactive[44] = HSO;
-        self.canonical_reactive[45] = HSP;
-        self.canonical_reactive[46] = HBL;
-        self.canonical_reactive[47] = HSQ;
-        self.canonical_reactive[48] = HSR;
-        self.canonical_reactive[49] = HSS;
-        self.canonical_reactive[50] = HST;
+        self.canonical_reactive[17] = HOS;
+        self.canonical_reactive[18] = HOT;
+        self.canonical_reactive[19] = HOU;
+        self.canonical_reactive[20] = HOV;
+        self.canonical_reactive[21] = HAE;
+        self.canonical_reactive[22] = HOW;
+        self.canonical_reactive[23] = HOX;
+        self.canonical_reactive[24] = HOY;
+        self.canonical_reactive[25] = HOZ;
+        self.canonical_reactive[26] = HAG;
+        self.canonical_reactive[27] = HPA;
+        self.canonical_reactive[28] = HPB;
+        self.canonical_reactive[29] = HPC;
+        self.canonical_reactive[30] = HPD;
+        self.canonical_reactive[31] = HAI;
+        self.canonical_reactive[32] = HPE;
+        self.canonical_reactive[33] = HPF;
+        self.canonical_reactive[34] = HAK;
+        self.canonical_reactive[35] = HPG;
+        self.canonical_reactive[36] = HPH;
+        self.canonical_reactive[37] = HPI;
+        self.canonical_reactive[38] = HAM;
+        self.canonical_reactive[39] = HPJ;
+        self.canonical_reactive[40] = HPK;
+        self.canonical_reactive[41] = HPL;
+        self.canonical_reactive[42] = HPM;
+        self.canonical_reactive[43] = HAO;
+        self.canonical_reactive[44] = HPN;
+        self.canonical_reactive[45] = HPO;
+        self.canonical_reactive[46] = HAQ;
+        self.canonical_reactive[47] = HPP;
+        self.canonical_reactive[48] = HPQ;
+        self.canonical_reactive[49] = HPR;
+        self.canonical_reactive[50] = HPS;
         self.canonical_reactive[51] = staged[1619];
-        self.canonical_reactive[52] = HGU;
-        self.canonical_reactive[53] = HGV;
-        self.canonical_reactive[54] = HSU;
-        self.canonical_reactive[55] = HSV;
-        self.canonical_reactive[56] = HSW;
-        self.canonical_reactive[57] = HSX;
-        self.canonical_reactive[58] = HSY;
-        self.canonical_reactive[59] = HHJ;
-        self.canonical_reactive[60] = HSZ;
-        self.canonical_reactive[61] = HTA;
-        self.canonical_reactive[62] = HTB;
-        self.canonical_reactive[63] = HTC;
-        self.canonical_reactive[64] = HTD;
-        self.canonical_reactive[65] = HHJ;
-        self.canonical_reactive[66] = HSZ;
-        self.canonical_reactive[67] = HTA;
-        self.canonical_reactive[68] = HTB;
-        self.canonical_reactive[69] = HTC;
-        self.canonical_reactive[70] = HTD;
-        self.canonical_reactive[71] = HHV;
+        self.canonical_reactive[52] = HFW;
+        self.canonical_reactive[53] = HFX;
+        self.canonical_reactive[54] = HPT;
+        self.canonical_reactive[55] = HPU;
+        self.canonical_reactive[56] = HPV;
+        self.canonical_reactive[57] = HPW;
+        self.canonical_reactive[58] = HPX;
+        self.canonical_reactive[59] = HGD;
+        self.canonical_reactive[60] = HPY;
+        self.canonical_reactive[61] = HPZ;
+        self.canonical_reactive[62] = HQA;
+        self.canonical_reactive[63] = HQB;
+        self.canonical_reactive[64] = HQC;
+        self.canonical_reactive[65] = HGD;
+        self.canonical_reactive[66] = HPY;
+        self.canonical_reactive[67] = HPZ;
+        self.canonical_reactive[68] = HQA;
+        self.canonical_reactive[69] = HQB;
+        self.canonical_reactive[70] = HQC;
+        self.canonical_reactive[71] = HGK;
         self.canonical_reactive[72] = staged[1620];
         self.canonical_reactive[73] = staged[1621];
         self.canonical_reactive[74] = staged[1622];
@@ -23923,22 +23939,22 @@ impl Instance {
         self.canonical_reactive[77] = staged[1625];
         self.canonical_reactive[78] = staged[1626];
         self.canonical_reactive[79] = staged[1627];
-        self.canonical_reactive[80] = HHW;
-        self.canonical_reactive[81] = HHW;
-        self.canonical_reactive[82] = HID;
-        self.canonical_reactive[83] = HIL;
-        self.canonical_reactive[84] = HIS;
-        self.canonical_reactive[85] = HJA;
-        self.canonical_reactive[86] = HJH;
-        self.canonical_reactive[87] = HJP;
-        self.canonical_reactive[88] = HJW;
-        self.canonical_reactive[89] = HKE;
-        self.canonical_reactive[90] = HKL;
-        self.canonical_reactive[91] = HKT;
-        self.canonical_reactive[92] = HLA;
-        self.canonical_reactive[93] = HLI;
-        self.canonical_reactive[94] = HLP;
-        self.canonical_reactive[95] = HLX;
+        self.canonical_reactive[80] = HGL;
+        self.canonical_reactive[81] = HGL;
+        self.canonical_reactive[82] = HGS;
+        self.canonical_reactive[83] = HHA;
+        self.canonical_reactive[84] = HHH;
+        self.canonical_reactive[85] = HHP;
+        self.canonical_reactive[86] = HHW;
+        self.canonical_reactive[87] = HIE;
+        self.canonical_reactive[88] = HIL;
+        self.canonical_reactive[89] = HIT;
+        self.canonical_reactive[90] = HJA;
+        self.canonical_reactive[91] = HJI;
+        self.canonical_reactive[92] = HJP;
+        self.canonical_reactive[93] = HJX;
+        self.canonical_reactive[94] = HKE;
+        self.canonical_reactive[95] = HKM;
     }
 
     #[cold]
@@ -25493,7 +25509,7 @@ impl Instance {
     }
 
 
-    pub const STAMP_PATTERN: rspice_veriloga_runtime::GeneratedVerilogAStampPattern = rspice_veriloga_runtime::GeneratedVerilogAStampPattern { resistive: &[(0, 0), (0, 7), (0, 17), (1, 1), (1, 5), (1, 18), (2, 2), (2, 6), (2, 19), (3, 3), (3, 9), (3, 13), (4, 4), (4, 5), (4, 6), (4, 7), (4, 8), (4, 12), (5, 1), (5, 4), (5, 5), (5, 6), (5, 7), (5, 8), (5, 18), (6, 2), (6, 4), (6, 5), (6, 6), (6, 7), (6, 8), (6, 10), (6, 12), (6, 19), (7, 0), (7, 4), (7, 5), (7, 6), (7, 7), (7, 8), (7, 10), (7, 11), (7, 12), (7, 17), (8, 5), (8, 6), (8, 7), (8, 8), (8, 9), (8, 15), (9, 3), (9, 8), (9, 9), (9, 10), (9, 11), (9, 13), (9, 14), (9, 15), (9, 16), (10, 6), (10, 9), (10, 10), (10, 16), (11, 6), (11, 7), (11, 9), (11, 10), (11, 11), (11, 14), (12, 12), (13, 3), (13, 9), (13, 13), (14, 9), (14, 11), (14, 14), (15, 8), (15, 9), (15, 15), (16, 9), (16, 10), (16, 16), (17, 0), (17, 7), (17, 17), (18, 1), (18, 5), (18, 18), (19, 2), (19, 6), (19, 19)], dynamic: &[], reactive: &[(4, 4), (4, 5), (4, 6), (4, 7), (4, 8), (5, 4), (5, 5), (5, 6), (5, 7), (5, 8), (6, 4), (6, 5), (6, 6), (6, 7), (6, 8), (6, 10), (7, 4), (7, 5), (7, 6), (7, 7), (7, 8), (7, 10), (7, 11), (8, 5), (8, 6), (8, 7), (8, 8), (10, 6), (10, 10), (11, 6), (11, 7), (11, 10), (11, 11)], rhs_rows: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19] };
+    pub const STAMP_PATTERN: rspice_veriloga_runtime::GeneratedVerilogAStampPattern = rspice_veriloga_runtime::GeneratedVerilogAStampPattern { resistive: &[(0, 0), (0, 7), (0, 17), (1, 1), (1, 5), (1, 18), (2, 2), (2, 6), (2, 19), (3, 3), (3, 9), (3, 13), (4, 4), (4, 5), (4, 6), (4, 7), (4, 8), (4, 12), (5, 1), (5, 5), (5, 6), (5, 7), (5, 8), (5, 18), (6, 2), (6, 5), (6, 6), (6, 7), (6, 8), (6, 10), (6, 12), (6, 19), (7, 0), (7, 5), (7, 6), (7, 7), (7, 8), (7, 10), (7, 11), (7, 12), (7, 17), (8, 5), (8, 6), (8, 7), (8, 8), (8, 9), (8, 15), (9, 3), (9, 8), (9, 9), (9, 10), (9, 11), (9, 13), (9, 14), (9, 15), (9, 16), (10, 6), (10, 9), (10, 10), (10, 16), (11, 6), (11, 7), (11, 9), (11, 10), (11, 11), (11, 14), (12, 12), (13, 3), (13, 9), (13, 13), (14, 9), (14, 11), (14, 14), (15, 8), (15, 9), (15, 15), (16, 9), (16, 10), (16, 16), (17, 0), (17, 7), (17, 17), (18, 1), (18, 5), (18, 18), (19, 2), (19, 6), (19, 19)], dynamic: &[(5, 4), (6, 4), (7, 4)], reactive: &[(4, 4), (4, 5), (4, 6), (4, 7), (4, 8), (5, 4), (5, 5), (5, 6), (5, 7), (5, 8), (6, 4), (6, 5), (6, 6), (6, 7), (6, 8), (6, 10), (7, 4), (7, 5), (7, 6), (7, 7), (7, 8), (7, 10), (7, 11), (8, 5), (8, 6), (8, 7), (8, 8), (10, 6), (10, 10), (11, 6), (11, 7), (11, 10), (11, 11)], rhs_rows: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19] };
 
     pub const PRIVATE_SWITCHES: [rspice_veriloga_runtime::GeneratedPrivateSwitch; 7] = [rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 13, pos: Some(3), neg: Some(9), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 14, pos: Some(11), neg: Some(9), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 15, pos: Some(9), neg: Some(8), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 16, pos: Some(9), neg: Some(10), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 17, pos: Some(0), neg: Some(7), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 18, pos: Some(1), neg: Some(5), shorts: true }, rspice_veriloga_runtime::GeneratedPrivateSwitch { state: 19, pos: Some(2), neg: Some(6), shorts: true }];
 

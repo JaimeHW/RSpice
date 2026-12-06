@@ -1155,7 +1155,7 @@ impl<const DDT: usize, const IDT: usize> StampState<DDT, IDT> {
 	}
 }
 
-pub(crate) type CanonicalModelValues = [f64; 145];
+pub(crate) type CanonicalModelValues = [f64; 156];
 pub struct Instance {
 	pub nodes: [usize; 22],
 	pub branches: [usize; 0],
@@ -1165,17 +1165,17 @@ pub struct Instance {
 	model_param_given: Box<[bool; 996]>,
 	pub(crate) multiplicity: f64,
 	pub(crate) port_connected: [bool; 4],
-	pub(crate) stamp_state: Box<StampState<15, 0>>,
+	pub(crate) stamp_state: Box<StampState<11, 0>>,
 	pub(crate) time: f64,
 	pub(crate) timestep: f64,
 	pub(crate) ddt_coefficients: GeneratedDdtCoefficients,
 	pub(crate) event_state_accepted: Box<[f64; 9]>,
 	pub(crate) event_state_candidate: Box<[f64; 9]>,
 	pub(crate) analog_effects: Option<Box<rspice_veriloga_runtime::AnalogEffectJournal>>,
-	pub(crate) canonical_reactive: Box<[f64; 79]>,
-	pub(crate) canonical_output_record: Box<[f64; 67]>,
+	pub(crate) canonical_reactive: Box<[f64; 67]>,
+	pub(crate) canonical_output_record: Box<[f64; 64]>,
 	pub(crate) canonical_model_values: Option<std::sync::Arc<CanonicalModelValues>>,
-	pub(crate) canonical_staged: Box<[f64; 759]>,
+	pub(crate) canonical_staged: Box<[f64; 770]>,
 	pub(crate) canonical_instance_valid: bool,
 	pub(crate) canonical_temperature_valid: bool,
 	pub(crate) canonical_temperature: f64,
@@ -2221,10 +2221,10 @@ impl Instance {
 	pub const BRANCH_COUNT: usize = 0;
 	pub const PARAMETER_COUNT: usize = 996;
 	pub const VARIABLE_COUNT: usize = 1903;
-	pub const DDT_STATE_COUNT: usize = 15;
+	pub const DDT_STATE_COUNT: usize = 11;
 	pub const IDT_STATE_COUNT: usize = 0;
 	pub const IDTMOD_STATE_COUNT: usize = 0;
-	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([171, 75, 25, 5, 203, 63, 204, 112, 244, 134, 156, 207, 157, 101, 81, 110, 158, 189, 10, 176, 149, 10, 139, 72, 255, 121, 104, 247, 198, 170, 178, 64]);
+	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([107, 213, 73, 217, 204, 99, 51, 247, 223, 163, 26, 86, 140, 175, 183, 193, 154, 153, 208, 162, 199, 98, 214, 164, 225, 125, 41, 226, 122, 184, 248, 244]);
 	pub const EVENT_STATE_COUNT: usize = 9;
 	pub const ONE_STEP_DAE_SPLIT_SAFE: bool = false;
 	pub const HB_ADMISSIBLE: bool = true;
@@ -2281,7 +2281,7 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn capture_rollback_state(&self) -> GeneratedVerilogARollbackState {
-		let mut values = Vec::with_capacity(160);
+		let mut values = Vec::with_capacity(137);
 		values.extend_from_slice(&self.stamp_state.ddt_current);
 		values.extend_from_slice(&self.stamp_state.ddt_previous);
 		values.extend_from_slice(&self.stamp_state.ddt_older);
@@ -2296,7 +2296,7 @@ impl Instance {
 		values.extend_from_slice(&*self.event_state_accepted);
 		values.extend_from_slice(&*self.event_state_candidate);
 		values.extend_from_slice(&*self.canonical_output_record);
-		let mut flags = Vec::with_capacity(30);
+		let mut flags = Vec::with_capacity(22);
 		flags.extend_from_slice(&self.stamp_state.ddt_initialized);
 		flags.extend_from_slice(&self.stamp_state.idt_initialized);
 		flags.extend_from_slice(&self.stamp_state.ddt_candidate_valid);
@@ -2306,8 +2306,8 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn restore_rollback_state(&mut self, state: &GeneratedVerilogARollbackState) {
-		debug_assert_eq!(state.values.len(), 160);
-		debug_assert_eq!(state.flags.len(), 30);
+		debug_assert_eq!(state.values.len(), 137);
+		debug_assert_eq!(state.flags.len(), 22);
 		debug_assert_eq!(state.idtmod.len(), Self::IDTMOD_STATE_COUNT);
 		let mut rollback_values = state.values.as_slice();
 		let (field, remaining) = rollback_values.split_at(Self::DDT_STATE_COUNT);
@@ -2362,7 +2362,7 @@ impl Instance {
 		let (field, remaining) = rollback_flags.split_at(Self::IDT_STATE_COUNT);
 		self.stamp_state.idt_candidate_valid.copy_from_slice(field);
 		rollback_flags = remaining;
-		let (record, remaining) = rollback_values.split_at(67);
+		let (record, remaining) = rollback_values.split_at(64);
 		self.canonical_output_record.copy_from_slice(record);
 		rollback_values = remaining;
 		self.analog_effects.clone_from(&state.analog_effects);
