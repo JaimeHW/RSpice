@@ -406,7 +406,7 @@ pub enum ChoicePreference {
 }
 
 impl ChoicePreference {
-    pub const ALL: [Self; 48] = [
+    pub const ALL: [Self; 47] = [
         Self::InterfaceScale,
         Self::EditorFontSize,
         Self::EngineeringSuffixes,
