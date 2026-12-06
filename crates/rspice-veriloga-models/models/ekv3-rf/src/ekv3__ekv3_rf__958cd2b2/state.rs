@@ -521,7 +521,7 @@ pub struct Instance {
 	model_param_given: Box<[bool; 262]>,
 	pub(crate) multiplicity: f64,
 	pub(crate) port_connected: [bool; 4],
-	pub(crate) stamp_state: Box<StampState<22, 0>>,
+	pub(crate) stamp_state: Box<StampState<6, 0>>,
 	pub(crate) time: f64,
 	pub(crate) timestep: f64,
 	pub(crate) ddt_coefficients: GeneratedDdtCoefficients,
@@ -837,15 +837,15 @@ impl Instance {
 	pub const BRANCH_COUNT: usize = 0;
 	pub const PARAMETER_COUNT: usize = 262;
 	pub const VARIABLE_COUNT: usize = 654;
-	pub const DDT_STATE_COUNT: usize = 22;
+	pub const DDT_STATE_COUNT: usize = 6;
 	pub const IDT_STATE_COUNT: usize = 0;
 	pub const IDTMOD_STATE_COUNT: usize = 0;
-	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([60, 182, 146, 74, 155, 121, 7, 95, 182, 14, 188, 51, 72, 21, 191, 198, 113, 255, 220, 251, 198, 102, 232, 116, 100, 8, 215, 100, 231, 222, 194, 41]);
+	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([22, 26, 40, 255, 50, 216, 36, 79, 84, 52, 150, 218, 137, 94, 155, 199, 224, 39, 43, 9, 119, 226, 255, 85, 128, 200, 52, 58, 109, 204, 221, 7]);
 	pub const EVENT_STATE_COUNT: usize = 0;
 	pub const ONE_STEP_DAE_SPLIT_SAFE: bool = false;
 	pub const HB_ADMISSIBLE: bool = true;
 	pub const HB_REFUSAL: Option<&'static str> = None;
-	pub const HB_PERIODIC_SITES: &'static [rspice_veriloga_runtime::GeneratedPeriodicKind] = &[rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative];
+	pub const HB_PERIODIC_SITES: &'static [rspice_veriloga_runtime::GeneratedPeriodicKind] = &[];
 	pub const REQUIRES_NODESET_PHASE: bool = false;
 	pub const GROUND_REFERENCE: rspice_veriloga_runtime::GroundReference<'static> = rspice_veriloga_runtime::GroundReference::Conditional(rspice_veriloga_runtime::GroundReferenceGraph { group_count: 2, port_groups: &[1], joins: &[rspice_veriloga_runtime::GroundJoin { groups: [1, 0], guard: [0, 1] }, rspice_veriloga_runtime::GroundJoin { groups: [1, 0], guard: [1, 1] }, rspice_veriloga_runtime::GroundJoin { groups: [1, 0], guard: [2, 1] }, rspice_veriloga_runtime::GroundJoin { groups: [1, 0], guard: [3, 1] }], guards: &[rspice_veriloga_runtime::GroundGuardOp::PortConnected(0), rspice_veriloga_runtime::GroundGuardOp::PortConnected(1), rspice_veriloga_runtime::GroundGuardOp::PortConnected(2), rspice_veriloga_runtime::GroundGuardOp::PortConnected(3)] });
 	pub const CHECKPOINT_MODEL_IDENTITY: &'static str = "56b52fab3aa6a4fc91c54b1d3b7d3e3a88d6117d304bef73d35bcb9ccda86bf9";
@@ -894,7 +894,7 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn capture_rollback_state(&self) -> GeneratedVerilogARollbackState {
-		let mut values = Vec::with_capacity(244);
+		let mut values = Vec::with_capacity(164);
 		values.extend_from_slice(&self.stamp_state.ddt_current);
 		values.extend_from_slice(&self.stamp_state.ddt_previous);
 		values.extend_from_slice(&self.stamp_state.ddt_older);
@@ -907,7 +907,7 @@ impl Instance {
 		values.extend_from_slice(&self.stamp_state.idt_older);
 		values.extend_from_slice(&self.stamp_state.idt_input_previous);
 		values.extend_from_slice(&*self.canonical_output_record);
-		let mut flags = Vec::with_capacity(44);
+		let mut flags = Vec::with_capacity(12);
 		flags.extend_from_slice(&self.stamp_state.ddt_initialized);
 		flags.extend_from_slice(&self.stamp_state.idt_initialized);
 		flags.extend_from_slice(&self.stamp_state.ddt_candidate_valid);
@@ -917,8 +917,8 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn restore_rollback_state(&mut self, state: &GeneratedVerilogARollbackState) {
-		debug_assert_eq!(state.values.len(), 244);
-		debug_assert_eq!(state.flags.len(), 44);
+		debug_assert_eq!(state.values.len(), 164);
+		debug_assert_eq!(state.flags.len(), 12);
 		debug_assert_eq!(state.idtmod.len(), Self::IDTMOD_STATE_COUNT);
 		let mut rollback_values = state.values.as_slice();
 		let (field, remaining) = rollback_values.split_at(Self::DDT_STATE_COUNT);

@@ -1306,8 +1306,10 @@ impl ModelPlan {
         // charge is carried by harmonic balance as an unknown of its own; the
         // model is refused only when no choice of carried sites leaves the
         // rest `F(x, y) + dQ(x, y)/dt`.
-        let periodic_derivatives =
-            crate::canonical_ir::charge::periodic_derivative_operators(artifact);
+        let periodic_derivatives = crate::canonical_ir::charge::periodic_derivative_operators(
+            artifact,
+            crate::canonical_ir::charge::MergeReading::Routing,
+        );
         let mut periodic_ddt = HashMap::new();
         if let Ok(carried) = &periodic_derivatives {
             let mut slots = carried
@@ -1851,7 +1853,11 @@ impl ModelPlan {
         // with bias, not whether a bias-dependent guard encloses it (see
         // `Schedule::value_classes`), as the proof that chose the carried
         // sites did.
-        let held_values = schedule.value_classes(&function, &parameter_scopes);
+        let held_values = schedule.value_classes_reading(
+            &function,
+            &parameter_scopes,
+            crate::canonical_ir::charge::MergeReading::Routing,
+        );
         let frozen_coefficients_fixed = function.values.iter().all(|value| match value.kind {
             CfgValueKind::Unary {
                 op: CfgUnaryOp::FreezeDerivative,

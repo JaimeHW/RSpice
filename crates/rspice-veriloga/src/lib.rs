@@ -1089,7 +1089,11 @@ impl VerilogACompiler {
     fn periodic_derivative_slots(
         canonical_ir: &canonical_ir::CanonicalIrArtifact,
     ) -> Option<Vec<u32>> {
-        let operators = canonical_ir::charge::periodic_derivative_operators(canonical_ir).ok()?;
+        let operators = canonical_ir::charge::periodic_derivative_operators(
+            canonical_ir,
+            canonical_ir::charge::MergeReading::Chosen,
+        )
+        .ok()?;
         let hir = &canonical_ir.hir;
         let layout = canonical_ir::state::CanonicalStateLayout::from_hir(hir);
         operators

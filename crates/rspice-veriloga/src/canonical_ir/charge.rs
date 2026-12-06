@@ -1,5 +1,6 @@
 //! Shared CFG charge recovery and qualification of the weighted F/Q equation.
 
+pub(crate) use super::schedule::MergeReading;
 use super::{
     BlockId, CfgBinaryOp, CfgFunction, CfgInstruction, CfgTerminator, CfgUnaryOp, CfgValue,
     CfgValueKind, CfgValueType, ValueId,
@@ -640,17 +641,20 @@ fn charge_split_obstacle(
     let Ok(cfg) = super::CfgModel::from_hir_with_observations(&artifact.hir, &artifact.mir) else {
         return Some(ChargeSplitObstacle::Unlowered);
     };
-    lowered_charge_split_obstacle(artifact, cfg, observed)
+    lowered_charge_split_obstacle(artifact, cfg, observed, MergeReading::Chosen)
 }
 
 /// [`charge_split_obstacle`] of a lowered body. A branch-current read is an
 /// obstacle only while some `ddt` remains in the body, when `observed` is
 /// false and every `ddt` has been carried elsewhere (see
-/// [`periodic_derivative_operators`]).
+/// [`periodic_derivative_operators`]). Where `observed` is false, `reading`
+/// says how a held coefficient's merges are read
+/// ([`Schedule::value_classes_reading`](super::schedule::Schedule::value_classes_reading)).
 fn lowered_charge_split_obstacle(
     artifact: &super::CanonicalIrArtifact,
     mut cfg: super::CfgModel,
     observed: bool,
+    reading: MergeReading,
 ) -> Option<ChargeSplitObstacle> {
     let reaches = values_reaching_a_ddt(&cfg.function);
     let reaches_ddt = |id: ValueId| reaches[usize::from(id)];
@@ -746,7 +750,8 @@ fn lowered_charge_split_obstacle(
     // only whether its value moves with bias: `TYPE * ddt(QD)` inside
     // `if (Mode == FWD)` is the derivative of the charge `TYPE * QD` on every
     // evaluation that takes that arm.
-    let values = (!observed).then(|| schedule.value_classes(&cfg.function, &scopes));
+    let values =
+        (!observed).then(|| schedule.value_classes_reading(&cfg.function, &scopes, reading));
     let frozen_varies = cfg.function.values.iter().any(|value| {
         let CfgValueKind::Unary {
             op: CfgUnaryOp::FreezeDerivative,
@@ -787,14 +792,22 @@ fn lowered_charge_split_obstacle(
 /// readback, a noise magnitude or a task makes of a `ddt` value does not
 /// enter it) must find no obstacle. An empty list means the residual is already
 /// `F(x) + dQ(x)/dt`.
+///
+/// `reading` says whether a coefficient that routes a charge by operating
+/// mode ([`MergeReading::Routing`]) scales it by a quantity that varies with
+/// bias. It does not wherever the charge path integrates the row the charge
+/// lands on, which is every generated model and a runtime model whose rows a
+/// transient integrates; a per-site history would carry one terminal's charge
+/// into the other's current at each switch, so elsewhere it is carried.
 pub(crate) fn periodic_derivative_operators(
     artifact: &super::CanonicalIrArtifact,
+    reading: MergeReading,
 ) -> Result<Vec<super::ExprId>, ChargeSplitObstacle> {
     use std::collections::BTreeSet;
     let Ok(cfg) = super::CfgModel::from_hir_with_observations(&artifact.hir, &artifact.mir) else {
         return Err(ChargeSplitObstacle::Unlowered);
     };
-    if lowered_charge_split_obstacle(artifact, cfg.clone(), false).is_none() {
+    if lowered_charge_split_obstacle(artifact, cfg.clone(), false, reading).is_none() {
         return Ok(Vec::new());
     }
     let incoming = block_parameter_arguments(&cfg.function);
@@ -848,14 +861,15 @@ pub(crate) fn periodic_derivative_operators(
         .collect();
     loop {
         let held = holding_derivatives(&cfg, &carried);
-        let Some(obstacle) = lowered_charge_split_obstacle(artifact, held.clone(), false) else {
+        let Some(obstacle) = lowered_charge_split_obstacle(artifact, held.clone(), false, reading)
+        else {
             return Ok(carried.into_iter().collect());
         };
         // Every site of an equation whose charge is unrecovered, and every
         // site a quantity that varies with bias scales.
         let reaches = values_reaching_a_ddt(&held.function);
         let schedule = super::schedule::schedule_with_parameter_scopes(&held.function, &scopes)
-            .value_classes(&held.function, &scopes);
+            .value_classes_reading(&held.function, &scopes, reading);
         let held_incoming = block_parameter_arguments(&held.function);
         let mut more = BTreeSet::new();
         for &residual in &held.residuals {
@@ -912,7 +926,9 @@ pub(crate) fn periodic_derivative_operators(
 /// noise magnitude or an analog task reads: each of those sees the
 /// operator's own value. `readbacks` are the values the model reports. `cfg`
 /// must be the body before any charge recovery, whose held coefficients the
-/// proof would otherwise count.
+/// proof would otherwise count. A coefficient that routes a charge by
+/// operating mode ([`MergeReading::Routing`]) does not keep a site: the row
+/// charge holds the coefficient's current value.
 #[cfg(feature = "rust-codegen")]
 pub(crate) fn per_site_derivative_operators(
     artifact: &super::CanonicalIrArtifact,
@@ -957,9 +973,14 @@ pub(crate) fn per_site_derivative_operators(
         &incoming,
         &mut roots.into_iter(),
     ));
-    lowered_charge_split_obstacle(artifact, holding_derivatives(cfg, &held), false)
-        .is_none()
-        .then_some(held)
+    lowered_charge_split_obstacle(
+        artifact,
+        holding_derivatives(cfg, &held),
+        false,
+        MergeReading::Routing,
+    )
+    .is_none()
+    .then_some(held)
 }
 
 /// Takes every `ddt` outside `held` out of the residuals it contributes to,

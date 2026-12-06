@@ -2,11 +2,11 @@
 {
   "schema_version": 7,
   "source_tree_digest": "99cf79a3e5f69e88da6ddd3f6293b17f081417e27ef6c492da458c2a9897e747",
-  "generator_digest": "133d3203b271e5be800669bbf468ebe3d5ab93b4e2939e6e6c6b30dbfb4da68b",
-  "bundle_digest": "bcb3ba2d4425c52f4c46ee2b1241bde86d1130d81fdf8d4b4f89e158ece00779",
+  "generator_digest": "ef1fed45235f39cf098876f8b19e72c548c9f2ca6dee1891c048fa0d94d9dc3d",
+  "bundle_digest": "4e4f5a2b8c857a6e56654678dab895c3bdf7afdd41cd64a4aa907886a04f45fb",
   "device_count": 60,
   "file_count": 544,
-  "source_bytes": 53252056,
+  "source_bytes": 53243256,
   "devices": [
     {
       "module_name": "DIODE_CMC",
@@ -1041,7 +1041,7 @@
       "feature_name": "veriloga-model-ekv3-rf",
       "package_name": "rspice-veriloga-model-ekv3-rf",
       "file_count": 6,
-      "source_bytes": 320376,
+      "source_bytes": 311576,
       "workspace": {
         "abi_version": 3,
         "variable_count": 654,
@@ -1054,7 +1054,7 @@
         "retained_workspace_bytes_per_instance": 0,
         "pooled_workspace_payload_bytes_per_thread": 0,
         "legacy_dense_workspace_payload_bytes_per_instance": 0,
-        "stamp_state_payload_bytes_per_instance": 928,
+        "stamp_state_payload_bytes_per_instance": 256,
         "stamp_state_heap_allocations_per_instance": 1,
         "stamp_state_pointer_slots_per_instance": 1,
         "legacy_stamp_state_heap_allocations_per_instance": 6,
@@ -2788,7 +2788,7 @@
     {
       "relative_path": "models/ekv3-rf/src/ekv3__ekv3_rf__958cd2b2/noise.rs",
       "bytes": 74140,
-      "blake3": "f18f93f2a33481ae0cc968155ccd084e7e5ecd6acfcad9b032261dfb3bb61737"
+      "blake3": "8c42a1d24f38fd83503f68f895f044b4c60c19f0508f7ea7521a2f942ee37695"
     },
     {
       "relative_path": "models/ekv3-rf/src/ekv3__ekv3_rf__958cd2b2/outputs.rs",
@@ -2797,13 +2797,13 @@
     },
     {
       "relative_path": "models/ekv3-rf/src/ekv3__ekv3_rf__958cd2b2/stamp.rs",
-      "bytes": 131078,
-      "blake3": "fc1d45342d5484ced396cab28d7288ecdb7c6e53dc85be6850c8d58f00dc9d7f"
+      "bytes": 123244,
+      "blake3": "16e9f73f2782652679fbb2b5e9bdafd7dbbb8526b39c4dda5c04295d47d068f6"
     },
     {
       "relative_path": "models/ekv3-rf/src/ekv3__ekv3_rf__958cd2b2/state.rs",
-      "bytes": 100780,
-      "blake3": "62d88f1e29300f975b1ab48b1f3f9351f38ea221f63e68ef62d3c8eb7b9cbdaf"
+      "bytes": 99814,
+      "blake3": "974f7c4ce9435905ae8c2147d38e8be47cf8d8af7e17653cd5644df47894cd85"
     },
     {
       "relative_path": "models/ekv3-rf/src/lib.rs",

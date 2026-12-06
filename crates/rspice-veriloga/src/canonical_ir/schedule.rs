@@ -121,12 +121,39 @@ impl Schedule {
         function: &CfgFunction,
         parameter_scopes: &[ParameterScope],
     ) -> Vec<InvalidationClass> {
+        self.value_classes_reading(function, parameter_scopes, MergeReading::Chosen)
+    }
+
+    /// [`Self::value_classes`], with a merge read as `reading` says.
+    ///
+    /// [`MergeReading::Routing`] reads a merge, or a select, of values that
+    /// are fixed once the temperature is as fixed too, whatever guard chose
+    /// among them: EKV3's `d_gt_s`, 1 where `VD >= VS` and 0 elsewhere, holds
+    /// one of two constants on every evaluation. As the coefficient of a
+    /// `ddt` it routes a charge between terminals by operating mode; it never
+    /// scales one by a quantity that moves with bias, and its derivative is
+    /// zero wherever it is defined. A merge with any argument that moves with
+    /// bias keeps that argument's class.
+    pub fn value_classes_reading(
+        &self,
+        function: &CfgFunction,
+        parameter_scopes: &[ParameterScope],
+        reading: MergeReading,
+    ) -> Vec<InvalidationClass> {
+        let incoming = match reading {
+            MergeReading::Chosen => HashMap::new(),
+            MergeReading::Routing => merge_arguments(function),
+        };
         let mut classes: Vec<InvalidationClass> = function
             .values
             .iter()
             .map(|value| {
                 if matches!(value.kind, CfgValueKind::BlockParameter) {
-                    self.class(value.id)
+                    if incoming.contains_key(&value.id) {
+                        InvalidationClass::Model
+                    } else {
+                        self.class(value.id)
+                    }
                 } else if value.value_type.shape().is_some() {
                     InvalidationClass::Newton
                 } else {
@@ -137,17 +164,25 @@ impl Schedule {
         loop {
             let mut changed = false;
             for value in &function.values {
-                if matches!(value.kind, CfgValueKind::BlockParameter) {
-                    continue;
-                }
                 let index = usize::from(value.id);
-                let class = value
-                    .kind
-                    .operands()
-                    .into_iter()
-                    .fold(classes[index], |class, operand| {
-                        class.join(classes[usize::from(operand)])
-                    });
+                let operands = match (&value.kind, reading) {
+                    (CfgValueKind::BlockParameter, _) => match incoming.get(&value.id) {
+                        Some(arguments) => arguments.clone(),
+                        None => continue,
+                    },
+                    (
+                        CfgValueKind::Select {
+                            then_value,
+                            else_value,
+                            ..
+                        },
+                        MergeReading::Routing,
+                    ) => vec![*then_value, *else_value],
+                    (kind, _) => kind.operands(),
+                };
+                let class = operands.into_iter().fold(classes[index], |class, operand| {
+                    class.join(classes[usize::from(operand)])
+                });
                 if classes[index] != class {
                     classes[index] = class;
                     changed = true;
@@ -158,6 +193,49 @@ impl Schedule {
             }
         }
     }
+}
+
+/// How [`Schedule::value_classes_reading`] reads a merge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeReading {
+    /// A merge has its full class: the guard that chose its argument is part
+    /// of its value.
+    Chosen,
+    /// A merge or select of values fixed once the temperature is, chosen by
+    /// any guard, routes and is fixed too.
+    Routing,
+}
+
+/// The arguments every edge passes each block parameter.
+fn merge_arguments(function: &CfgFunction) -> HashMap<ValueId, Vec<ValueId>> {
+    let mut incoming: HashMap<ValueId, Vec<ValueId>> = HashMap::new();
+    for block in &function.blocks {
+        let edges: Vec<(BlockId, &[ValueId])> = match &block.terminator {
+            CfgTerminator::Jump { target, args } => vec![(*target, args.as_slice())],
+            CfgTerminator::Branch {
+                then_target,
+                then_args,
+                else_target,
+                else_args,
+                ..
+            } => vec![
+                (*then_target, then_args.as_slice()),
+                (*else_target, else_args.as_slice()),
+            ],
+            CfgTerminator::Wait {
+                resume,
+                resume_args,
+                ..
+            } => vec![(*resume, resume_args.as_slice())],
+            CfgTerminator::Return | CfgTerminator::Unset => Vec::new(),
+        };
+        for (target, args) in edges {
+            for (param, argument) in function.block(target).params.iter().zip(args) {
+                incoming.entry(*param).or_default().push(*argument);
+            }
+        }
+    }
+    incoming
 }
 
 /// One parameter read by a model/instance-static branch condition.
