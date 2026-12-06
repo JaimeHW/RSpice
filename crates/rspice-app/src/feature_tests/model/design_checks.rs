@@ -393,17 +393,17 @@ fn focusing_a_non_schematic_view_does_not_stale_root_evidence() {
         .model
         .workspace
         .insert_schematic_editor(root.key(), state.model.schematic.clone());
-    let layout = CellViewRef::new(&root.library, &root.cell, "layout");
+    let source = CellViewRef::new(&root.library, &root.cell, "veriloga");
     state
         .model
         .workspace
         .content
         .open_views
         .push(rspice_app_state::state::OpenCellView::new(
-            layout.clone(),
-            ViewType::Layout,
+            source.clone(),
+            ViewType::VerilogA,
         ));
-    state.model.workspace.content.active_view = layout;
+    state.model.workspace.content.active_view = source;
     state.model.schematic = rspice_app_state::state::SchematicState::default();
 
     assert!(matches!(

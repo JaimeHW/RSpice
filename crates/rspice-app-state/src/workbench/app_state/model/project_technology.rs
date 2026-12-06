@@ -2,11 +2,10 @@
 //!
 //! # Proving the contract is done on change, not on a frame
 //!
-//! The proof hashes every retained byte of the attached model library and
-//! walks every layout shape, so a surface that shows the verdict reads
-//! [`Model::project_technology_verdict`], which proves it again only when the
-//! project's binding, the model libraries, the validated PDK packages or the
-//! layouts have changed since the last proof. Saving and running prove it
+//! The proof hashes every retained byte of the attached model library, so a
+//! surface that shows the verdict reads [`Model::project_technology_verdict`],
+//! which proves it again only when the project's binding, the model libraries
+//! or the validated PDK packages have changed since the last proof. Saving and running prove it
 //! afresh through [`Model::validate_project_technology_contract`].
 
 use std::cell::RefCell;
@@ -31,7 +30,6 @@ struct ProvenContract {
     binding: Option<ProjectTechnologyBinding>,
     model_library_stamp: [u64; 3],
     packages: Vec<(ContentDigest, ContentDigest)>,
-    layout_stamp: u64,
     verdict: Result<(), String>,
 }
 
@@ -44,7 +42,6 @@ impl ProvenContract {
             binding: project.technology_binding().cloned(),
             model_library_stamp: model.model_library_manager.content_stamp(),
             packages: package_identities(model).collect(),
-            layout_stamp: model.workspace.content.physical_layout_stamp(),
             verdict,
         }
     }
@@ -55,7 +52,6 @@ impl ProvenContract {
         self.project_id == project.id()
             && self.project_revision == project.revision()
             && self.model_library_stamp == model.model_library_manager.content_stamp()
-            && self.layout_stamp == model.workspace.content.physical_layout_stamp()
             && self.binding.as_ref() == project.technology_binding()
             && package_identities(model).eq(self.packages.iter().copied())
     }
@@ -131,57 +127,6 @@ impl Model {
     pub fn validate_project_technology_contract(&self) -> Result<(), String> {
         self.technology_inputs()
             .validate_project_technology_contract()
-    }
-
-    /// Resolve the exact project PDK pin into the physical-layout unit and
-    /// stack authority a new or imported Layout document must retain.
-    pub fn exact_project_layout_technology_binding(
-        &self,
-    ) -> Result<crate::state::LayoutTechnologyBinding, String> {
-        let package = self.exact_project_pdk_package()?;
-        let manifest = package.manifest();
-        let database_unit =
-            crate::quantity::LayoutDatabaseUnit::from_metres(manifest.database_unit_meters)
-                .map_err(|error| format!("Project PDK database unit is invalid: {error}"))?;
-        crate::state::LayoutTechnologyBinding::try_new(
-            manifest.package_id.clone(),
-            manifest.revision.clone(),
-            package.manifest_digest(),
-            package.archive_digest(),
-            manifest.technology_name.clone(),
-            manifest.stack_name.clone(),
-            database_unit,
-        )
-        .map_err(|error| format!("Project PDK layout authority is invalid: {error}"))
-    }
-
-    /// Resolve only the currently validated package selected by the exact
-    /// project PDK pin. Administrative activation is deliberately ignored.
-    pub fn exact_project_pdk_package(&self) -> Result<&ValidatedPdkTechnologyPackage, String> {
-        self.validate_project_technology_contract()?;
-        let pdk_pin = self
-            .workspace
-            .content
-            .project
-            .technology_binding()
-            .and_then(crate::state::ProjectTechnologyBinding::pdk_package)
-            .expect("validated project technology has an exact PDK package");
-        self.pdk_config
-            .technology_registry
-            .validated_packages()
-            .iter()
-            .find(|package| {
-                let manifest = package.manifest();
-                manifest
-                    .package_id
-                    .eq_ignore_ascii_case(pdk_pin.package_id())
-                    && manifest.revision == pdk_pin.revision()
-                    && package.manifest_digest() == pdk_pin.manifest_digest()
-                    && package.archive_digest() == pdk_pin.archive_digest()
-            })
-            .ok_or_else(|| {
-                "The PDK package the project is pinned to is no longer available".to_owned()
-            })
     }
 
     /// Resolve the exact currently validated PDK package pinned by this

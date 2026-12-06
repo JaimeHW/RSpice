@@ -37,7 +37,7 @@ pub(crate) struct LibraryPlace {
     reference: Option<LibraryReference>,
     /// The catalog's record of it, exactly, cells and views included.
     record: Option<Library>,
-    /// Its drawings, layouts and sources, as its folder's files hold them.
+    /// Its drawings and sources, as its folder's files hold them.
     parts: Option<LibraryImage>,
     /// What every part encodes to, the access flag aside, for the exact
     /// comparison.
@@ -132,12 +132,10 @@ impl Model {
                     for (file, cellview) in &parts.cellviews {
                         // The parts were taken from the stores as they
                         // stood, so each goes back as it was.
-                        let _ = self.workspace.content.insert_cell_view_parts(
-                            library,
-                            file,
-                            cellview,
-                            &|_| true,
-                        );
+                        let _ = self
+                            .workspace
+                            .content
+                            .insert_cell_view_parts(library, file, cellview);
                     }
                 }
             }

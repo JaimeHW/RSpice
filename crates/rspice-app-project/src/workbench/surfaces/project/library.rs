@@ -138,8 +138,6 @@ struct LibraryUsageReport {
     /// Each schematic placement: the schematic it is on and the instance's
     /// name, with the cell it places in a library's report.
     placements: Vec<(String, String)>,
-    /// Each layout that places it, with how many times.
-    layouts: Vec<(String, usize)>,
 }
 
 impl LibraryUsageReport {
@@ -151,43 +149,31 @@ impl LibraryUsageReport {
                 .map(|usage| (usage.schematic.display_path(), usage.instance))
                 .collect::<Vec<_>>()
         };
-        let (placements, layouts) = match &subject {
-            UsageSubject::View(reference) => {
-                let view = Some(reference.view.as_str());
-                (
-                    schematic(&reference.library, &reference.cell, view),
-                    model.cell_layout_placements(&reference.library, &reference.cell, view),
-                )
-            }
-            UsageSubject::Cell { library, cell } => (
-                schematic(library, cell, None),
-                model.cell_layout_placements(library, cell, None),
+        let placements = match &subject {
+            UsageSubject::View(reference) => schematic(
+                &reference.library,
+                &reference.cell,
+                Some(reference.view.as_str()),
             ),
-            UsageSubject::Library(library) => {
-                let (instances, layouts) = model.library_external_placements(library);
-                let placements = instances
-                    .into_iter()
-                    .map(|(cell, usage)| {
-                        (
-                            usage.schematic.display_path(),
-                            format!("{} ({cell})", usage.instance),
-                        )
-                    })
-                    .collect();
-                (placements, layouts)
-            }
+            UsageSubject::Cell { library, cell } => schematic(library, cell, None),
+            UsageSubject::Library(library) => model
+                .library_external_placements(library)
+                .into_iter()
+                .map(|(cell, usage)| {
+                    (
+                        usage.schematic.display_path(),
+                        format!("{} ({cell})", usage.instance),
+                    )
+                })
+                .collect(),
         };
         Self {
             subject,
             placements,
-            layouts: layouts
-                .into_iter()
-                .map(|usage| (usage.layout.display_path(), usage.placements))
-                .collect(),
         }
     }
 
-    /// "amp/symbol is placed 3 times in 2 schematics and once in 1 layout."
+    /// "amp/symbol is placed 3 times in 2 schematics."
     fn summary(&self) -> String {
         let count = |count: usize, one: &str, many: &str| {
             if count == 1 {
@@ -206,32 +192,20 @@ impl LibraryUsageReport {
             .map(|(schematic, _)| schematic.as_str())
             .collect::<Vec<_>>();
         schematics.dedup();
-        let mut places = Vec::new();
-        if !self.placements.is_empty() {
-            places.push(format!(
-                "{} in {}",
-                times(self.placements.len()),
-                count(schematics.len(), "schematic", "schematics")
-            ));
-        }
-        let layout_placements = self.layouts.iter().map(|(_, placements)| placements).sum();
-        if layout_placements > 0 {
-            places.push(format!(
-                "{} in {}",
-                times(layout_placements),
-                count(self.layouts.len(), "layout", "layouts")
-            ));
-        }
-        let places = places.join(" and ");
+        let places = format!(
+            "{} in {}",
+            times(self.placements.len()),
+            count(schematics.len(), "schematic", "schematics")
+        );
         match &self.subject {
-            UsageSubject::Library(library) if places.is_empty() => {
+            UsageSubject::Library(library) if self.placements.is_empty() => {
                 format!("No cell of {library} is placed outside it in this project.")
             }
             UsageSubject::Library(library) => {
                 format!("Cells of {library} are placed {places} outside it.")
             }
-            _ if places.is_empty() => format!(
-                "{} is not placed in any schematic or layout of this project.",
+            _ if self.placements.is_empty() => format!(
+                "{} is not placed in any schematic of this project.",
                 self.path()
             ),
             _ => format!("{} is placed {places}.", self.path()),
@@ -1881,24 +1855,13 @@ fn show_library_usage_report(ctx: &Context) {
         .show(ctx, |ui| {
             // With nothing to list, the answer is the summary itself, in
             // the body: the description is not shown on every screen.
-            if report.placements.is_empty() && report.layouts.is_empty() {
+            if report.placements.is_empty() {
                 ui.add(egui::Label::new(&description).wrap());
             }
             if !report.placements.is_empty() {
                 property_card(ui, "Schematic placements", |ui| {
                     for (schematic, instance) in &report.placements {
                         property_row(ui, schematic, instance);
-                    }
-                });
-            }
-            if !report.layouts.is_empty() {
-                property_card(ui, "Layout placements", |ui| {
-                    for (layout, placements) in &report.layouts {
-                        let count = match placements {
-                            1 => "1 placement".to_owned(),
-                            count => format!("{count} placements"),
-                        };
-                        property_row(ui, layout, &count);
                     }
                 });
             }
@@ -1914,7 +1877,6 @@ fn open_view_label(view_type: ViewType) -> &'static str {
     match view_type {
         ViewType::Schematic => "Open schematic",
         ViewType::Symbol => "Open symbol",
-        ViewType::Layout => "Open layout",
         ViewType::Testbench => "Open testbench",
         ViewType::Verilog => "Open Verilog",
         ViewType::VerilogA => "Open Verilog-A",
@@ -1991,37 +1953,32 @@ mod tests {
         assert_eq!(
             nowhere.summary(),
             format!(
-                "{} is not placed in any schematic or layout of this project.",
+                "{} is not placed in any schematic of this project.",
                 reference.display_path()
             )
         );
     }
 
     #[test]
-    fn where_used_counts_layouts_and_a_librarys_placements_from_outside_it() {
+    fn where_used_counts_a_librarys_placements_from_outside_it() {
         let cell = LibraryUsageReport {
             subject: UsageSubject::Cell {
                 library: "user".to_owned(),
                 cell: "amp".to_owned(),
             },
-            placements: vec![("user/top/schematic".to_owned(), "I1".to_owned())],
-            layouts: vec![("soc/chip/layout".to_owned(), 2)],
+            placements: vec![("soc/top/schematic".to_owned(), "I1".to_owned())],
         };
-        assert_eq!(
-            cell.summary(),
-            "user/amp is placed once in 1 schematic and 2 times in 1 layout."
-        );
+        assert_eq!(cell.summary(), "user/amp is placed once in 1 schematic.");
         let library = LibraryUsageReport {
             subject: UsageSubject::Library("user".to_owned()),
-            placements: Vec::new(),
             ..cell
         };
         assert_eq!(
             library.summary(),
-            "Cells of user are placed 2 times in 1 layout outside it."
+            "Cells of user are placed once in 1 schematic outside it."
         );
         let unplaced = LibraryUsageReport {
-            layouts: Vec::new(),
+            placements: Vec::new(),
             ..library
         };
         assert_eq!(

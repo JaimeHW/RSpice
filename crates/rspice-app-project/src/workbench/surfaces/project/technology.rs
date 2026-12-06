@@ -604,7 +604,7 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
             match migration_preview.as_ref() {
                 Ok(Some(diff)) => {
                     rows.derived(
-                        "This PDK replaces the attached revision. Schematics and layouts are not changed.",
+                        "This PDK replaces the attached revision. Schematics are not changed.",
                     );
                     rows.value(
                         "Differences",
@@ -661,7 +661,7 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
                 }
                 Ok(None) => {
                     rows.derived(
-                        "Runs use this PDK's models and corners. Schematics and layouts are not changed.",
+                        "Runs use this PDK's models and corners. Schematics are not changed.",
                     );
                 }
                 // Sentences, so they wrap whole: a field's error line is one

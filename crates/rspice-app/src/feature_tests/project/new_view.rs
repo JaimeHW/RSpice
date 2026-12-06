@@ -98,7 +98,7 @@ fn new_view_is_a_command_form_that_says_what_create_waits_for() {
         .expect("Create has bounds");
     let width = 2.0 * (create.x1 + 12.0) - 1440.0;
     assert!(width <= 524.0, "New view is {width} pt wide");
-    // Seven types are one list, as Virtuoso's New File form offers them:
+    // Six types are one list, as Virtuoso's New File form offers them:
     // one control in the Type row, never a row of segments run past the
     // card. Each reads in sentence case; the view keeps its lowercase name.
     assert_eq!(
@@ -107,7 +107,6 @@ fn new_view_is_a_command_form_that_says_what_create_waits_for() {
             "Schematic",
             "Testbench",
             "Symbol",
-            "Layout",
             "Verilog-A",
             "Verilog-AMS",
             "Verilog"
@@ -403,102 +402,6 @@ fn unsupported_view_type_is_rejected_before_project_mutation() {
 }
 
 #[test]
-fn creating_layout_view_atomically_retains_exact_pdk_document_and_opens_it() {
-    let mut app = RSpiceApp::test_instance();
-    app.state.provision_test_project_technology_contract();
-    let mut library = Library::new("layout_designs");
-    library.add_cell(Cell::new("precision_amp"));
-    app.state.model.library_manager.add_library(library);
-    app.state.project.new_view_library = "layout_designs".to_owned();
-    app.state.project.new_view_cell = "precision_amp".to_owned();
-    app.state.project.new_view_name = "layout".to_owned();
-    app.state.project.new_view_type = ViewType::Layout;
-    app.state.project.new_view_library_revision = app.state.model.library_manager.revision();
-    let project_revision_before = app.state.model.workspace.content.project.revision().get();
-
-    let created = create(&mut app);
-
-    assert!(created, "{:?}", app.state.project.new_view_error);
-    assert_eq!(
-        app.state.model.workspace.content.project.revision().get(),
-        project_revision_before + 1
-    );
-    let reference = CellViewRef::new("layout_designs", "precision_amp", "layout");
-    let view = app
-        .state
-        .model
-        .library_manager
-        .get_library("layout_designs")
-        .and_then(|library| library.get_cell("precision_amp"))
-        .and_then(|cell| cell.get_view("layout"))
-        .expect("Layout view commits");
-    assert_eq!(view.view_type, ViewType::Layout);
-    let document = app
-        .state
-        .model
-        .workspace
-        .content
-        .physical_layout_document(&reference)
-        .expect("authoritative physical-layout document commits atomically");
-    assert_eq!(document.owner(), &reference);
-    assert_eq!(document.technology().package_id(), "demo180");
-    assert_eq!(document.technology().stack_id(), "1P2M");
-    assert_eq!(app.state.model.workspace.content.active_view, reference);
-    assert_eq!(
-        app.state.workbench.workspace,
-        rspice_app_state::workbench::workspace::Workspace::Design
-    );
-    rspice_app_services::workbench::lifecycle::project_lifecycle::snapshot(&app.state)
-        .expect("created Layout view and document validate as one project transaction");
-}
-
-#[test]
-fn creating_layout_view_without_exact_project_pdk_is_transactional() {
-    let mut app = RSpiceApp::test_instance();
-    let mut library = Library::new("layout_designs");
-    library.add_cell(Cell::new("precision_amp"));
-    app.state.model.library_manager.add_library(library);
-    app.state.project.new_view_library = "layout_designs".to_owned();
-    app.state.project.new_view_cell = "precision_amp".to_owned();
-    app.state.project.new_view_name = "layout".to_owned();
-    app.state.project.new_view_type = ViewType::Layout;
-    app.state.project.new_view_library_revision = app.state.model.library_manager.revision();
-    let project_revision_before = app.state.model.workspace.content.project.revision();
-
-    let created = create(&mut app);
-
-    assert!(!created);
-    assert_eq!(
-        app.state.model.workspace.content.project.revision(),
-        project_revision_before
-    );
-    let reference = CellViewRef::new("layout_designs", "precision_amp", "layout");
-    assert!(
-        app.state
-            .model
-            .library_manager
-            .get_library("layout_designs")
-            .and_then(|library| library.get_cell("precision_amp"))
-            .is_some_and(|cell| cell.get_view("layout").is_none())
-    );
-    assert!(
-        app.state
-            .model
-            .workspace
-            .content
-            .physical_layout_document(&reference)
-            .is_none()
-    );
-    assert!(
-        app.state
-            .project
-            .new_view_error
-            .as_deref()
-            .is_some_and(|error| error.contains("validated PDK"))
-    );
-}
-
-#[test]
 fn new_view_rejects_accented_canonical_collision_without_mutation() {
     let mut app = RSpiceApp::test_instance();
     let mut library = Library::new("identity_test");
@@ -778,13 +681,9 @@ fn new_view_rejects_catalog_change_after_dialog_open_without_mutation() {
 }
 
 /// A cell of its own in an editable library, with New View open on it
-/// to create a `view_type` view named `name`, under the project's
-/// PDK when that is a Layout view.
+/// to create a `view_type` view named `name`.
 fn creating(view_type: ViewType, name: &str) -> RSpiceApp {
     let mut app = RSpiceApp::test_instance();
-    if view_type == ViewType::Layout {
-        app.state.provision_test_project_technology_contract();
-    }
     let mut library = Library::new("designs");
     library.add_cell(Cell::new("amp"));
     app.state.model.library_manager.add_library(library);
@@ -873,15 +772,14 @@ fn carry_out_in_place(app: &mut RSpiceApp, seeded: SchematicState) {
 /// A view created in the feature's context, with what it left handed to
 /// the shell, ends where the creation carried out in place did. A view
 /// a schematic or symbol editor edits: the new document, the revision,
-/// the creation's line in the log, then the view opened. A Layout or a
-/// Verilog-A view: the revision, the view opened, the Verilog-A receipt
+/// the creation's line in the log, then the view opened. A Verilog-A
+/// view: the revision, the view opened, the Verilog-A receipt
 /// with Design in front, then the creation's line in the log.
 #[test]
 fn a_created_view_ends_where_the_creation_carried_out_in_place_did() {
     for (view_type, name) in [
         (ViewType::Schematic, "schematic"),
         (ViewType::Symbol, "symbol"),
-        (ViewType::Layout, "layout"),
         (ViewType::VerilogA, "veriloga"),
     ] {
         let mut in_place = creating(view_type, name);
@@ -935,8 +833,8 @@ fn the_offered_view_name_follows_the_type_until_the_reader_types_one() {
     assert_eq!(replay.app.state.project.new_view_name, "sym_alt");
 
     replay.click("Type", Role::ComboBox);
-    replay.click(view_type_label(ViewType::Layout), Role::ListBoxOption);
-    assert_eq!(replay.app.state.project.new_view_type, ViewType::Layout);
+    replay.click(view_type_label(ViewType::VerilogA), Role::ListBoxOption);
+    assert_eq!(replay.app.state.project.new_view_type, ViewType::VerilogA);
     assert_eq!(
         replay.app.state.project.new_view_name, "sym_alt",
         "a name the reader typed stays when the type changes"

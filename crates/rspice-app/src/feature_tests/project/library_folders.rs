@@ -76,9 +76,9 @@ fn file(cell: &str) -> LibraryFile {
 }
 
 /// An open project whose library `work`, an amplifier and a stage with a
-/// schematic each, is kept in a folder of its own, editable, drawn for
-/// `technology` (none when empty); as just saved, on the Project workspace.
-fn kept_in_a_folder_for(label: &str, technology: &str) -> (RSpiceApp, Folders) {
+/// schematic each, is kept in a folder of its own, editable; as just saved,
+/// on the Project workspace.
+fn kept_in_a_folder(label: &str) -> (RSpiceApp, Folders) {
     let root = unique_temp_dir(label);
     let folders = Folders {
         project: root.join("design").join("design.rspiceproj"),
@@ -90,7 +90,6 @@ fn kept_in_a_folder_for(label: &str, technology: &str) -> (RSpiceApp, Folders) {
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
     let mut library = Library::new(LIBRARY);
-    library.technology = technology.to_owned();
     for name in CELLS {
         let mut cell = Cell::new(name);
         cell.add_view(View::new("schematic", ViewType::Schematic));
@@ -115,10 +114,6 @@ fn kept_in_a_folder_for(label: &str, technology: &str) -> (RSpiceApp, Folders) {
     );
     app.state.workbench.activate(Workspace::Project);
     (app, folders)
-}
-
-fn kept_in_a_folder(label: &str) -> (RSpiceApp, Folders) {
-    kept_in_a_folder_for(label, "")
 }
 
 /// A second project with the same folder attached, editable: another
@@ -918,18 +913,6 @@ fn a_library_edited_here_and_saved_elsewhere_reads_changed_since_editing_in_ever
         rspice_design::library::folder::CHANGED_SINCE_EDITING,
         Some("Error"),
     );
-}
-
-#[test]
-fn a_library_drawn_for_another_technology_reads_technology_differs_in_every_place() {
-    let (mut app, folders) = kept_in_a_folder_for("library-status-technology", "gpdk045");
-    app.state.model.workspace.content.project.technology = Some("gpdk090".to_owned());
-    assert!(
-        app.state.save_project_to_path(&folders.project),
-        "the project is saved for another technology"
-    );
-    let mut app = reopened(app, &folders);
-    assert_every_place_says(&mut app, "Technology differs", Some("Warning"));
 }
 
 #[test]

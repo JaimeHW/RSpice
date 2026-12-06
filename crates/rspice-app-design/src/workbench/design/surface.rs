@@ -1,6 +1,5 @@
 //! Hierarchical design document surface.
 
-pub mod layout_editor;
 mod tool_options;
 
 use std::sync::Arc;
@@ -65,7 +64,6 @@ fn show_document(
         ViewType::Symbol => {
             canvas = crate::schematic::symbol_editor::show(ui, &mut canvas_frame_in(cx), symbols);
         }
-        ViewType::Layout => layout_editor::show(ui, &mut canvas_frame_in(cx)),
         // A Verilog, Verilog-A or Verilog-AMS view is a document, not a
         // drawing: it is no level of a descent, and its own heading and the
         // navigator's path already name it. A crumb floating over the source

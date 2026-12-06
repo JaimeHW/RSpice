@@ -116,7 +116,6 @@ struct CapturedInputs {
     models: rspice_model_library::ModelCatalog,
     resolutions: BTreeMap<String, rspice_model_library::ModelResolutionRecord>,
     registry: rspice_simulation::pdk::PdkTechnologyRegistry,
-    layouts: BTreeMap<String, rspice_design::physical_layout::PhysicalLayoutDocument>,
     project_sources: rspice_design::project_sources::ProjectSourceRegistry,
     max_parallel_workers: Option<usize>,
     library_folders: Vec<PathBuf>,
@@ -165,7 +164,6 @@ struct LiveInputs<'a> {
     models: &'a rspice_model_library::ModelCatalog,
     resolutions: &'a BTreeMap<String, rspice_model_library::ModelResolutionRecord>,
     registry: &'a rspice_simulation::pdk::PdkTechnologyRegistry,
-    layouts: &'a BTreeMap<String, rspice_design::physical_layout::PhysicalLayoutDocument>,
     project_sources: &'a rspice_design::project_sources::ProjectSourceRegistry,
     max_parallel_workers: Option<usize>,
     library_folders: &'a [PathBuf],
@@ -231,7 +229,6 @@ impl<'a> LiveInputs<'a> {
             models,
             resolutions,
             registry,
-            layouts,
         } = technology;
         // The data root is the project's; the files are the host's, and
         // their answers are recorded by the preparation itself.
@@ -248,7 +245,6 @@ impl<'a> LiveInputs<'a> {
             models,
             resolutions: resolutions.as_map(),
             registry,
-            layouts,
             project_sources,
             max_parallel_workers,
             library_folders,
@@ -315,7 +311,6 @@ impl RunInputIdentity {
             models: live.models.clone(),
             resolutions: live.resolutions.clone(),
             registry: live.registry.clone(),
-            layouts: live.layouts.clone(),
             project_sources: live.project_sources.clone(),
             max_parallel_workers: live.max_parallel_workers,
             library_folders: live.library_folders.to_vec(),
@@ -389,7 +384,6 @@ impl RunInputIdentity {
                 "the model library",
             ),
             (captured.registry == *live.registry, "the PDK"),
-            (captured.layouts == *live.layouts, "the physical layout"),
             (
                 captured.project_sources == *live.project_sources,
                 "the project sources",

@@ -42,8 +42,8 @@ use rspice_design_model::cell_view::CellViewRef;
 use rspice_vocabulary::product::{ContentDigest, ObjectRevision, ResultDocumentId};
 
 use super::fingerprints::{
-    drawing_digest, layout_digest, model_catalog_digest, netlist_source_digest,
-    netlist_source_digest_with, owns_cell_view_sources, simulation_plan_digest, source_digest,
+    drawing_digest, model_catalog_digest, netlist_source_digest, netlist_source_digest_with,
+    owns_cell_view_sources, simulation_plan_digest, source_digest,
     stimulus_library_digest, view_digest,
 };
 use super::{
@@ -180,7 +180,6 @@ struct Held {
     views: Vec<ViewRevision>,
     /// The library catalog's stamp and its references'.
     catalog: (u64, u64),
-    layouts: u64,
     execution: [u64; 4],
     /// The plan and model catalog as last captured, under `execution`.
     execution_context: ProjectExecutionContext,
@@ -193,13 +192,13 @@ struct Held {
     cell_views: HashMap<CellViewRef, CellViewShares>,
 }
 
-/// A cell view's four shares, and the stamp of the drawing digested.
+/// A cell view's three shares, and the stamp of the drawing digested.
 #[derive(Debug, Clone, Copy)]
 struct CellViewShares {
     drawing: Option<u64>,
     /// Where that drawing stood in its history.
     position: Option<DrawingPosition>,
-    shares: [ContentDigest; 4],
+    shares: [ContentDigest; 3],
 }
 
 impl WorkingDocuments {
@@ -421,8 +420,6 @@ impl WorkingDocuments {
         let workspace_moved = held.is_none_or(|held| held.workspace != source.workspace_stamp);
         let catalog = (libraries.content_stamp(), libraries.references_stamp());
         let catalog_moved = held.is_none_or(|held| held.catalog != catalog);
-        let layouts = workspace.physical_layout_stamp();
-        let layouts_moved = held.is_none_or(|held| held.layouts != layouts);
         let mut documents = HashMap::with_capacity(self.documents.len());
 
         let (execution_context, execution_moved) = match held {
@@ -540,12 +537,7 @@ impl WorkingDocuments {
             }
         };
         let mut references = HashSet::new();
-        for key in workspace
-            .schematic_buffers
-            .keys()
-            .chain(active.iter())
-            .chain(workspace.physical_layout_documents().keys())
-        {
+        for key in workspace.schematic_buffers.keys().chain(active.iter()) {
             if let Some(reference) = reference_from_key(key) {
                 references.insert(reference);
             }
@@ -565,7 +557,7 @@ impl WorkingDocuments {
             let before = held.and_then(|held| held.cell_views.get(&reference));
             let schematic = drawing_of(&reference);
             let stamp = schematic.map(Schematic::content_stamp);
-            let mut shares = [nothing; 4];
+            let mut shares = [nothing; 3];
             let mut moved = before.is_none();
             let mut share = |index: usize,
                              kept: bool,
@@ -592,15 +584,7 @@ impl WorkingDocuments {
                 }),
                 None => Ok(nothing),
             })?;
-            share(
-                1,
-                !layouts_moved,
-                &mut || match workspace.physical_layout_document(&reference) {
-                    Some(layout) => layout_digest(Some(layout)),
-                    None => Ok(nothing),
-                },
-            )?;
-            share(2, !catalog_moved, &mut || match libraries
+            share(1, !catalog_moved, &mut || match libraries
                 .get_library(&reference.library)
                 .and_then(|library| library.get_cell(&reference.cell))
                 .and_then(|cell| cell.get_view(&reference.view))
@@ -608,7 +592,7 @@ impl WorkingDocuments {
                 Some(view) => view_digest(Some(view)),
                 None => Ok(nothing),
             })?;
-            share(3, !workspace_moved, &mut || {
+            share(2, !workspace_moved, &mut || {
                 if owns_sources {
                     source_digest(&workspace.project_sources, true, &reference)
                 } else {
@@ -651,7 +635,6 @@ impl WorkingDocuments {
             workspace: source.workspace_stamp,
             views: view_revisions(workspace),
             catalog,
-            layouts,
             execution: source.execution_stamp,
             execution_context,
             results: source.results_stamp,

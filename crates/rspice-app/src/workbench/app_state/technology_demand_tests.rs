@@ -103,26 +103,3 @@ fn a_non_typical_reference_process_demands_its_section() {
         "This test requires an attached project technology: reference process is SS."
     );
 }
-
-/// Attaching a layout document needs an exact PDK pin, which is what
-/// this reason reports the absence of; the cells it renders are stated
-/// directly instead.
-#[test]
-fn a_physical_layout_names_itself_and_the_pdk_stack() {
-    let reason = TechnologyDemandReason::PhysicalLayout {
-        documents: vec!["top".to_owned()],
-    };
-    assert_eq!(
-        reason.observed(),
-        "Physical layout 'top' requires a PDK technology"
-    );
-    let required = reason.required();
-    assert!(required.contains("PDK"), "{required}");
-    let several = TechnologyDemandReason::PhysicalLayout {
-        documents: vec!["top".to_owned(), "pads".to_owned()],
-    };
-    assert_eq!(
-        several.observed(),
-        "Physical layouts 'top', 'pads' require a PDK technology"
-    );
-}

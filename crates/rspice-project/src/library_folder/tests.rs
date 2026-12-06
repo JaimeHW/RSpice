@@ -146,10 +146,9 @@ fn a_library_moved_to_its_folder_and_embedded_again_holds_the_same_parts() {
     );
 
     let read = read_library_folder(&scratch.0).unwrap().image();
-    let left_out = workspace
-        .insert_library_image(&mut libraries, &read, false, &|_| true)
+    workspace
+        .insert_library_image(&mut libraries, &read, false)
         .unwrap();
-    assert!(left_out.is_empty());
     let library = libraries.get_library(LIBRARY).unwrap();
     assert_eq!(library.technology, "gpdk045");
     assert_eq!(

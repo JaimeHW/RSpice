@@ -1,8 +1,8 @@
 //! A library's parts in the project's stores, as the files of a folder of
 //! its own, and back.
 //!
-//! Nothing is converted: the catalog's records, the drawings, the layouts
-//! and the source bundles move between a store and a file in the form each
+//! Nothing is converted: the catalog's records, the drawings and the
+//! source bundles move between a store and a file in the form each
 //! already takes in the project file. Sheet catalogs stay in the project
 //! with the rest of Design Management, whose annotation names their sheets.
 
@@ -96,7 +96,6 @@ impl ProjectWorkspace {
                 let reference = CellViewRef::new(name, &cell.name, &view.name);
                 let mut file = CellViewFile::of_view(view, 0);
                 file.drawing = self.schematic_buffers.get(&reference.key()).cloned();
-                file.layout = self.physical_layout_document(&reference).cloned();
                 file.source = self
                     .project_sources
                     .bundle_for_owner(&ProjectSourceOwner::cell_view(reference))
@@ -111,8 +110,8 @@ impl ProjectWorkspace {
         })
     }
 
-    /// Take every part of `library` out of the stores: its drawings,
-    /// layouts and source bundles. The catalog record is the caller's.
+    /// Take every part of `library` out of the stores: its drawings and
+    /// source bundles. The catalog record is the caller's.
     pub fn remove_library_parts(&mut self, libraries: &ProjectLibraries, name: &str) {
         let Some(library) = libraries.get_library(name) else {
             return;
@@ -121,18 +120,6 @@ impl ProjectWorkspace {
         let prefix = format!("{name}/");
         self.schematic_buffers
             .retain(|key, _| !key.starts_with(&prefix));
-        let layouts = self
-            .physical_layout_documents
-            .keys()
-            .filter(|key| key.starts_with(&prefix))
-            .cloned()
-            .collect::<Vec<_>>();
-        if !layouts.is_empty() {
-            let documents = &mut *self.physical_layout_documents;
-            for key in layouts {
-                documents.remove(&key);
-            }
-        }
         let mut released = false;
         for cell in &cells {
             released |= !self
@@ -148,12 +135,6 @@ impl ProjectWorkspace {
     /// Take one cellview's parts out of the stores.
     pub fn remove_cell_view_parts(&mut self, reference: &CellViewRef) {
         self.schematic_buffers.remove(&reference.key());
-        if self
-            .physical_layout_documents
-            .contains_key(&reference.key())
-        {
-            self.physical_layout_documents.remove(&reference.key());
-        }
         if !self
             .project_sources
             .remove_cell_view_bundles(&reference.library, &reference.cell, Some(&reference.view))
@@ -163,18 +144,13 @@ impl ProjectWorkspace {
         }
     }
 
-    /// Put a library's files into the catalog and the stores. A layout
-    /// drawn for another technology than `technology_matches` accepts is
-    /// left out; returns the cellviews left out that way.
+    /// Put a library's files into the catalog and the stores.
     pub fn insert_library_image(
         &mut self,
         libraries: &mut ProjectLibraries,
         image: &LibraryImage,
         read_only: bool,
-        technology_matches: &dyn Fn(
-            &rspice_design::physical_layout::PhysicalLayoutDocument,
-        ) -> bool,
-    ) -> Result<Vec<LibraryFile>, String> {
+    ) -> Result<(), String> {
         let name = image.name().to_owned();
         let mut library = image.manifest.library(read_only);
         for record in image.cells.values() {
@@ -195,44 +171,28 @@ impl ProjectWorkspace {
             libraries.remove_library(&name);
         }
         libraries.add_library(library);
-        let mut left_out = Vec::new();
         for (file, record) in &image.cellviews {
-            if !self.insert_cell_view_parts(&name, file, record, technology_matches)? {
-                left_out.push(file.clone());
-            }
+            self.insert_cell_view_parts(&name, file, record)?;
         }
-        Ok(left_out)
+        Ok(())
     }
 
     /// Put one cellview file's parts into the stores, replacing what they
-    /// held for it. Returns false when its layout was left out for being
-    /// drawn for another technology.
+    /// held for it.
     pub fn insert_cell_view_parts(
         &mut self,
         library: &str,
         file: &LibraryFile,
         record: &CellViewFile,
-        technology_matches: &dyn Fn(
-            &rspice_design::physical_layout::PhysicalLayoutDocument,
-        ) -> bool,
-    ) -> Result<bool, String> {
+    ) -> Result<(), String> {
         let (Some(cell), Some(view)) = (file.cell_name(), file.view_name()) else {
-            return Ok(true);
+            return Ok(());
         };
         let reference = CellViewRef::new(library, cell, view);
         self.remove_cell_view_parts(&reference);
         if let Some(drawing) = &record.drawing {
             self.schematic_buffers
                 .insert(reference.key(), drawing.clone());
-        }
-        let mut kept = true;
-        if let Some(layout) = &record.layout {
-            if technology_matches(layout) {
-                self.physical_layout_documents
-                    .insert(reference.key(), layout.clone());
-            } else {
-                kept = false;
-            }
         }
         if let Some(source) = &record.source {
             self.project_sources.remove_bundle(source.id());
@@ -243,6 +203,6 @@ impl ProjectWorkspace {
                 })?;
             self.project_sources_dirty = true;
         }
-        Ok(kept)
+        Ok(())
     }
 }

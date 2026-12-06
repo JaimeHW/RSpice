@@ -47,9 +47,8 @@ impl Model {
 
     /// Take a deleted cell out of every workspace collection that named it.
     ///
-    /// Every view of the cell goes, not just the schematic ones: a layout
-    /// document the cell no longer owns is a document the next save refuses to
-    /// write. What survives is the placements — deleting a master is not a
+    /// Every view of the cell goes, not just the schematic ones. What
+    /// survives is the placements — deleting a master is not a
     /// licence to edit the drawings that used it — so they are revalidated
     /// here instead, and read as unresolved from this point on.
     pub fn prune_workspace_after_cell_deleted(
@@ -79,9 +78,6 @@ impl Model {
         let deleted = CellViewRef::new(library, cell, view);
         let active_removed = self.workspace.content.active_view == deleted;
         self.workspace.remove_schematic_editor(&deleted.key());
-        self.workspace
-            .content
-            .remove_physical_layout_document(&deleted);
         self.workspace
             .content
             .open_views
@@ -369,11 +365,6 @@ impl Model {
                 format!("Could not move the cell's Design Management ownership: {error}")
             })?;
         let design_management_changed = design_management_receipt.affected_sheet_catalogs > 0;
-        let candidate_layouts = self
-            .workspace
-            .content
-            .prepare_rename_physical_layout_cell_documents(library, cell, new_name)
-            .map_err(|error| format!("Could not rename the cell's physical layouts: {error}"))?;
         let project_mutation = self.preflight_project_library_mutation(
             crate::state::ProjectLibraryMutation::RenameCell {
                 library: library.to_owned(),
@@ -407,9 +398,6 @@ impl Model {
                     .insert_schematic_editor(format!("{library}/{new_name}/{tail}"), buffer);
             }
         }
-        self.workspace
-            .content
-            .commit_prepared_physical_layout_catalog(candidate_layouts);
 
         // Open references follow.
         let remap_ref = |reference: &mut CellViewRef| {
@@ -506,12 +494,6 @@ impl Model {
                 "View '{new_name}' conflicts with an existing view in cell '{library}/{cell}' whose name differs only in case or normalization"
             ));
         }
-        let candidate_layouts = self
-            .workspace
-            .content
-            .prepare_rename_physical_layout_view_documents(library, cell, view, new_name)
-            .map_err(|error| format!("Could not rename the view's physical layouts: {error}"))?;
-
         let mut candidate_configurations = self.workspace.content.configuration_sets.clone();
         let renamed_configuration_roots = candidate_configurations
             .rename_view_roots(library, cell, view, new_name)
@@ -554,9 +536,6 @@ impl Model {
             self.workspace
                 .insert_schematic_editor(new_reference.key(), buffer);
         }
-        self.workspace
-            .content
-            .commit_prepared_physical_layout_catalog(candidate_layouts);
 
         let remap_ref = |reference: &mut CellViewRef| {
             if *reference == old_reference {

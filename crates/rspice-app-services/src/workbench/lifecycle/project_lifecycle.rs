@@ -2706,11 +2706,6 @@ pub fn revert_cell_view(
             model.workspace.remove_schematic_editor(&key);
         }
     }
-    model
-        .workspace
-        .content
-        .synchronize_physical_layout_document_from(reference, &baseline.file.workspace)
-        .map_err(|error| ProjectLifecycleError::InvalidState(error.to_string()))?;
     Ok(CellViewRevert::Restored {
         active: reference == &model.workspace.content.active_view,
     })

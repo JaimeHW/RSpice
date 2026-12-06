@@ -284,7 +284,6 @@ impl ProjectWorkspace {
             &rspice_model_library::pdk::diff::PdkTechnologyMigrationEvidence,
         >,
     ) -> Result<ObjectRevision, ProjectDescriptorError> {
-        self.validate_physical_layout_technology_change(&binding)?;
         let before = self.project.revision();
         let revision = self
             .project
@@ -295,16 +294,8 @@ impl ProjectWorkspace {
         Ok(revision)
     }
 
-    /// Detach the project's technology. A physical layout is drawn in its
-    /// technology's layers, so a project with one keeps its technology.
+    /// Detach the project's technology.
     pub fn detach_technology(&mut self) -> Result<ObjectRevision, ProjectDescriptorError> {
-        if let Some(document) = self.physical_layout_documents().values().next() {
-            return Err(
-                ProjectDescriptorError::TechnologyConflictsWithPhysicalLayout {
-                    owner: document.owner().display_path(),
-                },
-            );
-        }
         let before = self.project.revision();
         let revision = self.project.detach_technology()?;
         if revision != before {
@@ -324,34 +315,6 @@ impl ProjectWorkspace {
             self.project_metadata_dirty = true;
         }
         Ok(revision)
-    }
-
-    fn validate_physical_layout_technology_change(
-        &self,
-        binding: &ProjectTechnologyBinding,
-    ) -> Result<(), ProjectDescriptorError> {
-        if self.physical_layout_documents().is_empty() {
-            return Ok(());
-        }
-        let pin = binding.pdk_package();
-        for document in self.physical_layout_documents().values() {
-            let technology = document.technology();
-            let matches = pin.is_some_and(|pin| {
-                technology.package_id() == pin.package_id()
-                    && technology.revision() == pin.revision()
-                    && technology.manifest_digest() == pin.manifest_digest()
-                    && technology.archive_digest() == pin.archive_digest()
-                    && technology.stack_id() == pin.stack_name()
-            });
-            if !matches {
-                return Err(
-                    ProjectDescriptorError::TechnologyConflictsWithPhysicalLayout {
-                        owner: document.owner().display_path(),
-                    },
-                );
-            }
-        }
-        Ok(())
     }
 
     pub fn set_decks_dirty(&mut self, dirty: bool) {

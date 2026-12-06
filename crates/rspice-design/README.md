@@ -33,7 +33,6 @@ crates, and refuses egui, eframe, winit, wgpu and rfd in its closure.
 | `occurrence` | `DocumentOccurrence`, the rooted instance chain an open document edits, and its pruning against the surviving library |
 | `references` | Hierarchy reference renames and lossless probe-expression rewrites |
 | `rf_ports` | `RfPort` and `RfPortMode`, the RF-port declarations schematic inspection and simulation preparation share |
-| `physical_layout` | `PhysicalLayoutDocument`: layout cell views in integer database units, changed by expected-revision transactions |
 | `stimulus_library` | `StimulusLibrary`: reusable source definitions adopted by copy, and the provenance a placed source keeps |
 
 ## Boundaries

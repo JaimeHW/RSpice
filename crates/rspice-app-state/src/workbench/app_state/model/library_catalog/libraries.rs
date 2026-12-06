@@ -69,12 +69,6 @@ impl Model {
                 "Library '{new_name}' conflicts with the existing library '{conflict}', whose name differs only in case or normalization"
             ));
         }
-        let candidate_layouts = self
-            .workspace
-            .content
-            .prepare_rename_physical_layout_library_documents(library, new_name)
-            .map_err(|error| format!("Could not rename the library's physical layouts: {error}"))?;
-
         let mut candidate_configurations = self.workspace.content.configuration_sets.clone();
         let renamed_configuration_roots = candidate_configurations
             .rename_library_roots(library, new_name)
@@ -127,10 +121,6 @@ impl Model {
                     .insert_schematic_editor(format!("{new_name}/{tail}"), buffer);
             }
         }
-        self.workspace
-            .content
-            .commit_prepared_physical_layout_catalog(candidate_layouts);
-
         let remap_ref = |reference: &mut CellViewRef| {
             if reference.library == library {
                 reference.library = new_name.to_owned();
@@ -234,19 +224,6 @@ impl Model {
             self.workspace.content.project_sources = candidate_sources;
             self.workspace.content.project_sources_dirty = true;
         }
-        let owned_layouts = self
-            .workspace
-            .content
-            .physical_layout_documents()
-            .values()
-            .filter(|document| document.owner().library == library)
-            .map(|document| document.owner().clone())
-            .collect::<Vec<_>>();
-        for owner in &owned_layouts {
-            self.workspace
-                .content
-                .remove_physical_layout_document(owner);
-        }
         let pruned = WorkspacePruned {
             void_veriloga_evidence: removed_sources,
             ..self.prune_workspace_after_library_deleted(library)
@@ -289,28 +266,6 @@ impl Model {
             return Err(format!(
                 "{references} loaded instance{} outside {scope} still reference a master in it. Replace or delete them before deleting the library.",
                 if references == 1 { "" } else { "s" }
-            ));
-        }
-        // Layouts this library owns go with it; a layout elsewhere that places
-        // one of its masters would be left dangling, so that one blocks.
-        let foreign_masters = self
-            .workspace
-            .content
-            .physical_layout_documents()
-            .values()
-            .filter(|document| document.owner().library != library)
-            .filter(|document| {
-                document
-                    .instances()
-                    .values()
-                    .any(|instance| instance.master.library == library)
-            })
-            .count();
-        if foreign_masters > 0 {
-            return Err(format!(
-                "{foreign_masters} physical layout document{} outside {scope} still place{} a master from it. Remove those placements first.",
-                if foreign_masters == 1 { "" } else { "s" },
-                if foreign_masters == 1 { "s" } else { "" }
             ));
         }
         Ok(())

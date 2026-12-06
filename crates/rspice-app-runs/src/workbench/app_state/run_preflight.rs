@@ -92,8 +92,7 @@ pub fn run_preflight_block_reason(
         model_library
             .seal_execution_sources_for_plan(&sim_setup.model_bindings)
             .map(drop)
-    } else if technology_demand(sim_setup, workspace.content.physical_layout_documents()).is_empty()
-    {
+    } else if technology_demand(sim_setup).is_empty() {
         model_library
             .seal_execution_sources_for_plan(&sim_setup.model_bindings)
             .and_then(|sealed| {

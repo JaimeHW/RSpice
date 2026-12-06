@@ -1684,13 +1684,6 @@ impl AppState {
         Ok(remapped)
     }
 
-    /// [`Model::prune_workspace_after_cell_deleted`], then what it left.
-    #[cfg(test)]
-    pub(crate) fn prune_workspace_after_cell_deleted(&mut self, library: &str, cell: &str) {
-        let pruned = self.model.prune_workspace_after_cell_deleted(library, cell);
-        apply_workspace_pruned(self, pruned);
-    }
-
     /// [`Model::prune_workspace_after_view_deleted`], then what it left.
     pub(crate) fn prune_workspace_after_view_deleted(
         &mut self,

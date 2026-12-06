@@ -54,12 +54,6 @@ pub enum ReferenceStatus {
     ChangedSinceEditing {
         cellviews: usize,
     },
-    /// Its layouts were drawn for another technology pin, so they are not
-    /// loaded.
-    TechnologyDiffers {
-        library: String,
-        project: String,
-    },
     /// In a browser, which cannot read files by path.
     NotLoaded,
     NotFound(Missing),
@@ -78,7 +72,6 @@ impl ReferenceStatus {
             Self::Found { .. } => "Found",
             Self::Changed { .. } => "Changed",
             Self::ChangedSinceEditing { .. } => CHANGED_SINCE_EDITING,
-            Self::TechnologyDiffers { .. } => "Technology differs",
             Self::NotLoaded => "Not loaded",
             Self::NotFound(_) => "Not found",
             Self::Unreadable(_) => "Unreadable",
@@ -89,9 +82,7 @@ impl ReferenceStatus {
     pub fn mark(&self) -> StatusMark {
         match self {
             Self::InProject | Self::Found { .. } => StatusMark::None,
-            Self::Changed { .. } | Self::TechnologyDiffers { .. } | Self::NotLoaded => {
-                StatusMark::Caution
-            }
+            Self::Changed { .. } | Self::NotLoaded => StatusMark::Caution,
             Self::ChangedSinceEditing { .. }
             | Self::NotFound(_)
             | Self::Unreadable(_)
@@ -119,9 +110,6 @@ impl ReferenceStatus {
             Self::ChangedSinceEditing { cellviews: count } => Some(format!(
                 "{} changed on disk since you started editing; Save refuses them until you choose",
                 cellviews(*count)
-            )),
-            Self::TechnologyDiffers { library, project } => Some(format!(
-                "Layouts drawn for {library} \u{00b7} the project uses {project}"
             )),
             Self::NotLoaded => Some("A browser cannot read files by path".to_owned()),
             Self::NotFound(missing) => Some(missing.detail()),
@@ -151,8 +139,6 @@ pub enum CellViewStatus {
         loaded: u64,
         on_disk: u64,
     },
-    /// A layout drawn for another technology pin, not loaded.
-    TechnologyDiffers,
     NotFound(Missing),
     Unreadable(String),
 }
@@ -163,7 +149,6 @@ impl CellViewStatus {
             Self::Found { .. } => "Found",
             Self::Changed { .. } => "Changed",
             Self::ChangedSinceEditing { .. } => CHANGED_SINCE_EDITING,
-            Self::TechnologyDiffers => "Technology differs",
             Self::NotFound(_) => "Not found",
             Self::Unreadable(_) => "Unreadable",
         }
@@ -172,7 +157,7 @@ impl CellViewStatus {
     pub fn mark(&self) -> StatusMark {
         match self {
             Self::Found { .. } => StatusMark::None,
-            Self::Changed { .. } | Self::TechnologyDiffers => StatusMark::Caution,
+            Self::Changed { .. } => StatusMark::Caution,
             Self::ChangedSinceEditing { .. } | Self::NotFound(_) | Self::Unreadable(_) => {
                 StatusMark::Error
             }
@@ -192,9 +177,6 @@ impl CellViewStatus {
                 Some(format!(
                     "Revision {on_disk} on disk \u{00b7} {loaded} loaded"
                 ))
-            }
-            Self::TechnologyDiffers => {
-                Some("Drawn for another technology, so it is not loaded".to_owned())
             }
             Self::NotFound(missing) => Some(missing.detail()),
             Self::Unreadable(reason) => Some(reason.clone()),

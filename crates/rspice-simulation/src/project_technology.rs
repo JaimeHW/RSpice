@@ -6,10 +6,6 @@ pub struct ProjectTechnologyInputs<'a> {
     pub models: &'a rspice_model_library::ModelCatalog,
     pub resolutions: &'a rspice_model_library::ModelResolutionRecords,
     pub registry: &'a crate::pdk::PdkTechnologyRegistry,
-    pub layouts: &'a std::collections::BTreeMap<
-        String,
-        rspice_design::physical_layout::PhysicalLayoutDocument,
-    >,
 }
 
 impl ProjectTechnologyInputs<'_> {
@@ -19,7 +15,6 @@ impl ProjectTechnologyInputs<'_> {
             binding,
             self.models,
             self.registry.validated_packages(),
-            self.layouts,
         )
     }
 
@@ -28,7 +23,7 @@ impl ProjectTechnologyInputs<'_> {
     }
 
     pub fn technology_demand(&self) -> crate::preparation::TechnologyDemand {
-        crate::preparation::technology_demand(self.sim_setup, self.layouts)
+        crate::preparation::technology_demand(self.sim_setup)
     }
 
     pub fn technology_gate_block_reason(&self) -> Result<(), String> {

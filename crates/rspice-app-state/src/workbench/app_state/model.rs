@@ -20,7 +20,6 @@ mod gesture_hold;
 mod in_place_layout;
 mod library_catalog;
 mod library_files;
-mod physical_layout;
 mod plan_model_files;
 mod plan_outcome;
 mod project_technology;
@@ -218,7 +217,7 @@ impl Model {
     }
 
     /// What the project's technology contract is resolved against: the
-    /// project, its plan, both execution catalogs and the layouts.
+    /// project, its plan and both execution catalogs.
     pub fn technology_inputs(
         &self,
     ) -> rspice_simulation::project_technology::ProjectTechnologyInputs<'_> {
@@ -228,7 +227,6 @@ impl Model {
             models: self.model_library_manager.catalog(),
             resolutions: self.model_library_manager.resolution_records(),
             registry: &self.pdk_config.technology_registry,
-            layouts: self.workspace.content.physical_layout_documents(),
         }
     }
 

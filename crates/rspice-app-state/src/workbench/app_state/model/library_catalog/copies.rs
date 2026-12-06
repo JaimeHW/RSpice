@@ -60,7 +60,7 @@ impl Model {
     }
 
     /// Every cell of a writable library that `library`/`cell` instantiates,
-    /// in its schematics or its layouts, at any depth, the cell itself
+    /// in its schematics, at any depth, the cell itself
     /// excepted, in the order it is first reached.
     fn cells_instantiated_by(&self, library: &str, cell: &str) -> Vec<(String, String)> {
         let content = &self.workspace.content;
@@ -89,26 +89,6 @@ impl Model {
                         .collect::<Vec<_>>()
                 })
                 .collect::<Vec<_>>();
-            children.extend(
-                content
-                    .physical_layout_documents()
-                    .values()
-                    .filter(|document| {
-                        document.owner().library == library && document.owner().cell == cell
-                    })
-                    .flat_map(|document| {
-                        document
-                            .instances()
-                            .values()
-                            .map(|instance| {
-                                (
-                                    instance.master.library.clone(),
-                                    instance.master.cell.clone(),
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                    }),
-            );
             children.sort();
             for (child_library, child) in children {
                 let identity = (
@@ -191,11 +171,6 @@ impl Model {
                 )
             })
             .collect::<Vec<_>>();
-        let candidate_layouts = self
-            .workspace
-            .content
-            .prepare_copy_physical_layout_cells(&pairs, repoint)
-            .map_err(|error| format!("Could not copy the physical layouts: {error}"))?;
         let mut operations = copies.iter().map(|copy| ProjectLibraryMutation::CopyCell {
             source_library: copy.source.0.clone(),
             source_cell: copy.source.1.clone(),
@@ -249,9 +224,6 @@ impl Model {
                 }
             }
         }
-        self.workspace
-            .content
-            .commit_prepared_physical_layout_catalog(candidate_layouts);
         if !copied_source_ids.is_empty() {
             self.workspace.content.project_sources = candidate_sources;
             self.workspace.content.project_sources_dirty = true;
@@ -267,8 +239,8 @@ impl Model {
     }
 
     /// Copy one view into a cell of a writable library under a name of its
-    /// own, with its drawing, the source it owns, its sheet catalog and its
-    /// layout; the cell is made when it does not exist. Returns what the
+    /// own, with its drawing, the source it owns and its sheet catalog; the
+    /// cell is made when it does not exist. Returns what the
     /// drawing sync had to say on the status bar.
     pub fn copy_view(
         &mut self,
@@ -352,27 +324,6 @@ impl Model {
             )
             .map_err(|error| format!("Could not copy the view's sheet catalog: {error}"))?
             .copied_sheet_catalogs;
-        let candidate_layouts = match self.workspace.content.physical_layout_document(source) {
-            Some(original) => Some(
-                original
-                    .copy_for_cell(&source.library, &source.cell, &target.library, &target.cell)
-                    .and_then(|copy| {
-                        copy.rename_view_references(
-                            &target.library,
-                            &target.cell,
-                            &source.view,
-                            &target.view,
-                        )
-                    })
-                    .and_then(|copy| {
-                        self.workspace
-                            .content
-                            .prepare_insert_physical_layout_document(copy)
-                    })
-                    .map_err(|error| format!("Could not copy the view's layout: {error}"))?,
-            ),
-            None => None,
-        };
         let project_mutation =
             self.preflight_project_library_mutation(ProjectLibraryMutation::CopyView {
                 source_library: source.library.clone(),
@@ -421,11 +372,6 @@ impl Model {
         {
             self.workspace.insert_schematic_editor(target.key(), buffer);
         }
-        if let Some(layouts) = candidate_layouts {
-            self.workspace
-                .content
-                .commit_prepared_physical_layout_catalog(layouts);
-        }
         if !copied_source_ids.is_empty() {
             self.workspace.content.project_sources = candidate_sources;
             self.workspace.content.project_sources_dirty = true;
@@ -441,7 +387,7 @@ impl Model {
     }
 
     /// Copy a whole library under a new name: every cell, view and drawing
-    /// in it, the sources, sheet catalogs and layouts they own, as a
+    /// in it, the sources and sheet catalogs they own, as a
     /// writable library of this project. The copy's cells place each other
     /// where the original's placed each other. Returns the number of cells
     /// copied, beside what the drawing sync had to say on the status bar.
@@ -504,15 +450,6 @@ impl Model {
                 })?
                 .copied_sheet_catalogs;
         }
-        let pairs = cells
-            .iter()
-            .map(|cell| ((library, cell.as_str()), (new_name, cell.as_str())))
-            .collect::<Vec<_>>();
-        let candidate_layouts = self
-            .workspace
-            .content
-            .prepare_copy_physical_layout_cells(&pairs, true)
-            .map_err(|error| format!("Could not copy the library's physical layouts: {error}"))?;
         let project_mutation =
             self.preflight_project_library_mutation(ProjectLibraryMutation::CopyLibrary {
                 source_library: library.to_owned(),
@@ -559,9 +496,6 @@ impl Model {
                     .insert_schematic_editor(format!("{new_name}/{tail}"), buffer);
             }
         }
-        self.workspace
-            .content
-            .commit_prepared_physical_layout_catalog(candidate_layouts);
         if !copied_source_ids.is_empty() {
             self.workspace.content.project_sources = candidate_sources;
             self.workspace.content.project_sources_dirty = true;
@@ -577,7 +511,7 @@ impl Model {
 
     /// Move a cell to another writable library under `new_name`, and remap
     /// everything that named it, as a rename does: its drawings, open tabs,
-    /// every placement in schematics and layouts, its sources, configuration
+    /// every placement in schematics, its sources, configuration
     /// roots, Design Management ownership and the project top. Returns the
     /// number of instance bindings remapped and what the move left outside
     /// the model.
@@ -646,11 +580,6 @@ impl Model {
             .map_err(|error| {
                 format!("Could not move the cell's Design Management ownership: {error}")
             })?;
-        let candidate_layouts = self
-            .workspace
-            .content
-            .prepare_rebind_physical_layout_cell_documents(from, to)
-            .map_err(|error| format!("Could not move the cell's physical layouts: {error}"))?;
         let project_mutation =
             self.preflight_project_library_mutation(ProjectLibraryMutation::MoveCell {
                 source_library: library.to_owned(),
@@ -690,9 +619,6 @@ impl Model {
                     .insert_schematic_editor(format!("{target_library}/{new_name}/{tail}"), buffer);
             }
         }
-        self.workspace
-            .content
-            .commit_prepared_physical_layout_catalog(candidate_layouts);
 
         let remap_ref = |reference: &mut CellViewRef| {
             if reference.library == library && reference.cell == cell {

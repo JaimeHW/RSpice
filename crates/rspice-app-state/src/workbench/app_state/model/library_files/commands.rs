@@ -73,7 +73,6 @@ impl Model {
                 &reference,
                 Ok(folder.to_path_buf()),
                 &read,
-                &self.project_technology(),
                 ReferenceLoad::Loaded,
             );
             reference.files = reading.loaded_revisions();
@@ -89,7 +88,7 @@ impl Model {
     /// Drop the reference to `library`. Its placements stay, unresolved;
     /// returns the drawings that hold them. Refused for the top cell's
     /// library, a library a configuration runs from, one with an open
-    /// cellview, with unsaved edits, or placed in another library's layout.
+    /// cellview or with unsaved edits.
     pub fn detach_library(&mut self, library: &str) -> Result<Vec<String>, String> {
         self.require_library_change("Detach library")?;
         if !self.library_manager.is_referenced(library) {
@@ -109,25 +108,6 @@ impl Model {
             &format!("library '{library}'"),
             |root| root.library == library,
         )?;
-        let foreign_layouts = self
-            .workspace
-            .content
-            .physical_layout_documents()
-            .values()
-            .filter(|document| document.owner().library != library)
-            .filter(|document| {
-                document
-                    .instances()
-                    .values()
-                    .any(|instance| instance.master.library == library)
-            })
-            .count();
-        if foreign_layouts > 0 {
-            return Err(format!(
-                "{foreign_layouts} layout{} outside library '{library}' place a master from it. Remove those placements first.",
-                if foreign_layouts == 1 { "" } else { "s" }
-            ));
-        }
         self.require_no_library_edits(library, "detaching it")?;
         self.workspace.save_active_schematic(&self.schematic);
         let drawings = self.library_placements_outside(library);
@@ -209,7 +189,6 @@ impl Model {
             let mut session = super::ReferenceSession {
                 folder: Ok(folder.to_path_buf()),
                 load: ReferenceLoad::Loaded,
-                technology_differs: None,
                 files: std::collections::BTreeMap::new(),
             };
             for file in image.files() {
@@ -275,9 +254,8 @@ impl Model {
     }
 
     /// Copy every file of the referenced `library` into the project and drop
-    /// the reference. Refused while a file of it could not be read, or a
-    /// layout of it was left out for another technology: the copy would
-    /// leave them behind.
+    /// the reference. Refused while a file of it could not be read: the copy
+    /// would leave it behind.
     pub fn embed_library(&mut self, library: &str) -> Result<(), String> {
         self.require_library_change("Embed in project")?;
         let Some(session) = self.library_files.library(library) else {
@@ -296,12 +274,7 @@ impl Model {
         let left_behind = session
             .files
             .iter()
-            .filter(|(_, file)| {
-                matches!(
-                    file.on_disk,
-                    OnDisk::Missing(_) | OnDisk::Unreadable(_) | OnDisk::TechnologyDiffers
-                )
-            })
+            .filter(|(_, file)| matches!(file.on_disk, OnDisk::Missing(_) | OnDisk::Unreadable(_)))
             .map(|(file, _)| file.to_string())
             .collect::<Vec<_>>();
         if !left_behind.is_empty() {
@@ -372,21 +345,10 @@ impl Model {
             ));
         }
         let image = read.image();
-        if let Some((library, project)) =
-            folders::technology_differs(&image.manifest.technology, &self.project_technology())
-            && image.cellviews.values().any(|file| file.layout.is_some())
-        {
-            return Err(format!(
-                "Library '{name}' holds layouts drawn for {library}; this project is pinned to {project}."
-            ));
-        }
         let before = self.capture_library_place(&name);
-        self.workspace.content.insert_library_image(
-            &mut self.library_manager,
-            &image,
-            false,
-            &|_| true,
-        )?;
+        self.workspace
+            .content
+            .insert_library_image(&mut self.library_manager, &image, false)?;
         self.library_lifecycle_changed();
         self.record_library_reference_edit(format!("embed library {name}"), &name, before);
         Ok(name)
@@ -412,7 +374,6 @@ impl Model {
             &reference,
             Err(Missing::NoFolder(folder_name.to_owned())),
             &read,
-            &self.project_technology(),
             ReferenceLoad::ReadForSession(folder_name.to_owned()),
         );
         if let ReferenceLoad::DifferentLibrary(holds) = &reading.session.load {
@@ -508,7 +469,6 @@ impl Model {
                 &reference,
                 Ok(folder.to_path_buf()),
                 &read,
-                &self.project_technology(),
                 ReferenceLoad::Loaded,
             );
             self.put_reading(library, reading, !reference.mode.is_editable())?;
@@ -571,11 +531,10 @@ impl Model {
                 .collect::<Vec<_>>();
             let roots = self.library_roots();
             let project_folder = self.project_folder();
-            let technology = self.project_technology();
             let mut read = Vec::new();
             for reference in missing {
                 let folder = folders::resolve_folder(&reference, project_folder.as_deref(), &roots);
-                let reading = folders::read_folder(&reference, folder, &technology);
+                let reading = folders::read_folder(&reference, folder);
                 if matches!(reading.session.load, ReferenceLoad::NotFound(_)) {
                     self.library_files.insert(reference.name, reading.session);
                     continue;
@@ -759,11 +718,6 @@ impl Model {
                 OnDisk::Changed(_) => {
                     return Err(format!(
                         "{library}/{file} changed on disk since it was loaded. Refresh it first."
-                    ));
-                }
-                OnDisk::TechnologyDiffers => {
-                    return Err(format!(
-                        "{library}/{file} was drawn for another technology and was not read."
                     ));
                 }
                 OnDisk::Missing(_) | OnDisk::Unreadable(_) => {
@@ -966,10 +920,6 @@ impl Model {
                 session.files.entry(file).or_default();
             }
             for (file, state) in &mut session.files {
-                if matches!(state.on_disk, OnDisk::TechnologyDiffers) {
-                    state.edited = false;
-                    continue;
-                }
                 let revision = state.loaded.map_or(0, |loaded| loaded.revision);
                 let now = image
                     .encode(file, revision)
@@ -1044,7 +994,7 @@ impl Model {
                 })?;
                 self.workspace
                     .content
-                    .insert_cell_view_parts(library, file, &record, &|_| true)?;
+                    .insert_cell_view_parts(library, file, &record)?;
                 let key = reference.key();
                 self.workspace.session.schematic_sessions.remove(&key);
                 restore = self.workspace.content.active_view == reference;
@@ -1105,7 +1055,6 @@ impl Model {
                     &mut self.library_manager,
                     image,
                     read_only,
-                    &|_| true,
                 )?;
             }
             None => {
@@ -1198,15 +1147,6 @@ impl Model {
             if edited == 1 { "" } else { "s" },
             if edited == 1 { "has" } else { "have" }
         ))
-    }
-
-    pub(super) fn project_technology(&self) -> String {
-        self.workspace
-            .content
-            .project
-            .technology
-            .clone()
-            .unwrap_or_default()
     }
 }
 

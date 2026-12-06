@@ -31,7 +31,6 @@ impl FolderReading {
             session: ReferenceSession {
                 folder,
                 load,
-                technology_differs: None,
                 files: BTreeMap::new(),
             },
             image: None,
@@ -87,7 +86,6 @@ pub(super) fn no_folder(reference: &LibraryReference) -> Missing {
 pub(super) fn read_folder(
     reference: &LibraryReference,
     folder: Result<PathBuf, Missing>,
-    project_technology: &str,
 ) -> FolderReading {
     let path = match &folder {
         Ok(path) => path.clone(),
@@ -103,25 +101,17 @@ pub(super) fn read_folder(
         Err(FolderProblem::Unreadable(reason)) => {
             FolderReading::not_read(folder, ReferenceLoad::Unreadable(reason))
         }
-        Ok(read) => from_read(
-            reference,
-            folder,
-            &read,
-            project_technology,
-            ReferenceLoad::Loaded,
-        ),
+        Ok(read) => from_read(reference, folder, &read, ReferenceLoad::Loaded),
     }
 }
 
 /// The session and parts of a folder read whole. A folder whose manifest
 /// names another library, or this one under another identity, loads
-/// nothing. A layout drawn for another technology than the project's is
-/// left out, and its file says so.
+/// nothing.
 pub(super) fn from_read(
     reference: &LibraryReference,
     folder: Result<PathBuf, Missing>,
     read: &FolderRead,
-    project_technology: &str,
     load: ReferenceLoad,
 ) -> FolderReading {
     let manifest = &read.manifest.record;
@@ -129,7 +119,7 @@ pub(super) fn from_read(
         let holds = manifest.name.clone();
         return FolderReading::not_read(folder, ReferenceLoad::DifferentLibrary(holds));
     }
-    let mut image = read.image();
+    let image = read.image();
     let mut files = BTreeMap::new();
     for (file, outcome) in read.files() {
         let session = match outcome {
@@ -153,39 +143,20 @@ pub(super) fn from_read(
         };
         files.insert(file, session);
     }
-    let technology_differs = technology_differs(&manifest.technology, project_technology);
-    if technology_differs.is_some() {
-        for (file, record) in &mut image.cellviews {
-            if record.layout.take().is_some()
-                && let Some(session) = files.get_mut(file)
-            {
-                session.on_disk = OnDisk::TechnologyDiffers;
-            }
-        }
-    }
     FolderReading {
         session: ReferenceSession {
             folder,
             load,
-            technology_differs,
             files,
         },
         image: Some(image),
     }
 }
 
-/// The two technology pins, library's then project's, when both are set
-/// and differ.
-pub(super) fn technology_differs(library: &str, project: &str) -> Option<(String, String)> {
-    let (library, project) = (library.trim(), project.trim());
-    (!library.is_empty() && !project.is_empty() && library != project)
-        .then(|| (library.to_owned(), project.to_owned()))
-}
-
 impl Model {
     /// Read every library `file` references from its folder into `file`
     /// itself, before the project is installed: its cells into the catalog,
-    /// its drawings, layouts and sources into the stores, so the open
+    /// its drawings and sources into the stores, so the open
     /// project and its saved baseline both hold them as read. Returns what
     /// this session read of each folder. A browser reads no folder by path:
     /// each reference reads Not loaded.
@@ -213,22 +184,14 @@ impl Model {
                 .as_deref()
                 .and_then(Path::parent)
                 .map(Path::to_path_buf);
-            let technology = file
-                .workspace
-                .project
-                .technology
-                .clone()
-                .unwrap_or_default();
             for reference in references {
                 let folder = resolve_folder(&reference, project_folder.as_deref(), &roots);
-                let reading = read_folder(&reference, folder, &technology);
-                let mut reading = reading;
+                let mut reading = read_folder(&reference, folder);
                 if let Some(image) = &reading.image
                     && let Err(reason) = file.workspace.insert_library_image(
                         &mut file.libraries,
                         image,
                         !reference.mode.is_editable(),
-                        &|_| true,
                     )
                 {
                     reading.session.load = ReferenceLoad::Unreadable(reason);

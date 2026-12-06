@@ -8,7 +8,6 @@ use super::{
 use crate::{ProjectExecutionContext, ProjectFile, ProjectWorkspace};
 use rspice_design::deck::DeckText;
 use rspice_design::library::View;
-use rspice_design::physical_layout::PhysicalLayoutDocument;
 use rspice_design::project_sources::{
     ProjectSourceBundle, ProjectSourceOwner, ProjectSourceRegistry,
 };
@@ -153,11 +152,6 @@ fn document_digests_with_results_cache(
             references.insert(reference);
         }
     }
-    for key in workspace.physical_layout_documents().keys() {
-        if let Some(reference) = reference_from_key(key) {
-            references.insert(reference);
-        }
-    }
     for (library_key, library) in project.libraries.libraries_by_key() {
         for (cell_key, cell) in &library.cells {
             for view_key in cell.views.keys() {
@@ -169,7 +163,6 @@ fn document_digests_with_results_cache(
     for reference in references {
         let parts = [
             drawing_digest(workspace.schematic_buffers.get(&reference.key()))?,
-            layout_digest(workspace.physical_layout_document(&reference))?,
             view_digest(
                 project
                     .libraries
@@ -275,13 +268,6 @@ pub(super) fn netlist_source_digest_with(
 /// A cell view's drawing share: the document a save writes of it.
 pub(super) fn drawing_digest(schematic: Option<&Schematic>) -> Result<ContentDigest, String> {
     digest(&schematic.map(|schematic| SchematicDocumentContent::from(schematic.document())))
-}
-
-/// A cell view's physical layout share.
-pub(super) fn layout_digest(
-    layout: Option<&PhysicalLayoutDocument>,
-) -> Result<ContentDigest, String> {
-    digest(&layout)
 }
 
 /// A cell view's entry in its library.

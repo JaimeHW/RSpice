@@ -113,7 +113,6 @@ impl ProjectFile {
             image.put(&edit.file, edit.edited.clone())?;
         }
         self.workspace
-            .insert_library_image(&mut self.libraries, &image, read_only, &|_| true)
-            .map(drop)
+            .insert_library_image(&mut self.libraries, &image, read_only)
     }
 }

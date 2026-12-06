@@ -636,7 +636,6 @@ fn the_built_in_default_reads_as_the_resolver_follows_it() {
     for view_type in [
         ViewType::Schematic,
         ViewType::Symbol,
-        ViewType::Layout,
         ViewType::Testbench,
         ViewType::Verilog,
         ViewType::VerilogA,

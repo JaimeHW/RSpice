@@ -43,50 +43,6 @@ impl ValidatedLibraryIndex {
     }
 }
 
-fn validate_physical_layout_hierarchy(
-    hierarchy: &HashMap<String, Vec<String>>,
-) -> Result<(), ProjectIoError> {
-    let mut colors = HashMap::<String, u8>::with_capacity(hierarchy.len());
-    for root in hierarchy.keys() {
-        if colors.get(root).copied().unwrap_or(0) != 0 {
-            continue;
-        }
-        colors.insert(root.clone(), 1);
-        let mut stack = vec![(root.clone(), 0_usize)];
-        while let Some((owner, next_index)) = stack.pop() {
-            let masters = hierarchy.get(&owner).ok_or_else(|| {
-                ProjectIoError::InvalidData(format!(
-                    "physical-layout hierarchy owner {owner} has no authoritative document"
-                ))
-            })?;
-            if next_index >= masters.len() {
-                colors.insert(owner.clone(), 2);
-                continue;
-            }
-            let master = masters[next_index].clone();
-            stack.push((owner, next_index + 1));
-            match colors.get(&master).copied().unwrap_or(0) {
-                0 => {
-                    if !hierarchy.contains_key(&master) {
-                        return Err(ProjectIoError::InvalidData(format!(
-                            "physical-layout hierarchy master {master} has no authoritative document"
-                        )));
-                    }
-                    colors.insert(master.clone(), 1);
-                    stack.push((master, 0));
-                }
-                1 => {
-                    return Err(ProjectIoError::InvalidData(format!(
-                        "physical-layout hierarchy contains a recursive cycle through {master}"
-                    )));
-                }
-                _ => {}
-            }
-        }
-    }
-    Ok(())
-}
-
 /// How many repaired identities a load warning spells out before it says
 /// "and N more". A warning nobody finishes reading has repaired nothing.
 const MAX_NAMED_LOAD_REPAIRS: usize = 8;
@@ -273,7 +229,6 @@ impl ProjectFile {
         let view_index = self.validate_library_tree()?;
         self.validate_project_source_owners(&view_index)?;
         self.validate_workspace_references(&view_index)?;
-        self.validate_physical_layout_references(&view_index)?;
         if let Some(context) = &self.execution_context {
             context.validate().map_err(|error| {
                 ProjectIoError::InvalidData(format!("execution context is invalid: {error}"))
@@ -301,16 +256,11 @@ impl ProjectFile {
     /// something that addresses the project it arrived in, and say what that
     /// cost. Never refuses: this returns repairs, not errors.
     ///
-    /// It asks the same two questions of schematic hierarchy that
-    /// [`Self::validate_physical_layout_references`] asks of layout — does
-    /// every instance name a master that exists, and does the graph close on
-    /// itself — and answers them the opposite way, because the two documents
-    /// are written by different hands. A layout catalog is only ever written
-    /// by this application, so a dangling master there is corruption. A
-    /// schematic placement outlives the master it names by design: deleting a
-    /// cell leaves its placements drawn, exactly so a reader can see what was
-    /// lost. Refusing the load would mean a project that opened yesterday
-    /// cannot be opened today.
+    /// It asks whether every instance names a master that exists and whether
+    /// the graph closes on itself. A schematic placement outlives the master
+    /// it names by design: deleting a cell leaves its placements drawn,
+    /// exactly so a reader can see what was lost. Refusing the load would
+    /// mean a project that opened yesterday cannot be opened today.
     ///
     /// So a missing master leaves its placements unresolved, an instantiation
     /// loop has the edge that closes it cut, and both are reported to the
@@ -401,85 +351,6 @@ impl ProjectFile {
             ));
         }
         repairs
-    }
-
-    fn validate_physical_layout_references(
-        &self,
-        view_index: &ValidatedLibraryIndex,
-    ) -> Result<(), ProjectIoError> {
-        let mut hierarchy = HashMap::<String, Vec<String>>::new();
-        let pdk_pin = self
-            .workspace
-            .project
-            .technology_binding()
-            .and_then(crate::ProjectTechnologyBinding::pdk_package);
-        for (key, document) in self.workspace.physical_layout_documents() {
-            let mut masters = Vec::with_capacity(document.instances().len());
-            let owner = view_index.get_exact(key).ok_or_else(|| {
-                ProjectIoError::InvalidData(format!(
-                    "workspace.physical_layout_documents[{key}] has no exact owning library view"
-                ))
-            })?;
-            if &owner.reference != document.owner() || owner.view_type != ViewType::Layout {
-                return Err(ProjectIoError::InvalidData(format!(
-                    "workspace.physical_layout_documents[{key}] must be owned by that exact Layout view"
-                )));
-            }
-            let pdk_pin = pdk_pin.ok_or_else(|| {
-                ProjectIoError::InvalidData(format!(
-                    "workspace.physical_layout_documents[{key}] requires an exact project PDK pin"
-                ))
-            })?;
-            let technology = document.technology();
-            if technology.package_id() != pdk_pin.package_id()
-                || technology.revision() != pdk_pin.revision()
-                || technology.manifest_digest() != pdk_pin.manifest_digest()
-                || technology.archive_digest() != pdk_pin.archive_digest()
-                || technology.stack_id() != pdk_pin.stack_name()
-            {
-                return Err(ProjectIoError::InvalidData(format!(
-                    "workspace.physical_layout_documents[{key}] technology binding does not match the project's exact PDK pin"
-                )));
-            }
-            for (instance_id, instance) in document.instances() {
-                let master_key = instance.master.key();
-                // A placement of a master in a library read from a folder of
-                // its own stays drawn and unresolved while that folder or
-                // file is not there, as a schematic's does: the project
-                // opens, and nothing is extracted through it. A master the
-                // project itself should hold still fails closed.
-                let referenced = self.libraries.is_referenced(&instance.master.library);
-                let Some(master) = view_index.get_exact(&master_key) else {
-                    if referenced {
-                        continue;
-                    }
-                    return Err(ProjectIoError::InvalidData(format!(
-                        "workspace.physical_layout_documents[{key}].instances[{instance_id}] references missing exact master {master_key}"
-                    )));
-                };
-                if master.reference != instance.master || master.view_type != ViewType::Layout {
-                    return Err(ProjectIoError::InvalidData(format!(
-                        "workspace.physical_layout_documents[{key}].instances[{instance_id}] master {master_key} is not that exact Layout view"
-                    )));
-                }
-                if self
-                    .workspace
-                    .physical_layout_document(&instance.master)
-                    .is_none()
-                {
-                    if referenced {
-                        continue;
-                    }
-                    return Err(ProjectIoError::InvalidData(format!(
-                        "workspace.physical_layout_documents[{key}].instances[{instance_id}] master {master_key} has no authoritative physical-layout document"
-                    )));
-                }
-                masters.push(master_key);
-            }
-            hierarchy.insert(key.clone(), masters);
-        }
-        validate_physical_layout_hierarchy(&hierarchy)?;
-        Ok(())
     }
 
     fn validate_simulation_configuration_references(&self) -> Result<(), ProjectIoError> {
@@ -1491,8 +1362,8 @@ impl From<std::io::Error> for ProjectIoError {
 
 impl ProjectFile {
     /// The project as its file holds it: a library read from a folder of its
-    /// own keeps only its reference there, and its cells, drawings, layouts
-    /// and sources are its folder's.
+    /// own keeps only its reference there, and its cells, drawings and
+    /// sources are its folder's.
     pub fn without_referenced_libraries(&self) -> Self {
         let mut file = self.clone();
         let names = file

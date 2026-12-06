@@ -1,4 +1,4 @@
-//! Determine whether the authored plan and physical layouts require a PDK technology.
+//! Determine whether the authored plan requires a PDK technology.
 
 use rspice_simulation_contract::run_set::RunSetDimensionKind;
 use rspice_simulation_contract::setup_state::SimulationSetup;
@@ -11,9 +11,6 @@ pub enum TechnologyDemandReason {
     NonTtReference(ProcessCorner),
     /// The global Simulation Studio Run Set resolves non-typical sections.
     GlobalRunSetSections { sections: Vec<ProcessCorner> },
-    /// Physical layout is authored against the PDK's layer stack, so it
-    /// needs the pin whatever the plan's process sections are.
-    PhysicalLayout { documents: Vec<String> },
 }
 
 impl TechnologyDemandReason {
@@ -38,9 +35,6 @@ impl TechnologyDemandReason {
                 section_list(sections),
                 section_noun(sections.len())
             ),
-            Self::PhysicalLayout { .. } => {
-                "An attached project technology whose PDK owns the layout layer stack".to_owned()
-            }
         }
     }
 
@@ -55,13 +49,6 @@ impl TechnologyDemandReason {
                 section_list(sections),
                 section_noun(sections.len())
             ),
-            Self::PhysicalLayout { documents } => match documents.as_slice() {
-                [single] => format!("physical layout '{single}' requires a PDK technology"),
-                _ => format!(
-                    "physical layouts {} require a PDK technology",
-                    quoted_list(documents)
-                ),
-            },
         }
     }
 }
@@ -100,13 +87,7 @@ impl TechnologyDemand {
 }
 
 /// Resolve what the authored plan needs a project technology for.
-pub fn technology_demand(
-    sim_setup: &SimulationSetup,
-    physical_layouts: &std::collections::BTreeMap<
-        String,
-        rspice_design::physical_layout::PhysicalLayoutDocument,
-    >,
-) -> TechnologyDemand {
+pub fn technology_demand(sim_setup: &SimulationSetup) -> TechnologyDemand {
     let mut reasons = Vec::new();
     let reference = sim_setup.reference_pvt.process;
     if reference != ProcessCorner::TT {
@@ -114,10 +95,6 @@ pub fn technology_demand(
     }
     if let Some(reason) = global_run_set_section_reason(sim_setup) {
         reasons.push(reason);
-    }
-    let documents: Vec<String> = physical_layouts.keys().cloned().collect();
-    if !documents.is_empty() {
-        reasons.push(TechnologyDemandReason::PhysicalLayout { documents });
     }
     TechnologyDemand { reasons }
 }
@@ -161,14 +138,6 @@ fn section_list(sections: &[ProcessCorner]) -> String {
 }
 
 /// `'top', 'pads'`
-fn quoted_list(documents: &[String]) -> String {
-    documents
-        .iter()
-        .map(|document| format!("'{document}'"))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 const fn section_noun(count: usize) -> &'static str {
     if count == 1 { "section" } else { "sections" }
 }

@@ -29,7 +29,6 @@ mod operations;
 mod plan_data;
 mod reference_changes;
 mod reference_preparation;
-pub use catalog::PreparedPhysicalLayoutCatalog;
 pub use errors::*;
 pub use hierarchy::ProjectHierarchy;
 pub use library_parts::LibraryImage;
@@ -89,14 +88,6 @@ pub struct ProjectWorkspace {
     pub specs: Vec<SpecEntry>,
     /// Plan-owned variables, output contracts, and specifications.
     pub simulation_plan_payloads: Vec<SimulationPlanPayloadRecord>,
-    /// Authoritative physical geometry for layout cell views, keyed by the
-    /// exact `library/cell/view` owner. Documents use integral PDK database
-    /// units and expected-revision transactions; no schematic or display
-    /// geometry is projected into this store. Stamped, so what is proven
-    /// against the layouts holds until one of them changes.
-    #[serde(default, skip_serializing_if = "catalog::layout_catalog_is_empty")]
-    physical_layout_documents:
-        Stamped<BTreeMap<String, rspice_design::physical_layout::PhysicalLayoutDocument>>,
     /// Versioned, per-document Page Setup contracts used by schematic,
     /// symbol and result hardcopy workflows. Publication artifacts
     /// and transient preview state are intentionally not persisted here.
@@ -206,7 +197,6 @@ impl Default for ProjectWorkspace {
             schematic_buffers,
             specs: Vec::new(),
             simulation_plan_payloads: Vec::new(),
-            physical_layout_documents: Stamped::default(),
             hardcopy_setups: rspice_hardcopy_contract::HardcopySetupStore::default(),
             hardcopy_receipts: rspice_hardcopy_contract::HardcopyReceiptLedger::default(),
             hardcopy_source_sets: Vec::new(),

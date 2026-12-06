@@ -51,9 +51,6 @@ impl Model {
             );
             for library_file in files {
                 let state = session.files.get(&library_file);
-                if state.is_some_and(|state| matches!(state.on_disk, OnDisk::TechnologyDiffers)) {
-                    continue;
-                }
                 let loaded = state.and_then(|state| state.loaded);
                 let content = state.and_then(|state| state.content);
                 let base = loaded.map_or(0, |loaded| loaded.revision);

@@ -16,8 +16,6 @@ pub enum SimulationConfigurationError {
     InvalidHardcopySourceSetCatalog { message: String },
     #[error("project hardcopy receipt ledger is invalid: {message}")]
     InvalidHardcopyReceiptLedger { message: String },
-    #[error("project physical-layout document catalog is invalid: {message}")]
-    InvalidPhysicalLayoutCatalog { message: String },
     #[error("visualization_documents[{index}] is invalid: {message}")]
     InvalidVisualizationDocument { index: usize, message: String },
     #[error("visualization document identity {document_id} is duplicated")]

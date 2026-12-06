@@ -73,7 +73,7 @@ impl Model {
                 // comes and goes without the file itself moving.
                 state.locked_by =
                     super::folders::lock_elsewhere(&folder, file, state.lock.as_ref());
-                if matches!(state.on_disk, OnDisk::TechnologyDiffers) || state.loaded.is_none() {
+                if state.loaded.is_none() {
                     continue;
                 }
                 let stamp = library_file_stamp(&folder, file);
@@ -186,9 +186,6 @@ impl Model {
             );
             for library_file in files {
                 let state = session.files.get(&library_file);
-                if state.is_some_and(|state| matches!(state.on_disk, OnDisk::TechnologyDiffers)) {
-                    continue;
-                }
                 let loaded = state.and_then(|state| state.loaded);
                 let base = loaded.map_or(0, |loaded| loaded.revision);
                 let encoded = image.encode(&library_file, base).and_then(Result::ok);

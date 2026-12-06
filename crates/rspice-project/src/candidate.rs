@@ -115,10 +115,6 @@ fn overlay_cell_view(
             target.workspace.schematic_buffers.remove(&key);
         }
     }
-    target
-        .workspace
-        .synchronize_physical_layout_document_from(reference, &working.workspace)
-        .map_err(|error| error.to_string())?;
     // Sheets are part of the drawing, not of project setup: a cell view that
     // is saved on its own carries its own sheet catalog, and leaves every
     // other cell view's sheets unpublished.

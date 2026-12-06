@@ -490,11 +490,11 @@ pub(crate) fn configuration_digest(
     )
 }
 
-/// A cell view document from its four shares: the drawing, the physical
-/// layout, the view entry and the project source it owns, each digested as
-/// the value or `null`. An edit to the drawing leaves the other three
-/// standing, and an edit to the library leaves the drawing's.
-pub(crate) fn cell_view_digest(parts: &[ContentDigest; 4]) -> ContentDigest {
+/// A cell view document from its three shares: the drawing, the view entry
+/// and the project source it owns, each digested as the value or `null`. An
+/// edit to the drawing leaves the other two standing, and an edit to the
+/// library leaves the drawing's.
+pub(crate) fn cell_view_digest(parts: &[ContentDigest; 3]) -> ContentDigest {
     composed(b"rspice-cell-view-document\0v2\0", parts)
 }
 

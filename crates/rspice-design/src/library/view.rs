@@ -20,8 +20,6 @@ pub enum ViewType {
     Schematic,
     /// Symbol view (block symbol for hierarchical use)
     Symbol,
-    /// Layout view (physical design)
-    Layout,
     /// Testbench view (simulation setup)
     Testbench,
     /// Verilog behavioral model
@@ -51,7 +49,6 @@ impl ViewType {
         match self {
             ViewType::Schematic => "schematic",
             ViewType::Symbol => "symbol",
-            ViewType::Layout => "layout",
             ViewType::Testbench => "testbench",
             ViewType::Verilog => "verilog",
             ViewType::VerilogA => "veriloga",
@@ -73,7 +70,6 @@ impl ViewType {
             ViewType::VerilogA => "Verilog-A",
             ViewType::Schematic => "schematic",
             ViewType::Symbol => "symbol",
-            ViewType::Layout => "layout",
             ViewType::Testbench => "testbench",
             ViewType::Verilog => "Verilog",
             ViewType::VerilogAms => "Verilog-AMS",
@@ -140,7 +136,6 @@ impl ViewType {
         match s.to_lowercase().as_str() {
             "schematic" | "sch" => ViewType::Schematic,
             "symbol" | "sym" => ViewType::Symbol,
-            "layout" | "lay" => ViewType::Layout,
             "testbench" | "tb" => ViewType::Testbench,
             "verilog" | "v" => ViewType::Verilog,
             "veriloga" | "va" => ViewType::VerilogA,
@@ -155,10 +150,9 @@ impl ViewType {
     }
 
     /// All standard view types
-    pub const ALL: [ViewType; 13] = [
+    pub const ALL: [ViewType; 12] = [
         ViewType::Schematic,
         ViewType::Symbol,
-        ViewType::Layout,
         ViewType::Testbench,
         ViewType::Verilog,
         ViewType::VerilogA,

@@ -11,7 +11,6 @@ use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::library::{Cell, LIBRARY_DESCRIPTION, LIBRARY_DISPLAY_NAME, Library, View, ViewType};
-use crate::physical_layout::PhysicalLayoutDocument;
 use crate::project_sources::ProjectSourceBundle;
 use crate::schematic::owned::Schematic;
 
@@ -314,8 +313,6 @@ pub struct CellViewFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drawing: Option<Schematic>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub layout: Option<PhysicalLayoutDocument>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<ProjectSourceBundle>,
 }
 
@@ -329,7 +326,6 @@ impl CellViewFile {
             revision,
             view: ViewRecord::of_view(view),
             drawing: None,
-            layout: None,
             source: None,
         }
     }

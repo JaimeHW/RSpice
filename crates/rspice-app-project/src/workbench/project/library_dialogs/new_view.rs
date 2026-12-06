@@ -19,11 +19,10 @@ use rspice_design::symbol::generated::{GENERATED_SYMBOL_VIEW, store_generated_sy
 /// Other persisted `ViewType` variants remain valid for project interchange,
 /// but must not be offered by the creation workflow until their editor and
 /// storage contract are implemented end to end.
-pub const CREATABLE_VIEW_TYPES: [crate::state::ViewType; 7] = [
+pub const CREATABLE_VIEW_TYPES: [crate::state::ViewType; 6] = [
     crate::state::ViewType::Schematic,
     crate::state::ViewType::Testbench,
     crate::state::ViewType::Symbol,
-    crate::state::ViewType::Layout,
     crate::state::ViewType::VerilogA,
     crate::state::ViewType::VerilogAms,
     crate::state::ViewType::Verilog,
@@ -31,14 +30,13 @@ pub const CREATABLE_VIEW_TYPES: [crate::state::ViewType; 7] = [
 
 /// What the Type list says: the view type in sentence case, a language by
 /// its own name. The view keeps its lowercase name in the library and the
-/// project: "schematic testbench symbol layout veriloga verilogams verilog"
+/// project: "schematic testbench symbol veriloga verilogams verilog"
 /// beside capitalised labels.
 pub const fn view_type_label(view_type: crate::state::ViewType) -> &'static str {
     match view_type {
         crate::state::ViewType::Schematic => "Schematic",
         crate::state::ViewType::Testbench => "Testbench",
         crate::state::ViewType::Symbol => "Symbol",
-        crate::state::ViewType::Layout => "Layout",
         crate::state::ViewType::VerilogA => "Verilog-A",
         crate::state::ViewType::VerilogAms => "Verilog-AMS",
         crate::state::ViewType::Verilog => "Verilog",
@@ -52,7 +50,6 @@ const fn is_creatable_view_type(view_type: crate::state::ViewType) -> bool {
         crate::state::ViewType::Schematic
             | crate::state::ViewType::Testbench
             | crate::state::ViewType::Symbol
-            | crate::state::ViewType::Layout
             | crate::state::ViewType::VerilogA
             | crate::state::ViewType::VerilogAms
             | crate::state::ViewType::Verilog
@@ -228,7 +225,7 @@ impl ProjectFeature {
             CREATABLE_VIEW_TYPES.map(|view_type| view_type_label(view_type).to_owned());
         let creates_symbol = dialogs.new_view_creates_symbol;
 
-        // Seven types are more than one row of segments holds, so Type is
+        // Six types are more than one row of segments holds, so Type is
         // one list, as Virtuoso's New File form offers its types; the form
         // keeps the card its option rows set. Create symbol offers no type,
         // so it keeps the card.
@@ -363,9 +360,6 @@ pub fn create_new_view(cx: &mut Cx<'_, ProjectFeature>) -> bool {
         return false;
     }
 
-    if view_type == crate::state::ViewType::Layout {
-        return create_layout_cell_view(cx, &library, &cell, &view_name);
-    }
     if view_type.is_hdl_source() {
         return create_hdl_cell_view(cx, &library, &cell, &view_name, view_type);
     }
@@ -425,105 +419,6 @@ pub fn create_new_view(cx: &mut Cx<'_, ProjectFeature>) -> bool {
         open: opens.then_some(reference),
         veriloga: None,
         persist_global_veriloga: library == VERILOGA_LIBRARY_NAME,
-    });
-    cx.state.new_view_error = None;
-    true
-}
-
-fn create_layout_cell_view(
-    cx: &mut Cx<'_, ProjectFeature>,
-    library: &str,
-    cell: &str,
-    view_name: &str,
-) -> bool {
-    let reference = crate::state::CellViewRef::new(library, cell, view_name);
-    let technology = match cx.model.exact_project_layout_technology_binding() {
-        Ok(technology) => technology,
-        Err(error) => {
-            cx.state.new_view_error = Some(format!(
-                "A Layout view requires the project's validated PDK: {error}"
-            ));
-            return false;
-        }
-    };
-    let document =
-        match crate::state::PhysicalLayoutDocument::try_new(reference.clone(), technology) {
-            Ok(document) => document,
-            Err(error) => {
-                cx.state.new_view_error =
-                    Some(format!("The physical-layout document is invalid: {error}"));
-                return false;
-            }
-        };
-    let candidate_layouts = match cx
-        .model
-        .workspace
-        .content
-        .prepare_insert_physical_layout_document(document)
-    {
-        Ok(candidate) => candidate,
-        Err(error) => {
-            cx.state.new_view_error = Some(format!(
-                "The physical-layout document could not be retained: {error}"
-            ));
-            return false;
-        }
-    };
-    let mut candidate_libraries = cx.model.library_manager.clone();
-    let Some(mut candidate_library) = candidate_libraries.edit_library(library) else {
-        cx.state.new_view_error = Some(format!("Library '{library}' not found"));
-        return false;
-    };
-    if candidate_library.library().read_only {
-        cx.state.new_view_error = Some(format!(
-            "Library '{library}' became read only before the Layout view could be created"
-        ));
-        return false;
-    }
-    let Some(candidate_cell) = candidate_library.library().get_cell(cell) else {
-        cx.state.new_view_error = Some(format!("Cell '{cell}' not found in library '{library}'"));
-        return false;
-    };
-    let requested_identity = crate::state::canonical_cell_view_owner_key(library, cell, view_name);
-    if candidate_cell.views.values().any(|view| {
-        crate::state::canonical_cell_view_owner_key(library, cell, &view.name) == requested_identity
-    }) {
-        cx.state.new_view_error = Some(format!(
-            "View '{view_name}' clashes with an existing view in cell '{cell}' (view names ignore letter case)"
-        ));
-        return false;
-    }
-    candidate_library.add_view(
-        cell,
-        crate::state::View::new(view_name, crate::state::ViewType::Layout),
-    );
-    let project_mutation = match cx.model.preflight_project_library_mutation(
-        crate::state::ProjectLibraryMutation::CreateView {
-            library: library.to_owned(),
-            cell: cell.to_owned(),
-            view: view_name.to_owned(),
-        },
-    ) {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            cx.state.new_view_error = Some(error);
-            return false;
-        }
-    };
-
-    cx.model.library_manager = candidate_libraries;
-    cx.model
-        .workspace
-        .content
-        .commit_prepared_physical_layout_catalog(candidate_layouts);
-    cx.wb.outbox.push(ProjectRequest::ViewOpened {
-        mutation: ReservedLibraryRevision::new(project_mutation),
-        view: reference,
-        veriloga: None,
-        notice: format!(
-            "Created Layout view '{view_name}' for cell '{cell}' under the project PDK."
-        ),
-        persist_global_veriloga: false,
     });
     cx.state.new_view_error = None;
     true

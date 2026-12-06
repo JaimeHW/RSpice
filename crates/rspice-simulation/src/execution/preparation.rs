@@ -1674,10 +1674,6 @@ mod tests {
         models: rspice_model_library::ModelCatalog,
         resolutions: rspice_model_library::ModelResolutionRecords,
         registry: crate::pdk::PdkTechnologyRegistry,
-        layouts: std::collections::BTreeMap<
-            String,
-            rspice_design::physical_layout::PhysicalLayoutDocument,
-        >,
         libraries: rspice_design::library::LibraryCatalog,
         project_sources: rspice_design::project_sources::ProjectSourceRegistry,
         design_management: rspice_design_model::design_management::DesignManagementCatalog,
@@ -1704,7 +1700,6 @@ mod tests {
                     models: &self.models,
                     resolutions: &self.resolutions,
                     registry: &self.registry,
-                    layouts: &self.layouts,
                 },
                 libraries: &self.libraries,
                 project_sources: &self.project_sources,

@@ -4,6 +4,5 @@
 
 mod autosave;
 mod document_registry;
-mod project_io;
 mod project_lifecycle;
 mod recovery;

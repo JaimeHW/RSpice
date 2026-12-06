@@ -45,33 +45,12 @@ pub fn design_engineering_context(
             Some(crate::state::ViewType::Schematic | crate::state::ViewType::Testbench) => {
                 empty_schematic_cursor_summary(model)
             }
-            Some(crate::state::ViewType::Layout) => "x — · y — layout".to_owned(),
             Some(crate::state::ViewType::Symbol) => format!("x — · y — · grid {symbol_grid}"),
             _ => String::new(),
         },
         |(x, y)| match view_type {
             Some(crate::state::ViewType::Schematic | crate::state::ViewType::Testbench) => {
                 schematic_cursor_summary(model, x, y)
-            }
-            Some(crate::state::ViewType::Layout) => {
-                // The open layout's own database unit is the one its
-                // coordinates count in.
-                let content = &model.workspace.content;
-                content
-                    .physical_layout_document(&content.active_view)
-                    .map(|document| document.technology().database_unit())
-                    .or(model.pdk_config.layout_database_unit)
-                    .map_or_else(
-                        || format!("x {x:.0} · y {y:.0} DBU unavailable"),
-                        |dbu| {
-                            let policy = model.preferences.quantity_presentation_policy();
-                            format!(
-                                "x {} · y {}",
-                                policy.format_layout_coordinate(x, dbu),
-                                policy.format_layout_coordinate(y, dbu)
-                            )
-                        },
-                    )
             }
             Some(crate::state::ViewType::Symbol) => {
                 format!("x {x:.0} · y {y:.0} · grid {symbol_grid}")

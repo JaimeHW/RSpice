@@ -246,7 +246,7 @@ impl ProjectFeature {
             TransferKind::CopyLibrary => (
                 "Copy library",
                 "Copy",
-                "Copy every cell and view of the library, with their drawings, sources and layouts, into a new writable library of this project.",
+                "Copy every cell and view of the library, with their drawings and sources, into a new writable library of this project.",
                 form.source_library.clone(),
             ),
             TransferKind::CopyView => (

@@ -18,7 +18,6 @@ pub mod notices;
 pub use rspice_design::parameters as params_string;
 pub mod part_placement;
 pub mod pdk_config;
-use rspice_design::physical_layout;
 mod preflight_report;
 mod project_open;
 pub use rspice_design::project_sources;
@@ -83,12 +82,6 @@ pub use netlist_document::{
     same_include_graph,
 };
 pub use params_string::{format_params_string, parse_params_string};
-pub use physical_layout::{
-    LayoutEdit, LayoutGeometry, LayoutLayerPurpose, LayoutObjectId, LayoutPoint, LayoutShape,
-    LayoutTechnologyBinding, PhysicalLayoutDocument,
-};
-#[cfg(any(test, feature = "test-support"))]
-pub use physical_layout::{LayoutInstance, LayoutOrientation, LayoutTransform};
 pub use preflight_report::{
     DrawnObject, ModelsPage, PreflightAdvisory, PreflightIssue, PreflightRemediation,
     PreflightReport, PreparedPreflightContract,

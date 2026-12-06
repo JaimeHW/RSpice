@@ -2,7 +2,7 @@
 //!
 //! The project names each such library by a [`LibraryReference`]; its cells,
 //! once read, sit in the catalog beside the embedded libraries', and their
-//! drawings, layouts and sources in the project's stores, so every page and
+//! drawings and sources in the project's stores, so every page and
 //! editor works on them as on any other. What this session read from each
 //! file of the folder, what it found there since, and which locks it holds
 //! are kept here, at runtime only: opening a project reads the folders again.
@@ -94,9 +94,6 @@ pub struct ReferenceSession {
     /// The folder the reference resolves to here, or why it names none.
     pub folder: Result<PathBuf, Missing>,
     pub load: ReferenceLoad,
-    /// The technology pins, library's then project's, when the library's
-    /// layouts were drawn for another and so were not loaded.
-    pub technology_differs: Option<(String, String)>,
     pub files: BTreeMap<LibraryFile, FileSession>,
 }
 
@@ -156,8 +153,6 @@ pub enum OnDisk {
     Changed(FileRevision),
     Missing(Missing),
     Unreadable(String),
-    /// A layout drawn for another technology pin.
-    TechnologyDiffers,
 }
 
 /// One row of the Refresh list: a file that changed on disk since this
@@ -328,12 +323,6 @@ impl Model {
         if changed > 0 {
             return Some(ReferenceStatus::Changed { cellviews: changed });
         }
-        if let Some((library, project)) = &session.technology_differs {
-            return Some(ReferenceStatus::TechnologyDiffers {
-                library: library.clone(),
-                project: project.clone(),
-            });
-        }
         let moved_on = session
             .files
             .iter()
@@ -368,7 +357,6 @@ impl Model {
             },
             OnDisk::Missing(missing) => CellViewStatus::NotFound(missing.clone()),
             OnDisk::Unreadable(reason) => CellViewStatus::Unreadable(reason.clone()),
-            OnDisk::TechnologyDiffers => CellViewStatus::TechnologyDiffers,
         })
     }
 

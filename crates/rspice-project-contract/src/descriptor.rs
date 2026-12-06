@@ -719,10 +719,6 @@ pub enum ProjectDescriptorError {
     UnsupportedCloudPublicationSchema { found: u16, supported: u16 },
     #[error("cloud publication binding field {0} is not a valid service identifier")]
     InvalidCloudPublicationBinding(&'static str),
-    #[error(
-        "technology change conflicts with physical layout {owner}; migrate or remove that layout before changing its exact PDK pin"
-    )]
-    TechnologyConflictsWithPhysicalLayout { owner: String },
     #[error("technology change is identical to the current project binding")]
     NoOpTechnologyChange,
     #[error("project properties are identical to the current ones")]

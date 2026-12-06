@@ -15,7 +15,6 @@ pub mod model_bound_symbol;
 pub mod netlist_document;
 pub mod occurrence;
 pub mod parameters;
-pub mod physical_layout;
 pub mod pin_roles;
 pub mod project_sources;
 pub mod projection;

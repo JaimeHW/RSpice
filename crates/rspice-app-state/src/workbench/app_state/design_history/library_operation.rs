@@ -4,8 +4,7 @@
 //! one step. The step holds, on each side of the operation, only what the
 //! operation changed: the catalog's libraries and cells, the drawings and
 //! the placements in them, the open tabs, the configuration roots, the
-//! Design Management ownership, the owned sources, the layouts and the
-//! project top. Undo makes those what they were and Redo what they became.
+//! Design Management ownership, the owned sources and the project top. Undo makes those what they were and Redo what they became.
 //!
 //! Each crossing is a library transaction of its own, as the operation was:
 //! the project's revision and the catalog's only move forward, and the
@@ -20,11 +19,9 @@
 //! the ones it closed, and leaves every other tab as the reader left it.
 
 use super::*;
-use crate::state::workspace::PreparedPhysicalLayoutCatalog;
 use crate::state::{
     ConfigurationSetCatalog, ConfigurationSetDefinition, ConfigurationSetId, Library,
-    PhysicalLayoutDocument, PreparedProjectLibraryMutation, ProjectLibraryMutation,
-    ProjectSourceRegistry,
+    PreparedProjectLibraryMutation, ProjectLibraryMutation, ProjectSourceRegistry,
 };
 use rspice_design::schematic::document::SchematicDocument;
 
@@ -46,7 +43,6 @@ pub struct LibraryOperationStart {
     configurations: BTreeMap<ConfigurationSetId, ConfigurationSetDefinition>,
     design_management: DesignManagementCatalog,
     sources: ProjectSourceRegistry,
-    layouts: BTreeMap<String, PhysicalLayoutDocument>,
 }
 
 /// One library operation, as one step.
@@ -73,7 +69,6 @@ struct Side {
     configurations: BTreeMap<ConfigurationSetId, ConfigurationSetDefinition>,
     design_management: Option<DesignManagementCatalog>,
     sources: Option<ProjectSourceRegistry>,
-    layouts: BTreeMap<String, Option<PhysicalLayoutDocument>>,
     top: Option<(String, String)>,
 }
 
@@ -104,7 +99,6 @@ struct Crossing {
     libraries: LibraryManager,
     configurations: Option<ConfigurationSetCatalog>,
     design_management: Option<DesignManagementCatalog>,
-    layouts: Option<PreparedPhysicalLayoutCatalog>,
 }
 
 impl Model {
@@ -155,7 +149,6 @@ impl Model {
             configurations: configuration_definitions(&content.configuration_sets),
             design_management: (*content.design_management).clone(),
             sources: content.project_sources.clone(),
-            layouts: content.physical_layout_documents().clone(),
         })
     }
 
@@ -291,8 +284,8 @@ impl LibraryOperationRecord {
 
 impl Crossing {
     /// Ask everything that can refuse the crossing to `side`, changing
-    /// nothing: the next project revision, the catalog, the configurations,
-    /// Design Management and the layouts as the side has them.
+    /// nothing: the next project revision, the catalog, the configurations
+    /// and Design Management as the side has them.
     fn prepare(
         state: &Model,
         side: &Side,
@@ -363,21 +356,11 @@ impl Crossing {
             }
             _ => None,
         };
-        let layouts = if side.layouts.is_empty() {
-            None
-        } else {
-            Some(
-                content
-                    .prepare_replaced_physical_layout_documents(&side.layouts)
-                    .map_err(|error| error.to_string())?,
-            )
-        };
         Ok(Self {
             revision,
             libraries,
             configurations,
             design_management,
-            layouts,
         })
     }
 
@@ -454,12 +437,6 @@ impl Crossing {
             state.workspace.content.project_sources_dirty = true;
             effects.void_veriloga_evidence = true;
         }
-        if let Some(layouts) = self.layouts {
-            state
-                .workspace
-                .content
-                .commit_prepared_physical_layout_catalog(layouts);
-        }
         if let Some((library, cell)) = &side.top {
             let project = &mut state.workspace.content.project;
             project.root_library.clone_from(library);
@@ -498,7 +475,6 @@ impl Side {
             && self.configurations.is_empty()
             && self.design_management.is_none()
             && self.sources.is_none()
-            && self.layouts.is_empty()
             && self.top.is_none()
     }
 
@@ -554,9 +530,6 @@ impl Side {
                 .sources
                 .as_ref()
                 .is_none_or(|sources| content.project_sources == *sources)
-            && self.layouts.iter().all(|(key, document)| {
-                content.physical_layout_documents().get(key) == document.as_ref()
-            })
             && self
                 .top
                 .as_ref()
@@ -745,19 +718,6 @@ fn sides(state: &Model, start: &LibraryOperationStart) -> (Side, Side) {
     if start.sources != content.project_sources {
         before.sources = Some(start.sources.clone());
         after.sources = Some(content.project_sources.clone());
-    }
-    let layouts = content.physical_layout_documents();
-    for key in start
-        .layouts
-        .keys()
-        .chain(layouts.keys())
-        .collect::<BTreeSet<_>>()
-    {
-        let (was, is) = (start.layouts.get(key), layouts.get(key));
-        if was != is {
-            before.layouts.insert(key.clone(), was.cloned());
-            after.layouts.insert(key.clone(), is.cloned());
-        }
     }
     let top = project_top(state);
     if start.top != top {
