@@ -1858,6 +1858,102 @@ mod tests {
         reached.split_off(1)
     }
 
+    /// R1 alone in the RC Lowpass example becomes a block on the wire line
+    /// R1 stood on, the wires it hung on cut back to the block's pins.
+    /// Before, the block stood above with its wires climbing to it, and the
+    /// wire from its output ran back along the kept wire to where R1 was cut,
+    /// leaving a stub that ended on nothing. No wire on the sheet runs back
+    /// along another, no wire end touches nothing, and the netlist is
+    /// unchanged.
+    #[test]
+    fn r1_alone_in_the_rc_lowpass_becomes_a_block_on_its_wire_line() {
+        let mut state = DesignTestHost::default();
+        rspice_app_state::workbench::examples::load_example(
+            "RC Lowpass Filter",
+            &mut state.model.schematic,
+        );
+        let deck = |model: &Model| {
+            Model::hierarchy_netlist(
+                &model.schematic,
+                &model.workspace.content.schematic_buffers,
+                &model.library_manager,
+            )
+            .netlist
+        };
+        let before = connections(&deck(&state.model));
+        let resistor = state
+            .model
+            .schematic
+            .document()
+            .components
+            .iter()
+            .find(|component| component.name == "R1")
+            .expect("the example's R1")
+            .id;
+        state
+            .model
+            .schematic
+            .session
+            .editor
+            .selection
+            .select_component(resistor);
+        open_create_hierarchy_dialog(
+            &mut state.design.create_hierarchy,
+            &state.model,
+            &mut state.workbench,
+        );
+        state.design.create_hierarchy.cell_name = "rc_filter".to_owned();
+        commit_create_hierarchy(
+            &mut state.design.create_hierarchy,
+            &mut state.design.symbol,
+            &mut state.model,
+            &state.workbench,
+        )
+        .unwrap_or_else(|refusal| panic!("refused: {refusal}"));
+        assert_eq!(connections(&deck(&state.model)), before);
+
+        let (_, pins) = placed_block(&state.model);
+        let sides = pins
+            .iter()
+            .map(|(name, side, pin)| (name.as_str(), *side, pin.y))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            sides,
+            [
+                ("R1_p", SymbolPinSide::Left, 100),
+                ("out", SymbolPinSide::Right, 100)
+            ],
+            "the block's pins stand on the wire line R1 stood on"
+        );
+        let sheet = state.model.schematic.document();
+        let segments = sheet
+            .wires
+            .iter()
+            .flat_map(|wire| wire.points.windows(2).map(|pair| (pair[0], pair[1])))
+            .collect::<Vec<_>>();
+        for (index, a) in segments.iter().enumerate() {
+            for b in &segments[index + 1..] {
+                let shared = |a0: i32, a1: i32, b0: i32, b1: i32| {
+                    a0.max(a1).min(b0.max(b1)) > a0.min(a1).max(b0.min(b1))
+                };
+                let along = (a.0.y == a.1.y
+                    && b.0.y == b.1.y
+                    && a.0.y == b.0.y
+                    && shared(a.0.x, a.1.x, b.0.x, b.1.x))
+                    || (a.0.x == a.1.x
+                        && b.0.x == b.1.x
+                        && a.0.x == b.0.x
+                        && shared(a.0.y, a.1.y, b.0.y, b.1.y));
+                assert!(!along, "a wire runs back along another: {a:?} and {b:?}");
+            }
+        }
+        assert_eq!(
+            open_wire_ends(&state.model, sheet),
+            Vec::<Point>::new(),
+            "wire ends on the sheet touching nothing"
+        );
+    }
+
     /// A pin of the new block: its name, its side and where it stands.
     type PlacedPin = (String, SymbolPinSide, Point);
 

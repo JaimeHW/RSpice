@@ -437,35 +437,6 @@ pub fn validate_candidate_connectivity(
             "the generated hierarchy symbol does not match the inferred interface".to_owned(),
         ));
     }
-    let mut parent_nets = HashSet::new();
-    for (port, &terminal) in plan.ports.iter().zip(instance_pins) {
-        let pin_net = parent_point_to_net.get(&terminal).ok_or_else(|| {
-            HierarchyExtractionError::CandidateConnectivity(format!(
-                "parent pin '{}' is disconnected",
-                port.name
-            ))
-        })?;
-        let anchor_net = parent_point_to_net
-            .get(&port.parent_anchor)
-            .ok_or_else(|| {
-                HierarchyExtractionError::CandidateConnectivity(format!(
-                    "retained parent net '{}' lost its boundary anchor",
-                    port.source_net
-                ))
-            })?;
-        if pin_net != anchor_net {
-            return Err(HierarchyExtractionError::CandidateConnectivity(format!(
-                "parent pin '{}' does not reach its retained boundary net",
-                port.name
-            )));
-        }
-        if !parent_nets.insert(pin_net.clone()) {
-            return Err(HierarchyExtractionError::CandidateConnectivity(
-                "two distinct boundary nets would be merged in the parent".to_owned(),
-            ));
-        }
-    }
-
     let retained_sources = plan
         .nets
         .iter()
@@ -494,6 +465,38 @@ pub fn validate_candidate_connectivity(
             return Err(HierarchyExtractionError::CandidateConnectivity(format!(
                 "retained source net '{source}' would be split in the parent"
             )));
+        }
+    }
+
+    // Each pin reaches the net its boundary net keeps on the parent, found
+    // by any point the net keeps there: where the block stands in line, the
+    // wire it was cut from no longer reaches the cut.
+    let mut parent_nets = HashSet::new();
+    for (port, &terminal) in plan.ports.iter().zip(instance_pins) {
+        let pin_net = parent_point_to_net.get(&terminal).ok_or_else(|| {
+            HierarchyExtractionError::CandidateConnectivity(format!(
+                "parent pin '{}' is disconnected",
+                port.name
+            ))
+        })?;
+        let kept_net = candidate_by_source
+            .get(port.source_net.as_str())
+            .ok_or_else(|| {
+                HierarchyExtractionError::CandidateConnectivity(format!(
+                    "retained parent net '{}' keeps no point on the parent",
+                    port.source_net
+                ))
+            })?;
+        if pin_net != kept_net {
+            return Err(HierarchyExtractionError::CandidateConnectivity(format!(
+                "parent pin '{}' does not reach its retained boundary net",
+                port.name
+            )));
+        }
+        if !parent_nets.insert(pin_net.clone()) {
+            return Err(HierarchyExtractionError::CandidateConnectivity(
+                "two distinct boundary nets would be merged in the parent".to_owned(),
+            ));
         }
     }
 
@@ -1164,7 +1167,24 @@ impl HierarchySource<'_> {
         binding.bind_interface(&ports);
         let mut drawn = binding.clone();
         drawn.terminal_roles = plan.interface_pins().iter().map(|pin| pin.role).collect();
-        let (instance_pos, parent_routes) = hierarchy_instance_position(&parent, plan, &drawn)?;
+        let (instance_pos, parent_routes, run_moves) =
+            hierarchy_instance_position(&parent, plan, &drawn)?;
+        // A kept wire the block stands in line with runs on to its pin, cut
+        // back or carried on along its own line.
+        for (anchor, pin) in run_moves {
+            let end = parent.document.wires.iter_mut().find_map(|wire| {
+                let index = if wire.points.first() == Some(&anchor) {
+                    0
+                } else {
+                    wire.points.len().checked_sub(1)?
+                };
+                wire.points.get_mut(index).filter(|end| **end == anchor)
+            });
+            if let Some(end) = end {
+                *end = pin;
+                parent.topology_changes = parent.topology_changes.wrapping_add(1);
+            }
+        }
         // The block stands as its pins were faced: a turn or flip left over
         // from placing parts would put a pin on the side away from its net.
         let instance_id =
@@ -2276,11 +2296,270 @@ fn segment_touches_rect_only_at_anchor(
         || (anchor.y == rect.3 && other.y >= rect.3 && other.x == anchor.x)
 }
 
+/// A wire the sheet keeps, where it runs out of a cut: its end `anchor`,
+/// the way it runs from there, one unit long, and how far it runs that way
+/// before it turns or anything else rests on it.
+struct KeptRun {
+    anchor: Point,
+    along: Point,
+    free: i32,
+}
+
+/// The run of the one wire ending at `anchor` with nothing else there, as
+/// the cut left it.
+fn kept_run(
+    document: &SchematicDocument,
+    terminals: &HashSet<Point>,
+    anchor: Point,
+) -> Option<KeptRun> {
+    if wire_arms_at(document, anchor) != 1 || rests_on_point(document, terminals, anchor) {
+        return None;
+    }
+    let (index, next) = document
+        .wires
+        .iter()
+        .enumerate()
+        .find_map(|(index, wire)| {
+            let points = &wire.points;
+            if points.first() == Some(&anchor) {
+                Some((index, *points.get(1)?))
+            } else if points.last() == Some(&anchor) {
+                Some((index, *points.get(points.len().checked_sub(2)?)?))
+            } else {
+                None
+            }
+        })?;
+    let along = Point::new((next.x - anchor.x).signum(), (next.y - anchor.y).signum());
+    if (along.x == 0) == (along.y == 0) {
+        return None;
+    }
+    let others = OtherWires {
+        wires: &document.wires,
+        skip: index,
+    };
+    let distance = |point: Point| (point.x - anchor.x).abs() + (point.y - anchor.y).abs();
+    let free = others
+        .vertices()
+        .chain(terminals.iter().copied())
+        .chain(document.bus_taps.iter().map(|tap| tap.connection_point))
+        .chain(document.net_labels.iter().map(|label| label.pos))
+        .chain(document.junctions.iter().map(|junction| junction.pos))
+        .filter(|point| *point != anchor && point_on_segment(*point, anchor, next))
+        .map(distance)
+        .chain(std::iter::once(distance(next)))
+        .min()?;
+    Some(KeptRun {
+        anchor,
+        along,
+        free,
+    })
+}
+
+/// Where the block stands in line with the wires the sheet keeps: each pin
+/// on the run its net's wire makes out of the cut, that wire cut back or
+/// carried on to the pin, so the block takes the parts' place on the same
+/// wire lines. Each run's end paired with the pin it moves to. None where a
+/// pin has no such run, or the drawing leaves the block no room on them.
+fn in_line_position(
+    parent: &HierarchyDocument,
+    plan: &HierarchyExtractionPlan,
+    binding: &LibraryCellInstance,
+    obstacles: &[(i32, i32, i32, i32)],
+) -> Option<(Point, Vec<(Point, Point)>)> {
+    let document = &parent.document;
+    let grid = document.grid_size.max(1);
+    // The pins left on the sheet: the parts' as the source resolved them,
+    // and any ground kept beside them.
+    let sourced = plan
+        .source_terminals
+        .iter()
+        .map(|terminal| terminal.component_id)
+        .collect::<HashSet<_>>();
+    let terminals = plan
+        .source_terminals
+        .iter()
+        .filter(|terminal| !plan.source_component_ids.contains(&terminal.component_id))
+        .map(|terminal| terminal.point)
+        .chain(
+            document
+                .components
+                .iter()
+                .filter(|component| !sourced.contains(&component.id))
+                .flat_map(Component::terminal_positions)
+                .map(|(_, point)| point),
+        )
+        .collect::<HashSet<_>>();
+    let probe = Component::new(u64::MAX, ComponentType::CellInstance, Point::origin())
+        .with_library_cell(binding.clone());
+    let body = probe.bounding_box();
+    let offsets = probe
+        .terminal_positions()
+        .into_iter()
+        .map(|(_, offset)| offset)
+        .collect::<Vec<_>>();
+    if offsets.is_empty() || offsets.len() != plan.ports.len() {
+        return None;
+    }
+    // Each pin leaves the block the way its run goes on.
+    let runs = plan
+        .ports
+        .iter()
+        .zip(&offsets)
+        .map(|(port, offset)| {
+            let run = kept_run(document, &terminals, port.parent_anchor)?;
+            (outward_step(*offset, body, 1)? == run.along).then_some(run)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    // A run across fixes the block's height, a run up or down its place
+    // across; the other way the block slides along its runs.
+    let (mut across, mut down) = (None, None);
+    for (run, offset) in runs.iter().zip(&offsets) {
+        let (fixed, at) = if run.along.y == 0 {
+            (&mut down, run.anchor.y.checked_sub(offset.y)?)
+        } else {
+            (&mut across, run.anchor.x.checked_sub(offset.x)?)
+        };
+        if fixed.is_some_and(|value| value != at) {
+            return None;
+        }
+        *fixed = Some(at);
+    }
+    let reach = grid.saturating_mul(20);
+    let slide = |fixed: Option<i32>, base: i32| match fixed {
+        Some(value) => vec![value],
+        None => (-20..=20)
+            .filter_map(|step: i32| base.checked_add(step.checked_mul(grid)?))
+            .collect(),
+    };
+    let xs = slide(across, runs[0].anchor.x.checked_sub(offsets[0].x)?);
+    let ys = slide(down, runs[0].anchor.y.checked_sub(offsets[0].y)?);
+    let segments = document
+        .wires
+        .iter()
+        .flat_map(|wire| wire.points.windows(2).map(|pair| (pair[0], pair[1])))
+        .collect::<Vec<_>>();
+    let marks = document
+        .net_labels
+        .iter()
+        .map(|label| label.pos)
+        .chain(document.junctions.iter().map(|junction| junction.pos))
+        .chain(document.bus_taps.iter().map(|tap| tap.connection_point))
+        .collect::<Vec<_>>();
+    let placed = |position: Point| {
+        let pins = offsets
+            .iter()
+            .map(|offset| checked_add(position, *offset))
+            .collect::<Option<Vec<_>>>()?;
+        if pins
+            .iter()
+            .any(|pin| pin.x.rem_euclid(grid) != 0 || pin.y.rem_euclid(grid) != 0)
+        {
+            return None;
+        }
+        // How far each pin stands along its run: cut back where positive,
+        // carried on where negative.
+        let along = runs
+            .iter()
+            .zip(&pins)
+            .map(|(run, pin)| {
+                (pin.x - run.anchor.x) * run.along.x + (pin.y - run.anchor.y) * run.along.y
+            })
+            .collect::<Vec<_>>();
+        if runs
+            .iter()
+            .zip(&along)
+            .any(|(run, along)| *along >= run.free || *along < -reach)
+        {
+            return None;
+        }
+        let rect = (
+            body.0.checked_add(position.x)?,
+            body.1.checked_add(position.y)?,
+            body.2.checked_add(position.x)?,
+            body.3.checked_add(position.y)?,
+        );
+        if obstacles
+            .iter()
+            .any(|obstacle| rectangles_overlap(rect, *obstacle))
+            || plan
+                .source_bus_segments
+                .iter()
+                .any(|bus| segment_intersects_rect(*bus, rect))
+            || marks.iter().any(|mark| {
+                mark.x > rect.0 && mark.x < rect.2 && mark.y > rect.1 && mark.y < rect.3
+            })
+        {
+            return None;
+        }
+        // Every kept wire keeps off the block but a run ending on its pin,
+        // and a run carried on crosses no other wire.
+        for &(start, end) in &segments {
+            let moved = runs.iter().zip(&pins).find_map(|(run, pin)| {
+                let leaves = |from: Point, to: Point| {
+                    from == run.anchor
+                        && Point::new((to.x - from.x).signum(), (to.y - from.y).signum())
+                            == run.along
+                };
+                if leaves(start, end) {
+                    Some(((*pin, end), *pin))
+                } else if leaves(end, start) {
+                    Some(((start, *pin), *pin))
+                } else {
+                    None
+                }
+            });
+            match moved {
+                Some((segment, pin)) => {
+                    if segment_intersects_rect(segment, rect)
+                        && !segment_touches_rect_only_at_anchor(segment, pin, rect)
+                    {
+                        return None;
+                    }
+                }
+                None => {
+                    if segment_intersects_rect((start, end), rect) {
+                        return None;
+                    }
+                }
+            }
+        }
+        for ((run, pin), along) in runs.iter().zip(&pins).zip(&along) {
+            if *along < 0
+                && segments.iter().any(|segment| {
+                    segments_intersect((*pin, run.anchor), *segment)
+                        && !point_on_segment(run.anchor, segment.0, segment.1)
+                })
+            {
+                return None;
+            }
+        }
+        let farthest = along.iter().map(|along| along.abs()).max().unwrap_or(0);
+        let total = along.iter().map(|along| along.abs()).sum::<i32>();
+        Some(((farthest, total), pins))
+    };
+    let (_, position, pins) = xs
+        .iter()
+        .flat_map(|x| ys.iter().map(move |y| Point::new(*x, *y)))
+        .filter_map(|position| placed(position).map(|(cost, pins)| (cost, position, pins)))
+        .min_by_key(|(cost, ..)| *cost)?;
+    let moves = runs
+        .iter()
+        .zip(pins)
+        .filter(|(run, pin)| run.anchor != *pin)
+        .map(|(run, pin)| (run.anchor, pin))
+        .collect();
+    Some((position, moves))
+}
+
+/// Where the new block stands on the parent, the wires that join its pins
+/// to their nets, and each kept wire end that moves onto a pin.
+type InstancePlacement = (Point, Vec<Vec<Point>>, Vec<(Point, Point)>);
+
 fn hierarchy_instance_position(
     parent: &HierarchyDocument,
     plan: &HierarchyExtractionPlan,
     binding: &LibraryCellInstance,
-) -> Result<(Point, Vec<Vec<Point>>), HierarchyExtractionError> {
+) -> Result<InstancePlacement, HierarchyExtractionError> {
     let grid = parent.document.grid_size.max(1);
     let step = parent.document.grid_size.max(10).saturating_mul(4);
     let rings = std::iter::once(Point::origin()).chain((1i32..=8).flat_map(|ring| {
@@ -2307,6 +2586,11 @@ fn hierarchy_instance_position(
                 .unwrap_or_else(|| component.bounding_box())
         })
         .collect::<Vec<_>>();
+    // Best of all, the block takes the parts' place on the wires they hung
+    // on, which then run straight onto its pins.
+    if let Some((position, moves)) = in_line_position(parent, plan, binding, &obstacles) {
+        return Ok((position, Vec::new(), moves));
+    }
     let routed = |position: Point| {
         let candidate = Component::new(u64::MAX, ComponentType::CellInstance, position)
             .with_library_cell(binding.clone());
@@ -2427,14 +2711,14 @@ fn hierarchy_instance_position(
         })
         .min_by_key(|(length, ..)| *length);
     if let Some((_, position, routes)) = shortest {
-        return Ok((position, routes));
+        return Ok((position, routes, Vec::new()));
     }
     for delta in rings {
         let Some(position) = checked_add(plan.origin, delta) else {
             continue;
         };
         if let Some(routes) = routed(position) {
-            return Ok((position, routes));
+            return Ok((position, routes, Vec::new()));
         }
     }
     Err(HierarchyExtractionError::NoPlacement)
@@ -2486,8 +2770,17 @@ fn route_is_safe(
     obstacles: &[(i32, i32, i32, i32)],
     other_routes: &[Vec<Point>],
 ) -> bool {
+    let own = plan
+        .nets
+        .iter()
+        .find(|planned| planned.source_name == source_net)
+        .map_or(&[][..], |planned| planned.parent_segments.as_slice());
     let route_segments = route.windows(2).map(|pair| (pair[0], pair[1]));
     for segment in route_segments {
+        // A wire to a pin never runs back along a wire its net keeps.
+        if own.iter().any(|kept| segments_overlap(segment, *kept)) {
+            return false;
+        }
         if obstacles.iter().any(|obstacle| {
             segment_intersects_rect(segment, *obstacle)
                 && !segment_touches_rect_only_at_anchor(segment, anchor, *obstacle)
@@ -2614,6 +2907,18 @@ fn point_on_segment(point: Point, a: Point, b: Point) -> bool {
     } else {
         point == a || point == b
     }
+}
+
+/// Whether `a` and `b` lie along one line and share more than a point.
+fn segments_overlap(a: (Point, Point), b: (Point, Point)) -> bool {
+    let shared = |a0: i32, a1: i32, b0: i32, b1: i32| {
+        a0.max(a1).min(b0.max(b1)) > a0.min(a1).max(b0.min(b1))
+    };
+    (a.0.y == a.1.y && b.0.y == b.1.y && a.0.y == b.0.y && shared(a.0.x, a.1.x, b.0.x, b.1.x))
+        || (a.0.x == a.1.x
+            && b.0.x == b.1.x
+            && a.0.x == b.0.x
+            && shared(a.0.y, a.1.y, b.0.y, b.1.y))
 }
 
 fn rectangles_overlap(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> bool {
