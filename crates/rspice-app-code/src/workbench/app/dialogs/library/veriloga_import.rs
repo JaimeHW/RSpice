@@ -9,9 +9,9 @@
 //! standard header the compiler supplies, and each file still missing, which
 //! the reader locates rather than having the import refused. It asks which
 //! library, and which top modules get a cell, and states what the answer
-//! makes. Cells are named by the rule a migrated project-wide source follows,
-//! so the two can never disagree about where a module lands. Nothing is
-//! created while a file is missing or the source cannot be read.
+//! makes. Each module lands in the cell named after it, or the first free
+//! suffixed name. Nothing is created while a file is missing or the source
+//! cannot be read.
 
 use egui::Context;
 

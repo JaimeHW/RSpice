@@ -1,19 +1,15 @@
 //! Every Verilog-A source is a cell view.
 //!
 //! A module becomes a cell named after it, with a `veriloga` view that owns
-//! the bundle and states the module and its ports. Two paths arrive here: a
-//! project that still carries the retired project-wide Verilog-A bundle,
-//! which is moved into a cell when it loads, and File > Import, which makes
-//! one cell per top module of the file it reads. Both name cells by the same
-//! rule, so an imported module and a migrated one land in the same place.
+//! the bundle and states the module and its ports. File > Import makes one
+//! cell per top module of the file it reads.
 
 use std::path::{Path, PathBuf};
 
 use rspice_design::schematic::interface_repair::same_terminal_contract;
 
 use crate::state::{
-    Cell, CellViewRef, Library, LibraryManager, ProjectSourceBundle, ProjectSourceOwner,
-    ProjectSourceRegistry, View, ViewType,
+    Cell, CellViewRef, Library, LibraryManager, ProjectSourceBundle, View, ViewType,
 };
 
 /// The view a Verilog-A module is placed under.
@@ -21,12 +17,6 @@ pub const VERILOGA_VIEW: &str = "veriloga";
 
 /// The global library user-authored Verilog-A devices live in.
 pub const VERILOGA_LIBRARY_NAME: &str = "veriloga";
-
-/// The root file of the demonstration module every new project used to be
-/// created with. A project whose project-wide bundle still holds exactly this
-/// carries nothing its author wrote, so loading it drops the bundle.
-const RETIRED_DEMO_ROOT: &str = "sensor_bridge.va";
-const RETIRED_DEMO_SOURCE: &str = "`include \"constants.vams\"\nmodule sensor_bridge(out, inp, inn);\n  parameter real gain = 100.0 from (0:inf);\n  analog V(out) <+ gain * (V(inp)-V(inn));\nendmodule";
 
 /// One module a source declares, with its ports in declaration order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -429,33 +419,6 @@ fn logical_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-/// Whether `bundle` is the untouched demonstration module: its one file, by
-/// the same name, byte for byte.
-fn is_retired_demo(bundle: &ProjectSourceBundle) -> bool {
-    bundle.root().logical_path() == RETIRED_DEMO_ROOT
-        && bundle.root().content() == RETIRED_DEMO_SOURCE
-        && bundle.files().is_empty()
-}
-
-/// The `veriloga` cell view a module is placed in, and whether that cell is
-/// new: [`hdl_cell_for_module`] for a Verilog-A source.
-pub fn veriloga_cell_for_module(
-    libraries: &LibraryManager,
-    interface_of: &dyn Fn(&Cell, &CellViewRef) -> Vec<String>,
-    library: &str,
-    module: &DeclaredModule,
-    reserved: &[String],
-) -> (CellViewRef, bool) {
-    hdl_cell_for_module(
-        libraries,
-        interface_of,
-        library,
-        module,
-        reserved,
-        ViewType::VerilogA,
-    )
-}
-
 /// The cell view of `view_type` a module is placed in, and whether that cell
 /// is new. The view is named for its type, as New View names it: `verilog`,
 /// `veriloga` or `verilogams`.
@@ -615,114 +578,6 @@ pub fn place_veriloga_view(
     library
         .add_view(&reference.cell, view)
         .ok_or_else(|| format!("Cell '{}' not found", reference.cell))
-}
-
-/// Move a project-wide Verilog-A bundle, if the project still carries one,
-/// into the cell view its top module names, and say what was created.
-///
-/// The untouched demonstration module is dropped without a word. Anything
-/// else is the author's: it becomes a cell in the library that holds the
-/// project's top cell, owning the same bundle under the same identity, so a
-/// deck that named it still does. Nothing changes when there is no such
-/// bundle, which is what makes a second load of the same project a no-op.
-pub(crate) fn move_project_wide_veriloga_into_its_cell(
-    content: &mut rspice_project::ProjectWorkspace,
-    libraries: &mut LibraryManager,
-) -> Option<String> {
-    let owner = ProjectSourceOwner::ProjectWide;
-    let bundle = content.project_sources.bundle_for_owner(&owner)?.clone();
-    if is_retired_demo(&bundle) {
-        content.project_sources.remove();
-        return None;
-    }
-    let survey = survey_veriloga_bundle(&bundle);
-    let top = survey
-        .as_ref()
-        .ok()
-        .and_then(|survey| survey.tops.first())
-        .cloned();
-    let fallback = DeclaredModule {
-        name: bundle
-            .root()
-            .logical_path()
-            .rsplit('/')
-            .next()
-            .and_then(|name| name.split('.').next())
-            .filter(|stem| !stem.is_empty())
-            .unwrap_or("module")
-            .to_owned(),
-        ports: Vec::new(),
-    };
-    let library = content.project.root_library.clone();
-    let buffers = &content.schematic_buffers;
-    let schematic_ports = |reference: &CellViewRef| {
-        buffers.get(&reference.key()).map(|schematic| {
-            schematic
-                .document()
-                .interface_ports()
-                .into_iter()
-                .map(|port| port.name)
-                .collect()
-        })
-    };
-    let interface_of = |cell: &Cell, reference: &CellViewRef| {
-        declared_cell_interface(&schematic_ports, cell, &reference.library)
-    };
-    let (reference, _) = veriloga_cell_for_module(
-        libraries,
-        &interface_of,
-        &library,
-        top.as_ref().unwrap_or(&fallback),
-        &[],
-    );
-
-    let mut candidate_libraries = libraries.clone();
-    let mut candidate_sources: ProjectSourceRegistry = content.project_sources.clone();
-    let moved = veriloga_view(top.as_ref())
-        .and_then(|view| place_veriloga_view(&mut candidate_libraries, &reference, view))
-        .and_then(|()| {
-            candidate_sources
-                .move_project_wide_bundle_to_cell_view(reference.clone())
-                .map_err(|error| error.to_string())
-        });
-    if let Err(error) = moved {
-        return Some(format!(
-            "The project's Verilog-A source {} could not be moved into cell view {}: {error}. It is kept unchanged and is not editable until it is.",
-            bundle.root().logical_path(),
-            reference.display_path()
-        ));
-    }
-    *libraries = candidate_libraries;
-    content.project_sources = candidate_sources;
-
-    let mut notice = format!(
-        "Verilog-A now lives in cell views: the project's Verilog-A source {} became cell view {}",
-        bundle.root().logical_path(),
-        reference.display_path()
-    );
-    match (&top, &survey) {
-        (Some(top), Ok(survey)) => {
-            notice.push_str(&format!(" for module {}", top.name));
-            let others = survey
-                .tops
-                .iter()
-                .skip(1)
-                .map(|module| module.name.as_str())
-                .collect::<Vec<_>>();
-            if !others.is_empty() {
-                notice.push_str(&format!(
-                    "; its other top modules ({}) stay in the same source",
-                    others.join(", ")
-                ));
-            }
-            notice.push('.');
-        }
-        (_, Err(error)) => notice.push_str(&format!(
-            "; its source does not parse yet ({error}), so the view names no module."
-        )),
-        (None, Ok(_)) => notice.push('.'),
-    }
-    Some(notice)
 }
 
 #[cfg(test)]

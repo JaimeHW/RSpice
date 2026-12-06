@@ -18,11 +18,10 @@ mod reference_preparation;
 mod schematic_buffers;
 mod veriloga_cells;
 mod veriloga_starter;
-pub(crate) use veriloga_cells::move_project_wide_veriloga_into_its_cell;
 pub use veriloga_cells::{
     DeclaredModule, ImportClosure, ImportClosureFile, ImportedInclude, VERILOGA_LIBRARY_NAME,
     VERILOGA_VIEW, declared_cell_interface, hdl_cell_for_module, hdl_view, place_veriloga_view,
-    resolve_veriloga_import, survey_veriloga_bundle, veriloga_cell_for_module, veriloga_view,
+    resolve_veriloga_import, survey_veriloga_bundle, veriloga_view,
 };
 
 pub use veriloga_starter::{

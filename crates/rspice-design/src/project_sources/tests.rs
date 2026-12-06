@@ -707,51 +707,6 @@ fn veriloga_runtime_identities_separate_project_bundle_and_selected_module() {
     ));
 }
 
-/// A registry holding one project-wide Verilog-A bundle.
-fn veriloga_registry() -> ProjectSourceRegistry {
-    let source = ProjectSourceDocument::try_new(
-        "sensor.va",
-        "module sensor(p, n); inout p, n; electrical p, n; endmodule\n",
-    )
-    .unwrap();
-    ProjectSourceRegistry::try_from_documents([source]).unwrap()
-}
-
-/// A project-wide bundle given to a cell view is the same source: same
-/// identity, same bytes, same validation. Only the owner and the revision
-/// that records the move are new, and the move cannot happen twice.
-#[test]
-fn a_project_wide_bundle_moves_to_a_cell_view_keeping_its_identity_and_validation() {
-    let mut registry = veriloga_registry();
-    let owner = ProjectSourceOwner::ProjectWide;
-    let before = registry.bundle_for_owner(&owner).unwrap().id();
-    registry.mark_bundle_validated(before).unwrap();
-    let original = registry.get_bundle(before).unwrap().clone();
-    let reference = CellViewRef::new("work", "sensor", "veriloga");
-
-    let moved = registry
-        .move_project_wide_bundle_to_cell_view(reference.clone())
-        .unwrap();
-
-    assert_eq!(moved, Some(before));
-    assert!(registry.bundle_for_owner(&owner).is_none());
-    let bundle = registry
-        .bundle_for_owner(&ProjectSourceOwner::cell_view(reference.clone()))
-        .unwrap();
-    assert_eq!(bundle.id(), before);
-    assert_eq!(bundle.root().content(), original.root().content());
-    assert!(bundle.revision() > original.revision());
-    assert_ne!(bundle.closure_digest(), original.closure_digest());
-    assert!(bundle.validation_is_current());
-    assert!(bundle.root().validation_is_current());
-    assert_eq!(
-        registry
-            .move_project_wide_bundle_to_cell_view(reference)
-            .unwrap(),
-        None
-    );
-}
-
 /// A Verilog-AMS root is a `.vams` file as often as a `.va` one, and a
 /// Verilog module's is `.v`; any other extension, or an extension alone, is
 /// refused and the refusal names all three.

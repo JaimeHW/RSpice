@@ -40,8 +40,6 @@ pub const MAX_PROJECT_SOURCE_LOGICAL_PATH_BYTES: usize = 1024;
 /// compile is never refused for its bookkeeping.
 const RETAINED_QUALIFICATION_RECORDS: usize = 1_000;
 
-const LEGACY_PROJECT_SOURCE_ID_NAMESPACE: Uuid =
-    Uuid::from_u128(0xb50a_3aed_047f_54f8_971b_a2aa_e1e8_4f5b);
 const PROJECT_SOURCE_DOCUMENT_ID_NAMESPACE: Uuid =
     Uuid::from_u128(0x9f22_95dc_feb3_55a0_99c4_276e_7015_a08f);
 const CLOSURE_DIGEST_DOMAIN: &[u8] = b"rspice.project-source-closure/v3";
@@ -66,15 +64,6 @@ impl ProjectSourceId {
     #[must_use]
     pub const fn as_uuid(self) -> Uuid {
         self.0
-    }
-
-    fn migrated(document: &ProjectSourceDocument) -> Self {
-        let mut material = Vec::new();
-        append_frame(&mut material, b"rspice.project-source-legacy-id/v1");
-        append_frame(&mut material, document.file_name.as_bytes());
-        append_frame(&mut material, document.content.as_bytes());
-        append_frame(&mut material, &document.revision.get().to_be_bytes());
-        Self(Uuid::new_v5(&LEGACY_PROJECT_SOURCE_ID_NAMESPACE, &material))
     }
 }
 
@@ -763,12 +752,18 @@ impl ProjectSourceRegistry {
         Ok(registry)
     }
 
-    /// Insert a compatibility project-wide singleton.
+    /// Insert the project-wide source, holding `document`'s file.
     pub fn insert(&mut self, document: ProjectSourceDocument) -> Result<(), ProjectSourceError> {
         if self.get().is_some() {
             return Err(ProjectSourceError::DuplicateLanguage);
         }
-        self.insert_bundle(ProjectSourceBundle::migrated(document)?)
+        self.insert_bundle(ProjectSourceBundle::try_new(
+            ProjectSourceOwner::ProjectWide,
+            document.file_name(),
+            document.content(),
+            [],
+            [],
+        )?)
     }
 
     pub fn insert_bundle(
@@ -1114,40 +1109,6 @@ impl ProjectSourceRegistry {
         candidate.validate()?;
         *self = candidate;
         Ok(changed)
-    }
-
-    /// Give the project-wide bundle to the cell view `reference`, returning
-    /// its identity, or `None` when there is no such bundle.
-    ///
-    /// The bundle keeps its identity, files, edges and build profile; the
-    /// move is a revision like a rename. Unlike a rename it keeps its
-    /// validation: the move changes no byte, and the closure under its new
-    /// owner is the closure that was compiled.
-    pub fn move_project_wide_bundle_to_cell_view(
-        &mut self,
-        reference: CellViewRef,
-    ) -> Result<Option<ProjectSourceId>, ProjectSourceError> {
-        let Some(index) = self
-            .bundles
-            .iter()
-            .position(|bundle| bundle.owner == ProjectSourceOwner::ProjectWide)
-        else {
-            return Ok(None);
-        };
-        let mut candidate = self.clone();
-        let original = &self.bundles[index];
-        let bundle = &mut candidate.bundles[index];
-        bundle.owner = ProjectSourceOwner::cell_view(reference);
-        bundle.advance_revision()?;
-        bundle.invalidate_validation();
-        if original.validation_is_current() {
-            bundle.mark_validated()?;
-        }
-        let id = bundle.id();
-        candidate.canonicalize();
-        candidate.validate()?;
-        *self = candidate;
-        Ok(Some(id))
     }
 
     /// The Verilog-A bundle a project source key was written for.

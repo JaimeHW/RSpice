@@ -1,245 +1,17 @@
-//! Every Verilog-A source is a cell view.
-//!
-//! A project used to carry a project-wide Verilog-A bundle beside its cell
-//! views, seeded with a demonstration module. These pins drive what replaced
-//! it: a project still holding one moves it into a cell view when it loads, a
-//! deck that named it keeps resolving, File > Import makes cell views of its
-//! own, and a deck's reference to a module opens that module's tab.
+//! Every Verilog-A source is a cell view: File > Import makes cell views of
+//! its own, a module lands in the cell named after it, and a deck's reference
+//! to a module opens that module's tab.
 
 use crate::workbench::RSpiceApp;
 use crate::workbench::app::veriloga_design_tests::{
     DESKTOP, add_veriloga_cell, frame, open_in_design, open_project_app, themed_context,
 };
-use crate::workbench::app_state::AppState;
 use rspice_app_code::workbench::documents::source_editing;
-use rspice_app_services::io::ProjectSnapshot;
 use rspice_app_state::state::{
-    Cell, CellViewRef, Library, PortDirection, PortSpec, ProjectSourceBundle,
-    ProjectSourceDocument, ProjectSourceOwner, ProjectSourceRegistry, SymbolDocument, View,
+    Cell, CellViewRef, Library, PortDirection, PortSpec, ProjectSourceOwner, SymbolDocument, View,
     ViewType,
 };
 use rspice_app_state::workbench::workspace::Workspace;
-
-/// The demonstration module every project used to be created with, exactly.
-const RETIRED_DEMO: &str = "`include \"constants.vams\"\nmodule sensor_bridge(out, inp, inn);\n  parameter real gain = 100.0 from (0:inf);\n  analog V(out) <+ gain * (V(inp)-V(inn));\nendmodule";
-
-/// The same module after its author changed it.
-const EDITED_MODULE: &str = "`include \"constants.vams\"\n`include \"disciplines.vams\"\nmodule sensor_bridge(out, inp, inn);\n  inout out, inp, inn;\n  electrical out, inp, inn;\n  parameter real gain = 50.0 from (0:inf);\n  analog V(out) <+ gain * (V(inp)-V(inn));\nendmodule\n";
-
-fn project_wide_owner() -> ProjectSourceOwner {
-    ProjectSourceOwner::ProjectWide
-}
-
-/// The text of a project whose project-wide Verilog-A bundle holds `source`
-/// under `sensor_bridge.va`, compiled, after `prepare` has had its say.
-fn legacy_project_text(source: &str, prepare: impl FnOnce(&mut AppState)) -> String {
-    legacy_project(source, prepare).0
-}
-
-/// [`legacy_project_text`], and the identity its Verilog-A bundle persisted.
-fn legacy_project(
-    source: &str,
-    prepare: impl FnOnce(&mut AppState),
-) -> (String, rspice_app_state::state::ProjectSourceId) {
-    legacy_project_at("sensor_bridge.va", source, prepare)
-}
-
-/// [`legacy_project`] with the project-wide source's root file at `root`.
-fn legacy_project_at(
-    root: &str,
-    source: &str,
-    prepare: impl FnOnce(&mut AppState),
-) -> (String, rspice_app_state::state::ProjectSourceId) {
-    let mut state = AppState::default();
-    state
-        .model
-        .workspace
-        .content
-        .project_sources
-        .insert(ProjectSourceDocument::try_new(root, source).expect("a valid legacy source"))
-        .expect("one project-wide Verilog-A source");
-    state
-        .model
-        .workspace
-        .content
-        .project_sources
-        .mark_validated()
-        .expect("the legacy source was compiled");
-    let id = state
-        .model
-        .workspace
-        .content
-        .project_sources
-        .bundle_for_owner(&project_wide_owner())
-        .map(ProjectSourceBundle::id)
-        .expect("the legacy bundle");
-    prepare(&mut state);
-    let snapshot = rspice_app_services::workbench::lifecycle::project_lifecycle::snapshot(&state)
-        .expect("the legacy project snapshots");
-    (
-        rspice_app_services::io::project_io::serialize_project_file(&snapshot)
-            .expect("the legacy project saves"),
-        id,
-    )
-}
-
-fn load(text: &str) -> ProjectSnapshot {
-    rspice_app_services::io::project_io::load_project_text(text, None).expect("the project loads")
-}
-
-/// A project's persisted content as a value, so two loads compare by what
-/// they hold rather than by the order a hash map happened to write it in.
-fn project_content(project: &ProjectSnapshot) -> serde_json::Value {
-    serde_json::to_value(&project.file).expect("the project encodes")
-}
-
-fn veriloga_bundles(sources: &ProjectSourceRegistry) -> Vec<&ProjectSourceBundle> {
-    sources.iter_bundles().collect()
-}
-
-/// An application over a loaded project, the way opening it installs one.
-fn install(project: ProjectSnapshot) -> RSpiceApp {
-    let mut app = open_project_app();
-    app.state.model.library_manager = project.file.libraries;
-    app.state.model.workspace = rspice_app_state::state::ProjectWorkspace::from_parts(
-        project.file.workspace,
-        project.workspace_session,
-    );
-    app
-}
-
-/// The demonstration module carried nothing its author wrote: it goes, and
-/// nothing is created in its place.
-#[test]
-fn an_untouched_demo_loads_as_no_bundle_and_no_cell() {
-    let text = legacy_project_text(RETIRED_DEMO, |_| {});
-    let original = load(&text);
-    let cells_before = AppState::default()
-        .model
-        .library_manager
-        .libraries_by_key()
-        .map(|(_, library)| library.cell_count())
-        .sum::<usize>();
-
-    assert!(veriloga_bundles(&original.file.workspace.project_sources).is_empty());
-    assert_eq!(
-        original
-            .file
-            .libraries
-            .libraries_by_key()
-            .map(|(_, library)| library.cell_count())
-            .sum::<usize>(),
-        cells_before,
-        "no cell was created for the demonstration module"
-    );
-    assert!(
-        original
-            .file
-            .load_repair_warning
-            .as_deref()
-            .is_none_or(|warning| !warning.contains("Verilog-A")),
-        "dropping the demonstration module is silent"
-    );
-}
-
-/// An edited project-wide source is its author's: it becomes the cell view
-/// its top module names, owning the same bundle, with the module and ports
-/// New View would have written, and the load says so once. Loading the same
-/// file again does the same thing, and loading the saved result does nothing.
-#[test]
-fn an_edited_project_wide_source_becomes_a_cell_view_once() {
-    let (text, legacy_id) = legacy_project(EDITED_MODULE, |_| {});
-
-    let loaded = load(&text);
-    let library = loaded.file.workspace.project.root_library.clone();
-    let reference = CellViewRef::new(&library, "sensor_bridge", "veriloga");
-    let bundles = veriloga_bundles(&loaded.file.workspace.project_sources);
-    assert_eq!(bundles.len(), 1);
-    assert_eq!(bundles[0].id(), legacy_id);
-    assert_eq!(
-        bundles[0].owner(),
-        &ProjectSourceOwner::cell_view(reference.clone())
-    );
-    assert_eq!(bundles[0].root().content(), EDITED_MODULE);
-    assert!(
-        bundles[0].validation_is_current(),
-        "the compile it carried still describes the same bytes"
-    );
-    assert!(
-        loaded
-            .file
-            .workspace
-            .project_sources
-            .bundle_for_owner(&project_wide_owner())
-            .is_none()
-    );
-
-    let view = loaded
-        .file
-        .libraries
-        .get_library(&library)
-        .and_then(|library| library.get_cell("sensor_bridge"))
-        .and_then(|cell| cell.get_view("veriloga"))
-        .expect("the module's cell view exists");
-    assert_eq!(view.view_type, ViewType::VerilogA);
-    assert_eq!(
-        view.metadata.get("veriloga.module").map(String::as_str),
-        Some("sensor_bridge")
-    );
-    assert_eq!(
-        view.metadata.get("veriloga.ports").map(String::as_str),
-        Some(r#"["out","inp","inn"]"#)
-    );
-
-    let notice = loaded
-        .file
-        .load_repair_warning
-        .clone()
-        .expect("the load says what it created");
-    assert_eq!(
-        notice.matches(&reference.display_path()).count(),
-        1,
-        "one notice names the cell view: {notice}"
-    );
-
-    let again = load(&text);
-    assert_eq!(
-        project_content(&again),
-        project_content(&loaded),
-        "loading the same file twice migrates it the same way"
-    );
-
-    let saved = rspice_app_services::io::project_io::serialize_project_file(&loaded).unwrap();
-    let reloaded = load(&saved);
-    assert!(
-        reloaded
-            .file
-            .load_repair_warning
-            .as_deref()
-            .is_none_or(|warning| !warning.contains("Verilog-A")),
-        "the saved project is already in the new form"
-    );
-    assert_eq!(
-        project_content(&reloaded),
-        project_content(&loaded),
-        "loading the migrated project again changes nothing"
-    );
-
-    // The migrated view is a Verilog-A cell view like any other: its module
-    // binding resolves, and it opens in Design over the bundle it owns.
-    let mut app = install(loaded);
-    let binding = rspice_app_state::state::workspace::project_veriloga_binding_for_view(
-        &app.state.model.workspace,
-        &app.state.model.library_manager,
-        &reference,
-    )
-    .expect("the view's module lookup resolves");
-    assert_eq!(binding.selected_module(), "sensor_bridge");
-    open_in_design(&mut app.state, &reference);
-    let selected = source_editing::selected_veriloga_source_in(&app.state.model)
-        .expect("the tab has a source");
-    assert_eq!(selected.bundle().id(), legacy_id);
-}
 
 /// A module lands in the cell named after it, unless that name is taken by a
 /// cell that already has a Verilog-A view or declares a different interface;
@@ -285,12 +57,13 @@ fn a_module_takes_its_own_cell_name_or_the_first_free_suffixed_one() {
             ports: ports.iter().map(|port| (*port).to_owned()).collect(),
         };
     let place = |name: &str, ports: [&str; 2], reserved: &[String]| {
-        rspice_app_state::state::workspace::veriloga_cell_for_module(
+        rspice_app_state::state::workspace::hdl_cell_for_module(
             &libraries,
             &interface_of,
             "work",
             &module(name, ports),
             reserved,
+            ViewType::VerilogA,
         )
     };
 
@@ -331,8 +104,8 @@ fn a_module_takes_its_own_cell_name_or_the_first_free_suffixed_one() {
 }
 
 /// The same rule over Unicode: a cell that differs from the module's name
-/// only by case or composition is that name, for File > Import and for the
-/// migration alike, so neither creates a cell beside one it aliases.
+/// only by case or composition is that name, so File > Import never creates
+/// a cell beside one it aliases.
 #[test]
 fn a_module_never_lands_beside_a_cell_its_name_aliases() {
     let mut libraries = rspice_app_state::state::LibraryManager::default();
@@ -347,7 +120,7 @@ fn a_module_never_lands_beside_a_cell_its_name_aliases() {
     libraries.add_library(library);
     let no_interface = |_: &Cell, _: &CellViewRef| Vec::new();
     let place = |name: &str| {
-        rspice_app_state::state::workspace::veriloga_cell_for_module(
+        rspice_app_state::state::workspace::hdl_cell_for_module(
             &libraries,
             &no_interface,
             "work",
@@ -356,6 +129,7 @@ fn a_module_never_lands_beside_a_cell_its_name_aliases() {
                 ports: Vec::new(),
             },
             &[],
+            ViewType::VerilogA,
         )
     };
 
@@ -373,172 +147,6 @@ fn a_module_never_lands_beside_a_cell_its_name_aliases() {
 /// root's stem names the cell when the source does not parse, so an accented
 /// stem whose cell exists in another case lands at the suffixed name rather
 /// than failing to move.
-#[test]
-fn a_migrated_source_whose_name_is_taken_in_another_case_lands_at_the_suffixed_cell() {
-    let (text, legacy_id) = legacy_project_at("étage.va", "module broken(p, n;\n", |state| {
-        let library = state.model.workspace.content.project.root_library.clone();
-        let mut cell = Cell::new("ÉTAGE");
-        cell.add_view(View::new("veriloga", ViewType::VerilogA));
-        state
-            .model
-            .library_manager
-            .get_library_mut(&library)
-            .expect("the design library")
-            .add_cell(cell);
-        state
-            .model
-            .workspace
-            .content
-            .project_sources
-            .insert_bundle(
-                ProjectSourceBundle::try_new(
-                    ProjectSourceOwner::cell_view(CellViewRef::new(&library, "ÉTAGE", "veriloga")),
-                    "existing.va",
-                    "module existing(p, n); inout p, n; electrical p, n; endmodule\n",
-                    [],
-                    [],
-                )
-                .expect("the occupying view's own source"),
-            )
-            .expect("one bundle per view");
-    });
-    let loaded = load(&text);
-    let library = loaded.file.workspace.project.root_library.clone();
-    let moved = loaded
-        .file
-        .workspace
-        .project_sources
-        .bundle_for_owner(&ProjectSourceOwner::cell_view(CellViewRef::new(
-            &library,
-            "étage_va",
-            "veriloga",
-        )))
-        .expect("the source moved to the suffixed cell");
-    assert_eq!(moved.id(), legacy_id);
-    assert!(
-        loaded
-            .file
-            .libraries
-            .get_library(&library)
-            .is_some_and(|library| library.get_cell("étage").is_none()),
-        "no cell was created beside the one its name aliases"
-    );
-}
-
-/// Rename the `logical_path` fields of a persisted project that read `from`.
-fn rename_logical_path(value: &mut serde_json::Value, from: &str, to: &str) -> usize {
-    match value {
-        serde_json::Value::Object(fields) => fields
-            .iter_mut()
-            .map(|(key, field)| {
-                if key == "logical_path" && field.as_str() == Some(from) {
-                    *field = serde_json::Value::from(to);
-                    1
-                } else {
-                    rename_logical_path(field, from, to)
-                }
-            })
-            .sum(),
-        serde_json::Value::Array(items) => items
-            .iter_mut()
-            .map(|item| rename_logical_path(item, from, to))
-            .sum(),
-        _ => 0,
-    }
-}
-
-/// The migration moves a bundle it read, and reading one refuses two files
-/// that differ only by Unicode case: such a project never reaches the move.
-#[test]
-fn a_legacy_source_holding_unicode_case_alias_paths_is_refused_at_load() {
-    let text = legacy_project_text(EDITED_MODULE, |state| {
-        let id = state
-            .model
-            .workspace
-            .content
-            .project_sources
-            .bundle_for_owner(&project_wide_owner())
-            .map(ProjectSourceBundle::id)
-            .expect("the legacy bundle");
-        for path in ["models/étage.vams", "models/other.vams"] {
-            state
-                .model
-                .workspace
-                .content
-                .add_project_source_bundle_file(
-                    id,
-                    "sensor_bridge.va",
-                    rspice_app_state::state::ProjectSourceFile::try_new(path, "// stage\n")
-                        .expect("a valid dependency"),
-                )
-                .expect("the dependency is added");
-        }
-    });
-    load(&text);
-
-    let mut value = serde_json::from_str::<serde_json::Value>(&text).expect("the project is JSON");
-    assert_eq!(
-        rename_logical_path(&mut value, "models/other.vams", "MODELS/ÉTAGE.VAMS"),
-        1
-    );
-    let aliased = serde_json::to_string_pretty(&value).expect("the project encodes");
-    let Err(error) = rspice_app_services::io::project_io::load_project_text(&aliased, None) else {
-        panic!("a source holding two spellings of one path loaded");
-    };
-    let error = format!("{error:?}");
-    assert!(error.contains("case-insensitively"), "{error}");
-}
-
-/// A project-wide source whose cell name is taken lands at the suffixed name.
-#[test]
-fn a_migrated_source_whose_name_is_taken_lands_at_the_suffixed_cell() {
-    let text = legacy_project_text(EDITED_MODULE, |state| {
-        let library = state.model.workspace.content.project.root_library.clone();
-        let mut cell = Cell::new("sensor_bridge");
-        cell.add_view(View::new("veriloga", ViewType::VerilogA));
-        state
-            .model
-            .library_manager
-            .get_library_mut(&library)
-            .expect("the design library")
-            .add_cell(cell);
-        state
-            .model
-            .workspace
-            .content
-            .project_sources
-            .insert_bundle(
-                ProjectSourceBundle::try_new(
-                    ProjectSourceOwner::cell_view(CellViewRef::new(
-                        &library,
-                        "sensor_bridge",
-                        "veriloga",
-                    )),
-                    "existing.va",
-                    "module existing(p, n); inout p, n; electrical p, n; endmodule\n",
-                    [],
-                    [],
-                )
-                .expect("the occupying view's own source"),
-            )
-            .expect("one bundle per view");
-    });
-    let loaded = load(&text);
-    let library = loaded.file.workspace.project.root_library.clone();
-    assert!(
-        loaded
-            .file
-            .workspace
-            .project_sources
-            .bundle_for_owner(&ProjectSourceOwner::cell_view(CellViewRef::new(
-                &library,
-                "sensor_bridge_va",
-                "veriloga",
-            )))
-            .is_some()
-    );
-}
-
 const TWO_TOP_MODULES: &str = "`include \"disciplines.vams\"\nmodule child(p, n);\n  inout p, n;\n  electrical p, n;\n  analog I(p, n) <+ V(p, n);\nendmodule\nmodule first(a, b);\n  inout a, b;\n  electrical a, b;\n  child c1(a, b);\nendmodule\nmodule second(x, y);\n  inout x, y;\n  electrical x, y;\n  analog I(x, y) <+ V(x, y) / 1k;\nendmodule\n";
 
 /// With no Verilog-A tab in front, an imported file is read into the form,

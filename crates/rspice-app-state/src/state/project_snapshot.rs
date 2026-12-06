@@ -68,23 +68,9 @@ impl ProjectSnapshot {
         }
     }
     pub fn from_decoded(decoded: rspice_project::DecodedProject) -> Self {
-        let workspace_session = WorkspaceSession::default();
-        let mut file = decoded.file;
-        // Every project reaches the application through here, so this is
-        // where the retired project-wide Verilog-A bundle becomes a cell
-        // view. What it created is reported with the load's other repairs.
-        if let Some(notice) = super::workspace::move_project_wide_veriloga_into_its_cell(
-            &mut file.workspace,
-            &mut file.libraries,
-        ) {
-            file.load_repair_warning = Some(match file.load_repair_warning {
-                Some(repairs) => format!("{repairs} {notice}"),
-                None => notice,
-            });
-        }
         Self {
-            file,
-            workspace_session,
+            file: decoded.file,
+            workspace_session: WorkspaceSession::default(),
         }
     }
     #[cfg(any(test, feature = "test-support"))]

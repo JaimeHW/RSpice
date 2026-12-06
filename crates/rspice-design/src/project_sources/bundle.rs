@@ -94,33 +94,6 @@ impl ProjectSourceBundle {
         Ok(bundle)
     }
 
-    pub(super) fn migrated(document: ProjectSourceDocument) -> Result<Self, ProjectSourceError> {
-        let id = ProjectSourceId::migrated(&document);
-        document.validate()?;
-        let revision = document.revision;
-        let was_validated = document.validation_is_current();
-        let mut bundle = Self {
-            id,
-            owner: ProjectSourceOwner::ProjectWide,
-            shared_with: Vec::new(),
-            build_profile: None,
-            root: document,
-            files: Vec::new(),
-            dependencies: Vec::new(),
-            revision,
-            validated_identity: None,
-            qualifications: Vec::new(),
-        };
-        if was_validated {
-            bundle.validated_identity = Some(ProjectSourceValidationIdentity {
-                revision,
-                content_digest: bundle.closure_digest(),
-            });
-        }
-        bundle.validate()?;
-        Ok(bundle)
-    }
-
     #[must_use]
     pub const fn id(&self) -> ProjectSourceId {
         self.id

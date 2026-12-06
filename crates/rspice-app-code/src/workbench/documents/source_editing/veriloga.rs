@@ -100,8 +100,8 @@ pub fn selected_veriloga_source_in(model: &Model) -> Result<SelectedVerilogASour
     let ProjectSourceOwner::CellView { reference } = &owner else {
         return Err(no_view());
     };
-    // A view that names no module yet is still its author's to edit: a source
-    // migrated before it parsed has no module to name until it does.
+    // A view that names no module yet is still its author's to edit: until
+    // its source parses, it has no module to name.
     let selected_module = match crate::state::workspace::project_veriloga_binding_for_view(
         &model.workspace,
         &model.library_manager,
