@@ -209,7 +209,7 @@ fn current_impulse_document_preserves_charge_availability() {
 /// written before the run recorded anything carries no record.
 #[test]
 fn a_document_round_trips_the_code_that_ran_it() {
-    use crate::backends::{AnalogBackend, DigitalBackend, ExecutionBackends, ModelSubstitution};
+    use crate::backends::{AnalogBackend, DigitalBackend, ExecutionBackends};
     let builder = || {
         AnalysisResultDocument::from_transient(
             instance(AnalysisKind::Tran),
@@ -226,13 +226,6 @@ fn a_document_round_trips_the_code_that_ran_it() {
         analog: vec![AnalogBackend::Interpreter, AnalogBackend::GeneratedModel],
         digital: vec![DigitalBackend::VerilogHost],
         generated_models: vec!["juncap200".into()],
-        substitutions: vec![ModelSubstitution {
-            instance: "Q1".into(),
-            model: "npn".into(),
-            requested: "vbic13".into(),
-            feature: "veriloga-model-vbic13".into(),
-            ran: "VBIC".into(),
-        }],
     };
     let recorded = builder().backends(backends.clone()).build().unwrap();
     assert_eq!(recorded.backends(), Some(&backends));

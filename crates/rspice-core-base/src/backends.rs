@@ -71,26 +71,8 @@ impl DigitalBackend {
     }
 }
 
-/// A card that asked for a shipped compact model this build does not
-/// include, and ran a native port of the same model instead.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct ModelSubstitution {
-    /// The instance, as the engine names it (`XAMP.M1`).
-    pub instance: String,
-    /// The model card it is bound to, as the deck names it.
-    pub model: String,
-    /// The generated module a build with the model runs.
-    pub requested: String,
-    /// The feature that compiles that module in.
-    pub feature: String,
-    /// The native device that ran instead (`VBIC`).
-    pub ran: String,
-}
-
-/// Which code ran one result: the analog backends, the digital engines, the
-/// generated compact models it instantiated, and every card that ran a
-/// native port in place of a generated model this build lacks.
+/// Which code ran one result: the analog backends, the digital engines and
+/// the generated compact models it instantiated.
 ///
 /// Every list is sorted and holds each entry once, so two runs of one deck
 /// on one build compare equal. An empty `analog` list means only the
@@ -103,7 +85,6 @@ pub struct ExecutionBackends {
     pub digital: Vec<DigitalBackend>,
     /// The generated compact models, by module name.
     pub generated_models: Vec<String>,
-    pub substitutions: Vec<ModelSubstitution>,
 }
 
 impl ExecutionBackends {
@@ -119,12 +100,10 @@ impl ExecutionBackends {
         union(&mut self.analog, &other.analog);
         union(&mut self.digital, &other.digital);
         union(&mut self.generated_models, &other.generated_models);
-        union(&mut self.substitutions, &other.substitutions);
     }
 }
 
-/// `analog: native JIT, generated model (JUNCAP200); digital: Verilog host`,
-/// then one clause per substitution.
+/// `analog: native JIT, generated model (JUNCAP200); digital: Verilog host`.
 impl std::fmt::Display for ExecutionBackends {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("analog: ")?;
@@ -149,16 +128,6 @@ impl std::fmt::Display for ExecutionBackends {
                 f.write_str(", ")?;
             }
             f.write_str(backend.label())?;
-        }
-        for substitution in &self.substitutions {
-            write!(
-                f,
-                "; {} ran the native {} in place of {} (feature {})",
-                substitution.instance,
-                substitution.ran,
-                substitution.requested,
-                substitution.feature
-            )?;
         }
         Ok(())
     }
@@ -302,18 +271,10 @@ mod tests {
             analog: vec![AnalogBackend::NativeJit, AnalogBackend::GeneratedModel],
             digital: vec![DigitalBackend::VerilogHost],
             generated_models: vec!["JUNCAP200".into()],
-            substitutions: vec![ModelSubstitution {
-                instance: "Q1".into(),
-                model: "npn".into(),
-                requested: "vbic13".into(),
-                feature: "veriloga-model-vbic13".into(),
-                ran: "VBIC".into(),
-            }],
         };
         assert_eq!(
             ran.to_string(),
-            "analog: native JIT, generated model (JUNCAP200); digital: Verilog host; Q1 ran the \
-             native VBIC in place of vbic13 (feature veriloga-model-vbic13)"
+            "analog: native JIT, generated model (JUNCAP200); digital: Verilog host"
         );
         assert_eq!(
             ExecutionBackends::default().to_string(),
