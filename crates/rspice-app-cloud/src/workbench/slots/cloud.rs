@@ -57,13 +57,6 @@ impl CloudPort for CloudState {
 }
 
 impl CloudSessionPort for CloudHandles {
-    fn review_actor(&self, cloud: &dyn CloudPort) -> String {
-        crate::workbench::user_identity::user_display_name(
-            self.account.snapshot(),
-            cloud.license_holder(),
-        )
-    }
-
     fn account_holder(&self, cloud: &dyn CloudPort) -> Option<String> {
         crate::workbench::user_identity::account_holder(
             self.account.snapshot(),

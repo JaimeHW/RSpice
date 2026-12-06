@@ -190,11 +190,6 @@ pub trait CloudPort {
 /// What the sessions the cloud runs show that another feature reads: the
 /// signed-in account and the live session's peers.
 pub trait CloudSessionPort {
-    /// The name a reply, a resolution and "My assignments" use for the
-    /// person at this application, by the cloud's rule: the account's name,
-    /// else the license holder `cloud` shows, else the operating system's
-    /// user.
-    fn review_actor(&self, cloud: &dyn CloudPort) -> String;
     /// Whom the account button names: the signed-in account's display name
     /// or email, else the license holder `cloud` shows; `None` when neither
     /// names anyone.

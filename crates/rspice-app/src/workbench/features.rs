@@ -649,15 +649,15 @@ mod tests {
     use crate::workbench::commands::vocabulary::command_registry;
     use rspice_app_workbench::workbench::framework::feature::CloudSessionPort;
 
-    /// A feature's context lends the cloud's sessions as a peer, so what it
-    /// signs carries the name the cloud gives.
+    /// A feature's context lends the cloud's sessions as a peer, so the
+    /// account it names is the one the cloud names.
     #[test]
     fn a_feature_context_reads_the_cloud_sessions_as_a_peer() {
         let mut app = RSpiceApp::test_instance();
-        let expected = app.cloud.review_actor(&*app.state.cloud);
+        let expected = app.cloud.account_holder(&*app.state.cloud);
         let cx = cx::<DesignFeature>(&mut app);
         assert_eq!(
-            cx.peers.cloud_session().review_actor(cx.peers.cloud()),
+            cx.peers.cloud_session().account_holder(cx.peers.cloud()),
             expected
         );
     }

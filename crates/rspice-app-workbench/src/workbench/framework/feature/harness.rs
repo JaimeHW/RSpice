@@ -114,10 +114,6 @@ impl CloudPort for NullPorts {
 /// Signed out, with no live session: the names fall back to the license
 /// holder the cloud shows, and no peer points anywhere.
 impl CloudSessionPort for NullPorts {
-    fn review_actor(&self, cloud: &dyn CloudPort) -> String {
-        cloud.license_holder().unwrap_or_default().to_owned()
-    }
-
     fn account_holder(&self, cloud: &dyn CloudPort) -> Option<String> {
         cloud.license_holder().map(str::to_owned)
     }
