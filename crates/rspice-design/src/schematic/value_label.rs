@@ -20,6 +20,57 @@ pub fn component_value_label(component: &Component) -> Cow<'_, str> {
     Cow::Owned(format_source_label(component))
 }
 
+/// A function source's value on one line, for a row that lists parts: the
+/// function and the levels it moves between ("PULSE 0 → 5 V"), else
+/// the function and its annotation's lines ("SIN Amp: 1 V, Freq: 1k"). `None`
+/// for every other part, whose value is its value.
+pub fn source_function_line(component: &Component) -> Option<String> {
+    use ComponentType as Kind;
+    let (function, is_voltage) = match component.kind {
+        Kind::VoltageSourcePulse => ("PULSE", true),
+        Kind::CurrentSourcePulse => ("PULSE", false),
+        Kind::VoltageSourceExp => ("EXP", true),
+        Kind::CurrentSourceExp => ("EXP", false),
+        Kind::VoltageSourceSin
+        | Kind::CurrentSourceSin
+        | Kind::VoltageSourcePwl
+        | Kind::CurrentSourcePwl
+        | Kind::VoltageSourcePwlFile
+        | Kind::CurrentSourcePwlFile
+        | Kind::VoltageSourceSffm
+        | Kind::CurrentSourceSffm
+        | Kind::VoltageSourceAm
+        | Kind::CurrentSourceAm
+        | Kind::VoltageSourcePat
+        | Kind::CurrentSourcePat
+        | Kind::VoltageSourceNoise
+        | Kind::CurrentSourceNoise
+        | Kind::VoltageSourceRandom
+        | Kind::CurrentSourceRandom => {
+            let label = format_source_label(component);
+            let mut lines = label.lines();
+            let function = lines.next()?;
+            let rest = lines.collect::<Vec<_>>().join(", ");
+            return Some(if rest.is_empty() {
+                function.to_owned()
+            } else {
+                format!("{function} {rest}")
+            });
+        }
+        _ => return None,
+    };
+    let params = crate::parameters::parse_params_string(&component.params);
+    let levels = levels(
+        &params,
+        primary_or_default(component.value.as_str(), "0"),
+        is_voltage,
+    );
+    Some(format!(
+        "{function} {} \u{2192} {} {}",
+        levels.values[0], levels.values[1], levels.unit
+    ))
+}
+
 /// The texts an instance letters its value in, when a drawing lettered it in
 /// texts of its own that still say what the instance has now: that spell
 /// its value, or that stand for its value and parameters as they are.

@@ -1134,8 +1134,13 @@ pub fn part_summary(
 }
 
 /// A part's value in its unit, to four significant figures, when it is a
-/// number ("100 kΩ", "3.3 V"), and as written otherwise ("nch").
+/// number ("100 kΩ", "3.3 V"), and as written otherwise ("nch"). A function
+/// source reads as its function on one line ("PULSE 0 → 5 V"): its value
+/// alone is only the level it starts at.
 pub fn part_value(design: &DesignState, component: &Component) -> String {
+    if let Some(line) = rspice_design::schematic::value_label::source_function_line(component) {
+        return line;
+    }
     let value = component.value.trim();
     let unit = design
         .property_registry
