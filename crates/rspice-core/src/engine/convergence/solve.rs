@@ -2675,6 +2675,17 @@ impl Engine {
         // can otherwise leave cancellation error in a tiny source current.
         let startup_seed = solution.clone();
         let max_iterations = stage.max_iterations;
+        // The held Newton bounds its step under device junction limiting, and
+        // for a Verilog-A model that limits nothing itself
+        // (`has_veriloga_instance_without_limiting`), whose raw step nothing
+        // else keeps inside its domain: unbounded, the generated EKV 2.6
+        // ring's first held step left it.
+        let bounds_held_steps = !node_hints.is_empty()
+            && (Self::junction_limiting_owns_newton_steps(circuit)
+                || circuit.has_veriloga_instance_without_limiting());
+        // The last iterate every model evaluated, which a rejected trial
+        // halves back toward.
+        let mut last_evaluated: Option<Vec<Value>> = None;
 
         for iteration in 0..max_iterations {
             if abort.is_aborted() {
@@ -2687,7 +2698,7 @@ impl Engine {
             Self::stamp_transient_operating_point_linear(
                 circuit, matrix, &mut rhs, time, gmin_floor, false,
             );
-            self.try_stamp_operating_point_newton_system(
+            if let Err(error) = self.try_stamp_operating_point_newton_system(
                 circuit,
                 matrix,
                 &mut rhs,
@@ -2699,7 +2710,27 @@ impl Engine {
                 },
                 false,
                 &mut correction_rhs,
-            )?;
+            ) {
+                // A model that is not finite at a trial iterate rejects that
+                // step, not the startup: halve it back toward the last iterate
+                // every model evaluated, as the quasi-periodic Newton does, at
+                // the cost of an iteration of the stage's budget. The seed has
+                // no iterate behind it, so a refusal there is reported.
+                let Some(last) = last_evaluated
+                    .as_ref()
+                    .filter(|_| error.nonfinite_trial().is_some())
+                else {
+                    return Err(error);
+                };
+                log::debug!("Halving a held startup step back from a non-finite trial: {error}");
+                for (value, previous) in solution.iter_mut().zip(last) {
+                    *value = 0.5 * (*value + *previous);
+                }
+                continue;
+            }
+            last_evaluated
+                .get_or_insert_with(Vec::new)
+                .clone_from(&solution);
             if gmin_floor <= floor {
                 Self::settle_compact_model_private_nodes(circuit, matrix, &rhs, gmin_floor)?;
             }
@@ -2725,7 +2756,7 @@ impl Engine {
                 Self::solve_dc_newton_iteration(matrix, &rhs, &mut new_solution)
                     .map_err(SimulationError::Solver)?;
             }
-            if !node_hints.is_empty() && Self::junction_limiting_owns_newton_steps(circuit) {
+            if bounds_held_steps {
                 new_solution = Self::limit_step_delta_with_state_mask(
                     &circuit.non_electrical_state_mask(),
                     &solution,
