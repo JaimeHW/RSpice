@@ -179,7 +179,7 @@ pub(crate) fn first_analysis_plan(model: &Model) -> Option<(SimulationPlan, Stri
         FirstRun::Transient { stop, source } => {
             let stop_text = format_engineering_value(*stop);
             let step_text = format_engineering_value(stop / STEPS);
-            let transient = only(&mut candidate, AnalysisKind::Transient)?;
+            let transient = only(&mut candidate, AnalysisKind::Transient, model)?;
             let holds = candidate.instance(transient).is_some_and(|instance| {
                 matches!(instance.draft(), AnalysisDraft::Transient(setup)
                     if setup.stop == stop_text && setup.step == step_text)
@@ -200,13 +200,13 @@ pub(crate) fn first_analysis_plan(model: &Model) -> Option<(SimulationPlan, Stri
             )
         }
         FirstRun::Ac { source } => {
-            only(&mut candidate, AnalysisKind::Ac)?;
+            only(&mut candidate, AnalysisKind::Ac, model)?;
             format!(
                 "Run chose an AC sweep: {source} carries an AC magnitude. The Setup tab changes it."
             )
         }
         FirstRun::OperatingPoint => {
-            only(&mut candidate, AnalysisKind::OperatingPoint)?;
+            only(&mut candidate, AnalysisKind::OperatingPoint, model)?;
             "Run chose an operating point: no source changes with time. The Setup tab changes it."
                 .to_owned()
         }
@@ -217,8 +217,13 @@ pub(crate) fn first_analysis_plan(model: &Model) -> Option<(SimulationPlan, Stri
 
 /// Make the one analysis of `kind`, with what it reads, all `plan` runs:
 /// the one the plan holds, else a new one, and every other analysis
-/// removed. Its identity.
-fn only(plan: &mut SimulationPlan, kind: AnalysisKind) -> Option<AnalysisInstanceId> {
+/// removed, its retirement keeping the runs of it `model` holds. Its
+/// identity.
+fn only(
+    plan: &mut SimulationPlan,
+    kind: AnalysisKind,
+    model: &Model,
+) -> Option<AnalysisInstanceId> {
     let kept = match plan
         .instances()
         .iter()
@@ -248,7 +253,15 @@ fn only(plan: &mut SimulationPlan, kind: AnalysisKind) -> Option<AnalysisInstanc
         .filter(|id| *id != kept && !reads.contains(id))
         .collect::<Vec<_>>();
     for id in others {
-        plan.remove(id, Vec::new()).ok()?;
+        let ran = model
+            .simulation
+            .retained
+            .runs
+            .iter()
+            .filter(|run| run.find_analysis_by_source_instance(id).is_some())
+            .map(|run| run.run_id)
+            .collect();
+        plan.remove(id, ran).ok()?;
     }
     Some(kept)
 }

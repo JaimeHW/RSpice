@@ -1909,6 +1909,24 @@ fn run_chooses_again_from_the_sources_until_the_plan_is_edited() {
             .contains("Run chose Transient, 50 ms: five periods of V1")),
         "the choice is stated"
     );
+    // Saving the project keeps the plan Run chose, and the operating point
+    // it retired keeps the run that solved it.
+    let saved = user.app.state.save_project_scope(
+        rspice_app_services::workbench::lifecycle::project_lifecycle::SaveScope::AllDocuments,
+    );
+    assert!(
+        matches!(
+            saved,
+            rspice_app_project::workbench::workflows::project_workflow::SaveRequestOutcome::CanonicalComplete
+                | rspice_app_project::workbench::workflows::project_workflow::SaveRequestOutcome::CanonicalPending(_)
+        ),
+        "the project saves with the plan and both runs: {saved:?}"
+    );
+    user.wait_for("the save", |app| {
+        !rspice_app_services::workbench::lifecycle::project_lifecycle::has_unsaved_changes_fresh(
+            &app.state,
+        )
+    });
 
     // The reader sets the transient's stop time on the Setup tab.
     let model = &mut user.app.state.model;
