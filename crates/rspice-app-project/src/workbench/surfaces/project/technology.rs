@@ -398,7 +398,7 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
                 })
         })
         .transpose();
-    let mut selected_binding_error = selected_binding
+    let selected_binding_error = selected_binding
         .as_ref()
         .err()
         .map(ToString::to_string)
@@ -431,11 +431,12 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
                 .transpose()
                 .map_err(|error| error.to_string())
         });
+    // Each a whole sentence, which the footer states as it is.
     let migration_gate_error = migration_preview
         .as_ref()
         .err()
-        .cloned()
-        .or_else(|| migration_evidence.as_ref().err().cloned())
+        .or_else(|| migration_evidence.as_ref().err())
+        .map(|error| format!("The two PDK revisions could not be compared: {error}"))
         .or_else(|| {
             migration_preview
                 .as_ref()
@@ -453,9 +454,6 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
                     }
                 })
         });
-    if selected_binding_error.is_none() {
-        selected_binding_error = migration_gate_error.clone();
-    }
     let migration_requires_review = migration_preview
         .as_ref()
         .ok()
@@ -479,11 +477,14 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
         technology_missing_inputs(selected_index.is_some(), selected_package_index.is_some());
     let still_to_choose =
         (!missing.is_empty()).then(|| format!("Still to choose: {}.", missing.join(", ")));
-    let refusal = validation_error.clone().or_else(|| {
-        selected_binding_error
-            .as_deref()
-            .map(|error| format!("This PDK cannot be attached: {error}"))
-    });
+    let refusal = validation_error
+        .clone()
+        .or_else(|| {
+            selected_binding_error
+                .as_deref()
+                .map(|error| format!("This PDK cannot be attached: {error}"))
+        })
+        .or_else(|| migration_gate_error.clone());
     // One line beside the buttons: the checkpoint being written, else why
     // the attachment is refused, else what is still to choose, else what
     // attaching does.
@@ -543,7 +544,7 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
                 );
             } else {
                 rows.derived(
-                    "Under PDK and model paths\u{2026}, add a model file that defines at least one device.",
+                    "Add a model file with a device model in PDK and model paths\u{2026}",
                 );
             }
             if let Some(index) =
@@ -565,58 +566,45 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
             }
 
             // A revision of the attached PDK is reviewed before it replaces
-            // it; a first attach has nothing to compare.
-            match migration_preview.as_ref() {
-                Ok(Some(diff)) => {
-                    rows.section("What changes");
-                    let entries = diff
-                        .entries
-                        .iter()
-                        .map(|entry| {
-                            vec![
-                                diff_impact_label(entry.impact).to_owned(),
-                                diff_area_label(entry.area).to_owned(),
-                                entry.identity.to_string(),
-                            ]
-                        })
-                        .collect::<Vec<_>>();
-                    rows.table(
-                        &[
-                            TableColumn { header: "Impact", mono: false },
-                            TableColumn { header: "Area", mono: false },
-                            TableColumn { header: "Item", mono: true },
-                        ],
-                        &entries,
-                    );
-                    if migration_gate_error.is_some() {
-                        if rows.value_action(
-                            "Copy",
-                            "On the attached PDK",
-                            "Save copy\u{2026}",
-                        ) {
-                            create_migration_copy = true;
-                        }
-                        rows.derived(
-                            "The copy keeps the attached PDK and starts its own history. Open the copy, update what the new revision changes, check it, then attach the new revision there. This project stays as it is.",
-                        );
-                    } else {
-                        rows.checks(
-                            "Review",
-                            &mut [(
-                                "I reviewed the differences and approve the new revision",
-                                &mut cx.state.technology_attachment.migration_reviewed,
-                            )],
-                        );
+            // it. A first attach has nothing to compare, and two revisions
+            // that cannot be compared are a refusal, which the footer states.
+            if let Ok(Some(diff)) = migration_preview.as_ref() {
+                rows.section("What changes");
+                let entries = diff
+                    .entries
+                    .iter()
+                    .map(|entry| {
+                        vec![
+                            diff_impact_label(entry.impact).to_owned(),
+                            diff_area_label(entry.area).to_owned(),
+                            entry.identity.to_string(),
+                        ]
+                    })
+                    .collect::<Vec<_>>();
+                rows.table(
+                    &[
+                        TableColumn { header: "Impact", mono: false },
+                        TableColumn { header: "Area", mono: false },
+                        TableColumn { header: "Item", mono: true },
+                    ],
+                    &entries,
+                );
+                if migration_gate_error.is_some() {
+                    if rows.value_action(
+                        "Copy",
+                        "On the attached PDK",
+                        "Save copy\u{2026}",
+                    ) {
+                        create_migration_copy = true;
                     }
-                }
-                Ok(None) => {}
-                // Sentences, so they wrap whole: a field's error line is one
-                // line cut in the middle.
-                Err(error) => {
-                    rows.section("What changes");
-                    rows.derived(&format!(
-                        "The two PDK revisions could not be compared: {error}"
-                    ));
+                } else {
+                    rows.checks(
+                        "Review",
+                        &mut [(
+                            "I reviewed the differences and approve the new revision",
+                            &mut cx.state.technology_attachment.migration_reviewed,
+                        )],
+                    );
                 }
             }
             if !catalog.diagnostics.is_empty() {
@@ -1135,13 +1123,14 @@ pub(super) fn technology_missing_inputs(
 }
 
 /// Why a PDK of another technology cannot replace the attached one.
-const CROSS_TECHNOLOGY: &str = "This PDK is a different technology from the attached one. Save a copy of the project and move the design to it there.";
+const CROSS_TECHNOLOGY: &str =
+    "This PDK is a different technology. Attach it in a copy of the project.";
 
 /// Why a revision that breaks what the design uses cannot replace the
 /// attached one in place.
 fn breaking_changes(count: usize) -> String {
     format!(
-        "This revision changes {count} thing{} the design uses. Save a copy of the project, update the design there, then attach the new revision.",
+        "This revision changes {count} thing{} the design uses. Attach it in a copy of the project.",
         plural_suffix(count)
     )
 }
