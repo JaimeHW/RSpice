@@ -1643,6 +1643,7 @@ fn generated_params(
         BuiltinParameterAssignment::model_card(name, ParametricValue::Resolved(value))
     }));
     if let Some(model) = model_def {
+        refuse_qspice_capacitance_selector(target, model, spice_dialect)?;
         let passes = |name: &str| {
             should_pass_model_param(target, name) && !card_temperature_consumes(target, model, name)
         };
@@ -1704,6 +1705,39 @@ fn generated_params(
     append_generated_instance_params(target, &mut params, instance_params, deferred_params)?;
     refuse_ekv3_gate_type_zero(target, model_def, &params)?;
     Ok(params)
+}
+
+/// QSPICE's EKV 2.6 reads CAPOP, which chooses among its capacitance models;
+/// a LEVEL=55 card written for it may carry one. The Verilog-A has the EKV
+/// charge model alone and no CAPOP, so the card is refused, naming what CAPOP
+/// is, rather than run on a capacitance model it did not ask for. The Xyce
+/// dialect ignores a parameter the module does not declare, as Xyce does.
+fn refuse_qspice_capacitance_selector(
+    target: GeneratedTarget,
+    model: &ModelDef,
+    spice_dialect: crate::config::SpiceDialect,
+) -> Result<(), SimulationError> {
+    let sets_capop = || {
+        model
+            .params
+            .iter()
+            .map(|(name, _)| name)
+            .chain(model.expr_params.iter().map(|(name, _)| name))
+            .chain(model.string_params.iter().map(|(name, _)| name))
+            .any(|name| name.eq_ignore_ascii_case("CAPOP"))
+    };
+    if !target.model_name.eq_ignore_ascii_case("ekv_va")
+        || spice_dialect == crate::config::SpiceDialect::Xyce
+        || !sets_capop()
+    {
+        return Ok(());
+    }
+    Err(SimulationError::Circuit(format!(
+        "EKV 2.6 model '{}' sets CAPOP, which chooses among QSPICE's capacitance models. \
+         RSpice's EKV 2.6 has only the EKV charge model, so it cannot run a card that sets \
+         CAPOP; remove CAPOP from the card to run it on that model.",
+        model.name
+    )))
 }
 
 /// EKV3 302.00 declares TG, the gate type, as -1 or 1 and excludes 0. Xyce

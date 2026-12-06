@@ -151,3 +151,26 @@ fn a_level_260_card_keeps_the_verilog_a_defaults() {
         "LEVEL=260 {best:e} against LEVEL=12 {level12:e}"
     );
 }
+
+/// QSPICE's CAPOP chooses among its capacitance models. EKV 2.6 has only its
+/// own charge model, so a card that sets CAPOP is refused in plain words
+/// rather than run on a capacitance model it did not ask for.
+#[test]
+fn a_card_with_qspice_capop_is_refused_naming_what_capop_is() {
+    let deck = "* EKV 2.6 with CAPOP\n\
+                .model nek NMOS(LEVEL=55 VTO=0.5 KP=100u CAPOP=1)\n\
+                VG g 0 1\n\
+                VD d 0 1\n\
+                M1 d g 0 0 nek L=1u W=10u\n\
+                .end\n";
+    let netlist = Netlist::parse(deck).expect("CAPOP deck parses");
+    let message = Engine::new(SimulationConfig::default())
+        .run_dc_op(&netlist)
+        .expect_err("EKV 2.6 has no CAPOP")
+        .to_string();
+    assert!(
+        message.contains("'NEK' sets CAPOP, which chooses among QSPICE's capacitance models")
+            && message.contains("has only the EKV charge model"),
+        "{message}"
+    );
+}

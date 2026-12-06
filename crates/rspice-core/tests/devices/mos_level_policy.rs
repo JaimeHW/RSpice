@@ -1364,8 +1364,8 @@ fn the_best_dialect_runs_the_ltspice_and_qspice_ekv_levels_on_ekv26() {
             );
         }
     }
-    // A BSIM3-SOI parameter on a Best LEVEL=55 card is one EKV 2.6 does not
-    // declare, refused as any such model-card parameter is.
+    // QSPICE's capacitance-model selector, CAPOP, on a Best LEVEL=55 card is
+    // refused by name: EKV 2.6 has only its own charge model.
     if cfg!(feature = "veriloga-model-ekv-va") {
         let message = run_in(
             SpiceDialect::BestAvailable,
