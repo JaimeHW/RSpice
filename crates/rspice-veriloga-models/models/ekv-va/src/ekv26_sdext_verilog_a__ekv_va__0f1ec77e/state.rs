@@ -344,7 +344,7 @@ impl<const DDT: usize, const IDT: usize> StampState<DDT, IDT> {
 	}
 }
 
-pub(crate) type CanonicalModelValues = [f64; 34];
+pub(crate) type CanonicalModelValues = [f64; 32];
 pub struct Instance {
 	pub nodes: [usize; 4],
 	pub branches: [usize; 0],
@@ -360,9 +360,9 @@ pub struct Instance {
 	pub(crate) ddt_coefficients: GeneratedDdtCoefficients,
 	pub(crate) event_state_accepted: Box<[f64; 1]>,
 	pub(crate) event_state_candidate: Box<[f64; 1]>,
-	pub(crate) canonical_reactive: Box<[f64; 27]>,
+	pub(crate) canonical_reactive: Box<[f64; 37]>,
 	pub(crate) canonical_model_values: Option<std::sync::Arc<CanonicalModelValues>>,
-	pub(crate) canonical_staged: Box<[f64; 102]>,
+	pub(crate) canonical_staged: Box<[f64; 100]>,
 	pub(crate) canonical_instance_valid: bool,
 	pub(crate) canonical_temperature_valid: bool,
 	pub(crate) canonical_temperature: f64,
@@ -496,7 +496,7 @@ impl Instance {
 	pub const HB_PERIODIC_SITES: &'static [rspice_veriloga_runtime::GeneratedPeriodicKind] = &[];
 	pub const REQUIRES_NODESET_PHASE: bool = false;
 	pub const GROUND_REFERENCE: rspice_veriloga_runtime::GroundReference<'static> = rspice_veriloga_runtime::GroundReference::Never;
-	pub const CHECKPOINT_MODEL_IDENTITY: &'static str = "0a589264d50a289f8a1ddd5fc43fa8147949a605650b6c1e55b13b17d73b2b16";
+	pub const CHECKPOINT_MODEL_IDENTITY: &'static str = "d3ef249171eeb0fd8da41a18d7cd45c6c46fd9821703c542847e6cdc9f4809b9";
 
 	pub fn new(nodes: &[usize]) -> Self {
 		Self::try_new_with_parameters(nodes, &[]).expect("invalid generated Verilog-A instance defaults")

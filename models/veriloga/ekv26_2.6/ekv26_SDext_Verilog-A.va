@@ -738,19 +738,16 @@ module ekv_va(d,g,s,b);
             QI*GAMMAprime/(GAMMAprime+sqrt_PHI_VP2_2);
         QG = -QI -QB;
         I(ds) <+ TYPE * Mode * Id;          // wg 22/04/08 corrected for device TYPE
-        // RSpice: each ddt takes the charge of one physical terminal. QD and
-        // QS belong to the effective drain and source, which trade terminals
-        // with Mode, so a time step or Newton iterate that crossed VD = VS
-        // carried one terminal's charge history into the other's current.
-        // The current each terminal draws is the same in continuous time.
-        ddt_QD = ddt((Mode == `FWD) ? QD : QS);
-        ddt_QS = ddt((Mode == `FWD) ? QS : QD);
-        I(db) <+ TYPE * ddt_QD;             // wg 22/04/08 corrected for device TYPE
-        I(sb) <+ TYPE * ddt_QS;
+        ddt_QD = ddt(QD);
+        ddt_QS = ddt(QS);
         if (Mode == `FWD) begin
+            I(db) <+ TYPE * ddt_QD;         // wg 22/04/08 corrected for device TYPE
+            I(sb) <+ TYPE * ddt_QS;
             I(db) <+ TYPE * Isub;
         end
         else begin
+            I(sb) <+ TYPE * ddt_QD;         // wg 22/04/08 corrected for device TYPE
+            I(db) <+ TYPE * ddt_QS;
             I(sb) <+ TYPE * Isub;
         end
         I(gb) <+ TYPE * ddt(QG);            // wg 22/04/08 corrected for device TYPE
