@@ -80,7 +80,6 @@ pub enum ShellCommand {
     PreviousPane,
     CloseOtherDocuments,
     CloseAllDocuments,
-    WindowManager,
     /// The macOS Window menu's Minimize: the window goes to the Dock.
     MinimizeWindow,
     /// The macOS Window menu's Zoom: the window fills the screen, or goes
@@ -203,11 +202,6 @@ impl ShellCommand {
             Self::PreviousPane => spec("previous-pane", "Previous pane", "Window"),
             Self::CloseOtherDocuments => spec("close-other-documents", "Close others", "File"),
             Self::CloseAllDocuments => spec("close-all-documents", "Close all", "File"),
-            Self::WindowManager => spec(
-                "window-manager",
-                "Windows, documents and session\u{2026}",
-                "Window",
-            ),
             Self::MinimizeWindow => spec("minimize-window", "Minimize", "Window"),
             Self::ZoomWindow => spec("zoom-window", "Zoom", "Window"),
             Self::ConfigurationSets => spec(
@@ -313,7 +307,6 @@ impl ShellCommand {
         Self::PreviousPane,
         Self::CloseOtherDocuments,
         Self::CloseAllDocuments,
-        Self::WindowManager,
         Self::MinimizeWindow,
         Self::ZoomWindow,
         Self::ResetLayout,
@@ -505,7 +498,6 @@ static COMMAND_ORDER: &[CommandKey] = &[
     ShellCommand::CloseOtherDocuments.key(),
     ShellCommand::CloseAllDocuments.key(),
     SettingsCommand::WorkspaceLayouts.key(),
-    ShellCommand::WindowManager.key(),
     ShellCommand::MinimizeWindow.key(),
     ShellCommand::ZoomWindow.key(),
     ShellCommand::ResetLayout.key(),

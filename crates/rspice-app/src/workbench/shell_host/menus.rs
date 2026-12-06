@@ -928,10 +928,6 @@ const WINDOW_MENU: &[MenuEntry] = &[
     command(ShellCommand::NextPane).access('X'),
     Separator,
     MenuEntry::submenu("Layout", LAYOUT_MENU).access('L'),
-    MenuEntry::Only(
-        MenuContext::DesktopApplication,
-        &[command_as(ShellCommand::WindowManager, "Windows\u{2026}").access('S')],
-    ),
 ];
 
 /// Where the document in front goes: a window of its own, or one of the

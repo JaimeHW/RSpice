@@ -1,41 +1,17 @@
-//! Device-local application-window, document, and restore-session manager.
+//! The Window menu's window forms: New window, Move document to, Reattach
+//! document, Merge all windows and Recover off-screen windows.
 //!
 //! All mutations in this module change presentation ownership only. Source
 //! documents, immutable results, jobs, undo history, and audit identities
 //! remain in their existing project-owned stores.
 
-use egui::{Context, Grid, RichText};
+use egui::Context;
 
-use crate::ui::theme::{self, FontWeight};
-use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::{
-    CommandForm, DIALOG_BODY_INSET, Dialog, DialogChoice, DialogSize, dialog_tabs,
-};
-use crate::workbench::framework::command_registry::ids;
+use crate::ui::widgets::{CommandForm, DialogChoice};
 use crate::workbench::framework::workbench_host::WorkbenchHost;
 use crate::workbench::lifecycle::window_session::ApplicationWindowId;
 use crate::workbench::state::{Workspace, WorkspaceDocumentId, WorkspaceLayoutState};
 use rspice_app_state::workbench::preferences::WorkspacePreset;
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum WindowSessionPage {
-    #[default]
-    Windows,
-    Documents,
-    SessionRestore,
-}
-
-impl WindowSessionPage {
-    pub const ALL: [Self; 3] = [Self::Windows, Self::Documents, Self::SessionRestore];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Windows => "Windows",
-            Self::Documents => "Documents",
-            Self::SessionRestore => "Session restore",
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowWorkflow {
@@ -66,7 +42,6 @@ pub enum WindowLayoutChoice {
 #[derive(Debug, Clone, Default)]
 pub struct WindowSessionDialogState {
     pub open: bool,
-    pub page: WindowSessionPage,
     pub workflow: Option<WindowWorkflow>,
     pub source_window: ApplicationWindowId,
     pub source_document: Option<crate::workbench::state::WorkspaceDocumentId>,
@@ -83,12 +58,6 @@ pub struct WindowSessionDialogState {
 }
 
 impl WindowSessionDialogState {
-    pub fn open(&mut self, page: WindowSessionPage) {
-        *self = Self::default();
-        self.open = true;
-        self.page = page;
-    }
-
     pub fn open_workflow(&mut self, workflow: WindowWorkflow) {
         *self = Self {
             open: true,
@@ -103,21 +72,6 @@ impl WindowSessionDialogState {
     pub fn close(&mut self) {
         *self = Self::default();
     }
-}
-
-#[derive(Debug, Clone)]
-enum WindowSessionAction {
-    Activate(WorkspaceDocumentId),
-    Previous,
-    Next,
-    CloseOthers,
-    CloseAll,
-    WorkspaceLayouts,
-    ResetLayout,
-    OpenHistory,
-    OpenWorkflow(WindowWorkflow),
-    Focus(ApplicationWindowId),
-    CloseWindow(ApplicationWindowId),
 }
 
 pub fn open_window_workflow(app: &mut impl WorkbenchHost, workflow: WindowWorkflow) {
@@ -170,126 +124,6 @@ pub fn render_window_session_dialog(app: &mut impl WorkbenchHost, ctx: &Context)
     }
     if let Some(workflow) = app.workbench().window_session_dialog.workflow {
         render_window_workflow(app, ctx, workflow);
-    } else {
-        render_window_manager(app, ctx);
-    }
-}
-
-fn render_window_manager(app: &mut impl WorkbenchHost, ctx: &Context) {
-    let documents = crate::workbench::chrome::document_bar::all_document_descriptors(app.session());
-    let open_count = documents.iter().filter(|document| document.open).count();
-    let dirty_count = documents.iter().filter(|document| document.dirty).count();
-    let mut page = app.workbench().window_session_dialog.page;
-    let mut action = None;
-
-    let choice = Dialog::new("Windows, documents and session", "Close")
-        .description("Manage application windows, exclusive document views, and session restore.")
-        .size(DialogSize::Manager)
-        // A bar would only ever show while the surface settles; the
-        // gutter it withheld was bare surface down the right edge.
-        .overlay_scrollbar()
-        // The page tabs run edge to edge, as every dialog's tab strip does;
-        // the page under them keeps the body's inset.
-        .flush_body()
-        .show(ctx, |ui| {
-            let mut index = WindowSessionPage::ALL
-                .iter()
-                .position(|candidate| *candidate == page)
-                .unwrap_or_default();
-            let _ = dialog_tabs(
-                ui,
-                "window-session-pages",
-                &WindowSessionPage::ALL.map(WindowSessionPage::label),
-                &mut index,
-            );
-            page = WindowSessionPage::ALL[index];
-            egui::Frame::NONE
-                .inner_margin(egui::Margin::same(DIALOG_BODY_INSET as i8))
-                .show(ui, |ui| match page {
-                    WindowSessionPage::Windows => {
-                        render_windows_page(ui, app, &documents, &mut action)
-                    }
-                    WindowSessionPage::Documents => {
-                        render_documents_page(ui, &documents, &mut action)
-                    }
-                    WindowSessionPage::SessionRestore => {
-                        render_session_page(ui, app, open_count, dirty_count, &mut action)
-                    }
-                });
-        });
-
-    app.workbench_mut().window_session_dialog.page = page;
-    if choice != DialogChoice::None {
-        app.workbench_mut().window_session_dialog.close();
-        return;
-    }
-    if let Some(action) = action {
-        commit_window_manager_action(app, ctx, action);
-    }
-}
-
-fn commit_window_manager_action(
-    app: &mut impl WorkbenchHost,
-    ctx: &Context,
-    action: WindowSessionAction,
-) {
-    match action {
-        WindowSessionAction::Activate(document) => {
-            let owner = app.workbench().window_session.owner(&document);
-            if owner.is_primary() {
-                app.workbench_mut().activate(document.workspace());
-                let _ = crate::workbench::chrome::document_bar::activate_document_by_id(
-                    app.session_mut(),
-                    &document,
-                );
-            } else {
-                ctx.send_viewport_cmd_to(owner.viewport_id(), egui::ViewportCommand::Focus);
-            }
-        }
-        WindowSessionAction::Previous => {
-            crate::workbench::chrome::document_bar::cycle_document(app.session_mut(), true);
-        }
-        WindowSessionAction::Next => {
-            crate::workbench::chrome::document_bar::cycle_document(app.session_mut(), false);
-        }
-        WindowSessionAction::CloseOthers => {
-            crate::workbench::chrome::document_bar::close_other_documents(app.session_mut());
-        }
-        WindowSessionAction::CloseAll => {
-            crate::workbench::chrome::document_bar::close_all_documents(app.session_mut());
-        }
-        WindowSessionAction::WorkspaceLayouts => {
-            app.workbench_mut().window_session_dialog.close();
-            app.execute(ids::WORKSPACE_LAYOUTS);
-        }
-        WindowSessionAction::ResetLayout => app.execute(ids::RESET_LAYOUT),
-        WindowSessionAction::OpenHistory => {
-            app.workbench_mut().window_session_dialog.close();
-            app.execute(ids::PROJECT_HISTORY);
-        }
-        WindowSessionAction::OpenWorkflow(workflow) => open_window_workflow(app, workflow),
-        WindowSessionAction::Focus(window) => {
-            if window.is_primary() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            } else {
-                ctx.send_viewport_cmd_to(window.viewport_id(), egui::ViewportCommand::Focus);
-            }
-        }
-        WindowSessionAction::CloseWindow(window) => {
-            if let Ok(documents) = app.workbench_mut().window_session.close_window(window) {
-                app.workbench_mut().prompt(match documents.len() {
-                    0 => format!("Closed window {}.", window.value()),
-                    1 => format!(
-                        "Closed window {}; its document returned to the main window.",
-                        window.value()
-                    ),
-                    count => format!(
-                        "Closed window {}; its {count} documents returned to the main window.",
-                        window.value()
-                    ),
-                });
-            }
-        }
     }
 }
 
@@ -524,259 +358,6 @@ fn commit_window_workflow(
         }
     }
     Ok(())
-}
-
-fn render_windows_page(
-    ui: &mut egui::Ui,
-    app: &impl WorkbenchHost,
-    documents: &[crate::workbench::chrome::document_bar::WorkspaceDocumentDescriptor],
-    action: &mut Option<WindowSessionAction>,
-) {
-    // Each action is named as its Window menu row names it, and is offered
-    // when that row is: a button that opened a workflow only to refuse it
-    // said less than the disabled row did.
-    let detachable = documents
-        .iter()
-        .any(|document| document.open && document.active);
-    let secondary = !app
-        .workbench()
-        .window_session
-        .secondary_window_ids()
-        .is_empty();
-    let mut offer =
-        |ui: &mut egui::Ui, label: &str, enabled: bool, why: &str, workflow: WindowWorkflow| {
-            if ui
-                .add_enabled(enabled, egui::Button::new(label))
-                .on_disabled_hover_text(why)
-                .clicked()
-            {
-                *action = Some(WindowSessionAction::OpenWorkflow(workflow));
-            }
-        };
-    ui.horizontal(|ui| {
-        offer(
-            ui,
-            "New window\u{2026}",
-            true,
-            "",
-            WindowWorkflow::NewApplicationWindow,
-        );
-        offer(
-            ui,
-            "Move document to new window\u{2026}",
-            detachable,
-            "No active document is available to detach.",
-            WindowWorkflow::DetachDocument,
-        );
-        offer(
-            ui,
-            "Merge all windows\u{2026}",
-            secondary,
-            "There are no detached application windows.",
-            WindowWorkflow::ConsolidateWindows,
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            offer(
-                ui,
-                "Recover off-screen windows\u{2026}",
-                secondary,
-                "There are no secondary application windows to recover.",
-                WindowWorkflow::MonitorRecovery,
-            );
-        });
-    });
-    ui.add_space(8.0);
-    let current = app.workbench().window_session.current();
-    // Focus and Close act on a window other than this one; with no other
-    // window open, no row has an action and the column goes.
-    let actions = app.workbench().window_session.windows().count() > 1;
-    Grid::new("window-session.windows")
-        .num_columns(if actions { 5 } else { 4 })
-        .striped(true)
-        .spacing([18.0, 7.0])
-        .show(ui, |ui| {
-            ui.strong("Application window");
-            ui.strong("Monitor");
-            ui.strong("Documents");
-            ui.strong("State");
-            if actions {
-                ui.strong("Action");
-            }
-            ui.end_row();
-            for (id, window) in app.workbench().window_session.windows() {
-                ui.label(&window.title);
-                ui.label(
-                    window
-                        .bounds
-                        .monitor_size
-                        .map(|size| format!("{:.0} \u{00d7} {:.0}", size[0], size[1]))
-                        .unwrap_or_else(|| "Operating-system default".to_owned()),
-                );
-                ui.label(
-                    documents
-                        .iter()
-                        .filter(|document| document.open && document.owner == id)
-                        .count()
-                        .to_string(),
-                );
-                let state = if window.bounds.recovery_pending {
-                    "Recovery pending"
-                } else if id == current {
-                    "Active"
-                } else {
-                    "Open"
-                };
-                if actions {
-                    ui.label(state);
-                    last_cell(ui, |ui| {
-                        // The window this dialog is in already has the focus.
-                        if id != current && ui.button("Focus").clicked() {
-                            *action = Some(WindowSessionAction::Focus(id));
-                        }
-                        if !id.is_primary() && ui.button("Close").clicked() {
-                            *action = Some(WindowSessionAction::CloseWindow(id));
-                        }
-                    });
-                } else {
-                    last_cell(ui, |ui| ui.label(state));
-                }
-                ui.end_row();
-            }
-        });
-}
-
-/// A striped table's last cell, as wide as what is left of the row, so the
-/// row's band runs to the body's right edge instead of stopping at the last
-/// value with bare surface beside it.
-fn last_cell<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.horizontal(|ui| {
-        ui.set_min_width(ui.available_width());
-        add(ui)
-    })
-    .inner
-}
-
-fn render_documents_page(
-    ui: &mut egui::Ui,
-    documents: &[crate::workbench::chrome::document_bar::WorkspaceDocumentDescriptor],
-    action: &mut Option<WindowSessionAction>,
-) {
-    ui.horizontal(|ui| {
-        let multiple = documents.iter().filter(|document| document.open).count() > 1;
-        if ui
-            .add_enabled(multiple, egui::Button::new("Previous"))
-            .clicked()
-        {
-            *action = Some(WindowSessionAction::Previous);
-        }
-        if ui
-            .add_enabled(multiple, egui::Button::new("Next"))
-            .clicked()
-        {
-            *action = Some(WindowSessionAction::Next);
-        }
-        if ui
-            .add_enabled(multiple, egui::Button::new("Close other documents"))
-            .clicked()
-        {
-            *action = Some(WindowSessionAction::CloseOthers);
-        }
-        if ui
-            .add_enabled(multiple, egui::Button::new("Close all documents"))
-            .clicked()
-        {
-            *action = Some(WindowSessionAction::CloseAll);
-        }
-    });
-    ui.add_space(8.0);
-    section_heading(ui, "DOCUMENT OWNERSHIP");
-    Grid::new("window-session.documents")
-        .num_columns(6)
-        .striped(true)
-        .spacing([18.0, 7.0])
-        .show(ui, |ui| {
-            ui.strong("Document");
-            ui.strong("Workspace");
-            ui.strong("Window");
-            ui.strong("State");
-            ui.strong("Changes");
-            ui.strong("Action");
-            ui.end_row();
-            for document in documents {
-                ui.label(&document.label);
-                ui.label(document.id.workspace().label());
-                ui.label(if document.owner.is_primary() {
-                    "Main".to_owned()
-                } else {
-                    format!("Window {}", document.owner.value())
-                });
-                ui.label(if document.active {
-                    "Active"
-                } else if document.open {
-                    "Open"
-                } else {
-                    "Closed"
-                });
-                ui.label(if document.dirty { "Modified" } else { "Saved" });
-                last_cell(ui, |ui| {
-                    if ui
-                        .add_enabled(document.open, egui::Button::new("Show"))
-                        .clicked()
-                    {
-                        *action = Some(WindowSessionAction::Activate(document.id.clone()));
-                    }
-                });
-                ui.end_row();
-            }
-        });
-}
-
-fn render_session_page(
-    ui: &mut egui::Ui,
-    app: &impl WorkbenchHost,
-    open_count: usize,
-    dirty_count: usize,
-    action: &mut Option<WindowSessionAction>,
-) {
-    section_heading(ui, "SESSION RESTORE");
-    Grid::new("window-session.restore")
-        .num_columns(2)
-        .spacing([24.0, 8.0])
-        .show(ui, |ui| {
-            ui.label("Application session");
-            ui.label("Restore windows and documents after a clean exit");
-            ui.end_row();
-            ui.label("Windows retained");
-            ui.label(app.workbench().window_session.windows().count().to_string());
-            ui.end_row();
-            ui.label("Open documents");
-            ui.label(open_count.to_string());
-            ui.end_row();
-            ui.label("Modified documents");
-            ui.label(dirty_count.to_string());
-            ui.end_row();
-            ui.label("Autosave checkpoint");
-            ui.label(match app.platform().autosave_minutes {
-                0 => "Disabled".to_owned(),
-                minutes => format!("Every {minutes} minutes while modified"),
-            });
-            ui.end_row();
-            ui.label("Recovery authority");
-            ui.label("Project-bound checkpoints and accepted saved baselines");
-            ui.end_row();
-        });
-    ui.add_space(12.0);
-    ui.horizontal(|ui| {
-        if ui.button("Workspace layouts\u{2026}").clicked() {
-            *action = Some(WindowSessionAction::WorkspaceLayouts);
-        }
-        if ui.button("Reset workspace layout\u{2026}").clicked() {
-            *action = Some(WindowSessionAction::ResetLayout);
-        }
-        if ui.button("Open project history\u{2026}").clicked() {
-            *action = Some(WindowSessionAction::OpenHistory);
-        }
-    });
 }
 
 /// What a window form refuses before anything is chosen, in the words the
@@ -1129,14 +710,4 @@ const fn workflow_description(workflow: WindowWorkflow) -> &'static str {
             "Move selected application windows back onto an available display work area."
         }
     }
-}
-
-fn section_heading(ui: &mut egui::Ui, text: &str) {
-    let t = Tokens::get(ui.ctx());
-    ui.label(
-        RichText::new(text)
-            .font(theme::mono(tokens::FS_0, FontWeight::SemiBold))
-            .color(t.color.text_faint),
-    );
-    ui.add_space(4.0);
 }

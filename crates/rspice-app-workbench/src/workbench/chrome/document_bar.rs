@@ -797,7 +797,6 @@ pub struct WorkspaceDocumentDescriptor {
     pub active: bool,
     pub open: bool,
     pub closable: bool,
-    pub(crate) owner: crate::workbench::lifecycle::window_session::ApplicationWindowId,
 }
 
 pub fn document_descriptors(state: &impl DocumentSession) -> Vec<WorkspaceDocumentDescriptor> {
@@ -813,42 +812,9 @@ pub fn document_descriptors(state: &impl DocumentSession) -> Vec<WorkspaceDocume
                 || active.as_ref() == Some(&document.id),
             active: active.as_ref() == Some(&document.id),
             closable: index > 0 && !document.id.is_pinned(),
-            owner: state.workbench().window_session.owner(&document.id),
             label: document.label(),
             id: document.id,
             dirty: document.dirty,
-        })
-        .collect()
-}
-
-pub fn all_document_descriptors(state: &impl DocumentSession) -> Vec<WorkspaceDocumentDescriptor> {
-    Workspace::ALL
-        .into_iter()
-        .flat_map(|workspace| {
-            available_documents_for_workspace(state, workspace)
-                .into_iter()
-                .enumerate()
-                .map(move |(index, document)| {
-                    let owner = state.workbench().window_session.owner(&document.id);
-                    let active = state
-                        .workbench()
-                        .window_session
-                        .state(owner)
-                        .and_then(|window| window.active_document.as_ref())
-                        == Some(&document.id);
-                    WorkspaceDocumentDescriptor {
-                        open: index == 0
-                            || document.id.is_pinned()
-                            || !state.workbench().documents.is_closed(&document.id)
-                            || active,
-                        active,
-                        closable: index > 0 && !document.id.is_pinned(),
-                        owner,
-                        label: document.label(),
-                        id: document.id,
-                        dirty: document.dirty,
-                    }
-                })
         })
         .collect()
 }

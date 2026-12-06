@@ -1032,7 +1032,6 @@ fn window_opens_and_gathers_windows_only_on_the_desktop_and_reaches_every_worksp
                 "Reattach document |",
                 "Merge all windows\u{2026} |",
                 "Recover off-screen windows\u{2026} |",
-                "Windows\u{2026} |",
             ]
             .iter()
             .any(|label| row.starts_with(label))

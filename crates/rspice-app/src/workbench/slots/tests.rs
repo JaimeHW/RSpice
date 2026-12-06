@@ -18,7 +18,7 @@ use rspice_app_results::workbench::docks::inspector::run_details::RunDetailsDial
 use rspice_app_results::workbench::menu_bar::waveform_export::DatasetExportPicker;
 use rspice_app_services::workbench::lifecycle::project_lifecycle::ProjectCloseDestination;
 use rspice_app_simulate::workbench::app::dialogs::plan_removal::PlanRemovalTarget;
-use rspice_app_workbench::workbench::app::dialogs::window_session::WindowSessionPage;
+use rspice_app_workbench::workbench::app::dialogs::window_session::WindowWorkflow;
 use rspice_schematic_editor::object_properties::ObjectPropertiesDraft;
 
 fn edit_authority() -> SchematicEditAuthority {
@@ -41,7 +41,7 @@ fn every_retained_dialog_owner_blocks_background_shortcuts() {
         dialogs
             .workbench
             .window_session_dialog
-            .open(WindowSessionPage::Documents);
+            .open_workflow(WindowWorkflow::NewApplicationWindow);
     });
     assert_blocks_shortcuts(|dialogs| dialogs.project.new_cell_dialog = true);
     assert_blocks_shortcuts(|dialogs| dialogs.project.new_view_dialog = true);
@@ -210,7 +210,7 @@ const DIALOG_GATE: &[DialogRow] = &[
         dialogs
             .workbench
             .window_session_dialog
-            .open(WindowSessionPage::Documents);
+            .open_workflow(WindowWorkflow::NewApplicationWindow);
     }),
     ("new_cell_dialog", |dialogs| {
         dialogs.project.new_cell_dialog = true

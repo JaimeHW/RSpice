@@ -162,7 +162,6 @@ impl ShellCommand {
                 | Self::ReattachDocument
                 | Self::ConsolidateWindows
                 | Self::MonitorRecovery
-                | Self::WindowManager
                 | Self::PopOutPlot
                 | Self::DockPlot
         )

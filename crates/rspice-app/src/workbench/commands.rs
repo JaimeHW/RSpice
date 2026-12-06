@@ -9,7 +9,7 @@ use crate::workbench::menu_bar::{FileMenuAction, dispatch_file_menu_action};
 use crate::workbench::{AppState, RSpiceApp};
 use rspice_app_design::workbench::app::actions::workspace::HistoryDirection;
 use rspice_app_workbench::workbench::app::dialogs::window_session::{
-    WindowSessionPage, WindowWorkflow, open_window_workflow,
+    WindowWorkflow, open_window_workflow,
 };
 use rspice_app_workbench::workbench::framework::command_registry::{CommandOwner, ids};
 use rspice_app_workbench::workbench::state::pane_focus::PaneStep;
@@ -96,7 +96,6 @@ impl ShellCommand {
             | Self::PreviousPane
             | Self::CloseOtherDocuments
             | Self::CloseAllDocuments
-            | Self::WindowManager
             | Self::MinimizeWindow
             | Self::ZoomWindow
             | Self::CommandPalette => CommandOwner::Framework,
@@ -249,11 +248,6 @@ impl ShellCommand {
                     "Closed {count} document tab(s); the project data is kept."
                 ));
             }
-            Self::WindowManager => app
-                .state
-                .workbench
-                .window_session_dialog
-                .open(WindowSessionPage::Windows),
             Self::MinimizeWindow => {
                 app.state.workbench.outbox.push(
                     rspice_app_workbench::workbench::framework::requests::WindowFrame::Minimize,

@@ -678,7 +678,6 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
             "Layout >",
             "  Saved layouts… | workspace-layouts |  | on",
             "  Reset layout | reset-workspace-layout |  | on",
-            "Windows… | window-manager |  | on",
         ],
     ),
     (
