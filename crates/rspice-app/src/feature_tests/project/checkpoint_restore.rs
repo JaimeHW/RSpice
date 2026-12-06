@@ -1,29 +1,20 @@
-//! Going back to a checkpoint on the History page: Restore puts it back in
-//! the open project as unsaved changes after keeping the project as it was,
-//! Compare names each document that differs, and a checkpoint saved as a new
-//! project is offered to open. A project file that will not open is reached
-//! through its checkpoints: offered when the open fails, and listed on the
+//! Going back to a checkpoint: one put back in the open project brings its
+//! results back, and a project file that will not open is reached through
+//! its checkpoints: offered when the open fails, and listed on the
 //! launcher's Recovery page.
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use super::recovery_frames::{
-    app_frame, click_lowest, click_on, offscreen, paint_until, painted, saved_project, select_row,
-};
+use super::recovery_frames::{app_frame, click_on, offscreen, paint_until, painted, saved_project};
 use crate::workbench::RSpiceApp;
 use crate::workbench::app_state::AppState;
 use crate::workbench::app_state::services_access::restore_checkpoint_in_place;
-use rspice_app_project::workbench::project::workspace_state::ProjectPage;
 use rspice_app_services::workbench::lifecycle::project_checkpoint::{
-    ProjectCheckpointReason, ProjectCheckpointSummary, capture_current_state, create,
-    keep_unsaved_checkpoints_in, list, load, publish_recovery_copy, technology_name,
+    ProjectCheckpointReason, create, keep_unsaved_checkpoints_in, load,
 };
-use rspice_app_services::workbench::lifecycle::project_lifecycle::{
-    canonical_native_path, has_unsaved_changes_fresh,
-};
+use rspice_app_services::workbench::lifecycle::project_lifecycle::canonical_native_path;
 use rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir;
 use rspice_app_state::state::{ComponentType, Point};
-use rspice_app_state::workbench::workspace::Workspace;
 
 /// One more part on the open schematic.
 fn edit(app: &mut RSpiceApp, index: i32) {
@@ -41,324 +32,6 @@ fn parts(app: &RSpiceApp) -> usize {
         .document()
         .components
         .len()
-}
-
-fn listed(app: &RSpiceApp) -> Vec<ProjectCheckpointSummary> {
-    list(&app.state.model)
-        .expect("the checkpoints are listed")
-        .checkpoints
-}
-
-/// The History page in front, once its bar reports `count`.
-fn history_page(ctx: &egui::Context, app: &mut RSpiceApp, count: &str) -> egui::FullOutput {
-    app.state.workbench.activate(Workspace::Project);
-    app.state.project.project_page = ProjectPage::History;
-    let reported = format!("{count} \u{b7} ");
-    paint_until(ctx, app, |text| {
-        text.lines().any(|line| line.starts_with(&reported))
-    })
-}
-
-/// The bar reports `count` checkpoints.
-fn reports(count: &str) -> impl Fn(&str) -> bool {
-    let reported = format!("{count} \u{b7} ");
-    move |text: &str| text.lines().any(|line| line.starts_with(&reported))
-}
-
-/// The frame after `shown` that paints `text`, clicking nothing more.
-fn next_with(
-    ctx: &egui::Context,
-    app: &mut RSpiceApp,
-    shown: egui::FullOutput,
-    text: &str,
-) -> egui::FullOutput {
-    if painted(&shown).contains(text) {
-        shown
-    } else {
-        paint_until(ctx, app, |painted| painted.contains(text))
-    }
-}
-
-/// Restore… on the selected checkpoint asks first, keeps the project as it
-/// was in a "Before restore" checkpoint, then puts the checkpoint back in the
-/// same project: its parts are the checkpoint's, the work is unsaved, the
-/// file is untouched, and the status bar and the page say what happened.
-#[test]
-fn restore_puts_the_checkpoint_back_in_the_open_project_as_unsaved_changes() {
-    let (mut app, root) = saved_project("restore-in-place");
-    let file = root.join("idle.rspiceproj");
-    edit(&mut app, 0);
-    let at_checkpoint = parts(&app);
-    create(&mut app.state, ProjectCheckpointReason::Manual).expect("the checkpoint is written");
-    edit(&mut app, 1);
-    edit(&mut app, 2);
-    let as_it_was = capture_current_state(&app.state).expect("the project is read");
-    let saved_bytes = std::fs::read(&file).expect("the project file is read");
-    let project_id = app.state.model.workspace.content.project.id().to_string();
-
-    let ctx = offscreen();
-    let shown = history_page(&ctx, &mut app, "1 checkpoint");
-    let selected = select_row(&ctx, &mut app, &shown, "Manual checkpoint");
-    let asked = app_frame(&ctx, &mut app, click_on(&selected, "Restore\u{2026}"));
-    let asked = next_with(
-        &ctx,
-        &mut app,
-        asked,
-        "The whole project goes back to this checkpoint",
-    );
-    assert!(
-        painted(&asked).contains(
-            "The project as it is now is kept first, as the checkpoint \u{201c}Before restore\u{201d}"
-        ),
-        "the question says what is kept:\n{}",
-        painted(&asked)
-    );
-    app_frame(&ctx, &mut app, click_on(&asked, "Restore"));
-    paint_until(&ctx, &mut app, reports("2 checkpoints"));
-
-    assert_eq!(
-        parts(&app),
-        at_checkpoint,
-        "the checkpoint's drawing is back"
-    );
-    assert_eq!(
-        app.state.model.workspace.content.project.id().to_string(),
-        project_id,
-        "the open project is still the same project"
-    );
-    assert!(
-        has_unsaved_changes_fresh(&app.state),
-        "the restore is unsaved work"
-    );
-    assert_eq!(
-        std::fs::canonicalize(canonical_native_path(&app.state.platform).expect("still bound"))
-            .expect("the bound file exists"),
-        std::fs::canonicalize(&file).expect("the file exists"),
-        "the project is still bound to its own file"
-    );
-    assert_eq!(
-        std::fs::read(&file).expect("the project file is read again"),
-        saved_bytes,
-        "the saved file is untouched until the reader saves"
-    );
-    let prompt = app.state.prompt_text().unwrap_or_default().to_owned();
-    assert!(
-        prompt.starts_with("Restored \u{201c}Manual checkpoint\u{201d} from ")
-            && prompt.contains("kept as \u{201c}Before restore\u{201d}"),
-        "{prompt}"
-    );
-    let before = listed(&app)
-        .into_iter()
-        .find(|checkpoint| checkpoint.reason() == ProjectCheckpointReason::Restore)
-        .expect("the project as it was is a checkpoint");
-    assert!(
-        as_it_was.matches(&before).expect("compared"),
-        "the Before restore checkpoint holds the project as it was"
-    );
-    let _ = std::fs::remove_dir_all(root);
-}
-
-/// The checkpoint taken before a technology was attached restores what it
-/// recorded, the technology included: asked in place, the question says the
-/// technology is detached, and the restore takes the project back to no
-/// technology, recorded in its technology history over the "Before restore"
-/// checkpoint.
-#[test]
-fn restoring_before_technology_change_takes_the_project_back_to_its_technology() {
-    let (mut app, root) = saved_project("restore-technology");
-    create(&mut app.state, ProjectCheckpointReason::TechnologyChange)
-        .expect("the checkpoint is written");
-    app.state.provision_test_project_technology_contract();
-    let attached = app
-        .state
-        .model
-        .workspace
-        .content
-        .project
-        .technology_binding()
-        .map(technology_name)
-        .expect("the technology is attached");
-
-    let ctx = offscreen();
-    let shown = history_page(&ctx, &mut app, "1 checkpoint");
-    let selected = select_row(&ctx, &mut app, &shown, "Before technology change");
-    let asked = app_frame(&ctx, &mut app, click_on(&selected, "Restore\u{2026}"));
-    let asked = next_with(
-        &ctx,
-        &mut app,
-        asked,
-        "The whole project goes back to this checkpoint",
-    );
-    assert!(
-        painted(&asked).contains(&format!(
-            "The project had no technology then, so {attached} is detached."
-        )),
-        "the question says what happens to the technology:\n{}",
-        painted(&asked)
-    );
-    app_frame(&ctx, &mut app, click_on(&asked, "Restore"));
-    paint_until(&ctx, &mut app, reports("2 checkpoints"));
-
-    let project = &app.state.model.workspace.content.project;
-    assert!(
-        project.technology_binding().is_none(),
-        "the project is back to the technology it had: none"
-    );
-    let before = listed(&app)
-        .into_iter()
-        .find(|checkpoint| checkpoint.reason() == ProjectCheckpointReason::Restore)
-        .expect("the project as it was is a checkpoint");
-    let receipt = project
-        .technology_change_audit()
-        .last()
-        .expect("the change is in the technology history");
-    assert!(
-        receipt.after_binding_label().is_none() && receipt.reason().starts_with("Restored "),
-        "the restore detached it: {}",
-        receipt.reason()
-    );
-    assert_eq!(
-        receipt.checkpoint_id(),
-        before.checkpoint_id(),
-        "its receipt names the checkpoint that keeps the technology"
-    );
-    assert!(
-        before.technology().is_some(),
-        "and that checkpoint was taken under the technology"
-    );
-    let _ = std::fs::remove_dir_all(root);
-}
-
-/// A checkpoint taken under a technology this computer does not have is
-/// refused in its question, before anything is confirmed, naming the
-/// technology; nothing is written and the project is unchanged.
-#[test]
-fn a_checkpoint_whose_technology_is_not_installed_is_refused_before_it_is_confirmed() {
-    let (mut app, root) = saved_project("restore-technology-missing");
-    let file = root.join("idle.rspiceproj");
-    app.state.provision_test_project_technology_contract();
-    let name = app
-        .state
-        .model
-        .workspace
-        .content
-        .project
-        .technology_binding()
-        .map(technology_name)
-        .expect("the technology is attached");
-    create(&mut app.state, ProjectCheckpointReason::Manual).expect("the checkpoint is written");
-    drop(app);
-
-    // Another computer: the saved project, with no technology installed.
-    let mut app = RSpiceApp::test_instance();
-    assert!(app.state.load_project_from_path(&file));
-    let ctx = offscreen();
-    let shown = history_page(&ctx, &mut app, "1 checkpoint");
-    let selected = select_row(&ctx, &mut app, &shown, "Manual checkpoint");
-    let asked = app_frame(&ctx, &mut app, click_on(&selected, "Restore\u{2026}"));
-    let asked = next_with(
-        &ctx,
-        &mut app,
-        asked,
-        "which is not installed on this computer",
-    );
-    let text = painted(&asked);
-    assert!(
-        text.contains(&format!(
-            "\u{201c}Manual checkpoint\u{201d} was taken under technology {name}, which is \
-             not installed on this computer"
-        )),
-        "{text}"
-    );
-    assert!(
-        text.contains("Save as new project\u{2026}") && text.contains("Open Dependencies"),
-        "{text}"
-    );
-    assert!(
-        !text.contains("goes back to this checkpoint"),
-        "nothing is offered to confirm:\n{text}"
-    );
-    for _ in 0..5 {
-        app_frame(&ctx, &mut app, Vec::new());
-    }
-    assert_eq!(
-        listed(&app).len(),
-        1,
-        "no Before restore checkpoint is written"
-    );
-    assert!(
-        app.state
-            .model
-            .workspace
-            .content
-            .project
-            .technology_binding()
-            .is_none()
-    );
-    let _ = std::fs::remove_dir_all(root);
-}
-
-/// Compare… lists each document the open project differs in, with how, in
-/// a dialog Close puts away; a checkpoint of the project as it is answers on
-/// one line.
-#[test]
-fn compare_names_each_document_that_differs() {
-    let (mut app, root) = saved_project("compare-by-document");
-    create(&mut app.state, ProjectCheckpointReason::Manual).expect("the checkpoint is written");
-    edit(&mut app, 0);
-    let drawing = app.state.model.workspace.content.active_view.clone();
-
-    let ctx = offscreen();
-    let shown = history_page(&ctx, &mut app, "1 checkpoint");
-    let selected = select_row(&ctx, &mut app, &shown, "Manual checkpoint");
-    app_frame(&ctx, &mut app, click_on(&selected, "Compare\u{2026}"));
-    let found = paint_until(&ctx, &mut app, |text| {
-        text.contains(
-            "differs from the checkpoint \u{201c}Manual checkpoint\u{201d} in 1 document.",
-        )
-    });
-    let text = painted(&found);
-    let line = format!("{} \u{b7} {}", drawing.cell, drawing.view);
-    assert!(
-        text.lines().any(|painted| painted == line)
-            && text.lines().any(|painted| painted == "Changed"),
-        "the drawing is named as changed:\n{text}"
-    );
-    assert!(
-        app.state
-            .prompt_text()
-            .is_some_and(|prompt| prompt.ends_with("in 1 document.")),
-        "{:?}",
-        app.state.prompt_text()
-    );
-    app_frame(&ctx, &mut app, click_lowest(&found, "Close"));
-    let closed = app_frame(&ctx, &mut app, Vec::new());
-    assert!(
-        !painted(&closed).contains("Compare with checkpoint"),
-        "the list is put away"
-    );
-
-    // A checkpoint of the project as it is now: identical, on one line.
-    create(&mut app.state, ProjectCheckpointReason::Manual).expect("a second one is written");
-    app.state.project.project_checkpoint_recovery.invalidate();
-    let shown = paint_until(&ctx, &mut app, reports("2 checkpoints"));
-    // Both rows carry the same title; the newest is listed first.
-    let selected = select_row(&ctx, &mut app, &shown, "Manual checkpoint");
-    app_frame(&ctx, &mut app, click_on(&selected, "Compare\u{2026}"));
-    frames_until(&ctx, &mut app, |app| {
-        app.state.prompt_text() == Some("The current project is identical to this checkpoint.")
-    });
-    let _ = std::fs::remove_dir_all(root);
-}
-
-/// Paint frames until `done` holds of the application.
-fn frames_until(ctx: &egui::Context, app: &mut RSpiceApp, done: impl Fn(&RSpiceApp) -> bool) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while !done(app) {
-        assert!(std::time::Instant::now() < deadline, "never came about");
-        app_frame(ctx, app, Vec::new());
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
 }
 
 /// A checkpoint's results come back with it: a run the project dropped after
@@ -381,12 +54,12 @@ C1 out 0 10n
     assert!(state.save_project_to_path(&root.join("runs.rspiceproj")));
     let runs = state.model.simulation.retained.runs.len();
     assert!(runs > 0, "the session holds its run");
-    let checkpoint =
-        create(&mut state, ProjectCheckpointReason::Manual).expect("the checkpoint is written");
+    let checkpoint = create(&mut state, ProjectCheckpointReason::TechnologyChange)
+        .expect("the checkpoint is written");
     drop(std::mem::take(&mut state.model.simulation));
     assert_eq!(state.model.simulation.retained.runs.len(), 0);
 
-    restore_checkpoint_in_place(&mut state, load(&checkpoint).expect("read back"), None)
+    restore_checkpoint_in_place(&mut state, load(&checkpoint).expect("read back"))
         .expect("the checkpoint is restored");
     assert_eq!(
         state.model.simulation.retained.runs.len(),
@@ -394,45 +67,6 @@ C1 out 0 10n
         "the run is retained again"
     );
     drop(state);
-    let _ = std::fs::remove_dir_all(root);
-}
-
-/// "Save as new project…" writes the checkpoint as a project of its own and
-/// offers to open it; opening it leaves the project that was open.
-#[test]
-fn a_checkpoint_saved_as_a_new_project_is_offered_to_open() {
-    let (mut app, root) = saved_project("saved-copy-offer");
-    edit(&mut app, 0);
-    create(&mut app.state, ProjectCheckpointReason::Manual).expect("the checkpoint is written");
-    // Saved, so opening the copy has no unsaved work to ask about.
-    assert!(
-        app.state
-            .save_project_to_path(&root.join("idle.rspiceproj"))
-    );
-    let ctx = offscreen();
-    history_page(&ctx, &mut app, "2 checkpoints");
-    let checkpoint = listed(&app)
-        .into_iter()
-        .find(|checkpoint| checkpoint.reason() == ProjectCheckpointReason::Manual)
-        .expect("the manual checkpoint is listed");
-    let copy = root.join("idle-recovered.rspiceproj");
-    publish_recovery_copy(&checkpoint, &copy).expect("the copy is written");
-    // What the export answers once the reader has picked where to save.
-    app.state.project.project_checkpoint_recovery.saved_copy =
-        Some((checkpoint.checkpoint_id(), copy.clone()));
-    let shown = paint_until(&ctx, &mut app, |text| {
-        text.contains("idle-recovered.rspiceproj")
-    });
-    app_frame(&ctx, &mut app, click_on(&shown, "Open it"));
-    for _ in 0..3 {
-        app_frame(&ctx, &mut app, Vec::new());
-    }
-    assert_eq!(
-        std::fs::canonicalize(canonical_native_path(&app.state.platform).expect("bound"))
-            .expect("the bound file exists"),
-        std::fs::canonicalize(&copy).expect("the copy exists"),
-        "the copy is the open project"
-    );
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -469,7 +103,8 @@ fn damaged_project(label: &str) -> (std::path::PathBuf, std::path::PathBuf, usiz
     edit(&mut app, 0);
     edit(&mut app, 1);
     let at_checkpoint = parts(&app);
-    create(&mut app.state, ProjectCheckpointReason::Manual).expect("the checkpoint is written");
+    create(&mut app.state, ProjectCheckpointReason::TechnologyChange)
+        .expect("the checkpoint is written");
     drop(app);
     let bytes = std::fs::read(&file).expect("the file is read");
     std::fs::write(&file, &bytes[..bytes.len() / 2]).expect("the file is cut short");
@@ -517,7 +152,7 @@ fn a_truncated_project_file_opens_from_its_checkpoint() {
         text.contains("Open a checkpoint instead?")
     });
     assert!(
-        painted(&asked).contains("\u{201c}Manual checkpoint\u{201d}, is from "),
+        painted(&asked).contains("\u{201c}Before technology change\u{201d}, is from "),
         "the question names the checkpoint and its time:\n{}",
         painted(&asked)
     );
@@ -567,10 +202,10 @@ fn the_launcher_lists_a_recent_projects_checkpoints() {
     let ctx = offscreen();
     let shown = paint_until(&ctx, &mut app, |text| {
         text.lines().any(|line| line == "Project checkpoints")
-            && text.lines().any(|line| line == "Manual checkpoint")
+            && text.lines().any(|line| line == "Before technology change")
     });
     let row = click_where(&shown, |label| {
-        label.starts_with("Checkpoint: Manual checkpoint, Taken: ")
+        label.starts_with("Checkpoint: Before technology change, Taken: ")
     });
     app_frame(&ctx, &mut app, row);
     let selected = app_frame(&ctx, &mut app, Vec::new());
@@ -616,7 +251,8 @@ fn a_damaged_file_names_the_page_of_its_checkpoints_only_when_it_has_one() {
     // The open project's own file, cut short after a checkpoint of it.
     let (mut app, root) = saved_project("damaged-own-file");
     let file = root.join("idle.rspiceproj");
-    create(&mut app.state, ProjectCheckpointReason::Manual).expect("the checkpoint is written");
+    create(&mut app.state, ProjectCheckpointReason::TechnologyChange)
+        .expect("the checkpoint is written");
     let bytes = std::fs::read(&file).expect("the file is read");
     std::fs::write(&file, &bytes[..bytes.len() / 2]).expect("the file is cut short");
     assert_eq!(

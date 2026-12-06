@@ -1,5 +1,5 @@
-//! The project inspector: what the Overview, Library Manager, Dependencies
-//! and History pages show while nothing on them is selected.
+//! The project inspector: what the Overview, Library Manager and
+//! Dependencies pages show while nothing on them is selected.
 //!
 //! The project's name, description and top cell are edited in place and
 //! applied as the project's properties are applied anywhere, each change one

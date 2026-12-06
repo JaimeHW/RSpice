@@ -875,19 +875,12 @@ pub(super) fn start_technology_change(
         crate::workbench::lifecycle::project_checkpoint::ProjectCheckpointReason::TechnologyChange;
     #[cfg(not(target_arch = "wasm32"))]
     let job = {
-        use crate::workbench::app::dialogs::project::{
-            CheckpointJob, CheckpointJobAnswer, CheckpointJobKind,
-        };
+        use crate::workbench::app::dialogs::project::CheckpointJob;
         let capture = crate::workbench::lifecycle::project_checkpoint::capture(
             &crate::workbench::project::lifecycle_view(cx.model, cx.platform, cx.wb, &cx.peers),
             reason,
         )?;
-        CheckpointJob::start(
-            ctx,
-            CheckpointJobKind::Create,
-            &cx.state.project_checkpoint_recovery,
-            move || CheckpointJobAnswer::Created(Box::new(capture.publish())),
-        )
+        CheckpointJob::start(ctx, &cx.state.checkpoint_jobs, move || capture.publish())
     };
     #[cfg(target_arch = "wasm32")]
     {
@@ -933,23 +926,19 @@ pub(super) fn start_technology_change(
 pub(super) fn poll_technology_change(cx: &mut Cx<'_, ProjectFeature>) {
     #[cfg(not(target_arch = "wasm32"))]
     let written = {
-        use crate::workbench::app::dialogs::project::CheckpointJobAnswer;
         let Some(in_flight) = cx.state.technology_attachment.in_flight.as_ref() else {
             return;
         };
         let Some(answer) = in_flight.job.take_answer() else {
             return;
         };
-        match answer {
-            CheckpointJobAnswer::Created(created) => (*created).map(|created| {
-                if let Some(warning) = created.retention_warning {
-                    cx.model
-                        .record(LogSeverity::Warning, LogSource::Studio, warning);
-                }
-                created.summary
-            }),
-            _ => Err("The recovery checkpoint was not written".to_owned()),
-        }
+        answer.map(|created| {
+            if let Some(warning) = created.retention_warning {
+                cx.model
+                    .record(LogSeverity::Warning, LogSource::Studio, warning);
+            }
+            created.summary
+        })
     };
     #[cfg(target_arch = "wasm32")]
     let written = {
@@ -1043,7 +1032,6 @@ fn commit_detach_after_checkpoint(
         .content
         .detach_technology_audited(context)
         .map_err(|error| format!("The technology was not detached: {error}"))?;
-    cx.state.project_checkpoint_recovery.invalidate();
     Ok(format!(
         "Detached {label} at revision {}; the recovery checkpoint keeps revision {}.",
         revision.get(),
@@ -1111,7 +1099,6 @@ fn commit_technology_after_checkpoint(
     if revision == previous_revision {
         return Err("The technology was not attached: the project did not change".to_owned());
     }
-    cx.state.project_checkpoint_recovery.invalidate();
     Ok(format!(
         "Attached {} ({} model file{}) at revision {}; the recovery checkpoint keeps revision {}.",
         binding.display_label(),
@@ -1126,61 +1113,6 @@ pub(super) fn technology_checkpoint_pending(
     dialogs: &crate::workbench::slots::ProjectState,
 ) -> bool {
     dialogs.technology_attachment.in_flight.is_some()
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(super) fn poll_browser_recovery_completions(_: &Context, cx: &mut Cx<'_, ProjectFeature>) {
-    let project_id = cx.model.workspace.content.project.id().to_string();
-    let catalog = BROWSER_RECOVERY_CATALOG_COMPLETIONS
-        .with(|queue| queue.borrow_mut().drain(..).collect::<Vec<_>>());
-    for completion in catalog {
-        if completion.project_id != project_id {
-            continue;
-        }
-        let recovery = &mut cx.state.project_checkpoint_recovery;
-        let damaged_before = super::recovery::damaged_labels(recovery);
-        let error_before = recovery.error.clone();
-        recovery.loading = false;
-        recovery.initialized = true;
-        match completion.result {
-            Ok(catalog) => {
-                recovery.checkpoints = catalog.checkpoints;
-                recovery.quarantined = catalog.quarantined;
-                recovery.error = None;
-            }
-            Err(error) => recovery.error = Some(error),
-        }
-        super::recovery::record_found_damage(cx, &damaged_before);
-        super::recovery::record_catalog_failure(cx, error_before.as_deref());
-    }
-
-    let copies = BROWSER_RECOVERY_COPY_COMPLETIONS
-        .with(|queue| queue.borrow_mut().drain(..).collect::<Vec<_>>());
-    for completion in copies {
-        if completion.project_id != project_id {
-            continue;
-        }
-        let result = completion.result.and_then(|bytes| {
-            crate::workbench::browser::download::download_bytes_file(
-                std::path::Path::new(&completion.filename),
-                &bytes,
-                "application/vnd.rspice.project+json",
-            )
-        });
-        match result {
-            Ok(()) => {
-                cx.model.record(
-                    LogSeverity::Info,
-                    LogSource::Studio,
-                    format!("Downloaded a recovery copy as {}.", completion.filename),
-                );
-            }
-            Err(error) => {
-                cx.model
-                    .record(LogSeverity::Error, LogSource::Studio, error);
-            }
-        }
-    }
 }
 
 /// Prove `binding` against the catalogue it was made from. The bytes the

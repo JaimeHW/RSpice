@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Qualify the real browser workbench, its durable recovery workflow, and the
-results a saved project keeps in the browser's own storage across a reload.
+"""Qualify the real browser workbench, a saved project, and the results it
+keeps in the browser's own storage across a reload.
 
 Serve the normal web entry and production worker, with the UI built using
 `browser-qualification`. The optional observer exposes rendered controls only.
@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
-import copy
 import csv
 import hashlib
 import io
@@ -21,7 +20,6 @@ import re
 from pathlib import Path
 import struct
 import time
-import uuid
 
 from browser_workbench import WorkbenchBrowser, controls, unsaved, wait_for
 
@@ -68,46 +66,6 @@ def clear_console(browser):
     # Clear is named for what it does, and is off while the log is empty.
     if any(control["label"] == "Clear the session log" for control in controls(browser.snapshot())):
         browser.click("Clear the session log", "button")
-
-
-def reject_checkpoint_clock(browser, name):
-    # A refused manual checkpoint is a Console error and a notice, not a toast.
-    browser.click("Expand console", "button")
-    before = checkpoint_records(browser)
-    for fault in CLOCK_FAULTS:
-        clear_console(browser)
-        with wall_clock(browser, fault):
-            browser.click("Create checkpoint", "button")
-            verify_clock_rejection(browser.capture(f"{name}-clock-{fault}"), "Project checkpoint")
-            if checkpoint_records(browser) != before:
-                raise AssertionError("A failed timestamp operation changed durable checkpoint records")
-    browser.click("Collapse console", "button")
-
-
-def verify_checkpoint_time(browser, manifest, now_ms):
-    """A checkpoint row of the History page states when the checkpoint was
-    made, as a date and time no clock fault moves or hides, beside the
-    revision it holds."""
-    stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(manifest["created_unix_ms"] // 1000))
-    row = f"When: {stamp}, Change: Manual checkpoint,"
-    revision = f"Revision: {manifest['project_revision']}"
-    for value, suffix in ((now_ms - 86_400_000, "rollback"),
-                          (now_ms + 86_400_000, "forward"),
-                          ("nonfinite", "unavailable")):
-        with wall_clock(browser, value):
-            snapshot = browser.capture(f"checkpoint-time-{suffix}")
-            if not any(control["label"].startswith(row) and revision in control["label"]
-                       for control in controls(snapshot)):
-                raise AssertionError(f"The checkpoint row did not read {row!r} after a clock adjustment")
-
-
-def checkpoint_row(browser):
-    """The History page's one row of the manual checkpoint."""
-    rows = [control for control in controls(browser.snapshot())
-            if control["label"].startswith("When: ") and "Change: Manual checkpoint," in control["label"]]
-    if len(rows) != 1:
-        raise AssertionError(f"Expected one row of the manual checkpoint; got {rows}")
-    return rows[0]
 
 
 def canonical_projects(browser):
@@ -229,18 +187,6 @@ def model_validation_clock(browser):
         if canonical_projects(browser) != files:
             raise AssertionError("A failed validation replaced the canonical model receipt")
 
-    # Also snapshot the working project: unchanged saved bytes alone could hide
-    # an invalid receipt left in memory by the failed operation.
-    choose_command(browser, "History")
-    before = checkpoint_records(browser)
-    started_ms = time.time_ns() // 1_000_000
-    browser.click("Create checkpoint", "button")
-    records = wait_for_checkpoint_publication(browser, before, "the checkpoint after failed model validation")
-    _, _, project = verify_checkpoint(records, started_ms, time.time_ns() // 1_000_000)
-    if project["execution_context"].get("model_validation_receipt") != receipt:
-        raise AssertionError("Failed validation changed the working model receipt")
-    browser.capture("model-validation-retained")
-    choose_command(browser, "Corners & sections")
     retry_started_ms = time.time_ns() // 1_000_000
     browser.click("Validate bindings", "button")
     retry_finished_ms = time.time_ns() // 1_000_000
@@ -407,12 +353,15 @@ def run_with_saved_provider(browser, decision):
     wait_for(lambda: any(c["label"].startswith("Run 1 complete")
                         for c in controls(browser.snapshot())), "the saved-provider simulation", 120)
     browser.capture("provider-run-completed")
-    choose_command(browser, "History")
-    before = checkpoint_records(browser)
-    started_ms = time.time_ns() // 1_000_000
-    browser.click("Create checkpoint", "button")
-    records = wait_for_checkpoint_publication(browser, before, "the saved-provider result checkpoint")
-    _, raw, project = verify_checkpoint(records, started_ms, time.time_ns() // 1_000_000)
+    # The document tab that states whether the project is saved shows on the schematic.
+    browser.click("Schematic", "button")
+    choose_command(browser, "Save all")
+    wait_for(lambda: not unsaved(browser.snapshot()), "the project saved with its run", 60)
+    files = canonical_projects(browser)
+    if len(files) != 1:
+        raise AssertionError(f"Expected one saved browser project, found {sorted(files)}")
+    raw = next(iter(files.values()))
+    project = json.loads(raw)
     if project["execution_context"]["model_resolution_records"] != [decision]:
         raise AssertionError("Simulation changed the restored provider decision")
     runs = project["simulation_results"]["runs"]
@@ -423,15 +372,15 @@ def run_with_saved_provider(browser, decision):
     waveforms = analysis["waveforms"]
     if not analysis["success"] or analysis.get("error_message") or not waveforms:
         raise AssertionError("The saved-provider analysis has no successful transient samples")
-    # The checkpoint names the run's samples in its results store; their values
-    # are read back from the reopened project once it has been saved and reloaded.
+    # The saved project names the run's samples in its results store; their
+    # values are read back from the reopened project once the page has reloaded.
     for waveform in waveforms:
         x, y = waveform["x"], waveform["y"]
         if not stored_window_pair(x, y):
             raise AssertionError("The saved-provider transient samples are incomplete or invalid")
     if not any(w["name"].upper().startswith("V(") for w in waveforms):
         raise AssertionError("The saved-provider simulation did not retain the authored output")
-    (browser.output / "model-provider-results.rspiceproj").write_bytes(raw)
+    (browser.output / "model-provider-results.rspiceproj").write_bytes(raw.encode("utf-8"))
     return {"worker_run": "passed", "waveforms": {w["name"]: w["x"]["rows"] for w in waveforms}}
 
 
@@ -444,134 +393,6 @@ def stored_window_pair(x, y):
     return (x["segment"] == y["segment"] and x["column"] == 0 and y["column"] > 0
             and x["rows"] >= 2 and x["rows"] == y["rows"] and x["first"] == y["first"]
             and x["column_rows"] == y["column_rows"] >= x["first"] + x["rows"])
-
-
-def checkpoint_records(browser):
-    """Read existing checkpoint records using an independent readonly transaction."""
-    result = browser.call("POST", "/execute/async", {"args": [], "script": """
-        const done = arguments[arguments.length - 1];
-        (async () => {
-            const name = 'rspice-project-bindings';
-            if (!(await indexedDB.databases()).some(db => db.name === name)) {
-                done({records: {}});
-                return;
-            }
-            const open = indexedDB.open(name);
-            open.onerror = () => done({error: String(open.error)});
-            open.onupgradeneeded = () => open.transaction.abort();
-            open.onsuccess = () => {
-                const db = open.result;
-                const records = {};
-                const transaction = db.transaction('canonical-file-handles', 'readonly');
-                const cursor = transaction.objectStore('canonical-file-handles').openCursor();
-                cursor.onsuccess = () => {
-                    const row = cursor.result;
-                    if (!row) return;
-                    if (String(row.key).startsWith('rspice.project-recovery.v1.')) {
-                        records[row.key] = typeof row.value === 'string'
-                            ? row.value : Array.from(new Uint8Array(row.value));
-                    }
-                    row.continue();
-                };
-                transaction.oncomplete = () => { db.close(); done({records}); };
-                transaction.onabort = () => {
-                    db.close(); done({error: String(transaction.error)});
-                };
-            };
-        })().catch(error => done({error: String(error)}));
-    """})
-    if "error" in result:
-        raise AssertionError("Checkpoint observation failed: " + result["error"])
-    return result["records"]
-
-
-def wait_for_checkpoint_publication(browser, before, description, timeout=30):
-    """Wait for the commit manifest; the snapshot is published in an earlier transaction."""
-    def published():
-        added = {key: value for key, value in checkpoint_records(browser).items() if key not in before}
-        return added if any(key.endswith(".manifest") for key in added) else None
-
-    return wait_for(published, description, timeout)
-
-
-def verify_checkpoint(records, started_ms, finished_ms):
-    manifest, raw, project = checkpoint_pair(records)
-    if manifest["schema_version"] != 2 or manifest["reason"] != "manual" or manifest["pinned"]:
-        raise AssertionError(f"Unexpected checkpoint identity: {manifest}")
-    if not started_ms <= manifest["created_unix_ms"] <= finished_ms:
-        raise AssertionError(f"Checkpoint wall time is outside the observed creation interval: {manifest}")
-    return manifest, raw, project
-
-
-def checkpoint_pair(records):
-    """The one checkpoint `records` hold, read back and checked against its manifest."""
-    manifests = [(key, json.loads(value)) for key, value in records.items()
-                 if key.endswith(".manifest")]
-    if len(manifests) != 1 or len(records) != 2:
-        raise AssertionError(f"Expected one fresh checkpoint pair; got {list(records)}")
-    key, manifest = manifests[0]
-    snapshot_key = key.removesuffix(".manifest") + ".snapshot"
-    if snapshot_key not in records:
-        raise AssertionError("Checkpoint manifest has no matching snapshot")
-    raw = bytes(records[snapshot_key])
-    if len(raw) != manifest["snapshot_byte_len"]:
-        raise AssertionError("Checkpoint length differs from its durable manifest")
-    if hashlib.sha256(raw).hexdigest() != manifest["snapshot_digest"]:
-        raise AssertionError("Checkpoint digest differs from its durable manifest")
-    project = json.loads(raw)
-    descriptor = project["workspace"]["project"]
-    if (descriptor["id"], descriptor["name"], descriptor["revision"]) != (
-            manifest["project_id"], manifest["project_name"], manifest["project_revision"]):
-        raise AssertionError("Checkpoint manifest belongs to a different project identity")
-    return manifest, raw, project
-
-
-def verify_recovery_copy(project, recovered, filename):
-    descriptor = recovered["workspace"]["project"]
-    identity = uuid.UUID(descriptor["id"])
-    if not identity.int or descriptor["id"] == project["workspace"]["project"]["id"]:
-        raise AssertionError("Recovery must publish an independent project identity")
-    if descriptor["path"] != filename:
-        raise AssertionError("Recovery path does not identify the exported copy")
-    expected = copy.deepcopy(project)
-    expected["workspace"]["project"].update(id=descriptor["id"], path=filename)
-    if recovered != expected:
-        raise AssertionError("Recovery changed content beyond the new identity and destination")
-
-
-def restore_checkpoint(browser, records, project):
-    """Restore… on the selected checkpoint asks before it changes anything, and
-    a declined restore leaves every checkpoint as it was. A restore that goes
-    ahead keeps the project as it is now as a "Before restore" checkpoint
-    first, changes no other checkpoint, and says what it restored."""
-    def asked():
-        return any(control["label"] == "Restore" and control["role"] == "button"
-                   for control in controls(browser.snapshot()))
-
-    browser.click("Restore…", "button")
-    wait_for(asked, "the restore's question")
-    browser.capture("checkpoint-restore-asked")
-    if checkpoint_records(browser) != records:
-        raise AssertionError("Restore went ahead without asking")
-    browser.click("Cancel", "button")
-    if asked() or checkpoint_records(browser) != records:
-        raise AssertionError("A declined restore was not dismissed or changed the checkpoints")
-    browser.click("Restore…", "button")
-    wait_for(asked, "the restore's question")
-    browser.click("Restore", "button")
-    wait_for_checkpoint_publication(browser, records, "the before-restore checkpoint")
-    wait_for(lambda: reports(controls(browser.snapshot()), "Restored “Manual checkpoint” from"),
-             "the restore's report")
-    browser.capture("checkpoint-restored")
-    after = checkpoint_records(browser)
-    if any(after.get(key) != value for key, value in records.items()):
-        raise AssertionError("Restoring changed the checkpoint it restored")
-    added = {key: value for key, value in after.items() if key not in records}
-    manifest, _, kept = checkpoint_pair(added)
-    if manifest["reason"] != "before-restore":
-        raise AssertionError(f"The restore kept the project under another reason: {manifest}")
-    if kept["workspace"]["project"]["id"] != project["workspace"]["project"]["id"]:
-        raise AssertionError("The before-restore checkpoint holds another project")
 
 
 def choose_command(browser, label, *, input_burst=False, keyboard=(), group=None):
@@ -735,15 +556,11 @@ def stated_storage(browser, wanted, description, timeout=120):
 
 
 def results_survive_reload(browser):
-    """The run the saved project holds keeps its samples in the browser's own storage: saved,
+    """The run the project was saved with keeps its samples in the browser's own storage:
     reloaded and reopened, the project's run reads them, and nothing says they cannot be read."""
     before = stated_storage(browser, KEPT, "the run's results kept in this browser's storage")
     browser.capture("results-kept")
     held(before)
-    # The document tab that states whether the project is saved shows on the schematic.
-    browser.click("Schematic", "button")
-    choose_command(browser, "Save all")
-    wait_for(lambda: not unsaved(browser.snapshot()), "the project saved with its run", 60)
     files = canonical_projects(browser)
     if len(files) != 1:
         raise AssertionError(f"Expected one saved browser project, found {sorted(files)}")
@@ -825,49 +642,6 @@ def clear_result_history(browser, delete=None):
     click_control(browser, deletes[0])
     deleted = deletes[0]["label"].replace("Delete", "Deleted", 1)
     wait_for(lambda: reports(controls(browser.snapshot()), deleted), "the cleared result history")
-
-
-def restored_checkpoint_reads_its_run(browser, store):
-    """A checkpoint keeps the samples of the run it holds: with the run cleared from the project,
-    the project saved and the page reloaded, restoring the checkpoint reads the run's samples
-    back from the browser's own storage, and nothing says they cannot be read."""
-    clear_result_history(browser, "Delete 1 run")
-    browser.click("Schematic", "button")
-    choose_command(browser, "Save all")
-    wait_for(lambda: not unsaved(browser.snapshot()), "the project saved without its run", 60)
-    files = canonical_projects(browser)
-    if segments_named(json.loads(next(iter(files.values())))):
-        raise AssertionError("The project saved without its run still names a segment")
-    browser.click("Expand console", "button")
-    clear_console(browser)
-    browser.click("Collapse console", "button")
-    browser.call("POST", "/refresh", {})
-    wait_until_ready(browser)
-    browser.click("Schematic canvas", "canvas")
-    kept = results_store_files(browser, store)
-    if not any(name.startswith("runs/") for name in kept):
-        raise AssertionError(f"The save dropped the segment a checkpoint reads: {kept}")
-    choose_command(browser, "History")
-    # History is one table, newest first: the top manual checkpoint holds the run. Restore… acts
-    # on the selected row and asks first.
-    rows = wait_for(lambda: sorted((c for c in controls(browser.snapshot())
-                                    if c["label"].startswith("When: ")
-                                    and "Change: Manual checkpoint," in c["label"]),
-                                   key=lambda c: c["center"][1]), "the checkpoint holding the run")
-    click_control(browser, rows[0])
-    browser.click("Restore…", "button")
-    wait_for(lambda: any(c["label"] == "Restore" and c["role"] == "button"
-                         for c in controls(browser.snapshot())), "the restore's question")
-    browser.click("Restore", "button")
-    wait_for(lambda: reports(controls(browser.snapshot()), "Restored “Manual checkpoint” from"),
-             "the restore of the checkpoint holding the run")
-    browser.click("Expand console", "button")
-    restored = browser.capture("checkpoint-run-restored")
-    browser.click("Collapse console", "button")
-    if reports(controls(restored), UNREAD):
-        raise AssertionError("The restored checkpoint says its run's results cannot be read")
-    samples = verify_exported_samples(exported_dataset(browser))
-    return {"store_files": kept, "exported_samples": samples}
 
 
 def exported_dataset(browser):
@@ -1384,65 +1158,23 @@ def run(browser):
     browser.capture("startup")
     browser.click("Schematic canvas", "canvas")
     configuration_opening_input(browser)
-    choose_command(browser, "History")
-    wait_for(lambda: any(control["label"] == "Create checkpoint"
-                        for control in controls(browser.snapshot())), "the recovery workspace")
-    if checkpoint_records(browser):
-        raise AssertionError("A fresh profile already contains recovery records")
-    reject_checkpoint_clock(browser, "empty-checkpoint-store")
-    started_ms = time.time_ns() // 1_000_000
-    browser.click("Create checkpoint", "button")
-
-    records = wait_for_checkpoint_publication(browser, {}, "durable checkpoint publication")
-    (browser.output / "checkpoint-records.json").write_text(json.dumps(records, indent=2), encoding="utf-8")
-    manifest, raw, project = verify_checkpoint(records, started_ms, time.time_ns() // 1_000_000)
-    browser.capture("checkpoint-created")
-    reject_checkpoint_clock(browser, "retained-checkpoint-store")
-    verify_checkpoint_time(browser, manifest, time.time_ns() // 1_000_000)
-    # The row is selected for Restore… below; Save as new project… is in its
-    # menu, and in a browser it downloads the copy.
-    click_control(browser, checkpoint_row(browser))
-    click_control(browser, checkpoint_row(browser), button=2)
-    browser.click("Save as new project…", "button")
-
-    def download():
-        files = list(browser.downloads.glob("*.rspiceproj"))
-        if len(files) > 1:
-            raise AssertionError(f"Unexpected extra recovery downloads: {files}")
-        return files[0] if files and not list(browser.downloads.glob("*.crdownload")) else None
-
-    exported = wait_for(download, "the exported recovery copy")
-    verify_recovery_copy(project, json.loads(exported.read_bytes()), exported.name)
-    if checkpoint_records(browser) != records:
-        raise AssertionError("Exporting a recovery copy mutated its durable checkpoint")
-    browser.capture("checkpoint-exported")
-    restore_checkpoint(browser, records, project)
-    choose_command(browser, "Revision history")
-    wait_for(lambda: any(control["label"] == "Create checkpoint"
-                        for control in controls(browser.snapshot())), "the History page")
-    browser.capture("revision-history")
     saved_project = saved_project_round_trip(browser)
     model_validation = model_validation_clock(browser)
     provider_decision = provider_decision_clock(browser)
     results_reload = results_survive_reload(browser)
-    checkpoint_run = restored_checkpoint_reads_its_run(browser, results_reload["store"])
     second_tab = second_tab_refused(browser)
     quota_stop = quota_stop_keeps_rows(browser)
     quota_page_run = quota_stop_cuts_a_page_run(browser)
     quota_refusal = quota_refusal_keeps_nothing(browser)
     rawfile_import = rawfile_import_streams(browser)
-    return {"startup": "passed", "checkpoint_export": "passed", "checkpoint_restore": "passed",
-            "revision_history": "opened",
+    return {"startup": "passed",
             "configuration_opening_input": "passed",
-            "checkpoint_clock_failures": {fault: "passed" for fault in CLOCK_FAULTS},
             "saved_project": saved_project,
             "model_validation": model_validation,
             "provider_decision": provider_decision,
             "results_survive_reload": results_reload, "results_store_second_tab": second_tab,
-            "restored_checkpoint_run": checkpoint_run,
             "results_store_quota_stop": quota_stop, "results_store_quota_page_run": quota_page_run, "results_store_quota_refusal": quota_refusal,
-            "rawfile_import_worker": rawfile_import,
-            "checkpoint": manifest, "export": exported.name, "project_version": project["version"]}
+            "rawfile_import_worker": rawfile_import}
 
 
 def main():

@@ -1,6 +1,5 @@
 //! The project feature's dialogs: the library, cell and view transactions, a
-//! new project's identity, and the project's save, history, technology and
-//! recovery workflows; the Project Launcher, the Examples dialog, and the
+//! new project's identity, and the project's save and technology workflows; the Project Launcher, the Examples dialog, and the
 //! Project workspace's pages and filters.
 
 /// What the Library page's built-in Verilog-A library has selected.
@@ -175,9 +174,8 @@ pub struct ProjectState {
     pub technology_attachment:
         crate::workbench::app::dialogs::project::TechnologyAttachmentDialogState,
 
-    /// Cached, integrity-verified full-project recovery catalog.
-    pub project_checkpoint_recovery:
-        Box<crate::workbench::app::dialogs::project::ProjectCheckpointRecoveryState>,
+    /// Checkpoint work the workspace started on a background thread.
+    pub checkpoint_jobs: crate::workbench::app::dialogs::project::CheckpointJobs,
 
     /// The Project Launcher is an application-level modal, not a workspace.
     pub project_launcher_open: bool,
@@ -205,12 +203,6 @@ pub struct ProjectState {
     pub project_dependency_selection: Option<crate::workbench::project::DependencyLibrary>,
     /// The Dependencies page's ledger, and the model library it is reading.
     pub dependencies: crate::workbench::app::dialogs::project::DependencyPageState,
-    /// The row the History page and its inspector have selected: a
-    /// checkpoint's identity, a journal record's key or a damaged
-    /// checkpoint's.
-    pub project_history_selection: Option<String>,
-    /// The History page: its filter, kind and table and the journal's rows.
-    pub history: Box<crate::workbench::project::revision_history::HistoryPageState>,
     /// The Overview's outputs table: its sized columns, selection and
     /// scroll. Presentation only; they belong to the open project.
     pub overview_tables: crate::workbench::surfaces::project::overview::OverviewTables,
@@ -247,7 +239,6 @@ impl ProjectState {
         self.configuration_dialog = Default::default();
         self.project_dependency_selection = None;
         self.dependencies = Default::default();
-        *self.history = Default::default();
         self.overview_tables = Default::default();
     }
 }

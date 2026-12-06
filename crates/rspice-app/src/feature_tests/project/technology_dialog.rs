@@ -185,7 +185,7 @@ fn the_attach_dialog_starts_on_the_user_and_needs_no_reason() {
 fn an_attach_writes_its_checkpoint_while_the_application_paints() {
     let (mut app, root) = attachable_project("technology-attach-pending");
     let hold = CheckpointJobHold::default();
-    app.state.project.project_checkpoint_recovery.job_hold = Some(hold.clone());
+    app.state.project.checkpoint_jobs.job_hold = Some(hold.clone());
     let ctx = offscreen();
     let dialog = open_attach_dialog(&ctx, &mut app);
     assert_eq!(enabled(&dialog, "Attach"), Some(true));

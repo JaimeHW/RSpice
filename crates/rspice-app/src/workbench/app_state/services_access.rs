@@ -20,7 +20,6 @@ use rspice_app_services::io::ProjectSnapshot;
 use rspice_app_services::workbench::app_state::session::autosave;
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_app_services::workbench::app_state::session::autosave::AutosaveRestore;
-use rspice_app_services::workbench::lifecycle::project_checkpoint::ProjectCheckpointSummary;
 use rspice_app_services::workbench::lifecycle::project_lifecycle::{
     self, CellViewRevert, LifecycleHost, LifecycleParts, LifecycleSource, LifecycleSourceMut,
     LifecycleView, PersistenceBinding, ProjectDocumentId, ProjectLifecycleError, RevertFollowUp,
@@ -318,62 +317,14 @@ pub(crate) fn open_comparison(
     Err(recovery::comparison_unavailable())
 }
 
-/// Put the checkpoint the History page read back into the open project, and
-/// say so on the status bar. The page lists its checkpoints again, the
-/// "Before restore" one among them.
-pub(crate) fn apply_restored_checkpoint(state: &mut AppState) {
-    let Some(restored) = state.project.project_checkpoint_recovery.restored.take() else {
-        return;
-    };
-    state.project.project_checkpoint_recovery.invalidate();
-    let when = rspice_app_state::time_compat::local_stamp(restored.checkpoint.created_unix_ms());
-    let authority = RestoreAuthority {
-        restored: &restored.checkpoint,
-        before: &restored.before,
-        actor: &restored.actor,
-    };
-    match restore_checkpoint_in_place(state, restored.project, Some(authority)) {
-        Ok(()) => {
-            state.record(
-                LogSeverity::Info,
-                LogSource::Studio,
-                format!(
-                    "Restored checkpoint \u{201c}{}\u{201d} from {when}; the project as it was is checkpoint {}.",
-                    restored.checkpoint.title(),
-                    restored.before.checkpoint_id()
-                ),
-            );
-            state.prompt(format!(
-                "Restored \u{201c}{}\u{201d} from {when} as unsaved changes. The project as it was is kept as \u{201c}{}\u{201d}.",
-                restored.checkpoint.title(),
-                restored.before.title()
-            ));
-        }
-        Err(error) => state.report_failure("Checkpoint not restored", error),
-    }
-}
-
-/// Who restores a checkpoint, and the checkpoint that keeps the project as
-/// it was before: what a restore that brings back another technology records
-/// that change under.
-pub(crate) struct RestoreAuthority<'a> {
-    pub restored: &'a ProjectCheckpointSummary,
-    pub before: &'a ProjectCheckpointSummary,
-    pub actor: &'a str,
-}
-
 /// Put a checkpoint's project back in the open project as unsaved changes:
 /// its libraries, documents, simulation plan, models and results, its top
 /// cell, its description and its technology. The project keeps who it is:
 /// its file, its revision history and every audit and publication record. A
-/// technology the checkpoint brings back, or one it detaches, is recorded in
-/// the project's technology history under `authority`, the "Before restore"
-/// checkpoint its receipt names; without one, a checkpoint taken under
-/// another technology is refused.
+/// checkpoint taken under another technology is refused.
 pub(crate) fn restore_checkpoint_in_place(
     state: &mut AppState,
     mut checkpoint: ProjectSnapshot,
-    authority: Option<RestoreAuthority<'_>>,
 ) -> Result<(), String> {
     if state.model.safe_mode.project_read_only() {
         return Err("The project is open read-only.".to_owned());
@@ -392,7 +343,7 @@ pub(crate) fn restore_checkpoint_in_place(
         .technology_binding()
         .cloned();
     let technology_changes = restored_technology.as_ref() != current.technology_binding();
-    if technology_changes && authority.is_none() {
+    if technology_changes {
         return Err(
             "The checkpoint has another technology. Change the technology on Dependencies first, or save the checkpoint as a new project."
                 .to_owned(),
@@ -411,9 +362,6 @@ pub(crate) fn restore_checkpoint_in_place(
             ),
         };
     let mut project = current.clone();
-    if technology_changes && let Some(authority) = &authority {
-        restore_technology(&state.model, &mut project, restored_technology, authority)?;
-    }
     let restored = &checkpoint.file.workspace.project;
     project.root_library = restored.root_library.clone();
     project.top_cell = restored.top_cell.clone();
@@ -490,60 +438,6 @@ pub(crate) fn restore_checkpoint_in_place(
         state.record(LogSeverity::Warning, LogSource::Studio, warning);
     }
     Ok(())
-}
-
-/// Bring `project`'s technology back to `restored`, the one the checkpoint
-/// was taken under, as one audited change whose receipt names the "Before
-/// restore" checkpoint and the person restoring it. A technology that is not
-/// installed here, or a PDK revision change, which is reviewed on
-/// Dependencies, is refused.
-fn restore_technology(
-    model: &rspice_app_state::workbench::app_state::model::Model,
-    project: &mut rspice_app_state::state::ProjectDescriptor,
-    restored: Option<rspice_app_state::state::ProjectTechnologyBinding>,
-    authority: &RestoreAuthority<'_>,
-) -> Result<(), String> {
-    use rspice_app_services::workbench::lifecycle::project_checkpoint::technology_restore;
-    let verdict = technology_restore(model, restored.as_ref());
-    if let Some(refusal) = verdict.refusal(authority.restored.title()) {
-        return Err(refusal);
-    }
-    let before = authority.before;
-    let context = rspice_app_state::state::ProjectTechnologyChangeContext::new(
-        rspice_app_state::state::ProjectTechnologyChangeAuthority::new(
-            authority.actor.trim(),
-            format!(
-                "Restore of checkpoint {}",
-                authority.restored.checkpoint_id()
-            ),
-            format!(
-                "Restored \u{201c}{}\u{201d} from {}",
-                authority.restored.title(),
-                rspice_app_state::time_compat::utc_stamp(authority.restored.created_unix_ms())
-            ),
-        )
-        .map_err(|error| format!("Who restored it cannot be recorded: {error}"))?,
-        before.checkpoint_id(),
-        rspice_app_state::product::ObjectRevision::new(before.project_revision()).map_err(
-            |error| format!("The \u{201c}Before restore\u{201d} checkpoint is not valid: {error}"),
-        )?,
-        before.created_unix_ms(),
-        before.snapshot_digest(),
-        before.snapshot_byte_len(),
-    )
-    .map_err(|error| {
-        format!("The \u{201c}Before restore\u{201d} checkpoint is not valid: {error}")
-    })?;
-    match restored {
-        Some(binding) => project
-            .attach_technology_audited(binding, context)
-            .map(|_| ())
-            .map_err(|error| format!("The checkpoint's technology was not brought back: {error}")),
-        None => project
-            .detach_technology_audited(context)
-            .map(|_| ())
-            .map_err(|error| format!("The technology was not detached: {error}")),
-    }
 }
 
 fn restore_project_structure_preserving_documents(state: &mut AppState, baseline: LibraryManager) {
@@ -762,7 +656,7 @@ fn kept_in(storage: &mut dyn eframe::Storage, key: &str, text: String) -> bool {
 /// just what the autosave holds, the project is put back as saved and the
 /// autosave offered, as the desktop offers it at a start. When the reader has
 /// worked on since, or the session kept work the autosave does not hold, that
-/// work stays and nothing is asked: the autosave stays on the History page.
+/// work stays and nothing is asked: the autosave is kept until a save.
 pub(crate) fn settle_restart_offer(state: &mut AppState) {
     let autosave = &mut state.platform.project_autosave;
     if autosave.offer.is_none() {
@@ -804,7 +698,7 @@ pub(crate) fn settle_restart_offer(state: &mut AppState) {
     let saved = state.platform.project_lifecycle.accepted_snapshot();
     match saved {
         Ok(saved) if session_holds_the_autosave => {
-            match restore_checkpoint_in_place(state, saved, None) {
+            match restore_checkpoint_in_place(state, saved) {
                 Ok(()) => state.platform.project_autosave.offer = Some(offer),
                 Err(error) => {
                     log::warn!("the saved project was not put back before the offer: {error}");
@@ -816,16 +710,15 @@ pub(crate) fn settle_restart_offer(state: &mut AppState) {
                 LogSeverity::Info,
                 LogSource::Studio,
                 "The unsaved changes this session brought back stay open. The autosave the last \
-                 session left is on the History page.",
+                 session left is kept until you save.",
             );
         }
     }
 }
 
 /// The recovered-work question an open or a start raised: Keep puts the
-/// autosave back in the open project as unsaved changes, Open the saved
-/// project leaves it on the History page, Compare shows it there with what
-/// it changes listed.
+/// autosave back in the open project as unsaved changes; Open the saved
+/// project keeps it until the next save.
 pub(crate) fn process_recovered_work_dialog(state: &mut AppState, ctx: &egui::Context) {
     use autosave::RecoveredWorkAnswer;
     let Some(answer) = autosave::recovered_work_dialog(&mut state.platform, ctx) else {
@@ -834,9 +727,8 @@ pub(crate) fn process_recovered_work_dialog(state: &mut AppState, ctx: &egui::Co
     match answer {
         RecoveredWorkAnswer::Keep(found) => {
             let when = rspice_app_state::time_compat::local_stamp(found.autosave.created_unix_ms());
-            match restore_checkpoint_in_place(state, *found.project, None) {
+            match restore_checkpoint_in_place(state, *found.project) {
                 Ok(()) => {
-                    state.project.project_checkpoint_recovery.invalidate();
                     state.prompt(format!(
                         "Kept the changes recovered from {when}; save to keep them in the project file."
                     ));
@@ -845,22 +737,9 @@ pub(crate) fn process_recovered_work_dialog(state: &mut AppState, ctx: &egui::Co
             }
         }
         RecoveredWorkAnswer::OpenSaved(found) => state.prompt(format!(
-            "Opened the saved project. The recovered changes are on the History page as \u{201c}{}\u{201d} until you save.",
+            "Opened the saved project. The recovered changes are kept as \u{201c}{}\u{201d} until you save.",
             found.autosave.title()
         )),
-        RecoveredWorkAnswer::Compare(found) => {
-            let id = found.autosave.checkpoint_id();
-            let recovery = &mut state.project.project_checkpoint_recovery;
-            recovery.project_id = Some(found.project_id);
-            recovery.invalidate();
-            recovery.set_comparison(id, found.differences);
-            state.project.project_history_selection = Some(id.to_string());
-            state.project.project_page =
-                rspice_app_project::workbench::project::workspace_state::ProjectPage::History;
-            state
-                .workbench
-                .activate(rspice_app_state::workbench::workspace::Workspace::Project);
-        }
     }
 }
 

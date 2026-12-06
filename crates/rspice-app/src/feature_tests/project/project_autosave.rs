@@ -8,9 +8,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::recovery_frames::{
-    app_frame, click_on, offered, offscreen, paint_until, painted, select_row,
-};
+use super::recovery_frames::{app_frame, click_on, offscreen, paint_until, painted};
 use crate::workbench::RSpiceApp;
 use crate::workbench::app_state::AppState;
 use rspice_app_project::workbench::project::health;
@@ -359,76 +357,6 @@ fn after_a_crash_a_technology_not_installed_here_is_said_in_the_question() {
         .expect("the Overview states the technology");
     assert_eq!(technology.state, "Not installed");
     assert_eq!(technology.detail, notice);
-    let _ = std::fs::remove_dir_all(folder);
-}
-
-/// "Open the saved project" leaves the saved project open, clean, and the
-/// autosave on the History page until the next save, which its record says:
-/// the recovery keeps it, and it cannot be pinned.
-#[test]
-fn after_a_crash_open_the_saved_project_keeps_the_autosave_on_the_history_page() {
-    let (folder, saved_parts) = crashed_session("autosave-crash-saved");
-    let (mut app, ctx, asked) = open_after_crash(&folder);
-    app_frame(&ctx, &mut app, click_on(&asked, "Open the saved project"));
-    app_frame(&ctx, &mut app, Vec::new());
-    assert_eq!(parts(&app), saved_parts);
-    assert!(!has_unsaved_changes_fresh(&app.state), "nothing unsaved");
-    assert!(
-        list(&app.state.model)
-            .expect("listed")
-            .checkpoints
-            .iter()
-            .any(|checkpoint| checkpoint.reason() == ProjectCheckpointReason::Autosave),
-        "the autosave is still there to restore"
-    );
-    assert!(
-        app.state.platform.project_autosave.offer.is_none(),
-        "asked once"
-    );
-    app.state.workbench.activate(Workspace::Project);
-    app.state.project.project_page = ProjectPage::History;
-    let autosave = ProjectCheckpointReason::Autosave.label();
-    let shown = paint_until(&ctx, &mut app, |text| {
-        text.lines().any(|line| line == autosave)
-    });
-    let selected = select_row(&ctx, &mut app, &shown, autosave);
-    let text = painted(&selected);
-    assert!(text.contains("For recovery, until you save"), "{text}");
-    assert!(!offered(&selected, "Pin"), "an autosave is not pinned");
-    let _ = std::fs::remove_dir_all(folder);
-}
-
-/// Compare shows the History page with the autosave selected, and what it
-/// changes listed over it.
-#[test]
-fn after_a_crash_compare_lists_what_the_autosave_changes() {
-    let (folder, saved_parts) = crashed_session("autosave-crash-compare");
-    let (mut app, ctx, asked) = open_after_crash(&folder);
-    app_frame(&ctx, &mut app, click_on(&asked, "Compare"));
-    let shown = paint_until(&ctx, &mut app, |text| {
-        text.contains("differs from the checkpoint \u{201c}Autosave\u{201d} in 1 document.")
-    });
-    assert_eq!(app.state.workbench.workspace, Workspace::Project);
-    assert_eq!(app.state.project.project_page, ProjectPage::History);
-    let autosave = list(&app.state.model)
-        .expect("listed")
-        .checkpoints
-        .into_iter()
-        .find(|checkpoint| checkpoint.reason() == ProjectCheckpointReason::Autosave)
-        .expect("the autosave is listed");
-    assert_eq!(
-        app.state.project.project_history_selection,
-        Some(autosave.checkpoint_id().to_string()),
-        "the autosave is selected"
-    );
-    assert!(
-        painted(&shown)
-            .lines()
-            .any(|line| line == "Added since" || line == "Changed"),
-        "{}",
-        painted(&shown)
-    );
-    assert_eq!(parts(&app), saved_parts, "nothing is restored by comparing");
     let _ = std::fs::remove_dir_all(folder);
 }
 

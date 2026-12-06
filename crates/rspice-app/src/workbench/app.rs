@@ -594,9 +594,6 @@ impl RSpiceApp {
         self.state.poll_segment_checks(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.state.poll_project_pack(ctx);
-        // A checkpoint the History page read back goes into the project
-        // before anything draws it.
-        crate::workbench::app_state::services_access::apply_restored_checkpoint(&mut self.state);
         self.project_autosave(ctx);
         // Closing the window while a save copies its results asks, as File > Exit does.
         #[cfg(not(target_arch = "wasm32"))]
@@ -1156,9 +1153,7 @@ impl RSpiceApp {
     /// the browser's last session write kept.
     fn project_autosave(&mut self, ctx: &Context) {
         use rspice_app_services::workbench::app_state::session::{autosave, browser_session};
-        if autosave::project_autosave_tick(&mut self.state, ctx) {
-            self.state.project.project_checkpoint_recovery.invalidate();
-        }
+        autosave::project_autosave_tick(&mut self.state, ctx);
         autosave::take_recovered_work(&mut self.state.model, &mut self.state.platform);
         crate::workbench::app_state::services_access::settle_restart_offer(&mut self.state);
         browser_session::settle_finished(&mut self.state.model, &mut self.state.platform);

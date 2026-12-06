@@ -23,11 +23,7 @@ pub use browser_open_lock::{follow as follow_browser_open_lock, open_anyway};
 #[cfg(not(target_arch = "wasm32"))]
 pub use open_access::open_anyway;
 #[cfg(target_arch = "wasm32")]
-pub(crate) use persistence::{
-    start_browser_checkpoint_delete, start_browser_checkpoint_manifest_update,
-    start_browser_checkpoint_prune, start_browser_checkpoint_publish,
-    start_browser_checkpoint_read,
-};
+pub(crate) use persistence::{start_browser_checkpoint_prune, start_browser_checkpoint_publish};
 #[cfg(not(target_arch = "wasm32"))]
 pub use results_writes::{
     ResultsWrites, keep_results_before_leaving, keep_results_now, results_unsaved,

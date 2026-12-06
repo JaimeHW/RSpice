@@ -643,7 +643,6 @@ impl Host for RSpiceApp {
                     &app.state.model,
                     app.state.project.builtin_models.open,
                     &app.state.project.project_dependency_selection,
-                    &app.state.project.project_history_selection,
                 ) =>
             {
                 "Project".to_owned()
@@ -653,12 +652,6 @@ impl Host for RSpiceApp {
                 ProjectPage::Library => "Cell view".to_owned(),
                 ProjectPage::Configuration => "Configuration".to_owned(),
                 ProjectPage::Dependencies => "Dependency".to_owned(),
-                ProjectPage::History => {
-                    rspice_app_project::workbench::surfaces::project::history::record_title(
-                        &app.state.project,
-                    )
-                    .to_owned()
-                }
             },
             // A chosen Monte Carlo specification or trial names itself.
             Workspace::Verify => {
@@ -1599,10 +1592,6 @@ mod tests {
             (ids::NEW_CELL, ProjectCommand::NewCell),
             (ids::NEW_PROJECT, ProjectCommand::NewProject),
             (ids::PROJECT_LAUNCHER, ProjectCommand::ProjectLauncher),
-            (
-                ids::PROJECT_HISTORY,
-                ProjectCommand::Page(ProjectPage::History),
-            ),
             (ids::SAVE, ProjectCommand::Save),
         ] {
             assert_eq!(id, command.key(), "{command:?}");

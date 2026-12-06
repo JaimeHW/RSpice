@@ -65,8 +65,7 @@ impl ProjectLauncherPage {
 
     /// The pages the launcher lists. A browser keeps no autosave or
     /// checkpoint beside a file for Recovery to list: the work it has not
-    /// saved comes back with its session, and a project's own checkpoints
-    /// are on that project's History page.
+    /// saved comes back with its session.
     pub const SHOWN: &'static [Self] = Self::shown(cfg!(target_arch = "wasm32"));
 
     pub const fn shown(browser: bool) -> &'static [Self] {
@@ -93,16 +92,14 @@ pub enum ProjectPage {
     Library,
     Configuration,
     Dependencies,
-    History,
 }
 
 impl ProjectPage {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 4] = [
         Self::Overview,
         Self::Library,
         Self::Configuration,
         Self::Dependencies,
-        Self::History,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -113,7 +110,6 @@ impl ProjectPage {
             Self::Library => "Library Manager",
             Self::Configuration => "Configuration",
             Self::Dependencies => "Dependencies",
-            Self::History => "History",
         }
     }
 }

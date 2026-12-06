@@ -33,8 +33,7 @@ use crate::time_compat::Instant;
 use crate::workbench::app_state::session::browser_session;
 use crate::workbench::lifecycle::durable_records::{self, BrowserRecords, DurableRecords};
 use crate::workbench::lifecycle::project_checkpoint::{
-    self, CheckpointEdit, DifferenceKind, DocumentDifference, ProjectCheckpointReason,
-    ProjectCheckpointSummary,
+    self, DifferenceKind, DocumentDifference, ProjectCheckpointReason, ProjectCheckpointSummary,
 };
 use crate::workbench::lifecycle::project_lifecycle::{
     self, LifecycleParts, LifecycleSource, LifecycleSourceMut, PlatformState,
@@ -656,8 +655,7 @@ async fn find_recovered_work_in(
         return Ok(None);
     }
     if !newest.pinned()
-        && let Err(error) =
-            project_checkpoint::edit_records(records, &newest, &CheckpointEdit::Pin(true)).await
+        && let Err(error) = project_checkpoint::pin_records(records, &newest).await
     {
         log::warn!("the recovered autosave was not kept from retention: {error}");
     }
@@ -768,8 +766,7 @@ fn find_recovered_work(
     // Kept until the project is saved, whatever the reader answers: the
     // autosaves this session writes would otherwise replace it.
     if !newest.pinned()
-        && let Err(error) =
-            project_checkpoint::edit(&newest, &project_checkpoint::CheckpointEdit::Pin(true))
+        && let Err(error) = project_checkpoint::pin(&newest)
     {
         log::warn!("the recovered autosave was not kept from retention: {error}");
     }
@@ -858,15 +855,13 @@ pub fn unopened_project_dialog(
 pub enum RecoveredWorkAnswer {
     /// Put the autosave back in the open project as unsaved changes.
     Keep(RecoveredWork),
-    /// Keep the saved project open; the autosave stays on the Recovery page
-    /// until the next save.
+    /// Keep the saved project open; the autosave is kept until the next
+    /// save.
     OpenSaved(RecoveredWork),
-    /// Show the Recovery page with what the autosave changes listed.
-    Compare(RecoveredWork),
 }
 
-/// Ask once what to do with recovered work: keep it, open the saved project,
-/// or compare the two. Esc opens the saved project.
+/// Ask once what to do with recovered work, with what it changes listed:
+/// keep it or open the saved project. Esc opens the saved project.
 pub fn recovered_work_dialog(
     platform: &mut PlatformState,
     ctx: &Context,
@@ -883,8 +878,7 @@ pub fn recovered_work_dialog(
         .description(&sentence)
         .size(DialogSize::Transaction)
         .secondary("Open the saved project")
-        .ghost("Compare")
-        .hint("Esc opens the saved project; the changes stay on the History page until you save.")
+        .hint("Esc opens the saved project; the recovered changes are kept until you save.")
         .show(ctx, |ui| {
             let c = Tokens::get(ui.ctx()).color;
             ui.label(
@@ -916,8 +910,9 @@ pub fn recovered_work_dialog(
     let answer = match choice {
         DialogChoice::None => return None,
         DialogChoice::Primary => RecoveredWorkAnswer::Keep,
-        DialogChoice::Ghost => RecoveredWorkAnswer::Compare,
-        DialogChoice::Secondary | DialogChoice::Cancelled => RecoveredWorkAnswer::OpenSaved,
+        DialogChoice::Secondary | DialogChoice::Ghost | DialogChoice::Cancelled => {
+            RecoveredWorkAnswer::OpenSaved
+        }
     };
     platform.project_autosave.offer.take().map(answer)
 }

@@ -90,7 +90,7 @@ impl AppState {
                     project.path = path;
                     self.model.workspace.content.project = project;
                     crate::workbench::app_state::services_access::restore_checkpoint_in_place(
-                        self, snapshot, None,
+                        self, snapshot,
                     )
                     .map(|()| self.platform.project_autosave.restart_from = Some(autosave))
                 } else {

@@ -1,10 +1,10 @@
-//! What the project's open, save, close, checkpoints, History and the
-//! launcher say is in the reader's words: no message speaks of the store's
+//! What the project's open, save, close, checkpoints and the launcher say is
+//! in the reader's words: no message speaks of the store's
 //! own parts (a canonical file, an authority, a journal, a baseline, a
 //! working tree, a closure, a root digest, a pinned source, adopting a save).
 
 /// The shipped sources whose messages reach the reader.
-const SOURCES: [(&str, &str); 15] = [
+const SOURCES: [(&str, &str); 12] = [
     (
         "rspice-project/src/lifecycle.rs",
         include_str!("../../../../rspice-project/src/lifecycle.rs"),
@@ -16,20 +16,6 @@ const SOURCES: [(&str, &str); 15] = [
     (
         "rspice-project/src/lifecycle/dirty.rs",
         include_str!("../../../../rspice-project/src/lifecycle/dirty.rs"),
-    ),
-    (
-        "project/revision_history.rs",
-        include_str!("../../../../rspice-app-project/src/workbench/project/revision_history.rs"),
-    ),
-    (
-        "surfaces/project/history.rs",
-        include_str!("../../../../rspice-app-project/src/workbench/surfaces/project/history.rs"),
-    ),
-    (
-        "docks/inspector/project/recovery.rs",
-        include_str!(
-            "../../../../rspice-app-project/src/workbench/docks/inspector/project/recovery.rs"
-        ),
     ),
     (
         "workflows/project_workflow.rs",

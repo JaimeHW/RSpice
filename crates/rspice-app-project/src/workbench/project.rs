@@ -13,7 +13,6 @@ pub mod library_dialogs;
 mod new_project;
 pub mod properties;
 mod read_only_notice;
-pub mod revision_history;
 pub mod workspace_state;
 
 pub use dependency_status::{DependencyKind, DependencyLibrary};
@@ -80,9 +79,8 @@ impl Feature for ProjectFeature {
 }
 
 /// The dialog steps the feature draws, under the keys the shell's dialog
-/// order lists them by, in that order: New project, the History page's
-/// questions, the configuration dialogs, New Cell, New
-/// View, Copy Cell, Rename Cell, the deletion review and the staged
+/// order lists them by, in that order: New project, the configuration
+/// dialogs, New Cell, New View, Copy Cell, Rename Cell, the deletion review and the staged
 /// deletion. Then the library and view membership dialogs the Library
 /// surface draws, which hold a modal gate while open. Each is open while its
 /// form is. The staged deletion draws nothing, so nothing of it is ever open.
@@ -94,11 +92,6 @@ const DIALOGS: &[FeatureDialog<ProjectFeature>] = &[
         key: DialogKey("project.new_project"),
         is_open: |project| project.new_project.open,
         render: ProjectFeature::render_new_project_dialog,
-    },
-    FeatureDialog {
-        key: DialogKey("project.history"),
-        is_open: crate::workbench::surfaces::project::history::asking,
-        render: crate::workbench::surfaces::project::history::dialogs,
     },
     FeatureDialog {
         key: DialogKey("project.configuration"),
@@ -313,9 +306,6 @@ fn show_inspector(cx: &mut Cx<'_, ProjectFeature>, ui: &mut egui::Ui) {
             page: project.project_page,
             configuration: &mut project.configuration,
             dependency_selection: &project.project_dependency_selection,
-            checkpoint_recovery: &project.project_checkpoint_recovery,
-            history: &project.history,
-            history_selection: &project.project_history_selection,
             builtin_library_open: project.builtin_models.open,
             builtin_model: project
                 .builtin_models
@@ -382,22 +372,6 @@ fn show_inspector(cx: &mut Cx<'_, ProjectFeature>, ui: &mut egui::Ui) {
             crate::workbench::project::library_dialogs::library_files::run_library_file_intent(
                 cx, intent,
             );
-        }
-        Some(ProjectInspectorAction::CheckpointNote(checkpoint, note)) => {
-            crate::workbench::surfaces::project::history::keep_note(
-                ui.ctx(),
-                cx,
-                checkpoint,
-                &note,
-            );
-        }
-        Some(ProjectInspectorAction::CheckpointBudget(mib)) => {
-            if let Err(refusal) = cx.model.preferences.set_scalar(
-                rspice_app_state::workbench::preferences::ScalarPreference::CheckpointBudgetMib,
-                mib,
-            ) {
-                cx.wb.prompt(refusal);
-            }
         }
         None => {}
     }
@@ -575,7 +549,7 @@ impl CommandSet for ProjectCommand {
                 schematic_in_front(reads) && open,
                 "open a schematic or testbench",
             ),
-            Self::RevisionHistory | Self::Properties => (open, "open a project"),
+            Self::Properties => (open, "open a project"),
             Self::Library(command) => {
                 use crate::workbench::surfaces::project::library;
                 let in_front = library::library_page_in_front(reads.wb.workspace, reads.state);
@@ -624,10 +598,6 @@ impl CommandSet for ProjectCommand {
                 cx.state.project_page = page;
             }
             Self::CreateSymbol => open_create_symbol_dialog(cx.state, cx.model, cx.wb),
-            Self::RevisionHistory => {
-                cx.wb.activate(Workspace::Project);
-                cx.state.project_page = ProjectPage::History;
-            }
             // The project's properties are edited in the project inspector,
             // beside the Overview, which selects nothing: the inspector is
             // shown and its Name takes the keys.

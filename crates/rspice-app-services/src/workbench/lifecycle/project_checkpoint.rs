@@ -7,8 +7,7 @@
 //! exports an independent project copy and never overwrites the live project.
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -36,16 +35,12 @@ const SNAPSHOT_SUFFIX: &str = ".rspiceproj";
 const BROWSER_KEY_PREFIX: &str = "rspice.project-recovery.v1";
 const MIB: u64 = 1024 * 1024;
 
-/// Why a checkpoint was taken: by the reader, as an autosave of unsaved
-/// work, or by RSpice just before the change each other reason names.
+/// Why a checkpoint was taken: as an autosave of unsaved work, or by RSpice
+/// just before the change each other reason names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProjectCheckpointReason {
-    #[serde(rename = "manual")]
-    Manual,
     #[serde(rename = "before-save")]
     Save,
-    #[serde(rename = "before-restore")]
-    Restore,
     #[serde(rename = "before-technology-change")]
     TechnologyChange,
     #[serde(rename = "before-library-deletion")]
@@ -59,9 +54,7 @@ pub enum ProjectCheckpointReason {
 impl ProjectCheckpointReason {
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Manual => "Manual checkpoint",
             Self::Save => "Before save",
-            Self::Restore => "Before restore",
             Self::TechnologyChange => "Before technology change",
             Self::LibraryDeletion => "Before library deletion",
             Self::PublicationRestore => "Before restore from publication",
@@ -70,101 +63,9 @@ impl ProjectCheckpointReason {
     }
 }
 
-/// What restoring a checkpoint does to the open project's technology, known
-/// before the reader is asked.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TechnologyRestore {
-    /// The checkpoint was taken under the technology the project has now.
-    Same,
-    /// The technology it was taken under, installed here, comes back.
-    Restores(String),
-    /// It was taken with no technology: the one the project has is detached.
-    Detaches(String),
-    /// The technology it was taken under is not installed here.
-    NotInstalled(String),
-    /// It was taken under another revision of the project's PDK, a change
-    /// whose differences are reviewed on Dependencies.
-    NeedsReview { from: String, to: String },
-}
-
-impl TechnologyRestore {
-    /// Whether the restore can go ahead here.
-    pub const fn allowed(&self) -> bool {
-        matches!(self, Self::Same | Self::Restores(_) | Self::Detaches(_))
-    }
-
-    /// Why the restore cannot go ahead, for a checkpoint named `title`; none
-    /// when it can.
-    pub fn refusal(&self, title: &str) -> Option<String> {
-        match self {
-            Self::Same | Self::Restores(_) | Self::Detaches(_) => None,
-            Self::NotInstalled(label) => Some(format!(
-                "\u{201c}{title}\u{201d} was taken under technology {label}, which is not \
-                 installed on this computer, so it cannot be restored here. Install it on \
-                 Dependencies, or save the checkpoint as a new project."
-            )),
-            Self::NeedsReview { from, to } => Some(format!(
-                "Restoring \u{201c}{title}\u{201d} changes the PDK from {from} to {to}, and a \
-                 PDK change has its differences reviewed on Dependencies. Change the \
-                 technology there first, or save the checkpoint as a new project."
-            )),
-        }
-    }
-}
-
-/// The name a person knows a technology by: its PDK and revision, or its
-/// model package and version when it has no PDK.
-pub fn technology_name(binding: &crate::state::ProjectTechnologyBinding) -> String {
-    binding.pdk_package().map_or_else(
-        || {
-            binding.package_version().map_or_else(
-                || binding.package_name().to_owned(),
-                |version| format!("{} {version}", binding.package_name()),
-            )
-        },
-        |pin| pin.display_label(),
-    )
-}
-
-/// What restoring a checkpoint taken under `restored` does to the technology
-/// of the project `model` holds.
-pub fn technology_restore(
-    model: &Model,
-    restored: Option<&crate::state::ProjectTechnologyBinding>,
-) -> TechnologyRestore {
-    let current = model.workspace.content.project.technology_binding();
-    if restored == current {
-        return TechnologyRestore::Same;
-    }
-    let Some(restored) = restored else {
-        return TechnologyRestore::Detaches(current.map(technology_name).unwrap_or_default());
-    };
-    if let Some(pin) = restored.pdk_package()
-        && model
-            .pdk_config
-            .technology_registry
-            .validate_project_binding(restored)
-            .is_err()
-    {
-        return TechnologyRestore::NotInstalled(pin.display_label());
-    }
-    match (
-        current.and_then(|binding| binding.pdk_package()),
-        restored.pdk_package(),
-    ) {
-        (Some(now), Some(then)) if now != then => TechnologyRestore::NeedsReview {
-            from: now.display_label(),
-            to: then.display_label(),
-        },
-        _ => TechnologyRestore::Restores(technology_name(restored)),
-    }
-}
-
 /// How long retention keeps a checkpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckpointRetention {
-    /// Manual and pinned checkpoints: never removed automatically.
-    UntilDeleted,
     /// An autosave: only the newest is kept, and a save removes it.
     UntilNextSave,
     /// The autosave a recovery offered: kept through the autosaves after
@@ -179,7 +80,6 @@ impl CheckpointRetention {
     /// The rule in the words the Recovery page and its inspector use.
     pub const fn label(self) -> &'static str {
         match self {
-            Self::UntilDeleted => "Until you delete it",
             Self::UntilNextSave => "Until the next save",
             Self::ForRecovery => "For recovery, until you save",
             Self::WithinBudget => "While it fits the automatic space",
@@ -197,10 +97,7 @@ struct ProjectCheckpointManifest {
     project_revision: u64,
     reason: ProjectCheckpointReason,
     created_unix_ms: u64,
-    /// What the reader wrote about the checkpoint, one line.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    note: Option<String>,
-    /// Kept until the reader deletes it, whatever its reason.
+    /// An autosave a recovery offered, kept from retention until a save.
     pinned: bool,
     snapshot_digest: ContentDigest,
     snapshot_byte_len: u64,
@@ -219,8 +116,7 @@ impl ProjectCheckpointManifest {
     /// The checkpoint's name and when it was taken, as its row would state
     /// them, for a quarantine of it.
     fn named(&self) -> Option<(String, u64)> {
-        let title = self.note.as_deref().unwrap_or(self.reason.label());
-        Some((title.to_owned(), self.created_unix_ms))
+        Some((self.reason.label().to_owned(), self.created_unix_ms))
     }
 }
 
@@ -276,7 +172,6 @@ pub struct ProjectCheckpointSummary {
     project_revision: u64,
     reason: ProjectCheckpointReason,
     created_unix_ms: u64,
-    note: Option<String>,
     pinned: bool,
     snapshot_digest: ContentDigest,
     snapshot_byte_len: u64,
@@ -447,11 +342,6 @@ impl ProjectCheckpointSummary {
         self.snapshot_digest
     }
 
-    /// What the reader wrote about the checkpoint.
-    pub fn note(&self) -> Option<&str> {
-        self.note.as_deref()
-    }
-
     pub const fn pinned(&self) -> bool {
         self.pinned
     }
@@ -461,10 +351,9 @@ impl ProjectCheckpointSummary {
         self.saved_generation
     }
 
-    /// The checkpoint's name in a list: the reader's note when it has one,
-    /// otherwise its reason.
-    pub fn title(&self) -> &str {
-        self.note().unwrap_or(self.reason.label())
+    /// The checkpoint's name in a list: its reason.
+    pub const fn title(&self) -> &str {
+        self.reason.label()
     }
 
     /// Its name and when it was taken, for a quarantine of it.
@@ -477,108 +366,12 @@ impl ProjectCheckpointSummary {
         // retention is the one a recovery keeps, never one kept for good.
         if self.pinned && matches!(self.reason, ProjectCheckpointReason::Autosave) {
             CheckpointRetention::ForRecovery
-        } else if self.pinned || matches!(self.reason, ProjectCheckpointReason::Manual) {
-            CheckpointRetention::UntilDeleted
         } else if matches!(self.reason, ProjectCheckpointReason::Autosave) {
             CheckpointRetention::UntilNextSave
         } else {
             CheckpointRetention::WithinBudget
         }
     }
-}
-
-/// A catalog entry for a checkpoint that exists only in a test, so a surface
-/// can be drawn over a populated catalog without publishing one.
-#[cfg(all(any(test, feature = "test-support"), not(target_arch = "wasm32")))]
-pub fn fixture_summary(
-    project_name: &str,
-    project_revision: u64,
-    reason: ProjectCheckpointReason,
-    created_unix_ms: u64,
-    snapshot_byte_len: u64,
-) -> ProjectCheckpointSummary {
-    ProjectCheckpointSummary {
-        checkpoint_id: Uuid::new_v4(),
-        project_id: Uuid::new_v4().to_string(),
-        project_name: project_name.to_owned(),
-        project_revision,
-        reason,
-        created_unix_ms,
-        note: None,
-        pinned: false,
-        snapshot_digest: ContentDigest::from_bytes([0x5a; 32]),
-        snapshot_byte_len,
-        saved_generation: None,
-        technology: None,
-        locator: ProjectCheckpointLocator::Native {
-            manifest: PathBuf::from("fixture.checkpoint.json"),
-            snapshot: PathBuf::from("fixture.rspiceproj"),
-        },
-    }
-}
-
-#[cfg(all(any(test, feature = "test-support"), not(target_arch = "wasm32")))]
-impl ProjectCheckpointSummary {
-    /// The fixture with a note written on it.
-    #[must_use]
-    pub fn with_note(mut self, note: &str) -> Self {
-        self.note = Some(note.to_owned());
-        self
-    }
-
-    /// The fixture pinned.
-    #[must_use]
-    pub const fn pinned_fixture(mut self) -> Self {
-        self.pinned = true;
-        self
-    }
-}
-
-/// A set-aside artifact that exists only in a test.
-#[cfg(all(any(test, feature = "test-support"), not(target_arch = "wasm32")))]
-pub fn fixture_quarantine(
-    label: &str,
-    damage: CheckpointDamage,
-    detail: &str,
-) -> ProjectCheckpointQuarantine {
-    ProjectCheckpointQuarantine {
-        label: label.to_owned(),
-        named: None,
-        damage,
-        detail: detail.to_owned(),
-        artifacts: Vec::new(),
-    }
-}
-
-#[cfg(all(any(test, feature = "test-support"), not(target_arch = "wasm32")))]
-impl ProjectCheckpointQuarantine {
-    /// The same artifact, its record naming it `title`, taken at
-    /// `created_unix_ms`.
-    #[must_use]
-    pub fn named_fixture(mut self, title: &str, created_unix_ms: u64) -> Self {
-        self.named = Some((title.to_owned(), created_unix_ms));
-        self
-    }
-}
-
-pub fn matches_current_state(
-    summary: &ProjectCheckpointSummary,
-    state: &dyn LifecycleSource,
-) -> Result<bool, String> {
-    capture_current_state(state)?.matches(summary)
-}
-
-/// The open project as a checkpoint of it would hold it, read off the model.
-/// Comparing it with a checkpoint is work for a background thread.
-#[derive(Debug)]
-pub struct CurrentProjectState {
-    project: ProjectSnapshot,
-}
-
-pub fn capture_current_state(state: &dyn LifecycleSource) -> Result<CurrentProjectState, String> {
-    checkpoint_snapshot(state)
-        .map(|project| CurrentProjectState { project })
-        .map_err(|error| format!("project checkpoint comparison failed: {error}"))
 }
 
 /// The open project as a checkpoint holds it: each library kept in a folder
@@ -594,43 +387,6 @@ fn checkpoint_snapshot(
         .model
         .hold_unsaved_library_files(&mut project.file);
     Ok(project)
-}
-
-impl CurrentProjectState {
-    /// Whether `summary` holds exactly this project, by its manifest: the
-    /// checkpoint's snapshot is not read.
-    pub fn matches(&self, summary: &ProjectCheckpointSummary) -> Result<bool, String> {
-        self.project
-            .file
-            .validate()
-            .map_err(|error| format!("current project is invalid: {error}"))?;
-        let serialized = crate::io::project_io::serialize_project_file(&self.project)
-            .map_err(|error| format!("current project comparison serialization failed: {error}"))?;
-        Ok(digest(serialized.as_bytes()) == summary.snapshot_digest
-            && serialized.len() as u64 == summary.snapshot_byte_len)
-    }
-
-    /// The documents in which this project differs from the checkpoint
-    /// `summary` names, read back and verified here; none when it holds
-    /// exactly this project.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn differences(
-        &self,
-        summary: &ProjectCheckpointSummary,
-    ) -> Result<Vec<DocumentDifference>, String> {
-        if self.matches(summary)? {
-            return Ok(Vec::new());
-        }
-        differences_between(&self.project, &load(summary)?)
-    }
-
-    /// The documents in which this project differs from `checkpoint`.
-    pub fn differences_from(
-        &self,
-        checkpoint: &ProjectSnapshot,
-    ) -> Result<Vec<DocumentDifference>, String> {
-        differences_between(&self.project, checkpoint)
-    }
 }
 
 /// How a document of the open project stands against a checkpoint's.
@@ -784,7 +540,6 @@ fn seal_checkpoint(
         project_revision: project.file.workspace.project.revision().get(),
         reason,
         created_unix_ms,
-        note: None,
         pinned: false,
         snapshot_digest: digest(bytes),
         snapshot_byte_len: bytes.len().try_into().unwrap_or(u64::MAX),
@@ -1000,14 +755,6 @@ pub fn recovery_copy_file_name(summary: &ProjectCheckpointSummary) -> String {
     )
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub fn recovery_copy_bytes(
-    summary: &ProjectCheckpointSummary,
-    destination: &Path,
-) -> Result<Vec<u8>, String> {
-    recovery_copy_text(&recovery_copy(summary, destination)?)
-}
-
 /// The checkpoint's project as a new project at `destination`. Each library
 /// path written relative to the project's folder is rewritten to name the
 /// same folder from the copy's, and the unsaved edits to those libraries
@@ -1124,11 +871,6 @@ fn validate_manifest(manifest: &ProjectCheckpointManifest) -> Result<(), String>
     if manifest.created_unix_ms == 0 {
         return Err("project checkpoint has an invalid creation time".to_owned());
     }
-    if let Some(note) = &manifest.note
-        && normalized_note(note)?.as_ref() != Some(note)
-    {
-        return Err("project checkpoint note is not one trimmed line of text".to_owned());
-    }
     if manifest.snapshot_byte_len == 0 {
         return Err("project checkpoint snapshot is empty".to_owned());
     }
@@ -1154,7 +896,6 @@ fn summary_from_manifest(
         project_revision: manifest.project_revision,
         reason: manifest.reason,
         created_unix_ms: manifest.created_unix_ms,
-        note: manifest.note,
         pinned: manifest.pinned,
         snapshot_digest: manifest.snapshot_digest,
         snapshot_byte_len: manifest.snapshot_byte_len,
@@ -1164,17 +905,8 @@ fn summary_from_manifest(
     })
 }
 
-/// A note as it is stored: one line, trimmed, or none when it is blank.
-pub fn normalized_note(note: &str) -> Result<Option<String>, String> {
-    let note = note.trim();
-    if note.chars().any(char::is_control) {
-        return Err("a checkpoint note is one line of text".to_owned());
-    }
-    Ok((!note.is_empty()).then(|| note.to_owned()))
-}
-
 /// The positions in `checkpoints`, sorted newest first, that retention
-/// removes. Manual and pinned checkpoints are never among them. Of the
+/// removes. An autosave a recovery keeps is never among them. Of the
 /// autosaves only the newest stays. The other automatic checkpoints are kept
 /// newest first while they fit in `budget_bytes`, the newest of them always,
 /// and once one does not fit it goes with everything older.
@@ -1186,7 +918,7 @@ fn retention_removals(checkpoints: &[ProjectCheckpointSummary], budget_bytes: u6
     let mut budget_full = false;
     for (index, checkpoint) in checkpoints.iter().enumerate() {
         match checkpoint.retention() {
-            CheckpointRetention::UntilDeleted | CheckpointRetention::ForRecovery => {}
+            CheckpointRetention::ForRecovery => {}
             CheckpointRetention::UntilNextSave => {
                 if autosave_kept {
                     removals.push(index);
@@ -1208,31 +940,11 @@ fn retention_removals(checkpoints: &[ProjectCheckpointSummary], budget_bytes: u6
     removals
 }
 
-/// A budget in the whole units it is chosen in: "512 MiB", "2 GiB".
-pub fn budget_label(bytes: u64) -> String {
-    let mib = bytes / MIB;
-    if mib >= 1024 && mib.is_multiple_of(1024) {
-        format!("{} GiB", mib / 1024)
-    } else {
-        format!("{mib} MiB")
-    }
-}
-
-/// What the reader changes about a checkpoint.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CheckpointEdit {
-    /// Write this note on it, or clear it.
-    Note(Option<String>),
-    /// Keep it until the reader deletes it, or let retention have it again.
-    Pin(bool),
-}
-
-/// The manifest in `stored` with `edit` made, when it is still the one
-/// `summary` was listed from.
-fn edited_manifest(
+/// The manifest in `stored` pinned, when it is still the one `summary` was
+/// listed from.
+fn pinned_manifest(
     summary: &ProjectCheckpointSummary,
     stored: &[u8],
-    edit: &CheckpointEdit,
 ) -> Result<ProjectCheckpointManifest, String> {
     let mut manifest = serde_json::from_slice::<ProjectCheckpointManifest>(stored)
         .map_err(|error| format!("checkpoint manifest is invalid: {error}"))?;
@@ -1241,22 +953,19 @@ fn edited_manifest(
     {
         return Err("the checkpoint changed on disk after it was listed".to_owned());
     }
-    match edit {
-        CheckpointEdit::Note(note) => manifest.note.clone_from(note),
-        CheckpointEdit::Pin(pinned) => manifest.pinned = *pinned,
-    }
+    manifest.pinned = true;
     validate_manifest(&manifest)?;
     Ok(manifest)
 }
 
-/// Make `edit` to the checkpoint's manifest, in place of the bytes it was
-/// read from.
+/// Keep the autosave a recovery offered from retention until a save, in
+/// place of the manifest bytes it was read from.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn edit(summary: &ProjectCheckpointSummary, edit: &CheckpointEdit) -> Result<(), String> {
+pub fn pin(summary: &ProjectCheckpointSummary) -> Result<(), String> {
     let (path, _) = summary.locator.files().ok_or(KEPT_IN_THE_BROWSER)?;
     let stored = std::fs::read(path)
         .map_err(|error| format!("checkpoint manifest could not be read: {error}"))?;
-    let manifest = edited_manifest(summary, &stored, edit)?;
+    let manifest = pinned_manifest(summary, &stored)?;
     let mut bytes = serde_json::to_vec_pretty(&manifest)
         .map_err(|error| format!("project checkpoint manifest serialization failed: {error}"))?;
     bytes.push(b'\n');
@@ -1275,17 +984,6 @@ pub fn delete(summary: &ProjectCheckpointSummary) -> Result<(), String> {
     let (manifest, snapshot) = summary.locator.files().ok_or(KEPT_IN_THE_BROWSER)?;
     let mut failures = Vec::new();
     remove_checkpoint(manifest, snapshot, &mut failures);
-    joined(failures)
-}
-
-/// Delete the files an artifact that failed verification was found as.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn delete_set_aside(artifact: &ProjectCheckpointQuarantine) -> Result<(), String> {
-    let mut failures = Vec::new();
-    remove_artifacts(
-        artifact.artifacts.iter().map(PathBuf::as_path),
-        &mut failures,
-    );
     joined(failures)
 }
 
@@ -1470,16 +1168,6 @@ fn joined(failures: Vec<String>) -> Result<(), String> {
     }
 }
 
-/// The disk space the checkpoints in `checkpoints` that the budget governs
-/// take up.
-pub fn budget_use(checkpoints: &[ProjectCheckpointSummary]) -> u64 {
-    checkpoints
-        .iter()
-        .filter(|checkpoint| checkpoint.retention() == CheckpointRetention::WithinBudget)
-        .map(ProjectCheckpointSummary::snapshot_byte_len)
-        .sum()
-}
-
 fn sort_newest_first(checkpoints: &mut [ProjectCheckpointSummary]) {
     checkpoints.sort_by(|left, right| {
         right
@@ -1487,12 +1175,6 @@ fn sort_newest_first(checkpoints: &mut [ProjectCheckpointSummary]) {
             .cmp(&left.created_unix_ms)
             .then_with(|| right.checkpoint_id.cmp(&left.checkpoint_id))
     });
-}
-
-/// Where this project's checkpoints are kept, as the reader would look for them.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn storage_location(model: &Model) -> Result<PathBuf, String> {
-    checkpoint_directory(model)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2227,11 +1909,10 @@ pub async fn delete_records(
     Ok(())
 }
 
-/// Make `edit` to a checkpoint's manifest in the browser's records.
-pub async fn edit_records(
+/// [`pin`] in the browser's records.
+pub async fn pin_records(
     records: &dyn DurableRecords,
     summary: &ProjectCheckpointSummary,
-    edit: &CheckpointEdit,
 ) -> Result<(), String> {
     let (manifest_key, _) = summary
         .locator
@@ -2242,7 +1923,7 @@ pub async fn edit_records(
         .await?
         .and_then(Record::into_text)
         .ok_or("the checkpoint's manifest is missing from the browser's storage")?;
-    let manifest = edited_manifest(summary, stored.as_bytes(), edit)?;
+    let manifest = pinned_manifest(summary, stored.as_bytes())?;
     let text = serde_json::to_string(&manifest)
         .map_err(|error| format!("project checkpoint manifest serialization failed: {error}"))?;
     records.put(manifest_key, Record::Text(text)).await?;
@@ -2472,59 +2153,6 @@ fn visit_browser_checkpoint_record(
     }
 }
 
-/// List the open project's checkpoints in the browser's records, off the
-/// frame.
-#[cfg(target_arch = "wasm32")]
-pub fn start_list(
-    model: &Model,
-    complete: impl FnOnce(Result<ProjectCheckpointCatalog, String>) + 'static,
-) {
-    let project_id = model.workspace.content.project.id().to_string();
-    let Some(records) = crate::workbench::lifecycle::durable_records::browser_records() else {
-        complete(Err("this browser keeps no checkpoints".to_owned()));
-        return;
-    };
-    wasm_bindgen_futures::spawn_local(async move {
-        complete(catalog_records(&*records.checkpoints, &project_id).await);
-    });
-}
-
-#[cfg(target_arch = "wasm32")]
-pub fn start_recovery_copy_bytes(
-    summary: ProjectCheckpointSummary,
-    destination: PathBuf,
-    complete: impl FnOnce(Result<Vec<u8>, String>) + 'static,
-) {
-    let ProjectCheckpointLocator::Browser { snapshot_key, .. } = &summary.locator;
-    crate::workbench::lifecycle::project_lifecycle::start_browser_checkpoint_read(
-        snapshot_key.clone(),
-        move |result| {
-            complete(result.and_then(|bytes| {
-                let mut project = validate_snapshot_bytes(&summary, &bytes)?;
-                project.file.workspace.project =
-                    project.file.workspace.project.fork_copy_at(destination);
-                crate::io::project_io::serialize_project_file(&project)
-                    .map(String::into_bytes)
-                    .map_err(|error| format!("recovery copy serialization failed: {error}"))
-            }));
-        },
-    );
-}
-
-/// Read a checkpoint's project back from the browser's store, verified
-/// against its manifest.
-#[cfg(target_arch = "wasm32")]
-pub fn start_load(
-    summary: ProjectCheckpointSummary,
-    complete: impl FnOnce(Result<ProjectSnapshot, String>) + 'static,
-) {
-    let ProjectCheckpointLocator::Browser { snapshot_key, .. } = &summary.locator;
-    crate::workbench::lifecycle::project_lifecycle::start_browser_checkpoint_read(
-        snapshot_key.clone(),
-        move |result| complete(result.and_then(|bytes| validate_snapshot_bytes(&summary, &bytes))),
-    );
-}
-
 #[cfg(target_arch = "wasm32")]
 thread_local! {
     /// The browser store's changes that finish after the frame that started
@@ -2543,69 +2171,10 @@ fn note_browser_store_change(failure: Option<String>) {
     });
 }
 
-/// How many changes to the browser store have finished on their own; the
-/// Recovery page lists again when the count moves.
-#[cfg(target_arch = "wasm32")]
-pub fn browser_store_changes() -> u64 {
-    BROWSER_STORE_CHANGES.with(|changes| changes.borrow().0)
-}
-
 /// What the browser store's own changes could not do, once.
 #[cfg(target_arch = "wasm32")]
 pub fn take_browser_store_failures() -> Vec<String> {
     BROWSER_STORE_CHANGES.with(|changes| std::mem::take(&mut changes.borrow_mut().1))
-}
-
-/// Make `edit` to the checkpoint's stored manifest, while it is still the
-/// one the checkpoint was listed from.
-#[cfg(target_arch = "wasm32")]
-pub fn start_edit(
-    summary: &ProjectCheckpointSummary,
-    edit: CheckpointEdit,
-    complete: impl FnOnce(Result<(), String>) + 'static,
-) {
-    let ProjectCheckpointLocator::Browser { manifest_key, .. } = &summary.locator;
-    let listed = summary.clone();
-    crate::workbench::lifecycle::project_lifecycle::start_browser_checkpoint_manifest_update(
-        manifest_key.clone(),
-        move |stored| {
-            let stored = stored.ok_or_else(|| "the checkpoint is no longer stored".to_owned())?;
-            let manifest = edited_manifest(&listed, stored.as_bytes(), &edit)?;
-            serde_json::to_string(&manifest).map_err(|error| {
-                format!("project checkpoint manifest serialization failed: {error}")
-            })
-        },
-        complete,
-    );
-}
-
-/// Delete a checkpoint: its manifest first, so it is no longer listed, then
-/// its snapshot.
-#[cfg(target_arch = "wasm32")]
-pub fn start_delete(
-    summary: &ProjectCheckpointSummary,
-    complete: impl FnOnce(Result<(), String>) + 'static,
-) {
-    let ProjectCheckpointLocator::Browser {
-        manifest_key,
-        snapshot_key,
-    } = &summary.locator;
-    crate::workbench::lifecycle::project_lifecycle::start_browser_checkpoint_delete(
-        vec![manifest_key.clone(), snapshot_key.clone()],
-        complete,
-    );
-}
-
-/// Delete the records an artifact that failed verification was found as.
-#[cfg(target_arch = "wasm32")]
-pub fn start_delete_set_aside(
-    artifact: &ProjectCheckpointQuarantine,
-    complete: impl FnOnce(Result<(), String>) + 'static,
-) {
-    crate::workbench::lifecycle::project_lifecycle::start_browser_checkpoint_delete(
-        artifact.artifact_keys.clone(),
-        complete,
-    );
 }
 
 /// Bring the browser store up to a save that has been written: the version
@@ -2680,7 +2249,7 @@ mod tests {
     fn checkpoint_clock_failure_precedes_publication() {
         let state = ServicesHost::default();
         for reason in [
-            ProjectCheckpointReason::Manual,
+            ProjectCheckpointReason::Save,
             ProjectCheckpointReason::TechnologyChange,
         ] {
             for epoch in [
@@ -2706,7 +2275,6 @@ mod tests {
             project_revision: 7,
             reason: ProjectCheckpointReason::TechnologyChange,
             created_unix_ms: 42,
-            note: None,
             pinned: false,
             snapshot_digest: ContentDigest::from_bytes([0x51; 32]),
             snapshot_byte_len: 128,
@@ -2730,7 +2298,6 @@ mod tests {
             project_revision: 7,
             reason: ProjectCheckpointReason::Autosave,
             created_unix_ms: 42,
-            note: None,
             pinned: false,
             snapshot_digest: ContentDigest::from_bytes([0x51; 32]),
             snapshot_byte_len: 128,
@@ -2772,7 +2339,6 @@ mod tests {
             project_revision: project.file.workspace.project.revision().get(),
             reason: ProjectCheckpointReason::TechnologyChange,
             created_unix_ms: 1,
-            note: None,
             pinned: false,
             snapshot_digest: digest(&bytes),
             snapshot_byte_len: bytes.len() as u64,
@@ -2793,20 +2359,9 @@ mod tests {
         let mut wrong_name = summary.clone();
         wrong_name.project_name = "Different project".to_owned();
         assert!(validate_snapshot_bytes(&wrong_name, &bytes).is_err());
-        assert!(matches_current_state(&summary, &state).expect("state digest compares"));
         let mut changed = bytes;
         changed.push(b' ');
         assert!(validate_snapshot_bytes(&summary, &changed).is_err());
-
-        let mut changed_state = state;
-        changed_state.model.workspace.content.decks = vec![crate::state::ProjectDeck::for_file(
-            std::path::Path::new("decks/amp.cir"),
-            None,
-        )];
-        assert!(
-            !matches_current_state(&summary, &changed_state)
-                .expect("changed state digest compares")
-        );
     }
 
     #[test]
@@ -2855,8 +2410,9 @@ mod tests {
             ProjectSourceRegistry::try_from_bundles([veriloga]).expect("source registry is valid");
         state.model.workspace.content.project_sources_dirty = true;
 
-        let (manifest, serialized) = prepare_checkpoint(&state, ProjectCheckpointReason::Manual)
-            .expect("a checkpoint with the project-wide source prepares");
+        let (manifest, serialized) =
+            prepare_checkpoint(&state, ProjectCheckpointReason::TechnologyChange)
+                .expect("a checkpoint with the project-wide source prepares");
         assert_eq!(manifest.snapshot_digest, digest(serialized.as_bytes()));
         assert_eq!(manifest.snapshot_byte_len, serialized.len() as u64);
 
@@ -3015,8 +2571,8 @@ mod tests {
             .content
             .project
             .set_path(directory.join("source.rspiceproj"));
-        let checkpoint =
-            create(&mut state, ProjectCheckpointReason::Manual).expect("checkpoint publishes");
+        let checkpoint = create(&mut state, ProjectCheckpointReason::TechnologyChange)
+            .expect("checkpoint publishes");
         let (_, snapshot) = checkpoint.locator.files().expect("kept on disk");
         let mut bytes = std::fs::read(snapshot).expect("snapshot reads");
         let last = bytes.len() - 1;
@@ -3029,46 +2585,6 @@ mod tests {
         let refused = load(&catalog.checkpoints[0]).expect_err("restore verifies the bytes");
         assert!(refused.contains("integrity manifest"), "{refused}");
         let _ = std::fs::remove_dir_all(&directory);
-    }
-
-    /// Publish one checkpoint of `state` into `directory`, dated `created`,
-    /// through the store's own write, then retention under `budget_bytes`.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn publish_dated(
-        state: &ServicesHost,
-        directory: &Path,
-        reason: ProjectCheckpointReason,
-        created: u64,
-        budget_bytes: u64,
-    ) -> ProjectCheckpointSummary {
-        CheckpointCapture {
-            project: crate::workbench::lifecycle::project_lifecycle::snapshot(state)
-                .expect("snapshot"),
-            reason,
-            created_unix_ms: created,
-            directory: directory.to_path_buf(),
-            budget_bytes,
-        }
-        .publish()
-        .expect("checkpoint publishes")
-        .summary
-    }
-
-    /// Rewrite a published checkpoint's manifest with `pinned` and `note`, as
-    /// the reader's edit leaves it.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn mark(summary: &ProjectCheckpointSummary, pinned: bool, note: Option<&str>) {
-        let (manifest, _) = summary.locator.files().expect("kept on disk");
-        let mut stored: ProjectCheckpointManifest =
-            serde_json::from_slice(&std::fs::read(manifest).expect("manifest reads"))
-                .expect("manifest parses");
-        stored.pinned = pinned;
-        stored.note = note.map(str::to_owned);
-        std::fs::write(
-            manifest,
-            serde_json::to_vec_pretty(&stored).expect("manifest encodes"),
-        )
-        .expect("manifest writes");
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -3085,42 +2601,40 @@ mod tests {
         (state, directory)
     }
 
-    /// Nine checkpoints of every kind, oldest first, under a budget that
-    /// holds two snapshots: retention keeps both manual checkpoints and the
-    /// pinned one, the newest autosave, and the two newest of the others,
-    /// and removes the rest from disk.
+    /// Seven checkpoints, oldest first, under a budget that holds two
+    /// snapshots: retention keeps the autosave a recovery pinned, the newest
+    /// autosave and the two newest of the others, and removes the rest from
+    /// disk.
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
-    fn retention_keeps_manual_and_pinned_checkpoints_and_drops_the_oldest_automatic_ones() {
+    fn retention_keeps_the_recovered_autosave_and_drops_the_oldest_automatic_ones() {
         use ProjectCheckpointReason as Reason;
         let (state, directory) = fixture_directory("checkpoint-retention");
         let recovery = checkpoint_directory(&state.model).expect("directory");
         let project =
             crate::workbench::lifecycle::project_lifecycle::snapshot(&state).expect("snapshot");
         let plan = [
-            (Reason::Manual, false, None),
-            (Reason::TechnologyChange, false, None),
-            (Reason::Save, true, None),
-            (Reason::Autosave, false, None),
-            (Reason::LibraryDeletion, false, None),
-            (Reason::Manual, false, Some("before rewiring the bias")),
-            (Reason::Autosave, false, None),
-            (Reason::Save, false, None),
-            (Reason::PublicationRestore, false, None),
+            (Reason::TechnologyChange, false),
+            (Reason::Autosave, true),
+            (Reason::Autosave, false),
+            (Reason::LibraryDeletion, false),
+            (Reason::Autosave, false),
+            (Reason::Save, false),
+            (Reason::PublicationRestore, false),
         ];
         let mut published = Vec::new();
-        for (index, (reason, pinned, note)) in plan.into_iter().enumerate() {
-            // Written without retention, so all nine are there to prune.
+        for (index, (reason, pinned)) in plan.into_iter().enumerate() {
+            // Written without retention, so all seven are there to prune.
             let (manifest, serialized) =
                 seal_checkpoint(&project, reason, 1_000 + index as u64).expect("seals");
             let summary =
                 publish_native(&recovery, &manifest, serialized.as_bytes()).expect("publishes");
-            if pinned || note.is_some() {
-                mark(&summary, pinned, note);
+            if pinned {
+                pin(&summary).expect("pins");
             }
             published.push(summary);
         }
-        assert_eq!(list(&state.model).expect("lists").checkpoints.len(), 9);
+        assert_eq!(list(&state.model).expect("lists").checkpoints.len(), 7);
 
         let snapshot = published[0].snapshot_byte_len();
         prune_retention(&recovery, &published[0].project_id, 2 * snapshot).expect("prunes");
@@ -3135,59 +2649,19 @@ mod tests {
         assert_eq!(
             kept,
             [
-                (1_008, "Before restore from publication".to_owned()),
-                (1_007, "Before save".to_owned()),
-                (1_006, "Autosave".to_owned()),
-                (1_005, "before rewiring the bias".to_owned()),
-                (1_002, "Before save".to_owned()),
-                (1_000, "Manual checkpoint".to_owned()),
+                (1_006, "Before restore from publication".to_owned()),
+                (1_005, "Before save".to_owned()),
+                (1_004, "Autosave".to_owned()),
+                (1_001, "Autosave".to_owned()),
             ]
         );
-        for removed in [1, 3, 4] {
+        for removed in [0, 2, 3] {
             let (manifest, snapshot) = published[removed].locator.files().expect("kept on disk");
             assert!(
                 !manifest.exists() && !snapshot.exists(),
                 "{removed} is on disk"
             );
         }
-        let _ = std::fs::remove_dir_all(&directory);
-    }
-
-    /// However many automatic checkpoints follow it, a manual one is never
-    /// what retention removes.
-    #[test]
-    #[cfg(not(target_arch = "wasm32"))]
-    fn a_manual_checkpoint_survives_any_number_of_automatic_ones() {
-        use ProjectCheckpointReason as Reason;
-        let (state, directory) = fixture_directory("checkpoint-manual-survives");
-        let recovery = checkpoint_directory(&state.model).expect("directory");
-        let manual = publish_dated(&state, &recovery, Reason::Manual, 1_000, 1);
-        let automatic = [
-            Reason::Save,
-            Reason::Autosave,
-            Reason::TechnologyChange,
-            Reason::LibraryDeletion,
-            Reason::Restore,
-            Reason::PublicationRestore,
-        ];
-        for index in 0..30_u64 {
-            let reason = automatic[usize::try_from(index).expect("small") % automatic.len()];
-            publish_dated(&state, &recovery, reason, 2_000 + index, 1);
-        }
-        let kept = list(&state.model).expect("lists").checkpoints;
-        assert!(
-            kept.iter()
-                .any(|checkpoint| checkpoint.checkpoint_id() == manual.checkpoint_id()),
-            "the manual checkpoint was removed"
-        );
-        // Under a one-byte budget: the manual one, the newest autosave and
-        // the newest of the others.
-        assert_eq!(
-            kept.iter()
-                .map(ProjectCheckpointSummary::reason)
-                .collect::<Vec<_>>(),
-            [Reason::PublicationRestore, Reason::Autosave, Reason::Manual]
-        );
         let _ = std::fs::remove_dir_all(&directory);
     }
 

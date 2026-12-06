@@ -144,7 +144,6 @@ fn checkpoint_before_library_deletion(cx: &mut Cx<'_, ProjectFeature>) -> Result
             cx.model.workspace.content.project.id().to_string(),
         ),
     )?;
-    cx.state.project_checkpoint_recovery.invalidate();
     Ok(())
 }
 

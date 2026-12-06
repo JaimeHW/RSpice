@@ -72,9 +72,8 @@ fn press_run_deck(replay: &mut Replay) {
 
 /// `author_deck` and the native half of `run`: the editor takes the typed
 /// deck, one press of Run checks and runs it, the finished run shows on the
-/// dock's Plot tab under the editor, a press of the Runs tab shows its done
-/// task there, and the palette opens the History page on its Create
-/// checkpoint.
+/// dock's Plot tab under the editor, and a press of the Runs tab shows its
+/// done task there.
 #[test]
 fn the_engine_recovery_script_authors_and_runs_its_deck() {
     let mut replay = Replay::new();
@@ -126,9 +125,6 @@ fn the_engine_recovery_script_authors_and_runs_its_deck() {
         }),
         "a press of the Runs tab shows the run's done task"
     );
-
-    let recovery = replay.choose_command("History");
-    only(&recovery, "Create checkpoint", Role::Button);
 }
 
 /// A failed run's notice leaves the editor's Run where the reader can

@@ -2,7 +2,7 @@
 name = "rspice-app-project"
 version.workspace = true
 edition.workspace = true
-description = "The RSpice application's project feature: the project pages, the launcher and examples browser, the Library browser and its dialogs, configuration sets, design management and revision history"
+description = "The RSpice application's project feature: the project pages, the launcher and examples browser, the Library browser and its dialogs, configuration sets and design management"
 license-file.workspace = true
 publish.workspace = true
 rust-version.workspace = true

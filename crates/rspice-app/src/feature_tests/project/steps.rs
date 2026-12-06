@@ -62,16 +62,6 @@ fn assert_the_step_raises_nothing(app: &mut RSpiceApp, key: &'static str) {
 }
 
 #[test]
-fn the_history_pages_question_raises_nothing_for_the_answer_after_it() {
-    let mut app = with_a_writable_cell();
-    app.state.project.project_checkpoint_recovery.saved_copy = Some((
-        uuid::Uuid::nil(),
-        std::path::PathBuf::from("copy.rspiceproj"),
-    ));
-    assert_the_step_raises_nothing(&mut app, "project.history");
-}
-
-#[test]
 fn copy_cell_raises_nothing_for_the_answer_after_it() {
     let mut app = with_a_writable_cell();
     app.state

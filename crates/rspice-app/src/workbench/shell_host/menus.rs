@@ -167,7 +167,6 @@ const FILE_MENU: &[MenuEntry] = &[
     ),
     project(ProjectCommand::SaveAll),
     command(ShellCommand::RevertActiveDocument).access('D'),
-    project(ProjectCommand::RevisionHistory).access('Y'),
     project(ProjectCommand::Properties),
     Separator,
     MenuEntry::submenu("Import", IMPORT_MENU).access('I'),
@@ -417,7 +416,6 @@ const PROJECT_PAGES_MENU: &[MenuEntry] = &[
     project(ProjectCommand::Page(ProjectPage::Library)).access('L'),
     project(ProjectCommand::Page(ProjectPage::Configuration)).access('C'),
     project(ProjectCommand::Page(ProjectPage::Dependencies)).access('D'),
-    project(ProjectCommand::Page(ProjectPage::History)).access('H'),
 ];
 
 /// The grid's styles, one of which is drawn; G steps through them.

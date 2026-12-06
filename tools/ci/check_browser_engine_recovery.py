@@ -15,11 +15,10 @@ import json
 import math
 from pathlib import Path
 import threading
-import time
 from urllib.parse import urlsplit
 
 from browser_workbench import WorkbenchBrowser, controls, wait_for
-from check_browser_workbench import choose_command, checkpoint_records, verify_checkpoint
+from check_browser_workbench import canonical_projects, choose_command
 
 DECK = "* Engine recovery analytic check\nV1 in 0 1\nR1 in 0 1k\n.op\n.end\n"
 
@@ -174,18 +173,22 @@ def run(browser, fault, cancel_startup=False):
 
     wait_for(completed, "the recovered run's results")
     browser.capture("completed")
-    choose_command(browser, "History")
-    wait_for(lambda: has_control(browser, "Create checkpoint"), "the recovery workspace")
-    started_ms = time.time_ns() // 1_000_000
-    browser.click("Create checkpoint", "button")
-
-    def published():
-        records = checkpoint_records(browser)
-        return records if any(key.endswith(".manifest") for key in records) else None
-
-    records = wait_for(published, "a persisted result checkpoint")
-    (browser.output / "checkpoint-records.json").write_text(json.dumps(records, indent=2), encoding="utf-8")
-    _, _, project = verify_checkpoint(records, started_ms, time.time_ns() // 1_000_000)
+    # The runs are read back from the project's first save. Headless Chrome has
+    # no save picker to answer, so the check takes it away and the save falls
+    # back to the browser's own storage.
+    browser.record_input("file_picker_unavailable")
+    browser.script("window.__rspiceOriginalSavePicker = window.showSaveFilePicker; window.showSaveFilePicker = undefined;")
+    try:
+        choose_command(browser, "Save", group="File")
+        files = wait_for(lambda: canonical_projects(browser) or None, "the project saved with its runs")
+    finally:
+        browser.script("window.showSaveFilePicker = window.__rspiceOriginalSavePicker; delete window.__rspiceOriginalSavePicker;")
+        browser.record_input("file_picker_restored")
+    if len(files) != 1:
+        raise AssertionError(f"Expected one saved browser project, found {sorted(files)}")
+    raw = next(iter(files.values()))
+    (browser.output / "saved-project.rspiceproj").write_bytes(raw.encode("utf-8"))
+    project = json.loads(raw)
     runs = sorted(project["simulation_results"]["runs"], key=lambda run: run["id"])
     if ([run["id"] for run in runs] != [1, 2]
             or [run["success"] for run in runs] != [False, True]):

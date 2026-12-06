@@ -260,7 +260,7 @@ fn show_restore_dialog(ctx: &Context, app: &mut RSpiceApp) {
     let mut choose_file = false;
     let choice = CommandForm::new("Restore project from publication", "Restore project")
         .describe(
-            "Replace the open project with the copy saved when it was published. A checkpoint of the project as it stands is taken first, so the History page can put it back.",
+            "Replace the open project with the copy saved when it was published. A checkpoint of the project as it stands is taken first.",
         )
         .reading_column()
         .primary_enabled(primary_enabled)
@@ -368,7 +368,6 @@ pub(crate) fn restore_with_checkpoint(
     .map_err(|error| {
         format!("The project was not restored: its checkpoint could not be taken ({error}).")
     })?;
-    app.state.project.project_checkpoint_recovery.invalidate();
     restore_after_checkpoint(app, draft, bytes, checkpoint.project_revision())
 }
 
@@ -406,7 +405,7 @@ fn restore_after_checkpoint(
         draft.reason.trim(),
     )?;
     Ok(format!(
-        "Restored the project from publication {label}. The checkpoint \u{201c}{}\u{201d} on the History page holds revision {checkpoint_revision} as it was.",
+        "Restored the project from publication {label}. The checkpoint \u{201c}{}\u{201d} holds revision {checkpoint_revision} as it was.",
         ProjectCheckpointReason::PublicationRestore.label()
     ))
 }
@@ -710,7 +709,6 @@ fn poll_browser_restore_checkpoints(ctx: &Context, app: &mut RSpiceApp) {
             continue;
         }
         draft.busy = false;
-        app.state.project.project_checkpoint_recovery.invalidate();
         let restored = completion
             .result
             .map_err(|error| {

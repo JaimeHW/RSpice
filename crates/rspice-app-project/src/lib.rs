@@ -1,6 +1,6 @@
 //! The RSpice application's project feature: the project pages, the
-//! launcher and examples browser, the Library browser and its dialogs,
-//! configuration sets and revision history.
+//! launcher and examples browser, the Library browser and its dialogs, and
+//! configuration sets.
 //!
 //! The feature's files keep the paths they had inside `rspice-app`. This root
 //! declares them there and re-exports, at the same paths, the lower crates'

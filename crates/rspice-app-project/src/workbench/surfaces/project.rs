@@ -7,12 +7,10 @@
 pub mod configuration;
 pub mod dependencies;
 pub(crate) mod derived;
-pub mod history;
 pub mod landing;
 pub mod library;
 pub mod library_publication;
 pub mod overview;
-pub(crate) mod recovery;
 mod technology;
 
 pub use technology::{AttachableTechnology, attachable_binding, attachable_technologies};
@@ -37,8 +35,6 @@ use super::super::design_system::{WorkbenchIcon, elide_text, property_card, prop
 use super::super::framework::command_registry::ids;
 use super::super::state::Workspace;
 use crate::workbench::project::workspace_state::ProjectPage;
-#[cfg(target_arch = "wasm32")]
-use technology::poll_browser_recovery_completions;
 use technology::poll_technology_change;
 pub use technology::show_technology_attachment_dialog;
 use technology::{open_technology_attachment_dialog, open_technology_detach_dialog};
@@ -93,26 +89,8 @@ struct BrowserTechnologyCheckpointCompletion {
 }
 
 #[cfg(target_arch = "wasm32")]
-struct BrowserRecoveryCatalogCompletion {
-    project_id: String,
-    result:
-        Result<crate::workbench::lifecycle::project_checkpoint::ProjectCheckpointCatalog, String>,
-}
-
-#[cfg(target_arch = "wasm32")]
-struct BrowserRecoveryCopyCompletion {
-    project_id: String,
-    filename: String,
-    result: Result<Vec<u8>, String>,
-}
-
-#[cfg(target_arch = "wasm32")]
 thread_local! {
     static BROWSER_TECHNOLOGY_CHECKPOINT_COMPLETIONS: std::cell::RefCell<std::collections::VecDeque<BrowserTechnologyCheckpointCompletion>> =
-        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
-    static BROWSER_RECOVERY_CATALOG_COMPLETIONS: std::cell::RefCell<std::collections::VecDeque<BrowserRecoveryCatalogCompletion>> =
-        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
-    static BROWSER_RECOVERY_COPY_COMPLETIONS: std::cell::RefCell<std::collections::VecDeque<BrowserRecoveryCopyCompletion>> =
         const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
 }
 
@@ -122,15 +100,39 @@ pub fn poll_completions(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>) {
     poll_technology_change(cx);
     #[cfg(target_arch = "wasm32")]
     {
-        poll_browser_recovery_completions(ctx, cx);
-        recovery::poll_browser_checkpoint_changes(cx);
-        recovery::poll_browser_checkpoint_reads(cx);
+        let _ = ctx;
+        poll_browser_checkpoint_changes(cx);
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
         let _ = ctx;
-        recovery::take_checkpoint_job_answer(cx);
         dependencies::take_model_library_read(cx);
+    }
+}
+
+/// Say what the browser store could not write: a checkpoint a transaction
+/// took and did not wait for, and the work a save left it.
+#[cfg(target_arch = "wasm32")]
+fn poll_browser_checkpoint_changes(cx: &mut Cx<'_, ProjectFeature>) {
+    use crate::workbench::app::dialogs::project::{
+        BROWSER_CHECKPOINT_CHANGES, CHECKPOINT_NOT_CREATED,
+    };
+    let project_id = cx.model.workspace.content.project.id().to_string();
+    let completions =
+        BROWSER_CHECKPOINT_CHANGES.with(|queue| queue.borrow_mut().drain(..).collect::<Vec<_>>());
+    for completion in completions {
+        if completion.project_id != project_id {
+            continue;
+        }
+        if let Err(error) = completion.result {
+            cx.model.report_failure(CHECKPOINT_NOT_CREATED, error);
+        }
+    }
+    for failure in crate::workbench::lifecycle::project_checkpoint::take_browser_store_failures() {
+        cx.model.report_warning(
+            "Checkpoints not updated",
+            format!("The project was saved, but {failure}."),
+        );
     }
 }
 
@@ -220,8 +222,4 @@ fn workspace_empty_table_row(ui: &mut Ui, width: f32, text: &str) {
     );
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), text));
-}
-
-fn short_identity(identity: &str) -> String {
-    identity.chars().take(8).collect()
 }

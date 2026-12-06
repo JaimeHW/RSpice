@@ -1,7 +1,7 @@
 //! The commands the project feature declares, as the registry lists them:
 //! the project launcher, the project's file commands, its cells and views,
 //! the Project workspace's pages, the Library page's operations, and the
-//! design's sheets and revision history.
+//! design's sheets.
 //!
 //! What each command does is the feature's own; what it declares here is all
 //! the shell's order, menus, palette and shortcut profile read of it.
@@ -51,7 +51,6 @@ pub enum ProjectCommand {
     Page(ProjectPage),
     /// New View on the cell in front, preset to a symbol.
     CreateSymbol,
-    RevisionHistory,
     /// The open project's name, description, top cell and include paths.
     Properties,
     /// One of the Library page's operations.
@@ -186,7 +185,7 @@ const NEW_CELL: &[ShortcutBinding] = &[primary(
 
 impl ProjectCommand {
     /// Every command of the feature.
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 39] = [
         Self::ProjectLauncher,
         Self::OpenProject,
         Self::NewProject,
@@ -203,9 +202,7 @@ impl ProjectCommand {
         Self::Page(ProjectPage::Library),
         Self::Page(ProjectPage::Configuration),
         Self::Page(ProjectPage::Dependencies),
-        Self::Page(ProjectPage::History),
         Self::CreateSymbol,
-        Self::RevisionHistory,
         Self::Properties,
         Self::Library(LibraryCommand::Rename),
         Self::Library(LibraryCommand::CopyCell),
@@ -252,9 +249,7 @@ impl ProjectCommand {
                 CommandKey::new("project-testbench-configuration")
             }
             Self::Page(ProjectPage::Dependencies) => CommandKey::new("project-dependencies"),
-            Self::Page(ProjectPage::History) => ids::PROJECT_HISTORY,
             Self::CreateSymbol => CommandKey::new("create-symbol-from-schematic"),
-            Self::RevisionHistory => CommandKey::new("revision-history"),
             Self::Properties => CommandKey::new("project-properties"),
             Self::Library(LibraryCommand::Rename) => CommandKey::new("library-rename"),
             Self::Library(LibraryCommand::CopyCell) => CommandKey::new("library-copy-cell"),
@@ -348,7 +343,6 @@ impl ProjectCommand {
                 design,
                 NONE,
             ),
-            Self::RevisionHistory => ("Revision history\u{2026}", "File", open, global, NONE),
             Self::Properties => ("Project properties\u{2026}", "File", open, global, NONE),
             Self::Library(command) => (
                 match command {

@@ -17,7 +17,6 @@ use rspice_app_project::workbench::project::configuration_state::CONFIGURATION_S
 use rspice_app_project::workbench::project::workspace_state::ProjectPage;
 use rspice_app_project::workbench::project::{DependencyKind, DependencyLibrary};
 use rspice_app_project::workbench::surfaces::library_cellview_manager::CELLVIEW_PROJECTION_BUILDS;
-use rspice_app_project::workbench::surfaces::project::history::HISTORY_ROW_BUILDS;
 use rspice_app_project::workbench::surfaces::project::library::LIBRARY_ROW_BUILDS;
 use rspice_app_project::workbench::surfaces::project::overview::OverviewSnapshot;
 use rspice_app_services::workbench::lifecycle::project_checkpoint::{
@@ -68,8 +67,6 @@ struct FrameWork {
     /// Library browser columns listed and sorted, and the cell-view
     /// manager's catalog projected.
     library_rows: usize,
-    /// The revision journal read for the History page, and its rows listed.
-    history_rows: usize,
     /// Drawings walked for a cell's placements, and a configuration's
     /// bindings, instance paths or views walked.
     design_scans: usize,
@@ -94,7 +91,6 @@ fn take_work() -> FrameWork {
         net_extractions: design.connectivity_passes,
         library_rows: LIBRARY_ROW_BUILDS.with(|n| n.replace(0))
             + CELLVIEW_PROJECTION_BUILDS.with(|n| n.replace(0)),
-        history_rows: HISTORY_ROW_BUILDS.with(|n| n.replace(0)),
         design_scans: CELL_USAGE_SCANS.with(|n| n.replace(0))
             + CONFIGURATION_SCANS.with(|n| n.replace(0)),
     }
@@ -184,7 +180,8 @@ fn large_project(label: &str, components: usize) -> (RSpiceApp, PathBuf) {
         "the large project saves"
     );
     for _ in 0..CHECKPOINTS {
-        create(&mut app.state, ProjectCheckpointReason::Manual).expect("checkpoint written");
+        create(&mut app.state, ProjectCheckpointReason::TechnologyChange)
+            .expect("checkpoint written");
     }
     (app, folder)
 }
@@ -221,9 +218,6 @@ fn idle_work(page: ProjectPage) -> FrameWork {
     for _ in 0..WARM_UP_FRAMES {
         app_frame(&ctx, &mut app, Vec::new());
     }
-    if page == ProjectPage::History {
-        paint_until(&ctx, &mut app, |text| text.contains("8 checkpoints"));
-    }
     let work = idle_frames(&ctx, &mut app);
     let _ = std::fs::remove_dir_all(folder);
     work
@@ -247,34 +241,6 @@ fn the_configuration_page_does_no_project_work_on_an_idle_frame() {
 #[test]
 fn the_dependencies_page_does_no_project_work_on_an_idle_frame() {
     assert_eq!(idle_work(ProjectPage::Dependencies), FrameWork::default());
-}
-
-/// The checkpoints are listed on a background thread: the first frame says
-/// so, and neither it nor any frame after reads a checkpoint; an idle frame
-/// lists no row.
-#[test]
-fn the_history_page_lists_its_checkpoints_off_the_frame_and_idles() {
-    let (mut app, folder) = large_project("frame-work-history", COMPONENTS);
-    app.state.workbench.activate(Workspace::Project);
-    app.state.project.project_page = ProjectPage::History;
-    let ctx = offscreen();
-
-    take_work();
-    let first = app_frame(&ctx, &mut app, Vec::new());
-    assert!(
-        painted(&first).contains("Listing checkpoints\u{2026}"),
-        "{}",
-        painted(&first)
-    );
-    paint_until(&ctx, &mut app, |text| text.contains("8 checkpoints"));
-    let listing = take_work();
-    assert_eq!(
-        (listing.project_file_reads, listing.checkpoint_reads),
-        (0, 0),
-        "the frames that waited for the list read nothing"
-    );
-    assert_eq!(idle_frames(&ctx, &mut app), FrameWork::default());
-    let _ = std::fs::remove_dir_all(folder);
 }
 
 /// The autosave of a large project with unsaved work is read off the model

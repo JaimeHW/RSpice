@@ -1,7 +1,6 @@
 """Coordinate and evidence-integrity regressions for real-browser qualification."""
 
 import json
-import hashlib
 from pathlib import Path
 import tempfile
 import unittest
@@ -13,9 +12,8 @@ from unittest.mock import Mock, patch
 
 from browser_workbench import WorkbenchBrowser, controls, unsaved
 from check_browser_workbench import (
-    results_storage, run_with_saved_provider, segments_named, stored_window_pair, verify_checkpoint,
-    verify_clock_rejection, verify_exported_samples, verify_quota_stop, verify_recovery_copy,
-    wait_for_checkpoint_publication,
+    results_storage, run_with_saved_provider, segments_named, stored_window_pair,
+    verify_clock_rejection, verify_exported_samples, verify_quota_stop,
 )
 from check_browser_release import ReleaseHandler, startup_ready, verify_worker_urls
 from check_wasm_jit_browser import qualification_worker
@@ -34,7 +32,7 @@ class BrowserWorkbenchTests(unittest.TestCase):
 
         verify_clock_rejection(snapshot(), "Review update", "Retained reply")
         for change in ({"error": "Review update published"},
-                       {"error": "Project checkpoint could not be timestamped: clock unavailable"},
+                       {"error": "Model validation could not be timestamped: clock unavailable"},
                        {"draft": ""}, {"draft": "Changed reply"}, {"role": "label"}):
             with self.subTest(change=change), self.assertRaises(AssertionError):
                 verify_clock_rejection(snapshot(**change), "Review update", "Retained reply")
@@ -171,25 +169,7 @@ class BrowserWorkbenchTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 WorkbenchBrowser(output, output, driver="unused")
 
-    def test_checkpoint_evidence_requires_fresh_time_exact_bytes_and_one_pair(self):
-        raw = b'{"version":1,"workspace":{"project":{"id":"source","name":"Source","revision":1}}}'
-        manifest = {"schema_version": 2, "reason": "manual", "pinned": False, "created_unix_ms": 105,
-                    "project_id": "source", "project_name": "Source", "project_revision": 1,
-                    "snapshot_byte_len": len(raw), "snapshot_digest": hashlib.sha256(raw).hexdigest()}
-        records = {"checkpoint.manifest": json.dumps(manifest), "checkpoint.snapshot": list(raw)}
-        self.assertEqual(verify_checkpoint(records, 100, 110)[1], raw)
-        for changed, start, end in (
-            ({**records, "checkpoint.snapshot": list(raw + b" ")}, 100, 110),
-            ({**records, "checkpoint.snapshot": list(raw.replace(b"1", b"2"))}, 100, 110),
-            ({**records, "old.manifest": json.dumps(manifest)}, 100, 110),
-            ({"checkpoint.manifest": json.dumps(manifest), "wrong.snapshot": list(raw)}, 100, 110),
-            (records, 106, 110), (records, 100, 104),
-        ):
-            with self.subTest(records=changed, start=start, end=end):
-                with self.assertRaises(AssertionError):
-                    verify_checkpoint(changed, start, end)
-
-    def test_saved_provider_waits_for_manifest_after_snapshot_publication(self):
+    def test_saved_provider_reads_the_run_from_the_saved_project(self):
         decision = {"provider": "retained"}
         window = {"segment": "ab" * 32, "column": 1, "column_rows": 2, "first": 0, "rows": 2}
         project = {"workspace": {"project": {"id": "source", "name": "Source", "revision": 1}},
@@ -197,56 +177,35 @@ class BrowserWorkbenchTests(unittest.TestCase):
                    "simulation_results": {"runs": [{"success": True, "lifecycle": "completed",
                        "analyses": [{"success": True, "waveforms": [
                            {"name": "V(out)", "x": {**window, "column": 0}, "y": window}]}]}]}}
-        raw = json.dumps(project).encode("utf-8")
-        manifest = {"schema_version": 2, "reason": "manual", "pinned": False, "created_unix_ms": 105,
-                    "project_id": "source", "project_name": "Source", "project_revision": 1,
-                    "snapshot_byte_len": len(raw), "snapshot_digest": hashlib.sha256(raw).hexdigest()}
-        before = {"old.manifest": "old manifest", "old.snapshot": [1, 2, 3]}
-        snapshot_only = {**before, "new.snapshot": list(raw)}
-        published = {**snapshot_only, "new.manifest": json.dumps(manifest)}
+        raw = json.dumps(project)
         with tempfile.TemporaryDirectory() as directory:
             browser = Mock(output=Path(directory))
             with (patch("check_browser_workbench.choose_command") as choose,
                   patch("check_browser_workbench.edit_transient") as edit,
                   patch("check_browser_workbench.controls", return_value=[{"label": "Run 1 complete · 0.198 s", "value": ""}]),
-                  patch("check_browser_workbench.time.time_ns", return_value=105_000_000),
-                  patch("check_browser_workbench.checkpoint_records",
-                        side_effect=[before, before, snapshot_only, published]) as read):
+                  patch("check_browser_workbench.unsaved", return_value=False),
+                  patch("check_browser_workbench.canonical_projects",
+                        return_value={"source.rspiceproj": raw}) as read):
                 result = run_with_saved_provider(browser, decision)
             # An untouched plan would run an operating point for this steady circuit, so the
             # check edits the plan's transient before Run.
             edit.assert_called_once_with(browser, ("Max step", "1u"))
             # Run no longer moves the reader, so the outcome is read on the
-            # Simulation workspace the check opens before the History page.
+            # Simulation workspace; the run is then read from the saved project.
             self.assertEqual([call.args[1] for call in choose.call_args_list],
-                             ["Open Simulate workspace", "History"])
-            self.assertEqual(read.call_count, 4)
+                             ["Open Simulate workspace", "Save all"])
+            read.assert_called_once_with(browser)
             self.assertEqual(result, {"worker_run": "passed", "waveforms": {"V(out)": 2}})
-            self.assertEqual((Path(directory) / "model-provider-results.rspiceproj").read_bytes(), raw)
-
-    def test_checkpoint_wait_rejects_missing_publication_and_old_manifests(self):
-        before = {"old.manifest": "old manifest", "old.snapshot": [1, 2, 3]}
-        for current in (before, {**before, "new.snapshot": [4, 5, 6]}):
-            with self.subTest(current=current):
-                with (patch("check_browser_workbench.checkpoint_records", return_value=current),
-                      self.assertRaisesRegex(AssertionError, "Timed out waiting for checkpoint publication")):
-                    wait_for_checkpoint_publication(Mock(), before, "checkpoint publication", timeout=0)
-
-    def test_recovery_copy_requires_new_identity_and_exact_content(self):
-        import copy
-        original = {"workspace": {"project": {"id": "88ab3c24-8fbd-4317-82eb-f512fd0ab512", "path": None},
-                                  "circuit": {"resistance": "10k"}}}
-        recovered = copy.deepcopy(original)
-        recovered["workspace"]["project"].update(
-            id="2438fdce-9c26-4e7b-9a0c-6e6dfec6c23b", path="recovered.rspiceproj")
-        verify_recovery_copy(original, recovered, "recovered.rspiceproj")
-        for wrong in (original, {**recovered, "unexpected": True}):
-            with self.assertRaises(AssertionError):
-                verify_recovery_copy(original, wrong, "recovered.rspiceproj")
-        recovered["workspace"]["circuit"]["resistance"] = "1k"
-        with self.assertRaises(AssertionError):
-            verify_recovery_copy(original, recovered, "recovered.rspiceproj")
-        self.assertEqual(original["workspace"]["circuit"]["resistance"], "10k")
+            self.assertEqual((Path(directory) / "model-provider-results.rspiceproj").read_text("utf-8"), raw)
+        for saved in ({}, {"a.rspiceproj": raw, "b.rspiceproj": raw}):
+            with self.subTest(saved=sorted(saved)), tempfile.TemporaryDirectory() as directory:
+                with (patch("check_browser_workbench.choose_command"),
+                      patch("check_browser_workbench.edit_transient"),
+                      patch("check_browser_workbench.controls", return_value=[{"label": "Run 1 complete", "value": ""}]),
+                      patch("check_browser_workbench.unsaved", return_value=False),
+                      patch("check_browser_workbench.canonical_projects", return_value=saved),
+                      self.assertRaisesRegex(AssertionError, "Expected one saved browser project")):
+                    run_with_saved_provider(Mock(output=Path(directory)), decision)
 
     def test_results_storage_is_the_run_list_statement_and_only_one(self):
         def rendered(memory, kept):
