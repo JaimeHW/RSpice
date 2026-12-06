@@ -20,9 +20,8 @@ use super::{
     terminal_connection, wire_edit,
 };
 use crate::pin_roles::interface_pin;
-use crate::symbol_generation::is_amplifier_pin_set;
+use crate::symbol_generation::{InterfacePin, is_amplifier_pin_set};
 use rspice_design_model::Point;
-use rspice_design_model::port::PinRole;
 use rspice_design_model::symbol_pin::SymbolPinSide;
 
 /// Immutable source document, allocation state and selection facts for planning.
@@ -205,6 +204,27 @@ pub struct SheetMoveConnectivityPlan {
 }
 
 impl HierarchyExtractionPlan {
+    /// The new cell's pins as its symbol stands them, parallel to `ports`:
+    /// each on the edge facing where its net goes, its direction as the
+    /// interface states it. A pin set that draws an amplifier keeps its
+    /// triangle.
+    pub fn interface_pins(&self) -> Vec<InterfacePin> {
+        let inferred = self
+            .ports
+            .iter()
+            .map(|port| interface_pin(&port.name, port.direction, false))
+            .collect::<Vec<_>>();
+        let roles = inferred.iter().map(|pin| pin.role).collect::<Vec<_>>();
+        if is_amplifier_pin_set(&roles) {
+            return inferred;
+        }
+        self.ports
+            .iter()
+            .zip(inferred)
+            .map(|(port, pin)| pin.on_side(port.side))
+            .collect()
+    }
+
     pub fn internal_source_net_names(&self) -> impl Iterator<Item = &str> {
         self.nets
             .iter()
@@ -395,36 +415,30 @@ pub struct HierarchyExtractionCandidate {
     pub instance_id: u64,
     pub instance_name: String,
     pub binding: LibraryCellInstance,
+    /// Where the instance's pins stand on the parent, in interface order, as
+    /// the new cell's symbol puts them.
+    pub instance_pins: Vec<Point>,
 }
 
 /// Checks that the candidates keep every source net whole and apart.
-/// `child_step` is how far the child's drawing was moved after it was made,
-/// to stand on its sheet.
+/// `instance_pins` are where the new instance's pins stand on the parent, in
+/// interface order. `child_step` is how far the child's drawing was moved
+/// after it was made, to stand on its sheet.
 pub fn validate_candidate_connectivity(
-    parent: &SchematicDocument,
     child: &SchematicDocument,
-    instance_id: u64,
+    instance_pins: &[Point],
     plan: &HierarchyExtractionPlan,
     child_step: Point,
     parent_point_to_net: &HashMap<Point, String>,
     child_point_to_net: &HashMap<Point, String>,
 ) -> Result<(), HierarchyExtractionError> {
-    let instance = parent
-        .components
-        .iter()
-        .find(|component| component.id == instance_id)
-        .ok_or_else(|| {
-            HierarchyExtractionError::CandidateConnectivity(
-                "the parent candidate lost the generated hierarchy instance".to_owned(),
-            )
-        })?;
-    let instance_terminals = instance
-        .terminal_positions()
-        .into_iter()
-        .map(|(_, point)| point)
-        .collect::<Vec<_>>();
+    if instance_pins.len() != plan.ports.len() {
+        return Err(HierarchyExtractionError::CandidateConnectivity(
+            "the generated hierarchy symbol does not match the inferred interface".to_owned(),
+        ));
+    }
     let mut parent_nets = HashSet::new();
-    for (port, terminal) in plan.ports.iter().zip(instance_terminals) {
+    for (port, &terminal) in plan.ports.iter().zip(instance_pins) {
         let pin_net = parent_point_to_net.get(&terminal).ok_or_else(|| {
             HierarchyExtractionError::CandidateConnectivity(format!(
                 "parent pin '{}' is disconnected",
@@ -1143,28 +1157,14 @@ impl HierarchySource<'_> {
                 direction: port.direction,
             })
             .collect::<Vec<_>>();
+        // The instance is a plain instance of the new cell; its pins stand
+        // where the cell's symbol puts them, each on the edge facing its
+        // net. `drawn` is that block, for placing and wiring it here.
         let mut binding = LibraryCellInstance::new(library, cell, view);
         binding.bind_interface(&ports);
-        // Each pin stands on the edge facing where its net goes, the role
-        // that edge takes saying so; its direction stays as the interface
-        // states it. A pin set that draws an amplifier keeps its triangle.
-        let inferred = ports
-            .iter()
-            .map(|port| interface_pin(&port.name, port.direction, false).role)
-            .collect::<Vec<_>>();
-        if !is_amplifier_pin_set(&inferred) {
-            binding.terminal_roles = plan
-                .ports
-                .iter()
-                .zip(inferred)
-                .map(|(port, role)| match port.side {
-                    SymbolPinSide::Left => PinRole::Input,
-                    SymbolPinSide::Right => PinRole::Bidirectional,
-                    SymbolPinSide::Top | SymbolPinSide::Bottom => role,
-                })
-                .collect();
-        }
-        let (instance_pos, parent_routes) = hierarchy_instance_position(&parent, plan, &binding)?;
+        let mut drawn = binding.clone();
+        drawn.terminal_roles = plan.interface_pins().iter().map(|pin| pin.role).collect();
+        let (instance_pos, parent_routes) = hierarchy_instance_position(&parent, plan, &drawn)?;
         // The block stands as its pins were faced: a turn or flip left over
         // from placing parts would put a pin on the side away from its net.
         let instance_id =
@@ -1176,7 +1176,8 @@ impl HierarchySource<'_> {
             .find(|component| component.id == instance_id)
             .expect("new hierarchy instance exists");
         let instance_name = instance.name.clone();
-        let instance_terminals = instance
+        let instance_terminals = Component::new(instance_id, instance.kind, instance.pos)
+            .with_library_cell(drawn)
             .terminal_positions()
             .into_iter()
             .map(|(name, point)| (name.to_owned(), point))
@@ -1204,6 +1205,10 @@ impl HierarchySource<'_> {
                     terminal.point,
                 )
             })
+            .collect::<Vec<_>>();
+        let instance_pins = instance_terminals
+            .iter()
+            .map(|(_, point)| *point)
             .collect::<Vec<_>>();
         parent_terminals.extend(
             instance_terminals
@@ -1249,6 +1254,7 @@ impl HierarchySource<'_> {
             instance_id,
             instance_name,
             binding,
+            instance_pins,
         })
     }
 

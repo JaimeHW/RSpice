@@ -512,8 +512,15 @@ pub fn commit_create_hierarchy(
         rspice_design::symbol::generated::GENERATED_SYMBOL_VIEW,
         ViewType::Symbol,
     );
-    rspice_design::symbol::generated::store_generated_symbol(&mut symbol_view, &ports, |_| None)
-        .map_err(|error| format!("Generated symbol could not be encoded: {error}"))?;
+    // The cell's symbol stands each pin on the edge facing its net, as the
+    // placed instance draws it: the instance is a plain instance of it.
+    rspice_design::symbol::generated::store_generated_interface_symbol(
+        &mut symbol_view,
+        &ports,
+        &plan.interface_pins(),
+        |_| None,
+    )
+    .map_err(|error| format!("Generated symbol could not be encoded: {error}"))?;
     symbol_view.modified = true;
     target_cell.add_view(symbol_view);
 
@@ -1499,12 +1506,7 @@ mod tests {
                 "the sheet keeps no wire the cell took (shared {shared}, whole {whole})"
             );
             assert_eq!(whole, sheet.wires.is_empty());
-            let block = sheet
-                .components
-                .iter()
-                .find(|component| component.kind == ComponentType::CellInstance)
-                .expect("the new instance")
-                .bounding_box();
+            let (block, pins) = placed_block(&state.model);
             let across = |low: i32, high: i32, from: i32, to: i32| {
                 from.min(to).max(low) < from.max(to).min(high)
             };
@@ -1523,17 +1525,11 @@ mod tests {
             if !whole {
                 // X1's pin faces V1, and the wire from V1 meets it on that
                 // side, never climbing over the block to the far one.
-                let instance = sheet
-                    .components
+                let (_, side, pin) = pins
                     .iter()
-                    .find(|component| component.kind == ComponentType::CellInstance)
-                    .expect("the new instance");
-                let side = instance
-                    .instance_block_pins()
-                    .into_iter()
-                    .find(|pin| pin.name == "R1_p")
-                    .expect("the R1_p pin")
-                    .side;
+                    .find(|(name, ..)| name == "R1_p")
+                    .cloned()
+                    .expect("the R1_p pin");
                 let source = sheet
                     .components
                     .iter()
@@ -1541,13 +1537,6 @@ mod tests {
                     .expect("V1");
                 assert!(source.pos.x < block.0, "V1 stands left of the block");
                 assert_eq!(side, SymbolPinSide::Left, "shared {shared}");
-                let order = &instance
-                    .library_cell
-                    .as_ref()
-                    .expect("a cell")
-                    .terminal_order;
-                let index = order.iter().position(|name| name == "R1_p");
-                let pin = instance.terminal_positions()[index.expect("the R1_p terminal")].1;
                 let wired = wires_reached(sheet, pin);
                 assert!(!wired.is_empty(), "a wire reaches the pin");
                 assert!(
@@ -1577,7 +1566,7 @@ mod tests {
             }
             for (side, document) in [("sheet", sheet), ("cell", child.document())] {
                 assert_eq!(
-                    open_wire_ends(document),
+                    open_wire_ends(&state.model, document),
                     Vec::<Point>::new(),
                     "wire ends on the {side} touching nothing (shared {shared}, whole {whole})"
                 );
@@ -1649,15 +1638,10 @@ mod tests {
 
             let right = if labelled { "out" } else { "R1_n" };
             let sheet = state.model.schematic.document();
-            let instance = sheet
-                .components
-                .iter()
-                .find(|component| component.kind == ComponentType::CellInstance)
-                .expect("the new instance");
-            let sides = instance
-                .instance_block_pins()
+            let (block, pins) = placed_block(&state.model);
+            let sides = pins
                 .into_iter()
-                .map(|pin| (pin.name, pin.side))
+                .map(|(name, side, _)| (name, side))
                 .collect::<Vec<_>>();
             assert_eq!(
                 sides,
@@ -1666,7 +1650,6 @@ mod tests {
                     (right.to_owned(), SymbolPinSide::Right),
                 ]
             );
-            let block = instance.bounding_box();
             for pair in sheet.wires.iter().flat_map(|wire| wire.points.windows(2)) {
                 let (low, high) = (
                     Point::new(pair[0].x.min(pair[1].x), pair[0].y.min(pair[1].y)),
@@ -1732,12 +1715,108 @@ mod tests {
             }
             for (side, document) in [("sheet", sheet), ("cell", cell_sheet)] {
                 assert_eq!(
-                    open_wire_ends(document),
+                    open_wire_ends(&state.model, document),
                     Vec::<Point>::new(),
                     "wire ends on the {side} touching nothing (labelled {labelled})"
                 );
             }
         }
+    }
+
+    /// The new cell's symbol is the block placed on the sheet. X1's pin
+    /// faces V1 on the sheet and in the cell's own symbol view, and going
+    /// down into the cell and back up, which brings that symbol up to date
+    /// with the cell's ports, moves no pin and no wire. Before, the symbol
+    /// view stood the pin on the far side, the block was drawn from sides of
+    /// its own, and the update on the way down rewrote the symbol to the far
+    /// side and dragged the sheet's wire there.
+    #[test]
+    fn the_new_cells_symbol_is_the_block_placed_on_the_sheet() {
+        let (mut state, behind_source, wires) = source_resistor_capacitor(false);
+        let parent = state.model.workspace.content.active_view.clone();
+        let selection = &mut state.model.schematic.session.editor.selection;
+        for id in behind_source {
+            selection.select_component(id);
+        }
+        for wire in [wires[2], wires[3], wires[5]] {
+            selection.select_wire(wire);
+        }
+        open_create_hierarchy_dialog(
+            &mut state.design.create_hierarchy,
+            &state.model,
+            &mut state.workbench,
+        );
+        state.design.create_hierarchy.cell_name = "rc_filter".to_owned();
+        let library = state.design.create_hierarchy.library.clone();
+        commit_create_hierarchy(
+            &mut state.design.create_hierarchy,
+            &mut state.design.symbol,
+            &mut state.model,
+            &state.workbench,
+        )
+        .unwrap_or_else(|refusal| panic!("refused: {refusal}"));
+        state.sync_active_schematic_to_workspace();
+        let wire_points = |model: &Model| {
+            model
+                .schematic
+                .document()
+                .wires
+                .iter()
+                .map(|wire| wire.points.clone())
+                .collect::<Vec<_>>()
+        };
+        let (_, placed) = placed_block(&state.model);
+        let sheet_wires = wire_points(&state.model);
+        assert_eq!(placed[0].0, "R1_p");
+        assert_eq!(placed[0].1, SymbolPinSide::Left, "X1's pin faces V1");
+
+        let instance = state
+            .model
+            .schematic
+            .document()
+            .components
+            .iter()
+            .find(|component| component.kind == ComponentType::CellInstance)
+            .expect("the new instance")
+            .name
+            .clone();
+        state.navigation().descend_into_instance(
+            Some(instance),
+            CellViewRef::new(&library, "rc_filter", "schematic"),
+        );
+        assert_eq!(
+            state.model.workspace.content.active_view.cell, "rc_filter",
+            "down in the cell"
+        );
+        state.sync_active_schematic_to_workspace();
+        state.navigation().ascend_workspace_level();
+        state.sync_active_schematic_to_workspace();
+        assert_eq!(
+            state.model.workspace.content.active_view, parent,
+            "back up on the sheet"
+        );
+        assert_eq!(
+            placed_block(&state.model).1,
+            placed,
+            "X1's pins stand where they stood"
+        );
+        assert_eq!(wire_points(&state.model), sheet_wires, "no wire moved");
+
+        state.open_workspace_view(CellViewRef::new(&library, "rc_filter", "symbol"));
+        let symbol = state
+            .model
+            .load_active_symbol_document()
+            .expect("the cell's symbol");
+        let sides = symbol
+            .pins
+            .iter()
+            .map(|pin| (pin.name.as_str(), pin.side))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            sides,
+            [("R1_p", SymbolPinSide::Left)],
+            "the symbol view stands R1_p where X1 does"
+        );
     }
 
     /// Where `component`'s pin `name` stands.
@@ -1779,9 +1858,34 @@ mod tests {
         reached.split_off(1)
     }
 
+    /// A pin of the new block: its name, its side and where it stands.
+    type PlacedPin = (String, SymbolPinSide, Point);
+
+    /// The new block on `model`'s sheet as its cell's symbol stands it: its
+    /// bounds, and each pin.
+    fn placed_block(model: &Model) -> ((i32, i32, i32, i32), Vec<PlacedPin>) {
+        let symbols = model.schematic_symbol_context();
+        let instance = model
+            .schematic
+            .document()
+            .components
+            .iter()
+            .find(|component| component.kind == ComponentType::CellInstance)
+            .expect("the new instance");
+        let symbol = symbols
+            .resolved_symbol(instance)
+            .expect("the block draws its cell's symbol");
+        let pins = symbol
+            .connectable_pins()
+            .zip(instance.terminal_positions_resolved(Some(symbol)))
+            .map(|(pin, (_, point))| (pin.name.clone(), pin.side, point))
+            .collect();
+        (symbols.component_bounds_tuple(instance), pins)
+    }
+
     /// Every wire end in `document` that touches no pin, no other wire and
-    /// no bus tap.
-    fn open_wire_ends(document: &SchematicDocument) -> Vec<Point> {
+    /// no bus tap, each pin where its symbol in `model`'s libraries puts it.
+    fn open_wire_ends(model: &Model, document: &SchematicDocument) -> Vec<Point> {
         let on = |point: Point, a: Point, b: Point| {
             let between = |value: i32, one: i32, other: i32| {
                 one.min(other) <= value && value <= one.max(other)
@@ -1789,11 +1893,15 @@ mod tests {
             (a.x == b.x && point.x == a.x && between(point.y, a.y, b.y))
                 || (a.y == b.y && point.y == a.y && between(point.x, a.x, b.x))
         };
+        let resolver = SymbolResolver::new(
+            model.library_manager.catalog(),
+            &model.workspace.content.schematic_buffers,
+        );
+        let symbols = SchematicSymbolContext::new(document, None, &resolver, 0);
         let pins = document
             .components
             .iter()
-            .flat_map(|component| component.terminal_positions())
-            .map(|(_, point)| point)
+            .flat_map(|component| symbols.terminal_points(component))
             .collect::<HashSet<_>>();
         let mut open = Vec::new();
         for (index, wire) in document.wires.iter().enumerate() {

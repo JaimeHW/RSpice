@@ -13,7 +13,8 @@ use rspice_design::symbol::edit::{
     places_symbol, resolve_symbol_instance_wiring, symbol_pin_position_remaps,
 };
 use rspice_design::symbol::generated::{
-    GENERATED_SYMBOL_VIEW, is_generated_symbol, store_generated_symbol,
+    GENERATED_SYMBOL_VIEW, is_generated_symbol, pins_keeping_sides,
+    store_generated_interface_symbol, store_generated_symbol,
 };
 use std::collections::BTreeMap;
 
@@ -298,9 +299,11 @@ impl Model {
 
     /// Keep the active cell's generated "symbol" view in step with its
     /// schematic interface — created when ports exist and refreshed when they
-    /// change. A hand-authored symbol view (no `generated` marker) is never
-    /// touched: the user owns it, and neither is anything in a read-only
-    /// library.
+    /// change. A refresh adds the pins of new ports and drops those of ports
+    /// that went; every pin that stays keeps its side, so an unchanged
+    /// interface rewrites nothing. A hand-authored symbol view (no
+    /// `generated` marker) is never touched: the user owns it, and neither
+    /// is anything in a read-only library.
     ///
     /// No view goes by itself. When the last port goes the symbol stays as it
     /// was drawn: its pins are then the ones the pin checks report as not in
@@ -331,7 +334,11 @@ impl Model {
             Some(mut view) if is_generated_symbol(&view) => {
                 let before = view.metadata.clone();
                 let drawn = SymbolDocument::load_from_view(&view).ok();
-                match store_generated_symbol(&mut view, &ports, |_| None) {
+                let pins = drawn
+                    .as_ref()
+                    .map(|drawn| pins_keeping_sides(&ports, drawn))
+                    .unwrap_or_default();
+                match store_generated_interface_symbol(&mut view, &ports, &pins, |_| None) {
                     Err(error) => Some(format!("Generated symbol could not be refreshed: {error}")),
                     Ok(()) => {
                         let redrawn = SymbolDocument::load_from_view(&view).ok();

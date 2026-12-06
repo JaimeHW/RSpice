@@ -15,6 +15,7 @@ use rspice_design_model::symbol_pin::SymbolElectricalType;
 
 use super::SymbolDocument;
 use crate::library::View;
+use crate::pin_roles::interface_pin;
 use crate::symbol_generation::{InterfacePin, generate_interface_symbol};
 
 /// The one symbol view a cell keeps generated.
@@ -149,6 +150,22 @@ pub fn generated_interface_document(
         }
     }
     document
+}
+
+/// The pins of `ports` as `drawn` stands them: each pin `drawn` has keeps its
+/// side, and a port it has no pin for goes where the generation rules put
+/// it. A symbol regenerated from these gains and loses pins with the
+/// interface but never turns a pin that stays to another edge.
+pub fn pins_keeping_sides(ports: &[PortSpec], drawn: &SymbolDocument) -> Vec<InterfacePin> {
+    ports
+        .iter()
+        .map(|port| {
+            let inferred = interface_pin(&port.name, port.direction, false);
+            drawn
+                .pin(&port.name)
+                .map_or(inferred, |pin| inferred.on_side(pin.side))
+        })
+        .collect()
 }
 
 /// Make `view` the generated symbol for `ports`: its document, its marker and

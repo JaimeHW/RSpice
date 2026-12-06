@@ -134,6 +134,27 @@ impl InterfacePin {
             PinRole::NegativeSupply | PinRole::Ground => SymbolPinSide::Bottom,
         }
     }
+
+    /// This pin standing on `side` of a block: as it is where its role
+    /// already puts it there, otherwise with the role that edge takes, an
+    /// input on the left, a bidirectional pin on the right, a rail on top or
+    /// below. A thermal tap's bar is drawn only below.
+    pub fn on_side(self, side: SymbolPinSide) -> Self {
+        if self.inferred_side() == side {
+            return self;
+        }
+        let role = match side {
+            SymbolPinSide::Left => PinRole::Input,
+            SymbolPinSide::Right => PinRole::Bidirectional,
+            SymbolPinSide::Top => PinRole::PositiveSupply,
+            SymbolPinSide::Bottom => PinRole::NegativeSupply,
+        };
+        let mark = match self.mark {
+            PinMark::Thermal => PinMark::Plain,
+            mark => mark,
+        };
+        Self { role, mark }
+    }
 }
 
 /// How a generated symbol letters one pin's name.

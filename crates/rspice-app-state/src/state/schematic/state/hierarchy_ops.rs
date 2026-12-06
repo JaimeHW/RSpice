@@ -77,6 +77,7 @@ impl SchematicState {
             instance_id: candidate.instance_id,
             instance_name: candidate.instance_name,
             binding: candidate.binding,
+            instance_pins: candidate.instance_pins,
             child_step,
         })
     }

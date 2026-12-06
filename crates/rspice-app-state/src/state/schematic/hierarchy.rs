@@ -21,6 +21,9 @@ pub struct HierarchyExtractionCandidate {
     pub instance_id: u64,
     pub instance_name: String,
     pub binding: LibraryCellInstance,
+    /// Where the instance's pins stand on the parent, in interface order, as
+    /// the new cell's symbol puts them.
+    pub instance_pins: Vec<Point>,
     /// How far the child's drawing was moved after it was made, to stand on
     /// its sheet.
     pub child_step: Point,
@@ -34,9 +37,8 @@ impl HierarchyExtractionCandidate {
         child_point_to_net: &HashMap<Point, String>,
     ) -> Result<(), HierarchyExtractionError> {
         hierarchy_edit::validate_candidate_connectivity(
-            self.parent.design.document(),
             self.child.design.document(),
-            self.instance_id,
+            &self.instance_pins,
             plan,
             self.child_step,
             parent_point_to_net,
