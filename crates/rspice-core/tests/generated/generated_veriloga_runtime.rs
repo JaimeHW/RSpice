@@ -874,3 +874,133 @@ fn generated_ekv_inverter_moves_each_terminals_charge_through_its_mode_flips() {
         );
     }
 }
+
+/// `pulses` pairs of 5 ps input edges, 100 ps apart, as an inverter deck's
+/// PWL source: into 1 fF the output swings past both rails on every edge, so
+/// each transistor trades drain and source twice an edge.
+#[cfg(feature = "veriloga-model-ekv3-rf")]
+fn flipping_input(pulses: usize) -> String {
+    let mut input = String::from("0 0");
+    for pulse in 0..pulses {
+        let start = 20 + 100 * pulse;
+        input.push_str(&format!(
+            " {start}p 0 {}p 1.8 {}p 1.8 {}p 0",
+            start + 5,
+            start + 50,
+            start + 55
+        ));
+    }
+    input
+}
+
+/// The zero-volt sources in series with each terminal of a flipping
+/// inverter's two transistors, p-channel first.
+#[cfg(feature = "veriloga-model-ekv3-rf")]
+const INVERTER_METERS: [&str; 8] = ["vpd", "vpg", "vps", "vpb", "vnd", "vng", "vns", "vnb"];
+
+/// A flipping inverter around the two transistor lines `devices` (terminals
+/// `pd pg ps pb` and `nd ng ns nb`), every terminal metered.
+#[cfg(feature = "veriloga-model-ekv3-rf")]
+fn flipping_inverter_deck(pulses: usize, devices: &str, stop: &str) -> String {
+    format!(
+        "* inverter through its mode flips\nVDD vdd 0 1.8\nVIN in 0 PWL({})\n\
+         VPD out pd 0\nVPG in pg 0\nVPS vdd ps 0\nVPB vdd pb 0\n\
+         VND out nd 0\nVNG in ng 0\nVNS 0 ns 0\nVNB 0 nb 0\n\
+         CL out 0 1f\n{devices}.tran 1p {stop}\n.end\n",
+        flipping_input(pulses)
+    )
+}
+
+#[cfg(feature = "veriloga-model-ekv3-rf")]
+#[test]
+fn generated_ekv3_inverter_moves_each_terminals_charge_through_its_mode_flips() {
+    use rspice_core::engine::Engine;
+    use rspice_core::netlist::Netlist;
+
+    // EKV3 routes its charges to the drain and source by the 0/1 flags
+    // `d_gt_s` and `s_gt_d`, which only choose a terminal: each row's summed
+    // charge is integrated, so no flip carries one terminal's charge into
+    // another's current. Three edge pairs; the input is back at 0 V from
+    // 275 ps and the circuit has settled by 0.4 ns.
+    let devices = "MP pd pg ps pb pm W=2u L=1u\nMN nd ng ns nb nm W=1u L=1u\n\
+                   .model nm nmos (level=301 vto=0.4 cox=8.58m kp=390u)\n\
+                   .model pm pmos (level=301 vto=-0.4 cox=8.58m kp=150u)\n";
+    let netlist = Netlist::parse(&flipping_inverter_deck(3, devices, "0.4n")).expect("parse");
+    let stop = 0.4e-9;
+    let run = |max_step: f64| {
+        let result = Engine::default()
+            .run_tran(&netlist, stop, max_step)
+            .unwrap_or_else(|error| panic!("the inverter runs at {max_step:e} s: {error}"));
+        let out = result
+            .try_voltage_waveform_named("out")
+            .expect("V(out)")
+            .to_vec();
+        let flips = out
+            .windows(2)
+            .filter(|pair| pair[0] >= 0.0 && pair[1] < 0.0)
+            .count();
+        // The charge into each terminal so far, by the trapezoid rule over
+        // the run's own time points, and its gross.
+        let moved: Vec<(Vec<f64>, f64)> = INVERTER_METERS
+            .iter()
+            .map(|meter| {
+                let current = result
+                    .try_branch_current_waveform_named(meter)
+                    .unwrap_or_else(|| panic!("I({meter})"));
+                let mut charge = vec![0.0];
+                let mut gross = 0.0;
+                for (time, current) in result.time.windows(2).zip(current.windows(2)) {
+                    let step = time[1] - time[0];
+                    charge.push(charge[charge.len() - 1] + step * (current[0] + current[1]) / 2.0);
+                    gross += step * (current[0].abs() + current[1].abs()) / 2.0;
+                }
+                (charge, gross)
+            })
+            .collect();
+        (result.time.clone(), out, flips, moved)
+    };
+    let (time, out, coarse_flips, coarse) = run(stop / 1024.0);
+    let (fine_time, fine_out, fine_flips, fine) = run(0.05e-12);
+    for flips in [coarse_flips, fine_flips] {
+        assert!(
+            flips >= 3,
+            "{flips} reverse-mode entries: the n-channel device flips on every edge"
+        );
+    }
+    let at = |wave: &[f64], when: f64| {
+        let after = fine_time
+            .partition_point(|&t| t < when)
+            .clamp(1, fine_time.len() - 1);
+        let (t0, t1) = (fine_time[after - 1], fine_time[after]);
+        wave[after - 1] + (wave[after] - wave[after - 1]) * (when - t0) / (t1 - t0)
+    };
+    // The output node holds the charge both drains deliver. Integrating each
+    // flag-routed operand with its own history left V(out) 0.29 % rms of its
+    // swing off the fine run at this step; each row's own, 0.005 %.
+    let swing = fine_out.iter().fold(0.0_f64, |peak, v| peak.max(v.abs()));
+    let rms = (time
+        .iter()
+        .zip(out.iter())
+        .map(|(&when, v)| (v - at(&fine_out, when)).powi(2))
+        .sum::<f64>()
+        / time.len() as f64)
+        .sqrt();
+    assert!(
+        rms < 5e-4 * swing,
+        "V(out) is {rms:e} V rms off the fine run, of a {swing} V swing"
+    );
+    // Every terminal's charge stays with the fine run's throughout: the gate,
+    // whose charge no flag routes, shows the trapezoid floor of the coarse
+    // samples at 0.33 % of its gross.
+    for (meter, ((charge, _), (reference, gross))) in
+        INVERTER_METERS.iter().zip(coarse.iter().zip(&fine))
+    {
+        let worst = time.iter().zip(charge).fold(0.0_f64, |worst, (&when, q)| {
+            worst.max((q - at(reference, when)).abs())
+        });
+        assert!(
+            worst < 5e-3 * gross,
+            "{meter}: the charge into it is {worst:e} C off the fine run's, of {gross:e} C gross"
+        );
+    }
+}
