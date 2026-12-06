@@ -673,3 +673,69 @@ fn a_grounded_thermal_terminal_solves_as_the_models_own_tie_to_ambient() {
         }
     }
 }
+
+/// The generated EKV 2.6 cards of the plan's inverter and ring decks.
+#[cfg(feature = "veriloga-model-ekv-va")]
+const EKV_INVERTER_MODELS: &str = "\
+.model nm nmos (level=260 vto=0.5 gamma=0.6 phi=0.7 kp=150e-6 e0=1e12 ucrit=2e6 lambda=0.5 cox=3.45e-3)
+.model pm pmos (level=260 vto=-0.6 gamma=0.5 phi=0.7 kp=50e-6 e0=1e12 ucrit=2e6 lambda=0.5 cox=3.45e-3)
+";
+
+#[cfg(feature = "veriloga-model-ekv-va")]
+#[test]
+fn generated_ekv_inverter_operating_point_is_a_direct_newton_solve() {
+    use rspice_core::engine::{Engine, SimulationConfig};
+    use rspice_core::netlist::Netlist;
+
+    // EKV 2.6 limits nothing, so the operating-point Newton line-searches its
+    // step. Raw, the first step put the output at 17 V on the 1.8 V supply
+    // and the direct solve never converged.
+    let deck = format!(
+        "* EKV inverter\nVDD vdd 0 1.8\nVIN in 0 0\n\
+         MP out in vdd vdd pm W=2u L=0.5u\nMN out in 0 0 nm W=1u L=0.5u\n\
+         CL out 0 5f\n{EKV_INVERTER_MODELS}.op\n.end\n"
+    );
+    let mut direct_only = SimulationConfig::default();
+    let aids = &mut direct_only.convergence_config;
+    aids.gmin_stepping = false;
+    aids.source_stepping = false;
+    aids.pseudo_transient = false;
+    aids.arc_length = false;
+    let result = Engine::new(direct_only)
+        .run_dc_op(&Netlist::parse(&deck).expect("parse"))
+        .unwrap_or_else(|error| panic!("the direct Newton solve converges: {error}"));
+    let out = result.try_voltage_named("out").expect("V(out)");
+    assert!((out - 1.8).abs() < 1e-3, "V(out) = {out}, not the supply");
+}
+
+#[cfg(feature = "veriloga-model-ekv-va")]
+#[test]
+fn generated_ekv_ring_starts_from_an_initial_condition() {
+    use rspice_core::engine::Engine;
+    use rspice_core::netlist::Netlist;
+
+    // The held start of `.ic v(n0)=0` refused the ring outright when a trial
+    // iterate took a model out of its domain.
+    let mut deck = String::from("* 3-stage EKV ring\nVDD vdd 0 1.8\n");
+    for (stage, input) in [(0, 2), (1, 0), (2, 1)] {
+        deck.push_str(&format!(
+            "MP{stage} n{stage} n{input} vdd vdd pm W=2u L=0.5u\n\
+             MN{stage} n{stage} n{input} 0 0 nm W=1u L=0.5u\n\
+             CL{stage} n{stage} 0 5f\n"
+        ));
+    }
+    deck.push_str(EKV_INVERTER_MODELS);
+    deck.push_str(".ic v(n0)=0\n.tran 10p 5n\n.end\n");
+    let result = Engine::default()
+        .run_tran(&Netlist::parse(&deck).expect("parse"), 5e-9, 10e-12)
+        .unwrap_or_else(|error| panic!("the ring starts: {error}"));
+    let n0 = result.try_voltage_waveform_named("n0").expect("V(n0)");
+    assert!(n0[0].abs() < 1e-6, "V(n0) starts at {}, not 0", n0[0]);
+    for name in ["n0", "n1", "n2"] {
+        let wave = result.try_voltage_waveform_named(name).expect("a node");
+        assert!(
+            wave.iter().all(|v| (-0.2..=2.0).contains(v)),
+            "V({name}) leaves the rails"
+        );
+    }
+}
