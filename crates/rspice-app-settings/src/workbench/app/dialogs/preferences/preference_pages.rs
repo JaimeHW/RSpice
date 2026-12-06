@@ -536,7 +536,7 @@ fn units(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
     // A "Locale, date, time and numeric format" row used to sit here whose
     // whole value column was the static sentence "System locale · portable
     // engineering files". There is no locale setting behind it.
-    section_heading(ui, "Angles, coordinates and input");
+    section_heading(ui, "Angles and input");
     choice_row(
         ui,
         state,
