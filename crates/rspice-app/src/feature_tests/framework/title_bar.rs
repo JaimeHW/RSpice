@@ -135,7 +135,7 @@ fn run_title_menu_frame(ctx: &Context, app: &mut RSpiceApp, events: Vec<egui::Ev
     };
     let _ = ctx.run_ui(input, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
-            menus(ui, app, MenuProjection::All, false, 35.0);
+            menus(ui, app, MenuProjection::All, 35.0);
         });
     });
 }
@@ -741,7 +741,7 @@ fn the_design_menu_arrange_submenu_reaches_every_arrange_command() {
     let before = app.state.model.schematic.document().components[1].pos;
     let mut frame = |events| {
         menu_items_after_frame(&ctx, events, |ui| {
-            menus(ui, &mut app, MenuProjection::All, false, 35.0);
+            menus(ui, &mut app, MenuProjection::All, 35.0);
         })
     };
 
@@ -1322,7 +1322,7 @@ fn the_keyboard_walks_greyed_rows_and_enter_on_one_does_nothing() {
     let grey = shown[grey_index].0.clone();
     let mut frame = |events| {
         menu_items_after_frame(&ctx, events, |ui| {
-            menus(ui, &mut app, MenuProjection::All, false, 35.0);
+            menus(ui, &mut app, MenuProjection::All, 35.0);
         })
     };
 
@@ -1410,7 +1410,7 @@ fn a_greyed_row_says_why_under_the_keyboard_focus_and_a_tap() {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    menus(ui, &mut app, MenuProjection::All, false, 35.0);
+                    menus(ui, &mut app, MenuProjection::All, 35.0);
                 });
             },
         );
@@ -1522,7 +1522,7 @@ fn a_menu_of_greyed_rows_still_answers_its_keys() {
     let popup = trigger.with("popup");
     let mut frame = |events| {
         menu_items_after_frame(&ctx, events, |ui| {
-            menus(ui, &mut app, MenuProjection::All, false, 35.0);
+            menus(ui, &mut app, MenuProjection::All, 35.0);
         })
     };
     // One frame carries the event, the next shows where the focus went.

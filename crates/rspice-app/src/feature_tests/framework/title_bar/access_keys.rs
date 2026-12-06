@@ -77,7 +77,7 @@ impl Bar {
         self.ctx.run_ui(input, |ui| {
             app.handle_shortcuts(ui.ctx());
             egui::CentralPanel::default().show(ui, |ui| {
-                menus(ui, app, MenuProjection::All, false, 35.0);
+                menus(ui, app, MenuProjection::All, 35.0);
             });
         })
     }

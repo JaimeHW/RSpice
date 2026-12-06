@@ -770,7 +770,6 @@ fn submenu_row(
     rows: &[MenuRow],
 ) -> Option<MenuChoice> {
     let row_height = ui.spacing().interact_size.y.max(MENU_ROW_HEIGHT);
-    let large_targets = row_height >= MENU_TOUCH_ROW_HEIGHT;
     let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), row_height));
     let row_id = submenu_row_id(label);
     let response = ui.interact(rect, row_id, Sense::click());
@@ -846,7 +845,7 @@ fn submenu_row(
         return None;
     }
     let shown = SubMenu::new().show(ui, &response, |ui| {
-        configure_menu_popup(ui, large_targets, rows);
+        configure_menu_popup(ui, rows);
         let focus_first = ui.data_mut(|data| data.remove_temp::<bool>(focus_first_id));
         let ctx = ui.ctx().clone();
         let mut choice = None;

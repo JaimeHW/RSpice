@@ -123,7 +123,7 @@ pub fn searchable_select(
                     .margin(egui::Margin::symmetric(8, 4)),
             );
             super::form::name_control(ui, &search, "Search");
-            let row_height = t.metrics.menu_row_height();
+            let row_height = tokens::MENU_ROW_HEIGHT;
             let first_match = groups.iter().enumerate().find_map(|(g, group)| {
                 group
                     .options
@@ -190,7 +190,7 @@ fn heading(ui: &mut Ui, text: &str) {
     let t = Tokens::get(ui.ctx());
     let font = theme::sans(tokens::FS_0, FontWeight::Medium);
     let (rect, response) = ui.allocate_exact_size(
-        vec2(ui.available_width(), t.metrics.menu_row_height()),
+        vec2(ui.available_width(), tokens::MENU_ROW_HEIGHT),
         Sense::hover(),
     );
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, ui.is_enabled(), text));

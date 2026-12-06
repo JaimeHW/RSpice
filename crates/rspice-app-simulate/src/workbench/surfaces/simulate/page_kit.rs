@@ -253,7 +253,7 @@ pub(super) fn command_popup(
                 return;
             }
             // Long menus scroll within the host viewport.
-            let height = t.metrics.menu_row_height();
+            let height = tokens::MENU_ROW_HEIGHT;
             let listed = choices.len() as f32 * height;
             let room = (ui.ctx().content_rect().height() - 24.0).max(height);
             crate::ui::widgets::menu_scroll_area(listed, room)

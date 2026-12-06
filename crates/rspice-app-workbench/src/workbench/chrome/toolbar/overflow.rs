@@ -138,12 +138,7 @@ pub fn more_tools<H: WorkbenchHost>(ui: &mut egui::Ui, app: &mut H, layout: Layo
     let popup_id = ui.id().with("more-tools");
     let open = Popup::is_id_open(ui.ctx(), popup_id);
     let response = icon_button(ui, WorkbenchIcon::More, "More tools", open, size);
-    let metrics = Tokens::get(ui.ctx()).metrics;
-    let row_height = if metrics.is_touch() {
-        metrics.touch_target()
-    } else {
-        28.0
-    };
+    let row_height = 28.0;
     crate::ui::widgets::menu_popup(&response).id(popup_id).width(240.0).show(|ui| {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         for tool in &tools {

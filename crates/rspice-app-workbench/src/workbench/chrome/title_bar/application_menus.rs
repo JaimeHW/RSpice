@@ -104,16 +104,12 @@ pub const ALL_MENUS: [ApplicationMenu; 10] = [
 
 /// Size an open menu for `rows` (as wide as its longest row needs, within
 /// the menu's bounds) and give its rows their height.
-pub(super) fn configure_menu_popup(ui: &mut Ui, large_targets: bool, rows: &[MenuRow]) {
+pub(super) fn configure_menu_popup(ui: &mut Ui, rows: &[MenuRow]) {
     let width = menu_entries::menu_rows_width(ui, rows);
     ui.set_min_width(width);
     ui.set_max_width(width);
     ui.spacing_mut().item_spacing.y = 0.0;
-    ui.spacing_mut().interact_size.y = if large_targets {
-        MENU_TOUCH_ROW_HEIGHT
-    } else {
-        MENU_ROW_HEIGHT
-    };
+    ui.spacing_mut().interact_size.y = MENU_ROW_HEIGHT;
 }
 
 /// The source editor's right-click menu over the rows `rows` builds, and the
@@ -171,15 +167,12 @@ fn show_context_menu(
     label: &str,
     rows: impl FnOnce(&Context) -> Vec<MenuRow>,
 ) -> Option<MenuChoice> {
-    let ctx = response.ctx.clone();
-    let large_targets = ctx.content_rect().width() <= 820.0
-        || Tokens::get(&ctx).metrics.ctl_h >= MENU_TOUCH_ROW_HEIGHT;
     let popup_id = Popup::default_response_id(response);
     // As the menu bar's menus: a press on a greyed row leaves it open.
     let popup = popup.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
     let shown = popup.show(|ui| {
         let rows = rows(ui.ctx());
-        configure_menu_popup(ui, large_targets, &rows);
+        configure_menu_popup(ui, &rows);
         ui.ctx().accesskit_node_builder(popup_id, |node| {
             node.set_role(egui::accesskit::Role::Menu);
             node.set_label(label);

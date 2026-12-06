@@ -712,7 +712,7 @@ fn hidden_document_row(
     let t = Tokens::get(ui.ctx());
     let label = document.label();
     let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), t.metrics.menu_row_height()),
+        Vec2::new(ui.available_width(), tokens::MENU_ROW_HEIGHT),
         Sense::click(),
     );
     response.widget_info(|| {

@@ -185,18 +185,6 @@ pub const MENU_ROW_HEIGHT: f32 = 24.0;
 pub const MENU_SEPARATOR_HEIGHT: f32 = 6.0;
 
 impl Metrics {
-    /// The height of a menu's or a drop-down list's row: [`MENU_ROW_HEIGHT`]
-    /// under a fine pointer, and the control height in a touch composition,
-    /// where a row is a finger's target.
-    #[must_use]
-    pub fn menu_row_height(&self) -> f32 {
-        if self.is_touch() {
-            self.ctl_h
-        } else {
-            MENU_ROW_HEIGHT
-        }
-    }
-
     /// Whether these metrics describe a touch composition.
     ///
     /// One owner for a threshold that had been spelled out at each widget

@@ -994,7 +994,7 @@ fn menus(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView) {
 /// One menu row: its label, faint when it does nothing.
 fn menu_row(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
     let t = Tokens::get(ui.ctx());
-    let height = t.metrics.menu_row_height();
+    let height = tokens::MENU_ROW_HEIGHT;
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height),
         if enabled {

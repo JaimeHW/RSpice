@@ -808,7 +808,7 @@ fn select_with_font(
                 ui.add_space(MENU_SEPARATOR_HEIGHT);
                 ui.painter()
                     .hline(ui.max_rect().x_range(), rule, Stroke::new(1.0, c.border));
-                let row_height = t.metrics.menu_row_height();
+                let row_height = crate::tokens::MENU_ROW_HEIGHT;
                 let mut on = switch.on;
                 let flipped = ui
                     .allocate_ui_with_layout(
@@ -880,7 +880,7 @@ fn option_list(
     let mut picked = None;
     // A long list scrolls inside the drop-down rather than running
     // the drop-down off the screen; a short one is laid out as is.
-    let option_row = t.metrics.menu_row_height();
+    let option_row = crate::tokens::MENU_ROW_HEIGHT;
     let listed = options.len() as f32 * option_row;
     let room = option_row * SELECT_VISIBLE_OPTIONS as f32;
     let listbox = super::menu_scroll_area(listed, room)
@@ -893,7 +893,7 @@ fn option_list(
                         .iter()
                         .find_map(|(candidate, reason)| (*candidate == index).then_some(*reason));
                     // A coarse pointer's option is a finger's target.
-                    let option_height = t.metrics.menu_row_height();
+                    let option_height = crate::tokens::MENU_ROW_HEIGHT;
                     let (row, row_response) = ui.allocate_exact_size(
                         vec2(ui.available_width(), option_height),
                         if unavailable.is_some() {
@@ -1181,7 +1181,7 @@ mod tests {
         let rect = ctx
             .memory(|memory| memory.area_rect(popup.expect("the frame ran")))
             .expect("the drop-down is shown");
-        let row = Tokens::get(&ctx).metrics.menu_row_height();
+        let row = crate::tokens::MENU_ROW_HEIGHT;
         assert!(
             rect.height() <= row * (SELECT_VISIBLE_OPTIONS as f32 + 1.0),
             "the drop-down is {} tall for {} options",

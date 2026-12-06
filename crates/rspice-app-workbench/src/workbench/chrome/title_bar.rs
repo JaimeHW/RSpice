@@ -47,7 +47,6 @@ pub const MENU_CONTENT_WIDTH: f32 = MENU_OUTER_WIDTH - 2.0 * (MENU_MARGIN + MENU
 pub const MENU_MAX_CONTENT_WIDTH: f32 =
     MENU_MAX_OUTER_WIDTH - 2.0 * (MENU_MARGIN + MENU_BORDER_WIDTH);
 pub use crate::ui::tokens::MENU_ROW_HEIGHT;
-pub const MENU_TOUCH_ROW_HEIGHT: f32 = 44.0;
 pub const MENU_POPUP_GAP: f32 = 2.0;
 const SEARCH_KEYCAP_HEIGHT: f32 = 18.0;
 pub const SEARCH_KEYCAP_MIN_WIDTH: f32 = 19.0;
@@ -109,7 +108,6 @@ pub fn show(
                     app,
                     MenuBarPresentation {
                         projection: menu_projection,
-                        large_targets,
                         title_bar_height: layout.title_bar_height,
                     },
                     application_menu,
@@ -238,7 +236,6 @@ fn brand(
             MenuTriggerPresentation {
                 width,
                 height,
-                large_targets: large_target,
                 face: TriggerFace::Brand {
                     wordmark: show_wordmark,
                     wide: show_wordmark || retain_desktop_width,
@@ -304,7 +301,6 @@ pub fn menus(
     ui: &mut Ui,
     app: &mut impl WorkbenchHost<Menu = ApplicationMenu, MenuEntry = MenuEntry>,
     projection: MenuProjection,
-    large_targets: bool,
     title_bar_height: f32,
 ) {
     menus_after(
@@ -312,7 +308,6 @@ pub fn menus(
         app,
         MenuBarPresentation {
             projection,
-            large_targets,
             title_bar_height,
         },
         None,
@@ -323,7 +318,6 @@ pub fn menus(
 #[derive(Debug, Clone, Copy)]
 struct MenuBarPresentation {
     projection: MenuProjection,
-    large_targets: bool,
     title_bar_height: f32,
 }
 
@@ -337,7 +331,6 @@ fn menus_after(
 ) {
     let MenuBarPresentation {
         projection,
-        large_targets,
         title_bar_height,
     } = presentation;
     let bar_width = menu_bar_width(ui, projection);
@@ -354,7 +347,7 @@ fn menus_after(
             // matching the mockup's fixed-height `.menu-bar` flex track.
             ui.spacing_mut().item_spacing.x = 0.0;
             for &menu in projection.visible_menus() {
-                triggers.push(top_menu(ui, app, menu, large_targets, title_bar_height));
+                triggers.push(top_menu(ui, app, menu, title_bar_height));
             }
             if projection == MenuProjection::Compact {
                 triggers.push(compact_menu_button(ui, app, title_bar_height));
@@ -410,7 +403,6 @@ struct MenuTriggerResponse {
 struct MenuTriggerPresentation {
     width: f32,
     height: f32,
-    large_targets: bool,
     face: TriggerFace,
 }
 
@@ -449,7 +441,6 @@ fn top_menu(
     ui: &mut Ui,
     app: &mut impl WorkbenchHost<Menu = ApplicationMenu, MenuEntry = MenuEntry>,
     menu: ApplicationMenu,
-    large_targets: bool,
     title_bar_height: f32,
 ) -> MenuTriggerResponse {
     let width = menu_trigger_width(ui, menu.label());
@@ -461,21 +452,19 @@ fn top_menu(
         MenuTriggerPresentation {
             width,
             height: title_bar_height,
-            large_targets,
             face: TriggerFace::Label,
         },
         entries,
     )
 }
 
-/// The compact layout's Menu button: every application menu as a submenu,
-/// on touch rows whatever the pointer, since the layout is a touch one.
+/// The compact layout's Menu button: every application menu as a submenu.
 fn compact_menu_button(
     ui: &mut Ui,
     app: &mut impl WorkbenchHost<Menu = ApplicationMenu, MenuEntry = MenuEntry>,
     title_bar_height: f32,
 ) -> MenuTriggerResponse {
-    let width = menu_trigger_width(ui, COMPACT_MENU_LABEL).max(MENU_TOUCH_ROW_HEIGHT);
+    let width = menu_trigger_width(ui, COMPACT_MENU_LABEL).max(tokens::TOUCH_TARGET);
     let entries = app.compact_menu();
     menu_trigger(
         ui,
@@ -484,7 +473,6 @@ fn compact_menu_button(
         MenuTriggerPresentation {
             width,
             height: title_bar_height,
-            large_targets: true,
             face: TriggerFace::Label,
         },
         entries,
@@ -501,7 +489,6 @@ fn menu_trigger(
     let MenuTriggerPresentation {
         width,
         height,
-        large_targets,
         face,
     } = presentation;
     let t = Tokens::get(ui.ctx());
@@ -589,7 +576,7 @@ fn menu_trigger(
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             let rows = menu_rows(entries, app, ui.ctx());
-            configure_menu_popup(ui, large_targets, &rows);
+            configure_menu_popup(ui, &rows);
             ui.ctx().accesskit_node_builder(popup_id, |node| {
                 node.set_role(egui::accesskit::Role::Menu);
                 node.set_label(format!("{} menu", key.label()));

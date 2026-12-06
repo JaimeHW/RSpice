@@ -129,7 +129,7 @@ impl<'a> MenuRow<'a> {
     /// was given.
     pub fn show(self, ui: &mut Ui) -> Response {
         let t = Tokens::get(ui.ctx());
-        let height = t.metrics.menu_row_height();
+        let height = tokens::MENU_ROW_HEIGHT;
         let (rect, response) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
         let (kind, role, on) = match self.mark {

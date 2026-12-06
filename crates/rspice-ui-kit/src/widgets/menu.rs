@@ -5,7 +5,7 @@
 //! row height one under the next and a separator takes
 //! [`MENU_SEPARATOR_HEIGHT`], whichever kind of row the menu holds: an egui
 //! button, a [`super::MenuRow`], a [`super::menu_button`] submenu row, or a
-//! row the caller paints at [`crate::tokens::Metrics::menu_row_height`].
+//! row the caller paints at [`MENU_ROW_HEIGHT`].
 //!
 //! An open menu owns the keyboard (see [`keyboard`]): the arrows walk its
 //! rows, Space and Enter press the row they reach, and Escape closes it.
@@ -20,7 +20,7 @@ use egui::{
     SetOpenCommand, Stroke, Style, Tooltip, Ui, WidgetInfo, WidgetText, WidgetType, vec2,
 };
 
-use crate::tokens::{MENU_ROW_HEIGHT, MENU_SEPARATOR_HEIGHT, TOUCH_TARGET, Tokens};
+use crate::tokens::{MENU_ROW_HEIGHT, MENU_SEPARATOR_HEIGHT, Tokens};
 
 /// From a painted separator's ends to the row's edges.
 const SEPARATOR_INSET: f32 = 5.0;
@@ -29,13 +29,9 @@ const SEPARATOR_INSET: f32 = 5.0;
 const REASON_GAP: f32 = 4.0;
 
 /// egui's menu style, with the rows at [`MENU_ROW_HEIGHT`] and no gap
-/// between them under a fine pointer. Under a coarse pointer every size
-/// stays the theme's: a row there is a finger's target.
+/// between them, under a pointer or a finger.
 pub fn menu_style(style: &mut Style) {
     egui::containers::menu::menu_style(style);
-    if style.spacing.interact_size.y >= TOUCH_TARGET {
-        return;
-    }
     style.spacing.interact_size.y = MENU_ROW_HEIGHT;
     style.spacing.item_spacing.y = 0.0;
 }
