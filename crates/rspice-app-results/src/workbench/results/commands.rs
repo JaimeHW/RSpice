@@ -48,7 +48,6 @@ pub enum ResultsCommand {
     /// Bring a saved result document forward as a tab of Results.
     OpenResultDocument,
     WaveformCalculator,
-    ExpressionDiagnostics,
     CompareResultDatasets,
     MeasurementLibrary,
     FamilySlicing,
@@ -199,7 +198,7 @@ const PROJECT_HOP: CommandFlags = PROJECT.with(CommandFlags::STATES_ITS_REFUSAL,
 
 impl ResultsCommand {
     /// Every command of the feature.
-    pub const ALL: [Self; 84] = [
+    pub const ALL: [Self; 83] = [
         Self::ImportResultDataset,
         Self::ExportWaveformsCsv,
         Self::ResultViewer(ResultViewer::Waves),
@@ -214,7 +213,6 @@ impl ResultsCommand {
         Self::CreateResultDocument,
         Self::OpenResultDocument,
         Self::WaveformCalculator,
-        Self::ExpressionDiagnostics,
         Self::CompareResultDatasets,
         Self::MeasurementLibrary,
         Self::FamilySlicing,
@@ -307,7 +305,6 @@ impl ResultsCommand {
             Self::CreateResultDocument => CommandKey::new("create-result-document"),
             Self::OpenResultDocument => CommandKey::new("open-result-document"),
             Self::WaveformCalculator => ids::CALCULATOR,
-            Self::ExpressionDiagnostics => ids::EXPRESSION_DIAGNOSTICS,
             Self::CompareResultDatasets => CommandKey::new("compare-datasets"),
             Self::MeasurementLibrary => ids::MEASUREMENT_LIBRARY,
             Self::FamilySlicing => ids::FAMILY_SLICING,
@@ -455,13 +452,6 @@ impl ResultsCommand {
                 PROJECT,
                 ShortcutContext::ResultsWorkspace,
                 CALCULATOR,
-            ),
-            Self::ExpressionDiagnostics => (
-                "Expression diagnostics…",
-                "Results",
-                ANYWHERE,
-                ShortcutContext::ResultsWorkspace,
-                NONE,
             ),
             Self::CompareResultDatasets => (
                 "Compare datasets…",

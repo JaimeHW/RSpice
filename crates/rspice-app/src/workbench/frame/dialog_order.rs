@@ -359,14 +359,6 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         render: |app, ctx| features::render_dialog(app, ctx, DialogKey("results.result_import")),
     },
     DialogSpec {
-        key: DialogKey("results.expression_diagnostics"),
-        modality: Modality::Modeless,
-        is_open: None,
-        render: |app, ctx| {
-            features::render_dialog(app, ctx, DialogKey("results.expression_diagnostics"))
-        },
-    },
-    DialogSpec {
         key: DialogKey("results.clear_history"),
         modality: Modality::Dialog,
         is_open: Some(|state| features::dialog_open(state, DialogKey("results.clear_history"))),

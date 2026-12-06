@@ -11,7 +11,6 @@
 pub mod calculator;
 pub(crate) mod clear_history;
 pub mod commands;
-mod expression_diagnostics;
 mod surface;
 
 use crate::ui::widgets::NotificationAction;
@@ -275,11 +274,6 @@ const DIALOGS: &[FeatureDialog<ResultsFeature>] = &[
         key: DialogKey("results.result_import"),
         is_open: |results| results.result_import.open,
         render: render_result_import,
-    },
-    FeatureDialog {
-        key: DialogKey("results.expression_diagnostics"),
-        is_open: |results| results.expression_diagnostics_dialog,
-        render: expression_diagnostics::show,
     },
     FeatureDialog {
         key: DialogKey("results.clear_history"),
@@ -674,9 +668,6 @@ impl CommandSet for ResultsCommand {
                     CommandAvailability::Available
                 }),
             Self::WaveformCalculator => CommandAvailability::Available,
-            Self::ExpressionDiagnostics => {
-                available_or(retained.has_results(), "no result dataset is available")
-            }
             Self::CompareResultDatasets => compare_availability(state),
             // Add measurement draws over the result viewer, over a quick view
             // it evaluates without keeping, and over the dock's Plot page in
@@ -948,7 +939,6 @@ impl CommandSet for ResultsCommand {
                 );
             }
             Self::WaveformCalculator => cx.wb.show_calculator_page(),
-            Self::ExpressionDiagnostics => cx.state.expression_diagnostics_dialog = true,
             Self::CompareResultDatasets => {
                 crate::workbench::documents::result_document::open_compare(&mut results_parts(cx));
             }

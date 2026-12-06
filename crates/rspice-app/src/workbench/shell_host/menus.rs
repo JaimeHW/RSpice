@@ -740,7 +740,6 @@ const RESULTS_MENU: &[MenuEntry] = &[
     results(ResultsCommand::VisualizationDocumentProperties).access('P'),
     results(ResultsCommand::WaveformCalculator).access('C'),
     MenuEntry::submenu("Selected trace", TRACE_MENU).access('L'),
-    results(ResultsCommand::ExpressionDiagnostics).access('E'),
     Separator,
     MenuEntry::submenu("History", HISTORY_MENU).access('H'),
 ];

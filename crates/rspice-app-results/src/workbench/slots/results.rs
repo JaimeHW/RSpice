@@ -1,6 +1,6 @@
 //! The results feature's dialogs, the dataset export format question, Run
-//! details…, the waveform calculator and the expression diagnostics tool,
-//! and the results workspace's session; the result-document forms, the
+//! details… and the waveform calculator, and the results workspace's
+//! session; the result-document forms, the
 //! external-result import and the request to open the specification editor.
 
 use crate::workbench::app_state::{Model, PlatformState};
@@ -24,8 +24,6 @@ pub struct ResultsState {
     /// manifest it carries would otherwise outgrow the slot's stack budget.
     pub run_details: Option<Box<crate::workbench::docks::RunDetailsDialogState>>,
 
-    /// The expression and unit diagnostics tool.
-    pub expression_diagnostics_dialog: bool,
     /// Clear result history…, while it asks what to delete.
     pub clear_history: Option<crate::workbench::results::clear_history::ClearHistoryDialog>,
 

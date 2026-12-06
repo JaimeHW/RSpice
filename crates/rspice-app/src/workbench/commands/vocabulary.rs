@@ -698,7 +698,6 @@ static COMMAND_ORDER: &[CommandKey] = &[
     ResultsCommand::CreateResultDocument.key(),
     ResultsCommand::OpenResultDocument.key(),
     ResultsCommand::WaveformCalculator.key(),
-    ResultsCommand::ExpressionDiagnostics.key(),
     ResultsCommand::CompareResultDatasets.key(),
     ResultsCommand::MeasurementLibrary.key(),
     ResultsCommand::FamilySlicing.key(),

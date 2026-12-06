@@ -516,9 +516,6 @@ fn each_term_of_the_dialog_gate_makes_the_application_modal_on_its_own() {
 /// as it stands rather than ruling on each; a change to any row is a
 /// behaviour change and is made on purpose.
 const OUTSIDE_THE_DIALOG_GATE: &[DialogRow] = &[
-    ("expression_diagnostics_dialog", |dialogs| {
-        dialogs.results.expression_diagnostics_dialog = true;
-    }),
     ("descend_hierarchy", |dialogs| {
         dialogs.design.descend_hierarchy.open = true;
     }),

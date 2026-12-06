@@ -612,7 +612,6 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
             "Selected trace >",
             "  Send to calculator | send-trace-to-calculator |  | off: select a trace in Results",
             "  Spectrum | trace-spectrum |  | off: select a trace in Results",
-            "Expression diagnostics… | expression-diagnostics |  | off: no result dataset is available",
             "---",
             "History >",
             "  Newer run | newer-run | PageUp | off: open a result in Results",

@@ -1558,10 +1558,6 @@ mod tests {
         for (id, command) in [
             (ids::CALCULATOR, ResultsCommand::WaveformCalculator),
             (ids::EXPORT_RESULTS, ResultsCommand::ExportWaveformsCsv),
-            (
-                ids::EXPRESSION_DIAGNOSTICS,
-                ResultsCommand::ExpressionDiagnostics,
-            ),
             (ids::FAMILY_SLICING, ResultsCommand::FamilySlicing),
             (ids::MEASUREMENT_LIBRARY, ResultsCommand::MeasurementLibrary),
             (ids::OPEN_RUN_IN_RESULTS, ResultsCommand::OpenRunInResults),

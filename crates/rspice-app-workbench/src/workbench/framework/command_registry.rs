@@ -609,7 +609,6 @@ pub mod ids {
         DESIGN_WORKSPACE = "design";
         DUPLICATE = "duplicate-selection";
         EXPORT_RESULTS = "export-results";
-        EXPRESSION_DIAGNOSTICS = "expression-diagnostics";
         FAMILY_SLICING = "family-slicing";
         FIND_IN_DESIGN = "find-design";
         HELP_CENTER = "help-center";
