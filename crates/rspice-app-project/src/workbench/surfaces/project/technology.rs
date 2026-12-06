@@ -657,9 +657,6 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
                                 &mut cx.state.technology_attachment.migration_reviewed,
                             )],
                         );
-                        rows.derived(
-                            "The project's history keeps both revisions, what differs, and the recovery checkpoint.",
-                        );
                     }
                 }
                 Ok(None) => {
