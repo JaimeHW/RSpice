@@ -1,4 +1,7 @@
-//! Native EKV 2.6 validation against Xyce 7.10.
+//! A MOS LEVEL=260 card runs on the generated EKV 2.6 module (`ekv_va`), and
+//! keeps the DC, AC, transient and noise answers it was pinned to: Xyce 7.10's
+//! EKV26 regression decks and the EKV 2.6 Verilog-A equations evaluated by
+//! hand.
 
 use num_complex::Complex64;
 use rspice_core::engine::{Engine, SimulationConfig};
@@ -184,7 +187,7 @@ fn ekv26_level260_ac_junction_depletion_currents_match_xyce26_oracle() {
     let freqs = [1.0e8];
     let results = Engine::new(SimulationConfig::default())
         .run_ac(&netlist, &freqs)
-        .expect("native EKV26 junction AC charge solve runs");
+        .expect("EKV26 junction AC charge solve runs");
 
     // Xyce 7.10 EKV 2.6 uses qjd=(csb_d+cssw_d+csswg_d)*Vdb,
     // I(d,b)<+ddt(qjd)*TYPE*M.  At Vdb=0.25 V the generated Xyce
@@ -245,7 +248,7 @@ fn ekv26_level260_ac_intrinsic_charge_currents_match_xyce26_charge_oracle() {
     let freqs = [1.0e6, 1.0e8, 1.0e9];
     let results = Engine::new(SimulationConfig::default())
         .run_ac(&netlist, &freqs)
-        .expect("native EKV26 AC charge solve runs");
+        .expect("EKV26 AC charge solve runs");
 
     // Hard numeric points from the Xyce 7.10 EKV 2.6 Verilog-A current
     // equations plus the intrinsic terminal-charge Jacobian at
@@ -328,7 +331,7 @@ fn ekv26_level260_nmos_idvd_matches_xyce710_selected_rows() {
         let netlist = Netlist::parse(&deck).expect("EKV26 selected-row deck parses");
         let result = Engine::new(SimulationConfig::default())
             .run_dc_op(&netlist)
-            .expect("native EKV26 LEVEL=260 NMOS DC operating point solves");
+            .expect("EKV26 LEVEL=260 NMOS DC operating point solves");
         let got = branch_current(&result, "vdmon");
         assert_abs_or_rel_close(
             &format!("Xyce EKV26 NMOS V(G)={vg:.1} V(D)={vd:.1} ID(Mfoo)"),
@@ -350,7 +353,7 @@ fn ekv26_level260_exact_zero_inert_model_params_match_xyce710_selected_row() {
     let netlist = Netlist::parse(&deck).expect("EKV26 zero inert-param deck parses");
     let result = Engine::new(SimulationConfig::default())
         .run_dc_op(&netlist)
-        .expect("native EKV26 LEVEL=260 exact-zero inert model params solve");
+        .expect("EKV26 LEVEL=260 exact-zero inert model params solve");
     let got = branch_current(&result, "vdmon");
 
     // XyceNF 7.10.0 accepts these unsupported EKV26 model parameters as
@@ -379,7 +382,7 @@ fn ekv26_level260_pmos_idvd_matches_xyce710_selected_rows() {
         let netlist = Netlist::parse(&deck).expect("EKV26 PMOS selected-row deck parses");
         let result = Engine::new(SimulationConfig::default())
             .run_dc_op(&netlist)
-            .expect("native EKV26 LEVEL=260 PMOS DC operating point solves");
+            .expect("EKV26 LEVEL=260 PMOS DC operating point solves");
         let got = branch_current(&result, "vdmon");
         assert_abs_or_rel_close(
             &format!("Xyce EKV26 PMOS V(G)={vg:.1} V(D)={vd:.1} ID(Mfoo)"),
@@ -427,7 +430,7 @@ R1 1 0 1MEG
     };
     let result = Engine::new(config)
         .run_tran(&netlist, 5.0e-6, 10.0e-9)
-        .expect("native EKV26 inverter transient solves");
+        .expect("EKV26 inverter transient solves");
     let vi = result
         .try_voltage_waveform_named("vi")
         .unwrap_or_else(|| panic!("missing VI waveform in {:?}", result.node_names));
@@ -478,7 +481,7 @@ fn ekv26_level260_gate_displacement_current_matches_xyce26_charge_oracle() {
     };
     let result = Engine::new(config)
         .run_tran(&netlist, 20.0e-9, 0.05e-9)
-        .expect("native EKV26 gate-current transient solves");
+        .expect("EKV26 gate-current transient solves");
     let gate = result
         .try_voltage_waveform_named("g")
         .unwrap_or_else(|| panic!("missing G waveform in {:?}", result.node_names));
@@ -545,26 +548,18 @@ fn ekv26_bistable_deck(off_instance: &str) -> String {
     )
 }
 
-/// How far the routed EKV 2.6 implementation may sit from the native oracle
-/// values below.
+/// How far `ekv_va` may sit from the branch voltages below.
 ///
-/// `LEVEL=260` is served by two independent implementations of the same model,
-/// and which one a deck gets is a build decision, not a deck decision: the
-/// native evaluator when the generated catalog is absent, and the compiled
-/// Xyce ADMS artifact `ekv_va` — which the router prefers — when it is. Both
-/// must select the same branch from the same `OFF` keyword, which is what this
-/// test exists to hold. They then settle it 3.2e-6 apart at most (measured:
-/// +1.891e-6 on the conducting drain, -3.162e-6 on the cut-off one, 5e-5
-/// relative), which is the two ports' own residual on this model and two orders
-/// tighter than the 2e-3 relative window the Xyce `ID(VD)` oracle rows above
-/// run under. The bound below keeps 3x margin on that and still sits ~33000x
-/// inside the 0.335 V gap between the branches, so no wrong-branch regression
-/// can hide in it.
-#[cfg(feature = "veriloga-model-ekv-va")]
+/// The values were measured on the native EKV 2.6 port RSpice once carried, an
+/// independent implementation of the same model. What this test holds is that
+/// the `OFF` keyword selects the branch; `ekv_va` then settles it 3.2e-6 from
+/// those values at most (measured: +1.891e-6 on the conducting drain, -3.162e-6
+/// on the cut-off one, 5e-5 relative), which is the two implementations' own
+/// residual on this model and two orders tighter than the 2e-3 relative window
+/// the Xyce `ID(VD)` oracle rows above run under. The bound keeps 3x margin on
+/// that and still sits ~33000x inside the 0.335 V gap between the branches, so
+/// no wrong-branch regression can hide in it.
 const OFF_BRANCH_TOLERANCE: f64 = 1.0e-5;
-/// The native evaluator produced these values, so it is held to them exactly.
-#[cfg(not(feature = "veriloga-model-ekv-va"))]
-const OFF_BRANCH_TOLERANCE: f64 = 1.0e-7;
 
 fn ekv26_dc_node_voltage(deck: &str, node: &str) -> f64 {
     let netlist = Netlist::parse(deck).expect("EKV26 bistable deck parses");
@@ -630,15 +625,13 @@ fn ekv26_off_keyword_selects_the_bistable_operating_point_branch() {
     );
 }
 
-/// The generated route must admit the same card tail the native route does,
-/// and refuse the rest by name.
+/// A LEVEL=260 card's instance tail: the keys `ekv_va` or the engine can
+/// honour reach the device, a key with no meaning to either is named and
+/// dropped, and a key whose meaning would be lost is refused by name.
 ///
-/// `LEVEL=260` reaches the compiled `ekv_va` artifact whenever this build
-/// carries it, which is what the branch-selection test above then runs on. This
-/// is the other end of that contract: a card key the module cannot honour has
-/// to say which key, on which card, and why — never fail as an unknown
-/// parameter naming a token the deck did not contain, and never be dropped.
-#[cfg(feature = "veriloga-model-ekv-va")]
+/// A refusal has to say which key, on which card, and why: never fail as an
+/// unknown parameter naming a token the deck did not contain, and never drop a
+/// key that would change the answer in silence.
 #[test]
 fn ekv26_generated_route_admits_the_card_tail_it_can_honour_and_names_the_rest() {
     let solve = |tail: &str| {
@@ -681,60 +674,66 @@ fn ekv26_generated_route_admits_the_card_tail_it_can_honour_and_names_the_rest()
         );
     }
 
-    for (tail, fragments) in [
-        (" IC=0.2,0.3", ["M1", "IC=", "ekv_va"]),
-        (" NRD=3", ["M1", "NRD", "ekv_va"]),
-    ] {
-        let message = solve(tail)
-            .expect_err("ekv_va cannot honour this card key")
-            .to_string();
-        for fragment in fragments {
-            assert!(
-                message.contains(fragment),
-                "'{tail}' must be refused naming '{fragment}', got: {message}"
-            );
-        }
+    // NRD sizes a series resistance EKV 2.6 does not model, so the card runs
+    // without it and says so once, as QSPICE says it of any MOS card.
+    let (solved, warnings) =
+        crate::log_capture::lines_logged(log::LevelFilter::Warn, || solve(" NRD=3"));
+    let with_nrd = drain(&solved.expect("a card naming NRD still solves"));
+    assert_eq!(with_nrd, nominal, "NRD must not reach the device");
+    let notice = "Ignoring unknown instance parameter \"NRD\" of device m1.";
+    assert_eq!(
+        warnings
+            .iter()
+            .filter(|line| line.eq_ignore_ascii_case(notice))
+            .count(),
+        1,
+        "NRD must be named once, got: {warnings:?}"
+    );
+
+    let message = solve(" IC=0.2,0.3")
+        .expect_err("ekv_va has no entry point for instance IC=")
+        .to_string();
+    for fragment in ["M1", "IC=", "ekv_va"] {
+        assert!(
+            message.contains(fragment),
+            "' IC=0.2,0.3' must be refused naming '{fragment}', got: {message}"
+        );
     }
 }
 
-/// One EKV 2.6 transistor's `.noise` contribution table has to read the same
-/// on whichever implementation the build routes `LEVEL=260` to.
+/// One EKV 2.6 transistor's `.noise` contribution table: M1 as one device with
+/// one row per physical mechanism.
 ///
 /// The ranked contributor table is what an analyst reads first and what a
 /// frontend persists verbatim, so its rows are part of the model's observable
-/// behaviour rather than a debug view. Both ports export the same two physical
-/// mechanisms across the same drain-source pair, so both have to present M1 as
-/// one device with one row per mechanism, resolve a whole-device `DNO(M1)`
-/// probe by summing them, and integrate to the same output-referred power.
+/// behaviour rather than a debug view. `ekv_va` exports the channel thermal and
+/// the flicker mechanisms across the drain-source pair, so it has to present M1
+/// as one device with one row per mechanism, resolve a whole-device `DNO(M1)`
+/// probe by summing them, and integrate to the output-referred power below.
 ///
-/// The mechanism spellings differ on purpose. The native port names its own
-/// two, and the code generator composes the generated ones out of the Verilog-A
+/// The code generator composes the mechanism names out of the Verilog-A
 /// module's node and label names, which is what keeps them unique across a
-/// module exporting thirteen of them. What has to agree is the device, the
-/// count, and the numbers.
+/// module exporting thirteen of them, so the rows are matched by what they
+/// contain rather than by spelling.
 ///
 /// Compiling the generated catalog without `veriloga-builtins-noise` leaves
-/// its models with no noise blocks at all, which is a build with no
-/// contribution table to compare rather than a route that disagrees about one.
-/// Held out on that configuration and only that one.
-#[cfg(any(
-    not(feature = "veriloga-builtins-base"),
-    feature = "veriloga-builtins-noise"
-))]
+/// its models with no noise blocks at all, so the test needs that feature.
+#[cfg(feature = "veriloga-builtins-noise")]
 #[test]
-fn ekv26_noise_contribution_table_reads_the_same_on_either_route() {
+fn ekv26_noise_contribution_table_names_m1_once_per_mechanism() {
     use rspice_core::analysis::{
         IntegratedNoise, NoiseContributionKind, NoiseContributionProbe,
         is_persistable_noise_mechanism,
     };
 
-    // The two ports settle 3.8e-8 apart (relative) on this deck, so this
-    // window is five times that and four orders tighter than the 2e-3
-    // relative window the Xyce ID(VD) oracle rows already run under.
+    // `ekv_va` settles 3.8e-8 (relative) from the value below, which the native
+    // EKV 2.6 port RSpice once carried produced; this window is five times that
+    // and four orders tighter than the 2e-3 relative window the Xyce ID(VD)
+    // oracle rows already run under.
     const EKV26_NOISE_BAND_TOLERANCE: f64 = 2.0e-7;
     /// Output-referred noise power under M1 integrated over the band, in V^2,
-    /// as the native evaluator produces it, each source integrated step by
-    /// step as a power law the way SPICE integrates noise.
+    /// each source integrated step by step as a power law the way SPICE
+    /// integrates noise.
     const EXPECTED_M1_BAND_POWER: f64 = 1.331_436_693_809_212_3e-7;
 
     let deck = "* EKV 2.6 noise contribution table\n\
@@ -824,7 +823,7 @@ fn ekv26_noise_contribution_table_reads_the_same_on_either_route() {
     let relative = (band_power - EXPECTED_M1_BAND_POWER).abs() / EXPECTED_M1_BAND_POWER;
     assert!(
         relative <= EKV26_NOISE_BAND_TOLERANCE,
-        "M1 band power must not depend on which port serves the card: \
-         got {band_power:e}, want {EXPECTED_M1_BAND_POWER:e}, rel {relative:.3e}"
+        "M1 band power moved: got {band_power:e}, want {EXPECTED_M1_BAND_POWER:e}, \
+         rel {relative:.3e}"
     );
 }
