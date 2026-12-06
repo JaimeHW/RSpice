@@ -103,6 +103,10 @@ pub struct ConsoleView {
     pub find: String,
     pub selection: Option<ConsoleSelection>,
     pub reveal: Option<ConsoleReveal>,
+    /// The first line of the session's log the reader has not had in front
+    /// of them on the Console page. The Console tab counts the warnings and
+    /// errors from here on.
+    pub unseen_from: u64,
 }
 
 impl ConsoleView {

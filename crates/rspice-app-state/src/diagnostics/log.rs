@@ -203,6 +203,14 @@ impl LogBuffer {
         self.entries.iter()
     }
 
+    /// The entries from the one with id `id` on, oldest first, without
+    /// walking the ones before it. Ids run without gaps along the buffer.
+    pub fn entries_from(&self, id: u64) -> impl Iterator<Item = &LogEntry> {
+        let first = self.entries.front().map_or(self.next_id, |entry| entry.id);
+        let skip = usize::try_from(id.saturating_sub(first)).unwrap_or(usize::MAX);
+        self.entries.range(skip.min(self.entries.len())..)
+    }
+
     /// Monotonic revision: changes whenever the buffer contents change
     /// (paired with `len()` to also detect `clear`).
     pub fn revision(&self) -> u64 {

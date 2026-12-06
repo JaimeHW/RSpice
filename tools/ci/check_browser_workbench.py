@@ -983,7 +983,7 @@ def capture_console(browser, name):
         if any(c["label"] == "Expand console" and c["role"] == "button" for c in shown):
             browser.click("Expand console", "button")
         console = wait_for(lambda: [c for c in controls(browser.snapshot())
-                                    if c["role"] == "tab" and c["label"] == "Console"],
+                                    if c["role"] == "tab" and c["label"].startswith("Console")],
                            "the Console tab")
         click_control(browser, console[0])
         browser.capture(f"{name}-console")

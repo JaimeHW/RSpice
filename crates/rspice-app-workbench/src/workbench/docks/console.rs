@@ -60,6 +60,11 @@ const CONSOLE_FONT_SIZE: f32 = tokens::FS_1;
 pub fn show(ui: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
     transcript::collect_save(ui.ctx(), app.session_mut());
     references::settle(app);
+    // The Console page in front is the log read: what it holds is not counted
+    // on its tab.
+    if layout.show_console_body && shown_page(app) == ConsolePage::Console {
+        console_seen(app);
+    }
     ui.spacing_mut().item_spacing.y = 0.0;
     header(ui, app, layout);
     if !layout.show_console_body {
@@ -104,6 +109,11 @@ pub fn show(ui: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
                 if prose_fits(ui) {
                     prose(ui, |ui| transcript::console(ui, app.session_mut()));
                 }
+                // A tab pressed this frame drew its count before the page
+                // opened; the next frame draws it without one.
+                if console_seen(app) {
+                    ui.ctx().request_repaint();
+                }
             }
             ConsolePage::Problems => {
                 // A waiver changes what refuses a run, as the rule deck does,
@@ -132,6 +142,29 @@ pub fn show(ui: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
             y1: content_rect.max.y.into(),
         });
     });
+}
+
+/// The warnings and errors the session's log took since the reader last had
+/// the Console page in front of them, as (errors, warnings).
+fn unseen_findings(app: &impl WorkbenchHost) -> (usize, usize) {
+    let from = app.workbench().console_view.unseen_from;
+    app.model()
+        .log_buffer
+        .entries_from(from)
+        .fold((0, 0), |(errors, warnings), entry| match entry.severity {
+            LogSeverity::Error => (errors + 1, warnings),
+            LogSeverity::Warning => (errors, warnings + 1),
+            LogSeverity::Info | LogSeverity::Debug | LogSeverity::Trace => (errors, warnings),
+        })
+}
+
+/// Everything the session's log holds has been seen. Returns whether that
+/// took a count off the Console tab.
+fn console_seen(app: &mut impl WorkbenchHost) -> bool {
+    let seen = app.model().log_buffer.revision();
+    let unseen = unseen_findings(app) != (0, 0);
+    app.workbench_mut().console_view.unseen_from = seen;
+    unseen
 }
 
 /// The page the dock shows: the one chosen, unless it is a page the dock
@@ -360,6 +393,7 @@ pub fn console_tabs(
                 .then_some(ConsolePage::References),
         )
         .collect::<Vec<_>>();
+    let unseen = unseen_findings(app);
     let mut ids = Vec::with_capacity(pages.len());
     // A row of the tabs' own height. `horizontal` starts a row at the control
     // height and centres in that, which set a tab taller than a control below
@@ -375,10 +409,8 @@ pub fn console_tabs(
                     .measurements_count()
                     .unwrap_or_else(|| active_measurement_count(&app.model().simulation)),
                 ConsolePage::Runs => runs::failed_task_count(app.model()),
-                ConsolePage::Plot
-                | ConsolePage::Console
-                | ConsolePage::Cursors
-                | ConsolePage::Calculator => 0,
+                ConsolePage::Console => unseen.0 + unseen.1,
+                ConsolePage::Plot | ConsolePage::Cursors | ConsolePage::Calculator => 0,
                 ConsolePage::References => app
                     .workbench()
                     .source_references
@@ -393,6 +425,10 @@ pub fn console_tabs(
             let status = plot_status.as_ref().filter(|_| page == ConsolePage::Plot);
             let breakdown = match page {
                 ConsolePage::Problems if count > 0 => Some(problems.announcement()),
+                ConsolePage::Console if count > 0 => Some(format!(
+                    "{} logged since the Console was last shown",
+                    crate::ui::accessibility::finding_counts(unseen.0, unseen.1)
+                )),
                 ConsolePage::Runs if count > 0 => Some(format!("{count} failed")),
                 ConsolePage::Plot => status.map(rspice_results_ui::operational::sentence),
                 _ => None,

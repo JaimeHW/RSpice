@@ -1260,3 +1260,63 @@ fn measurement_units_keep_console_project_and_authored_contracts_distinct() {
     assert_eq!(row.status, "ERROR");
     assert!(row.margin.contains("incompatible"));
 }
+
+/// The Console tab counts the warnings and errors logged since the reader
+/// last had the Console page in front of them, with the pill the Problems
+/// tab counts with; showing the page clears it, and a note is never counted.
+#[test]
+fn the_console_tab_counts_warnings_and_errors_until_the_console_is_shown() {
+    use crate::workbench::app::veriloga_flow_tests::User;
+    use crate::workbench::session::project_transactions::create_example_project;
+    use rspice_app_state::workbench::examples::EXAMPLES;
+
+    let counted = |user: &User| {
+        user.named
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .find(|name| name.starts_with("Console, "))
+            .map(str::to_owned)
+    };
+    let mut app = RSpiceApp::test_instance();
+    create_example_project(&mut app.state, EXAMPLES[0]).expect("the example opens as a project");
+    let mut user = User::new(app);
+    let runs = user.app.state.model.simulation.retained.runs.len();
+    user.app.execute_command_key(SimulateCommand::Run.key());
+    user.wait_for("the run", |app| {
+        let simulation = &app.state.model.simulation;
+        simulation.retained.runs.len() > runs
+            && !simulation.execution.has_active_execution()
+            && !simulation.execution.trigger_simulation
+    });
+    user.settle();
+    assert_eq!(user.app.state.workbench.console_page, ConsolePage::Plot);
+    assert!(user.app.state.workbench.console_visible);
+    assert_eq!(counted(&user), None, "the run logged nothing to count");
+
+    user.app.state.model.log_buffer.log(
+        LogSeverity::Warning,
+        LogSource::Studio,
+        "Model file opamp.lib was not found",
+    );
+    user.settle();
+    let tab = counted(&user).expect("the Console tab counts the warning");
+    assert_eq!(
+        tab,
+        "Console, 0 errors \u{b7} 1 warning logged since the Console was last shown"
+    );
+
+    user.click(&tab);
+    assert_eq!(user.app.state.workbench.console_page, ConsolePage::Console);
+    assert_eq!(counted(&user), None, "the page in front clears the count");
+    assert!(user.find("Console").is_some());
+
+    user.app.state.workbench.console_page = ConsolePage::Plot;
+    user.settle();
+    user.app
+        .state
+        .model
+        .log_buffer
+        .log(LogSeverity::Info, LogSource::Studio, "Project saved");
+    user.settle();
+    assert_eq!(counted(&user), None, "a note is not counted");
+}
