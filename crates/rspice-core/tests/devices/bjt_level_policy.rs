@@ -783,13 +783,13 @@ fn bracketed_bjt_ground_substrate_is_accepted_as_ground_node() {
 }
 
 #[test]
-fn cmc_bjt_levels_fail_closed_as_veriloga_codegen_targets() {
-    for (level, family) in [
-        (8, "HICUM"),
-        (230, "HICUM"),
-        (234, "HICUM"),
-        (504, "MEXTRAM"),
-        (505, "MEXTRAM"),
+fn cmc_bjt_levels_fail_closed_naming_their_generated_route() {
+    for (level, family, model_type) in [
+        (8, "HICUM", "HICUML2"),
+        (230, "HICUM", "HICUML0"),
+        (234, "HICUM", "HICUML2"),
+        (504, "MEXTRAM", "MEXTRAM504"),
+        (505, "MEXTRAM", "MEXTRAM504T"),
     ] {
         let deck = op_deck(&format!(
             ".model qmod NPN (LEVEL={level} VERSION=2.40 IS=1e-16 BF=100)"
@@ -801,11 +801,12 @@ fn cmc_bjt_levels_fail_closed_as_veriloga_codegen_targets() {
             "LEVEL={level} error should identify {family}: {message}"
         );
         assert!(
-            message.contains("Verilog-A-to-Rust") && message.contains("codegen"),
-            "LEVEL={level} error should describe the codegen path: {message}"
+            message.contains("generated Verilog-A model")
+                && message.contains(&format!("model type is {model_type} ")),
+            "LEVEL={level} error should name the route to its generated model: {message}"
         );
         assert!(
-            message.contains("must not fall back"),
+            message.contains("never falls back"),
             "LEVEL={level} error should forbid fallback routing: {message}"
         );
     }

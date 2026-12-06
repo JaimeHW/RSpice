@@ -531,6 +531,36 @@ pub(super) fn is_native_vbic_bjt_level(level: f64) -> bool {
         || bjt_level_matches(level, 13.0)
 }
 
+/// How a card reaches the generated model of a BJT family that has no native
+/// implementation, and whether this build carries that model.
+fn generated_bjt_family_route(level: f64) -> Option<(&'static str, bool)> {
+    if bjt_level_matches(level, 8.0) || bjt_level_matches(level, 234.0) {
+        return Some((
+            "a card whose model type is HICUML2 selects",
+            cfg!(feature = "veriloga-model-hicuml2va"),
+        ));
+    }
+    if bjt_level_matches(level, 230.0) {
+        return Some((
+            "a card whose model type is HICUML0 selects",
+            cfg!(feature = "veriloga-model-hicuml0va"),
+        ));
+    }
+    if bjt_level_matches(level, 504.0) {
+        return Some((
+            "a card whose model type is MEXTRAM504 selects, as does LEVEL=504 in the Xyce dialect",
+            cfg!(feature = "veriloga-model-bjt504va"),
+        ));
+    }
+    if bjt_level_matches(level, 505.0) {
+        return Some((
+            "a card whose model type is MEXTRAM504T selects, as does LEVEL=505 in the Xyce dialect",
+            cfg!(feature = "veriloga-model-bjt504tva"),
+        ));
+    }
+    None
+}
+
 pub(super) fn known_unsupported_bjt_family(level: f64) -> Option<(&'static str, &'static str)> {
     if bjt_level_matches(level, 23.0) {
         return Some(("Xyce HBT_X", "Q level 23"));
@@ -855,11 +885,20 @@ pub(super) fn validate_bjt_model_level(
     {
         let descriptor = bjt_level_descriptor(level);
         if let Some((family, selector)) = known_unsupported_bjt_family(level) {
+            let route = match generated_bjt_family_route(level) {
+                Some((route, true)) => {
+                    format!("RSpice runs it only as its generated Verilog-A model, which {route}")
+                }
+                Some((route, false)) => format!(
+                    "RSpice runs it only as its generated Verilog-A model, which {route}, \
+                     and this build has no generated model for it"
+                ),
+                None => "RSpice has no generated Verilog-A model of it either".to_owned(),
+            };
             return Err(SimulationError::Circuit(format!(
                 "BJT '{element_name}': model '{model}' requests {family} {descriptor} ({selector}), \
-                 which has no native implementation. Advanced CMC BJT families are future \
-                 Verilog-A-to-Rust codegen targets and must not fall back to any other BJT model \
-                 family or runtime Verilog-A."
+                 which has no native implementation. {route}. The card never falls back to \
+                 another BJT model."
             )));
         }
         return Err(SimulationError::Circuit(format!(
