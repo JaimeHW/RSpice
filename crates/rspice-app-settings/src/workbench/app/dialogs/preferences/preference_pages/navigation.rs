@@ -1,8 +1,8 @@
 //! The Navigation page: how the schematic and symbol canvases answer the
 //! mouse wheel and the pan button.
 //!
-//! The layout editor and the waveform panes keep their own navigation, which
-//! is why the page names the two canvases it reaches.
+//! The waveform panes keep their own navigation, which is why the page names
+//! the two canvases it reaches.
 
 use egui::Ui;
 

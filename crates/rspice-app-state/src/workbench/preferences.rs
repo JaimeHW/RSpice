@@ -349,7 +349,6 @@ pub enum ChoicePreference {
     TemperatureDisplay,
     CopiedValueFormat,
     AngleDisplay,
-    LayoutCoordinateDisplay,
     TimeFrequencyInput,
     DecimalSeparatorInput,
     #[serde(rename = "schematic-grid-default")]
@@ -415,7 +414,6 @@ impl ChoicePreference {
         Self::TemperatureDisplay,
         Self::CopiedValueFormat,
         Self::AngleDisplay,
-        Self::LayoutCoordinateDisplay,
         Self::TimeFrequencyInput,
         Self::DecimalSeparatorInput,
         Self::SchematicGrid,
@@ -467,7 +465,6 @@ impl ChoicePreference {
             Self::TemperatureDisplay => "temperature-display",
             Self::CopiedValueFormat => "copied-value-format",
             Self::AngleDisplay => "angle-display",
-            Self::LayoutCoordinateDisplay => "layout-coordinate-display",
             Self::TimeFrequencyInput => "time-frequency-input",
             Self::DecimalSeparatorInput => "decimal-separator-input",
             Self::SchematicGrid => "schematic-grid-default",
@@ -514,7 +511,6 @@ impl ChoicePreference {
     const fn max_value(self) -> u8 {
         match self {
             Self::TemperatureDisplay
-            | Self::LayoutCoordinateDisplay
             | Self::SchematicGrid
             | Self::SelectionCrossingPolicy
             | Self::ConvergenceFailurePolicy
@@ -1350,7 +1346,6 @@ const fn is_units_choice(key: ChoicePreference) -> bool {
             | ChoicePreference::TemperatureDisplay
             | ChoicePreference::CopiedValueFormat
             | ChoicePreference::AngleDisplay
-            | ChoicePreference::LayoutCoordinateDisplay
             | ChoicePreference::TimeFrequencyInput
             | ChoicePreference::DecimalSeparatorInput
     )

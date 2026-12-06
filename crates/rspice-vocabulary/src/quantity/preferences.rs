@@ -88,17 +88,6 @@ wire_enum! {
 }
 
 wire_enum! {
-    /// Layout-coordinate presentation only. A formatter must be supplied the
-    /// authoritative PDK DBU before this value can be applied.
-    pub enum LayoutCoordinateDisplay for "layout-coordinate-display" {
-        MicrometresWithDatabaseUnitRemainder,
-        Nanometres,
-        DatabaseUnits
-    }
-    default MicrometresWithDatabaseUnitRemainder;
-}
-
-wire_enum! {
     /// How a typed time or frequency field reads a value without its unit.
     /// Inferring takes the field's unit, so `5` is five seconds and `49n`,
     /// written the SPICE way, is 49 ns; the strict choice requires the unit.
@@ -134,8 +123,6 @@ pub struct UnitsPreferences {
     copied_value_format: CopiedValueFormat,
     #[serde(skip_serializing_if = "is_default")]
     angle_display: AngleDisplay,
-    #[serde(skip_serializing_if = "is_default")]
-    layout_coordinate_display: LayoutCoordinateDisplay,
     #[serde(skip_serializing_if = "is_default")]
     time_frequency_input: TimeFrequencyInput,
     #[serde(skip_serializing_if = "is_default")]
@@ -198,15 +185,6 @@ impl UnitsPreferences {
     }
 
     #[must_use]
-    pub fn layout_coordinate_display(&self) -> LayoutCoordinateDisplay {
-        self.layout_coordinate_display
-    }
-
-    pub fn set_layout_coordinate_display(&mut self, value: LayoutCoordinateDisplay) {
-        self.layout_coordinate_display = value;
-    }
-
-    #[must_use]
     pub fn time_frequency_input(&self) -> TimeFrequencyInput {
         self.time_frequency_input
     }
@@ -234,7 +212,6 @@ impl UnitsPreferences {
             temperature_display: self.temperature_display(),
             copied_value_format: self.copied_value_format(),
             angle_display: self.angle_display(),
-            layout_coordinate_display: self.layout_coordinate_display(),
             time_frequency_input: self.time_frequency_input(),
             decimal_separator_input: self.decimal_separator_input(),
         }
@@ -265,11 +242,6 @@ impl UnitsPreferences {
             AngleDisplay::KEY => match self.angle_display() {
                 AngleDisplay::Degrees => 0,
                 AngleDisplay::Radians => 1,
-            },
-            LayoutCoordinateDisplay::KEY => match self.layout_coordinate_display() {
-                LayoutCoordinateDisplay::MicrometresWithDatabaseUnitRemainder => 0,
-                LayoutCoordinateDisplay::Nanometres => 1,
-                LayoutCoordinateDisplay::DatabaseUnits => 2,
             },
             TimeFrequencyInput::KEY => match self.time_frequency_input() {
                 TimeFrequencyInput::StrictUnitsRequired => 0,
@@ -316,14 +288,6 @@ impl UnitsPreferences {
                 1 => self.set_angle_display(AngleDisplay::Radians),
                 _ => return Some(Err("angle display index is outside its domain")),
             },
-            LayoutCoordinateDisplay::KEY => match index {
-                0 => self.set_layout_coordinate_display(
-                    LayoutCoordinateDisplay::MicrometresWithDatabaseUnitRemainder,
-                ),
-                1 => self.set_layout_coordinate_display(LayoutCoordinateDisplay::Nanometres),
-                2 => self.set_layout_coordinate_display(LayoutCoordinateDisplay::DatabaseUnits),
-                _ => return Some(Err("layout coordinate display index is outside its domain")),
-            },
             TimeFrequencyInput::KEY => match index {
                 0 => self.set_time_frequency_input(TimeFrequencyInput::StrictUnitsRequired),
                 1 => self.set_time_frequency_input(TimeFrequencyInput::InferFromFieldQuantity),
@@ -349,7 +313,6 @@ pub struct QuantityPresentationPolicy {
     pub temperature_display: TemperatureDisplay,
     pub copied_value_format: CopiedValueFormat,
     pub angle_display: AngleDisplay,
-    pub layout_coordinate_display: LayoutCoordinateDisplay,
     pub time_frequency_input: TimeFrequencyInput,
     pub decimal_separator_input: DecimalSeparatorInput,
 }

@@ -550,14 +550,6 @@ fn units(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
     choice_row(
         ui,
         state,
-        ChoicePreference::LayoutCoordinateDisplay,
-        "Layout coordinate display",
-        "Cursor coordinates in the layout editor's status bar.",
-        &["µm with database-unit remainder", "nm", "Database units"],
-    );
-    choice_row(
-        ui,
-        state,
         ChoicePreference::TimeFrequencyInput,
         "Time and frequency input",
         "Infer: a bare number or SPICE suffix takes the field's unit (49n is 49 ns). Always: the unit is typed (5ns, 2GHz).",
@@ -999,7 +991,6 @@ pub fn restore_defaults(
                 ChoicePreference::TemperatureDisplay,
                 ChoicePreference::CopiedValueFormat,
                 ChoicePreference::AngleDisplay,
-                ChoicePreference::LayoutCoordinateDisplay,
                 ChoicePreference::TimeFrequencyInput,
                 ChoicePreference::DecimalSeparatorInput,
             ],

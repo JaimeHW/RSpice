@@ -24,12 +24,6 @@ pub struct PdkConfig {
     #[serde(default = "default_max_recent")]
     pub max_recent_files: usize,
 
-    /// Physical length of one layout database unit, supplied by the active
-    /// PDK technology configuration. Absence is preserved rather than
-    /// substituting a guessed manufacturing grid.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub layout_database_unit: Option<rspice_vocabulary::quantity::LayoutDatabaseUnit>,
-
     /// PDK technology-package revisions, exact active binding, and
     /// append-only administrative receipts. Persisted archives regain no
     /// runtime authority until revalidated.
@@ -64,7 +58,6 @@ impl Default for PdkConfig {
             environment_variables: HashMap::new(),
             recent_files: Vec::new(),
             max_recent_files: default_max_recent(),
-            layout_database_unit: None,
             technology_registry: PdkTechnologyRegistry::default(),
             discovered_files: Vec::new(),
             scan_errors: Vec::new(),

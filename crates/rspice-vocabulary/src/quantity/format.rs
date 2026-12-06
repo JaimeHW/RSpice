@@ -7,8 +7,8 @@
 use std::f64::consts::TAU;
 
 use super::{
-    AngleDisplay, CopiedValueFormat, FrequencyDisplay, LayoutCoordinateDisplay, LayoutDatabaseUnit,
-    QuantityPresentationPolicy, TemperatureDisplay,
+    AngleDisplay, CopiedValueFormat, FrequencyDisplay, QuantityPresentationPolicy,
+    TemperatureDisplay,
 };
 
 impl QuantityPresentationPolicy {
@@ -73,40 +73,6 @@ impl QuantityPresentationPolicy {
             AngleDisplay::Radians => (radians, "rad"),
         };
         fixed_value(value, unit, fractional_digits)
-    }
-
-    /// Format an exact PDK-layout coordinate. `database_units` remains the
-    /// canonical coordinate; the authoritative DBU supplies its physical
-    /// length and is never inferred from a display preference.
-    #[must_use]
-    pub fn format_layout_coordinate(
-        self,
-        database_units: f64,
-        database_unit: LayoutDatabaseUnit,
-    ) -> String {
-        let metres = database_units * database_unit.metres();
-        match self.layout_coordinate_display {
-            LayoutCoordinateDisplay::Nanometres => format!("{:.3} nm", metres * 1e9),
-            LayoutCoordinateDisplay::DatabaseUnits => format!("{database_units:.0} DBU"),
-            LayoutCoordinateDisplay::MicrometresWithDatabaseUnitRemainder => {
-                let units_per_micrometre = 1e-6 / database_unit.metres();
-                let whole_micrometres = (database_units / units_per_micrometre).trunc();
-                let remainder = database_units - whole_micrometres * units_per_micrometre;
-                if remainder.abs() < 1e-9 {
-                    format!("{whole_micrometres:.0} µm")
-                } else {
-                    let separator = if remainder.is_sign_negative() {
-                        '-'
-                    } else {
-                        '+'
-                    };
-                    format!(
-                        "{whole_micrometres:.0} µm {separator} {:.0} DBU",
-                        remainder.abs()
-                    )
-                }
-            }
-        }
     }
 
     /// Copy an arbitrary SI value with full precision and an explicit unit.
@@ -530,28 +496,6 @@ mod tests {
         assert_eq!(
             engineering.copy_si_value(-0.5, "V"),
             "-500.00000000000000000 mV"
-        );
-    }
-
-    #[test]
-    fn layout_presentation_preserves_pdk_database_unit_identity() {
-        let dbu = LayoutDatabaseUnit::from_metres(1e-9).unwrap();
-        let policy = QuantityPresentationPolicy::default();
-        assert_eq!(
-            policy.format_layout_coordinate(1_234.0, dbu),
-            "1 µm + 234 DBU"
-        );
-
-        let policy = QuantityPresentationPolicy {
-            layout_coordinate_display: LayoutCoordinateDisplay::DatabaseUnits,
-            ..policy
-        };
-        assert_eq!(policy.format_layout_coordinate(1_234.0, dbu), "1234 DBU");
-
-        let policy = QuantityPresentationPolicy::default();
-        assert_eq!(
-            policy.format_layout_coordinate(-1_234.0, dbu),
-            "-1 µm - 234 DBU"
         );
     }
 }

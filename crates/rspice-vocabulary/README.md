@@ -21,7 +21,7 @@ crate, egui or other GUI package, and simulator package.
 | `canonical` | `CanonicalWriter` and `content_digest`: the versioned, domain-separated SHA-256 encoding content identities are computed with, independent of serde formats, map iteration order and host word size |
 | `diagnostics` | `SourceDiagnostic` over `CanonicalDiagnosticMetadata`: a source finding with a stable UUID-v5 identity, revision, currentness, related locations and quick fixes, shared by the producers and every view that lists it; `LogSeverity` for engine and application logs |
 | `property` | `PropertyValue`, `PropertyDefinition` and `PropertySheet`: typed component parameters with units, ranges, visibility conditions and validation |
-| `quantity` | Engineering-notation parsing and formatting, `parse_ui_quantity` for typed UI fields, `UnitsPreferences` and the `QuantityPresentationPolicy` it resolves to, and `LayoutDatabaseUnit`. This is UI policy, separate from the deck lexer, and never rewrites stored result values |
+| `quantity` | Engineering-notation parsing and formatting, `parse_ui_quantity` for typed UI fields, `UnitsPreferences` and the `QuantityPresentationPolicy` it resolves to. This is UI policy, separate from the deck lexer, and never rewrites stored result values |
 | `raw_probe` | The `V(node)`, `V(node+, node-)`, `I(source)` and `@device[i]` probe grammar shared by authored probes and retained outputs |
 | `source_revision` | `SourceRevision`, a framework-independent mutation identity that derived caches compare by pointer |
 | `text_validation` | Lexical bounds for persisted parameter names, single-line expressions and bounded text |
