@@ -387,8 +387,7 @@ pub(super) fn try_route_generated_mos_model(
 /// Whether a MOS card's instance key means anything to `target`: a parameter
 /// the module declares, for instances or for the model (see
 /// [`generated_instance_line_assignment`]), or a keyword the route owns. A
-/// multiplier stays too: the generated registry takes `m` as the instance's
-/// multiplicity when the module declares no `m` of its own.
+/// multiplier stays too: M is the instance's multiplicity on every module.
 fn generated_mos_instance_key_is_known(target: GeneratedTarget, name: &str) -> bool {
     is_internal_routing_param(name)
         || matches_model_type(name, &["M", "MULT"])
@@ -405,13 +404,17 @@ fn generated_mos_instance_key_is_known(target: GeneratedTarget, name: &str) -> b
 /// instance and the instance value win. PSP 102's own reference flow relies on
 /// it, passing W, L and the junction geometry on the instance; its source
 /// marks them `type="instance"` only through a macro that compiles to nothing.
+///
+/// The card's M is the exception: it is the engine multiplicity on every
+/// module, including one that declares an `m` of its own (see
+/// [`GENERATED_ENGINE_MULTIPLICITY`]).
 fn generated_instance_line_assignment(
     target: GeneratedTarget,
     name: &str,
     value: ParametricValue,
 ) -> BuiltinParameterAssignment {
-    if let Some(multiplicity) = generated_engine_multiplicity_name(target, name) {
-        return BuiltinParameterAssignment::instance(multiplicity, value);
+    if is_card_multiplicity(name) {
+        return BuiltinParameterAssignment::instance(GENERATED_ENGINE_MULTIPLICITY, value);
     }
     if matches!(
         builtins::parameter_scope(target.model_name, name),
@@ -1658,9 +1661,9 @@ fn generated_model_card_assignment(
     }
     // The registry refuses a multiplicity from the model card, as it does
     // for every module that declares no `m` of its own.
-    if let Some(multiplicity) = generated_engine_multiplicity_name(target, name) {
+    if is_card_multiplicity(name) && target.model_name.eq_ignore_ascii_case("ekv_va") {
         return Ok(Some(BuiltinParameterAssignment::model_card(
-            multiplicity,
+            GENERATED_ENGINE_MULTIPLICITY,
             value,
         )));
     }
@@ -1679,22 +1682,27 @@ fn generated_model_card_assignment(
 /// The name the generated registry reads as the instance multiplicity
 /// whether or not the module declares an `m` of its own: `$mfactor`, as
 /// Verilog-AMS names it.
+///
+/// A card's M means that many identical devices in parallel, in every
+/// dialect, so an instance line's M reaches every module by this name, and
+/// the engine scales each of its currents, charges and noise sources by it.
+/// Three modules declare an `m` of their own, which then keeps its default
+/// unless the model card sets it:
+/// - Angelov GaN's `m` is a coefficient of its gate-source depletion
+///   capacitance (0.5, read under CAPMOD 3 and 4), not a device count at all.
+/// - EKV 2.6's `M` ("Parallel multiple device number") multiplies only its
+///   junction diodes, their charges and its narrow-channel term: the channel
+///   current, the intrinsic charges and the noise stay those of one device.
+///   LTspice and QSPICE run an EKV card at M=2 and M=4 at exactly twice and
+///   four times its M=1 drain current. Xyce, which hands M to the module,
+///   differs on purpose.
+/// - EKV3's `M` ("Multiplicity Factor") multiplies the device's own currents,
+///   charges and noise; the engine multiplicity does the same once.
 const GENERATED_ENGINE_MULTIPLICITY: &str = "$mfactor";
 
-/// The name a card's `M` reaches `target` by, when that is not the module's
-/// own `M`.
-///
-/// EKV 2.6 declares an `M` ("Parallel multiple device number") but multiplies
-/// only its junction diodes, their charges and its narrow-channel term by it:
-/// the channel current, the intrinsic charges and the noise stay those of one
-/// device. LTspice and QSPICE run an EKV card at M=2 and M=4 at exactly twice
-/// and four times its M=1 drain current, so in every dialect the card's M is
-/// the engine multiplicity, which scales every current, charge and noise
-/// source, and the module's own M stays at 1. Xyce, which hands M to the
-/// module, differs on purpose.
-fn generated_engine_multiplicity_name(target: GeneratedTarget, name: &str) -> Option<&'static str> {
-    (target.model_name.eq_ignore_ascii_case("ekv_va") && name.eq_ignore_ascii_case("M"))
-        .then_some(GENERATED_ENGINE_MULTIPLICITY)
+/// Whether a card key is its multiplicity, M.
+fn is_card_multiplicity(name: &str) -> bool {
+    name.eq_ignore_ascii_case("M")
 }
 
 fn generated_model_card_param_is_exact_zero_inert(

@@ -286,3 +286,47 @@ fn a_spectre_ekv3_model_runs_on_the_generated_module() {
     let out = solution.try_voltage_named("out").expect("V(out)");
     assert!(out > 0.95, "V(out)={out}");
 }
+
+/// An instance's M is that many devices in parallel: the engine multiplicity
+/// scales each current and charge once, and the module's own M stays at 1.
+#[test]
+fn ekv3_m_is_that_many_devices_in_parallel() {
+    let solve = |model_tail: &str, devices: &str| {
+        let deck = format!(
+            "* EKV3 multiplicity\n\
+             {EKV3_NMOS150_MODEL}{model_tail}\n\
+             Vd d 0 DC 1\n\
+             Vg g 0 DC 1 AC 1\n\
+             {devices}\n\
+             .options temp=25 gmin=0\n\
+             .end\n"
+        );
+        let netlist = Netlist::parse(&deck).expect("EKV3 multiplicity deck parses");
+        let engine = engine();
+        let drain = engine
+            .run_dc_op(&netlist)
+            .unwrap_or_else(|error| panic!("{devices} solves: {error}"))
+            .branch_current_named("vd")
+            .expect("drain supply current");
+        let ac = engine
+            .run_ac(&netlist, &[1.0e9])
+            .unwrap_or_else(|error| panic!("{devices} AC solves: {error}"));
+        let index = ac[0]
+            .branch_names
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case("vg"))
+            .expect("gate supply AC current");
+        (drain, ac[0].currents[index])
+    };
+    let device = "M1 d g 0 0 NMOS150 W=150e-9 L=150e-9 NF=1";
+    let (drain_pair, gate_pair) = solve(
+        "",
+        &format!("{device}\nM2 d g 0 0 NMOS150 W=150e-9 L=150e-9 NF=1"),
+    );
+    let (drain, gate) = solve("", &format!("{device} M=2"));
+    assert_abs_or_rel_close("M=2 I(VD)", drain, drain_pair, 1.0e-9, 0.0);
+    assert!(
+        (gate - gate_pair).norm() <= 1.0e-9 * gate_pair.norm(),
+        "M=2 AC I(VG): {gate} against {gate_pair}"
+    );
+}

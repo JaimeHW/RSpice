@@ -14,6 +14,8 @@ mod generated_bsimsoi461_routing;
 mod generated_bundle_manifest_eol;
 #[cfg(feature = "veriloga-builtins-base")]
 mod generated_hb;
+#[cfg(feature = "veriloga-model-angelov-gan")]
+mod generated_multiplicity;
 #[cfg(feature = "veriloga-builtins-base")]
 mod generated_veriloga_feature_shards;
 mod generated_veriloga_runtime;
