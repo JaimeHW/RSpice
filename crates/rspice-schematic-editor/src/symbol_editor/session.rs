@@ -302,6 +302,13 @@ impl SymbolSelection {
         self.pins.is_empty() && self.shapes.is_empty() && self.attributes.is_empty()
     }
 
+    /// Whether the selection holds a pin or a shape, which Cut, Copy and
+    /// Duplicate take. Reference, Value and Model are one each per symbol,
+    /// so there is nothing of them to copy.
+    pub fn holds_drawing(&self) -> bool {
+        !self.pins.is_empty() || !self.shapes.is_empty()
+    }
+
     pub fn contains_pin(&self, name: &str) -> bool {
         self.pins.contains(name)
     }

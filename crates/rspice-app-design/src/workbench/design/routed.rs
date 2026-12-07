@@ -365,9 +365,18 @@ fn symbol_selection_editable(reads: &Reads<'_, DesignFeature>) -> bool {
         && !reads.state.symbol.editor.effective_selection().is_empty()
 }
 
+fn symbol_selection_copyable(reads: &Reads<'_, DesignFeature>) -> bool {
+    reads
+        .state
+        .symbol
+        .editor
+        .effective_selection()
+        .holds_drawing()
+}
+
 fn can_cut(reads: &Reads<'_, DesignFeature>) -> bool {
     if symbol_editor(reads.wb.workspace, reads.model) {
-        symbol_selection_editable(reads)
+        symbol_selection_editable(reads) && symbol_selection_copyable(reads)
     } else {
         !reads.model.schematic_edit_read_only()
             && schematic_selection_has_live_object(&reads.model.schematic)
@@ -376,7 +385,7 @@ fn can_cut(reads: &Reads<'_, DesignFeature>) -> bool {
 
 fn can_copy(reads: &Reads<'_, DesignFeature>) -> bool {
     if symbol_editor(reads.wb.workspace, reads.model) {
-        !reads.state.symbol.editor.effective_selection().is_empty()
+        symbol_selection_copyable(reads)
     } else {
         schematic_selection_has_live_object(&reads.model.schematic)
     }
@@ -392,7 +401,7 @@ fn can_paste(reads: &Reads<'_, DesignFeature>) -> bool {
 
 fn can_duplicate(reads: &Reads<'_, DesignFeature>) -> bool {
     if symbol_editor(reads.wb.workspace, reads.model) {
-        symbol_selection_editable(reads)
+        symbol_selection_editable(reads) && symbol_selection_copyable(reads)
     } else {
         !reads.model.schematic_edit_read_only()
             && schematic_selection_has_duplicable_object(&reads.model.schematic)
@@ -411,6 +420,9 @@ fn can_delete(reads: &Reads<'_, DesignFeature>) -> bool {
 
 fn cut_selection(cx: &mut Cx<'_, DesignFeature>) {
     if symbol_editor(cx.wb.workspace, cx.model) {
+        if !cx.state.symbol.editor.effective_selection().holds_drawing() {
+            return;
+        }
         let modal_open = cx.application_modal_open();
         delete_selected_symbol_item(&mut cx.state.symbol, cx.model, cx.wb, modal_open, true);
     } else {
@@ -422,7 +434,9 @@ fn cut_selection(cx: &mut Cx<'_, DesignFeature>) {
 /// selection, then copies it.
 fn copy_selection(cx: &mut Cx<'_, DesignFeature>) {
     if symbol_editor(cx.wb.workspace, cx.model) {
-        copy_selected_symbol_shape(&mut cx.state.symbol, cx.model, cx.wb);
+        if cx.state.symbol.editor.effective_selection().holds_drawing() {
+            copy_selected_symbol_shape(&mut cx.state.symbol, cx.model, cx.wb);
+        }
     } else {
         cx.model.retain_selection_on_active_sheet();
         copy_active_schematic_selection(&mut cx.state.schematic_clipboard, cx.model);

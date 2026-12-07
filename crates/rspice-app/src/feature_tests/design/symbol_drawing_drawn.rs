@@ -11,8 +11,9 @@ use egui::epaint::ColorMode;
 use rspice_app_design::workbench::chrome::status_bar::design::symbol_tool_hint;
 use rspice_app_design::workbench::design::commands::DesignCommand;
 use rspice_app_state::state::{Point, SymbolEditorMetadata, SymbolShape};
+use rspice_design::symbol::SymbolAttributeKind;
 use rspice_schematic_editor::symbol_editor::SymbolViewport;
-use rspice_schematic_editor::symbol_editor::session::SymbolTool;
+use rspice_schematic_editor::symbol_editor::session::{SymbolSelection, SymbolTool};
 
 struct Canvas {
     ctx: egui::Context,
@@ -698,6 +699,54 @@ fn a_right_click_on_a_shape_opens_its_menu_and_rotate_turns_it() {
         }]
     );
     assert_eq!(canvas.undo_step().as_deref(), Some("Rotate rectangle"));
+}
+
+/// The menu on the Reference alone offers no Cut, Copy or Duplicate: a
+/// symbol has one Reference, so there is nothing to copy. The rows wear the
+/// glyphs of the toolbar buttons that run them, so Copy and Duplicate no
+/// longer share one.
+#[test]
+fn the_reference_menu_offers_no_cut_copy_or_duplicate() {
+    let mut canvas = Canvas::new();
+    canvas.click(Point::new(150, 150));
+    canvas
+        .app
+        .state
+        .design
+        .symbol
+        .editor
+        .set_selection(SymbolSelection {
+            attributes: [SymbolAttributeKind::Reference].into(),
+            ..SymbolSelection::default()
+        });
+    let shift_f10 = |pressed| egui::Event::Key {
+        key: egui::Key::F10,
+        physical_key: Some(egui::Key::F10),
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::SHIFT,
+    };
+    canvas.frame(vec![shift_f10(true)]);
+    canvas.frame(vec![shift_f10(false)]);
+    canvas.frame(vec![]);
+
+    assert!(
+        canvas.controls.contains_key("Rotate clockwise"),
+        "the menu is open"
+    );
+    for row in ["Cut", "Copy", "Duplicate"] {
+        assert!(!canvas.controls.contains_key(row), "{row} is not offered");
+    }
+
+    canvas.key(egui::Key::Escape);
+    canvas.click(Point::new(0, 10));
+    canvas.right_click(Point::new(0, 10));
+    for row in ["Cut", "Copy", "Duplicate"] {
+        assert!(
+            canvas.controls.contains_key(row),
+            "{row} is offered on a shape"
+        );
+    }
 }
 
 /// R while a pin is dragged turns its lead about its tip, and the turn is

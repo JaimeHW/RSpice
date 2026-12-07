@@ -13,7 +13,7 @@ use rspice_schematic_editor::symbol_editor::context_menu::{
     self as symbol_menu, SymbolMenuAction, SymbolMenuBinding, SymbolMenuTarget,
 };
 use rspice_schematic_editor::symbol_editor::interaction::{SymbolCanvasInput, SymbolCanvasRequest};
-use rspice_schematic_editor::symbol_editor::session::SymbolTool;
+use rspice_schematic_editor::symbol_editor::session::{SymbolSelection, SymbolTool};
 use rspice_schematic_editor::view::context_menu::{
     self as context_surface, ContextCommand, ContextEntry, ContextIcon, ContextMenuRequest,
     ContextMenuView,
@@ -39,7 +39,10 @@ enum RowKey {
 #[derive(Debug, Clone, Copy)]
 struct Row {
     action: SymbolMenuAction,
-    icon: ContextIcon,
+    /// The glyph of the toolbar button that runs the same command; a row
+    /// with no such button wears none, as the schematic's menu does, so no
+    /// glyph stands for two actions.
+    icon: Option<ContextIcon>,
     label: &'static str,
     key: RowKey,
 }
@@ -52,7 +55,21 @@ const fn row(
 ) -> ContextEntry<Row> {
     ContextEntry::Command(Row {
         action,
-        icon,
+        icon: Some(icon),
+        label,
+        key: RowKey::Command(key),
+    })
+}
+
+/// A row for a command with no toolbar button, which wears no glyph.
+const fn bare_row(
+    action: SymbolMenuAction,
+    label: &'static str,
+    key: CommandKey,
+) -> ContextEntry<Row> {
+    ContextEntry::Command(Row {
+        action,
+        icon: None,
         label,
         key: RowKey::Command(key),
     })
@@ -75,22 +92,28 @@ const SELECTION_ROWS: &[ContextEntry<Row>] = &[
             .label,
         DesignCommand::MirrorSelectionHorizontal.key(),
     ),
-    ContextEntry::Separator,
     row(
+        SymbolMenuAction::MirrorVertical,
+        ContextIcon::MirrorVertical,
+        DesignCommand::MirrorSelectionVertical.declared_spec().label,
+        DesignCommand::MirrorSelectionVertical.key(),
+    ),
+    ContextEntry::Separator,
+    // Not offered on Reference, Value or Model alone: the symbol has one of
+    // each, so there is nothing to copy; see `menu_view`.
+    bare_row(
         SymbolMenuAction::Cut,
-        ContextIcon::Copy,
         WorkbenchCommand::Cut.declared_spec().label,
         ids::CUT,
     ),
-    row(
+    bare_row(
         SymbolMenuAction::Copy,
-        ContextIcon::Copy,
         WorkbenchCommand::Copy.declared_spec().label,
         ids::COPY,
     ),
     row(
         SymbolMenuAction::Duplicate,
-        ContextIcon::Copy,
+        ContextIcon::Duplicate,
         "Duplicate",
         ids::DUPLICATE,
     ),
@@ -106,12 +129,7 @@ const SELECTION_ROWS: &[ContextEntry<Row>] = &[
 const CANVAS_ROWS: &[ContextEntry<Row>] = &[
     // Where the menu was opened, which is the point a reader right-clicks
     // to say "here".
-    row(
-        SymbolMenuAction::Paste,
-        ContextIcon::Copy,
-        "Paste here",
-        ids::PASTE,
-    ),
+    bare_row(SymbolMenuAction::Paste, "Paste here", ids::PASTE),
     ContextEntry::Separator,
     row(
         SymbolMenuAction::Tool(SymbolTool::PlacePin),
@@ -168,13 +186,13 @@ const CANVAS_ROWS: &[ContextEntry<Row>] = &[
 const DRAWING_ROWS: &[ContextEntry<Row>] = &[
     ContextEntry::Command(Row {
         action: SymbolMenuAction::Finish,
-        icon: ContextIcon::Check,
+        icon: None,
         label: "Finish",
         key: RowKey::Canvas(egui::Key::Enter),
     }),
     ContextEntry::Command(Row {
         action: SymbolMenuAction::RemoveLastPoint,
-        icon: ContextIcon::Back,
+        icon: None,
         label: "Remove last point",
         key: RowKey::Canvas(egui::Key::Backspace),
     }),
@@ -288,6 +306,10 @@ fn menu_view(
     let binding = menu_binding(state)?;
     let entries = rows(binding.target)
         .iter()
+        .filter(|entry| match entry {
+            ContextEntry::Command(row) => offered(&binding.selection, row.action),
+            ContextEntry::Separator => true,
+        })
         .map(|entry| match entry {
             ContextEntry::Separator => ContextEntry::Separator,
             ContextEntry::Command(row) => ContextEntry::Command(resolve_row(state, ctx, *row)),
@@ -300,6 +322,15 @@ fn menu_view(
         choices: Vec::new(),
         pages: Vec::new(),
     })
+}
+
+/// Whether the menu offers `action` on `selection`: Cut, Copy and Duplicate
+/// only on a pin or a shape.
+fn offered(selection: &SymbolSelection, action: SymbolMenuAction) -> bool {
+    !matches!(
+        action,
+        SymbolMenuAction::Cut | SymbolMenuAction::Copy | SymbolMenuAction::Duplicate
+    ) || selection.holds_drawing()
 }
 
 /// One row as the menu draws it: available or not and why, with its key.
@@ -320,7 +351,7 @@ fn resolve_row(
     };
     ContextCommand {
         action: row.action,
-        icon: Some(row.icon),
+        icon: row.icon,
         label: row.label,
         shortcut,
         enabled,
@@ -338,6 +369,7 @@ fn availability(state: &CanvasParts<'_>, action: SymbolMenuAction) -> (bool, &'s
     let refusal = match action {
         SymbolMenuAction::Rotate
         | SymbolMenuAction::Mirror
+        | SymbolMenuAction::MirrorVertical
         | SymbolMenuAction::Cut
         | SymbolMenuAction::Duplicate
         | SymbolMenuAction::Delete => {
@@ -389,7 +421,8 @@ fn apply_menu_request(
             ContextEntry::Command(row) if row.action == request.action => Some(*row),
             _ => None,
         });
-    let Some(row) = offered else {
+    let Some(row) = offered.filter(|row| self::offered(&request.binding.selection, row.action))
+    else {
         return;
     };
     if menu_binding(state).as_ref() != Some(&request.binding)

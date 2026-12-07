@@ -3,10 +3,10 @@
 
 use super::SymbolViewport;
 use super::interaction::{SymbolRequestSource, on_selection, pick_at};
-use super::session::{SymbolEditorSession, SymbolSelection, SymbolTool, selection_subject};
+use super::session::{SymbolEditorSession, SymbolSelection, SymbolTool, label_name, shape_kind};
 use crate::view::context_menu::{MenuAction, MenuBinding};
 use egui::Pos2;
-use rspice_design::symbol::{SymbolDocument, SymbolEditorMetadata};
+use rspice_design::symbol::{SymbolDocument, SymbolEditorMetadata, SymbolShape};
 use rspice_design_model::Point;
 
 /// What the menu was opened on, which decides the rows it shows.
@@ -50,6 +50,7 @@ impl MenuBinding for SymbolMenuBinding {
 pub enum SymbolMenuAction {
     Rotate,
     Mirror,
+    MirrorVertical,
     Cut,
     Copy,
     /// Paste the clipboard where the menu was opened.
@@ -113,10 +114,36 @@ pub fn keyboard_target(session: &SymbolEditorSession) -> SymbolMenuTarget {
 /// many there are, or the tool drawing. The bare canvas has no header.
 pub fn summary(document: &SymbolDocument, binding: &SymbolMenuBinding) -> Option<String> {
     match binding.target {
-        SymbolMenuTarget::Selection => Some(selection_subject(document, &binding.selection)),
+        SymbolMenuTarget::Selection => Some(menu_subject(document, &binding.selection)),
         SymbolMenuTarget::Drawing => Some(binding.tool.label().to_owned()),
         SymbolMenuTarget::Canvas => None,
     }
+}
+
+/// The one selected object in sentence case, as the inspector names it: a
+/// pin and a parameter label by name ("Pin INP", "Label gain"), a shape by
+/// its kind, Reference, Value or Model by its own; else how many.
+fn menu_subject(document: &SymbolDocument, selection: &SymbolSelection) -> String {
+    let count = selection.len();
+    if count == 1 {
+        if let Some(name) = selection.pins.first() {
+            return format!("Pin {name}");
+        }
+        if let Some(shape) = selection
+            .shapes
+            .first()
+            .and_then(|index| document.body.get(*index))
+        {
+            return match shape {
+                SymbolShape::Label { parameter, .. } => format!("Label {parameter}"),
+                shape => shape_kind(shape).to_owned(),
+            };
+        }
+        if let Some(kind) = selection.attributes.first() {
+            return label_name(*kind).to_owned();
+        }
+    }
+    rspice_ui_kit::accessibility::counted(count, "item", "items")
 }
 
 #[cfg(test)]

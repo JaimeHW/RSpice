@@ -59,6 +59,39 @@ fn duplicate_leaves_the_symbol_clipboard_alone() {
     assert_eq!(editor.clipboard, clipboard);
 }
 
+/// A symbol has one Reference, so Copy, Cut and Duplicate on it alone were
+/// offered and did nothing. They are off, and the clipboard and the drawing
+/// stay as they were.
+#[test]
+fn cut_copy_and_duplicate_are_off_on_the_reference_alone() {
+    let mut app = open_symbol();
+    let mut circle = SymbolSelection::default();
+    circle.shapes.insert(0);
+    app.state.design.symbol.editor.set_selection(circle);
+    app.execute_command_key(ids::COPY);
+    let clipboard = app.state.design.symbol.editor.clipboard.clone();
+    let before = app.state.model.load_active_symbol_document().unwrap();
+
+    app.state
+        .design
+        .symbol
+        .editor
+        .set_selection(SymbolSelection {
+            attributes: [SymbolAttributeKind::Reference].into(),
+            ..SymbolSelection::default()
+        });
+    for key in [ids::CUT, ids::COPY, ids::DUPLICATE] {
+        assert!(!app.command_key_enabled(key), "{key:?} is off");
+        app.execute_command_key(key);
+    }
+
+    assert_eq!(app.state.design.symbol.editor.clipboard, clipboard);
+    assert_eq!(
+        app.state.model.load_active_symbol_document().unwrap(),
+        before
+    );
+}
+
 #[test]
 fn cut_paste_commands_preserve_order_unique_pin_names_and_undo() {
     let mut app = open_symbol();
