@@ -179,7 +179,15 @@ pub fn show(
                         symbol_library,
                     );
                 }
-                None => draw_canvas(ui, viewport, shown, &editor, &ports, session),
+                None => draw_canvas(
+                    ui,
+                    viewport,
+                    shown,
+                    &editor,
+                    &ports,
+                    session,
+                    canvas.design.grid,
+                ),
             }
             paint_zoom_box(ui, &canvas.design.symbol.editor, viewport);
             // The canvas takes keyboard focus on every press for its shortcuts, so

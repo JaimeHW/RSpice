@@ -102,7 +102,7 @@ fn symbol_grid_defaults_to_the_terminal_pitch() {
     assert_eq!(state.grid_spacing, SymbolGridSpacing::Ten);
     assert_eq!(
         SymbolGridSpacing::ALL.map(SymbolGridSpacing::label),
-        ["grid 10", "grid 5", "grid 2", "grid 1"]
+        ["0.25 mm", "0.5 mm", "1.25 mm", "2.5 mm"]
     );
 }
 
@@ -458,10 +458,7 @@ fn a_hidden_pin_name_is_lettered_only_while_its_pin_is_selected() {
     let editor = |hidden, selected: bool| {
         let document = document(hidden);
         let metadata = SymbolEditorMetadata::for_document(&document);
-        let mut session = SymbolEditorSession {
-            show_grid: false,
-            ..SymbolEditorSession::default()
-        };
+        let mut session = SymbolEditorSession::default();
         if selected {
             session.selection.pins.insert("INPUT".to_owned());
         }
@@ -475,6 +472,7 @@ fn a_hidden_pin_name_is_lettered_only_while_its_pin_is_selected() {
                     &metadata,
                     &[],
                     &session,
+                    crate::view::grid::GridStyle::Off,
                 );
             },
         ))
@@ -538,10 +536,7 @@ fn an_attribute_with_nothing_to_letter_is_drawn_and_picked_only_while_selected()
     .unwrap();
     assert!(standing_in);
     let rect = lettering.rect();
-    let mut session = SymbolEditorSession {
-        show_grid: false,
-        ..SymbolEditorSession::default()
-    };
+    let mut session = SymbolEditorSession::default();
     let drawn = |session: &SymbolEditorSession| {
         let canvas = rspice_ui_kit::raster::render(vec2(320.0, 320.0), |ui, _| {
             draw_in_place(
@@ -551,6 +546,7 @@ fn an_attribute_with_nothing_to_letter_is_drawn_and_picked_only_while_selected()
                 &metadata,
                 &[],
                 session,
+                crate::view::grid::GridStyle::Off,
             );
         });
         let background = canvas.background();

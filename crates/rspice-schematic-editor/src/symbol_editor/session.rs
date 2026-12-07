@@ -189,24 +189,17 @@ pub enum SymbolGridSpacing {
 }
 
 impl SymbolGridSpacing {
-    pub const ALL: [Self; 4] = [Self::Ten, Self::Five, Self::Two, Self::One];
+    /// Finest first, as the schematic lists its grids.
+    pub const ALL: [Self; 4] = [Self::One, Self::Two, Self::Five, Self::Ten];
 
+    /// The pitch on the sheet a placed copy stands on, where four symbol
+    /// units make a millimetre.
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Ten => "grid 10",
-            Self::Five => "grid 5",
-            Self::Two => "grid 2",
-            Self::One => "grid 1",
-        }
-    }
-
-    /// The spacing after this one, from 10 down to 1 and round again.
-    pub const fn next(self) -> Self {
-        match self {
-            Self::Ten => Self::Five,
-            Self::Five => Self::Two,
-            Self::Two => Self::One,
-            Self::One => Self::Ten,
+            Self::Ten => "2.5 mm",
+            Self::Five => "1.25 mm",
+            Self::Two => "0.5 mm",
+            Self::One => "0.25 mm",
         }
     }
 
@@ -448,7 +441,6 @@ pub struct SymbolEditorSession {
     /// Where a click would land on the canvas, snapped as the armed tool
     /// snaps; `None` while the pointer is elsewhere.
     pub pointer: Option<rspice_design_model::Point>,
-    pub show_grid: bool,
     pub snap_to_grid: bool,
     pub grid_spacing: SymbolGridSpacing,
     /// The instance a symbol edited in place stands as on its parent sheet,
@@ -498,7 +490,6 @@ impl Default for SymbolEditorSession {
             declared_ports: Vec::new(),
             drawing_drag: false,
             pointer: None,
-            show_grid: true,
             snap_to_grid: true,
             grid_spacing: SymbolGridSpacing::Ten,
             in_place_instance: None,

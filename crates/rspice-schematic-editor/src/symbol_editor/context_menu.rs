@@ -60,8 +60,6 @@ pub enum SymbolMenuAction {
     /// Arm a drawing tool.
     Tool(SymbolTool),
     Fit,
-    /// Show or hide the grid.
-    Grid,
     /// Finish the line or polygon being drawn, as Enter does.
     Finish,
     /// Take back the last point placed, as Backspace does.

@@ -162,12 +162,6 @@ const CANVAS_ROWS: &[ContextEntry<Row>] = &[
         "Fit symbol",
         ids::ZOOM_FIT,
     ),
-    row(
-        SymbolMenuAction::Grid,
-        ContextIcon::Grid,
-        "Show grid",
-        DesignCommand::CycleGrid.key(),
-    ),
 ];
 
 /// The shape being drawn's rows: Enter, Backspace and Escape, as rows.
@@ -324,14 +318,10 @@ fn resolve_row(
         ),
         RowKey::Canvas(key) => key.name().to_owned(),
     };
-    let label = match row.action {
-        SymbolMenuAction::Grid if state.design.symbol.editor.show_grid => "Hide grid",
-        _ => row.label,
-    };
     ContextCommand {
         action: row.action,
         icon: Some(row.icon),
-        label,
+        label: row.label,
         shortcut,
         enabled,
         disabled_reason,
@@ -369,7 +359,7 @@ fn availability(state: &CanvasParts<'_>, action: SymbolMenuAction) -> (bool, &'s
             }
         }
         SymbolMenuAction::Tool(_) => read_only.then_some("the symbol is read-only"),
-        SymbolMenuAction::Fit | SymbolMenuAction::Grid | SymbolMenuAction::Cancel => None,
+        SymbolMenuAction::Fit | SymbolMenuAction::Cancel => None,
         SymbolMenuAction::Finish => {
             (!matches!(editor.tool, SymbolTool::Line | SymbolTool::Polygon)
                 || editor.pending_polyline.is_empty())

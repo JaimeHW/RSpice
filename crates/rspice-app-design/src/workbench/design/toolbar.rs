@@ -264,15 +264,7 @@ const SCHEMATIC: &[ToolbarEntry<DesignFeature>] = &[
     named(ids::ZOOM_FIT, WorkbenchIcon::ZoomFit, "Fit drawing sheet"),
     icon(ids::ZOOM_OUT, WorkbenchIcon::ZoomOut),
     icon(ids::ZOOM_IN, WorkbenchIcon::ZoomIn),
-    ToolbarEntry::Control(ToolbarControl {
-        show: grid_display,
-        overflow: Some(ToolbarIcon {
-            key: DesignCommand::CycleGrid.key(),
-            icon: WorkbenchIcon::Grid,
-            label: Some("Cycle grid display"),
-            pressed: Some(grid_visible),
-        }),
-    }),
+    GRID_DISPLAY,
     named(
         DesignCommand::VisibilityOptions.key(),
         WorkbenchIcon::Visibility,
@@ -394,6 +386,18 @@ fn shape_flyout(cx: &mut Cx<'_, DesignFeature>, ui: &mut egui::Ui, layout: Layou
     }
 }
 
+/// The grid display button, the one grid control of the schematic's row and
+/// the symbol's: a narrow row sets it aside as the command it runs.
+const GRID_DISPLAY: ToolbarEntry<DesignFeature> = ToolbarEntry::Control(ToolbarControl {
+    show: grid_display,
+    overflow: Some(ToolbarIcon {
+        key: DesignCommand::CycleGrid.key(),
+        icon: WorkbenchIcon::Grid,
+        label: Some("Cycle grid display"),
+        pressed: Some(grid_visible),
+    }),
+});
+
 fn grid_visible(reads: &Reads<'_, DesignFeature>) -> bool {
     reads.state.grid != GridStyle::Off
 }
@@ -423,7 +427,7 @@ fn grid_display(cx: &mut Cx<'_, DesignFeature>, ui: &mut egui::Ui, layout: Layou
     );
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_label("Cycle grid display");
-        node.set_description("Cycle the schematic grid between dots, lines, and off.");
+        node.set_description("Cycle the grid between dots, lines, and off.");
     });
     response.on_hover_text("Cycle grid display (G)");
 }
@@ -462,35 +466,9 @@ const SYMBOL: &[ToolbarEntry<DesignFeature>] = &[
     named(ids::ZOOM_FIT, WorkbenchIcon::ZoomFit, "Fit"),
     icon(ids::ZOOM_OUT, WorkbenchIcon::ZoomOut),
     icon(ids::ZOOM_IN, WorkbenchIcon::ZoomIn),
-    // Each control a row with no room for it sets aside behind More tools
-    // as the command it stands for, under the name its tooltip gives it.
-    ToolbarEntry::Control(ToolbarControl {
-        show: show_grid_toggle,
-        overflow: Some(ToolbarIcon {
-            key: DesignCommand::CycleGrid.key(),
-            icon: WorkbenchIcon::Grid,
-            label: Some(SYMBOL_TOGGLES[0].1),
-            pressed: Some(symbol_grid_shown),
-        }),
-    }),
-    ToolbarEntry::Control(ToolbarControl {
-        show: snap_to_grid_toggle,
-        overflow: Some(ToolbarIcon {
-            key: DesignCommand::SymbolSnapToGrid.key(),
-            icon: WorkbenchIcon::Snap,
-            label: Some(SYMBOL_TOGGLES[1].1),
-            pressed: None,
-        }),
-    }),
-    ToolbarEntry::Control(ToolbarControl {
-        show: symbol_grid_spacing,
-        overflow: Some(ToolbarIcon {
-            key: DesignCommand::SymbolCycleGridSpacing.key(),
-            icon: WorkbenchIcon::Sliders,
-            label: Some(SYMBOL_GRID_SPACING),
-            pressed: None,
-        }),
-    }),
+    // The schematic's grid button: the symbol draws the same grid. Its
+    // snap and pitch are View > Grid's.
+    GRID_DISPLAY,
     // Edited in place, the way back to the sheet.
     ToolbarEntry::Only(
         symbol_in_place,
@@ -507,61 +485,6 @@ const SYMBOL: &[ToolbarEntry<DesignFeature>] = &[
 
 fn symbol_in_place(reads: &Reads<'_, DesignFeature>) -> bool {
     in_place_session(&reads.state.symbol.in_place, reads.model).is_some()
-}
-
-fn symbol_grid_shown(reads: &Reads<'_, DesignFeature>) -> bool {
-    reads.state.symbol.editor.show_grid
-}
-
-/// The grid spacing control's name, which its tooltip and its row in More
-/// tools give it.
-const SYMBOL_GRID_SPACING: &str = "Grid spacing";
-
-/// The symbol row's toggles, each drawn as its icon under its name: show
-/// grid and snap to grid.
-const SYMBOL_TOGGLES: [(WorkbenchIcon, &str); 2] = [
-    (WorkbenchIcon::Grid, "Show grid"),
-    (WorkbenchIcon::Snap, "Snap to grid"),
-];
-
-fn show_grid_toggle(cx: &mut Cx<'_, DesignFeature>, ui: &mut egui::Ui, layout: LayoutSpec) {
-    symbol_toggle(ui, &mut cx.state.symbol.editor.show_grid, 0, layout);
-}
-
-fn snap_to_grid_toggle(cx: &mut Cx<'_, DesignFeature>, ui: &mut egui::Ui, layout: LayoutSpec) {
-    symbol_toggle(ui, &mut cx.state.symbol.editor.snap_to_grid, 1, layout);
-}
-
-/// The symbol row's toggle `index` of [`SYMBOL_TOGGLES`], flipping `value`.
-fn symbol_toggle(ui: &mut egui::Ui, value: &mut bool, index: usize, layout: LayoutSpec) {
-    let (icon, label) = SYMBOL_TOGGLES[index];
-    let response = icon_button(ui, icon, label, *value, toolbar_icon_button_size(layout));
-    if response.clicked() {
-        *value = !*value;
-        crate::workbench::app_state::return_engineering_canvas_focus(ui.ctx());
-    }
-}
-
-fn symbol_grid_spacing(cx: &mut Cx<'_, DesignFeature>, ui: &mut egui::Ui, _layout: LayoutSpec) {
-    let editor = &mut cx.state.symbol.editor;
-    let response = crate::ui::widgets::Combo::from_id_salt("symbol-editor.grid-spacing")
-        .selected_text(editor.grid_spacing.label())
-        .width(72.0)
-        .show_ui(ui, |ui| {
-            for spacing in crate::workbench::SymbolGridSpacing::ALL {
-                if ui
-                    .selectable_value(&mut editor.grid_spacing, spacing, spacing.label())
-                    .clicked()
-                {
-                    crate::workbench::app_state::return_engineering_canvas_focus(ui.ctx());
-                }
-            }
-        })
-        .response;
-    ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_label(SYMBOL_GRID_SPACING);
-    });
-    response.on_hover_text(SYMBOL_GRID_SPACING);
 }
 
 /// The Stimulus Library's own verbs.

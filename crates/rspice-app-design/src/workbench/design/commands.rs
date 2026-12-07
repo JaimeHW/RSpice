@@ -21,6 +21,7 @@ use crate::schematic::view::sheet_visibility::{SchematicObjectKind, SelectionFil
 use crate::state::command_catalog::{
     CommandKey, CommandPlatform, ShortcutBinding, ShortcutChord, ShortcutContext, ShortcutKind,
 };
+use crate::workbench::SymbolGridSpacing;
 use crate::workbench::framework::command_registry::{CommandFlags, CommandOwner, CommandSpec};
 
 /// One command of the design feature.
@@ -248,9 +249,8 @@ pub enum DesignCommand {
     SymbolCreateSchematicPins,
     /// Turn snapping to the symbol grid on or off.
     SymbolSnapToGrid,
-    /// Step the symbol grid to its next spacing, from 10 down to 1 and
-    /// round again.
-    SymbolCycleGridSpacing,
+    /// Draw the symbol grid, and snap body art to it, at this pitch.
+    SymbolGridSpacing(SymbolGridSpacing),
     /// Edit the selected instance's symbol master where the instance stands
     /// on its parent schematic.
     EditSymbolInPlace,
@@ -455,7 +455,7 @@ const EXIT_SYMBOL_IN_PLACE: &[ShortcutBinding] = &[primary(
 
 impl DesignCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 118] = [
+    pub const ALL: [Self; 121] = [
         Self::NewStimulusDefinition,
         Self::DuplicateStimulusDefinition,
         Self::DeleteStimulusDefinition,
@@ -571,7 +571,10 @@ impl DesignCommand {
         Self::SymbolUpdatePinsFromContract,
         Self::SymbolCreateSchematicPins,
         Self::SymbolSnapToGrid,
-        Self::SymbolCycleGridSpacing,
+        Self::SymbolGridSpacing(SymbolGridSpacing::One),
+        Self::SymbolGridSpacing(SymbolGridSpacing::Two),
+        Self::SymbolGridSpacing(SymbolGridSpacing::Five),
+        Self::SymbolGridSpacing(SymbolGridSpacing::Ten),
         Self::EditSymbolInPlace,
         Self::ExitSymbolInPlace,
     ];
@@ -708,7 +711,18 @@ impl DesignCommand {
             Self::SymbolUpdatePinsFromContract => CommandKey::new("update-pins-from-contract"),
             Self::SymbolCreateSchematicPins => CommandKey::new("create-schematic-pins-from-symbol"),
             Self::SymbolSnapToGrid => CommandKey::new("symbol-snap-to-grid"),
-            Self::SymbolCycleGridSpacing => CommandKey::new("symbol-cycle-grid-spacing"),
+            Self::SymbolGridSpacing(SymbolGridSpacing::One) => {
+                CommandKey::new("symbol-grid-spacing-1")
+            }
+            Self::SymbolGridSpacing(SymbolGridSpacing::Two) => {
+                CommandKey::new("symbol-grid-spacing-2")
+            }
+            Self::SymbolGridSpacing(SymbolGridSpacing::Five) => {
+                CommandKey::new("symbol-grid-spacing-5")
+            }
+            Self::SymbolGridSpacing(SymbolGridSpacing::Ten) => {
+                CommandKey::new("symbol-grid-spacing-10")
+            }
             Self::EditSymbolInPlace => CommandKey::new("edit-symbol-in-place"),
             Self::ExitSymbolInPlace => CommandKey::new("exit-symbol-in-place"),
         }
@@ -1199,8 +1213,14 @@ impl DesignCommand {
                 NONE,
             ),
             Self::SymbolSnapToGrid => ("Snap to grid", "View", palette, symbol_canvas, NONE),
-            Self::SymbolCycleGridSpacing => {
-                ("Cycle grid spacing", "View", palette, symbol_canvas, NONE)
+            Self::SymbolGridSpacing(spacing) => {
+                let label = match spacing {
+                    SymbolGridSpacing::One => "Symbol grid 0.25 mm",
+                    SymbolGridSpacing::Two => "Symbol grid 0.5 mm",
+                    SymbolGridSpacing::Five => "Symbol grid 1.25 mm",
+                    SymbolGridSpacing::Ten => "Symbol grid 2.5 mm",
+                };
+                (label, "View", palette, symbol_canvas, NONE)
             }
             Self::EditSymbolInPlace => (
                 "Edit symbol in place",

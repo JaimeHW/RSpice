@@ -29,6 +29,7 @@ use rspice_app_workbench::workbench::chrome::title_bar::application_menus::Appli
 use rspice_app_workbench::workbench::chrome::title_bar::menu_entries::MenuEntry::Separator;
 use rspice_app_workbench::workbench::chrome::title_bar::menu_entries::{MenuContext, MenuEntry};
 use rspice_app_workbench::workbench::framework::command_registry::WorkbenchCommand;
+use rspice_schematic_editor::symbol_editor::session::SymbolGridSpacing;
 use rspice_ui_kit::panels::WorkbenchIcon;
 
 /// The command's row under the vocabulary's label.
@@ -426,18 +427,42 @@ const PROJECT_PAGES_MENU: &[MenuEntry] = &[
     project(ProjectCommand::Page(ProjectPage::Dependencies)).access('D'),
 ];
 
-/// The grid's styles, one of which is drawn; G steps through them.
+/// The grid's styles, one of which is drawn; G steps through them. A
+/// symbol draws the same grid; its snap and pitch, finest first as the
+/// schematic lists its grids, stand where a schematic's dialog does.
 const GRID_MENU: &[MenuEntry] = &[
     MenuEntry::radio(DesignCommand::GridDots.key(), "Dots").access('D'),
     MenuEntry::radio(DesignCommand::GridLines.key(), "Lines").access('L'),
     MenuEntry::radio(DesignCommand::GridOff.key(), "Off").access('O'),
     Separator,
-    MenuEntry::command_as(
-        DesignCommand::GridSnapRouting.key(),
-        "Grid, snap and routing\u{2026}",
-    )
-    .access('G'),
+    MenuEntry::Only(
+        MenuContext::NotSymbolView,
+        &[MenuEntry::command_as(
+            DesignCommand::GridSnapRouting.key(),
+            "Grid, snap and routing\u{2026}",
+        )
+        .access('G')],
+    ),
+    MenuEntry::Only(
+        MenuContext::SymbolView,
+        &[
+            design(DesignCommand::SymbolSnapToGrid).access('S'),
+            Separator,
+            symbol_grid(SymbolGridSpacing::One).access('0'),
+            symbol_grid(SymbolGridSpacing::Two).access('5'),
+            symbol_grid(SymbolGridSpacing::Five).access('1'),
+            symbol_grid(SymbolGridSpacing::Ten).access('2'),
+        ],
+    ),
 ];
+
+/// The symbol grid's pitch `spacing`, one of a group of which one is on.
+const fn symbol_grid(spacing: SymbolGridSpacing) -> MenuEntry {
+    MenuEntry::radio(
+        DesignCommand::SymbolGridSpacing(spacing).key(),
+        spacing.label(),
+    )
+}
 
 /// Design: move through the hierarchy, place, arrange and lay out sheets,
 /// manage the design, then check it. A symbol view places its own shapes,

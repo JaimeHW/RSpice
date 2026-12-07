@@ -85,8 +85,13 @@ fn the_grid_buttons_predicted_style_is_what_cycling_sets() {
     }
 }
 
+/// In a symbol, G and View > Grid set the schematic's own grid style, which
+/// the symbol canvas draws, and leave the symbol's snap and pitch alone;
+/// View > Grid's symbol rows set those.
 #[test]
-fn canvas_grid_command_does_not_reinterpret_symbol_snap_policy() {
+fn a_symbol_draws_the_schematic_grid_style_and_keeps_its_own_snap() {
+    use rspice_app_state::state::GridStyle;
+    use rspice_schematic_editor::symbol_editor::session::SymbolGridSpacing;
     let mut app = app_with_selected_authored_symbol();
     app.state
         .open_workspace_view(rspice_app_state::state::CellViewRef::new(
@@ -95,16 +100,36 @@ fn canvas_grid_command_does_not_reinterpret_symbol_snap_policy() {
             "symbol",
         ));
     assert!(active_symbol_editor(&app));
-    app.state.design.symbol.editor.show_grid = true;
+    app.state.design.set_grid_style(GridStyle::Dots);
     app.state.design.symbol.editor.snap_to_grid = false;
 
     app.execute_command_key(DesignCommand::CycleGrid.key());
-    assert!(!app.state.design.symbol.editor.show_grid);
+    assert_eq!(app.state.design.grid, GridStyle::Lines);
     assert!(!app.state.design.symbol.editor.snap_to_grid);
 
-    app.execute_command_key(DesignCommand::CycleGrid.key());
-    assert!(app.state.design.symbol.editor.show_grid);
-    assert!(!app.state.design.symbol.editor.snap_to_grid);
+    let off = DesignCommand::GridOff.key();
+    assert!(
+        app.command_key_enabled(off),
+        "View > Grid works in a symbol"
+    );
+    app.execute_command_key(off);
+    assert_eq!(app.state.design.grid, GridStyle::Off);
+
+    let snap = DesignCommand::SymbolSnapToGrid.key();
+    app.execute_command_key(snap);
+    assert!(app.state.design.symbol.editor.snap_to_grid);
+
+    let fine = DesignCommand::SymbolGridSpacing(SymbolGridSpacing::Two).key();
+    app.execute_command_key(fine);
+    assert_eq!(
+        app.state.design.symbol.editor.grid_spacing,
+        SymbolGridSpacing::Two
+    );
+    assert_eq!(
+        app.state.design.grid,
+        GridStyle::Off,
+        "the pitch is not the style"
+    );
 }
 
 #[test]

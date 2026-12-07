@@ -194,6 +194,7 @@ pub(super) fn draw(
         editor,
         ports,
         &state.design.symbol.editor,
+        state.design.grid,
     );
 }
 

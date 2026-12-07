@@ -440,10 +440,10 @@ fn a_toolbar_tool_hands_the_keyboard_back_to_the_canvas() {
         replay.app.state.design.symbol.editor.tool,
         SymbolTool::Rectangle
     );
-    let shown = replay.app.state.design.symbol.editor.show_grid;
+    let shown = replay.app.state.design.grid;
     replay.key(egui::Key::G, egui::Modifiers::NONE);
     assert_ne!(
-        replay.app.state.design.symbol.editor.show_grid, shown,
+        replay.app.state.design.grid, shown,
         "G reached the canvas right after the toolbar"
     );
 }

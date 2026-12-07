@@ -265,8 +265,10 @@ impl CommandSet for DesignCommand {
                 let symbol = routed::symbol_editor(reads.wb.workspace, reads.model);
                 (!schematic && !symbol).then_some("open a schematic, testbench or symbol")
             }
+            // A symbol draws the schematic's grid, in the same style.
             Self::GridDots | Self::GridLines | Self::GridOff => {
-                (!schematic).then_some("open a schematic or testbench")
+                let symbol = routed::symbol_editor(reads.wb.workspace, reads.model);
+                (!schematic && !symbol).then_some("open a schematic, testbench or symbol")
             }
             Self::SelectionBulkEdit => (!schematic).then_some("open a schematic project"),
             Self::RuleSetup | Self::CheckDesign => None,
@@ -616,7 +618,7 @@ impl CommandSet for DesignCommand {
                 .model
                 .symbol_pins_missing_from_schematic(&reads.model.workspace.content.active_view)
                 .err(),
-            Self::SymbolSnapToGrid | Self::SymbolCycleGridSpacing => {
+            Self::SymbolSnapToGrid | Self::SymbolGridSpacing(_) => {
                 (!routed::symbol_editor(reads.wb.workspace, reads.model)).then_some("open a symbol")
             }
             Self::EditSymbolInPlace => match selected_symbol_in_place_target(reads.model) {
@@ -716,6 +718,9 @@ impl CommandSet for DesignCommand {
                 return Some(reads.model.workspace.content.standard_value_series == series);
             }
             Self::SymbolSnapToGrid => return Some(reads.state.symbol.editor.snap_to_grid),
+            Self::SymbolGridSpacing(spacing) => {
+                return Some(reads.state.symbol.editor.grid_spacing == spacing);
+            }
             Self::SelectionFilter(kind) => {
                 return Some(kind.taken(reads.state.schematic_selection_filter));
             }
@@ -898,13 +903,9 @@ impl CommandSet for DesignCommand {
             }
             // G changes only what the canvas shows: snap pitch and target
             // classes stay with Grid, snap and wire routing.
+            // A symbol shows the same grid style as the schematic.
             Self::CycleGrid => {
-                if routed::symbol_editor(cx.wb.workspace, cx.model) {
-                    let editor = &mut cx.state.symbol.editor;
-                    editor.show_grid = !editor.show_grid;
-                } else {
-                    cx.state.cycle_grid_style();
-                }
+                cx.state.cycle_grid_style();
             }
             Self::GridDots => cx.state.set_grid_style(GridStyle::Dots),
             Self::GridLines => cx.state.set_grid_style(GridStyle::Lines),
@@ -1210,10 +1211,7 @@ impl CommandSet for DesignCommand {
                 let snap = &mut cx.state.symbol.editor.snap_to_grid;
                 *snap = !*snap;
             }
-            Self::SymbolCycleGridSpacing => {
-                let editor = &mut cx.state.symbol.editor;
-                editor.grid_spacing = editor.grid_spacing.next();
-            }
+            Self::SymbolGridSpacing(spacing) => cx.state.symbol.editor.grid_spacing = spacing,
             Self::EditSymbolInPlace => {
                 navigation(cx).edit_selected_symbol_in_place();
             }

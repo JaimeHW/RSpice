@@ -15,6 +15,7 @@ use std::borrow::Cow;
 
 use crate::symbols::PinLeads;
 use crate::view::canvas_resize::{Resize, canvas_resized, note_fit};
+use crate::view::grid::GridStyle;
 use crate::view::lod::{self, Emphasis, StrokeRole};
 use crate::view::navigation::{
     CanvasNavigation, SCHEMATIC_ZOOM_MIN, ZoomRequest, apply_zoom_request, command_zoom_pivot,
@@ -279,6 +280,8 @@ pub fn paint_zoom_box(ui: &Ui, session: &SymbolEditorSession, viewport: SymbolVi
     );
 }
 
+/// The symbol on a bare canvas, over the grid in `grid`'s style: the
+/// schematic's, so the two canvases show one grid.
 pub fn draw_canvas(
     ui: &mut Ui,
     viewport: SymbolViewport,
@@ -286,11 +289,12 @@ pub fn draw_canvas(
     editor: &SymbolEditorMetadata,
     ports: &[PortSpec],
     session: &SymbolEditorSession,
+    grid: GridStyle,
 ) {
     let t = Tokens::get(ui.ctx());
     let painter = ui.painter_at(viewport.rect);
     painter.rect_filled(viewport.rect, 0.0, t.color.canvas_bg);
-    draw_in_place(&painter, viewport, document, editor, ports, session);
+    draw_in_place(&painter, viewport, document, editor, ports, session, grid);
 }
 
 /// Every editable layer of the symbol — grid, artwork, pins, labels, the
@@ -304,10 +308,17 @@ pub fn draw_in_place(
     editor: &SymbolEditorMetadata,
     ports: &[PortSpec],
     session: &SymbolEditorSession,
+    grid: GridStyle,
 ) {
     let t = Tokens::get(painter.ctx());
-    if session.show_grid {
-        draw_grid(painter, viewport, t.color.canvas_grid, session.grid_spacing);
+    if grid.visible() {
+        draw_grid(
+            painter,
+            viewport,
+            t.color.canvas_grid,
+            session.grid_spacing,
+            grid,
+        );
     }
     let drawn = DrawnSymbol::new(painter, viewport, document, editor, ports, session);
     let selection = session.effective_selection();
@@ -602,11 +613,13 @@ fn draw_center_mark(painter: &egui::Painter, at: Pos2, color: Color32) {
     painter.line_segment([at - vec2(0.0, 2.5), at + vec2(0.0, 2.5)], stroke);
 }
 
+/// The symbol's body grid at `spacing`, as dots or as hairline rules.
 fn draw_grid(
     painter: &egui::Painter,
     viewport: SymbolViewport,
     color: Color32,
     spacing: SymbolGridSpacing,
+    style: GridStyle,
 ) {
     let model_step = spacing.model_step() as f32;
     let step = model_step * viewport.zoom;
@@ -614,12 +627,26 @@ fn draw_grid(
         return;
     }
     if !viewport.placement.is_identity() {
-        draw_placed_grid(painter, viewport, color, model_step);
+        draw_placed_grid(painter, viewport, color, model_step, style);
         return;
     }
     let min = viewport.rect.min;
     let max = viewport.rect.max;
     let center = viewport.rect.center() + viewport.pan;
+    if style == GridStyle::Lines {
+        let hair = Stroke::new(1.0 / painter.pixels_per_point(), color);
+        let mut x = min.x + (center.x - min.x).rem_euclid(step);
+        while x <= max.x {
+            painter.vline(x, viewport.rect.y_range(), hair);
+            x += step;
+        }
+        let mut y = min.y + (center.y - min.y).rem_euclid(step);
+        while y <= max.y {
+            painter.hline(viewport.rect.x_range(), y, hair);
+            y += step;
+        }
+        return;
+    }
     let mut x = center.x % step;
     while x < min.x {
         x += step;
@@ -644,6 +671,7 @@ fn draw_placed_grid(
     viewport: SymbolViewport,
     color: Color32,
     model_step: f32,
+    style: GridStyle,
 ) {
     let rect = viewport.rect;
     let mut low = (f32::INFINITY, f32::INFINITY);
@@ -663,6 +691,23 @@ fn draw_placed_grid(
     }
     let span =
         |from: f32, to: f32| (from / model_step).floor() as i64..=(to / model_step).ceil() as i64;
+    if style == GridStyle::Lines {
+        let hair = Stroke::new(1.0 / painter.pixels_per_point(), color);
+        let painter = painter.with_clip_rect(rect);
+        let screen = |x: f32, y: f32| {
+            let (x, y) = viewport.placement.place_xy(x, y);
+            rect.center() + viewport.pan + vec2(x * viewport.zoom, y * viewport.zoom)
+        };
+        for column in span(low.0, high.0) {
+            let x = column as f32 * model_step;
+            painter.line_segment([screen(x, low.1), screen(x, high.1)], hair);
+        }
+        for row in span(low.1, high.1) {
+            let y = row as f32 * model_step;
+            painter.line_segment([screen(low.0, y), screen(high.0, y)], hair);
+        }
+        return;
+    }
     for column in span(low.0, high.0) {
         for row in span(low.1, high.1) {
             let (x, y) = viewport

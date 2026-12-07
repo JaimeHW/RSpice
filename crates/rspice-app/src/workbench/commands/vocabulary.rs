@@ -36,6 +36,7 @@ use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::WorkbenchCommand;
 use rspice_app_workbench::workbench::framework::command_registry::{self, CommandFlags, Registry};
 use rspice_design::schematic::select_same::SameCriterion;
+use rspice_schematic_editor::symbol_editor::session::SymbolGridSpacing;
 use rspice_simulation_contract::run_set::RunMode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -460,7 +461,10 @@ static COMMAND_ORDER: &[CommandKey] = &[
     DesignCommand::GridSnapRouting.key(),
     DesignCommand::VisibilityOptions.key(),
     DesignCommand::SymbolSnapToGrid.key(),
-    DesignCommand::SymbolCycleGridSpacing.key(),
+    DesignCommand::SymbolGridSpacing(SymbolGridSpacing::One).key(),
+    DesignCommand::SymbolGridSpacing(SymbolGridSpacing::Two).key(),
+    DesignCommand::SymbolGridSpacing(SymbolGridSpacing::Five).key(),
+    DesignCommand::SymbolGridSpacing(SymbolGridSpacing::Ten).key(),
     ShellCommand::ToggleFullScreen.key(),
     ShellCommand::ToggleNavigator.key(),
     ShellCommand::ToggleInspector.key(),
