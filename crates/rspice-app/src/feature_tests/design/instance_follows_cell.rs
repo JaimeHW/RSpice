@@ -99,6 +99,32 @@ fn assert_square(user: &User) {
     }
 }
 
+/// Every wire on one of `pins` leaves it outward: never back along the
+/// pin's lead, over the body.
+fn assert_leave_outward(user: &User, pins: &[(String, SymbolPinSide, Point)]) {
+    for (name, side, at) in pins {
+        for points in wires(user) {
+            let next = if points.first() == Some(at) {
+                points.get(1)
+            } else if points.last() == Some(at) {
+                points.iter().rev().nth(1)
+            } else {
+                None
+            };
+            let Some(next) = next else {
+                continue;
+            };
+            let back = match side {
+                SymbolPinSide::Left => next.x > at.x,
+                SymbolPinSide::Right => next.x < at.x,
+                SymbolPinSide::Top => next.y > at.y,
+                SymbolPinSide::Bottom => next.y < at.y,
+            };
+            assert!(!back, "{name}'s wire runs back over its pin: {points:?}");
+        }
+    }
+}
+
 fn stale(user: &User) -> Vec<u64> {
     user.app.state.model.schematic.stale_instance_ids(
         &user.app.state.model.library_manager,
@@ -213,6 +239,7 @@ fn a_port_added_inside_a_created_block_is_a_new_pin_of_its_instance() {
     let (_, en_at) = pin(&after, "en");
     assert_eq!(ends_at(&user, en_at), 0, "the new pin is unconnected");
     assert_square(&user);
+    assert_leave_outward(&user, &after);
     assert!(stale(&user).is_empty(), "nothing is left to repair");
     let line = deck_line(&user, "X1").expect("the deck is written");
     assert_eq!(line.split_whitespace().count(), 5, "{line}");
@@ -332,6 +359,7 @@ fn a_port_added_to_a_placed_cell_keeps_its_wires_on_their_pins() {
     assert_eq!(pin(&after, "y").0, SymbolPinSide::Right);
     assert_eq!(ends_at(&user, pin(&after, "en").1), 0);
     assert_square(&user);
+    assert_leave_outward(&user, &after);
     assert!(stale(&user).is_empty());
     let line = deck_line(&user, "X1").expect("the deck is written");
     assert_eq!(line.split_whitespace().count(), 6, "{line}");
@@ -385,6 +413,7 @@ fn a_module_recompiled_with_a_new_port_is_drawn_by_its_wired_instance() {
         "the new pin touches no wire"
     );
     assert_square(&user);
+    assert_leave_outward(&user, &after);
     assert!(stale(&user).is_empty());
     let line = deck_line(&user, "X1").expect("the deck is written");
     let nodes = line.split_whitespace().collect::<Vec<_>>();
@@ -519,6 +548,7 @@ fn a_model_bound_symbol_made_again_is_drawn_by_its_instance() {
     assert_eq!(ends_at(&user, vee_at), 1, "vee's wire is left open");
     assert_eq!(ends_at(&user, pin(&after, "en").1), 0);
     assert_square(&user);
+    assert_leave_outward(&user, &after);
     assert!(stale(&user).is_empty());
     let line = deck_line(&user, "X1").expect("the deck is written");
     let nodes = line.split_whitespace().collect::<Vec<_>>();

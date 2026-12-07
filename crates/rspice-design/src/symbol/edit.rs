@@ -9,6 +9,7 @@ use crate::schematic::document::SchematicDocument;
 use crate::schematic::history::{SchematicSnapshot, UndoSequence, next_undo_sequence};
 use crate::schematic::movement::orthogonal_route_for_corresponding_points;
 use crate::schematic::wire::Wire;
+use rspice_design_model::symbol_pin::SymbolPinSide;
 use rspice_design_model::{Point, cell_view::CellViewRef, port::PortSpec};
 
 /// What an author meant by a symbol edit, beyond the geometry it produced.
@@ -545,8 +546,9 @@ pub fn carry_symbol_instance_wiring(
 /// its carried vertex as it is. Squaring never joins a net: a route that
 /// would run over a pin of the symbol, or over a pin or wire end the wire
 /// did not touch before, turns the other way, along the run it left and down
-/// at that run's far end, or else the wire is left as carried. Whether any
-/// wire was laid again.
+/// at that run's far end, or else the wire is left as carried. So does a
+/// route that would leave a pin back along its own lead, over the body.
+/// Whether any wire was laid again.
 pub fn square_carried_wires(
     schematic: &mut SchematicDocument,
     reference: &CellViewRef,
@@ -570,6 +572,43 @@ pub fn square_carried_wires(
                 .collect::<Vec<_>>()
         })
         .collect();
+    // Each pin's tip with the way its lead runs from it into the body.
+    let leads: Vec<(Point, Point)> = schematic
+        .components
+        .iter()
+        .filter(|component| is_instance_of(component, reference))
+        .flat_map(|component| {
+            symbol
+                .pins
+                .iter()
+                .filter_map(|pin| {
+                    let inward = match pin.side {
+                        SymbolPinSide::Left => Point::new(1, 0),
+                        SymbolPinSide::Right => Point::new(-1, 0),
+                        SymbolPinSide::Top => Point::new(0, 1),
+                        SymbolPinSide::Bottom => Point::new(0, -1),
+                    };
+                    let tip = world_terminal_point(component, pin.position? - symbol.origin);
+                    Some((tip, component.transform_point(inward)))
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let turns_back = |route: &[Point]| {
+        let leaves_inward = |end: Point, next: Point| {
+            let step = Point::new((next.x - end.x).signum(), (next.y - end.y).signum());
+            leads
+                .iter()
+                .any(|&(tip, inward)| tip == end && step == inward)
+        };
+        match route {
+            [first, second, ..] => {
+                leaves_inward(*first, *second)
+                    || leaves_inward(route[route.len() - 1], route[route.len() - 2])
+            }
+            _ => false,
+        }
+    };
     let mut changed = false;
     for wire_id in held {
         let Some(original) = drawn.iter().find(|wire| wire.id == wire_id) else {
@@ -622,15 +661,18 @@ pub fn square_carried_wires(
                     .windows(2)
                     .all(|run| run[0] != run[1] && (run[0].x == run[1].x || run[0].y == run[1].y))
         };
-        let dragged =
+        let candidates = [
             orthogonal_route_for_corresponding_points(schematic, wire_id, &original.points, &moved)
-                .ok();
-        let Some((route, point_indices)) = dragged
-            .filter(|(route, _)| sound(route) && !joins(route))
-            .or_else(|| {
-                slid_route(&original.points, &moved)
-                    .filter(|(route, _)| sound(route) && !joins(route))
-            })
+                .ok(),
+            slid_route(&original.points, &moved),
+        ];
+        let fits = |route: &[Point]| sound(route) && !joins(route);
+        let Some((route, point_indices)) = candidates
+            .iter()
+            .flatten()
+            .find(|(route, _)| fits(route) && !turns_back(route))
+            .or_else(|| candidates.iter().flatten().find(|(route, _)| fits(route)))
+            .cloned()
         else {
             continue;
         };
