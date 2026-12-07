@@ -62,6 +62,9 @@ pub enum DesignCommand {
     /// Open Symbol for subcircuit on one of the project's subcircuits,
     /// ending with the new part on the cursor in the drawing in front.
     SymbolForSubcircuit,
+    /// Open Import LTspice symbol: a vendor's `.asy` made into a cell bound
+    /// to the subcircuit it names.
+    ImportLtspiceSymbol,
     /// Bring Find forward with its Replace row unfolded.
     FindReplace,
     /// Show the next hit of what the Navigator's search box finds.
@@ -455,7 +458,7 @@ const EXIT_SYMBOL_IN_PLACE: &[ShortcutBinding] = &[primary(
 
 impl DesignCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 121] = [
+    pub const ALL: [Self; 122] = [
         Self::NewStimulusDefinition,
         Self::DuplicateStimulusDefinition,
         Self::DeleteStimulusDefinition,
@@ -473,6 +476,7 @@ impl DesignCommand {
         Self::ReplaceInstance,
         Self::CreateHierarchy,
         Self::SymbolForSubcircuit,
+        Self::ImportLtspiceSymbol,
         Self::FindReplace,
         Self::FindNext,
         Self::FindPrevious,
@@ -599,6 +603,7 @@ impl DesignCommand {
             Self::ReplaceInstance => CommandKey::new("replace-instance"),
             Self::CreateHierarchy => CommandKey::new("create-hierarchy"),
             Self::SymbolForSubcircuit => CommandKey::new("symbol-for-subcircuit"),
+            Self::ImportLtspiceSymbol => CommandKey::new("import-ltspice-symbol"),
             Self::FindReplace => CommandKey::new("find-replace"),
             Self::FindNext => CommandKey::new("find-next"),
             Self::FindPrevious => CommandKey::new("find-previous"),
@@ -900,6 +905,13 @@ impl DesignCommand {
                 "Design",
                 project.with(CommandFlags::COMMITS_INSPECTOR_EDIT, true),
                 design,
+                NONE,
+            ),
+            Self::ImportLtspiceSymbol => (
+                "Import LTspice symbol\u{2026}",
+                "File",
+                project,
+                global,
                 NONE,
             ),
             Self::FindReplace => (

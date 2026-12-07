@@ -191,3 +191,32 @@ fn an_import_is_refused_for_a_model_not_loaded_or_a_cell_that_exists() {
         format!("{library} already has a cell testamp: choose another name.")
     );
 }
+
+/// File > Import > LTspice symbol (.asy)... opens Import LTspice symbol,
+/// drawn in the frame that chose it, on a library the reader may write.
+#[test]
+fn file_import_ltspice_symbol_opens_the_importer() {
+    let mut replay = Replay::new();
+    replay.click("File", Role::MenuItem);
+    replay.click("Import", Role::MenuItem);
+    replay.click("LTspice symbol (.asy)\u{2026}", Role::MenuItem);
+    let shown = replay.frames(Vec::new());
+    assert!(
+        shown
+            .iter()
+            .any(|control| control.role == Role::Dialog && control.label == TITLE),
+        "the importer is drawn"
+    );
+    let draft = &replay.app.state.design.symbol_import;
+    assert!(draft.open);
+    assert!(
+        replay
+            .app
+            .state
+            .model
+            .library_manager
+            .get_library(&draft.library)
+            .is_some_and(|library| !library.read_only),
+        "it imports into a library the reader may write"
+    );
+}

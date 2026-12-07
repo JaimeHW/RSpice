@@ -294,6 +294,7 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
             "Import >",
             "  Verilog-A… | import-veriloga |  | on",
             "  LTspice schematic (.asc)… | import-ltspice-schematic |  | on",
+            "  LTspice symbol (.asy)… | import-ltspice-symbol |  | on",
             "  QSPICE schematic (.qsch)… | import-qspice-schematic |  | on",
             "  KiCad schematic (.kicad_sch)… | import-kicad-schematic |  | on",
             "  Result dataset… | import-dataset |  | on",

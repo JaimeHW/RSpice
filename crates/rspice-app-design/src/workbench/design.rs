@@ -318,6 +318,16 @@ impl CommandSet for DesignCommand {
                 .libraries()
                 .any(|library| !library.subcircuits.is_empty()))
             .then_some("this project holds no subcircuit"),
+            // The new cell goes in a library the reader may write.
+            Self::ImportLtspiceSymbol if reads.model.safe_mode.project_read_only() => {
+                Some("the project is read-only")
+            }
+            Self::ImportLtspiceSymbol => (!reads
+                .model
+                .library_manager
+                .libraries_by_key()
+                .any(|(_, library)| !library.read_only))
+            .then_some("no library can be written to"),
             // Find works on what can only be read; its Replace row says why
             // nothing there can change.
             Self::FindReplace => (!schematic).then_some("open a schematic or testbench"),
@@ -811,6 +821,12 @@ impl CommandSet for DesignCommand {
             Self::CreateHierarchy => {
                 open_create_hierarchy_dialog(&mut cx.state.create_hierarchy, cx.model, cx.wb);
             }
+            Self::ImportLtspiceSymbol => symbol_definition::open_symbol_import_dialog(
+                &mut cx.state.symbol_import,
+                cx.model,
+                cx.wb,
+                cx.platform,
+            ),
             Self::SymbolForSubcircuit => subcircuit_symbol::open_subcircuit_symbol_dialog(
                 &mut cx.state.subcircuit_symbol,
                 cx.model,

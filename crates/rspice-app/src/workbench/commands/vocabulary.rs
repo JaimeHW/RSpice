@@ -344,6 +344,7 @@ static COMMAND_ORDER: &[CommandKey] = &[
     SourceCommand::OpenNetlist.key(),
     SourceCommand::ImportVerilogA.key(),
     SourceCommand::ImportLtspiceSchematic.key(),
+    DesignCommand::ImportLtspiceSymbol.key(),
     SourceCommand::ImportQspiceSchematic.key(),
     SourceCommand::ImportKicadSchematic.key(),
     ResultsCommand::ImportResultDataset.key(),

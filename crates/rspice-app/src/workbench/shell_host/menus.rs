@@ -202,6 +202,15 @@ const IMPORT_MENU: &[MenuEntry] = &[
         "LTspice schematic (.asc)\u{2026}",
     )
     .access('L'),
+    // A symbol becomes a cell of the open project's libraries.
+    MenuEntry::Only(
+        MenuContext::ProjectOpen,
+        &[MenuEntry::command_as(
+            DesignCommand::ImportLtspiceSymbol.key(),
+            "LTspice symbol (.asy)\u{2026}",
+        )
+        .access('S')],
+    ),
     MenuEntry::command_as(
         SourceCommand::ImportQspiceSchematic.key(),
         "QSPICE schematic (.qsch)\u{2026}",
