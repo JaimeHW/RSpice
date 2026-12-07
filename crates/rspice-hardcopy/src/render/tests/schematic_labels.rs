@@ -734,6 +734,7 @@ fn a_placed_symbol_prints_each_pins_lead_and_the_mark_of_its_style() {
         )
         .with_side(SymbolPinSide::Left)
         .with_style(style)
+        .with_length(20)
     };
     symbol.pins = vec![
         pin("A", -10, SymbolPinStyle::Plain),
@@ -1062,7 +1063,8 @@ fn a_placed_part_prints_held_by_its_symbols_origin() {
     symbol.origin = SchematicPoint::new(10, -20);
     symbol.pins = vec![
         SymbolPin::new("A", PortDirection::InOut, Some(SchematicPoint::new(-50, 0)))
-            .with_side(SymbolPinSide::Left),
+            .with_side(SymbolPinSide::Left)
+            .with_length(20),
     ];
     symbol.body.push(SymbolShape::Arc {
         center: SchematicPoint::new(0, 0),
