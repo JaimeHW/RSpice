@@ -150,41 +150,43 @@ pub fn canvas_check_note(ctx: &egui::Context, summary: PinSummary, source: &str,
         .constrain_to(stage)
         .interactable(false)
         .show(ctx, |ui| {
-            for line in lines {
-                overlay_frame(ui, &t, t.color.border, |ui| {
-                    let (mark, _) = ui.allocate_exact_size(
-                        vec2(PROBLEM_MARK_SIDE, PROBLEM_MARK_SIDE),
-                        egui::Sense::hover(),
-                    );
-                    paint_problem_mark(ui.painter(), mark, Problem::Warning);
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(line)
-                            .font(theme::sans(tokens::FS_0, FontWeight::Medium))
-                            .color(t.color.text),
-                    );
+            // One frame round every line, each a row of its own height, so
+            // the note hugs its text however many lines it has.
+            egui::Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(
+                    t.color.bg_panel.r(),
+                    t.color.bg_panel.g(),
+                    t.color.bg_panel.b(),
+                    242,
+                ))
+                .stroke(Stroke::new(1.0, t.color.border))
+                .corner_radius(t.radius)
+                .inner_margin(egui::Margin::symmetric(9, 4))
+                .shadow(t.shadow())
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
+                    for line in lines {
+                        ui.horizontal(|ui| {
+                            ui.set_height(CHECK_NOTE_ROW);
+                            let (mark, _) = ui.allocate_exact_size(
+                                vec2(PROBLEM_MARK_SIDE, PROBLEM_MARK_SIDE),
+                                egui::Sense::hover(),
+                            );
+                            paint_problem_mark(ui.painter(), mark, Problem::Warning);
+                            ui.label(
+                                egui::RichText::new(line)
+                                    .font(theme::sans(tokens::FS_0, FontWeight::Medium))
+                                    .color(t.color.text),
+                            );
+                        });
+                    }
                 });
-            }
         });
 }
 
-fn overlay_frame(ui: &mut Ui, t: &Tokens, stroke: Color32, body: impl FnOnce(&mut Ui)) {
-    egui::Frame::new()
-        .fill(Color32::from_rgba_unmultiplied(
-            t.color.bg_panel.r(),
-            t.color.bg_panel.g(),
-            t.color.bg_panel.b(),
-            242,
-        ))
-        .stroke(Stroke::new(1.0, stroke))
-        .corner_radius(t.radius)
-        .inner_margin(egui::Margin::symmetric(9, 0))
-        .shadow(t.shadow())
-        .show(ui, |ui| {
-            ui.set_min_height(27.0);
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), body);
-        });
-}
+/// The height of each of the check note's lines: with the frame's margins,
+/// a one-line note is as tall as the canvas's other chips.
+const CHECK_NOTE_ROW: f32 = 19.0;
 
 pub fn read_only_banner(
     ui: &mut Ui,
