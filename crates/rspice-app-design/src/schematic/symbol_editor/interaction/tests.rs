@@ -639,7 +639,7 @@ fn a_marquee_let_go_with_a_modifier_adds_to_the_selection() {
                 to,
                 SymbolCanvasInput {
                     drag_stopped: true,
-                    add_to_selection: add,
+                    extend_selection: add,
                     ..Default::default()
                 },
             ),

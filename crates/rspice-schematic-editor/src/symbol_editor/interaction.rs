@@ -63,15 +63,13 @@ pub struct SymbolCanvasInput {
     pub drag_stopped: bool,
     pub clicked: bool,
     pub double_clicked: bool,
-    /// Shift, or on touch the strip's add latch: a click adds to the
-    /// selection or takes out of it.
+    /// Ctrl, Shift or Command held, or on touch the strip's add latch: a
+    /// click adds to the selection or takes out of it, and what a marquee
+    /// takes joins it, as on the schematic.
     pub extend_selection: bool,
     /// The touch strip's box latch: a finger's drag off the selection draws
     /// a selection box rather than panning.
     pub box_latched: bool,
-    /// Ctrl, Shift or Command held as a marquee is let go: what the marquee
-    /// takes joins the selection, as the schematic's marquee adds it.
-    pub add_to_selection: bool,
     /// Enter, while a line or polygon is being drawn: finish it.
     pub finish: bool,
     /// Backspace, while a shape is being drawn: take back its last point.
@@ -145,12 +143,11 @@ pub fn canvas_request(
         drag_stopped: response.drag_stopped_by(egui::PointerButton::Primary),
         clicked: response.clicked_by(egui::PointerButton::Primary),
         double_clicked: response.double_clicked_by(egui::PointerButton::Primary),
-        extend_selection: response.ctx.input(|input| input.modifiers.shift) || latches.select_add,
-        box_latched: latches.select_box,
-        add_to_selection: latches.select_add
+        extend_selection: latches.select_add
             || response.ctx.input(|input| {
                 input.modifiers.ctrl || input.modifiers.shift || input.modifiers.command
             }),
+        box_latched: latches.select_box,
         finish,
         remove_last_point,
         turn: None,
@@ -557,7 +554,7 @@ fn handle_canvas_interaction(
         if let Some(start) = edit.session.marquee_start.take() {
             let end = edit.session.marquee_current.take().unwrap_or(body_point);
             let mut taken = SymbolSelection::in_rect(document, editor, start, end);
-            if input.add_to_selection {
+            if input.extend_selection {
                 let mut selection = edit.session.effective_selection();
                 selection.pins.append(&mut taken.pins);
                 selection.shapes.append(&mut taken.shapes);

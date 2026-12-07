@@ -560,6 +560,18 @@ fn a_click_picks_what_is_drawn_under_it_before_a_label_beside_it() {
     assert_eq!(desk.selected(), (vec![], vec![1]));
 }
 
+/// Command-click adds to the selection, as on the schematic and as a
+/// Command-drag box already did.
+#[test]
+fn a_command_click_adds_to_the_selection() {
+    let mut desk = bench();
+    desk.click_pt(p(120, -15));
+    desk.click_with(p(110, 50), Modifiers::COMMAND);
+    assert_eq!(desk.selected(), (vec![], vec![1, 2]));
+    desk.click_with(p(120, -15), Modifiers::COMMAND);
+    assert_eq!(desk.selected(), (vec![], vec![2]), "and takes out again");
+}
+
 /// A pin is taken anywhere along its lead, not only at its tip.
 #[test]
 fn a_click_on_a_pin_lead_takes_the_pin() {
