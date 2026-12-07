@@ -473,11 +473,20 @@ fn draw_symbol_labels(
             painter.text(position, align, &component.name, font, palette.text);
         }
     }
+    // The symbol can keep its value off its instances; its labels letter
+    // parameters of their own.
+    let value_shown =
+        component.display_mode.show_value(visibility) && !symbol.document().value_hidden;
     // The model the part is bound to, where the symbol letters it, in the
-    // value's type and ink.
+    // value's type and ink; not where it only repeats the value beside it.
     if let Some(anchor) = symbol.document().model_anchor
         && component.display_mode.show_value(visibility)
         && let Some(model) = rspice_design::schematic::component::instance_model_name(component)
+        && !(value_shown
+            && value_pieces(component).is_none()
+            && instance_value(component)
+                .trim()
+                .eq_ignore_ascii_case(model.trim()))
         && let Some(size) = lod::annotation_size(INSTANCE_VALUE_WORLD, scale, ppp)
     {
         rspice_ui_kit::text::paint_text(
@@ -492,10 +501,6 @@ fn draw_symbol_labels(
     if component.display_mode.show_value(visibility) {
         draw_parameter_labels(painter, origin, scale, component, symbol, palette.text_dim);
     }
-    // The symbol can keep its value off its instances; its labels letter
-    // parameters of their own.
-    let value_shown =
-        component.display_mode.show_value(visibility) && !symbol.document().value_hidden;
     // A value the drawing lettered in texts of its own stands as they were
     // set.
     if let Some(pieces) = value_pieces(component) {
