@@ -921,11 +921,13 @@ fn shape_section(
         return false;
     };
     let before = document.clone();
-    section_header_words(
-        ui,
-        "Selected shape",
-        Some(&format!("{} · {COORDINATE_UNIT}", shape_kind(&shape))),
-    );
+    // A parameter label is a label, as Reference, Value and Model are, and
+    // is headed by the parameter it letters.
+    let (title, noun) = match &shape {
+        SymbolShape::Label { parameter, .. } => ("Selected label", parameter.as_str()),
+        shape => ("Selected shape", shape_kind(shape)),
+    };
+    section_header_words(ui, title, Some(&format!("{noun} · {COORDINATE_UNIT}")));
 
     let mut changed = false;
     let mut edited = shape;
@@ -1191,8 +1193,8 @@ fn attribute_section(
     let mut changed = false;
     section_header_words(
         ui,
-        "Selected attribute",
-        Some(&format!("{} · {COORDINATE_UNIT}", kind.key())),
+        "Selected label",
+        Some(&format!("{} · {COORDINATE_UNIT}", kind.name())),
     );
 
     // One control with one label. The row used to be a hand-built pair off

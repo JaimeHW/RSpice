@@ -2,19 +2,17 @@
 //!
 //! A symbol is a design document, so its structure lives in the shared left
 //! panel exactly as a schematic's hierarchy does. It is three pick lists:
-//! the ordered pins, the body geometry, and the label anchors.
+//! the pins in the interface's order, the body geometry, and the labels.
 
 use egui::{ScrollArea, Ui};
 use rspice_schematic_editor::symbol_editor::session::shape_summary;
 
 use crate::state::{
-    PortDirection, PortSpec, SymbolAttributeKind, SymbolDocument, SymbolEditorMetadata,
-    SymbolElectricalType, SymbolPin, SymbolPinSide,
+    PortSpec, SymbolAttributeKind, SymbolDocument, SymbolEditorMetadata, SymbolPin, SymbolShape,
 };
 use crate::ui::widgets::TreeRow;
 use crate::workbench::app::actions::workspace::symbol_document::{
-    active_symbol_ports, load_active_symbol_editor_metadata, record_symbol_edit,
-    store_active_symbol_editor_bundle,
+    active_symbol_ports, load_active_symbol_editor_metadata,
 };
 use crate::workbench::design::{DesignFeature, own_command_available};
 use crate::workbench::docks::navigator::empty_navigator_row;
@@ -27,7 +25,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     let ports = active_symbol_ports(cx.model);
     // A document that will not load says why. The navigator must not invent
     // a structure for one it cannot read.
-    let mut document = match cx.model.load_active_symbol_document() {
+    let document = match cx.model.load_active_symbol_document() {
         Ok(document) => document,
         Err(reason) => {
             empty_navigator_row(ui, &format!("Symbol file is corrupt: {reason}"));
@@ -48,19 +46,18 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         .id_salt("workbench.symbol.navigator")
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            pins_section(ui, cx, &mut document, &metadata, &ports);
+            pins_section(ui, cx, &document, &ports);
             body_section(ui, cx.state, &document);
-            attributes_section(ui, cx.state, &metadata);
+            labels_section(ui, cx.state, &document, &metadata);
         });
 }
 
-/// The ordered pin contract. Row order **is** netlist order, so the index is
-/// shown rather than implied.
+/// The pins, in the order the interface declares its ports: the order a
+/// placed part's terminals are written in, which the symbol does not set.
 fn pins_section(
     ui: &mut Ui,
     cx: &mut Cx<'_, DesignFeature>,
-    document: &mut SymbolDocument,
-    metadata: &SymbolEditorMetadata,
+    document: &SymbolDocument,
     ports: &[PortSpec],
 ) {
     // The interface the symbol answers to is stated here, on the list of
@@ -76,53 +73,13 @@ fn pins_section(
     let count = document.pins.len();
     section_header(
         ui,
-        "Pins (netlist order)",
+        "Pins",
         Some(&if mismatched {
             format!("{count} · mismatch")
         } else {
             count.to_string()
         }),
     );
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        let width = (ui.available_width() - 8.0).max(1.0);
-        if ui
-            .add_enabled_ui(!cx.model.active_view_read_only(), |ui| {
-                super::super::super::design_system::labeled_icon_button(
-                    ui,
-                    WorkbenchIcon::Add,
-                    "Add pin",
-                    false,
-                    width,
-                )
-            })
-            .inner
-            .clicked()
-        {
-            let before = document.clone();
-            let name = next_pin_name(document);
-            document.pins.push(
-                SymbolPin::new(&name, PortDirection::InOut, None)
-                    .with_contract(SymbolElectricalType::Analog, SymbolPinSide::Right),
-            );
-            record_symbol_edit(
-                &mut cx.state.symbol,
-                cx.model,
-                &before,
-                &format!("Add pin {name}"),
-            );
-            match store_active_symbol_editor_bundle(
-                &mut cx.state.symbol,
-                cx.model,
-                cx.wb,
-                document,
-                metadata,
-            ) {
-                Ok(()) => cx.state.symbol.editor.select_pin(name),
-                Err(error) => cx.wb.prompt(error),
-            }
-        }
-    });
     // The contract is the authority on which pins exist; reconciling against
     // it belongs beside the list it rewrites, not in a menu two surfaces
     // away. It is offered only when there is an interface to reconcile with.
@@ -171,57 +128,83 @@ fn pins_section(
     }
     ui.add_space(4.0);
     if document.pins.is_empty() && ports.is_empty() {
-        // The two buttons that fill the list sit directly above this line.
+        // The Pin tool places the first one.
         empty_navigator_row(ui, "No pins.");
         return;
     }
     let mut select: Option<String> = None;
-    for (index, pin) in document.pins.iter().enumerate() {
-        let (meta, problem) = pin_meta(pin, ports, source);
-        let label = format!("{}. {}", index + 1, pin.name);
-        let row = TreeRow::new(&label)
-            .mono()
-            .indent(1)
-            .meta(&meta)
-            .problem(problem)
-            .selected(cx.state.symbol.editor.selection.pins.contains(&pin.name))
-            .show(ui);
-        if row.response.clicked() {
-            select = Some(pin.name.clone());
+    for listed in listed_pins(document, ports) {
+        match listed {
+            ListedPin::Drawn(pin) => {
+                let (meta, problem) = pin_meta(pin, ports, source);
+                let row = TreeRow::new(&pin.name)
+                    .mono()
+                    .indent(1)
+                    .meta(&meta)
+                    .problem(problem)
+                    .selected(cx.state.symbol.editor.selection.pins.contains(&pin.name))
+                    .show(ui);
+                if row.response.clicked() {
+                    select = Some(pin.name.clone());
+                }
+            }
+            // The other half of a mismatch: a port the interface declares
+            // that this symbol places no pin for. It is invisible in a list
+            // of the pins that do exist, so it is listed where its pin would
+            // stand.
+            ListedPin::Missing(port) => {
+                TreeRow::new(&port.name)
+                    .mono()
+                    .indent(1)
+                    .meta("no pin")
+                    .problem(Some(Problem::Warning))
+                    .show(ui);
+            }
         }
-    }
-    // The other half of a mismatch: a port the schematic declares that this
-    // symbol places no pin for. It is invisible in a list of the pins that do
-    // exist, and this list is the only one that holds the contract, so the
-    // missing ones are listed here rather than in a second section beside it.
-    // They carry no index: a pin that does not exist has no netlist position.
-    for port in ports_without_pins(document, ports) {
-        TreeRow::new(&port.name)
-            .mono()
-            .indent(1)
-            .meta("no pin")
-            .problem(Some(Problem::Warning))
-            .show(ui);
     }
     if let Some(name) = select {
         cx.state.symbol.editor.select_pin(name);
     }
 }
 
-/// The declared ports this symbol places no pin for, in interface order.
-fn ports_without_pins<'p>(document: &SymbolDocument, ports: &'p [PortSpec]) -> Vec<&'p PortSpec> {
+/// One row of the pin list: a pin the symbol draws, or a port the interface
+/// declares that it draws no pin for.
+#[derive(Debug, PartialEq)]
+enum ListedPin<'a> {
+    Drawn(&'a SymbolPin),
+    Missing(&'a PortSpec),
+}
+
+/// The pin list in the interface's order: each declared port's pin, or the
+/// port itself where no pin is drawn for it, then the pins the interface
+/// does not declare. A symbol with no interface lists its pins as drawn.
+fn listed_pins<'a>(document: &'a SymbolDocument, ports: &'a [PortSpec]) -> Vec<ListedPin<'a>> {
+    let drawn = |name: &str| {
+        document
+            .pins
+            .iter()
+            .find(|pin| pin.name.eq_ignore_ascii_case(name))
+    };
+    let declared = |pin: &SymbolPin| {
+        ports
+            .iter()
+            .any(|port| port.name.eq_ignore_ascii_case(&pin.name))
+    };
     ports
         .iter()
-        .filter(|port| {
-            !document
+        .map(|port| drawn(&port.name).map_or(ListedPin::Missing(port), ListedPin::Drawn))
+        .chain(
+            document
                 .pins
                 .iter()
-                .any(|pin| pin.name.eq_ignore_ascii_case(&port.name))
-        })
+                .filter(|pin| !declared(pin))
+                .map(ListedPin::Drawn),
+        )
         .collect()
 }
 
-/// What one pin row says after its name, and whether that is a problem.
+/// What one pin row says after its name, and whether that is a problem:
+/// the direction the interface gives the pin while nothing is wrong.
 /// `source` names what the interface is read from: the schematic, the
 /// compiled module or the bound model.
 ///
@@ -231,35 +214,34 @@ fn ports_without_pins<'p>(document: &SymbolDocument, ports: &'p [PortSpec]) -> V
 /// pins are not all of them orphans — which is how every one of them used to
 /// read.
 fn pin_meta(pin: &SymbolPin, ports: &[PortSpec], source: &str) -> (String, Option<Problem>) {
-    let declared = ports.is_empty()
-        || ports
-            .iter()
-            .any(|port| port.name.eq_ignore_ascii_case(&pin.name));
-    match (pin.position.is_some(), declared) {
+    let port = ports
+        .iter()
+        .find(|port| port.name.eq_ignore_ascii_case(&pin.name));
+    match (pin.position.is_some(), port.is_some() || ports.is_empty()) {
         (false, _) => ("unplaced".to_owned(), Some(Problem::Warning)),
         (true, false) => (format!("not in {source}"), Some(Problem::Warning)),
         (true, true) if !pin.terminal_on_grid() => ("off grid".to_owned(), Some(Problem::Warning)),
-        (true, true) => (pin.direction.keyword().to_owned(), None),
+        (true, true) => (
+            port.map_or(pin.direction, |port| port.direction)
+                .keyword()
+                .to_owned(),
+            None,
+        ),
     }
 }
 
-fn next_pin_name(document: &SymbolDocument) -> String {
-    (1_u64..)
-        .map(|index| format!("PIN{index}"))
-        .find(|candidate| {
-            document
-                .pins
-                .iter()
-                .all(|pin| !pin.name.eq_ignore_ascii_case(candidate))
-        })
-        .expect("the symbol pin identity space is not exhausted")
-}
-
+/// The drawing's shapes. A parameter label is listed with the other labels.
 fn body_section(ui: &mut Ui, design: &mut DesignState, document: &SymbolDocument) {
+    let shapes = document
+        .body
+        .iter()
+        .enumerate()
+        .filter(|(_, shape)| !matches!(shape, SymbolShape::Label { .. }))
+        .collect::<Vec<_>>();
     // A new symbol's empty list says so with the "0" on its header.
-    section_header(ui, "Body geometry", Some(&document.body.len().to_string()));
+    section_header(ui, "Body geometry", Some(&shapes.len().to_string()));
     let mut select: Option<usize> = None;
-    for (index, shape) in document.body.iter().enumerate() {
+    for (index, shape) in shapes {
         // A pick list: each row tells its shape from the next one by the
         // measure that sets it apart.
         let row = TreeRow::new(&shape_summary(shape))
@@ -275,32 +257,56 @@ fn body_section(ui: &mut Ui, design: &mut DesignState, document: &SymbolDocument
     }
 }
 
-fn attributes_section(ui: &mut Ui, design: &mut DesignState, metadata: &SymbolEditorMetadata) {
-    // No count: the list is the three keys `SymbolAttributeKind::ALL` holds,
-    // in every symbol there is.
-    section_header(ui, "Attributes", None);
+/// Every label a placed part letters: its name, its value and its model,
+/// then each parameter label by the parameter it letters. One list, one
+/// noun, in the panel's own type.
+fn labels_section(
+    ui: &mut Ui,
+    design: &mut DesignState,
+    document: &SymbolDocument,
+    metadata: &SymbolEditorMetadata,
+) {
+    section_header(ui, "Labels", None);
     for kind in SymbolAttributeKind::ALL {
         let Some(attribute) = metadata.attribute(kind) else {
             continue;
         };
         // A shown label is the normal case.
-        let meta = if attribute.shown { "" } else { "hidden" };
-        let row = TreeRow::new(kind.key())
-            .mono()
+        let row = TreeRow::new(kind.name())
             .indent(1)
-            .meta(meta)
+            .meta(if attribute.shown { "" } else { "hidden" })
             .selected(design.symbol.editor.selection.attributes.contains(&kind))
             .show(ui);
         if row.response.clicked() {
             design.symbol.editor.select_attribute(kind);
         }
     }
+    let mut select = None;
+    for (index, shape) in document.body.iter().enumerate() {
+        let SymbolShape::Label {
+            parameter, shown, ..
+        } = shape
+        else {
+            continue;
+        };
+        let row = TreeRow::new(parameter)
+            .indent(1)
+            .meta(if *shown { "" } else { "hidden" })
+            .selected(design.symbol.editor.selection.shapes.contains(&index))
+            .show(ui);
+        if row.response.clicked() {
+            select = Some(index);
+        }
+    }
+    if let Some(index) = select {
+        design.symbol.editor.select_shape(index);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{Point, SymbolShape};
+    use crate::state::{Point, PortDirection};
 
     /// A pin the interface does not declare is flagged — but only when there
     /// is an interface. A hand-drawn symbol whose cell has no schematic, no
@@ -364,12 +370,13 @@ mod tests {
         }
     }
 
-    /// A port the interface declares and the symbol never placed is listed
-    /// here, because this list is the only statement of the pin contract: the
-    /// inspector's second copy of it is gone, and a reader who cannot see the
-    /// missing port cannot see half of a mismatch.
+    /// The list follows the interface's order, whatever order the symbol
+    /// drew its pins in. A port the interface declares and the symbol never
+    /// placed is listed where its pin would stand, since a reader who cannot
+    /// see the missing port cannot see half of a mismatch; a pin the
+    /// interface does not declare comes last.
     #[test]
-    fn the_pin_list_names_a_declared_port_with_no_pin() {
+    fn the_pin_list_follows_the_interface_and_names_a_port_with_no_pin() {
         let mut document = SymbolDocument {
             pins: vec![SymbolPin::new(
                 "IN",
@@ -389,17 +396,33 @@ mod tests {
             },
         ];
 
-        let missing = ports_without_pins(&document, &declared);
-
-        assert_eq!(missing.len(), 1, "{missing:?}");
-        assert_eq!(missing[0].name, "OUT");
+        let names = |document: &SymbolDocument| {
+            listed_pins(document, &declared)
+                .into_iter()
+                .map(|listed| match listed {
+                    ListedPin::Drawn(pin) => pin.name.clone(),
+                    ListedPin::Missing(port) => format!("{} (no pin)", port.name),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&document), ["IN", "OUT (no pin)"]);
 
         document
             .pins
-            .push(SymbolPin::new("out", PortDirection::Out, None));
-        assert!(
-            ports_without_pins(&document, &declared).is_empty(),
-            "a pin that exists but is unplaced is a pin, not a missing port"
+            .insert(0, SymbolPin::new("out", PortDirection::Out, None));
+        document
+            .pins
+            .push(SymbolPin::new("EN", PortDirection::In, None));
+        assert_eq!(
+            names(&document),
+            ["IN", "out", "EN"],
+            "an unplaced pin is a pin, not a missing port"
+        );
+        let own = listed_pins(&document, &[]);
+        assert_eq!(
+            own.len(),
+            3,
+            "a symbol with no interface lists its pins as drawn"
         );
     }
 

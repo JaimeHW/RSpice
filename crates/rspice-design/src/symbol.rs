@@ -582,6 +582,15 @@ impl SymbolAttributeKind {
             Self::Model => "model",
         }
     }
+
+    /// The label's name as the panels and menus say it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Reference => "Reference",
+            Self::Value => "Value",
+            Self::Model => "Model",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

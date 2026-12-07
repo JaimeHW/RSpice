@@ -1134,7 +1134,7 @@ fn the_pins_a_contract_update_places_are_listed_on_the_frame_the_click_repaints(
     let settled = frame(&mut app, Vec::new());
     let runs = painted_runs(&settled);
     assert!(
-        run_rect(&runs, "no pin").is_some() && run_rect(&runs, "1. IN").is_none(),
+        run_rect(&runs, "no pin").is_some(),
         "the declared port has no pin yet"
     );
     let at = runs
@@ -1154,7 +1154,7 @@ fn the_pins_a_contract_update_places_are_listed_on_the_frame_the_click_repaints(
         "the update ran once the navigator had drawn"
     );
     assert!(
-        run_rect(&painted_runs(&clicked), "1. IN").is_none(),
+        run_rect(&painted_runs(&clicked), "no pin").is_some(),
         "the click's own frame drew before the update ran"
     );
     assert_eq!(
@@ -1163,9 +1163,9 @@ fn the_pins_a_contract_update_places_are_listed_on_the_frame_the_click_repaints(
         "the click's input asks for the next frame at once"
     );
 
-    let next = frame(&mut app, Vec::new());
+    let next = painted_runs(&frame(&mut app, Vec::new()));
     assert!(
-        run_rect(&painted_runs(&next), "1. IN").is_some(),
+        run_rect(&next, "IN").is_some() && run_rect(&next, "no pin").is_none(),
         "the next frame lists the pin the update placed"
     );
 }
