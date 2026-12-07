@@ -13,7 +13,8 @@ use rspice_design::library::metadata::{
 
 use super::{LibraryManager, ViewType};
 use crate::state::{
-    CellViewRef, LibraryCellInstance, ProjectWorkspace, validate_library_netlist_template,
+    CellViewRef, LibraryCellInstance, PortSpec, ProjectWorkspace, SymbolDocument,
+    validate_library_netlist_template,
 };
 
 #[derive(Debug, Clone)]
@@ -50,6 +51,17 @@ pub fn library_cell_placement_candidates(
                     )
                 })
                 .collect::<Vec<_>>();
+            // A cell drawn symbol first has nothing else yet: its symbol is
+            // the part, placed and wired by the pins it draws, and a run
+            // refuses it by name until the cell gains something to simulate.
+            if views.is_empty()
+                && let Some(symbol) = cell
+                    .views_sorted()
+                    .into_iter()
+                    .find(|view| view.view_type == ViewType::Symbol)
+            {
+                views.push(symbol);
+            }
             views.sort_by(|left, right| {
                 view_preference(left.view_type)
                     .cmp(&view_preference(right.view_type))
@@ -147,6 +159,25 @@ pub fn library_cell_placement_candidates(
                             },
                         )
                     }
+                    ViewType::Symbol => match SymbolDocument::load_from_view(view) {
+                        Ok(document) => {
+                            let ports = document
+                                .pins
+                                .iter()
+                                .map(|pin| PortSpec {
+                                    name: pin.name.clone(),
+                                    direction: pin.direction,
+                                })
+                                .collect::<Vec<_>>();
+                            binding.bind_interface(&ports);
+                            if ports.is_empty() {
+                                (false, "no pins".to_owned())
+                            } else {
+                                (true, String::new())
+                            }
+                        }
+                        Err(_) => (false, "unreadable symbol".to_owned()),
+                    },
                     _ => unreachable!("candidate view was filtered"),
                 };
                 // A part written as a subcircuit instance is named with the

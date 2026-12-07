@@ -361,6 +361,70 @@ fn a_symbol_first_rename_and_reorder_carry_into_the_ports_and_the_deck() {
     assert!(wired_by_name(&card), "{card:?}");
 }
 
+/// A cell that has only its symbol is on the shelf, placed by the symbol
+/// and wired by the pins it draws; a run refuses the part by name, saying
+/// what the cell still lacks.
+#[test]
+fn a_symbol_only_cell_is_placed_and_a_run_refuses_it_by_name() {
+    let mut replay = new_project();
+    let library = replay
+        .app
+        .state
+        .model
+        .workspace
+        .content
+        .active_view
+        .library
+        .clone();
+    let mut symbol = View::new("symbol", ViewType::Symbol);
+    SymbolDocument {
+        pins: vec![
+            SymbolPin::new("IN", PortDirection::In, Some(Point::new(-40, 0)))
+                .with_side(SymbolPinSide::Left),
+            SymbolPin::new("OUT", PortDirection::Out, Some(Point::new(40, 0)))
+                .with_side(SymbolPinSide::Right),
+        ],
+        ..SymbolDocument::default()
+    }
+    .store_in_view(&mut symbol)
+    .expect("the symbol stores");
+    let mut amp = Cell::new("amp");
+    amp.add_view(symbol);
+    replay
+        .app
+        .state
+        .model
+        .library_manager
+        .get_library_mut(&library)
+        .expect("the project library")
+        .add_cell(amp);
+
+    let candidate = rspice_app_state::state::library_cell_placement_candidates(
+        &replay.app.state.model.library_manager,
+        &replay.app.state.model.workspace,
+    )
+    .into_iter()
+    .find(|candidate| candidate.library == library && candidate.cell == "amp")
+    .expect("the shelf offers the cell");
+    assert!(candidate.ready, "{}", candidate.unavailable_reason);
+    assert_eq!(candidate.view, "symbol");
+    assert_eq!(candidate.binding.terminal_order, ["IN", "OUT"]);
+
+    let name = place_wired(&mut replay, &CellViewRef::new(&library, "amp", "symbol"));
+    assert_eq!(name, "X1");
+    let reasons = rspice_app_code::workbench::menu_bar::netlist_export::build_menu_netlist_in(
+        &replay.app.state.model,
+        replay.app.state.workbench.messages(),
+    )
+    .err()
+    .expect("the run is refused");
+    assert!(
+        reasons.iter().any(|reason| reason
+            .contains("X1 places amp, which has no schematic, Verilog-A or SPICE view yet")),
+        "{reasons:?}"
+    );
+}
+
 /// A subcircuit's part is written in the `.subckt` line's terminal order
 /// however its symbol orders the pins: reversing them changes no node on
 /// the instance's card.

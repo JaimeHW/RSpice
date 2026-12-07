@@ -1086,11 +1086,16 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
                 None,
                 HierarchyBindingStatus::Unresolved,
                 resolution_error.or_else(|| {
-                    Some(format!(
-                        "{} has no {} view",
-                        hierarchy_display_path(searched),
-                        view_alternatives(&search_order)
-                    ))
+                    Some(
+                        self.nothing_to_simulate(instance, searched)
+                            .unwrap_or_else(|| {
+                                format!(
+                                    "{} has no {} view",
+                                    hierarchy_display_path(searched),
+                                    view_alternatives(&search_order)
+                                )
+                            }),
+                    )
                 }),
             ),
         };
@@ -2051,6 +2056,31 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
             }
         }
         Ok(None)
+    }
+
+    /// The refusal of a placed cell that holds nothing a run can simulate
+    /// yet, only its symbol: it names the instance that places the cell.
+    fn nothing_to_simulate(&self, instance: &str, cell: &CellViewRef) -> Option<String> {
+        let found = find_library(self.context.libraries, &cell.library)
+            .and_then(|library| find_cell(library, &cell.cell))?;
+        let simulable = found.views.values().any(|view| {
+            matches!(
+                view.view_type,
+                ViewType::Schematic
+                    | ViewType::Testbench
+                    | ViewType::Extracted
+                    | ViewType::Verilog
+                    | ViewType::VerilogA
+                    | ViewType::VerilogAms
+                    | ViewType::Spice
+            )
+        });
+        (!simulable && !instance.is_empty()).then(|| {
+            format!(
+                "{instance} places {}, which has no schematic, Verilog-A or SPICE view yet",
+                found.name
+            )
+        })
     }
 
     fn find_schematic(&self, reference: &CellViewRef) -> Option<HierarchySchematic<'a>> {
