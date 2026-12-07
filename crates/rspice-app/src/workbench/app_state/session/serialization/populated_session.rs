@@ -12,7 +12,7 @@
 use super::tests::{MemoryStorage, relaunch};
 use super::*;
 
-use rspice_app_project::workbench::project::workspace_state::{LibraryCellviewPage, ProjectPage};
+use rspice_app_project::workbench::project::workspace_state::ProjectPage;
 use rspice_app_state::state::ModelsPage;
 use rspice_app_state::state::{SimulationPage, VerificationPage};
 use rspice_app_state::workbench::workspace::Workspace;
@@ -320,7 +320,6 @@ fn populate_workbench(
     state.code.netlist.active_document_initialized = true;
     state.project.project_page = ProjectPage::Dependencies;
     state.project.project_library_filter = "afe".to_owned();
-    state.project.library_cellview_page = LibraryCellviewPage::SymbolForm;
     state.simulate.verification_page = VerificationPage::Reference;
     state.simulate.simulation_page = SimulationPage::Outputs;
     state.simulate.verification.corners_transposed = true;

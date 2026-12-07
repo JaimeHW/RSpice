@@ -114,29 +114,6 @@ impl ProjectPage {
     }
 }
 
-/// Persistent page selection inside the canonical Library/Cellview Manager.
-///
-/// The specialist surface is another projection over the project-owned
-/// `LibraryManager`; this enum retains only which projection is visible and
-/// never duplicates library, symbol, or form content.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-pub enum LibraryCellviewPage {
-    #[default]
-    Libraries,
-    SymbolForm,
-}
-
-impl LibraryCellviewPage {
-    pub const ALL: [Self; 2] = [Self::Libraries, Self::SymbolForm];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Libraries => "Libraries",
-            Self::SymbolForm => "Symbol & form",
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests;
 

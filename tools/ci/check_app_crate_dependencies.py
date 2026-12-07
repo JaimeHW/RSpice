@@ -150,12 +150,11 @@ ALLOWED: dict[str, set[str]] = {
     # tier whose run sets its configuration pages read, the workbench framework
     # it registers with, and the design, design-management, project,
     # simulation and painting crates its pages, Library browser and dialogs
-    # are built on, with the schematic editor whose symbol preview the
-    # Library Manager draws.
+    # are built on.
     "rspice-app-project": {
         "rspice-app-state", "rspice-app-services", "rspice-app-runs", "rspice-app-workbench",
-        "rspice-design", "rspice-design-model", "rspice-project", "rspice-schematic-editor",
-        "rspice-simulation", "rspice-simulation-contract", "rspice-ui-kit",
+        "rspice-design", "rspice-design-model", "rspice-project", "rspice-simulation",
+        "rspice-simulation-contract", "rspice-ui-kit",
     },
     # The design feature: the persisted model, the platform services, the run
     # tier whose preflight and runs a probe reads, the workbench framework it

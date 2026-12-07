@@ -1,7 +1,6 @@
-//! The Library page, the cell-view manager and the Configuration page
-//! through whole application frames: a frame that changes nothing lists,
-//! sorts, scans, projects and resolves nothing, and a change to what a page
-//! reads shows on the next frame.
+//! The Library page and the Configuration page through whole application
+//! frames: a frame that changes nothing lists, sorts, scans and resolves
+//! nothing, and a change to what a page reads shows on the next frame.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -13,9 +12,7 @@ use crate::workbench::examples::hierarchy_reference;
 use rspice_app_project::workbench::project::configuration_state::{
     CONFIGURATION_SCANS, ConfigurationTab,
 };
-use rspice_app_project::workbench::project::workspace_state::{LibraryCellviewPage, ProjectPage};
-use rspice_app_project::workbench::surfaces::library_cellview_manager::CELLVIEW_PROJECTION_BUILDS;
-use rspice_app_project::workbench::surfaces::library_cellview_manager::tests::typed_symbol;
+use rspice_app_project::workbench::project::workspace_state::ProjectPage;
 use rspice_app_project::workbench::surfaces::project::library::LIBRARY_ROW_BUILDS;
 use rspice_app_state::state::{
     Cell, ConfigurationCellBinding, Library, LibraryCellInstance, Point, SchematicState, View,
@@ -23,9 +20,6 @@ use rspice_app_state::state::{
 };
 use rspice_app_state::workbench::app_state::cell_usage::CELL_USAGE_SCANS;
 use rspice_app_state::workbench::workspace::Workspace;
-use rspice_app_workbench::workbench::routing::{
-    navigation::RouteTransitionSource, surface_catalog::SurfaceId, surface_route::SurfaceRoute,
-};
 
 /// Paint `IDLE_FRAMES` frames that change nothing, and the last of them.
 fn idle(ctx: &Context, app: &mut RSpiceApp) -> egui::FullOutput {
@@ -136,70 +130,6 @@ fn an_idle_library_page_lists_and_scans_nothing() {
     idle(&ctx, &mut app);
     assert_eq!(take(&LIBRARY_ROW_BUILDS), 0);
     assert_eq!(take(&CELL_USAGE_SCANS), 0);
-}
-
-/// The manager's Symbol & form page decodes, checks and draws the selected
-/// symbol once, and its header counts the catalog once; a new revision of
-/// the symbol's form shows on the next frame.
-#[test]
-fn an_idle_cellview_manager_projects_nothing() {
-    let mut app = RSpiceApp::test_instance();
-    app.state.open_project_session();
-    let mut definition = typed_symbol();
-    let store = |definition: &rspice_app_state::state::ModelBoundSymbolDefinition| {
-        let mut view = View::new("symbol", ViewType::Symbol);
-        rspice_app_state::state::store_model_bound_symbol(definition, &mut view)
-            .expect("the typed symbol stores");
-        view
-    };
-    let mut cell = Cell::new("amp");
-    cell.add_view(store(&definition));
-    let mut library = Library::new("authoring");
-    library.add_cell(cell);
-    app.state.model.library_manager.add_library(library);
-    app.state
-        .model
-        .library_manager
-        .select_view("authoring", "amp", "symbol");
-    app.state.project.library_cellview_page = LibraryCellviewPage::SymbolForm;
-    app.state.workbench.navigate(
-        SurfaceRoute::surface(SurfaceId::LibraryCellviewManager),
-        RouteTransitionSource::User,
-    );
-    let ctx = offscreen();
-    take(&CELLVIEW_PROJECTION_BUILDS);
-
-    let first = app_frame(&ctx, &mut app, Vec::new());
-    assert!(
-        painted(&first).contains("Form revision r3"),
-        "{}",
-        painted(&first)
-    );
-    assert!(take(&CELLVIEW_PROJECTION_BUILDS) > 0);
-    idle(&ctx, &mut app);
-    assert_eq!(
-        take(&CELLVIEW_PROJECTION_BUILDS),
-        0,
-        "an idle frame projects nothing"
-    );
-
-    definition.parameter_form.revision = 4;
-    app.state
-        .model
-        .library_manager
-        .edit_library("authoring")
-        .expect("the library is there")
-        .add_view("amp", store(&definition))
-        .expect("the cell is there");
-    let next = app_frame(&ctx, &mut app, Vec::new());
-    assert!(
-        painted(&next).contains("Form revision r4"),
-        "{}",
-        painted(&next)
-    );
-    assert!(take(&CELLVIEW_PROJECTION_BUILDS) > 0);
-    idle(&ctx, &mut app);
-    assert_eq!(take(&CELLVIEW_PROJECTION_BUILDS), 0);
 }
 
 /// The Configuration page over a configuration with 200 cell bindings

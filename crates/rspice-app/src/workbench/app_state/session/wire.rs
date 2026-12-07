@@ -22,7 +22,7 @@ use rspice_app_design::workbench::slots::design::{DesignPanel, DesignState};
 use rspice_app_models::workbench::documents::model_editor::ModelEditorRecoveryDraft;
 use rspice_app_models::workbench::models::workspace_state::ModelsWorkbenchViewState;
 use rspice_app_models::workbench::slots::models::ModelsState;
-use rspice_app_project::workbench::project::workspace_state::{LibraryCellviewPage, ProjectPage};
+use rspice_app_project::workbench::project::workspace_state::ProjectPage;
 use rspice_app_project::workbench::slots::project::ProjectState;
 use rspice_app_results::workbench::slots::results::ResultsState;
 use rspice_app_services::workbench::slots::platform::PlatformState;
@@ -282,8 +282,6 @@ pub(crate) struct WorkbenchWire {
     #[serde(default)]
     project_library_filter: String,
     #[serde(default)]
-    library_cellview_page: LibraryCellviewPage,
-    #[serde(default)]
     verification_page: VerificationPage,
     #[serde(default)]
     simulation_page: SimulationPage,
@@ -367,8 +365,6 @@ pub(crate) struct WorkbenchWireRef<'a> {
     project_page: &'a ProjectPage,
     #[serde(default)]
     project_library_filter: &'a String,
-    #[serde(default)]
-    library_cellview_page: &'a LibraryCellviewPage,
     #[serde(default)]
     verification_page: &'a VerificationPage,
     #[serde(default)]
@@ -528,7 +524,6 @@ impl<'a> WorkbenchWireRef<'a> {
             netlist: Cow::Owned(code.netlist_session(generated_netlist)),
             project_page: &project.project_page,
             project_library_filter: &project.project_library_filter,
-            library_cellview_page: &project.library_cellview_page,
             verification_page: &simulate.verification_page,
             simulation_page: &simulate.simulation_page,
             verification: &simulate.verification,
@@ -572,7 +567,6 @@ impl<'a> WorkbenchWireRef<'a> {
             netlist: self.netlist.clone().into_owned(),
             project_page: *self.project_page,
             project_library_filter: self.project_library_filter.clone(),
-            library_cellview_page: *self.library_cellview_page,
             verification_page: *self.verification_page,
             simulation_page: *self.simulation_page,
             verification: self.verification.clone(),
@@ -617,7 +611,6 @@ impl<'a> From<&'a WorkbenchWire> for WorkbenchWireRef<'a> {
             netlist: Cow::Borrowed(&wire.netlist),
             project_page: &wire.project_page,
             project_library_filter: &wire.project_library_filter,
-            library_cellview_page: &wire.library_cellview_page,
             verification_page: &wire.verification_page,
             simulation_page: &wire.simulation_page,
             verification: &wire.verification,
@@ -744,7 +737,6 @@ impl WorkbenchWire {
         state.code.restore_netlist_session(self.netlist);
         state.project.project_page = self.project_page;
         state.project.project_library_filter = self.project_library_filter;
-        state.project.library_cellview_page = self.library_cellview_page;
         state.simulate.verification_page = self.verification_page;
         state.simulate.simulation_page = self.simulation_page;
         *state.simulate.verification = self.verification;
@@ -931,9 +923,8 @@ mod workbench_session_tests {
     }
 
     #[test]
-    fn library_cellview_route_and_page_restore_with_models_workspace_ownership() {
+    fn library_cellview_route_restores_with_models_workspace_ownership() {
         let mut state = AppState::default();
-        state.project.library_cellview_page = LibraryCellviewPage::SymbolForm;
         state.workbench.navigate(
             SurfaceRoute::surface(SurfaceId::LibraryCellviewManager),
             RouteTransitionSource::User,
@@ -957,10 +948,6 @@ mod workbench_session_tests {
         assert_eq!(
             restored.workbench.current_route().surface_id(),
             SurfaceId::LibraryCellviewManager
-        );
-        assert_eq!(
-            restored.project.library_cellview_page,
-            LibraryCellviewPage::SymbolForm
         );
     }
 

@@ -1428,7 +1428,6 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("workbench/project/library_dialogs.rs", "rename_view"),
             ("workbench/project/library_dialogs.rs", "transfer"),
             ("workbench/surfaces/project.rs", "configuration"),
-            ("workbench/surfaces/library_cellview_manager.rs", "tests"),
             ("workbench/surfaces/project.rs", "dependencies"),
             ("workbench/surfaces/project.rs", "landing"),
             ("workbench/surfaces/project.rs", "library"),

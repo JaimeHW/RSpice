@@ -89,7 +89,6 @@ impl Host for RSpiceApp {
             Point::Surface(workspace) => {
                 use rspice_app_code::workbench::surfaces::{netlist, veriloga};
                 use rspice_app_design::workbench::surfaces::stimulus;
-                use rspice_app_project::workbench::project::workspace_state::LibraryCellviewPage;
                 use rspice_app_project::workbench::surfaces::{library_cellview_manager, project};
                 use rspice_app_simulate::workbench::surfaces::{simulate, verify};
 
@@ -102,18 +101,14 @@ impl Host for RSpiceApp {
                     == rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId::LibraryCellviewManager
                 {
                     // The manager draws in the project feature's context.
-                    // What it raised, the symbol editor or a symbol dialog
-                    // to open, is answered as it returns, so a dialog draws
-                    // in the frame that asked for it. On its Libraries page
-                    // the Library page's dialogs follow, as they follow the
+                    // What it raised is answered as it returns, then the
+                    // Library page's dialogs follow, as they follow the
                     // Library page itself.
                     let ctx = ui.ctx().clone();
-                    let page = library_cellview_manager::show(ui, &mut features::cx(app));
+                    library_cellview_manager::show(ui, &mut features::cx(app));
                     app.after_contribution();
-                    if page == LibraryCellviewPage::Libraries {
-                        self::project::library::dialogs(&ctx, app);
-                        app.after_contribution();
-                    }
+                    self::project::library::dialogs(&ctx, app);
+                    app.after_contribution();
                     return;
                 }
                 match workspace {

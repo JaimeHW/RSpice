@@ -204,10 +204,6 @@ pub struct ProjectState {
     /// The Overview's outputs table: its sized columns, selection and
     /// scroll. Presentation only; they belong to the open project.
     pub overview_tables: crate::workbench::surfaces::project::overview::OverviewTables,
-    /// Device-local projection retained by the Library/Cellview specialist
-    /// route. Authoritative library, cellview, symbol, and form records remain
-    /// in the project domains.
-    pub library_cellview_page: crate::workbench::project::workspace_state::LibraryCellviewPage,
     /// The Configuration page: the configuration in front of the reader and
     /// its last refusal.
     pub configuration: crate::workbench::project::configuration_state::ConfigurationPageState,

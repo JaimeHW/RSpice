@@ -631,15 +631,10 @@ impl Request for BindComponentModel {
 }
 
 /// Open one of the schematic's symbol-authoring dialogs. Raised by the
-/// models feature's symbol pages and actions and by the symbol and form manager's
-/// symbol page, and taken straight after the call that raised it.
+/// models feature's actions, and taken straight after the call that raised
+/// it.
 #[derive(Clone, Debug)]
 pub enum OpenSymbolAuthoring {
-    /// Symbol for subcircuit, on the subcircuit the Models workspace
-    /// selected.
-    ModelBound,
-    /// Import LTspice symbol, into a library the reader may write.
-    Import,
     /// Create a symbol bound to one subcircuit's interface. Whether its
     /// dialog opened goes on the Models workspace's banner.
     SubcircuitBound(Box<SubcircuitSymbolSource>),

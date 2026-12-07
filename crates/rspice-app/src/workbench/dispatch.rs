@@ -689,11 +689,8 @@ impl RSpiceApp {
             self,
             |app| &mut app.state.workbench.outbox,
             |app, request: OpenSymbolAuthoring| {
-                if let Some(result) =
-                    DesignFeature::open_symbol_authoring(&mut features::cx(app), request)
-                {
-                    ModelsFeature::note_receipt(&mut features::cx(app), result);
-                }
+                let result = DesignFeature::open_symbol_authoring(&mut features::cx(app), request);
+                ModelsFeature::note_receipt(&mut features::cx(app), result);
             },
         );
         requests::drain(

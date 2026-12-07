@@ -32,7 +32,6 @@
 use rspice_app_services::io;
 use rspice_app_state::{diagnostics, product, quantity, state, time_compat};
 use rspice_app_workbench::ui;
-use rspice_schematic_editor as schematic;
 
 mod services {
     pub(crate) use rspice_app_services::services::recent_files;
