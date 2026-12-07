@@ -32,7 +32,7 @@ pub use definition::{
     prepare_symbol_construction, restamp_model_bound_identity, store_model_bound_symbol,
 };
 pub use fixture::build_symbol_test_fixture_document;
-pub use import::SymbolDefinitionImport;
+pub use import::with_ltspice_drawing;
 
 #[cfg(test)]
 mod tests;

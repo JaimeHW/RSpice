@@ -2,38 +2,50 @@
 
 use super::*;
 
+/// An LTspice symbol with one pin, IN, beside a box.
+const BUFFER_ASY: &[u8] = b"Version 4\nSymbolType CELL\nLINE Normal 0 0 32 0\nRECTANGLE Normal 0 0 32 32\nPIN 0 16 LEFT 8\nPINATTR PinName IN\nPINATTR SpiceOrder 1\nSYMATTR Prefix X\n";
+
 #[test]
 fn retained_graphics_and_electrical_contracts_survive_json_without_losing_validation() {
-    let mut definition = ModelBoundSymbolDefinition::review_only("symbols", "buffer");
-    definition.imported_graphic = Some(
-        ImportedGraphicSource::from_bytes(
-            ImportedGraphicFormat::Svg,
-            "buffer.svg",
-            br#"<svg><rect x="0" y="0" width="20" height="10"/></svg>"#,
-        )
-        .unwrap(),
-    );
-    definition.pins = vec![SymbolPinDefinition::new(
+    let pins = vec![SymbolPinDefinition::new(
         "IN",
         SymbolElectricalType::Analog,
         PortDirection::In,
         SymbolPinSide::Left,
         1,
     )];
-    definition.source = SymbolSourceContract::existing_schematic_pins(
-        "schematic",
-        definition
-            .pins
-            .iter()
-            .map(SymbolPinDefinition::port_spec)
-            .collect(),
+    let mut definition = ModelBoundSymbolDefinition::new(
+        SymbolIdentity::new("symbols", "buffer", 1, "symbol:symbols:buffer:1"),
+        SymbolSourceContract::existing_schematic_pins(
+            "schematic",
+            pins.iter().map(SymbolPinDefinition::port_spec).collect(),
+        ),
+        pins,
+        SymbolGraphicTemplate::RectangularIc,
+        SymbolParameterForm {
+            revision: 1,
+            sections: Vec::new(),
+        },
+        SymbolNetlistBinding {
+            device_prefix: "X".to_owned(),
+            model: None,
+            template: "X{name} {nodes} {model}".to_owned(),
+            parameter_order: Vec::new(),
+        },
+        GeneratedSymbolViews {
+            symbol: true,
+            parameter_form: false,
+            simulation_test_fixture: false,
+        },
     );
-    definition.netlist = SymbolNetlistBinding {
-        device_prefix: "X".to_owned(),
-        model: None,
-        template: "X{name} {nodes} {model}".to_owned(),
-        parameter_order: Vec::new(),
-    };
+    definition.imported_graphic = Some(
+        ImportedGraphicSource::from_bytes(
+            ImportedGraphicFormat::LtspiceAsy,
+            "buffer.asy",
+            BUFFER_ASY,
+        )
+        .unwrap(),
+    );
     definition.validate().unwrap();
     let restored = ModelBoundSymbolDefinition::from_json_bytes(
         &serde_json::to_vec(&definition).unwrap(),
@@ -63,24 +75,36 @@ fn retained_graphics_and_electrical_contracts_survive_json_without_losing_valida
 }
 
 #[test]
-fn graphic_decoder_retains_the_byte_limit_and_active_content_refusal() {
+fn an_ltspice_symbol_is_read_within_its_limit_and_nothing_else_is() {
     let oversized = vec![b' '; MAX_IMPORTED_GRAPHIC_BYTES + 1];
     assert_eq!(
-        ImportedGraphicSource::from_bytes(ImportedGraphicFormat::Svg, "large.svg", &oversized),
+        ImportedGraphicSource::from_bytes(
+            ImportedGraphicFormat::LtspiceAsy,
+            "large.asy",
+            &oversized
+        ),
         Err(SymbolDefinitionError::Import(
-            "large.svg: graphic source exceeds the 1048576-byte limit".to_owned(),
+            "large.asy: graphic source exceeds the 1048576-byte limit".to_owned(),
         )),
     );
     assert_eq!(
         ImportedGraphicSource::from_bytes(
-            ImportedGraphicFormat::Svg,
-            "active.svg",
-            b"<svg><script/></svg>",
+            ImportedGraphicFormat::LtspiceAsy,
+            "drawing.asy",
+            b"<svg><rect/></svg>",
         ),
         Err(SymbolDefinitionError::Import(
-            "active.svg: SVG contains forbidden active or external content `<script`".to_owned(),
+            "drawing.asy is not an LTspice symbol".to_owned(),
         )),
     );
+    let read = ImportedGraphicSource::from_bytes(
+        ImportedGraphicFormat::LtspiceAsy,
+        "buffer.asy",
+        BUFFER_ASY,
+    )
+    .unwrap();
+    assert_eq!(read.primitive_count, 2);
+    assert_eq!(read.pin_anchors.len(), 1);
 }
 
 /// An imported symbol's terminal names keep their meaning in portable form,
@@ -99,11 +123,4 @@ fn imported_terminal_names_take_a_portable_spelling() {
     ] {
         assert_eq!(portable_terminal_name(name), portable, "{name}");
     }
-    assert_eq!(
-        SymbolImportFormat::detect(b"x", "notes.txt"),
-        Err(SymbolDefinitionError::Import(
-            "notes.txt: unsupported symbol source; expected JSON, SVG, EDIF 2 0 0, or LTspice ASY"
-                .to_owned()
-        )),
-    );
 }

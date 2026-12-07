@@ -149,7 +149,6 @@ fn malformed_or_extended_import_is_rejected_without_coercion() {
     assert!(
         ModelBoundSymbolDefinition::from_json_bytes(with_unknown.as_bytes(), "bad.json").is_err()
     );
-    assert!(SymbolDefinitionImport::from_bytes(b"not a symbol", "bad.svg", None).is_err());
 }
 
 #[test]
@@ -307,51 +306,28 @@ fn a_form_revision_keeps_the_drawing_and_a_pin_revision_redraws_it() {
     );
 }
 
+/// An LTspice symbol draws the definition it binds: its shapes, and its
+/// pins where it stands them; a symbol whose pins are not the definition's
+/// is refused.
 #[test]
-fn svg_import_retains_geometry_but_never_infers_electrical_semantics() {
-    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="10" height="10"/></svg>"#;
-    assert!(SymbolDefinitionImport::from_bytes(svg, "symbol.svg", None).is_err());
-    let imported =
-        SymbolDefinitionImport::from_bytes(svg, "symbol.svg", Some(definition(1))).unwrap();
-    assert_eq!(imported.report.primitive_count, 1);
-    assert_eq!(imported.report.explicit_pin_anchor_count, 0);
-    assert_eq!(
-        imported
-            .definition
-            .imported_graphic
-            .as_ref()
-            .unwrap()
-            .source
-            .as_bytes(),
-        svg
-    );
-}
+fn an_ltspice_symbol_draws_the_definition_it_binds() {
+    let asy = b"Version 4\nSymbolType CELL\nRECTANGLE Normal -32 -48 32 48\n\
+PIN -32 -16 LEFT 8\nPINATTR PinName INP\nPINATTR SpiceOrder 1\n\
+PIN -32 16 LEFT 8\nPINATTR PinName INN\nPINATTR SpiceOrder 2\n\
+PIN 0 48 BOTTOM 8\nPINATTR PinName VSS\nPINATTR SpiceOrder 3\n\
+PIN 32 0 RIGHT 8\nPINATTR PinName OUT\nPINATTR SpiceOrder 4\n\
+PIN 0 -48 TOP 8\nPINATTR PinName VDD\nPINATTR SpiceOrder 5\n\
+SYMATTR Prefix X\n";
+    let drawn = with_ltspice_drawing(asy, "opamp.asy", definition(1)).unwrap();
+    let document = materialize_symbol_document(&drawn);
+    assert_eq!(document.pins.len(), 5);
+    assert_eq!(document.pins[3].name, "OUT");
+    assert_eq!(document.pins[3].position, Some(Point::new(32, 0)));
 
-#[test]
-fn canonical_extension_and_ltspice_review_anchors_are_preserved() {
-    let encoded = to_json_pretty(&definition(1)).unwrap();
-    let canonical =
-        SymbolDefinitionImport::from_bytes(encoded.as_bytes(), "opamp.rspicesym", None).unwrap();
-    assert_eq!(canonical.report.format, SymbolImportFormat::RSpiceJson);
-    assert!(canonical.report.binding_valid);
-
-    let asy = b"Version 4\nSymbolType CELL\nLINE Normal 0 0 32 0\nRECTANGLE Normal 0 0 32 32\nPIN 0 16 LEFT 8\nPINATTR PinName IN\nPINATTR SpiceOrder 1\nSYMATTR Prefix X\nSYMATTR Value REVIEW_ONLY\n";
-    let imported = SymbolDefinitionImport::from_bytes(
-        asy,
-        "review.asy",
-        Some(ModelBoundSymbolDefinition::review_only("scratch", "review")),
-    )
-    .unwrap();
-    assert_eq!(imported.report.format, SymbolImportFormat::LtspiceAsy);
-    assert_eq!(imported.report.primitive_count, 2);
-    assert_eq!(imported.report.explicit_pin_anchor_count, 1);
-    assert!(!imported.report.binding_valid);
-    assert!(!imported.definition.netlist.is_executable());
-
-    let document = materialize_symbol_document(&imported.definition);
-    assert_eq!(document.pins.len(), 1);
-    assert_eq!(document.pins[0].name, "IN");
-    assert_eq!(document.pins[0].position, Some(Point::new(0, 16)));
+    let one_pin =
+        b"Version 4\nSymbolType CELL\nPIN 0 16 LEFT 8\nPINATTR PinName IN\nPINATTR SpiceOrder 1\n";
+    assert!(with_ltspice_drawing(one_pin, "buffer.asy", definition(1)).is_err());
+    assert!(with_ltspice_drawing(b"<svg/>", "drawing.svg", definition(1)).is_err());
 }
 
 #[test]

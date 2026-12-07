@@ -1,468 +1,266 @@
-//! Importing a symbol definition.
+//! Import LTspice symbol: a form in the style of Create hierarchy. Source,
+//! Cell name, Library, the Model the symbol names, and a drawing of the
+//! symbol as it will be placed; Import makes the cell and opens its symbol.
 
-use egui::{Align, Context, Frame, Grid, Layout, Margin, Stroke, TextEdit, Ui, vec2};
-
-use crate::diagnostics::{LogSeverity, LogSource};
-use crate::state::{
-    CellViewRef, ModelBoundSymbolDefinition, SymbolDefinitionImport, SymbolSourceContract,
-};
-use crate::ui::theme::{self, FontWeight};
-use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::{
-    Button, Dialog, DialogChoice, DialogInitialFocus, DialogSize, DialogTransactionTone,
-};
+use egui::Context;
 
 use super::SymbolImportDialogState;
 use super::source_picker;
-use super::state::SymbolImportBindingChoice;
+use crate::diagnostics::{LogSeverity, LogSource};
+use crate::state::{CellViewRef, ModelBoundSymbolDefinition};
+use crate::ui::widgets::{CommandForm, DialogChoice};
+use crate::workbench::app::dialogs::subcircuit_symbol::{SubcircuitChoice, subcircuit_definition};
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::publish_symbol_definition_candidate;
 use crate::workbench::framework::requests::OpenInDesign;
 use crate::workbench::state::WorkbenchSession;
 
-const IMPORT_TITLE: &str = "Import symbol definition";
-const DISCARD_TITLE: &str = "Discard unsaved symbol changes?";
-const DISCARD_DETAIL: &str =
-    "The isolated draft will be removed. The project library has not been changed.";
+pub const TITLE: &str = "Import LTspice symbol";
+pub const IMPORT: &str = "Import";
+pub const BROWSE: &str = "Browse\u{2026}";
+const DESCRIPTION: &str =
+    "Make a cell from a vendor's LTspice symbol, bound to the subcircuit it names.";
+/// How tall the drawing of the symbol stands in the form.
+const PREVIEW_HEIGHT: f32 = 200.0;
+
+/// What Import would make of the draft: the definition, and the subcircuit
+/// it binds.
+pub struct ImportPreview {
+    pub definition: ModelBoundSymbolDefinition,
+    pub subcircuit: SubcircuitChoice,
+}
 
 pub(super) fn render_symbol_import_dialog(
-    symbol_import: &mut SymbolImportDialogState,
+    draft: &mut SymbolImportDialogState,
     model: &mut Model,
     workbench: &mut WorkbenchSession,
     ctx: &Context,
 ) {
-    if !symbol_import.open {
+    if !draft.open {
         return;
     }
-    suggest_target_name(&mut *symbol_import);
-    let binding_options = bound_symbol_references(model);
-    let writable_libraries = model
-        .library_manager
-        .libraries_sorted()
-        .into_iter()
-        .filter(|library| !library.read_only)
-        .map(|library| library.name.clone())
-        .collect::<Vec<_>>();
-    if symbol_import.binding_source.is_none() {
-        symbol_import.binding_source = binding_options.first().cloned();
-    }
-    let preview = import_candidate(symbol_import, model).map_err(|error| error.to_string());
-    let discard_confirm = symbol_import.discard_confirm;
-    let validation_error = symbol_import
-        .validation_error
-        .as_deref()
-        .or(symbol_import.source_error.as_deref())
-        .map(str::to_owned)
+    let preview = (!draft.source_text.is_empty()).then(|| import_candidate(draft, model));
+    let refusal = draft
+        .source_error
+        .clone()
+        .or_else(|| draft.validation_error.clone())
         .or_else(|| {
-            (!symbol_import.source_text.is_empty())
-                .then(|| preview.as_ref().err().cloned())
-                .flatten()
+            preview
+                .as_ref()
+                .and_then(|preview| preview.as_ref().err().cloned())
         });
-    let primary_enabled = preview.is_ok();
-    let mut dialog = Dialog::new(IMPORT_TITLE, "Import into project library")
-        .description("Import validated RSpice JSON, SVG, EDIF, or LTspice symbol geometry with an explicit electrical contract or as a review-only graphic.")
-        .size(DialogSize::SimulationWorkflow)
-        .initial_height(468.0)
-        .initial_focus(DialogInitialFocus::BodyControl)
-        .ghost(if discard_confirm { "Discard changes" } else { "Cancel" })
-        .primary_enabled(primary_enabled);
-    if discard_confirm {
-        dialog =
-            dialog.transaction_state(DialogTransactionTone::Error, DISCARD_TITLE, DISCARD_DETAIL);
-    } else if let Some(error) = validation_error.as_deref() {
-        dialog = dialog.transaction_state(
-            DialogTransactionTone::Error,
-            "Symbol definition is not ready",
-            error,
+    let note = match &preview {
+        None => Some("Choose the .asy file the vendor ships with the model.".to_owned()),
+        Some(Ok(preview)) => Some(format!(
+            "{} pins, bound to {} in their SpiceOrder.",
+            preview.definition.pins.len(),
+            preview.subcircuit.name
+        )),
+        Some(Err(_)) => None,
+    };
+    let source = if draft.source_name.is_empty() {
+        "None chosen".to_owned()
+    } else {
+        draft.source_name.clone()
+    };
+    let bound = preview
+        .as_ref()
+        .and_then(|preview| preview.as_ref().ok())
+        .map_or_else(
+            || "\u{2014}".to_owned(),
+            |preview| {
+                format!(
+                    "{} / {}",
+                    preview.subcircuit.library, preview.subcircuit.name
+                )
+            },
         );
-    }
+    let drawn = preview
+        .as_ref()
+        .and_then(|preview| preview.as_ref().ok())
+        .map(|preview| {
+            let document = crate::state::materialize_symbol_document(&preview.definition);
+            let ports = preview
+                .definition
+                .pins
+                .iter()
+                .map(crate::state::SymbolPinDefinition::port_spec)
+                .collect::<Vec<_>>();
+            (document, ports)
+        });
 
     let mut browse = false;
-    let mut changed = false;
-    let mut response = dialog.show_transaction(ctx, |ui| {
-        let first = import_body(
-            ui,
-            &mut *symbol_import,
-            &writable_libraries,
-            &binding_options,
-            preview.as_ref().ok(),
-            &mut browse,
-            &mut changed,
-        );
-        Some(first)
-    });
+    let mut edited = false;
+    let mut library_pick = None;
+    let choice = CommandForm::new(TITLE, IMPORT)
+        .wide()
+        .describe(DESCRIPTION)
+        .primary_enabled(refusal.is_none() && matches!(preview, Some(Ok(_))))
+        .status(match (&refusal, &note) {
+            (Some(refusal), _) => Err(refusal.as_str()),
+            (None, note) => Ok(note.as_deref()),
+        })
+        .show(ctx, |rows| {
+            browse = rows.value_action("Source", &source, BROWSE);
+            let cell = egui::Id::new("import-ltspice-symbol-cell");
+            edited |= rows
+                .text("Cell name", cell, &mut draft.cell_name, "")
+                .changed();
+            library_pick = rows.select(
+                "Library",
+                "import-ltspice-symbol-library",
+                &draft.library,
+                &draft.libraries,
+            );
+            rows.value_mono("Model", &bound);
+            let spoken = match &drawn {
+                Some((document, _)) => format!("the symbol, {} pins", document.pins.len()),
+                None => "nothing to draw yet".to_owned(),
+            };
+            rows.drawing("Preview", PREVIEW_HEIGHT, &spoken, |painter, rect| {
+                if let Some((document, ports)) = &drawn {
+                    let t = crate::ui::tokens::Tokens::get(painter.ctx());
+                    rspice_schematic_editor::symbol_editor::draw_document_preview(
+                        painter,
+                        rect,
+                        document,
+                        ports,
+                        &draft.cell_name,
+                        t.color.symbol,
+                    );
+                }
+            });
+            Some(cell)
+        });
     if browse {
-        source_picker::pick_symbol_source(&mut *symbol_import);
+        source_picker::pick_symbol_source(draft);
     }
-    if changed {
-        symbol_import.dirty = true;
-        symbol_import.discard_confirm = false;
-        symbol_import.validation_error = None;
+    if let Some(library) = library_pick
+        .and_then(|index| draft.libraries.get(index))
+        .cloned()
+    {
+        draft.library = library;
+        edited = true;
     }
-    match response.choice {
-        DialogChoice::Primary => commit_symbol_import(symbol_import, model, workbench),
-        DialogChoice::Ghost | DialogChoice::Cancelled => {
-            if symbol_import.dirty && !symbol_import.discard_confirm {
-                symbol_import.discard_confirm = true;
-                response.retain_cancel_focus(DialogInitialFocus::Ghost);
-            } else {
-                symbol_import.close_and_discard();
-            }
-        }
+    if edited {
+        draft.validation_error = None;
+    }
+    match choice {
+        DialogChoice::Primary => commit_symbol_import(draft, model, workbench),
+        DialogChoice::Ghost | DialogChoice::Cancelled => draft.close_and_discard(),
         DialogChoice::Secondary | DialogChoice::None => {}
     }
 }
 
-/// Publish the import into its library and open what it made in the symbol
-/// editor, as Create symbol does, so the author sees the imported drawing at
-/// once.
+/// Make the cell the draft describes and open its symbol, so the reader
+/// sees the imported drawing at once.
 fn commit_symbol_import(
-    symbol_import: &mut SymbolImportDialogState,
+    draft: &mut SymbolImportDialogState,
     model: &mut Model,
     workbench: &mut WorkbenchSession,
 ) {
-    symbol_import.validation_error = None;
-    let imported = match import_candidate(symbol_import, model) {
-        Ok(imported) => imported,
+    let ImportPreview {
+        definition,
+        subcircuit,
+    } = match import_candidate(draft, model) {
+        Ok(preview) => preview,
         Err(error) => {
-            symbol_import.validation_error = Some(error.to_string());
+            draft.validation_error = Some(error);
             return;
         }
     };
-    let library_name = symbol_import.target_library.clone();
-    let cell_name = symbol_import.target_name.trim().to_owned();
+    let library = definition.identity.library.clone();
+    let cell = definition.identity.cell.clone();
     let mut candidate = model.library_manager.clone();
-    let result = (|| {
-        candidate
-            .edit_library(&library_name)
-            .ok_or_else(|| format!("Target library '{library_name}' no longer exists."))?
-            .construct_symbol(&imported.definition)
-            .map_err(|error| error.to_string())?;
-        publish_symbol_definition_candidate(
-            &mut *model,
-            candidate,
-            &library_name,
-            &cell_name,
-            format!("import symbol definition '{cell_name}'"),
-        )?;
-        Ok::<(), String>(())
-    })();
-    match result {
-        Ok(()) => {
-            model
-                .library_manager
-                .select_view(&library_name, &cell_name, "symbol");
-            let views = &imported.definition.generated_views;
-            let opened = if views.symbol {
-                Some("symbol")
-            } else if views.parameter_form {
-                Some("parameter_form")
-            } else {
-                views.simulation_test_fixture.then_some("testbench")
-            };
-            if let Some(view) = opened {
-                workbench.outbox.push(OpenInDesign(CellViewRef::new(
-                    &library_name,
-                    &cell_name,
-                    view,
-                )));
-            }
-            let format = imported.report.format_label();
-            if imported
-                .definition
-                .source
-                .is_explicitly_unbound_for_review()
-            {
-                model.record(
-                    LogSeverity::Warning,
-                    LogSource::Studio,
-                    format!(
-                        "Imported symbol {cell_name} from {format} as graphics only; it \
-                         cannot be placed or netlisted until its pins are bound."
-                    ),
-                );
-            } else {
-                model.record(
-                    LogSeverity::Info,
-                    LogSource::Studio,
-                    format!("Imported symbol {cell_name} from {format}."),
-                );
-            }
-            symbol_import.close_and_discard();
-        }
-        Err(error) => symbol_import.validation_error = Some(error),
-    }
-}
-
-fn import_body(
-    ui: &mut Ui,
-    state: &mut super::SymbolImportDialogState,
-    writable_libraries: &[String],
-    binding_options: &[CellViewRef],
-    preview: Option<&SymbolDefinitionImport>,
-    browse: &mut bool,
-    changed: &mut bool,
-) -> egui::Id {
-    let t = Tokens::get(ui.ctx());
-    ui.spacing_mut().item_spacing.y = 8.0;
-    let source_response = setting_row(
-        ui,
-        "Source",
-        "RSpice JSON, SVG, EDIF 2 0 0, or LTspice .asy.",
-        |ui| {
-            ui.horizontal(|ui| {
-                let width = (ui.available_width() - 92.0).max(120.0);
-                let response = ui.add_sized(
-                    vec2(width, t.metrics.ctl_h),
-                    TextEdit::singleline(&mut state.source_name)
-                        .interactive(false)
-                        .font(theme::field_mono())
-                        .hint_text("Choose a symbol definition"),
-                );
-                if Button::new("Browse...").show(ui).clicked() {
-                    *browse = true;
-                }
-                response
-            })
-            .inner
-        },
-    );
-    setting_row(
-        ui,
-        "Target library",
-        "Writable project-library destination.",
-        |ui| {
-            crate::ui::widgets::Combo::from_id_salt("symbol-import-target-library")
-                .selected_text(&state.target_library)
-                .width(ui.available_width())
-                .show_ui(ui, |ui| {
-                    for library in writable_libraries {
-                        if ui
-                            .selectable_value(&mut state.target_library, library.clone(), library)
-                            .changed()
-                        {
-                            *changed = true;
-                        }
-                    }
-                });
-        },
-    );
-    let target = setting_row(
-        ui,
-        "Target name",
-        "Stable project-library identifier.",
-        |ui| {
-            ui.add_sized(
-                vec2(ui.available_width(), t.metrics.ctl_h),
-                TextEdit::singleline(&mut state.target_name)
-                    .font(theme::field_mono())
-                    .hint_text("opamp_5pin_variant"),
+    let result = candidate
+        .edit_library(&library)
+        .ok_or_else(|| format!("{library} no longer exists."))
+        .and_then(|mut target| {
+            target
+                .construct_symbol(&definition)
+                .map_err(|error| error.to_string())
+        })
+        .and_then(|_| {
+            publish_symbol_definition_candidate(
+                model,
+                candidate,
+                &library,
+                &cell,
+                format!("Import LTspice symbol {cell}"),
             )
-        },
+        });
+    if let Err(error) = result {
+        draft.validation_error = Some(error);
+        return;
+    }
+    model.library_manager.select_view(&library, &cell, "symbol");
+    workbench
+        .outbox
+        .push(OpenInDesign(CellViewRef::new(&library, &cell, "symbol")));
+    let made = format!(
+        "Imported {library}/{cell} from {} ({} pins, bound to {}).",
+        draft.source_name,
+        definition.pins.len(),
+        subcircuit.name
     );
-    *changed |= target.changed();
-    setting_row(
-        ui,
-        "Pin contract",
-        "Geometry never infers electrical semantics.",
-        |ui| {
-            let selected = match state.binding_choice {
-                SymbolImportBindingChoice::ExplicitModelContract => state
-                    .binding_source
-                    .as_ref()
-                    .map(CellViewRef::display_path)
-                    .unwrap_or_else(|| "Choose an explicit bound definition".to_owned()),
-                SymbolImportBindingChoice::SymbolAttributes => preview
-                    .and_then(|import| match &import.definition.source {
-                        SymbolSourceContract::Model { model, .. } => Some(format!(
-                            "{} / {} (named by the symbol)",
-                            model.library, model.model
-                        )),
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| "Model the symbol names".to_owned()),
-                SymbolImportBindingChoice::UnboundForReview => {
-                    "Create unbound symbol for review".to_owned()
-                }
-            };
-            let names_its_model = super::state::is_ltspice_symbol(&state.source_name);
-            crate::ui::widgets::Combo::from_id_salt("symbol-import-pin-contract")
-                .selected_text(selected)
-                .width(ui.available_width())
-                .show_ui(ui, |ui| {
-                    if names_its_model
-                        && ui
-                            .selectable_value(
-                                &mut state.binding_choice,
-                                SymbolImportBindingChoice::SymbolAttributes,
-                                "Model the symbol names",
-                            )
-                            .changed()
-                    {
-                        *changed = true;
-                    }
-                    for reference in binding_options {
-                        let response = ui.selectable_label(
-                            state.binding_choice
-                                == SymbolImportBindingChoice::ExplicitModelContract
-                                && state.binding_source.as_ref() == Some(reference),
-                            reference.display_path(),
-                        );
-                        if response.clicked() {
-                            state.binding_choice = SymbolImportBindingChoice::ExplicitModelContract;
-                            state.binding_source = Some(reference.clone());
-                            *changed = true;
-                        }
-                    }
-                    if ui
-                        .selectable_value(
-                            &mut state.binding_choice,
-                            SymbolImportBindingChoice::UnboundForReview,
-                            "Create unbound symbol for review",
-                        )
-                        .changed()
-                    {
-                        *changed = true;
-                    }
-                });
-        },
-    );
-    ui.add_space(2.0);
-    check_table(ui, preview);
-    source_response.id
+    model.record(LogSeverity::Info, LogSource::Studio, made.clone());
+    workbench.prompt(made);
+    draft.close_and_discard();
 }
 
-fn check_table(ui: &mut Ui, preview: Option<&SymbolDefinitionImport>) {
-    let t = Tokens::get(ui.ctx());
-    Frame::NONE
-        .stroke(Stroke::new(1.0, t.color.border))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            // A Status column stood beside Observed and was derived from it:
-            // "12 primitives" was "valid", "0 explicit" was "review-only",
-            // "unbound" was "review". What was observed is the status.
-            Grid::new("symbol-import-checks")
-                .num_columns(2)
-                .striped(true)
-                .min_col_width(130.0)
-                .show(ui, |ui| {
-                    table_header(ui, "Check");
-                    table_header(ui, "Observed");
-                    ui.end_row();
-                    let rows = preview.map_or_else(
-                        || {
-                            vec![
-                                ("Vector geometry", "not inspected".to_owned()),
-                                ("Pin anchors", "not inspected".to_owned()),
-                                ("Pin order", "not inspected".to_owned()),
-                            ]
-                        },
-                        |import| {
-                            vec![
-                                (
-                                    "Vector geometry",
-                                    format!("{} primitives", import.report.primitive_count),
-                                ),
-                                (
-                                    "Pin anchors",
-                                    format!("{} explicit", import.report.explicit_pin_anchor_count),
-                                ),
-                                (
-                                    "Pin order",
-                                    if import.report.pin_order_valid {
-                                        "matches explicit contract".to_owned()
-                                    } else {
-                                        "unbound".to_owned()
-                                    },
-                                ),
-                            ]
-                        },
-                    );
-                    for (check, observed) in rows {
-                        ui.label(check);
-                        ui.monospace(observed);
-                        ui.end_row();
-                    }
-                });
-        });
-}
+/// What Import makes of the draft, or why it cannot: the `.asy` read, bound
+/// through its own attributes to a loaded subcircuit, as cell `cell_name` of
+/// `library`, a cell that library does not hold yet.
 pub fn import_candidate(
     draft: &SymbolImportDialogState,
     model: &Model,
-) -> Result<SymbolDefinitionImport, String> {
+) -> Result<ImportPreview, String> {
     if draft.source_text.is_empty() {
-        return Err("Choose a symbol definition source.".to_owned());
+        return Err("Choose an LTspice symbol.".to_owned());
     }
-    let target_name = draft.target_name.trim();
-    if target_name.is_empty() {
-        return Err("Target name is required.".to_owned());
+    let cell = draft.cell_name.trim();
+    if !valid_cell_name(cell) {
+        return Err(
+            "A cell name is letters, digits and underscores, starting with a letter.".to_owned(),
+        );
     }
     if model
         .library_manager
-        .get_library(&draft.target_library)
-        .and_then(|library| library.get_cell(target_name))
+        .get_library(&draft.library)
+        .and_then(|library| library.get_cell(cell))
         .is_some()
     {
         return Err(format!(
-            "Target cell '{}/{}' already exists; choose a new stable name.",
-            draft.target_library, target_name
+            "{} already has a cell {cell}: choose another name.",
+            draft.library
         ));
     }
-    let canonical_json = source_looks_like_json(&draft.source_name, &draft.source_text);
-    let explicit = if canonical_json {
-        None
-    } else {
-        match draft.binding_choice {
-            SymbolImportBindingChoice::ExplicitModelContract => {
-                let reference = draft.binding_source.as_ref().ok_or_else(|| {
-                    "Bound SVG, EDIF and LTspice geometry require an existing explicit pin/model/netlist contract."
-                        .to_owned()
-                })?;
-                let view = model
-                    .library_manager
-                    .get_library(&reference.library)
-                    .and_then(|library| library.get_cell(&reference.cell))
-                    .and_then(|cell| cell.get_view(&reference.view))
-                    .ok_or_else(|| "The selected pin/model contract is unavailable.".to_owned())?;
-                let mut definition = crate::state::load_model_bound_symbol(view)
-                    .map_err(|error| error.to_string())?
-                    .ok_or_else(|| {
-                        "The selected symbol has no typed pin/model contract.".to_owned()
-                    })?;
-                retarget_definition(&mut definition, &draft.target_library, target_name);
-                Some(definition)
-            }
-            SymbolImportBindingChoice::SymbolAttributes => {
-                let graphic = rspice_model_library::symbol::ImportedGraphicSource::from_bytes(
-                    rspice_model_library::symbol::ImportedGraphicFormat::LtspiceAsy,
-                    &draft.source_name,
-                    draft.source_text.as_bytes(),
-                )
-                .map_err(|error| error.to_string())?;
-                Some(symbol_attribute_definition(
-                    model,
-                    &graphic,
-                    &draft.target_library,
-                    target_name,
-                )?)
-            }
-            SymbolImportBindingChoice::UnboundForReview => Some(
-                ModelBoundSymbolDefinition::review_only(&draft.target_library, target_name),
-            ),
-        }
-    };
-    let mut imported = SymbolDefinitionImport::from_bytes(
-        draft.source_text.as_bytes(),
+    let graphic = rspice_model_library::symbol::ImportedGraphicSource::from_bytes(
+        rspice_model_library::symbol::ImportedGraphicFormat::LtspiceAsy,
         &draft.source_name,
-        explicit,
+        draft.source_text.as_bytes(),
     )
     .map_err(|error| error.to_string())?;
-    retarget_definition(&mut imported.definition, &draft.target_library, target_name);
-    imported
-        .definition
-        .validate()
-        .map_err(|error| error.to_string())?;
-    Ok(imported)
+    let (definition, subcircuit) =
+        symbol_attribute_definition(model, &graphic, &draft.library, cell)?;
+    let imported = crate::state::with_ltspice_drawing(
+        draft.source_text.as_bytes(),
+        &draft.source_name,
+        definition,
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(ImportPreview {
+        definition: imported,
+        subcircuit,
+    })
+}
+
+fn valid_cell_name(name: &str) -> bool {
+    let mut characters = name.chars();
+    characters
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
+        && characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
 }
 
 /// The definition an LTspice symbol binds by its own attributes:
@@ -477,8 +275,7 @@ fn symbol_attribute_definition(
     graphic: &rspice_model_library::symbol::ImportedGraphicSource,
     target_library: &str,
     cell: &str,
-) -> Result<ModelBoundSymbolDefinition, String> {
-    use super::super::subcircuit_symbol::{SubcircuitChoice, subcircuit_definition};
+) -> Result<(ModelBoundSymbolDefinition, SubcircuitChoice), String> {
     let attribute = |key: &str| {
         graphic
             .attributes
@@ -549,121 +346,7 @@ fn symbol_attribute_definition(
         .iter()
         .map(|name| rspice_model_library::symbol::portable_terminal_name(name))
         .collect::<Vec<_>>();
-    subcircuit_definition(model, (target_library, cell), &choice, &terminals, roles)
-}
-
-fn retarget_definition(definition: &mut ModelBoundSymbolDefinition, library: &str, cell: &str) {
-    definition.identity.library = library.to_owned();
-    definition.identity.cell = cell.to_owned();
-    definition.identity.revision = 1;
-    definition.identity.binding_id = format!("symbol:{library}:{cell}:1");
-}
-
-fn source_looks_like_json(name: &str, source: &str) -> bool {
-    name.rsplit_once('.').is_some_and(|(_, extension)| {
-        extension.eq_ignore_ascii_case("json") || extension.eq_ignore_ascii_case("rspicesym")
-    }) || source.trim_start().starts_with('{')
-}
-
-fn bound_symbol_references(model: &Model) -> Vec<CellViewRef> {
-    let mut references = Vec::new();
-    for library in model.library_manager.libraries_sorted() {
-        for cell in library.cells_sorted() {
-            for view in cell.views_sorted() {
-                if view.view_type == crate::state::ViewType::Symbol
-                    && matches!(crate::state::load_model_bound_symbol(view), Ok(Some(_)))
-                {
-                    references.push(CellViewRef::new(&library.name, &cell.name, &view.name));
-                }
-            }
-        }
-    }
-    references
-}
-
-fn suggest_target_name(state: &mut super::SymbolImportDialogState) {
-    if !state.target_name.is_empty() || state.source_name.is_empty() {
-        return;
-    }
-    let filename = state
-        .source_name
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(&state.source_name);
-    let stem = filename.rsplit_once('.').map_or(filename, |(stem, _)| stem);
-    state.target_name = stem
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || character == '_' {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect();
-}
-pub(super) fn setting_row<R>(
-    ui: &mut Ui,
-    title: &str,
-    detail: &str,
-    content: impl FnOnce(&mut Ui) -> R,
-) -> R {
-    let t = Tokens::get(ui.ctx());
-    Frame::NONE
-        .inner_margin(Margin::symmetric(0, 5))
-        .show(ui, |ui| {
-            let width = ui.available_width();
-            let label_width = (width * 0.38).clamp(190.0, 280.0);
-            ui.horizontal(|ui| {
-                ui.allocate_ui_with_layout(
-                    vec2(label_width, t.metrics.ctl_h + 13.0),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        ui.label(
-                            egui::RichText::new(title)
-                                .font(theme::sans(tokens::FS_0, FontWeight::Medium))
-                                .color(t.color.text),
-                        );
-                        ui.label(
-                            egui::RichText::new(detail)
-                                .font(theme::sans(tokens::FS_0, FontWeight::Regular))
-                                .color(t.color.text_faint),
-                        );
-                    },
-                );
-                ui.add_space(8.0);
-                ui.allocate_ui_with_layout(
-                    vec2(ui.available_width(), t.metrics.ctl_h + 13.0),
-                    Layout::top_down_justified(Align::Min),
-                    content,
-                )
-                .inner
-            })
-            .inner
-        })
-        .inner
-}
-
-pub(super) fn table_header(ui: &mut Ui, text: &str) {
-    let t = Tokens::get(ui.ctx());
-    ui.label(
-        egui::RichText::new(text)
-            .font(theme::mono(tokens::FS_0, FontWeight::SemiBold))
-            .color(t.color.text_dim),
-    );
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn suggested_target_name_is_portable_and_stable() {
-        let mut state = super::super::SymbolImportDialogState {
-            source_name: "OPA 189+variant.svg".to_owned(),
-            ..Default::default()
-        };
-        suggest_target_name(&mut state);
-        assert_eq!(state.target_name, "OPA_189_variant");
-    }
+    let definition =
+        subcircuit_definition(model, (target_library, cell), &choice, &terminals, roles)?;
+    Ok((definition, choice))
 }

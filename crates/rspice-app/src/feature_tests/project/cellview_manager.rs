@@ -102,20 +102,19 @@ fn drew_dialog(nodes: &FrameNodes, title: &str) -> bool {
     })
 }
 
-/// Import symbol… raises the importer bound to the symbol the page shows,
-/// and the shell opens it as the manager returns: the frame that drew the
-/// press draws the dialog.
+/// Import symbol… raises Import LTspice symbol, and the shell opens it as
+/// the manager returns: the frame that drew the press draws the dialog.
 #[test]
 fn import_symbol_draws_the_importer_in_the_frame_that_pressed_it() {
     let (app, pressed) = press_in_the_manager("Import symbol\u{2026}");
     assert!(
-        drew_dialog(&pressed, "Import symbol definition"),
+        drew_dialog(
+            &pressed,
+            rspice_app_design::workbench::app::dialogs::symbol_definition::import_workflow::TITLE
+        ),
         "the frame that drew the press draws the importer"
     );
-    assert_eq!(
-        app.state.design.symbol_import.binding_source,
-        Some(CellViewRef::new("authoring", "amp", "symbol"))
-    );
+    assert!(app.state.design.symbol_import.open);
 }
 
 /// Open symbol editor takes the reader to the symbol the page shows, in

@@ -1,92 +1,6 @@
-//! Bounded symbol graphic decoding and retained-source validation.
+//! Reading an LTspice symbol, and checking a retained one against its source.
 
 use super::*;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SymbolImportFormat {
-    RSpiceJson,
-    Svg,
-    Edif,
-    LtspiceAsy,
-}
-
-impl SymbolImportFormat {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::RSpiceJson => "RSpice symbol JSON",
-            Self::Svg => "SVG",
-            Self::Edif => "EDIF 2 0 0",
-            Self::LtspiceAsy => "LTspice ASY",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SymbolImportReport {
-    pub format: SymbolImportFormat,
-    pub primitive_count: usize,
-    pub explicit_pin_anchor_count: usize,
-    pub pin_order_valid: bool,
-    pub binding_valid: bool,
-    pub warnings: Vec<String>,
-}
-
-impl SymbolImportReport {
-    pub fn format_label(&self) -> &'static str {
-        self.format.label()
-    }
-}
-
-impl SymbolImportFormat {
-    pub fn detect(
-        bytes: &[u8],
-        source_name: &str,
-    ) -> Result<SymbolImportFormat, SymbolDefinitionError> {
-        let prefix = std::str::from_utf8(bytes)
-            .map_err(|_| {
-                SymbolDefinitionError::Import(format!("{source_name}: source is not UTF-8"))
-            })?
-            .trim_start();
-        let extension = source_name
-            .rsplit_once('.')
-            .map(|(_, extension)| extension.to_ascii_lowercase());
-        let sniffed = if prefix.starts_with('{') {
-            SymbolImportFormat::RSpiceJson
-        } else if prefix.starts_with("<svg")
-            || prefix.starts_with("<?xml") && prefix.contains("<svg")
-        {
-            SymbolImportFormat::Svg
-        } else if prefix.to_ascii_lowercase().starts_with("(edif") {
-            SymbolImportFormat::Edif
-        } else if extension.as_deref() == Some("asy")
-            && prefix.lines().any(|line| line.starts_with("SymbolType "))
-        {
-            SymbolImportFormat::LtspiceAsy
-        } else {
-            return Err(SymbolDefinitionError::Import(format!(
-                "{source_name}: unsupported symbol source; expected JSON, SVG, EDIF 2 0 0, or LTspice ASY"
-            )));
-        };
-        if let Some(extension) = extension {
-            let extension_format = match extension.as_str() {
-                "json" | "rspicesym" | "rspicesymbol" => Some(SymbolImportFormat::RSpiceJson),
-                "svg" => Some(SymbolImportFormat::Svg),
-                "edif" | "edf" => Some(SymbolImportFormat::Edif),
-                "asy" => Some(SymbolImportFormat::LtspiceAsy),
-                _ => None,
-            };
-            if let Some(extension_format) = extension_format
-                && extension_format != sniffed
-            {
-                return Err(SymbolDefinitionError::Import(format!(
-                    "{source_name}: file extension does not match detected {} content",
-                    sniffed.label()
-                )));
-            }
-        }
-        Ok(sniffed)
-    }
-}
 
 pub(super) fn validate_imported_graphic(
     imported: &ImportedGraphicSource,
@@ -96,12 +10,8 @@ pub(super) fn validate_imported_graphic(
             "retained graphic source exceeds the supported limit".to_owned(),
         ));
     }
-    let format = match imported.format {
-        ImportedGraphicFormat::Svg => SymbolImportFormat::Svg,
-        ImportedGraphicFormat::Edif => SymbolImportFormat::Edif,
-        ImportedGraphicFormat::LtspiceAsy => SymbolImportFormat::LtspiceAsy,
-    };
-    let observed = parse_graphic_source(format, &imported.source_name, &imported.source)?;
+    let ImportedGraphicFormat::LtspiceAsy = imported.format;
+    let observed = parse_ltspice_asy(&imported.source_name, &imported.source)?;
     if observed.shapes != imported.shapes
         || observed.pin_anchors != imported.pin_anchors
         || observed.attributes != imported.attributes
@@ -114,366 +24,11 @@ pub(super) fn validate_imported_graphic(
     Ok(())
 }
 
-fn parse_graphic_source(
-    format: SymbolImportFormat,
-    source_name: &str,
-    source: &str,
-) -> Result<ParsedImportedGraphic, SymbolDefinitionError> {
-    match format {
-        SymbolImportFormat::Svg => {
-            let lowered = source.to_ascii_lowercase();
-            if !lowered.contains("<svg") || !lowered.contains("</svg>") {
-                return Err(SymbolDefinitionError::Import(format!(
-                    "{source_name}: SVG root is incomplete"
-                )));
-            }
-            for forbidden in [
-                "<script",
-                "javascript:",
-                "<foreignobject",
-                "xlink:href",
-                " href=",
-            ] {
-                if lowered.contains(forbidden) {
-                    return Err(SymbolDefinitionError::Import(format!(
-                        "{source_name}: SVG contains forbidden active or external content `{forbidden}`"
-                    )));
-                }
-            }
-            parse_svg_shapes(source_name, source)
-        }
-        SymbolImportFormat::Edif => {
-            let lowered = source.to_ascii_lowercase();
-            if !lowered.trim_start().starts_with("(edif") {
-                return Err(SymbolDefinitionError::Import(format!(
-                    "{source_name}: EDIF root is missing"
-                )));
-            }
-            if !lowered.contains("(edifversion 2 0 0)") {
-                return Err(SymbolDefinitionError::Import(format!(
-                    "{source_name}: only EDIF 2 0 0 is supported"
-                )));
-            }
-            let opens = source.matches('(').count();
-            let closes = source.matches(')').count();
-            if opens != closes {
-                return Err(SymbolDefinitionError::Import(format!(
-                    "{source_name}: EDIF parentheses are unbalanced"
-                )));
-            }
-            parse_edif_shapes(source_name, source)
-        }
-        SymbolImportFormat::LtspiceAsy => parse_ltspice_asy(source_name, source),
-        SymbolImportFormat::RSpiceJson => unreachable!("JSON is validated by serde"),
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ParsedImportedGraphic {
     shapes: Vec<SymbolShape>,
     pin_anchors: Vec<ImportedPinAnchor>,
     attributes: BTreeMap<String, String>,
-}
-
-fn parse_svg_shapes(
-    source_name: &str,
-    source: &str,
-) -> Result<ParsedImportedGraphic, SymbolDefinitionError> {
-    let lowered = source.to_ascii_lowercase();
-    for unsupported in ["<path", "<ellipse", "<text", "<use", "<image"] {
-        if lowered.contains(unsupported) {
-            return Err(SymbolDefinitionError::Import(format!(
-                "{source_name}: unsupported SVG primitive `{unsupported}`"
-            )));
-        }
-    }
-    let mut shapes = Vec::new();
-    for tag in svg_tags(source, "line") {
-        shapes.push(SymbolShape::Polyline {
-            points: vec![
-                Point::new(
-                    svg_i32(source_name, tag, "x1")?,
-                    svg_i32(source_name, tag, "y1")?,
-                ),
-                Point::new(
-                    svg_i32(source_name, tag, "x2")?,
-                    svg_i32(source_name, tag, "y2")?,
-                ),
-            ],
-            closed: false,
-            style: Default::default(),
-        });
-    }
-    for (name, closed) in [("polyline", false), ("polygon", true)] {
-        for tag in svg_tags(source, name) {
-            let encoded = svg_attr(tag, "points").ok_or_else(|| {
-                SymbolDefinitionError::Import(format!("{source_name}: {name} has no points"))
-            })?;
-            let values = encoded
-                .split(|character: char| character == ',' || character.is_ascii_whitespace())
-                .filter(|value| !value.is_empty())
-                .map(|value| parse_coord(source_name, value))
-                .collect::<Result<Vec<_>, _>>()?;
-            if values.len() < 4 || values.len() % 2 != 0 {
-                return Err(SymbolDefinitionError::Import(format!(
-                    "{source_name}: {name} point list is malformed"
-                )));
-            }
-            shapes.push(SymbolShape::Polyline {
-                points: values
-                    .chunks_exact(2)
-                    .map(|point| Point::new(point[0], point[1]))
-                    .collect(),
-                closed,
-                style: Default::default(),
-            });
-        }
-    }
-    for tag in svg_tags(source, "rect") {
-        let x = svg_i32(source_name, tag, "x")?;
-        let y = svg_i32(source_name, tag, "y")?;
-        let width = svg_i32(source_name, tag, "width")?;
-        let height = svg_i32(source_name, tag, "height")?;
-        if width <= 0 || height <= 0 {
-            return Err(SymbolDefinitionError::Import(format!(
-                "{source_name}: rectangle dimensions must be positive"
-            )));
-        }
-        shapes.push(SymbolShape::Polyline {
-            points: vec![
-                Point::new(x, y),
-                Point::new(x + width, y),
-                Point::new(x + width, y + height),
-                Point::new(x, y + height),
-            ],
-            closed: true,
-            style: Default::default(),
-        });
-    }
-    for tag in svg_tags(source, "circle") {
-        let radius = svg_i32(source_name, tag, "r")?;
-        if radius <= 0 {
-            return Err(SymbolDefinitionError::Import(format!(
-                "{source_name}: circle radius must be positive"
-            )));
-        }
-        shapes.push(SymbolShape::Circle {
-            center: Point::new(
-                svg_i32(source_name, tag, "cx")?,
-                svg_i32(source_name, tag, "cy")?,
-            ),
-            radius,
-            style: Default::default(),
-        });
-    }
-    if shapes.is_empty() {
-        return Err(SymbolDefinitionError::Import(format!(
-            "{source_name}: SVG contains no supported primitives"
-        )));
-    }
-    Ok(ParsedImportedGraphic {
-        shapes,
-        pin_anchors: Vec::new(),
-        attributes: BTreeMap::new(),
-    })
-}
-
-fn svg_tags<'a>(source: &'a str, name: &str) -> Vec<&'a str> {
-    let lowered = source.to_ascii_lowercase();
-    let needle = format!("<{name}");
-    let mut tags = Vec::new();
-    let mut cursor = 0;
-    while let Some(relative) = lowered[cursor..].find(&needle) {
-        let start = cursor + relative;
-        let Some(end) = lowered[start..].find('>') else {
-            break;
-        };
-        tags.push(&source[start..=start + end]);
-        cursor = start + end + 1;
-    }
-    tags
-}
-
-fn svg_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    let bytes = tag.as_bytes();
-    let needle = name.as_bytes();
-    let mut index = 0;
-    while index + needle.len() < bytes.len() {
-        if bytes[index..].starts_with(needle)
-            && (index == 0 || bytes[index - 1].is_ascii_whitespace())
-        {
-            let mut cursor = index + needle.len();
-            while bytes.get(cursor).is_some_and(u8::is_ascii_whitespace) {
-                cursor += 1;
-            }
-            if bytes.get(cursor) != Some(&b'=') {
-                index += 1;
-                continue;
-            }
-            cursor += 1;
-            while bytes.get(cursor).is_some_and(u8::is_ascii_whitespace) {
-                cursor += 1;
-            }
-            let quote = *bytes.get(cursor)?;
-            if quote != b'\'' && quote != b'"' {
-                return None;
-            }
-            let start = cursor + 1;
-            let end = bytes[start..].iter().position(|byte| *byte == quote)? + start;
-            return tag.get(start..end);
-        }
-        index += 1;
-    }
-    None
-}
-
-fn svg_i32(source_name: &str, tag: &str, name: &str) -> Result<i32, SymbolDefinitionError> {
-    parse_coord(
-        source_name,
-        svg_attr(tag, name).ok_or_else(|| {
-            SymbolDefinitionError::Import(format!(
-                "{source_name}: SVG attribute `{name}` is required"
-            ))
-        })?,
-    )
-}
-
-fn parse_coord(source_name: &str, value: &str) -> Result<i32, SymbolDefinitionError> {
-    let value = value.parse::<f64>().map_err(|_| {
-        SymbolDefinitionError::Import(format!("{source_name}: invalid coordinate `{value}`"))
-    })?;
-    if !value.is_finite() || value.abs() > 1_000_000.0 {
-        return Err(SymbolDefinitionError::Import(format!(
-            "{source_name}: coordinate is non-finite or out of bounds"
-        )));
-    }
-
-    Ok(value.round() as i32)
-}
-
-fn parse_edif_shapes(
-    source_name: &str,
-    source: &str,
-) -> Result<ParsedImportedGraphic, SymbolDefinitionError> {
-    let lowered = source.to_ascii_lowercase();
-    for unsupported in ["(arc", "(curve", "(text"] {
-        if lowered.contains(unsupported) {
-            return Err(SymbolDefinitionError::Import(format!(
-                "{source_name}: unsupported EDIF primitive `{unsupported}`"
-            )));
-        }
-    }
-    let mut shapes = Vec::new();
-    for keyword in ["rectangle", "path", "polygon", "circle"] {
-        for form in edif_forms(source, keyword)? {
-            let points = edif_points(source_name, form)?;
-            let shape = match keyword {
-                "rectangle" if points.len() == 2 => SymbolShape::Polyline {
-                    points: vec![
-                        points[0],
-                        Point::new(points[1].x, points[0].y),
-                        points[1],
-                        Point::new(points[0].x, points[1].y),
-                    ],
-                    closed: true,
-                    style: Default::default(),
-                },
-                "path" if points.len() >= 2 => SymbolShape::Polyline {
-                    points,
-                    closed: false,
-                    style: Default::default(),
-                },
-                "polygon" if points.len() >= 3 => SymbolShape::Polyline {
-                    points,
-                    closed: true,
-                    style: Default::default(),
-                },
-                "circle" if points.len() == 2 => {
-                    let dx = f64::from(points[1].x - points[0].x);
-                    let dy = f64::from(points[1].y - points[0].y);
-                    SymbolShape::Circle {
-                        center: points[0],
-                        radius: (dx.hypot(dy).round() as i32).max(1),
-                        style: Default::default(),
-                    }
-                }
-                _ => {
-                    return Err(SymbolDefinitionError::Import(format!(
-                        "{source_name}: malformed EDIF {keyword} primitive"
-                    )));
-                }
-            };
-            shapes.push(shape);
-        }
-    }
-    if shapes.is_empty() {
-        return Err(SymbolDefinitionError::Import(format!(
-            "{source_name}: EDIF contains no supported primitives"
-        )));
-    }
-    Ok(ParsedImportedGraphic {
-        shapes,
-        pin_anchors: Vec::new(),
-        attributes: BTreeMap::new(),
-    })
-}
-
-fn edif_forms<'a>(source: &'a str, keyword: &str) -> Result<Vec<&'a str>, SymbolDefinitionError> {
-    let lowered = source.to_ascii_lowercase();
-    let needle = format!("({keyword}");
-    let mut forms = Vec::new();
-    let mut cursor = 0;
-    while let Some(relative) = lowered[cursor..].find(&needle) {
-        let start = cursor + relative;
-        let mut depth = 0i32;
-        let mut end = None;
-        for (offset, byte) in source.as_bytes()[start..].iter().enumerate() {
-            match byte {
-                b'(' => depth += 1,
-                b')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        end = Some(start + offset + 1);
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-        let end = end.ok_or_else(|| {
-            SymbolDefinitionError::Import("unterminated EDIF primitive".to_owned())
-        })?;
-        forms.push(&source[start..end]);
-        cursor = end;
-    }
-    Ok(forms)
-}
-
-fn edif_points(source_name: &str, form: &str) -> Result<Vec<Point>, SymbolDefinitionError> {
-    let lowered = form.to_ascii_lowercase();
-    let mut points = Vec::new();
-
-    let mut cursor = 0;
-    while let Some(relative) = lowered[cursor..].find("(pt") {
-        let start = cursor + relative + 3;
-        let end = lowered[start..].find(')').ok_or_else(|| {
-            SymbolDefinitionError::Import(format!("{source_name}: malformed EDIF point"))
-        })? + start;
-        let numbers = form[start..end]
-            .split_ascii_whitespace()
-            .collect::<Vec<_>>();
-        if numbers.len() != 2 {
-            return Err(SymbolDefinitionError::Import(format!(
-                "{source_name}: malformed EDIF point"
-            )));
-        }
-        points.push(Point::new(
-            parse_coord(source_name, numbers[0])?,
-            parse_coord(source_name, numbers[1])?,
-        ));
-        cursor = end + 1;
-    }
-    Ok(points)
 }
 
 fn parse_ltspice_asy(
@@ -747,7 +302,9 @@ pub fn validate_import_pin_anchors(
     for (index, anchor) in imported.pin_anchors.iter().enumerate() {
         if anchor.spice_order != index + 1 || !names.insert(anchor.name.to_ascii_lowercase()) {
             return Err(SymbolDefinitionError::Import(
-                "imported pin names/orders must be unique and contiguous".to_owned(),
+                "the symbol's pins must have different names, in a SpiceOrder of 1, 2, 3 \
+                 and on without a gap"
+                    .to_owned(),
             ));
         }
     }
@@ -765,7 +322,7 @@ pub fn validate_import_pin_anchors(
         })
     {
         return Err(SymbolDefinitionError::Import(
-            "imported pin anchors do not match the selected explicit pin contract".to_owned(),
+            "the symbol's pins, in their SpiceOrder, are not the subcircuit's".to_owned(),
         ));
     }
     Ok(())
@@ -800,37 +357,8 @@ pub fn portable_terminal_name(name: &str) -> String {
     portable
 }
 
-impl SymbolImportReport {
-    pub fn for_definition(
-        format: SymbolImportFormat,
-
-        definition: &ModelBoundSymbolDefinition,
-        warnings: Vec<String>,
-        primitive_count: usize,
-        explicit_pin_anchor_count: usize,
-    ) -> SymbolImportReport {
-        SymbolImportReport {
-            format,
-            primitive_count,
-            explicit_pin_anchor_count,
-            pin_order_valid: validate_import_pin_anchors(definition).is_ok()
-                && (definition.source.is_explicitly_unbound_for_review()
-                    || validate_pins(&definition.pins).is_ok()),
-            binding_valid: definition.netlist.is_executable()
-                && validate_source(&definition.source, &definition.pins).is_ok()
-                && validate_netlist(
-                    &definition.netlist,
-                    &definition.source,
-                    &definition.parameter_form,
-                )
-                .is_ok(),
-            warnings,
-        }
-    }
-}
-
 impl ImportedGraphicSource {
-    /// Decode the retained graphic bytes before binding them to an explicit electrical contract.
+    /// Read an LTspice symbol's drawing, pins and attributes.
     pub fn from_bytes(
         format: ImportedGraphicFormat,
         source_name: &str,
@@ -844,12 +372,13 @@ impl ImportedGraphicSource {
         let source = std::str::from_utf8(bytes).map_err(|_| {
             SymbolDefinitionError::Import(format!("{source_name}: source is not UTF-8"))
         })?;
-        let import_format = match format {
-            ImportedGraphicFormat::Svg => SymbolImportFormat::Svg,
-            ImportedGraphicFormat::Edif => SymbolImportFormat::Edif,
-            ImportedGraphicFormat::LtspiceAsy => SymbolImportFormat::LtspiceAsy,
-        };
-        let parsed = parse_graphic_source(import_format, source_name, source)?;
+        let ImportedGraphicFormat::LtspiceAsy = format;
+        if !source.lines().any(|line| line.starts_with("SymbolType ")) {
+            return Err(SymbolDefinitionError::Import(format!(
+                "{source_name} is not an LTspice symbol"
+            )));
+        }
+        let parsed = parse_ltspice_asy(source_name, source)?;
         Ok(Self {
             format,
             source_name: source_name.to_owned(),

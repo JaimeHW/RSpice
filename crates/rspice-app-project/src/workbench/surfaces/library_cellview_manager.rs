@@ -453,7 +453,7 @@ fn no_symbol_state(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) {
                 import.clone().on_disabled_hover_text(reason);
             }
             if import.clicked() {
-                cx.wb.outbox.push(OpenSymbolAuthoring::Import(None));
+                cx.wb.outbox.push(OpenSymbolAuthoring::Import);
             }
         },
     );
@@ -520,9 +520,7 @@ fn symbol_actions(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>, projection: &Sym
             None
         }
         Some(SymbolAction::Create) => Some(OpenSymbolAuthoring::ModelBound),
-        Some(SymbolAction::Import) => Some(OpenSymbolAuthoring::Import(Some(
-            projection.reference.clone(),
-        ))),
+        Some(SymbolAction::Import) => Some(OpenSymbolAuthoring::Import),
         None => None,
     };
     if let Some(request) = raised {

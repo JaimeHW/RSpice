@@ -638,10 +638,8 @@ pub enum OpenSymbolAuthoring {
     /// Symbol for subcircuit, on the subcircuit the Models workspace
     /// selected.
     ModelBound,
-    /// Import a symbol into a writable design library. The symbol named, when
-    /// it has a typed definition, is the preferred electrical binding source;
-    /// with none, the selected symbol is.
-    Import(Option<crate::state::CellViewRef>),
+    /// Import LTspice symbol, into a library the reader may write.
+    Import,
     /// Create a symbol bound to one subcircuit's interface. Whether its
     /// dialog opened goes on the Models workspace's banner.
     SubcircuitBound(Box<SubcircuitSymbolSource>),

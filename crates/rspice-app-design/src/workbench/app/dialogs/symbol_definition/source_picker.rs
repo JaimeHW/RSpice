@@ -7,8 +7,8 @@ use super::state::SymbolImportDialogState;
 #[cfg(any(not(target_arch = "wasm32"), test))]
 use crate::io::file_exchange::MAX_SYMBOL_DEFINITION_IMPORT_BYTES;
 
-const SYMBOL_SOURCE_FILTER_NAME: &str = "RSpice, SVG, EDIF, or LTspice symbol";
-const SYMBOL_SOURCE_EXTENSIONS: &[&str] = &["rspicesym", "json", "svg", "edif", "edf", "asy"];
+const SYMBOL_SOURCE_FILTER_NAME: &str = "LTspice symbol";
+const SYMBOL_SOURCE_EXTENSIONS: &[&str] = &["asy"];
 
 #[cfg(any(not(target_arch = "wasm32"), test))]
 fn validate_source_bytes(name: &str, bytes: Vec<u8>) -> Result<String, String> {
@@ -135,15 +135,15 @@ mod tests {
 
     #[test]
     fn source_limit_and_utf8_are_enforced_before_parsing() {
-        assert!(validate_source_bytes("valid.svg", b"<svg/>".to_vec()).is_ok());
+        assert!(validate_source_bytes("valid.asy", b"Version 4\n".to_vec()).is_ok());
         assert!(
-            validate_source_bytes("bad.svg", vec![0xff])
+            validate_source_bytes("bad.asy", vec![0xff])
                 .unwrap_err()
                 .contains("UTF-8")
         );
         assert!(
             validate_source_bytes(
-                "huge.svg",
+                "huge.asy",
                 vec![0; MAX_SYMBOL_DEFINITION_IMPORT_BYTES as usize + 1]
             )
             .unwrap_err()

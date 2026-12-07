@@ -1,86 +1,21 @@
-//! Importing a symbol definition.
-//!
-//! The formats a definition can arrive in, and the parse into the internal
-//! model.
+//! An LTspice symbol's drawing put on the definition it binds.
 
 use super::*;
 
-#[derive(Debug, Clone)]
-pub struct SymbolDefinitionImport {
-    pub definition: ModelBoundSymbolDefinition,
-    pub report: SymbolImportReport,
-}
-
-impl SymbolDefinitionImport {
-    /// Import a canonical definition or bounded graphic source. SVG/EDIF
-    /// callers must supply an explicit definition; geometry never supplies
-    /// or changes electrical semantics.
-    pub fn from_bytes(
-        bytes: &[u8],
-        source_name: &str,
-        explicit_contract: Option<ModelBoundSymbolDefinition>,
-    ) -> Result<Self, SymbolDefinitionError> {
-        let format = SymbolImportFormat::detect(bytes, source_name)?;
-        match format {
-            SymbolImportFormat::RSpiceJson => {
-                if explicit_contract.is_some() {
-                    return Err(SymbolDefinitionError::Import(
-                        "an explicit contract cannot override canonical symbol JSON".to_owned(),
-                    ));
-                }
-                let definition = ModelBoundSymbolDefinition::from_json_bytes(bytes, source_name)?;
-                let report = report_for_definition(format, &definition, Vec::new());
-                Ok(Self { definition, report })
-            }
-            SymbolImportFormat::Svg | SymbolImportFormat::Edif | SymbolImportFormat::LtspiceAsy => {
-                let graphic_format = match format {
-                    SymbolImportFormat::Svg => ImportedGraphicFormat::Svg,
-                    SymbolImportFormat::Edif => ImportedGraphicFormat::Edif,
-                    SymbolImportFormat::LtspiceAsy => ImportedGraphicFormat::LtspiceAsy,
-                    SymbolImportFormat::RSpiceJson => unreachable!(),
-                };
-                let imported =
-                    ImportedGraphicSource::from_bytes(graphic_format, source_name, bytes)?;
-                let mut definition = explicit_contract.ok_or_else(|| {
-                    SymbolDefinitionError::Import(format!(
-                        "{source_name}: {} geometry has no electrical semantics; take its pins from a model or the schematic, or add them by hand",
-                        format.label()
-                    ))
-                })?;
-                definition.imported_graphic = Some(imported);
-                validate_import_pin_anchors(&definition)?;
-                definition.validate()?;
-                let warnings = definition
-                    .source
-                    .is_explicitly_unbound_for_review()
-                    .then(|| "graphic is explicitly unbound and remains review-only".to_owned())
-                    .into_iter()
-                    .collect();
-
-                let report = report_for_definition(format, &definition, warnings);
-                Ok(Self { definition, report })
-            }
-        }
-    }
-}
-
-fn report_for_definition(
-    format: SymbolImportFormat,
-
-    definition: &ModelBoundSymbolDefinition,
-    warnings: Vec<String>,
-) -> SymbolImportReport {
-    SymbolImportReport::for_definition(
-        format,
-        definition,
-        warnings,
-        definition.imported_graphic.as_ref().map_or_else(
-            || materialize_symbol_document(definition).body.len(),
-            |source| source.primitive_count,
-        ),
-        definition.imported_graphic.as_ref().map_or_else(
-            || materialize_symbol_document(definition).pins.len(),
-            |source| source.pin_anchors.len(),
-        ),
-    )
+/// `definition`, drawn as the LTspice symbol `bytes` (the file
+/// `source_name`) draws it: the symbol's shapes, and its pins where the
+/// symbol stands them, one for each pin of the definition.
+pub fn with_ltspice_drawing(
+    bytes: &[u8],
+    source_name: &str,
+    mut definition: ModelBoundSymbolDefinition,
+) -> Result<ModelBoundSymbolDefinition, SymbolDefinitionError> {
+    definition.imported_graphic = Some(ImportedGraphicSource::from_bytes(
+        ImportedGraphicFormat::LtspiceAsy,
+        source_name,
+        bytes,
+    )?);
+    validate_import_pin_anchors(&definition)?;
+    definition.validate()?;
+    Ok(definition)
 }

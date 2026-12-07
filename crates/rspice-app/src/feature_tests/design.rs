@@ -84,7 +84,6 @@ mod subcircuit_symbol;
 mod symbol_actions;
 pub(super) mod symbol_actions_drawn;
 mod symbol_canvas_drafts;
-mod symbol_definition;
 mod symbol_drawing_drawn;
 mod symbol_from_schematic;
 mod symbol_in_place;
@@ -555,7 +554,7 @@ fn a_descent_is_carried_out_in_the_frame_it_is_chosen() {
 }
 
 #[test]
-fn import_symbol_definition_opens_and_draws_in_the_frame() {
+fn import_ltspice_symbol_opens_and_draws_in_the_frame() {
     let mut app = design_app();
     rspice_app_design::workbench::app::dialogs::symbol_definition::open_symbol_import_dialog(
         &mut app.state.design.symbol_import,
@@ -563,7 +562,10 @@ fn import_symbol_definition_opens_and_draws_in_the_frame() {
         &mut app.state.workbench,
         &app.state.platform,
     );
-    assert!(draws_dialog(&mut app, "Import symbol definition"));
+    assert!(draws_dialog(
+        &mut app,
+        rspice_app_design::workbench::app::dialogs::symbol_definition::import_workflow::TITLE
+    ));
     assert!(app.state.design.symbol_import.open);
 }
 

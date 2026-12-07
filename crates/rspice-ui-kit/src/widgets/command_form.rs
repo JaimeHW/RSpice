@@ -463,6 +463,37 @@ impl<'u> FormRows<'u> {
         })
     }
 
+    /// A drawing `height` tall across the control column, framed as a field
+    /// is: what an import will make, shown before it is made. `draw` paints
+    /// into the rectangle inside the frame; `spoken` is what a screen reader
+    /// hears of it.
+    pub fn drawing(
+        &mut self,
+        label: &str,
+        height: f32,
+        spoken: &str,
+        draw: impl FnOnce(&egui::Painter, egui::Rect),
+    ) {
+        let t = Tokens::get(self.ui.ctx());
+        self.block(label, t.metrics.ctl_h, |ui, width| {
+            let (rect, response) =
+                ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
+            let painter = ui.painter_at(rect);
+            painter.rect(
+                rect,
+                t.radius,
+                t.color.canvas_bg,
+                egui::Stroke::new(1.0, t.color.border),
+                egui::StrokeKind::Inside,
+            );
+            draw(&painter, rect.shrink(8.0));
+            let spoken = format!("{label}: {spoken}");
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &spoken)
+            });
+        });
+    }
+
     /// One point: its X and Y side by side in the control column, for a form
     /// that enters exact geometry. Returns the two fields in that order.
     pub fn point(

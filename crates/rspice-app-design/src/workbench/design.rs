@@ -1661,21 +1661,12 @@ impl DesignFeature {
                     None,
                 );
             }
-            OpenSymbolAuthoring::Import(None) => {
+            OpenSymbolAuthoring::Import => {
                 symbol_definition::open_symbol_import_dialog(
                     &mut design.symbol_import,
                     cx.model,
                     cx.wb,
                     cx.platform,
-                );
-            }
-            OpenSymbolAuthoring::Import(Some(binding_source)) => {
-                symbol_definition::open_symbol_import_dialog_for(
-                    &mut design.symbol_import,
-                    cx.model,
-                    cx.wb,
-                    cx.platform,
-                    Some(&binding_source),
                 );
             }
             OpenSymbolAuthoring::SubcircuitBound(source) => {
@@ -1841,7 +1832,7 @@ impl DesignFeature {
         );
     }
 
-    /// Import symbol definition.
+    /// Import LTspice symbol.
     fn render_symbol_definition_dialogs(cx: &mut Cx<'_, Self>, ctx: &Context) {
         symbol_definition::render_symbol_definition_dialogs(
             &mut cx.state.symbol_import,

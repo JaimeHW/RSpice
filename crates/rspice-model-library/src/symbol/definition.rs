@@ -51,9 +51,6 @@ impl Default for GeneratedSymbolViews {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImportedGraphicFormat {
-    Svg,
-
-    Edif,
     LtspiceAsy,
 }
 
@@ -114,29 +111,6 @@ impl ModelBoundSymbolDefinition {
             generated_views,
             imported_graphic: None,
         }
-    }
-
-    /// Explicitly unbound import target. It persists for review but has no
-    /// electrical interface or executable placement contract.
-    pub fn review_only(library: impl Into<String>, cell: impl Into<String>) -> Self {
-        let library = library.into();
-        let cell = cell.into();
-        Self::new(
-            SymbolIdentity::new(&library, &cell, 1, format!("review:{library}/{cell}")),
-            SymbolSourceContract::BlankExplicitContract,
-            Vec::new(),
-            SymbolGraphicTemplate::RectangularIc,
-            SymbolParameterForm {
-                revision: 1,
-                sections: Vec::new(),
-            },
-            SymbolNetlistBinding::unbound(),
-            GeneratedSymbolViews {
-                symbol: true,
-                parameter_form: false,
-                simulation_test_fixture: false,
-            },
-        )
     }
 
     pub fn validate(&self) -> Result<(), SymbolDefinitionError> {

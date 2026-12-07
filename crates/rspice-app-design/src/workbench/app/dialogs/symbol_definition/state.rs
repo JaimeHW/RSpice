@@ -1,30 +1,18 @@
-//! Symbol definition dialog state.
+//! Import LTspice symbol: the draft.
 
-use crate::state::CellViewRef;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SymbolImportBindingChoice {
-    #[default]
-    ExplicitModelContract,
-    /// The model an LTspice symbol names in its own attributes.
-    SymbolAttributes,
-    UnboundForReview,
-}
-
-/// Retained, isolated import draft. Source text is kept until the user closes
-/// the transaction so a parse or contract error is always retryable without
-/// reopening the platform picker.
+/// The draft of one import: the `.asy` read, the cell it becomes. The source
+/// text is kept until the form closes, so a refusal can be put right without
+/// choosing the file again.
 #[derive(Debug, Clone, Default)]
 pub struct SymbolImportDialogState {
     pub open: bool,
+    /// The file chosen, by its name.
     pub source_name: String,
     pub source_text: String,
-    pub target_library: String,
-    pub target_name: String,
-    pub binding_choice: SymbolImportBindingChoice,
-    pub binding_source: Option<CellViewRef>,
-    pub dirty: bool,
-    pub(crate) discard_confirm: bool,
+    pub cell_name: String,
+    pub library: String,
+    /// The libraries the reader may write, the choices for `library`.
+    pub(crate) libraries: Vec<String>,
     pub(crate) source_error: Option<String>,
     pub(crate) validation_error: Option<String>,
     #[cfg(target_arch = "wasm32")]
@@ -42,22 +30,46 @@ impl SymbolImportDialogState {
         *self = Self::default();
     }
 
+    /// Take the file `name` read as `text`; the cell is named after it.
     pub fn accept_source(&mut self, name: String, text: String) {
-        // An LTspice symbol names the model it binds; it starts bound to it.
-        if is_ltspice_symbol(&name) {
-            self.binding_choice = SymbolImportBindingChoice::SymbolAttributes;
-        } else if self.binding_choice == SymbolImportBindingChoice::SymbolAttributes {
-            self.binding_choice = SymbolImportBindingChoice::ExplicitModelContract;
-        }
+        self.cell_name = cell_name_for(&name);
         self.source_name = name;
         self.source_text = text;
         self.source_error = None;
         self.validation_error = None;
-        self.dirty = true;
     }
 }
 
-pub(crate) fn is_ltspice_symbol(name: &str) -> bool {
-    name.rsplit_once('.')
-        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("asy"))
+/// A cell name from the file `name`: its stem, with anything a cell name
+/// cannot hold as an underscore.
+fn cell_name_for(name: &str) -> String {
+    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    let cell = stem
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    if cell.starts_with(|character: char| character.is_ascii_alphabetic()) {
+        cell
+    } else {
+        format!("x{cell}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cell_name_for;
+
+    #[test]
+    fn a_cell_is_named_after_the_file() {
+        assert_eq!(cell_name_for("/models/LT1001.asy"), "LT1001");
+        assert_eq!(cell_name_for("opa-core.asy"), "opa_core");
+        assert_eq!(cell_name_for("741.asy"), "x741");
+    }
 }
