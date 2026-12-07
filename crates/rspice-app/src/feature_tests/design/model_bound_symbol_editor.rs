@@ -337,7 +337,7 @@ fn the_symbol_editor_answers_a_bound_symbol_to_its_model() {
     assert!(
         labels
             .iter()
-            .any(|label| label == "5. X, not in model, Warning"),
+            .any(|label| label == "X, not in model, Warning"),
         "the stray pin is named against the model: {labels:?}"
     );
     assert!(

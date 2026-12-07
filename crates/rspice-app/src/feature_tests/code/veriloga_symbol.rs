@@ -392,7 +392,7 @@ fn a_pin_the_module_dropped_is_named_against_the_module() {
     assert!(
         labels
             .iter()
-            .any(|label| label == "6. en, not in module, Warning"),
+            .any(|label| label == "en, not in module, Warning"),
         "{labels:?}"
     );
     assert!(
