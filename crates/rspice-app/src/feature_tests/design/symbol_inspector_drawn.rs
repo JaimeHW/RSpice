@@ -323,6 +323,9 @@ fn each_pin_row_changes_only_its_own_field() {
         .unwrap();
     editor.app.state.design.symbol.editor.select_pin("IN");
     editor.pass(Vec::new());
+    // A pin on the body's left points its lead right, into the body.
+    assert_eq!(editor.values["Orientation"], "Right");
+    assert_eq!(editor.values["Style"], "Plain");
     let pin = |editor: &Editor| {
         editor
             .app
@@ -400,6 +403,8 @@ fn a_pin_row_sets_every_selected_pin_as_one_undo_step() {
     editor.app.state.design.symbol.editor.set_selection(both);
     editor.pass(Vec::new());
     assert_eq!(editor.values["Y"], "0");
+    assert_eq!(editor.values["Orientation"], "Mixed");
+    assert_eq!(editor.values["Style"], "Plain");
     assert_eq!(editor.values.get("X").map_or("", String::as_str), "");
     let pins = |editor: &Editor| {
         editor

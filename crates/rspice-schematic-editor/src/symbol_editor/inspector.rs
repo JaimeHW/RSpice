@@ -590,7 +590,7 @@ fn pin_section(
         ("symbol-pin-orientation", order),
         &mut side_value,
         &side_options,
-        MIXED,
+        side.map_or(MIXED, orientation_label),
         true,
     ) && let Some(new_side) = SymbolPinSide::ALL
         .into_iter()
@@ -620,13 +620,14 @@ fn pin_section(
     let mut style_value = style
         .map(|style| style.label().to_owned())
         .unwrap_or_default();
+    let style_shown = style.map_or_else(|| MIXED.to_owned(), |style| sentence(style.label()));
     if property_row_combo_showing(
         ui,
         "Style",
         ("symbol-pin-style", order),
         &mut style_value,
         &style_options,
-        MIXED,
+        &style_shown,
         true,
     ) && let Some(new_style) = SymbolPinStyle::ALL
         .into_iter()
