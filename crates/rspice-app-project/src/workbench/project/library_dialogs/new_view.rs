@@ -12,6 +12,7 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::project::ProjectFeature;
 use crate::workbench::project::commands::{ProjectRequest, ReservedLibraryRevision};
 use crate::workbench::slots::ProjectState;
+use crate::workbench::state::WorkbenchSession;
 use rspice_design::symbol::generated::{GENERATED_SYMBOL_VIEW, store_generated_symbol};
 
 /// Cell-view kinds backed by a complete, editable production surface.
@@ -91,31 +92,16 @@ impl ProjectState {
         model: &Model,
         library: &str,
         cell: &str,
-        view_type: Option<crate::state::ViewType>,
     ) -> Result<(), String> {
-        let view_type = new_view_opening(model, library, cell, view_type)?;
+        let view_type = new_view_opening(model, library, cell)?;
         self.new_view_library = library.to_owned();
         self.new_view_cell = cell.to_owned();
         self.new_view_name = view_type.display_name().to_owned();
         self.new_view_name_edited = false;
         self.new_view_type = view_type;
-        self.new_view_creates_symbol = false;
         self.new_view_error = None;
         self.new_view_library_revision = model.library_manager.revision();
         self.new_view_dialog = true;
-        Ok(())
-    }
-
-    /// Open Create symbol on the exact cell `library`/`cell`: New View with
-    /// its type fixed to a symbol, titled for it.
-    pub fn open_create_symbol_dialog(
-        &mut self,
-        model: &Model,
-        library: &str,
-        cell: &str,
-    ) -> Result<(), String> {
-        self.open_new_view_dialog(model, library, cell, Some(crate::state::ViewType::Symbol))?;
-        self.new_view_creates_symbol = true;
         Ok(())
     }
 }
@@ -140,14 +126,12 @@ pub fn existing_symbol_view(
 }
 
 /// The view type New View opens on for the exact cell `library`/`cell`:
-/// `view_type` when New View creates that type, else the first type it
-/// creates that the cell does not have yet. A cell that no longer exists,
-/// or whose library is read-only, is refused.
+/// the first type it creates that the cell does not have yet. A cell that
+/// no longer exists, or whose library is read-only, is refused.
 pub(crate) fn new_view_opening(
     model: &Model,
     library: &str,
     cell: &str,
-    view_type: Option<crate::state::ViewType>,
 ) -> Result<crate::state::ViewType, String> {
     let target = model
         .library_manager
@@ -161,24 +145,30 @@ pub(crate) fn new_view_opening(
     let cell_target = target
         .get_cell(cell)
         .ok_or_else(|| format!("Cell '{library}/{cell}' no longer exists."))?;
-    Ok(view_type
-        .filter(|view_type| is_creatable_view_type(*view_type))
-        .or_else(|| {
-            CREATABLE_VIEW_TYPES.into_iter().find(|view_type| {
-                !cell_target
-                    .views
-                    .values()
-                    .any(|view| view.view_type == *view_type)
-            })
+    Ok(CREATABLE_VIEW_TYPES
+        .into_iter()
+        .find(|view_type| {
+            !cell_target
+                .views
+                .values()
+                .any(|view| view.view_type == *view_type)
         })
         .unwrap_or(crate::state::ViewType::Schematic))
 }
 
+/// The view types New View offers on cell `library`/`cell`: every type it
+/// creates, less Symbol on a cell that has one. A placed instance draws the
+/// cell's one symbol, so a second could never be placed.
+pub fn offered_view_types(model: &Model, library: &str, cell: &str) -> Vec<crate::state::ViewType> {
+    let has_symbol = existing_symbol_view(model, library, cell).is_some();
+    CREATABLE_VIEW_TYPES
+        .into_iter()
+        .filter(|view_type| !(has_symbol && *view_type == crate::state::ViewType::Symbol))
+        .collect()
+}
+
 /// Why Create is waiting while the view has no name.
 pub const NEW_VIEW_NAME_MISSING: &str = "Enter a name for the view.";
-
-/// What New View is called when Create symbol opens it.
-pub const CREATE_SYMBOL_TITLE: &str = "Create symbol";
 
 /// What the footer says about the view name when Create cannot run on it.
 pub enum NameLine {
@@ -221,23 +211,19 @@ impl ProjectFeature {
             && catalog_current;
         let error = dialogs.new_view_error.clone();
         let name_id = egui::Id::new("library.new-view.name");
-        let type_names =
-            CREATABLE_VIEW_TYPES.map(|view_type| view_type_label(view_type).to_owned());
-        let creates_symbol = dialogs.new_view_creates_symbol;
+        let offered =
+            offered_view_types(cx.model, &dialogs.new_view_library, &dialogs.new_view_cell);
+        let type_names = offered
+            .iter()
+            .map(|view_type| view_type_label(*view_type).to_owned())
+            .collect::<Vec<_>>();
 
         // Six types are more than one row of segments holds, so Type is
         // one list, as Virtuoso's New File form offers its types; the form
-        // keeps the card its option rows set. Create symbol offers no type,
-        // so it keeps the card.
-        let form = if creates_symbol {
-            CommandForm::new(CREATE_SYMBOL_TITLE, "Create")
-                .describe("Create a symbol for this cell from its schematic's pins.")
-        } else {
-            CommandForm::new("New view", "Create")
-                .option_columns()
-                .describe("Create a named view of the selected type in this library cell.")
-        };
-        let choice = form
+        // keeps the card its option rows set.
+        let choice = CommandForm::new("New view", "Create")
+            .option_columns()
+            .describe("Create a named view of the selected type in this library cell.")
             .primary_enabled(can_create)
             // What Create waits for, or why it refuses the name, stands in
             // the footer beside it, as New cell's does, so the rows keep one
@@ -257,18 +243,14 @@ impl ProjectFeature {
                 {
                     dialogs.new_view_name_edited = true;
                 }
-                let picked = (!creates_symbol)
-                    .then(|| {
-                        rows.select(
-                            "Type",
-                            "library.new-view.type",
-                            view_type_label(dialogs.new_view_type),
-                            &type_names,
-                        )
-                    })
-                    .flatten();
-                if let Some(type_index) = picked {
-                    dialogs.new_view_type = CREATABLE_VIEW_TYPES[type_index];
+                let picked = rows.select(
+                    "Type",
+                    "library.new-view.type",
+                    view_type_label(dialogs.new_view_type),
+                    &type_names,
+                );
+                if let Some(&view_type) = picked.and_then(|index| offered.get(index)) {
+                    dialogs.new_view_type = view_type;
                     // The name the dialog offered follows the type until the
                     // reader types one of their own.
                     if !dialogs.new_view_name_edited {
@@ -292,7 +274,6 @@ impl ProjectFeature {
             cx.state.new_view_dialog = false;
             cx.state.new_view_name.clear();
             cx.state.new_view_name_edited = false;
-            cx.state.new_view_creates_symbol = false;
             cx.state.new_view_error = None;
         }
     }
@@ -359,57 +340,90 @@ pub fn create_new_view(cx: &mut Cx<'_, ProjectFeature>) -> bool {
         ));
         return false;
     }
+    if view_type == crate::state::ViewType::Symbol
+        && let Some(symbol) = existing_symbol_view(cx.model, &library, &cell)
+    {
+        cx.state.new_view_error = Some(format!("{cell} has a symbol already: {}.", symbol.view));
+        return false;
+    }
 
     if view_type.is_hdl_source() {
         return create_hdl_cell_view(cx, &library, &cell, &view_name, view_type);
     }
 
-    use crate::state::View;
-
     let seeded_view = if view_type == crate::state::ViewType::Symbol {
-        let ports = cell_schematic_ports(cx.model, &library, &cell);
-        match seeded_symbol_view(&view_name, &ports) {
-            Ok(view) => view,
-            Err(error) => {
-                cx.state.new_view_error = Some(error);
-                return false;
-            }
-        }
+        let ports = schematic_ports(
+            cx.model,
+            &crate::state::CellViewRef::new(&library, &cell, "schematic"),
+        );
+        seeded_symbol_view(&view_name, &ports)
     } else {
-        View::new(&view_name, view_type)
+        Ok(crate::state::View::new(&view_name, view_type))
     };
-
-    let project_mutation = match cx.model.preflight_project_library_mutation(
-        crate::state::ProjectLibraryMutation::CreateView {
-            library: library.clone(),
-            cell: cell.clone(),
-            view: view_name.clone(),
-        },
-    ) {
-        Ok(prepared) => prepared,
+    match seeded_view.and_then(|view| add_created_view(cx.model, cx.wb, (&library, &cell), view)) {
+        Ok(()) => {
+            cx.state.new_view_error = None;
+            true
+        }
         Err(error) => {
             cx.state.new_view_error = Some(error);
-            return false;
+            false
         }
-    };
-    let Some(mut lib) = cx.model.library_manager.edit_library(&library) else {
-        cx.state.new_view_error = Some(format!("Library '{}' not found", library));
-        return false;
-    };
-    if lib.add_view(&cell, seeded_view).is_none() {
-        cx.state.new_view_error = Some(format!(
-            "Cell '{}' not found in library '{}'",
-            cell, library
-        ));
-        return false;
     }
-    let reference = crate::state::CellViewRef::new(&library, &cell, &view_name);
+}
+
+/// Create symbol on the schematic `drawing` in front: its cell's symbol,
+/// drawn from that schematic's ports, made and opened in one step. A cell
+/// that has a symbol has it opened instead.
+pub fn create_symbol_for_drawing(
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+    drawing: &crate::state::CellViewRef,
+) -> Result<(), String> {
+    if let Some(symbol) = existing_symbol_view(model, &drawing.library, &drawing.cell) {
+        wb.outbox.push(ProjectRequest::OpenView(
+            symbol,
+            crate::state::ViewType::Symbol,
+        ));
+        return Ok(());
+    }
+    new_view_opening(model, &drawing.library, &drawing.cell)?;
+    let ports = schematic_ports(model, drawing);
+    let view = seeded_symbol_view(crate::state::ViewType::Symbol.display_name(), &ports)?;
+    add_created_view(model, wb, (&drawing.library, &drawing.cell), view)
+}
+
+/// Add `view` to cell `library`/`cell`, and hand the shell what it leaves:
+/// a schematic's document, the revision, the line in the log, and the view
+/// opened when an editor draws it.
+fn add_created_view(
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+    (library, cell): (&str, &str),
+    view: crate::state::View,
+) -> Result<(), String> {
+    let view_name = view.name.clone();
+    let view_type = view.view_type;
+    let project_mutation = model.preflight_project_library_mutation(
+        crate::state::ProjectLibraryMutation::CreateView {
+            library: library.to_owned(),
+            cell: cell.to_owned(),
+            view: view_name.clone(),
+        },
+    )?;
+    let Some(mut lib) = model.library_manager.edit_library(library) else {
+        return Err(format!("Library '{library}' not found"));
+    };
+    if lib.add_view(cell, view).is_none() {
+        return Err(format!("Cell '{cell}' not found in library '{library}'"));
+    }
+    let reference = crate::state::CellViewRef::new(library, cell, &view_name);
     let draws_schematic = matches!(
         view_type,
         crate::state::ViewType::Schematic | crate::state::ViewType::Testbench
     );
     let opens = draws_schematic || view_type == crate::state::ViewType::Symbol;
-    cx.wb.outbox.push(ProjectRequest::CellViewsCreated {
+    wb.outbox.push(ProjectRequest::CellViewsCreated {
         schematics: draws_schematic
             .then(|| reference.clone())
             .into_iter()
@@ -420,8 +434,7 @@ pub fn create_new_view(cx: &mut Cx<'_, ProjectFeature>) -> bool {
         veriloga: None,
         persist_global_veriloga: library == VERILOGA_LIBRARY_NAME,
     });
-    cx.state.new_view_error = None;
-    true
+    Ok(())
 }
 
 /// Create a Verilog, Verilog-A or Verilog-AMS view: a project source seeded
@@ -602,14 +615,13 @@ pub fn seeded_symbol_view(
     Ok(view)
 }
 
-/// The interface a cell's schematic declares right now.
-///
-/// The view named `schematic` is the interface authority — it is the one the
-/// generated-symbol synchronization reads — and the working copy of an open
-/// document outranks its stored buffer.
-fn cell_schematic_ports(model: &Model, library: &str, cell: &str) -> Vec<crate::state::PortSpec> {
-    let reference = crate::state::CellViewRef::new(library, cell, "schematic");
-    if model.workspace.content.active_view == reference {
+/// The interface the schematic `reference` declares right now: the working
+/// copy of an open document outranks its stored buffer.
+fn schematic_ports(
+    model: &Model,
+    reference: &crate::state::CellViewRef,
+) -> Vec<crate::state::PortSpec> {
+    if model.workspace.content.active_view == *reference {
         return model.schematic.document().interface_ports();
     }
     model
@@ -751,7 +763,7 @@ mod tests {
 
         harness
             .state
-            .open_new_view_dialog(&harness.model, "entry_point_test", "filter", None)
+            .open_new_view_dialog(&harness.model, "entry_point_test", "filter")
             .expect("writable exact target should open");
 
         assert!(harness.state.new_view_dialog);
@@ -766,10 +778,9 @@ mod tests {
         );
     }
 
-    /// "Create symbol from schematic" opens New view on the symbol of the
-    /// active cell, not on the first type the cell lacks (a testbench).
+    /// New view opens on the first type the cell lacks.
     #[test]
-    fn new_view_opens_preset_to_a_requested_view_type() {
+    fn new_view_opens_on_the_first_type_the_cell_lacks() {
         let mut harness = harness();
         let mut library = Library::new("preset_test");
         let mut cell = Cell::new("amp");
@@ -779,54 +790,46 @@ mod tests {
 
         harness
             .state
-            .open_new_view_dialog(&harness.model, "preset_test", "amp", None)
+            .open_new_view_dialog(&harness.model, "preset_test", "amp")
             .expect("writable target");
         assert_eq!(harness.state.new_view_type, ViewType::Testbench);
-
-        harness
-            .state
-            .open_new_view_dialog(&harness.model, "preset_test", "amp", Some(ViewType::Symbol))
-            .expect("writable target");
-        assert!(harness.state.new_view_dialog);
-        assert_eq!(harness.state.new_view_type, ViewType::Symbol);
-        assert_eq!(harness.state.new_view_name, "symbol");
+        assert_eq!(harness.state.new_view_name, "testbench");
     }
 
-    /// Create symbol opens New view titled for it, its type fixed to a
-    /// symbol, on the cell whose schematic is in front.
+    /// A cell has one symbol, the one its placed instances draw: New view
+    /// offers no second, and a Symbol asked for anyway is refused with the
+    /// library unchanged.
     #[test]
-    fn create_symbol_opens_on_the_cell_in_front_with_its_type_fixed() {
+    fn new_view_offers_no_second_symbol() {
         let mut harness = harness();
-        let top = harness.model.workspace.content.active_view.clone();
+        let mut library = Library::new("one_symbol");
+        let mut cell = Cell::new("amp");
+        cell.add_view(View::new("schematic", ViewType::Schematic));
+        cell.add_view(View::new("symbol", ViewType::Symbol));
+        library.add_cell(cell);
+        harness.model.library_manager.add_library(library);
+        let mut bare = Library::new("bare");
+        bare.add_cell(Cell::new("amp"));
+        harness.model.library_manager.add_library(bare);
 
-        harness.execute(ProjectCommand::CreateSymbol.key());
-
-        assert!(harness.state.new_view_dialog);
-        assert!(harness.state.new_view_creates_symbol);
-        assert_eq!(
-            (
-                harness.state.new_view_library.as_str(),
-                harness.state.new_view_cell.as_str(),
-                harness.state.new_view_name.as_str(),
-                harness.state.new_view_type,
-            ),
-            (
-                top.library.as_str(),
-                top.cell.as_str(),
-                "symbol",
-                ViewType::Symbol
-            )
+        assert!(
+            !offered_view_types(&harness.model, "one_symbol", "amp").contains(&ViewType::Symbol)
         );
-        assert!(harness.wb.outbox.peek::<ProjectRequest>().is_none());
+        assert!(offered_view_types(&harness.model, "bare", "amp").contains(&ViewType::Symbol));
 
         harness
             .state
-            .open_new_view_dialog(&harness.model, &top.library, &top.cell, None)
+            .open_new_view_dialog(&harness.model, "one_symbol", "amp")
             .expect("writable target");
-        assert!(
-            !harness.state.new_view_creates_symbol,
-            "New view opened afterwards offers every type again"
+        harness.state.new_view_type = ViewType::Symbol;
+        harness.state.new_view_name = "symbol_alt".to_owned();
+        let revision = harness.model.library_manager.revision();
+        assert!(!create_new_view(&mut harness.cx()));
+        assert_eq!(
+            harness.state.new_view_error.as_deref(),
+            Some("amp has a symbol already: symbol.")
         );
+        assert_eq!(harness.model.library_manager.revision(), revision);
     }
 
     /// Create symbol on a cell that already has a symbol opens that symbol
@@ -871,11 +874,11 @@ mod tests {
 
         let read_only_error = harness
             .state
-            .open_new_view_dialog(&harness.model, "entry_point_read_only", "filter", None)
+            .open_new_view_dialog(&harness.model, "entry_point_read_only", "filter")
             .expect_err("read-only target must fail closed");
         let stale_error = harness
             .state
-            .open_new_view_dialog(&harness.model, "missing", "filter", None)
+            .open_new_view_dialog(&harness.model, "missing", "filter")
             .expect_err("stale target must fail closed");
 
         assert!(read_only_error.contains("read-only"));
@@ -916,9 +919,10 @@ mod tests {
             harness.model.library_manager.add_library(library);
             harness
                 .state
-                .open_new_view_dialog(&harness.model, "hdl_test", "amp", Some(view_type))
+                .open_new_view_dialog(&harness.model, "hdl_test", "amp")
                 .expect("a writable cell");
-            assert_eq!(harness.state.new_view_name, view_type.display_name());
+            harness.state.new_view_type = view_type;
+            harness.state.new_view_name = view_type.display_name().to_owned();
 
             assert!(
                 create_new_view(&mut harness.cx()),

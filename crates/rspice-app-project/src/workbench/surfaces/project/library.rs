@@ -1417,10 +1417,7 @@ pub fn apply_library_intent(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, inte
         }
         LibraryIntent::NewCell => cx.execute(ProjectCommand::NewCell.key()),
         LibraryIntent::NewView { library, cell } => {
-            if let Err(error) = cx
-                .state
-                .open_new_view_dialog(cx.model, &library, &cell, None)
-            {
+            if let Err(error) = cx.state.open_new_view_dialog(cx.model, &library, &cell) {
                 cx.wb.prompt(error);
             }
         }

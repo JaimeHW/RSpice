@@ -6,10 +6,7 @@ use egui::accesskit::Role;
 use crate::workbench::RSpiceApp;
 use crate::workbench::app::project_transactions::open_new_project_dialog;
 use rspice_app_project::workbench::project::commands::ProjectCommand;
-use rspice_app_project::workbench::project::library_dialogs::new_view::{
-    CREATABLE_VIEW_TYPES, CREATE_SYMBOL_TITLE, view_type_label,
-};
-use rspice_app_state::state::{CellViewRef, ViewType};
+use rspice_app_state::state::{CellViewRef, ComponentType, Point, SchematicState, View, ViewType};
 use rspice_app_state::workbench::workspace::Workspace;
 
 use super::super::replay::{Control, Replay, only};
@@ -41,6 +38,11 @@ fn catalog_type(app: &RSpiceApp, reference: &CellViewRef) -> Option<ViewType> {
         .map(|view| view.view_type)
 }
 
+/// No form was drawn: Create symbol makes the symbol in one step.
+fn no_dialog(controls: &[Control]) -> bool {
+    controls.iter().all(|control| control.role != Role::Dialog)
+}
+
 /// Whether a frame drew the symbol editor's canvas, and whether it drew the
 /// schematic canvas.
 fn canvases(controls: &[Control]) -> (bool, bool) {
@@ -53,7 +55,8 @@ fn canvases(controls: &[Control]) -> (bool, bool) {
 }
 
 /// Create symbol on a new project's schematic adds a symbol view to the top
-/// cell and opens it in the symbol editor, not in a schematic canvas.
+/// cell and opens it in the symbol editor, not in a schematic canvas, with
+/// no form to fill first.
 #[test]
 fn create_symbol_on_a_new_project_opens_the_symbol_editor() {
     let mut replay = new_project();
@@ -64,8 +67,8 @@ fn create_symbol_on_a_new_project_opens_the_symbol_editor() {
     replay
         .app
         .execute_command_key(ProjectCommand::CreateSymbol.key());
-    replay.frames(Vec::new());
-    let controls = replay.click("Create", Role::Button);
+    let controls = replay.frames(Vec::new());
+    assert!(no_dialog(&controls), "Create symbol asks nothing");
 
     let symbol = CellViewRef::new(&top.library, &top.cell, "symbol");
     assert_eq!(
@@ -109,37 +112,102 @@ fn a_view_the_library_does_not_hold_is_refused_not_opened_as_a_schematic() {
     );
 }
 
-/// Create symbol is a form of its own: titled for what it makes, naming the
-/// cell it makes it for, with no view type to choose.
+/// Create symbol draws its pins from the schematic in front, whatever that
+/// view is named: from a second schematic `alt` holding ports IN and OUT,
+/// the symbol has pins IN and OUT, not an empty box.
 #[test]
-fn create_symbol_is_its_own_form_without_a_type_to_choose() {
+fn create_symbol_draws_the_ports_of_the_schematic_in_front() {
     let mut replay = new_project();
+    let top = replay.app.state.model.workspace.content.active_view.clone();
+    let alt = CellViewRef::new(&top.library, &top.cell, "alt");
+    replay
+        .app
+        .state
+        .model
+        .library_manager
+        .edit_library(&top.library)
+        .expect("the project library")
+        .add_view(&top.cell, View::new("alt", ViewType::Schematic))
+        .expect("the top cell");
+    let mut drawing = SchematicState::default();
+    for (index, name) in ["IN", "OUT"].into_iter().enumerate() {
+        let id = drawing.add_component(ComponentType::Port, Point::new(index as i32 * 40, 0));
+        drawing
+            .document_mut_for_test()
+            .components
+            .iter_mut()
+            .find(|component| component.id == id)
+            .expect("the port")
+            .value = name.to_owned();
+    }
+    replay
+        .app
+        .state
+        .model
+        .workspace
+        .insert_schematic_editor(alt.key(), drawing);
+    replay.app.state.open_workspace_view(alt.clone());
+    assert_eq!(replay.app.state.model.workspace.content.active_view, alt);
+
     replay
         .app
         .execute_command_key(ProjectCommand::CreateSymbol.key());
-    let controls = replay.frames(Vec::new());
+    replay.frames(Vec::new());
 
-    let dialogs = controls
+    let symbol = CellViewRef::new(&top.library, &top.cell, "symbol");
+    assert_eq!(replay.app.state.model.workspace.content.active_view, symbol);
+    let document = replay
+        .app
+        .state
+        .model
+        .load_symbol_document(&symbol)
+        .expect("the symbol decodes");
+    let mut pins = document
+        .pins
         .iter()
-        .filter(|control| control.role == Role::Dialog)
-        .map(|control| control.label.as_str())
+        .map(|pin| pin.name.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(dialogs, [CREATE_SYMBOL_TITLE]);
+    pins.sort_unstable();
+    assert_eq!(pins, ["IN", "OUT"]);
+}
+
+/// A testbench is a cell's stimulus, not its interface: with one in front,
+/// Create symbol is not offered.
+#[test]
+fn create_symbol_is_not_offered_on_a_testbench() {
+    let mut replay = new_project();
+    let top = replay.app.state.model.workspace.content.active_view.clone();
     assert!(
-        controls.iter().any(|control| control.role == Role::Label
-            && control.label == "Cell"
-            && control.value == "top"),
-        "the form names the cell"
+        replay
+            .app
+            .command_availability(ProjectCommand::CreateSymbol.key())
+            .is_available()
     );
-    let types = CREATABLE_VIEW_TYPES.map(view_type_label);
-    let offered = controls
-        .iter()
-        .filter(|control| {
-            control.role == Role::RadioButton && types.contains(&control.label.as_str())
-        })
-        .map(|control| control.label.as_str())
-        .collect::<Vec<_>>();
-    assert!(offered.is_empty(), "a type switcher is drawn: {offered:?}");
+    let bench = CellViewRef::new(&top.library, &top.cell, "testbench");
+    replay
+        .app
+        .state
+        .model
+        .library_manager
+        .edit_library(&top.library)
+        .expect("the project library")
+        .add_view(&top.cell, View::new("testbench", ViewType::Testbench))
+        .expect("the top cell");
+    replay
+        .app
+        .state
+        .model
+        .workspace
+        .insert_schematic_editor(bench.key(), SchematicState::default());
+    replay.app.state.open_workspace_view(bench.clone());
+    assert_eq!(replay.app.state.model.workspace.content.active_view, bench);
+
+    assert!(
+        !replay
+            .app
+            .command_availability(ProjectCommand::CreateSymbol.key())
+            .is_available()
+    );
 }
 
 /// Create symbol on a cell that already has a symbol opens that symbol in
@@ -151,7 +219,7 @@ fn create_symbol_opens_the_symbol_the_cell_already_has() {
     replay
         .app
         .execute_command_key(ProjectCommand::CreateSymbol.key());
-    replay.click("Create", Role::Button);
+    replay.frames(Vec::new());
     let symbol = replay.app.state.model.workspace.content.active_view.clone();
     let top = CellViewRef::new(&symbol.library, &symbol.cell, "schematic");
     replay.app.state.open_workspace_view(top.clone());
@@ -171,7 +239,7 @@ fn create_symbol_opens_the_symbol_the_cell_already_has() {
     let controls = replay.frames(Vec::new());
 
     assert!(
-        controls.iter().all(|control| control.role != Role::Dialog),
+        no_dialog(&controls),
         "no form is offered for a second symbol"
     );
     let content = &replay.app.state.model.workspace.content;
@@ -192,10 +260,7 @@ fn create_symbol_opens_the_symbol_the_cell_already_has() {
 }
 
 /// The canvas's right-click menu names Create symbol from schematic as the
-/// Design menu does, and opens the same form for the cell in front. Its row
-/// was "Create symbol from schematic ports…", which opened the model-bound
-/// symbol dialog: on a project holding a model, that started from the
-/// model, not from the schematic's ports.
+/// Design menu does, and makes the same symbol for the cell in front.
 #[test]
 fn the_canvas_menu_creates_the_cells_symbol_as_the_design_menu_does() {
     let mut replay = new_project();
@@ -219,18 +284,14 @@ fn the_canvas_menu_creates_the_cells_symbol_as_the_design_menu_does() {
     let label = ProjectCommand::CreateSymbol.declared_spec().label;
     let row = only(&menu, label, Role::MenuItem);
     assert!(row.description.is_empty(), "{label}: {}", row.description);
-    let controls = replay.click(label, Role::MenuItem);
+    let top = replay.app.state.model.workspace.content.active_view.clone();
+    replay.click(label, Role::MenuItem);
+    let controls = replay.frames(Vec::new());
 
-    let dialogs = controls
-        .iter()
-        .filter(|control| control.role == Role::Dialog)
-        .map(|control| control.label.as_str())
-        .collect::<Vec<_>>();
-    assert_eq!(dialogs, [CREATE_SYMBOL_TITLE]);
-    assert!(
-        controls.iter().any(|control| control.role == Role::Label
-            && control.label == "Cell"
-            && control.value == "top"),
-        "the form names the cell in front"
+    assert!(no_dialog(&controls));
+    assert_eq!(
+        replay.app.state.model.workspace.content.active_view,
+        CellViewRef::new(&top.library, &top.cell, "symbol")
     );
+    assert_eq!(canvases(&controls), (true, false));
 }

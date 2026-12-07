@@ -64,7 +64,7 @@ fn new_view_is_a_command_form_that_says_what_create_waits_for() {
     app.state.model.library_manager.add_library(library);
     app.state
         .project
-        .open_new_view_dialog(&app.state.model, "form_test", "amp", None)
+        .open_new_view_dialog(&app.state.model, "form_test", "amp")
         .expect("writable target");
     app.state.project.new_view_name.clear();
 
@@ -802,8 +802,8 @@ fn a_created_view_ends_where_the_creation_carried_out_in_place_did() {
 }
 
 /// The name New view offers follows the type the reader picks until the
-/// reader types one of their own: picking Symbol on a cell that offered a
-/// testbench no longer makes a symbol called "testbench".
+/// reader types one of their own: picking Verilog-AMS on a cell that
+/// offered a testbench no longer makes a view called "testbench".
 #[test]
 fn the_offered_view_name_follows_the_type_until_the_reader_types_one() {
     let mut replay = Replay::new();
@@ -813,7 +813,7 @@ fn the_offered_view_name_follows_the_type_until_the_reader_types_one() {
         .app
         .state
         .project
-        .open_new_view_dialog(model, &top.library, &top.cell, None)
+        .open_new_view_dialog(model, &top.library, &top.cell)
         .expect("the open project's top cell takes a new view");
     let offered = replay.app.state.project.new_view_type;
     assert_ne!(offered, ViewType::Symbol, "the cell has a symbol already");
@@ -823,9 +823,9 @@ fn the_offered_view_name_follows_the_type_until_the_reader_types_one() {
     );
 
     replay.click("Type", Role::ComboBox);
-    replay.click(view_type_label(ViewType::Symbol), Role::ListBoxOption);
-    assert_eq!(replay.app.state.project.new_view_type, ViewType::Symbol);
-    assert_eq!(replay.app.state.project.new_view_name, "symbol");
+    replay.click(view_type_label(ViewType::VerilogAms), Role::ListBoxOption);
+    assert_eq!(replay.app.state.project.new_view_type, ViewType::VerilogAms);
+    assert_eq!(replay.app.state.project.new_view_name, "verilogams");
 
     replay.click("View name", Role::TextInput);
     replay.key(Key::A, Modifiers::COMMAND);

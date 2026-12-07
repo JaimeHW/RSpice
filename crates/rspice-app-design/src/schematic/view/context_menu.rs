@@ -292,7 +292,7 @@ const CONTEXT_ENTRIES: &[ContextEntry] = &[
     // feature's.
     named_row(
         ContextAction::CreateSymbolFromSchematic,
-        "Create symbol from schematic…",
+        "Create symbol from schematic",
         Some(ids::CREATE_SYMBOL_FROM_SCHEMATIC),
     ),
     ContextEntry::Separator,

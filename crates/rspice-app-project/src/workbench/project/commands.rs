@@ -321,13 +321,7 @@ impl ProjectCommand {
             // A page goes by the name its tab shows, as Simulate's and
             // Verify's pages do; its group says whose page it is.
             Self::Page(page_shown) => (page_shown.label(), "Project", page, global, NONE),
-            Self::CreateSymbol => (
-                "Create symbol from schematic\u{2026}",
-                "Design",
-                open,
-                design,
-                NONE,
-            ),
+            Self::CreateSymbol => ("Create symbol from schematic", "Design", open, design, NONE),
             Self::Properties => ("Project properties\u{2026}", "File", open, global, NONE),
             Self::Library(command) => (
                 match command {

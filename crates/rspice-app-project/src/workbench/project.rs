@@ -41,8 +41,8 @@ use crate::workbench::lifecycle::project_lifecycle::{
 use crate::workbench::slots::ProjectState;
 use crate::workbench::state::{WorkbenchSession, Workspace};
 use crate::workbench::{RouteTransitionSource, SurfaceId, SurfaceRoute};
-use commands::{ProjectCommand, ProjectRequest};
-use library_dialogs::new_view::existing_symbol_view;
+use commands::ProjectCommand;
+use library_dialogs::new_view::create_symbol_for_drawing;
 use library_dialogs::new_view_target;
 use workspace_state::{ProjectLauncherFilter, ProjectLauncherPage, ProjectPage};
 
@@ -461,25 +461,18 @@ fn open_new_cell_dialog(project: &mut ProjectState, model: &Model) {
 /// is stated on the status bar.
 fn open_new_view_dialog(project: &mut ProjectState, model: &Model, wb: &mut WorkbenchSession) {
     if let Some((library, cell)) = new_view_target(model)
-        && let Err(error) = project.open_new_view_dialog(model, &library, &cell, None)
+        && let Err(error) = project.open_new_view_dialog(model, &library, &cell)
     {
         wb.prompt(error);
     }
 }
 
-/// Open the symbol of the cell whose schematic is in front, or Create
-/// symbol on that cell when it has none; why it cannot open there is stated
-/// on the status bar.
-fn open_create_symbol_dialog(project: &mut ProjectState, model: &Model, wb: &mut WorkbenchSession) {
-    let reference = model.workspace.content.active_schematic_reference();
-    if let Some(symbol) = existing_symbol_view(model, &reference.library, &reference.cell) {
-        wb.outbox
-            .push(ProjectRequest::OpenView(symbol, ViewType::Symbol));
-        return;
-    }
-    if let Err(error) =
-        project.open_create_symbol_dialog(model, &reference.library, &reference.cell)
-    {
+/// Open the symbol of the cell whose schematic is in front, made from that
+/// schematic's ports when the cell has none; why it cannot be made is
+/// stated on the status bar.
+fn create_symbol(model: &mut Model, wb: &mut WorkbenchSession) {
+    let drawing = model.workspace.content.active_schematic_reference();
+    if let Err(error) = create_symbol_for_drawing(model, wb, &drawing) {
         wb.prompt(error);
     }
 }
@@ -545,9 +538,13 @@ impl CommandSet for ProjectCommand {
                 new_view_target(reads.model).is_some(),
                 "select a cell in a writable library",
             ),
+            // A testbench is a cell's stimulus, not its interface.
             Self::CreateSymbol => (
-                schematic_in_front(reads) && open,
-                "open a schematic or testbench",
+                schematic_in_front(reads)
+                    && open
+                    && reads.model.workspace.content.active_view_type()
+                        == Some(ViewType::Schematic),
+                "open a schematic",
             ),
             Self::Properties => (open, "open a project"),
             Self::Library(command) => {
@@ -597,7 +594,7 @@ impl CommandSet for ProjectCommand {
                 cx.wb.activate(Workspace::Project);
                 cx.state.project_page = page;
             }
-            Self::CreateSymbol => open_create_symbol_dialog(cx.state, cx.model, cx.wb),
+            Self::CreateSymbol => create_symbol(cx.model, cx.wb),
             // The project's properties are edited in the project inspector,
             // beside the Overview, which selects nothing: the inspector is
             // shown and its Name takes the keys.
