@@ -1331,7 +1331,7 @@ fn pin_at<'a>(document: &'a SymbolDocument, name: &str, point: Point) -> Option<
 
 /// The first click is a corner, the second the opposite one. A second
 /// corner level with the first in either direction would draw no area, so
-/// the rectangle waits for one that does.
+/// the rectangle says so and waits for one that does.
 fn add_rectangle(edit: &mut CanvasEdit<'_>, document: &mut SymbolDocument, point: Point) -> bool {
     if edit.deny_read_only_edit() {
         return false;
@@ -1341,6 +1341,7 @@ fn add_rectangle(edit: &mut CanvasEdit<'_>, document: &mut SymbolDocument, point
         return false;
     };
     if start.x == point.x || start.y == point.y {
+        edit.outcome.refusal = Some("A rectangle needs a width and a height.".to_owned());
         return false;
     }
     edit.session.shape_start = None;

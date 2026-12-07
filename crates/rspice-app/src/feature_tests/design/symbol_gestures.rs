@@ -253,6 +253,10 @@ impl Desk {
         self.key_with(key, Modifiers::NONE);
     }
 
+    pub(super) fn prompt(&self) -> Option<String> {
+        self.app.state.prompt_text().map(str::to_owned)
+    }
+
     pub(super) fn type_text(&mut self, text: &str) {
         self.frame(vec![Event::Text(text.to_owned())]);
     }
@@ -626,4 +630,27 @@ fn a_click_elsewhere_places_the_typed_text() {
     );
     assert_eq!(desk.undo(), (Some("Add text".to_owned()), 1));
     assert_eq!(desk.tool(), SymbolTool::Text);
+}
+
+/// A rectangle's second corner level with its first draws no area: the
+/// canvas says why and waits for a corner that does.
+#[test]
+fn a_flat_rectangle_says_why_it_waits() {
+    let mut desk = bench();
+    let before = desk.document().body;
+    desk.app.execute_command_key(
+        rspice_app_design::workbench::design::commands::DesignCommand::SymbolRectangleTool.key(),
+    );
+    desk.click_pt(p(-100, -80));
+    desk.click_pt(p(-60, -80));
+    assert_eq!(desk.document().body, before);
+    assert_eq!(
+        desk.prompt().as_deref(),
+        Some("A rectangle needs a width and a height.")
+    );
+    desk.click_pt(p(-60, -40));
+    assert_eq!(
+        desk.document().body.last(),
+        Some(&SymbolShape::rectangle(p(-100, -80), p(-60, -40)))
+    );
 }
