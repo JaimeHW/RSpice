@@ -235,8 +235,12 @@ fn turning_or_mirroring_a_selection_carries_each_pins_side() {
     use rspice_design_model::symbol_pin::SymbolPinSide::{Bottom, Left, Right, Top};
     let document = SymbolDocument {
         pins: vec![
-            SymbolPin::new("IN", PortDirection::In, Some(Point::new(-40, 0))).with_side(Left),
-            SymbolPin::new("OUT", PortDirection::Out, Some(Point::new(40, 0))).with_side(Right),
+            SymbolPin::new("IN", PortDirection::In, Some(Point::new(-40, 0)))
+                .with_side(Left)
+                .with_length(20),
+            SymbolPin::new("OUT", PortDirection::Out, Some(Point::new(40, 0)))
+                .with_side(Right)
+                .with_length(20),
         ],
         body: vec![SymbolShape::Polyline {
             points: vec![

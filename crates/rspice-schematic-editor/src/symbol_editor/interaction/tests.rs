@@ -704,10 +704,11 @@ fn a_pin_placed_beside_stray_artwork_keeps_its_side_and_its_lead() {
     let mut document = body_with_stray_artwork();
     let mut session = armed(SymbolTool::PlacePin);
     session.select_pin("A");
+    let lead = rspice_design::symbol::SYMBOL_PIN_LENGTH;
     assert!(click(&mut session, &mut document, Point::new(-40, 0)));
     let pin = document.pin("A").expect("A");
     assert_eq!(pin.side, SymbolPinSide::Left);
-    assert_eq!(pin.lead_inner(), Some(Point::new(-20, 0)));
+    assert_eq!(pin.lead_inner(), Some(Point::new(-40 + lead, 0)));
 
     document.body.push(SymbolShape::Polyline {
         points: vec![Point::new(-60, -90), Point::new(-60, 90)],
@@ -724,7 +725,7 @@ fn a_pin_placed_beside_stray_artwork_keeps_its_side_and_its_lead() {
     let pin = document.pin("A").expect("A");
     assert_eq!(pin.position, Some(Point::new(-40, -50)));
     assert_eq!(pin.side, SymbolPinSide::Left);
-    assert_eq!(pin.lead_inner(), Some(Point::new(-20, -50)));
+    assert_eq!(pin.lead_inner(), Some(Point::new(-40 + lead, -50)));
 }
 
 /// The Pin tool puts down what is waiting first: a pin the symbol has that

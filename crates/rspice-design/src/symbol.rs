@@ -86,8 +86,8 @@ pub const MAX_SYMBOL_TEXT_BYTES: usize = 16 * 1024;
 /// one schematic unit renders as four px at the symbol editor's 100% scale.
 pub const SYMBOL_TERMINAL_GRID: i32 = 10;
 
-/// The lead a new pin is given: two terminal pitches.
-pub const SYMBOL_PIN_LENGTH: i32 = SYMBOL_TERMINAL_GRID * 2;
+/// The lead a new pin is given: the one a generated pin takes.
+pub const SYMBOL_PIN_LENGTH: i32 = crate::symbol_generation::GENERATED_STUB;
 
 /// A pin is its tip, the side of the symbol it sits on, the length of the
 /// lead that runs from the tip toward the body, and the mark its lead ends
@@ -1896,9 +1896,9 @@ mod validation_tests {
                 .collect::<Vec<_>>()
         };
         let expected = [
-            Some(Point::new(-20, 0)),
-            Some(Point::new(20, 10)),
-            Some(Point::new(0, -20)),
+            Some(Point::new(-40 + SYMBOL_PIN_LENGTH, 0)),
+            Some(Point::new(40 - SYMBOL_PIN_LENGTH, 10)),
+            Some(Point::new(0, -40 + SYMBOL_PIN_LENGTH)),
             Some(Point::new(0, 40)),
         ];
         assert_eq!(leads(&document), expected);

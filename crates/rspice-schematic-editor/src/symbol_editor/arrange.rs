@@ -246,9 +246,11 @@ mod tests {
         SymbolDocument {
             pins: vec![
                 SymbolPin::new("IN", PortDirection::In, Some(Point::new(-40, 10)))
-                    .with_side(SymbolPinSide::Left),
+                    .with_side(SymbolPinSide::Left)
+                    .with_length(20),
                 SymbolPin::new("OUT", PortDirection::Out, Some(Point::new(40, -10)))
-                    .with_side(SymbolPinSide::Right),
+                    .with_side(SymbolPinSide::Right)
+                    .with_length(20),
             ],
             body: vec![
                 SymbolShape::rectangle(Point::new(-20, -20), Point::new(20, 20)),
