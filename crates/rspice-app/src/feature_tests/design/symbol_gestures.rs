@@ -677,3 +677,22 @@ fn placing_and_naming_a_pin_is_one_step() {
         .collect();
     assert_eq!(pins, vec!["out".to_owned()]);
 }
+
+/// Dragging an arc's end turns that end round the centre: the other end
+/// stays where it is and the radius its start set is kept.
+#[test]
+fn an_arc_end_drag_keeps_the_other_end_and_the_radius() {
+    let arc = |sweep_degrees| SymbolShape::Arc {
+        center: p(-90, 50),
+        radius: 20,
+        start_degrees: 0,
+        sweep_degrees,
+        style: Default::default(),
+    };
+    let mut desk = Desk::with(vec![arc(90)], vec![], 2.2);
+    desk.click_pt(p(-76, 64));
+    assert_eq!(desk.selected(), (vec![], vec![0]));
+    desk.drag_pt(p(-90, 70), p(-110, 50));
+    assert_eq!(desk.document().body, vec![arc(180)]);
+    assert_eq!(desk.undo(), (Some("Move arc end".to_owned()), 1));
+}

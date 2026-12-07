@@ -212,7 +212,6 @@ pub fn moved(shape: &SymbolShape, drag: &SymbolHandleDrag, point: Point) -> Opti
         (
             SymbolShape::Arc {
                 center,
-                radius,
                 start_degrees,
                 sweep_degrees,
                 ..
@@ -229,8 +228,10 @@ pub fn moved(shape: &SymbolShape, drag: &SymbolHandleDrag, point: Point) -> Opti
             } else {
                 (*start_degrees, turned)
             };
-            // The arc keeps the way it turns, and the end not dragged stays
-            // at its bearing.
+            // The arc keeps the way it turns and its radius, which its
+            // start set when it was drawn, so the end not dragged stays where
+            // it is and the dragged end turns round the centre, as the arc
+            // tool's last click does.
             let sweep = if clockwise {
                 (to - from).rem_euclid(360)
             } else {
@@ -239,7 +240,6 @@ pub fn moved(shape: &SymbolShape, drag: &SymbolHandleDrag, point: Point) -> Opti
             if sweep == 0 {
                 return None;
             }
-            *radius = radius_through(*center, point).max(1);
             *start_degrees = from.rem_euclid(360);
             *sweep_degrees = sweep;
         }
@@ -412,8 +412,8 @@ mod tests {
         assert_eq!(moved(&polygon, &held, Point::new(0, 0)), None);
     }
 
-    /// An arc's end follows the pointer round its centre; its start stays,
-    /// and it keeps turning the way it was drawn.
+    /// An arc's end follows the pointer round its centre; its start stays
+    /// where it is, and it keeps its radius and the way it was drawn to turn.
     #[test]
     fn an_arc_end_drag_moves_the_end_and_keeps_the_start() {
         let arc = SymbolShape::Arc {
@@ -432,7 +432,7 @@ mod tests {
             moved(&arc, &held, Point::new(-20, 0)),
             Some(SymbolShape::Arc {
                 center: Point::origin(),
-                radius: 20,
+                radius: 10,
                 start_degrees: 0,
                 sweep_degrees: 180,
                 style: Default::default(),
