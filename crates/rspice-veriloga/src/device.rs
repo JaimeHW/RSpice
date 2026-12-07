@@ -895,26 +895,33 @@ impl NegativeNoiseReports {
     }
 }
 
-/// The point a load stamped its integrating rows at, kept until a reader of
-/// their candidates asks for the charges.
+/// The point an evaluation integrated its contributions' charges at, kept
+/// until a reader of their candidates asks for the charges.
 ///
-/// A row's companion needs its charge only where the candidate is read: the
-/// truncation walk, the acceptance, and the operating point's promotion. Each
-/// of those reads the point the last load evaluated, so the charge is
-/// evaluated from that load's node potentials, once, whichever reads first.
+/// A contribution's value needs only the history half of its charge's
+/// companion, which reads accepted history alone. The charge itself is
+/// needed only where the candidate is read: the truncation walk, the
+/// acceptance, and the operating point's promotion. Each of those reads the
+/// point the last evaluation saw, so the charge is evaluated from that
+/// evaluation's node potentials, once, whichever reads first.
 #[derive(Debug, Clone)]
 struct DeferredRowCharges {
-    /// The load's node potentials, terminals first.
+    /// The evaluation's node potentials, terminals first.
     node_potentials: Vec<f64>,
-    /// Each row lane's candidate status before the load published it.
+    /// Each lane's candidate status before the evaluation published it.
     statuses: Vec<u8>,
-    /// The companion rule the load stamped under.
+    /// The companion rule the evaluation integrated under.
     coefficients: rspice_veriloga_runtime::GeneratedDdtCoefficients,
+    /// Each stamp program's history half, added to its value; `None` for a
+    /// program that integrates no charge here, or under an inactive
+    /// companion.
+    history: Vec<Option<f64>>,
     charges: std::sync::OnceLock<Result<Vec<f64>, VmError>>,
 }
 
 impl DeferredRowCharges {
-    /// Each row's charge at the load's point, evaluated on the first read.
+    /// Each lane's charge at the evaluation's point, evaluated on the first
+    /// read.
     fn charges(
         &self,
         plan: &crate::row_charge::RowChargePlan,
@@ -928,6 +935,15 @@ impl DeferredRowCharges {
             })
             .as_deref()
             .map_err(Clone::clone)
+    }
+
+    /// Stamp program `program`'s `value` with the history half of its
+    /// charge's companion added, where it integrates one.
+    fn integrated(&self, program: usize, value: f64) -> f64 {
+        match self.history.get(program) {
+            Some(Some(past)) => value + past,
+            _ => value,
+        }
     }
 }
 
@@ -1031,7 +1047,8 @@ pub struct VerilogADevice {
     /// to look at, and it is fixed by the compiled program: resolving it once
     /// here keeps the walk off the instruction stream.
     dynamic_charge_slots: Vec<usize>,
-    /// The integrating rows' charges the last load left to be read.
+    /// The integrating contributions' charges the last evaluation left to be
+    /// read, and their history halves.
     row_charge_deferred: Option<Box<DeferredRowCharges>>,
     /// `Q` three accepted points back, one entry per
     /// [`Self::dynamic_charge_slots`] entry.
@@ -3204,16 +3221,16 @@ impl VerilogADevice {
             }
         }
 
-        // The rows that integrate their own charge keep it in lanes after
-        // every lane the model's programs address.
-        let rows = model
+        // The contributions that integrate their own charge keep it in lanes
+        // after every lane the model's programs address.
+        let lanes = model
             .row_charges
             .as_ref()
-            .map_or(0, crate::row_charge::RowChargePlan::row_count);
-        if max_state.is_some() || rows != 0 {
+            .map_or(0, crate::row_charge::RowChargePlan::lane_count);
+        if max_state.is_some() || lanes != 0 {
             let states =
                 max_state.map_or(Ok(0), |max_idx| required_slot_count("state-value", max_idx))?;
-            context.allocate_states(states + rows);
+            context.allocate_states(states + lanes);
         }
         if let Some(max_idx) = max_delay_buffer {
             context.allocate_delay_buffers(required_slot_count("delay-buffer", max_idx)?);
@@ -4653,12 +4670,13 @@ impl VerilogADevice {
 
         slots.sort_unstable();
         slots.dedup();
-        // A site whose charge its rows integrate keeps no history of its own;
-        // the rows' lanes hold the charges the truncation estimate reads.
+        // A site whose charge a contribution integrates keeps no history of
+        // its own. The contributions' lanes come last: the truncation walk
+        // reads them summed onto their rows.
         if let Some(plan) = self.model.row_charges.as_ref() {
             slots.retain(|slot| plan.pinned_slots().binary_search(slot).is_err());
             let base = self.row_charge_base();
-            slots.extend(base..base + plan.row_count());
+            slots.extend(base..base + plan.lane_count());
         }
         self.dynamic_charge_third_back = vec![0.0; slots.len()];
         self.dynamic_charge_rotation_scratch = vec![DynamicChargeRotation::default(); slots.len()];
@@ -5101,22 +5119,23 @@ impl VerilogADevice {
     /// so differences to nothing. That is the right answer for a site that is
     /// not integrating rather than a stale one.
     pub fn visit_dynamic_charges(&self, visit: &mut dyn FnMut(RuntimeDynamicCharge)) {
-        // A row the last load stamped holds its charge in the deferred
-        // record until the acceptance writes it into the lane.
+        // A lane the last evaluation published holds its charge in the
+        // deferred record until the acceptance writes it into the lane.
+        let plan = self.model.row_charges.as_ref();
         let deferred = self
             .row_charge_deferred
             .as_ref()
-            .zip(self.model.row_charges.as_ref())
+            .zip(plan)
             .map(|(deferred, plan)| deferred.charges(plan, &self.context));
-        let row_base = self.row_charge_base();
-        for (index, &slot) in self.dynamic_charge_slots.iter().enumerate() {
+        let lane_base = self.row_charge_base();
+        let charge = |index: usize, slot: usize| {
             let (Some(&current), Some(&previous), Some(&older), Some(&companion_previous)) = (
                 self.context.state_values.get(slot),
                 self.context.state_values_prev.get(slot),
                 self.context.state_values_older.get(slot),
                 self.context.state_derivatives_prev.get(slot),
             ) else {
-                continue;
+                return None;
             };
             if !self
                 .context
@@ -5125,28 +5144,65 @@ impl VerilogADevice {
                 .copied()
                 .unwrap_or(false)
             {
-                continue;
+                return None;
             }
-            let current = match (&deferred, slot.checked_sub(row_base)) {
-                (Some(charges), Some(row))
+            let current = match (&deferred, slot.checked_sub(lane_base)) {
+                (Some(charges), Some(lane))
                     if self.context.state_candidate_valid.get(slot)
                         == Some(&crate::vm::INTEGRATION_CANDIDATE_VALID) =>
                 {
                     charges
                         .as_ref()
                         .ok()
-                        .and_then(|charges| charges.get(row).copied())
+                        .and_then(|charges| charges.get(lane).copied())
                         .unwrap_or(f64::NAN)
                 }
                 _ => current,
             };
-            visit(RuntimeDynamicCharge {
+            Some(RuntimeDynamicCharge {
                 current,
                 previous,
                 older,
                 third_back: self.dynamic_charge_third_back[index],
                 companion_previous,
-            });
+            })
+        };
+        let lanes = plan.map_or(0, crate::row_charge::RowChargePlan::lane_count);
+        let sites = self.dynamic_charge_slots.len() - lanes;
+        for (index, &slot) in self.dynamic_charge_slots[..sites].iter().enumerate() {
+            if let Some(charge) = charge(index, slot) {
+                visit(charge);
+            }
+        }
+        // A row's error is its summed charge's, as ngspice estimates an OSDI
+        // device's: the estimate is read off the row's charge, which is the
+        // signed sum of its contributions' lanes.
+        for row in plan
+            .into_iter()
+            .flat_map(crate::row_charge::RowChargePlan::rows)
+        {
+            let summed = row.iter().try_fold(
+                RuntimeDynamicCharge {
+                    current: 0.0,
+                    previous: 0.0,
+                    older: 0.0,
+                    third_back: 0.0,
+                    companion_previous: 0.0,
+                },
+                |sum, &(lane, sign)| {
+                    let lane = charge(sites + lane, lane_base + lane)?;
+                    Some(RuntimeDynamicCharge {
+                        current: sum.current + sign * lane.current,
+                        previous: sum.previous + sign * lane.previous,
+                        older: sum.older + sign * lane.older,
+                        third_back: sum.third_back + sign * lane.third_back,
+                        companion_previous: sum.companion_previous + sign * lane.companion_previous,
+                    })
+                },
+            );
+            if let Some(summed) = summed {
+                visit(summed);
+            }
         }
     }
 
@@ -7059,7 +7115,7 @@ impl VerilogADevice {
             return self.try_evaluate_wasm_kernel(mode, record_tasks);
         }
 
-        self.begin_evaluation_with_tasks(mode, record_tasks);
+        self.begin_evaluation_with_tasks(mode, record_tasks)?;
         self.context.clear_currents();
         // Pre-reserve so the currents pointer stays stable while native
         // snapshots reference it across pushes
@@ -7068,6 +7124,7 @@ impl VerilogADevice {
             .reserve(self.model.stamp_programs.len());
 
         let program_active = &self.program_active;
+        let deferred = self.row_charge_deferred.as_deref();
         #[cfg(feature = "native")]
         let native = self.native_model.as_ref();
         #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
@@ -7102,6 +7159,7 @@ impl VerilogADevice {
                 #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
                 WasmJitExecutableEntry::StampValue(program_idx),
             )?;
+            let value = deferred.map_or(value, |deferred| deferred.integrated(program_idx, value));
             let value = Self::finite_result(value, || {
                 format!(
                     "{} during device evaluation",
@@ -7136,7 +7194,7 @@ impl VerilogADevice {
         mode: crate::vm::VerilogAEvaluationMode,
         record_tasks: bool,
     ) -> Result<Vec<f64>, VmError> {
-        self.begin_evaluation_with_tasks(mode, record_tasks);
+        self.begin_evaluation_with_tasks(mode, record_tasks)?;
         let stamp_count = self.model.stamp_programs.len();
         if self.fused_program_active.len() != stamp_count {
             return Err(VmError::WasmJit(format!(
@@ -7163,8 +7221,14 @@ impl VerilogADevice {
 
         for program_idx in 0..stamp_count {
             if self.fused_program_active[program_idx] != 0 {
+                let value = Self::integrate_published_contribution(
+                    &mut self.context,
+                    &self.model,
+                    self.row_charge_deferred.as_deref(),
+                    program_idx,
+                );
                 Self::finite_stamp_value(
-                    self.context.currents[program_idx],
+                    value,
                     &self.model,
                     program_idx,
                     None,
@@ -7186,7 +7250,7 @@ impl VerilogADevice {
         mode: crate::vm::VerilogAEvaluationMode,
         record_tasks: bool,
     ) -> Result<Vec<f64>, VmError> {
-        self.begin_evaluation_with_tasks(mode, record_tasks);
+        self.begin_evaluation_with_tasks(mode, record_tasks)?;
         let model = &self.model;
         let native = self.native_model.as_ref();
         let stamp_count = model.stamp_programs.len();
@@ -7231,8 +7295,14 @@ impl VerilogADevice {
 
         for program_idx in 0..stamp_count {
             if self.fused_program_active[program_idx] != 0 {
+                let value = Self::integrate_published_contribution(
+                    &mut self.context,
+                    &self.model,
+                    self.row_charge_deferred.as_deref(),
+                    program_idx,
+                );
                 Self::finite_stamp_value(
-                    self.context.currents[program_idx],
+                    value,
                     &self.model,
                     program_idx,
                     None,
@@ -7269,8 +7339,8 @@ impl VerilogADevice {
     }
 
     #[inline]
-    fn begin_evaluation(&mut self, mode: crate::vm::VerilogAEvaluationMode) {
-        self.begin_evaluation_with_tasks(mode, true);
+    fn begin_evaluation(&mut self, mode: crate::vm::VerilogAEvaluationMode) -> Result<(), VmError> {
+        self.begin_evaluation_with_tasks(mode, true)
     }
 
     /// Begin a pass that observes the point the value pass already evaluated.
@@ -7302,31 +7372,31 @@ impl VerilogADevice {
         &mut self,
         mode: crate::vm::VerilogAEvaluationMode,
         record_tasks: bool,
-    ) {
+    ) -> Result<(), VmError> {
         self.pin_row_integrated_sites();
         self.context.evaluation_mode = mode;
         self.context
             .begin_stateful_evaluation_with_tasks(record_tasks);
+        self.open_row_charge_lanes()
     }
 
-    /// The first state lane of the rows that integrate their own charge
-    /// (see [`crate::row_charge`]): they follow every lane the model's
-    /// programs address.
+    /// The first state lane of the contributions that integrate their own
+    /// charge (see [`crate::row_charge`]): they follow every lane the
+    /// model's programs address.
     fn row_charge_base(&self) -> usize {
-        let rows = self
+        let lanes = self
             .model
             .row_charges
             .as_ref()
-            .map_or(0, crate::row_charge::RowChargePlan::row_count);
-        self.context.state_values.len().saturating_sub(rows)
+            .map_or(0, crate::row_charge::RowChargePlan::lane_count);
+        self.context.state_values.len().saturating_sub(lanes)
     }
 
-    /// Hold each row-integrated `ddt` site's accepted history at zero, so
-    /// the site evaluates to `a0·q` and its contribution carries `a0` times
-    /// the charge it puts on each of its rows. Every road that writes an
-    /// accepted history (an acceptance, the operating point's promotion, a
-    /// restored checkpoint) runs before an evaluation, so holding it here
-    /// holds it everywhere.
+    /// Hold each integrated `ddt` site's accepted history at zero, so the
+    /// site evaluates to `a0·q` and its contribution carries `a0` times the
+    /// contribution's charge. Every road that writes an accepted history (an
+    /// acceptance, the operating point's promotion, a restored checkpoint)
+    /// runs before an evaluation, so holding it here holds it everywhere.
     fn pin_row_integrated_sites(&mut self) {
         let Some(plan) = self.model.row_charges.as_ref() else {
             return;
@@ -7343,22 +7413,19 @@ impl VerilogADevice {
         }
     }
 
-    /// Add the history half of each integrating row's companion to the row,
-    /// and publish the row's charge as its candidate, as a `ddt` publishes
-    /// its operand: the contributions already hold `a0` times its charge
-    /// through the pinned sites.
+    /// Open each integrating contribution's lane for the evaluation about to
+    /// run: work out the history half of its charge's companion, which the
+    /// contribution's value takes on (see [`DeferredRowCharges::integrated`]),
+    /// and publish the lane's candidate, as a `ddt` publishes its operand's.
     ///
-    /// The history half reads only the row's accepted history, so a row that
-    /// has one needs its charge no sooner than the first reader of the
+    /// The history half reads only the lane's accepted history, so a lane
+    /// that has one needs its charge no sooner than the first reader of the
     /// candidate: the truncation walk, the acceptance, or the operating
-    /// point's promotion. The load records its point, and the charge is
+    /// point's promotion. The evaluation records its point, and the charge is
     /// evaluated there once per point the solver settles on rather than once
-    /// per Newton iteration (see [`DeferredRowCharges`]). A row starting from
+    /// per Newton iteration (see [`DeferredRowCharges`]). A lane starting from
     /// its own charge needs it now.
-    fn try_stamp_row_charges<R>(&mut self, rhs_add: &mut R) -> Result<(), VmError>
-    where
-        R: FnMut(usize, f64),
-    {
+    fn open_row_charge_lanes(&mut self) -> Result<(), VmError> {
         use crate::vm::{INTEGRATION_CANDIDATE_FAILED, INTEGRATION_CANDIDATE_VALID};
         use rspice_veriloga_runtime::{
             GeneratedDdtAcceptedHistory, evaluate_generated_ddt_candidate,
@@ -7372,18 +7439,22 @@ impl VerilogADevice {
             || (matches!(self.context.analysis_type, 1 | 3)
                 && !self.context.analysis_phase.is_equilibrium())
         {
+            if let Some(deferred) = self.row_charge_deferred.as_deref_mut() {
+                deferred.history.fill(None);
+            }
             return Ok(());
         }
         let base = self.row_charge_base();
-        let rows = plan.row_count();
+        let lanes = plan.lane_count();
         let coefficients: rspice_veriloga_runtime::GeneratedDdtCoefficients =
             self.context.integration_coefficients().into();
-        // Boxed: the record rides on every instance, and most never plan a row.
+        // Boxed: the record rides on every instance, and most never plan a lane.
         let mut deferred = self.row_charge_deferred.take().unwrap_or_else(|| {
             Box::new(DeferredRowCharges {
                 node_potentials: Vec::new(),
                 statuses: Vec::new(),
                 coefficients,
+                history: Vec::new(),
                 charges: std::sync::OnceLock::new(),
             })
         });
@@ -7395,18 +7466,21 @@ impl VerilogADevice {
         deferred.statuses.clear();
         deferred
             .statuses
-            .extend_from_slice(&self.context.state_candidate_valid[base..base + rows]);
+            .extend_from_slice(&self.context.state_candidate_valid[base..base + lanes]);
         deferred.coefficients = coefficients;
+        deferred.history.clear();
+        deferred
+            .history
+            .resize(self.model.stamp_programs.len(), None);
         deferred.charges = std::sync::OnceLock::new();
         let starting = coefficients.active
-            && self.context.state_initialized[base..base + rows].contains(&false);
+            && self.context.state_initialized[base..base + lanes].contains(&false);
         let charges = if starting {
             Some(deferred.charges(plan, &self.context)?.to_vec())
         } else {
             None
         };
-        let multiplicity = self.context.multiplicity;
-        for (index, node) in plan.row_nodes().enumerate() {
+        for (index, &program) in plan.programs().iter().enumerate() {
             let slot = base + index;
             let context = &mut self.context;
             // The lane holds its accepted point until its charge is read.
@@ -7420,7 +7494,7 @@ impl VerilogADevice {
                 continue;
             }
             let history = Self::row_history(context, slot);
-            // An uninitialized row starts from its own charge, as a `ddt` does.
+            // An uninitialized lane starts from its own charge, as a `ddt` does.
             let settled = match &charges {
                 Some(charges) if !history.initialized => GeneratedDdtAcceptedHistory {
                     initialized: true,
@@ -7434,27 +7508,41 @@ impl VerilogADevice {
                 .map_err(row_candidate_error)?
                 .value;
             context.state_candidate_valid[slot] = INTEGRATION_CANDIDATE_VALID;
-            let row = if node < self.model.num_terminals {
-                StampIndex::Terminal(node)
-            } else {
-                StampIndex::Internal(node - self.model.num_terminals)
-            };
-            if let Some(row) = Self::index_to_node(
-                &row,
-                &self.node_mapping,
-                &self.internal_node_indices,
-                &self.branch_current_indices,
-            ) {
-                // The row's current leaves its node as a contribution's
-                // does from its positive end.
-                rhs_add(row, -multiplicity * past);
-            }
+            deferred.history[program] = Some(past);
         }
         self.row_charge_deferred = Some(deferred);
         Ok(())
     }
 
-    /// A row lane's accepted history.
+    /// The contribution a fused kernel published for stamp program
+    /// `program_idx`, with the history half of its charge's companion added
+    /// where it integrates one, written back with its branch current as the
+    /// interpreter's evaluation publishes them.
+    #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+    fn integrate_published_contribution(
+        context: &mut VmContext,
+        model: &CompiledModel,
+        deferred: Option<&DeferredRowCharges>,
+        program_idx: usize,
+    ) -> f64 {
+        let value = context.currents[program_idx];
+        let Some(past) =
+            deferred.and_then(|deferred| deferred.history.get(program_idx).copied().flatten())
+        else {
+            return value;
+        };
+        let value = value + past;
+        context.currents[program_idx] = value;
+        let program = &model.stamp_programs[program_idx];
+        if program.branch_ordinal.is_none()
+            && let Some((pos, neg)) = Self::infer_current_terminal_pair(program)
+        {
+            context.set_branch_current(pos, neg, value);
+        }
+        value
+    }
+
+    /// A contribution lane's accepted history.
     fn row_history(
         context: &crate::vm::VmContext,
         slot: usize,
@@ -7467,9 +7555,9 @@ impl VerilogADevice {
         }
     }
 
-    /// Refuse an acceptance whose deferred row charges cannot publish a
-    /// candidate, as their load would have refused itself had it evaluated
-    /// them.
+    /// Refuse an acceptance whose deferred lane charges cannot publish a
+    /// candidate, as their evaluation would have refused itself had it
+    /// evaluated them.
     fn validate_deferred_row_charges(&self) -> Result<(), VmError> {
         use crate::vm::INTEGRATION_CANDIDATE_VALID;
 
@@ -7498,10 +7586,10 @@ impl VerilogADevice {
         Ok(())
     }
 
-    /// Write each deferred row charge's candidate into its lane, before a
+    /// Write each deferred lane charge's candidate into its lane, before a
     /// reader of the lanes: the acceptance, or the operating point's
     /// promotion when transient integration starts. A lane a discard or a
-    /// rule change has withdrawn since the load keeps what it holds.
+    /// rule change has withdrawn since the evaluation keeps what it holds.
     fn settle_deferred_row_charges(&mut self) {
         use crate::vm::{
             INTEGRATION_CANDIDATE_IDLE, INTEGRATION_CANDIDATE_NONE, INTEGRATION_CANDIDATE_VALID,
@@ -7523,7 +7611,7 @@ impl VerilogADevice {
             }
             let published = charges.as_ref().ok().and_then(|charges| {
                 let charge = charges[index];
-                // An idle row with no finite charge keeps its accepted point.
+                // An idle lane with no finite charge keeps its accepted point.
                 if !deferred.coefficients.active && !charge.is_finite() {
                     return None;
                 }
@@ -8723,15 +8811,13 @@ impl VerilogADevice {
         R: FnMut(usize, f64),
     {
         self.try_initialize_analysis()?;
-        let mut rhs_add = rhs_add;
         let result = self
-            .try_stamp_dispatch(circuit_voltages, matrix_add, &mut rhs_add, mode)
+            .try_stamp_dispatch(circuit_voltages, matrix_add, rhs_add, mode)
             .and_then(|()| {
                 self.run_deferred_event_pass(|pass| {
                     pass.try_stamp_dispatch(circuit_voltages, |_, _, _| {}, |_, _| {}, mode)
                 })
-            })
-            .and_then(|()| self.try_stamp_row_charges(&mut rhs_add));
+            });
         self.context.numerical_evaluation_valid = result.is_ok();
         result
     }
@@ -8800,7 +8886,7 @@ impl VerilogADevice {
         R: FnMut(usize, f64),
     {
         self.try_update_all_voltages(circuit_voltages)?;
-        self.begin_evaluation(mode);
+        self.begin_evaluation(mode)?;
         self.stamp_matrix_buffer.clear();
         self.stamp_rhs_buffer.clear();
 
@@ -8896,8 +8982,11 @@ impl VerilogADevice {
         let mut jacobian_base = 0usize;
         for (program_idx, program) in model.stamp_programs.iter().enumerate() {
             if self.fused_program_active[program_idx] != 0 {
+                let value = self.context.currents[program_idx];
                 let value = Self::finite_stamp_value(
-                    self.context.currents[program_idx],
+                    self.row_charge_deferred
+                        .as_deref()
+                        .map_or(value, |deferred| deferred.integrated(program_idx, value)),
                     &self.model,
                     program_idx,
                     None,
@@ -9032,7 +9121,7 @@ impl VerilogADevice {
         // Update context with the full solution (terminals, internal
         // nodes, and branch-current unknowns)
         self.try_update_all_voltages(circuit_voltages)?;
-        self.begin_evaluation(mode);
+        self.begin_evaluation(mode)?;
         self.stamp_matrix_buffer.clear();
         self.stamp_rhs_buffer.clear();
 
@@ -9040,6 +9129,7 @@ impl VerilogADevice {
         let context = &mut self.context;
         let model = &self.model;
         let matrix_indices = &self.matrix_indices;
+        let deferred = self.row_charge_deferred.as_deref();
         #[cfg(feature = "native")]
         let native = self.native_model.as_ref();
         #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
@@ -9107,6 +9197,7 @@ impl VerilogADevice {
                 #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
                 WasmJitExecutableEntry::StampValue(program_idx),
             )?;
+            let value = deferred.map_or(value, |deferred| deferred.integrated(program_idx, value));
             let value = Self::finite_result(value, || model.contribution_label(program_idx))?;
 
             let correction = if vm.context.evaluation_mode.limiting_enabled()

@@ -1,18 +1,24 @@
-//! The row charges a runtime Verilog-A model's transient integrates.
+//! The contribution charges a runtime Verilog-A model's transient integrates.
 //!
 //! ngspice integrates an OSDI device's reactive residual per equation row:
 //! the history, the companion current and the truncation error are each
 //! row's, whichever `ddt` carried which part of its charge, and a generated
-//! model does the same (`per_site_derivative_operators`). A runtime model's
-//! residual programs stay as compiled. Each `ddt` site whose charge a row
-//! integrates keeps an accepted history of zero (`pinned_slots`), so it
-//! evaluates to `a0·q` and its contribution holds `a0·Q` of the charge `Q`
-//! it puts on each of its rows. The device keeps each row's charge in a
-//! state lane of its own after the model's, publishes it as a candidate at
-//! every evaluation a `ddt` publishes one, and adds the history half of the
-//! row's companion to the row; acceptance, rejection, checkpoints, the
-//! operating point's promotion and the truncation walk treat the lane as
-//! they treat a site's.
+//! model does the same (`per_site_derivative_operators`). Xyce's Verilog-A
+//! backend puts `c·q` into the charge vector for `c·ddt(q)`, so a coefficient
+//! that switches across a step moves the charge, not only its rate. A
+//! runtime model's residual programs stay as compiled. Each `ddt` site whose
+//! charge is integrated here keeps an accepted history of zero
+//! (`pinned_slots`), so it evaluates to `a0·q` and its contribution holds
+//! `a0·Q` of the charge `Q` the contribution carries. The device keeps each
+//! contribution's charge in a state lane of its own after the model's,
+//! publishes it as a candidate at every evaluation a `ddt` publishes one, and
+//! adds the history half of the charge's companion to the contribution's
+//! value, so every reader of that value, the load's right-hand side among
+//! them, sees the integrated current. A row's charge is the signed sum of the
+//! charges landing on it, and the companion is linear in the charge, so the
+//! rows integrate their summed charges. Acceptance, rejection, checkpoints
+//! and the operating point's promotion treat each lane as they treat a
+//! site's; the truncation walk reads each row's sum of them.
 //!
 //! The charges are read off the canonical body. Only a body whose row
 //! charges are pure functions of the parameters, the node potentials and
@@ -37,29 +43,23 @@ use crate::canonical_ir::{CanonicalIrArtifact, CfgModel, ExprId, ValueId};
 use crate::codegen::{CompiledModel, StampIndex};
 use crate::vm::{VmContext, VmError};
 
-/// Which rows of a runtime model integrate their summed charge, and how to
-/// read each one's charge off an evaluation's inputs.
+/// Which contributions of a runtime model integrate their charge, and how
+/// to read each one's charge off an evaluation's inputs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RowChargePlan {
     /// The canonical body sliced to the charges.
     function: CfgFunction,
-    /// Each stamp program's charge on its rows, a value of `function`.
+    /// Each integrating contribution's charge, a value of `function`.
     charges: Vec<ValueId>,
-    /// The rows, terminals then internal nodes in model order.
-    rows: Vec<RowCharge>,
-    /// The `ddt` state slots whose charge the rows integrate.
+    /// The stamp program of each entry of `charges`.
+    programs: Vec<usize>,
+    /// Each row's charges, terminals then internal nodes in model order: an
+    /// index into `charges` with its sign on the row.
+    rows: Vec<Vec<(usize, f64)>>,
+    /// The `ddt` state slots whose charge the contributions integrate.
     pinned_slots: Vec<usize>,
     /// Canonical node count: terminals, then internal nodes.
     node_count: usize,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct RowCharge {
-    /// Unified node index: a terminal, or `terminals + internal`.
-    node: usize,
-    /// Each charge landing on the row, as an index into
-    /// [`RowChargePlan::charges`], with its sign there.
-    terms: Vec<(usize, f64)>,
 }
 
 impl RowChargePlan {
@@ -114,8 +114,9 @@ impl RowChargePlan {
         let recovered = charge::row_charges_holding(&mut cfg.function, &residuals, &held)?;
 
         let mut charges: Vec<ValueId> = Vec::new();
+        let mut programs: Vec<usize> = Vec::new();
         let mut rows: BTreeMap<usize, Vec<(usize, f64)>> = BTreeMap::new();
-        for (stamp, charge) in model.stamp_programs.iter().zip(&recovered) {
+        for (program, (stamp, charge)) in model.stamp_programs.iter().zip(&recovered).enumerate() {
             let Some(charge) = *charge else {
                 continue;
             };
@@ -124,6 +125,7 @@ impl RowChargePlan {
             }
             let term = charges.len();
             charges.push(charge);
+            programs.push(program);
             for location in &stamp.stamp_locations {
                 let node = match location.row {
                     StampIndex::Terminal(terminal) => terminal,
@@ -131,9 +133,9 @@ impl RowChargePlan {
                     StampIndex::Ground => continue,
                     StampIndex::Branch(_) => return None,
                 };
-                // A current contribution leaves its positive node, whose
-                // right-hand side takes the negated equivalent source.
-                rows.entry(node).or_default().push((term, -location.sign));
+                // A current contribution leaves its positive node: the
+                // row's charge takes the contribution's with its stamp's sign.
+                rows.entry(node).or_default().push((term, location.sign));
             }
         }
         if rows.is_empty() {
@@ -177,23 +179,26 @@ impl RowChargePlan {
         Some(Self {
             function,
             charges,
-            rows: rows
-                .into_iter()
-                .map(|(node, terms)| RowCharge { node, terms })
-                .collect(),
+            programs,
+            rows: rows.into_values().collect(),
             pinned_slots,
             node_count: artifact.mir.nodes.len(),
         })
     }
 
-    /// How many rows integrate a charge.
-    pub(crate) fn row_count(&self) -> usize {
-        self.rows.len()
+    /// How many contributions integrate a charge: one state lane each.
+    pub(crate) fn lane_count(&self) -> usize {
+        self.charges.len()
     }
 
-    /// Each row's unified node index.
-    pub(crate) fn row_nodes(&self) -> impl Iterator<Item = usize> + '_ {
-        self.rows.iter().map(|row| row.node)
+    /// The stamp program each lane's charge belongs to.
+    pub(crate) fn programs(&self) -> &[usize] {
+        &self.programs
+    }
+
+    /// Each row's lanes, with the sign each lane's charge has on the row.
+    pub(crate) fn rows(&self) -> impl Iterator<Item = &[(usize, f64)]> + '_ {
+        self.rows.iter().map(Vec::as_slice)
     }
 
     /// The `ddt` slots whose own history stays zero.
@@ -202,7 +207,7 @@ impl RowChargePlan {
     }
 
     /// The node potentials of the point `context` holds, terminals first,
-    /// into `out`: what a row charge reads of the solution.
+    /// into `out`: what a contribution's charge reads of the solution.
     pub(crate) fn node_potentials(
         &self,
         context: &VmContext,
@@ -223,8 +228,9 @@ impl RowChargePlan {
         }));
     }
 
-    /// Each row's charge at `node_potentials` (see [`Self::node_potentials`])
-    /// with the parameters and temperature `context` holds, into `out`.
+    /// Each lane's charge at `node_potentials` (see
+    /// [`Self::node_potentials`]) with the parameters and temperature
+    /// `context` holds, into `out`.
     pub(crate) fn evaluate(
         &self,
         context: &VmContext,
@@ -264,22 +270,12 @@ impl RowChargePlan {
         let snapshot = cfg_eval::evaluate(&self.function, &inputs).map_err(|error| {
             VmError::InvalidNumericResult(format!("row charge evaluation failed: {error}"))
         })?;
-        let charges = self
-            .charges
-            .iter()
-            .map(|&charge| {
-                snapshot.value(charge).ok_or_else(|| {
-                    VmError::InvalidNumericResult(format!("row charge {charge} has no value"))
-                })
-            })
-            .collect::<Result<Vec<f64>, VmError>>()?;
         out.clear();
-        out.extend(self.rows.iter().map(|row| {
-            row.terms
-                .iter()
-                .map(|&(term, sign)| sign * charges[term])
-                .sum::<f64>()
-        }));
+        for &charge in &self.charges {
+            out.push(snapshot.value(charge).ok_or_else(|| {
+                VmError::InvalidNumericResult(format!("row charge {charge} has no value"))
+            })?);
+        }
         Ok(())
     }
 }

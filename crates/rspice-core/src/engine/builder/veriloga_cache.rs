@@ -570,7 +570,11 @@ use super::*;
 // Version 185 records which rows integrate their summed charge with their own
 // history, and the `ddt` sites whose charge those rows carry. An earlier
 // record carries no rows, so its transient would keep a history per site.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 185;
+//
+// Version 186 keeps a lane per integrating contribution rather than per row,
+// with the stamp program each lane belongs to. An earlier record's plan has
+// no programs to add the history half to.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 186;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_RECORD_EXTENSION: &str = "record";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
