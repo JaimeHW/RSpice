@@ -2294,6 +2294,35 @@ fn reactive_stamping_holds_external_derivative_coefficients_at_the_bias_point() 
 }
 
 #[test]
+fn a_weight_chosen_by_bias_integrates_the_weighted_charge_across_its_switch() {
+    // Xyce's Verilog-A backend puts the argument of `ddt` into its charge
+    // vector, so it integrates `c*ddt(q)` as d(c*q)/dt. A weight a bias
+    // condition picks from fixed values routes a charge, as EKV's operating
+    // mode does, and switching it across a step moves the charge: from
+    // 2*1 at the operating point to 4*3 here, (12 - 2)/0.5 = 20, where the
+    // per-site c*dq/dt would give 4*(3 - 1)/0.5 = 16.
+    let fixture = compile(
+        "module weighted_derivative(p,n,c); inout p,n,c; electrical p,n,c; analog I(p,n)<+((V(c,n)>0)?2.0:4.0)*ddt(V(p,n)); endmodule",
+    );
+    let mut device = fixture.device("X", &[1, 0, 2]);
+    device.try_set_analysis_type(0).unwrap();
+    device.update_voltages(&[1.0, 4.0]);
+    assert_eq!(device.try_evaluate().unwrap(), vec![0.0]);
+    device.advance_state();
+    device.try_set_analysis_type(2).unwrap();
+    device.set_timestep(0.5);
+    device.update_voltages(&[3.0, -2.0]);
+    assert_eq!(device.try_evaluate().unwrap(), vec![20.0]);
+
+    // The load stamps the same current: G = a0*4 on the driven port, none on
+    // the control port, and -(I - G*V) on the right-hand side.
+    let (matrix, rhs) = collect_stamps(&mut device, &[3.0, -2.0]);
+    assert_eq!(matrix[&(0, 0)], 8.0);
+    assert_eq!(matrix.get(&(0, 1)).copied().unwrap_or(0.0), 0.0);
+    assert_eq!(rhs[&0], -(20.0 - 8.0 * 3.0));
+}
+
+#[test]
 fn analysis_continuation_retargets_only_matching_devices_without_initialization() {
     let fixture = compile(
         r#"module continued(p,n);
