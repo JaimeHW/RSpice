@@ -165,11 +165,8 @@ pub enum PinLabel {
     /// Inside the body, starting this far in from the terminal: past a mark
     /// drawn at the lead.
     InsideFrom(i32),
-    /// Not lettered; the body's marks name the pin.
+    /// Not lettered; the body's drawing names the pin.
     Hidden,
-    /// Outside the body at `offset` from the terminal, its box reaching from
-    /// there by `reach` (each step 1 or -1, 0 to centre on that axis).
-    Beside { offset: Point, reach: Point },
 }
 
 /// The body a generated symbol draws.
@@ -457,18 +454,16 @@ pub fn is_amplifier_pin_set(roles: &[PinRole]) -> bool {
     amplifier_pins(roles).is_some()
 }
 
+/// The amplifier triangle for `ports`. Its drawing names every pin, so none
+/// is lettered: `+` and `-` mark the inputs, the apex is the output, and the
+/// rails are known by where they stand, positive on top.
 fn generate_amplifier(ports: &[PortSpec], pins: &AmplifierPins) -> GeneratedSymbol {
     let half = AMPLIFIER_SIZE / 2;
-    let rail_name = |below: i32| PinLabel::Beside {
-        offset: Point::new(GENERATED_LABEL_GUTTER, below * PIN_PITCH / 2),
-        reach: Point::new(1, 0),
-    };
     let mut placement = vec![
         (
             SymbolPinSide::Bottom,
             Point::new(0, half),
-            PinRole::Bidirectional,
-            PinLabel::Hidden
+            PinRole::Bidirectional
         );
         ports.len()
     ];
@@ -476,26 +471,18 @@ fn generate_amplifier(ports: &[PortSpec], pins: &AmplifierPins) -> GeneratedSymb
         SymbolPinSide::Left,
         Point::new(-half, -AMPLIFIER_INPUT_Y),
         PinRole::NonInvertingInput,
-        PinLabel::Hidden,
     );
     placement[pins.inverting] = (
         SymbolPinSide::Left,
         Point::new(-half, AMPLIFIER_INPUT_Y),
         PinRole::InvertingInput,
-        PinLabel::Hidden,
     );
-    placement[pins.output] = (
-        SymbolPinSide::Right,
-        Point::new(half, 0),
-        PinRole::Output,
-        PinLabel::Hidden,
-    );
+    placement[pins.output] = (SymbolPinSide::Right, Point::new(half, 0), PinRole::Output);
     if let Some(positive) = pins.positive {
         placement[positive] = (
             SymbolPinSide::Top,
             Point::new(0, -half),
             PinRole::PositiveSupply,
-            rail_name(1),
         );
     }
     if let Some(negative) = pins.negative {
@@ -503,7 +490,6 @@ fn generate_amplifier(ports: &[PortSpec], pins: &AmplifierPins) -> GeneratedSymb
             SymbolPinSide::Bottom,
             Point::new(0, half),
             PinRole::NegativeSupply,
-            rail_name(-1),
         );
     }
     let half_body = half - GENERATED_STUB;
@@ -511,7 +497,7 @@ fn generate_amplifier(ports: &[PortSpec], pins: &AmplifierPins) -> GeneratedSymb
         pins: ports
             .iter()
             .zip(&placement)
-            .map(|(port, (side, offset, role, _))| GeneratedPin {
+            .map(|(port, (side, offset, role))| GeneratedPin {
                 name: port.name.clone(),
                 direction: pin_direction(port.direction, *role),
                 side: *side,
@@ -522,7 +508,7 @@ fn generate_amplifier(ports: &[PortSpec], pins: &AmplifierPins) -> GeneratedSymb
         height: AMPLIFIER_SIZE,
         body: GeneratedBody::Amplifier,
         body_extent: (Point::new(-half_body, -half), Point::new(half_body, half)),
-        labels: placement.iter().map(|(_, _, _, label)| *label).collect(),
+        labels: vec![PinLabel::Hidden; ports.len()],
         marks: vec![PinMark::Plain; ports.len()],
     }
 }

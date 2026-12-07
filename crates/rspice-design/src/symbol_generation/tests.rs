@@ -443,24 +443,32 @@ fn an_amplifier_pin_set_draws_the_triangle_with_plus_on_top() {
     // The `+` mark has its upright beside the upper input; the `-` has none.
     assert!(outline.contains(&(vec![Point::new(-22, -24), Point::new(-22, -16)], false)));
     assert!(outline.contains(&(vec![Point::new(-26, 20), Point::new(-18, 20)], false)));
-    // The marks and the apex name the signal pins; rail names sit beside
-    // their leads, outside the body.
-    assert_eq!(
-        symbol.labels,
-        [
-            PinLabel::Hidden,
-            PinLabel::Hidden,
-            PinLabel::Beside {
-                offset: Point::new(4, 10),
-                reach: Point::new(1, 0)
-            },
-            PinLabel::Beside {
-                offset: Point::new(4, -10),
-                reach: Point::new(1, 0)
-            },
-            PinLabel::Hidden,
-        ]
+    // The marks and the apex name the signal pins and the rails are known
+    // by where they stand: no pin's name is lettered.
+    assert_eq!(symbol.labels, [PinLabel::Hidden; 5]);
+    let document = crate::symbol::SymbolDocument::from_generated(symbol);
+    assert!(document.pins.iter().all(|pin| pin.name_hidden));
+}
+
+/// A block's drawing names none of its pins, so it letters every one.
+#[test]
+fn a_generated_block_letters_every_pin_name() {
+    let symbol = generate_symbol(&[
+        spec("IN1", PortDirection::In),
+        spec("IN2", PortDirection::In),
+        spec("EN", PortDirection::In),
+        spec("OUT", PortDirection::Out),
+        spec("VDD", PortDirection::Supply),
+        spec("VSS", PortDirection::Supply),
+    ]);
+    assert_eq!(symbol.body, GeneratedBody::Block);
+    assert!(
+        !symbol.labels.contains(&PinLabel::Hidden),
+        "{:?}",
+        symbol.labels
     );
+    let document = crate::symbol::SymbolDocument::from_generated(symbol);
+    assert!(document.pins.iter().all(|pin| !pin.name_hidden));
 }
 
 #[test]

@@ -1809,6 +1809,100 @@ mod tests {
         }
     }
 
+    /// A generated amplifier placed on a sheet letters none of its pins'
+    /// names, its `+` and `-` marks, its apex and where its rails stand
+    /// naming them, so nothing it letters lies on a mark; a block letters
+    /// every pin's name.
+    #[test]
+    fn a_placed_amplifier_letters_no_pin_name_over_its_marks() {
+        let ports = |pins: &[(&str, PortDirection)]| {
+            pins.iter()
+                .map(|(name, direction)| port(name, *direction))
+                .collect::<Vec<_>>()
+        };
+        let amplifier = ResolvedCellSymbol::from_generated(&ports(&[
+            ("INP", PortDirection::In),
+            ("INN", PortDirection::In),
+            ("OUT", PortDirection::Out),
+            ("VDD", PortDirection::InOut),
+            ("VSS", PortDirection::InOut),
+        ]));
+        let block = ResolvedCellSymbol::from_generated(&ports(&[
+            ("IN1", PortDirection::In),
+            ("IN2", PortDirection::In),
+            ("EN", PortDirection::In),
+            ("OUT", PortDirection::Out),
+            ("VDD", PortDirection::Supply),
+            ("VSS", PortDirection::Supply),
+        ]));
+        let mut component = Component::new(1, ComponentType::CellInstance, Point::origin());
+        component.name = "X1".to_owned();
+        let (origin, scale) = (pos2(200.0, 200.0), 2.0);
+        let lettered = |symbol: &ResolvedCellSymbol| {
+            let ctx = egui::Context::default();
+            rspice_ui_kit::Theme::default().apply(&ctx);
+            let mut texts = Vec::new();
+            let _ = ctx.run_ui(
+                rspice_ui_kit::raster::display_input(egui::vec2(400.0, 400.0), 1.0),
+                |ui| {
+                    let painter = ui.painter().clone();
+                    draw_resolved_symbol(
+                        &painter,
+                        origin,
+                        scale,
+                        &component,
+                        symbol,
+                        Stroke::new(1.0, Color32::WHITE),
+                    );
+                    texts.clear();
+                    painter.for_each_shape(|shape| {
+                        if let Shape::Text(text) = &shape.shape {
+                            texts
+                                .push((text.galley.text().to_owned(), text.visual_bounding_rect()));
+                        }
+                    });
+                },
+            );
+            texts
+        };
+        let pin_names = |symbol: &ResolvedCellSymbol, texts: &[(String, egui::Rect)]| {
+            symbol
+                .connectable_pins()
+                .filter(|pin| texts.iter().any(|(text, _)| *text == pin.name))
+                .count()
+        };
+        // The `+` takes two strokes and the `-` one, left of the rails.
+        let marks = amplifier
+            .document()
+            .body
+            .iter()
+            .filter_map(|shape| match shape {
+                SymbolShape::Polyline {
+                    points,
+                    closed: false,
+                    ..
+                } if points.len() == 2 && points.iter().all(|point| point.x < 0) => {
+                    let screen = |point: Point| to_screen(origin, scale, &component, point);
+                    Some(egui::Rect::from_two_pos(screen(points[0]), screen(points[1])).expand(1.0))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(marks.len(), 3);
+
+        let texts = lettered(&amplifier);
+        assert!(!texts.is_empty(), "the instance letters its name");
+        for (text, rect) in &texts {
+            assert!(
+                marks.iter().all(|mark| !rect.intersects(*mark)),
+                "{text} at {rect:?} lies on a mark: {marks:?}"
+            );
+        }
+        assert_eq!(pin_names(&amplifier, &texts), 0, "{texts:?}");
+        let texts = lettered(&block);
+        assert_eq!(pin_names(&block, &texts), 6, "{texts:?}");
+    }
+
     /// A placed pin draws the mark its style puts where the lead meets the
     /// body: an open bubble the lead stops at, a wedge inside the body. A
     /// bare connection point draws nothing.
