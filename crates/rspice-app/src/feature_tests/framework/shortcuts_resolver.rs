@@ -504,21 +504,10 @@ fn complete_symbol_tool_surface_resolves_through_the_central_registry() {
         );
         assert_eq!(resolved.command, Some(expected), "key {key:?}");
     }
-
-    let unbound_select = state.resolve(
-        &snapshot(&[event(Key::S, Modifiers::NONE, false)], false),
-        &profile,
-        &CommandRegistry,
-        CommandPlatform::Desktop,
-        models_symbol(true),
-        Duration::from_millis(6),
-        |_| true,
-    );
-    assert_eq!(unbound_select.command, None);
 }
 
 #[test]
-fn plain_s_resolves_stretch_only_in_the_engineering_canvas() {
+fn plain_s_resolves_stretch_on_every_drawing_canvas() {
     let profile = ShortcutPreferences::default();
     assert!(
         profile
@@ -538,11 +527,13 @@ fn plain_s_resolves_stretch_only_in_the_engineering_canvas() {
         )
     };
 
-    assert_eq!(
-        resolve(design(true)).command,
-        Some(DesignCommand::StretchSelection.key())
-    );
-    assert_eq!(resolve(models_symbol(true)).command, None);
+    // A symbol is stretched as a schematic is.
+    for environment in [design(true), models_symbol(true)] {
+        assert_eq!(
+            resolve(environment).command,
+            Some(DesignCommand::StretchSelection.key())
+        );
+    }
 }
 
 #[test]
