@@ -892,7 +892,7 @@ fn a_placed_devices_symbol_is_edited_in_place() {
             .document()
             .wires
             .iter()
-            .flat_map(|wire| wire.points.clone())
+            .map(|wire| wire.points.clone())
             .collect::<Vec<_>>()
     };
     let before = wires(&user);
@@ -915,13 +915,18 @@ fn a_placed_devices_symbol_is_edited_in_place() {
         .expect("the edit stores");
     user.settle();
     let after = wires(&user);
-    let moved = before
-        .iter()
-        .zip(&after)
-        .filter(|(was, now)| was != now)
-        .collect::<Vec<_>>();
+    // The wire's end follows the pin by `delta`, and the wire is laid square
+    // again, so a bend may stand where the end was.
+    let (was, now) = (before.concat(), after.concat());
     assert!(
-        !moved.is_empty() && moved.iter().all(|(was, now)| **now - **was == delta),
-        "the wire on out followed the pin: {moved:?}"
+        now.iter()
+            .any(|point| !was.contains(point) && was.contains(&(*point - delta))),
+        "the wire on out followed the pin: {before:?} became {after:?}"
+    );
+    assert!(
+        after.iter().all(|points| points
+            .windows(2)
+            .all(|run| run[0].x == run[1].x || run[0].y == run[1].y)),
+        "every wire stays square: {after:?}"
     );
 }
