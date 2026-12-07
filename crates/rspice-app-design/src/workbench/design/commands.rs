@@ -248,8 +248,6 @@ pub enum DesignCommand {
     /// Declare a schematic port for each of the symbol's pins its schematic
     /// lacks: the other direction of the pin reconciliation.
     SymbolCreateSchematicPins,
-    /// Show or hide the placed preview beside the symbol canvas.
-    SymbolPlacedPreview,
     /// Turn snapping to the symbol grid on or off.
     SymbolSnapToGrid,
     /// Step the symbol grid to its next spacing, from 10 down to 1 and
@@ -465,7 +463,7 @@ const EXIT_SYMBOL_IN_PLACE: &[ShortcutBinding] = &[primary(
 
 impl DesignCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 120] = [
+    pub const ALL: [Self; 119] = [
         Self::NewStimulusDefinition,
         Self::DuplicateStimulusDefinition,
         Self::DeleteStimulusDefinition,
@@ -581,7 +579,6 @@ impl DesignCommand {
         Self::SymbolTextTool,
         Self::SymbolUpdatePinsFromContract,
         Self::SymbolCreateSchematicPins,
-        Self::SymbolPlacedPreview,
         Self::SymbolSnapToGrid,
         Self::SymbolCycleGridSpacing,
         Self::EditSymbolInPlace,
@@ -720,7 +717,6 @@ impl DesignCommand {
             Self::SymbolTextTool => CommandKey::new("symbol-text-tool"),
             Self::SymbolUpdatePinsFromContract => CommandKey::new("update-pins-from-contract"),
             Self::SymbolCreateSchematicPins => CommandKey::new("create-schematic-pins-from-symbol"),
-            Self::SymbolPlacedPreview => CommandKey::new("symbol-placed-preview"),
             Self::SymbolSnapToGrid => CommandKey::new("symbol-snap-to-grid"),
             Self::SymbolCycleGridSpacing => CommandKey::new("symbol-cycle-grid-spacing"),
             Self::EditSymbolInPlace => CommandKey::new("edit-symbol-in-place"),
@@ -1212,9 +1208,6 @@ impl DesignCommand {
                 symbol_canvas,
                 NONE,
             ),
-            Self::SymbolPlacedPreview => {
-                ("Preview as placed", "View", palette, symbol_canvas, NONE)
-            }
             Self::SymbolSnapToGrid => ("Snap to grid", "View", palette, symbol_canvas, NONE),
             Self::SymbolCycleGridSpacing => {
                 ("Cycle grid spacing", "View", palette, symbol_canvas, NONE)

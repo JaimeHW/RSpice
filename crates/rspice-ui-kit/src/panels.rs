@@ -99,8 +99,6 @@ pub enum WorkbenchIcon {
     Polygon,
     /// A magnet: snap to grid.
     Snap,
-    /// A sheet with a part placed on it: preview as placed.
-    Preview,
     Rotate,
     Mirror,
     MirrorVertical,
@@ -506,17 +504,6 @@ impl WorkbenchIcon {
                 painter.add(Shape::line(magnet, stroke));
                 line(&[(4.0, 8.0), (8.0, 8.0)]);
                 line(&[(16.0, 8.0), (20.0, 8.0)]);
-            }
-            Self::Preview => {
-                closed(&[
-                    (5.0, 3.0),
-                    (15.0, 3.0),
-                    (19.0, 7.0),
-                    (19.0, 21.0),
-                    (5.0, 21.0),
-                ]);
-                line(&[(15.0, 3.0), (15.0, 7.0), (19.0, 7.0)]);
-                closed(&[(8.0, 10.0), (8.0, 18.0), (15.0, 14.0)]);
             }
             // Selection transforms share their art with the design-system
             // icon set so the toolbar, the inspector action stack, and the

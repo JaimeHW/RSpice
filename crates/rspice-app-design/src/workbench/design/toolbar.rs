@@ -491,37 +491,22 @@ const SYMBOL: &[ToolbarEntry<DesignFeature>] = &[
             pressed: None,
         }),
     }),
-    ToolbarEntry::Separator,
-    // Edited in place, the symbol already stands placed on its sheet, so the
-    // preview gives way to the way back.
-    ToolbarEntry::Only(
-        symbol_in_own_view,
-        &[ToolbarEntry::Control(ToolbarControl {
-            show: preview_as_placed_toggle,
-            overflow: Some(ToolbarIcon {
-                key: DesignCommand::SymbolPlacedPreview.key(),
-                icon: WorkbenchIcon::Preview,
-                label: Some(SYMBOL_TOGGLES[2].1),
-                pressed: None,
-            }),
-        })],
-    ),
+    // Edited in place, the way back to the sheet.
     ToolbarEntry::Only(
         symbol_in_place,
-        &[labelled(
-            DesignCommand::ExitSymbolInPlace.key(),
-            WorkbenchIcon::ArrowUp,
-            "Return to parent",
-        )],
+        &[
+            ToolbarEntry::Separator,
+            labelled(
+                DesignCommand::ExitSymbolInPlace.key(),
+                WorkbenchIcon::ArrowUp,
+                "Return to parent",
+            ),
+        ],
     ),
 ];
 
 fn symbol_in_place(reads: &Reads<'_, DesignFeature>) -> bool {
     in_place_session(&reads.state.symbol.in_place, reads.model).is_some()
-}
-
-fn symbol_in_own_view(reads: &Reads<'_, DesignFeature>) -> bool {
-    !symbol_in_place(reads)
 }
 
 fn symbol_grid_shown(reads: &Reads<'_, DesignFeature>) -> bool {
@@ -533,11 +518,10 @@ fn symbol_grid_shown(reads: &Reads<'_, DesignFeature>) -> bool {
 const SYMBOL_GRID_SPACING: &str = "Grid spacing";
 
 /// The symbol row's toggles, each drawn as its icon under its name: show
-/// grid, snap to grid, and preview as placed.
-const SYMBOL_TOGGLES: [(WorkbenchIcon, &str); 3] = [
+/// grid and snap to grid.
+const SYMBOL_TOGGLES: [(WorkbenchIcon, &str); 2] = [
     (WorkbenchIcon::Grid, "Show grid"),
     (WorkbenchIcon::Snap, "Snap to grid"),
-    (WorkbenchIcon::Preview, "Preview as placed on a sheet"),
 ];
 
 fn show_grid_toggle(cx: &mut Cx<'_, DesignFeature>, ui: &mut egui::Ui, layout: LayoutSpec) {
@@ -546,10 +530,6 @@ fn show_grid_toggle(cx: &mut Cx<'_, DesignFeature>, ui: &mut egui::Ui, layout: L
 
 fn snap_to_grid_toggle(cx: &mut Cx<'_, DesignFeature>, ui: &mut egui::Ui, layout: LayoutSpec) {
     symbol_toggle(ui, &mut cx.state.symbol.editor.snap_to_grid, 1, layout);
-}
-
-fn preview_as_placed_toggle(cx: &mut Cx<'_, DesignFeature>, ui: &mut egui::Ui, layout: LayoutSpec) {
-    symbol_toggle(ui, &mut cx.state.symbol.editor.preview_as_placed, 2, layout);
 }
 
 /// The symbol row's toggle `index` of [`SYMBOL_TOGGLES`], flipping `value`.

@@ -72,34 +72,6 @@ fn preview_viewport_fits_nonzero_origin_as_placed_symbol() {
         "effective max={max_screen:?}"
     );
 }
-/// The tile's header states the scale the tile draws at, in the status
-/// bar's terms. It said "100%" whatever the symbol's size: a large symbol
-/// fitted into the tile at a fifth of that read as drawn at full size.
-#[test]
-fn the_preview_header_states_the_scale_it_draws_at() {
-    let large = SymbolDocument {
-        body: vec![SymbolShape::Polyline {
-            points: vec![
-                Point::new(-300, -220),
-                Point::new(300, -220),
-                Point::new(300, 220),
-                Point::new(-300, 220),
-            ],
-            closed: true,
-            style: Default::default(),
-        }],
-        ..SymbolDocument::default()
-    };
-    let body = Rect::from_min_size(pos2(0.0, 0.0), vec2(240.0, 142.0));
-    let zoom = preview_viewport_for_tile(body, &large).zoom;
-
-    assert!(zoom < 1.0, "{zoom}");
-    assert_eq!(
-        preview_scale_label(zoom),
-        format!("AS PLACED \u{b7} {}%", (zoom * 100.0).round())
-    );
-    assert_ne!(preview_scale_label(zoom), "AS PLACED \u{b7} 100%");
-}
 /// The display lattice is body artwork's business. A terminal that landed on
 /// a fine grid point is a terminal a parent schematic cannot wire to, so the
 /// pin snap is deliberately not the one the toolbar shows.

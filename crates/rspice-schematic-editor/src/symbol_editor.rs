@@ -54,14 +54,6 @@ use rspice_ui_kit::{
 use session::{SymbolEditorSession, SymbolGridSpacing, SymbolTool};
 
 const PIN_HIT_RADIUS: f32 = 10.0;
-const PREVIEW_TILE_MAX_WIDTH: f32 = 240.0;
-const PREVIEW_TILE_MAX_HEIGHT: f32 = 168.0;
-const PREVIEW_TILE_MIN_HEIGHT: f32 = 118.0;
-/// How many preview columns wide a canvas is before it gives one up: below
-/// this the drawing needs the room more than the preview does.
-const PREVIEW_CANVAS_PER_COLUMN: f32 = 3.0;
-const PREVIEW_TILE_MARGIN: f32 = 12.0;
-const PREVIEW_TILE_HEADER: f32 = 26.0;
 const PREVIEW_FIT_PADDING: f32 = 10.0;
 
 /// The map between symbol coordinates and the screen.
@@ -284,51 +276,6 @@ pub fn draw_canvas(
     let painter = ui.painter_at(viewport.rect);
     painter.rect_filled(viewport.rect, 0.0, t.color.canvas_bg);
     draw_in_place(&painter, viewport, document, editor, ports, session);
-}
-
-/// How much of a symbol canvas `width` wide the placed preview keeps for
-/// itself: a column at the canvas's right edge, the tile and its margins
-/// wide, or nothing where the canvas is too narrow to give a column up.
-///
-/// The preview has room of its own rather than floating over the drawing,
-/// so no zoom or pan can put any of the drawing under it.
-pub fn preview_column_width(width: f32) -> f32 {
-    let column = PREVIEW_TILE_MAX_WIDTH + PREVIEW_TILE_MARGIN * 2.0;
-    if width >= column * PREVIEW_CANVAS_PER_COLUMN {
-        column
-    } else {
-        0.0
-    }
-}
-
-/// The placed preview in its own `column` beside the drawing: canvas ground
-/// under a rule that parts it from the drawing, and the tile at its foot.
-pub fn draw_preview_column(
-    ui: &mut Ui,
-    column: Rect,
-    document: &SymbolDocument,
-    ports: &[PortSpec],
-    reference: &CellViewRef,
-) {
-    if column.width() <= 0.0 {
-        return;
-    }
-    let t = Tokens::get(ui.ctx());
-    let painter = ui.painter_at(column);
-    painter.rect_filled(column, 0.0, t.color.canvas_bg);
-    painter.vline(
-        column.left() + 0.5,
-        column.y_range(),
-        Stroke::new(1.0, t.color.border),
-    );
-    draw_preview_tile(
-        ui,
-        preview_tile_rect(column),
-        document,
-        ports,
-        reference,
-        &t,
-    );
 }
 
 /// Every editable layer of the symbol — grid, artwork, pins, labels, the
@@ -1226,64 +1173,8 @@ fn attribute_lettering(
     ))
 }
 
-fn draw_preview_tile(
-    ui: &mut Ui,
-    rect: Rect,
-    document: &SymbolDocument,
-    ports: &[PortSpec],
-    reference: &CellViewRef,
-    t: &Tokens,
-) {
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, t.radius_lg, t.color.bg_panel);
-    painter.rect_stroke(
-        rect,
-        t.radius_lg,
-        Stroke::new(1.0, t.color.border_strong),
-        egui::StrokeKind::Inside,
-    );
-    let header = Rect::from_min_max(
-        rect.min,
-        pos2(rect.right(), rect.top() + PREVIEW_TILE_HEADER),
-    );
-    painter.hline(
-        header.x_range(),
-        header.bottom() - 0.5,
-        Stroke::new(1.0, t.color.border),
-    );
-    let body = Rect::from_min_max(
-        pos2(rect.left(), rect.top() + PREVIEW_TILE_HEADER),
-        rect.max,
-    );
-    let viewport = preview_viewport_for_tile(body, document);
-    painter.text(
-        header.left_center() + vec2(8.0, 0.0),
-        Align2::LEFT_CENTER,
-        preview_scale_label(viewport.zoom),
-        theme::mono(10.0, FontWeight::Regular),
-        t.color.text_faint,
-    );
-    let mut binding = LibraryCellInstance::new(&reference.library, &reference.cell, "schematic");
-    binding.bind_interface(ports);
-    let mut component =
-        Component::new(0, ComponentType::CellInstance, Point::origin()).with_library_cell(binding);
-    component.name = "X1".to_owned();
-    component.value = reference.cell.clone();
-    let resolved = ResolvedCellSymbol::from_authored_document(document.clone(), ports);
-    let symbol_painter = painter.with_clip_rect(body.shrink(2.0));
-    draw_resolved_symbol(
-        &symbol_painter,
-        viewport.world_to_screen(Point::origin()),
-        viewport.zoom,
-        &component,
-        &resolved,
-        Stroke::new(1.1, t.color.symbol),
-    );
-}
-
 /// Draw a symbol document fitted into `rect`, exactly as it will appear on
-/// a sheet. Shared by the editor's as-placed tile and the inspector hero so
-/// the two can never disagree about what the symbol looks like.
+/// a sheet: the thumbnails the inspector and the library show.
 pub fn draw_document_preview(
     painter: &egui::Painter,
     rect: Rect,
@@ -1308,25 +1199,6 @@ pub fn draw_document_preview(
         &resolved,
         Stroke::new(1.1, color),
     );
-}
-
-/// The preview's header: the scale the tile draws the symbol at, in the
-/// status bar's terms, where 100% is a schematic at 100%.
-fn preview_scale_label(zoom: f32) -> String {
-    format!("AS PLACED \u{b7} {}%", (zoom * 100.0).round())
-}
-
-/// The tile, at the foot of the preview's own `column`.
-fn preview_tile_rect(column: Rect) -> Rect {
-    let width = (column.width() - PREVIEW_TILE_MARGIN * 2.0).max(0.0);
-    let available_height = (column.height() - PREVIEW_TILE_MARGIN * 2.0).max(0.0);
-    let height = PREVIEW_TILE_MAX_HEIGHT
-        .min(available_height)
-        .max(PREVIEW_TILE_MIN_HEIGHT.min(available_height));
-    Rect::from_min_size(
-        column.right_bottom() - vec2(width + PREVIEW_TILE_MARGIN, height + PREVIEW_TILE_MARGIN),
-        vec2(width, height),
-    )
 }
 
 fn preview_viewport_for_tile(rect: Rect, document: &SymbolDocument) -> SymbolViewport {

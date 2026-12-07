@@ -109,8 +109,8 @@ fn amp_in(window: egui::Vec2) -> (Replay, rspice_app_state::state::CellViewRef) 
 }
 
 /// At 1024 px the symbol row lays every tool it has room for before the run
-/// controls, and sets the rest aside behind More tools, in order: Zoom in,
-/// the grid spacing and the placed preview among them. Fit
+/// controls, and sets the rest aside behind More tools, in order: Zoom in
+/// and the grid spacing among them. Fit
 /// leads the zoom group, so the row keeps it and sets Zoom in aside first.
 /// Each answers from there as its button does.
 #[test]
@@ -124,7 +124,7 @@ fn at_1024_the_symbol_row_sets_aside_what_it_has_no_room_for() {
             "{drawn} stands in the row: {controls:?}"
         );
     }
-    for set_aside in ["Zoom in", "Preview as placed on a sheet"] {
+    for set_aside in ["Zoom in", "Grid spacing"] {
         assert!(
             !controls
                 .iter()
@@ -145,14 +145,8 @@ fn at_1024_the_symbol_row_sets_aside_what_it_has_no_room_for() {
             .unwrap_or_else(|| panic!("More tools lists {label}: {rows:?}"))
     };
     assert!(at("Zoom in") < at("Grid spacing"));
-    assert!(at("Grid spacing") < at("Preview as placed on a sheet"));
-
-    assert!(!replay.app.state.design.symbol.editor.preview_as_placed);
-    replay.click("Preview as placed on a sheet", Role::Button);
-    assert!(replay.app.state.design.symbol.editor.preview_as_placed);
 
     let spacing = replay.app.state.design.symbol.editor.grid_spacing;
-    replay.click("More tools", Role::Button);
     replay.click("Grid spacing", Role::Button);
     assert_ne!(
         replay.app.state.design.symbol.editor.grid_spacing, spacing,

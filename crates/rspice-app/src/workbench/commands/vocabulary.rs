@@ -459,7 +459,6 @@ static COMMAND_ORDER: &[CommandKey] = &[
     DesignCommand::AnnotateTransientVoltages.key(),
     DesignCommand::GridSnapRouting.key(),
     DesignCommand::VisibilityOptions.key(),
-    DesignCommand::SymbolPlacedPreview.key(),
     DesignCommand::SymbolSnapToGrid.key(),
     DesignCommand::SymbolCycleGridSpacing.key(),
     ShellCommand::ToggleFullScreen.key(),

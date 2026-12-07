@@ -250,9 +250,9 @@ impl CommandSet for DesignCommand {
     /// front; a pin turn also needs one pin selected alone, and the contract
     /// update an interface to reconcile with. Creating schematic pins needs
     /// a schematic that lacks one of the symbol's pins and names what is
-    /// missing; the placed preview a symbol in front. Editing a symbol in place
-    /// needs a schematic in front and an instance whose symbol can be, and
-    /// names what it lacks; leaving needs a symbol edited in place in front.
+    /// missing. Editing a symbol in place needs a schematic in front and an
+    /// instance whose symbol can be, and names what it lacks; leaving needs
+    /// a symbol edited in place in front.
     fn availability(self, reads: &Reads<'_, DesignFeature>) -> CommandAvailability {
         let schematic = schematic_editor(reads);
         let selected = reads.state.selected_stimulus_definition.is_some();
@@ -602,19 +602,8 @@ impl CommandSet for DesignCommand {
                 .model
                 .symbol_pins_missing_from_schematic(&reads.model.workspace.content.active_view)
                 .err(),
-            Self::SymbolPlacedPreview
-                if !routed::symbol_editor(reads.wb.workspace, reads.model) =>
-            {
-                Some("open a symbol")
-            }
             Self::SymbolSnapToGrid | Self::SymbolCycleGridSpacing => {
                 (!routed::symbol_editor(reads.wb.workspace, reads.model)).then_some("open a symbol")
-            }
-            // Edited in place, the symbol already stands placed on its sheet.
-            Self::SymbolPlacedPreview => {
-                in_place_session(&reads.state.symbol.in_place, reads.model)
-                    .is_some()
-                    .then_some("the symbol is shown placed on its sheet")
             }
             Self::EditSymbolInPlace => match selected_symbol_in_place_target(reads.model) {
                 Ok(_) if schematic => None,
@@ -711,9 +700,6 @@ impl CommandSet for DesignCommand {
             }
             Self::SetStandardValueSeries(series) => {
                 return Some(reads.model.workspace.content.standard_value_series == series);
-            }
-            Self::SymbolPlacedPreview => {
-                return Some(reads.state.symbol.editor.preview_as_placed);
             }
             Self::SymbolSnapToGrid => return Some(reads.state.symbol.editor.snap_to_grid),
             Self::SelectionFilter(kind) => {
@@ -1207,10 +1193,6 @@ impl CommandSet for DesignCommand {
                 match created {
                     Ok(text) | Err(text) => cx.wb.prompt(text),
                 }
-            }
-            Self::SymbolPlacedPreview => {
-                let preview = &mut cx.state.symbol.editor.preview_as_placed;
-                *preview = !*preview;
             }
             Self::SymbolSnapToGrid => {
                 let snap = &mut cx.state.symbol.editor.snap_to_grid;

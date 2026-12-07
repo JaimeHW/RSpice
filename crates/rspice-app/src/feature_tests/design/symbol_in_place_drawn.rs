@@ -295,14 +295,10 @@ fn the_shell_says_the_symbol_is_edited_in_place_and_where() {
     assert!(title.starts_with("top"), "{title}");
 }
 
-/// The placed preview has nothing to add in place, where the symbol already
-/// stands placed on its sheet: its toolbar toggle gives way to the way back,
-/// and its command says why it is not offered. In the symbol's own view the
-/// toggle is there.
+/// In place the symbol row offers the way back to the sheet; in the
+/// symbol's own view it does not.
 #[test]
-fn the_placed_preview_is_not_offered_in_place() {
-    use rspice_app_workbench::workbench::framework::command_registry::CommandAvailability;
-
+fn in_place_the_symbol_row_offers_the_way_back() {
     let mut fixture = InPlace::new();
     let entered = fixture.enter();
     let buttons: Vec<&str> = entered
@@ -310,10 +306,6 @@ fn the_placed_preview_is_not_offered_in_place() {
         .filter(|control| control.role == Role::Button)
         .map(|control| control.label.as_str())
         .collect();
-    assert!(
-        !buttons.contains(&"Preview as placed on a sheet"),
-        "{buttons:?}"
-    );
     // The key is lettered as the host writes it: Enter, or ↩ on a Mac.
     let enter = rspice_app_state::state::shortcuts::ShortcutStroke::new(
         egui::Key::Enter,
@@ -324,22 +316,14 @@ fn the_placed_preview_is_not_offered_in_place() {
     .display_label_for(egui::os::OperatingSystem::default());
     let back = format!("Return to parent ({enter})");
     assert!(buttons.contains(&back.as_str()), "{buttons:?}");
-    assert_eq!(
-        fixture
-            .replay
-            .app
-            .command_availability(DesignCommand::SymbolPlacedPreview.key()),
-        CommandAvailability::Disabled("the symbol is shown placed on its sheet")
-    );
 
     fixture.replay.key(egui::Key::Escape, egui::Modifiers::NONE);
     let symbol = fixture.symbol.clone();
     fixture.replay.app.state.open_workspace_view(symbol);
     let own = fixture.replay.frames(vec![]);
     assert!(
-        own.iter()
-            .any(|control| control.label == "Preview as placed on a sheet"),
-        "the symbol's own view offers the preview"
+        !own.iter().any(|control| control.label == back),
+        "the symbol's own view has no way back"
     );
 }
 

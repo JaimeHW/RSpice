@@ -373,7 +373,6 @@ pub struct SymbolEditorSession {
     pub show_grid: bool,
     pub snap_to_grid: bool,
     pub grid_spacing: SymbolGridSpacing,
-    pub preview_as_placed: bool,
     /// The instance a symbol edited in place stands as on its parent sheet,
     /// which the canvas letters it as; `None` in the symbol's own view,
     /// which letters it as a new part.
@@ -422,7 +421,6 @@ impl Default for SymbolEditorSession {
             show_grid: true,
             snap_to_grid: true,
             grid_spacing: SymbolGridSpacing::Ten,
-            preview_as_placed: false,
             in_place_instance: None,
             clipboard: SymbolClipboard::default(),
         }
