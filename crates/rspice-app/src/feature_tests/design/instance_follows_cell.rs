@@ -22,12 +22,11 @@ fn declare(user: &mut User, ports: &[(&str, PortDirection)]) {
         .iter()
         .map(|(name, direction)| SymbolPin::new(*name, *direction, None))
         .collect::<Vec<_>>();
-    let outcome = user
-        .app
-        .state
-        .model
+    let model = &mut user.app.state.model;
+    let area = model.schematic_drawing_area(&model.workspace.content.active_view.clone());
+    let outcome = model
         .schematic
-        .declare_ports_for_symbol_pins(&pins, "Place pins")
+        .declare_ports_for_symbol_pins(&pins, "Place pins", area)
         .expect("the ports are declared");
     assert!(outcome.refused.is_empty(), "{:?}", outcome.refused);
     user.settle();
@@ -469,13 +468,7 @@ fn a_model_bound_symbol_made_again_is_drawn_by_its_instance() {
     set_vendor(&mut user, &["inp", "inn", "out", "vcc", "vee"]);
     user.settle();
     user.app
-        .execute_command_key(DesignCommand::SymbolFromModel.key());
-    user.settle();
-    user.app
-        .state
-        .design
-        .create_model_bound_symbol
-        .pin_contract_reviewed = true;
+        .execute_command_key(DesignCommand::SymbolForSubcircuit.key());
     user.settle();
     user.click("Create and place");
     user.settle();
@@ -526,13 +519,7 @@ fn a_model_bound_symbol_made_again_is_drawn_by_its_instance() {
 
     set_vendor(&mut user, &["inp", "inn", "en", "out", "vcc"]);
     user.app
-        .execute_command_key(DesignCommand::SymbolFromModel.key());
-    user.settle();
-    user.app
-        .state
-        .design
-        .create_model_bound_symbol
-        .pin_contract_reviewed = true;
+        .execute_command_key(DesignCommand::SymbolForSubcircuit.key());
     user.settle();
     user.click("Create and place");
     user.settle();

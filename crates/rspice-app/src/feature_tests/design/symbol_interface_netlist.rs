@@ -221,12 +221,11 @@ fn a_schematic_cells_part_follows_its_ports_and_is_named_with_its_symbols_prefix
         ("VSS", PortDirection::InOut),
     ]
     .map(|(name, direction)| SymbolPin::new(name, direction, None));
-    let outcome = replay
-        .app
-        .state
-        .model
+    let model = &mut replay.app.state.model;
+    let area = model.schematic_drawing_area(&model.workspace.content.active_view.clone());
+    let outcome = model
         .schematic
-        .declare_ports_for_symbol_pins(&pins, "Place pins")
+        .declare_ports_for_symbol_pins(&pins, "Place pins", area)
         .expect("the schematic takes the ports");
     assert!(outcome.refused.is_empty(), "{:?}", outcome.refused);
     replay.frames(Vec::new());
@@ -407,13 +406,7 @@ fn a_subcircuits_part_follows_the_subcircuits_terminals() {
     let drawing = state.model.workspace.content.active_view.clone();
     replay
         .app
-        .execute_command_key(DesignCommand::SymbolFromModel.key());
-    replay
-        .app
-        .state
-        .design
-        .create_model_bound_symbol
-        .pin_contract_reviewed = true;
+        .execute_command_key(DesignCommand::SymbolForSubcircuit.key());
     replay.click("Create and place", egui::accesskit::Role::Button);
     let binding = replay
         .app
