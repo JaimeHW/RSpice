@@ -2211,7 +2211,10 @@ mod validation_tests {
             SymbolEditorMetadata::load_from_view(&view, &document).expect("sidecar round trips");
 
         assert_eq!(restored, metadata);
-        assert_eq!(restored.placement_reference_prefix().as_deref(), Some("OPA"));
+        assert_eq!(
+            restored.placement_reference_prefix().as_deref(),
+            Some("OPA")
+        );
     }
 
     /// A reference prefix is one to eight letters, as placement follows it
