@@ -166,6 +166,13 @@ pub(super) fn emit_model_plan(
                 .transpose()
         })
         .collect::<JitResult<Vec<_>>>()?;
+    // A routed model's lane charges, after every entry the kernels call, so
+    // an image without them is the image it was.
+    let row_charges = plan
+        .row_charges
+        .as_ref()
+        .map(|row_charges| image.append_value(row_charges.program.borrow(), "row charges"))
+        .transpose()?;
     let evaluation_kernel = image.append_fused_evaluation_kernel(
         assignment,
         prelude,
@@ -196,6 +203,7 @@ pub(super) fn emit_model_plan(
         reactive_jacobians,
         noise_psd,
         noise_exponents,
+        row_charges,
     };
     Ok(A64Image::new(
         image.finish_image()?,
@@ -246,6 +254,7 @@ pub(super) fn emit_observation_image(
         reactive_jacobians: Vec::new(),
         noise_psd: Vec::new(),
         noise_exponents: Vec::new(),
+        row_charges: None,
     };
     Ok(A64Image::new(
         image.finish_image()?,
@@ -330,6 +339,7 @@ mod tests {
             // prelude, and a pass rooted on the observable set.
             prelude: None,
             assignment_coverage: NativeAssignmentCoverage::ObservableVariables,
+            row_charges: None,
             assignments: vec![NativeAssignment::Direct {
                 var_index: 0,
                 program: constant(3.0),

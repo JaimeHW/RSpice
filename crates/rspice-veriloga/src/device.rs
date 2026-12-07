@@ -895,6 +895,65 @@ impl NegativeNoiseReports {
     }
 }
 
+/// The code a routed model's lane charges are evaluated by on this build's
+/// route: the entry the model's native image or browser module carries (see
+/// `crate::jit::cfg_row_charges`). The interpreter route has none and
+/// interprets the canonical slice the plan holds.
+#[cfg(feature = "native")]
+type RowChargeCode<'a> = &'a NativeModel;
+#[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
+type RowChargeCode<'a> = &'a WasmJitExecutable;
+#[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+type RowChargeCode<'a> = std::marker::PhantomData<&'a ()>;
+
+/// Each lane's charge at `node_potentials`, of which the first `terminals`
+/// are the terminals', into `out`: by the compiled entry on a compiled route,
+/// with no interpreter fallback, and by the canonical interpreter on the
+/// interpreter's.
+fn evaluate_row_charges(
+    plan: &crate::row_charge::RowChargePlan,
+    context: &crate::vm::VmContext,
+    code: RowChargeCode<'_>,
+    node_potentials: &[f64],
+    terminals: usize,
+    out: &mut Vec<f64>,
+) -> Result<(), VmError> {
+    #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+    {
+        out.clear();
+        out.resize(plan.lane_count(), 0.0);
+        let (terminal, internal) = node_potentials.split_at(terminals.min(node_potentials.len()));
+        #[cfg(feature = "native")]
+        {
+            let ctx =
+                crate::native::EvalContext::for_pure_readback(context, terminal, internal, out);
+            if !code.run_row_charges(&ctx) {
+                return Err(VmError::NativeJit(
+                    "native JIT image has no row-charge entry; no interpreter fallback".into(),
+                ));
+            }
+            if let Some(error) = ctx.take_native_runtime_error() {
+                return Err(VerilogADevice::native_runtime_error_to_vm(error));
+            }
+        }
+        #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
+        if !code
+            .run_row_charges(context, terminal, internal, out)
+            .map_err(VmError::WasmJit)?
+        {
+            return Err(VmError::WasmJit(
+                "browser JIT module has no row-charge entry; no interpreter fallback".into(),
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+    {
+        let _ = (code, terminals);
+        plan.evaluate(context, node_potentials, out)
+    }
+}
+
 /// The point an evaluation integrated its contributions' charges at, kept
 /// until a reader of their candidates asks for the charges.
 ///
@@ -908,6 +967,8 @@ impl NegativeNoiseReports {
 struct DeferredRowCharges {
     /// The evaluation's node potentials, terminals first.
     node_potentials: Vec<f64>,
+    /// How many of [`Self::node_potentials`] are the terminals'.
+    terminals: usize,
     /// Each lane's candidate status before the evaluation published it.
     statuses: Vec<u8>,
     /// The companion rule the evaluation integrated under.
@@ -920,18 +981,26 @@ struct DeferredRowCharges {
 }
 
 impl DeferredRowCharges {
-    /// Each lane's charge at the evaluation's point, evaluated on the first
-    /// read.
+    /// Each lane's charge at the evaluation's point, evaluated by `code` on
+    /// the first read.
     fn charges(
         &self,
         plan: &crate::row_charge::RowChargePlan,
         context: &crate::vm::VmContext,
+        code: RowChargeCode<'_>,
     ) -> Result<&[f64], VmError> {
         self.charges
             .get_or_init(|| {
                 let mut charges = Vec::new();
-                plan.evaluate(context, &self.node_potentials, &mut charges)
-                    .map(|()| charges)
+                evaluate_row_charges(
+                    plan,
+                    context,
+                    code,
+                    &self.node_potentials,
+                    self.terminals,
+                    &mut charges,
+                )
+                .map(|()| charges)
             })
             .as_deref()
             .map_err(Clone::clone)
@@ -5135,7 +5204,7 @@ impl VerilogADevice {
             .row_charge_deferred
             .as_ref()
             .zip(plan)
-            .map(|(deferred, plan)| deferred.charges(plan, &self.context));
+            .map(|(deferred, plan)| deferred.charges(plan, &self.context, self.row_charge_code()));
         let lane_base = self.row_charge_base();
         let charge = |index: usize, slot: usize| {
             let (Some(&current), Some(&previous), Some(&older), Some(&companion_previous)) = (
@@ -7401,6 +7470,44 @@ impl VerilogADevice {
         self.context.state_values.len().saturating_sub(lanes)
     }
 
+    /// Each lane's charge at the last evaluation's point, by this build's
+    /// route and by the canonical interpreter, for the tests that hold the
+    /// two to the bit. `None` before an evaluation that integrated them.
+    #[cfg(all(test, feature = "native"))]
+    pub(crate) fn row_charges_by_route_and_interpreter(
+        &self,
+    ) -> Option<Result<(Vec<f64>, Vec<f64>), VmError>> {
+        let deferred = self.row_charge_deferred.as_deref()?;
+        let plan = self.model.row_charges.as_ref()?;
+        let mut by_route = Vec::new();
+        let mut interpreted = Vec::new();
+        Some(
+            evaluate_row_charges(
+                plan,
+                &self.context,
+                self.row_charge_code(),
+                &deferred.node_potentials,
+                deferred.terminals,
+                &mut by_route,
+            )
+            .and_then(|()| {
+                plan.evaluate(&self.context, &deferred.node_potentials, &mut interpreted)
+            })
+            .map(|()| (by_route, interpreted)),
+        )
+    }
+
+    /// The compiled code this device's lane charges are evaluated by.
+    fn row_charge_code(&self) -> RowChargeCode<'_> {
+        #[cfg(feature = "native")]
+        let code = self.native_model.as_ref();
+        #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
+        let code = self.wasm_jit_model.as_ref();
+        #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+        let code = std::marker::PhantomData;
+        code
+    }
+
     /// Hold each integrated `ddt` site's accepted history at zero, so the
     /// site evaluates to `a0·q` and its contribution carries `a0` times the
     /// contribution's charge. Every road that writes an accepted history (an
@@ -7461,6 +7568,7 @@ impl VerilogADevice {
         let mut deferred = self.row_charge_deferred.take().unwrap_or_else(|| {
             Box::new(DeferredRowCharges {
                 node_potentials: Vec::new(),
+                terminals: 0,
                 statuses: Vec::new(),
                 coefficients,
                 history: Vec::new(),
@@ -7472,6 +7580,7 @@ impl VerilogADevice {
             self.model.num_terminals,
             &mut deferred.node_potentials,
         );
+        deferred.terminals = self.model.num_terminals;
         deferred.statuses.clear();
         deferred
             .statuses
@@ -7485,7 +7594,11 @@ impl VerilogADevice {
         let starting = coefficients.active
             && self.context.state_initialized[base..base + lanes].contains(&false);
         let charges = if starting {
-            Some(deferred.charges(plan, &self.context)?.to_vec())
+            Some(
+                deferred
+                    .charges(plan, &self.context, self.row_charge_code())?
+                    .to_vec(),
+            )
         } else {
             None
         };
@@ -7576,7 +7689,7 @@ impl VerilogADevice {
         ) else {
             return Ok(());
         };
-        let charges = deferred.charges(plan, &self.context)?;
+        let charges = deferred.charges(plan, &self.context, self.row_charge_code())?;
         let base = self.row_charge_base();
         for (index, &charge) in charges.iter().enumerate() {
             let slot = base + index;
@@ -7611,7 +7724,7 @@ impl VerilogADevice {
             return;
         };
         let base = self.row_charge_base();
-        let charges = deferred.charges(plan, &self.context);
+        let charges = deferred.charges(plan, &self.context, self.row_charge_code());
         let context = &mut self.context;
         for (index, &status) in deferred.statuses.iter().enumerate() {
             let slot = base + index;

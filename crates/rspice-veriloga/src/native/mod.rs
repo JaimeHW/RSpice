@@ -389,6 +389,81 @@ endmodule
         assert!(context.take_runtime_error().is_none());
     }
 
+    /// A routed model's lane charges run from the row-charge entry its image
+    /// carries. A weight chosen by bias routes the charge; across a transient
+    /// that switches it back and forth, the truncation walk, the acceptance
+    /// and a restated rule read every lane's charge and interpret none, and
+    /// each one the image computes is the canonical interpreter's to the bit.
+    #[test]
+    fn a_routed_models_lane_charges_run_from_its_image() {
+        let source = "module weighted_derivative(p,n,c); inout p,n,c; electrical p,n,c;                       analog I(p,n)<+((V(c,n)>0)?2.0:4.0)*ddt(V(p,n)); endmodule";
+        let report = VerilogACompiler::new(CompilerOptions::default())
+            .compile_runtime(source, None)
+            .expect("compile the weighted charge");
+        assert!(
+            report.model.row_charges.is_some(),
+            "the weight routes the charge"
+        );
+        let mut device = crate::device::VerilogADevice::try_new_with_canonical_ir(
+            "X",
+            report.model,
+            &report.canonical_ir,
+            &[1, 0, 2],
+        )
+        .expect("native device");
+        let interpreted = crate::row_charge::interpreted_evaluations;
+        let mut charges = 0_usize;
+        let mut before = interpreted();
+        device.try_set_analysis_type(0).unwrap();
+        device.update_voltages(&[1.0, 4.0]);
+        assert_eq!(device.try_evaluate().unwrap(), vec![0.0]);
+        device.advance_state();
+        device.try_set_analysis_type(2).unwrap();
+        device.set_timestep(0.5);
+        for (step, (driven, control)) in [(3.0, -2.0), (2.0, 1.0), (-1.0, -3.0), (0.5, 2.0)]
+            .into_iter()
+            .enumerate()
+        {
+            device.update_voltages(&[driven, control]);
+            device.try_evaluate().unwrap();
+            device.visit_dynamic_charges(&mut |_| charges += 1);
+            assert_eq!(
+                interpreted(),
+                before,
+                "step {step} interpreted a lane charge"
+            );
+            let (by_image, by_interpreter) = device
+                .row_charges_by_route_and_interpreter()
+                .expect("the evaluation deferred its charges")
+                .unwrap();
+            let weight = if control > 0.0 { 2.0 } else { 4.0 };
+            assert_eq!(by_interpreter, vec![weight * driven], "step {step}");
+            assert_eq!(
+                by_image.iter().map(|q| q.to_bits()).collect::<Vec<_>>(),
+                by_interpreter
+                    .iter()
+                    .map(|q| q.to_bits())
+                    .collect::<Vec<_>>(),
+                "step {step}"
+            );
+            before = interpreted();
+            // A new rule settles the lanes on the first step; the same rule
+            // restated leaves them to the acceptance on the others.
+            device
+                .try_set_integration_coefficients(
+                    crate::vm::IntegrationCoefficients::backward_euler(0.25).unwrap(),
+                )
+                .unwrap();
+            device.advance_state();
+            assert_eq!(
+                interpreted(),
+                before,
+                "step {step} accepted by interpreting"
+            );
+        }
+        assert!(charges > 0, "the truncation walk read the lanes");
+    }
+
     /// A module contributing a right-nested `?:` chain of `branches` arms:
     /// arm `i` selects `i` below `i + 0.5`, and the last else-branch is -1.
     fn conditional_chain_source(branches: usize) -> String {

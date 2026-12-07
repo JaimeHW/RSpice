@@ -38,10 +38,22 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::canonical_ir::cfg::{CfgFunction, CfgTerminator, CfgValueKind};
-use crate::canonical_ir::cfg_eval::{self, CfgEvalInputs};
 use crate::canonical_ir::{CanonicalIrArtifact, CfgModel, ExprId, ValueId};
 use crate::codegen::{CompiledModel, StampIndex};
-use crate::vm::{VmContext, VmError};
+use crate::vm::VmContext;
+
+#[cfg(all(test, feature = "native"))]
+thread_local! {
+    /// How many times this thread interpreted a plan's charges.
+    static INTERPRETED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread has interpreted a plan's charges: the count a
+/// compiled route must leave where it found it.
+#[cfg(all(test, feature = "native"))]
+pub(crate) fn interpreted_evaluations() -> usize {
+    INTERPRETED.with(std::cell::Cell::get)
+}
 
 /// Which contributions of a runtime model integrate their charge, and how
 /// to read each one's charge off an evaluation's inputs.
@@ -191,6 +203,19 @@ impl RowChargePlan {
         self.charges.len()
     }
 
+    /// The canonical body sliced to the charges, which a compiled backend
+    /// lowers once with the model to evaluate them.
+    #[cfg_attr(not(any(feature = "native", feature = "wasm-jit")), allow(dead_code))]
+    pub(crate) fn function(&self) -> &CfgFunction {
+        &self.function
+    }
+
+    /// Each lane's charge, a value of [`Self::function`].
+    #[cfg_attr(not(any(feature = "native", feature = "wasm-jit")), allow(dead_code))]
+    pub(crate) fn charges(&self) -> &[ValueId] {
+        &self.charges
+    }
+
     /// The stamp program each lane's charge belongs to.
     pub(crate) fn programs(&self) -> &[usize] {
         &self.programs
@@ -230,13 +255,25 @@ impl RowChargePlan {
 
     /// Each lane's charge at `node_potentials` (see
     /// [`Self::node_potentials`]) with the parameters and temperature
-    /// `context` holds, into `out`.
+    /// `context` holds, into `out`, by the canonical interpreter: the
+    /// interpreter backend's route. A compiled backend evaluates the same
+    /// function as the code it compiled with the model, and builds without
+    /// this outside its tests.
+    #[cfg(any(
+        test,
+        not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))
+    ))]
     pub(crate) fn evaluate(
         &self,
         context: &VmContext,
         node_potentials: &[f64],
         out: &mut Vec<f64>,
-    ) -> Result<(), VmError> {
+    ) -> Result<(), crate::vm::VmError> {
+        use crate::canonical_ir::cfg_eval::{self, CfgEvalInputs};
+        use crate::vm::VmError;
+
+        #[cfg(all(test, feature = "native"))]
+        INTERPRETED.with(|count| count.set(count.get() + 1));
         let inputs = CfgEvalInputs {
             parameters: context.parameters.clone(),
             parameter_given: context

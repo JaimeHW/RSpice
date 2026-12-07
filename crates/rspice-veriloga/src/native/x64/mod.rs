@@ -366,6 +366,21 @@ fn emit_model_plan(model: &CompiledModel, plan: &NativeModelPlan) -> JitResult<X
                 .transpose()?,
         );
     }
+    // A routed model's lane charges, after every entry the kernels call, so
+    // an image without them is the image it was.
+    let row_charges = plan
+        .row_charges
+        .as_ref()
+        .map(|row_charges| {
+            append_value_entry(
+                &mut image,
+                &mut entry_starts,
+                &mut windows_unwind_functions,
+                &mut value_entries,
+                row_charges.program.borrow(),
+            )
+        })
+        .transpose()?;
     let value_entries_image_end = image.len();
 
     let evaluation_kernel = align_image_for_entry(&mut image, &mut entry_starts);
@@ -431,6 +446,7 @@ fn emit_model_plan(model: &CompiledModel, plan: &NativeModelPlan) -> JitResult<X
         reactive_jacobians,
         noise_psd,
         noise_exponents,
+        row_charges,
     };
     validate_compiled_entry_shape(model, &entries, &plan.current_dependencies)?;
     finish_image(
@@ -492,6 +508,7 @@ pub(crate) fn emit_observation_image(
         reactive_jacobians: Vec::new(),
         noise_psd: Vec::new(),
         noise_exponents: Vec::new(),
+        row_charges: None,
     };
     finish_image(
         model,
@@ -4514,6 +4531,7 @@ endmodule
                 .iter()
                 .map(|source| source.exponent_program.as_ref().map(|_| offset))
                 .collect(),
+            row_charges: None,
         };
         let dependencies = NativeCurrentDependencies {
             prelude_branch_unknowns: Vec::new(),

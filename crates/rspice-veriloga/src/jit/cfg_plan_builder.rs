@@ -2008,13 +2008,18 @@ pub(crate) fn build_default_model_plan_reported(
     model: &CompiledModel,
     artifact: &CanonicalIrArtifact,
 ) -> JitResult<(NativeModelPlan, Option<CfgPlanRefused>)> {
-    match build_model_plan_from_canonical_cfg(model, artifact) {
-        Ok(built) => Ok((built.plan, None)),
-        Err(refused) => {
-            let plan = build_model_plan_with_canonical_ir(model, artifact)?;
-            Ok((plan, Some(refused)))
-        }
-    }
+    let (mut plan, refused) = match build_model_plan_from_canonical_cfg(model, artifact) {
+        Ok(built) => (built.plan, None),
+        Err(refused) => (
+            build_model_plan_with_canonical_ir(model, artifact)?,
+            Some(refused),
+        ),
+    };
+    // Every route's: the charges a routed model's lanes read are a slice of
+    // the canonical body, lowered on their own whichever route the equations
+    // took.
+    plan.row_charges = super::cfg_row_charges::build(model, artifact)?;
+    Ok((plan, refused))
 }
 
 fn read_set(entries: &[PlanProgram], read: fn(&PlanProgram) -> &[usize]) -> Vec<Vec<usize>> {

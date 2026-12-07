@@ -78,6 +78,7 @@ impl NativeEntryStarts {
         starts.extend(entries.reactive_jacobians.iter().flatten().copied());
         starts.extend(entries.noise_psd.iter().copied());
         starts.extend(entries.noise_exponents.iter().flatten().copied());
+        starts.extend(entries.row_charges);
         Self::new(starts)
     }
 
@@ -119,6 +120,11 @@ pub(crate) struct NativeEntryOffsets {
     pub reactive_jacobians: Vec<Vec<CodeOffset>>,
     pub noise_psd: Vec<CodeOffset>,
     pub noise_exponents: Vec<Option<CodeOffset>>,
+    /// The entry publishing a routed model's lane charges, one slot per lane,
+    /// when the plan carried one (see `crate::jit::cfg_row_charges`). No
+    /// kernel calls it: the device runs it over the node potentials an
+    /// evaluation recorded, once per point the solver settles on.
+    pub row_charges: Option<CodeOffset>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -568,6 +574,7 @@ impl NativeModel {
                 .collect(),
             noise_psd: vec![],
             noise_exponents: vec![],
+            row_charges: None,
         };
 
         let entry_starts = NativeEntryStarts::from_entries(&entries);
@@ -683,6 +690,9 @@ impl NativeModel {
         }
         for offset in entries.noise_exponents.iter().flatten() {
             Self::validate_entry_offset(*offset, entry_starts, image_len)?;
+        }
+        if let Some(offset) = entries.row_charges {
+            Self::validate_entry_offset(offset, entry_starts, image_len)?;
         }
         Ok(())
     }
@@ -1174,6 +1184,22 @@ impl NativeModel {
         // The value ABI: the prelude publishes through the context's slot array
         // and returns a constant nothing reads.
         self.run_value_entry(offset, ctx, vars);
+        true
+    }
+
+    /// Runs the row-charge entry, which publishes each lane's charge into the
+    /// context's slot array, one slot per lane. Returns `false` when the image
+    /// has none.
+    ///
+    /// The entry reads the parameters, the node potentials, the temperature,
+    /// the time, the analysis and the multiplicity alone, so `ctx` need hold
+    /// nothing else (see [`EvalContext::for_pure_readback`]), and no variable:
+    /// it is handed none.
+    pub(crate) fn run_row_charges(&self, ctx: &EvalContext) -> bool {
+        let Some(offset) = self.entries.row_charges else {
+            return false;
+        };
+        self.run_value_entry(offset, ctx, std::ptr::null());
         true
     }
 
@@ -1671,6 +1697,7 @@ mod tests {
                 reactive_jacobians: vec![vec![reactive_jacobian_entry]],
                 noise_psd: vec![],
                 noise_exponents: vec![],
+                row_charges: None,
             },
         )
         .expect("publish owned native model");
@@ -1804,6 +1831,7 @@ mod tests {
                 reactive_jacobians: vec![],
                 noise_psd: vec![],
                 noise_exponents: vec![],
+                row_charges: None,
             },
         )
         .expect_err("entry at image length must be rejected");
@@ -1830,6 +1858,7 @@ mod tests {
             reactive_jacobians: vec![vec![]],
             noise_psd: vec![],
             noise_exponents: vec![],
+            row_charges: None,
         };
         let dependencies = NativeModel::empty_current_dependencies(&entries);
 
@@ -1878,6 +1907,7 @@ mod tests {
                 reactive_jacobians: vec![],
                 noise_psd: vec![],
                 noise_exponents: vec![],
+                row_charges: None,
             },
         )
         .expect_err("missing parameter-default slot must be rejected");
@@ -1977,6 +2007,7 @@ mod tests {
             reactive_jacobians: vec![vec![]],
             noise_psd: vec![],
             noise_exponents: vec![],
+            row_charges: None,
         }
     }
 

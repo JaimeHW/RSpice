@@ -19,7 +19,10 @@ use std::sync::OnceLock;
 /// The layout version of [`StoredNativeImage`]. An image of any other version
 /// is refused and compiled afresh, and the version is part of every
 /// [`NativeImageKey`], so two versions never share a file.
-const STORED_IMAGE_FORMAT: u32 = 2;
+///
+/// 3 adds the row-charge entry to the entry offsets: a 2 has no field for it,
+/// and a routed model's image without one cannot evaluate its lane charges.
+const STORED_IMAGE_FORMAT: u32 = 3;
 
 /// A compiled native image another process can install.
 ///

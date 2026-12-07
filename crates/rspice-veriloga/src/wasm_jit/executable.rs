@@ -35,6 +35,9 @@ pub(crate) struct WasmJitExecutable {
     /// How many slots that pass publishes, which is what the context array has
     /// to hold before any of it runs.
     prelude_slots: usize,
+    /// A routed model's lane charges, run over the node potentials an
+    /// evaluation recorded when a reader first asks for them.
+    row_charge_export: Option<String>,
     post_assignment_export: Option<String>,
     /// Whole-model drivers, absent when the shared contribution-ordering rule
     /// forbids fusing this model.
@@ -75,6 +78,7 @@ impl WasmJitExecutable {
             assignment_export: artifact.assignment_export().map(str::to_owned),
             prelude_export: artifact.prelude_export().map(str::to_owned),
             prelude_slots: artifact.prelude_slots(),
+            row_charge_export: artifact.row_charge_export().map(str::to_owned),
             post_assignment_export: artifact.post_assignment_export().map(str::to_owned),
             evaluation_kernel_export: artifact.evaluation_kernel_export().map(str::to_owned),
             stamp_kernel_export: artifact.stamp_kernel_export().map(str::to_owned),
@@ -99,7 +103,9 @@ impl WasmJitExecutable {
         for entry in artifact.entries() {
             let name = entry.export_name();
             match entry.role() {
-                WasmJitValueRole::Assignment { .. } | WasmJitValueRole::Prelude => {}
+                WasmJitValueRole::Assignment { .. }
+                | WasmJitValueRole::Prelude
+                | WasmJitValueRole::RowCharges => {}
                 WasmJitValueRole::ParameterDefault { parameter_index } => set_optional(
                     &mut executable.parameter_defaults,
                     *parameter_index,
@@ -405,6 +411,36 @@ impl WasmJitExecutable {
         self.dispatch(export, context).map(|_| ())
     }
 
+    /// Each lane's charge at `terminal_voltages` and `internal_voltages`, with
+    /// the parameters and temperature `context` holds, into `slots`, one per
+    /// lane. `Ok(false)` when the module carries no row-charge entry.
+    ///
+    /// The entry reads no state and calls no stateful helper, so it runs
+    /// without the runtime session a stamp evaluation lends its context to,
+    /// and leaves the context as it was.
+    pub(crate) fn run_row_charges(
+        &self,
+        context: &crate::vm::VmContext,
+        terminal_voltages: &[f64],
+        internal_voltages: &[f64],
+        slots: &mut [f64],
+    ) -> Result<bool, String> {
+        let Some(export) = self.row_charge_export.as_deref() else {
+            return Ok(false);
+        };
+        let mut frame = evaluation_frame(context)?;
+        (frame.terminal_voltages_ptr, frame.terminal_voltages_len) =
+            slice_capability(terminal_voltages)?;
+        (frame.internal_voltages_ptr, frame.internal_voltages_len) =
+            slice_capability(internal_voltages)?;
+        (frame.prelude_slots_ptr, frame.prelude_slots_len) = slice_capability(slots)?;
+        let mut dispatch_frame = super::abi::WasmJitDispatchFrame::new(frame);
+        let frame_offset =
+            pointer_offset((&mut dispatch_frame.frame as *mut super::WasmJitEvalFrame).cast())?;
+        let status = super::dispatch_model_entry(&self.cache_key, export, frame_offset)?;
+        dispatch_status(export, status, &dispatch_frame.frame).map(|()| true)
+    }
+
     /// Dispatch a fused driver, additionally publishing the per-instance
     /// activation and Jacobian capabilities into the frame.
     fn dispatch_kernel(
@@ -465,19 +501,31 @@ impl WasmJitExecutable {
         if let Some(error) = helper_error {
             return Err(error);
         }
-        if status != super::WASM_JIT_STATUS_OK {
-            return Err(format!(
-                "secondary module export '{export}' returned status {status}"
-            ));
-        }
-        if dispatch_frame.frame.error_status != super::WASM_JIT_STATUS_OK {
-            return Err(format!(
-                "secondary module export '{export}' recorded runtime status {}",
-                dispatch_frame.frame.error_status
-            ));
-        }
+        dispatch_status(export, status, &dispatch_frame.frame)?;
         Ok(dispatch_frame.frame)
     }
+}
+
+/// Whether a dispatch of `export` that returned `status` and left `frame`
+/// behind succeeded.
+#[cfg(target_arch = "wasm32")]
+fn dispatch_status(
+    export: &str,
+    status: i32,
+    frame: &super::WasmJitEvalFrame,
+) -> Result<(), String> {
+    if status != super::WASM_JIT_STATUS_OK {
+        return Err(format!(
+            "secondary module export '{export}' returned status {status}"
+        ));
+    }
+    if frame.error_status != super::WASM_JIT_STATUS_OK {
+        return Err(format!(
+            "secondary module export '{export}' recorded runtime status {}",
+            frame.error_status
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(target_arch = "wasm32")]
