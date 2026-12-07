@@ -83,7 +83,8 @@ pub fn invalid_symbol_document_state(ui: &mut Ui, error: &str) {
                         ui.add_space(8.0);
                         ui.label(
                             egui::RichText::new(
-                                "Restore an earlier revision or repair the library.",
+                                "Delete this view on the Project workspace's Libraries page, \
+                                 then create the symbol again.",
                             )
                             .font(theme::sans(tokens::FS_1, FontWeight::Regular))
                             .color(c.text_dim),
