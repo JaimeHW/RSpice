@@ -337,6 +337,8 @@ struct Carriers {
     multirate: Vec<Complex64>,
     continued: Vec<Complex64>,
     transient: Vec<Complex64>,
+    /// Read only by the VBIC 1.3 dialect comparison.
+    #[cfg(feature = "veriloga-model-vbic13")]
     opening: (Vec<f64>, Vec<f64>),
 }
 
@@ -363,6 +365,7 @@ impl Carriers {
         };
         let multirate = demodulated(multirate_waveform(engine, netlist, modulation, stop, node));
         let continued = continued_waveform(engine, netlist, modulation, stop, node);
+        #[cfg(feature = "veriloga-model-vbic13")]
         let opening = continued
             .0
             .iter()
@@ -374,6 +377,7 @@ impl Carriers {
             multirate,
             continued: demodulated(continued),
             transient: demodulated(transient_waveform(engine, netlist, stop, node)),
+            #[cfg(feature = "veriloga-model-vbic13")]
             opening,
         }
     }
