@@ -465,16 +465,18 @@ impl Model {
             .collect::<Vec<_>>();
         let mut behind = Vec::new();
         if !unpinned.is_empty() {
-            behind.push(format!("no pin for {}", unpinned.join(", ")));
+            behind.push(format!("has no pin for {}", unpinned.join(", ")));
         }
-        if !unported.is_empty() {
-            behind.push(format!("a pin {} no port names", unported.join(", ")));
+        match unported.as_slice() {
+            [] => {}
+            [pin] => behind.push(format!("its pin {pin} matches no port")),
+            pins => behind.push(format!("its pins {} match no port", pins.join(", "))),
         }
         (!behind.is_empty()).then(|| {
             format!(
-                "{cell}'s symbol is drawn by hand and now has {}; open its symbol view and run \
-                 Update pins from schematic.",
-                behind.join(" and ")
+                "{cell}'s symbol is drawn by hand and {}: open the symbol and run Update pins \
+                 from schematic.",
+                behind.join(", and ")
             )
         })
     }
