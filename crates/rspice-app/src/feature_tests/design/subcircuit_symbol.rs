@@ -231,6 +231,62 @@ fn numbered_formals_place() {
     assert!(line.starts_with("X1 N_1 N_2 N_99 N_50 N_45 AMP"), "{line}");
 }
 
+/// Symbol for subcircuit draws an amplifier as every generated amplifier is
+/// drawn: `+` and `-` name the inputs, the apex the output and the rails are
+/// known by where they stand, so no pin's name is lettered. A vendor that
+/// numbers its nodes and lists the inverting input first has its `+` on the
+/// node it lists second.
+#[test]
+fn an_amplifier_marks_its_inputs_and_letters_no_pin_name() {
+    let mut replay = vendor_project();
+    replay
+        .app
+        .state
+        .model
+        .model_library_manager
+        .get_library_mut("vendor_analog")
+        .and_then(|library| library.subcircuits.get_mut("AMP"))
+        .expect("the vendor amplifier")
+        .description = Some(
+        "Connections: inverting input, non-inverting input, positive power supply, \
+         negative power supply, output"
+            .to_owned(),
+    );
+    replay.app.state.models.selected_model = Some("AMP".to_owned());
+    replay
+        .app
+        .execute_command_key(DesignCommand::SymbolForSubcircuit.key());
+    replay.click(OPEN, Role::Button);
+    let symbol = replay.app.state.model.workspace.content.active_view.clone();
+    assert_eq!(symbol.cell, "amp", "Create and open symbol opens it");
+    let document = replay
+        .app
+        .state
+        .model
+        .load_symbol_document(&symbol)
+        .expect("the symbol");
+    let at = |name: &str| {
+        document
+            .pin(name)
+            .and_then(|pin| pin.position)
+            .map(|position| position - document.origin)
+    };
+    assert_eq!(at("2"), Some(Point::new(-40, -20)), "+ on the upper input");
+    assert_eq!(at("1"), Some(Point::new(-40, 20)));
+    assert_eq!(at("45"), Some(Point::new(40, 0)), "the output at the apex");
+    assert_eq!(
+        at("99"),
+        Some(Point::new(0, -40)),
+        "the positive rail on top"
+    );
+    assert_eq!(at("50"), Some(Point::new(0, 40)));
+    assert!(
+        document.pins.iter().all(|pin| pin.name_hidden),
+        "{:?}",
+        document.pins
+    );
+}
+
 /// Run again on a subcircuit that has its cell, the form says so in one
 /// line and Create updates the cell: the next revision of the same binding,
 /// with its symbol opened.

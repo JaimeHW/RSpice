@@ -138,6 +138,11 @@ pub struct SymbolPinDefinition {
     pub side: SymbolPinSide,
     /// One-based positional netlist order.
     pub order: usize,
+    /// What the pin is to the device, where the definition knows it: which
+    /// of an amplifier's inputs is the non-inverting one, which rail is
+    /// positive. An amplifier template draws its pins by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<PinRole>,
 }
 
 impl SymbolPinDefinition {
@@ -154,7 +159,15 @@ impl SymbolPinDefinition {
             direction,
             side,
             order,
+            role: None,
         }
+    }
+
+    /// The pin, known to play `role`.
+    #[must_use]
+    pub fn with_role(mut self, role: PinRole) -> Self {
+        self.role = Some(role);
+        self
     }
 
     pub fn port_spec(&self) -> PortSpec {

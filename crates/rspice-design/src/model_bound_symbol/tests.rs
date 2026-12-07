@@ -1,6 +1,7 @@
 //! Model-bound symbol tests.
 
 use super::*;
+use rspice_design_model::port::PinRole;
 use rspice_vocabulary::property::{DisplayMode, PropertyType};
 
 fn definition(revision: u64) -> ModelBoundSymbolDefinition {
@@ -18,35 +19,40 @@ fn definition(revision: u64) -> ModelBoundSymbolDefinition {
             PortDirection::In,
             SymbolPinSide::Left,
             1,
-        ),
+        )
+        .with_role(PinRole::NonInvertingInput),
         SymbolPinDefinition::new(
             "INN",
             SymbolElectricalType::Analog,
             PortDirection::In,
             SymbolPinSide::Left,
             2,
-        ),
+        )
+        .with_role(PinRole::InvertingInput),
         SymbolPinDefinition::new(
             "VSS",
             SymbolElectricalType::Power,
             PortDirection::Supply,
             SymbolPinSide::Bottom,
             3,
-        ),
+        )
+        .with_role(PinRole::NegativeSupply),
         SymbolPinDefinition::new(
             "OUT",
             SymbolElectricalType::Analog,
             PortDirection::Out,
             SymbolPinSide::Right,
             4,
-        ),
+        )
+        .with_role(PinRole::Output),
         SymbolPinDefinition::new(
             "VDD",
             SymbolElectricalType::Power,
             PortDirection::Supply,
             SymbolPinSide::Top,
             5,
-        ),
+        )
+        .with_role(PinRole::PositiveSupply),
     ];
     let ports = pins.iter().map(SymbolPinDefinition::port_spec).collect();
     let form = SymbolParameterForm {
@@ -304,6 +310,65 @@ fn a_form_revision_keeps_the_drawing_and_a_pin_revision_redraws_it() {
         materialize_symbol_document(&pin_revision),
         "new pins are drawn from the contract"
     );
+}
+
+/// An amplifier template draws the triangle every generated amplifier
+/// draws: `+` beside the non-inverting input wherever the subcircuit lists
+/// it, the output at the apex, the rails top and bottom, each pin typed as
+/// declared. The drawing names every pin, so it letters none.
+#[test]
+fn an_amplifier_template_marks_its_inputs_and_letters_no_pin_name() {
+    let plus = SymbolShape::Polyline {
+        points: vec![Point::new(-22, -24), Point::new(-22, -16)],
+        closed: false,
+        style: Default::default(),
+    };
+    let document = materialize_symbol_document(&definition(1));
+    let at =
+        |document: &SymbolDocument, name: &str| document.pin(name).and_then(|pin| pin.position);
+    assert_eq!(at(&document, "INP"), Some(Point::new(-40, -20)));
+    assert_eq!(at(&document, "INN"), Some(Point::new(-40, 20)));
+    assert_eq!(at(&document, "OUT"), Some(Point::new(40, 0)));
+    assert_eq!(at(&document, "VDD"), Some(Point::new(0, -40)));
+    assert_eq!(at(&document, "VSS"), Some(Point::new(0, 40)));
+    assert!(document.body.contains(&plus), "{:?}", document.body);
+    assert!(
+        document.pins.iter().all(|pin| pin.name_hidden),
+        "{:?}",
+        document.pins
+    );
+    assert_eq!(
+        document.pin("VDD").map(SymbolPin::electrical_type),
+        Some(SymbolElectricalType::Power)
+    );
+
+    // A vendor that numbers its pins and lists the inverting input first.
+    let mut numbered = definition(1);
+    numbered.pins[0].name = "1".to_owned();
+    numbered.pins[0].role = Some(PinRole::InvertingInput);
+    numbered.pins[1].name = "2".to_owned();
+    numbered.pins[1].role = Some(PinRole::NonInvertingInput);
+    let document = materialize_symbol_document(&numbered);
+    assert_eq!(at(&document, "2"), Some(Point::new(-40, -20)));
+    assert_eq!(at(&document, "1"), Some(Point::new(-40, 20)));
+    assert!(document.body.contains(&plus));
+}
+
+/// A block template letters every pin's name, and so does an amplifier
+/// template whose pins' roles are not known: it is drawn as a block.
+#[test]
+fn a_block_letters_every_pin_name() {
+    let mut block = definition(1);
+    block.graphic_template = SymbolGraphicTemplate::RectangularIc;
+    let mut unknown = definition(1);
+    for pin in &mut unknown.pins {
+        pin.role = None;
+    }
+    for definition in [block, unknown] {
+        let document = materialize_symbol_document(&definition);
+        assert!(matches!(document.body[..], [SymbolShape::Rectangle { .. }]));
+        assert!(document.pins.iter().all(|pin| !pin.name_hidden));
+    }
 }
 
 /// An LTspice symbol draws the definition it binds: its shapes, and its

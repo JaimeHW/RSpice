@@ -458,6 +458,7 @@ pub(crate) fn subcircuit_definition(
         .map(|(index, (name, role))| {
             let (electrical_type, direction, side) = role_pin(role, index);
             SymbolPinDefinition::new(name, electrical_type, direction, side, index + 1)
+                .with_role(role)
         })
         .collect::<Vec<_>>();
 

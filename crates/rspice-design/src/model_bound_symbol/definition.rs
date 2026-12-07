@@ -5,29 +5,23 @@ use super::*;
 pub fn materialize_symbol_document(definition: &ModelBoundSymbolDefinition) -> SymbolDocument {
     /// Each templated pin's lead, from its terminal to the body edge.
     const LEAD: i32 = crate::symbol::SYMBOL_PIN_LENGTH;
+    if definition.imported_graphic.is_none()
+        && let Some(amplifier) = amplifier_document(definition)
+    {
+        return amplifier;
+    }
     let half_width = 40;
     let half_height = 40.max(((definition.pins.len() as i32 + 1) / 2) * 10);
+    // Any other template, and an amplifier's whose pins are not an
+    // amplifier's, is a block.
     let body = if let Some(imported) = &definition.imported_graphic {
         imported.shapes.clone()
     } else {
-        match definition.graphic_template {
-            SymbolGraphicTemplate::OperationalAmplifier5Pin => vec![SymbolShape::Polyline {
-                points: vec![
-                    Point::new(-half_width, -half_height),
-                    Point::new(half_width, 0),
-                    Point::new(-half_width, half_height),
-                ],
-                closed: true,
-                style: Default::default(),
-            }],
-            SymbolGraphicTemplate::RectangularIc | SymbolGraphicTemplate::RfNPort => {
-                vec![SymbolShape::Rectangle {
-                    min: Point::new(-half_width, -half_height),
-                    max: Point::new(half_width, half_height),
-                    style: Default::default(),
-                }]
-            }
-        }
+        vec![SymbolShape::Rectangle {
+            min: Point::new(-half_width, -half_height),
+            max: Point::new(half_width, half_height),
+            style: Default::default(),
+        }]
     };
     if let Some(imported) = &definition.imported_graphic
         && !imported.pin_anchors.is_empty()
@@ -106,6 +100,33 @@ pub fn materialize_symbol_document(definition: &ModelBoundSymbolDefinition) -> S
         value_hidden: false,
         model_anchor: None,
     }
+}
+
+/// An amplifier template's symbol: the triangle every generated amplifier
+/// draws, its pins where their roles put them, each typed as the definition
+/// states. `None` unless every pin's role is known and they are an
+/// amplifier's.
+fn amplifier_document(definition: &ModelBoundSymbolDefinition) -> Option<SymbolDocument> {
+    if definition.graphic_template != SymbolGraphicTemplate::OperationalAmplifier5Pin {
+        return None;
+    }
+    let mut pins = definition.pins.iter().collect::<Vec<_>>();
+    pins.sort_by_key(|pin| pin.order);
+    let roles = pins
+        .iter()
+        .map(|pin| pin.role)
+        .collect::<Option<Vec<_>>>()?;
+    if !crate::symbol_generation::is_amplifier_pin_set(&roles) {
+        return None;
+    }
+    let ports = pins.iter().map(|pin| pin.port_spec()).collect::<Vec<_>>();
+    let mut document = SymbolDocument::generated_from_interface(&ports, &roles);
+    for pin in pins {
+        if let Some(drawn) = document.pin_mut(&pin.name) {
+            drawn.electrical_type = Some(pin.electrical_type);
+        }
+    }
+    Some(document)
 }
 
 fn project_definition_metadata(

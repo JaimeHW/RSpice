@@ -7,7 +7,7 @@ use std::{fmt, path::Path};
 
 use rspice_design_model::{
     Point,
-    port::{PortDirection, PortSpec},
+    port::{PinRole, PortDirection, PortSpec},
     symbol_geometry::SymbolShape,
 };
 use rspice_vocabulary::property::{
