@@ -211,6 +211,7 @@ pub fn show(
                 canvas.model.workspace.content.active_view_type(),
                 &canvas.model.workspace.content.active_key(),
             );
+            interaction::hold_arrows_while_carrying(&response, &canvas.design.symbol.editor);
             viewport
         })
         .inner;

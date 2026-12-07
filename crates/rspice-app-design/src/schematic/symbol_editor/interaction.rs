@@ -15,7 +15,7 @@ use rspice_schematic_editor::symbol_editor::interaction::{
     SymbolCanvasInput, SymbolCanvasRequest, SymbolEditCapabilities, bind_canvas_source,
     canvas_request, carry_step, edit_canvas, track_handle, track_pointer, turn_pin_tool_side,
 };
-use rspice_schematic_editor::symbol_editor::session::SymbolTool;
+use rspice_schematic_editor::symbol_editor::session::{SymbolEditorSession, SymbolTool};
 
 pub fn bind_active_canvas(state: &mut CanvasParts<'_>) {
     let source = state.symbol_editor_request_source();
@@ -258,6 +258,26 @@ pub(crate) fn symbol_keys_before_shortcuts(
     apply_held_keys(state, input);
     ctx.request_repaint();
     true
+}
+
+/// While Move or a copy carries the selection the arrow keys step it, so
+/// the canvas keeps them rather than letting egui pass the keyboard to the
+/// next widget, which took Enter with it. With nothing carried they are left
+/// to egui, as on every canvas.
+pub(super) fn hold_arrows_while_carrying(response: &egui::Response, session: &SymbolEditorSession) {
+    if session.carry.is_some() && response.has_focus() {
+        response.ctx.memory_mut(|memory| {
+            memory.set_focus_lock_filter(
+                response.id,
+                egui::EventFilter {
+                    escape: true,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+    }
 }
 
 /// Apply keys to what is dragged or carried. They read no pointer: a turn
