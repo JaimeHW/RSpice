@@ -369,9 +369,10 @@ fn the_canvas_letters_the_name_and_value_a_new_part_takes() {
 }
 
 /// A pin whose name the symbol hides: a placed part letters no name there,
-/// and the editor letters it, faint, where the part would.
+/// and the editor letters it, faint, where the part would, only while the
+/// pin is selected.
 #[test]
-fn a_hidden_pin_name_is_faint_in_the_editor_and_absent_placed() {
+fn a_hidden_pin_name_is_lettered_only_while_its_pin_is_selected() {
     use rspice_design_model::symbol_pin::SymbolPinSide;
 
     let document = |hidden| SymbolDocument {
@@ -409,13 +410,16 @@ fn a_hidden_pin_name_is_faint_in_the_editor_and_absent_placed() {
             })
             .sum::<u64>()
     };
-    let editor = |hidden| {
+    let editor = |hidden, selected: bool| {
         let document = document(hidden);
         let metadata = SymbolEditorMetadata::for_document(&document);
-        let session = SymbolEditorSession {
+        let mut session = SymbolEditorSession {
             show_grid: false,
             ..SymbolEditorSession::default()
         };
+        if selected {
+            session.selection.pins.insert("INPUT".to_owned());
+        }
         weight(&rspice_ui_kit::raster::render(
             vec2(320.0, 320.0),
             |ui, _| {
@@ -448,9 +452,77 @@ fn a_hidden_pin_name_is_faint_in_the_editor_and_absent_placed() {
     };
     assert!(placed(false) > 0, "a shown name is lettered on the part");
     assert_eq!(placed(true), 0, "a hidden name is not");
-    let (shown, hidden) = (editor(false), editor(true));
-    assert!(hidden > 0, "the editor still letters a hidden name");
+    assert!(editor(false, false) > 0, "a shown name is lettered");
+    assert_eq!(editor(true, false), 0, "a hidden name is left out");
+    let (shown, hidden) = (editor(false, true), editor(true, true));
+    assert!(hidden > 0, "selected, a hidden name is lettered");
     assert!(hidden < shown, "faint: {hidden} against {shown}");
+}
+
+/// An attribute the symbol shows but the part letters nothing for, the
+/// model of a part bound to none, is left off the canvas as the part leaves
+/// it out, and cannot be picked where it is not drawn; selected, as from
+/// the navigator, it is lettered by its name and picked on it.
+#[test]
+fn an_attribute_with_nothing_to_letter_is_drawn_and_picked_only_while_selected() {
+    let viewport = SymbolViewport::new(
+        Rect::from_min_size(Pos2::ZERO, vec2(320.0, 320.0)),
+        4.0,
+        Vec2::ZERO,
+    );
+    let document = SymbolDocument {
+        model_anchor: Some(Point::new(0, 20)),
+        name_hidden: true,
+        value_hidden: true,
+        ..SymbolDocument::default()
+    };
+    let metadata = SymbolEditorMetadata::for_document(&document);
+    let model = metadata
+        .attributes
+        .iter()
+        .find(|attribute| attribute.kind == SymbolAttributeKind::Model)
+        .unwrap();
+    let (lettering, standing_in) = attribute_lettering(
+        &document,
+        model,
+        &new_instance(None),
+        viewport.world_to_screen(document.origin),
+        viewport.zoom,
+        PICK_PIXELS_PER_POINT,
+    )
+    .unwrap();
+    assert!(standing_in);
+    let rect = lettering.rect();
+    let mut session = SymbolEditorSession {
+        show_grid: false,
+        ..SymbolEditorSession::default()
+    };
+    let drawn = |session: &SymbolEditorSession| {
+        let canvas = rspice_ui_kit::raster::render(vec2(320.0, 320.0), |ui, _| {
+            draw_in_place(
+                &ui.painter().clone(),
+                viewport,
+                &document,
+                &metadata,
+                &[],
+                session,
+            );
+        });
+        let background = canvas.background();
+        canvas
+            .pixels_in(rect)
+            .filter(|pixel| *pixel != background)
+            .count()
+    };
+    let hit = |session: &SymbolEditorSession| {
+        hit_label(&document, &metadata, session, viewport, rect.center())
+    };
+
+    assert_eq!(drawn(&session), 0, "unselected it is not lettered");
+    assert_eq!(hit(&session), None, "nor picked");
+    session.select_attribute(SymbolAttributeKind::Model);
+    assert!(drawn(&session) > 0, "selected it is lettered");
+    assert_eq!(hit(&session), Some(SymbolAttributeKind::Model));
 }
 
 /// Rotating a selection turns a text run in it with the drawing, standing a

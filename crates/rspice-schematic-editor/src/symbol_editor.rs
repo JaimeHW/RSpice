@@ -782,9 +782,10 @@ fn draw_body(
     }
 }
 
-/// How strongly the editor draws what a placed part leaves out, a pin name
-/// or a label hidden on instances, against what it shows: faint, so it can
-/// still be found and shown again.
+/// How strongly the editor draws what a placed part leaves out against what
+/// it shows: faint. A label hidden on instances is drawn so, to be found and
+/// shown again; a hidden pin name or an attribute the part letters nothing
+/// for only while it is selected, so it never clutters the drawing.
 const HIDDEN_ALPHA: f32 = 0.45;
 
 /// Each label lettered as the instance letters it, in the value's ink. The
@@ -847,10 +848,11 @@ fn draw_origin(
 const TERMINAL_MARK_SIDE: f32 = 8.0;
 
 /// Every pin as a placed part draws it, lead and name in the body's ink,
-/// with what the editor alone adds: a name the part hides, faint; a pin the
-/// interface does not have, in the error colour; a selected pin whole, lead
-/// and name, raised in the selection colour; and a marker on every
-/// terminal, where wires attach.
+/// with what the editor alone adds: a pin the interface does not have, in
+/// the error colour; a selected pin whole, lead and name, raised in the
+/// selection colour, a name the part hides faint; and a marker on every
+/// terminal, where wires attach. The navigator and the inspector name every
+/// pin, so a hidden name is lettered only while its pin is selected.
 fn draw_pins(
     painter: &egui::Painter,
     viewport: SymbolViewport,
@@ -893,14 +895,16 @@ fn draw_pins(
         }
     };
     for pin in drawn.resolved.connectable_pins() {
-        let (stroke, ink) = if selected(&pin.name) {
-            (raised, t.color.canvas_select)
-        } else if pin.name_hidden {
-            (body, pin_name_ink(body.color).gamma_multiply(HIDDEN_ALPHA))
-        } else {
-            (body, pin_name_ink(body.color))
+        let (stroke, ink) = match (selected(&pin.name), pin.name_hidden) {
+            (true, false) => (raised, Some(t.color.canvas_select)),
+            (true, true) => (
+                raised,
+                Some(t.color.canvas_select.gamma_multiply(HIDDEN_ALPHA)),
+            ),
+            (false, false) => (body, Some(pin_name_ink(body.color))),
+            (false, true) => (body, None),
         };
-        paint(&drawn.resolved, stroke, Some(ink), pin);
+        paint(&drawn.resolved, stroke, ink, pin);
     }
     // A pin the interface does not have is no pin of a placed part; the
     // editor draws it in the error colour so it can be renamed or removed.
@@ -917,7 +921,12 @@ fn draw_pins(
             } else {
                 t.color.err
             };
-            paint(&unbound, Stroke::new(body.width, colour), Some(colour), pin);
+            let ink = match (selected(&pin.name), pin.name_hidden) {
+                (_, false) => Some(colour),
+                (true, true) => Some(colour.gamma_multiply(HIDDEN_ALPHA)),
+                (false, true) => None,
+            };
+            paint(&unbound, Stroke::new(body.width, colour), ink, pin);
         }
     }
     for pin in &drawn.document.pins {
@@ -1077,7 +1086,9 @@ fn draw_dashed_line(
 /// The reference, value and model as the instance letters them, in the ink
 /// a placed part gives them, a selected one in the selection colour. One
 /// the symbol shows but the instance has nothing for, such as the model of
-/// a part bound to none, is lettered by its name, faint, so it can be found.
+/// a part bound to none, the part leaves out, and so does the canvas until
+/// it is selected (the navigator lists it): then it is lettered by its
+/// name, faint.
 fn draw_attributes(
     painter: &egui::Painter,
     drawn: &DrawnSymbol<'_>,
@@ -1097,10 +1108,14 @@ fn draw_attributes(
         ) else {
             continue;
         };
-        let colour = if selection.attributes.contains(&attribute.kind) {
+        let selected = selection.attributes.contains(&attribute.kind);
+        if standing_in && !selected {
+            continue;
+        }
+        let colour = if standing_in {
+            t.color.canvas_select.gamma_multiply(HIDDEN_ALPHA)
+        } else if selected {
             t.color.canvas_select
-        } else if standing_in {
-            t.color.text_dim.gamma_multiply(HIDDEN_ALPHA)
         } else if attribute.kind == SymbolAttributeKind::Reference {
             t.color.text
         } else {
@@ -1232,7 +1247,8 @@ pub fn hit_pin(document: &SymbolDocument, viewport: SymbolViewport, pos: Pos2) -
 }
 
 /// The attribute whose lettering is under `pos`: anywhere on its text as
-/// drawn, so the end of a long value is as easy to grab as its start.
+/// drawn, so the end of a long value is as easy to grab as its start. One
+/// the canvas letters only while it is selected is picked only then.
 pub fn hit_label(
     document: &SymbolDocument,
     editor: &SymbolEditorMetadata,
@@ -1242,6 +1258,7 @@ pub fn hit_label(
 ) -> Option<SymbolAttributeKind> {
     let instance = drawn_instance(session);
     let origin = viewport.world_to_screen(document.origin);
+    let selection = session.effective_selection();
     editor
         .attributes
         .iter()
@@ -1255,11 +1272,12 @@ pub fn hit_label(
                 viewport.zoom,
                 PICK_PIXELS_PER_POINT,
             )
-            .is_some_and(|(lettering, _)| {
-                lettering
-                    .rect()
-                    .expand(viewport.reach(LABEL_HIT_SLOP))
-                    .contains(pos)
+            .is_some_and(|(lettering, standing_in)| {
+                (!standing_in || selection.attributes.contains(&attribute.kind))
+                    && lettering
+                        .rect()
+                        .expand(viewport.reach(LABEL_HIT_SLOP))
+                        .contains(pos)
             })
         })
         .map(|attribute| attribute.kind)
