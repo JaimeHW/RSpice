@@ -128,9 +128,9 @@ fn the_checks_segment_counts_every_producer_from_one_list() {
     );
 }
 
-/// The checks segment is a problem count. A closed project, or checks
-/// that have never run, put nothing on the bar; zero and zero is a count
-/// with no mark; warnings and staleness earn a warning, errors a failure.
+/// The checks segment is a problem count. A closed project, checks that
+/// have never run, or findings an edit has made out of date put nothing on
+/// the bar; warnings earn a warning, errors a failure.
 #[test]
 fn the_checks_segment_marks_only_a_problem_and_is_absent_until_checks_run() {
     use rspice_design::drc::{DrcLocation, DrcResult, DrcViolation, DrcViolationType};
@@ -197,9 +197,9 @@ fn the_checks_segment_marks_only_a_problem_and_is_absent_until_checks_run() {
         Some("Problems · 1 error · 0 warnings")
     );
 
-    // An edit under the evidence leaves the finding standing and faint:
-    // the count moves to the stale column, which is neither an error nor
-    // an advisory about the design in front of the reader.
+    // An edit under the evidence leaves the finding faint on the Problems
+    // page: it is neither an error nor an advisory about the design in
+    // front of the reader, so the bar counts nothing.
     app.state
         .model
         .workspace
@@ -210,17 +210,15 @@ fn the_checks_segment_marks_only_a_problem_and_is_absent_until_checks_run() {
             rspice_design::drc::DrcSeverity::Warning,
         )
         .expect("a severity the rule allows");
-    assert_eq!(
-        check_summary(counts(&app)).as_deref(),
-        Some("Problems · 0 errors · 0 warnings · 1 stale")
-    );
-    assert_eq!(check_problem(counts(&app)), Some(Problem::Warning));
+    assert_eq!(counts(&app).stale, 1, "the finding is out of date");
+    assert_eq!(check_summary(counts(&app)), None);
+    assert_eq!(check_problem(counts(&app)), None);
 }
 
-/// Findings whose inputs cannot be read are said to be that, not stale:
-/// nothing is known to have moved under them.
+/// Findings whose inputs cannot be read are said to be that: nothing is
+/// known to have moved under them.
 #[test]
-fn findings_that_cannot_be_evaluated_are_not_called_stale() {
+fn findings_that_cannot_be_evaluated_are_said_to_be_unavailable() {
     let counts = DiagnosticCounts {
         unavailable: 2,
         ..DiagnosticCounts::default()

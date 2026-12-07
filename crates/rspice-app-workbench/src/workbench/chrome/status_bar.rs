@@ -318,6 +318,11 @@ pub fn status_group_allocation(
 /// What the checks segment states, from the same list the Problems page
 /// lists and the tab badge counts, or nothing.
 ///
+/// It counts the findings that stand against the design as it is. A finding
+/// reported before the design was last edited is not one of them: the
+/// Problems page shows it faint, and the next check states it again or
+/// drops it.
+///
 /// With nothing open, any retained result describes the bootstrap placeholder
 /// rather than the reader's work, and the coordinate segment already says no
 /// project is loaded. Checks that have never run are not a finding either.
@@ -328,7 +333,8 @@ pub fn status_group_allocation(
 /// disagreed routinely. There is one list now, so there is one answer, and
 /// the bar reads it once per pass for both the text and the mark.
 pub fn check_summary(counts: DiagnosticCounts) -> Option<String> {
-    if counts == DiagnosticCounts::default() {
+    let standing = DiagnosticCounts { stale: 0, ..counts };
+    if standing == DiagnosticCounts::default() {
         return None;
     }
     let mut label = format!(
@@ -339,13 +345,10 @@ pub fn check_summary(counts: DiagnosticCounts) -> Option<String> {
             counts.notes()
         )
     );
+    // Findings whose inputs cannot be read are not out of date — nothing is
+    // known to have moved — and saying so would send the reader to re-run
+    // checks that cannot run.
     use std::fmt::Write as _;
-    if counts.stale > 0 {
-        let _ = write!(label, " · {} stale", counts.stale);
-    }
-    // Findings whose inputs cannot be read are not stale — nothing is known
-    // to have moved — and saying so would send the reader to re-run checks
-    // that cannot run.
     if counts.unavailable > 0 {
         let _ = write!(label, " · {} unavailable", counts.unavailable);
     }
@@ -353,13 +356,13 @@ pub fn check_summary(counts: DiagnosticCounts) -> Option<String> {
 }
 
 /// The mark in front of the checks segment: a failure while anything errors,
-/// a warning while anything warns, is stale or cannot be evaluated, and
+/// a warning while anything warns or cannot be evaluated, and
 /// nothing otherwise, the way a compiler's problem count reads. A note or a
 /// hint is counted among the advisories but raises no mark.
 pub fn check_problem(counts: DiagnosticCounts) -> Option<Problem> {
     if counts.errors > 0 {
         Some(Problem::Failure)
-    } else if counts.warnings > 0 || counts.stale > 0 || counts.unavailable > 0 {
+    } else if counts.warnings > 0 || counts.unavailable > 0 {
         Some(Problem::Warning)
     } else {
         None
