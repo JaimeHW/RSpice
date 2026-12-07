@@ -80,8 +80,9 @@ fn begin_touch_pan(state: &mut CanvasParts<'_>, ctx: &egui::Context) {
 }
 
 /// The entry the text tool opens where it was clicked. What is typed shows
-/// on the canvas as it will stand; Enter places it as one edit, and Escape or
-/// a click elsewhere lets it go with nothing placed.
+/// on the canvas as it will stand; Enter places it as one edit, and so does
+/// a click elsewhere, as Virtuoso's and Altium's text tools keep what was
+/// typed. Escape alone lets it go with nothing placed.
 pub(super) fn show_text_entry(
     ctx: &egui::Context,
     state: &mut CanvasParts<'_>,
@@ -96,6 +97,7 @@ pub(super) fn show_text_entry(
     // entry takes it back once, so the reader can type at once.
     let take_caret = !std::mem::replace(&mut draft.caret_placed, true);
     let refusal = text_refusal(&draft.text);
+    let escaped = ctx.input(|input| input.key_pressed(egui::Key::Escape));
     let choice = CanvasEntry::new("symbol-text", "Text", anchor)
         .commit_enabled(refusal.is_none() && !draft.text.trim().is_empty())
         .status(refusal.map_or(Ok(None), Err))
@@ -106,28 +108,27 @@ pub(super) fn show_text_entry(
     if take_caret {
         ctx.memory_mut(|memory| memory.request_focus(field));
     }
-    match choice {
-        CanvasEntryChoice::Commit => {
-            if let Some(request) =
-                symbol_text_request(&mut state.design.symbol, state.model, state.workbench)
-            {
-                let modal_open = state.application_modal_open();
-                apply_symbol_edit_request(
-                    &mut state.design.symbol,
-                    state.model,
-                    state.workbench,
-                    modal_open,
-                    request,
-                );
-            }
-            crate::workbench::app_state::request_engineering_canvas_focus(ctx);
-        }
-        CanvasEntryChoice::Cancelled => {
-            state.design.symbol.editor.text_draft = None;
-            crate::workbench::app_state::request_engineering_canvas_focus(ctx);
-        }
-        CanvasEntryChoice::None => {}
+    let typed = text_refusal(&draft.text).is_none() && !draft.text.trim().is_empty();
+    let place = match choice {
+        CanvasEntryChoice::None => return,
+        CanvasEntryChoice::Commit => true,
+        CanvasEntryChoice::Cancelled => typed && !escaped,
+    };
+    if !place {
+        state.design.symbol.editor.text_draft = None;
+    } else if let Some(request) =
+        symbol_text_request(&mut state.design.symbol, state.model, state.workbench)
+    {
+        let modal_open = state.application_modal_open();
+        apply_symbol_edit_request(
+            &mut state.design.symbol,
+            state.model,
+            state.workbench,
+            modal_open,
+            request,
+        );
     }
+    crate::workbench::app_state::request_engineering_canvas_focus(ctx);
 }
 
 /// The name entry the Pin tool opens at the pin it has just placed. The

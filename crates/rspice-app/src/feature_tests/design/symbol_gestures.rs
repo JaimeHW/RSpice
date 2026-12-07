@@ -253,6 +253,10 @@ impl Desk {
         self.key_with(key, Modifiers::NONE);
     }
 
+    pub(super) fn type_text(&mut self, text: &str) {
+        self.frame(vec![Event::Text(text.to_owned())]);
+    }
+
     pub(super) fn document(&self) -> SymbolDocument {
         self.app.state.model.load_active_symbol_document().unwrap()
     }
@@ -599,4 +603,27 @@ fn a_click_on_a_pin_lead_takes_the_pin() {
     let mut desk = bench();
     desk.click_pt(p(60, 0));
     assert_eq!(desk.selected(), (vec!["out".to_owned()], vec![]));
+}
+
+/// Text typed into the text tool's entry is placed by a click elsewhere, as
+/// one "Add text" step, as Enter places it; the tool stays armed.
+#[test]
+fn a_click_elsewhere_places_the_typed_text() {
+    let mut desk = bench();
+    desk.app.execute_command_key(
+        rspice_app_design::workbench::design::commands::DesignCommand::SymbolTextTool.key(),
+    );
+    desk.click_pt(p(-100, -80));
+    desk.type_text("GAIN");
+    desk.click_pt(p(-100, 60));
+
+    let body = desk.document().body;
+    assert!(
+        matches!(body.last(), Some(SymbolShape::Text { anchor, text, .. })
+            if *anchor == p(-100, -80) && text == "GAIN"),
+        "{:?}",
+        body.last()
+    );
+    assert_eq!(desk.undo(), (Some("Add text".to_owned()), 1));
+    assert_eq!(desk.tool(), SymbolTool::Text);
 }
