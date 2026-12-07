@@ -1,6 +1,7 @@
 //! Symbol inspector presentation and source-bound edit drafts.
 
 use super::interaction::{SymbolEditCapabilities, SymbolRequestSource};
+use super::pin_fields::{PinField, orientation_label, pin_field_refusal, set_pin_field};
 use super::session::{SymbolEditorSession, SymbolSelection};
 use egui::Ui;
 use rspice_design::symbol::edit::SymbolCommitIntent;
@@ -8,17 +9,18 @@ use rspice_design::symbol::{
     MAX_SYMBOL_PIN_NAME_BYTES, MAX_SYMBOL_TEXT_BYTES, SymbolAttributeKind, SymbolDash,
     SymbolDocument, SymbolEditorMetadata, SymbolFill, SymbolPin, SymbolPinElectricalKind,
     SymbolShape, SymbolStroke, SymbolStyle, SymbolTextAlign, SymbolTextRotation, SymbolTextSize,
+    pin_name_syntax_refusal,
 };
 use rspice_design_model::{
     Point,
     cell_view::CellViewRef,
-    port::PortSpec,
+    port::{PortDirection, PortSpec},
     symbol_pin::{SymbolPinSide, SymbolPinStyle},
 };
 use rspice_ui_kit::panels::{
     PANEL_INSET, Problem, WorkbenchIcon, labeled_icon_button, panel_bleed, panel_inset,
     property_row, property_row_combo, property_row_combo_showing, property_row_input,
-    property_row_problem, section_block_gap, section_header, section_header_words,
+    property_row_problem, section_header, section_header_words,
 };
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens::{self, Tokens};
@@ -93,6 +95,9 @@ pub struct SymbolInspectorRequest {
     /// Each undo step the panel took, with the name Undo gives it.
     pub undo_before: Vec<(SymbolDocument, String)>,
     pub changed: bool,
+    /// Why an edit typed or picked this frame was not taken, for the status
+    /// line.
+    pub refusal: Option<String>,
 }
 
 /// The symbol inspector. `ports` is the interface the symbol answers to, and
@@ -120,6 +125,7 @@ pub fn show(
         selection: expected_selection.clone(),
         session: editor.inspector.clone(),
         undo_before: Vec::new(),
+        refusal: None,
     };
     edit.session.bind(&source, &expected_selection);
     let mut changed = false;
@@ -134,9 +140,20 @@ pub fn show(
         ui.add_enabled_ui(capabilities.edit, |ui| {
             let selection = edit.selection.clone();
             let total = selection.len();
+            let only_pins = selection.shapes.is_empty() && selection.attributes.is_empty();
             // Nothing selected draws nothing: the hero and the definition
             // section are what the panel has to say about the symbol itself.
-            if total > 1 {
+            if only_pins && !selection.pins.is_empty() {
+                let names = selection.pins.iter().cloned().collect::<Vec<_>>();
+                changed |= pin_section(
+                    ui,
+                    &mut edit,
+                    &mut document,
+                    &mut intent,
+                    (ports, interface_source),
+                    &names,
+                );
+            } else if total > 1 {
                 multi_selection_section(
                     ui,
                     selection.pins.len(),
@@ -145,15 +162,6 @@ pub fn show(
                 );
                 let shapes = selection.shapes.iter().copied().collect::<Vec<_>>();
                 changed |= style_rows(ui, &mut edit, &mut document, &shapes);
-            } else if let Some(name) = selection.pins.iter().next() {
-                changed |= pin_section(
-                    ui,
-                    &mut edit,
-                    &mut document,
-                    &mut intent,
-                    (ports, interface_source),
-                    name,
-                );
             } else if let Some(index) = selection.shapes.iter().next() {
                 changed |= shape_section(ui, &mut edit, &mut document, *index);
                 changed |= style_rows(ui, &mut edit, &mut document, &[*index]);
@@ -180,6 +188,7 @@ pub fn show(
         intent,
         undo_before: edit.undo_before,
         changed,
+        refusal: edit.refusal,
     }
 }
 
@@ -187,6 +196,7 @@ struct InspectorEdit {
     selection: SymbolSelection,
     session: SymbolInspectorSession,
     undo_before: Vec<(SymbolDocument, String)>,
+    refusal: Option<String>,
 }
 
 impl InspectorEdit {
@@ -198,11 +208,22 @@ impl InspectorEdit {
         );
         self.undo_before.push((document.clone(), step));
     }
+    /// Record one undo step called `step` for the open field or the pick
+    /// just made, however many changes the field then takes.
+    fn record_named_once(&mut self, before: &SymbolDocument, step: String) {
+        if self.session.undo_recorded {
+            return;
+        }
+        self.undo_before.push((before.clone(), step));
+        self.session.undo_recorded = true;
+    }
+    /// The next change takes an undo step of its own: a pick is made, or a
+    /// field stopped being typed into.
+    fn end_undo_group(&mut self) {
+        self.session.undo_recorded = false;
+    }
     fn select_pin(&mut self, name: impl Into<String>) {
         self.selection = SymbolSelection::single_pin(name);
-    }
-    fn clear_selection(&mut self) {
-        self.selection = SymbolSelection::default();
     }
 }
 
@@ -421,81 +442,284 @@ fn pin_width_row(pin: &SymbolPin) -> Option<String> {
 /// terminal pitch is ten of them, which is what the canvas grid shows.
 const COORDINATE_UNIT: &str = "grid units";
 
-/// The pin's place in netlist order, and the control that changes it.
-///
-/// One row on the property grid rather than a pair of buttons below it: the
-/// order *is* a property of the pin, the two buttons that used to carry it sat
-/// off the grid in a line of their own, and moving a terminal from last to
-/// first took one press per place it passed.
-///
-/// Returns the index the pin is to take.
-fn netlist_order_row(ui: &mut Ui, order: usize, total: usize) -> Option<usize> {
-    let mut selected = (order + 1).to_string();
-    let options = (1..=total)
-        .map(|position| (position.to_string(), format!("{position} of {total}")))
-        .collect::<Vec<_>>();
-    let changed = property_row_combo(
-        ui,
-        "Netlist order",
-        ("symbol-pin-order", order),
-        &mut selected,
-        &options,
-        total > 1,
-    );
-    let picked = selected.parse::<usize>().ok()?.checked_sub(1)?;
-    (changed && picked != order && picked < total).then_some(picked)
-}
-
-/// Whether `candidate` can name the pin at netlist place `order`: not
-/// empty, short enough, free of control characters, no other pin's name in
-/// any case, and no bit another pin's bus has.
+/// Whether `candidate` can name the pin at `order`, a pin that is its
+/// symbol's own: not empty, short enough, free of control characters, no
+/// other pin's name in any case, and a name the cell's schematic could take
+/// for the port Create schematic pins makes of it.
 pub fn pin_name_accepted(document: &SymbolDocument, order: usize, candidate: &str) -> bool {
-    !candidate.is_empty()
-        && candidate.len() <= MAX_SYMBOL_PIN_NAME_BYTES
-        && !candidate.chars().any(char::is_control)
-        && document
-            .pins
-            .iter()
-            .enumerate()
-            .all(|(index, pin)| index == order || !pin.name.eq_ignore_ascii_case(candidate))
-        && document
-            .pins
-            .get(order)
-            .is_none_or(|pin| !super::commands::bus_bit_taken(document, &pin.name, candidate))
+    pin_name_problem(document, order, candidate).is_none()
 }
 
-/// Whether a pin's lead can run `length` grid units from its tip toward the
-/// body; 0 leaves a bare connection point whose lead, if any, is artwork.
-pub const fn lead_length_accepted(length: i32) -> bool {
-    length >= 0
+/// Why `candidate` cannot name the pin at `order`, if it cannot.
+fn pin_name_problem(
+    document: &SymbolDocument,
+    order: usize,
+    candidate: &str,
+) -> Option<&'static str> {
+    if candidate.is_empty() {
+        Some("A pin needs a name.")
+    } else if candidate.len() > MAX_SYMBOL_PIN_NAME_BYTES {
+        Some("That name is longer than a pin name can be.")
+    } else if candidate.chars().any(char::is_control) {
+        Some("A pin name cannot hold control characters.")
+    } else if document
+        .pins
+        .iter()
+        .enumerate()
+        .any(|(index, pin)| index != order && pin.name.eq_ignore_ascii_case(candidate))
+    {
+        Some("Another pin already has that name.")
+    } else if document
+        .pins
+        .get(order)
+        .is_some_and(|pin| super::commands::bus_bit_taken(document, &pin.name, candidate))
+    {
+        Some("Another pin's bus already has that bit.")
+    } else {
+        pin_name_syntax_refusal(candidate)
+    }
 }
 
-/// One pin's rows. `interface` is the ports the symbol answers to, with the
-/// word for what they are read from.
+/// Where the interface a pin answers to is changed, as the read-only Name
+/// and Direction rows say on hover.
+fn interface_owner_hint(source: &str) -> String {
+    match source {
+        "module" => "The module's port sets this. Change it in the module's source.".to_owned(),
+        "model" => "The subcircuit's pin sets this. Change it in the subcircuit.".to_owned(),
+        _ => "The schematic's port sets this. Change the port in the schematic.".to_owned(),
+    }
+}
+
+/// A port direction as the read-only Direction row states it.
+const fn direction_word(direction: PortDirection) -> &'static str {
+    match direction {
+        PortDirection::In => "Input",
+        PortDirection::Out => "Output",
+        PortDirection::InOut => "Bidirectional",
+        PortDirection::Supply => "Supply",
+    }
+}
+
+/// `label` as an option reads in a list: its first letter capitalised.
+fn sentence(label: &str) -> String {
+    let mut letters = label.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
+}
+
+/// One value every pin at `indices` holds, or `None` where they differ.
+fn shared_pin_value<T: PartialEq>(
+    document: &SymbolDocument,
+    indices: &[usize],
+    value: impl Fn(&SymbolPin) -> T,
+) -> Option<T> {
+    let mut values = indices.iter().map(|&index| value(&document.pins[index]));
+    let first = values.next()?;
+    values.all(|other| other == first).then_some(first)
+}
+
+/// The selected pins' rows.
+///
+/// One pin shows its name and direction first. A pin its interface declares
+/// states both as facts, read from the schematic's port, the module or the
+/// subcircuit, which is where they change; a pin that is its symbol's own
+/// (a symbol drawn before its cell has a schematic) has them editable, and
+/// Create schematic pins carries them into the ports it makes. The order the
+/// pins are netlisted in is the interface's.
+///
+/// Every pin, one or several, then shows its drawing rows: X, Y,
+/// Orientation, Lead length, Style and Name shown. A value several pins
+/// share shows; one they differ on reads "Mixed". An edit sets every
+/// selected pin as one undo step, and one that would stand a terminal on
+/// another's is refused with the canvas's own sentence.
 fn pin_section(
     ui: &mut Ui,
     edit: &mut InspectorEdit,
     document: &mut SymbolDocument,
     intent: &mut SymbolCommitIntent,
     (ports, interface_source): (&[PortSpec], &str),
-    name: &str,
+    names: &[String],
 ) -> bool {
-    let Some(order) = document
+    let indices = document
         .pins
         .iter()
-        .position(|pin| pin.name.eq_ignore_ascii_case(name))
-    else {
+        .enumerate()
+        .filter(|(_, pin)| {
+            names
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(&pin.name))
+        })
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    let Some(&order) = indices.first() else {
         return false;
     };
     let before = document.clone();
-    let total = document.pins.len();
-    let current_name = document.pins[order].name.clone();
-
-    // The meta carries the unit the coordinate row below has no room to
-    // state, in place of a port count the Netlist order row already gives.
-    section_header_words(ui, "Selected pin", Some(COORDINATE_UNIT));
-
     let mut changed = false;
+    if let [order] = indices[..] {
+        section_header_words(ui, "Selected pin", None);
+        changed |= pin_identity_rows(ui, edit, document, intent, (ports, interface_source), order);
+    } else {
+        section_header_words(
+            ui,
+            "Selected pins",
+            Some(&rspice_ui_kit::accessibility::counted(
+                indices.len(),
+                "pin",
+                "pins",
+            )),
+        );
+    }
+    let pins = indices
+        .iter()
+        .map(|&index| document.pins[index].name.clone())
+        .collect::<Vec<_>>();
+    let set = |edit: &mut InspectorEdit, document: &mut SymbolDocument, field: PinField| {
+        match set_pin_field(document, &pins, field) {
+            Ok(Some(step)) => {
+                edit.record_named_once(&before, step);
+                true
+            }
+            Ok(None) => false,
+            Err(reason) => {
+                edit.refusal = Some(reason);
+                false
+            }
+        }
+    };
+
+    if indices
+        .iter()
+        .all(|&index| document.pins[index].position.is_some())
+    {
+        let x = shared_pin_value(document, &indices, |pin| pin.position.map(|tip| tip.x)).flatten();
+        if let Some(value) = pin_number_row(ui, edit, ("pin-x", order), "X", x, |value| {
+            pin_field_refusal(document, &pins, PinField::X(value))
+        }) {
+            changed |= set(edit, document, PinField::X(value));
+        }
+        let y = shared_pin_value(document, &indices, |pin| pin.position.map(|tip| tip.y)).flatten();
+        if let Some(value) = pin_number_row(ui, edit, ("pin-y", order), "Y", y, |value| {
+            pin_field_refusal(document, &pins, PinField::Y(value))
+        }) {
+            changed |= set(edit, document, PinField::Y(value));
+        }
+    }
+
+    let side = shared_pin_value(document, &indices, |pin| pin.side);
+    let side_options = SymbolPinSide::ALL
+        .into_iter()
+        .map(|side| (side.label().to_owned(), orientation_label(side).to_owned()))
+        .collect::<Vec<_>>();
+    let mut side_value = side.map(|side| side.label().to_owned()).unwrap_or_default();
+    if property_row_combo_showing(
+        ui,
+        "Orientation",
+        ("symbol-pin-orientation", order),
+        &mut side_value,
+        &side_options,
+        MIXED,
+        true,
+    ) && let Some(new_side) = SymbolPinSide::ALL
+        .into_iter()
+        .find(|candidate| candidate.label() == side_value)
+    {
+        changed |= set(edit, document, PinField::Orientation(new_side));
+        edit.end_undo_group();
+    }
+
+    let length = shared_pin_value(document, &indices, |pin| pin.length);
+    if let Some(value) = pin_number_row(
+        ui,
+        edit,
+        ("pin-lead", order),
+        "Lead length",
+        length,
+        |value| pin_field_refusal(document, &pins, PinField::LeadLength(value)),
+    ) {
+        changed |= set(edit, document, PinField::LeadLength(value));
+    }
+
+    let style = shared_pin_value(document, &indices, |pin| pin.style);
+    let style_options = SymbolPinStyle::ALL
+        .into_iter()
+        .map(|style| (style.label().to_owned(), sentence(style.label())))
+        .collect::<Vec<_>>();
+    let mut style_value = style
+        .map(|style| style.label().to_owned())
+        .unwrap_or_default();
+    if property_row_combo_showing(
+        ui,
+        "Style",
+        ("symbol-pin-style", order),
+        &mut style_value,
+        &style_options,
+        MIXED,
+        true,
+    ) && let Some(new_style) = SymbolPinStyle::ALL
+        .into_iter()
+        .find(|candidate| candidate.label() == style_value)
+    {
+        changed |= set(edit, document, PinField::Style(new_style));
+        edit.end_undo_group();
+    }
+
+    let shown = shared_pin_value(document, &indices, |pin| !pin.name_hidden);
+    if rspice_ui_kit::panels::property_row_switch_noted(
+        ui,
+        "Name shown",
+        shown.unwrap_or(false),
+        true,
+        shown.is_none().then_some(MIXED),
+    )
+    .changed()
+    {
+        changed |= set(edit, document, PinField::NameShown(!shown.unwrap_or(false)));
+        edit.end_undo_group();
+    }
+
+    if let [order] = indices[..] {
+        changed |= pin_problem_rows(
+            ui,
+            edit,
+            document,
+            &before,
+            (ports, interface_source),
+            order,
+        );
+    }
+    changed
+}
+
+/// One pin's name, width and direction: facts read from the interface when
+/// it declares the pin, the symbol's own to set when it does not.
+fn pin_identity_rows(
+    ui: &mut Ui,
+    edit: &mut InspectorEdit,
+    document: &mut SymbolDocument,
+    intent: &mut SymbolCommitIntent,
+    (ports, interface_source): (&[PortSpec], &str),
+    order: usize,
+) -> bool {
+    let before = document.clone();
+    let current_name = document.pins[order].name.clone();
+    let declared = ports
+        .iter()
+        .find(|port| port.name.eq_ignore_ascii_case(&current_name));
+    let mut changed = false;
+    if let Some(port) = declared {
+        let hint = interface_owner_hint(interface_source);
+        property_row(ui, "Name", &port.name).on_hover_text(&hint);
+        if let Some(width) = pin_width_row(&document.pins[order]) {
+            property_row(ui, "Width", &width).on_hover_text(PIN_WIDTH_HINT);
+        }
+        property_row(ui, "Direction", direction_word(port.direction)).on_hover_text(&hint);
+        return false;
+    }
+
+    let id = ui.id().with(("symbol-text", ("pin-name", order)));
+    let typed = ui.data_mut(|data| data.get_temp::<String>(id));
     if let Some(new_name) = text_row(
         ui,
         edit,
@@ -514,125 +738,61 @@ fn pin_section(
         document.pins[order].name = new_name.clone();
         edit.select_pin(new_name);
         changed = true;
+    } else if let Some(typed) = ui
+        .data_mut(|data| data.get_temp::<String>(id))
+        .filter(|now| Some(now) != typed.as_ref())
+    {
+        // A name the row refuses says why on the status line as it is typed.
+        edit.refusal = pin_name_problem(&before, order, typed.trim()).map(str::to_owned);
     }
 
     if let Some(width) = pin_width_row(&document.pins[order]) {
         property_row(ui, "Width", &width).on_hover_text(PIN_WIDTH_HINT);
     }
 
-    let mut electrical = SymbolPinElectricalKind::from_pin(&document.pins[order])
-        .label()
-        .to_owned();
+    let kind = SymbolPinElectricalKind::from_pin(&document.pins[order]);
+    let mut electrical = kind.label().to_owned();
     let electrical_options = SymbolPinElectricalKind::ALL
         .into_iter()
         .map(|kind| (kind.label().to_owned(), kind.label().to_owned()))
         .collect::<Vec<_>>();
     if property_row_combo(
         ui,
-        "Electrical type",
-        ("symbol-pin-electrical", order),
+        "Direction",
+        ("symbol-pin-direction", order),
         &mut electrical,
         &electrical_options,
         true,
-    ) && let Some(kind) = SymbolPinElectricalKind::ALL
+    ) && let Some(picked) = SymbolPinElectricalKind::ALL
         .into_iter()
-        .find(|kind| kind.label() == electrical)
+        .find(|candidate| candidate.label() == electrical)
+        && picked != kind
     {
-        record_once(edit, &before);
-        let (electrical_type, direction) = kind.contract();
+        edit.undo_before.push((
+            before.clone(),
+            format!("Set direction of pin {current_name}"),
+        ));
+        let (electrical_type, direction) = picked.contract();
         document.pins[order].set_electrical_contract(electrical_type, direction);
+        edit.end_undo_group();
         changed = true;
     }
+    changed
+}
 
-    if let Some(mut tip) = document.pins[order].position {
-        let moved = coordinate_row(ui, edit, &before, "X", &mut tip.x)
-            | coordinate_row(ui, edit, &before, "Y", &mut tip.y);
-        if moved {
-            document.pins[order].position = Some(tip);
-            changed = true;
-        }
-    }
-
-    let side = document.pins[order].side;
-    let mut side_value = side.label().to_owned();
-    let side_options = SymbolPinSide::ALL
-        .into_iter()
-        .map(|side| (side.label().to_owned(), side.label().to_owned()))
-        .collect::<Vec<_>>();
-    if property_row_combo(
-        ui,
-        "Side",
-        ("symbol-pin-side", order),
-        &mut side_value,
-        &side_options,
-        true,
-    ) && let Some(new_side) = SymbolPinSide::ALL
-        .into_iter()
-        .find(|candidate| candidate.label() == side_value)
-        && new_side != side
-    {
-        record_once(edit, &before);
-        document.pins[order].side = new_side;
-        changed = true;
-    }
-
-    // How far the lead runs from the tip toward the body; 0 leaves a bare
-    // connection point whose lead, if any, is artwork.
-    let mut length = document.pins[order].length;
-    if integer_row(
-        ui,
-        edit,
-        &before,
-        "Lead length",
-        &mut length,
-        lead_length_accepted,
-    ) {
-        document.pins[order].length = length;
-        changed = true;
-    }
-
-    let style = document.pins[order].style;
-    let mut style_value = style.label().to_owned();
-    let style_options = SymbolPinStyle::ALL
-        .into_iter()
-        .map(|style| (style.label().to_owned(), style.label().to_owned()))
-        .collect::<Vec<_>>();
-    if property_row_combo(
-        ui,
-        "Style",
-        ("symbol-pin-style", order),
-        &mut style_value,
-        &style_options,
-        true,
-    ) && let Some(new_style) = SymbolPinStyle::ALL
-        .into_iter()
-        .find(|candidate| candidate.label() == style_value)
-        && new_style != style
-    {
-        record_once(edit, &before);
-        document.pins[order].style = new_style;
-        changed = true;
-    }
-
-    let mut shown = !document.pins[order].name_hidden;
-    if rspice_ui_kit::widgets::switch_row(ui, "Show name", &mut shown) {
-        record_once(edit, &before);
-        document.pins[order].name_hidden = !shown;
-        changed = true;
-    }
-
-    if let Some(moved) = netlist_order_row(ui, order, total) {
-        edit.record_undo(&before);
-        let pin = document.pins.remove(order);
-        document.pins.insert(moved, pin);
-        edit.session.undo_recorded = false;
-        changed = true;
-    }
-
+/// The rows that state a pin's mismatch with its interface or the grid, and
+/// nothing else. A pin the interface declares, placed on the terminal grid,
+/// is the state every pin is in while nothing is wrong, and a row saying so
+/// is a row on every pin.
+fn pin_problem_rows(
+    ui: &mut Ui,
+    edit: &mut InspectorEdit,
+    document: &mut SymbolDocument,
+    before: &SymbolDocument,
+    (ports, interface_source): (&[PortSpec], &str),
+    order: usize,
+) -> bool {
     let active_name = document.pins[order].name.clone();
-    // Both rows state a mismatch and nothing else. A pin the interface
-    // declares, placed on the terminal grid, is the state every pin is in
-    // while nothing is wrong, and a row saying so is a row on every pin.
     if !ports
         .iter()
         .any(|port| port.name.eq_ignore_ascii_case(&active_name))
@@ -665,27 +825,58 @@ fn pin_section(
         )
         .clicked()
     {
-        edit.record_undo(&before);
+        edit.undo_before
+            .push((before.clone(), format!("Place pin {active_name}")));
         let side = document.pins[order].side;
         document.place_pin_on_side(&active_name, side);
-        edit.session.undo_recorded = false;
-        changed = true;
+        edit.end_undo_group();
+        return true;
     }
-    section_block_gap(ui);
-    if ui
-        .add_sized(
-            [ui.available_width(), Tokens::get(ui.ctx()).metrics.ctl_h],
-            egui::Button::new("Remove pin"),
-        )
-        .clicked()
-    {
-        edit.record_undo(&before);
-        document.pins.remove(order);
-        edit.clear_selection();
-        edit.session.undo_recorded = false;
-        changed = true;
+    false
+}
+
+/// A whole number on a pin row: the value every selected pin holds, or an
+/// empty field reading "Mixed" while they differ. Typed text the pins can
+/// take is answered as the value to set; text they cannot take is marked,
+/// and the reason `refusal` gives is put on the status line.
+fn pin_number_row(
+    ui: &mut Ui,
+    edit: &mut InspectorEdit,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    label: &str,
+    value: Option<i32>,
+    refusal: impl Fn(i32) -> Option<String>,
+) -> Option<i32> {
+    let id = ui.id().with(("symbol-pin-number", id_salt));
+    let mut buffer = ui
+        .data_mut(|data| data.get_temp::<String>(id))
+        .unwrap_or_else(|| value.map(|value| value.to_string()).unwrap_or_default());
+    let parsed = buffer.trim().parse::<i32>().ok();
+    let invalid =
+        !buffer.trim().is_empty() && parsed.is_none_or(|number| refusal(number).is_some());
+    let response = if value.is_none() {
+        rspice_ui_kit::panels::property_row_input_with_hint(ui, label, &mut buffer, MIXED, invalid)
+    } else {
+        property_row_input(ui, label, &mut buffer, invalid)
+    };
+    let mut accepted = None;
+    if response.changed() {
+        ui.data_mut(|data| data.insert_temp(id, buffer.clone()));
+        if let Ok(number) = buffer.trim().parse::<i32>() {
+            match refusal(number) {
+                Some(reason) => edit.refusal = Some(reason),
+                None if Some(number) != value => accepted = Some(number),
+                None => {}
+            }
+        }
     }
-    changed
+    if response.lost_focus() {
+        // The row shows the pins' value again the moment the field is not
+        // being typed into, and the next session starts a new undo step.
+        ui.data_mut(|data| data.remove_temp::<String>(id));
+        edit.end_undo_group();
+    }
+    accepted
 }
 
 /// The corners a closed outline needs, and the points an open line does.
@@ -1135,7 +1326,7 @@ fn attribute_section(
 }
 
 /// What a style row shows while the shapes it edits disagree.
-const MIXED: &str = "mixed";
+const MIXED: &str = "Mixed";
 
 /// The one value every entry of `values` holds, or `None` when they differ.
 fn shared<T: Copy + PartialEq>(values: &[T]) -> Option<T> {

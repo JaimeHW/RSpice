@@ -496,37 +496,44 @@ fn tip_off_body(side: SymbolPinSide, along: i32, length: i32, (min, max): (Point
     }
 }
 
+/// What a pin of a symbol that is its own interface carries, and which
+/// way: the directions a port of a simulated cell takes, as Virtuoso's pin
+/// directions (input, output, inputOutput) across its analog and digital
+/// signal types and ADS's port directions do, with the two rails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SymbolPinElectricalKind {
     AnalogInput,
     AnalogOutput,
     AnalogBidirectional,
-    Power,
-    Ground,
     DigitalInput,
     DigitalOutput,
+    DigitalBidirectional,
+    Power,
+    Ground,
 }
 
 impl SymbolPinElectricalKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::AnalogInput,
         Self::AnalogOutput,
         Self::AnalogBidirectional,
-        Self::Power,
-        Self::Ground,
         Self::DigitalInput,
         Self::DigitalOutput,
+        Self::DigitalBidirectional,
+        Self::Power,
+        Self::Ground,
     ];
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::AnalogInput => "analog input",
-            Self::AnalogOutput => "analog output",
-            Self::AnalogBidirectional => "analog bidirectional",
-            Self::Power => "power",
-            Self::Ground => "ground",
-            Self::DigitalInput => "digital input",
-            Self::DigitalOutput => "digital output",
+            Self::AnalogInput => "Analog input",
+            Self::AnalogOutput => "Analog output",
+            Self::AnalogBidirectional => "Analog bidirectional",
+            Self::DigitalInput => "Digital input",
+            Self::DigitalOutput => "Digital output",
+            Self::DigitalBidirectional => "Digital bidirectional",
+            Self::Power => "Power",
+            Self::Ground => "Ground",
         }
     }
 
@@ -539,12 +546,14 @@ impl SymbolPinElectricalKind {
             Self::Ground => (SymbolElectricalType::Ground, PortDirection::Supply),
             Self::DigitalInput => (SymbolElectricalType::Logic, PortDirection::In),
             Self::DigitalOutput => (SymbolElectricalType::Logic, PortDirection::Out),
+            Self::DigitalBidirectional => (SymbolElectricalType::Logic, PortDirection::InOut),
         }
     }
 
     pub fn from_pin(pin: &SymbolPin) -> Self {
         match (pin.electrical_type(), pin.direction) {
             (SymbolElectricalType::Logic, PortDirection::Out) => Self::DigitalOutput,
+            (SymbolElectricalType::Logic, PortDirection::InOut) => Self::DigitalBidirectional,
             (SymbolElectricalType::Logic, _) => Self::DigitalInput,
             (SymbolElectricalType::Power, _) => Self::Power,
             (SymbolElectricalType::Ground, _) => Self::Ground,
@@ -597,6 +606,33 @@ impl Default for SymbolEditorMetadata {
             schema_version: SYMBOL_EDITOR_METADATA_SCHEMA_VERSION,
             attributes: Vec::new(),
         }
+    }
+}
+
+/// Why `name` cannot name a pin that is its symbol's own, if it cannot: the
+/// rule a port of the cell's schematic is held to, since Create schematic
+/// pins makes each such pin a port by its name. A pin the interface already
+/// declares keeps the interface's name and is not held to this.
+pub fn pin_name_syntax_refusal(name: &str) -> Option<&'static str> {
+    if name
+        .chars()
+        .any(|character| character.is_whitespace() || character == ',')
+    {
+        Some("A pin name cannot hold spaces or commas: a deck reads them as separators.")
+    } else if name.trim().eq_ignore_ascii_case("0")
+        || crate::schematic::ground_names::is_ground_reference(name.trim())
+    {
+        Some(
+            "A pin cannot be named for ground: a cell's pins cannot be ground. Wire a ground symbol inside the cell instead.",
+        )
+    } else if name.ends_with('!') {
+        Some("A name ending in ! is a global net, not a pin of the cell.")
+    } else if name.contains(['[', ']', '<', '>'])
+        && rspice_design_model::bus::BusDeclaration::parse(name).is_err()
+    {
+        Some("A pin carries one conductor or a declared range such as DATA[7:0].")
+    } else {
+        None
     }
 }
 

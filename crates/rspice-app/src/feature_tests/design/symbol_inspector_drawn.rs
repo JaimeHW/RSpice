@@ -297,7 +297,7 @@ fn unfinished_symbol_field_does_not_follow_a_different_selection_or_view() {
 
 /// Each row of a selected pin changes that one field and nothing else: its
 /// lead length (never below zero), whether its name shows, its style and its
-/// side.
+/// orientation.
 #[test]
 fn each_pin_row_changes_only_its_own_field() {
     use rspice_app_state::state::{PortDirection, SymbolPin, SymbolPinSide};
@@ -347,7 +347,7 @@ fn each_pin_row_changes_only_its_own_field() {
         "a lead cannot run away from the body"
     );
 
-    editor.click("Show name");
+    editor.click("Name shown");
     expected.name_hidden = true;
     assert_eq!(pin(&editor), expected);
 
@@ -355,15 +355,80 @@ fn each_pin_row_changes_only_its_own_field() {
     // clicks from the next.
     editor.click("Style");
     editor.pass(Vec::new());
-    editor.click("inverted clock");
+    editor.click("Inverted clock");
     expected.style = SymbolPinStyle::InvertedClock;
     assert_eq!(pin(&editor), expected);
 
-    editor.click("Side");
+    // A pin on the top of the body points its lead down into it.
+    editor.click("Orientation");
     editor.pass(Vec::new());
-    editor.click("top");
+    editor.click("Down");
     expected.side = SymbolPinSide::Top;
     assert_eq!(pin(&editor), expected);
+}
+
+/// Two pins selected: a row they share shows its value, one they differ on
+/// is left empty, and an edit sets both pins as one undo step named for
+/// them. A move that would stand one terminal on the other is refused.
+#[test]
+fn a_pin_row_sets_every_selected_pin_as_one_undo_step() {
+    use rspice_app_state::state::{PortDirection, SymbolPin, SymbolPinSide};
+    let mut editor = Editor::new();
+    let key = editor.app.state.model.workspace.content.active_key();
+    let mut document = editor
+        .app
+        .state
+        .model
+        .load_active_symbol_document()
+        .unwrap();
+    document.pins.extend([
+        SymbolPin::new("IN", PortDirection::In, Some(Point::new(-40, 0)))
+            .with_side(SymbolPinSide::Left),
+        SymbolPin::new("OUT", PortDirection::Out, Some(Point::new(40, 0)))
+            .with_side(SymbolPinSide::Right),
+    ]);
+    editor
+        .app
+        .state
+        .store_active_symbol_editor_bundle(
+            &document,
+            &SymbolEditorMetadata::for_document(&document),
+        )
+        .unwrap();
+    let mut both = SymbolSelection::default();
+    both.pins.extend(["IN".to_owned(), "OUT".to_owned()]);
+    editor.app.state.design.symbol.editor.set_selection(both);
+    editor.pass(Vec::new());
+    assert_eq!(editor.values["Y"], "0");
+    assert_eq!(editor.values.get("X").map_or("", String::as_str), "");
+    let pins = |editor: &Editor| {
+        editor
+            .app
+            .state
+            .model
+            .load_active_symbol_document()
+            .unwrap()
+            .pins
+    };
+
+    editor.click("Lead length");
+    editor.replace("30");
+    assert!(pins(&editor).iter().all(|pin| pin.length == 30));
+    let history = &editor.app.state.design.symbol.history;
+    assert_eq!(history.undo_depth(&key), 1);
+    assert_eq!(history.undo_step(&key), Some("Set lead length of 2 pins"));
+
+    // Both terminals on one X would stand them on each other.
+    editor.click("X");
+    editor.replace("0");
+    assert_eq!(
+        pins(&editor)
+            .iter()
+            .map(|pin| pin.position.unwrap().x)
+            .collect::<Vec<_>>(),
+        [-40, 40]
+    );
+    assert_eq!(editor.app.state.design.symbol.history.undo_depth(&key), 1);
 }
 
 /// A selected shape's rows each change one measure: a rectangle's Width
@@ -465,7 +530,7 @@ fn shape_geometry_rows_each_change_one_measure() {
 }
 
 /// Several shapes selected: each style row edits every one of them as one
-/// undo step named for the row, and reads "mixed" while they disagree.
+/// undo step named for the row, and reads "Mixed" while they disagree.
 #[test]
 fn a_style_row_restyles_every_selected_shape_as_one_undo_step() {
     let mut editor = Editor::new();
@@ -519,7 +584,7 @@ fn a_style_row_restyles_every_selected_shape_as_one_undo_step() {
     pick(&mut editor, "Dash", "dashed");
     assert_eq!(history(&editor), (2, Some("Set dash".to_owned())));
     select_both(&mut editor);
-    assert_eq!(editor.values["Dash"], "mixed");
+    assert_eq!(editor.values["Dash"], "Mixed");
     assert_eq!(editor.values["Stroke"], "heavy");
 
     pick(&mut editor, "Dash", "dotted");

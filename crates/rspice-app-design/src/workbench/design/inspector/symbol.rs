@@ -64,6 +64,9 @@ pub fn apply_request(cx: &mut Cx<'_, DesignFeature>, mut request: SymbolInspecto
         record_symbol_edit(&mut cx.state.symbol, cx.model, &before, &step);
     }
     cx.state.symbol.editor.set_selection(request.selection);
+    if let Some(refusal) = request.refusal.take() {
+        cx.wb.prompt(refusal);
+    }
     if request.changed {
         match commit_active_symbol_edit(
             &mut cx.state.symbol,

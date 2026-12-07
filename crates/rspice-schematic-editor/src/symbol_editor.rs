@@ -6,7 +6,7 @@ pub mod context_menu;
 pub mod handles;
 pub mod inspector;
 pub mod interaction;
-pub mod pin_table;
+pub mod pin_fields;
 pub mod placement;
 pub mod session;
 pub mod surface;
