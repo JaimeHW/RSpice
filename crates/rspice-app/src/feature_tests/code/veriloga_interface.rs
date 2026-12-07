@@ -857,11 +857,11 @@ fn a_read_only_library_is_not_written_and_the_compile_says_so() {
     }));
 }
 
-/// An instance placed before the module gained a port is offered the same
-/// repair a schematic master's gets; the run's refusal names it, and once it
-/// is applied the run prepares and netlists.
+/// An instance placed before the module gained a port follows the module
+/// when it compiles: it is bound to the new port at once, nothing is left to
+/// repair, and the run prepares and netlists.
 #[test]
-fn an_instance_placed_before_a_port_change_is_repaired_and_the_run_proceeds() {
+fn an_instance_placed_before_a_port_change_follows_the_module_and_the_run_proceeds() {
     let mut app = open_project_app();
     let reference = add_module_cell(
         &mut app.state,
@@ -886,31 +886,26 @@ fn an_instance_placed_before_a_port_change_is_repaired_and_the_run_proceeds() {
     compile_and_publish(&mut app);
     app.state.open_workspace_view(CellViewRef::default_top());
 
-    let refusal = configured_deck(&app).expect_err("the stale instance is refused");
-    assert!(refusal.contains("Update instance interface"), "{refusal}");
+    let binding = app
+        .state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.id == placed)
+        .and_then(|component| component.library_cell.clone())
+        .expect("the instance stays placed");
+    assert_eq!(binding.terminal_order, ["p", "n", "ctl"]);
     let masters =
         std::collections::HashMap::<String, rspice_app_state::state::SchematicState>::new();
-    assert_eq!(
+    assert!(
         app.state
             .model
             .schematic
             .stale_instance_interfaces(&app.state.model.library_manager, &masters)
-            .len(),
-        1
+            .is_empty()
     );
-    app.state
-        .model
-        .schematic
-        .session
-        .editor
-        .selection
-        .select_only_component(placed);
-    let update =
-        rspice_app_design::workbench::design::commands::DesignCommand::UpdateInstanceInterface
-            .key();
-    assert!(app.command_key_enabled(update));
-    app.execute_command_key(update);
-
     let deck = configured_deck(&app);
     assert!(deck.is_ok(), "{deck:?}");
 }

@@ -6,11 +6,14 @@
 
 use super::Model;
 use crate::diagnostics::{LogSeverity, LogSource};
-use crate::state::{CellViewRef, SchematicSnapshot, SymbolDocument, View, ViewType};
+use crate::state::{
+    CellViewRef, PortSpec, SchematicSnapshot, SchematicState, SymbolDocument, UndoSequence, View,
+    ViewType, join_undo_step, master_interface_of,
+};
 use crate::workbench::app_state::design_history::DesignManagementHistoryEntry;
 use rspice_design::schematic::document::SchematicDocument;
 use rspice_design::symbol::edit::{
-    places_symbol, resolve_symbol_instance_wiring, symbol_pin_position_remaps,
+    SymbolInstanceWiring, places_symbol, resolve_symbol_instance_wiring, symbol_pin_position_remaps,
 };
 use rspice_design::symbol::generated::{
     GENERATED_SYMBOL_VIEW, is_generated_symbol, pins_keeping_sides,
@@ -364,7 +367,21 @@ impl Model {
                                     &reference.cell,
                                     GENERATED_SYMBOL_VIEW,
                                 );
-                                self.carry_placed_instances(&symbol, &drawn, &redrawn, &renames);
+                                // A port just added, removed or renamed here
+                                // is one step with what it does to the sheets
+                                // placing the cell; one an undo or redo of
+                                // this sheet brought back is already theirs.
+                                let history = self.schematic.history();
+                                let gesture = history
+                                    .undo_sequence()
+                                    .filter(|_| history.redo_sequence().is_none());
+                                self.carry_placed_instances(
+                                    &symbol,
+                                    Some(&drawn),
+                                    Some(&redrawn),
+                                    &renames,
+                                    gesture,
+                                );
                             }
                         } else if !self.generated_symbol_ports.contains_key(&key) {
                             let named = named_ports(self.schematic.document());
@@ -462,52 +479,46 @@ impl Model {
         })
     }
 
-    /// Carry every placed instance of `symbol` from `drawn` to `redrawn`:
-    /// each wire end a terminal held follows it to where the redrawn symbol
-    /// puts it, and a terminal whose port was renamed takes the new name, so
-    /// its wire stays on the pin. A pin that went holds its wire nowhere: its
-    /// terminal comes off each instance and the wire is left where it was,
-    /// attached to nothing, for the checks to report. Each sheet that
-    /// changes records the change as one step of its own.
-    fn carry_placed_instances(
+    /// Bring every placed instance of `symbol`'s cell to the symbol the cell
+    /// draws now, `redrawn`, and the interface its master presents now: an
+    /// instance draws its master's symbol, as a Virtuoso instance does. Each
+    /// wire end a terminal held in `drawn` follows it to where `redrawn` puts
+    /// it, a terminal whose port was renamed takes the new name, a port the
+    /// master gained is a new pin, unconnected, and a pin that went holds its
+    /// wire nowhere: its terminal comes off each instance and the wire is
+    /// left where it was, attached to nothing, for the checks to report. No
+    /// instance is left needing a repair for a change the app made itself.
+    /// Each sheet that changes, the drawing in front included, records the
+    /// change as one step of its own; with `gesture`, the place in the undo
+    /// order of the edit that changed the cell, each step joins that edit, so
+    /// one Undo anywhere takes all of it back.
+    pub fn carry_placed_instances(
         &mut self,
         symbol: &CellViewRef,
-        drawn: &SymbolDocument,
-        redrawn: &SymbolDocument,
+        drawn: Option<&SymbolDocument>,
+        redrawn: Option<&SymbolDocument>,
         renames: &BTreeMap<String, String>,
+        gesture: Option<UndoSequence>,
     ) {
-        const STEP: &str = "move wires with symbol pins";
-        let remaps = symbol_pin_position_remaps(drawn, redrawn, renames);
+        const STEP: &str = "update instances to the cell's pins";
+        let remaps = match (drawn, redrawn) {
+            (Some(drawn), Some(redrawn)) => symbol_pin_position_remaps(drawn, redrawn, renames),
+            _ => Default::default(),
+        };
         let renamed: BTreeMap<String, String> = renames
             .iter()
             .map(|(from, to)| (from.to_ascii_lowercase(), to.clone()))
             .collect();
-        // The pins whose ports went: drawn before, not drawn now, and not
-        // drawn again under a new name.
-        let removed: std::collections::BTreeSet<String> = drawn
-            .pins
-            .iter()
-            .map(|pin| pin.name.to_ascii_lowercase())
-            .filter(|name| {
-                !renamed.contains_key(name)
-                    && !redrawn
-                        .pins
-                        .iter()
-                        .any(|pin| pin.name.eq_ignore_ascii_case(name))
-            })
-            .collect();
-        if remaps.is_empty() && renamed.is_empty() && removed.is_empty() {
-            return;
-        }
-        // The open schematic is the cell's own, which places no instance of
-        // the cell it draws.
+        let interfaces = self.master_interfaces(symbol);
         let active = self.workspace.content.active_schematic_reference().key();
+        let active_is_drawing = self
+            .workspace
+            .content
+            .active_view_type()
+            .is_some_and(is_schematic_like);
         let content = &self.workspace.content;
-        let held = content
-            .schematic_buffers
-            .iter()
-            .filter(|(key, design)| **key != active && places_symbol(design.document(), symbol))
-            .map(|(key, design)| {
+        let hold = |key: &str, document: &SchematicDocument| {
+            let wiring = drawn.map(|drawn| {
                 let catalog = content.design_management.sheet_catalog(key);
                 let sheet_of = |id: u64| {
                     catalog.and_then(|catalog| {
@@ -516,19 +527,45 @@ impl Model {
                             .or_else(|| catalog.active_sheet_id())
                     })
                 };
-                let wiring = resolve_symbol_instance_wiring(
-                    design.document(),
-                    symbol,
-                    drawn,
-                    |part, wire| sheet_of(part) == sheet_of(wire),
-                );
-                (
-                    key.clone(),
-                    wiring,
-                    SchematicSnapshot::capture(design.document()),
-                )
+                resolve_symbol_instance_wiring(document, symbol, drawn, |part, wire| {
+                    sheet_of(part) == sheet_of(wire)
+                })
+            });
+            (wiring, SchematicSnapshot::capture(document))
+        };
+        let in_front = (active_is_drawing && places_symbol(self.schematic.document(), symbol))
+            .then(|| hold(&active, self.schematic.document()));
+        let held = content
+            .schematic_buffers
+            .iter()
+            .filter(|(key, design)| **key != active && places_symbol(design.document(), symbol))
+            .map(|(key, design)| {
+                let (wiring, before) = hold(key, design.document());
+                (key.clone(), wiring, before)
             })
             .collect::<Vec<_>>();
+        let follow = |schematic: &mut SchematicState,
+                      wiring: Option<&SymbolInstanceWiring>,
+                      before: SchematicSnapshot| {
+            let moved = wiring.zip(redrawn).is_some_and(|(wiring, redrawn)| {
+                schematic.carry_symbol_instance_wiring(symbol, wiring, &remaps, redrawn)
+            });
+            let relabelled = schematic.rename_instance_terminals(symbol, &renamed) > 0;
+            let rebound = schematic.rebind_instance_interfaces(symbol, &interfaces);
+            if moved || relabelled || rebound {
+                match gesture {
+                    Some(gesture) => join_undo_step(gesture, || {
+                        schematic.commit_undo_from(before, STEP);
+                    }),
+                    None => {
+                        schematic.commit_undo_from(before, STEP);
+                    }
+                }
+            }
+        };
+        if let Some((wiring, before)) = in_front {
+            follow(&mut self.schematic, wiring.as_ref(), before);
+        }
         for (key, wiring, before) in held {
             let mut before = Some(before);
             self.workspace
@@ -536,16 +573,35 @@ impl Model {
                     if buffer != key {
                         return;
                     }
-                    let moved = schematic.apply_symbol_instance_wiring(&wiring, &remaps);
-                    let relabelled = schematic.rename_instance_terminals(symbol, &renamed) > 0;
-                    let dropped = schematic.drop_instance_terminals(symbol, &removed);
-                    if (moved || relabelled || dropped)
-                        && let Some(before) = before.take()
-                    {
-                        schematic.commit_undo_from(before, STEP);
+                    if let Some(before) = before.take() {
+                        follow(schematic, wiring.as_ref(), before);
                     }
                 });
         }
+    }
+
+    /// The interface each master view of `symbol`'s cell presents now, by
+    /// view name: what its placed instances are bound to.
+    fn master_interfaces(&self, symbol: &CellViewRef) -> Vec<(String, Vec<PortSpec>)> {
+        let Some(cell) = self
+            .library_manager
+            .get_library(&symbol.library)
+            .and_then(|library| library.get_cell(&symbol.cell))
+        else {
+            return Vec::new();
+        };
+        cell.views_sorted()
+            .into_iter()
+            .filter_map(|view| {
+                let reference = CellViewRef::new(&symbol.library, &symbol.cell, &view.name);
+                master_interface_of(
+                    &reference,
+                    &self.library_manager,
+                    &self.workspace.content.schematic_buffers,
+                )
+                .map(|ports| (view.name.clone(), ports))
+            })
+            .collect()
     }
 }
 

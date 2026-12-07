@@ -135,9 +135,13 @@ pub use state::{
     ActiveSheetTopology, DragRubberBand, MoveSelectionMode, PendingStimulusPlacement,
     SchematicState, StretchOrthogonalPolicy, StretchTarget,
 };
-pub(crate) use state::{SchematicEditorMut, SchematicEditorRef, SchematicSession};
+pub(crate) use state::{
+    SchematicEditorMut, SchematicEditorRef, SchematicSession, master_interface_of,
+};
 pub use tool::Tool;
-pub use undo_history::{SchematicSnapshot, UndoSequence, next_undo_sequence, one_undo_step};
+pub use undo_history::{
+    SchematicSnapshot, UndoSequence, join_undo_step, next_undo_sequence, one_undo_step,
+};
 pub use vector_display::{BusNotations, bus_notations};
 pub use visibility::{
     DrawingSheetLayerVisibility, GridStyle, SchematicAnnotationVisibility,

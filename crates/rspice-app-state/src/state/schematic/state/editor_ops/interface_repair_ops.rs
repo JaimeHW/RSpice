@@ -11,15 +11,15 @@
 //!
 //! Staleness is decided by the comparison netlist generation's typed defect
 //! uses, so a surface can never offer this repair for an instance the deck
-//! would still emit, or withhold it from one the deck refuses. A Verilog-A
-//! master's interface is the one its view states, measured by the comparison
-//! its materialization refuses on.
+//! would still emit, or withhold it from one the deck refuses. A source
+//! view's interface (Verilog-A, or a model-bound SPICE view) is the one the
+//! view states, measured by the comparison its materialization refuses on.
 
 use super::super::super::{
     Component, ComponentType, LibraryCellInstance, PortSpec, SchematicReplacementError,
 };
 use super::super::*;
-use crate::state::{LibraryManager, SymbolResolver};
+use crate::state::{CellViewRef, LibraryManager, SymbolResolver, ViewType};
 use rspice_design::library::metadata::metadata_ports;
 use rspice_design::schematic::document::SchematicDocument;
 use rspice_design::schematic::interface_repair::interface_is_stale;
@@ -165,7 +165,7 @@ fn stale_instances<'a, S: AsRef<SchematicDocument>>(
 
 /// The selected instance and the interface its master presents now, when the
 /// selection is exactly one cell instance bound to a project schematic or a
-/// Verilog-A view. Any other selection has no master interface to be
+/// source view. Any other selection has no master interface to be
 /// measured against.
 fn selected_master_interface<S: AsRef<SchematicDocument>>(
     schematic: &SchematicState,
@@ -186,26 +186,38 @@ fn selected_master_interface<S: AsRef<SchematicDocument>>(
     master_interface(binding, libraries, masters).map(|ports| (component_id, ports))
 }
 
-/// The interface the binding's master presents now: a project schematic's
-/// ports, or the ports a Verilog-A view states — which its last clean compile
-/// wrote. A binding with neither has nothing to be measured against.
+/// The interface the binding's master presents now, by
+/// [`master_interface_of`].
 fn master_interface<S: AsRef<SchematicDocument>>(
     binding: &LibraryCellInstance,
     libraries: &LibraryManager,
     masters: &HashMap<String, S>,
 ) -> Option<Vec<PortSpec>> {
-    let ports = match masters.get(&format!(
-        "{}/{}/{}",
-        binding.library, binding.cell, binding.view
-    )) {
+    master_interface_of(
+        &CellViewRef::new(&binding.library, &binding.cell, &binding.view),
+        libraries,
+        masters,
+    )
+}
+
+/// The interface the master view `reference` presents now: a project
+/// schematic's ports, or the ports a source view states, which a Verilog-A
+/// view's last clean compile wrote and a model-bound view took from its
+/// model. A view with neither has nothing to be measured against.
+pub(crate) fn master_interface_of<S: AsRef<SchematicDocument>>(
+    reference: &CellViewRef,
+    libraries: &LibraryManager,
+    masters: &HashMap<String, S>,
+) -> Option<Vec<PortSpec>> {
+    let ports = match masters.get(&reference.key()) {
         Some(master) => master.as_ref().interface_ports(),
         None => {
             let cell = libraries
-                .get_library(&binding.library)?
-                .get_cell(&binding.cell)?;
-            let view = cell
-                .get_view(&binding.view)
-                .filter(|view| view.view_type.is_hdl_source())?;
+                .get_library(&reference.library)?
+                .get_cell(&reference.cell)?;
+            let view = cell.get_view(&reference.view).filter(|view| {
+                view.view_type.is_hdl_source() || view.view_type == ViewType::Spice
+            })?;
             metadata_ports(&view.metadata).or_else(|| metadata_ports(&cell.metadata))?
         }
     };

@@ -1,13 +1,15 @@
 //! Committed symbol history, metadata snapshots, and placed-instance edits.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 use super::{SYMBOL_DOCUMENT_METADATA_KEY, SYMBOL_EDITOR_METADATA_KEY, SymbolDocument};
 use crate::library::View;
 use crate::schematic::component::Component;
 use crate::schematic::document::SchematicDocument;
 use crate::schematic::history::{SchematicSnapshot, UndoSequence, next_undo_sequence};
-use rspice_design_model::{Point, cell_view::CellViewRef};
+use crate::schematic::movement::orthogonal_route_for_corresponding_points;
+use crate::schematic::wire::Wire;
+use rspice_design_model::{Point, cell_view::CellViewRef, port::PortSpec};
 
 /// What an author meant by a symbol edit, beyond the geometry it produced.
 ///
@@ -492,6 +494,194 @@ pub fn apply_symbol_instance_wiring(
     changed
 }
 
+/// [`apply_symbol_instance_wiring`] for a change made at once rather than
+/// dragged, each wire a held end moved on then laid square again by
+/// [`square_carried_wires`]. Whether anything moved.
+pub fn carry_symbol_instance_wiring(
+    schematic: &mut SchematicDocument,
+    reference: &CellViewRef,
+    wiring: &SymbolInstanceWiring,
+    pin_remaps: &HashMap<String, (Point, Point)>,
+    symbol: &SymbolDocument,
+) -> bool {
+    let drawn = schematic.wires.clone();
+    if !apply_symbol_instance_wiring(schematic, wiring, pin_remaps) {
+        return false;
+    }
+    square_carried_wires(schematic, reference, wiring, &drawn, symbol);
+    true
+}
+
+/// Lay square again each wire whose held end a symbol change carried, with
+/// the rubber band a part drag lays a wire whose end it carried. `drawn` is
+/// the sheet's wires as they stood before the carry, and `symbol` the symbol
+/// the instances of `reference` draw now. A wire drawn off the square keeps
+/// its carried vertex as it is. Squaring never joins a net: a route that
+/// would run over a pin of the symbol, or over a pin or wire end the wire
+/// did not touch before, turns the other way, along the run it left and down
+/// at that run's far end, or else the wire is left as carried. Whether any
+/// wire was laid again.
+pub fn square_carried_wires(
+    schematic: &mut SchematicDocument,
+    reference: &CellViewRef,
+    wiring: &SymbolInstanceWiring,
+    drawn: &[Wire],
+    symbol: &SymbolDocument,
+) -> bool {
+    let mut held: Vec<u64> = wiring.ends.iter().map(|end| end.wire_id).collect();
+    held.sort_unstable();
+    held.dedup();
+    let pins: Vec<Point> = schematic
+        .components
+        .iter()
+        .filter(|component| is_instance_of(component, reference))
+        .flat_map(|component| {
+            symbol
+                .pins
+                .iter()
+                .filter_map(|pin| pin.position.map(|at| at - symbol.origin))
+                .map(|offset| world_terminal_point(component, offset))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut changed = false;
+    for wire_id in held {
+        let Some(original) = drawn.iter().find(|wire| wire.id == wire_id) else {
+            continue;
+        };
+        let Some(moved) = schematic
+            .wires
+            .iter()
+            .find(|wire| wire.id == wire_id)
+            .map(|wire| wire.points.clone())
+        else {
+            continue;
+        };
+        if moved == original.points || !original.is_orthogonal() {
+            continue;
+        }
+        let others: Vec<Point> = schematic
+            .components
+            .iter()
+            .filter(|component| !is_instance_of(component, reference))
+            .flat_map(|component| {
+                component
+                    .terminal_positions()
+                    .into_iter()
+                    .map(|(_, point)| point)
+            })
+            .chain(
+                schematic
+                    .wires
+                    .iter()
+                    .filter(|wire| wire.id != wire_id)
+                    .flat_map(|wire| wire.points.first().into_iter().chain(wire.points.last()))
+                    .copied(),
+            )
+            .collect();
+        let joins = |route: &[Point]| {
+            let interior = |point: &Point| {
+                route.first() != Some(point)
+                    && route.last() != Some(point)
+                    && on_polyline(route, *point)
+            };
+            pins.iter().any(interior)
+                || others
+                    .iter()
+                    .any(|point| interior(point) && !on_polyline(&original.points, *point))
+        };
+        let sound = |route: &[Point]| {
+            route.len() >= 2
+                && route
+                    .windows(2)
+                    .all(|run| run[0] != run[1] && (run[0].x == run[1].x || run[0].y == run[1].y))
+        };
+        let dragged =
+            orthogonal_route_for_corresponding_points(schematic, wire_id, &original.points, &moved)
+                .ok();
+        let Some((route, point_indices)) = dragged
+            .filter(|(route, _)| sound(route) && !joins(route))
+            .or_else(|| {
+                slid_route(&original.points, &moved)
+                    .filter(|(route, _)| sound(route) && !joins(route))
+            })
+        else {
+            continue;
+        };
+        if let Some(wire) = schematic.wires.iter_mut().find(|wire| wire.id == wire_id) {
+            wire.points = route;
+        }
+        for connection in schematic
+            .connections
+            .iter_mut()
+            .filter(|connection| connection.wire_id == wire_id)
+        {
+            if let Some(&index) = point_indices.get(connection.point_index) {
+                connection.point_index = index;
+            }
+        }
+        changed = true;
+    }
+    changed
+}
+
+/// The wire `original` with one end moved to where `moved` has it, laid by
+/// sliding the run that end starts along with it and turning down at the
+/// run's far end; each old vertex's index in the route beside it. None when
+/// both ends or no end moved, or an inner vertex did.
+fn slid_route(original: &[Point], moved: &[Point]) -> Option<(Vec<Point>, Vec<usize>)> {
+    let last = original.len().checked_sub(1)?;
+    if last == 0 || moved.len() != original.len() || original[1..last] != moved[1..last] {
+        return None;
+    }
+    let slide = |points: &[Point], end: Point| {
+        let (old, next) = (points[0], points[1]);
+        let corner = if old.y == next.y {
+            Point::new(next.x, end.y)
+        } else {
+            Point::new(end.x, next.y)
+        };
+        let mut route = vec![end];
+        if corner != end {
+            route.push(corner);
+        }
+        let mut indices = vec![0; points.len()];
+        for (index, point) in points.iter().copied().enumerate().skip(1) {
+            if route.last() != Some(&point) {
+                route.push(point);
+            }
+            indices[index] = route.len() - 1;
+        }
+        (route, indices)
+    };
+    match (original[0] != moved[0], original[last] != moved[last]) {
+        (true, false) => Some(slide(original, moved[0])),
+        (false, true) => {
+            let reversed = original.iter().rev().copied().collect::<Vec<_>>();
+            let (mut route, indices) = slide(&reversed, moved[last]);
+            route.reverse();
+            let route_last = route.len() - 1;
+            let mut point_indices = vec![0; original.len()];
+            for (reversed_index, route_index) in indices.into_iter().enumerate() {
+                point_indices[last - reversed_index] = route_last - route_index;
+            }
+            Some((route, point_indices))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `point` lies on the polyline through `points`.
+fn on_polyline(points: &[Point], point: Point) -> bool {
+    points.windows(2).any(|run| {
+        let (a, b) = (run[0], run[1]);
+        (a.x == b.x && point.x == a.x && point.y >= a.y.min(b.y) && point.y <= a.y.max(b.y))
+            || (a.y == b.y && point.y == a.y && point.x >= a.x.min(b.x) && point.x <= a.x.max(b.x))
+            || point == a
+            || point == b
+    })
+}
+
 fn is_instance_of(component: &Component, reference: &CellViewRef) -> bool {
     component.library_cell.as_ref().is_some_and(|binding| {
         binding.library.eq_ignore_ascii_case(&reference.library)
@@ -610,19 +800,20 @@ pub fn restore_symbol_snapshot_in_view(view: &mut View, snapshot: &SymbolDocumen
     }
 }
 
-/// Take the terminals `removed` names, lowercased, off every instance of
-/// `reference` in one sheet: the ports they stood for went from the cell's
-/// interface. A wire that ended on one keeps its end where it was, attached
-/// to nothing, so the sheet's checks report it rather than counting a
-/// terminal the instance no longer has. Whether anything was taken off.
-pub fn drop_instance_terminals(
+/// Bind every instance of `reference`'s cell in one sheet to the interface
+/// its master presents now: `interfaces` states it for each view an instance
+/// may bind. An instance draws its master's symbol, so a port the master
+/// gained is a pin of every instance at once, unconnected, and a port it lost
+/// comes off every instance: a wire that ended on it keeps its end where it
+/// was, attached to nothing, for the sheet's checks to report. A pin whose
+/// role the instance knew keeps it while every pin still has one. Whether
+/// anything changed.
+pub fn rebind_instance_interfaces(
     schematic: &mut SchematicDocument,
     reference: &CellViewRef,
-    removed: &BTreeSet<String>,
+    interfaces: &[(String, Vec<PortSpec>)],
 ) -> bool {
-    let gone = |name: &str| removed.contains(&name.to_ascii_lowercase());
-    let mut instances = Vec::new();
-    let mut changed = false;
+    let mut rebound = Vec::new();
     for component in &mut schematic.components {
         let Some(binding) = component.library_cell.as_mut().filter(|binding| {
             binding.library.eq_ignore_ascii_case(&reference.library)
@@ -630,38 +821,45 @@ pub fn drop_instance_terminals(
         }) else {
             continue;
         };
-        instances.push(component.id);
-        let kept = binding
-            .terminal_order
+        let Some((_, ports)) = interfaces
             .iter()
-            .map(|terminal| !gone(terminal))
-            .collect::<Vec<_>>();
-        if kept.iter().all(|keep| *keep) {
+            .find(|(view, _)| view.eq_ignore_ascii_case(&binding.view))
+        else {
+            continue;
+        };
+        if ports.is_empty() || binding.interface().as_ref() == Some(ports) {
             continue;
         }
-        changed = true;
-        let keep = |index: usize| kept.get(index).copied().unwrap_or(true);
-        let mut index = 0;
-        binding.terminal_order.retain(|_| {
-            index += 1;
-            keep(index - 1)
-        });
-        let mut index = 0;
-        binding.terminal_dirs.retain(|_| {
-            index += 1;
-            keep(index - 1)
-        });
-        let mut index = 0;
-        binding.terminal_roles.retain(|_| {
-            index += 1;
-            keep(index - 1)
-        });
+        let roles = ports
+            .iter()
+            .map(|port| {
+                let index = binding
+                    .terminal_order
+                    .iter()
+                    .position(|terminal| terminal.eq_ignore_ascii_case(&port.name))?;
+                binding
+                    .interface_roles()
+                    .get(index)
+                    .copied()
+                    .filter(|role| role.direction() == port.direction)
+            })
+            .collect::<Option<Vec<_>>>();
+        binding.bind_interface(ports);
+        if let Some(roles) = roles {
+            binding.terminal_roles = roles;
+        }
+        rebound.push((component.id, ports));
     }
     let before = schematic.connections.len();
     schematic.connections.retain(|connection| {
-        !(instances.contains(&connection.component_id) && gone(&connection.terminal_name))
+        rebound.iter().all(|(id, ports)| {
+            *id != connection.component_id
+                || ports
+                    .iter()
+                    .any(|port| port.name.eq_ignore_ascii_case(&connection.terminal_name))
+        })
     });
-    changed || schematic.connections.len() != before
+    !rebound.is_empty() || schematic.connections.len() != before
 }
 
 /// Rewrite the terminal names of every instance of `reference` in one sheet.

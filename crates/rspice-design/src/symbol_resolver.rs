@@ -100,12 +100,22 @@ impl<'a, S: AsRef<SchematicDocument>> SymbolResolver<'a, S> {
             && let Some(view) = symbol_view.filter(|view| generated::is_generated_symbol(view))
         {
             // Roles the stored document predates win: it was generated
-            // from directions alone.
+            // from directions alone. Otherwise an interface the document no
+            // longer states is drawn with each pin it still has on the side
+            // it stands, the rule the symbol itself is refreshed by, so a pin
+            // never flips to another edge under the wire drawn to it.
             let document = match authored_document(Some(view)) {
                 AuthoredDocument::Loaded(document)
                     if roles.is_empty() && states_interface(&document, ports) =>
                 {
                     document
+                }
+                AuthoredDocument::Loaded(document) if roles.is_empty() => {
+                    generated::generated_interface_document(
+                        ports,
+                        &generated::pins_keeping_sides(ports, &document),
+                        |_| None,
+                    )
                 }
                 _ => SymbolDocument::generated_from_interface(ports, roles),
             };

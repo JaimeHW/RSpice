@@ -27,4 +27,5 @@ mod waiver_ops;
 mod wire_management;
 mod wire_operations;
 
+pub(crate) use interface_repair_ops::master_interface_of;
 pub use sheet_topology::ActiveSheetTopology;

@@ -641,6 +641,12 @@ pub fn poll_veriloga_compile(
                     });
                     let receipt = match &selecting {
                         Some(reference) => {
+                            let symbol = crate::state::CellViewRef::new(
+                                &reference.library,
+                                &reference.cell,
+                                "symbol",
+                            );
+                            let drawn = model.load_symbol_document(&symbol).ok();
                             let applied = apply_compiled_interface(
                                 &mut model.library_manager,
                                 &model.workspace.content.schematic_buffers,
@@ -649,6 +655,16 @@ pub fn poll_veriloga_compile(
                             );
                             if applied.wrote {
                                 model.workspace.content.project_metadata_dirty = true;
+                                // Placed instances draw the module as it now
+                                // stands, their wires on the pins they kept.
+                                let redrawn = model.load_symbol_document(&symbol).ok();
+                                model.carry_placed_instances(
+                                    &symbol,
+                                    drawn.as_ref(),
+                                    redrawn.as_ref(),
+                                    &Default::default(),
+                                    None,
+                                );
                             }
                             if let crate::state::VerilogAInterfaceOutcome::Refused(reason) =
                                 &applied.outcome

@@ -54,8 +54,10 @@ use crate::product::ObjectRevision;
 use crate::state::model_library::{ModelLibrary, ModelSourceAuthority, ProjectModelCommit};
 use crate::state::{
     Cell, CellViewRef, ComponentType, DesignManagementCatalog, LibraryCellInstance, LibraryManager,
-    ModelLibraryManager, OpenCellView, SchematicSnapshot, SchematicState, UndoSequence,
+    ModelLibraryManager, OpenCellView, SchematicSnapshot, SchematicState, SymbolDocument,
+    UndoSequence, ViewType,
 };
+use rspice_design::symbol::generated::GENERATED_SYMBOL_VIEW;
 
 use crate::workbench::app_state::model::Model;
 
@@ -617,6 +619,18 @@ pub fn publish_symbol_definition_candidate_with_fixture(
     if let Some(fixture) = fixture.as_ref() {
         apply_symbol_fixture(state, &fixture.reference, fixture.after.as_ref());
     }
+    // Every placed instance draws the cell as it now stands: kept pins keep
+    // their wires, a new pin is unconnected, a pin that went leaves its wire.
+    if let Some((symbol, redrawn)) = drawn_symbol(after.as_ref(), library_name, cell_name) {
+        let drawn = drawn_symbol(before.as_ref(), library_name, cell_name);
+        state.carry_placed_instances(
+            &symbol,
+            drawn.as_ref().map(|(_, drawn)| drawn),
+            Some(&redrawn),
+            &BTreeMap::new(),
+            None,
+        );
+    }
     state.workspace.content.project_metadata_dirty = true;
     state.design_execution_epoch = state.design_execution_epoch.wrapping_add(1);
     state.record_symbol_definition_transaction(SymbolDefinitionHistoryEntry {
@@ -633,6 +647,26 @@ pub fn publish_symbol_definition_candidate_with_fixture(
         }),
     });
     Ok(committed_revision)
+}
+
+/// The symbol an instance of `cell` draws, and the view that holds it: the
+/// one named for symbols, else the first symbol view, as the resolver reads.
+fn drawn_symbol(
+    cell: Option<&Cell>,
+    library: &str,
+    cell_name: &str,
+) -> Option<(CellViewRef, SymbolDocument)> {
+    let cell = cell?;
+    let view = cell
+        .get_view(GENERATED_SYMBOL_VIEW)
+        .filter(|view| view.view_type == ViewType::Symbol)
+        .or_else(|| {
+            cell.views_sorted()
+                .into_iter()
+                .find(|view| view.view_type == ViewType::Symbol)
+        })?;
+    let document = SymbolDocument::load_from_view(view).ok()?;
+    Some((CellViewRef::new(library, cell_name, &view.name), document))
 }
 
 pub struct DesignManagementHistoryEntry {
@@ -1038,6 +1072,35 @@ impl Model {
 
     /// The active schematic's next redo step in the global order as Redo
     /// arbitrates it: none once a newer project step replaced it.
+    /// Take, in every open drawing but the one in front, the next step that
+    /// way when it carries `sequence`: what one gesture recorded there beside
+    /// the step just taken, as a symbol edit's wires on the sheets placing
+    /// it, so one Undo or Redo takes all of it. Whether any was taken.
+    pub fn take_joined_sheet_steps(&mut self, sequence: UndoSequence, undo: bool) -> bool {
+        let active = self.workspace.content.active_schematic_reference().key();
+        let mut taken = false;
+        self.workspace
+            .for_each_schematic_editor_mut(|key, schematic| {
+                if key == active {
+                    return;
+                }
+                let history = schematic.history();
+                let next = if undo {
+                    history.undo_sequence()
+                } else {
+                    history.redo_sequence()
+                };
+                if next == Some(sequence) {
+                    taken |= if undo {
+                        schematic.undo()
+                    } else {
+                        schematic.redo()
+                    };
+                }
+            });
+        taken
+    }
+
     pub fn live_schematic_redo_sequence(&self) -> Option<UndoSequence> {
         self.schematic
             .history()

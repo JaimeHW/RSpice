@@ -77,6 +77,25 @@ pub fn one_undo_step<R>(steps: impl FnOnce() -> R) -> R {
     steps()
 }
 
+/// Run `steps` with every boundary inside it drawing `sequence`, the place a
+/// gesture's first record already holds in the global order: what the same
+/// gesture changes in another history joins that step, so one Undo takes
+/// both back. Inside [`one_undo_step`] the outer sequence stands.
+pub fn join_undo_step<R>(sequence: UndoSequence, steps: impl FnOnce() -> R) -> R {
+    struct Release;
+    impl Drop for Release {
+        fn drop(&mut self) {
+            ONE_STEP.with(|held| held.set(None));
+        }
+    }
+    if ONE_STEP.with(std::cell::Cell::get).is_some() {
+        return steps();
+    }
+    ONE_STEP.with(|held| held.set(Some(sequence)));
+    let _release = Release;
+    steps()
+}
+
 /// A snapshot of the undoable portion of schematic state
 ///
 /// Captures only design data that participates in undo/redo.
