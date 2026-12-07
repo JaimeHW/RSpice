@@ -37,12 +37,11 @@ fn declare(replay: &mut Replay, ports: &[(&str, PortDirection)]) {
         .iter()
         .map(|(name, direction)| SymbolPin::new(*name, *direction, None))
         .collect::<Vec<_>>();
-    let outcome = replay
-        .app
-        .state
-        .model
+    let model = &mut replay.app.state.model;
+    let area = model.schematic_drawing_area(&model.workspace.content.active_view.clone());
+    let outcome = model
         .schematic
-        .declare_ports_for_symbol_pins(&pins, "Place pins")
+        .declare_ports_for_symbol_pins(&pins, "Place pins", area)
         .expect("the schematic takes the ports");
     assert!(outcome.refused.is_empty(), "{:?}", outcome.refused);
     replay.frames(Vec::new());
@@ -274,6 +273,7 @@ fn ports_of_every_kind_make_a_tidy_symbol() {
     let mut replay = new_project();
     let schematic = replay.app.state.model.workspace.content.active_view.clone();
     let symbol = symbol_of(&schematic);
+    let area = replay.app.state.model.schematic_drawing_area(&schematic);
     let refused = replay
         .app
         .state
@@ -282,6 +282,7 @@ fn ports_of_every_kind_make_a_tidy_symbol() {
         .declare_ports_for_symbol_pins(
             &[SymbolPin::new("GND", PortDirection::InOut, None)],
             "Place pins",
+            area,
         )
         .expect("the schematic answers")
         .refused;

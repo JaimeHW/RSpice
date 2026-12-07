@@ -50,8 +50,8 @@ fn ports(app: &RSpiceApp) -> Vec<(String, PortDirection, Point)> {
 }
 
 /// The pins only the symbol has become ports of its schematic, named and
-/// directed as the pins are, in one column clear of what the sheet holds,
-/// as one undo step of the schematic; the port it had stays where and as it
+/// directed as the pins are, inside the sheet's drawing area, outputs right
+/// and the rest left, as one undo step of the schematic; the port it had stays where and as it
 /// was, and the offer goes once there is nothing left to create.
 #[test]
 fn the_symbols_extra_pins_become_schematic_ports_as_one_step() {
@@ -83,10 +83,28 @@ fn the_symbols_extra_pins_become_schematic_ports_as_one_step() {
         ]
     );
     assert_eq!(created[0].2, Point::new(0, 0), "the port it had stays");
+    // Inside the sheet's drawing area, never on or past its frame: the
+    // output at its right edge, the supply at its left.
+    let area = replay
+        .app
+        .state
+        .model
+        .schematic_drawing_area(&CellViewRef::new("work", "amp", "schematic"));
     let (out, vdd) = (created[1].2, created[2].2);
-    assert_eq!(out.x, vdd.x, "one column");
-    assert!(vdd.y > out.y, "in the symbol's netlist order");
-    assert!(out.x < 0, "clear of the sheet's content, to its left");
+    assert!(out.x > vdd.x, "the output stands right of the supply");
+    for at in [out, vdd] {
+        assert!(
+            f64::from(at.x) > area.min_x
+                && f64::from(at.x) < area.max_x
+                && f64::from(at.y) > area.min_y
+                && f64::from(at.y) < area.max_y,
+            "{at:?} inside {area:?}"
+        );
+    }
+    assert!(
+        f64::from(out.x) > area.max_x - 100.0 && f64::from(vdd.x) < area.min_x + 100.0,
+        "each column at its edge: {out:?} {vdd:?} in {area:?}"
+    );
 
     replay.app.execute_command_key(ids::UNDO);
     replay.frames(Vec::new());

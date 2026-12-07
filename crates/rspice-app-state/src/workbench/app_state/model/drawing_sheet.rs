@@ -9,7 +9,7 @@ use rspice_design::schematic::off_sheet_references::{
 };
 use rspice_design_model::design_management::{SheetTextVariables, drawing_sheet_page_label};
 use rspice_schematic_editor::view::drawing_sheet::{
-    ActiveDrawingSheet, DrawingSheetGeometry, zone_on_format,
+    ActiveDrawingSheet, DrawingSheetGeometry, WorldRect, zone_on_format,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -49,6 +49,26 @@ impl Model {
             page_label: drawing_sheet_page_label(1, 1),
             owner_logo: self.owner_logo(),
         }
+    }
+
+    /// Where the schematic `reference` is drawn: the drawing area of the
+    /// sheet its catalog has active, else of the project's default format,
+    /// inside the frame, the zones and the title block's edge.
+    pub fn schematic_drawing_area(&self, reference: &crate::state::CellViewRef) -> WorldRect {
+        let design_management = &self.workspace.content.design_management;
+        let format = design_management
+            .sheet_catalog(&reference.key())
+            .and_then(|catalog| catalog.active())
+            .map_or_else(
+                || {
+                    design_management
+                        .drawing_sheet_settings()
+                        .default_format
+                        .clone()
+                },
+                |sheet| self.sheet_print_format(sheet),
+            );
+        DrawingSheetGeometry::from_format(&format).drawing_area
     }
 
     /// The logo the project gives every title block.

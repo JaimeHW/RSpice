@@ -187,13 +187,14 @@ pub(crate) fn create_schematic_pins_from_active_symbol(
         let sheet = new_sheet(model);
         model.workspace.insert_schematic_editor(key.clone(), sheet);
     }
+    let area = model.schematic_drawing_area(&schematic_ref);
     let mut schematic = model
         .workspace
         .schematic_editor_mut(&key)
         .ok_or_else(|| format!("View '{}' not found", schematic_ref.display_path()))?;
     let outcome = schematic
         .editor
-        .declare_ports_for_symbol_pins(&missing, "Create schematic pins from symbol")
+        .declare_ports_for_symbol_pins(&missing, "Create schematic pins from symbol", area)
         .map_err(|error| format!("No schematic pins were created: {error}."))?;
     drop(schematic);
     let mut line = match outcome.added.len() {

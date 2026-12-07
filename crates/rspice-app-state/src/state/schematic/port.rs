@@ -292,15 +292,19 @@ impl SchematicState {
     /// Declare a port for each of a symbol's `pins`, with the pin's name and
     /// direction, as the one undo step `step`.
     ///
-    /// The ports stand in one column clear of the left edge of what the
-    /// schematic already holds, in the order the pins are given, and take
-    /// the next netlist places. A pin whose name cannot name a port is left
-    /// out and returned with the reason. No port already declared is
+    /// The ports stand inside `area`, the sheet's drawing area, as
+    /// Virtuoso's symbol-to-schematic places its pins: the outputs in a
+    /// column at its right edge, every other pin in a column at its left
+    /// edge, each port at the first place down its column that touches
+    /// nothing the schematic holds. They keep the order the pins are given
+    /// and take the next netlist places. A pin whose name cannot name a port
+    /// is left out and returned with the reason. No port already declared is
     /// touched: this adds, it never removes.
     pub fn declare_ports_for_symbol_pins(
         &mut self,
         pins: &[crate::state::SymbolPin],
         step: &str,
+        area: rspice_schematic_editor::view::drawing_sheet::WorldRect,
     ) -> Result<SymbolPinPorts, PortPlacementError> {
         if self.session.read_only {
             return Err(PortPlacementError::ReadOnly);
@@ -317,24 +321,58 @@ impl SchematicState {
         if declared.is_empty() {
             return Ok(outcome);
         }
-        // A port stands centred on its terminal: the column keeps a port's
-        // half width and two grid steps clear of the content, and the ports
-        // one port's height and a grid step apart.
+        // A port stands centred on its terminal: each column keeps a port's
+        // half width and two grid steps inside the drawing area's edge, and
+        // a port keeps a grid step clear of anything drawn.
         let grid = self.design.document().grid_size.max(1);
         let (port_left, port_top, port_right, port_bottom) =
             Component::new(0, ComponentType::Port, super::Point::origin()).bounding_box();
-        let pitch = (port_bottom - port_top + grid * 2 - 1).div_euclid(grid) * grid;
-        let (left, top) = match self.content_bounds() {
-            Some((min_x, min_y, _, _)) => (
-                (min_x - grid * 2 - port_right.max(-port_left)).div_euclid(grid) * grid,
-                min_y.div_euclid(grid) * grid,
-            ),
-            None => (0, 0),
-        };
+        let half = port_right.max(-port_left);
+        let up = |value: f64| (value.ceil() as i32 + grid - 1).div_euclid(grid) * grid;
+        let down = |value: f64| (value.floor() as i32).div_euclid(grid) * grid;
+        let left = up(area.min_x) + grid * 2 + half;
+        let right = down(area.max_x) - grid * 2 - half;
+        let top = up(area.min_y) + grid * 2 - port_top;
+        let document = self.design.document();
+        let mut taken = document
+            .components
+            .iter()
+            .map(Component::bounding_box)
+            .chain(document.wires.iter().flat_map(|wire| {
+                wire.points
+                    .iter()
+                    .map(|point| (point.x, point.y, point.x, point.y))
+            }))
+            .collect::<Vec<_>>();
+        let mut places = Vec::with_capacity(declared.len());
+        for (_, contract) in &declared {
+            let x = if contract.direction == PortDirection::Out {
+                right
+            } else {
+                left
+            };
+            let mut y = top;
+            let clear = |y: i32, taken: &[(i32, i32, i32, i32)]| {
+                let (min_x, min_y, max_x, max_y) = (
+                    x + port_left - grid,
+                    y + port_top - grid,
+                    x + port_right + grid,
+                    y + port_bottom + grid,
+                );
+                taken.iter().all(|&(left, top, right, bottom)| {
+                    right < min_x || left > max_x || bottom < min_y || top > max_y
+                })
+            };
+            while !clear(y, &taken) {
+                y += grid;
+            }
+            taken.push((x + port_left, y + port_top, x + port_right, y + port_bottom));
+            places.push(super::Point::new(x, y));
+        }
         let first_order = self.next_interface_order();
         let changed = self.with_undo(step, |schematic| {
-            for (index, (name, mut contract)) in declared.into_iter().enumerate() {
-                let at = super::Point::new(left, top + pitch * index as i32);
+            for (index, ((name, mut contract), at)) in declared.into_iter().zip(places).enumerate()
+            {
                 let id = schematic.add_component(ComponentType::Port, at);
                 contract.netlist_order = Some(first_order + index);
                 schematic
@@ -486,7 +524,7 @@ mod tests {
     }
 
     #[test]
-    fn a_symbols_missing_pins_become_ports_in_one_column_as_one_step() {
+    fn a_symbols_missing_pins_become_ports_inside_the_drawing_area_as_one_step() {
         use crate::state::{SymbolElectricalType, SymbolPin};
         let mut state = SchematicState::default();
         let existing = port(&mut state, "IN", "dir=in");
@@ -503,8 +541,15 @@ mod tests {
             SymbolPin::new("in", PortDirection::In, None),
         ];
 
+        // A drawing area whose top left corner IN stands at.
+        let area = rspice_schematic_editor::view::drawing_sheet::WorldRect {
+            min_x: -60.0,
+            min_y: -60.0,
+            max_x: 600.0,
+            max_y: 400.0,
+        };
         let outcome = state
-            .declare_ports_for_symbol_pins(&pins, "Create schematic pins from symbol")
+            .declare_ports_for_symbol_pins(&pins, "Create schematic pins from symbol", area)
             .expect("an editable schematic takes ports");
 
         assert_eq!(outcome.added, ["OUT", "VDD", "CLK"]);
@@ -531,21 +576,38 @@ mod tests {
         );
         assert_eq!(contracts[1].signal_type, PortSignalType::Power);
         assert_eq!(contracts[2].signal_type, PortSignalType::Logic);
-        // One column, clear of the content's left edge, the pins in order.
+        // The output at the right edge, the rest down the left edge in
+        // order, every port on the grid, inside the area and touching
+        // nothing that was there.
         let grid = state.design.document().grid_size;
-        assert!(added.iter().all(|port| port.pos.x == added[0].pos.x));
-        assert!(added.windows(2).all(|pair| pair[1].pos.y > pair[0].pos.y));
-        assert!(
-            added
-                .iter()
-                .all(|port| port.pos.x % grid == 0 && port.pos.y % grid == 0)
-        );
-        let (port_left, _, port_right, _) =
-            Component::new(0, ComponentType::Port, Point::origin()).bounding_box();
-        assert!(
-            added[0].pos.x + port_right < port_left,
-            "the column stands clear of IN, at 0"
-        );
+        let (out, vdd, clk) = (&added[0], &added[1], &added[2]);
+        assert_eq!(vdd.pos.x, clk.pos.x);
+        assert!(clk.pos.y > vdd.pos.y);
+        assert!(out.pos.x > 300 && vdd.pos.x < 100, "{out:?} {vdd:?}");
+        for port in added {
+            assert!(port.pos.x % grid == 0 && port.pos.y % grid == 0);
+            let (left, top, right, bottom) = port.bounding_box();
+            assert!(
+                f64::from(left) > area.min_x
+                    && f64::from(top) > area.min_y
+                    && f64::from(right) < area.max_x
+                    && f64::from(bottom) < area.max_y,
+                "{} stands inside the drawing area",
+                port.value
+            );
+            for held in &before {
+                let (held_left, held_top, held_right, held_bottom) = held.bounding_box();
+                assert!(
+                    right < held_left
+                        || left > held_right
+                        || bottom < held_top
+                        || top > held_bottom,
+                    "{} touches {}",
+                    port.value,
+                    held.value
+                );
+            }
+        }
         let orders = state
             .interface_ports()
             .iter()
