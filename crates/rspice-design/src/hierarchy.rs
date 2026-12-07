@@ -297,6 +297,13 @@ impl ConfigurationExecutionPlan {
         self.occurrences.nodes[node].binding.as_ref()
     }
 
+    /// Why the occurrence at `instance_path` runs nothing, in the words the
+    /// run refuses it with, when the walk refused it.
+    pub fn refusal(&self, instance_path: &InstancePath) -> Option<&str> {
+        let node = self.occurrences.node_at(instance_path)?;
+        self.occurrences.nodes[node].refusal.as_deref()
+    }
+
     /// Every occurrence that runs something, with its own path, in the order
     /// the design places them. Counting them costs nothing; walking them
     /// costs what they are.
@@ -979,7 +986,9 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
         let search_order =
             self.view_search_order(&requested, &requested.view, is_root, instance_path);
         let configured_model_section = self.configured_model_section(instance_path);
+        let instance = instance_path.segments().last().map_or("", String::as_str);
         let (master, resolution_error) = match self.resolve_master(
+            instance,
             searched,
             placement,
             &search_order,
@@ -1876,8 +1885,10 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
         None
     }
 
+    /// `instance` is the name a refusal of the placement calls it by.
     fn resolve_master(
         &self,
+        instance: &str,
         requested: &CellViewRef,
         binding: Option<&LibraryCellInstance>,
         search_order: &[String],
@@ -1948,6 +1959,7 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
                     let materialized_binding = binding
                         .map(|placed| {
                             materialize_schematic_binding(
+                                instance,
                                 placed,
                                 master,
                                 &reference,
@@ -1981,10 +1993,13 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
                     ));
                 };
                 let mut materialized = materialize_authoritative_source_binding(
+                    instance,
                     placed,
-                    library.expect("view implies library"),
-                    cell.expect("view implies cell"),
-                    view,
+                    (
+                        library.expect("view implies library"),
+                        cell.expect("view implies cell"),
+                        view,
+                    ),
                     self.context.project_id,
                     self.context.project_sources,
                     self.context.libraries,
@@ -2130,6 +2145,9 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
 
     /// Count each occurrence of `node` in `row`'s group.
     fn upsert(&mut self, row: ResolvedHierarchyBinding, node: usize) {
+        if !row.status.is_resolved() {
+            self.nodes[node].refusal.clone_from(&row.diagnostic);
+        }
         let index = self.group(row);
         self.nodes[node].rows.push(index);
     }

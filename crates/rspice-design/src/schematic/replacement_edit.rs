@@ -486,7 +486,8 @@ pub(super) fn build_wire_edits(
         .iter()
         .map(|terminal| (normalized(terminal.terminal.name()), terminal.world))
         .collect();
-    let mut endpoint_moves = BTreeMap::<u64, BTreeMap<usize, Point>>::new();
+    // Each wire end that moves, where to, and the pin it follows.
+    let mut endpoint_moves = BTreeMap::<u64, BTreeMap<usize, (Point, &str)>>::new();
     let mut connections = Vec::new();
     for source_terminal in source_terminals {
         let source_key = normalized(source_terminal.terminal.name());
@@ -512,7 +513,7 @@ pub(super) fn build_wire_edits(
             });
             if !explicitly_owned {
                 return Err(SchematicReplacementError::FixedElectricalAnchor {
-                    point: source_terminal.world,
+                    terminal: source_terminal.terminal.name().to_owned(),
                 });
             }
         }
@@ -536,31 +537,27 @@ pub(super) fn build_wire_edits(
                 terminal: connection.terminal_name.clone(),
             }
         })?;
+        let terminal = || connection.terminal_name.clone();
+        let stale = || SchematicReplacementError::StaleConnection {
+            terminal: terminal(),
+        };
         let wire = state
             .wires
             .iter()
             .find(|wire| wire.id == connection.wire_id)
-            .ok_or(SchematicReplacementError::StaleConnection {
-                wire_id: connection.wire_id,
-                point_index: connection.point_index,
-            })?;
-        let current = wire.points.get(connection.point_index).copied().ok_or(
-            SchematicReplacementError::StaleConnection {
-                wire_id: connection.wire_id,
-                point_index: connection.point_index,
-            },
-        )?;
+            .ok_or_else(stale)?;
+        let current = wire
+            .points
+            .get(connection.point_index)
+            .copied()
+            .ok_or_else(stale)?;
         if current != old {
-            return Err(SchematicReplacementError::StaleConnection {
-                wire_id: connection.wire_id,
-                point_index: connection.point_index,
-            });
+            return Err(stale());
         }
         if old != target.world {
             if !connection.is_endpoint(wire.points.len()) {
                 return Err(SchematicReplacementError::UnsupportedInteriorConnection {
-                    wire_id: connection.wire_id,
-                    point_index: connection.point_index,
+                    terminal: terminal(),
                 });
             }
             if state.connections.iter().any(|other| {
@@ -569,11 +566,16 @@ pub(super) fn build_wire_edits(
                     && other.component_id != source.id
             }) {
                 return Err(SchematicReplacementError::SharedWireAnchor {
-                    wire_id: connection.wire_id,
-                    point_index: connection.point_index,
+                    terminal: terminal(),
                 });
             }
-            validate_movable_terminal_anchor(state, source.id, wire.id, old)?;
+            validate_movable_terminal_anchor(
+                state,
+                source.id,
+                wire.id,
+                old,
+                &connection.terminal_name,
+            )?;
             let adjacent_index = if connection.point_index == 0 {
                 1
             } else {
@@ -584,17 +586,21 @@ pub(super) fn build_wire_edits(
                 .get(adjacent_index)
                 .is_some_and(|point| *point == target.world)
             {
-                return Err(SchematicReplacementError::DegenerateWire { wire_id: wire.id });
+                return Err(SchematicReplacementError::DegenerateWire {
+                    terminal: terminal(),
+                });
             }
             if endpoint_moves
                 .entry(wire.id)
                 .or_default()
-                .insert(connection.point_index, target.world)
-                .is_some_and(|existing| existing != target.world)
+                .insert(
+                    connection.point_index,
+                    (target.world, &connection.terminal_name),
+                )
+                .is_some_and(|(existing, _)| existing != target.world)
             {
                 return Err(SchematicReplacementError::SharedWireAnchor {
-                    wire_id: wire.id,
-                    point_index: connection.point_index,
+                    terminal: terminal(),
                 });
             }
         }
@@ -605,21 +611,23 @@ pub(super) fn build_wire_edits(
     let relocated_points = endpoint_moves.values().map(BTreeMap::len).sum();
     let mut edits = Vec::with_capacity(endpoint_moves.len());
     for (wire_id, moves) in endpoint_moves {
-        let wire = state.wires.iter().find(|wire| wire.id == wire_id).ok_or(
-            SchematicReplacementError::StaleConnection {
-                wire_id,
-                point_index: 0,
-            },
-        )?;
+        // The pin a refusal of this wire names: the first whose end it moves.
+        let terminal = moves
+            .values()
+            .next()
+            .map(|(_, terminal)| (*terminal).to_owned())
+            .unwrap_or_default();
+        let stale = || SchematicReplacementError::StaleConnection {
+            terminal: terminal.clone(),
+        };
+        let wire = state
+            .wires
+            .iter()
+            .find(|wire| wire.id == wire_id)
+            .ok_or_else(stale)?;
         let mut moved_points = wire.points.clone();
-        for (point_index, target) in moves {
-            let point = moved_points.get_mut(point_index).ok_or(
-                SchematicReplacementError::StaleConnection {
-                    wire_id,
-                    point_index,
-                },
-            )?;
-            *point = target;
+        for (point_index, (target, _)) in moves {
+            *moved_points.get_mut(point_index).ok_or_else(stale)? = target;
         }
         let (replacement_points, point_indices) =
             super::movement::orthogonal_route_for_corresponding_points(
@@ -628,13 +636,15 @@ pub(super) fn build_wire_edits(
                 &wire.points,
                 &moved_points,
             )
-            .map_err(|_| SchematicReplacementError::OrthogonalRouteUnavailable { wire_id })?;
+            .map_err(|_| SchematicReplacementError::OrthogonalRouteUnavailable {
+                terminal: terminal.clone(),
+            })?;
         if replacement_points.len() < 2
             || replacement_points
                 .windows(2)
                 .any(|points| points[0] == points[1])
         {
-            return Err(SchematicReplacementError::DegenerateWire { wire_id });
+            return Err(SchematicReplacementError::DegenerateWire { terminal });
         }
         let replacement_wire = super::wire::Wire::new(wire_id, replacement_points.clone());
         for tap in state.bus_taps.iter().filter(|tap| {
@@ -642,9 +652,7 @@ pub(super) fn build_wire_edits(
                 && wire.contains_point(tap.connection_point)
         }) {
             if !replacement_wire.contains_point(tap.connection_point) {
-                return Err(SchematicReplacementError::FixedElectricalAnchor {
-                    point: tap.connection_point,
-                });
+                return Err(SchematicReplacementError::FixedElectricalAnchor { terminal });
             }
         }
         edits.push(SchematicReplacementWireEdit {
@@ -731,7 +739,7 @@ fn validate_target_terminal_contacts(
                 .any(|tap| tap.connection_point == target.world || tap.bus_point == target.world)
         {
             return Err(SchematicReplacementError::FixedElectricalAnchor {
-                point: target.world,
+                terminal: target.terminal.name().to_owned(),
             });
         }
         for other in state
@@ -745,7 +753,7 @@ fn validate_target_terminal_contacts(
                 .any(|(_, point)| point == target.world)
             {
                 return Err(SchematicReplacementError::GeometryCollision {
-                    other_component_id: other.id,
+                    other: part_name(other),
                 });
             }
         }
@@ -796,7 +804,11 @@ fn validate_movable_terminal_anchor(
     source_component_id: u64,
     owning_wire_id: u64,
     point: Point,
+    terminal: &str,
 ) -> Result<(), SchematicReplacementError> {
+    let fixed = || SchematicReplacementError::FixedElectricalAnchor {
+        terminal: terminal.to_owned(),
+    };
     if state.junctions.iter().any(|junction| junction.pos == point)
         || state.net_labels.iter().any(|label| label.pos == point)
         || state
@@ -804,7 +816,7 @@ fn validate_movable_terminal_anchor(
             .iter()
             .any(|tap| tap.connection_point == point)
     {
-        return Err(SchematicReplacementError::FixedElectricalAnchor { point });
+        return Err(fixed());
     }
     for wire in state.wires.iter().filter(|wire| wire.id != owning_wire_id) {
         if !wire.contains_point(point) {
@@ -819,7 +831,7 @@ fn validate_movable_terminal_anchor(
                     .is_some_and(|p| *p == point)
         });
         if !explicitly_owned {
-            return Err(SchematicReplacementError::FixedElectricalAnchor { point });
+            return Err(fixed());
         }
     }
     Ok(())
@@ -1174,6 +1186,15 @@ fn checked_transform(
     }
 }
 
+/// A part as a refusal names it: by the name the canvas shows.
+fn part_name(component: &Component) -> String {
+    if component.name.is_empty() {
+        "another part".to_owned()
+    } else {
+        component.name.clone()
+    }
+}
+
 pub(super) fn validate_replacement_geometry(
     state: &SchematicDocument,
     source: &Component,
@@ -1191,7 +1212,7 @@ pub(super) fn validate_replacement_geometry(
             && !bounds_overlap(source_bounds, other_bounds)
         {
             return Err(SchematicReplacementError::GeometryCollision {
-                other_component_id: other.id,
+                other: part_name(other),
             });
         }
     }

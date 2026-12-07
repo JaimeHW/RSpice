@@ -566,14 +566,17 @@ fn stale_interface_is_one_typed_defect_at_every_site() {
             result
                 .errors
                 .iter()
-                .filter(|error| error.contains("interface no longer matches"))
+                .filter(|error| error.contains("X1's pins no longer match cell div"))
                 .count(),
             1,
             "errors: {:?}",
             result.errors
         );
         assert!(
-            result.errors.iter().any(|error| error.contains("is stale")),
+            result
+                .errors
+                .iter()
+                .any(|error| error.contains("or run Update all instances.")),
             "errors: {:?}",
             result.errors
         );
@@ -601,7 +604,7 @@ fn legacy_instance_cannot_bind_a_zero_port_master() {
         result
             .errors
             .iter()
-            .any(|e| e.contains("interface no longer matches")),
+            .any(|e| e.contains("div no longer has pins a, b")),
         "errors: {:?}",
         result.errors
     );

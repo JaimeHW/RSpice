@@ -178,7 +178,10 @@ impl<'a> HierarchySource<'a> {
             .and_then(ConfigurationExecutionBinding::materialized_binding)
             .map(Some)
             .ok_or_else(|| {
-                format!("the execution plan did not resolve a materialized binding at {path}")
+                plan.refusal(path).map_or_else(
+                    || format!("{path} is bound to no view that can run"),
+                    str::to_owned,
+                )
             })
     }
 

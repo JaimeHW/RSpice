@@ -27,6 +27,9 @@ pub(super) struct OccurrenceNode {
     pub(super) rows: Vec<usize>,
     /// Whether its own row resolved.
     pub(super) resolved: bool,
+    /// Why its own row did not resolve, in the words the run refuses it
+    /// with, when it did not.
+    pub(super) refusal: Option<String>,
     /// Its children, in the order its master places them.
     pub(super) children: Vec<OccurrenceEdge>,
     /// Indices into `children`, ordered by folded name, to find one by path.

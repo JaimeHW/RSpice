@@ -380,14 +380,17 @@ pub enum SchematicReplacementError {
     UnmappedConnectedTerminal { terminal: String },
     MissingRequiredParameter { parameter: String },
     MalformedParameterString { reason: String },
-    StaleConnection { wire_id: u64, point_index: usize },
-    UnsupportedInteriorConnection { wire_id: u64, point_index: usize },
-    SharedWireAnchor { wire_id: u64, point_index: usize },
-    FixedElectricalAnchor { point: Point },
-    DegenerateWire { wire_id: u64 },
-    OrthogonalRouteUnavailable { wire_id: u64 },
+    // Each wiring refusal names the pin whose wire stops it, and the part in
+    // the way by the name the canvas shows: wire ids and points are nothing
+    // the author can find.
+    StaleConnection { terminal: String },
+    UnsupportedInteriorConnection { terminal: String },
+    SharedWireAnchor { terminal: String },
+    FixedElectricalAnchor { terminal: String },
+    DegenerateWire { terminal: String },
+    OrthogonalRouteUnavailable { terminal: String },
     CoordinateOverflow,
-    GeometryCollision { other_component_id: u64 },
+    GeometryCollision { other: String },
     NoChanges,
     CommitFailed,
 }
@@ -450,46 +453,42 @@ impl fmt::Display for SchematicReplacementError {
             Self::MalformedParameterString { reason } => {
                 write!(formatter, "Component parameters are malformed: {reason}.")
             }
-            Self::StaleConnection {
-                wire_id,
-                point_index,
-            } => write!(
+            Self::StaleConnection { terminal } => write!(
                 formatter,
-                "Wire {wire_id} point {point_index} no longer matches its recorded terminal."
+                "The wire drawn to pin {terminal} no longer ends on it. Draw the wire back onto \
+                 the pin, then try again."
             ),
-            Self::UnsupportedInteriorConnection {
-                wire_id,
-                point_index,
-            } => write!(
+            Self::UnsupportedInteriorConnection { terminal } => write!(
                 formatter,
-                "Wire {wire_id} point {point_index} is an interior terminal anchor and cannot be relocated safely."
+                "Pin {terminal} sits on the middle of a wire, which cannot follow it. End the \
+                 wire at the pin, then try again."
             ),
-            Self::SharedWireAnchor {
-                wire_id,
-                point_index,
-            } => write!(
+            Self::SharedWireAnchor { terminal } => write!(
                 formatter,
-                "Wire {wire_id} point {point_index} is shared by another component connection."
+                "The wire end on pin {terminal} is shared with another pin, so it cannot follow \
+                 both. Give each pin its own wire, then try again."
             ),
-            Self::FixedElectricalAnchor { point } => write!(
+            Self::FixedElectricalAnchor { terminal } => write!(
                 formatter,
-                "The terminal at ({}, {}) shares a fixed junction, label, or conductor anchor.",
-                point.x, point.y
+                "Pin {terminal} cannot move: a junction, net label, bus tap or passing wire \
+                 holds the place it stands or the place it would go. Move that, then try again."
             ),
-            Self::DegenerateWire { wire_id } => write!(
+            Self::DegenerateWire { terminal } => write!(
                 formatter,
-                "Relocating the terminal would create degenerate wire {wire_id}."
+                "The wire on pin {terminal} would shrink to nothing where the pin moves to. Move \
+                 the wire, then try again."
             ),
-            Self::OrthogonalRouteUnavailable { wire_id } => write!(
+            Self::OrthogonalRouteUnavailable { terminal } => write!(
                 formatter,
-                "Wire {wire_id} cannot retain a valid orthogonal route for the replacement pins."
+                "The wire on pin {terminal} cannot be laid square to where the pin moves to. \
+                 Move the wire, then try again."
             ),
             Self::CoordinateOverflow => formatter.write_str(
                 "The replacement symbol exceeds the supported schematic coordinate range.",
             ),
-            Self::GeometryCollision { other_component_id } => write!(
+            Self::GeometryCollision { other } => write!(
                 formatter,
-                "The replacement symbol collides with component {other_component_id}."
+                "The new symbol would overlap {other}. Move it away, then try again."
             ),
             Self::NoChanges => formatter
                 .write_str("The selected instance already has the reviewed replacement contract."),

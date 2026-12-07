@@ -20,7 +20,7 @@ use rspice_design::hierarchy::{
     master_closure_digest,
 };
 use rspice_design::schematic::component::LibraryCellInstance;
-use rspice_design::schematic::interface_repair::same_terminal_contract;
+use rspice_design::schematic::interface_repair::{same_terminal_contract, stale_instance_refusal};
 use rspice_design_model::cell_view::CellViewRef;
 use rspice_vocabulary::product::ContentDigest;
 
@@ -128,17 +128,12 @@ impl fmt::Display for NetlistDefect {
                 master,
                 expected,
                 actual,
-            } => write!(
-                formatter,
-                "Cell instance '{}' is stale: master {}/{} interface no longer matches the \
-                 instance terminal order — the master presents [{}], the instance was placed \
-                 with [{}]; re-place the instance",
-                instance_label(occurrence),
-                master.library,
-                master.cell,
-                expected.join(", "),
-                actual.join(", ")
-            ),
+            } => formatter.write_str(&stale_instance_refusal(
+                &instance_label(occurrence),
+                &master.cell,
+                actual,
+                expected,
+            )),
             Self::ParameterWithoutDefault { master, parameter } => write!(
                 formatter,
                 "Cell {}/{} requires parameter '{parameter}' but declares no default, so the \

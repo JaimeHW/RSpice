@@ -282,6 +282,55 @@ fn repair_summary(
     summary
 }
 
+/// What every refusal of an instance whose pins no longer match its cell
+/// says, in the words the canvas uses: what changed in the cell's pins since
+/// `instance` was placed, and the command that brings it up to date. The
+/// resolver, the deck and the run all refuse such an instance with this.
+pub fn stale_instance_refusal<L, R>(
+    instance: &str,
+    cell: &str,
+    placed: &[L],
+    current: &[R],
+) -> String
+where
+    L: AsRef<str>,
+    R: AsRef<str>,
+{
+    fn lacking<'a>(names: &[&'a str], from: &[&str]) -> Vec<&'a str> {
+        names
+            .iter()
+            .copied()
+            .filter(|name| !from.iter().any(|other| other.eq_ignore_ascii_case(name)))
+            .collect()
+    }
+    let pins = |names: &[&str]| match names {
+        [one] => format!("pin {one}"),
+        many => format!("pins {}", many.join(", ")),
+    };
+    let placed = placed.iter().map(AsRef::as_ref).collect::<Vec<_>>();
+    let current = current.iter().map(AsRef::as_ref).collect::<Vec<_>>();
+    let gained = lacking(&current, &placed);
+    let dropped = lacking(&placed, &current);
+    let mut changes = Vec::with_capacity(2);
+    if !gained.is_empty() {
+        changes.push(format!(
+            "{cell} now has {} that {instance} does not show",
+            pins(&gained)
+        ));
+    }
+    if !dropped.is_empty() {
+        changes.push(format!("{cell} no longer has {}", pins(&dropped)));
+    }
+    if changes.is_empty() {
+        changes.push(format!("{cell} now orders its pins {}", current.join(", ")));
+    }
+    format!(
+        "{instance}'s pins no longer match cell {cell}: {}. Select {instance} and run Update \
+         instance interface, or run Update all instances.",
+        changes.join(", and ")
+    )
+}
+
 /// The one stale-interface rule, in netlist generation's spelling: a
 /// placement that recorded no terminal order predates the interface contract
 /// and resolves its order from the master, so it can never be stale.

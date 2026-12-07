@@ -1,7 +1,7 @@
 //! Authoritative schematic and retained-source binding materialization.
 
 use super::*;
-use crate::schematic::interface_repair::same_terminal_contract;
+use crate::schematic::interface_repair::{same_terminal_contract, stale_instance_refusal};
 
 pub(super) fn is_project_virtual_source_path(path: &Path) -> bool {
     path.to_str()
@@ -9,6 +9,7 @@ pub(super) fn is_project_virtual_source_path(path: &Path) -> bool {
 }
 
 pub(super) fn materialize_schematic_binding(
+    instance: &str,
     placed: &LibraryCellInstance,
     (library, cell, view): (&Library, &Cell, &View),
     reference: &CellViewRef,
@@ -22,9 +23,11 @@ pub(super) fn materialize_schematic_binding(
     if !placed.terminal_order.is_empty()
         && !same_terminal_contract(&placed.terminal_order, &authoritative)
     {
-        return Err(format!(
-            "placed interface for {}/{} is incompatible with authoritative schematic view '{}'",
-            placed.library, placed.cell, reference.view
+        return Err(stale_instance_refusal(
+            instance,
+            &reference.cell,
+            &placed.terminal_order,
+            &authoritative,
         ));
     }
     let mut materialized =
@@ -89,11 +92,12 @@ pub fn source_view_source(
     })
 }
 
+/// `instance` is the name the refusal of a placement that no longer
+/// matches the view calls it by.
 pub fn materialize_authoritative_source_binding(
+    instance: &str,
     placed: &LibraryCellInstance,
-    library: &Library,
-    cell: &Cell,
-    view: &View,
+    (library, cell, view): (&Library, &Cell, &View),
     project_id: ProjectId,
     project_sources: &ProjectSourceRegistry,
     libraries: &LibraryCatalog,
@@ -115,22 +119,21 @@ pub fn materialize_authoritative_source_binding(
     if !placed.terminal_order.is_empty()
         && !same_terminal_contract(&placed.terminal_order, &terminal_order)
     {
-        // A module's symbol follows it only through Update symbol, so an
-        // HDL view's refusal names that step before the instance's own.
-        let symbol_step = if view.view_type.is_hdl_source() {
-            "if the cell's symbol is out of date, run Update symbol on it first; then "
-        } else {
-            ""
-        };
-        return Err(format!(
-            "placed interface for {}/{} does not match authoritative source view '{}': {}; \
-             {symbol_step}select the instance and run \"Update instance interface\", \
-             or run \"Update all instances\" for every such instance at once",
-            placed.library,
-            placed.cell,
-            view.name,
-            interface_difference(&placed.terminal_order, &terminal_order)
-        ));
+        let mut refusal = stale_instance_refusal(
+            instance,
+            &cell.name,
+            &placed.terminal_order,
+            &terminal_order,
+        );
+        // A drawn symbol follows its module only through Update symbol, so
+        // an HDL view's refusal names that step too.
+        if view.view_type.is_hdl_source() {
+            refusal.push_str(&format!(
+                " If {}'s symbol does not show the change yet, run Update symbol on it first.",
+                cell.name
+            ));
+        }
+        return Err(refusal);
     }
     let mut materialized = LibraryCellInstance::new(&library.name, &cell.name, &view.name);
     materialized.source_path = Some(source_path);
@@ -168,43 +171,6 @@ pub fn materialize_authoritative_source_binding(
     materialized.declare_parameters(current_parameter_order(library, cell, view)?);
     materialized.bind_interface(&ports);
     Ok(materialized)
-}
-
-/// Which ports a placement and its source view disagree on, by name: never
-/// a pin dropped or added in silence.
-fn interface_difference(placed: &[String], declared: &[&str]) -> String {
-    let unplaced = declared
-        .iter()
-        .copied()
-        .filter(|port| !placed.iter().any(|pin| pin.eq_ignore_ascii_case(port)))
-        .collect::<Vec<_>>();
-    let undeclared = placed
-        .iter()
-        .map(String::as_str)
-        .filter(|pin| !declared.iter().any(|port| port.eq_ignore_ascii_case(pin)))
-        .collect::<Vec<_>>();
-    let mut parts = Vec::with_capacity(2);
-    if !unplaced.is_empty() {
-        parts.push(format!(
-            "ports the instance does not place: {}",
-            unplaced.join(", ")
-        ));
-    }
-    if !undeclared.is_empty() {
-        parts.push(format!(
-            "pins the view does not declare: {}",
-            undeclared.join(", ")
-        ));
-    }
-    if parts.is_empty() {
-        format!(
-            "the instance places {} where the view declares {}",
-            placed.join(", "),
-            declared.join(", ")
-        )
-    } else {
-        parts.join("; ")
-    }
 }
 
 /// The allowlist an instance of `view` binds now, by the rule placement used:
@@ -531,23 +497,30 @@ mod tests {
         assert_eq!(wildcard.instance_path, "/*");
     }
 
-    /// A placement that disagrees with its view is told which ports: a
-    /// discrete vector placed as the one pin it used to be is a missing bus
-    /// pin and an undeclared scalar, and the same ports reordered say so.
+    /// A placement that disagrees with its cell is told which pins, in the
+    /// canvas's words, and what to run: a discrete vector placed as the one
+    /// pin it used to be is a new bus pin and a dropped scalar, and the same
+    /// pins reordered say so.
     #[test]
-    fn an_interface_difference_names_the_ports() {
-        let placed = ["p", "n", "mode"].map(str::to_owned);
+    fn a_stale_instance_is_told_which_pins_changed_and_what_to_run() {
+        let placed = ["p", "n", "mode"];
+        let advice = "Select X1 and run Update instance interface, or run Update all instances.";
         assert_eq!(
-            interface_difference(&placed, &["p", "n", "mode[1:0]"]),
-            "ports the instance does not place: mode[1:0]; pins the view does not declare: mode"
+            stale_instance_refusal("X1", "dac", &placed, &["p", "n", "mode[1:0]"]),
+            format!(
+                "X1's pins no longer match cell dac: dac now has pin mode[1:0] that X1 does not \
+                 show, and dac no longer has pin mode. {advice}"
+            )
         );
         assert_eq!(
-            interface_difference(&placed, &["P", "N"]),
-            "pins the view does not declare: mode"
+            stale_instance_refusal("X1", "dac", &placed, &["P", "N"]),
+            format!("X1's pins no longer match cell dac: dac no longer has pin mode. {advice}")
         );
         assert_eq!(
-            interface_difference(&placed, &["n", "p", "mode"]),
-            "the instance places p, n, mode where the view declares n, p, mode"
+            stale_instance_refusal("X1", "dac", &placed, &["n", "p", "mode"]),
+            format!(
+                "X1's pins no longer match cell dac: dac now orders its pins n, p, mode. {advice}"
+            )
         );
     }
 }
