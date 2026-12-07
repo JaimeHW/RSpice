@@ -202,10 +202,16 @@ fn direct_tool_armed<const I: usize>(reads: &Reads<'_, DesignFeature>) -> bool {
 /// editor's tool.
 const fn symbol_tool<const I: usize>() -> ToolbarEntry<DesignFeature> {
     let (key, icon, _) = SYMBOL_DIRECT_TOOLBAR_COMMANDS[I];
+    // Select leads both rows and names Escape in both.
+    let label = if I == 0 {
+        Some(DESIGN_DIRECT_TOOLBAR_COMMANDS[0].2)
+    } else {
+        None
+    };
     ToolbarEntry::Icon(ToolbarIcon {
         key,
         icon,
-        label: None,
+        label,
         pressed: Some(symbol_tool_armed::<I>),
     })
 }
