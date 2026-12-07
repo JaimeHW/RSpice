@@ -1252,13 +1252,23 @@ fn preview_effective_bounds(document: &SymbolDocument) -> (Point, Point) {
     (min - document.origin, max - document.origin)
 }
 
+/// The pin a press at `pos` takes: anywhere along its lead, as an outline is
+/// taken, or near its tip; the nearest of several.
 pub fn hit_pin(document: &SymbolDocument, viewport: SymbolViewport, pos: Pos2) -> Option<String> {
+    let tip_reach = viewport.reach(PIN_HIT_RADIUS);
+    let lead_reach = viewport.reach(SHAPE_HIT_PX);
     document
         .pins
         .iter()
-        .filter_map(|pin| Some((pin.name.clone(), viewport.world_to_screen(pin.position?))))
-        .find(|(_, pin_pos)| pin_pos.distance(pos) <= viewport.reach(PIN_HIT_RADIUS))
-        .map(|(name, _)| name)
+        .filter_map(|pin| {
+            let tip = viewport.world_to_screen(pin.position?);
+            let inner = viewport.world_to_screen(pin.lead_inner()?);
+            let at_tip = tip.distance(pos);
+            let on_lead = distance_to_screen_segment(pos, tip, inner);
+            (at_tip <= tip_reach || on_lead <= lead_reach).then_some((pin, at_tip.min(on_lead)))
+        })
+        .min_by(|left, right| left.1.total_cmp(&right.1))
+        .map(|(pin, _)| pin.name.clone())
 }
 
 /// The attribute whose lettering is under `pos`: anywhere on its text as
@@ -1270,6 +1280,29 @@ pub fn hit_label(
     session: &SymbolEditorSession,
     viewport: SymbolViewport,
     pos: Pos2,
+) -> Option<SymbolAttributeKind> {
+    label_within(document, editor, session, viewport, pos, LABEL_HIT_SLOP)
+}
+
+/// The attribute whose lettering itself, without the margin [`hit_label`]
+/// grants, is under `pos`.
+pub fn hit_label_lettering(
+    document: &SymbolDocument,
+    editor: &SymbolEditorMetadata,
+    session: &SymbolEditorSession,
+    viewport: SymbolViewport,
+    pos: Pos2,
+) -> Option<SymbolAttributeKind> {
+    label_within(document, editor, session, viewport, pos, 0.0)
+}
+
+fn label_within(
+    document: &SymbolDocument,
+    editor: &SymbolEditorMetadata,
+    session: &SymbolEditorSession,
+    viewport: SymbolViewport,
+    pos: Pos2,
+    slop: f32,
 ) -> Option<SymbolAttributeKind> {
     let instance = drawn_instance(session);
     let origin = viewport.world_to_screen(document.origin);
@@ -1289,10 +1322,7 @@ pub fn hit_label(
             )
             .is_some_and(|(lettering, standing_in)| {
                 (!standing_in || selection.attributes.contains(&attribute.kind))
-                    && lettering
-                        .rect()
-                        .expand(viewport.reach(LABEL_HIT_SLOP))
-                        .contains(pos)
+                    && lettering.rect().expand(viewport.reach(slop)).contains(pos)
             })
         })
         .map(|attribute| attribute.kind)

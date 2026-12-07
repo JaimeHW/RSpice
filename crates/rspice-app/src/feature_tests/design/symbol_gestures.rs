@@ -144,13 +144,17 @@ impl Desk {
     }
 
     pub(super) fn at(&self, point: Point) -> Pos2 {
+        self.viewport().world_to_screen(point)
+    }
+
+    /// The symbol canvas as it was last drawn.
+    pub(super) fn viewport(&self) -> SymbolViewport {
         let editor = &self.app.state.design.symbol.editor;
         SymbolViewport::new(
             self.canvas_rect(),
             editor.zoom,
             egui::vec2(editor.pan.0, editor.pan.1),
         )
-        .world_to_screen(point)
     }
 
     fn button(&self, pos: Pos2, button: PointerButton, pressed: bool) -> Event {
@@ -519,4 +523,47 @@ fn a_drag_from_a_point_of_two_selected_shapes_moves_both() {
     moved[1].translate(p(10, 10));
     assert_eq!(after, moved);
     assert_eq!(desk.selected().1, vec![0, 1]);
+}
+
+/// A click on text drawn in the margin round a label's lettering picks the
+/// text, which is drawn there, not the label, whose letters are not.
+#[test]
+fn a_click_picks_what_is_drawn_under_it_before_a_label_beside_it() {
+    let plus = SymbolShape::Text {
+        anchor: p(-20, -20),
+        text: "+".to_owned(),
+        size: Default::default(),
+        align: Default::default(),
+        rotation: Default::default(),
+    };
+    let mut desk = Desk::with(
+        vec![polygon(&[(-30, -40), (-30, 40), (50, 0)]), plus],
+        vec![],
+        2.2,
+    );
+    let document = desk.document();
+    let model = &desk.app.state.model;
+    let labels = model
+        .load_symbol_editor_metadata(&model.workspace.content.active_view, &document)
+        .unwrap();
+    let editor = &desk.app.state.design.symbol.editor;
+    let viewport = desk.viewport();
+    let pos = desk.at(p(-20, -20));
+    assert!(
+        rspice_schematic_editor::symbol_editor::hit_label(
+            &document, &labels, editor, viewport, pos
+        )
+        .is_some(),
+        "the click lies in a label's margin"
+    );
+    desk.click_pt(p(-20, -20));
+    assert_eq!(desk.selected(), (vec![], vec![1]));
+}
+
+/// A pin is taken anywhere along its lead, not only at its tip.
+#[test]
+fn a_click_on_a_pin_lead_takes_the_pin() {
+    let mut desk = bench();
+    desk.click_pt(p(60, 0));
+    assert_eq!(desk.selected(), (vec!["out".to_owned()], vec![]));
 }

@@ -1,9 +1,9 @@
 //! The symbol canvas's context menu: what it was opened on and what its
 //! rows ask for. It is drawn by the schematic canvas's own menu surface.
 
-use super::interaction::SymbolRequestSource;
+use super::SymbolViewport;
+use super::interaction::{SymbolRequestSource, on_selection, pick_at};
 use super::session::{SymbolEditorSession, SymbolSelection, SymbolTool, selection_subject};
-use super::{SymbolViewport, hit_label, hit_pin, hit_shape};
 use crate::view::context_menu::{MenuAction, MenuBinding};
 use egui::Pos2;
 use rspice_design::symbol::{SymbolDocument, SymbolEditorMetadata};
@@ -88,29 +88,12 @@ pub fn pointer_target(
     if session.tool.draws() && session.has_draft() {
         return SymbolMenuTarget::Drawing;
     }
-    let selection = session.effective_selection();
-    let hit = if let Some(pin) = hit_pin(document, viewport, pos) {
-        Some((
-            selection.pins.contains(&pin),
-            SymbolSelection::single_pin(pin),
-        ))
-    } else if let Some(kind) = hit_label(document, editor, session, viewport, pos) {
-        Some((
-            selection.attributes.contains(&kind),
-            SymbolSelection::single_attribute(kind),
-        ))
-    } else {
-        hit_shape(document, viewport, pos).map(|index| {
-            (
-                selection.shapes.contains(&index),
-                SymbolSelection::single_shape(index),
-            )
-        })
-    };
-    match hit {
-        Some((true, _)) => SymbolMenuTarget::Selection,
-        Some((false, picked)) => {
-            session.set_selection(picked);
+    if on_selection(document, editor, session, viewport, pos) {
+        return SymbolMenuTarget::Selection;
+    }
+    match pick_at(document, editor, session, viewport, pos, false) {
+        Some(pick) => {
+            session.set_selection(pick.alone());
             SymbolMenuTarget::Selection
         }
         None => SymbolMenuTarget::Canvas,

@@ -21,8 +21,8 @@ use super::session::{
     shape_kind,
 };
 use super::{
-    SymbolPointer, SymbolViewport, hit_handle, hit_label, hit_origin, hit_pin, hit_shape,
-    snap_point, snap_to_terminal_grid,
+    SymbolPointer, SymbolViewport, hit_handle, hit_label, hit_label_lettering, hit_origin, hit_pin,
+    hit_shape, snap_point, snap_to_terminal_grid,
 };
 use crate::view::mobile_controls::{TouchLatches, touch_latches};
 
@@ -405,21 +405,26 @@ fn handle_canvas_interaction(
         } else if grab_belongs_to_group(edit, document, editor, viewport, pointer) {
             edit.session.dragging_group = Some(body_point);
             edit.session.drag_undo_recorded = false;
-        } else if let Some(pin) = hit_pin(document, viewport, pointer) {
-            edit.session.select_pin(pin.clone());
-            edit.session.dragging_pin = Some(pin);
-            edit.session.drag_undo_recorded = false;
-        } else if let Some(kind) = hit_label(document, editor, edit.session, viewport, pointer) {
-            edit.session.select_attribute(kind);
-            edit.session.dragging_label = Some(kind);
-            edit.session.drag_undo_recorded = false;
-        } else if hit_origin(document, viewport, pointer) {
-            edit.session.clear_selection();
-            edit.session.dragging_origin = true;
-            edit.session.drag_undo_recorded = false;
-        } else if let Some(shape_index) = hit_shape(document, viewport, pointer) {
-            edit.session.select_shape(shape_index);
-            edit.session.dragging_shape = Some((shape_index, body_point));
+        } else if let Some(pick) = pick_at(document, editor, edit.session, viewport, pointer, true)
+        {
+            match pick {
+                SymbolPick::Pin(pin) => {
+                    edit.session.select_pin(pin.clone());
+                    edit.session.dragging_pin = Some(pin);
+                }
+                SymbolPick::Label(kind) => {
+                    edit.session.select_attribute(kind);
+                    edit.session.dragging_label = Some(kind);
+                }
+                SymbolPick::Origin => {
+                    edit.session.clear_selection();
+                    edit.session.dragging_origin = true;
+                }
+                SymbolPick::Shape(shape_index) => {
+                    edit.session.select_shape(shape_index);
+                    edit.session.dragging_shape = Some((shape_index, body_point));
+                }
+            }
             edit.session.drag_undo_recorded = false;
         } else if matches!(edit.session.tool, SymbolTool::Select) {
             edit.session.marquee_start = Some(body_point);
@@ -588,30 +593,15 @@ fn handle_canvas_interaction(
                 // Any other handle belongs to a shape already selected.
                 return false;
             }
-            if let Some(pin) = hit_pin(document, viewport, pointer) {
-                toggle_or_select(
+            match pick_at(document, editor, edit.session, viewport, pointer, false) {
+                Some(pick) => toggle_or_select(
                     edit,
                     extend,
-                    |selection| selection.toggle_pin(&pin),
-                    || SymbolSelection::single_pin(pin.clone()),
-                );
-            } else if let Some(kind) = hit_label(document, editor, edit.session, viewport, pointer)
-            {
-                toggle_or_select(
-                    edit,
-                    extend,
-                    |selection| selection.toggle_attribute(kind),
-                    || SymbolSelection::single_attribute(kind),
-                );
-            } else if let Some(shape) = hit_shape(document, viewport, pointer) {
-                toggle_or_select(
-                    edit,
-                    extend,
-                    |selection| selection.toggle_shape(shape),
-                    || SymbolSelection::single_shape(shape),
-                );
-            } else if !extend {
-                edit.session.clear_selection();
+                    |selection| pick.toggle_in(selection),
+                    || pick.alone(),
+                ),
+                None if !extend => edit.session.clear_selection(),
+                None => {}
             }
             false
         }
@@ -808,14 +798,23 @@ fn press_on_selection(
     viewport: SymbolViewport,
     pointer: Pos2,
 ) -> bool {
-    let selection = edit.session.effective_selection();
-    if let Some(pin) = hit_pin(document, viewport, pointer) {
-        return selection.contains_pin(&pin);
-    }
-    if let Some(kind) = hit_label(document, editor, edit.session, viewport, pointer) {
-        return selection.attributes.contains(&kind);
-    }
-    hit_shape(document, viewport, pointer).is_some_and(|index| selection.shapes.contains(&index))
+    on_selection(document, editor, edit.session, viewport, pointer)
+}
+
+/// Whether something already selected is under `pos`, drawn on top or not:
+/// a press anywhere on the selection holds all of it.
+pub fn on_selection(
+    document: &SymbolDocument,
+    editor: &SymbolEditorMetadata,
+    session: &SymbolEditorSession,
+    viewport: SymbolViewport,
+    pos: Pos2,
+) -> bool {
+    let selection = session.effective_selection();
+    hit_label(document, editor, session, viewport, pos)
+        .is_some_and(|kind| selection.attributes.contains(&kind))
+        || hit_pin(document, viewport, pos).is_some_and(|pin| selection.contains_pin(&pin))
+        || hit_shape(document, viewport, pos).is_some_and(|index| selection.shapes.contains(&index))
 }
 
 /// The selection whose handles a press can take: the shape selected on its
@@ -1038,6 +1037,66 @@ fn record_drag_symbol_edit(
     edit.session.drag_undo_recorded = true;
 }
 
+/// What a press on the canvas lands on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SymbolPick {
+    Pin(String),
+    Label(SymbolAttributeKind),
+    /// The origin's mark, which is moved and never selected.
+    Origin,
+    Shape(usize),
+}
+
+impl SymbolPick {
+    /// What was picked, selected on its own.
+    pub fn alone(&self) -> SymbolSelection {
+        match self {
+            Self::Pin(name) => SymbolSelection::single_pin(name.clone()),
+            Self::Label(kind) => SymbolSelection::single_attribute(*kind),
+            Self::Origin => SymbolSelection::default(),
+            Self::Shape(index) => SymbolSelection::single_shape(*index),
+        }
+    }
+
+    fn toggle_in(&self, selection: &mut SymbolSelection) {
+        match self {
+            Self::Pin(name) => selection.toggle_pin(name),
+            Self::Label(kind) => selection.toggle_attribute(*kind),
+            Self::Origin => {}
+            Self::Shape(index) => selection.toggle_shape(*index),
+        }
+    }
+}
+
+/// What a press at `pos` picks: the topmost thing drawn under it, in the
+/// order the canvas lays its layers, a label's lettering over the pins over
+/// the origin's mark over the artwork. The margin round a label's lettering
+/// is ink of nothing, so it takes the label only where nothing else is
+/// drawn under the pointer. `origin` is whether the origin's mark can be
+/// taken.
+pub fn pick_at(
+    document: &SymbolDocument,
+    editor: &SymbolEditorMetadata,
+    session: &SymbolEditorSession,
+    viewport: SymbolViewport,
+    pos: Pos2,
+    origin: bool,
+) -> Option<SymbolPick> {
+    if let Some(kind) = hit_label_lettering(document, editor, session, viewport, pos) {
+        return Some(SymbolPick::Label(kind));
+    }
+    if let Some(pin) = hit_pin(document, viewport, pos) {
+        return Some(SymbolPick::Pin(pin));
+    }
+    if origin && hit_origin(document, viewport, pos) {
+        return Some(SymbolPick::Origin);
+    }
+    if let Some(index) = hit_shape(document, viewport, pos) {
+        return Some(SymbolPick::Shape(index));
+    }
+    hit_label(document, editor, session, viewport, pos).map(SymbolPick::Label)
+}
+
 /// Shift-click grows the selection; a plain click replaces it.
 fn toggle_or_select(
     edit: &mut CanvasEdit<'_>,
@@ -1064,17 +1123,8 @@ fn finger_takes_hold(
     viewport: SymbolViewport,
     pointer: Pos2,
 ) -> bool {
-    let selection = edit.session.effective_selection();
-    if let Some(pin) = hit_pin(document, viewport, pointer) {
-        return selection.contains_pin(&pin);
-    }
-    if let Some(kind) = hit_label(document, editor, edit.session, viewport, pointer) {
-        return selection.attributes.contains(&kind);
-    }
-    if hit_origin(document, viewport, pointer) {
-        return true;
-    }
-    hit_shape(document, viewport, pointer).is_some_and(|index| selection.shapes.contains(&index))
+    press_on_selection(edit, document, editor, viewport, pointer)
+        || hit_origin(document, viewport, pointer)
 }
 
 /// Whether the object under `pointer` is one of several already selected.
@@ -1088,17 +1138,8 @@ fn grab_belongs_to_group(
     viewport: SymbolViewport,
     pointer: Pos2,
 ) -> bool {
-    let selection = edit.session.effective_selection();
-    if selection.len() < 2 {
-        return false;
-    }
-    if let Some(pin) = hit_pin(document, viewport, pointer) {
-        return selection.contains_pin(&pin);
-    }
-    if let Some(kind) = hit_label(document, editor, edit.session, viewport, pointer) {
-        return selection.attributes.contains(&kind);
-    }
-    hit_shape(document, viewport, pointer).is_some_and(|index| selection.shapes.contains(&index))
+    edit.session.effective_selection().len() > 1
+        && press_on_selection(edit, document, editor, viewport, pointer)
 }
 
 /// Whether moving the selection by `delta` would put a selected pin on a pin
