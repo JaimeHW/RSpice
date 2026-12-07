@@ -420,8 +420,9 @@ pub fn close<B: MenuBinding>(response: &Response) {
 }
 
 /// Open, draw and answer the menu `response` opens. `anchor` is where the
-/// pointer opened it; `pressed` is the screen bounds of what a long press
-/// landed on, which a menu opened by touch keeps clear of.
+/// pointer opened it, or for a menu opened from the keyboard where what it
+/// acts on stands; `pressed` is the screen bounds of what a long press landed
+/// on, which a menu opened by touch keeps clear of.
 pub fn show<B: MenuBinding, A: MenuAction>(
     response: &Response,
     opening: ContextMenuOpening,
@@ -462,7 +463,10 @@ pub fn show<B: MenuBinding, A: MenuAction>(
         } else {
             ctx.data_mut(|data| {
                 data.insert_temp(invocation_id, ContextInvocation::Keyboard);
-                data.insert_temp(surface_anchor_id, keyboard_surface_anchor(response.rect));
+                data.insert_temp(
+                    surface_anchor_id,
+                    anchor.unwrap_or_else(|| keyboard_surface_anchor(response.rect)),
+                );
             });
         }
     } else if ctx.data(|data| data.get_temp::<B>(source_id)).as_ref() != Some(&view.binding) {

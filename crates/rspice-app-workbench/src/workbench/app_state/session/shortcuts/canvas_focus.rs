@@ -27,6 +27,8 @@ const CANVAS_FOCUS_REQUEST_PASSES: u64 = 4;
 struct CanvasFocusRecord {
     response_id: Id,
     view_type: ViewType,
+    /// Which document the canvas drew, by its key.
+    view: Id,
 }
 
 /// Ask that the next engineering canvas drawn take keyboard focus.
@@ -55,10 +57,17 @@ pub fn return_engineering_canvas_focus(ctx: &egui::Context) {
 }
 
 /// Report the exact egui response that owns keyboard focus for a schematic,
-/// testbench, or symbol canvas. Pointer activation explicitly transfers focus
-/// from any prior text/control owner to the engineering canvas, and so does a
-/// request a surface made by sending the reader here.
-pub fn report_engineering_canvas_focus(response: &Response, view_type: Option<ViewType>) {
+/// testbench, or symbol canvas drawing the document `view_key` names. Pointer
+/// activation explicitly transfers focus from any prior text/control owner to
+/// the engineering canvas, and so does a request a surface made by sending the
+/// reader here. A document just brought to the front takes the keyboard too,
+/// unless a field holds it, so its tool keys act at once, as a drawing editor's
+/// do when a view opens.
+pub fn report_engineering_canvas_focus(
+    response: &Response,
+    view_type: Option<ViewType>,
+    view_key: &str,
+) {
     // A canvas drawn while no open document is the active view has no
     // view whose keys it could take.
     let Some(view_type) = view_type else {
@@ -88,7 +97,13 @@ pub fn report_engineering_canvas_focus(response: &Response, view_type: Option<Vi
             Some(_) | None => false,
         }
     }) && response.ctx.memory(|memory| memory.focused().is_none());
-    if response.clicked() || response.drag_started() || requested || returned {
+    let view = Id::new(view_key);
+    let arrived = response
+        .ctx
+        .data(|data| data.get_temp::<CanvasFocusRecord>(Id::new(CANVAS_FOCUS_RECORD_ID)))
+        .is_none_or(|record| record.view != view || record.view_type != view_type)
+        && !response.ctx.text_edit_focused();
+    if response.clicked() || response.drag_started() || requested || returned || arrived {
         response.request_focus();
     }
     // Esc drops the canvas's tool, not its keyboard. egui lets go of a
@@ -113,6 +128,7 @@ pub fn report_engineering_canvas_focus(response: &Response, view_type: Option<Vi
             CanvasFocusRecord {
                 response_id: response.id,
                 view_type,
+                view,
             },
         );
     });
@@ -189,6 +205,7 @@ mod tests {
                 CanvasFocusRecord {
                     response_id: canvas,
                     view_type: ViewType::Schematic,
+                    view: Id::new("top"),
                 },
             );
         });
@@ -241,11 +258,14 @@ mod tests {
                     // accessibility-pointer-shim: test-only stand-in for an
                     // engineering canvas, which publishes its own semantics.
                     let response = ui.interact(rect, canvas, egui::Sense::click());
-                    report_engineering_canvas_focus(&response, Some(ViewType::Schematic));
+                    report_engineering_canvas_focus(&response, Some(ViewType::Schematic), "top");
                 }
             });
         };
         let focused = || ctx.memory(|memory| memory.focused() == Some(canvas));
+        // The view is in front already: arriving at it is not what is tested.
+        pass(false, true);
+        ctx.memory_mut(|memory| memory.surrender_focus(canvas));
 
         pass(true, true);
         assert!(
@@ -302,10 +322,13 @@ mod tests {
                 // accessibility-pointer-shim: test-only stand-in for an
                 // engineering canvas, which publishes its own semantics.
                 let response = ui.interact(rect, canvas, egui::Sense::click());
-                report_engineering_canvas_focus(&response, Some(ViewType::Symbol));
+                report_engineering_canvas_focus(&response, Some(ViewType::Symbol), "top");
             });
         };
         let focused = |id| ctx.memory(|memory| memory.focused() == Some(id));
+        // The view is in front already: arriving at it is not what is tested.
+        pass(false);
+        ctx.memory_mut(|memory| memory.surrender_focus(canvas));
 
         pass(true);
         assert!(!focused(canvas), "the pass the button ran in is left alone");

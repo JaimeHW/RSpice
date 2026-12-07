@@ -208,6 +208,7 @@ pub fn show(
             crate::workbench::app_state::report_engineering_canvas_focus(
                 &response,
                 canvas.model.workspace.content.active_view_type(),
+                &canvas.model.workspace.content.active_key(),
             );
             viewport
         })

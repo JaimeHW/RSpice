@@ -655,6 +655,7 @@ pub fn render_schematic_view(
     crate::workbench::app_state::report_engineering_canvas_focus(
         &response,
         canvas.model.workspace.content.active_view_type(),
+        &canvas.model.workspace.content.active_key(),
     );
     // After the canvas has claimed the keyboard for the double-click that
     // opened it, so the entry takes the keyboard back.

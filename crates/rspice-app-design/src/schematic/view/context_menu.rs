@@ -837,13 +837,14 @@ pub(super) fn handle_context_menu(
             routing_was_active,
         )
     } else {
-        if opening.keyboard_open {
+        // Opened from the keyboard, the menu stands at what it acts on.
+        opening.keyboard_open.then(|| {
             forget_choices(&response.ctx);
             let (target, click_pos) =
                 keyboard_target(&state.facts(), viewport, response.rect.center());
             state.design.interaction.context_target = Some((target, (click_pos.x, click_pos.y)));
-        }
-        None
+            viewport.schematic_to_screen(click_pos)
+        })
     };
     let Some(view) = context_menu_view(&state.facts(), symbol_context, &response.ctx) else {
         context_surface::close::<ContextMenuBinding>(response);

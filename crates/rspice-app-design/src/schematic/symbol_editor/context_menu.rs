@@ -8,6 +8,7 @@
 
 use egui::{Context, Response};
 use rspice_schematic_editor::symbol_editor::SymbolViewport;
+use rspice_schematic_editor::symbol_editor::arrange::selection_pivot;
 use rspice_schematic_editor::symbol_editor::context_menu::{
     self as symbol_menu, SymbolMenuAction, SymbolMenuBinding, SymbolMenuTarget,
 };
@@ -234,14 +235,17 @@ pub(super) fn handle_context_menu(
         }
         pressed
     } else {
-        if opening.keyboard_open {
+        // Opened from the keyboard, the menu stands at the selection it acts
+        // on, or at the pointer with nothing selected.
+        opening.keyboard_open.then(|| {
             let editor = &mut state.design.symbol.editor;
-            let at = editor
-                .pointer
+            let selection = editor.effective_selection();
+            let at = selection_pivot(document, metadata, &selection)
+                .or(editor.pointer)
                 .unwrap_or_else(|| viewport.screen_to_world(viewport.rect.center()));
             editor.menu = Some((symbol_menu::keyboard_target(editor), at));
-        }
-        None
+            viewport.world_to_screen(at)
+        })
     };
     let Some(view) = menu_view(state, document, &response.ctx) else {
         context_surface::close::<SymbolMenuBinding>(response);
