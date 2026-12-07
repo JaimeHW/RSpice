@@ -63,6 +63,12 @@ fn show_document(
         }
         ViewType::Symbol => {
             canvas = crate::schematic::symbol_editor::show(ui, &mut canvas_frame_in(cx), symbols);
+            // In its own view a symbol is no level of a descent: its tab and
+            // the inspector name it, and a crumb would only cover the
+            // drawing. Edited in place, the crumbs are the way back.
+            if canvas_frame_in(cx).facts().symbol_in_place().is_none() {
+                return canvas;
+            }
         }
         // A Verilog, Verilog-A or Verilog-AMS view is a document, not a
         // drawing: it is no level of a descent, and its own heading and the
