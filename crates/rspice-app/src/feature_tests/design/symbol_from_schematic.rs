@@ -614,8 +614,8 @@ fn an_orphaned_pin_goes_in_one_step_from_its_finding() {
 }
 
 /// Update pins is named for the drawing it takes the pins from wherever it
-/// shows: the toolbar button and the navigator's, the Design menu row, the
-/// palette row that runs it, and the step Undo then takes back.
+/// shows: the navigator's button (the toolbar has none), the Design menu
+/// row, the palette row that runs it, and the step Undo then takes back.
 #[test]
 fn update_pins_is_named_for_the_schematic_wherever_it_shows() {
     use egui::accesskit::Role;
@@ -641,7 +641,7 @@ fn update_pins_is_named_for_the_schematic_wherever_it_shows() {
         .iter()
         .filter(|control| control.role == Role::Button && control.label == label)
         .count();
-    assert_eq!(buttons, 2, "the toolbar's button and the navigator's");
+    assert_eq!(buttons, 1, "the navigator's, beside the pins: one home");
     assert!(
         controls
             .iter()

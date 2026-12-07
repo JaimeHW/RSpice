@@ -109,22 +109,22 @@ fn amp_in(window: egui::Vec2) -> (Replay, rspice_app_state::state::CellViewRef) 
 }
 
 /// At 1024 px the symbol row lays every tool it has room for before the run
-/// controls, and sets the rest aside behind More tools, in order: Zoom in
-/// and the grid button among them. Fit
-/// leads the zoom group, so the row keeps it and sets Zoom in aside first.
-/// Each answers from there as its button does.
+/// controls: the drawing tools and the schematic's edit and undo groups.
+/// It sets the rest aside behind More tools, in the row's order: the zoom
+/// group, Fit first, then the grid button. Each answers from there as its
+/// button does.
 #[test]
 fn at_1024_the_symbol_row_sets_aside_what_it_has_no_room_for() {
     let (mut replay, symbol) = amp_at_1024();
     replay.app.state.open_workspace_view(symbol);
     let controls = assert_no_tool_under_another(&mut replay);
-    for drawn in ["Select", "Undo", "Fit"] {
+    for drawn in ["Select", "Delete", "Undo"] {
         assert!(
             controls.iter().any(|(label, _)| label.starts_with(drawn)),
             "{drawn} stands in the row: {controls:?}"
         );
     }
-    for set_aside in ["Zoom in", "Cycle grid display"] {
+    for set_aside in ["Fit", "Zoom in", "Cycle grid display"] {
         assert!(
             !controls
                 .iter()
@@ -144,7 +144,7 @@ fn at_1024_the_symbol_row_sets_aside_what_it_has_no_room_for() {
             .position(|row| *row == label)
             .unwrap_or_else(|| panic!("More tools lists {label}: {rows:?}"))
     };
-    assert!(at("Zoom in") < at("Cycle grid display"));
+    assert!(at("Fit") < at("Zoom in") && at("Zoom in") < at("Cycle grid display"));
 
     let style = replay.app.state.design.grid;
     replay.click("Cycle grid display", Role::Button);

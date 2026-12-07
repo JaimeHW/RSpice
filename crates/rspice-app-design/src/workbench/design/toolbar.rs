@@ -446,17 +446,21 @@ const SYMBOL: &[ToolbarEntry<DesignFeature>] = &[
     symbol_tool::<6>(),
     symbol_tool::<7>(),
     ToolbarEntry::Separator,
-    // The turns and flips the Arrange menu and Ctrl+R and Ctrl+M apply.
+    // The schematic row's edit group, in its order: the turns and flips the
+    // Arrange menu and Ctrl+R and Ctrl+M apply, then Duplicate and Delete.
+    // Update pins stands beside the pin list in the navigator, where it
+    // shows only while the cell's interface has pins to bring in.
     icon(DesignCommand::RotateSelection.key(), WorkbenchIcon::Rotate),
     icon(
         DesignCommand::MirrorSelectionHorizontal.key(),
         WorkbenchIcon::Mirror,
     ),
-    // Update pins, named for the drawing the pins come from.
     icon(
-        DesignCommand::SymbolUpdatePinsFromContract.key(),
-        WorkbenchIcon::Pin,
+        DesignCommand::MirrorSelectionVertical.key(),
+        WorkbenchIcon::MirrorVertical,
     ),
+    named(ids::DUPLICATE, WorkbenchIcon::Copy, "Duplicate"),
+    icon(ids::DELETE, WorkbenchIcon::Trash),
     ToolbarEntry::Separator,
     icon(ids::UNDO, WorkbenchIcon::Undo),
     icon(ids::REDO, WorkbenchIcon::Redo),
