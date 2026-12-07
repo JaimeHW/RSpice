@@ -52,7 +52,7 @@ pub(super) fn render_symbol_import_dialog(
     let note = match &preview {
         None => Some("Choose the .asy file the vendor ships with the model.".to_owned()),
         Some(Ok(preview)) => Some(format!(
-            "{} pins, bound to {} in their SpiceOrder.",
+            "{} pins, matched to {}'s terminals in order.",
             preview.definition.pins.len(),
             preview.subcircuit.name
         )),
