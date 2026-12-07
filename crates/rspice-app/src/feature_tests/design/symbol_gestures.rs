@@ -58,8 +58,6 @@ impl Desk {
         desk.app
             .execute_command_key(ProjectCommand::CreateSymbol.key());
         desk.settle();
-        desk.click_named("Create");
-        desk.settle();
         desk
     }
 
@@ -128,13 +126,6 @@ impl Desk {
         }
     }
 
-    pub(super) fn find(&self, name: &str) -> Option<Rect> {
-        self.named
-            .iter()
-            .find(|(candidate, _)| candidate == name)
-            .map(|(_, rect)| *rect)
-    }
-
     fn canvas_rect(&self) -> Rect {
         self.named
             .iter()
@@ -190,15 +181,6 @@ impl Desk {
         self.mods = modifiers;
         self.click_pt(point);
         self.mods = held;
-    }
-
-    pub(super) fn click_named(&mut self, name: &str) {
-        self.frame(Vec::new());
-        let rect = self
-            .find(name)
-            .unwrap_or_else(|| panic!("nothing named {name:?} on screen"));
-        self.click_pos(rect.center());
-        self.frame(Vec::new());
     }
 
     /// Press at `from` and carry the pointer halfway to `to`, still held.
