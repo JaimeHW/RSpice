@@ -131,6 +131,33 @@ fn every_grid_pitch_lands_points_on_its_own_lattice() {
     }
 }
 
+/// Fit frames a symbol whole and centred, but enlarges a small one no
+/// further than the cap: a new 60 by 40 body was fitted at over 600%, its
+/// lettering a hundred points tall. A large one fits below the cap as
+/// before.
+#[test]
+fn fit_enlarges_a_small_symbol_no_further_than_the_cap() {
+    let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0));
+    let body = |half_width: i32, half_height: i32| SymbolDocument {
+        body: vec![SymbolShape::Rectangle {
+            min: Point::new(-half_width, -half_height),
+            max: Point::new(half_width, half_height),
+            style: Default::default(),
+        }],
+        name_anchor: Point::origin(),
+        value_anchor: Point::origin(),
+        ..SymbolDocument::default()
+    };
+
+    let (zoom, pan) = fit_document(rect, &body(30, 20));
+    assert_eq!(zoom, SYMBOL_FIT_ZOOM_MAX);
+    assert_eq!(pan, (500.0, 350.0), "the body stays centred");
+
+    let (zoom, _) = fit_document(rect, &body(400, 250));
+    assert!(zoom < SYMBOL_FIT_ZOOM_MAX, "{zoom}");
+    assert!(zoom * 800.0 <= 1000.0 && zoom * 500.0 <= 700.0, "{zoom}");
+}
+
 /// The symbol's artwork, its labels included, as the canvas paints it,
 /// with its lines in `ink`.
 fn paint_body(ui: &egui::Ui, viewport: SymbolViewport, document: &SymbolDocument, ink: Color32) {

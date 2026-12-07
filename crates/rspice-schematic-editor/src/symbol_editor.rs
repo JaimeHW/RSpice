@@ -193,18 +193,7 @@ pub fn update_viewport(
     let camera = |zoom: f64, pan: (f64, f64)| (zoom, (pan.0 - half.0, pan.1 - half.1));
     let resized = canvas_resized::<()>(ui.ctx(), resize_id, rect.size(), camera(zoom, pan));
     if std::mem::take(&mut session.needs_fit) || resized == Some(Resize::FitAgain(())) {
-        let (min, max) = document_bounds(document);
-        frame_world_rect(
-            &mut zoom,
-            &mut pan,
-            rect,
-            (
-                f64::from(min.x),
-                f64::from(min.y),
-                f64::from(max.x),
-                f64::from(max.y),
-            ),
-        );
+        (zoom, pan) = fit_document(rect, document);
         note_fit(ui.ctx(), resize_id, (), camera(zoom, pan));
     }
     match session.zoom_request.take() {
@@ -246,6 +235,32 @@ pub fn update_viewport(
         .view_history
         .observe((session.zoom, session.pan), time);
     SymbolViewport::new(rect, session.zoom, vec2(session.pan.0, session.pan.1))
+}
+
+/// The most Fit enlarges a symbol: its text three times the size a sheet at
+/// 100% letters it. A small symbol fitted to the whole canvas had its
+/// lettering a hundred points tall and gave no sense of its size on a sheet.
+const SYMBOL_FIT_ZOOM_MAX: f64 = 3.0;
+
+/// The zoom and the pan from the canvas's top-left corner that frame
+/// `document` in `rect`: the whole drawing in view, centred, enlarged no
+/// further than [`SYMBOL_FIT_ZOOM_MAX`].
+fn fit_document(rect: Rect, document: &SymbolDocument) -> (f64, (f64, f64)) {
+    let (min, max) = document_bounds(document);
+    let (min, max) = (
+        (f64::from(min.x), f64::from(min.y)),
+        (f64::from(max.x), f64::from(max.y)),
+    );
+    let (mut zoom, mut pan) = (1.0, (0.0, 0.0));
+    frame_world_rect(&mut zoom, &mut pan, rect, (min.0, min.1, max.0, max.1));
+    if zoom > SYMBOL_FIT_ZOOM_MAX {
+        zoom = SYMBOL_FIT_ZOOM_MAX;
+        pan = (
+            f64::from(rect.width()) * 0.5 - (min.0 + max.0) * 0.5 * zoom,
+            f64::from(rect.height()) * 0.5 - (min.1 + max.1) * 0.5 * zoom,
+        );
+    }
+    (zoom, pan)
 }
 
 /// Outline the zoom box being dragged over the symbol's own view.
