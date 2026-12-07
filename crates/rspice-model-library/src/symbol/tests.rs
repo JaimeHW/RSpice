@@ -14,10 +14,12 @@ fn retained_graphics_and_electrical_contracts_survive_json_without_losing_valida
         SymbolPinSide::Left,
         1,
     )];
+    let model =
+        SymbolModelReference::new("vendor", "BUFFER").with_source_path("/models/buffer.lib");
     let mut definition = ModelBoundSymbolDefinition::new(
         SymbolIdentity::new("symbols", "buffer", 1, "symbol:symbols:buffer:1"),
-        SymbolSourceContract::existing_schematic_pins(
-            "schematic",
+        SymbolSourceContract::model(
+            model.clone(),
             pins.iter().map(SymbolPinDefinition::port_spec).collect(),
         ),
         pins,
@@ -28,7 +30,7 @@ fn retained_graphics_and_electrical_contracts_survive_json_without_losing_valida
         },
         SymbolNetlistBinding {
             device_prefix: "X".to_owned(),
-            model: None,
+            model: Some(model),
             template: "X{name} {nodes} {model}".to_owned(),
             parameter_order: Vec::new(),
         },

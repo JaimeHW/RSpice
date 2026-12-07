@@ -151,57 +151,41 @@ pub(super) fn validate_source(
     source: &SymbolSourceContract,
     pins: &[SymbolPinDefinition],
 ) -> Result<(), SymbolDefinitionError> {
-    match source {
-        SymbolSourceContract::Model { model, ports } => {
-            if model.library.trim().is_empty() || model.model.trim().is_empty() {
-                return Err(SymbolDefinitionError::SourcePinMismatch(
-                    "model library and name are required".to_owned(),
-                ));
-            }
-            let source_path = model.source_path.as_deref().ok_or_else(|| {
-                SymbolDefinitionError::SourcePinMismatch(
-                    "model source path is required for an executable implementation".to_owned(),
-                )
-            })?;
-            // A definition is project metadata, and it is validated again
-            // every time it is loaded from a view. A symbol authored on
-            // Windows against `C:\models\cmos.lib` is therefore re-validated
-            // on macOS and Linux, where `Path::is_absolute` says that path is
-            // relative and the binding is refused rather than repaired.
-            // Absoluteness is judged the way the model library judges its own
-            // source identities: by the path syntax of any desktop host RSpice
-            // supports, not only the one doing the loading.
-            if source_path.trim().is_empty()
-                || !crate::is_portable_absolute_path(Path::new(source_path))
-            {
-                return Err(SymbolDefinitionError::SourcePinMismatch(
-                    "model source path must be absolute".to_owned(),
-                ));
-            }
-            if model.implementation_view == SymbolImplementationView::VerilogA
-                && model
-                    .module_name
-                    .as_deref()
-                    .is_none_or(|name| name.trim().is_empty())
-            {
-                return Err(SymbolDefinitionError::SourcePinMismatch(
-                    "Verilog-A implementations require a module name".to_owned(),
-                ));
-            }
-            compare_source_ports(ports, pins)
-        }
-        SymbolSourceContract::ExistingSchematicPins {
-            schematic_view,
-            ports,
-        } => {
-            if schematic_view.trim().is_empty() {
-                return Err(SymbolDefinitionError::SourcePinMismatch(
-                    "schematic view name is required".to_owned(),
-                ));
-            }
-            compare_source_ports(ports, pins)
-        }
+    let SymbolSourceContract::Model { model, ports } = source;
+    if model.library.trim().is_empty() || model.model.trim().is_empty() {
+        return Err(SymbolDefinitionError::SourcePinMismatch(
+            "model library and name are required".to_owned(),
+        ));
     }
+    let source_path = model.source_path.as_deref().ok_or_else(|| {
+        SymbolDefinitionError::SourcePinMismatch(
+            "model source path is required for an executable implementation".to_owned(),
+        )
+    })?;
+    // A definition is project metadata, and it is validated again
+    // every time it is loaded from a view. A symbol authored on
+    // Windows against `C:\models\cmos.lib` is therefore re-validated
+    // on macOS and Linux, where `Path::is_absolute` says that path is
+    // relative and the binding is refused rather than repaired.
+    // Absoluteness is judged the way the model library judges its own
+    // source identities: by the path syntax of any desktop host RSpice
+    // supports, not only the one doing the loading.
+    if source_path.trim().is_empty() || !crate::is_portable_absolute_path(Path::new(source_path)) {
+        return Err(SymbolDefinitionError::SourcePinMismatch(
+            "model source path must be absolute".to_owned(),
+        ));
+    }
+    if model.implementation_view == SymbolImplementationView::VerilogA
+        && model
+            .module_name
+            .as_deref()
+            .is_none_or(|name| name.trim().is_empty())
+    {
+        return Err(SymbolDefinitionError::SourcePinMismatch(
+            "Verilog-A implementations require a module name".to_owned(),
+        ));
+    }
+    compare_source_ports(ports, pins)
 }
 
 fn compare_source_ports(
@@ -238,9 +222,8 @@ pub(super) fn validate_netlist(
     source: &SymbolSourceContract,
     form: &SymbolParameterForm,
 ) -> Result<(), SymbolDefinitionError> {
-    if let SymbolSourceContract::Model { model, .. } = source
-        && netlist.model.as_ref() != Some(model)
-    {
+    let SymbolSourceContract::Model { model, .. } = source;
+    if netlist.model.as_ref() != Some(model) {
         return Err(SymbolDefinitionError::InvalidNetlist(
             "model source and executable netlist model must match exactly".to_owned(),
         ));

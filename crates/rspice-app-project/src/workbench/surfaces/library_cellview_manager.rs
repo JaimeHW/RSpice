@@ -16,7 +16,7 @@ use egui::{
 
 use crate::state::{
     CellViewRef, ModelBoundSymbolDefinition, ParameterInheritance, PortDirection, PropertyType,
-    SymbolDocument, SymbolParameterVisibility, SymbolSourceContract, ViewType,
+    SymbolDocument, SymbolParameterVisibility, ViewType,
 };
 use crate::ui::accessibility::plural_suffix;
 use crate::ui::theme::{self, FontWeight};
@@ -676,7 +676,7 @@ fn contract_identity_card(
     section_card(
         ui,
         "Symbol contract",
-        "Stable identity, electrical source, generated views, and executable netlist binding.",
+        "Stable identity and validation.",
         |ui| {
             Grid::new("library-cellview-symbol-identity")
                 .num_columns(2)
@@ -689,16 +689,6 @@ fn contract_identity_card(
                         &format!("r{}", definition.identity.revision),
                     );
                     property(ui, "Binding ID", &definition.identity.binding_id);
-                    property(ui, "Source", source_contract_label(&definition.source));
-                    property(
-                        ui,
-                        "Netlist",
-                        if definition.netlist.is_executable() {
-                            "Executable typed template"
-                        } else {
-                            "Review-only · no executable template"
-                        },
-                    );
                     property(
                         ui,
                         "Validation",
@@ -710,13 +700,6 @@ fn contract_identity_card(
             }
         },
     );
-}
-
-fn source_contract_label(source: &SymbolSourceContract) -> &str {
-    match source {
-        SymbolSourceContract::Model { .. } => "Model-bound",
-        SymbolSourceContract::ExistingSchematicPins { .. } => "Existing schematic pins",
-    }
 }
 
 fn property(ui: &mut Ui, label: &str, value: &str) {
@@ -999,8 +982,8 @@ pub mod tests {
     use crate::state::{Cell, Library, View};
     use crate::state::{
         ParameterInheritance, SymbolElectricalType, SymbolGraphicTemplate, SymbolIdentity,
-        SymbolNetlistBinding, SymbolParameterConstraints, SymbolParameterDefault,
-        SymbolParameterField, SymbolParameterForm, SymbolParameterSection,
+        SymbolModelReference, SymbolNetlistBinding, SymbolParameterConstraints,
+        SymbolParameterDefault, SymbolParameterField, SymbolParameterForm, SymbolParameterSection,
         SymbolParameterVisibility, SymbolPinDefinition, SymbolPinSide, SymbolSourceContract,
     };
     #[cfg(test)]
@@ -1028,6 +1011,7 @@ pub mod tests {
             ),
         ];
         let ports = pins.iter().map(SymbolPinDefinition::port_spec).collect();
+        let model = SymbolModelReference::new("vendor", "AMP").with_source_path("/models/amp.lib");
         let form = SymbolParameterForm {
             revision: 3,
             sections: vec![SymbolParameterSection {
@@ -1058,13 +1042,13 @@ pub mod tests {
         };
         ModelBoundSymbolDefinition::new(
             SymbolIdentity::new("authoring", "amp", 7, "symbol:authoring/amp"),
-            SymbolSourceContract::existing_schematic_pins("schematic", ports),
+            SymbolSourceContract::model(model.clone(), ports),
             pins,
             SymbolGraphicTemplate::RectangularIc,
             form,
             SymbolNetlistBinding {
                 device_prefix: "X".to_owned(),
-                model: None,
+                model: Some(model),
                 template: "X{name} {nodes} {model} {params}".to_owned(),
                 parameter_order: vec!["gain".to_owned()],
             },

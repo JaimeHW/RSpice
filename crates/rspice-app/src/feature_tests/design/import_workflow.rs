@@ -111,9 +111,7 @@ fn an_ltspice_symbol_makes_a_part_bound_to_the_subcircuit_it_names() {
 
     let preview = import_candidate(draft, &replay.app.state.model)
         .expect("the symbol binds the model it names");
-    let SymbolSourceContract::Model { model, ports } = &preview.definition.source else {
-        panic!("a model contract, not {:?}", preview.definition.source);
-    };
+    let SymbolSourceContract::Model { model, ports } = &preview.definition.source;
     assert_eq!(model.model, "TESTAMP");
     assert_eq!(
         ports

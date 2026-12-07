@@ -88,17 +88,11 @@ fn authoritative_cell_instance_sheet(
     let Some(definition) = definition else {
         return cell_contract_property_sheet(cell, bound_view).map(Some);
     };
-    if definition.identity.library != binding.library
-        || definition.identity.cell != binding.cell
-        || !definition.netlist.is_executable()
-    {
+    if definition.identity.library != binding.library || definition.identity.cell != binding.cell {
         return Ok(None);
     }
-    let implementation_view = match &definition.source {
-        SymbolSourceContract::Model { model, .. } => model.implementation_view.view_name(),
-        SymbolSourceContract::ExistingSchematicPins { schematic_view, .. } => schematic_view,
-    };
-    if binding.view != implementation_view {
+    let SymbolSourceContract::Model { model, .. } = &definition.source;
+    if binding.view != model.implementation_view.view_name() {
         return Ok(None);
     }
 

@@ -590,11 +590,7 @@ pub fn validate_manifest(manifest: &PdkTechnologyManifest) -> Result<(), PdkTech
                 definition.identity.library, definition.identity.cell
             )));
         }
-        let crate::symbol::SymbolSourceContract::Model { model, .. } = &definition.source else {
-            return Err(PdkTechnologyError::InvalidField(format!(
-                "manifest.symbol_definitions[{index}] must use an executable model source contract"
-            )));
-        };
+        let crate::symbol::SymbolSourceContract::Model { model, .. } = &definition.source;
         if definition.netlist.model.as_ref() != Some(model) {
             return Err(PdkTechnologyError::InvalidField(format!(
                 "manifest.symbol_definitions[{index}] source and netlist model identities differ"
@@ -650,10 +646,7 @@ pub fn validate_manifest(manifest: &PdkTechnologyManifest) -> Result<(), PdkTech
             .join(package_path_to_host_path(source_path))
             .to_string_lossy()
             .into_owned();
-        let crate::symbol::SymbolSourceContract::Model { model, .. } = &mut executable.source
-        else {
-            unreachable!("model source was required above")
-        };
+        let crate::symbol::SymbolSourceContract::Model { model, .. } = &mut executable.source;
         model.source_path = Some(virtual_source.clone());
         executable
             .netlist

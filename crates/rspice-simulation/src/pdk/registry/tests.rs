@@ -112,10 +112,7 @@ fn pdk_symbols_reject_provider_or_artifact_authority_mismatch() {
         serde_json::from_slice(&STANDARD.decode(&archive.manifest_base64).unwrap()).unwrap();
     let definition = manifest.symbol_definitions.first_mut().unwrap();
     let rspice_model_library::symbol::SymbolSourceContract::Model { model, .. } =
-        &mut definition.source
-    else {
-        unreachable!()
-    };
+        &mut definition.source;
     model.library = "pdk:unrelated-provider".to_owned();
     definition.netlist.model = Some(model.clone());
     let manifest_bytes = serde_json::to_vec(&manifest).unwrap();

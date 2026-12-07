@@ -181,12 +181,7 @@ fn materialize_pdk_symbol_definitions(
     let mut definitions = Vec::with_capacity(manifest.symbol_definitions.len());
     for (index, signed) in manifest.symbol_definitions.iter().enumerate() {
         let mut definition = signed.clone();
-        let crate::symbol::SymbolSourceContract::Model { model, .. } = &mut definition.source
-        else {
-            return Err(PdkTechnologyError::InvalidField(format!(
-                "manifest.symbol_definitions[{index}] is not model-bound"
-            )));
-        };
+        let crate::symbol::SymbolSourceContract::Model { model, .. } = &mut definition.source;
         let package_path = model.source_path.as_deref().ok_or_else(|| {
             PdkTechnologyError::InvalidField(format!(
                 "manifest.symbol_definitions[{index}] has no model source path"

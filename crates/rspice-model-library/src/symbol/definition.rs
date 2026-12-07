@@ -15,12 +15,6 @@ pub struct SymbolNetlistBinding {
     pub parameter_order: Vec<String>,
 }
 
-impl SymbolNetlistBinding {
-    pub fn is_executable(&self) -> bool {
-        !self.device_prefix.is_empty() && !self.template.is_empty()
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImportedGraphicFormat {

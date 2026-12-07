@@ -98,14 +98,11 @@ fn install_definition(
         .expect("definition publication");
     state.model.library_manager.add_library(library);
 
-    let implementation_view = match &definition.source {
-        SymbolSourceContract::Model { model, .. } => model.implementation_view.view_name(),
-        SymbolSourceContract::ExistingSchematicPins { schematic_view, .. } => schematic_view,
-    };
+    let SymbolSourceContract::Model { model, .. } = &definition.source;
     let mut binding = LibraryCellInstance::new(
         &definition.identity.library,
         &definition.identity.cell,
-        implementation_view,
+        model.implementation_view.view_name(),
     );
     let ports = definition
         .pins
@@ -113,10 +110,7 @@ fn install_definition(
         .map(SymbolPinDefinition::port_spec)
         .collect::<Vec<_>>();
     binding.bind_interface(&ports);
-    binding.netlist_template = definition
-        .netlist
-        .is_executable()
-        .then(|| definition.netlist.template.clone());
+    binding.netlist_template = Some(definition.netlist.template.clone());
     binding.reference_prefix = (!definition.netlist.device_prefix.is_empty())
         .then(|| definition.netlist.device_prefix.clone());
     binding.parameter_order = definition.netlist.parameter_order.clone();

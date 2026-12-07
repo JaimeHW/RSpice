@@ -395,22 +395,6 @@ pub fn prepare_symbol_construction(
         });
     }
     let before = library.get_cell(&definition.identity.cell).cloned();
-    if let SymbolSourceContract::ExistingSchematicPins { schematic_view, .. } = &definition.source {
-        let view = before
-            .as_ref()
-            .and_then(|cell| cell.get_view(schematic_view))
-            .ok_or_else(|| {
-                SymbolDefinitionError::SourcePinMismatch(format!(
-                    "existing schematic view `{schematic_view}` does not exist in {}/{}",
-                    definition.identity.library, definition.identity.cell
-                ))
-            })?;
-        if !matches!(view.view_type, ViewType::Schematic | ViewType::Testbench) {
-            return Err(SymbolDefinitionError::SourcePinMismatch(format!(
-                "existing source view `{schematic_view}` is not a schematic/testbench"
-            )));
-        }
-    }
     if let Some(existing) = &before
         && let Some(current) = definition_from_cell(existing)?
         && current.identity.revision >= definition.identity.revision
@@ -434,24 +418,23 @@ pub fn prepare_symbol_construction(
     store_model_bound_symbol(definition, &mut view)?;
     after.add_view(view);
 
-    if let SymbolSourceContract::Model { model, .. } = &definition.source {
-        let view_name = model.implementation_view.view_name();
-        let mut view = after.get_view(view_name).cloned().unwrap_or_else(|| {
-            View::new(
-                view_name,
-                symbol_implementation_view_type(model.implementation_view),
-            )
-        });
-        view.view_type = symbol_implementation_view_type(model.implementation_view);
-        project_definition_metadata(definition, &mut view.metadata)?;
-        view.file_path = model.source_path.as_ref().map(std::path::PathBuf::from);
-        if let Some(module_name) = &model.module_name {
-            view.metadata
-                .insert("veriloga.module".to_owned(), module_name.clone());
-        }
-        view.modified = true;
-        after.add_view(view);
+    let SymbolSourceContract::Model { model, .. } = &definition.source;
+    let view_name = model.implementation_view.view_name();
+    let mut view = after.get_view(view_name).cloned().unwrap_or_else(|| {
+        View::new(
+            view_name,
+            symbol_implementation_view_type(model.implementation_view),
+        )
+    });
+    view.view_type = symbol_implementation_view_type(model.implementation_view);
+    project_definition_metadata(definition, &mut view.metadata)?;
+    view.file_path = model.source_path.as_ref().map(std::path::PathBuf::from);
+    if let Some(module_name) = &model.module_name {
+        view.metadata
+            .insert("veriloga.module".to_owned(), module_name.clone());
     }
+    view.modified = true;
+    after.add_view(view);
 
     let expected_cell_json = before.map(|cell| serialize_cell(&cell)).transpose()?;
     Ok(SymbolConstructionPlan {

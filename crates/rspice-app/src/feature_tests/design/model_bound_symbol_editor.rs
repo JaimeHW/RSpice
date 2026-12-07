@@ -499,11 +499,13 @@ fn saving_routes_a_bound_symbols_finding_to_its_pin() {
         panic!("the finding routes to a symbol pin");
     };
 
-    fixture.app.state.open_workspace_view(CellViewRef::new(
-        "analog_blocks",
-        "opa_core",
-        "parameter_form",
-    ));
+    // The finding is followed from another view of the cell: its netlist.
+    let netlist = CellViewRef::new("analog_blocks", "opa_core", "spice");
+    fixture.app.state.open_workspace_view(netlist.clone());
+    assert_eq!(
+        fixture.app.state.model.workspace.content.active_view,
+        netlist
+    );
     fixture.app.state.jump_to_log_anchor(anchor);
 
     assert_eq!(

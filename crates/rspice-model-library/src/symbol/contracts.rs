@@ -98,25 +98,11 @@ pub enum SymbolSourceContract {
         model: SymbolModelReference,
         ports: Vec<PortSpec>,
     },
-    ExistingSchematicPins {
-        schematic_view: String,
-        ports: Vec<PortSpec>,
-    },
 }
 
 impl SymbolSourceContract {
     pub fn model(model: SymbolModelReference, ports: Vec<PortSpec>) -> Self {
         Self::Model { model, ports }
-    }
-
-    pub fn existing_schematic_pins(
-        schematic_view: impl Into<String>,
-        ports: Vec<PortSpec>,
-    ) -> Self {
-        Self::ExistingSchematicPins {
-            schematic_view: schematic_view.into(),
-            ports,
-        }
     }
 }
 
