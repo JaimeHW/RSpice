@@ -684,7 +684,8 @@ fn a_right_click_on_a_shape_opens_its_menu_and_rotate_turns_it() {
         [0].into()
     );
     assert!(canvas.controls.contains_key("Rotate clockwise"));
-    assert!(canvas.controls.contains_key("Properties…"));
+    // The Inspector shows the selection already; no row opens it.
+    assert!(!canvas.controls.contains_key("Properties…"));
 
     canvas.click_control("Rotate clockwise");
 

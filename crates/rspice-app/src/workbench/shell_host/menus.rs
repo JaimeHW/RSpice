@@ -264,7 +264,8 @@ const EDIT_MENU: &[MenuEntry] = &[
 
 /// Edit over a drawing. Its 25 rows have 21 letters to give as access keys:
 /// Deselect all, the Select and Selection filter submenus and Find previous
-/// go without.
+/// go without. A symbol view shows the 13 that act on its own pins, shapes
+/// and labels.
 const DRAWING_EDIT_MENU: &[MenuEntry] = &[
     workbench(WorkbenchCommand::Undo).access('U'),
     workbench(WorkbenchCommand::Redo).access('R'),
@@ -290,20 +291,27 @@ const DRAWING_EDIT_MENU: &[MenuEntry] = &[
     ),
     Separator,
     // What is done to the selection, then to one object, then finding one.
+    // A symbol's objects are edited in the Inspector, and a symbol has no
+    // instances, names or nets to find.
     design(DesignCommand::MoveSelection).access('V'),
     design(DesignCommand::StretchSelection).access('H'),
-    design(DesignCommand::ArraySelection).access('Y'),
-    design(DesignCommand::ReplaceInstance).access('S'),
-    design(DesignCommand::SwapToRSpiceSymbols).access('W'),
-    design(DesignCommand::SelectionBulkEdit).access('B'),
-    Separator,
-    design(DesignCommand::RenameSelection).access('M'),
-    design(DesignCommand::ObjectProperties).access('O'),
-    Separator,
-    workbench(WorkbenchCommand::FindInDesign).access('F'),
-    design(DesignCommand::FindReplace).access('I'),
-    design(DesignCommand::FindNext).access('X'),
-    design(DesignCommand::FindPrevious),
+    MenuEntry::Only(
+        MenuContext::NotSymbolView,
+        &[
+            design(DesignCommand::ArraySelection).access('Y'),
+            design(DesignCommand::ReplaceInstance).access('S'),
+            design(DesignCommand::SwapToRSpiceSymbols).access('W'),
+            design(DesignCommand::SelectionBulkEdit).access('B'),
+            Separator,
+            design(DesignCommand::RenameSelection).access('M'),
+            design(DesignCommand::ObjectProperties).access('O'),
+            Separator,
+            workbench(WorkbenchCommand::FindInDesign).access('F'),
+            design(DesignCommand::FindReplace).access('I'),
+            design(DesignCommand::FindNext).access('X'),
+            design(DesignCommand::FindPrevious),
+        ],
+    ),
 ];
 
 /// Every object of one kind on the active sheet, in place of the selection.
@@ -389,7 +397,11 @@ const VIEW_MENU: &[MenuEntry] = &[
     results(ResultsCommand::ZoomNext).access('X'),
     Separator,
     MenuEntry::submenu("Grid", GRID_MENU).access('G'),
-    design(DesignCommand::VisibilityOptions).access('D'),
+    // What a schematic letters and marks; a symbol draws only itself.
+    MenuEntry::Only(
+        MenuContext::NotSymbolView,
+        &[design(DesignCommand::VisibilityOptions).access('D')],
+    ),
     Separator,
     command_as(ShellCommand::ToggleNavigator, "Navigator").access('N'),
     command_as(ShellCommand::ToggleInspector, "Inspector").access('E'),
@@ -431,28 +443,32 @@ const GRID_MENU: &[MenuEntry] = &[
 /// manage the design, then check it. A symbol view places its own shapes,
 /// and a Verilog-A view compiles.
 const DESIGN_MENU: &[MenuEntry] = &[
-    design(DesignCommand::DescendHierarchyDirect).access('D'),
-    design(DesignCommand::DescendHierarchy).access('W'),
-    design(DesignCommand::AscendHierarchy).access('U'),
-    // Inside a symbol edited in place, the way back out stands where the
-    // way in did, on the same letter.
+    // A symbol has no hierarchy below it and places no instances, so it
+    // has none to descend into, make or bring up to date.
     MenuEntry::Only(
         MenuContext::NotSymbolView,
-        &[design(DesignCommand::EditSymbolInPlace).access('E')],
+        &[
+            design(DesignCommand::DescendHierarchyDirect).access('D'),
+            design(DesignCommand::DescendHierarchy).access('W'),
+            design(DesignCommand::AscendHierarchy).access('U'),
+            design(DesignCommand::EditSymbolInPlace).access('E'),
+            design(DesignCommand::CreateHierarchy).access('H'),
+            project(ProjectCommand::CreateSymbol).access('F'),
+            // No letter of "Symbol for subcircuit" is left on this menu.
+            design(DesignCommand::SymbolForSubcircuit),
+            // No letter of "Update all instances" is left on this menu.
+            design(DesignCommand::UpdateAllInstanceInterfaces),
+        ],
     ),
+    // Inside a symbol edited in place, the way back out stands where the
+    // way in did, on the same letter; a symbol in its own view has none.
     MenuEntry::Only(
         MenuContext::SymbolView,
-        &[design(DesignCommand::ExitSymbolInPlace).access('E')],
-    ),
-    design(DesignCommand::CreateHierarchy).access('H'),
-    project(ProjectCommand::CreateSymbol).access('F'),
-    // No letter of "Symbol for subcircuit" is left on this menu.
-    design(DesignCommand::SymbolForSubcircuit),
-    // A symbol places no instances, so it has none to bring up to date.
-    // No letter of "Update all instances" is left on this menu.
-    MenuEntry::Only(
-        MenuContext::NotSymbolView,
-        &[design(DesignCommand::UpdateAllInstanceInterfaces)],
+        &[MenuEntry::offered(
+            DesignCommand::ExitSymbolInPlace.key(),
+            "Return to parent schematic",
+        )
+        .access('E')],
     ),
     Separator,
     MenuEntry::Only(
@@ -474,8 +490,14 @@ const DESIGN_MENU: &[MenuEntry] = &[
         ],
     ),
     Separator,
-    design(DesignCommand::RenumberParts).access('N'),
-    design(DesignCommand::HighlightNet).access('T'),
+    // A symbol has no parts to number and no nets.
+    MenuEntry::Only(
+        MenuContext::NotSymbolView,
+        &[
+            design(DesignCommand::RenumberParts).access('N'),
+            design(DesignCommand::HighlightNet).access('T'),
+        ],
+    ),
     Separator,
     // The design checks, narrowest first: the cellview in front of the
     // reader, then the whole design.
@@ -585,8 +607,14 @@ const ARRANGE_MENU: &[MenuEntry] = &[
     design(DesignCommand::DistributeSelectionVertical).access('E'),
     Separator,
     design(DesignCommand::SnapSelectionToGrid).access('S'),
-    design(DesignCommand::JoinCollinearWires).access('J'),
-    design(DesignCommand::ResetLabelPosition).access('P'),
+    // A symbol has no wires, and its labels stand where they were drawn.
+    MenuEntry::Only(
+        MenuContext::NotSymbolView,
+        &[
+            design(DesignCommand::JoinCollinearWires).access('J'),
+            design(DesignCommand::ResetLabelPosition).access('P'),
+        ],
+    ),
 ];
 
 /// Snap the selected values to the project's preferred-number series, and

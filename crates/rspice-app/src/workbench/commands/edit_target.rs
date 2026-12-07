@@ -102,7 +102,13 @@ impl RSpiceApp {
             | WorkbenchCommand::ZoomPrevious => {
                 self.routed_command_key_enabled(command.key()) == Some(true)
             }
-            WorkbenchCommand::FindInDesign | WorkbenchCommand::Cancel => true,
+            // Find runs wherever a part answers it, or else searches the
+            // source bundle; a part that takes it and refuses it (a symbol,
+            // with nothing to find) keeps it off.
+            WorkbenchCommand::FindInDesign => {
+                self.routed_command_key_enabled(command.key()) != Some(false)
+            }
+            WorkbenchCommand::Cancel => true,
         }
     }
 
@@ -160,6 +166,7 @@ impl RSpiceApp {
                 "open a schematic or symbol"
             }
             WorkbenchCommand::ZoomPrevious => "the view has not changed yet",
+            WorkbenchCommand::FindInDesign => "a symbol has no instances or nets to find",
             _ => "command is unavailable in this context",
         })
     }

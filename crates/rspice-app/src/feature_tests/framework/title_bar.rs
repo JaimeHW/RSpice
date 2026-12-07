@@ -420,8 +420,10 @@ fn the_view_menu_lists_each_viewport_row_exactly_once() {
                 );
             }
         }
-        assert!(
+        // Display options are a schematic's: a symbol draws only itself.
+        assert_eq!(
             seen.contains(DesignCommand::VisibilityOptions.key().as_str()),
+            view == "schematic",
             "{rows:#?}"
         );
     }
@@ -962,6 +964,119 @@ fn design_follows_the_view_in_front() {
         }],
         "a quarter counter-clockwise about the origin"
     );
+}
+
+/// The commands of every row a reader sees in `menu`, its submenus' too.
+fn shown_commands(menu: ApplicationMenu, app: &RSpiceApp) -> Vec<CommandKey> {
+    fn walk(rows: &[menu_entries::MenuRow], into: &mut Vec<CommandKey>) {
+        for row in menu_entries::visible_rows(rows) {
+            match row {
+                menu_entries::MenuRow::Command(row) => into.push(row.command),
+                menu_entries::MenuRow::Submenu { rows, .. } => walk(rows, into),
+                menu_entries::MenuRow::Separator => {}
+            }
+        }
+    }
+    let rows = menu_entries::resolve_menu_rows(
+        application_menu_entries(menu),
+        app,
+        rspice_app_state::state::command_catalog::CommandPlatform::Desktop,
+        egui::os::OperatingSystem::Windows,
+    );
+    let mut commands = Vec::new();
+    walk(&rows, &mut commands);
+    commands
+}
+
+/// A symbol view's menus show no row that can never run on a symbol: no
+/// hierarchy, instance, net, find or display-options row, and no way back
+/// to a parent sheet from a symbol open in its own view. A schematic keeps
+/// every one of them.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_symbol_view_shows_no_row_that_cannot_run_on_a_symbol() {
+    let schematic_only = [
+        (ApplicationMenu::Edit, DesignCommand::ArraySelection.key()),
+        (ApplicationMenu::Edit, DesignCommand::ReplaceInstance.key()),
+        (
+            ApplicationMenu::Edit,
+            DesignCommand::SwapToRSpiceSymbols.key(),
+        ),
+        (
+            ApplicationMenu::Edit,
+            DesignCommand::SelectionBulkEdit.key(),
+        ),
+        (ApplicationMenu::Edit, DesignCommand::RenameSelection.key()),
+        (ApplicationMenu::Edit, DesignCommand::ObjectProperties.key()),
+        (ApplicationMenu::Edit, ids::FIND_IN_DESIGN),
+        (ApplicationMenu::Edit, DesignCommand::FindReplace.key()),
+        (ApplicationMenu::Edit, DesignCommand::FindNext.key()),
+        (ApplicationMenu::Edit, DesignCommand::FindPrevious.key()),
+        (
+            ApplicationMenu::View,
+            DesignCommand::VisibilityOptions.key(),
+        ),
+        (
+            ApplicationMenu::Design,
+            DesignCommand::DescendHierarchyDirect.key(),
+        ),
+        (
+            ApplicationMenu::Design,
+            DesignCommand::DescendHierarchy.key(),
+        ),
+        (
+            ApplicationMenu::Design,
+            DesignCommand::AscendHierarchy.key(),
+        ),
+        (
+            ApplicationMenu::Design,
+            DesignCommand::CreateHierarchy.key(),
+        ),
+        (ApplicationMenu::Design, ProjectCommand::CreateSymbol.key()),
+        (
+            ApplicationMenu::Design,
+            DesignCommand::SymbolForSubcircuit.key(),
+        ),
+        (ApplicationMenu::Design, DesignCommand::RenumberParts.key()),
+        (ApplicationMenu::Design, DesignCommand::HighlightNet.key()),
+        (
+            ApplicationMenu::Design,
+            DesignCommand::JoinCollinearWires.key(),
+        ),
+        (
+            ApplicationMenu::Design,
+            DesignCommand::ResetLabelPosition.key(),
+        ),
+    ];
+    let symbol = symbol_view_app();
+    let schematic = title_test_app();
+    for (menu, command) in schematic_only {
+        assert!(
+            !shown_commands(menu, &symbol).contains(&command),
+            "{command:?} is shown in a symbol's {menu:?} menu"
+        );
+        assert!(
+            shown_commands(menu, &schematic).contains(&command),
+            "{command:?} is missing from a schematic's {menu:?} menu"
+        );
+    }
+    let design = shown_commands(ApplicationMenu::Design, &symbol);
+    assert!(
+        !design.contains(&DesignCommand::ExitSymbolInPlace.key()),
+        "a symbol in its own view has no parent sheet to return to: {design:?}"
+    );
+    for kept in [
+        DesignCommand::SymbolPinTool.key(),
+        DesignCommand::RotateSelection.key(),
+        DesignCommand::CheckCellview.key(),
+    ] {
+        assert!(
+            design.contains(&kept),
+            "{kept:?} left a symbol's Design menu"
+        );
+    }
+    // Ctrl+F finds nothing in a symbol: its navigator has no search box.
+    assert!(!symbol.is_enabled(ids::FIND_IN_DESIGN));
 }
 
 /// Annotate DC operating point shows the operating point on the schematic

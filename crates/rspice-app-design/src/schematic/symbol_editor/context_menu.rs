@@ -58,14 +58,9 @@ const fn row(
     })
 }
 
-/// A selection's rows, in the schematic menu's order.
+/// A selection's rows, in the schematic menu's order. The Inspector shows
+/// whatever is selected, so there is no Properties row to open it.
 const SELECTION_ROWS: &[ContextEntry<Row>] = &[
-    row(
-        SymbolMenuAction::Properties,
-        ContextIcon::Sliders,
-        DesignCommand::ObjectProperties.declared_spec().label,
-        DesignCommand::ObjectProperties.key(),
-    ),
     row(
         SymbolMenuAction::Rotate,
         ContextIcon::Rotate,
@@ -351,8 +346,6 @@ fn availability(state: &CanvasParts<'_>, action: SymbolMenuAction) -> (bool, &'s
     let selection = editor.effective_selection();
     let read_only = state.model.active_view_read_only();
     let refusal = match action {
-        SymbolMenuAction::Properties => (selection.pins.len() + selection.shapes.len() != 1)
-            .then_some("select one inspectable object"),
         SymbolMenuAction::Rotate
         | SymbolMenuAction::Mirror
         | SymbolMenuAction::Cut

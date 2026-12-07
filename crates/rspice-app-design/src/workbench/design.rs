@@ -566,10 +566,10 @@ impl CommandSet for DesignCommand {
                 reads.state.schematic_visibility.net_highlighting,
             )
             .err(),
+            // A symbol's pins, shapes and labels are edited in the Inspector,
+            // which shows whatever is selected; there is no dialog to open.
             Self::ObjectProperties if routed::symbol_editor(reads.wb.workspace, reads.model) => {
-                let selection = reads.state.symbol.editor.effective_selection();
-                (selection.pins.len() + selection.shapes.len() != 1)
-                    .then_some("select one inspectable object")
+                Some("the Inspector edits what is selected in a symbol")
             }
             Self::ObjectProperties => {
                 let registry = &reads.state.property_registry;
@@ -1073,11 +1073,6 @@ impl CommandSet for DesignCommand {
                 }
                 Err(reason) => cx.wb.prompt(format!("Nothing to find: {reason}.")),
             },
-            // A symbol in front shows its one selected pin or shape in the
-            // Inspector.
-            Self::ObjectProperties if routed::symbol_editor(cx.wb.workspace, cx.model) => {
-                cx.wb.bring_inspector_forward();
-            }
             // Several instances: the inspector edits what they share, with
             // its own editors and units, as KiCad's and Altium's Properties
             // panel edits a selection's common fields; bring it forward on

@@ -154,10 +154,12 @@ pub(super) const ROUTED: &[RoutedCommand<DesignFeature>] = &[
         enabled: has_selection,
         execute: deselect_all,
     },
+    // A symbol's navigator lists its few pins and shapes with no search box
+    // to type into, so Find has nothing to offer there.
     RoutedCommand {
         key: ids::FIND_IN_DESIGN,
         takes: finds_in_design,
-        enabled: |_| true,
+        enabled: |reads| !symbol_editor(reads.wb.workspace, reads.model),
         execute: find_in_design,
     },
     RoutedCommand {

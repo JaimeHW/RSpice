@@ -48,7 +48,6 @@ impl MenuBinding for SymbolMenuBinding {
 /// run, or the key the shape being drawn answers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SymbolMenuAction {
-    Properties,
     Rotate,
     Mirror,
     Cut,
