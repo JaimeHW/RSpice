@@ -876,7 +876,6 @@ const PINNED_SYMBOL_MENUS: [(ApplicationMenu, &[&str]); 1] = [(
         "---",
         "Renumber parts… | renumber-parts |  | off: open an editable schematic",
         "Highlight net | highlight-net | ` | off: open a schematic or testbench",
-        "Pin table… | pin-table | Ctrl+Shift+T | on",
         "---",
         "Check cellview | check-cellview | Ctrl+E | on",
         "Check design | check-design |  | on",

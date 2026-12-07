@@ -51,7 +51,6 @@ fn every_retained_dialog_owner_blocks_background_shortcuts() {
     assert_blocks_shortcuts(|dialogs| dialogs.design.renumber_parts.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.design.subcircuit_symbol.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.design.symbol_import.open = true);
-    assert_blocks_shortcuts(|dialogs| dialogs.design.pin_table.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.settings.preferences_open = true);
     assert_blocks_shortcuts(|dialogs| {
         dialogs
@@ -312,7 +311,6 @@ const DIALOG_GATE: &[DialogRow] = &[
     ("grid_snap_routing", |dialogs| {
         dialogs.design.grid_snap_routing.open = true
     }),
-    ("pin_table", |dialogs| dialogs.design.pin_table.open = true),
     ("pin_port", |dialogs| {
         dialogs.design.pin_port.open(
             "EN".to_owned(),

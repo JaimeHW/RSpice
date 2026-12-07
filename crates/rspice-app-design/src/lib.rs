@@ -172,7 +172,6 @@ pub mod workbench {
             pub mod grid_snap_routing;
             pub mod hierarchy;
             pub mod object_properties;
-            pub mod pin_table;
             pub mod placement;
             pub mod property_dialog;
             pub mod renumber;

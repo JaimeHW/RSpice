@@ -61,7 +61,6 @@ use crate::workbench::app::dialogs::hierarchy::create::{
 };
 use crate::workbench::app::dialogs::hierarchy::descend::{self, DescendHierarchy};
 use crate::workbench::app::dialogs::hierarchy::subcircuit_source;
-use crate::workbench::app::dialogs::pin_table::{PinTable, open_pin_table_dialog};
 use crate::workbench::app::dialogs::placement::builtin_xspice::BuiltinXspicePlacement;
 use crate::workbench::app::dialogs::placement::bus_tap::open_bus_tap;
 use crate::workbench::app::dialogs::placement::pin_port::open_create_pins;
@@ -265,9 +264,6 @@ impl CommandSet for DesignCommand {
             Self::SelectTool | Self::CycleGrid | Self::CheckCellview => {
                 let symbol = routed::symbol_editor(reads.wb.workspace, reads.model);
                 (!schematic && !symbol).then_some("open a schematic, testbench or symbol")
-            }
-            Self::PinTable => {
-                (!routed::symbol_editor(reads.wb.workspace, reads.model)).then_some("open a symbol")
             }
             Self::GridDots | Self::GridLines | Self::GridOff => {
                 (!schematic).then_some("open a schematic or testbench")
@@ -787,7 +783,6 @@ impl CommandSet for DesignCommand {
                     cx.state.drawing_sheet_layers,
                 );
             }
-            Self::PinTable => open_pin_table_dialog(&mut cx.state.pin_table),
             Self::SelectionBulkEdit => bulk_edit::open_selection_bulk_edit_dialog(
                 &mut cx.state.selection_bulk_edit,
                 &cx.state.schematic_bulk_edit_filters,
@@ -1495,11 +1490,6 @@ const DIALOGS: &[FeatureDialog<DesignFeature>] = &[
         render: DesignFeature::render_descend_hierarchy_dialog,
     },
     FeatureDialog {
-        key: DialogKey("design.pin_table"),
-        is_open: |design| design.pin_table.open,
-        render: DesignFeature::render_pin_table_dialog,
-    },
-    FeatureDialog {
         key: DialogKey("design.pin_port"),
         is_open: |design| design.pin_port.open,
         render: DesignFeature::render_pin_port_dialog,
@@ -1882,17 +1872,6 @@ impl DesignFeature {
             cx.wb,
             ctx,
         );
-    }
-
-    /// The pin table over the symbol in front.
-    fn render_pin_table_dialog(cx: &mut Cx<'_, Self>, ctx: &Context) {
-        PinTable {
-            dialog: &mut cx.state.pin_table,
-            model: cx.model,
-            symbol: &mut cx.state.symbol,
-            workbench: cx.wb,
-        }
-        .render_pin_table_dialog(ctx);
     }
 
     /// Adopt a stimulus definition onto a placed source, or save its card as

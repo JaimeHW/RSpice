@@ -1221,7 +1221,6 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("lib.rs", "interaction_state"),
             ("lib.rs", "navigator"),
             ("lib.rs", "object_properties"),
-            ("lib.rs", "pin_table"),
             ("lib.rs", "placement"),
             ("lib.rs", "properties"),
             ("lib.rs", "property_dialog"),

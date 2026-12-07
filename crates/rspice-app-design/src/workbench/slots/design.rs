@@ -56,8 +56,6 @@ pub struct DesignState {
     pub descend_hierarchy:
         crate::workbench::app::dialogs::hierarchy::descend::DescendHierarchyDialogState,
 
-    /// The pin table over the symbol in front.
-    pub pin_table: crate::workbench::app::dialogs::pin_table::PinTableDialogState,
 
     /// Typed interface-port placement transaction.
     pub pin_port: crate::workbench::app::dialogs::placement::pin_port::PinPortDialogState,

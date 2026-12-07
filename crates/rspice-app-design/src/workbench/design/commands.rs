@@ -46,8 +46,6 @@ pub enum DesignCommand {
     GridSnapRouting,
     /// Open Display options.
     VisibilityOptions,
-    /// Open the pin table of the symbol in front.
-    PinTable,
     /// Open Bulk edit over the selection.
     SelectionBulkEdit,
     /// Open Design rule setup.
@@ -307,12 +305,6 @@ const STIMULUS_APPLY_DRAFT: &[ShortcutBinding] = &[primary(
     chord(Key::Enter, true, false, false, "Ctrl+Enter"),
     DESKTOP,
 )];
-// The browser reopens a closed tab on Ctrl+Shift+T, so the key is the
-// desktop's only.
-const PIN_TABLE: &[ShortcutBinding] = &[primary(
-    chord(Key::T, true, false, true, "Ctrl+Shift+T"),
-    DESKTOP,
-)];
 const RENAME_SELECTION: &[ShortcutBinding] = &[primary(
     chord(Key::F2, false, false, false, "F2"),
     DESKTOP_BROWSER,
@@ -474,7 +466,6 @@ impl DesignCommand {
         Self::ShowAdopterOnSchematic,
         Self::GridSnapRouting,
         Self::VisibilityOptions,
-        Self::PinTable,
         Self::SelectionBulkEdit,
         Self::RuleSetup,
         Self::RenameSelection,
@@ -598,7 +589,6 @@ impl DesignCommand {
             Self::ShowAdopterOnSchematic => CommandKey::new("stimulus-show-adopter"),
             Self::GridSnapRouting => CommandKey::new("grid-snap-routing"),
             Self::VisibilityOptions => CommandKey::new("visibility-options"),
-            Self::PinTable => CommandKey::new("pin-table"),
             Self::SelectionBulkEdit => CommandKey::new("design-bulk-tools"),
             Self::RuleSetup => CommandKey::new("design-rule-setup"),
             Self::RenameSelection => CommandKey::new("rename-selection"),
@@ -774,8 +764,8 @@ impl DesignCommand {
     /// What the command declares about itself. Every Stimulus Library verb
     /// needs an open project and keeps the global shortcut context; only
     /// Apply has a chord of its own. The project dialogs also wait for a
-    /// project operation, and every schematic dialog but the pin table is
-    /// a chord of the design workspace. Rename, Replace instance and Create
+    /// project operation, and every schematic dialog is a chord of the design
+    /// workspace. Rename, Replace instance and Create
     /// hierarchy edit the drawing, so each commits the inspector's pending
     /// edit and is refused on a read-only schematic. A symbol from a model or
     /// subcircuit is made in the project's library and placed on the drawing,
@@ -873,7 +863,6 @@ impl DesignCommand {
                 NONE,
             ),
             Self::VisibilityOptions => ("Display options\u{2026}", "View", palette, design, NONE),
-            Self::PinTable => ("Pin table\u{2026}", "Design", palette, global, PIN_TABLE),
             Self::SelectionBulkEdit => ("Bulk edit\u{2026}", "Edit", project, design, NONE),
             Self::RuleSetup => ("Design rule setup\u{2026}", "Design", project, design, NONE),
             Self::RenameSelection => ("Rename…", "Edit", edits, edit, RENAME_SELECTION),

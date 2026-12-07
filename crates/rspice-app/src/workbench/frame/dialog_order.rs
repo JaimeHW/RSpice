@@ -148,12 +148,6 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         render: |app, ctx| features::render_dialog(app, ctx, DialogKey("design.descend_hierarchy")),
     },
     DialogSpec {
-        key: DialogKey("design.pin_table"),
-        modality: Modality::Dialog,
-        is_open: Some(|state| features::dialog_open(state, DialogKey("design.pin_table"))),
-        render: |app, ctx| features::render_dialog(app, ctx, DialogKey("design.pin_table")),
-    },
-    DialogSpec {
         key: DialogKey("design.pin_port"),
         modality: Modality::Dialog,
         is_open: Some(|state| features::dialog_open(state, DialogKey("design.pin_port"))),
