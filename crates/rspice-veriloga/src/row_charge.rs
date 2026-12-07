@@ -21,12 +21,17 @@
 //! residual programs saw reproduces the charge they differentiated. A model
 //! whose row charge reads anything else, or puts a charge on a branch
 //! unknown's row, keeps every site's own history, as it did before.
+//!
+//! A plan is made only for a model that routes a charge by bias (see
+//! [`routes_by_bias`]): elsewhere each site's own history already integrates
+//! its share of every row's charge, and a plan would add an evaluation of the
+//! canonical body per accepted point for nothing.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::canonical_ir::cfg::{CfgFunction, CfgValueKind};
+use crate::canonical_ir::cfg::{CfgFunction, CfgTerminator, CfgValueKind};
 use crate::canonical_ir::cfg_eval::{self, CfgEvalInputs};
 use crate::canonical_ir::{CanonicalIrArtifact, CfgModel, ExprId, ValueId};
 use crate::codegen::{CompiledModel, StampIndex};
@@ -94,6 +99,17 @@ impl RowChargePlan {
         if integrated.is_empty() {
             return None;
         }
+        let operands: Vec<ValueId> = cfg
+            .function
+            .values
+            .iter()
+            .filter_map(|value| match value.kind {
+                CfgValueKind::Ddt { operator, input } if integrated.contains(&operator) => {
+                    Some(input)
+                }
+                _ => None,
+            })
+            .collect();
         let residuals = cfg.residuals.clone();
         let recovered = charge::row_charges_holding(&mut cfg.function, &residuals, &held)?;
 
@@ -124,8 +140,9 @@ impl RowChargePlan {
             return None;
         }
 
+        let cfg_charges = charges;
         let (function, charges) =
-            crate::canonical_ir::cfg_opt::prune_to_outputs(&cfg.function, &charges);
+            crate::canonical_ir::cfg_opt::prune_to_outputs(&cfg.function, &cfg_charges);
         let pure = function.values.iter().all(|value| match value.kind {
             CfgValueKind::Parameter(parameter) => model
                 .parameters
@@ -134,6 +151,13 @@ impl RowChargePlan {
             ref kind => pure_leaf_or_operation(kind),
         });
         if !pure {
+            return None;
+        }
+        let watched: Vec<ValueId> = cfg_charges.iter().chain(&operands).copied().collect();
+        let (routing, watched) =
+            crate::canonical_ir::cfg_opt::prune_to_outputs(&cfg.function, &watched);
+        let (routed_charges, routed_operands) = watched.split_at(cfg_charges.len());
+        if !routes_by_bias(&routing, routed_charges, routed_operands) {
             return None;
         }
 
@@ -258,6 +282,123 @@ impl RowChargePlan {
         }));
         Ok(())
     }
+}
+
+/// Whether a row's charge reaches the `ddt` operands `operands` through a
+/// guard or a weight that moves with bias, in `function`, which computes the
+/// row charges `charges`.
+///
+/// EKV 2.6 contributes `ddt(QD)` to the drain or to the source by `Mode`;
+/// EKV3 weights `ddt(QD)` and `ddt(QS)` on one row by its `d_gt_s` and
+/// `s_gt_d`. Across a step that changes such a choice, a site's own history
+/// carries one row's charge into another's current, and only the row's
+/// history is right. Where every site lands on the same rows with the same
+/// weights at every point (guards and weights fixed once the temperature is),
+/// the companion is linear in the charge, so each site's own history already
+/// integrates exactly its share of each row's.
+///
+/// Each operand reads here as a constant, so what is left of a charge's class
+/// is its guards' and its weights'. A merge takes the class of the conditions
+/// that chose its argument.
+fn routes_by_bias(function: &CfgFunction, charges: &[ValueId], operands: &[ValueId]) -> bool {
+    use crate::canonical_ir::cfg::is_leaf_kind;
+    use crate::canonical_ir::schedule::{InvalidationClass, schedule};
+
+    let schedule = schedule(function);
+    let fixed = schedule.value_classes(function, &[]);
+    // Each block parameter's incoming arguments, and the class of the
+    // conditions under which each block is entered by each of its edges.
+    let mut incoming: HashMap<ValueId, Vec<ValueId>> = HashMap::new();
+    let mut entered = vec![InvalidationClass::Model; function.blocks.len()];
+    for block in &function.blocks {
+        let guard = schedule.blocks[usize::from(block.id)];
+        let (edges, guard) = match &block.terminator {
+            CfgTerminator::Jump { target, args } => (vec![(*target, args)], guard),
+            CfgTerminator::Branch {
+                condition,
+                then_target,
+                then_args,
+                else_target,
+                else_args,
+            } => (
+                vec![(*then_target, then_args), (*else_target, else_args)],
+                guard.max(schedule.values[usize::from(*condition)]),
+            ),
+            _ => continue,
+        };
+        for (target, args) in edges {
+            let entry = &mut entered[usize::from(target)];
+            *entry = (*entry).max(guard);
+            for (parameter, argument) in function.block(target).params.iter().zip(args) {
+                incoming.entry(*parameter).or_default().push(*argument);
+            }
+        }
+    }
+    let owner: HashMap<ValueId, usize> = function
+        .blocks
+        .iter()
+        .flat_map(|block| {
+            block
+                .params
+                .iter()
+                .map(move |parameter| (*parameter, usize::from(block.id)))
+        })
+        .collect();
+    let operands: HashSet<ValueId> = operands.iter().copied().collect();
+    let mut classes: Vec<InvalidationClass> = function
+        .values
+        .iter()
+        .map(|value| {
+            if !operands.contains(&value.id)
+                && !matches!(value.kind, CfgValueKind::BlockParameter)
+                && is_leaf_kind(&value.kind)
+            {
+                fixed[usize::from(value.id)]
+            } else {
+                InvalidationClass::Model
+            }
+        })
+        .collect();
+    loop {
+        let mut changed = false;
+        for value in &function.values {
+            let index = usize::from(value.id);
+            if operands.contains(&value.id) {
+                continue;
+            }
+            let (mut class, reads) = match value.kind {
+                CfgValueKind::BlockParameter => {
+                    let arguments = incoming.get(&value.id).cloned().unwrap_or_default();
+                    // A merge every edge passes the same value holds that
+                    // value whichever edge was taken.
+                    let chosen = arguments.windows(2).any(|pair| pair[0] != pair[1]);
+                    let guard = if chosen {
+                        owner
+                            .get(&value.id)
+                            .map_or(InvalidationClass::Newton, |&block| entered[block])
+                    } else {
+                        InvalidationClass::Model
+                    };
+                    (classes[index].max(guard), arguments)
+                }
+                ref kind if is_leaf_kind(kind) => continue,
+                ref kind => (classes[index], kind.operands()),
+            };
+            for read in reads {
+                class = class.max(classes[usize::from(read)]);
+            }
+            if classes[index] != class {
+                classes[index] = class;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    charges
+        .iter()
+        .any(|charge| classes[usize::from(*charge)] > InvalidationClass::Temperature)
 }
 
 /// A value a row charge may hold: a constant, a parameter, a node potential,
