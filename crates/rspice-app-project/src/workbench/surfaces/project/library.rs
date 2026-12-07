@@ -49,8 +49,6 @@ pub enum LibraryIntent {
         library: String,
         cell: String,
     },
-    /// The manager's Symbol & form page, on this symbol view.
-    OpenSymbolForm(CellViewRef),
     /// Where used of a view, of every view of a cell, or of a library's
     /// cells as placed from outside it.
     ReportUsage(UsageSubject),
@@ -915,8 +913,6 @@ struct Target {
     cell: Option<(String, String, bool)>,
     /// The view, its type and whether an editor holds unsaved changes to it.
     view: Option<(CellViewRef, ViewType, bool)>,
-    /// The cell's symbol view, the one Symbol & form edits.
-    symbol: Option<CellViewRef>,
     /// Some library can take a copy.
     writable_library_available: bool,
     /// Why the cell cannot become the project top, if it cannot.
@@ -951,9 +947,6 @@ impl Target {
             library: manager
                 .current_library()
                 .map(|library| (library.name.clone(), library.read_only)),
-            symbol: cell
-                .as_ref()
-                .and_then(|(library, cell, _)| symbol_view(model, library, cell)),
             cells_chosen: led_by(
                 columns::chosen(&browser.cells),
                 cell.as_ref().map(|(_, cell, _)| cell.as_str()),
@@ -992,8 +985,7 @@ fn menu_item(ui: &mut Ui, label: &str, blocker: Option<&str>) -> bool {
     taken
 }
 
-/// The menu a cell row opens: open its default view or its symbol's form,
-/// make, rename, copy and move it, ask where it is used, make it the project
+/// The menu a cell row opens: open its default view, make, rename, copy and move it, ask where it is used, make it the project
 /// top, its properties, and delete it, or every cell chosen with it. Each
 /// item is disabled with its reason.
 fn cell_items(ui: &mut Ui, target: &Target) -> Option<LibraryIntent> {
@@ -1005,11 +997,6 @@ fn cell_items(ui: &mut Ui, target: &Target) -> Option<LibraryIntent> {
             library: library.clone(),
             cell: cell.clone(),
         });
-    }
-    if let Some(symbol) = &target.symbol
-        && menu_item(ui, "Open in Symbol & form", None)
-    {
-        intent = Some(LibraryIntent::OpenSymbolForm(symbol.clone()));
     }
     ui.separator();
     if menu_item(
@@ -1318,18 +1305,6 @@ fn default_view(model: &Model, library: &str, cell: &str) -> Option<(CellViewRef
     ))
 }
 
-/// The cell's symbol view, the one Symbol & form edits, when it has one.
-fn symbol_view(model: &Model, library: &str, cell: &str) -> Option<CellViewRef> {
-    model
-        .library_manager
-        .get_library(library)?
-        .get_cell(cell)?
-        .views_sorted()
-        .into_iter()
-        .find(|view| view.view_type == ViewType::Symbol)
-        .map(|view| CellViewRef::new(library, cell, &view.name))
-}
-
 /// Which of the selected cell and view the Cell and View columns list: a
 /// filter can hide either, and then neither the page nor the inspector
 /// beside it acts on or describes it.
@@ -1407,22 +1382,6 @@ pub fn apply_library_intent(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, inte
                     .wb
                     .prompt(format!("Cell '{library}/{cell}' has no view to open.")),
             }
-        }
-        LibraryIntent::OpenSymbolForm(reference) => {
-            cx.state.builtin_models.open = false;
-            cx.model.library_manager.select_view(
-                &reference.library,
-                &reference.cell,
-                &reference.view,
-            );
-            cx.state.library_cellview_page =
-                crate::workbench::project::workspace_state::LibraryCellviewPage::SymbolForm;
-            cx.wb.navigate(
-                crate::workbench::SurfaceRoute::surface(
-                    crate::workbench::SurfaceId::LibraryCellviewManager,
-                ),
-                crate::workbench::RouteTransitionSource::User,
-            );
         }
         LibraryIntent::ReportUsage(subject) => {
             let report = LibraryUsageReport::of(cx.model, subject);

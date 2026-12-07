@@ -69,47 +69,6 @@ fn every_kind_of_view_opens_the_view_that_was_asked_for() {
     }
 }
 
-/// A cell with a symbol view offers Symbol & form in its row's menu; the
-/// entry selects that symbol and opens the manager on the page that edits
-/// it.
-#[test]
-fn the_cells_menu_opens_its_symbol_in_symbol_and_form() {
-    use rspice_app_project::workbench::project::workspace_state::LibraryCellviewPage;
-
-    let mut app = RSpiceApp::test_instance();
-    let mut cell = Cell::new("filter");
-    cell.add_view(View::new("schematic", ViewType::Schematic));
-    cell.add_view(View::new("symbol", ViewType::Symbol));
-    let mut library = Library::new("forms");
-    library.add_cell(cell);
-    app.state.model.library_manager.add_library(library);
-    app.state
-        .model
-        .library_manager
-        .select_view("forms", "filter", "schematic");
-    app.state.project.project_page = ProjectPage::Library;
-    app.state.workbench.activate(Workspace::Project);
-    let mut replay = super::super::replay::Replay::of(app);
-    replay.frames(Vec::new());
-    replay.key(egui::Key::F10, egui::Modifiers::SHIFT);
-    press_named(&mut replay, "Open in Symbol & form");
-
-    let state = &replay.app.state;
-    assert_eq!(
-        state.project.library_cellview_page,
-        LibraryCellviewPage::SymbolForm
-    );
-    assert_eq!(
-        state.model.library_manager.selected_view.as_deref(),
-        Some("symbol"),
-        "the symbol is the one Symbol & form shows"
-    );
-    assert_eq!(
-        state.workbench.current_route().surface_id(),
-        rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId::LibraryCellviewManager
-    );
-}
-
 /// The page bar holds New library…, Attach library… and Embed library from
 /// folder…, which act on no row, as buttons of their own: no More menu
 /// hides one of them.
@@ -135,36 +94,6 @@ fn the_bar_holds_new_attach_and_embed_library_as_buttons() {
             .any(|control| control.label == "More library actions"),
         "the bar has no More menu"
     );
-}
-
-/// The control named `label`, whatever its role, pressed and released at
-/// its centre; what the frames after it published.
-fn press_named(
-    replay: &mut super::super::replay::Replay,
-    label: &str,
-) -> Vec<super::super::replay::Control> {
-    let controls = replay.frames(Vec::new());
-    let at = controls
-        .iter()
-        .find(|control| control.label == label)
-        .unwrap_or_else(|| {
-            panic!(
-                "no control named {label:?}; the controls are {:?}",
-                controls
-                    .iter()
-                    .map(|control| &control.label)
-                    .collect::<Vec<_>>()
-            )
-        })
-        .center;
-    let press = |pressed| egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
-    replay.frames(vec![egui::Event::PointerMoved(at), press(true)]);
-    replay.frames(vec![press(false)])
 }
 
 #[test]
