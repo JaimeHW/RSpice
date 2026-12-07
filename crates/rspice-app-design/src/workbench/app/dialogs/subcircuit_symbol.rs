@@ -81,7 +81,7 @@ impl SubcircuitChoice {
     /// has ports and a file to bind.
     pub(crate) fn of(
         library: &crate::state::model_library::ModelLibrary,
-        interface: &crate::state::model_library::ModelSubcircuitInterface,
+        interface: &rspice_model_library::ModelSubcircuitInterface,
     ) -> Option<Self> {
         let source_path = interface
             .file_path
