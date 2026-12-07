@@ -682,23 +682,37 @@ pub fn finish_symbol_parent_edit(symbol: &mut SymbolUiState, model: &mut Model) 
     let Some((symbol_key, edit)) = symbol.history.take_parent_edit() else {
         return;
     };
+    // The edit ended: each wire it carried an end of is laid square again,
+    // as a part drag leaves it, before the step is recorded.
+    let reference = CellViewRef::from_key(&symbol_key);
+    let drawn = reference
+        .as_ref()
+        .and_then(|reference| model.load_symbol_document(reference).ok());
+    let square = |schematic: &mut SchematicState, parent: &SymbolParentWiring| {
+        if let (Some(reference), Some(drawn)) = (reference.as_ref(), drawn.as_ref()) {
+            schematic.square_carried_wires(reference, &parent.wiring, &parent.before.wires, drawn);
+        }
+    };
     let mut rewired = Vec::new();
     for parent in edit.parents {
-        match parent.buffer {
+        match parent.buffer.clone() {
             Some(buffer) => {
-                let mut before = Some(parent.before);
+                let mut parent = Some(parent);
                 model
                     .workspace
                     .for_each_schematic_editor_mut(|key, schematic| {
                         if key == buffer
-                            && let Some(before) = before.take()
-                            && schematic.commit_undo_from(before, DESCRIPTION)
+                            && let Some(parent) = parent.take()
                         {
-                            rewired.push(buffer.clone());
+                            square(schematic, &parent);
+                            if schematic.commit_undo_from(parent.before, DESCRIPTION) {
+                                rewired.push(buffer.clone());
+                            }
                         }
                     });
             }
             None => {
+                square(&mut model.schematic, &parent);
                 if model.schematic.commit_undo_from(parent.before, DESCRIPTION) {
                     rewired.push(model.workspace.content.active_schematic_reference().key());
                 }

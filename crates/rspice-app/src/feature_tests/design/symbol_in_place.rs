@@ -141,8 +141,12 @@ fn a_pin_dragged_in_place_lands_under_the_pointer_in_symbol_coordinates() {
         .unwrap();
     assert_eq!(
         parent.document().wires[0].points,
-        vec![world, start + Point::new(0, 60)],
-        "the held end followed the pin's tip; the far end stayed"
+        vec![
+            world,
+            Point::new(start.x, world.y),
+            start + Point::new(0, 60)
+        ],
+        "the held end followed the pin's tip, square; the far end stayed"
     );
 
     // The drag is one step of the symbol: Undo puts the pin and the wire
@@ -229,8 +233,8 @@ fn an_in_place_edit_reaches_every_instance_and_leaving_keeps_it() {
     assert_eq!(terminal, second + Point::new(40, -20));
     assert_eq!(
         fixture.app.state.model.schematic.document().wires[0].points,
-        vec![terminal, far],
-        "the other instance's wire followed its pin"
+        vec![terminal, Point::new(terminal.x, far.y), far],
+        "the other instance's wire followed its pin, square"
     );
 }
 
