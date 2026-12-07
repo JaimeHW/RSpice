@@ -86,6 +86,7 @@ pub(super) mod symbol_actions_drawn;
 mod symbol_canvas_drafts;
 mod symbol_drawing_drawn;
 mod symbol_from_schematic;
+pub(super) mod symbol_gestures;
 mod symbol_in_place;
 mod symbol_in_place_drawn;
 mod symbol_inspector;
