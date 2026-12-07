@@ -528,18 +528,24 @@ fn pin_section(
     };
     let before = document.clone();
     let mut changed = false;
+    // The unit the position rows read in, as the shape and label headers
+    // give it.
     if let [order] = indices[..] {
-        section_header_words(ui, "Selected pin", None);
+        section_header_words(
+            ui,
+            "Selected pin",
+            Some(&format!(
+                "{} · {COORDINATE_UNIT}",
+                document.pins[order].name
+            )),
+        );
         changed |= pin_identity_rows(ui, edit, document, intent, (ports, interface_source), order);
     } else {
+        let count = rspice_ui_kit::accessibility::counted(indices.len(), "pin", "pins");
         section_header_words(
             ui,
             "Selected pins",
-            Some(&rspice_ui_kit::accessibility::counted(
-                indices.len(),
-                "pin",
-                "pins",
-            )),
+            Some(&format!("{count} · {COORDINATE_UNIT}")),
         );
     }
     let pins = indices
