@@ -4442,19 +4442,21 @@ impl VerilogADevice {
     /// Keep derivative stamps and internal states on their solver-selected
     /// companion rules without losing candidate rollback or OP promotion.
     ///
-    /// Only a change of rule reads the candidates: it promotes the operating
-    /// point's or withdraws the old rule's. The transient restates the rule
-    /// before every Newton load, and a restated rule leaves the lanes'
-    /// charges deferred, so they are evaluated once per point the solver
-    /// settles on rather than once per iteration.
+    /// Only a rule that starts integration reads the lanes' candidates: it
+    /// promotes the operating point's into their histories, so the deferred
+    /// charges are written into the lanes first. Any other change of rule
+    /// withdraws every candidate, and a withdrawn lane holds its accepted
+    /// point whatever its charge was; a restated rule keeps them. Each reader
+    /// of a deferred charge reads it only for a lane that still holds its
+    /// candidate, so the charges are evaluated once per point the solver
+    /// settles on rather than once per Newton load, where the transient
+    /// states the timestep's Backward Euler rule and then its own.
     pub fn try_set_integration_rules(
         &mut self,
         derivative: crate::vm::IntegrationCoefficients,
         state: crate::vm::IntegrationCoefficients,
     ) -> Result<(), VmError> {
-        if self.context.integration_coefficients() != derivative
-            || self.context.state_integration_coefficients() != state
-        {
+        if !self.context.integration_coefficients().active && derivative.active {
             self.settle_deferred_row_charges();
         }
         self.context.try_set_integration_rules(derivative, state)
