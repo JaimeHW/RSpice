@@ -572,3 +572,86 @@ fn a_placed_bound_instance_edits_its_symbol_in_place() {
         CellViewRef::new(&drawing.library, "opa_core", "symbol")
     );
 }
+
+/// Edit symbol… in the inspector's menu for a placed instance is a descent
+/// from that instance, as Edit symbol in place is: the symbol opens, and
+/// Return comes back to the sheet it was placed on.
+#[test]
+fn the_inspectors_edit_symbol_descends_from_the_instance() {
+    use egui::accesskit::{Action, ActionRequest, Role, TreeId};
+
+    let mut app = RSpiceApp::test_instance();
+    app.state = state_with_vendor_amplifier();
+    app.state.workbench.activate(Workspace::Design);
+    let drawing = app.state.model.workspace.content.active_view.clone();
+    open_for_the_amplifier(&mut app.state, Some(drawing.clone()));
+    let ctx = themed_context();
+    press(&ctx, &mut app, PLACE);
+    let binding = app
+        .state
+        .model
+        .schematic
+        .session
+        .editor
+        .pending_library_cell
+        .as_ref()
+        .expect("the new part is on the cursor")
+        .binding
+        .clone();
+    app.state.model.schematic.cancel_tool();
+    let placed = app
+        .state
+        .model
+        .schematic
+        .add_library_cell_component(Point::new(0, 0), binding);
+    app.state.sync_active_schematic_to_workspace();
+    app.state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .select_only_component(placed);
+
+    // The inspector's title band: More, then its Edit symbol… row.
+    for (name, roles) in [
+        ("More", &[Role::Button][..]),
+        ("Edit symbol\u{2026}", &[Role::Button, Role::MenuItem][..]),
+    ] {
+        frame_with(&ctx, &mut app, DESKTOP, Vec::new());
+        let output = frame_with(&ctx, &mut app, DESKTOP, Vec::new());
+        let target = output
+            .platform_output
+            .accesskit_update
+            .iter()
+            .flat_map(|update| update.nodes.iter())
+            .find(|(_, node)| roles.contains(&node.role()) && node.label() == Some(name))
+            .map(|(id, _)| *id)
+            .unwrap_or_else(|| panic!("the inspector offers {name}"));
+        frame_with(
+            &ctx,
+            &mut app,
+            DESKTOP,
+            vec![egui::Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: target,
+                data: None,
+            })],
+        );
+    }
+    frame_with(&ctx, &mut app, DESKTOP, Vec::new());
+    assert_eq!(
+        app.state.model.workspace.content.active_view,
+        CellViewRef::new(&drawing.library, "opa_core", "symbol")
+    );
+    assert!(
+        app.command_availability(DesignCommand::ExitSymbolInPlace.key())
+            .is_available(),
+        "the symbol is edited as a descent from its instance"
+    );
+
+    app.execute_command_key(DesignCommand::ExitSymbolInPlace.key());
+    frame_with(&ctx, &mut app, DESKTOP, Vec::new());
+    assert_eq!(app.state.model.workspace.content.active_view, drawing);
+}

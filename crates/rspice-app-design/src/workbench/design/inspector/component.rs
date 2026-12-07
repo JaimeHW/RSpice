@@ -346,9 +346,18 @@ fn take_component_action(
             );
         }
         ComponentAction::OpenSymbol(reference) => {
-            cx.state
-                .navigation_parts(cx.model, cx.wb, cx.runs)
-                .open_workspace_view(reference);
+            // Edited from its instance, the symbol is a descent from it, as
+            // Virtuoso's Descend Edit is: the breadcrumb names the instance
+            // and Return comes back to the sheet. A symbol that cannot be
+            // edited there opens to read.
+            let in_place = crate::workbench::app::actions::workspace::symbol_in_place::selected_symbol_in_place_target(cx.model)
+                .is_ok_and(|(id, symbol)| id == component.id && symbol == reference);
+            let mut navigation = cx.state.navigation_parts(cx.model, cx.wb, cx.runs);
+            if in_place {
+                navigation.edit_selected_symbol_in_place();
+            } else {
+                navigation.open_workspace_view(reference);
+            }
         }
         ComponentAction::Descend => {
             cx.state
