@@ -91,6 +91,7 @@ mod symbol_in_place;
 mod symbol_in_place_drawn;
 mod symbol_inspector;
 mod symbol_inspector_drawn;
+mod symbol_interface_netlist;
 mod symbol_pin_checks;
 mod symbol_project_data;
 mod symbol_schematic_pins_drawn;
