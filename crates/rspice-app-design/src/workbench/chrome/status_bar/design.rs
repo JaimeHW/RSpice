@@ -28,24 +28,23 @@ fn empty_schematic_cursor_summary(model: &Model) -> String {
 /// The coordinate segment in Design: where the pointer is in the open view's
 /// own units, or the view's empty form while the pointer is off its canvas
 /// (`canvas_hover`, the point the Design canvas last reported). A symbol
-/// reads its own grid, the one `symbol` snaps to.
-pub fn design_engineering_context(
-    canvas_hover: Option<(f64, f64)>,
-    model: &Model,
-    symbol: &SymbolUiState,
-) -> String {
+/// reads in millimetres, as its inspector and the sheet a placed part
+/// stands on do.
+pub fn design_engineering_context(canvas_hover: Option<(f64, f64)>, model: &Model) -> String {
     // A deck project's Design page has no schematic to point into.
     if model.is_netlist_first_without_schematic() {
         return String::new();
     }
     let view_type = model.workspace.content.active_view_type();
-    let symbol_grid = symbol.editor.grid_spacing.model_step();
+    let symbol_mm = |units: f64| {
+        units.round() / rspice_schematic_editor::view::drawing_sheet::DRAWING_SHEET_UNITS_PER_MM
+    };
     canvas_hover.map_or_else(
         || match view_type {
             Some(crate::state::ViewType::Schematic | crate::state::ViewType::Testbench) => {
                 empty_schematic_cursor_summary(model)
             }
-            Some(crate::state::ViewType::Symbol) => format!("x — · y — · grid {symbol_grid}"),
+            Some(crate::state::ViewType::Symbol) => "x — · y — mm".to_owned(),
             _ => String::new(),
         },
         |(x, y)| match view_type {
@@ -53,7 +52,7 @@ pub fn design_engineering_context(
                 schematic_cursor_summary(model, x, y)
             }
             Some(crate::state::ViewType::Symbol) => {
-                format!("x {x:.0} · y {y:.0} · grid {symbol_grid}")
+                format!("x {} · y {} mm", symbol_mm(x), symbol_mm(y))
             }
             _ => String::new(),
         },

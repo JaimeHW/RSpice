@@ -283,12 +283,12 @@ fn adjacent_result_segments_never_print_the_same_sentence() {
     assert_eq!(selection, "");
 }
 
-/// In a symbol view the bar reads the symbol editor: what it has selected
-/// and the grid it snaps to, never the schematic's.
+/// In a symbol view the bar reads the symbol editor: what it has selected,
+/// never the schematic's, and where the pointer is in millimetres, as the
+/// symbol's inspector states positions.
 #[test]
-fn a_symbol_view_reads_its_own_selection_and_grid() {
+fn a_symbol_view_reads_its_own_selection_and_position() {
     use rspice_app_state::state::SymbolAttributeKind;
-    use rspice_schematic_editor::symbol_editor::session::SymbolGridSpacing;
     let mut app = crate::feature_tests::design::symbol_actions_drawn::open_symbol();
     let read = |app: &RSpiceApp| {
         selection_summary(
@@ -318,11 +318,9 @@ fn a_symbol_view_reads_its_own_selection_and_grid() {
         .extend([0, 1]);
     assert_eq!(read(&app), "3 items selected");
 
-    app.state.design.symbol.editor.grid_spacing = SymbolGridSpacing::Two;
-    let context =
-        |hover| design_engineering_context(hover, &app.state.model, &app.state.design.symbol);
-    assert_eq!(context(None), "x — · y — · grid 2");
-    assert_eq!(context(Some((12.0, -4.0))), "x 12 · y -4 · grid 2");
+    let context = |hover| design_engineering_context(hover, &app.state.model);
+    assert_eq!(context(None), "x — · y — mm");
+    assert_eq!(context(Some((12.0, -5.0))), "x 3 · y -1.25 mm");
 }
 
 #[test]
