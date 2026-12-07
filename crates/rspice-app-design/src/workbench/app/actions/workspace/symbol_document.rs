@@ -488,23 +488,6 @@ fn active_symbol_snapshot(model: &Model, fallback: &SymbolDocument) -> SymbolDoc
         .unwrap_or_else(|| SymbolDocumentSnapshot::from_document(fallback))
 }
 
-/// The refusal message for the symbol editor's read-only banner, naming
-/// which of the four owners holds the lock.
-pub fn symbol_editor_lock_message(model: &Model) -> String {
-    if let Some(holder) = model
-        .live_write_locks
-        .schematic_views
-        .get(&model.workspace.content.active_key())
-    {
-        return format!("{holder} holds the write lease on this symbol");
-    }
-    if model.live_write_locks.mirror {
-        return "This is the host's working copy; request the write lease from the live session to edit."
-            .to_owned();
-    }
-    read_only_master_message(model)
-}
-
 /// Whether copying the cell into an editable library is a route out of
 /// the lock. It is not one when the whole project refuses writes.
 pub fn symbol_editor_copy_available(model: &Model) -> bool {

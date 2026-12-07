@@ -13,7 +13,6 @@ use rspice_ui_kit::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SymbolSurfaceAction {
-    CopyToEditableLibrary,
     GenerateFromSchematic,
 }
 
@@ -187,54 +186,6 @@ pub fn canvas_check_note(ctx: &egui::Context, summary: PinSummary, source: &str,
 /// The height of each of the check note's lines: with the frame's margins,
 /// a one-line note is as tall as the canvas's other chips.
 const CHECK_NOTE_ROW: f32 = 19.0;
-
-pub fn read_only_banner(
-    ui: &mut Ui,
-    source: &SymbolRequestSource,
-    message: &str,
-    copy_available: bool,
-) -> Option<SymbolSurfaceRequest> {
-    let mut requested = None;
-    let t = Tokens::get(ui.ctx());
-    let c = t.color;
-    ui.allocate_ui_with_layout(
-        vec2(ui.available_width(), 24.0),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            let rect = ui.max_rect();
-            ui.painter()
-                .rect_filled(rect, 0.0, c.warn.gamma_multiply(0.13));
-            ui.painter().hline(
-                rect.x_range(),
-                rect.bottom() - 0.5,
-                Stroke::new(1.0, c.border),
-            );
-            ui.add_space(12.0);
-            ui.label(
-                egui::RichText::new(message)
-                    .font(theme::sans(tokens::FS_1, FontWeight::Regular))
-                    .color(c.warn),
-            );
-            if !copy_available {
-                return;
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(8.0);
-                if Button::new("Copy to editable library...")
-                    .ghost()
-                    .show(ui)
-                    .clicked()
-                {
-                    requested = Some(SymbolSurfaceRequest {
-                        source: source.clone(),
-                        action: SymbolSurfaceAction::CopyToEditableLibrary,
-                    });
-                }
-            });
-        },
-    );
-    requested
-}
 
 /// How long the way to a first drawing takes to fade once the symbol has one.
 const GENERATE_OVERLAY_FADE_SECONDS: f32 = 0.25;

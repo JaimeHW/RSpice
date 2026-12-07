@@ -8,13 +8,14 @@ use egui::{Context, Id, Key, Modifiers, Order, Rect, Response, Sense, Stroke, Ui
 
 use super::DesignFeature;
 use super::navigator::sheets::{SheetRow, sheet_rows};
-use crate::schematic::view::{CanvasFacts, CanvasFrame, canvas_frame_in};
+use crate::schematic::view::{CanvasFacts, CanvasFrame, DesignSurfaceRequest, canvas_frame_in};
 use crate::state::ViewType;
 use crate::state::workspace::DocumentOccurrence;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::MenuRow;
 use crate::workbench::app::schematic::edit_authority::ReadOnlyCause;
+use crate::workbench::app::symbol_editor_copy_available;
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::{CloudSessionPort, Cx};
 use crate::workbench::framework::requests::SheetRequest;
@@ -646,7 +647,9 @@ pub fn master_occurrence_paths(model: &Model) -> Arc<[String]> {
 /// owners of the refusal is lifted a different way: another session editing
 /// the library file names its holder, until they let go; a read-only
 /// reference was the reader's own choice, so its banner makes the document
-/// editable in place, as Virtuoso's Make Editable does.
+/// editable in place, as Virtuoso's Make Editable does; a cell of a
+/// read-only library is copied into a project library, as KiCad's Save As
+/// does.
 fn read_only_banner(
     ui: &mut Ui,
     model: &mut Model,
@@ -669,24 +672,41 @@ fn read_only_banner(
                 )
             })
             .unwrap_or_default(),
+        // The banner's button is the way out: it copies the cell.
         ReadOnlyCause::ReadOnlyLibrary => format!(
-            "Read only: {} is a read-only library. Copy the cell into a project library to change it.",
+            "Read only: {} is a read-only library.",
             model.workspace.content.active_view.library
         ),
     };
-    let action = (cause == ReadOnlyCause::HierarchyReference).then_some("Make editable");
+    let action = match cause {
+        ReadOnlyCause::HierarchyReference => Some("Make editable"),
+        ReadOnlyCause::ReadOnlyLibrary if symbol_editor_copy_available(model) => {
+            Some("Copy to project library\u{2026}")
+        }
+        _ => None,
+    };
     let (_, clicked) =
         canvas_banner_with_action(ui, BannerMark::Problem(Problem::Warning), &message, action);
-    if clicked {
-        model
-            .workspace
-            .content
-            .set_active_read_only_reference(false);
-        wb.prompt(format!(
-            "{} is editable.",
-            model.workspace.content.active_view.display_path()
-        ));
+    if !clicked {
+        return;
     }
+    if cause == ReadOnlyCause::ReadOnlyLibrary {
+        // The project's copy-cell dialog opens once the surface has drawn.
+        let view = &model.workspace.content.active_view;
+        wb.outbox.push(DesignSurfaceRequest::CopyToEditableLibrary {
+            library: view.library.clone(),
+            cell: view.cell.clone(),
+        });
+        return;
+    }
+    model
+        .workspace
+        .content
+        .set_active_read_only_reference(false);
+    wb.prompt(format!(
+        "{} is editable.",
+        model.workspace.content.active_view.display_path()
+    ));
 }
 
 /// While a field in another workspace waits for a name from the drawing,

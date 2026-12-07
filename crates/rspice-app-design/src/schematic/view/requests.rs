@@ -68,7 +68,7 @@ pub enum DesignSurfaceRequest {
     /// workspace already.
     ShowInNetlist,
     /// Open the project's copy-cell dialog on `cell` of `library`, for the
-    /// read-only symbol's Copy to editable library.
+    /// read-only library's banner.
     CopyToEditableLibrary { library: String, cell: String },
 }
 

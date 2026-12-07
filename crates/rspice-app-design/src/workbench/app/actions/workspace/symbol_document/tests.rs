@@ -141,7 +141,7 @@ fn pin_index(document: &SymbolDocument, name: &str) -> usize {
 }
 
 #[test]
-fn safe_mode_locks_the_symbol_editor_and_the_banner_names_it() {
+fn safe_mode_locks_the_symbol_editor() {
     let mut state = state_with_open_symbol(0);
     assert!(!state.model.active_view_read_only());
     assert!(super::symbol_editor_copy_available(&state.model));
@@ -154,11 +154,6 @@ fn safe_mode_locks_the_symbol_editor_and_the_banner_names_it() {
         "safe mode opened the project read-only, so its symbol views are too"
     );
     assert!(state.model.schematic_edit_read_only());
-    let message = super::symbol_editor_lock_message(&state.model);
-    assert!(
-        message.contains("Safe mode"),
-        "the banner names the owner of the lock: {message}"
-    );
     assert!(
         !super::symbol_editor_copy_available(&state.model),
         "copying the cell is a project write, which safe mode refuses too"

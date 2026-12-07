@@ -7,13 +7,12 @@ pub mod interaction;
 use egui::{Sense, Ui, WidgetInfo, WidgetType, vec2};
 
 use super::symbols::SymbolLibrary;
-use crate::schematic::view::{CanvasFacts, CanvasFrame, DesignSurfaceRequest};
+use crate::schematic::view::{CanvasFacts, CanvasFrame};
 use crate::state::SymbolDocument;
 use crate::ui::theme;
 use crate::workbench::app::{
     active_symbol_ports, deny_read_only_edit, generate_active_symbol_document,
-    load_active_symbol_editor_metadata, symbol_editor_copy_available, symbol_editor_lock_message,
-    symbol_editor_request_source,
+    load_active_symbol_editor_metadata, symbol_editor_request_source,
 };
 use rspice_schematic_editor::symbol_editor::commands::floating_copy_preview;
 use rspice_schematic_editor::symbol_editor::interaction::pinch_holds_canvas;
@@ -98,17 +97,6 @@ pub fn show(
     };
 
     let source = symbol_editor_request_source(canvas.model, canvas.workbench);
-    if canvas.model.active_view_read_only()
-        && let Some(request) = surface::read_only_banner(
-            ui,
-            &source,
-            &symbol_editor_lock_message(canvas.model),
-            symbol_editor_copy_available(canvas.model),
-        )
-    {
-        apply_surface_request(canvas, request);
-    }
-
     interaction::bind_active_canvas(&mut canvas.parts());
     // The stage is full-bleed: tools live in the workspace toolbar, the pin
     // contract in the left panel, and object editing in the inspector, so
@@ -268,22 +256,6 @@ pub fn apply_surface_request(canvas: &mut CanvasFrame<'_>, request: SymbolSurfac
         return false;
     }
     match request.action {
-        // The project's copy-cell dialog opens once the surface has drawn.
-        // Until then the surface reads it as open, as it did when the
-        // banner opened it in place.
-        SymbolSurfaceAction::CopyToEditableLibrary => {
-            if !symbol_editor_copy_available(canvas.model) {
-                return false;
-            }
-            let reference = &request.source.document;
-            canvas
-                .workbench
-                .outbox
-                .push(DesignSurfaceRequest::CopyToEditableLibrary {
-                    library: reference.library.clone(),
-                    cell: reference.cell.clone(),
-                });
-        }
         SymbolSurfaceAction::GenerateFromSchematic => {
             if deny_read_only_edit(canvas.model, canvas.workbench) {
                 return false;
