@@ -586,14 +586,12 @@ impl CommandSet for DesignCommand {
             | Self::SymbolCircleTool
             | Self::SymbolArcTool
             | Self::SymbolPolygonTool
-            | Self::SymbolTextTool => {
-                (!editable_symbol(reads)).then_some("command is unavailable in this context")
-            }
+            | Self::SymbolTextTool => symbol_edit_refusal(reads),
             // Nothing to reconcile against without a declared interface, and
             // the command must say so by reporting unavailable rather than
             // opening on an empty contract.
-            Self::SymbolUpdatePinsFromContract if !editable_symbol(reads) => {
-                Some("command is unavailable in this context")
+            Self::SymbolUpdatePinsFromContract if symbol_edit_refusal(reads).is_some() => {
+                symbol_edit_refusal(reads)
             }
             Self::SymbolUpdatePinsFromContract => {
                 let active = &reads.model.workspace.content.active_view;
@@ -611,8 +609,8 @@ impl CommandSet for DesignCommand {
             }
             // The other direction: offered only beside a schematic that
             // lacks one of the symbol's pins, and named for what is missing.
-            Self::SymbolCreateSchematicPins if !editable_symbol(reads) => {
-                Some("command is unavailable in this context")
+            Self::SymbolCreateSchematicPins if symbol_edit_refusal(reads).is_some() => {
+                symbol_edit_refusal(reads)
             }
             Self::SymbolCreateSchematicPins => reads
                 .model
@@ -1318,11 +1316,19 @@ fn arm_tool(cx: &mut Cx<'_, DesignFeature>, tool: Tool) {
     );
 }
 
-/// Whether a schematic or testbench is the document in front of the reader
-/// in the Design workspace.
-/// Whether an editable symbol is in front.
-fn editable_symbol(reads: &Reads<'_, DesignFeature>) -> bool {
-    routed::symbol_editor(reads.wb.workspace, reads.model) && !reads.model.active_view_read_only()
+/// Why the symbol in front takes no edit, in the words of what holds it
+/// read-only; `None` when it takes them.
+fn symbol_edit_refusal(reads: &Reads<'_, DesignFeature>) -> Option<&'static str> {
+    use crate::workbench::app::schematic::edit_authority::ReadOnlyCause;
+    if !routed::symbol_editor(reads.wb.workspace, reads.model) {
+        return Some("open a symbol");
+    }
+    Some(match reads.model.active_view_read_only_cause()? {
+        ReadOnlyCause::Project => "safe mode opened the project read-only",
+        ReadOnlyCause::HierarchyReference => "the symbol is open as a read-only reference",
+        ReadOnlyCause::LockedElsewhere => "another session is editing the library",
+        ReadOnlyCause::ReadOnlyLibrary => "the library is read-only",
+    })
 }
 
 /// The tool a symbol canvas tool command arms.
