@@ -878,10 +878,7 @@ fn generated_ekv_inverter_moves_each_terminals_charge_through_its_mode_flips() {
 /// `pulses` pairs of 5 ps input edges, 100 ps apart, as an inverter deck's
 /// PWL source: into 1 fF the output swings past both rails on every edge, so
 /// each transistor trades drain and source twice an edge.
-#[cfg(any(
-    all(feature = "veriloga", feature = "veriloga-model-ekv-va"),
-    feature = "veriloga-model-ekv3-rf"
-))]
+#[cfg(feature = "veriloga-model-ekv3-rf")]
 fn flipping_input(pulses: usize) -> String {
     let mut input = String::from("0 0");
     for pulse in 0..pulses {
@@ -898,18 +895,12 @@ fn flipping_input(pulses: usize) -> String {
 
 /// The zero-volt sources in series with each terminal of a flipping
 /// inverter's two transistors, p-channel first.
-#[cfg(any(
-    all(feature = "veriloga", feature = "veriloga-model-ekv-va"),
-    feature = "veriloga-model-ekv3-rf"
-))]
+#[cfg(feature = "veriloga-model-ekv3-rf")]
 const INVERTER_METERS: [&str; 8] = ["vpd", "vpg", "vps", "vpb", "vnd", "vng", "vns", "vnb"];
 
 /// A flipping inverter around the two transistor lines `devices` (terminals
 /// `pd pg ps pb` and `nd ng ns nb`), every terminal metered.
-#[cfg(any(
-    all(feature = "veriloga", feature = "veriloga-model-ekv-va"),
-    feature = "veriloga-model-ekv3-rf"
-))]
+#[cfg(feature = "veriloga-model-ekv3-rf")]
 fn flipping_inverter_deck(pulses: usize, devices: &str, stop: &str) -> String {
     format!(
         "* inverter through its mode flips\nVDD vdd 0 1.8\nVIN in 0 PWL({})\n\
@@ -918,95 +909,6 @@ fn flipping_inverter_deck(pulses: usize, devices: &str, stop: &str) -> String {
          CL out 0 1f\n{devices}.tran 1p {stop}\n.end\n",
         flipping_input(pulses)
     )
-}
-
-#[cfg(all(feature = "veriloga", feature = "veriloga-model-ekv-va"))]
-#[test]
-fn user_loaded_ekv_inverter_tracks_the_built_in_through_its_mode_flips() {
-    use rspice_core::engine::Engine;
-    use rspice_core::netlist::Netlist;
-
-    // The shipped EKV 2.6 source, upstream's text, under a module name of
-    // its own so the deck cannot reach the built-in through it. It takes
-    // `ddt` of its effective drain's and source's charges and routes them to
-    // the physical terminals by `Mode`; the runtime route integrates each
-    // terminal row's summed charge, as the built-in does, rather than each
-    // operand's, which carried one terminal's charge into the other's current
-    // at every flip and left V(out) 20 mV off the built-in at this step.
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let source =
-        std::fs::read_to_string(root.join("models/veriloga/ekv26_2.6/ekv26_SDext_Verilog-A.va"))
-            .expect("the shipped EKV 2.6 source");
-    let renamed = source.replacen("module ekv_va(", "module ekv26_user(", 1);
-    assert_ne!(renamed, source, "the source declares module ekv_va");
-    let path = std::env::temp_dir().join(format!("rspice_user_ekv26_{}.va", std::process::id()));
-    std::fs::write(&path, renamed).expect("write the user copy");
-    let path = path.display().to_string().replace('\\', "/");
-    let user = format!(
-        ".hdl \"{path}\"\n\
-         XMP pd pg ps pb ekv26_user TYPE=-1 VTO=-0.6 GAMMA=0.5 PHI=0.7 KP=50e-6 E0=1e12 \
-         UCRIT=2e6 LAMBDA=0.5 COX=3.45e-3 W=2u L=0.5u\n\
-         XMN nd ng ns nb ekv26_user TYPE=1 VTO=0.5 GAMMA=0.6 PHI=0.7 KP=150e-6 E0=1e12 \
-         UCRIT=2e6 LAMBDA=0.5 COX=3.45e-3 W=1u L=0.5u\n"
-    );
-    let built_in = format!(
-        "MP pd pg ps pb pm W=2u L=0.5u\nMN nd ng ns nb nm W=1u L=0.5u\n{EKV_INVERTER_MODELS}"
-    );
-    // Four edge pairs; the input is back at 0 V from 375 ps.
-    let stop = 0.5e-9;
-    let run = |devices: &str| {
-        let deck = flipping_inverter_deck(4, devices, "0.5n");
-        let result = Engine::default()
-            .run_tran(&Netlist::parse(&deck).expect("parse"), stop, stop / 1024.0)
-            .unwrap_or_else(|error| panic!("the inverter runs: {error}"));
-        let mut waves = vec![
-            result
-                .try_voltage_waveform_named("out")
-                .expect("V(out)")
-                .to_vec(),
-        ];
-        waves.extend(INVERTER_METERS.iter().map(|meter| {
-            result
-                .try_branch_current_waveform_named(meter)
-                .unwrap_or_else(|| panic!("I({meter})"))
-                .to_vec()
-        }));
-        (result.time.clone(), waves)
-    };
-    let (user_time, user_waves) = run(&user);
-    let (time, waves) = run(&built_in);
-    let _ = std::fs::remove_file(&path);
-    let flips = waves[0]
-        .windows(2)
-        .filter(|pair| pair[0] >= 0.0 && pair[1] < 0.0)
-        .count();
-    assert!(
-        flips >= 4,
-        "{flips} reverse-mode entries: the n-channel device flips on every edge"
-    );
-    assert_eq!(
-        user_time.len(),
-        time.len(),
-        "the user file takes the built-in's time points"
-    );
-    for (index, (user, built_in)) in user_waves.iter().zip(&waves).enumerate() {
-        let scale = built_in
-            .iter()
-            .fold(0.0_f64, |peak, value| peak.max(value.abs()));
-        let worst = user
-            .iter()
-            .zip(built_in.iter())
-            .fold(0.0_f64, |worst, (a, b)| worst.max((a - b).abs()));
-        let label = if index == 0 {
-            "V(out)"
-        } else {
-            INVERTER_METERS[index - 1]
-        };
-        assert!(
-            worst <= 1e-6 * scale,
-            "{label}: the user file is {worst:e} off the built-in, of {scale:e} peak"
-        );
-    }
 }
 
 #[cfg(feature = "veriloga-model-ekv3-rf")]

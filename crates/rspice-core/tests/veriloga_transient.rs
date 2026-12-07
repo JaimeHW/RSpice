@@ -3062,3 +3062,129 @@ endmodule
 
     let _ = std::fs::remove_file(model);
 }
+
+/// The shipped EKV 2.6 source with each `ddt` taking one physical
+/// terminal's charge, as RSpice once shipped it: the contributions no longer
+/// trade rows with `Mode`, so each site's own history integrates its row.
+fn ekv26_per_terminal(source: &str) -> String {
+    let edit = |text: String, old: &str, new: &str| {
+        assert_eq!(text.matches(old).count(), 1, "the source has `{old}` once");
+        text.replacen(old, new, 1)
+    };
+    let mut text = source.replace("\r\n", "\n");
+    text = edit(
+        text,
+        "        ddt_QD = ddt(QD);\n        ddt_QS = ddt(QS);\n",
+        "        ddt_QD = ddt((Mode == `FWD) ? QD : QS);\n\
+         \x20       ddt_QS = ddt((Mode == `FWD) ? QS : QD);\n\
+         \x20       I(db) <+ TYPE * ddt_QD;\n\
+         \x20       I(sb) <+ TYPE * ddt_QS;\n",
+    );
+    for routed in [
+        "            I(db) <+ TYPE * ddt_QD;         // wg 22/04/08 corrected for device TYPE\n",
+        "            I(sb) <+ TYPE * ddt_QS;\n",
+        "            I(sb) <+ TYPE * ddt_QD;         // wg 22/04/08 corrected for device TYPE\n",
+        "            I(db) <+ TYPE * ddt_QS;\n",
+    ] {
+        text = edit(text, routed, "");
+    }
+    text
+}
+
+#[test]
+fn a_user_loaded_ekv_inverter_integrates_each_terminals_charge_through_its_mode_flips() {
+    // The shipped EKV 2.6 source takes `ddt` of its effective drain's and
+    // source's charges and routes them to the physical terminals by `Mode`.
+    // The runtime route integrates each terminal row's summed charge, so the
+    // source runs as its per-terminal edit does; integrating each operand's
+    // history instead carried one terminal's charge into the other's current
+    // at every flip and left V(out) 20 mV off at this step.
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source =
+        std::fs::read_to_string(root.join("models/veriloga/ekv26_2.6/ekv26_SDext_Verilog-A.va"))
+            .expect("the shipped EKV 2.6 source");
+    let routed = source.replacen("module ekv_va(", "module ekv26_routed(", 1);
+    assert_ne!(routed, source, "the source declares module ekv_va");
+    let per_terminal =
+        ekv26_per_terminal(&source).replacen("module ekv_va(", "module ekv26_per_terminal(", 1);
+    let routed = write_model("ekv26_routed", &routed);
+    let per_terminal = write_model("ekv26_per_terminal", &per_terminal);
+    // Four pairs of 5 ps input edges, 100 ps apart: into 1 fF the output
+    // swings past both rails on every edge, so each transistor trades drain
+    // and source twice an edge. Every terminal is metered.
+    let mut input = String::from("0 0");
+    for pulse in 0..4 {
+        let start = 20 + 100 * pulse;
+        input.push_str(&format!(
+            " {start}p 0 {}p 1.8 {}p 1.8 {}p 0",
+            start + 5,
+            start + 50,
+            start + 55
+        ));
+    }
+    let meters = ["vpd", "vpg", "vps", "vpb", "vnd", "vng", "vns", "vnb"];
+    let stop = 0.5e-9;
+    let run = |model: &std::path::Path, module: &str| {
+        let deck = format!(
+            "* inverter through its mode flips\n.hdl \"{}\"\nVDD vdd 0 1.8\nVIN in 0 PWL({input})\n\
+             VPD out pd 0\nVPG in pg 0\nVPS vdd ps 0\nVPB vdd pb 0\n\
+             VND out nd 0\nVNG in ng 0\nVNS 0 ns 0\nVNB 0 nb 0\nCL out 0 1f\n\
+             XMP pd pg ps pb {module} TYPE=-1 VTO=-0.6 GAMMA=0.5 PHI=0.7 KP=50e-6 E0=1e12 \
+             UCRIT=2e6 LAMBDA=0.5 COX=3.45e-3 W=2u L=0.5u\n\
+             XMN nd ng ns nb {module} TYPE=1 VTO=0.5 GAMMA=0.6 PHI=0.7 KP=150e-6 E0=1e12 \
+             UCRIT=2e6 LAMBDA=0.5 COX=3.45e-3 W=1u L=0.5u\n.tran 1p 0.5n\n.end\n",
+            deck_path(model)
+        );
+        let result = Engine::default()
+            .run_tran(&Netlist::parse(&deck).expect("parse"), stop, stop / 1024.0)
+            .unwrap_or_else(|error| panic!("the {module} inverter runs: {error}"));
+        let mut waves = vec![
+            result
+                .try_voltage_waveform_named("out")
+                .expect("V(out)")
+                .to_vec(),
+        ];
+        waves.extend(meters.iter().map(|meter| {
+            result
+                .try_branch_current_waveform_named(meter)
+                .unwrap_or_else(|| panic!("I({meter})"))
+                .to_vec()
+        }));
+        (result.time.clone(), waves)
+    };
+    let (routed_time, routed_waves) = run(routed.as_path(), "ekv26_routed");
+    let (time, waves) = run(per_terminal.as_path(), "ekv26_per_terminal");
+    let _ = std::fs::remove_file(&routed);
+    let _ = std::fs::remove_file(&per_terminal);
+    let flips = waves[0]
+        .windows(2)
+        .filter(|pair| pair[0] >= 0.0 && pair[1] < 0.0)
+        .count();
+    assert!(
+        flips >= 4,
+        "{flips} reverse-mode entries: the n-channel device flips on every edge"
+    );
+    assert_eq!(
+        routed_time.len(),
+        time.len(),
+        "the routed source takes the per-terminal edit's time points"
+    );
+    for (index, (routed, per_terminal)) in routed_waves.iter().zip(&waves).enumerate() {
+        let scale = per_terminal
+            .iter()
+            .fold(0.0_f64, |peak, value| peak.max(value.abs()));
+        let worst = routed
+            .iter()
+            .zip(per_terminal.iter())
+            .fold(0.0_f64, |worst, (a, b)| worst.max((a - b).abs()));
+        let label = if index == 0 {
+            "V(out)"
+        } else {
+            meters[index - 1]
+        };
+        assert!(
+            worst <= 1e-6 * scale,
+            "{label}: the routed source is {worst:e} off its per-terminal edit, of {scale:e} peak"
+        );
+    }
+}
