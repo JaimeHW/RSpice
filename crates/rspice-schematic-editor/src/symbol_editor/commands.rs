@@ -17,7 +17,7 @@ use rspice_design::symbol::{
     MAX_SYMBOL_PIN_NAME_BYTES, SymbolDocument, SymbolEditorMetadata, SymbolShape, SymbolTextAlign,
     SymbolTextSize,
 };
-use rspice_design_model::{Point, port::PortSpec, symbol_pin::SymbolPinSide};
+use rspice_design_model::{Point, bus::BusSlice, port::PortSpec, symbol_pin::SymbolPinSide};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SymbolTransform {
@@ -111,9 +111,32 @@ pub fn pin_name_refusal(document: &SymbolDocument, pin: &str, name: &str) -> Opt
         .any(|other| !other.name.eq_ignore_ascii_case(pin) && other.name.eq_ignore_ascii_case(name))
     {
         Some("Another pin already has that name.")
+    } else if bus_bit_taken(document, pin, name) {
+        Some("Another pin's bus already has that bit.")
     } else {
         None
     }
+}
+
+/// Whether `name` would give `pin` a bit another pin's bus already has, so
+/// one symbol would carry that bit twice: `A0[3]` beside `A0[7:0]`, or
+/// `D[7:4]` beside `D[5:0]`.
+pub fn bus_bit_taken(document: &SymbolDocument, pin: &str, name: &str) -> bool {
+    let Ok(wanted) = BusSlice::parse(name) else {
+        return false;
+    };
+    let bits = |slice: &BusSlice| (slice.msb.min(slice.lsb), slice.msb.max(slice.lsb));
+    let (low, high) = bits(&wanted);
+    document
+        .pins
+        .iter()
+        .filter(|other| !other.name.eq_ignore_ascii_case(pin))
+        .filter_map(|other| BusSlice::parse(&other.name).ok())
+        .filter(|other| other.name.eq_ignore_ascii_case(&wanted.name))
+        .any(|other| {
+            let (other_low, other_high) = bits(&other);
+            other_low <= high && low <= other_high
+        })
 }
 
 #[derive(Debug, Clone)]

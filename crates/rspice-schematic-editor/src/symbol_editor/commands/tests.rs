@@ -307,6 +307,27 @@ fn a_copied_pin_takes_the_next_free_name() {
     }
 }
 
+/// A pin cannot be named for a bit another pin's bus already carries, so
+/// no symbol has one bit twice; a bit beside the bus, or the bus renamed
+/// itself, is taken.
+#[test]
+fn a_pin_name_inside_another_pins_bus_is_refused() {
+    let document = SymbolDocument {
+        pins: ["A0[7:0]", "D[5:0]", "PIN1"]
+            .into_iter()
+            .map(|name| SymbolPin::new(name, PortDirection::In, None))
+            .collect(),
+        ..SymbolDocument::default()
+    };
+    let taken = Some("Another pin's bus already has that bit.");
+    assert_eq!(pin_name_refusal(&document, "PIN1", "A0[3]"), taken);
+    assert_eq!(pin_name_refusal(&document, "PIN1", "a0<0>"), taken);
+    assert_eq!(pin_name_refusal(&document, "PIN1", "D[7:4]"), taken);
+    assert_eq!(pin_name_refusal(&document, "PIN1", "A0[8]"), None);
+    assert_eq!(pin_name_refusal(&document, "PIN1", "A1[3]"), None);
+    assert_eq!(pin_name_refusal(&document, "A0[7:0]", "A0[3:0]"), None);
+}
+
 /// A lone pin turns about its own tip: it stays where it is wired and only
 /// its side turns. A group turns about the middle of what is selected, not
 /// the symbol's origin, so a shape drawn off to one side turns in place.

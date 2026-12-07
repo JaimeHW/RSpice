@@ -447,8 +447,8 @@ fn netlist_order_row(ui: &mut Ui, order: usize, total: usize) -> Option<usize> {
 }
 
 /// Whether `candidate` can name the pin at netlist place `order`: not
-/// empty, short enough, free of control characters, and no other pin's name
-/// in any case.
+/// empty, short enough, free of control characters, no other pin's name in
+/// any case, and no bit another pin's bus has.
 pub fn pin_name_accepted(document: &SymbolDocument, order: usize, candidate: &str) -> bool {
     !candidate.is_empty()
         && candidate.len() <= MAX_SYMBOL_PIN_NAME_BYTES
@@ -458,6 +458,10 @@ pub fn pin_name_accepted(document: &SymbolDocument, order: usize, candidate: &st
             .iter()
             .enumerate()
             .all(|(index, pin)| index == order || !pin.name.eq_ignore_ascii_case(candidate))
+        && document
+            .pins
+            .get(order)
+            .is_none_or(|pin| !super::commands::bus_bit_taken(document, &pin.name, candidate))
 }
 
 /// Whether a pin's lead can run `length` grid units from its tip toward the
