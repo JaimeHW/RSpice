@@ -560,6 +560,27 @@ fn a_click_picks_what_is_drawn_under_it_before_a_label_beside_it() {
     assert_eq!(desk.selected(), (vec![], vec![1]));
 }
 
+/// A box dragged left to right is a window: it takes what lies wholly
+/// inside it, so one in the empty corner beside the triangle's slanted edge
+/// takes nothing. Dragged right to left it crosses: it takes the triangle
+/// whose edge it touches.
+#[test]
+fn a_selection_box_takes_what_is_drawn_inside_or_across_it() {
+    let mut desk = bench();
+    desk.drag_pt(p(20, -40), p(40, -30));
+    assert_eq!(desk.selected(), (vec![], vec![]), "an empty corner");
+    desk.drag_pt(p(40, -10), p(20, -30));
+    assert_eq!(desk.selected(), (vec![], vec![0]), "across the edge");
+    desk.drag_pt(p(80, 30), p(130, 70));
+    assert_eq!(desk.selected(), (vec![], vec![2]), "round the circle");
+    desk.drag_pt(p(70, -20), p(130, 70));
+    assert_eq!(
+        desk.selected(),
+        (vec![], vec![2]),
+        "a window over part of the rectangle leaves it"
+    );
+}
+
 /// Command-click adds to the selection, as on the schematic and as a
 /// Command-drag box already did.
 #[test]

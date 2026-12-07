@@ -1,5 +1,8 @@
 //! Local symbol editor state and selection geometry.
 
+use crate::view::symbol_context::SelectionWindow;
+use rspice_design::schematic::document_policy::SelectionCrossingPolicy;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SymbolTool {
     #[default]
@@ -238,20 +241,25 @@ impl SymbolSelection {
         }
     }
 
+    /// What a selection box from `start` to `end` takes, by the schematic's
+    /// rule: dragged left to right it is a window and takes what lies wholly
+    /// inside it; dragged right to left it crosses and takes whatever drawn
+    /// line it touches. Both go by what is drawn, not by a shape's bounding
+    /// box, so a box in an empty corner beside a slanted edge takes nothing.
     pub fn in_rect(
         document: &rspice_design::symbol::SymbolDocument,
         metadata: &rspice_design::symbol::SymbolEditorMetadata,
         start: rspice_design_model::Point,
         end: rspice_design_model::Point,
     ) -> Self {
-        let min = rspice_design_model::Point::new(start.x.min(end.x), start.y.min(end.y));
-        let max = rspice_design_model::Point::new(start.x.max(end.x), start.y.max(end.y));
+        let window = SelectionWindow::from_band(start, end, SelectionCrossingPolicy::default());
         let pins = document
             .pins
             .iter()
             .filter(|pin| {
                 pin.position
-                    .is_some_and(|point| point_in_bounds(point, min, max))
+                    .zip(pin.lead_inner())
+                    .is_some_and(|(tip, inner)| window.takes_polyline(&[tip, inner]))
             })
             .map(|pin| pin.name.clone())
             .collect();
@@ -259,17 +267,14 @@ impl SymbolSelection {
             .body
             .iter()
             .enumerate()
-            .filter_map(|(index, shape)| {
-                let (shape_min, shape_max) = symbol_shape_bounds(shape);
-                bounds_intersect(min, max, shape_min, shape_max).then_some(index)
-            })
+            .filter_map(|(index, shape)| shape_in_window(shape, &window).then_some(index))
             .collect();
         // Hidden labels are not on the canvas, so a canvas marquee cannot
         // take them.
         let attributes = metadata
             .attributes
             .iter()
-            .filter(|attribute| attribute.shown && point_in_bounds(attribute.position, min, max))
+            .filter(|attribute| attribute.shown && window.takes_point(attribute.position))
             .map(|attribute| attribute.kind)
             .collect();
         Self {
@@ -934,21 +939,59 @@ pub fn selection_subject(
     rspice_ui_kit::accessibility::counted(count, "item", "items")
 }
 
-fn point_in_bounds(
-    point: rspice_design_model::Point,
-    min: rspice_design_model::Point,
-    max: rspice_design_model::Point,
-) -> bool {
-    (min.x..=max.x).contains(&point.x) && (min.y..=max.y).contains(&point.y)
-}
-
-fn bounds_intersect(
-    a_min: rspice_design_model::Point,
-    a_max: rspice_design_model::Point,
-    b_min: rspice_design_model::Point,
-    b_max: rspice_design_model::Point,
-) -> bool {
-    a_min.x <= b_max.x && a_max.x >= b_min.x && a_min.y <= b_max.y && a_max.y >= b_min.y
+/// Whether a selection box `window` takes `shape`, by its drawn lines: a
+/// window takes it when they all lie inside, a crossing box when it touches
+/// one. Text, a dot and an arrowhead are ink across their whole area.
+fn shape_in_window(shape: &rspice_design::symbol::SymbolShape, window: &SelectionWindow) -> bool {
+    use rspice_design::symbol::{SymbolCurve, SymbolShape};
+    use rspice_design_model::Point;
+    let curve = |curve: &SymbolCurve| -> Vec<Point> {
+        curve
+            .tessellated(4.0)
+            .into_iter()
+            .map(|[x, y]| Point::new(x.round() as i32, y.round() as i32))
+            .collect()
+    };
+    let outline = match shape {
+        SymbolShape::Polyline { points, closed, .. } => {
+            let mut outline = points.clone();
+            if *closed && let Some(first) = points.first() {
+                outline.push(*first);
+            }
+            outline
+        }
+        SymbolShape::Rectangle { min, max, .. } => vec![
+            *min,
+            Point::new(max.x, min.y),
+            *max,
+            Point::new(min.x, max.y),
+            *min,
+        ],
+        SymbolShape::Circle { center, radius, .. } => {
+            curve(&SymbolCurve::of_arc(*center, *radius, 0, 360))
+        }
+        SymbolShape::Arc {
+            center,
+            radius,
+            start_degrees,
+            sweep_degrees,
+            ..
+        } => curve(&SymbolCurve::of_arc(
+            *center,
+            *radius,
+            *start_degrees,
+            *sweep_degrees,
+        )),
+        SymbolShape::Curve { curve: shape, .. } => curve(shape),
+        SymbolShape::Dot { .. }
+        | SymbolShape::Arrow { .. }
+        | SymbolShape::Text { .. }
+        | SymbolShape::Label { .. } => {
+            let (min, max) = symbol_shape_bounds(shape);
+            return window.takes_bounds(min, max);
+        }
+    };
+    window.takes_polyline(&outline)
 }
 
 #[cfg(test)]
@@ -1015,7 +1058,7 @@ mod tests {
             vec![0, 1]
         );
     }
-    /// A marquee over a text run takes it: its bounds are the run, not the
+    /// A box crossing a text run takes it: its bounds are the run, not the
     /// anchor point, so a label is as selectable as the artwork beside it.
     #[test]
     fn a_marquee_over_a_text_run_selects_it() {
@@ -1032,7 +1075,7 @@ mod tests {
         let metadata = rspice_design::symbol::SymbolEditorMetadata::for_document(&document);
 
         let over_the_run =
-            SymbolSelection::in_rect(&document, &metadata, Point::new(10, -2), Point::new(12, 2));
+            SymbolSelection::in_rect(&document, &metadata, Point::new(12, 2), Point::new(10, -2));
         let clear_of_it =
             SymbolSelection::in_rect(&document, &metadata, Point::new(40, -2), Point::new(60, 2));
 
