@@ -74,8 +74,8 @@ use crate::workbench::app::dialogs::selection::commands::{
 };
 use crate::workbench::app::dialogs::selection::{array, bulk_edit, rename, shared_properties};
 use crate::workbench::app::dialogs::{
-    create_model_bound_symbol, object_properties, placement, rule_setup, stimulus_link,
-    symbol_definition, visibility_options,
+    object_properties, placement, rule_setup, stimulus_link, subcircuit_symbol, symbol_definition,
+    visibility_options,
 };
 use crate::workbench::app::{
     arm_move_selection_in, arm_schematic_tool, arm_stretch_selection_in,
@@ -305,17 +305,19 @@ impl CommandSet for DesignCommand {
             ),
             Self::ReplaceInstance => Some("select an editable object"),
             // The new part is placed on the drawing in front.
-            Self::SymbolFromModel if !schematic => Some("open an editable schematic or testbench"),
-            Self::SymbolFromModel if reads.model.schematic_edit_read_only() => {
+            Self::SymbolForSubcircuit if !schematic => {
+                Some("open an editable schematic or testbench")
+            }
+            Self::SymbolForSubcircuit if reads.model.schematic_edit_read_only() => {
                 Some("the active schematic is read-only")
             }
-            Self::SymbolFromModel => (!reads
+            Self::SymbolForSubcircuit => (!reads
                 .model
                 .model_library_manager
                 .catalog()
                 .libraries()
-                .any(|library| !library.models.is_empty() || !library.subcircuits.is_empty()))
-            .then_some("this project holds no model or subcircuit"),
+                .any(|library| !library.subcircuits.is_empty()))
+            .then_some("this project holds no subcircuit"),
             // Find works on what can only be read; its Replace row says why
             // nothing there can change.
             Self::FindReplace => (!schematic).then_some("open a schematic or testbench"),
@@ -795,14 +797,14 @@ impl CommandSet for DesignCommand {
             Self::CreateHierarchy => {
                 open_create_hierarchy_dialog(&mut cx.state.create_hierarchy, cx.model, cx.wb);
             }
-            Self::SymbolFromModel => {
-                create_model_bound_symbol::open_symbol_from_model_or_subcircuit(
-                    &mut cx.state.create_model_bound_symbol,
-                    cx.model,
-                    cx.wb,
-                    cx.peers.models().selected_model(),
-                )
-            }
+            Self::SymbolForSubcircuit => subcircuit_symbol::open_subcircuit_symbol_dialog(
+                &mut cx.state.subcircuit_symbol,
+                cx.model,
+                cx.wb,
+                (None, cx.peers.models().selected_model()),
+                None,
+                Some(cx.model.workspace.content.active_view.clone()),
+            ),
             // Find and its Replace row are the Navigator's: it comes forward
             // with the Replace row unfolded and the search box focused.
             Self::FindReplace => {
@@ -1518,9 +1520,9 @@ const DIALOGS: &[FeatureDialog<DesignFeature>] = &[
         render: DesignFeature::render_selection_bulk_edit_dialog,
     },
     FeatureDialog {
-        key: DialogKey("design.create_model_bound_symbol"),
-        is_open: |design| design.create_model_bound_symbol.open,
-        render: DesignFeature::render_create_model_bound_symbol_dialog,
+        key: DialogKey("design.subcircuit_symbol"),
+        is_open: |design| design.subcircuit_symbol.open,
+        render: DesignFeature::render_subcircuit_symbol_dialog,
     },
     FeatureDialog {
         key: DialogKey("design.symbol_definition"),
@@ -1638,10 +1640,11 @@ impl DesignFeature {
         cx.state.schematic_visibility.annotations = annotations;
     }
 
-    /// Open the symbol authoring `request` names, a symbol bound to a model
-    /// on the model the Models workspace selected. A symbol made on a
-    /// subcircuit answers with its receipt, which the Models workspace's
-    /// banner shows; every other answers `None`.
+    /// Open the symbol authoring `request` names: Symbol for subcircuit on
+    /// the subcircuit the Models workspace selected or named, or the
+    /// importer. A symbol for a named subcircuit answers with its receipt,
+    /// which the Models workspace's banner shows; every other answers
+    /// `None`.
     pub fn open_symbol_authoring(
         cx: &mut Cx<'_, Self>,
         request: OpenSymbolAuthoring,
@@ -1649,10 +1652,13 @@ impl DesignFeature {
         let design = &mut *cx.state;
         match request {
             OpenSymbolAuthoring::ModelBound => {
-                design.open_create_model_bound_symbol(
+                subcircuit_symbol::open_subcircuit_symbol_dialog(
+                    &mut design.subcircuit_symbol,
                     cx.model,
                     cx.wb,
-                    cx.peers.models().selected_model(),
+                    (None, cx.peers.models().selected_model()),
+                    None,
+                    None,
                 );
             }
             OpenSymbolAuthoring::Import(None) => {
@@ -1683,20 +1689,34 @@ impl DesignFeature {
                     parameter_defaults,
                     opened_receipt,
                 } = *source;
-                return Some(
-                    create_model_bound_symbol::open_create_subcircuit_bound_symbol_dialog(
-                        &mut design.create_model_bound_symbol,
-                        cx.model,
-                        library,
-                        subcircuit,
-                        source_path,
-                        ordered_ports,
-                        description,
-                        section,
-                        parameter_defaults,
-                    )
-                    .map(|()| opened_receipt),
+                let extra = subcircuit_symbol::SubcircuitChoice {
+                    library: library.clone(),
+                    name: subcircuit.clone(),
+                    source_path,
+                    section,
+                    ports: ordered_ports,
+                    description,
+                    parameters: parameter_defaults,
+                };
+                subcircuit_symbol::open_subcircuit_symbol_dialog(
+                    &mut design.subcircuit_symbol,
+                    cx.model,
+                    cx.wb,
+                    (Some(&library), Some(&subcircuit)),
+                    (!extra.ports.is_empty()).then_some(extra),
+                    None,
                 );
+                let opened = design.subcircuit_symbol.open
+                    && design
+                        .subcircuit_symbol
+                        .choice()
+                        .is_some_and(|choice| choice.name == subcircuit);
+                return Some(if opened {
+                    Ok(opened_receipt)
+                } else {
+                    design.subcircuit_symbol = Default::default();
+                    Err(format!("{subcircuit} has no ports to make a symbol for."))
+                });
             }
         }
         None
@@ -1876,11 +1896,11 @@ impl DesignFeature {
         );
     }
 
-    /// Create model-bound symbol, over its draft. A created symbol asks for
-    /// its view to open in the Design workspace.
-    fn render_create_model_bound_symbol_dialog(cx: &mut Cx<'_, Self>, ctx: &Context) {
-        create_model_bound_symbol::render_create_model_bound_symbol_dialog(
-            &mut cx.state.create_model_bound_symbol,
+    /// Symbol for subcircuit, over its draft. A created symbol is placed on
+    /// the drawing it was started from, or its view opens.
+    fn render_subcircuit_symbol_dialog(cx: &mut Cx<'_, Self>, ctx: &Context) {
+        subcircuit_symbol::render_subcircuit_symbol_dialog(
+            &mut cx.state.subcircuit_symbol,
             cx.model,
             cx.wb,
             ctx,

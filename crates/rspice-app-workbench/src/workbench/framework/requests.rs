@@ -635,7 +635,8 @@ impl Request for BindComponentModel {
 /// symbol page, and taken straight after the call that raised it.
 #[derive(Clone, Debug)]
 pub enum OpenSymbolAuthoring {
-    /// Create a symbol bound to the model the Models workspace selected.
+    /// Symbol for subcircuit, on the subcircuit the Models workspace
+    /// selected.
     ModelBound,
     /// Import a symbol into a writable design library. The symbol named, when
     /// it has a typed definition, is the preferred electrical binding source;

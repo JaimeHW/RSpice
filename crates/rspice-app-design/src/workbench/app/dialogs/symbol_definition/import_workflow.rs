@@ -439,14 +439,12 @@ pub fn import_candidate(
                     draft.source_text.as_bytes(),
                 )
                 .map_err(|error| error.to_string())?;
-                Some(
-                    super::super::create_model_bound_symbol::symbol_attribute_definition(
-                        model,
-                        &graphic,
-                        &draft.target_library,
-                        target_name,
-                    )?,
-                )
+                Some(symbol_attribute_definition(
+                    model,
+                    &graphic,
+                    &draft.target_library,
+                    target_name,
+                )?)
             }
             SymbolImportBindingChoice::UnboundForReview => Some(
                 ModelBoundSymbolDefinition::review_only(&draft.target_library, target_name),
@@ -465,6 +463,93 @@ pub fn import_candidate(
         .validate()
         .map_err(|error| error.to_string())?;
     Ok(imported)
+}
+
+/// The definition an LTspice symbol binds by its own attributes:
+/// `SpiceModel` (or `Value`, which LTspice falls back to) names the
+/// subcircuit, `ModelFile` picks the model library imported from that file
+/// when several hold the name, and the symbol's pin names, in `SpiceOrder`,
+/// are the terminals it binds. A symbol whose `Prefix` names a device
+/// rather than `X` is refused: a model card places from the shelf as its
+/// family's own device.
+fn symbol_attribute_definition(
+    model: &Model,
+    graphic: &rspice_model_library::symbol::ImportedGraphicSource,
+    target_library: &str,
+    cell: &str,
+) -> Result<ModelBoundSymbolDefinition, String> {
+    use super::super::subcircuit_symbol::{SubcircuitChoice, subcircuit_definition};
+    let attribute = |key: &str| {
+        graphic
+            .attributes
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(key))
+            .map(|(_, value)| value.trim().trim_matches('"'))
+            .filter(|value| !value.is_empty())
+    };
+    let source_name = &graphic.source_name;
+    let model_name = attribute("SpiceModel")
+        .or_else(|| attribute("Value"))
+        .ok_or_else(|| format!("{source_name} names no subcircuit to bind."))?;
+    if let Some(prefix) = attribute("Prefix").filter(|prefix| !prefix.eq_ignore_ascii_case("X")) {
+        return Err(format!(
+            "{source_name} is a symbol for a {prefix} device; {model_name} places from the shelf."
+        ));
+    }
+    let model_file = attribute("ModelFile")
+        .map(|file| file.rsplit(['/', '\\']).next().unwrap_or(file).to_owned());
+    // A definition read from the file `ModelFile` names is preferred; any
+    // other library holding the name binds when none was read from it.
+    let from_model_file = |path: Option<&std::path::Path>| {
+        model_file.as_deref().is_none_or(|file| {
+            path.and_then(std::path::Path::file_name)
+                .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(file))
+        })
+    };
+    let find = |preferred: bool| {
+        model
+            .model_library_manager
+            .catalog()
+            .libraries()
+            .find_map(|library| {
+                library
+                    .subcircuits
+                    .values()
+                    .find(|interface| {
+                        interface.name.eq_ignore_ascii_case(model_name)
+                            && (!preferred
+                                || from_model_file(
+                                    interface
+                                        .file_path
+                                        .as_deref()
+                                        .or(library.root_path.as_deref()),
+                                ))
+                    })
+                    .and_then(|interface| SubcircuitChoice::of(library, interface))
+            })
+    };
+    let choice = find(true).or_else(|| find(false)).ok_or_else(|| match &model_file {
+        Some(file) => format!(
+            "{source_name} binds {model_name} from {file}, which is not loaded; add {file} on the Models page."
+        ),
+        None => format!(
+            "{source_name} binds {model_name}, which is not loaded; add its model file on the Models page."
+        ),
+    })?;
+    let mut anchors = graphic.pin_anchors.iter().collect::<Vec<_>>();
+    anchors.sort_by_key(|anchor| anchor.spice_order);
+    let names = anchors
+        .iter()
+        .map(|anchor| anchor.name.clone())
+        .collect::<Vec<_>>();
+    // Roles read the symbol's own names (`In+`, `V-`); the terminals carry
+    // their portable spelling (`In_p`, `V_n`).
+    let roles = rspice_design::pin_roles::infer_pin_roles(&names, choice.description.as_deref());
+    let terminals = names
+        .iter()
+        .map(|name| rspice_model_library::symbol::portable_terminal_name(name))
+        .collect::<Vec<_>>();
+    subcircuit_definition(model, (target_library, cell), &choice, &terminals, roles)
 }
 
 fn retarget_definition(definition: &mut ModelBoundSymbolDefinition, library: &str, cell: &str) {

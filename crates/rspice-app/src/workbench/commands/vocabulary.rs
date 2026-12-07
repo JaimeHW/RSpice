@@ -513,7 +513,7 @@ static COMMAND_ORDER: &[CommandKey] = &[
     DesignCommand::UpdateInstanceInterface.key(),
     DesignCommand::UpdateAllInstanceInterfaces.key(),
     DesignCommand::CreateHierarchy.key(),
-    DesignCommand::SymbolFromModel.key(),
+    DesignCommand::SymbolForSubcircuit.key(),
     ProjectCommand::CreateSymbol.key(),
     DesignCommand::RenumberParts.key(),
     DesignCommand::SelectionBulkEdit.key(),

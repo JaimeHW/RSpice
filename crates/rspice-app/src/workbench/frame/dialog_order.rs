@@ -224,14 +224,10 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         render: |app, ctx| features::render_dialog(app, ctx, DialogKey("code.rename_symbol")),
     },
     DialogSpec {
-        key: DialogKey("design.create_model_bound_symbol"),
+        key: DialogKey("design.subcircuit_symbol"),
         modality: Modality::Dialog,
-        is_open: Some(|state| {
-            features::dialog_open(state, DialogKey("design.create_model_bound_symbol"))
-        }),
-        render: |app, ctx| {
-            features::render_dialog(app, ctx, DialogKey("design.create_model_bound_symbol"))
-        },
+        is_open: Some(|state| features::dialog_open(state, DialogKey("design.subcircuit_symbol"))),
+        render: |app, ctx| features::render_dialog(app, ctx, DialogKey("design.subcircuit_symbol")),
     },
     DialogSpec {
         key: DialogKey("design.symbol_definition"),

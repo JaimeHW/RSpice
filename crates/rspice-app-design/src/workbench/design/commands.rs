@@ -60,9 +60,9 @@ pub enum DesignCommand {
     ReplaceInstance,
     /// Open Create hierarchy over the selection.
     CreateHierarchy,
-    /// Open Create symbol for one of the project's models or subcircuits,
+    /// Open Symbol for subcircuit on one of the project's subcircuits,
     /// ending with the new part on the cursor in the drawing in front.
-    SymbolFromModel,
+    SymbolForSubcircuit,
     /// Bring Find forward with its Replace row unfolded.
     FindReplace,
     /// Show the next hit of what the Navigator's search box finds.
@@ -481,7 +481,7 @@ impl DesignCommand {
         Self::RenumberParts,
         Self::ReplaceInstance,
         Self::CreateHierarchy,
-        Self::SymbolFromModel,
+        Self::SymbolForSubcircuit,
         Self::FindReplace,
         Self::FindNext,
         Self::FindPrevious,
@@ -605,7 +605,7 @@ impl DesignCommand {
             Self::RenumberParts => CommandKey::new("renumber-parts"),
             Self::ReplaceInstance => CommandKey::new("replace-instance"),
             Self::CreateHierarchy => CommandKey::new("create-hierarchy"),
-            Self::SymbolFromModel => CommandKey::new("symbol-from-model"),
+            Self::SymbolForSubcircuit => CommandKey::new("symbol-for-subcircuit"),
             Self::FindReplace => CommandKey::new("find-replace"),
             Self::FindNext => CommandKey::new("find-next"),
             Self::FindPrevious => CommandKey::new("find-previous"),
@@ -891,8 +891,8 @@ impl DesignCommand {
                 canvas,
                 NONE,
             ),
-            Self::SymbolFromModel => (
-                "Symbol from model or subcircuit\u{2026}",
+            Self::SymbolForSubcircuit => (
+                "Symbol for subcircuit\u{2026}",
                 "Design",
                 project.with(CommandFlags::COMMITS_INSPECTOR_EDIT, true),
                 design,

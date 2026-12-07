@@ -433,10 +433,10 @@ fn no_symbol_state(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) {
     section_card(
         ui,
         "No symbol view is available",
-        "Create or import a model-bound symbol to establish an explicit terminal, source, component-form, and netlist contract.",
+        "Make a symbol for a loaded subcircuit, or import one.",
         |ui| {
             let block = project_write_block_reason(cx);
-            let create = Button::new("Create model-bound symbol\u{2026}")
+            let create = Button::new("Symbol for subcircuit\u{2026}")
                 .accent()
                 .enabled(block.is_none())
                 .show(ui);
@@ -545,7 +545,7 @@ fn action_buttons(
         action = Some(SymbolAction::OpenEditor);
     }
 
-    let create = Button::new("Create symbol\u{2026}")
+    let create = Button::new("Symbol for subcircuit\u{2026}")
         .enabled(project_block.is_none())
         .show(ui);
     if let Some(reason) = project_block {
@@ -966,16 +966,7 @@ fn legacy_symbol_surface(ui: &mut Ui, projection: &SymbolProjection) {
         ui,
         "Typed contract required",
         "The selected legacy symbol may be opened for graphical editing, but it has no versioned source, terminal-order, component-form, or netlist contract.",
-        |ui| {
-            // Not a refusal of anything the reader did: it is the route out
-            // of the state the card above already described.
-            let tokens = Tokens::get(ui.ctx());
-            ui.label(
-                RichText::new("Create or import a model-bound symbol to edit its form.")
-                    .font(theme::sans(tokens::FS_0, FontWeight::Regular))
-                    .color(tokens.color.text_dim),
-            );
-        },
+        |_| {},
     );
 }
 
@@ -1166,7 +1157,7 @@ pub mod tests {
             "Terminal contract",
             "Component form and inheritance",
             "Open symbol editor",
-            "Create symbol\u{2026}",
+            "Symbol for subcircuit\u{2026}",
             "Import symbol\u{2026}",
         ] {
             assert!(
@@ -1229,7 +1220,7 @@ pub mod tests {
 
         let output = render(&mut harness, vec2(1100.0, 760.0));
         let nodes = access_nodes(&output);
-        for label in ["Create symbol\u{2026}", "Import symbol\u{2026}"] {
+        for label in ["Symbol for subcircuit\u{2026}", "Import symbol\u{2026}"] {
             assert!(
                 nodes
                     .iter()

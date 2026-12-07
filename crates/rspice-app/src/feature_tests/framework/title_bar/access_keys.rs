@@ -29,7 +29,7 @@ const KEYLESS_ROWS: [&str; 16] = [
     // Every letter of its label is taken on the Design menu.
     "update-all-instances",
     // Every letter of its label is taken on the Design menu.
-    "symbol-from-model",
+    "symbol-for-subcircuit",
     "result-floquet",
     // Every letter of its label is taken on the Results menu.
     "open-result-document",

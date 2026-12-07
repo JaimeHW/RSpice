@@ -14,8 +14,6 @@ mod canvas_keyboard;
 mod canvas_shortcuts;
 mod context_menu;
 mod create_array;
-mod create_model_bound_symbol;
-mod create_model_bound_symbol_drawn;
 mod create_symbol_drawn;
 mod cross_probe;
 mod current_finding_marks;
@@ -82,6 +80,7 @@ mod stimulus_link_drawn;
 mod stimulus_placement;
 mod stimulus_surface;
 mod stimulus_surface_drawn;
+mod subcircuit_symbol;
 mod symbol_actions;
 pub(super) mod symbol_actions_drawn;
 mod symbol_canvas_drafts;
@@ -615,19 +614,6 @@ fn stimulus_link_opens_and_draws_in_the_frame() {
         &format!("Save {reference} as a definition")
     ));
     assert!(app.state.design.stimulus_link.open);
-}
-
-#[test]
-fn create_model_bound_symbol_opens_and_draws_in_the_frame() {
-    let mut app = design_app();
-    rspice_app_design::workbench::app::dialogs::create_model_bound_symbol::open_create_model_bound_symbol_dialog(
-        &mut app.state.design.create_model_bound_symbol,
-        &app.state.model,
-        &mut app.state.workbench,
-        app.state.models.selected_model.as_deref(),
-    );
-    assert!(draws_dialog(&mut app, "Create model-bound symbol"));
-    assert!(app.state.design.create_model_bound_symbol.open);
 }
 
 #[test]

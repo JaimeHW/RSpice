@@ -1,18 +1,18 @@
-//! A model-bound symbol in the symbol editor, through a whole application:
-//! created by the dialog, its pins are the model's terminals with their types
-//! and sides; the editor states the model as its interface wherever it states
-//! one; editing the drawing keeps the binding; and it is saved, checked,
-//! reverted and undone as a drawn symbol is.
+//! A symbol bound to a subcircuit in the symbol editor, through a whole
+//! application: made by Symbol for subcircuit, its pins are the subcircuit's
+//! formals with their types and sides; the editor states the subcircuit as
+//! its interface wherever it states one; editing the drawing keeps the
+//! binding; and it is saved, checked, reverted and undone as a drawn symbol
+//! is.
 
 use std::path::{Path, PathBuf};
 
-use crate::feature_tests::design::create_model_bound_symbol::{
-    open_create_model_bound_symbol_dialog, state_with_bound_mos_model,
-};
 use crate::workbench::RSpiceApp;
 use crate::workbench::app::veriloga_design_tests::{DESKTOP, frame_with, themed_context};
 use crate::workbench::app_state::AppState;
-use rspice_app_design::workbench::app::dialogs::create_model_bound_symbol::state::PRIMARY;
+use rspice_app_design::workbench::app::dialogs::subcircuit_symbol::{
+    OPEN, PLACE, open_subcircuit_symbol_dialog,
+};
 use rspice_app_design::workbench::design::commands::DesignCommand;
 use rspice_app_project::workbench::project::commands::ProjectCommand;
 use rspice_app_services::workbench::lifecycle::project_lifecycle::{
@@ -86,11 +86,12 @@ fn press(ctx: &egui::Context, app: &mut RSpiceApp, name: &str) {
     frame_with(ctx, app, DESKTOP, Vec::new());
 }
 
-/// The bound MOS model in a project a file can hold: the project keeps its
-/// own root library, the symbol goes to `analog_blocks`, and the model's
-/// library is an external one, whose source the project names by its path.
-fn saveable_bound_mos_model() -> AppState {
-    let bound = state_with_bound_mos_model();
+/// A project holding the vendor op-amp `OPA_CORE`, its model library an
+/// external one the project names by its path.
+fn state_with_vendor_amplifier() -> AppState {
+    use rspice_app_state::state::model_library::{
+        ModelLibrary, ModelLibraryManager, ModelSourceAuthority, ModelSubcircuitInterface,
+    };
     let mut state = AppState::default();
     state.open_project_session();
     state
@@ -98,17 +99,43 @@ fn saveable_bound_mos_model() -> AppState {
         .library_manager
         .add_library(rspice_app_state::state::Library::new("analog_blocks"));
     state.model.library_manager.selected_library = Some("analog_blocks".to_owned());
-    state.model.model_library_manager = bound.model.model_library_manager;
-    state.models.selected_model = bound.models.selected_model;
-    let library = state
-        .model
-        .model_library_manager
-        .get_library_mut("vendor_cmos")
-        .expect("the model's library");
-    library.source_authority =
-        rspice_app_state::state::model_library::ModelSourceAuthority::External;
+    let mut library = ModelLibrary::new("vendor_analog");
+    library.subcircuits.insert(
+        "OPA_CORE".to_owned(),
+        ModelSubcircuitInterface {
+            name: "OPA_CORE".to_owned(),
+            ports: ["inp", "inn", "out", "vcc", "vee"]
+                .map(str::to_owned)
+                .to_vec(),
+            parameter_defaults: Default::default(),
+            description: None,
+            // Deliberately a Windows identity, whatever host is running: a
+            // project authored there is opened on macOS and Linux, and its
+            // symbol bindings are checked again on load.
+            file_path: Some(PathBuf::from(r"C:\models\opa.lib")),
+            source_line: Some(1),
+            section: None,
+        },
+    );
+    library.source_authority = ModelSourceAuthority::External;
     library.root_path = Some(PathBuf::from(r"C:\models"));
+    let mut models = ModelLibraryManager::new();
+    models.add_library(library);
+    state.model.model_library_manager = models;
     state
+}
+
+/// Open Symbol for subcircuit on `OPA_CORE`, from the drawing in front when
+/// `place_in` holds it.
+fn open_for_the_amplifier(state: &mut AppState, place_in: Option<CellViewRef>) {
+    open_subcircuit_symbol_dialog(
+        &mut state.design.subcircuit_symbol,
+        &state.model,
+        &mut state.workbench,
+        (None, Some("OPA_CORE")),
+        None,
+        place_in,
+    );
 }
 
 struct Fixture {
@@ -119,12 +146,12 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// The `nmos_core` model's symbol, created by the dialog's primary in a
-    /// project saved to a file, and open in the symbol editor.
+    /// The `OPA_CORE` subcircuit's symbol, made by Symbol for subcircuit in
+    /// a project saved to a file, and open in the symbol editor.
     fn new(label: &str) -> Self {
         let ctx = themed_context();
         let mut app = RSpiceApp::test_instance();
-        app.state = saveable_bound_mos_model();
+        app.state = state_with_vendor_amplifier();
         app.state.workbench.activate(Workspace::Design);
         let path = unique_path(label);
         app.state
@@ -134,17 +161,13 @@ impl Fixture {
                 DestinationAuthority::UserSelected,
             )
             .expect("the project saves");
-        open_create_model_bound_symbol_dialog(&mut app.state);
-        app.state
-            .design
-            .create_model_bound_symbol
-            .pin_contract_reviewed = true;
-        press(&ctx, &mut app, PRIMARY);
-        let symbol = CellViewRef::new("analog_blocks", "nmos_core", "symbol");
+        open_for_the_amplifier(&mut app.state, None);
+        press(&ctx, &mut app, OPEN);
+        let symbol = CellViewRef::new("analog_blocks", "opa_core", "symbol");
         assert_eq!(
             app.state.model.workspace.content.active_view, symbol,
             "creating the symbol opens it in the symbol editor: {:?}",
-            app.state.design.create_model_bound_symbol.validation_error
+            app.state.design.subcircuit_symbol.validation_error
         );
         app.state
             .save_project_scope_to(
@@ -212,7 +235,7 @@ impl Fixture {
             .file
             .libraries
             .get_library("analog_blocks")
-            .and_then(|library| library.get_cell("nmos_core"))
+            .and_then(|library| library.get_cell("opa_core"))
             .and_then(|cell| cell.get_view("symbol"))
             .expect("the file holds the symbol")
             .clone();
@@ -295,9 +318,9 @@ fn a_created_model_bound_symbol_carries_the_models_typed_terminals_on_their_side
 #[test]
 fn the_symbol_editor_answers_a_bound_symbol_to_its_model() {
     let mut fixture = Fixture::new("interface");
-    let bulk = fixture.pin("B").expect("the bulk terminal is drawn");
+    let supply = fixture.pin("vee").expect("the negative supply is drawn");
     fixture.edit("Delete pin", |document| {
-        document.pins.retain(|pin| pin.name != "B");
+        document.pins.retain(|pin| pin.name != "vee");
         document.pins.push(SymbolPin::new(
             "X",
             PortDirection::InOut,
@@ -308,13 +331,13 @@ fn the_symbol_editor_answers_a_bound_symbol_to_its_model() {
     let ctx = fixture.ctx.clone();
     let labels = labels(&ctx, &mut fixture.app);
     assert!(
-        labels.iter().any(|label| label == "B, no pin, Warning"),
+        labels.iter().any(|label| label == "vee, no pin, Warning"),
         "the lost terminal is listed: {labels:?}"
     );
     assert!(
         labels
             .iter()
-            .any(|label| label == "4. X, not in model, Warning"),
+            .any(|label| label == "5. X, not in model, Warning"),
         "the stray pin is named against the model: {labels:?}"
     );
     assert!(
@@ -326,11 +349,13 @@ fn the_symbol_editor_answers_a_bound_symbol_to_its_model() {
 
     press(&ctx, &mut fixture.app, "Update pins from model");
 
-    let restored = fixture.pin("B").expect("Update pins put the terminal back");
+    let restored = fixture
+        .pin("vee")
+        .expect("Update pins put the terminal back");
     assert!(restored.position.is_some(), "and placed it");
     assert_eq!(restored.electrical_type(), SymbolElectricalType::Power);
-    assert_eq!(restored.electrical_type(), bulk.electrical_type());
-    assert_eq!(restored.direction, bulk.direction);
+    assert_eq!(restored.electrical_type(), supply.electrical_type());
+    assert_eq!(restored.direction, supply.direction);
     assert_eq!(restored.side, SymbolPinSide::Bottom, "on the model's side");
     assert!(fixture.binding().is_some(), "the binding stays");
 }
@@ -343,7 +368,7 @@ fn generate_draws_a_bound_symbol_from_its_model() {
     let mut fixture = Fixture::new("generate");
     let created = fixture.document();
     fixture.edit("Delete pin", |document| {
-        document.pins.retain(|pin| pin.name != "B");
+        document.pins.retain(|pin| pin.name != "vee");
         document.body.clear();
     });
 
@@ -368,15 +393,18 @@ fn generate_draws_a_bound_symbol_from_its_model() {
 fn editing_a_bound_symbol_keeps_its_binding_through_undo_save_and_revert() {
     let mut fixture = Fixture::new("binding");
     let created = fixture.document();
-    let gate = fixture.pin("G").and_then(|pin| pin.position).expect("G");
+    let input = fixture
+        .pin("inp")
+        .and_then(|pin| pin.position)
+        .expect("inp");
 
     fixture.edit("Move pin", |document| {
         let pin = document
             .pins
             .iter_mut()
-            .find(|pin| pin.name == "G")
-            .expect("G");
-        pin.position = Some(gate + Point::new(0, -20));
+            .find(|pin| pin.name == "inp")
+            .expect("inp");
+        pin.position = Some(input + Point::new(0, -20));
     });
     assert!(fixture.binding().is_some(), "an edit keeps the binding");
     assert!(has_unsaved_changes(&fixture.app.state));
@@ -388,8 +416,8 @@ fn editing_a_bound_symbol_keeps_its_binding_through_undo_save_and_revert() {
     assert!(fixture.binding().is_some(), "undo keeps the binding");
     fixture.app.execute_command_key(ids::REDO);
     assert_eq!(
-        fixture.pin("G").and_then(|pin| pin.position),
-        Some(gate + Point::new(0, -20)),
+        fixture.pin("inp").and_then(|pin| pin.position),
+        Some(input + Point::new(0, -20)),
         "redo moves it again"
     );
 
@@ -397,8 +425,8 @@ fn editing_a_bound_symbol_keeps_its_binding_through_undo_save_and_revert() {
     assert!(!has_unsaved_changes(&fixture.app.state));
     let (saved, binding) = fixture.saved();
     assert_eq!(
-        saved.pin("G").and_then(|pin| pin.position),
-        Some(gate + Point::new(0, -20))
+        saved.pin("inp").and_then(|pin| pin.position),
+        Some(input + Point::new(0, -20))
     );
     assert_eq!(binding, fixture.binding(), "the file keeps the binding");
     assert!(binding.is_some());
@@ -408,9 +436,9 @@ fn editing_a_bound_symbol_keeps_its_binding_through_undo_save_and_revert() {
         let pin = document
             .pins
             .iter_mut()
-            .find(|pin| pin.name == "G")
-            .expect("G");
-        pin.position = Some(gate + Point::new(0, 20));
+            .find(|pin| pin.name == "inp")
+            .expect("inp");
+        pin.position = Some(input + Point::new(0, 20));
     });
     let token = rspice_app_services::workbench::lifecycle::project_lifecycle::prepare_revert_active_document(
         &fixture.app.state,
@@ -427,14 +455,17 @@ fn editing_a_bound_symbol_keeps_its_binding_through_undo_save_and_revert() {
 #[test]
 fn saving_routes_a_bound_symbols_finding_to_its_pin() {
     let mut fixture = Fixture::new("check");
-    let gate = fixture.pin("G").and_then(|pin| pin.position).expect("G");
+    let input = fixture
+        .pin("inp")
+        .and_then(|pin| pin.position)
+        .expect("inp");
     fixture.edit("Move pin", |document| {
         let pin = document
             .pins
             .iter_mut()
-            .find(|pin| pin.name == "G")
-            .expect("G");
-        pin.position = Some(gate + Point::new(3, 0));
+            .find(|pin| pin.name == "inp")
+            .expect("inp");
+        pin.position = Some(input + Point::new(3, 0));
     });
 
     fixture.app.execute_command_key(ProjectCommand::Save.key());
@@ -470,7 +501,7 @@ fn saving_routes_a_bound_symbols_finding_to_its_pin() {
 
     fixture.app.state.open_workspace_view(CellViewRef::new(
         "analog_blocks",
-        "nmos_core",
+        "opa_core",
         "parameter_form",
     ));
     fixture.app.state.jump_to_log_anchor(anchor);
@@ -488,48 +519,46 @@ fn saving_routes_a_bound_symbols_finding_to_its_pin() {
             .editor
             .effective_selection()
             .pins,
-        std::collections::BTreeSet::from(["G".to_owned()])
+        std::collections::BTreeSet::from(["inp".to_owned()])
     );
 }
 
-/// A placed instance of the model's cell, bound to its netlist view, edits
-/// the cell's symbol in place.
+/// A placed instance of the subcircuit's cell, bound to its netlist view,
+/// edits the cell's symbol in place.
 #[test]
 fn a_placed_bound_instance_edits_its_symbol_in_place() {
     let mut app = RSpiceApp::test_instance();
-    app.state = state_with_bound_mos_model();
+    app.state = state_with_vendor_amplifier();
     app.state.workbench.activate(Workspace::Design);
-    open_create_model_bound_symbol_dialog(&mut app.state);
-    let draft = &mut app.state.design.create_model_bound_symbol;
-    draft.pin_contract_reviewed = true;
-    draft.simulation_test_fixture = true;
+    let drawing = app.state.model.workspace.content.active_view.clone();
+    open_for_the_amplifier(&mut app.state, Some(drawing.clone()));
     let ctx = themed_context();
-    press(&ctx, &mut app, PRIMARY);
-
-    let fixture = CellViewRef::new("analog_blocks", "nmos_core", "testbench");
-    app.state.open_workspace_view(fixture);
-    let dut = app
+    press(&ctx, &mut app, PLACE);
+    let binding = app
         .state
         .model
         .schematic
-        .document()
-        .components
-        .iter()
-        .find(|component| {
-            component
-                .library_cell
-                .as_ref()
-                .is_some_and(|binding| binding.cell == "nmos_core")
-        })
-        .map(|component| component.id)
-        .expect("the fixture places the device");
+        .session
+        .editor
+        .pending_library_cell
+        .as_ref()
+        .expect("the new part is on the cursor")
+        .binding
+        .clone();
+    app.state.model.schematic.cancel_tool();
+    let placed = app
+        .state
+        .model
+        .schematic
+        .add_library_cell_component(Point::new(0, 0), binding);
+    app.state.sync_active_schematic_to_workspace();
     app.state
         .model
         .schematic
         .session
         .editor
         .selection
-        .select_only_component(dut);
+        .select_only_component(placed);
     assert!(
         app.command_availability(DesignCommand::EditSymbolInPlace.key())
             .is_available()
@@ -537,8 +566,9 @@ fn a_placed_bound_instance_edits_its_symbol_in_place() {
 
     app.execute_command_key(DesignCommand::EditSymbolInPlace.key());
 
+    // From a drawing, the cell is made in the drawing's library.
     assert_eq!(
         app.state.model.workspace.content.active_view,
-        CellViewRef::new("analog_blocks", "nmos_core", "symbol")
+        CellViewRef::new(&drawing.library, "opa_core", "symbol")
     );
 }

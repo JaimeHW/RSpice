@@ -93,7 +93,6 @@ pub mod workbench {
             },
             sync_active_schematic, veriloga_master_of_component, veriloga_source_for_component,
         };
-        pub(crate) use dialogs::create_model_bound_symbol::CreateModelBoundSymbolDialogState;
         pub(crate) use dialogs::placement::net_label::{
             open_net_label_placement_in, place_sequenced_net_label_in,
         };
@@ -126,6 +125,7 @@ pub mod workbench {
         pub(crate) use dialogs::stimulus_link::{
             StimulusLinkMode, open_stimulus_link, show_stimulus_definition,
         };
+        pub(crate) use dialogs::subcircuit_symbol::SubcircuitSymbolDialogState;
         pub(crate) use dialogs::symbol_definition::SymbolImportDialogState;
         pub(crate) use schematic::conductor_routes::{
             reconcile_conductor_route, start_canvas_bus, start_canvas_wire,
@@ -167,7 +167,6 @@ pub mod workbench {
         pub mod dialogs {
             pub(crate) use rspice_app_workbench::workbench::app::dialogs::review_primitives;
 
-            pub mod create_model_bound_symbol;
             pub mod design_request;
             pub mod find_replace;
             pub mod grid_snap_routing;
@@ -181,6 +180,7 @@ pub mod workbench {
             pub mod rule_setup;
             pub mod selection;
             pub mod stimulus_link;
+            pub mod subcircuit_symbol;
             pub mod symbol_definition;
             pub mod visibility_options;
         }
@@ -200,10 +200,7 @@ pub mod workbench {
 
         pub(in crate::workbench) use crate::workbench::slots::PlatformState;
         pub(crate) use design_checks::{model_design_view, model_location_anchor};
-        pub(crate) use design_history::{
-            SymbolDefinitionFixtureDelta, publish_symbol_definition_candidate,
-            publish_symbol_definition_candidate_with_fixture,
-        };
+        pub(crate) use design_history::publish_symbol_definition_candidate;
         pub(crate) use interaction_state::{ContextTarget, DragType};
         pub(crate) use model::{Model, SlotFacts};
         #[cfg(test)]

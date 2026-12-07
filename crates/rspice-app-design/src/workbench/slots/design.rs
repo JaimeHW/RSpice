@@ -11,8 +11,8 @@ use crate::workbench::app::actions::workspace::{
 use crate::workbench::app::dialogs::grid_snap_routing::{self, GridSnapRoutingCommitError};
 use crate::workbench::app::dialogs::visibility_options::{self, SchematicVisibilityRecovery};
 use crate::workbench::app::{
-    CreateModelBoundSymbolDialogState, FloatingCopyParts, PropertyFormParts,
-    SelectionBulkEditDialogState, SymbolImportDialogState,
+    FloatingCopyParts, PropertyFormParts, SelectionBulkEditDialogState,
+    SubcircuitSymbolDialogState, SymbolImportDialogState,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::{CanvasGesturePort, DesignPort};
@@ -109,7 +109,7 @@ pub struct DesignState {
     pub selection_bulk_edit: Box<SelectionBulkEditDialogState>,
 
     /// Atomic source-, pin-, graphic-, and generated-view symbol transaction.
-    pub create_model_bound_symbol: CreateModelBoundSymbolDialogState,
+    pub subcircuit_symbol: SubcircuitSymbolDialogState,
 
     /// Validated RSpice/SVG/EDIF symbol import transaction.
     pub symbol_import: SymbolImportDialogState,
@@ -396,22 +396,6 @@ impl DesignState {
     /// the schematic's grid changed.
     pub fn follow_schematic_grid(&mut self, model: &crate::workbench::app_state::Model) {
         self.schematic_snap.grid_size = model.schematic.session.editor.snap_engine.grid_size;
-    }
-
-    /// Open Create symbol over `model`, from the model `selected_model` names
-    /// in the Models workspace when the library holds it.
-    pub fn open_create_model_bound_symbol(
-        &mut self,
-        model: &crate::workbench::app_state::Model,
-        wb: &mut WorkbenchSession,
-        selected_model: Option<&str>,
-    ) {
-        crate::workbench::app::dialogs::create_model_bound_symbol::open_create_model_bound_symbol_dialog(
-            &mut self.create_model_bound_symbol,
-            model,
-            wb,
-            selected_model,
-        );
     }
 
     /// The style a cycle sets next, in the upgraded toolbar's exact

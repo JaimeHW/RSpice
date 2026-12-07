@@ -49,7 +49,7 @@ fn every_retained_dialog_owner_blocks_background_shortcuts() {
     assert_blocks_shortcuts(|dialogs| dialogs.project.rename_cell_dialog = true);
     assert_blocks_shortcuts(|dialogs| dialogs.design.rename_selection.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.design.renumber_parts.open = true);
-    assert_blocks_shortcuts(|dialogs| dialogs.design.create_model_bound_symbol.open = true);
+    assert_blocks_shortcuts(|dialogs| dialogs.design.subcircuit_symbol.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.design.symbol_import.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.design.pin_table.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.settings.preferences_open = true);
@@ -384,8 +384,8 @@ const DIALOG_GATE: &[DialogRow] = &[
     ("selection_bulk_edit", |dialogs| {
         dialogs.design.selection_bulk_edit.open = true;
     }),
-    ("create_model_bound_symbol", |dialogs| {
-        dialogs.design.create_model_bound_symbol.open = true;
+    ("subcircuit_symbol", |dialogs| {
+        dialogs.design.subcircuit_symbol.open = true;
     }),
     ("symbol_import", |dialogs| {
         dialogs.design.symbol_import.open = true

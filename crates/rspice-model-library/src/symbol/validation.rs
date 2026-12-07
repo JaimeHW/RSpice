@@ -120,7 +120,7 @@ pub(super) fn validate_pins(pins: &[SymbolPinDefinition]) -> Result<(), SymbolDe
     let mut names = HashSet::new();
     let mut orders = HashSet::new();
     for pin in pins {
-        if validate_key(&pin.name).is_err() {
+        if !is_terminal_name(&pin.name) {
             return Err(SymbolDefinitionError::InvalidPin(format!(
                 "`{}` is not a portable terminal name",
                 pin.name
@@ -499,6 +499,16 @@ pub(super) fn form_diag(
         field_key: field.map(|field| field.key.clone()),
         message: message.to_owned(),
     });
+}
+
+/// A terminal is named as a subcircuit's formal is: letters, digits and
+/// underscores, a leading digit included, as vendor models number their
+/// nodes (`.subckt AMP 1 2 99 50 45`).
+fn is_terminal_name(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_')
 }
 
 pub(super) fn validate_key(value: &str) -> Result<(), ()> {
