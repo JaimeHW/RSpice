@@ -308,6 +308,28 @@ pub fn symbol_edit_request(
     }
 }
 
+/// Naming the pin the Pin tool has just placed is part of placing it, as a
+/// pin is added in one step in KiCad and Virtuoso: the placement's undo step
+/// takes the name, so one Undo takes the named pin away. Whether that step
+/// was on top to take it.
+fn fold_name_into_placement(
+    symbol: &mut SymbolUiState,
+    model: &Model,
+    pin: &str,
+    name: &str,
+) -> bool {
+    let key = model.workspace.content.active_key();
+    if symbol.history.undo_step(&key) != Some(format!("Place pin {pin}").as_str()) {
+        return false;
+    }
+    let Some(mut placed) = symbol.history.pop_undo(&key) else {
+        return false;
+    };
+    placed.step = format!("Place pin {name}");
+    symbol.history.record_edit(key, placed, usize::MAX);
+    true
+}
+
 /// Apply `request` while the source, selection and tool it was made against
 /// still hold and nothing holds the application modal (`modal_open`).
 pub fn apply_symbol_edit_request(
@@ -364,6 +386,10 @@ pub fn apply_symbol_edit_request(
     let capabilities = SymbolEditCapabilities {
         edit: !model.schematic_edit_read_only(),
     };
+    let naming = match &request.action {
+        SymbolEditAction::RenamePlacedPin { pin, name } => Some((pin.clone(), name.clone())),
+        _ => None,
+    };
     let outcome = commands::apply_edit(
         &mut symbol.editor,
         &mut document,
@@ -375,7 +401,12 @@ pub fn apply_symbol_edit_request(
         wb.prompt(refusal);
     }
     if let Some(before) = outcome.undo_before {
-        record_symbol_edit(symbol, model, &before, &outcome.step);
+        let folded = naming
+            .as_ref()
+            .is_some_and(|(pin, name)| fold_name_into_placement(symbol, model, pin, name));
+        if !folded {
+            record_symbol_edit(symbol, model, &before, &outcome.step);
+        }
     }
     if outcome.changed {
         let stored = match metadata {

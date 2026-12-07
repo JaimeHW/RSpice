@@ -654,3 +654,26 @@ fn a_flat_rectangle_says_why_it_waits() {
         Some(&SymbolShape::rectangle(p(-100, -80), p(-60, -40)))
     );
 }
+
+/// Placing a pin and naming it in the entry the placement opens is one
+/// step: one Undo takes the named pin away.
+#[test]
+fn placing_and_naming_a_pin_is_one_step() {
+    let mut desk = bench();
+    desk.key(Key::P);
+    desk.click_pt(p(-60, 60));
+    assert!(desk.app.state.design.symbol.editor.pin_name_draft.is_some());
+    desk.type_text("A0");
+    desk.key(Key::Enter);
+
+    assert!(desk.document().pin("A0").is_some());
+    assert_eq!(desk.undo(), (Some("Place pin A0".to_owned()), 1));
+    desk.key_with(Key::Z, Modifiers::COMMAND);
+    let pins: Vec<_> = desk
+        .document()
+        .pins
+        .into_iter()
+        .map(|pin| pin.name)
+        .collect();
+    assert_eq!(pins, vec!["out".to_owned()]);
+}
