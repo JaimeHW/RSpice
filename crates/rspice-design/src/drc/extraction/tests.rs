@@ -915,6 +915,52 @@ fn a_symbol_placement_is_walked_as_the_unconfigured_plan_binds_it() {
     }
 }
 
+/// An instance placed before its cell lost a pin still has its cell: the
+/// check claims no missing source for it, and the deck refuses it with the
+/// reason the hierarchy walk gives, which says what to update.
+#[test]
+fn a_stale_instance_is_not_called_unknown() {
+    let mut design = Rebindable::new();
+    let mut binding = LibraryCellInstance::new("work", "amp", "schematic");
+    binding.terminal_order = vec!["a".to_owned()];
+    let stale = Component::new(1, ComponentType::CellInstance, Point::new(0, 0))
+        .with_library_cell(binding)
+        .with_name_value("X1", "amp");
+    let top = SchematicDocument {
+        components: vec![stale],
+        ..SchematicDocument::default()
+    };
+    design.views.insert("work/top/schematic".to_owned(), top);
+    let (resolution, plan) = resolve_hierarchy(
+        HierarchyContext {
+            documents: &Buffers(&design.views),
+            libraries: &design.libraries,
+            project_id: design.project,
+            project_sources: &design.sources,
+            source_files: &ProjectKeysOnly,
+        },
+        CellViewRef::new("work", "top", "schematic"),
+        None,
+    );
+    assert!(!resolution.is_valid(), "the stale instance blocks the run");
+    let hierarchy = HierarchySource::from_buffers(&design.views).with_execution_plan(plan);
+
+    let result = design.check(&hierarchy);
+    assert!(
+        of_type(&result, DrcViolationType::UnknownComponent).is_empty(),
+        "{:?}",
+        result.violations()
+    );
+    assert_eq!(
+        hierarchy.materialized_binding(&InstancePath::parse("/X1").expect("an instance path")),
+        Err(
+            "X1's pins no longer match cell amp: amp no longer has pin a. Select X1 and run \
+             Update instance interface, or run Update all instances."
+                .to_owned()
+        )
+    );
+}
+
 /// The reference rules decide by what the deck does with the name, driven
 /// through the extraction that computes it.
 #[test]

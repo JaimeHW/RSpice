@@ -129,11 +129,15 @@ fn component_known(
     if context.plan_path.is_some() {
         // The plan decides what this occurrence binds, and it is asked: an
         // occurrence it could not materialize is one the deck cannot write.
+        // One whose pins only no longer match its cell has its master; the
+        // run's hierarchy check says what to update, and no source is
+        // missing.
         return context.occurrence(component).map(|path| {
             hierarchy
                 .execution_binding(&path)
                 .and_then(ConfigurationExecutionBinding::materialized_binding)
                 .is_some()
+                || hierarchy.occurrence_is_stale(&path)
         });
     }
     if writes_its_own_text(binding) {

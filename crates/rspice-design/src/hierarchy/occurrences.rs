@@ -30,6 +30,9 @@ pub(super) struct OccurrenceNode {
     /// Why its own row did not resolve, in the words the run refuses it
     /// with, when it did not.
     pub(super) refusal: Option<String>,
+    /// Whether that refusal is only that the placement's pins no longer
+    /// match its cell, whose master itself resolves.
+    pub(super) stale: bool,
     /// Its children, in the order its master places them.
     pub(super) children: Vec<OccurrenceEdge>,
     /// Indices into `children`, ordered by folded name, to find one by path.

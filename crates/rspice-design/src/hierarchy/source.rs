@@ -185,6 +185,15 @@ impl<'a> HierarchySource<'a> {
             })
     }
 
+    /// Whether the occurrence at `path` is refused only because its pins no
+    /// longer match its cell: its master resolves, and the run's hierarchy
+    /// check says what to update.
+    pub fn occurrence_is_stale(&self, path: &InstancePath) -> bool {
+        self.execution_plan
+            .as_ref()
+            .is_some_and(|plan| plan.is_stale(path))
+    }
+
     /// The frozen plan this source was bound to, when it carries one. A source
     /// indexed straight from workspace buffers — an inspection of one cell view
     /// rather than an execution — carries none.

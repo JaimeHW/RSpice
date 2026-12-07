@@ -304,6 +304,14 @@ impl ConfigurationExecutionPlan {
         self.occurrences.nodes[node].refusal.as_deref()
     }
 
+    /// Whether the occurrence at `instance_path` was refused only because
+    /// its pins no longer match its cell, whose master itself resolves.
+    pub fn is_stale(&self, instance_path: &InstancePath) -> bool {
+        self.occurrences
+            .node_at(instance_path)
+            .is_some_and(|node| self.occurrences.nodes[node].stale)
+    }
+
     /// Every occurrence that runs something, with its own path, in the order
     /// the design places them. Counting them costs nothing; walking them
     /// costs what they are.
@@ -997,6 +1005,26 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
             Ok(master) => (master, None),
             Err(error) => (None, Some(error)),
         };
+        // A placement refused only because its pins no longer match its
+        // cell resolves once its pins are not compared: the cell is there,
+        // and the refusal already says what to update.
+        let stale = resolution_error.is_some()
+            && placement.is_some_and(|placed| {
+                if placed.terminal_order.is_empty() {
+                    return false;
+                }
+                let mut unpinned = placed.clone();
+                unpinned.terminal_order.clear();
+                self.resolve_master(
+                    instance,
+                    searched,
+                    Some(&unpinned),
+                    &search_order,
+                    configured_model_section.as_deref(),
+                )
+                .is_ok_and(|master| master.is_some())
+            });
+        self.nodes[node].stale = stale;
         let resolved_reference = master
             .as_ref()
             .and_then(|(_, reference)| reference.clone())
