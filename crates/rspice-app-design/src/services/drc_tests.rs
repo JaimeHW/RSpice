@@ -348,7 +348,17 @@ fn typed_bus_member_conflict_is_reported_by_drc_and_honors_severity_policy() {
 
 #[test]
 fn duplicate_authored_cell_outputs_on_bus_member_are_reported_with_policy_severity() {
-    let (libraries, buffers) = library_with_authored_amp_symbol();
+    let (libraries, mut buffers) = library_with_authored_amp_symbol();
+    // Only logic outputs fight over a node: the master types OUT logic, as a
+    // digital amplifier's schematic port is.
+    let master = buffers
+        .get_mut(&CellViewRef::new("work", "amp", "schematic").key())
+        .expect("the master");
+    for port in &mut master.document_mut_for_test().components {
+        if port.value == "OUT" {
+            port.params.push_str(" signal_type=logic");
+        }
+    }
     let hierarchy = HierarchySource::from_workspace(libraries.catalog(), &buffers);
     let mut first = authored_amp_instance();
     first.id = 10;
