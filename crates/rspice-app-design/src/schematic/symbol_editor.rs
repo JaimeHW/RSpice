@@ -215,17 +215,22 @@ pub fn show(
     // No breadcrumb overlay: the document tab and the inspector's eyebrow
     // both name the view this canvas is drawing.
     let reference = &canvas.model.workspace.content.active_view;
-    surface::canvas_check_note(
-        ui.ctx(),
-        document.pin_summary(&canvas.model.symbol_interface(reference)),
-        canvas.model.symbol_contract_source(reference),
-        stage,
-    );
     // The way to a first drawing lies on the canvas until a shape is drawn
     // or a pin placed, then fades where it stands: it takes no room the
-    // canvas would get back, so the drawing never jumps.
+    // canvas would get back, so the drawing never jumps. While it is there
+    // it is all the canvas says about the pins: the check note would only
+    // count the pins it offers to place.
     let undrawn =
         document.body.is_empty() && document.pins.iter().all(|pin| pin.position.is_none());
+    let card = undrawn && !ports.is_empty();
+    if !card {
+        surface::canvas_check_note(
+            ui.ctx(),
+            document.pin_summary(&canvas.model.symbol_interface(reference)),
+            canvas.model.symbol_contract_source(reference),
+            stage,
+        );
+    }
     if !ports.is_empty()
         && let Some(request) = surface::generate_overlay(
             ui.ctx(),
