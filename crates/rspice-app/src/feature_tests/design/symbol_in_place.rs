@@ -14,18 +14,24 @@ use rspice_app_workbench::workbench::framework::command_registry::ids;
 use rspice_schematic_editor::symbol_editor::session::SymbolSelection;
 use rspice_schematic_editor::view::coordinates::viewport_from_camera;
 
-/// The centre of the `accent` ink within ten pixels of `around`, and how
-/// many pixels of it there are.
-fn accent_centroid(
+/// Half the side of the square the canvas marks a terminal with.
+const MARK_HALF_SIDE: f32 = 4.0;
+
+/// The centre of the terminal mark drawn in `ink` at `around`, and how many
+/// pixels of it there are. A selected pin's lead is raised in the same ink
+/// and runs from the mark's centre to the body, so only the band the
+/// mark's outline takes is read: the lead inks nothing there the outline
+/// does not, and a mark off its place moves its outline out of the band.
+fn mark_centre(
     canvas: &rspice_app_workbench::ui::raster::Canvas,
-    accent: Color32,
+    ink: Color32,
     around: Pos2,
 ) -> (Pos2, usize) {
     let near = |pixel: Color32| {
         pixel
             .to_array()
             .iter()
-            .zip(accent.to_array())
+            .zip(ink.to_array())
             .take(3)
             .all(|(a, b)| a.abs_diff(b) <= 40)
     };
@@ -36,8 +42,12 @@ fn accent_centroid(
             let (Ok(px), Ok(py)) = (usize::try_from(x), usize::try_from(y)) else {
                 continue;
             };
-            if canvas.pixel(px, py).is_some_and(near) {
-                sum += vec2(x as f32 + 0.5, y as f32 + 0.5);
+            let at = Pos2::new(x as f32 + 0.5, y as f32 + 0.5);
+            let off = (at - around).abs().max_elem();
+            if (MARK_HALF_SIDE - 2.0..=MARK_HALF_SIDE).contains(&off)
+                && canvas.pixel(px, py).is_some_and(near)
+            {
+                sum += at.to_vec2();
                 count += 1;
             }
         }
@@ -70,13 +80,15 @@ fn in_place_pins_land_on_the_instance_pins_in_every_orientation() {
                 .set_selection(selection);
             fixture.frame(vec![]);
             let output = fixture.frame(vec![]);
-            let accent = rspice_app_workbench::ui::tokens::Tokens::get(&fixture.ctx)
+            // The pins are selected, so the canvas draws them in the
+            // selection ink, as a selected part is drawn on a schematic.
+            let selected = rspice_app_workbench::ui::tokens::Tokens::get(&fixture.ctx)
                 .color
-                .accent;
+                .canvas_select;
             let canvas = rspice_app_workbench::ui::raster::rasterize(&fixture.ctx, SCREEN, &output);
             for (name, world) in &terminals {
                 let expected = fixture.screen(*world);
-                let (centre, count) = accent_centroid(&canvas, accent, expected);
+                let (centre, count) = mark_centre(&canvas, selected, expected);
                 if count < 8 || (centre - expected).length() > 1.0 {
                     failures.push(format!(
                         "{rotation:?} mirrored={mirror_h} pin {name}: pad at {centre:?} \
