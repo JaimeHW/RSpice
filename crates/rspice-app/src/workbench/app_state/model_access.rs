@@ -242,7 +242,17 @@ impl AppState {
         let facts = self.slot_facts();
         self.model.refresh_lettering(facts);
         self.model.refresh_sheet_overflow(facts);
-        self.model.refresh_live_checks(now, facts)
+        let published = self.model.diagnostics.generation();
+        let wait = self.model.refresh_live_checks(now, facts);
+        // A schematic checked as it settles has the symbol drawn by hand
+        // beside it checked too: a port change can leave it behind.
+        if self.model.diagnostics.generation() != published {
+            rspice_app_design::workbench::app::actions::workspace::symbol_document::check_drawn_symbol_beside_schematic(
+                &mut self.model,
+                facts,
+            );
+        }
+        wait
     }
 
     // Application half of a model operation; it becomes a request.

@@ -113,7 +113,28 @@ pub(crate) fn apply_pending(ctx: &Context, app: &mut RSpiceApp) {
             component_id,
             pin,
         } => mark_pin_no_connect(app, &cell_view, component_id, &pin),
+        DiagnosticRoute::UpdateSymbolPins { symbol } => update_symbol_pins(app, &symbol),
     }
+}
+
+/// Open `symbol` and bring its pins in step with its cell's interface, as
+/// Update pins does; its pins are then checked again, so the findings that
+/// asked for it answer. The prompt says what changed, or why nothing did.
+fn update_symbol_pins(app: &mut RSpiceApp, symbol: &CellViewRef) {
+    let state = &mut app.state;
+    state.open_workspace_view(symbol.clone());
+    state.workbench.activate(Workspace::Design);
+    if state.model.workspace.content.active_view != *symbol {
+        return;
+    }
+    let facts = state.slot_facts();
+    let said = rspice_app_design::workbench::app::actions::workspace::symbol_document::update_active_symbol_pins_and_check(
+        &mut state.design.symbol,
+        &mut state.model,
+        &mut state.workbench,
+        facts,
+    );
+    state.prompt(said);
 }
 
 /// Open `cell_view` on the sheet of the part `component_id` and mark its

@@ -242,6 +242,9 @@ pub enum DiagnosticRoute {
         component_id: u64,
         pin: String,
     },
+    /// A symbol opened with its pins brought in step with its cell's
+    /// interface, as Update pins does.
+    UpdateSymbolPins { symbol: CellViewRef },
 }
 
 /// What following a sheet's overflow shows of it.

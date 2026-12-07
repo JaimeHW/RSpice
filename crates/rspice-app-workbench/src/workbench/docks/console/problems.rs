@@ -903,6 +903,7 @@ const fn lands_on_canvas(route: &DiagnosticRoute) -> bool {
             ..
         } | DiagnosticRoute::PartsNeedingModel { .. }
             | DiagnosticRoute::MarkNoConnect { .. }
+            | DiagnosticRoute::UpdateSymbolPins { .. }
     )
 }
 
@@ -921,7 +922,8 @@ fn route_refusal(state: &impl ConsoleHost, route: &DiagnosticRoute) -> Option<St
         | DiagnosticRoute::RunLogLine { .. }
         | DiagnosticRoute::SheetOverflow { .. }
         | DiagnosticRoute::PartsNeedingModel { .. }
-        | DiagnosticRoute::MarkNoConnect { .. } => None,
+        | DiagnosticRoute::MarkNoConnect { .. }
+        | DiagnosticRoute::UpdateSymbolPins { .. } => None,
     }
 }
 

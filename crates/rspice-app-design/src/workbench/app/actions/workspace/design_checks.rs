@@ -23,6 +23,9 @@ use crate::workbench::state::WorkbenchSession;
 pub(crate) fn check_cellview(model: &mut Model, wb: &mut WorkbenchSession, facts: SlotFacts) {
     let checked = check_active_cellview(model, wb, facts);
     report(model, wb, "Cellview checks", checked);
+    // A schematic's check reaches the symbol drawn by hand beside it, which
+    // a port change can leave behind.
+    super::symbol_document::check_drawn_symbol_beside_schematic(model, facts);
 }
 
 /// Check Design: the configured design, walked from the simulation root,

@@ -613,6 +613,92 @@ fn an_orphaned_pin_goes_in_one_step_from_its_finding() {
     );
 }
 
+/// A port added beside a symbol drawn by hand stands on the Problems page
+/// once the schematic is checked: the row for the pin the symbol lacks
+/// offers Update pins, which opens the symbol, draws the pin in and answers
+/// the finding.
+#[test]
+fn a_symbol_left_behind_is_a_problem_whose_row_updates_its_pins() {
+    use rspice_app_state::workbench::app_state::diagnostic_store::{
+        DiagnosticInputs, DiagnosticRecord,
+    };
+
+    let unplaced = |replay: &Replay, symbol: &CellViewRef| -> Vec<DiagnosticRecord> {
+        replay
+            .app
+            .state
+            .model
+            .diagnostics
+            .batches()
+            .filter(|batch| {
+                batch.inputs
+                    == DiagnosticInputs::SymbolPins {
+                        subject: symbol.clone(),
+                    }
+            })
+            .flat_map(|batch| batch.records.iter())
+            .filter(|record| record.canonical.code.as_ref() == "SYMBOL-UNPLACED-PIN")
+            .cloned()
+            .collect()
+    };
+    let mut replay = new_project();
+    let schematic = replay.app.state.model.workspace.content.active_view.clone();
+    let symbol = symbol_of(&schematic);
+    declare(
+        &mut replay,
+        &[("IN", PortDirection::In), ("OUT", PortDirection::Out)],
+    );
+    open(&mut replay, &symbol);
+    hand_edit(&mut replay, "Move pin", |document| {
+        let pin = document.pins.iter_mut().find(|pin| pin.name == "OUT");
+        let pin = pin.expect("OUT is drawn");
+        pin.position = pin.position.map(|at| at + Point::new(0, 20));
+    });
+    open(&mut replay, &schematic);
+    declare(&mut replay, &[("EN", PortDirection::In)]);
+    assert!(
+        document(&replay.app, &symbol).pin("EN").is_none(),
+        "the schematic leaves the symbol drawn by hand alone"
+    );
+
+    replay
+        .app
+        .execute_command_key(DesignCommand::CheckCellview.key());
+    replay.frames(Vec::new());
+    let rows = unplaced(&replay, &symbol);
+    let [row] = rows.as_slice() else {
+        panic!("one row for the pin the symbol lacks: {rows:?}");
+    };
+    assert!(row.message.ends_with(": EN"), "{}", row.message);
+    let update = row
+        .verbs
+        .iter()
+        .find(|verb| verb.label == "Update pins from schematic")
+        .expect("the row offers Update pins");
+
+    replay
+        .app
+        .state
+        .model
+        .diagnostics
+        .request_route(update.route.clone());
+    replay.frames(Vec::new());
+    assert_eq!(
+        replay.app.state.model.workspace.content.active_view, symbol,
+        "the symbol is opened"
+    );
+    assert!(
+        document(&replay.app, &symbol)
+            .pin("EN")
+            .is_some_and(|pin| pin.position.is_some()),
+        "Update pins draws EN in"
+    );
+    assert!(
+        unplaced(&replay, &symbol).is_empty(),
+        "the finding is answered"
+    );
+}
+
 /// Update pins is named for the drawing it takes the pins from wherever it
 /// shows: the navigator's button (the toolbar has none), the Design menu
 /// row, the palette row that runs it, and the step Undo then takes back.

@@ -31,7 +31,7 @@ use super::{NavigationParts, read_only_master_message};
 use crate::workbench::app_state::design_checks::location_key;
 use crate::workbench::app_state::diagnostic_store::{
     DiagnosticInputs, DiagnosticLevel, DiagnosticRecord, DiagnosticRoute, DiagnosticSubject,
-    FindingKey, mint_canonical,
+    FindingKey, FindingVerb, mint_canonical,
 };
 use crate::workbench::{SymbolCommitIntent, SymbolDocumentSnapshot};
 use rspice_design::symbol::publication::{EncodedSymbolEditorBundle, check_symbol_pins};
@@ -984,6 +984,7 @@ pub(crate) fn cycle_active_symbol_pin_finding(nav: &mut NavigationParts<'_>, ste
             | Some(DiagnosticRoute::DeckPlace { .. } | DiagnosticRoute::SheetOverflow { .. })
             | Some(DiagnosticRoute::PartsNeedingModel { .. })
             | Some(DiagnosticRoute::MarkNoConnect { .. })
+            | Some(DiagnosticRoute::UpdateSymbolPins { .. })
             | None => None,
         })
         .collect();
@@ -1075,6 +1076,80 @@ pub fn run_active_symbol_pin_checks(model: &mut Model, facts: SlotFacts) {
     model.record(LogSeverity::Info, LogSource::Studio, summary);
 }
 
+/// Check the symbol drawn by hand beside the schematic in front against
+/// the schematic's ports, and state what the check finds on the Problems
+/// page: when the schematic has left the symbol behind, or while an earlier
+/// check of the symbol stands there. A symbol the schematic draws itself is
+/// kept in step and is not checked here, nor one beside a schematic that
+/// declares no port yet.
+pub fn check_drawn_symbol_beside_schematic(model: &mut Model, facts: SlotFacts) {
+    if model.workspace.content.active_view_type() != Some(crate::state::ViewType::Schematic) {
+        return;
+    }
+    let schematic = &model.workspace.content.active_view;
+    let symbol = CellViewRef::new(
+        &schematic.library,
+        &schematic.cell,
+        rspice_design::symbol::generated::GENERATED_SYMBOL_VIEW,
+    );
+    let drawn_by_hand = model
+        .library_manager
+        .get_library(&symbol.library)
+        .and_then(|library| library.get_cell(&symbol.cell))
+        .and_then(|cell| cell.get_view(&symbol.view))
+        .is_some_and(|view| {
+            view.view_type == crate::state::ViewType::Symbol
+                && !rspice_design::symbol::generated::is_generated_symbol(view)
+        });
+    if !drawn_by_hand {
+        return;
+    }
+    let Ok(inputs) = model.symbol_pin_check_inputs(&symbol) else {
+        return;
+    };
+    let behind = matches!(&inputs.interface, SymbolInterface::Declared(ports) if !ports.is_empty())
+        && !inputs.document.pin_summary(&inputs.interface).matches();
+    let standing = model
+        .diagnostics
+        .batch(&DiagnosticInputs::SymbolPins {
+            subject: symbol.clone(),
+        })
+        .is_some();
+    if !behind && !standing {
+        return;
+    }
+    let mut result = check_symbol_pins(
+        &inputs.document,
+        &inputs.interface,
+        inputs.binding.as_ref(),
+        &symbol,
+        model.symbol_contract_source(&symbol),
+    );
+    rspice_design::drc::CheckWaivers::for_subject(&inputs.document.waivers).apply(&mut result);
+    if let Err(error) = publish_symbol_pin_check_result(model, symbol, facts, &result) {
+        model.record(
+            LogSeverity::Error,
+            LogSource::Studio,
+            format!("Symbol pin check findings could not be published: {error}"),
+        );
+    }
+}
+
+/// Update pins on the symbol in front, then check its pins again so the
+/// findings that asked for it answer. Answers what the status line says.
+pub fn update_active_symbol_pins_and_check(
+    symbol: &mut SymbolUiState,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+    facts: SlotFacts,
+) -> String {
+    let said = match update_active_symbol_pins_from_contract(symbol, model, wb) {
+        Ok(text) | Err(text) => text,
+    };
+    run_active_symbol_pin_checks(model, facts);
+    said
+}
+
 /// Publish what the symbol pin checks found, as canonical records.
 ///
 /// Its own entry point with its own guard rather than a loosened
@@ -1091,6 +1166,16 @@ fn publish_active_symbol_pin_check_result(
         return Err("symbol pin findings can only be published from a symbol view".to_owned());
     }
     let subject = model.workspace.content.active_view.clone();
+    publish_symbol_pin_check_result(model, subject, facts, result)
+}
+
+/// Publish what the pin checks found on the symbol `subject`, open or not.
+fn publish_symbol_pin_check_result(
+    model: &mut Model,
+    subject: CellViewRef,
+    facts: SlotFacts,
+    result: &rspice_design::drc::DrcResult,
+) -> Result<(), String> {
     // Derived before the batch is inserted, because resolving a route
     // reads the state the insertion takes mutably.
     let mut records = symbol_pin_records(model, &subject, result);
@@ -1149,6 +1234,20 @@ fn symbol_pin_records(
         })
         .collect();
     let canonicals = mint_canonical(&keys, revision, &format!("symbol-pins:{document_id}"));
+    let update_pins = matches!(
+        model.symbol_interface(subject),
+        SymbolInterface::Declared(ports) if !ports.is_empty()
+    )
+    .then(|| FindingVerb {
+        label: crate::workbench::design::commands::update_pins_label(
+            model.symbol_contract_source(subject),
+        )
+        .to_owned(),
+        description: "Open the symbol and draw in the pins its interface declares".to_owned(),
+        route: DiagnosticRoute::UpdateSymbolPins {
+            symbol: subject.clone(),
+        },
+    });
     result
         .violations()
         .iter()
@@ -1161,7 +1260,7 @@ fn symbol_pin_records(
                 crate::schematic::view::violations::location_anchor(model, &violation.location)
                     .map(DiagnosticRoute::Anchor);
             canonical.suppression = violation.waiver.as_ref().map(waivers::suppression_of);
-            DiagnosticRecord::new(
+            let record = DiagnosticRecord::new(
                 canonical,
                 violation.severity.into(),
                 DiagnosticSubject::new(project, violation.location.display())
@@ -1171,8 +1270,25 @@ fn symbol_pin_records(
             .keyed(key)
             .with_details(violation.violation_type.suggested_fix())
             .with_rule(violation.violation_type.rule().explanation)
-            .with_route(route)
-            .with_waiver_action(waivers::finding_waiver_action(subject, violation))
+            .with_waiver_action(waivers::finding_waiver_action(subject, violation));
+            // A pin the interface declares and the symbol lacks is drawn in
+            // by Update pins: its row offers it beside Follow.
+            match (route, &update_pins) {
+                (Some(route), Some(update))
+                    if violation.violation_type
+                        == rspice_design::drc::DrcViolationType::SymbolUnplacedPin =>
+                {
+                    record.with_verbs(vec![
+                        FindingVerb {
+                            label: "Follow".to_owned(),
+                            description: "Follow this finding to where it is".to_owned(),
+                            route,
+                        },
+                        update.clone(),
+                    ])
+                }
+                (route, _) => record.with_route(route),
+            }
         })
         .collect()
 }
