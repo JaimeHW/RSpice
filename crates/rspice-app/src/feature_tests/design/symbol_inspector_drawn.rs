@@ -568,8 +568,8 @@ fn a_style_row_restyles_every_selected_shape_as_one_undo_step() {
     };
 
     select_both(&mut editor);
-    assert_eq!(editor.values["Stroke"], "normal");
-    pick(&mut editor, "Stroke", "heavy");
+    assert_eq!(editor.values["Stroke"], "Normal");
+    pick(&mut editor, "Stroke", "Heavy");
     assert!(
         styles(&editor)
             .iter()
@@ -586,14 +586,14 @@ fn a_style_row_restyles_every_selected_shape_as_one_undo_step() {
 
     editor.app.state.design.symbol.editor.select_shape(1);
     editor.pass(Vec::new());
-    pick(&mut editor, "Dash", "dashed");
+    pick(&mut editor, "Dash", "Dashed");
     assert_eq!(history(&editor), (2, Some("Set dash".to_owned())));
     select_both(&mut editor);
     assert_eq!(editor.values["Dash"], "Mixed");
-    assert_eq!(editor.values["Stroke"], "heavy");
+    assert_eq!(editor.values["Stroke"], "Heavy");
 
-    pick(&mut editor, "Dash", "dotted");
-    pick(&mut editor, "Fill", "solid");
+    pick(&mut editor, "Dash", "Dotted");
+    pick(&mut editor, "Fill", "Solid");
     let both = SymbolStyle {
         stroke: SymbolStroke::Heavy,
         dash: SymbolDash::Dotted,
@@ -613,7 +613,7 @@ fn a_style_row_restyles_every_selected_shape_as_one_undo_step() {
     // The undo lands between frames, as a command does; a frame shows the
     // undone shapes before the pointer reaches the row, as the app repaints.
     editor.pass(Vec::new());
-    pick(&mut editor, "Fill", "background");
+    pick(&mut editor, "Fill", "Background");
     assert!(
         styles(&editor)
             .iter()

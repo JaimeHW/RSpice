@@ -1250,7 +1250,7 @@ fn a_shape_is_reshaped_and_restyled_in_place() {
         click_at(&mut fixture.replay, at);
     };
     press(&mut fixture, "Stroke");
-    press(&mut fixture, "heavy");
+    press(&mut fixture, "Heavy");
     assert_eq!(
         body(&fixture)[index].style().map(|style| style.stroke),
         Some(SymbolStroke::Heavy),

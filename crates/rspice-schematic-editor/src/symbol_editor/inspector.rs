@@ -1188,7 +1188,7 @@ fn run_rows(
     let mut size_value = size.label().to_owned();
     let size_options = SymbolTextSize::ALL
         .into_iter()
-        .map(|option| (option.label().to_owned(), option.label().to_owned()))
+        .map(|option| (option.label().to_owned(), sentence(option.label())))
         .collect::<Vec<_>>();
     if property_row_combo(
         ui,
@@ -1208,7 +1208,7 @@ fn run_rows(
     let mut align_value = align.label().to_owned();
     let align_options = SymbolTextAlign::ALL
         .into_iter()
-        .map(|option| (option.label().to_owned(), option.label().to_owned()))
+        .map(|option| (option.label().to_owned(), sentence(option.label())))
         .collect::<Vec<_>>();
     if property_row_combo(
         ui,
@@ -1228,7 +1228,7 @@ fn run_rows(
     let mut rotation_value = rotation.label().to_owned();
     let rotation_options = SymbolTextRotation::ALL
         .into_iter()
-        .map(|option| (option.label().to_owned(), option.label().to_owned()))
+        .map(|option| (option.label().to_owned(), sentence(option.label())))
         .collect::<Vec<_>>();
     if property_row_combo(
         ui,
@@ -1313,11 +1313,11 @@ fn style_choice<T: Copy + PartialEq>(
     name: fn(T) -> &'static str,
 ) -> Option<T> {
     let current = shared(values);
-    let shown = current.map_or(MIXED, name);
-    let mut selected = shown.to_owned();
+    let mut selected = current.map_or(MIXED, name).to_owned();
+    let shown = current.map_or_else(|| MIXED.to_owned(), |value| sentence(name(value)));
     let entries = options
         .iter()
-        .map(|option| (name(*option).to_owned(), name(*option).to_owned()))
+        .map(|option| (name(*option).to_owned(), sentence(name(*option))))
         .collect::<Vec<_>>();
     let picked = property_row_combo_showing(
         ui,
@@ -1325,7 +1325,7 @@ fn style_choice<T: Copy + PartialEq>(
         ("symbol-style", label),
         &mut selected,
         &entries,
-        shown,
+        &shown,
         true,
     );
     options
