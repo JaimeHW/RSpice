@@ -63,6 +63,9 @@ pub struct SceneView<'a> {
     /// once per frame through the same pointer target a click uses, and
     /// leaves it empty during a drag, a band, a popup or touch input.
     pub hover: Option<PointerTarget>,
+    /// A part the host draws itself, which the scene leaves out: the
+    /// instance a symbol is edited in place on.
+    pub drawn_elsewhere: Option<u64>,
 }
 
 /// The host resolves run provenance and probe materialization. The canvas only
@@ -314,7 +317,9 @@ pub fn draw_content(
     }
 
     for component in &view.design.document.components {
-        if !view.design.object_is_visible(component.id) {
+        if !view.design.object_is_visible(component.id)
+            || view.drawn_elsewhere == Some(component.id)
+        {
             continue;
         }
         let (min, max) = symbol_context.component_bounds(component);
@@ -750,6 +755,7 @@ mod band_tests {
                 hover_wire_vertex: None,
                 selection_filter: SchematicSelectionFilter::default(),
                 hover: None,
+                drawn_elsewhere: None,
             },
             SceneSymbols {
                 library: None,
@@ -883,6 +889,7 @@ mod hover_tests {
                 hover_wire_vertex: None,
                 selection_filter: SchematicSelectionFilter::default(),
                 hover,
+                drawn_elsewhere: None,
             },
             SceneSymbols {
                 library: None,

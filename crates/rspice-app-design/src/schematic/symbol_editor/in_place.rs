@@ -5,7 +5,9 @@
 //! symbol is drawn through the instance's transform and the pointer is read
 //! back through its inverse, so the symbol editor's own operations edit the
 //! symbol in symbol coordinates. The parent is painted by the schematic
-//! renderer itself, with nothing selected or hovered, under a veil.
+//! renderer itself, with nothing selected or hovered, under a veil, and
+//! without the edited instance: the editor draws that once, over the veil,
+//! lettered with the instance's own name, value and parameters.
 
 use std::collections::HashMap;
 
@@ -28,9 +30,11 @@ use rspice_schematic_editor::view::{
 use super::SymbolLibrary;
 use crate::schematic::view::{CanvasFacts, CanvasParts};
 use crate::state::{
-    PortSpec, SchematicNetHighlighting, SchematicProbe, SymbolDocument, SymbolEditorMetadata,
+    Component, PortSpec, SchematicNetHighlighting, SchematicProbe, SymbolDocument,
+    SymbolEditorMetadata,
 };
 use crate::ui::tokens::Tokens;
+use crate::workbench::app::SymbolInPlace;
 
 /// How far the parent recedes behind the symbol: the share of the canvas
 /// colour laid over it. What it draws stays legible, its wires included, so
@@ -46,8 +50,41 @@ pub(super) struct InPlaceFrame {
 
 /// The frame an in-place edit draws and reads the pointer through, after
 /// the frame's pan and zoom; `None` when the open symbol is not edited in
-/// place.
+/// place. The symbol editor letters the symbol as the edited instance, or,
+/// in the symbol's own view, as a new part.
 pub(super) fn frame(
+    ui: &Ui,
+    state: &mut CanvasParts<'_>,
+    rect: Rect,
+    response: &egui::Response,
+) -> Option<InPlaceFrame> {
+    let frame = parent_frame(ui, state, rect, response);
+    let instance = frame
+        .as_ref()
+        .and_then(|_| edited_instance(state.symbol_in_place()?, state))
+        .cloned();
+    state.design.symbol.editor.in_place_instance = instance;
+    frame
+}
+
+/// The instance `session` edits its symbol on, as the parent sheet holds it.
+fn edited_instance<'a>(
+    session: &SymbolInPlace,
+    state: &'a CanvasParts<'_>,
+) -> Option<&'a Component> {
+    state
+        .model
+        .workspace
+        .content
+        .schematic_buffers
+        .get(&session.parent.key())?
+        .document()
+        .components
+        .iter()
+        .find(|component| component.id == session.instance_id)
+}
+
+fn parent_frame(
     ui: &Ui,
     state: &mut CanvasParts<'_>,
     rect: Rect,
@@ -133,7 +170,8 @@ fn shows(
         && inside(pan.1 + max_y * zoom, height)
 }
 
-/// The parent, dimmed, and the symbol over it at full strength.
+/// The parent, dimmed and without the edited instance, and the symbol over
+/// it at full strength, where the instance stands.
 pub(super) fn draw(
     ui: &Ui,
     state: &CanvasFacts<'_>,
@@ -204,6 +242,7 @@ fn draw_parent(
             hover_wire_vertex: None,
             selection_filter: state.design.schematic_selection_filter,
             hover: None,
+            drawn_elsewhere: Some(session.instance_id),
         },
         scene::SceneSymbols {
             library: symbol_library,

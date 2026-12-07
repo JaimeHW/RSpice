@@ -374,6 +374,10 @@ pub struct SymbolEditorSession {
     pub snap_to_grid: bool,
     pub grid_spacing: SymbolGridSpacing,
     pub preview_as_placed: bool,
+    /// The instance a symbol edited in place stands as on its parent sheet,
+    /// which the canvas letters it as; `None` in the symbol's own view,
+    /// which letters it as a new part.
+    pub in_place_instance: Option<rspice_design::schematic::component::Component>,
     pub clipboard: SymbolClipboard,
 }
 
@@ -419,6 +423,7 @@ impl Default for SymbolEditorSession {
             snap_to_grid: true,
             grid_spacing: SymbolGridSpacing::Ten,
             preview_as_placed: false,
+            in_place_instance: None,
             clipboard: SymbolClipboard::default(),
         }
     }

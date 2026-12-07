@@ -14,7 +14,7 @@ use super::lod;
 use super::symbol_style::{broken_outline, inside_color, paint_fill, styled_stroke};
 use crate::symbols::PinLeads;
 use rspice_design::{
-    resolved_symbol::ResolvedCellSymbol,
+    resolved_symbol::{ResolvedCellSymbol, ResolvedSymbolPin},
     schematic::{
         component::Component,
         component_display::SchematicParameterLabelVisibility,
@@ -123,124 +123,157 @@ fn draw_symbol_body(
     leads: &PinLeads<'_>,
 ) {
     let body = &symbol.document().body;
-    let shaded = |shape: &&SymbolShape| shape.fill() == SymbolFill::Background;
-    for shape in body
-        .iter()
+    for index in body_paint_order(symbol.document()) {
+        draw_symbol_shape(
+            painter,
+            origin,
+            scale,
+            component,
+            symbol,
+            &body[index],
+            stroke,
+            ground,
+            leads,
+        );
+    }
+}
+
+/// The order a symbol's shapes are painted in, by index: every shape shaded
+/// with a background first, so the tint lies under every other line, pin
+/// and run of lettering, then the rest in the order the symbol keeps them.
+pub(crate) fn body_paint_order(document: &SymbolDocument) -> impl Iterator<Item = usize> + '_ {
+    let shaded = |index: &usize| document.body[*index].fill() == SymbolFill::Background;
+    (0..document.body.len())
         .filter(shaded)
-        .chain(body.iter().filter(|shape| !shaded(shape)))
-    {
-        let style = shape.style().unwrap_or_default();
-        let outline = styled_stroke(stroke, style);
-        let inside = inside_color(shape.fill(), stroke.color, ground);
-        match shape {
-            SymbolShape::Polyline { points, closed, .. } => {
-                let mut screen_points: Vec<Pos2> = points
-                    .iter()
-                    .map(|point| to_screen_symbol(origin, scale, component, symbol, *point))
-                    .collect();
-                screen_points.dedup();
-                if *closed && screen_points.len() > 2 {
-                    paint_fill(painter, &screen_points, inside);
-                    paint_outline(painter, screen_points, true, outline, style, scale);
-                } else {
-                    // A lead is wire, whatever the artwork it runs into.
-                    let rest = leads.paint_leads(painter, &screen_points, stroke);
-                    if rest.len() >= 2 {
-                        paint_outline(painter, rest.to_vec(), false, outline, style, scale);
-                    }
+        .chain((0..document.body.len()).filter(move |index| !shaded(index)))
+}
+
+/// One shape of the symbol's artwork in `stroke`, as a placed part draws
+/// it. A label letters nothing here: it is lettered with the instance's own
+/// values beside its name and value.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Independent canvas transform, resolved symbol, and paint inputs."
+)]
+pub(crate) fn draw_symbol_shape(
+    painter: &Painter,
+    origin: Pos2,
+    scale: f32,
+    component: &Component,
+    symbol: &ResolvedCellSymbol,
+    shape: &SymbolShape,
+    stroke: Stroke,
+    ground: Color32,
+    leads: &PinLeads<'_>,
+) {
+    let style = shape.style().unwrap_or_default();
+    let outline = styled_stroke(stroke, style);
+    let inside = inside_color(shape.fill(), stroke.color, ground);
+    match shape {
+        SymbolShape::Polyline { points, closed, .. } => {
+            let mut screen_points: Vec<Pos2> = points
+                .iter()
+                .map(|point| to_screen_symbol(origin, scale, component, symbol, *point))
+                .collect();
+            screen_points.dedup();
+            if *closed && screen_points.len() > 2 {
+                paint_fill(painter, &screen_points, inside);
+                paint_outline(painter, screen_points, true, outline, style, scale);
+            } else {
+                // A lead is wire, whatever the artwork it runs into.
+                let rest = leads.paint_leads(painter, &screen_points, stroke);
+                if rest.len() >= 2 {
+                    paint_outline(painter, rest.to_vec(), false, outline, style, scale);
                 }
             }
-            SymbolShape::Rectangle { min, max, .. } => {
-                let mut screen_points: Vec<Pos2> = rectangle_corners(*min, *max)
-                    .into_iter()
-                    .map(|point| to_screen_symbol(origin, scale, component, symbol, point))
-                    .collect();
-                screen_points.dedup();
-                if screen_points.len() > 2 {
-                    paint_fill(painter, &screen_points, inside);
-                    paint_outline(painter, screen_points, true, outline, style, scale);
-                } else if screen_points.len() == 2 {
-                    paint_outline(painter, screen_points, false, outline, style, scale);
-                }
-            }
-            SymbolShape::Circle { center, radius, .. } => {
-                let middle = to_screen_symbol(origin, scale, component, symbol, *center);
-                let reach = *radius as f32 * scale;
-                if let Some(inside) = inside {
-                    painter.circle_filled(middle, reach, inside);
-                }
-                if style.dash == SymbolDash::Solid {
-                    painter.circle_stroke(middle, reach, outline);
-                } else {
-                    let ring = SymbolCurve::of_arc(*center, *radius, 0, 360);
-                    paint_curve(
-                        painter, origin, scale, component, symbol, &ring, outline, style,
-                    );
-                }
-            }
-            SymbolShape::Arc {
-                center,
-                radius,
-                start_degrees,
-                sweep_degrees,
-                ..
-            } => {
-                let arc = SymbolCurve::of_arc(*center, *radius, *start_degrees, *sweep_degrees);
-                paint_curve(
-                    painter, origin, scale, component, symbol, &arc, outline, style,
-                );
-            }
-            SymbolShape::Curve { curve, .. } => {
-                paint_curve(
-                    painter, origin, scale, component, symbol, curve, outline, style,
-                );
-            }
-            SymbolShape::Arrow {
-                tip,
-                rotation_quarters,
-            } => {
-                let points: Vec<Pos2> = arrow_corners(*tip, *rotation_quarters)
-                    .into_iter()
-                    .map(|point| to_screen_symbol(origin, scale, component, symbol, point))
-                    .collect();
-                painter.add(Shape::convex_polygon(points, stroke.color, Stroke::NONE));
-            }
-            SymbolShape::Dot { center, radius } => {
-                painter.circle_filled(
-                    to_screen_symbol(origin, scale, component, symbol, *center),
-                    *radius as f32 * scale,
-                    stroke.color,
-                );
-            }
-            SymbolShape::Text {
-                anchor,
-                text,
-                size,
-                align,
-                rotation,
-            } => {
-                let Some(font_size) =
-                    lod::annotation_size(size.height() as f32, scale, painter.pixels_per_point())
-                else {
-                    continue;
-                };
-                paint_symbol_text(
-                    painter,
-                    to_screen_symbol(origin, scale, component, symbol, *anchor),
-                    symbol_text_align(component, *align, *rotation),
-                    *rotation,
-                    text,
-                    rspice_ui_kit::theme::mono(
-                        font_size,
-                        rspice_ui_kit::theme::FontWeight::Regular,
-                    ),
-                    stroke.color,
-                );
-            }
-            // Lettered with the instance's own values, beside its name and
-            // value.
-            SymbolShape::Label { .. } => {}
         }
+        SymbolShape::Rectangle { min, max, .. } => {
+            let mut screen_points: Vec<Pos2> = rectangle_corners(*min, *max)
+                .into_iter()
+                .map(|point| to_screen_symbol(origin, scale, component, symbol, point))
+                .collect();
+            screen_points.dedup();
+            if screen_points.len() > 2 {
+                paint_fill(painter, &screen_points, inside);
+                paint_outline(painter, screen_points, true, outline, style, scale);
+            } else if screen_points.len() == 2 {
+                paint_outline(painter, screen_points, false, outline, style, scale);
+            }
+        }
+        SymbolShape::Circle { center, radius, .. } => {
+            let middle = to_screen_symbol(origin, scale, component, symbol, *center);
+            let reach = *radius as f32 * scale;
+            if let Some(inside) = inside {
+                painter.circle_filled(middle, reach, inside);
+            }
+            if style.dash == SymbolDash::Solid {
+                painter.circle_stroke(middle, reach, outline);
+            } else {
+                let ring = SymbolCurve::of_arc(*center, *radius, 0, 360);
+                paint_curve(
+                    painter, origin, scale, component, symbol, &ring, outline, style,
+                );
+            }
+        }
+        SymbolShape::Arc {
+            center,
+            radius,
+            start_degrees,
+            sweep_degrees,
+            ..
+        } => {
+            let arc = SymbolCurve::of_arc(*center, *radius, *start_degrees, *sweep_degrees);
+            paint_curve(
+                painter, origin, scale, component, symbol, &arc, outline, style,
+            );
+        }
+        SymbolShape::Curve { curve, .. } => {
+            paint_curve(
+                painter, origin, scale, component, symbol, curve, outline, style,
+            );
+        }
+        SymbolShape::Arrow {
+            tip,
+            rotation_quarters,
+        } => {
+            let points: Vec<Pos2> = arrow_corners(*tip, *rotation_quarters)
+                .into_iter()
+                .map(|point| to_screen_symbol(origin, scale, component, symbol, point))
+                .collect();
+            painter.add(Shape::convex_polygon(points, stroke.color, Stroke::NONE));
+        }
+        SymbolShape::Dot { center, radius } => {
+            painter.circle_filled(
+                to_screen_symbol(origin, scale, component, symbol, *center),
+                *radius as f32 * scale,
+                stroke.color,
+            );
+        }
+        SymbolShape::Text {
+            anchor,
+            text,
+            size,
+            align,
+            rotation,
+        } => {
+            let Some(font_size) =
+                lod::annotation_size(size.height() as f32, scale, painter.pixels_per_point())
+            else {
+                return;
+            };
+            paint_symbol_text(
+                painter,
+                to_screen_symbol(origin, scale, component, symbol, *anchor),
+                symbol_text_align(component, *align, *rotation),
+                *rotation,
+                text,
+                rspice_ui_kit::theme::mono(font_size, rspice_ui_kit::theme::FontWeight::Regular),
+                stroke.color,
+            );
+        }
+        // Lettered with the instance's own values, beside its name and
+        // value.
+        SymbolShape::Label { .. } => {}
     }
 }
 
@@ -258,40 +291,130 @@ fn draw_parameter_labels(
     let mut values = None;
     for shape in &symbol.document().body {
         let SymbolShape::Label {
-            anchor,
             parameter,
             default,
-            size,
-            align,
-            rotation,
             shown: true,
+            ..
         } = shape
-        else {
-            continue;
-        };
-        let Some(font_size) =
-            lod::annotation_size(size.height() as f32, scale, painter.pixels_per_point())
         else {
             continue;
         };
         let values = values.get_or_insert_with(|| {
             rspice_design::parameters::parse_params_string(&component.params)
         });
-        let value = values
-            .get(&parameter.to_lowercase())
-            .map_or(default.as_str(), String::as_str);
+        let value = instance_parameter_value(values, parameter, default);
         if value.is_empty() {
             continue;
         }
-        paint_symbol_text(
-            painter,
-            to_screen_symbol(origin, scale, component, symbol, *anchor),
-            symbol_text_align(component, *align, *rotation),
-            *rotation,
-            &symbol_label_text(parameter, value),
-            rspice_ui_kit::theme::mono(font_size, rspice_ui_kit::theme::FontWeight::Regular),
-            color,
-        );
+        if let Some(lettering) = parameter_label_lettering(
+            painter.pixels_per_point(),
+            origin,
+            scale,
+            component,
+            symbol.document(),
+            shape,
+            symbol_label_text(parameter, value),
+        ) {
+            lettering.paint(painter, color);
+        }
+    }
+}
+
+/// The value an instance holding `values` letters for `parameter`: its own,
+/// else the label's default.
+pub(crate) fn instance_parameter_value<'a>(
+    values: &'a std::collections::HashMap<String, String>,
+    parameter: &str,
+    default: &'a str,
+) -> &'a str {
+    values
+        .get(&parameter.to_lowercase())
+        .map_or(default, String::as_str)
+}
+
+/// Where and in which type a label `shape` letters `text` on a placed part;
+/// `None` for any other shape, and where the zoom letters no label.
+pub(crate) fn parameter_label_lettering(
+    pixels_per_point: f32,
+    origin: Pos2,
+    scale: f32,
+    component: &Component,
+    document: &SymbolDocument,
+    shape: &SymbolShape,
+    text: String,
+) -> Option<Lettering> {
+    let SymbolShape::Label {
+        anchor,
+        size,
+        align,
+        rotation,
+        ..
+    } = shape
+    else {
+        return None;
+    };
+    let font_size = lod::annotation_size(size.height() as f32, scale, pixels_per_point)?;
+    Some(Lettering {
+        at: to_screen(origin, scale, component, *anchor - document.origin),
+        align: symbol_text_align(component, *align, *rotation),
+        upward: *rotation == SymbolTextRotation::R90,
+        text,
+        font: rspice_ui_kit::theme::mono(font_size, rspice_ui_kit::theme::FontWeight::Regular),
+    })
+}
+
+/// A run of lettering as a placed part sets it: where it hangs off its
+/// anchor, which way it reads, its text and its type.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Lettering {
+    pub(crate) at: Pos2,
+    pub(crate) align: Align2,
+    /// The run reads upward: `align` then hangs it as its reading runs.
+    pub(crate) upward: bool,
+    pub(crate) text: String,
+    pub(crate) font: egui::FontId,
+}
+
+impl Lettering {
+    pub(crate) fn paint(&self, painter: &Painter, color: Color32) {
+        if self.upward {
+            super::drawing::paint_upward_text(
+                painter,
+                self.at,
+                self.align,
+                &self.text,
+                self.font.clone(),
+                color,
+            );
+        } else {
+            rspice_ui_kit::text::paint_text(
+                painter,
+                self.at,
+                self.align,
+                &self.text,
+                self.font.clone(),
+                color,
+            );
+        }
+    }
+
+    /// The box the run covers on screen, by print's measure of its glyphs.
+    pub(crate) fn rect(&self) -> egui::Rect {
+        let along = rspice_ui_kit::text::printed_width_em(&self.font.family, &self.text) as f32
+            * self.font.size;
+        let across = self.font.size * label_layout::LINE_BOX_EM;
+        if !self.upward {
+            return self.align.anchor_size(self.at, vec2(along, across));
+        }
+        // Read upward, the run's start is at the bottom and its top faces
+        // left.
+        let [reading, crossing] = self.align.0;
+        let flip = |align: egui::Align| match align {
+            egui::Align::Min => egui::Align::Max,
+            egui::Align::Center => egui::Align::Center,
+            egui::Align::Max => egui::Align::Min,
+        };
+        Align2([crossing, flip(reading)]).anchor_size(self.at, vec2(across, along))
     }
 }
 
@@ -350,57 +473,84 @@ fn draw_symbol_pins(
     leads: &PinLeads<'_>,
 ) {
     // Leads are drawn in the body's stroke: one symbol weight.
-    let color = stroke.color;
-    let document = symbol.document();
-    let font_size =
-        lod::annotation_size(document.pin_name_world(), scale, painter.pixels_per_point())
-            .filter(|_| named);
-    let font = |size: f32| {
-        if document.pin_name_size.is_some() {
-            rspice_ui_kit::theme::sans(size, rspice_ui_kit::theme::FontWeight::Regular)
-        } else {
-            rspice_ui_kit::theme::mono(size, rspice_ui_kit::theme::FontWeight::Regular)
-        }
-    };
+    let ppp = painter.pixels_per_point();
     for pin in symbol.connectable_pins() {
-        // No dot on the terminal: a filled dot means a junction of three or
-        // more, and an open pin takes the scene's open-pin mark instead. A
-        // bare connection point draws nothing here at all.
-        let drawing = symbol.pin_drawing(pin);
-        let screen = |point: Point| to_screen(origin, scale, component, point);
-        if let Some((tip, end)) = drawing.lead {
-            let (terminal, inner) = (screen(tip), screen(end));
-            if leads.paint_leads(painter, &[terminal, inner], stroke).len() == 2 {
-                painter.line_segment([terminal, inner], stroke);
-            }
-        }
-        if let Some((centre, radius)) = drawing.bubble {
-            painter.circle_stroke(screen(centre), radius as f32 * scale, stroke);
-        }
-        if let Some(wedge) = drawing.wedge {
-            painter.add(Shape::line(wedge.map(screen).to_vec(), stroke));
-        }
-
-        if let Some(font_size) = font_size.filter(|_| !pin.name_hidden) {
-            let anchor = to_screen(origin, scale, component, symbol.pin_label_anchor(pin));
-            let hang = component.pin_name_hang(pin);
-            let align = super::drawing::text_align(hang.horizontal, hang.vertical);
-            let name = displayed_pin_name(document, &pin.name);
-            let ink = color.gamma_multiply(0.75);
-            if hang.upward {
-                super::drawing::paint_upward_text(
-                    painter,
-                    anchor,
-                    align,
-                    &name,
-                    font(font_size),
-                    ink,
-                );
-            } else {
-                painter.text(anchor, align, name, font(font_size), ink);
-            }
+        draw_symbol_pin(
+            painter, origin, scale, component, symbol, pin, stroke, leads,
+        );
+        if named
+            && !pin.name_hidden
+            && let Some(name) = pin_name_lettering(ppp, origin, scale, component, symbol, pin)
+        {
+            name.paint(painter, pin_name_ink(stroke.color));
         }
     }
+}
+
+/// A pin's lead and the marks its style puts where the lead meets the body,
+/// in `stroke`. No dot on the terminal: a filled dot means a junction of
+/// three or more, and an open pin takes the scene's open-pin mark instead. A
+/// bare connection point draws nothing here at all.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Independent canvas transform, symbol, and paint inputs."
+)]
+pub(crate) fn draw_symbol_pin(
+    painter: &Painter,
+    origin: Pos2,
+    scale: f32,
+    component: &Component,
+    symbol: &ResolvedCellSymbol,
+    pin: &ResolvedSymbolPin,
+    stroke: Stroke,
+    leads: &PinLeads<'_>,
+) {
+    let drawing = symbol.pin_drawing(pin);
+    let screen = |point: Point| to_screen(origin, scale, component, point);
+    if let Some((tip, end)) = drawing.lead {
+        let (terminal, inner) = (screen(tip), screen(end));
+        if leads.paint_leads(painter, &[terminal, inner], stroke).len() == 2 {
+            painter.line_segment([terminal, inner], stroke);
+        }
+    }
+    if let Some((centre, radius)) = drawing.bubble {
+        painter.circle_stroke(screen(centre), radius as f32 * scale, stroke);
+    }
+    if let Some(wedge) = drawing.wedge {
+        painter.add(Shape::line(wedge.map(screen).to_vec(), stroke));
+    }
+}
+
+/// The ink a pin's name takes beside a body drawn in `body`.
+pub(crate) fn pin_name_ink(body: Color32) -> Color32 {
+    body.gamma_multiply(0.75)
+}
+
+/// Where and in which type a placed part letters `pin`'s name, whether or
+/// not the symbol shows it; `None` where the zoom letters no pin name.
+pub(crate) fn pin_name_lettering(
+    pixels_per_point: f32,
+    origin: Pos2,
+    scale: f32,
+    component: &Component,
+    symbol: &ResolvedCellSymbol,
+    pin: &ResolvedSymbolPin,
+) -> Option<Lettering> {
+    let document = symbol.document();
+    let size = lod::annotation_size(document.pin_name_world(), scale, pixels_per_point)?;
+    let font = if document.pin_name_size.is_some() {
+        rspice_ui_kit::theme::sans(size, rspice_ui_kit::theme::FontWeight::Regular)
+    } else {
+        rspice_ui_kit::theme::mono(size, rspice_ui_kit::theme::FontWeight::Regular)
+    };
+    let hang = component.pin_name_hang(pin);
+    Some(Lettering {
+        at: to_screen(origin, scale, component, symbol.pin_label_anchor(pin)),
+        align: super::drawing::text_align(hang.horizontal, hang.vertical),
+        upward: hang.upward,
+        text: displayed_pin_name(document, &pin.name),
+        font,
+    })
 }
 
 /// The pin name a symbol letters: a drawing's symbol letters it whole, a
@@ -425,19 +575,83 @@ fn draw_symbol_labels(
     visibility: SchematicParameterLabelVisibility,
     palette: &Palette,
 ) {
+    let ppp = painter.pixels_per_point();
+    let document = symbol.document();
+    let lettering = |attribute| {
+        instance_attribute_lettering(
+            ppp, origin, scale, component, document, visibility, attribute,
+        )
+    };
+    if let Some(name) = lettering(InstanceAttribute::Name) {
+        name.paint(painter, palette.text);
+    }
+    // The model the part is bound to, where the symbol letters it, in the
+    // value's type and ink.
+    if let Some(model) = lettering(InstanceAttribute::Model) {
+        model.paint(painter, palette.text_dim);
+    }
+    if component.display_mode.show_value(visibility) {
+        draw_parameter_labels(painter, origin, scale, component, symbol, palette.text_dim);
+    }
+    // A value the drawing lettered in texts of its own stands as they were
+    // set.
+    if let Some(pieces) = value_pieces(component) {
+        if instance_value_shown(component, document, visibility) {
+            super::drawing::draw_value_pieces(painter, origin, scale, pieces, palette);
+        }
+        return;
+    }
+    if let Some(value) = lettering(InstanceAttribute::Value) {
+        value.paint(painter, palette.text_dim);
+    }
+}
+
+/// One of the runs an instance letters at its symbol's attribute anchors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InstanceAttribute {
+    Name,
+    Value,
+    Model,
+}
+
+/// Whether an instance letters its value: the view shows values, and the
+/// symbol does not keep its value off its instances (its labels then letter
+/// parameters of their own).
+fn instance_value_shown(
+    component: &Component,
+    document: &SymbolDocument,
+    visibility: SchematicParameterLabelVisibility,
+) -> bool {
+    component.display_mode.show_value(visibility) && !document.value_hidden
+}
+
+/// Where and in which type a placed part letters `attribute`, and what it
+/// letters; `None` where it letters nothing: the symbol or the view hides
+/// it, the instance has none, or the zoom is too far out. A value the
+/// drawing lettered in pieces of its own is not one run and is `None` here.
+/// The model is not lettered where it only repeats the value beside it.
+pub(crate) fn instance_attribute_lettering(
+    pixels_per_point: f32,
+    origin: Pos2,
+    scale: f32,
+    component: &Component,
+    document: &SymbolDocument,
+    visibility: SchematicParameterLabelVisibility,
+    attribute: InstanceAttribute,
+) -> Option<Lettering> {
     use super::drawing::{INSTANCE_NAME_WORLD, INSTANCE_VALUE_WORLD};
     use rspice_ui_kit::theme::{FontWeight, sans};
-    let ppp = painter.pixels_per_point();
+    let at_anchor = |anchor: Point| to_screen(origin, scale, component, anchor - document.origin);
     // A label a drawing placed stands where it was placed; any other at the
     // symbol's own anchor.
-    let at = |placed: LabelPosition, anchor: Point| {
-        placed
+    let run = |placed: LabelPosition, anchor: Point, text: String, font: egui::FontId| {
+        let (at, align, upward) = placed
             .placed_text(LayoutPoint::new(origin.x, origin.y), scale)
             .map_or_else(
                 || {
                     (
-                        to_screen_symbol(origin, scale, component, symbol, anchor),
-                        instance_label_align(component, symbol, anchor),
+                        at_anchor(anchor),
+                        instance_label_align(component, document, anchor),
                         false,
                     )
                 },
@@ -448,96 +662,75 @@ fn draw_symbol_labels(
                         text.upward,
                     )
                 },
-            )
+            );
+        Lettering {
+            at,
+            align,
+            upward,
+            text,
+            font,
+        }
     };
-    if let Some(size) = lod::annotation_size(
-        component.name_label_pos.size_world(INSTANCE_NAME_WORLD),
-        scale,
-        ppp,
-    ) && component.display_mode.show_name(visibility)
-        && !symbol.document().name_hidden
-        && !component.name.is_empty()
-    {
-        let (position, align, upward) = at(component.name_label_pos, symbol.document().name_anchor);
-        let font = sans(size, FontWeight::Medium);
-        if upward {
-            super::drawing::paint_upward_text(
-                painter,
-                position,
-                align,
-                &component.name,
-                font,
-                palette.text,
-            );
-        } else {
-            painter.text(position, align, &component.name, font, palette.text);
+    match attribute {
+        InstanceAttribute::Name => {
+            let size = lod::annotation_size(
+                component.name_label_pos.size_world(INSTANCE_NAME_WORLD),
+                scale,
+                pixels_per_point,
+            )?;
+            (component.display_mode.show_name(visibility)
+                && !document.name_hidden
+                && !component.name.is_empty())
+            .then(|| {
+                run(
+                    component.name_label_pos,
+                    document.name_anchor,
+                    component.name.clone(),
+                    sans(size, FontWeight::Medium),
+                )
+            })
         }
-    }
-    // The symbol can keep its value off its instances; its labels letter
-    // parameters of their own.
-    let value_shown =
-        component.display_mode.show_value(visibility) && !symbol.document().value_hidden;
-    // The model the part is bound to, where the symbol letters it, in the
-    // value's type and ink; not where it only repeats the value beside it.
-    if let Some(anchor) = symbol.document().model_anchor
-        && component.display_mode.show_value(visibility)
-        && let Some(model) = rspice_design::schematic::component::instance_model_name(component)
-        && !(value_shown
-            && value_pieces(component).is_none()
-            && instance_value(component)
-                .trim()
-                .eq_ignore_ascii_case(model.trim()))
-        && let Some(size) = lod::annotation_size(INSTANCE_VALUE_WORLD, scale, ppp)
-    {
-        rspice_ui_kit::text::paint_text(
-            painter,
-            to_screen_symbol(origin, scale, component, symbol, anchor),
-            instance_label_align(component, symbol, anchor),
-            &model,
-            sans(size, FontWeight::Regular),
-            palette.text_dim,
-        );
-    }
-    if component.display_mode.show_value(visibility) {
-        draw_parameter_labels(painter, origin, scale, component, symbol, palette.text_dim);
-    }
-    // A value the drawing lettered in texts of its own stands as they were
-    // set.
-    if let Some(pieces) = value_pieces(component) {
-        if value_shown {
-            super::drawing::draw_value_pieces(painter, origin, scale, pieces, palette);
+        InstanceAttribute::Value => {
+            let size = lod::annotation_size(
+                component.value_label_pos.size_world(INSTANCE_VALUE_WORLD),
+                scale,
+                pixels_per_point,
+            )?;
+            let value = instance_value(component);
+            (instance_value_shown(component, document, visibility)
+                && value_pieces(component).is_none()
+                && !value.is_empty())
+            .then(|| {
+                run(
+                    component.value_label_pos,
+                    document.value_anchor,
+                    value.to_owned(),
+                    sans(size, FontWeight::Regular),
+                )
+            })
         }
-        return;
-    }
-    let value = instance_value(component);
-    if let Some(size) = lod::annotation_size(
-        component.value_label_pos.size_world(INSTANCE_VALUE_WORLD),
-        scale,
-        ppp,
-    ) && value_shown
-        && !value.is_empty()
-    {
-        let (position, align, upward) =
-            at(component.value_label_pos, symbol.document().value_anchor);
-        let font = sans(size, FontWeight::Regular);
-        if upward {
-            super::drawing::paint_upward_text(
-                painter,
-                position,
-                align,
-                value,
-                font,
-                palette.text_dim,
-            );
-        } else {
-            rspice_ui_kit::text::paint_text(
-                painter,
-                position,
-                align,
-                value,
-                font,
-                palette.text_dim,
-            );
+        InstanceAttribute::Model => {
+            let anchor = document.model_anchor?;
+            if !component.display_mode.show_value(visibility) {
+                return None;
+            }
+            let model = rspice_design::schematic::component::instance_model_name(component)?;
+            let repeats_the_value = instance_value_shown(component, document, visibility)
+                && value_pieces(component).is_none()
+                && instance_value(component)
+                    .trim()
+                    .eq_ignore_ascii_case(model.trim());
+            if repeats_the_value {
+                return None;
+            }
+            let size = lod::annotation_size(INSTANCE_VALUE_WORLD, scale, pixels_per_point)?;
+            Some(Lettering {
+                at: at_anchor(anchor),
+                align: instance_label_align(component, document, anchor),
+                upward: false,
+                text: model,
+                font: sans(size, FontWeight::Regular),
+            })
         }
     }
 }
@@ -545,12 +738,8 @@ fn draw_symbol_labels(
 /// How an instance's name or value hangs off its anchor once the instance
 /// is rotated or mirrored (D1 section 7), from the shared layout
 /// (`label_layout::symbol_label_placement`) the printed page reads too.
-fn instance_label_align(
-    component: &Component,
-    symbol: &ResolvedCellSymbol,
-    anchor: Point,
-) -> Align2 {
-    let placed = label_layout::symbol_label_placement(component, symbol.document(), anchor);
+fn instance_label_align(component: &Component, document: &SymbolDocument, anchor: Point) -> Align2 {
+    let placed = label_layout::symbol_label_placement(component, document, anchor);
     super::drawing::text_align(placed.horizontal, placed.vertical)
 }
 
@@ -1472,12 +1661,12 @@ mod tests {
             component.mirror_h = mirror_h;
             component.mirror_v = mirror_v;
             assert_eq!(
-                instance_label_align(&component, &symbol, name).0,
+                instance_label_align(&component, symbol.document(), name).0,
                 name_align,
                 "{orientation} name"
             );
             assert_eq!(
-                instance_label_align(&component, &symbol, value).0,
+                instance_label_align(&component, symbol.document(), value).0,
                 value_align,
                 "{orientation} value"
             );

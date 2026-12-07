@@ -11,40 +11,45 @@ pub mod placement;
 pub mod session;
 pub mod surface;
 
+use std::borrow::Cow;
+
+use crate::symbols::PinLeads;
 use crate::view::canvas_resize::{Resize, canvas_resized, note_fit};
-use crate::view::drawing::paint_upward_text;
+use crate::view::lod::{self, Emphasis, StrokeRole};
 use crate::view::navigation::{
     CanvasNavigation, SCHEMATIC_ZOOM_MIN, ZoomRequest, apply_zoom_request, command_zoom_pivot,
     frame_world_rect, handle_viewport_navigation,
 };
-use crate::view::resolved_symbol_render::{draw_resolved_symbol, text_hang};
-use crate::view::symbol_style::{
-    broken_outline, inside_color, inside_outline, paint_fill, styled_stroke,
+use crate::view::resolved_symbol_render::{
+    InstanceAttribute, Lettering, body_paint_order, draw_resolved_symbol, draw_symbol_pin,
+    draw_symbol_shape, instance_attribute_lettering, instance_parameter_value,
+    parameter_label_lettering, pin_name_ink, pin_name_lettering, text_hang,
 };
+use crate::view::symbol_style::inside_outline;
 use egui::{Align2, Color32, Pos2, Rect, Shape, Stroke, Ui, Vec2, pos2, vec2};
 use placement::SymbolPlacement;
 use rspice_design::{
     resolved_symbol::ResolvedCellSymbol,
     schematic::{
         component::{Component, LibraryCellInstance},
+        component_display::SchematicParameterLabelVisibility,
         component_type::ComponentType,
     },
     symbol::{
-        PinDrawing, SYMBOL_PIN_LENGTH, SYMBOL_TERMINAL_GRID, SymbolAttribute, SymbolAttributeKind,
-        SymbolCurve, SymbolDash, SymbolDocument, SymbolEditorMetadata, SymbolFill, SymbolShape,
-        SymbolStyle, SymbolTextAlign, SymbolTextRotation, SymbolTextSize, arrow_corners,
-        pin_drawing, rectangle_corners, symbol_label_sample,
+        SYMBOL_PIN_LENGTH, SYMBOL_TERMINAL_GRID, SymbolAttribute, SymbolAttributeKind, SymbolCurve,
+        SymbolDocument, SymbolEditorMetadata, SymbolFill, SymbolPin, SymbolShape, SymbolTextAlign,
+        SymbolTextRotation, rectangle_corners, symbol_label_sample,
     },
 };
 use rspice_design_model::{
     Point,
     cell_view::CellViewRef,
-    port::PortSpec,
-    symbol_pin::{SymbolPinSide, SymbolPinStyle},
+    port::{PortDirection, PortSpec},
+    symbol_pin::SymbolPinStyle,
 };
 use rspice_ui_kit::{
     theme::{self, FontWeight},
-    tokens::{self, Tokens},
+    tokens::Tokens,
 };
 use session::{SymbolEditorSession, SymbolGridSpacing, SymbolTool};
 
@@ -164,12 +169,6 @@ impl SymbolViewport {
             .placement
             .unplace_f(rel.x / self.zoom, rel.y / self.zoom);
         Point::new(x.round() as i32, y.round() as i32)
-    }
-
-    /// Which way a symbol-space direction points on screen.
-    fn screen_direction(self, x: f32, y: f32) -> Vec2 {
-        let (x, y) = self.placement.orient_f(x, y);
-        vec2(x, y)
     }
 }
 
@@ -345,22 +344,22 @@ pub fn draw_in_place(
     session: &SymbolEditorSession,
 ) {
     let t = Tokens::get(painter.ctx());
-    let c = t.color;
     if session.show_grid {
-        draw_grid(painter, viewport, c.canvas_grid, session.grid_spacing);
+        draw_grid(painter, viewport, t.color.canvas_grid, session.grid_spacing);
     }
+    let drawn = DrawnSymbol::new(painter, viewport, document, ports, session);
+    let selection = session.effective_selection();
     draw_body(
         painter,
-        viewport,
-        document,
-        c.symbol,
-        &session.effective_selection().shapes,
-        c.accent,
+        &drawn,
+        &selection.shapes,
+        [t.color.symbol, t.color.canvas_select, t.color.canvas_bg],
     );
-    draw_bbox_and_origin(painter, viewport, document, &t);
-    draw_pins(painter, viewport, document, ports, session);
-    draw_pin_tool_pin(painter, viewport, document, session, &t);
-    draw_labels(painter, viewport, document, editor, session, &t);
+    draw_pins(painter, viewport, &drawn, ports, session, &t);
+    draw_attributes(painter, &drawn, editor, session, &t);
+    draw_parameter_labels(painter, &drawn, &selection.shapes, &t);
+    draw_origin(painter, viewport, document, &t);
+    draw_pin_tool_pin(painter, viewport, &drawn, session, &t);
     draw_handles(painter, viewport, document, session, &t);
     draw_marquee(painter, viewport, session, &t);
     draw_draft(painter, viewport, session, &t);
@@ -614,6 +613,20 @@ fn draw_draft(
     }
 }
 
+/// How a text run hangs off its anchor once `placement` has turned the
+/// symbol: the run keeps its reading and moves around its anchor, by the
+/// rule every placed instance is drawn with.
+fn editor_text_align(
+    placement: SymbolPlacement,
+    align: SymbolTextAlign,
+    rotation: SymbolTextRotation,
+) -> Align2 {
+    text_hang(
+        align.placement(rotation, |point| placement.orient(point)),
+        rotation,
+    )
+}
+
 /// Where a click would land: the ring and cross the wire tool marks its
 /// acquisition point with.
 fn draw_snap_mark(painter: &egui::Painter, at: Pos2, color: Color32) {
@@ -701,306 +714,296 @@ fn draw_placed_grid(
     }
 }
 
+/// The symbol as the canvas draws it this frame: resolved against its cell's
+/// interface and lettered as `instance`, where `viewport` puts it. Every
+/// layer below paints through the placed-part renderer from this, so the
+/// canvas shows what a placed part shows.
+struct DrawnSymbol<'a> {
+    document: &'a SymbolDocument,
+    resolved: ResolvedCellSymbol,
+    instance: Cow<'a, Component>,
+    /// Where the symbol's origin is on screen.
+    origin: Pos2,
+    scale: f32,
+    pixels_per_point: f32,
+}
+
+impl<'a> DrawnSymbol<'a> {
+    fn new(
+        painter: &egui::Painter,
+        viewport: SymbolViewport,
+        document: &'a SymbolDocument,
+        ports: &[PortSpec],
+        session: &'a SymbolEditorSession,
+    ) -> Self {
+        Self {
+            document,
+            resolved: ResolvedCellSymbol::from_authored_document(document.clone(), ports),
+            instance: drawn_instance(session),
+            origin: viewport.world_to_screen(document.origin),
+            scale: viewport.zoom,
+            pixels_per_point: painter.pixels_per_point(),
+        }
+    }
+
+    /// The stroke a placed part takes, as the schematic draws it: in the
+    /// symbol's ink, or raised in the selection colour.
+    fn stroke(&self, colour: Color32, emphasis: Emphasis) -> Stroke {
+        Stroke::new(
+            lod::stroke_pt(
+                StrokeRole::Symbol,
+                self.scale,
+                self.pixels_per_point,
+                emphasis,
+            ),
+            colour,
+        )
+    }
+}
+
+/// The instance the canvas letters the symbol as: the one it is edited in
+/// place on, else the part a placement of the cell would make, which is the
+/// name and value a new part takes.
+fn drawn_instance(session: &SymbolEditorSession) -> Cow<'_, Component> {
+    match &session.in_place_instance {
+        Some(instance) => Cow::Borrowed(instance),
+        None => Cow::Owned(new_instance(
+            session
+                .canvas_source
+                .as_ref()
+                .map(|source| &source.document),
+        )),
+    }
+}
+
+/// The part placing `symbol`'s cell on an empty sheet makes: the name and
+/// value placement gives it, by the rule placement itself follows.
+fn new_instance(symbol: Option<&CellViewRef>) -> Component {
+    use rspice_design::schematic::{
+        component_edit::{ComponentPlacement, add_library_cell_component},
+        document::SchematicDocument,
+        identity::SchematicIdentity,
+        rotation::Rotation,
+    };
+    let binding = symbol.map_or_else(
+        || LibraryCellInstance::new("", "", ""),
+        |symbol| LibraryCellInstance::new(&symbol.library, &symbol.cell, &symbol.view),
+    );
+    let mut sheet = SchematicDocument::default();
+    add_library_cell_component(
+        &mut sheet,
+        &mut SchematicIdentity::default(),
+        ComponentPlacement {
+            position: Point::origin(),
+            rotation: Rotation::R0,
+            mirror_h: false,
+        },
+        binding,
+    );
+    sheet
+        .components
+        .pop()
+        .unwrap_or_else(|| Component::new(0, ComponentType::CellInstance, Point::origin()))
+}
+
+/// The symbol's artwork as a placed part draws it, a selected shape raised
+/// in the selection colour as a selected part is on a schematic.
 fn draw_body(
     painter: &egui::Painter,
-    viewport: SymbolViewport,
-    document: &SymbolDocument,
-    color: Color32,
+    drawn: &DrawnSymbol<'_>,
     selected_shapes: &std::collections::BTreeSet<usize>,
-    selected_color: Color32,
+    [ink, selected_ink, ground]: [Color32; 3],
 ) {
-    let ground = Tokens::get(painter.ctx()).color.canvas_bg;
-    // A background lies under every other line, pin and run of lettering,
-    // as it does on a placed part and on paper.
-    let shaded = |index: &usize| document.body[*index].fill() == SymbolFill::Background;
-    let order = (0..document.body.len())
-        .filter(shaded)
-        .chain((0..document.body.len()).filter(|index| !shaded(index)));
-    for index in order {
-        let shape = &document.body[index];
-        let is_selected = selected_shapes.contains(&index);
-        let shape_color = if is_selected { selected_color } else { color };
-        let style = shape.style().unwrap_or_default();
-        let stroke = styled_stroke(
-            Stroke::new(if is_selected { 2.0 } else { 1.3 }, shape_color),
-            style,
+    let plain = drawn.stroke(ink, Emphasis::Plain);
+    let selected = drawn.stroke(selected_ink, Emphasis::Raised);
+    for index in body_paint_order(drawn.document) {
+        draw_symbol_shape(
+            painter,
+            drawn.origin,
+            drawn.scale,
+            &drawn.instance,
+            &drawn.resolved,
+            &drawn.document.body[index],
+            if selected_shapes.contains(&index) {
+                selected
+            } else {
+                plain
+            },
+            ground,
+            &PinLeads::NONE,
         );
-        let inside = inside_color(shape.fill(), shape_color, ground);
-        let screen = |point: Point| viewport.world_to_screen(point);
-        match shape {
-            SymbolShape::Polyline { points, .. } => {
-                let outline: Vec<Pos2> = points.iter().copied().map(screen).collect();
-                let closed = shape.is_closed();
-                if closed {
-                    paint_fill(painter, &outline, inside);
-                }
-                draw_outline(painter, &outline, closed, stroke, style, viewport.zoom);
-            }
-            SymbolShape::Rectangle { min, max, .. } => {
-                let outline = rectangle_corners(*min, *max).map(screen);
-                paint_fill(painter, &outline, inside);
-                draw_outline(painter, &outline, true, stroke, style, viewport.zoom);
-            }
-            SymbolShape::Circle { center, radius, .. } => {
-                let (middle, reach) = (screen(*center), *radius as f32 * viewport.zoom);
-                if let Some(inside) = inside {
-                    painter.circle_filled(middle, reach, inside);
-                }
-                if style.dash == SymbolDash::Solid {
-                    painter.circle_stroke(middle, reach, stroke);
-                } else {
-                    let ring = SymbolCurve::of_arc(*center, *radius, 0, 360);
-                    draw_curve(
-                        painter,
-                        curve_points(viewport, &ring),
-                        stroke,
-                        style,
-                        viewport,
-                    );
-                }
-            }
-            SymbolShape::Arc {
-                center,
-                radius,
-                start_degrees,
-                sweep_degrees,
-                ..
-            } => {
-                let arc = SymbolCurve::of_arc(*center, *radius, *start_degrees, *sweep_degrees);
-                draw_curve(
-                    painter,
-                    curve_points(viewport, &arc),
-                    stroke,
-                    style,
-                    viewport,
-                );
-            }
-            SymbolShape::Curve { curve, .. } => {
-                draw_curve(
-                    painter,
-                    curve_points(viewport, curve),
-                    stroke,
-                    style,
-                    viewport,
-                );
-            }
-            SymbolShape::Arrow {
-                tip,
-                rotation_quarters,
-            } => draw_arrow(painter, viewport, *tip, *rotation_quarters, shape_color),
-            SymbolShape::Dot { center, radius } => {
-                painter.circle_filled(
-                    viewport.world_to_screen(*center),
-                    *radius as f32 * viewport.zoom,
-                    shape_color,
-                );
-            }
-            SymbolShape::Text {
-                anchor,
-                text,
-                size,
-                align,
-                rotation,
-            } => {
-                paint_run(
-                    painter,
-                    viewport,
-                    *anchor,
-                    text,
-                    (*size, *align, *rotation),
-                    shape_color,
-                );
-            }
-            // A label letters its default here, as an instance that sets no
-            // value of its own does. One hidden on instances is drawn faint,
-            // so it can still be found and shown again.
-            SymbolShape::Label {
-                anchor,
-                parameter,
-                default,
-                size,
-                align,
-                rotation,
-                shown,
-            } => {
-                let color = if *shown || is_selected {
-                    shape_color
-                } else {
-                    shape_color.gamma_multiply(HIDDEN_LABEL_ALPHA)
-                };
-                paint_run(
-                    painter,
-                    viewport,
-                    *anchor,
-                    &symbol_label_sample(parameter, default),
-                    (*size, *align, *rotation),
-                    color,
-                );
-            }
-        }
     }
 }
 
-/// How strongly a label hidden on instances is drawn, against a shown one.
-const HIDDEN_LABEL_ALPHA: f32 = 0.45;
+/// How strongly the editor draws what a placed part leaves out, a pin name
+/// or a label hidden on instances, against what it shows: faint, so it can
+/// still be found and shown again.
+const HIDDEN_ALPHA: f32 = 0.45;
 
-/// A run of glyphs hung off `anchor` at its true size, read across or, once
-/// turned, upward.
-fn paint_run(
+/// Each label lettered as the instance letters it, in the value's ink. The
+/// editor alone also letters a label hidden on instances, and one with no
+/// value to show, faint.
+fn draw_parameter_labels(
     painter: &egui::Painter,
-    viewport: SymbolViewport,
-    anchor: Point,
-    text: &str,
-    (size, align, rotation): (SymbolTextSize, SymbolTextAlign, SymbolTextRotation),
-    color: Color32,
+    drawn: &DrawnSymbol<'_>,
+    selected_shapes: &std::collections::BTreeSet<usize>,
+    t: &Tokens,
 ) {
-    let at = viewport.world_to_screen(anchor);
-    let hang = editor_text_align(viewport.placement, align, rotation);
-    let font = theme::mono(
-        (size.height() as f32 * viewport.zoom).max(1.0),
-        FontWeight::Regular,
-    );
-    match rotation {
-        SymbolTextRotation::R0 => {
-            painter.text(at, hang, text, font, color);
-        }
-        SymbolTextRotation::R90 => {
-            paint_upward_text(painter, at, hang, text, font, color);
-        }
+    let values = rspice_design::parameters::parse_params_string(&drawn.instance.params);
+    for (index, shape) in drawn.document.body.iter().enumerate() {
+        let SymbolShape::Label {
+            parameter,
+            default,
+            shown,
+            ..
+        } = shape
+        else {
+            continue;
+        };
+        let value = instance_parameter_value(&values, parameter, default);
+        let Some(lettering) = parameter_label_lettering(
+            drawn.pixels_per_point,
+            drawn.origin,
+            drawn.scale,
+            &drawn.instance,
+            drawn.document,
+            shape,
+            symbol_label_sample(parameter, value),
+        ) else {
+            continue;
+        };
+        let colour = if selected_shapes.contains(&index) {
+            t.color.canvas_select
+        } else if *shown && !value.is_empty() {
+            t.color.text_dim
+        } else {
+            t.color.text_dim.gamma_multiply(HIDDEN_ALPHA)
+        };
+        lettering.paint(painter, colour);
     }
 }
 
-/// The outline `outline` in `style`: broken where the style breaks it, else
-/// segment by segment, the way the canvas has always drawn a body.
-fn draw_outline(
-    painter: &egui::Painter,
-    outline: &[Pos2],
-    closed: bool,
-    stroke: Stroke,
-    style: SymbolStyle,
-    zoom: f32,
-) {
-    if let Some(pieces) = broken_outline(outline, closed, stroke, style, zoom) {
-        painter.extend(pieces);
-        return;
-    }
-    for pair in outline.windows(2) {
-        painter.line_segment([pair[0], pair[1]], stroke);
-    }
-    if closed && let (Some(first), Some(last)) = (outline.first(), outline.last()) {
-        painter.line_segment([*last, *first], stroke);
-    }
-}
-
-/// A curve's tessellated `points` in `style`.
-fn draw_curve(
-    painter: &egui::Painter,
-    points: Vec<Pos2>,
-    stroke: Stroke,
-    style: SymbolStyle,
-    viewport: SymbolViewport,
-) {
-    match broken_outline(&points, false, stroke, style, viewport.zoom) {
-        Some(pieces) => painter.extend(pieces),
-        None => {
-            painter.add(Shape::line(points, stroke));
-        }
-    }
-}
-
-/// How a text run hangs off its anchor once `placement` has turned the
-/// symbol: the run keeps its reading and moves around its anchor, by the
-/// rule every placed instance is drawn with.
-fn editor_text_align(
-    placement: SymbolPlacement,
-    align: SymbolTextAlign,
-    rotation: SymbolTextRotation,
-) -> Align2 {
-    text_hang(
-        align.placement(rotation, |point| placement.orient(point)),
-        rotation,
-    )
-}
-
-fn draw_bbox_and_origin(
+/// The origin's cross: where the instance's position stands.
+fn draw_origin(
     painter: &egui::Painter,
     viewport: SymbolViewport,
     document: &SymbolDocument,
     t: &Tokens,
 ) {
-    let (min, max) = document_bounds(document);
-    let min = viewport.world_to_screen(min);
-    let max = viewport.world_to_screen(max);
-    // A turned symbol swaps which corner is the minimum on screen.
-    let rect = Rect::from_two_pos(min, max);
-    draw_dashed_rect(
-        painter,
-        rect,
-        Stroke::new(1.0, t.color.text_faint.gamma_multiply(0.65)),
-        6.0,
-        4.0,
-    );
     let origin = viewport.world_to_screen(document.origin);
-    painter.line_segment(
-        [origin + vec2(-8.0, 0.0), origin + vec2(8.0, 0.0)],
-        Stroke::new(1.0, t.color.accent),
-    );
-    painter.line_segment(
-        [origin + vec2(0.0, -8.0), origin + vec2(0.0, 8.0)],
-        Stroke::new(1.0, t.color.accent),
-    );
+    let stroke = Stroke::new(1.0, t.color.accent);
+    painter.line_segment([origin + vec2(-8.0, 0.0), origin + vec2(8.0, 0.0)], stroke);
+    painter.line_segment([origin + vec2(0.0, -8.0), origin + vec2(0.0, 8.0)], stroke);
 }
 
+/// The side of a terminal's marker, in points.
+const TERMINAL_MARK_SIDE: f32 = 8.0;
+
+/// Every pin as a placed part draws it, lead and name in the body's ink,
+/// with what the editor alone adds: a name the part hides, faint; a pin the
+/// interface does not have, in the error colour; a selected pin whole, lead
+/// and name, raised in the selection colour; and a marker on every
+/// terminal, where wires attach.
 fn draw_pins(
     painter: &egui::Painter,
     viewport: SymbolViewport,
-    document: &SymbolDocument,
+    drawn: &DrawnSymbol<'_>,
     ports: &[PortSpec],
     session: &SymbolEditorSession,
+    t: &Tokens,
 ) {
-    let t = Tokens::get(painter.ctx());
     let selection = session.effective_selection();
+    let selected = |name: &str| {
+        selection
+            .pins
+            .iter()
+            .any(|pin| pin.eq_ignore_ascii_case(name))
+    };
+    let body = drawn.stroke(t.color.symbol, Emphasis::Plain);
+    let raised = drawn.stroke(t.color.canvas_select, Emphasis::Raised);
+    let paint = |symbol: &ResolvedCellSymbol, stroke: Stroke, ink: Option<Color32>, pin| {
+        draw_symbol_pin(
+            painter,
+            drawn.origin,
+            drawn.scale,
+            &drawn.instance,
+            symbol,
+            pin,
+            stroke,
+            &PinLeads::NONE,
+        );
+        if let Some(ink) = ink
+            && let Some(name) = pin_name_lettering(
+                drawn.pixels_per_point,
+                drawn.origin,
+                drawn.scale,
+                &drawn.instance,
+                symbol,
+                pin,
+            )
+        {
+            name.paint(painter, ink);
+        }
+    };
+    for pin in drawn.resolved.connectable_pins() {
+        let (stroke, ink) = if selected(&pin.name) {
+            (raised, t.color.canvas_select)
+        } else if pin.name_hidden {
+            (body, pin_name_ink(body.color).gamma_multiply(HIDDEN_ALPHA))
+        } else {
+            (body, pin_name_ink(body.color))
+        };
+        paint(&drawn.resolved, stroke, Some(ink), pin);
+    }
+    // A pin the interface does not have is no pin of a placed part; the
+    // editor draws it in the error colour so it can be renamed or removed.
     let port_names: std::collections::HashSet<String> = ports
         .iter()
         .map(|port| port.name.to_ascii_lowercase())
         .collect();
-    for pin in &document.pins {
+    let orphan = |name: &str| !ports.is_empty() && !port_names.contains(&name.to_ascii_lowercase());
+    if drawn.document.pins.iter().any(|pin| orphan(&pin.name)) {
+        let unbound = ResolvedCellSymbol::from_authored_document(drawn.document.clone(), &[]);
+        for pin in unbound.connectable_pins().filter(|pin| orphan(&pin.name)) {
+            let colour = if selected(&pin.name) {
+                t.color.canvas_select
+            } else {
+                t.color.err
+            };
+            paint(&unbound, Stroke::new(body.width, colour), Some(colour), pin);
+        }
+    }
+    for pin in &drawn.document.pins {
         let Some(position) = pin.position else {
             continue;
         };
-        let start = viewport.world_to_screen(position);
-        let drawing = pin_drawing(position, pin.side, pin.length, pin.style);
-        let orphan = !ports.is_empty() && !port_names.contains(&pin.name.to_ascii_lowercase());
-        let color = if orphan { t.color.err } else { t.color.wire };
-        let stroke = Stroke::new(1.2, color);
-        paint_pin_drawing(painter, viewport, drawing, stroke);
-        let pad = Rect::from_center_size(start, vec2(8.0, 8.0));
-        let pad_stroke = if selection.pins.contains(&pin.name) {
-            Stroke::new(1.8, t.color.accent)
-        } else if !pin.terminal_on_grid() {
+        let mark = if selected(&pin.name) {
+            Stroke::new(1.8, t.color.canvas_select)
+        } else if !pin.terminal_on_grid() || orphan(&pin.name) {
             Stroke::new(1.6, t.color.err)
         } else {
-            stroke
+            Stroke::new(1.2, t.color.wire)
         };
-        painter.rect_stroke(pad, 0.0, pad_stroke, egui::StrokeKind::Inside);
-        let label_pos = pin_label_pos(position, pin.side, viewport);
-        painter.text(
-            label_pos,
-            Align2::CENTER_CENTER,
-            &pin.name,
-            theme::mono(tokens::FS_0, FontWeight::Regular),
-            t.color.symbol,
+        painter.rect_stroke(
+            Rect::from_center_size(
+                viewport.world_to_screen(position),
+                Vec2::splat(TERMINAL_MARK_SIDE),
+            ),
+            0.0,
+            mark,
+            egui::StrokeKind::Inside,
         );
     }
 }
 
 /// The pin the Pin tool would place, at the pointer, in the draft tone: its
-/// lead on the side it would take and its name, so where a click puts it
-/// and what it is called are on the canvas before it is in the document.
+/// lead on the side it would take and its name where a placed part letters
+/// it, so where a click puts it and what it is called are on the canvas
+/// before it is in the document.
 fn draw_pin_tool_pin(
     painter: &egui::Painter,
     viewport: SymbolViewport,
-    document: &SymbolDocument,
+    drawn: &DrawnSymbol<'_>,
     session: &SymbolEditorSession,
     t: &Tokens,
 ) {
@@ -1010,6 +1013,7 @@ fn draw_pin_tool_pin(
     let Some(tip) = session.pointer else {
         return;
     };
+    let document = drawn.document;
     let offer = interaction::next_pin_offer(document, session);
     let side = interaction::pin_tool_side(document, session, tip);
     let (length, style) = document
@@ -1017,49 +1021,43 @@ fn draw_pin_tool_pin(
         .map_or((SYMBOL_PIN_LENGTH, SymbolPinStyle::Plain), |pin| {
             (pin.length, pin.style)
         });
+    let mut draft = document.clone();
+    draft.pins = vec![
+        SymbolPin::new(offer.name(), PortDirection::InOut, Some(tip))
+            .with_side(side)
+            .with_length(length)
+            .with_style(style),
+    ];
+    let draft = ResolvedCellSymbol::from_authored_document(draft, &[]);
     let colour = t.color.canvas_select.gamma_multiply(DRAFT_ALPHA);
     let stroke = Stroke::new(DRAFT_STROKE, colour);
-    paint_pin_drawing(
-        painter,
-        viewport,
-        pin_drawing(tip, side, length, style),
-        stroke,
+    for pin in draft.connectable_pins() {
+        draw_symbol_pin(
+            painter,
+            drawn.origin,
+            drawn.scale,
+            &drawn.instance,
+            &draft,
+            pin,
+            stroke,
+            &PinLeads::NONE,
+        );
+        if let Some(name) = pin_name_lettering(
+            drawn.pixels_per_point,
+            drawn.origin,
+            drawn.scale,
+            &drawn.instance,
+            &draft,
+            pin,
+        ) {
+            name.paint(painter, colour);
+        }
+    }
+    let pad = Rect::from_center_size(
+        viewport.world_to_screen(tip),
+        Vec2::splat(TERMINAL_MARK_SIDE),
     );
-    let pad = Rect::from_center_size(viewport.world_to_screen(tip), vec2(8.0, 8.0));
     painter.rect_stroke(pad, 0.0, stroke, egui::StrokeKind::Inside);
-    painter.text(
-        pin_label_pos(tip, side, viewport),
-        Align2::CENTER_CENTER,
-        offer.name(),
-        theme::mono(tokens::FS_0, FontWeight::Regular),
-        colour,
-    );
-}
-
-/// A pin's lead and the marks its style puts where the lead meets the body.
-fn paint_pin_drawing(
-    painter: &egui::Painter,
-    viewport: SymbolViewport,
-    drawing: PinDrawing,
-    stroke: Stroke,
-) {
-    if let Some((tip, end)) = drawing.lead {
-        painter.line_segment(
-            [viewport.world_to_screen(tip), viewport.world_to_screen(end)],
-            stroke,
-        );
-    }
-    if let Some((centre, radius)) = drawing.bubble {
-        painter.circle_stroke(
-            viewport.world_to_screen(centre),
-            radius as f32 * viewport.zoom,
-            stroke,
-        );
-    }
-    if let Some(wedge) = drawing.wedge {
-        let corners = wedge.map(|corner| viewport.world_to_screen(corner));
-        painter.add(Shape::line(corners.to_vec(), stroke));
-    }
 }
 
 fn draw_marquee(
@@ -1129,124 +1127,103 @@ fn draw_dashed_line(
     }
 }
 
-/// Each attribute shown on instances, lettered as a new instance letters it
-/// and at its true size: "U1" for a reference of "U?", the cell's name for
-/// its value, in the type and hang the sheet gives them.
-fn draw_labels(
+/// The reference, value and model as the instance letters them, in the ink
+/// a placed part gives them, a selected one in the selection colour. One
+/// the symbol shows but the instance has nothing for, such as the model of
+/// a part bound to none, is lettered by its name, faint, so it can be found.
+fn draw_attributes(
     painter: &egui::Painter,
-    viewport: SymbolViewport,
-    document: &SymbolDocument,
+    drawn: &DrawnSymbol<'_>,
     editor: &SymbolEditorMetadata,
     session: &SymbolEditorSession,
     t: &Tokens,
 ) {
     let selection = session.effective_selection();
     for attribute in &editor.attributes {
-        let Some(lettering) = attribute_lettering(document, attribute, session, viewport) else {
+        let Some((lettering, standing_in)) = attribute_lettering(
+            drawn.document,
+            attribute,
+            &drawn.instance,
+            drawn.origin,
+            drawn.scale,
+            drawn.pixels_per_point,
+        ) else {
             continue;
         };
-        let color = if selection.attributes.contains(&attribute.kind) {
-            t.color.accent
+        let colour = if selection.attributes.contains(&attribute.kind) {
+            t.color.canvas_select
+        } else if standing_in {
+            t.color.text_dim.gamma_multiply(HIDDEN_ALPHA)
+        } else if attribute.kind == SymbolAttributeKind::Reference {
+            t.color.text
         } else {
-            t.color.net_label
+            t.color.text_dim
         };
-        painter.text(
-            lettering.at,
-            lettering.align,
-            &lettering.text,
-            lettering.font,
-            color,
-        );
+        lettering.paint(painter, colour);
     }
 }
 
-/// What the canvas letters for an attribute, where, and in which type.
-#[derive(Debug, Clone, PartialEq)]
-struct AttributeLettering {
-    text: String,
-    at: Pos2,
-    align: Align2,
-    font: egui::FontId,
-}
-
-impl AttributeLettering {
-    /// The box the lettering covers on screen.
-    fn rect(&self) -> Rect {
-        let width = rspice_ui_kit::text::printed_width_em(&self.font.family, &self.text) as f32
-            * self.font.size;
-        let height = self.font.size * rspice_design::schematic::label_layout::LINE_BOX_EM;
-        self.align.anchor_size(self.at, vec2(width, height))
-    }
-}
-
-/// How an attribute shown on instances is lettered on the canvas: the
-/// sample a new instance shows, hung off its anchor as the sheet hangs it,
-/// in the sheet's type at the canvas's zoom. `None` for a hidden one.
+/// How the canvas letters `attribute` for `instance`: as a placed part
+/// letters it, or, where the symbol shows it but the instance has nothing
+/// to letter, its name in the attribute's type at its anchor, which is
+/// `true` beside it. `None` for one the symbol hides, and where the zoom
+/// letters nothing.
 fn attribute_lettering(
     document: &SymbolDocument,
     attribute: &SymbolAttribute,
-    session: &SymbolEditorSession,
-    viewport: SymbolViewport,
-) -> Option<AttributeLettering> {
+    instance: &Component,
+    origin: Pos2,
+    scale: f32,
+    pixels_per_point: f32,
+) -> Option<(Lettering, bool)> {
     use rspice_design::schematic::label_layout::{
         INSTANCE_NAME_WORLD, INSTANCE_VALUE_WORLD, symbol_label_placement,
     };
     if !attribute.shown {
         return None;
     }
-    let cell = session
-        .canvas_source
-        .as_ref()
-        .map(|source| source.document.cell.as_str());
-    let (sample, size, weight) = match attribute.kind {
+    let (kind, size, weight) = match attribute.kind {
         SymbolAttributeKind::Reference => (
-            reference_sample(&attribute.default_value),
+            InstanceAttribute::Name,
             INSTANCE_NAME_WORLD,
             FontWeight::Medium,
         ),
         SymbolAttributeKind::Value => (
-            value_sample(&attribute.default_value, cell),
+            InstanceAttribute::Value,
             INSTANCE_VALUE_WORLD,
             FontWeight::Regular,
         ),
         SymbolAttributeKind::Model => (
-            attribute.default_value.trim().to_owned(),
+            InstanceAttribute::Model,
             INSTANCE_VALUE_WORLD,
             FontWeight::Regular,
         ),
     };
-    // An attribute with nothing to letter still shows where it stands.
-    let text = if sample.is_empty() {
-        attribute.kind.key().to_owned()
-    } else {
-        sample
-    };
-    let instance = Component::new(0, ComponentType::CellInstance, document.origin);
-    let placed = symbol_label_placement(&instance, document, attribute.position);
-    Some(AttributeLettering {
-        text,
-        at: viewport.world_to_screen(attribute.position),
-        align: crate::view::drawing::text_align(placed.horizontal, placed.vertical),
-        font: theme::sans((size * viewport.zoom).max(1.0), weight),
-    })
-}
-
-/// The reference a new instance takes: the prefix's first number in place
-/// of its `?`, as "U?" places "U1".
-fn reference_sample(default: &str) -> String {
-    match default.trim() {
-        "" => "X1".to_owned(),
-        prefix => prefix.replacen('?', "1", 1),
+    if let Some(lettering) = instance_attribute_lettering(
+        pixels_per_point,
+        origin,
+        scale,
+        instance,
+        document,
+        SchematicParameterLabelVisibility::NamesAndValues,
+        kind,
+    ) {
+        return Some((lettering, false));
     }
-}
-
-/// The value a new instance shows: the default the symbol states, else the
-/// cell's own name, which is what an instance of the cell is valued by.
-fn value_sample(default: &str, cell: Option<&str>) -> String {
-    match (default.trim(), cell) {
-        ("" | "VALUE", Some(cell)) => cell.to_owned(),
-        (value, _) => value.to_owned(),
-    }
+    let size = lod::annotation_size(size, scale, pixels_per_point)?;
+    let placed = symbol_label_placement(instance, document, attribute.position);
+    let offset = attribute.position - document.origin;
+    let at = instance.transform_point(offset);
+    Some((
+        Lettering {
+            at: origin + vec2(at.x as f32 * scale, at.y as f32 * scale),
+            align: crate::view::drawing::text_align(placed.horizontal, placed.vertical),
+            upward: false,
+            text: attribute.kind.key().to_owned(),
+            font: theme::sans(size, weight),
+        },
+        true,
+    ))
 }
 
 fn draw_preview_tile(
@@ -1391,12 +1368,22 @@ pub fn hit_label(
     viewport: SymbolViewport,
     pos: Pos2,
 ) -> Option<SymbolAttributeKind> {
+    let instance = drawn_instance(session);
+    let origin = viewport.world_to_screen(document.origin);
     editor
         .attributes
         .iter()
         .rev()
         .find(|attribute| {
-            attribute_lettering(document, attribute, session, viewport).is_some_and(|lettering| {
+            attribute_lettering(
+                document,
+                attribute,
+                &instance,
+                origin,
+                viewport.zoom,
+                PICK_PIXELS_PER_POINT,
+            )
+            .is_some_and(|(lettering, _)| {
                 lettering
                     .rect()
                     .expand(viewport.reach(LABEL_HIT_SLOP))
@@ -1405,6 +1392,10 @@ pub fn hit_label(
         })
         .map(|attribute| attribute.kind)
 }
+
+/// The display picking reads lettering on: the finest a canvas is drawn
+/// at, so whatever any display letters can be picked.
+const PICK_PIXELS_PER_POINT: f32 = 2.0;
 
 /// How far outside its lettering an attribute is still picked, in points.
 const LABEL_HIT_SLOP: f32 = 4.0;
@@ -1617,36 +1608,6 @@ pub fn snap_to_terminal_grid(point: Point) -> Point {
         }
     };
     Point::new(snap(point.x), snap(point.y))
-}
-
-/// Where a pin's name stands: out past its terminal, away from the body on
-/// the side the pin sits on, as that side faces once the symbol is turned.
-fn pin_label_pos(position: Point, side: SymbolPinSide, viewport: SymbolViewport) -> Pos2 {
-    let pad = SYMBOL_TERMINAL_GRID as f32 * viewport.zoom * 0.75;
-    let base = viewport.world_to_screen(position);
-    let inward = rspice_design::symbol_generation::inward_step(side);
-    let outward = viewport.screen_direction(-inward.x as f32, -inward.y as f32);
-    if outward.x.abs() > outward.y.abs() {
-        base + vec2(pad * outward.x.signum(), -8.0)
-    } else {
-        base + vec2(26.0, pad * 0.4 * outward.y.signum())
-    }
-}
-
-/// An arrowhead in symbol units, so it keeps its size against the body at
-/// every zoom and is the mark a placed part and its print draw.
-fn draw_arrow(
-    painter: &egui::Painter,
-    viewport: SymbolViewport,
-    tip: Point,
-    rotation_quarters: i32,
-    color: Color32,
-) {
-    let corners = arrow_corners(tip, rotation_quarters)
-        .into_iter()
-        .map(|corner| viewport.world_to_screen(corner))
-        .collect();
-    painter.add(Shape::convex_polygon(corners, color, Stroke::NONE));
 }
 
 /// Points along `curve` on screen, as many as the view's size needs.

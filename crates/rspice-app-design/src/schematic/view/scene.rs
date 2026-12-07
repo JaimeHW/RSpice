@@ -212,6 +212,7 @@ pub(super) fn draw_scene(
             hover_wire_vertex: state.design.interaction.hover_wire_vertex,
             selection_filter: state.design.schematic_selection_filter,
             hover,
+            drawn_elsewhere: None,
         },
         scene::SceneSymbols {
             library: symbol_library,

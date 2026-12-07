@@ -159,6 +159,22 @@ fn every_grid_pitch_lands_points_on_its_own_lattice() {
     }
 }
 
+/// The symbol's artwork, its labels included, as the canvas paints it,
+/// with its lines in `ink`.
+fn paint_body(ui: &egui::Ui, viewport: SymbolViewport, document: &SymbolDocument, ink: Color32) {
+    let painter = ui.painter().clone();
+    let session = SymbolEditorSession::default();
+    let drawn = DrawnSymbol::new(&painter, viewport, document, &[], &session);
+    let t = Tokens::get(ui.ctx());
+    draw_body(
+        &painter,
+        &drawn,
+        &Default::default(),
+        [ink, Color32::WHITE, t.color.canvas_bg],
+    );
+    draw_parameter_labels(&painter, &drawn, &Default::default(), &t);
+}
+
 /// A run turned to read upward is drawn upward on the canvas and picked
 /// where it is drawn: above the anchor it starts at, not to its right.
 #[test]
@@ -184,14 +200,7 @@ fn the_canvas_draws_and_picks_a_run_read_upward() {
     let canvas = |rotation| {
         let document = document(rotation);
         rspice_ui_kit::raster::render(vec2(320.0, 320.0), |ui, _| {
-            draw_body(
-                &ui.painter().clone(),
-                viewport,
-                &document,
-                Color32::from_rgb(255, 64, 64),
-                &Default::default(),
-                Color32::WHITE,
-            );
+            paint_body(ui, viewport, &document, Color32::from_rgb(255, 64, 64));
         })
     };
     let painted = |canvas: &rspice_ui_kit::raster::Canvas, rect: Rect| {
@@ -283,14 +292,7 @@ fn the_canvas_letters_a_label_with_its_default() {
     let weight = |shown| {
         let document = document(shown);
         let canvas = rspice_ui_kit::raster::render(vec2(320.0, 320.0), |ui, _| {
-            draw_body(
-                &ui.painter().clone(),
-                viewport,
-                &document,
-                Color32::from_rgb(255, 64, 64),
-                &Default::default(),
-                Color32::WHITE,
-            );
+            paint_body(ui, viewport, &document, Color32::from_rgb(255, 64, 64));
         });
         let background = canvas.background();
         canvas
@@ -320,11 +322,11 @@ fn the_canvas_letters_a_label_with_its_default() {
     );
 }
 
-/// An attribute is lettered as a new instance letters it, at its true size,
-/// and picked anywhere on that text: the end of a long value as surely as
-/// its start, and nothing past it.
+/// An attribute is lettered as a new part letters it, in the size the sheet
+/// gives it at the canvas's zoom, and picked anywhere on that text: the end
+/// of a long value as surely as its start, and nothing past it.
 #[test]
-fn an_attribute_is_lettered_at_true_size_and_picked_on_its_text() {
+fn an_attribute_is_lettered_as_placed_and_picked_on_its_text() {
     use rspice_design::schematic::label_layout::{INSTANCE_NAME_WORLD, INSTANCE_VALUE_WORLD};
 
     let viewport = SymbolViewport::new(
@@ -337,24 +339,31 @@ fn an_attribute_is_lettered_at_true_size_and_picked_on_its_text() {
         value_anchor: Point::new(0, 30),
         ..SymbolDocument::default()
     };
-    let mut metadata = SymbolEditorMetadata::for_document(&document);
-    for attribute in &mut metadata.attributes {
-        if attribute.kind == SymbolAttributeKind::Value {
-            attribute.default_value = "OPA_LONG_VALUE".to_owned();
-        }
-    }
-    let session = SymbolEditorSession::default();
+    let metadata = SymbolEditorMetadata::for_document(&document);
+    let mut session = SymbolEditorSession::default();
+    let mut instance = new_instance(None);
+    instance.value = "OPA_LONG_VALUE".to_owned();
+    session.in_place_instance = Some(instance.clone());
     let lettering = |kind| {
         let attribute = metadata
             .attributes
             .iter()
             .find(|attribute| attribute.kind == kind)
             .unwrap();
-        attribute_lettering(&document, attribute, &session, viewport).unwrap()
+        attribute_lettering(
+            &document,
+            attribute,
+            &instance,
+            viewport.world_to_screen(document.origin),
+            viewport.zoom,
+            PICK_PIXELS_PER_POINT,
+        )
+        .unwrap()
+        .0
     };
 
     let reference = lettering(SymbolAttributeKind::Reference);
-    assert_eq!(reference.text, "U1");
+    assert_eq!(reference.text, "X1");
     assert_eq!(reference.font.size, INSTANCE_NAME_WORLD * 4.0);
     let value = lettering(SymbolAttributeKind::Value);
     assert_eq!(value.text, "OPA_LONG_VALUE");
@@ -378,15 +387,98 @@ fn an_attribute_is_lettered_at_true_size_and_picked_on_its_text() {
     );
 }
 
+/// In its own view a symbol is lettered with the name and value placing its
+/// cell gives a new part.
 #[test]
-fn a_new_instances_reference_and_value_stand_in_for_the_defaults() {
-    assert_eq!(reference_sample("R?"), "R1");
-    assert_eq!(reference_sample("U?"), "U1");
-    assert_eq!(reference_sample(""), "X1");
-    assert_eq!(value_sample("VALUE", Some("amp")), "amp");
-    assert_eq!(value_sample("", Some("amp")), "amp");
-    assert_eq!(value_sample("10k", Some("amp")), "10k");
-    assert_eq!(value_sample("VALUE", None), "VALUE");
+fn the_canvas_letters_the_name_and_value_a_new_part_takes() {
+    let instance = new_instance(Some(&CellViewRef::new("work", "amp", "symbol")));
+    assert_eq!(instance.name, "X1");
+    assert_eq!(instance.value, "amp");
+}
+
+/// A pin whose name the symbol hides: a placed part letters no name there,
+/// and the editor letters it, faint, where the part would.
+#[test]
+fn a_hidden_pin_name_is_faint_in_the_editor_and_absent_placed() {
+    use rspice_design_model::symbol_pin::SymbolPinSide;
+
+    let document = |hidden| SymbolDocument {
+        pins: vec![
+            SymbolPin::new("INPUT", PortDirection::In, Some(Point::new(-40, 0)))
+                .with_side(SymbolPinSide::Left)
+                .with_length(10)
+                .with_name_hidden(hidden),
+        ],
+        body: vec![SymbolShape::Rectangle {
+            min: Point::new(-30, -20),
+            max: Point::new(30, 20),
+            style: Default::default(),
+        }],
+        name_hidden: true,
+        value_hidden: true,
+        ..SymbolDocument::default()
+    };
+    let viewport = SymbolViewport::new(
+        Rect::from_min_size(Pos2::ZERO, vec2(320.0, 320.0)),
+        4.0,
+        Vec2::ZERO,
+    );
+    // The name stands inside the body, right of the lead's inner end at
+    // x = -30: screen x 40 to 160 holds it.
+    let name_box = Rect::from_min_max(pos2(45.0, 140.0), pos2(150.0, 180.0));
+    let weight = |canvas: &rspice_ui_kit::raster::Canvas| {
+        let background = canvas.background();
+        canvas
+            .pixels_in(name_box)
+            .map(|pixel| {
+                u64::from(pixel.r().abs_diff(background.r()))
+                    + u64::from(pixel.g().abs_diff(background.g()))
+                    + u64::from(pixel.b().abs_diff(background.b()))
+            })
+            .sum::<u64>()
+    };
+    let editor = |hidden| {
+        let document = document(hidden);
+        let metadata = SymbolEditorMetadata::for_document(&document);
+        let session = SymbolEditorSession {
+            show_grid: false,
+            ..SymbolEditorSession::default()
+        };
+        weight(&rspice_ui_kit::raster::render(
+            vec2(320.0, 320.0),
+            |ui, _| {
+                draw_in_place(
+                    &ui.painter().clone(),
+                    viewport,
+                    &document,
+                    &metadata,
+                    &[],
+                    &session,
+                );
+            },
+        ))
+    };
+    let placed = |hidden| {
+        let resolved = ResolvedCellSymbol::from_authored_document(document(hidden), &[]);
+        weight(&rspice_ui_kit::raster::render(
+            vec2(320.0, 320.0),
+            |ui, _| {
+                draw_resolved_symbol(
+                    &ui.painter().clone(),
+                    viewport.world_to_screen(Point::origin()),
+                    viewport.zoom,
+                    &new_instance(None),
+                    &resolved,
+                    Stroke::new(1.0, Color32::WHITE),
+                );
+            },
+        ))
+    };
+    assert!(placed(false) > 0, "a shown name is lettered on the part");
+    assert_eq!(placed(true), 0, "a hidden name is not");
+    let (shown, hidden) = (editor(false), editor(true));
+    assert!(hidden > 0, "the editor still letters a hidden name");
+    assert!(hidden < shown, "faint: {hidden} against {shown}");
 }
 
 /// Rotating a selection turns a text run in it with the drawing, standing a
@@ -454,14 +546,7 @@ fn the_canvas_draws_and_picks_a_shape_in_its_style() {
     let canvas = |shape: SymbolShape| {
         let document = document(shape);
         rspice_ui_kit::raster::render(vec2(320.0, 320.0), |ui, _| {
-            draw_body(
-                &ui.painter().clone(),
-                viewport,
-                &document,
-                ink_color,
-                &Default::default(),
-                Color32::WHITE,
-            );
+            paint_body(ui, viewport, &document, ink_color);
         })
     };
     let ink = |canvas: &rspice_ui_kit::raster::Canvas, rect: Rect| -> (usize, u64) {
@@ -588,14 +673,7 @@ fn a_background_lies_under_the_shapes_the_editor_draws_and_picks() {
     let mut ground = Color32::TRANSPARENT;
     let canvas = rspice_ui_kit::raster::render(vec2(320.0, 320.0), |ui, _| {
         ground = Tokens::get(ui.ctx()).color.canvas_bg;
-        draw_body(
-            &ui.painter().clone(),
-            viewport,
-            &document,
-            ink_color,
-            &Default::default(),
-            Color32::WHITE,
-        );
+        paint_body(ui, viewport, &document, ink_color);
     });
     let tint = rspice_ui_kit::theme::mix(
         ground,
