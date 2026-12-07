@@ -552,11 +552,11 @@ mod tests {
     }
 
     #[test]
-    fn move_selection_is_unmodified_m_in_the_engineering_canvas() {
+    fn move_selection_is_unmodified_m_on_every_drawing_canvas() {
         use rspice_app_results::workbench::results::commands::AtPointer;
         let spec = DesignCommand::MoveSelection.declared_spec();
         let point_marker = ResultsCommand::AtPointer(AtPointer::PointMarker).declared_spec();
-        assert_eq!(spec.context, ShortcutContext::EngineeringCanvas);
+        assert_eq!(spec.context, ShortcutContext::DrawingCanvas);
         for platform in CommandPlatform::ALL {
             assert_eq!(label(spec.bindings, platform), "M");
             assert_eq!(
@@ -568,9 +568,9 @@ mod tests {
     }
 
     #[test]
-    fn stretch_selection_solely_owns_unmodified_s_in_the_engineering_canvas() {
+    fn stretch_selection_solely_owns_unmodified_s_on_every_drawing_canvas() {
         let spec = DesignCommand::StretchSelection.declared_spec();
-        assert_eq!(spec.context, ShortcutContext::EngineeringCanvas);
+        assert_eq!(spec.context, ShortcutContext::DrawingCanvas);
         assert!(
             DesignCommand::SelectTool
                 .declared_spec()

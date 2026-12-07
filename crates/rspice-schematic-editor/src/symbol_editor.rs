@@ -331,7 +331,7 @@ pub fn draw_in_place(
 /// points the shape has.
 const EDGE_HANDLE_RADIUS: f32 = 2.0;
 
-/// The handles of every selected shape, as the schematic's wire grips are
+/// The handles of the shape selected on its own, as the schematic's wire grips are
 /// drawn: a fixed ring the same at every zoom, filled under the pointer and
 /// on the point Delete would take out. A handle Stretch holds draws the
 /// shape it would leave in the draft tone.
@@ -344,7 +344,7 @@ fn draw_handles(
 ) {
     let colour = t.color.canvas_select;
     let hair = Stroke::new(1.0 / painter.pixels_per_point(), colour);
-    for &index in &session.effective_selection().shapes {
+    for index in session.handle_shape().into_iter() {
         let Some(shape) = document.body.get(index) else {
             continue;
         };

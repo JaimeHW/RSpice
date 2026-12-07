@@ -11,6 +11,7 @@ use super::session::{
     rotate_point_ccw_about, rotate_point_cw_about, rotate_shape_ccw_about, rotate_shape_cw_about,
     selection_subject,
 };
+use super::{snap_point, snap_to_terminal_grid};
 use crate::view::selection_layout::SelectionLayoutCommand;
 use rspice_design::symbol::{
     MAX_SYMBOL_PIN_NAME_BYTES, SymbolDocument, SymbolEditorMetadata, SymbolShape, SymbolTextAlign,
@@ -68,9 +69,12 @@ impl SymbolTransform {
 
 #[derive(Debug, Clone)]
 pub enum SymbolEditAction {
+    /// Put a copy of `clipboard` down with its middle at `target`: Paste
+    /// copies the clipboard, Duplicate the selection.
     Paste {
         clipboard: SymbolClipboard,
         target: Point,
+        duplicate: bool,
     },
     Delete {
         cut: bool,
@@ -142,9 +146,18 @@ pub fn apply_edit(
     }
     let selection = session.effective_selection();
     match action {
-        SymbolEditAction::Paste { clipboard, target } => {
-            paste(session, document, clipboard, target, &mut outcome)
-        }
+        SymbolEditAction::Paste {
+            clipboard,
+            target,
+            duplicate,
+        } => paste(
+            session,
+            document,
+            clipboard,
+            target,
+            duplicate,
+            &mut outcome,
+        ),
         // Delete with a point of the selected line picked takes that point
         // out; the line stays.
         SymbolEditAction::Delete { cut: false }
@@ -159,13 +172,13 @@ pub fn apply_edit(
         }
         SymbolEditAction::Transform(transform) => {
             if let Some(metadata) = metadata {
-                transform_selection(
-                    document,
-                    metadata,
-                    &selection,
-                    &transform.motion(),
-                    &mut outcome,
-                );
+                let before = document.clone();
+                if turn_selection(document, metadata, &selection, transform) {
+                    let verb = transform.motion().verb;
+                    outcome.step = format!("{verb} {}", selection_subject(&before, &selection));
+                    outcome.undo_before = Some(Box::new(before));
+                    outcome.changed = true;
+                }
             }
         }
         SymbolEditAction::Layout(command) => {
@@ -238,6 +251,9 @@ pub fn activate_tool(
 ) {
     session.tool = tool;
     session.clear_draft();
+    // A drag or a carry the last tool held stops where it is: the new tool
+    // never picks up what the old one was moving.
+    session.clear_drag_state();
     session.pin_side = None;
     if tool == SymbolTool::PlacePin {
         session.declared_ports = ports.to_vec();
@@ -311,20 +327,28 @@ fn next_free_pin_name(document: &SymbolDocument, base: &str) -> String {
         .unwrap_or_else(|| base.to_owned())
 }
 
+/// Put the copy down with its middle on `target`, both snapped as the copy
+/// moves (see [`carry_snap`]), so art on the body grid lands on it and every
+/// pin lands on the terminal grid, where a parent schematic's wire reaches it.
 fn paste(
     session: &mut SymbolEditorSession,
     document: &mut SymbolDocument,
     clipboard: SymbolClipboard,
     target: Point,
+    duplicate: bool,
     outcome: &mut SymbolEditOutcome,
 ) {
     let Some((min, max)) = clipboard.bounds() else {
         return;
     };
-    let center = Point::new((min.x + max.x) / 2, (min.y + max.y) / 2);
-    let delta = target - center;
+    let snap = |point| carry_snap(session, !clipboard.pins.is_empty(), point);
+    let center = snap(Point::new(
+        (min.x + max.x).div_euclid(2),
+        (min.y + max.y).div_euclid(2),
+    ));
+    let delta = snap(target) - center;
     outcome.undo_before = Some(Box::new(document.clone()));
-    outcome.step = "Paste".to_owned();
+    outcome.step = if duplicate { "Duplicate" } else { "Paste" }.to_owned();
     let mut selection = SymbolSelection::default();
     for mut shape in clipboard.shapes {
         shape.translate(delta);
@@ -336,7 +360,7 @@ fn paste(
     for mut pin in clipboard.pins {
         pin.name = next_free_pin_name(document, &pin.name);
         if let Some(position) = pin.position.as_mut() {
-            *position = *position + delta;
+            *position = snap_to_terminal_grid(*position + delta);
         }
         selection.pins.insert(pin.name.clone());
         document.pins.push(pin);
@@ -472,19 +496,33 @@ fn arrange_outcome(
     }
 }
 
-/// Turn or mirror the selection about its pivot (see [`selection_pivot`]).
-/// Pins turn their sides with it, so every lead still runs from its tip into
-/// the body that turned with it. A motion that changes nothing, such as a
-/// lone side pin mirrored across its own lead, is no edit.
-fn transform_selection(
+/// Where a carried or pasted point lands: on the terminal grid when what
+/// moves holds a pin, so every pin stays where a wire reaches it and the
+/// art keeps its place against the pins; else on the body grid.
+pub fn carry_snap(session: &SymbolEditorSession, holds_pin: bool, point: Point) -> Point {
+    if holds_pin {
+        snap_to_terminal_grid(point)
+    } else if session.snap_to_grid {
+        snap_point(point, session.grid_spacing)
+    } else {
+        point
+    }
+}
+
+/// Turn or mirror `selection` about its pivot (see [`selection_pivot`]);
+/// whether that changed anything. Pins turn their sides with it, so every
+/// lead still runs from its tip into the body that turned with it. A motion
+/// that changes nothing, such as a lone side pin mirrored across its own
+/// lead, is no edit.
+pub fn turn_selection(
     document: &mut SymbolDocument,
     metadata: &mut SymbolEditorMetadata,
     selection: &SymbolSelection,
-    motion: &SelectionMotion,
-    outcome: &mut SymbolEditOutcome,
-) {
+    transform: SymbolTransform,
+) -> bool {
+    let motion = transform.motion();
     let Some(pivot) = selection_pivot(document, metadata, selection) else {
-        return;
+        return false;
     };
     let before = document.clone();
     let labels_before = metadata.attributes.clone();
@@ -507,12 +545,7 @@ fn transform_selection(
             document.place_attribute(*kind, attribute.position);
         }
     }
-    let changed = *document != before || metadata.attributes != labels_before;
-    if changed {
-        outcome.step = format!("{} {}", motion.verb, selection_subject(&before, selection));
-        outcome.undo_before = Some(Box::new(before));
-    }
-    outcome.changed = changed;
+    *document != before || metadata.attributes != labels_before
 }
 
 #[cfg(test)]

@@ -90,6 +90,9 @@ pub enum ShortcutContext {
     EditContext,
     EngineeringCanvas,
     SymbolCanvas,
+    /// Every drawing canvas, schematic, testbench and symbol alike: the
+    /// editing gestures they share, such as Move, Stretch and Zoom box.
+    DrawingCanvas,
     DesignWorkspace,
     SimulationWorkspace,
     ResultsWorkspace,
@@ -102,12 +105,13 @@ pub enum ShortcutContext {
 }
 
 impl ShortcutContext {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Global,
         Self::ApplicationChrome,
         Self::EditContext,
         Self::EngineeringCanvas,
         Self::SymbolCanvas,
+        Self::DrawingCanvas,
         Self::DesignWorkspace,
         Self::SimulationWorkspace,
         Self::ResultsWorkspace,
@@ -124,6 +128,7 @@ impl ShortcutContext {
             Self::EditContext => "edit-context",
             Self::EngineeringCanvas => "engineering-canvas",
             Self::SymbolCanvas => "symbol-canvas",
+            Self::DrawingCanvas => "drawing-canvas",
             Self::DesignWorkspace => "design-workspace",
             Self::SimulationWorkspace => "simulation-workspace",
             Self::ResultsWorkspace => "results-workspace",

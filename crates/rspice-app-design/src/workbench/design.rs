@@ -52,7 +52,9 @@ use crate::workbench::app::actions::workspace::{
     NavigationParts, new_schematic_document, selected_hierarchy_master,
     selected_instance_veriloga_source,
 };
-use crate::workbench::app::actions::{activate_symbol_tool, edit_selected_symbol_items, stimulus};
+use crate::workbench::app::actions::{
+    activate_symbol_tool, arm_symbol_move, edit_selected_symbol_items, stimulus,
+};
 use crate::workbench::app::dialogs::grid_snap_routing::open_grid_snap_routing_dialog;
 use crate::workbench::app::dialogs::hierarchy::create::{
     CreateHierarchy, commit_create_hierarchy, open_create_hierarchy_dialog,
@@ -399,6 +401,20 @@ impl CommandSet for DesignCommand {
                     Some("select at least three objects")
                 } else {
                     Some("select at least two objects")
+                }
+            }
+            // Move carries a symbol's own selection.
+            Self::MoveSelection if routed::symbol_editor(reads.wb.workspace, reads.model) => {
+                if reads.model.active_view_read_only() {
+                    Some("the symbol is read-only")
+                } else {
+                    reads
+                        .state
+                        .symbol
+                        .editor
+                        .effective_selection()
+                        .is_empty()
+                        .then_some("select what to move")
                 }
             }
             // Stretch takes hold of a selected shape's handle under the pointer.
@@ -1086,6 +1102,10 @@ impl CommandSet for DesignCommand {
                     cx.model,
                     cx.wb,
                 );
+            }
+            // A symbol in front carries its own selection.
+            Self::MoveSelection if routed::symbol_editor(cx.wb.workspace, cx.model) => {
+                arm_symbol_move(&mut cx.state.symbol, cx.model, cx.wb);
             }
             Self::MoveSelection => {
                 take_hover_fallback(cx.state, cx.model);

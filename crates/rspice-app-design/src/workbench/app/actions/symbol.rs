@@ -3,8 +3,9 @@
 use crate::state::Point;
 use crate::workbench::app::actions::workspace::deny_read_only_edit;
 use crate::workbench::app::actions::workspace::symbol_document::{
-    SymbolUiState, active_symbol_ports, load_active_symbol_editor_metadata, record_symbol_edit,
-    store_active_symbol_document, store_active_symbol_editor_bundle, symbol_editor_request_source,
+    SymbolUiState, active_symbol_ports, finish_symbol_parent_edit,
+    load_active_symbol_editor_metadata, record_symbol_edit, store_active_symbol_document,
+    store_active_symbol_editor_bundle, store_symbol_canvas_frame, symbol_editor_request_source,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
@@ -13,7 +14,7 @@ use rspice_schematic_editor::symbol_editor::interaction::{
     SymbolEditCapabilities, bind_canvas_source,
 };
 use rspice_schematic_editor::symbol_editor::session::{
-    SymbolClipboard, SymbolSelection, SymbolTool,
+    SymbolCarry, SymbolCarryKind, SymbolClipboard, SymbolSelection, SymbolTool,
 };
 
 /// The request that places the text typed into the text tool's entry, once
@@ -130,8 +131,9 @@ pub fn copy_selected_symbol_shape(
 }
 
 /// Paste the symbol editor's clipboard at the pointer, or at the middle of
-/// the view. `modal_open` is whether anything holding the application modal
-/// is open, which refuses the edit.
+/// the view: the copy floats on the pointer until a click places it, as a
+/// schematic's paste does. `modal_open` is whether anything holding the
+/// application modal is open, which refuses the edit.
 pub fn paste_symbol_shape(
     symbol: &mut SymbolUiState,
     model: &mut Model,
@@ -148,12 +150,21 @@ pub fn paste_symbol_shape(
         canvas_hover,
         canvas_view_center,
         clipboard,
+        SymbolCarryKind::Paste,
     ) {
-        apply_symbol_edit_request(symbol, model, wb, modal_open, request);
+        float_symbol_copy(
+            symbol,
+            model,
+            wb,
+            modal_open,
+            request,
+            SymbolCarryKind::Paste,
+        );
     }
 }
 
-/// Paste a copy of the selection; the user's clipboard is not touched.
+/// Paste a copy of the selection, floating on the pointer until a click
+/// places it; the user's clipboard is not touched.
 pub fn duplicate_selected_symbol_shape(
     symbol: &mut SymbolUiState,
     model: &mut Model,
@@ -163,11 +174,113 @@ pub fn duplicate_selected_symbol_shape(
     modal_open: bool,
 ) {
     if let Some(items) = selected_symbol_items(symbol, model, wb)
-        && let Some(request) =
-            symbol_paste_request(symbol, model, wb, canvas_hover, canvas_view_center, items)
+        && let Some(request) = symbol_paste_request(
+            symbol,
+            model,
+            wb,
+            canvas_hover,
+            canvas_view_center,
+            items,
+            SymbolCarryKind::Duplicate,
+        )
     {
-        apply_current_symbol_edit_request(symbol, model, wb, modal_open, request);
+        float_symbol_copy(
+            symbol,
+            model,
+            wb,
+            modal_open,
+            request,
+            SymbolCarryKind::Duplicate,
+        );
     }
+}
+
+/// Put the copy `request` pastes down at its target and carry it with the
+/// pointer from there: a click places it where it is, and Escape takes it
+/// out again with its undo step.
+fn float_symbol_copy(
+    symbol: &mut SymbolUiState,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+    modal_open: bool,
+    request: SymbolEditRequest,
+    kind: SymbolCarryKind,
+) {
+    let SymbolEditAction::Paste {
+        clipboard, target, ..
+    } = &request.action
+    else {
+        return;
+    };
+    let at = commands::carry_snap(&symbol.editor, !clipboard.pins.is_empty(), *target);
+    let Ok(document) = model.load_active_symbol_document() else {
+        return;
+    };
+    let Ok(metadata) = load_active_symbol_editor_metadata(model, &document) else {
+        return;
+    };
+    let placed = match kind {
+        SymbolCarryKind::Paste => apply_symbol_edit_request(symbol, model, wb, modal_open, request),
+        _ => apply_current_symbol_edit_request(symbol, model, wb, modal_open, request),
+    };
+    if !placed {
+        return;
+    }
+    let editor = &mut symbol.editor;
+    editor.carry = Some(SymbolCarry::copy(kind, at));
+    editor.drag_before = Some(Box::new((document, metadata)));
+    editor.drag_undo_recorded = true;
+    // The copy is this canvas's own edit: the frames that carry it go on
+    // from it rather than reading it as a change made elsewhere.
+    editor.canvas_source = Some(symbol_editor_request_source(model, wb));
+}
+
+/// Move: the selection follows the pointer from a click or a press on it
+/// until a click puts it down, as a schematic's Move does.
+pub fn arm_symbol_move(symbol: &mut SymbolUiState, model: &Model, wb: &mut WorkbenchSession) {
+    if deny_read_only_edit(model, wb) {
+        return;
+    }
+    if symbol.editor.effective_selection().is_empty() {
+        wb.prompt("Select what to move first.");
+        return;
+    }
+    symbol.editor.clear_drag_state();
+    symbol.editor.stretch = None;
+    symbol.editor.carry = Some(SymbolCarry::moving());
+}
+
+/// Escape while something is dragged or carried: the symbol goes back to how
+/// it stood when the gesture began, and the gesture leaves no undo step.
+/// Whether there was a gesture to let go of.
+pub fn cancel_symbol_gesture(
+    symbol: &mut SymbolUiState,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+) -> bool {
+    let editor = &mut symbol.editor;
+    if !editor.drag_live() && editor.carry.is_none() {
+        return false;
+    }
+    let recorded = editor.drag_undo_recorded;
+    let before = editor.drag_before.take();
+    editor.clear_drag_state();
+    if recorded && let Some(before) = before {
+        let (document, metadata) = *before;
+        // Inside the edit the gesture held open, so its parents' wires go
+        // back with the pins and no parent records a step either.
+        match store_symbol_canvas_frame(symbol, model, wb, &document, &metadata) {
+            Ok(()) => {
+                symbol
+                    .history
+                    .pop_undo(&model.workspace.content.active_key());
+            }
+            Err(error) => wb.prompt(error),
+        }
+        symbol.editor.canvas_source = Some(symbol_editor_request_source(model, wb));
+    }
+    finish_symbol_parent_edit(symbol, model);
+    true
 }
 
 /// The selected pins and shapes, as a clipboard would hold them.
@@ -195,6 +308,7 @@ fn symbol_paste_request(
     canvas_hover: Option<(f64, f64)>,
     canvas_view_center: Option<(f64, f64)>,
     items: SymbolClipboard,
+    kind: SymbolCarryKind,
 ) -> Option<SymbolEditRequest> {
     if deny_read_only_edit(model, wb) || items.is_empty() {
         return None;
@@ -206,6 +320,7 @@ fn symbol_paste_request(
     let action = SymbolEditAction::Paste {
         clipboard: items,
         target,
+        duplicate: kind == SymbolCarryKind::Duplicate,
     };
     Some(symbol_edit_request(symbol, model, wb, action))
 }
@@ -240,45 +355,50 @@ pub fn symbol_edit_request(
 }
 
 /// Apply `request` unless it is a paste of a clipboard the canvas no longer
-/// holds. `modal_open` is whether anything holding the application modal is
-/// open, which refuses it.
+/// holds; whether it changed the symbol. `modal_open` is whether anything
+/// holding the application modal is open, which refuses it.
 pub fn apply_symbol_edit_request(
     symbol: &mut SymbolUiState,
     model: &mut Model,
     wb: &mut WorkbenchSession,
     modal_open: bool,
     request: SymbolEditRequest,
-) {
-    if let SymbolEditAction::Paste { clipboard, .. } = &request.action
+) -> bool {
+    if let SymbolEditAction::Paste {
+        clipboard,
+        duplicate: false,
+        ..
+    } = &request.action
         && clipboard != &symbol.editor.clipboard
     {
-        return;
+        return false;
     }
-    apply_current_symbol_edit_request(symbol, model, wb, modal_open, request);
+    apply_current_symbol_edit_request(symbol, model, wb, modal_open, request)
 }
 
 /// Apply `request` while the source, selection and tool it was made against
 /// still hold and nothing holds the application modal (`modal_open`). A
 /// duplicate pastes what the selection held when it was asked for rather
-/// than the clipboard, so the selection check alone guards it.
+/// than the clipboard, so the selection check alone guards it. Whether it
+/// changed the symbol.
 fn apply_current_symbol_edit_request(
     symbol: &mut SymbolUiState,
     model: &mut Model,
     wb: &mut WorkbenchSession,
     modal_open: bool,
     request: SymbolEditRequest,
-) {
+) -> bool {
     if request.source != symbol_editor_request_source(model, wb)
         || request.selection != symbol.editor.effective_selection()
         || request.tool != symbol.editor.tool
         || modal_open
     {
-        return;
+        return false;
     }
     if let SymbolEditAction::PlaceText { anchor, .. } = &request.action
         && symbol.editor.text_draft.as_ref().map(|draft| draft.anchor) != Some(*anchor)
     {
-        return;
+        return false;
     }
     if let SymbolEditAction::RenamePlacedPin { pin, .. } = &request.action
         && symbol
@@ -288,16 +408,16 @@ fn apply_current_symbol_edit_request(
             .map(|draft| &draft.pin)
             != Some(pin)
     {
-        return;
+        return false;
     }
     if deny_read_only_edit(model, wb) {
-        return;
+        return false;
     }
     let mut document = match model.load_active_symbol_document() {
         Ok(document) => document,
         Err(error) => {
             wb.prompt(error);
-            return;
+            return false;
         }
     };
     // Placing text stores only geometry. Do not materialize editor metadata.
@@ -308,7 +428,7 @@ fn apply_current_symbol_edit_request(
             Ok(metadata) => Some(metadata),
             Err(error) => {
                 wb.prompt(error);
-                return;
+                return false;
             }
         }
     };
@@ -328,20 +448,25 @@ fn apply_current_symbol_edit_request(
     if let Some(before) = outcome.undo_before {
         record_symbol_edit(symbol, model, &before, &outcome.step);
     }
-    if outcome.changed {
-        let stored = match metadata {
-            Some(metadata) => {
-                store_active_symbol_editor_bundle(symbol, model, wb, &document, &metadata)
+    if !outcome.changed {
+        return false;
+    }
+    let stored = match metadata {
+        Some(metadata) => {
+            store_active_symbol_editor_bundle(symbol, model, wb, &document, &metadata)
+        }
+        None => store_active_symbol_document(symbol, model, &document),
+    };
+    match stored {
+        Err(error) => {
+            wb.prompt(error);
+            false
+        }
+        Ok(_) => {
+            if let Some(report) = outcome.report {
+                wb.prompt(report);
             }
-            None => store_active_symbol_document(symbol, model, &document),
-        };
-        match stored {
-            Err(error) => wb.prompt(error),
-            Ok(_) => {
-                if let Some(report) = outcome.report {
-                    wb.prompt(report);
-                }
-            }
+            true
         }
     }
 }

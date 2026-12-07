@@ -371,7 +371,7 @@ pub fn handle_pre_render_placement_transform(
     state: &mut CanvasParts<'_>,
     canvas_has_focus: bool,
 ) -> bool {
-    if crate::schematic::symbol_editor::interaction::turn_pin_being_placed(
+    if crate::schematic::symbol_editor::interaction::symbol_keys_before_shortcuts(
         ctx,
         state,
         canvas_has_focus,

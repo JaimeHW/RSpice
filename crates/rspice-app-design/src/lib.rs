@@ -144,10 +144,10 @@ pub mod workbench {
 
         pub mod actions {
             pub(crate) use symbol::{
-                activate_symbol_tool, apply_symbol_edit_request, copy_selected_symbol_shape,
-                delete_selected_symbol_item, duplicate_selected_symbol_shape,
-                edit_selected_symbol_items, paste_symbol_shape, select_all_symbol_items,
-                symbol_pin_name_request, symbol_text_request,
+                activate_symbol_tool, apply_symbol_edit_request, arm_symbol_move,
+                cancel_symbol_gesture, copy_selected_symbol_shape, delete_selected_symbol_item,
+                duplicate_selected_symbol_shape, edit_selected_symbol_items, paste_symbol_shape,
+                select_all_symbol_items, symbol_pin_name_request, symbol_text_request,
             };
 
             pub mod hierarchy_net_highlight;

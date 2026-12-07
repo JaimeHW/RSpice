@@ -31,8 +31,8 @@ use crate::workbench::app::actions::workspace::{
     HistoryDirection, HistoryStepParts, take_history_step,
 };
 use crate::workbench::app::actions::{
-    copy_selected_symbol_shape, delete_selected_symbol_item, duplicate_selected_symbol_shape,
-    paste_symbol_shape, select_all_symbol_items,
+    cancel_symbol_gesture, copy_selected_symbol_shape, delete_selected_symbol_item,
+    duplicate_selected_symbol_shape, paste_symbol_shape, select_all_symbol_items,
 };
 use crate::workbench::app::dialogs::selection::commands::{
     schematic_selection_has_deletable_object, schematic_selection_has_duplicable_object,
@@ -635,8 +635,9 @@ enum CancelStep {
     /// Nothing on the in-place symbol's canvas to cancel: Escape leaves the
     /// in-place edit, as Return does.
     LeaveSymbolInPlace,
-    /// The shape being drawn in the symbol editor, keeping its tool armed;
-    /// with nothing part drawn, the tool itself.
+    /// What the symbol editor holds: a drag or a carry, put back where it
+    /// began; the shape being drawn, keeping its tool armed; with nothing
+    /// part drawn, the tool itself.
     SymbolDraft,
     InlineEdit,
     /// A pointer edit on the schematic: the innermost active interaction.
@@ -702,7 +703,11 @@ fn cancel(cx: &mut Cx<'_, DesignFeature>) {
         CancelStep::LeaveSymbolInPlace => {
             super::navigation(cx).request_symbol_in_place_exit(SymbolInPlaceExit::Parent);
         }
-        CancelStep::SymbolDraft => finish_cancel(&mut cx.state.symbol.editor),
+        CancelStep::SymbolDraft => {
+            if !cancel_symbol_gesture(&mut cx.state.symbol, cx.model, cx.wb) {
+                finish_cancel(&mut cx.state.symbol.editor);
+            }
+        }
         CancelStep::SchematicPick => {
             if let Some(pick) = cx.wb.schematic_pick.cancel() {
                 cx.wb.activate(pick.return_to);

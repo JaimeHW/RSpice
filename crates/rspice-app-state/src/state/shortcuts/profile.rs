@@ -340,6 +340,7 @@ impl ShortcutPreferences {
                 ShortcutContext::EditContext
                     | ShortcutContext::EngineeringCanvas
                     | ShortcutContext::SymbolCanvas
+                    | ShortcutContext::DrawingCanvas
             )
         ) {
             return bindings;
@@ -635,6 +636,7 @@ pub const fn shortcut_context_precedence_rank(
         ShortcutContext::EditContext
             | ShortcutContext::EngineeringCanvas
             | ShortcutContext::SymbolCanvas
+            | ShortcutContext::DrawingCanvas
             | ShortcutContext::SourceEditor
     );
     if modal {
@@ -668,7 +670,7 @@ const fn context_workspace_mask(context: ShortcutContext) -> u8 {
         ShortcutContext::EditContext => 0b1_0101,
         ShortcutContext::EngineeringCanvas => 0b0_0001,
         ShortcutContext::DesignWorkspace => 0b0_0001,
-        ShortcutContext::SymbolCanvas => 0b1_0001,
+        ShortcutContext::SymbolCanvas | ShortcutContext::DrawingCanvas => 0b1_0001,
         ShortcutContext::SimulationWorkspace => 0b0_0010,
         ShortcutContext::ResultsWorkspace => 0b0_0100,
         ShortcutContext::VerificationWorkspace => 0b0_1000,
@@ -687,6 +689,7 @@ const fn context_view_mask(context: ShortcutContext) -> u8 {
         ShortcutContext::EditContext => 0b0111,
         ShortcutContext::EngineeringCanvas => 0b0011,
         ShortcutContext::SymbolCanvas => 0b0100,
+        ShortcutContext::DrawingCanvas => 0b0111,
         // Source documents: never a schematic or symbol canvas, so Ctrl+D can
         // be Duplicate line here and Duplicate on a drawing.
         ShortcutContext::SourceEditor => 0b1000,

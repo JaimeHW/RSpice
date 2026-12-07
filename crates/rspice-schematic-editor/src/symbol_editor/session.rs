@@ -103,6 +103,49 @@ pub struct SymbolPinNameDraft {
     pub caret_placed: bool,
 }
 
+/// The selection carried with the pointer while no button is held: the copy
+/// Paste or Duplicate made, which floats from its first frame, or what Move
+/// took hold of. A click or Enter puts it down; Escape puts back the symbol
+/// as it was before the carry began.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SymbolCarry {
+    pub kind: SymbolCarryKind,
+    /// Where the selection was last carried to, snapped as it moves; `None`
+    /// while Move waits for a click or a press on the selection.
+    pub anchor: Option<rspice_design_model::Point>,
+    /// Whether a press on the selection carries it while held, so letting
+    /// go puts it down.
+    pub pointer_drag: bool,
+}
+
+/// What began a carry, which names it on the status bar and in Undo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SymbolCarryKind {
+    Paste,
+    Duplicate,
+    Move,
+}
+
+impl SymbolCarry {
+    /// A copy floating at `at` from its first frame.
+    pub fn copy(kind: SymbolCarryKind, at: rspice_design_model::Point) -> Self {
+        Self {
+            kind,
+            anchor: Some(at),
+            pointer_drag: false,
+        }
+    }
+
+    /// Move, waiting for a click or a press on the selection.
+    pub fn moving() -> Self {
+        Self {
+            kind: SymbolCarryKind::Move,
+            anchor: None,
+            pointer_drag: false,
+        }
+    }
+}
+
 /// Display lattice of the symbol canvas.
 ///
 /// This governs body artwork only. A terminal always lands on
@@ -325,6 +368,16 @@ pub struct SymbolEditorSession {
     /// The handle of a selected shape being dragged.
     pub dragging_handle: Option<super::handles::SymbolHandleDrag>,
     pub drag_undo_recorded: bool,
+    /// The selection a copy or Move carries with the pointer.
+    pub carry: Option<SymbolCarry>,
+    /// The symbol and its labels as they stood when the drag or carry in
+    /// progress began: what Escape puts back.
+    pub drag_before: Option<
+        Box<(
+            rspice_design::symbol::SymbolDocument,
+            rspice_design::symbol::SymbolEditorMetadata,
+        )>,
+    >,
     /// The point of a selected line or polygon that Delete removes: the
     /// one whose handle was clicked last, as `(shape, point)`.
     pub selected_vertex: Option<(usize, usize)>,
@@ -396,6 +449,8 @@ impl Default for SymbolEditorSession {
             dragging_group: None,
             dragging_handle: None,
             drag_undo_recorded: false,
+            carry: None,
+            drag_before: None,
             selected_vertex: None,
             hover_handle: None,
             stretch: None,
@@ -495,19 +550,39 @@ impl SymbolEditorSession {
         self.dragging_group = None;
         self.dragging_handle = None;
         self.drag_undo_recorded = false;
+        self.carry = None;
+        self.drag_before = None;
     }
 
-    /// Whether Escape has anything on the canvas to let go of: a handle
-    /// Stretch holds, something being dragged, a selection box, a shape or a
-    /// name part made, or a tool armed to put down.
-    pub fn cancellable(&self) -> bool {
-        self.stretch.is_some()
-            || self.dragging_pin.is_some()
+    /// Whether the pointer is dragging something drawn: a pin, a shape, a
+    /// label, the origin, a selection of several, or a shape's handle.
+    pub fn drag_live(&self) -> bool {
+        self.dragging_pin.is_some()
             || self.dragging_shape.is_some()
             || self.dragging_label.is_some()
             || self.dragging_origin
             || self.dragging_group.is_some()
             || self.dragging_handle.is_some()
+    }
+
+    /// The one shape whose handles are shown and taken: a shape selected on
+    /// its own. With more selected, a press on any of them moves them all.
+    pub fn handle_shape(&self) -> Option<usize> {
+        let selection = self.effective_selection();
+        if selection.len() == 1 {
+            selection.shapes.first().copied()
+        } else {
+            None
+        }
+    }
+
+    /// Whether Escape has anything on the canvas to let go of: a handle
+    /// Stretch holds, something being dragged or carried, a selection box, a
+    /// shape or a name part made, or a tool armed to put down.
+    pub fn cancellable(&self) -> bool {
+        self.stretch.is_some()
+            || self.drag_live()
+            || self.carry.is_some()
             || self.marquee_start.is_some()
             || self.has_draft()
             || self.tool != SymbolTool::Select
@@ -549,6 +624,20 @@ impl SymbolEditorSession {
 
     /// What the armed drawing tool takes next, for the status bar.
     pub fn next_step(&self) -> Option<&'static str> {
+        if let Some(carry) = self.carry {
+            return Some(match (carry.kind, carry.anchor) {
+                (SymbolCarryKind::Move, None) => "Move: click or drag the selection, Esc to cancel",
+                (SymbolCarryKind::Move, Some(_)) => {
+                    "Move: click to place, R rotate, M mirror, Esc to cancel"
+                }
+                (SymbolCarryKind::Paste, _) => {
+                    "Paste: click to place, R rotate, M mirror, Esc to cancel"
+                }
+                (SymbolCarryKind::Duplicate, _) => {
+                    "Duplicate: click to place, R rotate, M mirror, Esc to cancel"
+                }
+            });
+        }
         let placed = self.pending_polyline.len();
         Some(match self.tool {
             SymbolTool::Select => return None,

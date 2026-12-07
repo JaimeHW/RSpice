@@ -1,6 +1,7 @@
 //! App validation, undo and publication for symbol canvas requests.
 
 use crate::schematic::view::CanvasParts;
+use crate::state::Point;
 use crate::state::{SymbolDocument, SymbolEditorMetadata};
 use crate::ui::widgets::{CanvasEntry, CanvasEntryChoice};
 use crate::workbench::app::actions::{
@@ -8,10 +9,11 @@ use crate::workbench::app::actions::{
 };
 use crate::workbench::app::load_active_symbol_editor_metadata;
 use rspice_schematic_editor::symbol_editor::SymbolViewport;
+use rspice_schematic_editor::symbol_editor::commands::SymbolTransform;
 use rspice_schematic_editor::symbol_editor::commands::pin_name_refusal;
 use rspice_schematic_editor::symbol_editor::interaction::{
     SymbolCanvasInput, SymbolCanvasRequest, SymbolEditCapabilities, bind_canvas_source,
-    canvas_request, edit_canvas, track_handle, track_pointer, turn_pin_tool_side,
+    canvas_request, carry_step, edit_canvas, track_handle, track_pointer, turn_pin_tool_side,
 };
 use rspice_schematic_editor::symbol_editor::session::SymbolTool;
 
@@ -191,39 +193,76 @@ pub(super) fn show_pin_name_entry(
     }
 }
 
-/// R while the Pin tool is armed on the symbol in front turns the pin it is
-/// about to place a quarter clockwise, and while a pin is being dragged it
-/// turns that pin about its tip. The key is the pin's rather than Draw
-/// rectangle's while the canvas holds the keyboard, or holds the pointer
-/// with no field holding the keyboard.
-pub(crate) fn turn_pin_being_placed(
+/// The keys the symbol in front takes before any shortcut sees them, while
+/// the canvas holds the keyboard, or holds the pointer with no field holding
+/// it. R turns the pin the Pin tool is about to place. While something is
+/// dragged or carried, R turns it and M flips it, inside the gesture's one
+/// edit, so neither arms Draw rectangle or Move mid-gesture. While the
+/// selection is carried, the arrow keys step it by the grid and Enter puts
+/// it down.
+pub(crate) fn symbol_keys_before_shortcuts(
     ctx: &egui::Context,
     state: &mut CanvasParts<'_>,
     canvas_has_focus: bool,
 ) -> bool {
-    let editor = &state.design.symbol.editor;
-    let over_canvas = editor.pointer.is_some() && ctx.memory(|memory| memory.focused().is_none());
-    let placing = editor.tool == SymbolTool::PlacePin && editor.pin_name_draft.is_none();
-    let dragging = editor.dragging_pin.is_some();
-    if state.model.workspace.content.active_view_type() != Some(crate::state::ViewType::Symbol)
-        || !(placing || dragging)
-        || !(canvas_has_focus || over_canvas)
-        || !ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::R))
-    {
+    if state.model.workspace.content.active_view_type() != Some(crate::state::ViewType::Symbol) {
         return false;
     }
-    if dragging {
-        turn_dragged_pin(state);
-    } else if let Ok(document) = state.model.load_active_symbol_document() {
-        let pointer = state.design.symbol.editor.pointer;
-        turn_pin_tool_side(&mut state.design.symbol.editor, &document, pointer);
+    let editor = &state.design.symbol.editor;
+    let over_canvas = editor.pointer.is_some() && ctx.memory(|memory| memory.focused().is_none());
+    if !(canvas_has_focus || over_canvas) {
+        return false;
     }
+    let carried = editor.carry.is_some();
+    let held = carried || editor.drag_live();
+    let placing = editor.tool == SymbolTool::PlacePin && editor.pin_name_draft.is_none();
+    let mut input = SymbolCanvasInput::default();
+    if held {
+        input.turn = ctx.input_mut(|keys| {
+            if keys.consume_key(egui::Modifiers::NONE, egui::Key::R) {
+                Some(SymbolTransform::Rotate)
+            } else if keys.consume_key(egui::Modifiers::NONE, egui::Key::M) {
+                Some(SymbolTransform::MirrorHorizontal)
+            } else {
+                None
+            }
+        });
+    } else if placing && ctx.input_mut(|keys| keys.consume_key(egui::Modifiers::NONE, egui::Key::R))
+    {
+        if let Ok(document) = state.model.load_active_symbol_document() {
+            let pointer = state.design.symbol.editor.pointer;
+            turn_pin_tool_side(&mut state.design.symbol.editor, &document, pointer);
+        }
+        ctx.request_repaint();
+        return true;
+    }
+    if carried && canvas_has_focus {
+        let step = carry_step(&state.design.symbol.editor);
+        ctx.input_mut(|keys| {
+            for (key, x, y) in [
+                (egui::Key::ArrowLeft, -step, 0),
+                (egui::Key::ArrowRight, step, 0),
+                (egui::Key::ArrowUp, 0, -step),
+                (egui::Key::ArrowDown, 0, step),
+            ] {
+                if keys.consume_key(egui::Modifiers::NONE, key) {
+                    input.nudge = input.nudge + Point::new(x, y);
+                }
+            }
+            input.put_down = keys.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+        });
+    }
+    if input.turn.is_none() && input.nudge == Point::origin() && !input.put_down {
+        return false;
+    }
+    apply_held_keys(state, input);
     ctx.request_repaint();
     true
 }
 
-/// The pin being dragged turns about its tip, inside the drag's one edit.
-fn turn_dragged_pin(state: &mut CanvasParts<'_>) {
+/// Apply keys to what is dragged or carried. They read no pointer: a turn
+/// keeps the pivot, and a step moves by the grid.
+fn apply_held_keys(state: &mut CanvasParts<'_>, input: SymbolCanvasInput) {
     let Ok(mut document) = state.model.load_active_symbol_document() else {
         return;
     };
@@ -235,12 +274,12 @@ fn turn_dragged_pin(state: &mut CanvasParts<'_>) {
         source: state.symbol_editor_request_source(),
         tool: editor.tool,
         selection: editor.effective_selection(),
-        // The turn reads no pointer: the pin keeps its tip.
         viewport: SymbolViewport::new(egui::Rect::NOTHING, 1.0, egui::Vec2::ZERO),
         input: SymbolCanvasInput {
-            dragged: true,
-            turn_pin: true,
-            ..SymbolCanvasInput::default()
+            // Inside a drag the keys are part of it: its parents' wiring
+            // stays held until the pointer lets go.
+            dragged: state.design.symbol.editor.drag_live(),
+            ..input
         },
     };
     apply_canvas_request(state, &mut document, &mut metadata, request);
@@ -298,9 +337,11 @@ pub fn apply_canvas_request(
             state.design.symbol.editor.canvas_source = Some(state.symbol_editor_request_source());
         }
     }
-    // A drag reaches the parent schematics as one edit, closed when it ends;
-    // a click is an edit of its own.
-    if !request.input.dragged || request.input.drag_stopped {
+    // A drag or a carry reaches the parent schematics as one edit, closed
+    // when it ends; a click is an edit of its own.
+    if (!request.input.dragged || request.input.drag_stopped)
+        && state.design.symbol.editor.carry.is_none()
+    {
         state.finish_symbol_parent_edit();
     }
     outcome.pan

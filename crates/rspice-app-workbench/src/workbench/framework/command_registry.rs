@@ -490,15 +490,10 @@ impl WorkbenchCommand {
             Self::ZoomToSelection => (
                 "Zoom to selection",
                 "View",
-                ShortcutContext::EngineeringCanvas,
+                ShortcutContext::DrawingCanvas,
                 NO_BINDINGS,
             ),
-            Self::ZoomBox => (
-                "Zoom box",
-                "View",
-                ShortcutContext::EngineeringCanvas,
-                ZOOM_BOX,
-            ),
+            Self::ZoomBox => ("Zoom box", "View", ShortcutContext::DrawingCanvas, ZOOM_BOX),
             Self::ZoomPrevious => (
                 "Zoom previous",
                 "View",

@@ -879,7 +879,8 @@ fn recorded(outcomes: &[SymbolEditOutcome]) -> Vec<&str> {
 }
 
 /// A point of the selected line follows the pointer, snapped as drawing
-/// snaps, as one undo step; the rest of the line stays.
+/// snaps, as one undo step; the rest of the line stays, and the line stays
+/// selected as a whole, so Delete after the drag deletes it.
 #[test]
 fn dragging_a_point_of_the_selected_line_moves_that_point_alone() {
     let line = SymbolShape::Polyline {
@@ -908,7 +909,7 @@ fn dragging_a_point_of_the_selected_line_moves_that_point_alone() {
         .iter()
         .find_map(|outcome| outcome.undo_before.as_ref());
     assert_eq!(before.map(|document| &document.body[0]), Some(&line));
-    assert_eq!(session.selected_vertex, Some((0, 1)));
+    assert_eq!(session.selected_vertex, None);
 }
 
 /// Grabbing an edge's middle puts a point there, which the drag carries.
@@ -1210,7 +1211,7 @@ fn r_turns_a_dragged_pin_inside_the_drag() {
     };
     let turned = SymbolCanvasInput {
         dragged: true,
-        turn_pin: true,
+        turn: Some(SymbolTransform::Rotate),
         ..Default::default()
     };
     let released = SymbolCanvasInput {

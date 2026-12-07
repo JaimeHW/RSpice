@@ -824,6 +824,7 @@ impl DesignCommand {
             .with(CommandFlags::COMMITS_INSPECTOR_EDIT, true);
         let edit = ShortcutContext::EditContext;
         let canvas = ShortcutContext::EngineeringCanvas;
+        let drawing = ShortcutContext::DrawingCanvas;
         let place = edits.with(CommandFlags::REPEATABLE, true);
         let commits = palette.with(CommandFlags::COMMITS_INSPECTOR_EDIT, true);
         let direct = CommandFlags::NONE
@@ -1131,8 +1132,8 @@ impl DesignCommand {
                 edit,
                 OBJECT_PROPERTIES,
             ),
-            Self::MoveSelection => ("Move", "Edit", place, canvas, MOVE_SELECTION),
-            Self::StretchSelection => ("Stretch", "Edit", place, canvas, STRETCH_SELECTION),
+            Self::MoveSelection => ("Move", "Edit", place, drawing, MOVE_SELECTION),
+            Self::StretchSelection => ("Stretch", "Edit", place, drawing, STRETCH_SELECTION),
             Self::ArraySelection => ("Create array\u{2026}", "Edit", edits, canvas, NONE),
             Self::SwapToRSpiceSymbols => ("Swap to RSpice symbols", "Edit", edits, canvas, NONE),
             Self::UpdateInstanceInterface => {

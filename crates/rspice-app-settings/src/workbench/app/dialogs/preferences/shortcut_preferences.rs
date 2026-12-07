@@ -911,6 +911,7 @@ pub fn editor_context(command: CommandKey, registry: &Registry) -> ShortcutEdito
             ShortcutContext::EditContext
             | ShortcutContext::EngineeringCanvas
             | ShortcutContext::SymbolCanvas
+            | ShortcutContext::DrawingCanvas
             | ShortcutContext::DesignWorkspace,
         ) => ShortcutEditorContext::Schematic,
         Some(ShortcutContext::SimulationWorkspace) => ShortcutEditorContext::Simulation,

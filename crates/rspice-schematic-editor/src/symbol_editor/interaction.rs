@@ -13,10 +13,11 @@ use rspice_design_model::{
 };
 use rspice_vocabulary::product::ProjectId;
 
+use super::commands::{SymbolTransform, carry_snap, turn_selection};
 use super::handles::{self, SymbolHandle, SymbolHandleRef};
 use super::session::{
-    SymbolArcSweep, SymbolEditorSession, SymbolPinNameDraft, SymbolSelection, SymbolTextDraft,
-    SymbolTool, bearing, label_name, selection_subject, shape_kind,
+    SymbolArcSweep, SymbolCarryKind, SymbolEditorSession, SymbolPinNameDraft, SymbolSelection,
+    SymbolTextDraft, SymbolTool, bearing, label_name, selection_subject, shape_kind,
 };
 use super::{
     SymbolPointer, SymbolViewport, hit_handle, hit_label, hit_origin, hit_pin, hit_shape,
@@ -74,9 +75,16 @@ pub struct SymbolCanvasInput {
     pub finish: bool,
     /// Backspace, while a shape is being drawn: take back its last point.
     pub remove_last_point: bool,
-    /// R, while a pin is being dragged: turn its lead a quarter clockwise
-    /// about its tip, inside the drag's one edit.
-    pub turn_pin: bool,
+    /// R or M while something is dragged or carried: turn or flip it about
+    /// its pivot (a lone pin about its tip), inside the gesture's one edit.
+    pub turn: Option<SymbolTransform>,
+    /// The pointer resting over the canvas while a copy or Move carries the
+    /// selection: the selection follows it.
+    pub carried: bool,
+    /// The arrow keys while the selection is carried: it moves this far.
+    pub nudge: Point,
+    /// Enter while the selection is carried: put it down where it is.
+    pub put_down: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -144,14 +152,18 @@ pub fn canvas_request(
             }),
         finish,
         remove_last_point,
-        turn_pin: false,
+        turn: None,
+        carried: session.carry.is_some() && response.hover_pos().is_some(),
+        nudge: Point::origin(),
+        put_down: false,
     };
     if !(input.drag_started
         || input.dragged
         || input.drag_stopped
         || input.clicked
         || input.finish
-        || input.remove_last_point)
+        || input.remove_last_point
+        || input.carried)
     {
         return None;
     }
@@ -322,8 +334,8 @@ fn handle_canvas_interaction(
     viewport: SymbolViewport,
     input: SymbolCanvasInput,
 ) -> bool {
-    if input.turn_pin {
-        return turn_dragged_pin(edit, document);
+    if let Some(transform) = input.turn {
+        return turn_held(edit, document, editor, transform);
     }
     let pointer = input.pointer;
     let raw_point = viewport.screen_to_world(pointer);
@@ -347,25 +359,34 @@ fn handle_canvas_interaction(
         return false;
     }
 
+    if edit.session.carry.is_some() {
+        return carry_selection(edit, document, editor, viewport, input, raw_point);
+    }
+
     if edit.session.tool.draws() {
         return draw_with_tool(edit, document, input, body_point);
+    }
+
+    // The Pin tool puts a pin down where a click or a press-drag lets go. It
+    // never picks up what is drawn: the body's edge is where pins go, and a
+    // hand that moves on the click must not move the body.
+    if edit.session.tool == SymbolTool::PlacePin {
+        return (input.clicked || input.drag_stopped)
+            && place_next_pin(edit, document, terminal_point);
     }
 
     // A point put on an edge by grabbing its middle is an edit already,
     // whether or not the pointer has moved it yet.
     let mut grabbed = false;
     if input.drag_started {
-        let selection = edit.session.effective_selection();
-        let several = selection.len() > 1;
-        // A handle of a selected shape is taken before the shape or
-        // anything beneath it, except the point a shape merely stands at,
-        // which with more selected moves them all. Grabbing something that
-        // is already part of a multi-object selection moves the whole
-        // selection. Grabbing anything else reduces the selection to it
-        // first, which is what makes a mis-grab recoverable rather than a
-        // silent group move.
-        let handle = hit_handle(document, &selection, viewport, pointer)
-            .filter(|handle| !(several && handle.handle == SymbolHandle::Anchor));
+        // What Escape puts back if the drag that starts here is let go.
+        let before = Box::new((document.clone(), editor.clone()));
+        // A handle of the shape selected on its own is taken before the
+        // shape or anything beneath it. Grabbing something that is already
+        // part of a multi-object selection moves the whole selection.
+        // Grabbing anything else reduces the selection to it first, which is
+        // what makes a mis-grab recoverable rather than a silent group move.
+        let handle = hit_handle(document, &handle_selection(edit.session), viewport, pointer);
         if let Some(handle) = handle {
             grabbed = grab_handle(edit, document, handle);
         } else if viewport.pointer == SymbolPointer::Finger
@@ -402,6 +423,9 @@ fn handle_canvas_interaction(
         } else if matches!(edit.session.tool, SymbolTool::Select) {
             edit.session.marquee_start = Some(body_point);
             edit.session.marquee_current = Some(body_point);
+        }
+        if edit.session.drag_live() {
+            edit.session.drag_before = Some(before);
         }
     }
 
@@ -546,12 +570,7 @@ fn handle_canvas_interaction(
     match edit.session.tool {
         SymbolTool::Select => {
             let extend = input.extend_selection;
-            let handle = hit_handle(
-                document,
-                &edit.session.effective_selection(),
-                viewport,
-                pointer,
-            );
+            let handle = hit_handle(document, &handle_selection(edit.session), viewport, pointer);
             // A click on a point of the selected line picks that point,
             // for Delete; the shape stays selected.
             if let Some(SymbolHandleRef {
@@ -595,9 +614,9 @@ fn handle_canvas_interaction(
             }
             false
         }
-        SymbolTool::PlacePin => place_next_pin(edit, document, terminal_point),
-        // The drawing tools took the input above.
-        SymbolTool::Line
+        // The Pin tool and the drawing tools took the input above.
+        SymbolTool::PlacePin
+        | SymbolTool::Line
         | SymbolTool::Polygon
         | SymbolTool::Rectangle
         | SymbolTool::Circle
@@ -606,23 +625,175 @@ fn handle_canvas_interaction(
     }
 }
 
-/// The pin being dragged, its lead turned a quarter clockwise about its tip.
-/// It is part of the drag's one edit, named as the drag is.
-fn turn_dragged_pin(edit: &mut CanvasEdit<'_>, document: &mut SymbolDocument) -> bool {
-    let Some(name) = edit.session.dragging_pin.clone() else {
+/// R or M while something is dragged or carried: what is held turns or
+/// flips about its pivot (a lone pin about its tip), inside the gesture's
+/// one edit, and the gesture carries on. A shape's handle or the origin
+/// turns nothing.
+fn turn_held(
+    edit: &mut CanvasEdit<'_>,
+    document: &mut SymbolDocument,
+    editor: &mut SymbolEditorMetadata,
+    transform: SymbolTransform,
+) -> bool {
+    let session = &edit.session;
+    let held = session.carry.is_some()
+        || session.dragging_pin.is_some()
+        || session.dragging_shape.is_some()
+        || session.dragging_group.is_some()
+        || session.dragging_label.is_some();
+    if !held || edit.deny_read_only_edit() {
+        return false;
+    }
+    let selection = edit.session.effective_selection();
+    let mut turned = document.clone();
+    let mut labels = editor.clone();
+    if !turn_selection(&mut turned, &mut labels, &selection, transform) {
+        return false;
+    }
+    hold_before(edit.session, document, editor);
+    let moved = selection_subject(document, &selection);
+    record_drag_symbol_edit(edit, document, || format!("Move {moved}"));
+    *document = turned;
+    *editor = labels;
+    true
+}
+
+/// What the canvas says when Move is armed and a click misses the selection.
+pub const MOVE_FROM_THE_SELECTION: &str = "Click or drag the selection to move it.";
+
+/// The selection a copy or Move carries (see [`super::session::SymbolCarry`]): it follows
+/// the pointer, snapped as it moves, and the arrow keys step it by the grid;
+/// a click, Enter, or letting go of the press that carried it puts it down.
+/// Move first waits for a click or a press on the selection, as a
+/// schematic's Move does.
+fn carry_selection(
+    edit: &mut CanvasEdit<'_>,
+    document: &mut SymbolDocument,
+    editor: &mut SymbolEditorMetadata,
+    viewport: SymbolViewport,
+    input: SymbolCanvasInput,
+    raw: Point,
+) -> bool {
+    let Some(mut carry) = edit.session.carry else {
         return false;
     };
     if edit.deny_read_only_edit() {
+        edit.session.clear_drag_state();
         return false;
     }
-    let Some(side) = document.pin(&name).map(|pin| pin.side) else {
-        return false;
-    };
-    record_drag_symbol_edit(edit, document, || format!("Move pin {name}"));
-    if let Some(pin) = document.pin_mut(&name) {
-        pin.side = side.turned_clockwise();
+    let holds_pin = !edit.session.effective_selection().pins.is_empty();
+    let point = carry_snap(edit.session, holds_pin, raw);
+    let mut picked_up = false;
+    if carry.anchor.is_none() && (input.clicked || input.drag_started) {
+        if press_on_selection(edit, document, editor, viewport, input.pointer) {
+            carry.anchor = Some(point);
+            picked_up = true;
+        } else {
+            edit.outcome.refusal = Some(MOVE_FROM_THE_SELECTION.to_owned());
+        }
     }
+    if input.drag_started && carry.anchor.is_some() {
+        carry.pointer_drag = true;
+    }
+    let mut changed = false;
+    if input.nudge != Point::origin() {
+        changed |= carry_by(edit, document, editor, carry.kind, input.nudge);
+    }
+    let follows = input.carried || input.dragged || input.clicked || input.drag_stopped;
+    if let Some(anchor) = carry.anchor
+        && follows
+        && point != anchor
+        && !picked_up
+        && carry_by(edit, document, editor, carry.kind, point - anchor)
+    {
+        carry.anchor = Some(point);
+        changed = true;
+    }
+    let lands = input.put_down
+        || (carry.anchor.is_some() && !picked_up && input.clicked)
+        || (carry.pointer_drag && input.drag_stopped);
+    if lands {
+        edit.session.carry = None;
+        edit.session.drag_before = None;
+        edit.session.drag_undo_recorded = false;
+    } else {
+        edit.session.carry = Some(carry);
+    }
+    changed
+}
+
+/// How far one arrow key steps the carried selection: a terminal step when
+/// it holds a pin, else a step of the body grid.
+pub fn carry_step(session: &SymbolEditorSession) -> i32 {
+    if !session.effective_selection().pins.is_empty() {
+        rspice_design::symbol::SYMBOL_TERMINAL_GRID
+    } else if session.snap_to_grid {
+        session.grid_spacing.model_step()
+    } else {
+        1
+    }
+}
+
+/// Move the carried selection by `delta` inside the carry's one edit;
+/// whether it moved. A pin never lands on a pin left where it is.
+fn carry_by(
+    edit: &mut CanvasEdit<'_>,
+    document: &mut SymbolDocument,
+    editor: &mut SymbolEditorMetadata,
+    kind: SymbolCarryKind,
+    delta: Point,
+) -> bool {
+    if group_lands_on_a_pin(edit, document, delta) {
+        return false;
+    }
+    hold_before(edit.session, document, editor);
+    let moved = selection_subject(document, &edit.session.effective_selection());
+    record_drag_symbol_edit(edit, document, || match kind {
+        SymbolCarryKind::Move => format!("Move {moved}"),
+        SymbolCarryKind::Paste => "Paste".to_owned(),
+        SymbolCarryKind::Duplicate => "Duplicate".to_owned(),
+    });
+    translate_selection(edit, document, editor, delta);
     true
+}
+
+/// Keep the symbol as it stands as what Escape puts back, unless the
+/// gesture in progress already holds what it began from.
+fn hold_before(
+    session: &mut SymbolEditorSession,
+    document: &SymbolDocument,
+    editor: &SymbolEditorMetadata,
+) {
+    if session.drag_before.is_none() {
+        session.drag_before = Some(Box::new((document.clone(), editor.clone())));
+    }
+}
+
+/// Whether a press at `pointer` lands on something already selected.
+fn press_on_selection(
+    edit: &CanvasEdit<'_>,
+    document: &SymbolDocument,
+    editor: &SymbolEditorMetadata,
+    viewport: SymbolViewport,
+    pointer: Pos2,
+) -> bool {
+    let selection = edit.session.effective_selection();
+    if let Some(pin) = hit_pin(document, viewport, pointer) {
+        return selection.contains_pin(&pin);
+    }
+    if let Some(kind) = hit_label(document, editor, edit.session, viewport, pointer) {
+        return selection.attributes.contains(&kind);
+    }
+    hit_shape(document, viewport, pointer).is_some_and(|index| selection.shapes.contains(&index))
+}
+
+/// The selection whose handles a press can take: the shape selected on its
+/// own, or nothing.
+fn handle_selection(session: &SymbolEditorSession) -> SymbolSelection {
+    session
+        .handle_shape()
+        .map(SymbolSelection::single_shape)
+        .unwrap_or_default()
 }
 
 /// Take hold of `handle`. Grabbing an edge's middle puts a point there at
@@ -649,11 +820,10 @@ fn grab_handle(
         handle.shape,
         handle.handle,
     );
+    // Only a click on a point picks it for Delete; dragging one leaves the
+    // shape selected as a whole.
     edit.session.select_shape(handle.shape);
-    edit.session.selected_vertex = match drag.handle {
-        SymbolHandle::Vertex(vertex) => Some((handle.shape, vertex)),
-        _ => None,
-    };
+    edit.session.selected_vertex = None;
     edit.session.dragging_handle = Some(drag);
     inserts
 }
@@ -708,8 +878,8 @@ pub fn track_handle(
     hover: Option<Pos2>,
 ) {
     session.hover_handle = hover
-        .filter(|_| session.tool == SymbolTool::Select)
-        .and_then(|pos| hit_handle(document, &session.effective_selection(), viewport, pos));
+        .filter(|_| session.tool == SymbolTool::Select && session.carry.is_none())
+        .and_then(|pos| hit_handle(document, &handle_selection(session), viewport, pos));
 }
 
 /// Stretch: take hold of the handle under the pointer, which then follows

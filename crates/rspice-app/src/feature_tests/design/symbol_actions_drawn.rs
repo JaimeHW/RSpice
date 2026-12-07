@@ -73,6 +73,7 @@ fn queued_symbol_commands_recheck_source_selection_tool_clipboard_and_authority(
             SymbolEditAction::Paste {
                 clipboard: app.state.design.symbol.editor.clipboard.clone(),
                 target: Point::new(100, 100),
+                duplicate: false,
             },
         );
         let before = app.state.model.load_active_symbol_document().unwrap();

@@ -475,6 +475,7 @@ fn single_key_canvas_binding_allowed(
         ShortcutContext::EditContext
             | ShortcutContext::EngineeringCanvas
             | ShortcutContext::SymbolCanvas
+            | ShortcutContext::DrawingCanvas
     ) || environment.workspace == Workspace::Results
         || sequence.strokes().len() != 1
         || sequence.strokes()[0].primary()
@@ -523,6 +524,15 @@ fn context_is_active(context: ShortcutContext, environment: ShortcutEnvironment)
             matches!(environment.workspace, Workspace::Design | Workspace::Models)
                 && environment.active_view == Some(ViewType::Symbol)
         }
+        ShortcutContext::DrawingCanvas => match environment.active_view {
+            Some(ViewType::Schematic | ViewType::Testbench) => {
+                environment.workspace == Workspace::Design
+            }
+            Some(ViewType::Symbol) => {
+                matches!(environment.workspace, Workspace::Design | Workspace::Models)
+            }
+            _ => false,
+        },
         ShortcutContext::DesignWorkspace => environment.workspace == Workspace::Design,
         ShortcutContext::SimulationWorkspace => environment.workspace == Workspace::Simulate,
         ShortcutContext::ResultsWorkspace => environment.workspace == Workspace::Results,
