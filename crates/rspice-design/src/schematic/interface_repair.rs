@@ -179,6 +179,35 @@ impl<'document, 'ports> InstanceInterfaceRepair<'document, 'ports> {
             connection.component_id != component_id
                 || retained.contains(&normalized(&connection.terminal_name))
         });
+        // A wire drawn with the wire tool records no connection to the pin it
+        // ends on, yet it is the author's wiring for that pin: an end on a pin
+        // the repair moves follows it there, as it follows a pin a cell edit
+        // moves. The router takes it as that pin's own; the document is left
+        // without a record it never had.
+        for placement in &source_placements {
+            if terminal_map
+                .get(&normalized(placement.terminal.name()))
+                .is_none_or(|target| target.world == placement.world)
+            {
+                continue;
+            }
+            for wire in &document.wires {
+                for point_index in [0, wire.points.len().saturating_sub(1)] {
+                    if wire.points.get(point_index) == Some(&placement.world)
+                        && !routed.connections.iter().any(|connection| {
+                            connection.wire_id == wire.id && connection.point_index == point_index
+                        })
+                    {
+                        routed.connections.push(WireConnection::new(
+                            wire.id,
+                            point_index,
+                            component_id,
+                            placement.terminal.name(),
+                        ));
+                    }
+                }
+            }
+        }
         let wire_result = build_wire_edits(&routed, &source, &source_placements, &terminal_map)?;
         let wire_edits = wire_result.edits;
         let affected_connections = wire_result.connections;

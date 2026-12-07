@@ -90,8 +90,9 @@ fn terminal_point(fixture: &Fixture, terminal: &str) -> Point {
 }
 
 /// Draw one wire from a terminal straight out of the body, so the segment
-/// cannot pass through a sibling pin and make it look connected too.
-fn wire_terminal(fixture: &mut Fixture, terminal: &str) {
+/// cannot pass through a sibling pin and make it look connected too, as the
+/// wire tool draws it: with no record of the pin it ends on. Its id.
+fn draw_wire(fixture: &mut Fixture, terminal: &str) -> u64 {
     let point = terminal_point(fixture, terminal);
     let centre = fixture.top.design.document().components[0].pos;
     let away = if point.x == centre.x {
@@ -99,7 +100,6 @@ fn wire_terminal(fixture: &mut Fixture, terminal: &str) {
     } else {
         Point::new(point.x + if point.x < centre.x { -60 } else { 60 }, point.y)
     };
-    let component_id = fixture.top.design.document().components[0].id;
     let wire_id = fixture.top.next_id();
     fixture
         .top
@@ -107,6 +107,15 @@ fn wire_terminal(fixture: &mut Fixture, terminal: &str) {
         .document_mut_for_test()
         .wires
         .push(Wire::segment(wire_id, point, away));
+    fixture.top.recalculate_runtime_state();
+    fixture.top.clear_undo_history();
+    wire_id
+}
+
+/// [`draw_wire`], with the record that the wire's first end is the pin's.
+fn wire_terminal(fixture: &mut Fixture, terminal: &str) {
+    let wire_id = draw_wire(fixture, terminal);
+    let component_id = fixture.top.design.document().components[0].id;
     fixture
         .top
         .design
@@ -115,6 +124,23 @@ fn wire_terminal(fixture: &mut Fixture, terminal: &str) {
         .push(WireConnection::new(wire_id, 0, component_id, terminal));
     fixture.top.recalculate_runtime_state();
     fixture.top.clear_undo_history();
+}
+
+fn add_master_port(fixture: &mut Fixture, name: &str) {
+    let master = fixture
+        .masters
+        .get_mut(MASTER_KEY)
+        .expect("the fixture registers the master");
+    let x = i32::try_from(master.design.document().components.len()).unwrap_or(0) * 40;
+    let id = master.add_component(ComponentType::Port, Point::new(x, 0));
+    master
+        .design
+        .document_mut_for_test()
+        .components
+        .iter_mut()
+        .find(|component| component.id == id)
+        .expect("the placed port is retained")
+        .value = name.to_owned();
 }
 
 fn rename_master_port(fixture: &mut Fixture, from: &str, to: &str) {
@@ -416,5 +442,54 @@ fn update_all_repairs_every_stale_instance_in_one_undo_step() {
             .top
             .update_all_instance_interfaces(&fixture.libraries, &fixture.masters),
         Err("Every instance already presents its master's current interface.".to_owned())
+    );
+}
+
+/// A wire drawn with the wire tool records no connection to the pin it ends
+/// on. When a port added to the master moves that pin, Update all instances
+/// carries the wire's end with it, square, as it carries a recorded one,
+/// instead of refusing the instance.
+#[test]
+fn update_all_carries_a_wire_drawn_with_the_wire_tool() {
+    let mut fixture = placed_instance(&["IN", "OUT"]);
+    let before = terminal_point(&fixture, "IN");
+    draw_wire(&mut fixture, "IN");
+    let far = fixture.top.design.document().wires[0].points[1];
+    add_master_port(&mut fixture, "EN");
+    assert_eq!(
+        fixture
+            .top
+            .stale_instance_interfaces(&fixture.libraries, &fixture.masters),
+        ["X1"]
+    );
+
+    let summary = fixture
+        .top
+        .update_all_instance_interfaces(&fixture.libraries, &fixture.masters)
+        .expect("the repair carries the drawn wire");
+
+    assert_eq!(summary, "Updated X1 to its master's current interface.");
+    let after = terminal_point(&fixture, "IN");
+    assert_ne!(after, before, "the new port moves IN");
+    let wire = &fixture.top.design.document().wires[0];
+    assert_eq!(
+        wire.points.first(),
+        Some(&after),
+        "the wire still ends on IN"
+    );
+    assert_eq!(wire.points.last(), Some(&far), "its other end stays");
+    assert!(
+        wire.points
+            .windows(2)
+            .all(|pair| pair[0].x == pair[1].x || pair[0].y == pair[1].y),
+        "the wire stays square: {:?}",
+        wire.points
+    );
+    assert!(fixture.top.design.document().connections.is_empty());
+    assert!(fixture.top.undo());
+    assert_eq!(
+        fixture.top.design.document().wires[0].points,
+        [before, far],
+        "one Undo puts the wire back with the instance"
     );
 }
