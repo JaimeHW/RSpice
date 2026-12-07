@@ -246,7 +246,6 @@ pub fn fixture_pdk_symbol(
             template: "M{name} {nodes} {model} {params}".to_owned(),
             parameter_order: Vec::new(),
         },
-        rspice_model_library::symbol::GeneratedSymbolViews::default(),
     )
 }
 

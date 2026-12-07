@@ -102,7 +102,6 @@ pub enum SymbolSourceContract {
         schematic_view: String,
         ports: Vec<PortSpec>,
     },
-    BlankExplicitContract,
 }
 
 impl SymbolSourceContract {
@@ -118,14 +117,6 @@ impl SymbolSourceContract {
             schematic_view: schematic_view.into(),
             ports,
         }
-    }
-
-    pub const fn blank() -> Self {
-        Self::BlankExplicitContract
-    }
-
-    pub const fn is_explicitly_unbound_for_review(&self) -> bool {
-        matches!(self, Self::BlankExplicitContract)
     }
 }
 

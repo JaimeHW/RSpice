@@ -176,14 +176,6 @@ pub struct SymbolDefinitionRecord {
     after: Option<Cell>,
     undo_guard_revision: ObjectRevision,
     redo_guard_revision: Option<ObjectRevision>,
-    fixture: Option<SymbolDefinitionFixtureRecord>,
-}
-
-#[derive(Debug, Clone)]
-struct SymbolDefinitionFixtureRecord {
-    reference: CellViewRef,
-    before: Option<SchematicState>,
-    after: Option<SchematicState>,
 }
 
 /// One guarded project-owned model-source publication. Only the affected
@@ -219,16 +211,6 @@ pub struct ModelResolutionRecordsRecord {
     redo_guard_revision: Option<ObjectRevision>,
 }
 
-/// Optional real schematic-buffer delta published together with a symbol
-/// definition. Create Symbol uses this for its generated simulation fixture;
-/// import and parameter-form edits pass `None`.
-#[derive(Debug, Clone)]
-pub struct SymbolDefinitionFixtureDelta {
-    pub reference: CellViewRef,
-    pub before: Option<SchematicState>,
-    pub after: Option<SchematicState>,
-}
-
 pub(crate) struct SymbolDefinitionHistoryEntry {
     pub(crate) description: String,
     pub(crate) library: String,
@@ -236,7 +218,6 @@ pub(crate) struct SymbolDefinitionHistoryEntry {
     pub(crate) before: Option<Cell>,
     pub(crate) after: Option<Cell>,
     pub(crate) committed_revision: ObjectRevision,
-    fixture: Option<SymbolDefinitionFixtureRecord>,
 }
 
 fn require_unchanged_valid_model_resolution_ledger(
@@ -532,24 +513,6 @@ pub fn publish_symbol_definition_candidate(
     cell_name: &str,
     description: impl Into<String>,
 ) -> Result<ObjectRevision, String> {
-    publish_symbol_definition_candidate_with_fixture(
-        state,
-        candidate,
-        library_name,
-        cell_name,
-        description,
-        None,
-    )
-}
-
-pub fn publish_symbol_definition_candidate_with_fixture(
-    state: &mut Model,
-    candidate: LibraryManager,
-    library_name: &str,
-    cell_name: &str,
-    description: impl Into<String>,
-    fixture: Option<SymbolDefinitionFixtureDelta>,
-) -> Result<ObjectRevision, String> {
     if !state.project_open.is_open() {
         return Err("Symbol definitions require an open project.".to_owned());
     }
@@ -577,27 +540,8 @@ pub fn publish_symbol_definition_candidate_with_fixture(
             "Candidate symbol cell '{library_name}/{cell_name}' is unavailable."
         ));
     }
-    if cell_semantics_match(before.as_ref(), after.as_ref())
-        && fixture.as_ref().is_none_or(|fixture| {
-            schematic_option_matches(fixture.before.as_ref(), fixture.after.as_ref())
-        })
-    {
+    if cell_semantics_match(before.as_ref(), after.as_ref()) {
         return Err("The symbol definition has no changes to publish.".to_owned());
-    }
-    if let Some(fixture) = fixture.as_ref() {
-        if !fixture.reference.library.eq_ignore_ascii_case(library_name)
-            || !fixture.reference.cell.eq_ignore_ascii_case(cell_name)
-        {
-            return Err(
-                "The generated fixture must belong to the published symbol cell.".to_owned(),
-            );
-        }
-        let observed = schematic_for_reference(state, &fixture.reference);
-        if !schematic_option_matches(observed, fixture.before.as_ref()) {
-            return Err(
-                "The generated fixture target changed before symbol publication.".to_owned(),
-            );
-        }
     }
 
     // `next_revision` proves the only fallible mutation before either live
@@ -616,9 +560,6 @@ pub fn publish_symbol_definition_candidate_with_fixture(
         .map_err(|error| error.to_string())?;
     debug_assert_eq!(committed_revision, expected_revision);
     state.library_manager = candidate;
-    if let Some(fixture) = fixture.as_ref() {
-        apply_symbol_fixture(state, &fixture.reference, fixture.after.as_ref());
-    }
     // Every placed instance draws the cell as it now stands: kept pins keep
     // their wires, a new pin is unconnected, a pin that went leaves its wire.
     if let Some((symbol, redrawn)) = drawn_symbol(after.as_ref(), library_name, cell_name) {
@@ -640,11 +581,6 @@ pub fn publish_symbol_definition_candidate_with_fixture(
         before,
         after,
         committed_revision,
-        fixture: fixture.map(|fixture| SymbolDefinitionFixtureRecord {
-            reference: fixture.reference,
-            before: fixture.before,
-            after: fixture.after,
-        }),
     });
     Ok(committed_revision)
 }
@@ -945,26 +881,12 @@ impl Model {
         &mut self,
         entry: SymbolDefinitionHistoryEntry,
     ) {
-        if cell_semantics_match(entry.before.as_ref(), entry.after.as_ref())
-            && entry.fixture.as_ref().is_none_or(|fixture| {
-                schematic_option_matches(fixture.before.as_ref(), fixture.after.as_ref())
-            })
-        {
+        if cell_semantics_match(entry.before.as_ref(), entry.after.as_ref()) {
             return;
         }
         // A published symbol definition owns a library cell, not a tab, so it
-        // names only the generated fixture it may have written and never
-        // moves the operator.
-        let header = RecordHeader::committed(
-            entry
-                .fixture
-                .as_ref()
-                .map(|fixture| DocumentCompensation::naming(fixture.reference.clone()))
-                .into_iter()
-                .collect(),
-            None,
-            None,
-        );
+        // names no document and never moves the operator.
+        let header = RecordHeader::committed(Vec::new(), None, None);
         self.push_project_record(
             header,
             ProjectDesignBody::SymbolDefinition(Box::new(SymbolDefinitionRecord {
@@ -975,7 +897,6 @@ impl Model {
                 after: entry.after,
                 undo_guard_revision: entry.committed_revision,
                 redo_guard_revision: None,
-                fixture: entry.fixture,
             })),
         );
     }
@@ -1961,24 +1882,14 @@ impl SymbolDefinitionRecord {
         cell_semantics_match(
             symbol_cell(state, &self.library, &self.cell),
             self.after.as_ref(),
-        ) && self.fixture.as_ref().is_none_or(|fixture| {
-            schematic_option_matches(
-                schematic_for_reference(state, &fixture.reference),
-                fixture.after.as_ref(),
-            )
-        }) && state.workspace.content.project.revision() == self.undo_guard_revision
+        ) && state.workspace.content.project.revision() == self.undo_guard_revision
     }
 
     fn before_design_matches(&self, state: &Model) -> bool {
         cell_semantics_match(
             symbol_cell(state, &self.library, &self.cell),
             self.before.as_ref(),
-        ) && self.fixture.as_ref().is_none_or(|fixture| {
-            schematic_option_matches(
-                schematic_for_reference(state, &fixture.reference),
-                fixture.before.as_ref(),
-            )
-        }) && self
+        ) && self
             .redo_guard_revision
             .is_some_and(|revision| state.workspace.content.project.revision() == revision)
     }
@@ -2015,31 +1926,6 @@ impl SymbolDefinitionRecord {
                 self.library, self.cell
             ));
         }
-        let fixture_removed = self
-            .fixture
-            .as_ref()
-            .is_some_and(|fixture| match operation {
-                "undone" => fixture.before.is_none(),
-                "redone" => fixture.after.is_none(),
-                _ => false,
-            });
-        if fixture_removed
-            && self.fixture.as_ref().is_some_and(|fixture| {
-                state.workspace.content.active_schematic_reference() == fixture.reference
-                    || state
-                        .workspace
-                        .content
-                        .open_views
-                        .iter()
-                        .any(|open| open.reference == fixture.reference)
-            })
-        {
-            let fixture = self.fixture.as_ref().expect("fixture removal was checked");
-            return Err(format!(
-                "Generated fixture '{}' cannot be {operation} while it is open.",
-                fixture.reference.display_path()
-            ));
-        }
         Ok(())
     }
 
@@ -2052,9 +1938,6 @@ impl SymbolDefinitionRecord {
         }
         self.validate_mutation(state, "undone")?;
         let revision = replace_symbol_cell(state, &self.library, &self.cell, self.before.as_ref())?;
-        if let Some(fixture) = &self.fixture {
-            apply_symbol_fixture(state, &fixture.reference, fixture.before.as_ref());
-        }
         self.redo_guard_revision = Some(revision);
         Ok(())
     }
@@ -2069,9 +1952,6 @@ impl SymbolDefinitionRecord {
         self.validate_mutation(state, "redone")?;
         self.undo_guard_revision =
             replace_symbol_cell(state, &self.library, &self.cell, self.after.as_ref())?;
-        if let Some(fixture) = &self.fixture {
-            apply_symbol_fixture(state, &fixture.reference, fixture.after.as_ref());
-        }
         Ok(())
     }
 }
@@ -2152,49 +2032,6 @@ pub fn schematic_for_reference<'a>(
         Some(state.schematic.editor_ref())
     } else {
         state.workspace.schematic_editor(&reference.key())
-    }
-}
-
-fn schematic_option_matches(
-    observed: Option<impl AsRef<rspice_design::schematic::document::SchematicDocument>>,
-    expected: Option<&SchematicState>,
-) -> bool {
-    match (observed, expected) {
-        (None, None) => true,
-        (Some(observed), Some(expected)) => {
-            SchematicSnapshot::capture(expected.document()).is_equal_document(observed.as_ref())
-        }
-        _ => false,
-    }
-}
-
-fn apply_symbol_fixture(
-    state: &mut Model,
-    reference: &CellViewRef,
-    replacement: Option<&SchematicState>,
-) {
-    let key = reference.key();
-    match replacement {
-        Some(schematic) => {
-            state
-                .workspace
-                .insert_schematic_editor(key.clone(), schematic.clone());
-            if state.workspace.content.active_schematic_reference() == *reference {
-                state.schematic = schematic.clone();
-            }
-            if let Some(open) = state
-                .workspace
-                .content
-                .open_views
-                .iter_mut()
-                .find(|open| open.reference == *reference)
-            {
-                open.dirty = schematic.session.is_dirty;
-            }
-        }
-        None => {
-            state.workspace.remove_schematic_editor(&key);
-        }
     }
 }
 

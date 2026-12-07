@@ -32,11 +32,6 @@ fn retained_graphics_and_electrical_contracts_survive_json_without_losing_valida
             template: "X{name} {nodes} {model}".to_owned(),
             parameter_order: Vec::new(),
         },
-        GeneratedSymbolViews {
-            symbol: true,
-            parameter_form: false,
-            simulation_test_fixture: false,
-        },
     );
     definition.imported_graphic = Some(
         ImportedGraphicSource::from_bytes(

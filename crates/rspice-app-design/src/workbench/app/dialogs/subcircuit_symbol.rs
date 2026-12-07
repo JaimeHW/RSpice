@@ -15,12 +15,11 @@ use rspice_design_model::port::PinRole;
 
 use crate::diagnostics::{LogSeverity, LogSource};
 use crate::state::{
-    CellViewRef, GeneratedSymbolViews, ModelBoundSymbolDefinition, ParameterInheritance,
-    PortDirection, PropertyType, SymbolElectricalType, SymbolGraphicTemplate, SymbolIdentity,
-    SymbolImplementationView, SymbolModelReference, SymbolNetlistBinding,
-    SymbolParameterConstraints, SymbolParameterDefault, SymbolParameterField, SymbolParameterForm,
-    SymbolParameterSection, SymbolParameterVisibility, SymbolPinDefinition, SymbolPinSide,
-    SymbolSourceContract, ViewType,
+    CellViewRef, ModelBoundSymbolDefinition, ParameterInheritance, PortDirection, PropertyType,
+    SymbolElectricalType, SymbolGraphicTemplate, SymbolIdentity, SymbolImplementationView,
+    SymbolModelReference, SymbolNetlistBinding, SymbolParameterConstraints, SymbolParameterDefault,
+    SymbolParameterField, SymbolParameterForm, SymbolParameterSection, SymbolParameterVisibility,
+    SymbolPinDefinition, SymbolPinSide, SymbolSourceContract, ViewType,
 };
 use crate::ui::widgets::{CommandForm, DialogChoice, SelectGroup};
 use crate::workbench::app_state::{Model, publish_symbol_definition_candidate};
@@ -499,11 +498,6 @@ pub(crate) fn subcircuit_definition(
         template,
         parameter_form,
         netlist,
-        GeneratedSymbolViews {
-            symbol: true,
-            parameter_form: false,
-            simulation_test_fixture: false,
-        },
     );
     definition.validate().map_err(|error| error.to_string())?;
     Ok(definition)

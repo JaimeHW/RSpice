@@ -699,7 +699,6 @@ fn contract_identity_card(
                             "Review-only · no executable template"
                         },
                     );
-                    property(ui, "Generated views", &generated_views_label(definition));
                     property(
                         ui,
                         "Validation",
@@ -717,22 +716,7 @@ fn source_contract_label(source: &SymbolSourceContract) -> &str {
     match source {
         SymbolSourceContract::Model { .. } => "Model-bound",
         SymbolSourceContract::ExistingSchematicPins { .. } => "Existing schematic pins",
-        SymbolSourceContract::BlankExplicitContract => "Blank explicit review contract",
     }
-}
-
-fn generated_views_label(definition: &ModelBoundSymbolDefinition) -> String {
-    let mut views = Vec::new();
-    if definition.generated_views.symbol {
-        views.push("symbol");
-    }
-    if definition.generated_views.parameter_form {
-        views.push("component form");
-    }
-    if definition.generated_views.simulation_test_fixture {
-        views.push("simulation fixture");
-    }
-    views.join(", ")
 }
 
 fn property(ui: &mut Ui, label: &str, value: &str) {
@@ -769,10 +753,6 @@ fn pin_contract_table(ui: &mut Ui, definition: &ModelBoundSymbolDefinition) {
         "Terminal contract",
         "One-based positional order is the authoritative SPICE terminal order; direction and electrical type drive editor checks.",
         |ui| {
-            if definition.pins.is_empty() {
-                ui.label("No electrical terminals are declared; this symbol is review-only.");
-                return;
-            }
             let mut pins = definition.pins.iter().collect::<Vec<_>>();
             pins.sort_by_key(|pin| pin.order);
             ScrollArea::horizontal()
@@ -1018,8 +998,8 @@ pub mod tests {
     #[cfg(test)]
     use crate::state::{Cell, Library, View};
     use crate::state::{
-        GeneratedSymbolViews, ParameterInheritance, SymbolElectricalType, SymbolGraphicTemplate,
-        SymbolIdentity, SymbolNetlistBinding, SymbolParameterConstraints, SymbolParameterDefault,
+        ParameterInheritance, SymbolElectricalType, SymbolGraphicTemplate, SymbolIdentity,
+        SymbolNetlistBinding, SymbolParameterConstraints, SymbolParameterDefault,
         SymbolParameterField, SymbolParameterForm, SymbolParameterSection,
         SymbolParameterVisibility, SymbolPinDefinition, SymbolPinSide, SymbolSourceContract,
     };
@@ -1088,7 +1068,6 @@ pub mod tests {
                 template: "X{name} {nodes} {model} {params}".to_owned(),
                 parameter_order: vec!["gain".to_owned()],
             },
-            GeneratedSymbolViews::default(),
         )
     }
 

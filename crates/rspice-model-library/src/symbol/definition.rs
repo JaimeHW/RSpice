@@ -16,35 +16,8 @@ pub struct SymbolNetlistBinding {
 }
 
 impl SymbolNetlistBinding {
-    pub fn unbound() -> Self {
-        Self {
-            device_prefix: String::new(),
-            model: None,
-            template: String::new(),
-            parameter_order: Vec::new(),
-        }
-    }
-
     pub fn is_executable(&self) -> bool {
         !self.device_prefix.is_empty() && !self.template.is_empty()
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GeneratedSymbolViews {
-    pub symbol: bool,
-    pub parameter_form: bool,
-    pub simulation_test_fixture: bool,
-}
-
-impl Default for GeneratedSymbolViews {
-    fn default() -> Self {
-        Self {
-            symbol: true,
-            parameter_form: true,
-            simulation_test_fixture: false,
-        }
     }
 }
 
@@ -86,7 +59,6 @@ pub struct ModelBoundSymbolDefinition {
     pub graphic_template: SymbolGraphicTemplate,
     pub parameter_form: SymbolParameterForm,
     pub netlist: SymbolNetlistBinding,
-    pub generated_views: GeneratedSymbolViews,
     pub imported_graphic: Option<ImportedGraphicSource>,
 }
 
@@ -98,7 +70,6 @@ impl ModelBoundSymbolDefinition {
         graphic_template: SymbolGraphicTemplate,
         parameter_form: SymbolParameterForm,
         netlist: SymbolNetlistBinding,
-        generated_views: GeneratedSymbolViews,
     ) -> Self {
         Self {
             schema_version: MODEL_BOUND_SYMBOL_SCHEMA_VERSION,
@@ -108,7 +79,6 @@ impl ModelBoundSymbolDefinition {
             graphic_template,
             parameter_form,
             netlist,
-            generated_views,
             imported_graphic: None,
         }
     }
@@ -120,33 +90,14 @@ impl ModelBoundSymbolDefinition {
             ));
         }
         validate_identity(&self.identity)?;
-        if !self.source.is_explicitly_unbound_for_review() || !self.pins.is_empty() {
-            validate_pins(&self.pins)?;
-        }
+        validate_pins(&self.pins)?;
         self.parameter_form.validate()?;
 
         validate_source(&self.source, &self.pins)?;
         validate_netlist(&self.netlist, &self.source, &self.parameter_form)?;
-        if !self.generated_views.symbol
-            && !self.generated_views.parameter_form
-            && !self.generated_views.simulation_test_fixture
-        {
-            return Err(SymbolDefinitionError::NoGeneratedViews);
-        }
-        if self.generated_views.simulation_test_fixture
-            && self.source.is_explicitly_unbound_for_review()
-        {
-            return Err(SymbolDefinitionError::InvalidNetlist(
-                "an unbound review symbol cannot generate a test fixture".to_owned(),
-            ));
-        }
         if let Some(imported) = &self.imported_graphic {
             validate_imported_graphic(imported)?;
             validate_import_pin_anchors(self)?;
-        } else if self.source.is_explicitly_unbound_for_review() && self.pins.is_empty() {
-            return Err(SymbolDefinitionError::Import(
-                "a zero-pin review-only definition requires imported graphics".to_owned(),
-            ));
         }
         Ok(())
     }
@@ -169,44 +120,6 @@ impl ModelBoundSymbolDefinition {
             .map_err(|error| SymbolDefinitionError::Serialization(error.to_string()))?;
         Ok(stable_digest(&canonical))
     }
-
-    /// Typed pin-access harness contract used by the application to publish
-    /// the editable testbench buffer in the same history transaction as the
-    /// library views. It contains no guessed source or analysis.
-    pub fn test_fixture_contract(
-        &self,
-    ) -> Result<SymbolTestFixtureContract, SymbolDefinitionError> {
-        self.validate()?;
-        if self.source.is_explicitly_unbound_for_review() {
-            return Err(SymbolDefinitionError::InvalidNetlist(
-                "an unbound review symbol cannot generate a test fixture".to_owned(),
-            ));
-        }
-        let mut pins = self.pins.clone();
-        pins.sort_by_key(|pin| pin.order);
-        let implementation_view = match &self.source {
-            SymbolSourceContract::Model { model, .. } => model.implementation_view.view_name(),
-            SymbolSourceContract::ExistingSchematicPins { schematic_view, .. } => schematic_view,
-            SymbolSourceContract::BlankExplicitContract => unreachable!(),
-        };
-        Ok(SymbolTestFixtureContract {
-            schema_version: 1,
-            library: self.identity.library.clone(),
-            cell: self.identity.cell.clone(),
-            implementation_view: implementation_view.to_owned(),
-            dut_instance_name: format!("{}DUT", self.netlist.device_prefix),
-            accesses: pins
-                .into_iter()
-                .map(|pin| SymbolTestFixtureAccess {
-                    port_name: pin.name,
-                    order: pin.order,
-                    electrical_type: pin.electrical_type,
-                    direction: pin.direction,
-                    ground: pin.electrical_type == SymbolElectricalType::Ground,
-                })
-                .collect(),
-        })
-    }
 }
 
 fn stable_digest(bytes: &[u8]) -> String {
@@ -216,25 +129,4 @@ fn stable_digest(bytes: &[u8]) -> String {
         hash = hash.wrapping_mul(0x100000001b3);
     }
     format!("fnv1a64:{hash:016x}")
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SymbolTestFixtureAccess {
-    pub port_name: String,
-    pub order: usize,
-    pub electrical_type: SymbolElectricalType,
-    pub direction: PortDirection,
-    pub ground: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SymbolTestFixtureContract {
-    pub schema_version: u32,
-    pub library: String,
-    pub cell: String,
-    pub implementation_view: String,
-    pub dut_instance_name: String,
-    pub accesses: Vec<SymbolTestFixtureAccess>,
 }

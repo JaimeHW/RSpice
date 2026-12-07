@@ -4,12 +4,11 @@
 use crate::workbench::app_state::AppState;
 use rspice_app_design::workbench::app::actions::property_edit::selected_object_properties_available_in;
 use rspice_app_state::state::{
-    Component, GeneratedSymbolViews, Library, LibraryCellInstance, ModelBoundSymbolDefinition,
-    ParameterInheritance, Point, PortDirection, PropertyType, SymbolElectricalType,
-    SymbolGraphicTemplate, SymbolIdentity, SymbolModelReference, SymbolNetlistBinding,
-    SymbolParameterConstraints, SymbolParameterDefault, SymbolParameterField, SymbolParameterForm,
-    SymbolParameterSection, SymbolParameterVisibility, SymbolPinDefinition, SymbolPinSide,
-    SymbolSourceContract,
+    Component, Library, LibraryCellInstance, ModelBoundSymbolDefinition, ParameterInheritance,
+    Point, PortDirection, PropertyType, SymbolElectricalType, SymbolGraphicTemplate,
+    SymbolIdentity, SymbolModelReference, SymbolNetlistBinding, SymbolParameterConstraints,
+    SymbolParameterDefault, SymbolParameterField, SymbolParameterForm, SymbolParameterSection,
+    SymbolParameterVisibility, SymbolPinDefinition, SymbolPinSide, SymbolSourceContract,
 };
 use rspice_app_state::state::{ComponentType, MODEL_BOUND_SYMBOL_METADATA_KEY, PropertyValue};
 
@@ -85,7 +84,6 @@ fn model_bound_definition() -> ModelBoundSymbolDefinition {
             template: "M{name} {nodes} {model} {params}".to_owned(),
             parameter_order: vec!["w".to_owned(), "l".to_owned()],
         },
-        GeneratedSymbolViews::default(),
     )
 }
 
@@ -103,7 +101,6 @@ fn install_definition(
     let implementation_view = match &definition.source {
         SymbolSourceContract::Model { model, .. } => model.implementation_view.view_name(),
         SymbolSourceContract::ExistingSchematicPins { schematic_view, .. } => schematic_view,
-        SymbolSourceContract::BlankExplicitContract => "symbol",
     };
     let mut binding = LibraryCellInstance::new(
         &definition.identity.library,
@@ -384,7 +381,7 @@ fn every_static_component_family_opens_its_registered_editor() {
 }
 
 #[test]
-fn legacy_and_review_only_cells_get_isolated_identity_forms() {
+fn a_legacy_cell_gets_an_isolated_identity_form() {
     let mut state = AppState::default();
     let definition = model_bound_definition();
     let binding = install_definition(&mut state, &definition);
@@ -450,41 +447,4 @@ fn legacy_and_review_only_cells_get_isolated_identity_forms() {
     assert!(legacy_sheet.get("name").is_some());
     assert!(legacy_sheet.get("w").is_none());
     state.design.tabbed_property_dialog.close();
-
-    let mut review = model_bound_definition();
-    review.identity.cell = "review_only".to_owned();
-    review.identity.binding_id = "review-only-v1".to_owned();
-    review.source = SymbolSourceContract::BlankExplicitContract;
-    review.netlist = SymbolNetlistBinding::unbound();
-    let review_binding = install_definition(&mut state, &review);
-    state
-        .model
-        .schematic
-        .document_mut_for_test()
-        .components
-        .push(
-            Component::new(3, ComponentType::CellInstance, Point::new(40, 0))
-                .with_library_cell(review_binding)
-                .with_name_value("X3", "review_only"),
-        );
-    state
-        .model
-        .schematic
-        .session
-        .editor
-        .selection
-        .select_only_component(3);
-    assert!(selected_object_properties_available_in(
-        &state.design.property_registry,
-        &state.model
-    ));
-    state.open_property_editor(3);
-    assert!(state.design.tabbed_property_dialog.open);
-    let review_sheet = state
-        .design
-        .property_registry
-        .get(ComponentType::CellInstance)
-        .expect("review identity form");
-    assert!(review_sheet.get("name").is_some());
-    assert!(review_sheet.get("w").is_none());
 }

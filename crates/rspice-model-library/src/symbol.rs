@@ -17,7 +17,6 @@ use serde::{Deserialize, Serialize};
 
 pub const MODEL_BOUND_SYMBOL_SCHEMA_VERSION: u32 = 1;
 pub const MODEL_BOUND_SYMBOL_METADATA_KEY: &str = "rspice.symbol.definition.v1";
-pub const SYMBOL_PARAMETER_FORM_METADATA_KEY: &str = "rspice.symbol.parameter_form.v1";
 pub const SYMBOL_IMPORT_SOURCE_METADATA_KEY: &str = "rspice.symbol.import_source.v1";
 const MAX_DEFINITION_BYTES: usize = 2 * 1024 * 1024;
 const MAX_IMPORTED_GRAPHIC_BYTES: usize = 1024 * 1024;

@@ -195,11 +195,11 @@ fn is_instance_parameter(parameter: &CellParameter) -> bool {
         .is_none_or(|declaration| declaration.scope == ParameterScope::Instance)
 }
 
-/// Identity-only contract for legacy, hierarchical, and review-only cell
-/// instances whose master does not publish an executable typed parameter
-/// form. The editor remains fully functional for the one property the
-/// instance itself owns and preserves every opaque master parameter without
-/// presenting guessed controls.
+/// Identity-only contract for legacy and hierarchical cell instances whose
+/// master does not publish an executable typed parameter form. The editor
+/// remains fully functional for the one property the instance itself owns
+/// and preserves every opaque master parameter without presenting guessed
+/// controls.
 pub fn cell_instance_identity_sheet() -> PropertySheet {
     let mut sheet = PropertySheet::new();
     sheet.add(

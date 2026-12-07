@@ -58,13 +58,13 @@ pub use library_browser::{
 #[cfg(any(test, feature = "test-support"))]
 pub use model_bound_symbol::store_model_bound_symbol;
 pub use model_bound_symbol::{
-    GeneratedSymbolViews, MODEL_BOUND_SYMBOL_METADATA_KEY, MODEL_BOUND_SYMBOL_SCHEMA_VERSION,
-    ModelBoundSymbolDefinition, ParameterInheritance, SymbolElectricalType, SymbolFormDiagnostic,
-    SymbolGraphicTemplate, SymbolIdentity, SymbolImplementationView, SymbolModelReference,
-    SymbolNetlistBinding, SymbolParameterConstraints, SymbolParameterDefault, SymbolParameterField,
-    SymbolParameterForm, SymbolParameterSection, SymbolParameterVisibility, SymbolPinDefinition,
-    SymbolPinSide, SymbolSourceContract, build_symbol_test_fixture, load_model_bound_symbol,
-    materialize_symbol_document, prepare_symbol_construction, with_ltspice_drawing,
+    MODEL_BOUND_SYMBOL_METADATA_KEY, MODEL_BOUND_SYMBOL_SCHEMA_VERSION, ModelBoundSymbolDefinition,
+    ParameterInheritance, SymbolElectricalType, SymbolFormDiagnostic, SymbolGraphicTemplate,
+    SymbolIdentity, SymbolImplementationView, SymbolModelReference, SymbolNetlistBinding,
+    SymbolParameterConstraints, SymbolParameterDefault, SymbolParameterField, SymbolParameterForm,
+    SymbolParameterSection, SymbolParameterVisibility, SymbolPinDefinition, SymbolPinSide,
+    SymbolSourceContract, load_model_bound_symbol, materialize_symbol_document,
+    prepare_symbol_construction, with_ltspice_drawing,
 };
 pub use model_library::ModelLibraryManager;
 pub(crate) use netlist_artifacts::NetlistArtifacts;

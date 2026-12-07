@@ -97,7 +97,6 @@ fn authoritative_cell_instance_sheet(
     let implementation_view = match &definition.source {
         SymbolSourceContract::Model { model, .. } => model.implementation_view.view_name(),
         SymbolSourceContract::ExistingSchematicPins { schematic_view, .. } => schematic_view,
-        SymbolSourceContract::BlankExplicitContract => return Ok(None),
     };
     if binding.view != implementation_view {
         return Ok(None);

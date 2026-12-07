@@ -138,11 +138,6 @@ fn project_definition_metadata(
         serde_json::to_string(definition)
             .map_err(|error| SymbolDefinitionError::Serialization(error.to_string()))?,
     );
-    metadata.insert(
-        SYMBOL_PARAMETER_FORM_METADATA_KEY.to_owned(),
-        serde_json::to_string(&definition.parameter_form)
-            .map_err(|error| SymbolDefinitionError::Serialization(error.to_string()))?,
-    );
     let mut pins = definition.pins.iter().collect::<Vec<_>>();
     pins.sort_by_key(|pin| pin.order);
     let names = pins.iter().map(|pin| pin.name.clone()).collect::<Vec<_>>();
@@ -363,7 +358,7 @@ pub fn store_model_bound_symbol(
             .is_some_and(|stored| draws_the_same_symbol(&stored, definition));
     let mut candidate = view.clone();
     project_definition_metadata(definition, &mut candidate.metadata)?;
-    if (definition.generated_views.symbol || view.view_type == ViewType::Symbol) && !keeps_drawing {
+    if !keeps_drawing {
         materialize_symbol_document(definition)
             .store_in_view(&mut candidate)
             .map_err(SymbolDefinitionError::Serialization)?;
@@ -431,47 +426,13 @@ pub fn prepare_symbol_construction(
     after.name = definition.identity.cell.clone();
     project_definition_metadata(definition, &mut after.metadata)?;
 
-    if definition.generated_views.symbol {
-        let mut view = after
-            .get_view(SYMBOL_VIEW_NAME)
-            .cloned()
-            .unwrap_or_else(|| View::new(SYMBOL_VIEW_NAME, ViewType::Symbol));
-        view.view_type = ViewType::Symbol;
-        store_model_bound_symbol(definition, &mut view)?;
-        after.add_view(view);
-    }
-    if definition.generated_views.parameter_form {
-        let mut view = after
-            .get_view(PARAMETER_FORM_VIEW_NAME)
-            .cloned()
-            .unwrap_or_else(|| View::new(PARAMETER_FORM_VIEW_NAME, ViewType::Custom));
-        project_definition_metadata(definition, &mut view.metadata)?;
-        view.metadata.insert(
-            SYMBOL_PARAMETER_FORM_METADATA_KEY.to_owned(),
-            serde_json::to_string(&definition.parameter_form)
-                .map_err(|error| SymbolDefinitionError::Serialization(error.to_string()))?,
-        );
-        view.modified = true;
-        after.add_view(view);
-    }
-    if definition.generated_views.simulation_test_fixture {
-        let mut view = after
-            .get_view(TEST_FIXTURE_VIEW_NAME)
-            .cloned()
-            .unwrap_or_else(|| View::new(TEST_FIXTURE_VIEW_NAME, ViewType::Testbench));
-        project_definition_metadata(definition, &mut view.metadata)?;
-        view.metadata.insert(
-            "test_fixture.contract".to_owned(),
-            "pin_access_harness.v1".to_owned(),
-        );
-        view.metadata.insert(
-            "test_fixture.buffer".to_owned(),
-            serde_json::to_string(&definition.test_fixture_contract()?)
-                .map_err(|error| SymbolDefinitionError::Serialization(error.to_string()))?,
-        );
-        view.modified = true;
-        after.add_view(view);
-    }
+    let mut view = after
+        .get_view(SYMBOL_VIEW_NAME)
+        .cloned()
+        .unwrap_or_else(|| View::new(SYMBOL_VIEW_NAME, ViewType::Symbol));
+    view.view_type = ViewType::Symbol;
+    store_model_bound_symbol(definition, &mut view)?;
+    after.add_view(view);
 
     if let SymbolSourceContract::Model { model, .. } = &definition.source {
         let view_name = model.implementation_view.view_name();

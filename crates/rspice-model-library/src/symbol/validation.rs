@@ -22,7 +22,6 @@ pub enum SymbolDefinitionError {
     UnknownParameterSection(String),
     UnknownParameter(String),
     InvalidForm(String),
-    NoGeneratedViews,
     Serialization(String),
     Import(String),
     ReadOnlyLibrary(String),
@@ -67,7 +66,6 @@ impl fmt::Display for SymbolDefinitionError {
             }
             Self::UnknownParameter(key) => write!(formatter, "unknown parameter `{key}`"),
             Self::InvalidForm(message) => write!(formatter, "invalid parameter form: {message}"),
-            Self::NoGeneratedViews => formatter.write_str("select at least one generated view"),
             Self::Serialization(message) => {
                 write!(formatter, "symbol serialization failed: {message}")
             }
@@ -203,7 +201,6 @@ pub(super) fn validate_source(
             }
             compare_source_ports(ports, pins)
         }
-        SymbolSourceContract::BlankExplicitContract => Ok(()),
     }
 }
 
@@ -241,16 +238,6 @@ pub(super) fn validate_netlist(
     source: &SymbolSourceContract,
     form: &SymbolParameterForm,
 ) -> Result<(), SymbolDefinitionError> {
-    if source.is_explicitly_unbound_for_review() {
-        if netlist.is_executable() || netlist.model.is_some() || !netlist.parameter_order.is_empty()
-        {
-            return Err(SymbolDefinitionError::InvalidNetlist(
-                "an explicitly unbound review symbol must use a non-executable empty binding"
-                    .to_owned(),
-            ));
-        }
-        return Ok(());
-    }
     if let SymbolSourceContract::Model { model, .. } = source
         && netlist.model.as_ref() != Some(model)
     {

@@ -101,7 +101,6 @@ fn definition(revision: u64) -> ModelBoundSymbolDefinition {
             template: "X{name} {nodes} {model} {params}".to_owned(),
             parameter_order: vec!["gain".to_owned()],
         },
-        GeneratedSymbolViews::default(),
     )
 }
 
@@ -393,20 +392,6 @@ SYMATTR Prefix X\n";
         b"Version 4\nSymbolType CELL\nPIN 0 16 LEFT 8\nPINATTR PinName IN\nPINATTR SpiceOrder 1\n";
     assert!(with_ltspice_drawing(one_pin, "buffer.asy", definition(1)).is_err());
     assert!(with_ltspice_drawing(b"<svg/>", "drawing.svg", definition(1)).is_err());
-}
-
-#[test]
-fn test_fixture_uses_the_declared_reference_prefix() {
-    let mut definition = definition(1);
-    definition.netlist.device_prefix = "M".to_owned();
-    definition.netlist.template = "M{name} {nodes} {model} {params}".to_owned();
-    assert_eq!(
-        definition
-            .test_fixture_contract()
-            .unwrap()
-            .dut_instance_name,
-        "MDUT"
-    );
 }
 
 fn to_json_pretty(

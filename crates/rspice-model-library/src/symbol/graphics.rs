@@ -308,9 +308,6 @@ pub fn validate_import_pin_anchors(
             ));
         }
     }
-    if definition.source.is_explicitly_unbound_for_review() && definition.pins.is_empty() {
-        return Ok(());
-    }
     let mut pins = definition.pins.iter().collect::<Vec<_>>();
     pins.sort_by_key(|pin| pin.order);
     if pins.len() != imported.pin_anchors.len()
