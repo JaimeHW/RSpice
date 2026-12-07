@@ -71,7 +71,7 @@ fn symbol_field_typing_survives_passive_window_projection() {
         .model
         .load_active_symbol_document()
         .unwrap();
-    assert!(matches!(&after.body[0], SymbolShape::Circle { center, .. } if center.x == 12));
+    assert!(matches!(&after.body[0], SymbolShape::Circle { center, .. } if center.x == 48));
     assert_eq!(
         editor
             .app
@@ -149,7 +149,7 @@ fn symbol_field_focus_and_unfinished_text_do_not_leak_to_another_document() {
         0
     );
     editor.click("Center X");
-    editor.replace("25");
+    editor.replace("6.25");
     let after = editor
         .app
         .state
@@ -190,7 +190,7 @@ fn symbol_coordinate_typing_is_one_undo_group_until_focus_changes() {
         .model
         .load_active_symbol_document()
         .unwrap();
-    assert!(matches!(&after.body[0], SymbolShape::Circle { center, .. } if center.x == 12));
+    assert!(matches!(&after.body[0], SymbolShape::Circle { center, .. } if center.x == 48));
     editor.click("Center Y");
     editor.replace("30");
     assert_eq!(editor.app.state.design.symbol.history.undo_depth(&key), 2);
@@ -254,7 +254,7 @@ fn unfinished_symbol_field_does_not_follow_a_different_selection_or_view() {
     editor.app.state.design.symbol.editor.select_shape(1);
     editor.pass(Vec::new());
     editor.click("Center X");
-    editor.replace("140");
+    editor.replace("35");
     let after = editor
         .app
         .state
@@ -412,7 +412,7 @@ fn a_pin_row_sets_every_selected_pin_as_one_undo_step() {
     };
 
     editor.click("Lead length");
-    editor.replace("30");
+    editor.replace("7.5");
     assert!(pins(&editor).iter().all(|pin| pin.length == 30));
     let history = &editor.app.state.design.symbol.history;
     assert_eq!(history.undo_depth(&key), 1);
@@ -482,7 +482,7 @@ fn shape_geometry_rows_each_change_one_measure() {
     };
 
     editor.click("Width");
-    editor.replace("60");
+    editor.replace("15");
     assert_eq!(body(&editor)[0], widened);
     editor.replace("0");
     assert_eq!(body(&editor)[0], widened, "a rectangle keeps some width");
@@ -490,7 +490,7 @@ fn shape_geometry_rows_each_change_one_measure() {
     editor.app.state.design.symbol.editor.select_shape(1);
     editor.pass(Vec::new());
     editor.click("Point 2 Y");
-    editor.replace("20");
+    editor.replace("5");
     let mut points = vec![Point::origin(), Point::new(30, 20)];
     assert_eq!(
         body(&editor)[1],

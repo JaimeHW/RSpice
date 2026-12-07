@@ -239,8 +239,53 @@ fn record_once(edit: &mut InspectorEdit, before: &SymbolDocument) {
     edit.session.undo_recorded = true;
 }
 
-/// An editable integer coordinate. Illegal text is simply not applied; the
-/// row keeps showing the value the document holds.
+/// Symbol units to the millimetre. A symbol is drawn in the units a placed
+/// part stands in on the sheet, which the sheet states in millimetres: the
+/// 2.5 mm terminal pitch is ten of them.
+const UNITS_PER_MM: f64 = crate::view::drawing_sheet::DRAWING_SHEET_UNITS_PER_MM;
+
+/// `units` as the millimetres a row shows them in: 60 reads 15, 10 reads 2.5.
+fn mm_text(units: i32) -> String {
+    format!("{}", f64::from(units) / UNITS_PER_MM)
+}
+
+/// Typed millimetres as symbol units, when they fall on a whole unit (a
+/// quarter of a millimetre): "2.5" is 10, "2.6" is no unit at all.
+fn units_from_mm(text: &str) -> Option<i32> {
+    let units = text.trim().parse::<f64>().ok()? * UNITS_PER_MM;
+    (units.is_finite()
+        && (units - units.round()).abs() < 1e-6
+        && units.abs() <= f64::from(i32::MAX))
+    .then(|| units.round() as i32)
+}
+
+/// How a number row reads and writes its value.
+#[derive(Clone, Copy)]
+enum Scale {
+    /// A position or a length, in millimetres.
+    Millimetres,
+    /// A whole number as it is stored, such as degrees.
+    Whole,
+}
+
+impl Scale {
+    fn show(self, value: i32) -> String {
+        match self {
+            Self::Millimetres => mm_text(value),
+            Self::Whole => value.to_string(),
+        }
+    }
+
+    fn read(self, text: &str) -> Option<i32> {
+        match self {
+            Self::Millimetres => units_from_mm(text),
+            Self::Whole => text.trim().parse().ok(),
+        }
+    }
+}
+
+/// An editable coordinate, in millimetres. Illegal text is simply not
+/// applied; the row keeps showing the value the document holds.
 fn coordinate_row(
     ui: &mut Ui,
     edit: &mut InspectorEdit,
@@ -248,12 +293,22 @@ fn coordinate_row(
     label: &str,
     value: &mut i32,
 ) -> bool {
-    integer_row(ui, edit, before, label, value, |_| true)
+    number_row(ui, edit, before, label, value, Scale::Millimetres, |_| true)
 }
 
-/// An editable integer that `accepts` decides is legal. Illegal text is
-/// marked and not applied; the row keeps showing the value the document
-/// holds.
+/// An editable length, in millimetres, that `accepts` decides is legal.
+fn measure_row(
+    ui: &mut Ui,
+    edit: &mut InspectorEdit,
+    before: &SymbolDocument,
+    label: &str,
+    value: &mut i32,
+    accepts: impl Fn(i32) -> bool,
+) -> bool {
+    number_row(ui, edit, before, label, value, Scale::Millimetres, accepts)
+}
+
+/// An editable whole number that `accepts` decides is legal.
 fn integer_row(
     ui: &mut Ui,
     edit: &mut InspectorEdit,
@@ -262,16 +317,26 @@ fn integer_row(
     value: &mut i32,
     accepts: impl Fn(i32) -> bool,
 ) -> bool {
+    number_row(ui, edit, before, label, value, Scale::Whole, accepts)
+}
+
+/// A number row read and written in `scale`, whose value `accepts` decides
+/// is legal. Illegal text is marked and not applied; the row keeps showing
+/// the value the document holds.
+fn number_row(
+    ui: &mut Ui,
+    edit: &mut InspectorEdit,
+    before: &SymbolDocument,
+    label: &str,
+    value: &mut i32,
+    scale: Scale,
+    accepts: impl Fn(i32) -> bool,
+) -> bool {
     let id = ui.id().with(("symbol-coordinate", label));
     let mut buffer = ui
         .data_mut(|data| data.get_temp::<String>(id))
-        .unwrap_or_else(|| value.to_string());
-    let parse = |text: &str| {
-        text.trim()
-            .parse::<i32>()
-            .ok()
-            .filter(|number| accepts(*number))
-    };
+        .unwrap_or_else(|| scale.show(*value));
+    let parse = |text: &str| scale.read(text).filter(|number| accepts(*number));
     let invalid = parse(&buffer).is_none();
     let response = property_row_input(ui, label, &mut buffer, invalid);
     let mut changed = false;
@@ -345,9 +410,8 @@ fn pin_width_row(pin: &SymbolPin) -> Option<String> {
     Some(format!("{} bits", pin.vector()?.width()))
 }
 
-/// What the integers on this panel's coordinate rows are counted in. The
-/// terminal pitch is ten of them, which is what the canvas grid shows.
-const COORDINATE_UNIT: &str = "grid units";
+/// What this panel's coordinate and length rows are counted in.
+const COORDINATE_UNIT: &str = "mm";
 
 /// Whether `candidate` can name the pin at `order`, a pin that is its
 /// symbol's own: not empty, short enough, free of control characters, no
@@ -742,10 +806,11 @@ fn pin_problem_rows(
     false
 }
 
-/// A whole number on a pin row: the value every selected pin holds, or an
-/// empty field reading "Mixed" while they differ. Typed text the pins can
-/// take is answered as the value to set; text they cannot take is marked,
-/// and the reason `refusal` gives is put on the status line.
+/// A position or length on a pin row, in millimetres: the value every
+/// selected pin holds, or an empty field reading "Mixed" while they differ.
+/// Typed text the pins can take is answered as the value to set; text they
+/// cannot take is marked, and the reason `refusal` gives is put on the
+/// status line.
 fn pin_number_row(
     ui: &mut Ui,
     edit: &mut InspectorEdit,
@@ -757,8 +822,8 @@ fn pin_number_row(
     let id = ui.id().with(("symbol-pin-number", id_salt));
     let mut buffer = ui
         .data_mut(|data| data.get_temp::<String>(id))
-        .unwrap_or_else(|| value.map(|value| value.to_string()).unwrap_or_default());
-    let parsed = buffer.trim().parse::<i32>().ok();
+        .unwrap_or_else(|| value.map(mm_text).unwrap_or_default());
+    let parsed = units_from_mm(&buffer);
     let invalid =
         !buffer.trim().is_empty() && parsed.is_none_or(|number| refusal(number).is_some());
     let response = if value.is_none() {
@@ -769,7 +834,7 @@ fn pin_number_row(
     let mut accepted = None;
     if response.changed() {
         ui.data_mut(|data| data.insert_temp(id, buffer.clone()));
-        if let Ok(number) = buffer.trim().parse::<i32>() {
+        if let Some(number) = units_from_mm(&buffer) {
             match refusal(number) {
                 Some(reason) => edit.refusal = Some(reason),
                 None if Some(number) != value => accepted = Some(number),
@@ -812,15 +877,13 @@ fn vertex_table(
     let mut remove = None;
     for (row, point) in points.iter_mut().enumerate() {
         let id = ui.id().with(("symbol-vertex", shape, row));
-        let mut buffers = [point.x, point.y].map(|value| value.to_string());
+        let mut buffers = [point.x, point.y].map(mm_text);
         for (axis, buffer) in buffers.iter_mut().enumerate() {
             if let Some(typed) = ui.data_mut(|data| data.get_temp::<String>(id.with(axis))) {
                 *buffer = typed;
             }
         }
-        let parsed = buffers
-            .clone()
-            .map(|buffer| buffer.trim().parse::<i32>().ok());
+        let parsed = buffers.clone().map(|buffer| units_from_mm(&buffer));
         let [x_text, y_text] = &mut buffers;
         let response = rspice_ui_kit::panels::property_row_pair_input(
             ui,
@@ -844,7 +907,7 @@ fn vertex_table(
                 } else {
                     &mut point.y
                 };
-                if let Ok(number) = typed.trim().parse::<i32>()
+                if let Some(number) = units_from_mm(&typed)
                     && number != *value
                 {
                     record_once(edit, before);
@@ -934,14 +997,19 @@ fn shape_section(
     match &mut edited {
         SymbolShape::Polyline { points, closed, .. } => {
             changed |= vertex_table(ui, edit, &before, index, points, *closed);
-            let mut is_closed = *closed;
-            // A closed outline needs three corners; with two the switch
-            // stays as it is.
-            if rspice_ui_kit::widgets::switch_row(ui, "Closed", &mut is_closed)
-                && (!is_closed || points.len() >= POLYGON_CORNERS)
+            // A closed outline needs three corners: with two the switch is
+            // greyed and says so.
+            if rspice_ui_kit::panels::property_row_switch(
+                ui,
+                "Closed",
+                *closed,
+                *closed || points.len() >= POLYGON_CORNERS,
+            )
+            .on_disabled_hover_text("A closed outline needs three points.")
+            .changed()
             {
                 record_once(edit, &before);
-                *closed = is_closed;
+                *closed = !*closed;
                 changed = true;
             }
         }
@@ -960,11 +1028,11 @@ fn shape_section(
                 min.y = y;
                 changed = true;
             }
-            if integer_row(ui, edit, &before, "Width", &mut width, |width| width >= 1) {
+            if measure_row(ui, edit, &before, "Width", &mut width, |width| width >= 1) {
                 max.x = min.x + width;
                 changed = true;
             }
-            if integer_row(ui, edit, &before, "Height", &mut height, |height| {
+            if measure_row(ui, edit, &before, "Height", &mut height, |height| {
                 height >= 1
             }) {
                 max.y = min.y + height;
@@ -974,7 +1042,7 @@ fn shape_section(
         SymbolShape::Circle { center, radius, .. } | SymbolShape::Dot { center, radius } => {
             changed |= coordinate_row(ui, edit, &before, "Center X", &mut center.x);
             changed |= coordinate_row(ui, edit, &before, "Center Y", &mut center.y);
-            changed |= integer_row(ui, edit, &before, "Radius", radius, |radius| radius >= 1);
+            changed |= measure_row(ui, edit, &before, "Radius", radius, |radius| radius >= 1);
         }
         SymbolShape::Arc {
             center,
@@ -985,7 +1053,7 @@ fn shape_section(
         } => {
             changed |= coordinate_row(ui, edit, &before, "Center X", &mut center.x);
             changed |= coordinate_row(ui, edit, &before, "Center Y", &mut center.y);
-            changed |= integer_row(ui, edit, &before, "Radius", radius, |radius| radius >= 1);
+            changed |= measure_row(ui, edit, &before, "Radius", radius, |radius| radius >= 1);
             changed |= integer_row(ui, edit, &before, "Start °", start_degrees, |degrees| {
                 (-360..=360).contains(&degrees)
             });
@@ -1055,16 +1123,20 @@ fn shape_section(
                 ("symbol-body-text", index),
                 "Text",
                 text,
+                // Empty text is refused, as the Text tool refuses it: it
+                // would stand in the symbol as nothing anyone can see.
                 |value| {
-                    value.len() <= MAX_SYMBOL_TEXT_BYTES && !value.chars().any(char::is_control)
+                    !value.is_empty()
+                        && value.len() <= MAX_SYMBOL_TEXT_BYTES
+                        && !value.chars().any(char::is_control)
                 },
             ) {
                 *text = value;
                 changed = true;
             }
             changed |= run_rows(ui, edit, &before, index, "text", (size, align, rotation));
-            changed |= coordinate_row(ui, edit, &before, "Anchor X", &mut anchor.x);
-            changed |= coordinate_row(ui, edit, &before, "Anchor Y", &mut anchor.y);
+            changed |= coordinate_row(ui, edit, &before, "X", &mut anchor.x);
+            changed |= coordinate_row(ui, edit, &before, "Y", &mut anchor.y);
         }
         // The parameter is what the label is; picking another is adding
         // another label. What it letters on a sheet is the instance's value.
@@ -1078,16 +1150,17 @@ fn shape_section(
             ..
         } => {
             property_row(ui, "Parameter", parameter);
-            let mut show = *shown;
-            if rspice_ui_kit::widgets::switch_row(ui, "Show on instances", &mut show) {
-                let step = if show { "Show label" } else { "Hide label" };
+            if rspice_ui_kit::panels::property_row_switch(ui, "Show on instances", *shown, true)
+                .changed()
+            {
+                let step = if *shown { "Hide label" } else { "Show label" };
                 edit.undo_before.push((before.clone(), step.to_owned()));
-                *shown = show;
+                *shown = !*shown;
                 changed = true;
             }
             changed |= run_rows(ui, edit, &before, index, "label", (size, align, rotation));
-            changed |= coordinate_row(ui, edit, &before, "Anchor X", &mut anchor.x);
-            changed |= coordinate_row(ui, edit, &before, "Anchor Y", &mut anchor.y);
+            changed |= coordinate_row(ui, edit, &before, "X", &mut anchor.x);
+            changed |= coordinate_row(ui, edit, &before, "Y", &mut anchor.y);
         }
     }
     if changed {
@@ -1200,18 +1273,18 @@ fn attribute_section(
     // One control with one label. The row used to be a hand-built pair off
     // the grid whose tick box re-labelled itself "Shown" / "Hidden", saying
     // twice what the tick already said.
-    let mut shown = metadata.attributes[index].shown;
-    if rspice_ui_kit::widgets::switch_row(ui, "Show on instances", &mut shown) {
+    let shown = metadata.attributes[index].shown;
+    if rspice_ui_kit::panels::property_row_switch(ui, "Show on instances", shown, true).changed() {
         record_once(edit, &before);
-        metadata.attributes[index].shown = shown;
-        document.show_on_instances(kind, shown);
+        metadata.attributes[index].shown = !shown;
+        document.show_on_instances(kind, !shown);
         document.place_attribute(kind, metadata.attributes[index].position);
         changed = true;
     }
 
     let mut position = metadata.attributes[index].position;
-    let moved = coordinate_row(ui, edit, &before, "Position X", &mut position.x)
-        | coordinate_row(ui, edit, &before, "Position Y", &mut position.y);
+    let moved = coordinate_row(ui, edit, &before, "X", &mut position.x)
+        | coordinate_row(ui, edit, &before, "Y", &mut position.y);
     if moved {
         metadata.attributes[index].position = position;
         document.place_attribute(kind, position);
@@ -1356,7 +1429,7 @@ fn restyle(
 /// reader to do what the next click does anyway.
 fn multi_selection_section(ui: &mut Ui, pins: usize, shapes: usize, attributes: usize) {
     let total = pins + shapes + attributes;
-    section_header(ui, "Selection", Some(&format!("{total} selected")));
+    section_header_words(ui, "Selection", Some(&format!("{total} selected")));
 }
 
 /// Nothing selected: the symbol's own rows, what every part placed from it
@@ -1500,6 +1573,23 @@ mod tests {
         // on one of the four the combo offers.
         assert_eq!(arrow_rotation_label(5), "90\u{b0}");
         assert_eq!(arrow_rotation_label(-1), "270\u{b0}");
+    }
+
+    /// Positions and lengths read in millimetres, four symbol units to one,
+    /// as the sheet a placed part stands on states them; typed millimetres
+    /// that fall between two units are refused rather than rounded.
+    #[test]
+    fn coordinates_read_and_take_millimetres() {
+        assert_eq!(
+            [60, 10, 1, -5, 0].map(mm_text),
+            ["15", "2.5", "0.25", "-1.25", "0"]
+        );
+        assert_eq!(units_from_mm("15"), Some(60));
+        assert_eq!(units_from_mm(" 2.5 "), Some(10));
+        assert_eq!(units_from_mm("-1.25"), Some(-5));
+        for refused in ["2.6", "", "-", "inf", "NaN", "1e12"] {
+            assert_eq!(units_from_mm(refused), None, "{refused}");
+        }
     }
 
     /// A row edits several shapes at once and names their one value only
