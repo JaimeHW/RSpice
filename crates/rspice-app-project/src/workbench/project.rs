@@ -1,5 +1,5 @@
-//! The project feature: the Project workspace, the project launcher and the
-//! Library/Cellview Manager.
+//! The project feature: the Project workspace, with its Library Manager,
+//! and the project launcher.
 //!
 //! What the workspace keeps between frames is declared here, beneath the
 //! session aggregate that holds the project slot and the wire that persists

@@ -89,26 +89,12 @@ impl Host for RSpiceApp {
             Point::Surface(workspace) => {
                 use rspice_app_code::workbench::surfaces::{netlist, veriloga};
                 use rspice_app_design::workbench::surfaces::stimulus;
-                use rspice_app_project::workbench::surfaces::{library_cellview_manager, project};
+                use rspice_app_project::workbench::surfaces::project;
                 use rspice_app_simulate::workbench::surfaces::{simulate, verify};
 
                 if app.state.workbench.current_route().surface_id() == rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId::ModelEditor
                 {
                     ModelsFeature::show_model_editor(&mut features::cx(app), ui);
-                    return;
-                }
-                if app.state.workbench.current_route().surface_id()
-                    == rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId::LibraryCellviewManager
-                {
-                    // The manager draws in the project feature's context.
-                    // What it raised is answered as it returns, then the
-                    // Library page's dialogs follow, as they follow the
-                    // Library page itself.
-                    let ctx = ui.ctx().clone();
-                    library_cellview_manager::show(ui, &mut features::cx(app));
-                    app.after_contribution();
-                    self::project::library::dialogs(&ctx, app);
-                    app.after_contribution();
                     return;
                 }
                 match workspace {

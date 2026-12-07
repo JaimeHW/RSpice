@@ -912,43 +912,11 @@ mod ui_session_tests {
 #[cfg(test)]
 mod workbench_session_tests {
     use super::*;
-    use rspice_app_workbench::workbench::routing::{
-        navigation::RouteTransitionSource, surface_catalog::SurfaceId, surface_route::SurfaceRoute,
-    };
 
     fn restore(wire: WorkbenchWire) -> AppState {
         let mut state = AppState::default();
         wire.scatter(&mut state);
         state
-    }
-
-    #[test]
-    fn library_cellview_route_restores_with_models_workspace_ownership() {
-        let mut state = AppState::default();
-        state.workbench.navigate(
-            SurfaceRoute::surface(SurfaceId::LibraryCellviewManager),
-            RouteTransitionSource::User,
-        );
-
-        assert_eq!(state.workbench.workspace, Workspace::Models);
-        assert_eq!(
-            state.workbench.current_route().surface_id(),
-            SurfaceId::LibraryCellviewManager
-        );
-        assert!(!state.application_modal_open());
-
-        let encoded = serde_json::to_string(&WorkbenchWireRef::capture(&state))
-            .expect("workbench session serializes");
-        let mut restored =
-            restore(serde_json::from_str(&encoded).expect("workbench session restores"));
-        restored.workbench.workspace = Workspace::Project;
-        restored.workbench.reconcile_restored_navigation();
-
-        assert_eq!(restored.workbench.workspace, Workspace::Models);
-        assert_eq!(
-            restored.workbench.current_route().surface_id(),
-            SurfaceId::LibraryCellviewManager
-        );
     }
 
     #[test]

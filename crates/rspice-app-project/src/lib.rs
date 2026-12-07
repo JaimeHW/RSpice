@@ -119,7 +119,6 @@ pub mod workbench {
     pub mod surfaces {
         pub use rspice_app_workbench::workbench::surfaces::*;
 
-        pub mod library_cellview_manager;
         pub mod project;
     }
     pub mod tools {

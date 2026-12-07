@@ -1,7 +1,6 @@
 //! What the Project workspace and the project launcher keep between frames:
-//! the launcher's sort, filter and page, which project page is showing,
-//! which projection the Library/Cellview Manager shows, and the cell or view
-//! deletion it is reviewing.
+//! the launcher's sort, filter and page, which project page is showing, and
+//! the cell or view deletion the Library Manager is reviewing.
 //!
 //! None of it is engineering data. Libraries, cells and views stay in the
 //! project's library manager; this is only which view of them is in front.
