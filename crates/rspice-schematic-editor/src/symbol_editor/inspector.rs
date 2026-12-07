@@ -19,8 +19,8 @@ use rspice_design_model::{
 use rspice_ui_kit::panels::inspector::muted_inspector_copy;
 use rspice_ui_kit::panels::{
     Problem, WorkbenchIcon, labeled_icon_button, property_row, property_row_combo,
-    property_row_combo_showing, property_row_input, property_row_problem, section_header,
-    section_header_words, subsection_header,
+    property_row_combo_showing, property_row_input, property_row_problem, section_header_words,
+    subsection_header,
 };
 
 /// The field-edit lifetime. Selection here identifies the draft, not a second selection owner.
