@@ -1070,8 +1070,6 @@ impl Model {
             .filter(|_| !self.project_redo_is_replaced())
     }
 
-    /// The active schematic's next redo step in the global order as Redo
-    /// arbitrates it: none once a newer project step replaced it.
     /// Take, in every open drawing but the one in front, the next step that
     /// way when it carries `sequence`: what one gesture recorded there beside
     /// the step just taken, as a symbol edit's wires on the sheets placing
@@ -1101,6 +1099,8 @@ impl Model {
         taken
     }
 
+    /// The active schematic's next redo step in the global order as Redo
+    /// arbitrates it: none once a newer project step replaced it.
     pub fn live_schematic_redo_sequence(&self) -> Option<UndoSequence> {
         self.schematic
             .history()

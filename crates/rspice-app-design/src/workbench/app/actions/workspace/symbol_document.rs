@@ -353,7 +353,8 @@ pub fn can_undo_active_symbol_document(symbol: &SymbolUiState, model: &Model) ->
 }
 
 /// Step the active symbol's history back; `Ok(false)` when it holds
-/// no step to take.
+/// no step to take. The wires the edit carried on the sheets placing the
+/// symbol were one step with it there: they go back with it, as they were.
 pub fn undo_active_symbol_document(
     symbol: &mut SymbolUiState,
     model: &mut Model,
@@ -362,20 +363,26 @@ pub fn undo_active_symbol_document(
         return Err(read_only_master_message(model));
     }
     let key = model.workspace.content.active_key();
-    let Some(previous) = symbol.history.pop_undo(&key) else {
+    let Some(sequence) = symbol.history.undo_sequence(&key) else {
         return Ok(false);
     };
-    let current = model.load_active_symbol_document()?;
-    let mut current_snapshot = active_symbol_metadata_snapshot(model, &current);
-    current_snapshot.renames = previous.inverted_renames();
-    current_snapshot.step.clone_from(&previous.step);
-    symbol.history.finish_undo(key, current_snapshot);
-    restore_active_symbol_snapshot(symbol, model, &previous)?;
-    Ok(true)
+    crate::state::one_undo_step(|| {
+        let Some(previous) = symbol.history.pop_undo(&key) else {
+            return Ok(false);
+        };
+        let current = model.load_active_symbol_document()?;
+        let mut current_snapshot = active_symbol_metadata_snapshot(model, &current);
+        current_snapshot.renames = previous.inverted_renames();
+        current_snapshot.step.clone_from(&previous.step);
+        symbol.history.finish_undo(key, current_snapshot);
+        model.take_joined_sheet_steps(sequence, true);
+        restore_active_symbol_snapshot(symbol, model, &previous)?;
+        Ok(true)
+    })
 }
 
 /// Step the active symbol's history forward; `Ok(false)` when it holds
-/// no step to take.
+/// no step to take. The sheets' part of the step comes back with it.
 pub fn redo_active_symbol_document(
     symbol: &mut SymbolUiState,
     model: &mut Model,
@@ -384,16 +391,74 @@ pub fn redo_active_symbol_document(
         return Err(read_only_master_message(model));
     }
     let key = model.workspace.content.active_key();
-    let Some(next) = symbol.history.pop_redo(&key) else {
+    let Some(sequence) = symbol.history.redo_sequence(&key) else {
         return Ok(false);
     };
-    let current = model.load_active_symbol_document()?;
-    let mut current_snapshot = active_symbol_metadata_snapshot(model, &current);
-    current_snapshot.renames = next.inverted_renames();
-    current_snapshot.step.clone_from(&next.step);
-    symbol.history.finish_redo(key, current_snapshot);
-    restore_active_symbol_snapshot(symbol, model, &next)?;
-    Ok(true)
+    crate::state::one_undo_step(|| {
+        let Some(next) = symbol.history.pop_redo(&key) else {
+            return Ok(false);
+        };
+        let current = model.load_active_symbol_document()?;
+        let mut current_snapshot = active_symbol_metadata_snapshot(model, &current);
+        current_snapshot.renames = next.inverted_renames();
+        current_snapshot.step.clone_from(&next.step);
+        symbol.history.finish_redo(key, current_snapshot);
+        model.take_joined_sheet_steps(sequence, false);
+        restore_active_symbol_snapshot(symbol, model, &next)?;
+        Ok(true)
+    })
+}
+
+/// Take the next step that way of every symbol whose step carries
+/// `sequence`: the symbol edit a sheet's step of carried wires belongs to,
+/// so an Undo on the sheet puts the pin back with its wires. Whether any was
+/// taken.
+pub fn take_joined_symbol_steps(
+    symbol: &mut SymbolUiState,
+    model: &mut Model,
+    sequence: crate::state::UndoSequence,
+    undo: bool,
+) -> bool {
+    let mut taken = false;
+    for key in symbol.history.keys_stepping(sequence, undo) {
+        let Some(reference) = CellViewRef::from_key(&key) else {
+            continue;
+        };
+        let Some(view) = model
+            .library_manager
+            .get_library(&reference.library)
+            .and_then(|library| library.get_cell(&reference.cell))
+            .and_then(|cell| cell.get_view(&reference.view))
+            .cloned()
+        else {
+            continue;
+        };
+        let Ok(current) = model.load_symbol_document(&reference) else {
+            continue;
+        };
+        let popped = if undo {
+            symbol.history.pop_undo(&key)
+        } else {
+            symbol.history.pop_redo(&key)
+        };
+        let Some(snapshot) = popped else {
+            continue;
+        };
+        let mut current_snapshot = symbol_metadata_snapshot_from_view(&view, &current);
+        current_snapshot.renames = snapshot.inverted_renames();
+        current_snapshot.step.clone_from(&snapshot.step);
+        if undo {
+            symbol.history.finish_undo(key, current_snapshot);
+        } else {
+            symbol.history.finish_redo(key, current_snapshot);
+        }
+        if let Some(mut library) = model.library_manager.edit_library(&reference.library) {
+            library.restore_symbol_snapshot(&reference.cell, &reference.view, &snapshot);
+        }
+        apply_symbol_pin_renames(model, &reference, &snapshot.renames);
+        taken = true;
+    }
+    taken
 }
 
 pub fn load_active_symbol_editor_metadata(
@@ -682,6 +747,9 @@ pub fn finish_symbol_parent_edit(symbol: &mut SymbolUiState, model: &mut Model) 
     let Some((symbol_key, edit)) = symbol.history.take_parent_edit() else {
         return;
     };
+    // The sheets' steps join the step the symbol recorded for this edit, so
+    // one Undo, on the symbol or on any of the sheets, takes all of it back.
+    let gesture = symbol.history.undo_sequence_from(&symbol_key, &edit.base);
     // The edit ended: each wire it carried an end of is laid square again,
     // as a part drag leaves it, before the step is recorded.
     let reference = CellViewRef::from_key(&symbol_key);
@@ -694,30 +762,36 @@ pub fn finish_symbol_parent_edit(symbol: &mut SymbolUiState, model: &mut Model) 
         }
     };
     let mut rewired = Vec::new();
-    for parent in edit.parents {
-        match parent.buffer.clone() {
-            Some(buffer) => {
-                let mut parent = Some(parent);
-                model
-                    .workspace
-                    .for_each_schematic_editor_mut(|key, schematic| {
-                        if key == buffer
-                            && let Some(parent) = parent.take()
-                        {
-                            square(schematic, &parent);
-                            if schematic.commit_undo_from(parent.before, DESCRIPTION) {
-                                rewired.push(buffer.clone());
+    let commit = || {
+        for parent in edit.parents {
+            match parent.buffer.clone() {
+                Some(buffer) => {
+                    let mut parent = Some(parent);
+                    model
+                        .workspace
+                        .for_each_schematic_editor_mut(|key, schematic| {
+                            if key == buffer
+                                && let Some(parent) = parent.take()
+                            {
+                                square(schematic, &parent);
+                                if schematic.commit_undo_from(parent.before, DESCRIPTION) {
+                                    rewired.push(buffer.clone());
+                                }
                             }
-                        }
-                    });
-            }
-            None => {
-                square(&mut model.schematic, &parent);
-                if model.schematic.commit_undo_from(parent.before, DESCRIPTION) {
-                    rewired.push(model.workspace.content.active_schematic_reference().key());
+                        });
+                }
+                None => {
+                    square(&mut model.schematic, &parent);
+                    if model.schematic.commit_undo_from(parent.before, DESCRIPTION) {
+                        rewired.push(model.workspace.content.active_schematic_reference().key());
+                    }
                 }
             }
         }
+    };
+    match gesture {
+        Some(gesture) => crate::state::join_undo_step(gesture, commit),
+        None => commit(),
     }
     // Saving the symbol writes these sheets with it.
     if !rewired.is_empty() {

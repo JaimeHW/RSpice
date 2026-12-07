@@ -26,7 +26,8 @@ use rspice_app_runs::simulation::SimulationController;
 use rspice_app_runs::workbench::slots::runs::RunsState;
 
 use super::symbol_document::{
-    SymbolUiState, redo_active_symbol_document, undo_active_symbol_document,
+    SymbolUiState, redo_active_symbol_document, take_joined_symbol_steps,
+    undo_active_symbol_document,
 };
 use super::waivers::restate_waived_findings;
 use super::{
@@ -450,16 +451,28 @@ fn take_document_history_step(
         return false;
     }
     let history = parts.model.schematic.history();
-    let restores = match direction {
-        HistoryDirection::Undo => history.undo_snapshot(),
-        HistoryDirection::Redo => history.redo_snapshot(),
+    let (restores, joined) = match direction {
+        HistoryDirection::Undo => (history.undo_snapshot(), history.undo_sequence()),
+        HistoryDirection::Redo => (history.redo_snapshot(), history.redo_sequence()),
     };
     let sheet = restores.and_then(|drawing| parts.model.sheet_a_step_changes(drawing));
     show_sheet_of_step(parts.model, parts.wb, sheet, direction.label());
-    let stepped = match direction {
-        HistoryDirection::Undo => parts.model.schematic.undo(),
-        HistoryDirection::Redo => parts.model.schematic.redo(),
-    };
+    // A step one gesture also recorded elsewhere (the symbol edit whose
+    // wires this sheet carried, the port edit in a cell this sheet places)
+    // is taken there with it, so the design never stands half undone.
+    let stepped = crate::state::one_undo_step(|| {
+        let undo = matches!(direction, HistoryDirection::Undo);
+        let stepped = if undo {
+            parts.model.schematic.undo()
+        } else {
+            parts.model.schematic.redo()
+        };
+        if stepped && let Some(joined) = joined {
+            parts.model.take_joined_sheet_steps(joined, undo);
+            take_joined_symbol_steps(parts.design.restore.symbol, parts.model, joined, undo);
+        }
+        stepped
+    });
     if stepped {
         *parts.design.restore.snap = parts.model.schematic.session.editor.snap_engine.clone();
         sync_active_schematic(parts.model, parts.wb);

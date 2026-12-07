@@ -184,6 +184,59 @@ fn a_pin_dragged_in_place_lands_under_the_pointer_in_symbol_coordinates() {
     );
 }
 
+/// A pin moved in place is one step on the sheet as well: back on the sheet,
+/// one Undo puts the pin and its wire back together, and one Redo carries
+/// both again, so the wire never hangs off the pin.
+#[test]
+fn undo_on_the_sheet_takes_a_moved_pin_back_with_its_wire() {
+    let position = Point::new(100, 80);
+    let mut fixture = Fixture::new(&[(position, Rotation::R0, false)]);
+    let start = fixture
+        .terminals(0)
+        .into_iter()
+        .find(|(name, _)| name == "A")
+        .unwrap()
+        .1;
+    let drawn = vec![start, start + Point::new(-60, 0)];
+    fixture
+        .app
+        .state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .wires = vec![Wire::new(1, drawn.clone())];
+    fixture
+        .app
+        .state
+        .model
+        .schematic
+        .recalculate_runtime_state();
+    fixture.app.state.sync_active_schematic_to_workspace();
+    let target = Point::new(-40, 20);
+    let world = position + target;
+    fixture.enter(0);
+    let (from, to) = (fixture.screen(start), fixture.screen(world));
+    fixture.press_drag_release(from, to);
+    assert_eq!(fixture.symbol_pin("A"), Some(target));
+    fixture.key(egui::Key::Escape);
+    assert!(fixture.on_parent());
+    let wire = |fixture: &Fixture| {
+        fixture.app.state.model.schematic.document().wires[0]
+            .points
+            .clone()
+    };
+    assert_eq!(wire(&fixture)[0], world, "the wire followed the pin");
+
+    fixture.app.execute_command_key(ids::UNDO);
+    fixture.frame(vec![]);
+    assert_eq!(fixture.symbol_pin("A"), Some(Point::new(-40, -10)));
+    assert_eq!(wire(&fixture), drawn, "the wire is back on the pin");
+    fixture.app.execute_command_key(ids::REDO);
+    fixture.frame(vec![]);
+    assert_eq!(fixture.symbol_pin("A"), Some(target));
+    assert_eq!(wire(&fixture)[0], world, "Redo carried both again");
+}
+
 /// An in-place edit is an edit of the master: leaving keeps it without a
 /// question, and a second instance, turned the other way, connects the moved
 /// pin where the edit put it, the wire it holds there following it.

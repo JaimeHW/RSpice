@@ -270,6 +270,32 @@ impl SymbolHistory {
         Self::newest_sequence(self.redo_stacks.get(key))
     }
 
+    /// The cellviews whose next step that way carries `sequence`: the part a
+    /// gesture recorded in a symbol beside a step another history takes.
+    pub fn keys_stepping(&self, sequence: UndoSequence, undo: bool) -> Vec<String> {
+        let stacks = if undo {
+            &self.undo_stacks
+        } else {
+            &self.redo_stacks
+        };
+        stacks
+            .iter()
+            .filter(|(_, stack)| Self::newest_sequence(Some(stack)) == Some(sequence))
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
+    /// Where the newest step of `key` stands in the undo order, when that
+    /// step leads back to `document`: the step an edit recorded before it
+    /// changed the symbol from `document`.
+    pub fn undo_sequence_from(&self, key: &str, document: &SymbolDocument) -> Option<UndoSequence> {
+        self.undo_stacks
+            .get(key)?
+            .last()
+            .filter(|record| record.snapshot.document == *document)
+            .map(|record| record.sequence)
+    }
+
     fn newest_sequence(stack: Option<&Vec<SymbolHistoryRecord>>) -> Option<UndoSequence> {
         stack
             .and_then(|stack| stack.last())

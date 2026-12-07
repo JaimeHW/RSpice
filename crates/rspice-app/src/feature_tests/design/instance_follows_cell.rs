@@ -182,6 +182,7 @@ fn a_port_added_inside_a_created_block_is_a_new_pin_of_its_instance() {
     user.click("Create");
     user.settle();
     let top = user.app.state.model.workspace.content.active_view.clone();
+    let top_library = top.library.clone();
     let child = CellViewRef::new(&top.library, "rblock", "schematic");
     let x1 = instance_id(&user);
     let before = drawn_pins(&user, x1);
@@ -220,7 +221,13 @@ fn a_port_added_inside_a_created_block_is_a_new_pin_of_its_instance() {
         Some(STEP),
         "the sheet records the change as one step"
     );
-    assert!(user.app.state.model.schematic.undo());
+
+    // One Undo on the sheet takes the port back with what it did here: the
+    // block is as it was, inside and out, and the deck is written.
+    user.app.execute_command_key(
+        rspice_app_workbench::workbench::framework::command_registry::ids::UNDO,
+    );
+    user.settle();
     assert_eq!(
         user.app
             .state
@@ -230,6 +237,25 @@ fn a_port_added_inside_a_created_block_is_a_new_pin_of_its_instance() {
             .map(str::to_owned),
         stepped_before
     );
+    let ports = user
+        .app
+        .state
+        .model
+        .workspace
+        .content
+        .schematic_buffers
+        .get(&CellViewRef::new(&top_library, "rblock", "schematic").key())
+        .expect("the cell's schematic is open")
+        .document()
+        .interface_ports();
+    assert!(ports.iter().all(|port| port.name != "en"), "{ports:?}");
+    let undone = drawn_pins(&user, x1);
+    assert_eq!(undone.len(), 2);
+    let (r1_side, r1_at) = pin(&undone, "R1_p");
+    assert_eq!(r1_side, SymbolPinSide::Left);
+    assert_eq!(ends_at(&user, r1_at), 1, "VIN's wire is back on R1_p");
+    assert!(stale(&user).is_empty());
+    deck_line(&user, "X1").expect("the deck is written");
 }
 
 /// A plain cell with a generated symbol, placed and wired, gains a port: its
