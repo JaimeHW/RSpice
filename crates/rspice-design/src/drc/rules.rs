@@ -293,9 +293,11 @@ impl DrcViolationType {
             Self::ShortedOutputs => &DrcRule {
                 code: "DRC-SHORTED-OUTPUTS",
                 title: "Shorted outputs",
-                explanation: "Two or more pins their interfaces declare outputs share one net. \
-                    The deck is built and runs, but the outputs drive against each other. Leave \
-                    one declared output on the net.",
+                explanation: "Two or more logic outputs share one net: pins of digital modules, \
+                    or pins whose discipline is logic. The deck is built and runs, but the \
+                    outputs drive against each other. Leave one logic output on the net. Analog \
+                    outputs on one net, as current outputs summing into a load are, are not \
+                    this finding.",
                 default_severity: DrcSeverity::Error,
                 floor: ANY,
                 max_severity: DrcSeverity::Critical,
@@ -568,29 +570,6 @@ impl DrcViolationType {
                 max_severity: DrcSeverity::Critical,
                 waivable: false,
             },
-            Self::SymbolPinOrder => &DrcRule {
-                code: "SYMBOL-PIN-ORDER",
-                title: "Symbol pin order",
-                explanation: "The symbol carries the pins its interface declares, in another \
-                    order. A symbol's pin order is its netlist order, so a model or element that \
-                    reads its nodes by position is wired to the wrong nets. Reorder the pins.",
-                default_severity: DrcSeverity::Warning,
-                floor: ANY,
-                max_severity: DrcSeverity::Critical,
-                waivable: true,
-            },
-            Self::SymbolPinDirection => &DrcRule {
-                code: "SYMBOL-PIN-DIRECTION",
-                title: "Symbol pin direction",
-                explanation: "A symbol pin states a direction, or for a symbol bound to a model \
-                    an electrical type, that its interface does not declare. Connectivity checks \
-                    on every sheet that places the symbol read the symbol's word for it. Set the \
-                    pin's direction to the interface's.",
-                default_severity: DrcSeverity::Warning,
-                floor: ANY,
-                max_severity: DrcSeverity::Critical,
-                waivable: true,
-            },
             Self::SymbolModelFamily => &DrcRule {
                 code: "SYMBOL-MODEL-FAMILY",
                 title: "Symbol bound to another cell",
@@ -671,8 +650,6 @@ mod tests {
             DrcViolationType::SymbolOrphanedPin => "SYMBOL-ORPHANED-PIN",
             DrcViolationType::SymbolPinOffGrid => "SYMBOL-PIN-OFF-GRID",
             DrcViolationType::SymbolOverlappingPin => "SYMBOL-OVERLAPPING-PIN",
-            DrcViolationType::SymbolPinOrder => "SYMBOL-PIN-ORDER",
-            DrcViolationType::SymbolPinDirection => "SYMBOL-PIN-DIRECTION",
             DrcViolationType::SymbolModelFamily => "SYMBOL-MODEL-FAMILY",
         }
     }

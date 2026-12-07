@@ -216,40 +216,24 @@ fn a_rail_drawn_on_a_bidirectional_port_is_no_finding() {
     assert!(findings(&document, &interface).is_empty());
 }
 
-/// A pin turned against its port is named.
+/// The interface owns every pin's direction and the order the deck writes
+/// the pins in, so a symbol that lists its pins in another order, or still
+/// carries a direction from before the port changed, is no finding: the
+/// placed part takes both from the interface.
 #[test]
-fn a_pin_turned_against_its_port_is_named() {
-    let interface = SymbolInterface::Declared(vec![port("IN", PortDirection::In)]);
-    let document = symbol(vec![pin("IN", PortDirection::Out, (-40, 0))]);
-
-    let found = findings(&document, &interface);
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].0, DrcViolationType::SymbolPinDirection);
-    assert!(found[0].1.contains("IN"), "{found:?}");
-}
-
-/// The same pins in another order is an order finding, not missing pins.
-#[test]
-fn the_interface_pins_in_another_order_are_an_order_finding() {
+fn order_and_direction_are_the_interfaces_and_raise_no_finding() {
     let interface = SymbolInterface::Declared(vec![
         port("IN", PortDirection::In),
         port("OUT", PortDirection::Out),
     ]);
     let document = symbol(vec![
-        pin("OUT", PortDirection::Out, (40, 0)),
-        pin("IN", PortDirection::In, (-40, 0)),
+        pin("OUT", PortDirection::In, (40, 0)),
+        pin("IN", PortDirection::Out, (-40, 0)),
     ]);
 
     let reference = CellViewRef::new("work", "amp", "symbol");
     let result = check_symbol_pins(&document, &interface, None, &reference, "schematic");
-    let found = result.violations();
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].violation_type, DrcViolationType::SymbolPinOrder);
-    assert!(
-        found[0].message.ends_with("expected IN OUT, found OUT IN"),
-        "{}",
-        found[0].message
-    );
+    assert!(result.violations().is_empty(), "{:?}", result.violations());
 }
 
 /// A symbol-pin waiver is stored inside its symbol, so it names the pin

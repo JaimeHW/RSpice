@@ -65,8 +65,9 @@ impl EncodedSymbolEditorBundle {
 /// finding with its cellview location.
 ///
 /// `binding` is the model the symbol is bound to, if any; its pins are then
-/// the interface, and their electrical types and the model's cell are checked
-/// too. `source` names what the interface is read from (the schematic, the
+/// the interface, and the model's cell is checked too. Names, order and
+/// directions are the interface's own, so a pin is checked only for being
+/// there, placed, on the grid and clear of the others. `source` names what the interface is read from (the schematic, the
 /// compiled module, the model), in the words a finding about a pin it does
 /// not declare uses. Every finding is a statement on the Problems page: none
 /// of them stops the symbol being saved.
@@ -108,40 +109,6 @@ pub fn check_symbol_pins(
         found.push((violation_type, message, pin_location(&finding.pin_name)));
     }
 
-    let ports = interface.ports();
-    if let Some((expected, observed)) = pin_order_difference(document, ports) {
-        found.push((
-            DrcViolationType::SymbolPinOrder,
-            format!(
-                "{}: expected {expected}, found {observed}",
-                DrcViolationType::SymbolPinOrder.description()
-            ),
-            cell_location(),
-        ));
-    }
-
-    for pin in &document.pins {
-        let disagrees = match binding {
-            Some(definition) => definition
-                .pins
-                .iter()
-                .find(|declared| declared.name.eq_ignore_ascii_case(&pin.name))
-                .is_some_and(|declared| {
-                    pin.electrical_type() != declared.electrical_type
-                        || pin.direction != declared.direction
-                }),
-            None => ports
-                .iter()
-                .find(|port| port.name.eq_ignore_ascii_case(&pin.name))
-                .is_some_and(|port| !pin.states_direction(port.direction)),
-        };
-        if disagrees {
-            let violation_type = DrcViolationType::SymbolPinDirection;
-            let message = format!("{}: {}", violation_type.description(), pin.name);
-            found.push((violation_type, message, pin_location(&pin.name)));
-        }
-    }
-
     if let Some(definition) = binding
         && definition.identity.cell != reference.cell
     {
@@ -167,37 +134,4 @@ pub fn check_symbol_pins(
         ));
     }
     result
-}
-
-/// The interface's pin names and the symbol's, each in order, where the
-/// symbol carries exactly the interface's pins in a different order.
-fn pin_order_difference(document: &SymbolDocument, ports: &[PortSpec]) -> Option<(String, String)> {
-    let expected = ports
-        .iter()
-        .map(|port| port.name.to_ascii_lowercase())
-        .collect::<Vec<_>>();
-    let observed = document
-        .pins
-        .iter()
-        .map(|pin| pin.name.to_ascii_lowercase())
-        .collect::<Vec<_>>();
-    let mut expected_set = expected.clone();
-    let mut observed_set = observed.clone();
-    expected_set.sort();
-    observed_set.sort();
-    (expected != observed && expected_set == observed_set).then(|| {
-        (
-            ports
-                .iter()
-                .map(|port| port.name.as_str())
-                .collect::<Vec<_>>()
-                .join(" "),
-            document
-                .pins
-                .iter()
-                .map(|pin| pin.name.as_str())
-                .collect::<Vec<_>>()
-                .join(" "),
-        )
-    })
 }

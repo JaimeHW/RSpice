@@ -472,7 +472,6 @@ fn the_pin_check_names_each_port_change_and_update_pins_answers_it() {
         ("SymbolUnplacedPin", "B"),
         ("SymbolOrphanedPin", "IN"),
         ("SymbolOrphanedPin", "OUT"),
-        ("SymbolPinDirection", "EN"),
     ]
     .map(|(kind, name)| (kind.to_owned(), name.to_owned()));
     expected.sort();

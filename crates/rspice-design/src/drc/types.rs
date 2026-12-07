@@ -212,11 +212,6 @@ pub enum DrcViolationType {
     SymbolPinOffGrid,
     /// Symbol pin terminal is where another pin's is.
     SymbolOverlappingPin,
-    /// Symbol pins carry the interface's names in another order.
-    SymbolPinOrder,
-    /// Symbol pin states a direction or electrical type its interface does
-    /// not declare.
-    SymbolPinDirection,
     /// Symbol is bound to the model of a different cell.
     SymbolModelFamily,
 }
@@ -229,7 +224,7 @@ impl DrcViolationType {
     /// The array's fixed length does not make it exhaustive — a variant added
     /// to the enum and not here still compiles — so a test in `rules` holds it
     /// to the variants serde's derive declares.
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 39] = [
         Self::FloatingNode,
         Self::UnconnectedPin,
         Self::UndrivenInput,
@@ -268,8 +263,6 @@ impl DrcViolationType {
         Self::SymbolOrphanedPin,
         Self::SymbolPinOffGrid,
         Self::SymbolOverlappingPin,
-        Self::SymbolPinOrder,
-        Self::SymbolPinDirection,
         Self::SymbolModelFamily,
     ];
 
@@ -313,8 +306,6 @@ impl DrcViolationType {
             | Self::SymbolOrphanedPin
             | Self::SymbolPinOffGrid
             | Self::SymbolOverlappingPin
-            | Self::SymbolPinOrder
-            | Self::SymbolPinDirection
             | Self::SymbolModelFamily => DrcRuleCategory::SymbolContract,
         }
     }
@@ -383,7 +374,7 @@ impl DrcViolationType {
                 "Off-sheet connector has no partner on another sheet"
             }
             Self::AmbiguousCrossing => "Label, pin or bus tap on an unmarked wire crossing",
-            Self::ShortedOutputs => "Multiple declared outputs connected to the same net",
+            Self::ShortedOutputs => "Multiple logic outputs connected to the same net",
             Self::UndrivenNet => "Net joins declared inputs and nothing drives it",
             Self::GroundNotNodeZero => "Ground label's net is written under another name",
             Self::SupplyTiedToGround => "Global net is tied to ground in only one cellview",
@@ -405,8 +396,6 @@ impl DrcViolationType {
             Self::SymbolOrphanedPin => "Symbol pin is not in the cell's interface",
             Self::SymbolPinOffGrid => "Symbol pin is off the terminal grid",
             Self::SymbolOverlappingPin => "Symbol pin sits on another pin",
-            Self::SymbolPinOrder => "Symbol pin order differs from the interface",
-            Self::SymbolPinDirection => "Symbol pin direction differs from the interface",
             Self::SymbolModelFamily => "Symbol is bound to another cell's model",
         }
     }
@@ -479,8 +468,6 @@ impl DrcViolationType {
             Self::SymbolOverlappingPin => {
                 "Click the finding to select the pin and press Delete, or drag it off the other pin"
             }
-            Self::SymbolPinOrder => "Reorder the symbol pins to the interface's order",
-            Self::SymbolPinDirection => "Set the pin's direction to the one the interface declares",
             Self::SymbolModelFamily => "Bind the symbol to this cell's model",
         }
     }

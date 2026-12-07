@@ -126,6 +126,11 @@ pub struct PinInfo {
     /// such a terminal is an input. `InOut` is the interface's own
     /// "bidirectional or unclassified" and claims no more than `None` does.
     pub direction: Option<PortDirection>,
+    /// The terminal carries a logic signal: a digital module's port, or a
+    /// terminal whose discipline is logic. Only such an output forces its
+    /// node to a level another output can fight; two analog outputs on one
+    /// node, as current outputs summing into a load are, is a circuit.
+    pub logic: bool,
     /// Terminal position in schematic space.
     pub point: Point,
     /// Whether anything else in the drawing meets this terminal. Decided by
@@ -147,12 +152,16 @@ pub struct PinInfo {
 }
 
 impl PinInfo {
-    /// Whether this terminal drives the node it stands on.
+    /// Whether this terminal drives the node it stands on as a logic
+    /// output, the one kind of driver a second driver on the node fights.
     ///
-    /// Only a declared output does. A terminal nothing classified is not a
-    /// driver and is not a load either — it is simply unclassified, which is
-    /// why no rule may read the absence of a declaration as a direction.
+    /// Only a declared logic output does. A terminal nothing classified is
+    /// not a driver and is not a load either — it is simply unclassified,
+    /// which is why no rule may read the absence of a declaration as a
+    /// direction. An analog output is declared, but two of them on one node
+    /// are what a current-summing stage is, as Spectre and Virtuoso's
+    /// checks take them.
     pub fn drives(&self) -> bool {
-        self.direction == Some(PortDirection::Out)
+        self.logic && self.direction == Some(PortDirection::Out)
     }
 }

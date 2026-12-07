@@ -2192,14 +2192,15 @@ fn cross_cellview_sources_conflict_only_where_they_close_a_loop() {
     );
 }
 
-/// A cell whose instance of `amp` drives `node` from each of `outputs`. The
-/// instance's pins are where `amp`'s symbol puts them.
+/// A cell whose instance of `amp`'s `view` drives `node` from each of
+/// `outputs`. The instance's pins are where `amp`'s symbol puts them.
 fn driving(
     amp: &SchematicDocument,
+    view: &str,
     node: &'static str,
     outputs: &[&'static str],
 ) -> SchematicDocument {
-    let mut binding = LibraryCellInstance::new("work", "amp", "schematic");
+    let mut binding = LibraryCellInstance::new("work", "amp", view);
     binding.bind_interface(
         &outputs
             .iter()
@@ -2228,23 +2229,35 @@ fn driving(
     document
 }
 
-/// Ground is the reference, not a contested net: one declared output tied to
-/// ground in a cell placed twice is not two outputs fighting. On a global it
-/// is, and the drivers are counted per instance, as the cell's own rule
-/// counts them, not per pin.
+/// The library a digital `amp` lives in: its only view is a Verilog module,
+/// so its outputs are logic drivers.
+fn digital_amp_library() -> LibraryCatalog {
+    let mut library = Library::new("work");
+    let mut amp = Cell::new("amp");
+    amp.add_view(View::new("verilog", ViewType::Verilog));
+    library.add_cell(amp);
+    let mut drv = Cell::new("drv");
+    drv.add_view(View::new("schematic", ViewType::Schematic));
+    library.add_cell(drv);
+    let mut libraries = LibraryCatalog::default();
+    libraries.add_library(library);
+    libraries
+}
+
+/// Ground is the reference, not a contested net: one declared logic output
+/// tied to ground in a cell placed twice is not two outputs fighting. On a
+/// global it is, and the drivers are counted per instance, as the cell's own
+/// rule counts them, not per pin.
 #[test]
 fn cross_cellview_shorted_outputs_count_instances_and_leave_ground_alone() {
-    let amp = SchematicDocument {
-        components: vec![port(1, "o1", "out"), port(2, "o2", "out")],
-        ..SchematicDocument::default()
-    };
-    let libraries = LibraryCatalog::default();
+    let amp = SchematicDocument::default();
+    let libraries = digital_amp_library();
     let twice = SchematicDocument {
         components: vec![instance(1, "XA", "drv"), instance(2, "XB", "drv")],
         ..SchematicDocument::default()
     };
 
-    let views = buffers([("amp", amp.clone()), ("drv", driving(&amp, "0", &["o1"]))]);
+    let views = buffers([("drv", driving(&amp, "verilog", "0", &["o1"]))]);
     let hierarchy = HierarchySource::from_workspace(&libraries, &views);
     let result = run_check_with_hierarchy(&twice, &hierarchy, DrcConfig::default());
     assert!(
@@ -2253,8 +2266,8 @@ fn cross_cellview_shorted_outputs_count_instances_and_leave_ground_alone() {
         result.violations()
     );
 
-    let drv = driving(&amp, "bus!", &["o1", "o2"]);
-    let views = buffers([("amp", amp), ("drv", drv)]);
+    let drv = driving(&amp, "verilog", "bus!", &["o1", "o2"]);
+    let views = buffers([("drv", drv)]);
     let hierarchy = HierarchySource::from_workspace(&libraries, &views);
     let result = run_check_with_hierarchy(&twice, &hierarchy, DrcConfig::default());
     let shorted = of_type(&result, DrcViolationType::ShortedOutputs);
@@ -2266,6 +2279,35 @@ fn cross_cellview_shorted_outputs_count_instances_and_leave_ground_alone() {
         "{}",
         shorted[0].message
     );
+}
+
+/// Two analog outputs on one node are a circuit, as a current-summing stage
+/// is: a schematic cell's output ports placed twice onto one global raise no
+/// shorted outputs. Only logic drivers fight over a node, and a schematic
+/// port typed logic is one.
+#[test]
+fn analog_outputs_on_one_node_are_not_shorted_outputs() {
+    let shorted = |signal: &str| {
+        let mut amp = SchematicDocument {
+            components: vec![port(1, "o1", "out"), port(2, "o2", "out")],
+            ..SchematicDocument::default()
+        };
+        for port in &mut amp.components {
+            port.params.push_str(&format!(" signal_type={signal}"));
+        }
+        let twice = SchematicDocument {
+            components: vec![instance(1, "XA", "drv"), instance(2, "XB", "drv")],
+            ..SchematicDocument::default()
+        };
+        let drv = driving(&amp, "schematic", "bus!", &["o1", "o2"]);
+        let views = buffers([("amp", amp), ("drv", drv)]);
+        let libraries = LibraryCatalog::default();
+        let hierarchy = HierarchySource::from_workspace(&libraries, &views);
+        let result = run_check_with_hierarchy(&twice, &hierarchy, DrcConfig::default());
+        of_type(&result, DrcViolationType::ShortedOutputs).len()
+    };
+    assert_eq!(shorted("analog"), 0);
+    assert_eq!(shorted("logic"), 1);
 }
 
 /// A current-controlled source names its controlling element. The deck

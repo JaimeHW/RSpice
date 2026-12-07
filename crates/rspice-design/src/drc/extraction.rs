@@ -881,6 +881,7 @@ fn extract_components(
         let mut pins = Vec::with_capacity(terminals.len());
         let declared_directions =
             declared_port_directions(live_interface(comp, hierarchy, context));
+        let logic = logic_terminals(comp, hierarchy);
 
         for terminal in terminals {
             // A symbol pin matches its interface port whatever the case. A
@@ -895,6 +896,8 @@ fn extract_components(
                 name: terminal.pin.clone(),
                 net_name: terminal.net_name.clone(),
                 direction,
+                // Read only for an output: no rule asks an input's discipline.
+                logic: direction == Some(PortDirection::Out) && logic.carries(comp, &terminal.pin),
                 point: terminal.point,
                 attached: terminal.attached,
                 optional: false,
@@ -1138,6 +1141,55 @@ fn mark_optional_inputs(component: &Component, pins: &mut [PinInfo]) {
 /// declaration is written from the parent's side of the symbol, so inside the
 /// master an `out` port is where the cellview's own circuitry arrives — reading
 /// it here would make a port a driver within the very cellview that drives it.
+/// Which of one component's terminals carry logic levels.
+enum LogicTerminals {
+    /// A digital module's ports carry logic levels whatever each is called.
+    All,
+    /// The ports a schematic master types logic, lowercased; any other
+    /// terminal is logic when its own discipline says so.
+    Named(HashSet<String>),
+}
+
+impl LogicTerminals {
+    fn carries(&self, component: &Component, terminal: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Named(names) => {
+                names.contains(&terminal.to_ascii_lowercase())
+                    || crate::schematic::hierarchy::hierarchy_terminal_discipline(
+                        component, terminal,
+                    ) == crate::schematic::port::PortDiscipline::Logic
+            }
+        }
+    }
+}
+
+fn logic_terminals(component: &Component, hierarchy: &HierarchySource<'_>) -> LogicTerminals {
+    let Some(binding) = component.library_cell.as_ref() else {
+        return LogicTerminals::Named(HashSet::new());
+    };
+    if hierarchy.resolved_view_type(&HierarchySource::placed_master(binding))
+        == crate::library::ViewType::Verilog
+    {
+        return LogicTerminals::All;
+    }
+    let master = (!writes_its_own_text(binding))
+        .then(|| hierarchy.schematic_master_for_binding(binding))
+        .flatten();
+    LogicTerminals::Named(
+        master
+            .into_iter()
+            .flat_map(|master| &master.components)
+            .filter_map(|port| Some((port.port_spec()?.name, port.port_contract()?)))
+            .filter(|(_, contract)| {
+                contract.signal_type == crate::schematic::port::PortSignalType::Logic
+                    || contract.discipline == crate::schematic::port::PortDiscipline::Logic
+            })
+            .map(|(name, _)| name.to_ascii_lowercase())
+            .collect(),
+    )
+}
+
 fn declared_port_directions(interface: Option<Vec<PortSpec>>) -> HashMap<String, PortDirection> {
     let mut declared = HashMap::new();
     for port in interface.into_iter().flatten() {

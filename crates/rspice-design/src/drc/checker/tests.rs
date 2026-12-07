@@ -21,6 +21,7 @@ fn pin(name: &str, net: &str) -> PinInfo {
         name: name.to_string(),
         net_name: net.to_string(),
         direction: None,
+        logic: false,
         point: Point::origin(),
         attached: true,
         optional: false,
@@ -36,6 +37,7 @@ fn open_pin(name: &str, net: &str, point: Point) -> PinInfo {
         name: name.to_string(),
         net_name: net.to_string(),
         direction: None,
+        logic: false,
         point,
         attached: false,
         optional: false,
@@ -50,6 +52,7 @@ fn open_pin(name: &str, net: &str, point: Point) -> PinInfo {
 fn declared_open_pin(name: &str, net: &str, direction: PortDirection) -> PinInfo {
     PinInfo {
         direction: Some(direction),
+        logic: false,
         ..open_pin(name, net, Point::origin())
     }
 }
@@ -154,6 +157,7 @@ fn ground_symbol(id: u64, point: Point, attached: bool) -> ComponentInfo {
             name: "GND".to_owned(),
             net_name: "0".to_owned(),
             direction: None,
+            logic: false,
             point,
             attached,
             optional: false,
@@ -513,11 +517,13 @@ fn sources_on_distinct_nets_are_not_shorted() {
 }
 
 #[test]
-fn declared_outputs_on_one_node_are_shorted_outputs() {
+fn declared_logic_outputs_on_one_node_are_shorted_outputs() {
     let mut first = resistor(1, "X1", vec![pin("OUT", "n1")]);
     first.pins[0].direction = Some(PortDirection::Out);
+    first.pins[0].logic = true;
     let mut second = resistor(2, "X2", vec![pin("OUT", "n1")]);
     second.pins[0].direction = Some(PortDirection::Out);
+    second.pins[0].logic = true;
     let result = check(
         &[second, first],
         DrcConfig {
@@ -545,8 +551,10 @@ fn declared_outputs_on_one_node_are_shorted_outputs() {
 fn duplicate_typed_bus_member_drivers_are_reported_once() {
     let mut first = resistor(1, "X1", vec![pin("OUT", "DATA[3]")]);
     first.pins[0].direction = Some(PortDirection::Out);
+    first.pins[0].logic = true;
     let mut second = resistor(2, "X2", vec![pin("OUT", "DATA[3]")]);
     second.pins[0].direction = Some(PortDirection::Out);
+    second.pins[0].logic = true;
     let result = check(
         &[first, second],
         DrcConfig {
