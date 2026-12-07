@@ -52,16 +52,21 @@ fn pane_with_focus(app: &RSpiceApp, update: &TreeUpdate) -> Option<Pane> {
     })
 }
 
-/// Press F6 with `modifiers`; the frame after it is the one that draws the
-/// new focus.
-fn press(ctx: &egui::Context, app: &mut RSpiceApp, modifiers: egui::Modifiers) -> Option<Pane> {
-    frame_with(ctx, app, DESKTOP, f6(modifiers));
+/// The pane holding the keyboard as the next frame draws it.
+fn focused(ctx: &egui::Context, app: &mut RSpiceApp) -> Option<Pane> {
     let output = frame(ctx, app, DESKTOP);
     let update = output
         .platform_output
         .accesskit_update
         .expect("AccessKit is on");
     pane_with_focus(app, &update)
+}
+
+/// Press F6 with `modifiers`; the frame after it is the one that draws the
+/// new focus.
+fn press(ctx: &egui::Context, app: &mut RSpiceApp, modifiers: egui::Modifiers) -> Option<Pane> {
+    frame_with(ctx, app, DESKTOP, f6(modifiers));
+    focused(ctx, app)
 }
 
 /// An open project on its schematic, with every pane on screen.
@@ -88,11 +93,9 @@ fn source_workbench() -> (egui::Context, RSpiceApp) {
 #[test]
 fn f6_visits_each_pane_in_order_and_wraps_and_shift_f6_walks_back() {
     let (ctx, mut app) = schematic_workbench();
-    // Nothing holds the keyboard yet, so the first press is the document's.
-    assert_eq!(
-        press(&ctx, &mut app, egui::Modifiers::NONE),
-        Some(Pane::Document)
-    );
+    // The canvas in front holds the keyboard, so F6 walks on from the
+    // document.
+    assert_eq!(focused(&ctx, &mut app), Some(Pane::Document));
     for expected in [
         Pane::BottomDock,
         Pane::Inspector,
@@ -154,11 +157,7 @@ fn landing_in_a_source_document_puts_the_keyboard_in_its_editor() {
 fn a_pane_that_is_not_drawn_is_passed_over() {
     let (ctx, mut app) = schematic_workbench();
     app.state.workbench.inspector_visible = false;
-    frame(&ctx, &mut app, DESKTOP);
-    assert_eq!(
-        press(&ctx, &mut app, egui::Modifiers::NONE),
-        Some(Pane::Document)
-    );
+    assert_eq!(focused(&ctx, &mut app), Some(Pane::Document));
     assert_eq!(
         press(&ctx, &mut app, egui::Modifiers::NONE),
         Some(Pane::BottomDock)
