@@ -4367,18 +4367,27 @@ impl VerilogADevice {
         &mut self,
         coefficients: crate::vm::IntegrationCoefficients,
     ) -> Result<(), VmError> {
-        self.settle_deferred_row_charges();
-        self.context.try_set_integration_coefficients(coefficients)
+        self.try_set_integration_rules(coefficients, coefficients)
     }
 
     /// Keep derivative stamps and internal states on their solver-selected
     /// companion rules without losing candidate rollback or OP promotion.
+    ///
+    /// Only a change of rule reads the candidates: it promotes the operating
+    /// point's or withdraws the old rule's. The transient restates the rule
+    /// before every Newton load, and a restated rule leaves the lanes'
+    /// charges deferred, so they are evaluated once per point the solver
+    /// settles on rather than once per iteration.
     pub fn try_set_integration_rules(
         &mut self,
         derivative: crate::vm::IntegrationCoefficients,
         state: crate::vm::IntegrationCoefficients,
     ) -> Result<(), VmError> {
-        self.settle_deferred_row_charges();
+        if self.context.integration_coefficients() != derivative
+            || self.context.state_integration_coefficients() != state
+        {
+            self.settle_deferred_row_charges();
+        }
         self.context.try_set_integration_rules(derivative, state)
     }
 
