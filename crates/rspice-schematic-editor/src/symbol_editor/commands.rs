@@ -69,13 +69,6 @@ impl SymbolTransform {
 
 #[derive(Debug, Clone)]
 pub enum SymbolEditAction {
-    /// Put a copy of `clipboard` down with its middle at `target`: Paste
-    /// copies the clipboard, Duplicate the selection.
-    Paste {
-        clipboard: SymbolClipboard,
-        target: Point,
-        duplicate: bool,
-    },
     Delete {
         cut: bool,
     },
@@ -146,18 +139,6 @@ pub fn apply_edit(
     }
     let selection = session.effective_selection();
     match action {
-        SymbolEditAction::Paste {
-            clipboard,
-            target,
-            duplicate,
-        } => paste(
-            session,
-            document,
-            clipboard,
-            target,
-            duplicate,
-            &mut outcome,
-        ),
         // Delete with a point of the selected line picked takes that point
         // out; the line stays.
         SymbolEditAction::Delete { cut: false }
@@ -327,37 +308,36 @@ fn next_free_pin_name(document: &SymbolDocument, base: &str) -> String {
         .unwrap_or_else(|| base.to_owned())
 }
 
-/// Put the copy down with its middle on `target`, both snapped as the copy
-/// moves (see [`carry_snap`]), so art on the body grid lands on it and every
-/// pin lands on the terminal grid, where a parent schematic's wire reaches it.
-fn paste(
-    session: &mut SymbolEditorSession,
+/// Put `items` into `document` with their middle on `at`, both snapped as
+/// the copy moves (see [`carry_snap`]), so art on the body grid lands on it
+/// and every pin lands on the terminal grid, where a parent schematic's wire
+/// reaches it. Each pin takes the next free name. What it put in, to select.
+pub fn put_copy(
+    session: &SymbolEditorSession,
     document: &mut SymbolDocument,
-    clipboard: SymbolClipboard,
-    target: Point,
-    duplicate: bool,
-    outcome: &mut SymbolEditOutcome,
-) {
-    let Some((min, max)) = clipboard.bounds() else {
-        return;
+    items: &SymbolClipboard,
+    at: Point,
+) -> SymbolSelection {
+    let mut selection = SymbolSelection::default();
+    let Some((min, max)) = items.bounds() else {
+        return selection;
     };
-    let snap = |point| carry_snap(session, !clipboard.pins.is_empty(), point);
+    let snap = |point| carry_snap(session, !items.pins.is_empty(), point);
     let center = snap(Point::new(
         (min.x + max.x).div_euclid(2),
         (min.y + max.y).div_euclid(2),
     ));
-    let delta = snap(target) - center;
-    outcome.undo_before = Some(Box::new(document.clone()));
-    outcome.step = if duplicate { "Duplicate" } else { "Paste" }.to_owned();
-    let mut selection = SymbolSelection::default();
-    for mut shape in clipboard.shapes {
+    let delta = snap(at) - center;
+    for shape in &items.shapes {
+        let mut shape = shape.clone();
         shape.translate(delta);
         document.body.push(shape);
         if let Some(index) = document.body.len().checked_sub(1) {
             selection.shapes.insert(index);
         }
     }
-    for mut pin in clipboard.pins {
+    for pin in &items.pins {
+        let mut pin = pin.clone();
         pin.name = next_free_pin_name(document, &pin.name);
         if let Some(position) = pin.position.as_mut() {
             *position = snap_to_terminal_grid(*position + delta);
@@ -365,8 +345,49 @@ fn paste(
         selection.pins.insert(pin.name.clone());
         document.pins.push(pin);
     }
-    session.set_selection(selection);
-    outcome.changed = true;
+    selection
+}
+
+/// The symbol as it would stand with the floating copy put down where it
+/// is, and the canvas's state with the copy selected: what the canvas draws
+/// while a copy floats. `None` while none does.
+pub fn floating_copy_preview(
+    session: &SymbolEditorSession,
+    document: &SymbolDocument,
+) -> Option<(SymbolDocument, SymbolEditorSession)> {
+    let copy = session.carry.as_ref()?.copy.as_ref()?;
+    let mut candidate = document.clone();
+    let selection = put_copy(session, &mut candidate, &copy.items, copy.at);
+    let mut shown = session.clone();
+    shown.set_selection(selection);
+    Some((candidate, shown))
+}
+
+/// Turn or mirror a floating copy about its middle; a lone pin turns about
+/// its tip. Pins turn their sides with it, as [`turn_selection`] turns them.
+pub fn turn_copy(items: &mut SymbolClipboard, transform: SymbolTransform) {
+    let motion = transform.motion();
+    let pivot = match (items.pins.as_slice(), items.shapes.is_empty()) {
+        ([pin], true) => pin.position,
+        _ => items.bounds().map(|(min, max)| {
+            snap_to_terminal_grid(Point::new(
+                (min.x + max.x).div_euclid(2),
+                (min.y + max.y).div_euclid(2),
+            ))
+        }),
+    };
+    let Some(pivot) = pivot else {
+        return;
+    };
+    for shape in &mut items.shapes {
+        (motion.shape)(shape, pivot);
+    }
+    for pin in &mut items.pins {
+        if let Some(position) = pin.position {
+            pin.position = Some((motion.point)(position, pivot));
+        }
+        pin.side = (motion.side)(pin.side);
+    }
 }
 
 /// Take the picked point out of its line, as one edit, or say why it stays:

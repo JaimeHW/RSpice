@@ -7,7 +7,7 @@ use rspice_app_state::state::{
     Cell, CellViewRef, Library, PortDirection, SymbolDocument, SymbolPin, SymbolShape, View,
     ViewType,
 };
-use rspice_schematic_editor::symbol_editor::commands::SymbolEditAction;
+use rspice_schematic_editor::symbol_editor::commands::{SymbolEditAction, SymbolTransform};
 use rspice_schematic_editor::symbol_editor::session::SymbolTool;
 
 pub(crate) fn open_symbol() -> RSpiceApp {
@@ -48,33 +48,23 @@ pub(crate) fn open_symbol() -> RSpiceApp {
 }
 
 #[test]
-fn queued_symbol_commands_recheck_source_selection_tool_clipboard_and_authority() {
+fn queued_symbol_commands_recheck_source_selection_tool_and_authority() {
     for change in [
         "revision",
         "view",
         "selection",
         "tool",
-        "clipboard",
         "reference",
         "session",
         "modal",
     ] {
         let mut app = open_symbol();
         app.state.design.symbol.editor.select_shape(0);
-        copy_selected_symbol_shape(
-            &mut app.state.design.symbol,
-            &app.state.model,
-            &mut app.state.workbench,
-        );
         let request = symbol_edit_request(
             &app.state.design.symbol,
             &app.state.model,
             &app.state.workbench,
-            SymbolEditAction::Paste {
-                clipboard: app.state.design.symbol.editor.clipboard.clone(),
-                target: Point::new(100, 100),
-                duplicate: false,
-            },
+            SymbolEditAction::Transform(SymbolTransform::Rotate),
         );
         let before = app.state.model.load_active_symbol_document().unwrap();
         match change {
@@ -87,7 +77,6 @@ fn queued_symbol_commands_recheck_source_selection_tool_clipboard_and_authority(
             }
             "selection" => app.state.design.symbol.editor.select_shape(1),
             "tool" => app.state.design.symbol.editor.tool = SymbolTool::Text,
-            "clipboard" => app.state.design.symbol.editor.clipboard.shapes.clear(),
             "reference" => app
                 .state
                 .model
@@ -99,7 +88,6 @@ fn queued_symbol_commands_recheck_source_selection_tool_clipboard_and_authority(
             _ => unreachable!(),
         }
         let selection = app.state.design.symbol.editor.effective_selection();
-        let clipboard = app.state.design.symbol.editor.clipboard.clone();
         let modal_open = app.state.application_modal_open();
         apply_symbol_edit_request(
             &mut app.state.design.symbol,
@@ -116,10 +104,6 @@ fn queued_symbol_commands_recheck_source_selection_tool_clipboard_and_authority(
         assert_eq!(
             app.state.design.symbol.editor.effective_selection(),
             selection,
-            "{change}"
-        );
-        assert_eq!(
-            app.state.design.symbol.editor.clipboard, clipboard,
             "{change}"
         );
         assert!(!app.state.can_undo_active_symbol_document(), "{change}");

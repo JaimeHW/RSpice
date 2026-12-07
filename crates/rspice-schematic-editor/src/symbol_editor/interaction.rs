@@ -13,11 +13,12 @@ use rspice_design_model::{
 };
 use rspice_vocabulary::product::ProjectId;
 
-use super::commands::{SymbolTransform, carry_snap, turn_selection};
+use super::commands::{SymbolTransform, carry_snap, put_copy, turn_copy, turn_selection};
 use super::handles::{self, SymbolHandle, SymbolHandleRef};
 use super::session::{
-    SymbolArcSweep, SymbolCarryKind, SymbolEditorSession, SymbolPinNameDraft, SymbolSelection,
-    SymbolTextDraft, SymbolTool, bearing, label_name, selection_subject, shape_kind,
+    SymbolArcSweep, SymbolCarry, SymbolCarryKind, SymbolEditorSession, SymbolPinNameDraft,
+    SymbolSelection, SymbolTextDraft, SymbolTool, bearing, label_name, selection_subject,
+    shape_kind,
 };
 use super::{
     SymbolPointer, SymbolViewport, hit_handle, hit_label, hit_origin, hit_pin, hit_shape,
@@ -644,6 +645,16 @@ fn turn_held(
     if !held || edit.deny_read_only_edit() {
         return false;
     }
+    // A floating copy turns where it floats: the symbol holds none of it.
+    if let Some(copy) = edit
+        .session
+        .carry
+        .as_mut()
+        .and_then(|carry| carry.copy.as_mut())
+    {
+        turn_copy(&mut copy.items, transform);
+        return false;
+    }
     let selection = edit.session.effective_selection();
     let mut turned = document.clone();
     let mut labels = editor.clone();
@@ -661,10 +672,10 @@ fn turn_held(
 /// What the canvas says when Move is armed and a click misses the selection.
 pub const MOVE_FROM_THE_SELECTION: &str = "Click or drag the selection to move it.";
 
-/// The selection a copy or Move carries (see [`super::session::SymbolCarry`]): it follows
-/// the pointer, snapped as it moves, and the arrow keys step it by the grid;
-/// a click, Enter, or letting go of the press that carried it puts it down.
-/// Move first waits for a click or a press on the selection, as a
+/// What a copy or Move carries (see [`super::session::SymbolCarry`]): it
+/// follows the pointer, snapped as it moves, and the arrow keys step it by
+/// the grid; a click, Enter, or letting go of the press that carried it puts
+/// it down. Move first waits for a click or a press on the selection, as a
 /// schematic's Move does.
 fn carry_selection(
     edit: &mut CanvasEdit<'_>,
@@ -674,15 +685,14 @@ fn carry_selection(
     input: SymbolCanvasInput,
     raw: Point,
 ) -> bool {
-    let Some(mut carry) = edit.session.carry else {
-        return false;
-    };
     if edit.deny_read_only_edit() {
         edit.session.clear_drag_state();
         return false;
     }
-    let holds_pin = !edit.session.effective_selection().pins.is_empty();
-    let point = carry_snap(edit.session, holds_pin, raw);
+    let point = carry_snap(edit.session, carries_pin(edit.session), raw);
+    let Some(mut carry) = edit.session.carry.take() else {
+        return false;
+    };
     let mut picked_up = false;
     if carry.anchor.is_none() && (input.clicked || input.drag_started) {
         if press_on_selection(edit, document, editor, viewport, input.pointer) {
@@ -695,37 +705,57 @@ fn carry_selection(
     if input.drag_started && carry.anchor.is_some() {
         carry.pointer_drag = true;
     }
-    let mut changed = false;
+    let mut moved = false;
     if input.nudge != Point::origin() {
-        changed |= carry_by(edit, document, editor, carry.kind, input.nudge);
+        moved |= carry_by(edit, document, editor, &mut carry, input.nudge);
     }
     let follows = input.carried || input.dragged || input.clicked || input.drag_stopped;
     if let Some(anchor) = carry.anchor
         && follows
         && point != anchor
         && !picked_up
-        && carry_by(edit, document, editor, carry.kind, point - anchor)
+        && carry_by(edit, document, editor, &mut carry, point - anchor)
     {
         carry.anchor = Some(point);
-        changed = true;
+        moved = true;
     }
+    // Only what Move carries is in the symbol while it moves.
+    let changed = moved && carry.copy.is_none();
     let lands = input.put_down
         || (carry.anchor.is_some() && !picked_up && input.clicked)
         || (carry.pointer_drag && input.drag_stopped);
-    if lands {
-        edit.session.carry = None;
-        edit.session.drag_before = None;
-        edit.session.drag_undo_recorded = false;
-    } else {
+    if !lands {
         edit.session.carry = Some(carry);
+        return changed;
+    }
+    edit.session.drag_before = None;
+    edit.session.drag_undo_recorded = false;
+    // A copy goes into the symbol only now, where it floated, as one step.
+    if let Some(copy) = carry.copy {
+        edit.record_undo(document, || match carry.kind {
+            SymbolCarryKind::Duplicate => "Duplicate".to_owned(),
+            _ => "Paste".to_owned(),
+        });
+        let placed = put_copy(edit.session, document, &copy.items, copy.at);
+        edit.session.set_selection(placed);
+        return true;
     }
     changed
+}
+
+/// Whether what is carried holds a pin: the floating copy, or else the
+/// selection Move carries.
+fn carries_pin(session: &SymbolEditorSession) -> bool {
+    match session.carry.as_ref().and_then(|carry| carry.copy.as_ref()) {
+        Some(copy) => !copy.items.pins.is_empty(),
+        None => !session.effective_selection().pins.is_empty(),
+    }
 }
 
 /// How far one arrow key steps the carried selection: a terminal step when
 /// it holds a pin, else a step of the body grid.
 pub fn carry_step(session: &SymbolEditorSession) -> i32 {
-    if !session.effective_selection().pins.is_empty() {
+    if carries_pin(session) {
         rspice_design::symbol::SYMBOL_TERMINAL_GRID
     } else if session.snap_to_grid {
         session.grid_spacing.model_step()
@@ -734,25 +764,26 @@ pub fn carry_step(session: &SymbolEditorSession) -> i32 {
     }
 }
 
-/// Move the carried selection by `delta` inside the carry's one edit;
-/// whether it moved. A pin never lands on a pin left where it is.
+/// Move what is carried by `delta`; whether it moved. A floating copy moves
+/// where it floats. The selection Move carries moves inside the carry's one
+/// edit, and a pin of it never lands on a pin left where it is.
 fn carry_by(
     edit: &mut CanvasEdit<'_>,
     document: &mut SymbolDocument,
     editor: &mut SymbolEditorMetadata,
-    kind: SymbolCarryKind,
+    carry: &mut SymbolCarry,
     delta: Point,
 ) -> bool {
+    if let Some(copy) = carry.copy.as_mut() {
+        copy.at = copy.at + delta;
+        return true;
+    }
     if group_lands_on_a_pin(edit, document, delta) {
         return false;
     }
     hold_before(edit.session, document, editor);
     let moved = selection_subject(document, &edit.session.effective_selection());
-    record_drag_symbol_edit(edit, document, || match kind {
-        SymbolCarryKind::Move => format!("Move {moved}"),
-        SymbolCarryKind::Paste => "Paste".to_owned(),
-        SymbolCarryKind::Duplicate => "Duplicate".to_owned(),
-    });
+    record_drag_symbol_edit(edit, document, || format!("Move {moved}"));
     translate_selection(edit, document, editor, delta);
     true
 }

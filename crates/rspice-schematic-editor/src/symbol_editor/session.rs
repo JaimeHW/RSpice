@@ -103,19 +103,33 @@ pub struct SymbolPinNameDraft {
     pub caret_placed: bool,
 }
 
-/// The selection carried with the pointer while no button is held: the copy
-/// Paste or Duplicate made, which floats from its first frame, or what Move
-/// took hold of. A click or Enter puts it down; Escape puts back the symbol
-/// as it was before the carry began.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What is carried with the pointer while no button is held: the copy Paste
+/// or Duplicate made, which floats from its first frame, or the selection
+/// Move took hold of. A click or Enter puts it down. Escape lets a copy go,
+/// and puts back what Move carried.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SymbolCarry {
     pub kind: SymbolCarryKind,
-    /// Where the selection was last carried to, snapped as it moves; `None`
+    /// Where the pointer last carried it to, snapped as it moves; `None`
     /// while Move waits for a click or a press on the selection.
     pub anchor: Option<rspice_design_model::Point>,
     /// Whether a press on the selection carries it while held, so letting
     /// go puts it down.
     pub pointer_drag: bool,
+    /// The copy Paste or Duplicate floats; `None` for Move, which carries
+    /// the selection itself.
+    pub copy: Option<SymbolFloatingCopy>,
+}
+
+/// A copy floating on the pointer. It is drawn where a click would put it,
+/// and the symbol holds it only once it is put down, as a schematic's
+/// floating paste is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SymbolFloatingCopy {
+    /// The pins and shapes copied, turned as R and M asked.
+    pub items: SymbolClipboard,
+    /// Where the copy's middle stands.
+    pub at: rspice_design_model::Point,
 }
 
 /// What began a carry, which names it on the status bar and in Undo.
@@ -127,12 +141,17 @@ pub enum SymbolCarryKind {
 }
 
 impl SymbolCarry {
-    /// A copy floating at `at` from its first frame.
-    pub fn copy(kind: SymbolCarryKind, at: rspice_design_model::Point) -> Self {
+    /// `items` floating with their middle at `at` from the first frame.
+    pub fn copy(
+        kind: SymbolCarryKind,
+        items: SymbolClipboard,
+        at: rspice_design_model::Point,
+    ) -> Self {
         Self {
             kind,
             anchor: Some(at),
             pointer_drag: false,
+            copy: Some(SymbolFloatingCopy { items, at }),
         }
     }
 
@@ -142,6 +161,7 @@ impl SymbolCarry {
             kind: SymbolCarryKind::Move,
             anchor: None,
             pointer_drag: false,
+            copy: None,
         }
     }
 }
@@ -624,7 +644,7 @@ impl SymbolEditorSession {
 
     /// What the armed drawing tool takes next, for the status bar.
     pub fn next_step(&self) -> Option<&'static str> {
-        if let Some(carry) = self.carry {
+        if let Some(carry) = &self.carry {
             return Some(match (carry.kind, carry.anchor) {
                 (SymbolCarryKind::Move, None) => "Move: click or drag the selection, Esc to cancel",
                 (SymbolCarryKind::Move, Some(_)) => {

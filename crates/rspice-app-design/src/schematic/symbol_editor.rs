@@ -15,6 +15,7 @@ use crate::workbench::app::{
     load_active_symbol_editor_metadata, symbol_editor_copy_available, symbol_editor_lock_message,
     symbol_editor_request_source,
 };
+use rspice_schematic_editor::symbol_editor::commands::floating_copy_preview;
 use rspice_schematic_editor::symbol_editor::interaction::pinch_holds_canvas;
 use rspice_schematic_editor::symbol_editor::surface::{
     self, SymbolSurfaceAction, SymbolSurfaceRequest,
@@ -159,26 +160,26 @@ pub fn show(
                 viewport,
                 &response,
             );
+            // A floating copy draws where a click would put it, selected;
+            // the symbol holds none of it until then.
+            let floating = floating_copy_preview(&canvas.design.symbol.editor, &document);
+            let (shown, session) = match &floating {
+                Some((candidate, session)) => (candidate, session),
+                None => (&document, &canvas.design.symbol.editor),
+            };
             match &in_place {
                 Some(frame) => {
                     in_place::draw(
                         ui,
                         &canvas.facts(),
                         frame,
-                        &document,
+                        shown,
                         &editor,
                         &ports,
                         symbol_library,
                     );
                 }
-                None => draw_canvas(
-                    ui,
-                    viewport,
-                    &document,
-                    &editor,
-                    &ports,
-                    &canvas.design.symbol.editor,
-                ),
+                None => draw_canvas(ui, viewport, shown, &editor, &ports, session),
             }
             paint_zoom_box(ui, &canvas.design.symbol.editor, viewport);
             // The canvas takes keyboard focus on every press for its shortcuts, so

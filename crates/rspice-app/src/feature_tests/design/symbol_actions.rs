@@ -8,7 +8,9 @@ use rspice_app_state::state::Point;
 use rspice_app_state::state::{CellViewRef, SymbolEditorMetadata, SymbolShape};
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 use rspice_design::symbol::{SYMBOL_EDITOR_METADATA_KEY, SymbolAttributeKind};
-use rspice_schematic_editor::symbol_editor::commands::{SymbolEditAction, SymbolTransform};
+use rspice_schematic_editor::symbol_editor::commands::{
+    SymbolEditAction, SymbolTransform, floating_copy_preview,
+};
 use rspice_schematic_editor::symbol_editor::interaction::bind_canvas_source;
 use rspice_schematic_editor::symbol_editor::session::{
     SymbolSelection, SymbolTextDraft, SymbolTool,
@@ -47,10 +49,14 @@ fn duplicate_leaves_the_symbol_clipboard_alone() {
     app.state.design.symbol.editor.set_selection(dot);
     app.execute_command_key(ids::DUPLICATE);
 
-    let document = app.state.model.load_active_symbol_document().unwrap();
-    assert_eq!(document.body.len(), 3, "the dot was duplicated");
-    assert!(matches!(document.body[2], SymbolShape::Dot { .. }));
-    assert_eq!(app.state.design.symbol.editor.clipboard, clipboard);
+    let editor = &app.state.design.symbol.editor;
+    let copy = editor.carry.as_ref().and_then(|carry| carry.copy.as_ref());
+    let shapes = copy.map(|copy| copy.items.shapes.as_slice());
+    assert!(
+        matches!(shapes, Some([SymbolShape::Dot { .. }])),
+        "the dot floats as the copy: {shapes:?}"
+    );
+    assert_eq!(editor.clipboard, clipboard);
 }
 
 #[test]
@@ -92,31 +98,22 @@ fn cut_paste_commands_preserve_order_unique_pin_names_and_undo() {
     app.state.design.canvas_hover = Some((31.0, 21.0));
     app.state.design.canvas_view_center = Some((100.0, 100.0));
     app.execute_command_key(ids::PASTE);
-    let pasted = app.state.model.load_active_symbol_document().unwrap();
+    // The copy floats until a click puts it down: the symbol is as it was,
+    // and the canvas draws the copy where the click would put it.
+    assert_eq!(
+        app.state.model.load_active_symbol_document().unwrap(),
+        before
+    );
+    let (pasted, shown) =
+        floating_copy_preview(&app.state.design.symbol.editor, &before).expect("the copy floats");
     assert_eq!(pasted.body.len(), 4);
     // The copy takes the next free name, not a copy suffix.
     let pin = pasted.pin("IN1").unwrap();
     assert_eq!(pin.position, Some(Point::new(0, 30)));
     assert_eq!(pin.side, before.pins[0].side);
     assert_eq!(pin.length, before.pins[0].length);
-    assert_eq!(
-        app.state.design.symbol.editor.effective_selection().shapes,
-        [2, 3].into()
-    );
-    assert_eq!(
-        app.state.design.symbol.editor.effective_selection().pins,
-        ["IN1".to_owned()].into()
-    );
-    assert!(app.state.undo_active_symbol_document().unwrap());
-    assert_eq!(
-        app.state.model.load_active_symbol_document().unwrap(),
-        before
-    );
-    assert!(app.state.redo_active_symbol_document().unwrap());
-    assert_eq!(
-        app.state.model.load_active_symbol_document().unwrap(),
-        pasted
-    );
+    assert_eq!(shown.effective_selection().shapes, [2, 3].into());
+    assert_eq!(shown.effective_selection().pins, ["IN1".to_owned()].into());
 }
 
 #[test]
