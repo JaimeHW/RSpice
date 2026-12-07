@@ -51,7 +51,6 @@ fn every_retained_dialog_owner_blocks_background_shortcuts() {
     assert_blocks_shortcuts(|dialogs| dialogs.design.renumber_parts.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.design.create_model_bound_symbol.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.design.symbol_import.open = true);
-    assert_blocks_shortcuts(|dialogs| dialogs.design.symbol_parameter_form.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.design.pin_table.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.settings.preferences_open = true);
     assert_blocks_shortcuts(|dialogs| {
@@ -390,9 +389,6 @@ const DIALOG_GATE: &[DialogRow] = &[
     }),
     ("symbol_import", |dialogs| {
         dialogs.design.symbol_import.open = true
-    }),
-    ("symbol_parameter_form", |dialogs| {
-        dialogs.design.symbol_parameter_form.open = true;
     }),
     ("configuration_dialog", |dialogs| {
         rspice_app_project::workbench::app::dialogs::project::configuration_dialogs::open_configuration_dialog(

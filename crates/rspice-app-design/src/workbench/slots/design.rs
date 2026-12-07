@@ -12,7 +12,7 @@ use crate::workbench::app::dialogs::grid_snap_routing::{self, GridSnapRoutingCom
 use crate::workbench::app::dialogs::visibility_options::{self, SchematicVisibilityRecovery};
 use crate::workbench::app::{
     CreateModelBoundSymbolDialogState, FloatingCopyParts, PropertyFormParts,
-    SelectionBulkEditDialogState, SymbolImportDialogState, SymbolParameterFormDialogState,
+    SelectionBulkEditDialogState, SymbolImportDialogState,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::{CanvasGesturePort, DesignPort};
@@ -113,9 +113,6 @@ pub struct DesignState {
 
     /// Validated RSpice/SVG/EDIF symbol import transaction.
     pub symbol_import: SymbolImportDialogState,
-
-    /// Typed, versioned component parameter-form transaction.
-    pub symbol_parameter_form: SymbolParameterFormDialogState,
 
     /// Generic typed properties transaction for non-component schematic
     /// objects selected by Edit, Q, double-click, or the context menu.

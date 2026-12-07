@@ -1435,8 +1435,7 @@ fn lay_out_selection(cx: &mut Cx<'_, DesignFeature>, command: SelectionLayoutCom
 }
 
 /// The dialog steps the feature draws, under the keys the shell's dialog
-/// order lists them by and in that order. Each is open while its form is;
-/// Import symbol definition while either of its two forms is.
+/// order lists them by and in that order. Each is open while its form is.
 const DIALOGS: &[FeatureDialog<DesignFeature>] = &[
     FeatureDialog {
         key: DialogKey("design.property"),
@@ -1525,7 +1524,7 @@ const DIALOGS: &[FeatureDialog<DesignFeature>] = &[
     },
     FeatureDialog {
         key: DialogKey("design.symbol_definition"),
-        is_open: |design| design.symbol_import.open || design.symbol_parameter_form.open,
+        is_open: |design| design.symbol_import.open,
         render: DesignFeature::render_symbol_definition_dialogs,
     },
     FeatureDialog {
@@ -1654,15 +1653,6 @@ impl DesignFeature {
                     cx.model,
                     cx.wb,
                     cx.peers.models().selected_model(),
-                );
-            }
-            OpenSymbolAuthoring::ParameterForm(target) => {
-                symbol_definition::open_symbol_parameter_form_dialog_for(
-                    &mut design.symbol_parameter_form,
-                    cx.model,
-                    cx.wb,
-                    cx.platform,
-                    target,
                 );
             }
             OpenSymbolAuthoring::Import(None) => {
@@ -1831,11 +1821,10 @@ impl DesignFeature {
         );
     }
 
-    /// Import symbol definition, then the symbol's parameter form.
+    /// Import symbol definition.
     fn render_symbol_definition_dialogs(cx: &mut Cx<'_, Self>, ctx: &Context) {
         symbol_definition::render_symbol_definition_dialogs(
             &mut cx.state.symbol_import,
-            &mut cx.state.symbol_parameter_form,
             cx.model,
             cx.wb,
             ctx,

@@ -126,10 +126,7 @@ pub mod workbench {
         pub(crate) use dialogs::stimulus_link::{
             StimulusLinkMode, open_stimulus_link, show_stimulus_definition,
         };
-        pub(crate) use dialogs::symbol_definition::{
-            SymbolImportDialogState, SymbolParameterFormDialogState,
-            open_symbol_parameter_form_dialog,
-        };
+        pub(crate) use dialogs::symbol_definition::SymbolImportDialogState;
         pub(crate) use schematic::conductor_routes::{
             reconcile_conductor_route, start_canvas_bus, start_canvas_wire,
         };

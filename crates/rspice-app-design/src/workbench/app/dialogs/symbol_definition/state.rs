@@ -61,32 +61,3 @@ pub(crate) fn is_ltspice_symbol(name: &str) -> bool {
     name.rsplit_once('.')
         .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("asy"))
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum ParameterFormPhase {
-    #[default]
-    Review,
-    Designer,
-}
-
-/// The parameter form draft is completed by the typed symbol-domain module;
-/// this shell retains navigation, target identity and transaction treatment.
-#[derive(Debug, Clone, Default)]
-pub struct SymbolParameterFormDialogState {
-    pub open: bool,
-    pub target: Option<CellViewRef>,
-    pub(crate) phase: ParameterFormPhase,
-    pub(crate) original_definition: Option<crate::state::ModelBoundSymbolDefinition>,
-    pub draft_form: Option<crate::state::SymbolParameterForm>,
-    pub(crate) selected_section: Option<String>,
-    pub(crate) selected_field: Option<String>,
-    pub(crate) dirty: bool,
-    pub(crate) discard_confirm: bool,
-    pub validation_error: Option<String>,
-}
-
-impl SymbolParameterFormDialogState {
-    pub(crate) fn close_and_discard(&mut self) {
-        *self = Self::default();
-    }
-}

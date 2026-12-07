@@ -93,7 +93,6 @@ pub struct SymbolInspectorRequest {
     /// Each undo step the panel took, with the name Undo gives it.
     pub undo_before: Vec<(SymbolDocument, String)>,
     pub changed: bool,
-    pub open_parameter_form: bool,
 }
 
 /// The symbol inspector. `ports` is the interface the symbol answers to, and
@@ -121,7 +120,6 @@ pub fn show(
         selection: expected_selection.clone(),
         session: editor.inspector.clone(),
         undo_before: Vec::new(),
-        open_parameter_form: false,
     };
     edit.session.bind(&source, &expected_selection);
     let mut changed = false;
@@ -166,7 +164,7 @@ pub fn show(
         // The pin list is the navigator's, including the ports no pin was
         // placed for: one list, in one place, rather than the same numbered
         // pins with the same marks on two panels at once.
-        definition_section(ui, &mut edit);
+        section_header(ui, "Parameters", None);
         ui.add_enabled_ui(capabilities.edit, |ui| {
             changed |= add_label_row(ui, &mut edit, &mut document, parameters);
         });
@@ -182,7 +180,6 @@ pub fn show(
         intent,
         undo_before: edit.undo_before,
         changed,
-        open_parameter_form: edit.open_parameter_form,
     }
 }
 
@@ -190,7 +187,6 @@ struct InspectorEdit {
     selection: SymbolSelection,
     session: SymbolInspectorSession,
     undo_before: Vec<(SymbolDocument, String)>,
-    open_parameter_form: bool,
 }
 
 impl InspectorEdit {
@@ -1271,21 +1267,6 @@ fn restyle(
 fn multi_selection_section(ui: &mut Ui, pins: usize, shapes: usize, attributes: usize) {
     let total = pins + shapes + attributes;
     section_header(ui, "Selection", Some(&format!("{total} selected")));
-}
-
-fn definition_section(ui: &mut Ui, edit: &mut InspectorEdit) {
-    section_header(ui, "Symbol definition", None);
-    if labeled_icon_button(
-        ui,
-        WorkbenchIcon::Sliders,
-        "Edit parameter form...",
-        false,
-        ui.available_width(),
-    )
-    .clicked()
-    {
-        edit.open_parameter_form = true;
-    }
 }
 
 /// Places a label for a parameter of the symbol's form that has none yet,

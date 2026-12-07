@@ -1,6 +1,5 @@
-//! The library cellview manager through the whole application: the symbol
-//! form's actions on the selected symbol answered by the shell, and a press
-//! on the manager answered in the frame it was clicked in. The manager's own
+//! The library cellview manager through the whole application: a press on
+//! the manager answered in the frame it was clicked in. The manager's own
 //! drawing is tested with it, in the project feature.
 
 use egui::{Modifiers, Rect, vec2};
@@ -10,7 +9,6 @@ use rspice_app_project::workbench::project::workspace_state::LibraryCellviewPage
 use rspice_app_project::workbench::surfaces::library_cellview_manager::tests::typed_symbol;
 use rspice_app_state::state::{Cell, CellViewRef, Library, View, ViewType};
 use rspice_app_state::workbench::workspace::Workspace;
-use rspice_app_workbench::workbench::framework::requests::OpenSymbolAuthoring;
 use rspice_app_workbench::workbench::routing::{
     navigation::RouteTransitionSource, surface_catalog::SurfaceId, surface_route::SurfaceRoute,
 };
@@ -32,38 +30,6 @@ fn app_with_typed_symbol() -> RSpiceApp {
         .select_view("authoring", "amp", "symbol");
     app.state.project.library_cellview_page = LibraryCellviewPage::SymbolForm;
     app
-}
-
-#[test]
-fn explicit_form_action_targets_the_selected_symbol() {
-    let mut app = app_with_typed_symbol();
-    app.state
-        .workbench
-        .outbox
-        .push(OpenSymbolAuthoring::ParameterForm(CellViewRef::new(
-            "authoring",
-            "amp",
-            "symbol",
-        )));
-    app.after_contribution();
-    assert_eq!(
-        app.state
-            .design
-            .symbol_parameter_form
-            .target
-            .as_ref()
-            .map(CellViewRef::display_path),
-        Some("authoring/amp/symbol".to_owned())
-    );
-    assert_eq!(
-        app.state
-            .design
-            .symbol_parameter_form
-            .draft_form
-            .as_ref()
-            .map(|form| form.revision),
-        Some(4)
-    );
 }
 
 /// What one frame told assistive technology: every node it drew.
@@ -134,22 +100,6 @@ fn drew_dialog(nodes: &FrameNodes, title: &str) -> bool {
     nodes.iter().any(|(_, node)| {
         node.role() == egui::accesskit::Role::Dialog && node.label() == Some(title)
     })
-}
-
-/// Edit component form… raises the form designer for the symbol the page
-/// shows, and the shell opens it as the manager returns: the frame that
-/// drew the press draws the dialog.
-#[test]
-fn edit_component_form_draws_the_form_designer_in_the_frame_that_pressed_it() {
-    let (app, pressed) = press_in_the_manager("Edit component form\u{2026}");
-    assert!(
-        drew_dialog(&pressed, "Open component form designer"),
-        "the frame that drew the press draws the form designer"
-    );
-    assert_eq!(
-        app.state.design.symbol_parameter_form.target,
-        Some(CellViewRef::new("authoring", "amp", "symbol"))
-    );
 }
 
 /// Import symbol… raises the importer bound to the symbol the page shows,

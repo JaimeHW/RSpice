@@ -637,8 +637,6 @@ impl Request for BindComponentModel {
 pub enum OpenSymbolAuthoring {
     /// Create a symbol bound to the model the Models workspace selected.
     ModelBound,
-    /// Design the parameter form of the symbol named.
-    ParameterForm(crate::state::CellViewRef),
     /// Import a symbol into a writable design library. The symbol named, when
     /// it has a typed definition, is the preferred electrical binding source;
     /// with none, the selected symbol is.

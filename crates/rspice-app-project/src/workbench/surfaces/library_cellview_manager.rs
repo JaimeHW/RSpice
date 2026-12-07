@@ -115,7 +115,6 @@ impl ProjectionKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SymbolAction {
     OpenEditor,
-    EditForm,
     Create,
     Import,
 }
@@ -477,7 +476,6 @@ fn selected_symbol_surface(
 
 fn symbol_actions(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>, projection: &SymbolProjection) {
     let tokens = Tokens::get(ui.ctx());
-    let typed = projection.definition.as_ref().is_ok_and(Option::is_some);
     let modified = cx
         .model
         .library_manager
@@ -485,7 +483,6 @@ fn symbol_actions(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>, projection: &Sym
         .and_then(|library| library.get_cell(&projection.reference.cell))
         .and_then(|cell| cell.get_view(&projection.reference.view))
         .is_some_and(|view| view.modified);
-    let write_block = symbol_write_block_reason(cx, projection);
     let project_block = project_write_block_reason(cx);
     let compact = ui.available_width() <= COMPACT_BREAKPOINT;
     let mut action = None;
@@ -498,13 +495,11 @@ fn symbol_actions(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>, projection: &Sym
         .show(ui, |ui| {
             if compact {
                 ui.vertical(|ui| {
-                    action =
-                        action_buttons(ui, projection, modified, typed, write_block, project_block);
+                    action = action_buttons(ui, projection, modified, project_block);
                 });
             } else {
                 ui.horizontal(|ui| {
-                    action =
-                        action_buttons(ui, projection, modified, typed, write_block, project_block);
+                    action = action_buttons(ui, projection, modified, project_block);
                 });
             }
         });
@@ -524,9 +519,6 @@ fn symbol_actions(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>, projection: &Sym
             ));
             None
         }
-        Some(SymbolAction::EditForm) => Some(OpenSymbolAuthoring::ParameterForm(
-            projection.reference.clone(),
-        )),
         Some(SymbolAction::Create) => Some(OpenSymbolAuthoring::ModelBound),
         Some(SymbolAction::Import) => Some(OpenSymbolAuthoring::Import(Some(
             projection.reference.clone(),
@@ -542,8 +534,6 @@ fn action_buttons(
     ui: &mut Ui,
     projection: &SymbolProjection,
     modified: bool,
-    typed: bool,
-    write_block: Option<&'static str>,
     project_block: Option<&'static str>,
 ) -> Option<SymbolAction> {
     let mut action = None;
@@ -553,20 +543,6 @@ fn action_buttons(
         .clicked()
     {
         action = Some(SymbolAction::OpenEditor);
-    }
-
-    let edit_form = Button::new("Edit component form\u{2026}")
-        .enabled(typed && write_block.is_none())
-        .show(ui);
-    if !typed {
-        edit_form
-            .clone()
-            .on_disabled_hover_text("A valid typed symbol contract is required.");
-    } else if let Some(reason) = write_block {
-        edit_form.clone().on_disabled_hover_text(reason);
-    }
-    if edit_form.clicked() {
-        action = Some(SymbolAction::EditForm);
     }
 
     let create = Button::new("Create symbol\u{2026}")
@@ -613,17 +589,6 @@ fn project_write_block_reason(cx: &Cx<'_, ProjectFeature>) -> Option<&'static st
     } else {
         None
     }
-}
-
-fn symbol_write_block_reason(
-    cx: &Cx<'_, ProjectFeature>,
-    projection: &SymbolProjection,
-) -> Option<&'static str> {
-    project_write_block_reason(cx).or_else(|| {
-        projection
-            .library_read_only
-            .then_some("The selected symbol belongs to a read-only library.")
-    })
 }
 
 fn typed_symbol_surface(ui: &mut Ui, typed: &TypedSymbol, projection: &SymbolProjection) {
@@ -1201,7 +1166,6 @@ pub mod tests {
             "Terminal contract",
             "Component form and inheritance",
             "Open symbol editor",
-            "Edit component form\u{2026}",
             "Create symbol\u{2026}",
             "Import symbol\u{2026}",
         ] {
@@ -1230,7 +1194,7 @@ pub mod tests {
     }
 
     #[test]
-    fn legacy_symbol_discloses_missing_contract_and_disables_form_editing() {
+    fn legacy_symbol_discloses_missing_contract() {
         let mut harness = harness();
         let mut library = Library::new("legacy");
         let mut cell = Cell::new("amp");
@@ -1250,9 +1214,6 @@ pub mod tests {
                 .iter()
                 .any(|node| node.label() == Some("Typed contract required"))
         );
-        assert!(nodes.iter().any(|node| {
-            node.label() == Some("Edit component form\u{2026}") && node.is_disabled()
-        }));
     }
 
     #[test]
@@ -1268,11 +1229,7 @@ pub mod tests {
 
         let output = render(&mut harness, vec2(1100.0, 760.0));
         let nodes = access_nodes(&output);
-        for label in [
-            "Edit component form\u{2026}",
-            "Create symbol\u{2026}",
-            "Import symbol\u{2026}",
-        ] {
+        for label in ["Create symbol\u{2026}", "Import symbol\u{2026}"] {
             assert!(
                 nodes
                     .iter()

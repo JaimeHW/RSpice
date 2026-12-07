@@ -116,8 +116,8 @@ use rspice_app_design::workbench::design::DesignFeature;
 use rspice_app_design::workbench::design::commands::DesignCommand;
 use rspice_app_design::workbench::design::test_host::DesignTestHost;
 use rspice_app_state::state::{
-    Cell, CellViewRef, Component, ComponentType, Library, LibraryCellInstance,
-    ModelBoundSymbolDefinition, Point, SymbolDefinitionImport, View, ViewType,
+    Cell, CellViewRef, Component, ComponentType, Library, LibraryCellInstance, Point, View,
+    ViewType,
 };
 use rspice_app_state::workbench::workspace::Workspace;
 
@@ -566,48 +566,6 @@ fn import_symbol_definition_opens_and_draws_in_the_frame() {
     );
     assert!(draws_dialog(&mut app, "Import symbol definition"));
     assert!(app.state.design.symbol_import.open);
-}
-
-#[test]
-fn the_component_form_designer_opens_and_draws_in_the_frame() {
-    let mut app = design_app();
-    let library_name = app
-        .state
-        .model
-        .workspace
-        .content
-        .active_view
-        .library
-        .clone();
-    let template = ModelBoundSymbolDefinition::review_only(&library_name, "review_form");
-    let imported = SymbolDefinitionImport::from_bytes(
-        br#"<svg><rect x="0" y="0" width="40" height="20"/></svg>"#,
-        "review.svg",
-        Some(template),
-    )
-    .expect("typed review definition");
-    let library = app
-        .state
-        .model
-        .library_manager
-        .get_library_mut(&library_name)
-        .expect("project library");
-    rspice_app_state::state::prepare_symbol_construction(&imported.definition, library)
-        .expect("construction plan")
-        .commit(library)
-        .expect("commit definition");
-    app.state
-        .model
-        .library_manager
-        .select_view(&library_name, "review_form", "symbol");
-    rspice_app_design::workbench::app::dialogs::symbol_definition::open_symbol_parameter_form_dialog(
-        &mut app.state.design.symbol_parameter_form,
-        &app.state.model,
-        &mut app.state.workbench,
-        &app.state.platform,
-    );
-    assert!(draws_dialog(&mut app, "Open component form designer"));
-    assert!(app.state.design.symbol_parameter_form.open);
 }
 
 #[test]

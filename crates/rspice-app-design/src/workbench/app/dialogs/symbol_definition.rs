@@ -1,19 +1,14 @@
-//! Import and typed parameter-form workflows for project-owned symbol
-//! definitions.
-//!
-//! Two entry transactions open here: importing a symbol and editing its typed
-//! parameter form. This module keeps their retained drafts, file-picker authority, validation and
-//! atomic project-library publication together so neither native nor browser
-//! builds can bypass the same contract.
+//! Importing a symbol into a project library: the draft, the file picker,
+//! the check and the publication into the library, the same on native and
+//! browser builds.
 
 pub mod import_workflow;
-mod parameter_form_workflow;
 mod render;
 mod source_picker;
 pub mod state;
 
 pub(in crate::workbench) use render::render_symbol_definition_dialogs;
-pub use state::{SymbolImportDialogState, SymbolParameterFormDialogState};
+pub use state::SymbolImportDialogState;
 
 use crate::state::{CellViewRef, ViewType};
 use crate::workbench::app_state::{Model, PlatformState};
@@ -56,91 +51,6 @@ pub fn open_symbol_import_dialog_for(
         target_library,
         binding_source,
         ..SymbolImportDialogState::default()
-    };
-}
-
-pub fn open_symbol_parameter_form_dialog(
-    form: &mut SymbolParameterFormDialogState,
-    model: &Model,
-    wb: &mut WorkbenchSession,
-    platform: &PlatformState,
-) {
-    let Some(target) = selected_symbol_reference(model).or_else(|| first_symbol_reference(model))
-    else {
-        wb.prompt("Open form designer needs a symbol in the project library.");
-        return;
-    };
-    open_symbol_parameter_form_dialog_for(form, model, wb, platform, target);
-}
-
-/// Open the form transaction for one exact symbol reference.
-///
-/// This explicit form is required by the Library/Cellview specialist route:
-/// its project-library selection is authoritative even when another symbol
-/// remains open in the Design workspace.
-pub fn open_symbol_parameter_form_dialog_for(
-    form: &mut SymbolParameterFormDialogState,
-    model: &Model,
-    wb: &mut WorkbenchSession,
-    platform: &PlatformState,
-    target: CellViewRef,
-) {
-    let writable = model
-        .library_manager
-        .get_library(&target.library)
-        .is_some_and(|library| !library.read_only);
-    if !platform.project_lifecycle.is_open() || model.safe_mode.project_read_only() || !writable {
-        wb.prompt("The symbol's parameter form cannot be edited: its library is read-only.");
-        return;
-    }
-    let Some(view) = model
-        .library_manager
-        .get_library(&target.library)
-        .and_then(|library| library.get_cell(&target.cell))
-        .and_then(|cell| cell.get_view(&target.view))
-    else {
-        wb.prompt("The selected symbol view is no longer available.");
-        return;
-    };
-    if view.view_type != ViewType::Symbol {
-        wb.prompt("The selected cellview is not a symbol, so it has no parameter form.");
-        return;
-    }
-    let definition = match crate::state::load_model_bound_symbol(view) {
-        Ok(Some(definition)) => definition,
-        Ok(None) => {
-            wb.prompt(
-                "The selected symbol has no parameter form. Create or import a model-bound \
-                 symbol first.",
-            );
-            return;
-        }
-        Err(error) => {
-            wb.prompt(format!(
-                "The selected symbol definition is invalid: {error}"
-            ));
-            return;
-        }
-    };
-    let mut draft_form = definition.parameter_form.clone();
-    draft_form.revision = draft_form.revision.saturating_add(1);
-    let selected_section = draft_form
-        .sections
-        .first()
-        .map(|section| section.key.clone());
-    let selected_field = draft_form
-        .sections
-        .first()
-        .and_then(|section| section.fields.first())
-        .map(|field| field.key.clone());
-    *form = SymbolParameterFormDialogState {
-        open: true,
-        target: Some(target),
-        original_definition: Some(definition),
-        draft_form: Some(draft_form),
-        selected_section,
-        selected_field,
-        ..SymbolParameterFormDialogState::default()
     };
 }
 
@@ -191,22 +101,6 @@ fn selected_symbol_reference(model: &Model) -> Option<CellViewRef> {
         .view_type
         == ViewType::Symbol)
         .then(|| CellViewRef::new(library, cell, view))
-}
-
-fn first_symbol_reference(model: &Model) -> Option<CellViewRef> {
-    model
-        .library_manager
-        .libraries_sorted()
-        .into_iter()
-        .flat_map(|library| {
-            library.cells_sorted().into_iter().flat_map(move |cell| {
-                cell.views_sorted()
-                    .into_iter()
-                    .filter(|view| view.view_type == ViewType::Symbol)
-                    .map(move |view| CellViewRef::new(&library.name, &cell.name, &view.name))
-            })
-        })
-        .next()
 }
 
 fn first_model_bound_symbol_reference(model: &Model) -> Option<CellViewRef> {

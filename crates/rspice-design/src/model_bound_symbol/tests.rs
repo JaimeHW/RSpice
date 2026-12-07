@@ -265,56 +265,6 @@ fn parameter_form_projects_ordered_typed_inheritance_and_constraints() {
     assert!(invalid.validate().is_err());
 }
 
-#[test]
-fn replacing_form_synchronizes_the_exact_emitted_parameter_order() {
-    let original = definition(1);
-    let mut replacement = original.parameter_form.clone();
-    replacement.revision = 2;
-    replacement.sections[0].fields.push(SymbolParameterField {
-        key: "cell_gain".to_owned(),
-        label: "Cell gain".to_owned(),
-        help: "Immutable cell-authored gain.".to_owned(),
-        property_type: PropertyType::Number,
-        default: SymbolParameterDefault::Number {
-            engineering: "2".to_owned(),
-            unit: None,
-        },
-        unit: None,
-        constraints: SymbolParameterConstraints::default(),
-        inheritance: ParameterInheritance::CellDefault,
-        visibility: SymbolParameterVisibility::Visible,
-        required: true,
-        aliases: Vec::new(),
-    });
-    replacement.sections[0].fields.push(SymbolParameterField {
-        key: "model_gain".to_owned(),
-        label: "Model gain".to_owned(),
-        help: "Gain retained from the model.".to_owned(),
-        property_type: PropertyType::Number,
-        default: SymbolParameterDefault::Number {
-            engineering: "3".to_owned(),
-            unit: None,
-        },
-        unit: None,
-        constraints: SymbolParameterConstraints::default(),
-        inheritance: ParameterInheritance::ModelDefault,
-        visibility: SymbolParameterVisibility::Visible,
-        required: false,
-        aliases: Vec::new(),
-    });
-
-    let replaced = original.replace_parameter_form(replacement).unwrap();
-    assert_eq!(replaced.identity.revision, 2);
-    assert_eq!(replaced.netlist.parameter_order, ["gain", "cell_gain"]);
-
-    let mut view = View::new("symbol", ViewType::Symbol);
-    store_model_bound_symbol(&replaced, &mut view).unwrap();
-    assert!(view.metadata["cdf.parameter_contract"].contains("cell_gain"));
-    assert!(!view.metadata["cdf.parameter_contract"].contains("model_gain"));
-    assert!(view.metadata["netlist.cell_defaults"].contains("cell_gain"));
-    assert!(view.metadata["cdf.parameter_inheritance"].contains("model_default"));
-}
-
 /// A new parameter form changes nothing the symbol is drawn from, so the
 /// drawing its author made since keeps every edit; a revision that changes
 /// the pins draws the symbol again from the contract.
@@ -332,7 +282,9 @@ fn a_form_revision_keeps_the_drawing_and_a_pin_revision_redraws_it() {
     let mut form = original.parameter_form.clone();
     form.revision = 2;
     form.sections[0].fields[0].label = "Closed-loop gain".to_owned();
-    let form_revision = original.replace_parameter_form(form).unwrap();
+    let mut form_revision = original.clone();
+    form_revision.identity.revision = 2;
+    form_revision.parameter_form = form;
     store_model_bound_symbol(&form_revision, &mut view).unwrap();
 
     assert_eq!(

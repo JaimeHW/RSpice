@@ -421,57 +421,6 @@ fn editing_a_bound_symbol_keeps_its_binding_through_undo_save_and_revert() {
     assert!(fixture.binding().is_some(), "revert keeps the binding");
 }
 
-/// A new parameter form saved from the symbol inspector's form designer is
-/// the next revision of the binding, and the drawing its author made since
-/// the symbol was created is kept as it was drawn.
-#[test]
-fn saving_a_new_parameter_form_keeps_the_bound_symbols_drawing() {
-    let mut fixture = Fixture::new("form");
-    let gate = fixture.pin("G").and_then(|pin| pin.position).expect("G");
-    fixture.edit("Move pin", |document| {
-        let pin = document
-            .pins
-            .iter_mut()
-            .find(|pin| pin.name == "G")
-            .expect("G");
-        pin.position = Some(gate + Point::new(0, -20));
-    });
-    let drawn = fixture.document();
-    let form = fixture
-        .binding()
-        .expect("the symbol is bound to its model")
-        .parameter_form
-        .revision;
-
-    let ctx = fixture.ctx.clone();
-    press(&ctx, &mut fixture.app, "Edit parameter form...");
-    press(&ctx, &mut fixture.app, "Open form designer");
-    press(&ctx, &mut fixture.app, "Save form revision");
-
-    assert!(
-        !fixture.app.state.design.symbol_parameter_form.open,
-        "the form saved: {:?}",
-        fixture
-            .app
-            .state
-            .design
-            .symbol_parameter_form
-            .validation_error
-    );
-    assert_eq!(
-        fixture
-            .binding()
-            .map(|binding| binding.parameter_form.revision),
-        Some(form + 1),
-        "the binding carries the new form"
-    );
-    assert_eq!(
-        fixture.document(),
-        drawn,
-        "the drawing is as its author left it"
-    );
-}
-
 /// Save checks a bound symbol against its model and saves it: a pin pushed
 /// off the grid is a finding on the Problems page whose route lands on that
 /// pin in the symbol editor.

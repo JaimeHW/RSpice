@@ -190,30 +190,6 @@ impl ModelBoundSymbolDefinition {
         Ok(definition)
     }
 
-    pub fn replace_parameter_form(
-        &self,
-        replacement: SymbolParameterForm,
-    ) -> Result<Self, SymbolDefinitionError> {
-        replacement.validate()?;
-        let expected_revision = self.parameter_form.revision.checked_add(1).ok_or_else(|| {
-            SymbolDefinitionError::InvalidForm("form revision cannot be incremented".to_owned())
-        })?;
-        if replacement.revision != expected_revision {
-            return Err(SymbolDefinitionError::InvalidForm(format!(
-                "replacement form revision must be {expected_revision}"
-            )));
-        }
-        let mut next = self.clone();
-        next.identity.revision =
-            next.identity.revision.checked_add(1).ok_or({
-                SymbolDefinitionError::InvalidIdentity("revision cannot be incremented")
-            })?;
-        next.parameter_form = replacement;
-        next.netlist.parameter_order = next.parameter_form.netlist_parameter_order();
-        next.validate()?;
-        Ok(next)
-    }
-
     pub fn validation_digest(&self) -> Result<String, SymbolDefinitionError> {
         let canonical = serde_json::to_vec(self)
             .map_err(|error| SymbolDefinitionError::Serialization(error.to_string()))?;
