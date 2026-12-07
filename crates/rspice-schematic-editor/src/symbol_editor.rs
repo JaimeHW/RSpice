@@ -309,7 +309,7 @@ pub fn draw_in_place(
     if session.show_grid {
         draw_grid(painter, viewport, t.color.canvas_grid, session.grid_spacing);
     }
-    let drawn = DrawnSymbol::new(painter, viewport, document, ports, session);
+    let drawn = DrawnSymbol::new(painter, viewport, document, editor, ports, session);
     let selection = session.effective_selection();
     draw_body(
         painter,
@@ -695,13 +695,14 @@ impl<'a> DrawnSymbol<'a> {
         painter: &egui::Painter,
         viewport: SymbolViewport,
         document: &'a SymbolDocument,
+        editor: &SymbolEditorMetadata,
         ports: &[PortSpec],
         session: &'a SymbolEditorSession,
     ) -> Self {
         Self {
             document,
             resolved: ResolvedCellSymbol::from_authored_document(document.clone(), ports),
-            instance: drawn_instance(session),
+            instance: drawn_instance(session, editor),
             origin: viewport.world_to_screen(document.origin),
             scale: viewport.zoom,
             pixels_per_point: painter.pixels_per_point(),
@@ -726,7 +727,10 @@ impl<'a> DrawnSymbol<'a> {
 /// The instance the canvas letters the symbol as: the one it is edited in
 /// place on, else the part a placement of the cell would make, which is the
 /// name and value a new part takes.
-fn drawn_instance(session: &SymbolEditorSession) -> Cow<'_, Component> {
+fn drawn_instance<'a>(
+    session: &'a SymbolEditorSession,
+    editor: &SymbolEditorMetadata,
+) -> Cow<'a, Component> {
     match &session.in_place_instance {
         Some(instance) => Cow::Borrowed(instance),
         None => Cow::Owned(new_instance(
@@ -734,23 +738,26 @@ fn drawn_instance(session: &SymbolEditorSession) -> Cow<'_, Component> {
                 .canvas_source
                 .as_ref()
                 .map(|source| &source.document),
+            editor,
         )),
     }
 }
 
 /// The part placing `symbol`'s cell on an empty sheet makes: the name and
-/// value placement gives it, by the rule placement itself follows.
-fn new_instance(symbol: Option<&CellViewRef>) -> Component {
+/// value placement gives it, by the rules placement itself follows, named
+/// with the reference prefix `editor` sets ("U" places U1).
+fn new_instance(symbol: Option<&CellViewRef>, editor: &SymbolEditorMetadata) -> Component {
     use rspice_design::schematic::{
         component_edit::{ComponentPlacement, add_library_cell_component},
         document::SchematicDocument,
         identity::SchematicIdentity,
         rotation::Rotation,
     };
-    let binding = symbol.map_or_else(
+    let mut binding = symbol.map_or_else(
         || LibraryCellInstance::new("", "", ""),
         |symbol| LibraryCellInstance::new(&symbol.library, &symbol.cell, &symbol.view),
     );
+    binding.reference_prefix = editor.placement_reference_prefix();
     let mut sheet = SchematicDocument::default();
     add_library_cell_component(
         &mut sheet,
@@ -1304,7 +1311,7 @@ fn label_within(
     pos: Pos2,
     slop: f32,
 ) -> Option<SymbolAttributeKind> {
-    let instance = drawn_instance(session);
+    let instance = drawn_instance(session, editor);
     let origin = viewport.world_to_screen(document.origin);
     let selection = session.effective_selection();
     editor

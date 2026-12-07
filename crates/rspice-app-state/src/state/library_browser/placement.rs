@@ -149,6 +149,13 @@ pub fn library_cell_placement_candidates(
                     }
                     _ => unreachable!("candidate view was filtered"),
                 };
+                // A part written as a subcircuit instance is named with the
+                // prefix its symbol sets ("U" places U1); the deck writes
+                // the X in front. A template writes its own device letter.
+                if binding.reference_prefix.is_none() && binding.netlist_template.is_none() {
+                    binding.reference_prefix =
+                        rspice_design::symbol::placement_reference_prefix(cell);
+                }
                 let (parameters, parameter_contract_error) =
                     match cell_parameter_contract(cell, Some(view)) {
                         Ok(names) => (names, None),
@@ -239,6 +246,41 @@ mod tests {
             [("r", false), ("c", true)]
         );
         assert!(candidate.parameter_contract_error.is_none());
+    }
+
+    /// A cell whose symbol sets a reference prefix places parts named with
+    /// it; one whose symbol keeps the subcircuit's own X places them as
+    /// before.
+    #[test]
+    fn a_placement_takes_the_reference_prefix_its_symbol_sets() {
+        use rspice_design::symbol::{
+            SYMBOL_EDITOR_METADATA_KEY, SymbolDocument, SymbolEditorMetadata,
+        };
+        let candidate = |prefix: &str| {
+            let metadata = SymbolEditorMetadata {
+                reference_prefix: prefix.to_owned(),
+                ..SymbolEditorMetadata::for_document(&SymbolDocument::default())
+            };
+            let mut symbol = View::new("symbol", ViewType::Symbol);
+            symbol.metadata.insert(
+                SYMBOL_EDITOR_METADATA_KEY.to_owned(),
+                metadata.encode().unwrap(),
+            );
+            let mut cell = Cell::new("amp");
+            cell.add_view(View::new("schematic", ViewType::Schematic));
+            cell.add_view(symbol);
+            let mut library = Library::new("work");
+            library.add_cell(cell);
+            let mut libraries = LibraryManager::new();
+            libraries.add_library(library);
+            library_cell_placement_candidates(&libraries, &ProjectWorkspace::default())
+                .pop()
+                .expect("schematic candidate")
+                .binding
+                .reference_prefix
+        };
+        assert_eq!(candidate("U").as_deref(), Some("U"));
+        assert_eq!(candidate("X"), None);
     }
 
     #[test]

@@ -670,13 +670,13 @@ fn the_rotation_row_turns_a_text_run_as_one_named_undo_step() {
     assert_eq!(history.undo_step(&key), Some("Rotate text"));
 }
 
-/// A parameter the cell declares to its instances can be placed as a label
-/// from the inspector, as one undo step named for it: lettered with the
-/// parameter's default, shown on instances, and selected. A parameter that
-/// has a label is not offered again, and hiding the label is a step of its
-/// own.
+/// Nothing selected, the Symbol section has a switch for each parameter the
+/// cell declares to its instances. Turning one on places a label lettered
+/// with the parameter's default below the value; turning it off hides that
+/// label, which keeps its place; each flip is one undo step named for it,
+/// and the section stays in front for the next switch.
 #[test]
-fn a_parameter_the_cell_declares_is_placed_as_a_label() {
+fn a_parameter_switch_letters_it_on_placed_parts() {
     let mut editor = Editor::new();
     let key = editor.app.state.model.workspace.content.active_key();
     editor
@@ -693,14 +693,17 @@ fn a_parameter_the_cell_declares_is_placed_as_a_label() {
             "cdf.parameter_contract".to_owned(),
             r#"[{"name":"W","default":"1u"},{"name":"L","default":"180n"}]"#.to_owned(),
         );
+    editor
+        .app
+        .state
+        .design
+        .symbol
+        .editor
+        .set_selection(SymbolSelection::default());
     editor.pass(Vec::new());
-    assert_eq!(editor.values["Add label"], "choose a parameter");
+    assert!(editor.controls.contains_key("L"));
 
-    editor.click("Add label");
-    editor.pass(Vec::new());
     editor.click("W");
-    editor.pass(Vec::new());
-
     let document = editor
         .app
         .state
@@ -726,9 +729,15 @@ fn a_parameter_the_cell_declares_is_placed_as_a_label() {
         anchor.y > document.value_anchor.y,
         "a new label goes below the value"
     );
-    assert_eq!(
-        editor.app.state.design.symbol.editor.effective_selection(),
-        SymbolSelection::single_shape(added)
+    assert!(
+        editor
+            .app
+            .state
+            .design
+            .symbol
+            .editor
+            .effective_selection()
+            .is_empty()
     );
     let step = |editor: &Editor| {
         let history = &editor.app.state.design.symbol.history;
@@ -737,29 +746,73 @@ fn a_parameter_the_cell_declares_is_placed_as_a_label() {
             history.undo_step(&key).map(str::to_owned),
         )
     };
-    assert_eq!(step(&editor), (1, Some("Add label".to_owned())));
+    assert_eq!(step(&editor), (1, Some("Show label W".to_owned())));
 
-    editor.click("Show on instances");
-    let document = editor
+    editor.click("W");
+    let label = |editor: &Editor| {
+        let body = editor
+            .app
+            .state
+            .model
+            .load_active_symbol_document()
+            .unwrap()
+            .body;
+        (body.len(), body[added].clone())
+    };
+    let (shapes, hidden) = label(&editor);
+    assert_eq!(shapes, added + 1);
+    assert!(matches!(hidden, SymbolShape::Label { shown: false, .. }));
+    assert_eq!(step(&editor), (2, Some("Hide label W".to_owned())));
+
+    editor.click("W");
+    let (shapes, shown) = label(&editor);
+    assert_eq!(shapes, added + 1, "the hidden label is shown again");
+    assert!(matches!(shown, SymbolShape::Label { shown: true, .. }));
+    assert_eq!(step(&editor), (3, Some("Show label W".to_owned())));
+}
+
+/// Nothing selected, the Reference prefix row sets the letters every part
+/// placed from the symbol is named with, as one undo step. Text that is not
+/// one to eight letters is not taken.
+#[test]
+fn the_reference_prefix_row_sets_what_placement_names_parts_with() {
+    let mut editor = Editor::new();
+    let key = editor.app.state.model.workspace.content.active_key();
+    let prefix = |editor: &Editor| {
+        let document = editor
+            .app
+            .state
+            .model
+            .load_active_symbol_document()
+            .unwrap();
+        rspice_app_design::workbench::app::actions::workspace::symbol_document::load_active_symbol_editor_metadata(
+            &editor.app.state.model,
+            &document,
+        )
+        .unwrap()
+        .reference_prefix
+    };
+    editor
         .app
         .state
-        .model
-        .load_active_symbol_document()
-        .unwrap();
-    assert!(matches!(
-        &document.body[added],
-        SymbolShape::Label { shown: false, .. }
-    ));
-    assert_eq!(step(&editor), (2, Some("Hide label".to_owned())));
+        .design
+        .symbol
+        .editor
+        .set_selection(SymbolSelection::default());
+    editor.pass(Vec::new());
+    assert_eq!(editor.values["Reference prefix"], "X");
 
-    // W has its label; only L is offered now.
-    editor.app.state.design.symbol.editor.select_shape(0);
-    editor.controls.clear();
-    editor.pass(Vec::new());
-    editor.click("Add label");
-    editor.pass(Vec::new());
-    assert!(editor.controls.contains_key("L"));
-    assert!(!editor.controls.contains_key("W"));
+    editor.click("Reference prefix");
+    editor.replace("u");
+    assert_eq!(prefix(&editor), "U");
+    let history = &editor.app.state.design.symbol.history;
+    assert_eq!(history.undo_depth(&key), 1);
+    assert_eq!(history.undo_step(&key), Some("Set reference prefix"));
+
+    editor.replace("U2");
+    assert_eq!(prefix(&editor), "U");
+    assert!(editor.app.state.undo_active_symbol_document().unwrap());
+    assert_eq!(prefix(&editor), "X");
 }
 
 pub(crate) struct Editor {
@@ -857,7 +910,6 @@ impl Editor {
                             SymbolEditCapabilities {
                                 edit: !self.app.state.model.schematic_edit_read_only(),
                             },
-                            None,
                         ));
                     });
                 });

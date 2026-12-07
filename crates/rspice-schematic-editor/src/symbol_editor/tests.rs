@@ -163,7 +163,8 @@ fn fit_enlarges_a_small_symbol_no_further_than_the_cap() {
 fn paint_body(ui: &egui::Ui, viewport: SymbolViewport, document: &SymbolDocument, ink: Color32) {
     let painter = ui.painter().clone();
     let session = SymbolEditorSession::default();
-    let drawn = DrawnSymbol::new(&painter, viewport, document, &[], &session);
+    let editor = SymbolEditorMetadata::for_document(document);
+    let drawn = DrawnSymbol::new(&painter, viewport, document, &editor, &[], &session);
     let t = Tokens::get(ui.ctx());
     draw_body(
         &painter,
@@ -322,8 +323,10 @@ fn the_canvas_letters_a_label_with_its_default() {
 }
 
 /// An attribute is lettered as a new part letters it, in the size the sheet
-/// gives it at the canvas's zoom, and picked anywhere on that text: the end
-/// of a long value as surely as its start, and nothing past it.
+/// gives it at the canvas's zoom, and picked anywhere on that text: the
+/// reference as placement names the part from the symbol's prefix, the value
+/// as the cell's name, the end of a long value as surely as its start, and
+/// nothing past it.
 #[test]
 fn an_attribute_is_lettered_as_placed_and_picked_on_its_text() {
     use rspice_design::schematic::label_layout::{INSTANCE_NAME_WORLD, INSTANCE_VALUE_WORLD};
@@ -338,11 +341,21 @@ fn an_attribute_is_lettered_as_placed_and_picked_on_its_text() {
         value_anchor: Point::new(0, 30),
         ..SymbolDocument::default()
     };
-    let metadata = SymbolEditorMetadata::for_document(&document);
-    let mut session = SymbolEditorSession::default();
-    let mut instance = new_instance(None);
-    instance.value = "OPA_LONG_VALUE".to_owned();
-    session.in_place_instance = Some(instance.clone());
+    let mut metadata = SymbolEditorMetadata::for_document(&document);
+    metadata.reference_prefix = "u".to_owned();
+    let session = SymbolEditorSession {
+        canvas_source: Some(interaction::SymbolRequestSource {
+            project: rspice_vocabulary::product::ProjectId::new(),
+            document: CellViewRef::new("work", "OPA_LONG_VALUE", "symbol"),
+            occurrence: None,
+            design_epoch: 0,
+            document_epoch: 0,
+            library_revision: 0,
+            window: 0,
+        }),
+        ..SymbolEditorSession::default()
+    };
+    let instance = drawn_instance(&session, &metadata);
     let lettering = |kind| {
         let attribute = metadata
             .attributes
@@ -362,7 +375,7 @@ fn an_attribute_is_lettered_as_placed_and_picked_on_its_text() {
     };
 
     let reference = lettering(SymbolAttributeKind::Reference);
-    assert_eq!(reference.text, "X1");
+    assert_eq!(reference.text, "U1");
     assert_eq!(reference.font.size, INSTANCE_NAME_WORLD * 4.0);
     let value = lettering(SymbolAttributeKind::Value);
     assert_eq!(value.text, "OPA_LONG_VALUE");
@@ -387,12 +400,17 @@ fn an_attribute_is_lettered_as_placed_and_picked_on_its_text() {
 }
 
 /// In its own view a symbol is lettered with the name and value placing its
-/// cell gives a new part.
+/// cell gives a new part: named with the prefix the symbol sets, as
+/// placement names it, and with the subcircuit's own X while it sets that.
 #[test]
 fn the_canvas_letters_the_name_and_value_a_new_part_takes() {
-    let instance = new_instance(Some(&CellViewRef::new("work", "amp", "symbol")));
+    let symbol = CellViewRef::new("work", "amp", "symbol");
+    let mut metadata = SymbolEditorMetadata::default();
+    let instance = new_instance(Some(&symbol), &metadata);
     assert_eq!(instance.name, "X1");
     assert_eq!(instance.value, "amp");
+    metadata.reference_prefix = "u".to_owned();
+    assert_eq!(new_instance(Some(&symbol), &metadata).name, "U1");
 }
 
 /// A pin whose name the symbol hides: a placed part letters no name there,
@@ -470,7 +488,7 @@ fn a_hidden_pin_name_is_lettered_only_while_its_pin_is_selected() {
                     &ui.painter().clone(),
                     viewport.world_to_screen(Point::origin()),
                     viewport.zoom,
-                    &new_instance(None),
+                    &new_instance(None, &SymbolEditorMetadata::default()),
                     &resolved,
                     Stroke::new(1.0, Color32::WHITE),
                 );
@@ -512,7 +530,7 @@ fn an_attribute_with_nothing_to_letter_is_drawn_and_picked_only_while_selected()
     let (lettering, standing_in) = attribute_lettering(
         &document,
         model,
-        &new_instance(None),
+        &new_instance(None, &metadata),
         viewport.world_to_screen(document.origin),
         viewport.zoom,
         PICK_PIXELS_PER_POINT,

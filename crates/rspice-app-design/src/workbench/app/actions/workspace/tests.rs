@@ -890,10 +890,7 @@ fn symbol_undo_and_redo_restore_editor_sidecar_atomically() {
         "Edit",
     );
     let mut edited = baseline.clone();
-    edited
-        .attribute_mut(crate::state::SymbolAttributeKind::Value)
-        .expect("the value attribute exists")
-        .default_value = "durable annotation".to_owned();
+    edited.reference_prefix = "U".to_owned();
     state
         .store_active_symbol_editor_bundle(&document, &edited)
         .expect("edited symbol bundle stores");
@@ -901,10 +898,7 @@ fn symbol_undo_and_redo_restore_editor_sidecar_atomically() {
     let annotation = |state: &mut DesignTestHost| {
         crate::workbench::app::load_active_symbol_editor_metadata(&state.model, &document)
             .expect("the sidecar loads")
-            .attribute(crate::state::SymbolAttributeKind::Value)
-            .expect("the value attribute survives")
-            .default_value
-            .clone()
+            .reference_prefix
     };
 
     assert!(
@@ -912,13 +906,13 @@ fn symbol_undo_and_redo_restore_editor_sidecar_atomically() {
             .undo_active_symbol_document()
             .expect("symbol bundle undo succeeds")
     );
-    assert_eq!(annotation(&mut state), "VALUE");
+    assert_eq!(annotation(&mut state), "X");
     assert!(
         state
             .redo_active_symbol_document()
             .expect("symbol bundle redo succeeds")
     );
-    assert_eq!(annotation(&mut state), "durable annotation");
+    assert_eq!(annotation(&mut state), "U");
 }
 
 #[test]

@@ -197,22 +197,6 @@ fn the_zoom_chip_reads_the_in_place_view() {
     );
 }
 
-/// Every text painted in `output`.
-fn painted(output: &egui::FullOutput) -> Vec<String> {
-    fn collect(shape: &egui::Shape, into: &mut Vec<String>) {
-        match shape {
-            egui::Shape::Text(text) => into.push(text.galley.text().to_owned()),
-            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, into)),
-            _ => {}
-        }
-    }
-    let mut texts = Vec::new();
-    for clipped in &output.shapes {
-        collect(&clipped.shape, &mut texts);
-    }
-    texts
-}
-
 /// The canvas's bounds as the frame announces them.
 fn canvas_rect(output: &egui::FullOutput) -> egui::Rect {
     let bounds = output
@@ -235,8 +219,8 @@ fn canvas_rect(output: &egui::FullOutput) -> egui::Rect {
 }
 
 /// While the symbol is edited in place, every place that names the document
-/// says so and names the instance: the status bar, the window title, the
-/// inspector's header and the canvas's announced name. Leaving takes it all
+/// says so and names the instance: the status bar, the window title and the
+/// canvas's announced name. Leaving takes it all
 /// back to the sheet.
 #[test]
 fn the_shell_says_the_symbol_is_edited_in_place_and_where() {
@@ -277,11 +261,6 @@ fn the_shell_says_the_symbol_is_edited_in_place_and_where() {
             .starts_with("Symbol editor canvas, in place on X1 in top. "),
         "{}",
         canvas.label
-    );
-    let output = fixture.replay.frame(vec![]);
-    assert!(
-        painted(&output).contains(&"In place on X1".to_owned()),
-        "the inspector's header says where"
     );
 
     fixture.replay.key(egui::Key::Escape, egui::Modifiers::NONE);

@@ -9,21 +9,19 @@ use rspice_design::symbol::{
     MAX_SYMBOL_PIN_NAME_BYTES, MAX_SYMBOL_TEXT_BYTES, SymbolAttributeKind, SymbolDash,
     SymbolDocument, SymbolEditorMetadata, SymbolFill, SymbolPin, SymbolPinElectricalKind,
     SymbolShape, SymbolStroke, SymbolStyle, SymbolTextAlign, SymbolTextRotation, SymbolTextSize,
-    pin_name_syntax_refusal,
+    pin_name_syntax_refusal, reference_prefix_refusal,
 };
 use rspice_design_model::{
     Point,
-    cell_view::CellViewRef,
     port::{PortDirection, PortSpec},
     symbol_pin::{SymbolPinSide, SymbolPinStyle},
 };
+use rspice_ui_kit::panels::inspector::muted_inspector_copy;
 use rspice_ui_kit::panels::{
-    PANEL_INSET, Problem, WorkbenchIcon, labeled_icon_button, panel_bleed, panel_inset,
-    property_row, property_row_combo, property_row_combo_showing, property_row_input,
-    property_row_problem, section_header, section_header_words,
+    Problem, WorkbenchIcon, labeled_icon_button, property_row, property_row_combo,
+    property_row_combo_showing, property_row_input, property_row_problem, section_header,
+    section_header_words, subsection_header,
 };
-use rspice_ui_kit::theme::{self, FontWeight};
-use rspice_ui_kit::tokens::{self, Tokens};
 
 /// The field-edit lifetime. Selection here identifies the draft, not a second selection owner.
 #[derive(Debug, Clone, Default)]
@@ -102,11 +100,10 @@ pub struct SymbolInspectorRequest {
 
 /// The symbol inspector. `ports` is the interface the symbol answers to, and
 /// `interface_source` names what it is read from: the schematic, the compiled
-/// module or the bound model. `in_place_on` names the instance the symbol is
-/// edited in place at, while it is.
+/// module or the bound model.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the document and its metadata, the interface and what it is read from, its parameters, the session, what it may edit and where it is edited"
+    reason = "the document and its metadata, the interface and what it is read from, its parameters, the session and what it may edit"
 )]
 pub fn show(
     ui: &mut Ui,
@@ -118,7 +115,6 @@ pub fn show(
     parameters: &[LabelParameter],
     editor: &SymbolEditorSession,
     capabilities: SymbolEditCapabilities,
-    in_place_on: Option<&str>,
 ) -> SymbolInspectorRequest {
     let expected_selection = editor.effective_selection();
     let mut edit = InspectorEdit {
@@ -136,14 +132,13 @@ pub fn show(
         edit.session.generation,
     );
     ui.push_id(field_id, |ui| {
-        hero(ui, &source.document, &document, ports, in_place_on);
         ui.add_enabled_ui(capabilities.edit, |ui| {
             let selection = edit.selection.clone();
             let total = selection.len();
             let only_pins = selection.shapes.is_empty() && selection.attributes.is_empty();
-            // Nothing selected draws nothing: the hero and the definition
-            // section are what the panel has to say about the symbol itself.
-            if only_pins && !selection.pins.is_empty() {
+            if total == 0 {
+                changed |= symbol_section(ui, &mut edit, &mut document, &mut metadata, parameters);
+            } else if only_pins {
                 let names = selection.pins.iter().cloned().collect::<Vec<_>>();
                 changed |= pin_section(
                     ui,
@@ -168,13 +163,6 @@ pub fn show(
             } else if let Some(kind) = selection.attributes.iter().next() {
                 changed |= attribute_section(ui, &mut edit, &mut document, &mut metadata, *kind);
             }
-        });
-        // The pin list is the navigator's, including the ports no pin was
-        // placed for: one list, in one place, rather than the same numbered
-        // pins with the same marks on two panels at once.
-        section_header(ui, "Parameters", None);
-        ui.add_enabled_ui(capabilities.edit, |ui| {
-            changed |= add_label_row(ui, &mut edit, &mut document, parameters);
         });
     });
     edit.session.selection = edit.selection.clone();
@@ -225,87 +213,6 @@ impl InspectorEdit {
     fn select_pin(&mut self, name: impl Into<String>) {
         self.selection = SymbolSelection::single_pin(name);
     }
-}
-
-// =============================================================================
-// Hero
-// =============================================================================
-
-/// The symbol's header: its preview, where it lives, its name, and what it
-/// holds or, edited in place, the instance it stands at.
-fn hero(
-    ui: &mut Ui,
-    reference: &CellViewRef,
-    document: &SymbolDocument,
-    ports: &[PortSpec],
-    in_place_on: Option<&str>,
-) {
-    let t = Tokens::get(ui.ctx());
-    let inset = panel_inset(ui);
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 64.0), egui::Sense::hover());
-    // The band reaches the panel's edges; its text keeps the panel inset on
-    // the right.
-    let band = panel_bleed(ui, rect);
-    let preview = egui::Rect::from_min_max(
-        band.min,
-        egui::pos2((band.left() + 82.0).min(band.right()), band.bottom()),
-    );
-    ui.painter().rect_filled(preview, 0.0, t.color.canvas_bg);
-    ui.painter().vline(
-        preview.right(),
-        preview.y_range(),
-        egui::Stroke::new(1.0, t.color.border),
-    );
-    ui.painter().hline(
-        band.x_range(),
-        band.bottom(),
-        egui::Stroke::new(1.0, t.color.border),
-    );
-    super::draw_document_preview(
-        ui.painter(),
-        preview.shrink(14.0),
-        document,
-        ports,
-        &reference.cell,
-        t.color.symbol,
-    );
-
-    let text_left = preview.right() + PANEL_INSET;
-    let painter = ui.painter().with_clip_rect(egui::Rect::from_x_y_ranges(
-        text_left..=(rect.right() - inset).max(text_left),
-        rect.y_range(),
-    ));
-    let at = |y: f32| egui::pos2(text_left, rect.top() + y);
-    painter.text(
-        at(12.0),
-        egui::Align2::LEFT_CENTER,
-        format!(
-            "{} / {} · {}",
-            reference.library,
-            reference.cell,
-            reference.view.to_ascii_uppercase()
-        ),
-        theme::mono(tokens::FS_0, FontWeight::Regular),
-        t.color.text_dim,
-    );
-    painter.text(
-        at(31.0),
-        egui::Align2::LEFT_CENTER,
-        &reference.cell,
-        theme::sans(tokens::FS_2, FontWeight::SemiBold),
-        t.color.text,
-    );
-    painter.text(
-        at(49.0),
-        egui::Align2::LEFT_CENTER,
-        in_place_on.map_or_else(
-            || document_counts(document),
-            |instance| format!("In place on {instance}"),
-        ),
-        theme::sans(tokens::FS_0, FontWeight::Regular),
-        t.color.text_dim,
-    );
 }
 
 /// What the symbol holds, as the header counts it: "1 pin · 3 body shapes".
@@ -1288,20 +1195,6 @@ fn attribute_section(
         Some(&format!("{} · {COORDINATE_UNIT}", kind.key())),
     );
 
-    let current_value = metadata.attributes[index].default_value.clone();
-    if let Some(value) = text_row(
-        ui,
-        edit,
-        &before,
-        ("attribute-value", kind),
-        "Default value",
-        &current_value,
-        |value| value.len() <= MAX_SYMBOL_TEXT_BYTES && !value.chars().any(char::is_control),
-    ) {
-        metadata.attributes[index].default_value = value;
-        changed = true;
-    }
-
     // One control with one label. The row used to be a hand-built pair off
     // the grid whose tick box re-labelled itself "Shown" / "Hidden", saying
     // twice what the tick already said.
@@ -1464,71 +1357,102 @@ fn multi_selection_section(ui: &mut Ui, pins: usize, shapes: usize, attributes: 
     section_header(ui, "Selection", Some(&format!("{total} selected")));
 }
 
-/// Places a label for a parameter of the symbol's form that has none yet,
-/// below the value and every label already placed, and selects it.
-fn add_label_row(
+/// Nothing selected: the symbol's own rows, what every part placed from it
+/// shows. The reference prefix names the parts ("U" places U1, U2, written
+/// XU1 in the deck); a switch for each parameter the cell declares letters
+/// it on every placed part. Each edit is one undo step named for it.
+fn symbol_section(
     ui: &mut Ui,
     edit: &mut InspectorEdit,
     document: &mut SymbolDocument,
+    metadata: &mut SymbolEditorMetadata,
     parameters: &[LabelParameter],
 ) -> bool {
-    let labelled = |name: &str| {
-        document.body.iter().any(|shape| {
-            matches!(shape, SymbolShape::Label { parameter, .. } if parameter.eq_ignore_ascii_case(name))
-        })
-    };
-    let open = parameters
-        .iter()
-        .filter(|parameter| !labelled(&parameter.name))
-        .collect::<Vec<_>>();
-    let options = open
-        .iter()
-        .map(|parameter| (parameter.name.clone(), parameter.name.clone()))
-        .collect::<Vec<_>>();
-    let mut picked = String::new();
-    let shown = if parameters.is_empty() {
-        "no parameters"
-    } else if open.is_empty() {
-        "every parameter has one"
-    } else {
-        "choose a parameter"
-    };
-    if !property_row_combo_showing(
-        ui,
-        "Add label",
-        "symbol-add-label",
-        &mut picked,
-        &options,
-        shown,
-        !open.is_empty(),
-    ) {
+    section_header_words(ui, "Symbol", Some(&document_counts(document)));
+    let before = document.clone();
+    let mut changed = false;
+
+    let id = ui.id().with("symbol-reference-prefix");
+    let mut buffer = ui
+        .data_mut(|data| data.get_temp::<String>(id))
+        .unwrap_or_else(|| metadata.reference_prefix.clone());
+    let refusal = reference_prefix_refusal(buffer.trim());
+    let response = property_row_input(ui, "Reference prefix", &mut buffer, refusal.is_some());
+    if response.changed() {
+        ui.data_mut(|data| data.insert_temp(id, buffer.clone()));
+        let typed = buffer.trim().to_ascii_uppercase();
+        match reference_prefix_refusal(&typed) {
+            Some(reason) => edit.refusal = Some(reason.to_owned()),
+            None if typed != metadata.reference_prefix => {
+                edit.record_named_once(&before, "Set reference prefix".to_owned());
+                metadata.reference_prefix = typed;
+                changed = true;
+            }
+            None => {}
+        }
+    }
+    if response.lost_focus() {
+        ui.data_mut(|data| data.remove_temp::<String>(id));
+        edit.end_undo_group();
+    }
+
+    subsection_header(ui, "Parameters lettered on placed parts");
+    if parameters.is_empty() {
+        muted_inspector_copy(ui, "This cell declares no parameters.");
+    }
+    for parameter in parameters {
+        changed |= parameter_label_switch(ui, edit, document, parameter);
+    }
+    changed
+}
+
+/// One parameter's switch: on while a label letters it on placed parts.
+/// Turning it on shows the parameter's label, or places one below the value
+/// and every label already placed; turning it off hides the label, which
+/// keeps its place for when it is shown again.
+fn parameter_label_switch(
+    ui: &mut Ui,
+    edit: &mut InspectorEdit,
+    document: &mut SymbolDocument,
+    parameter: &LabelParameter,
+) -> bool {
+    let label = document.body.iter().position(|shape| {
+        matches!(shape, SymbolShape::Label { parameter: name, .. } if name.eq_ignore_ascii_case(&parameter.name))
+    });
+    let on = label.is_some_and(|index| {
+        matches!(document.body[index], SymbolShape::Label { shown: true, .. })
+    });
+    if !rspice_ui_kit::panels::property_row_switch(ui, &parameter.name, on, true).changed() {
         return false;
     }
-    let Some(parameter) = open.iter().find(|parameter| parameter.name == picked) else {
-        return false;
-    };
-    let lowest = document
-        .body
-        .iter()
-        .filter_map(|shape| match shape {
-            SymbolShape::Label { anchor, .. } => Some(anchor.y),
-            _ => None,
-        })
-        .chain([document.value_anchor.y])
-        .max()
-        .unwrap_or_default();
+    let before = document.clone();
+    if let Some(SymbolShape::Label { shown, .. }) = label.map(|index| &mut document.body[index]) {
+        *shown = !on;
+    } else {
+        let lowest = document
+            .body
+            .iter()
+            .filter_map(|shape| match shape {
+                SymbolShape::Label { anchor, .. } => Some(anchor.y),
+                _ => None,
+            })
+            .chain([document.value_anchor.y])
+            .max()
+            .unwrap_or_default();
+        document.body.push(SymbolShape::Label {
+            anchor: Point::new(document.value_anchor.x, lowest + LABEL_PITCH),
+            parameter: parameter.name.clone(),
+            default: parameter.default.clone(),
+            size: SymbolTextSize::Normal,
+            align: SymbolTextAlign::Left,
+            rotation: SymbolTextRotation::R0,
+            shown: true,
+        });
+    }
+    let step = if on { "Hide label" } else { "Show label" };
     edit.undo_before
-        .push((document.clone(), "Add label".to_owned()));
-    document.body.push(SymbolShape::Label {
-        anchor: Point::new(document.value_anchor.x, lowest + LABEL_PITCH),
-        parameter: parameter.name.clone(),
-        default: parameter.default.clone(),
-        size: SymbolTextSize::Normal,
-        align: SymbolTextAlign::Left,
-        rotation: SymbolTextRotation::R0,
-        shown: true,
-    });
-    edit.selection = SymbolSelection::single_shape(document.body.len() - 1);
+        .push((before, format!("{step} {}", parameter.name)));
+    edit.end_undo_group();
     true
 }
 

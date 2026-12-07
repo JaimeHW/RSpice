@@ -63,10 +63,7 @@ fn retained_symbol_drafts_require_the_same_open_view_revision_and_window() {
             let mut metadata =
                 rspice_app_design::workbench::app::actions::workspace::symbol_document::load_active_symbol_editor_metadata(&state.model, &before)
                     .unwrap();
-            metadata
-                .attribute_mut(rspice_design::symbol::SymbolAttributeKind::Value)
-                .expect("the value attribute")
-                .default_value = "10k".to_owned();
+            metadata.reference_prefix = "R".to_owned();
             state
                 .store_active_symbol_editor_bundle(&before, &metadata)
                 .unwrap();

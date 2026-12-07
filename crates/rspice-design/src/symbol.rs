@@ -62,7 +62,7 @@ pub const SYMBOL_DOCUMENT_METADATA_KEY: &str = "rspice.symbol.document.v1";
 /// discarding the richer authoring contract.
 pub const SYMBOL_EDITOR_METADATA_KEY: &str = "rspice.symbol.editor.v1";
 /// Schema 5 holds the attributes alone; a symbol keeps no revision records.
-pub const SYMBOL_EDITOR_METADATA_SCHEMA_VERSION: u16 = 5;
+pub const SYMBOL_EDITOR_METADATA_SCHEMA_VERSION: u16 = 6;
 
 /// Resource and geometry limits for authored symbol metadata.
 ///
@@ -588,15 +588,26 @@ impl SymbolAttributeKind {
 #[serde(deny_unknown_fields)]
 pub struct SymbolAttribute {
     pub kind: SymbolAttributeKind,
-    pub default_value: String,
     pub shown: bool,
     pub position: Point,
 }
+
+/// The reference prefix a symbol gives the parts placed from it when it
+/// names none of its own: the `X` of a subcircuit instance.
+pub const DEFAULT_REFERENCE_PREFIX: &str = "X";
+
+/// The longest reference prefix a symbol may give its parts.
+pub const MAX_REFERENCE_PREFIX_LETTERS: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SymbolEditorMetadata {
     pub schema_version: u16,
+    /// The letters every part placed from this symbol is named with, then a
+    /// number: "U" places U1, U2. Virtuoso calls it the instance name
+    /// prefix. The deck writes the `X` a subcircuit instance needs in front
+    /// of a name that does not start with one, so U1 is written XU1.
+    pub reference_prefix: String,
     pub attributes: Vec<SymbolAttribute>,
 }
 
@@ -604,9 +615,44 @@ impl Default for SymbolEditorMetadata {
     fn default() -> Self {
         Self {
             schema_version: SYMBOL_EDITOR_METADATA_SCHEMA_VERSION,
+            reference_prefix: DEFAULT_REFERENCE_PREFIX.to_owned(),
             attributes: Vec::new(),
         }
     }
+}
+
+/// Why `prefix` cannot be a symbol's reference prefix, if it cannot: one to
+/// eight letters, which placement follows with the part's number.
+pub fn reference_prefix_refusal(prefix: &str) -> Option<&'static str> {
+    if prefix.is_empty() {
+        Some("A reference prefix needs at least one letter.")
+    } else if prefix.len() > MAX_REFERENCE_PREFIX_LETTERS {
+        Some("A reference prefix is at most eight letters.")
+    } else if !prefix.chars().all(|letter| letter.is_ascii_alphabetic()) {
+        Some("A reference prefix is letters only: the part's number follows it.")
+    } else {
+        None
+    }
+}
+
+/// The reference prefix `cell`'s symbol gives parts placed from it, when it
+/// sets one other than the subcircuit instance's own `X`. The symbol is the
+/// cell's view named `symbol`, else its first symbol view, as a placed part
+/// is drawn with.
+pub fn placement_reference_prefix(cell: &crate::library::Cell) -> Option<String> {
+    use crate::library::ViewType;
+    let view = cell
+        .get_view("symbol")
+        .filter(|view| view.view_type == ViewType::Symbol)
+        .or_else(|| {
+            cell.views_sorted()
+                .into_iter()
+                .find(|view| view.view_type == ViewType::Symbol)
+        })?;
+    let encoded = view.metadata.get(SYMBOL_EDITOR_METADATA_KEY)?;
+    serde_json::from_str::<SymbolEditorMetadata>(encoded)
+        .ok()?
+        .placement_reference_prefix()
 }
 
 /// Why `name` cannot name a pin that is its symbol's own, if it cannot: the
@@ -637,24 +683,31 @@ pub fn pin_name_syntax_refusal(name: &str) -> Option<&'static str> {
 }
 
 impl SymbolEditorMetadata {
+    /// The reference prefix a part placed from the symbol is named with,
+    /// when the symbol sets one other than the subcircuit instance's own
+    /// `X`: "U" places U1. Placement and the symbol canvas both read it.
+    pub fn placement_reference_prefix(&self) -> Option<String> {
+        let prefix = &self.reference_prefix;
+        (reference_prefix_refusal(prefix).is_none()
+            && !prefix.eq_ignore_ascii_case(DEFAULT_REFERENCE_PREFIX))
+        .then(|| prefix.to_ascii_uppercase())
+    }
+
     pub fn for_document(document: &SymbolDocument) -> Self {
         Self {
             attributes: vec![
                 SymbolAttribute {
                     kind: SymbolAttributeKind::Reference,
-                    default_value: "U?".to_owned(),
                     shown: !document.name_hidden,
                     position: document.name_anchor,
                 },
                 SymbolAttribute {
                     kind: SymbolAttributeKind::Value,
-                    default_value: "VALUE".to_owned(),
                     shown: !document.value_hidden,
                     position: document.value_anchor,
                 },
                 SymbolAttribute {
                     kind: SymbolAttributeKind::Model,
-                    default_value: String::new(),
                     shown: document.model_anchor.is_some(),
                     position: document
                         .model_anchor
@@ -694,6 +747,9 @@ impl SymbolEditorMetadata {
                 self.schema_version
             ));
         }
+        if let Some(reason) = reference_prefix_refusal(&self.reference_prefix) {
+            return Err(format!("Invalid symbol editor metadata: {reason}"));
+        }
         let mut kinds = HashSet::new();
         for attribute in &self.attributes {
             if !kinds.insert(attribute.kind) {
@@ -702,7 +758,6 @@ impl SymbolEditorMetadata {
                     attribute.kind.key()
                 ));
             }
-            validate_symbol_text(&attribute.default_value, "attribute value")?;
             validate_symbol_point(attribute.position, "attribute position")?;
         }
         if kinds.len() != SymbolAttributeKind::ALL.len() {
@@ -2134,7 +2189,9 @@ mod validation_tests {
             }],
             ..SymbolDocument::default()
         };
-        let metadata = SymbolEditorMetadata::for_document(&document);
+        let mut metadata = SymbolEditorMetadata::for_document(&document);
+        assert_eq!(metadata.reference_prefix, DEFAULT_REFERENCE_PREFIX);
+        metadata.reference_prefix = "OPA".to_owned();
         let mut view = View::new("symbol", ViewType::Symbol);
         view.metadata.insert(
             SYMBOL_EDITOR_METADATA_KEY.to_owned(),
@@ -2145,13 +2202,57 @@ mod validation_tests {
             SymbolEditorMetadata::load_from_view(&view, &document).expect("sidecar round trips");
 
         assert_eq!(restored, metadata);
+        assert_eq!(restored.placement_reference_prefix().as_deref(), Some("OPA"));
+    }
+
+    /// A reference prefix is one to eight letters, as placement follows it
+    /// with the part's number; anything else is refused with its reason,
+    /// and a stored one that breaks the rule does not load.
+    #[test]
+    fn a_reference_prefix_is_one_to_eight_letters() {
+        for accepted in ["U", "opa", "XAMP", "ABCDEFGH"] {
+            assert_eq!(reference_prefix_refusal(accepted), None, "{accepted}");
+        }
+        for refused in ["", "U1", "U?", "X_", "ABCDEFGHI", "Ü"] {
+            assert!(reference_prefix_refusal(refused).is_some(), "{refused}");
+        }
+        let metadata = SymbolEditorMetadata {
+            reference_prefix: "U1".to_owned(),
+            ..SymbolEditorMetadata::for_document(&SymbolDocument::default())
+        };
+        assert!(metadata.encode().is_err());
+    }
+
+    /// Placement names a part from a cell's symbol with the symbol's prefix,
+    /// and with none of its own (the deck's X) when the symbol sets X, has
+    /// no editor data, or has none at all.
+    #[test]
+    fn placement_reads_the_reference_prefix_of_the_cells_symbol() {
+        use crate::library::Cell;
+        let document = SymbolDocument::default();
+        let with_prefix = |prefix: &str| {
+            let metadata = SymbolEditorMetadata {
+                reference_prefix: prefix.to_owned(),
+                ..SymbolEditorMetadata::for_document(&document)
+            };
+            let mut view = View::new("symbol", ViewType::Symbol);
+            view.metadata.insert(
+                SYMBOL_EDITOR_METADATA_KEY.to_owned(),
+                metadata.encode().unwrap(),
+            );
+            let mut cell = Cell::new("amp");
+            cell.add_view(view);
+            cell
+        };
         assert_eq!(
-            restored
-                .attribute(SymbolAttributeKind::Reference)
-                .expect("reference attribute retained")
-                .default_value,
-            "U?"
+            placement_reference_prefix(&with_prefix("u")).as_deref(),
+            Some("U")
         );
+        assert_eq!(placement_reference_prefix(&with_prefix("X")), None);
+        let mut drawn_without = Cell::new("amp");
+        drawn_without.add_view(View::new("symbol", ViewType::Symbol));
+        assert_eq!(placement_reference_prefix(&drawn_without), None);
+        assert_eq!(placement_reference_prefix(&Cell::new("amp")), None);
     }
 
     #[test]

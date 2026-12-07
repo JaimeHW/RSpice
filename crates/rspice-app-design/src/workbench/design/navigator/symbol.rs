@@ -283,14 +283,8 @@ fn attributes_section(ui: &mut Ui, design: &mut DesignState, metadata: &SymbolEd
         let Some(attribute) = metadata.attribute(kind) else {
             continue;
         };
-        // A label that is shown and carries a value is the normal case.
-        let meta = if !attribute.shown {
-            "hidden"
-        } else if attribute.default_value.is_empty() {
-            "empty"
-        } else {
-            ""
-        };
+        // A shown label is the normal case.
+        let meta = if attribute.shown { "" } else { "hidden" };
         let row = TreeRow::new(kind.key())
             .mono()
             .indent(1)
