@@ -401,11 +401,10 @@ pub(crate) fn parsed_table(
     path: &str,
     standing: TableStanding,
     wav_channel: Option<u16>,
-) -> Result<Arc<PwlWaveform>, String> {
+) -> ParsedTable {
     /// More tables than this at once is not a working set; start over.
     const REMEMBERED: usize = 64;
-    static PARSED: OnceLock<Mutex<HashMap<TableStamp, Result<Arc<PwlWaveform>, String>>>> =
-        OnceLock::new();
+    static PARSED: OnceLock<Mutex<HashMap<TableStamp, ParsedTable>>> = OnceLock::new();
 
     let stamp = (PathBuf::from(path), standing, wav_channel);
     let mut parsed = PARSED
@@ -543,6 +542,9 @@ fn file_is_there(_: &str) -> bool {
 
 /// One table as it stood when it was checked, and the channel asked of it.
 type TableStamp = (PathBuf, TableStanding, Option<u16>);
+
+/// A table's parse, shared, or why the engine's loader cannot read it.
+type ParsedTable = Result<Arc<PwlWaveform>, String>;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn verified_digests() -> &'static Mutex<HashSet<ContentDigest>> {
