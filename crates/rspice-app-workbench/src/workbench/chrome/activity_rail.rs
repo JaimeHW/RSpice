@@ -197,7 +197,7 @@ pub const fn workspace_icon(workspace: Workspace) -> WorkbenchIcon {
         Workspace::Project => WorkbenchIcon::Project,
         Workspace::Design => WorkbenchIcon::Design,
         Workspace::Simulate => WorkbenchIcon::Simulate,
-        Workspace::Stimulus => WorkbenchIcon::Source,
+        Workspace::Stimulus => WorkbenchIcon::StimulusLibrary,
         Workspace::Results => WorkbenchIcon::Results,
         Workspace::Verify => WorkbenchIcon::Verify,
         Workspace::Models => WorkbenchIcon::Models,

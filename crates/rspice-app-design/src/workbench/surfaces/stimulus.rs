@@ -332,7 +332,7 @@ fn show_empty(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     let detail = messages.text(MessageId::StimulusLibraryEmptyDetail);
     let writable = cx.model.stimuli_refusal().is_none();
     let mut chosen = None;
-    empty_state_with_actions(ui, WorkbenchIcon::Source, &title, &detail, |ui| {
+    empty_state_with_actions(ui, WorkbenchIcon::StimulusLibrary, &title, &detail, |ui| {
         chosen = new_menu::empty_state_button(ui, messages, writable);
     });
     if let Some((family, kind)) = chosen {

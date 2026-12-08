@@ -263,7 +263,7 @@ pub const WORKSPACE_ACTIONS: [MobileNavigationAction; 8] = [
     },
     MobileNavigationAction {
         command: ids::STIMULUS_WORKSPACE,
-        icon: WorkbenchIcon::Source,
+        icon: WorkbenchIcon::StimulusLibrary,
         label: Workspace::Stimulus.label(),
     },
     MobileNavigationAction {

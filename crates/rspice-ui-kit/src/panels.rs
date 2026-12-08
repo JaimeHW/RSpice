@@ -58,10 +58,13 @@ pub enum WorkbenchIcon {
     /// the selection, as Shift+click does.
     SelectAdd,
     /// The independent-source mark — a circle around one cycle of a wave.
-    /// It is the schematic symbol for a stimulus, so the rail entry, the
-    /// library rows and the workspace's empty state all wear the same thing
-    /// the sheet draws.
+    /// It is the schematic symbol for a source, so Place and the rows that
+    /// stand for one source wear the same thing the sheet draws.
     Source,
+    /// The Stimulus Library: a stack of two sheets, the front one holding a
+    /// pulse. A shelf of waveforms rather than one source, so the rail entry
+    /// does not read as Place.
+    StimulusLibrary,
     Results,
     Verify,
     Models,
@@ -306,6 +309,19 @@ impl WorkbenchIcon {
                     (15.0, 13.84),
                     (15.5, 13.0),
                     (16.0, 12.0),
+                ]);
+            }
+            Self::StimulusLibrary => {
+                // The sheet behind shows only its top and right edges.
+                line(&[(7.0, 4.5), (20.5, 4.5), (20.5, 15.5)]);
+                closed(&[(3.5, 8.0), (17.0, 8.0), (17.0, 20.0), (3.5, 20.0)]);
+                line(&[
+                    (5.5, 16.5),
+                    (8.0, 16.5),
+                    (8.0, 11.5),
+                    (12.5, 11.5),
+                    (12.5, 16.5),
+                    (15.0, 16.5),
                 ]);
             }
             Self::Results => {

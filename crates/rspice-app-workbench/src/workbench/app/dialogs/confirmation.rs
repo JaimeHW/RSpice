@@ -352,7 +352,7 @@ fn document_icon(document: &ProjectDocumentId) -> WorkbenchIcon {
         ProjectDocumentId::ResultHistory => WorkbenchIcon::Results,
         ProjectDocumentId::ModelCatalog => WorkbenchIcon::Models,
         ProjectDocumentId::NetlistSource => WorkbenchIcon::Netlist,
-        ProjectDocumentId::StimulusLibrary => WorkbenchIcon::Source,
+        ProjectDocumentId::StimulusLibrary => WorkbenchIcon::StimulusLibrary,
     }
 }
 
