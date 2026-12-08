@@ -14,6 +14,11 @@ use rspice_simulation_contract::effective_variables::EffectiveDesignVariables;
 use crate::simulation::design_parameter_uses::{names_read_by, names_read_in};
 use crate::state::Component;
 
+/// How a refusal says the active test does not define a variable.
+const NOT_DEFINED: &str = " is not defined in the active test.";
+/// How a refusal says the active test defines a variable it cannot value.
+const NO_VALUE: &str = " has no value in the active test: ";
+
 /// The active test's variables as its run resolves them.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PreviewVariables {
@@ -114,6 +119,14 @@ impl PreviewVariables {
 
     /// The first of `names` the test leaves without a value, said in a
     /// sentence that names it. `None` when every one has a value.
+    /// Whether `message` is a refusal [`Self::refusal_in`] gave: a card
+    /// that reads a variable the active test leaves without a value, which is
+    /// the test's to fix rather than the stimulus's.
+    #[must_use]
+    pub fn is_refusal(message: &str) -> bool {
+        message.ends_with(NOT_DEFINED) || message.contains(NO_VALUE)
+    }
+
     fn refusal(&self, names: Vec<String>) -> Option<String> {
         names.into_iter().find_map(|name| {
             if self.value(&name).is_some() {
@@ -125,10 +138,8 @@ impl PreviewVariables {
                     .iter()
                     .find(|(held, _)| held.eq_ignore_ascii_case(&name))
                 {
-                    Some((held, reason)) => {
-                        format!("{held} has no value in the active test: {reason}.")
-                    }
-                    None => format!("{name} is not defined in the active test."),
+                    Some((held, reason)) => format!("{held}{NO_VALUE}{reason}."),
+                    None => format!("{name}{NOT_DEFINED}"),
                 },
             )
         })

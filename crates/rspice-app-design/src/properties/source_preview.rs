@@ -922,23 +922,32 @@ pub(crate) fn paint_mini(
             };
             paint_trace(painter, trace, &placement, ink, 1.0);
         }
-        // A definition reading a variable the active test does not define is
-        // still the shape its type draws: its type's mark, faint, never a flat
-        // line that reads as a level.
-        (Err(_), _) if gap.names_variable => {
-            paint_family_mark(painter, plot, gap.family, t.color.text_faint);
-        }
-        // A card the engine refused, for a definition that should have drawn,
-        // is the one case a mark must not read as data: the flat line this
-        // used to draw is a level the definition does not hold.
-        (Err(_), _) if !gap.ordinary => crate::ui::widgets::paint_status_mark(
-            painter,
-            Rect::from_center_size(plot.center(), Vec2::splat(plot.height())),
-            crate::ui::widgets::StatusMark::Warning,
-            t.color.warn,
-        ),
-        _ => paint_unread_table(painter, plot, t.color.text_faint),
+        _ => match gap.stand_in(curve.as_ref().err()) {
+            StandIn::FamilyMark => {
+                paint_family_mark(painter, plot, gap.family, t.color.text_faint);
+            }
+            StandIn::Warning => crate::ui::widgets::paint_status_mark(
+                painter,
+                Rect::from_center_size(plot.center(), Vec2::splat(plot.height())),
+                crate::ui::widgets::StatusMark::Warning,
+                t.color.warn,
+            ),
+            StandIn::Unread => paint_unread_table(painter, plot, t.color.text_faint),
+        },
     }
+}
+
+/// What a mini draws where its curve would be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StandIn {
+    /// The type's own mark, faint: the definition is fine, and the active
+    /// test leaves a variable it reads without a value.
+    FamilyMark,
+    /// The warning mark: the engine refused a card that should have drawn,
+    /// the one case a mark must not read as data.
+    Warning,
+    /// The unread table: nothing was refused, or having no curve is ordinary.
+    Unread,
 }
 
 /// What a mini draws in the slot a curve would have filled.
@@ -950,9 +959,6 @@ pub(crate) struct MiniGap {
     /// not a warning: a `PWL FILE` table or a wave file is read from a path
     /// this process may not be able to reach.
     ordinary: bool,
-    /// Whether the definition reads a design variable, so having no curve
-    /// means the active test does not define it, and the mark is its type's.
-    names_variable: bool,
 }
 
 impl MiniGap {
@@ -962,7 +968,19 @@ impl MiniGap {
         Self {
             family,
             ordinary: matches!(family, StimulusFamily::PwlFile | StimulusFamily::WaveFile),
-            names_variable: stimulus_realize::names_design_variable(definition),
+        }
+    }
+
+    /// What stands where the curve would be, for a definition the engine
+    /// refused with `refusal`, or drew nothing for. Only the refusal that
+    /// names a variable the active test leaves without a value is calm: a
+    /// definition that reads a variable and is refused for another reason is
+    /// still refused.
+    fn stand_in(self, refusal: Option<&String>) -> StandIn {
+        match refusal {
+            Some(message) if PreviewVariables::is_refusal(message) => StandIn::FamilyMark,
+            Some(_) if !self.ordinary => StandIn::Warning,
+            _ => StandIn::Unread,
         }
     }
 }
@@ -1137,6 +1155,30 @@ pub(crate) fn paint_preview_card(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A definition refused because the active test leaves a variable it
+    /// reads without a value draws its type's calm mark; one that reads a
+    /// variable and is refused for any other reason draws the warning.
+    #[test]
+    fn only_a_variable_without_a_value_draws_the_calm_type_mark() {
+        let mut braced = StimulusDefinition::new(
+            "braced",
+            crate::state::ComponentType::VoltageSourceSin,
+            crate::state::stimulus_library::now_unix_ms,
+        )
+        .expect("a sine source is placeable");
+        braced.value = "0".to_owned();
+        braced.params = "va={amp} freq=0".to_owned();
+        let gap = MiniGap::of(&braced);
+
+        let missing = PreviewVariables::none()
+            .refusal_in("SIN(0 {amp} 1k)")
+            .expect("amp has no value");
+        assert_eq!(gap.stand_in(Some(&missing)), StandIn::FamilyMark);
+        let refused = "The frequency must be greater than zero.".to_owned();
+        assert_eq!(gap.stand_in(Some(&refused)), StandIn::Warning);
+        assert_eq!(gap.stand_in(None), StandIn::Unread);
+    }
 
     /// Every tick this surface publishes goes through the engineering
     /// formatter. `3.00e-3` on a card whose whole job is to say what a source

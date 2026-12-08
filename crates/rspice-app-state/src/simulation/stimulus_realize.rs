@@ -512,7 +512,7 @@ mod variables;
 pub(crate) use derived::design_variable;
 pub use derived::{
     Guide, PwlMarker, Reading, Readout, SpanChoice, StimulusRealization, definition_trace,
-    draw_trace, legible_window, names_design_variable, shape_trace,
+    draw_trace, legible_window, shape_trace,
 };
 pub use drawn::{Realisation, draws_a_train};
 pub use trace::{EnvelopeColumn, TraceReading, WaveformTrace, sample_trace};

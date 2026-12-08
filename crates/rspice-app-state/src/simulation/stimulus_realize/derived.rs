@@ -626,15 +626,6 @@ pub(crate) fn design_variable(value: &str) -> Option<String> {
     (!inner.is_empty()).then(|| inner.to_owned())
 }
 
-/// Whether any field of this definition is held by a design variable.
-///
-/// Read off the authored text, because that is all there is at this boundary:
-/// the parser refuses a braced field against an empty scope without saying
-/// that a brace was why.
-pub fn names_design_variable(record: &StimulusDefinition) -> bool {
-    record.value.contains('{') || record.params.contains('{')
-}
-
 /// How much of this waveform you have to see before you have seen it.
 fn fit_span(spec: &SourceSpec, timing: PreviewTiming) -> f64 {
     let stop = timing.tstop;
