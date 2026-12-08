@@ -1511,8 +1511,8 @@ fn draw_component_labels(
     }
 }
 
-/// The stimulus a follower follows, lettered on the line after its value
-/// and in the colour the canvas letters a swept value in: both say the
+/// The stimulus a follower follows, lettered on the line after its value's
+/// last line and in the colour the canvas letters a swept value in: both say the
 /// source's drive is set somewhere other than on the part. A source whose
 /// stimulus the project no longer has says so in the warning colour, because
 /// it drives nothing.
@@ -1548,17 +1548,35 @@ pub(crate) fn draw_stimulus_name(
         None => ("deleted stimulus", palette.warn),
     };
     let font = rspice_ui_kit::theme::sans(size, rspice_ui_kit::theme::FontWeight::Regular);
-    let line = painter
-        .fonts_mut(|fonts| rspice_ui_kit::text::layout_no_wrap(fonts, text, font.clone(), color))
-        .size()
-        .y;
-    let layout = compute_label_layout(pos, scale, component);
-    // A value that stands on its anchor grows away from the symbol upward;
-    // one hung from it or centred on it grows downward.
-    let step = if layout.value_align.y() == egui::Align::Max {
-        -line
-    } else {
+    let height = |text: &str| {
+        painter
+            .fonts_mut(|fonts| {
+                rspice_ui_kit::text::layout_no_wrap(fonts, text, font.clone(), color)
+            })
+            .size()
+            .y
+    };
+    let line = height(text);
+    // The value's whole block, every line of it: a source's value is lettered
+    // one parameter to a line.
+    let block = if rspice_design::schematic::value_label::value_pieces(component).is_some() {
         line
+    } else {
+        let value = super::super::source_labels::component_value_label_cached(component);
+        if value.is_empty() {
+            0.0
+        } else {
+            height(value.as_ref())
+        }
+    };
+    let layout = compute_label_layout(pos, scale, component);
+    // Past the block's far edge: a value that stands on its anchor grows
+    // upward, one hung from it grows downward, and one centred on it has
+    // the name centred a half line beyond its lower edge.
+    let step = match layout.value_align.y() {
+        egui::Align::Max => -block,
+        egui::Align::Min => block,
+        egui::Align::Center => (block + line) / 2.0,
     };
     if layout.value_upward {
         // Turned a quarter counter-clockwise, the next line is to the right.
