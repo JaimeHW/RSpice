@@ -1842,10 +1842,20 @@ endmodule
             let state_layout = crate::canonical_ir::state::CanonicalStateLayout::from_hir(
                 &report.canonical_ir.hir,
             );
+            // A routed model's contributions integrate their own charges in
+            // records after the layout's (see `crate::row_charge`), which a
+            // device sizes from the programs that address them.
+            let integration = report.model.row_charges.as_ref().map_or(0, |plan| {
+                (0..plan.lane_count())
+                    .map(|lane| plan.lane_slot(lane) + 1)
+                    .max()
+                    .unwrap_or(0)
+            });
             let mut context = crate::vm::VmContext::with_states(
                 report.model.num_terminals,
                 state_layout
-                    .family_len(crate::canonical_ir::state::CanonicalStateFamily::Integration),
+                    .family_len(crate::canonical_ir::state::CanonicalStateFamily::Integration)
+                    .max(integration),
             );
             context.cross_detectors.resize_with(
                 state_layout
