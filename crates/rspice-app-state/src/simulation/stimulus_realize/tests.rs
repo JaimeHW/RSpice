@@ -920,3 +920,39 @@ fn a_window_of_fewer_than_two_samples_is_no_curve() {
     }
     assert!(WaveformReadouts::of(&[]).is_none());
 }
+
+/// In the browser a follower of a File stimulus previews the table the
+/// stimulus stores, read from its bytes in the engine's memory: there is no
+/// file to read, and none is written.
+#[test]
+fn the_browser_previews_a_stored_table_from_its_bytes() {
+    let mut stimulus = crate::state::stimulus_library::definition::StimulusDefinition::new(
+        "bench_table",
+        ComponentType::VoltageSourcePwlFile,
+        crate::state::stimulus_library::now_unix_ms,
+    )
+    .expect("a stimulus");
+    stimulus.params = "file=data/bench.csv".to_owned();
+    stimulus.data_file = Some(StoredDataFile::new(
+        "data/bench.csv",
+        "0 0\n1e-6 4\n".as_bytes(),
+    ));
+    let mut follower = Component::new(1, ComponentType::VoltageSource, Point::origin());
+    follower.name = "V1".to_owned();
+    stimulus.use_on(&mut follower).expect("use");
+    let mut library = StimulusLibrary::default();
+    library.insert(stimulus).expect("insert");
+    let browser = rspice_simulation::netlist_gen::NetlistSourceData::project(
+        &crate::simulation::table_route::KeptTables,
+        None,
+        &library,
+    );
+
+    let spec = source_spec(&follower, browser, &PreviewVariables::none()).expect("the follower");
+    assert_eq!(preview_defect(&spec), None);
+    let table = super::table::Table::of(&spec)
+        .expect("a table")
+        .expect("read from the stored bytes");
+    assert_eq!(table.rows(), 2);
+    assert_eq!(table.level_range(), (0.0, 4.0));
+}

@@ -728,12 +728,8 @@ pub(crate) fn import_data_file(
             Err(reason) => Some(reason),
         }
     } else {
-        // The engine's own loader, reading the copy a run would read.
-        crate::simulation::table_route::materialized(&stored)
-            .ok()
-            .and_then(|copy| {
-                crate::simulation::table_route::engine_refusal(&copy.to_string_lossy(), None)
-            })
+        // The engine's own loader, reading the bytes a run would read.
+        crate::simulation::table_route::stored_table_refusal(&stored)
     };
     if let Some(reason) = unread {
         return refuse(model, wb, reason);

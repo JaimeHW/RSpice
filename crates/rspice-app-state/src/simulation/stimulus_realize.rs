@@ -516,9 +516,13 @@ impl WaveformReadouts {
 /// expansion, as one realisation.
 pub fn preview_defect(spec: &SourceSpec) -> Option<String> {
     match transient_part(spec) {
-        SourceSpec::PwlFile { path, .. } if !std::path::Path::new(path).is_file() => Some(format!(
-            "This preview needs the data file '{path}', which is not readable here."
-        )),
+        SourceSpec::PwlFile { path, .. }
+            if !crate::simulation::table_route::table_is_there(path) =>
+        {
+            Some(format!(
+                "This preview needs the data file '{path}', which is not readable here."
+            ))
+        }
         // There, and not a table: the evaluator would log the load failure and
         // return the offset, which is the same flat line a missing file draws.
         SourceSpec::PwlFile {

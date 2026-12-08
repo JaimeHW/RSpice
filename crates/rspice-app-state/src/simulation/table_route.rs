@@ -1,37 +1,49 @@
 //! Where a file-backed source's table is read from.
 //!
-//! A `PWL FILE=` card names a file, and the engine opens what it is given: its
-//! loader takes a path, never bytes. A stimulus also stores the file's bytes
-//! in the project document, so a project that has been zipped, mailed and
-//! opened where the original share is not mounted still holds the data its
-//! run needs — but only if something turns those bytes back into a file the
-//! engine can be pointed at.
+//! A `PWL FILE=` card names a path, and the engine reads the table there. A
+//! stimulus also stores the file's bytes in the project document, so a
+//! project that has been zipped, mailed and opened where the original share
+//! is not mounted still holds the data its run needs — but only if something
+//! puts those bytes where the engine reads a path.
 //!
 //! This module is that something, and it is the one owner of the rule every
 //! reader follows:
 //!
 //! 1. the file the card names, when it is there to be read;
-//! 2. otherwise the stimulus's stored copy, written once to a
-//!    content-addressed file in the user's cache;
+//! 2. otherwise the stimulus's stored copy: on the desktop written once to a
+//!    content-addressed file in the user's cache, and in the browser, which
+//!    has no file system, kept in the engine's memory under a
+//!    content-addressed path ([`KeptTables`]);
 //! 3. otherwise the named file again, so the refusal names what the user typed.
 //!
-//! The deck writer and every preview route through [`route`], so a waveform
-//! cannot draw in the instrument and then be refused by the run, or the other
-//! way round. Every generator gets its source data from [`project_source_data`],
-//! so the run, the previews and the exported deck read the same files.
+//! The deck writer and every preview route through [`SourceFiles`], so a
+//! waveform cannot draw in the instrument and then be refused by the run, or
+//! the other way round. Every generator gets its source data from
+//! [`project_source_data`], so the run, the previews and the exported deck
+//! read the same tables.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use crate::product::ContentDigest;
+use rspice_core::device::pwl_file::{register_table, registered_table};
 use rspice_design::stimulus_library::definition::StoredDataFile;
 use rspice_design::stimulus_library::library::StimulusLibrary;
 use rspice_simulation::netlist_gen::{NetlistSourceData, NetlistSourceHost, TableRoute};
 
-/// Application file operations shared by generation and stimulus previews.
+/// What a reader in the browser is told about a table the project does not
+/// store.
+const BROWSER_READS_STORED_TABLES: &str = "the browser reads only the tables a project stores, \
+     so import the file into a stimulus to store it";
+
+/// The data-file host this platform's generation and stimulus previews read
+/// tables through: the desktop's files, and in the browser [`KeptTables`].
 pub struct SourceFiles;
 
+#[cfg(not(target_arch = "wasm32"))]
 impl NetlistSourceHost for SourceFiles {
     fn route_retaining(
         &self,
@@ -52,6 +64,90 @@ impl NetlistSourceHost for SourceFiles {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+impl NetlistSourceHost for SourceFiles {
+    fn route_retaining(
+        &self,
+        stored: &str,
+        data_root: Option<&Path>,
+        table: Option<&StoredDataFile>,
+    ) -> (TableRoute, Option<String>) {
+        KeptTables.route_retaining(stored, data_root, table)
+    }
+    fn is_file(&self, path: &str) -> std::io::Result<bool> {
+        KeptTables.is_file(path)
+    }
+    fn engine_refusal(&self, path: &str, wav_channel: Option<u16>) -> Option<String> {
+        KeptTables.engine_refusal(path, wav_channel)
+    }
+    fn named_file_matches(&self, path: &str, table: &StoredDataFile) -> Option<bool> {
+        KeptTables.named_file_matches(path, table)
+    }
+}
+
+/// The browser's data-file host. The browser has no file system, so a table
+/// there is the copy a stimulus stores, kept in the engine's memory under a
+/// path named by its digest ([`kept`]); the run seals it from there and
+/// carries it to the worker that solves. A line naming any other file names
+/// a table that is not there, and preparation refuses it in those words.
+///
+/// It touches no file on any platform, so the browser's rule is tested where
+/// the tests run.
+pub struct KeptTables;
+
+impl NetlistSourceHost for KeptTables {
+    fn route_retaining(
+        &self,
+        stored: &str,
+        data_root: Option<&Path>,
+        table: Option<&StoredDataFile>,
+    ) -> (TableRoute, Option<String>) {
+        let route = match table {
+            Some(table) => TableRoute::Retained(kept(table)),
+            None => TableRoute::Named(resolved(stored, data_root)),
+        };
+        (route, None)
+    }
+    fn is_file(&self, path: &str) -> std::io::Result<bool> {
+        if registered_table(path).is_some() {
+            Ok(true)
+        } else {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                BROWSER_READS_STORED_TABLES,
+            ))
+        }
+    }
+    fn engine_refusal(&self, path: &str, wav_channel: Option<u16>) -> Option<String> {
+        let kept = registered_table(path)?;
+        refusal_as_it_stands(path, TableStanding::Kept(kept.generation()), wav_channel)
+    }
+    /// There is no named file to disagree with the stored bytes.
+    fn named_file_matches(&self, _: &str, _: &StoredDataFile) -> Option<bool> {
+        None
+    }
+}
+
+/// The path the browser keeps `table`'s bytes under in the engine's memory,
+/// kept there now if they are not yet.
+///
+/// The path is named by the digest of the bytes, as the desktop's cache file
+/// is, so the same table always lands at the same path — the engine's source
+/// cache and a deck read back later find it again — and two stimuli storing
+/// different files of one name never share a path. The bytes are the
+/// stimulus's own, shared, not a copy.
+fn kept(table: &StoredDataFile) -> String {
+    let path = format!(
+        "{}/{}",
+        short_digest(&table.fingerprint()),
+        file_name(table.file_name(), table.is_recording())
+    );
+    if registered_table(&path).is_none() {
+        register_table(path.clone(), table.shared_bytes());
+    }
+    path
+}
+
 /// The project's source data: the one value every netlist generator is given.
 ///
 /// The run, every waveform preview, the Netlist workspace, the exported deck
@@ -69,6 +165,7 @@ pub fn project_source_data<'a>(
 }
 
 /// What a reader has to find a table with.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TableSources<'a> {
     /// The folder project-relative references resolve against, once the
@@ -96,6 +193,7 @@ pub fn resolved(stored: &str, data_root: Option<&Path>) -> String {
 }
 
 /// Which file this stored reference is read from here.
+#[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub(crate) fn route(stored: &str, sources: TableSources<'_>) -> TableRoute {
     let named = resolved(stored, sources.data_root);
@@ -115,6 +213,7 @@ pub(crate) fn route(stored: &str, sources: TableSources<'_>) -> TableRoute {
 /// The second half is why the retained copy could not be used, when it could
 /// not — a cache folder that cannot be written is the user's to hear about,
 /// beside the missing file it failed to stand in for.
+#[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub(crate) fn route_retaining(
     stored: &str,
@@ -203,7 +302,10 @@ pub fn recording(bytes: &[u8]) -> Result<Recording, String> {
 ///
 /// A digest this process has already written or verified is not checked again:
 /// previews ask every frame.
-pub fn materialized(table: &StoredDataFile) -> Result<PathBuf, String> {
+///
+/// The desktop's alone: the browser keeps the copy in memory ([`kept`]).
+#[cfg(not(target_arch = "wasm32"))]
+fn materialized(table: &StoredDataFile) -> Result<PathBuf, String> {
     let fingerprint = table.fingerprint();
     let path = cache_directory()
         .join(short_digest(&fingerprint))
@@ -232,13 +334,31 @@ pub fn materialized(table: &StoredDataFile) -> Result<PathBuf, String> {
 ///
 /// `None` when the named file cannot be read, which is the route's business
 /// rather than a disagreement.
+#[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub(crate) fn named_file_matches(named: &str, table: &StoredDataFile) -> Option<bool> {
     let bytes = std::fs::read(named).ok()?;
     Some(bytes == table.bytes())
 }
 
-/// Why the engine cannot load the table in this file, or `None` when it can.
+/// Why the engine cannot load the table `table` stores, or `None` when it
+/// can: the engine's own loader reading the stored bytes, so nothing is
+/// written or opened to ask, on the desktop or in the browser. An import asks
+/// this before it stores anything.
+#[must_use]
+pub fn stored_table_refusal(table: &StoredDataFile) -> Option<String> {
+    rspice_core::device::pwl_file::load_pwl_bytes_with_limits(
+        file_name(table.file_name(), table.is_recording()),
+        table.bytes(),
+        None,
+        rspice_core::ResourceLimits::default(),
+    )
+    .err()
+    .map(|error| error.to_string())
+}
+
+/// Why the engine cannot load the table at this path, or `None` when it can
+/// or when there is no table there.
 ///
 /// A file that is there and is not a table is the case nothing else catches:
 /// the transient evaluator logs the load failure and returns the source's
@@ -246,22 +366,23 @@ pub(crate) fn named_file_matches(named: &str, table: &StoredDataFile) -> Option<
 /// refused only after it has been dispatched. The answer is the engine's own
 /// loader's, so this states no grammar of its own.
 ///
-/// Remembered per file as it stands — its length and modification time — so a
-/// preview asking every frame reads the file once and an edited file is read
-/// again.
+/// Remembered per table as it stands ([`table_standing`]), so a preview
+/// asking every frame reads the table once and an edited one is read again.
 #[must_use]
 pub fn engine_refusal(path: &str, wav_channel: Option<u16>) -> Option<String> {
-    /// More files than this at once is not a working set; start over.
+    refusal_as_it_stands(path, table_standing(path).ok()?, wav_channel)
+}
+
+fn refusal_as_it_stands(
+    path: &str,
+    standing: TableStanding,
+    wav_channel: Option<u16>,
+) -> Option<String> {
+    /// More tables than this at once is not a working set; start over.
     const REMEMBERED: usize = 64;
     static CHECKED: OnceLock<Mutex<HashMap<TableStamp, Option<String>>>> = OnceLock::new();
 
-    let metadata = std::fs::metadata(path).ok()?;
-    let stamp = (
-        PathBuf::from(path),
-        metadata.len(),
-        metadata.modified().ok(),
-        wav_channel,
-    );
+    let stamp = (PathBuf::from(path), standing, wav_channel);
     let mut checked = CHECKED
         .get_or_init(Mutex::default)
         .lock()
@@ -298,50 +419,110 @@ pub fn table_fingerprint(
     data_root: Option<&Path>,
     table: Option<&StoredDataFile>,
 ) -> Option<(String, ContentDigest)> {
-    /// More files than this at once is not a working set; start over.
-    const REMEMBERED: usize = 64;
-    static READ: OnceLock<Mutex<HashMap<TableStamp, ContentDigest>>> = OnceLock::new();
-
-    let named = resolved(stored, data_root);
-    let on_disk = std::fs::metadata(&named)
-        .ok()
-        .filter(std::fs::Metadata::is_file)
-        .and_then(|metadata| {
-            let stamp = (
-                PathBuf::from(&named),
-                metadata.len(),
-                metadata.modified().ok(),
-                None,
-            );
-            let mut read = READ
-                .get_or_init(Mutex::default)
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(digest) = read.get(&stamp) {
-                return Some(*digest);
-            }
-            let digest =
-                StoredDataFile::new(named.as_str(), std::fs::read(&named).ok()?).fingerprint();
-            if read.len() >= REMEMBERED {
-                read.clear();
-            }
-            read.insert(stamp, digest);
-            Some(digest)
-        });
-    on_disk
+    named_file_digest(&resolved(stored, data_root))
         .or_else(|| table.map(StoredDataFile::fingerprint))
         .map(|digest| (stored.trim().to_owned(), digest))
 }
 
-/// One file as it stood when it was checked, and the channel asked of it.
-type TableStamp = (PathBuf, u64, Option<std::time::SystemTime>, Option<u16>);
+/// The digest of the file `named`, read once per file as it stands.
+#[cfg(not(target_arch = "wasm32"))]
+fn named_file_digest(named: &str) -> Option<ContentDigest> {
+    /// More files than this at once is not a working set; start over.
+    const REMEMBERED: usize = 64;
+    static READ: OnceLock<Mutex<HashMap<TableStamp, ContentDigest>>> = OnceLock::new();
 
+    let metadata = std::fs::metadata(named)
+        .ok()
+        .filter(std::fs::Metadata::is_file)?;
+    let stamp = (
+        PathBuf::from(named),
+        TableStanding::File(metadata.len(), metadata.modified().ok()),
+        None,
+    );
+    let mut read = READ
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(digest) = read.get(&stamp) {
+        return Some(*digest);
+    }
+    let digest = StoredDataFile::new(named, std::fs::read(named).ok()?).fingerprint();
+    if read.len() >= REMEMBERED {
+        read.clear();
+    }
+    read.insert(stamp, digest);
+    Some(digest)
+}
+
+/// The browser reads no file a line names: its tables are the ones its
+/// stimuli store.
+#[cfg(target_arch = "wasm32")]
+fn named_file_digest(_: &str) -> Option<ContentDigest> {
+    None
+}
+
+/// A table at one path as it stands now, so what was read from it is read
+/// again only once it changes: the bytes kept in the engine's memory under
+/// the path, by their generation, or the file there, by its length and
+/// modification time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TableStanding {
+    Kept(u64),
+    File(u64, Option<std::time::SystemTime>),
+}
+
+/// The table at `path` as it stands, or why there is none there. Bytes kept
+/// in the engine's memory come first, as the engine's loader reads them
+/// first; else the file there.
+pub fn table_standing(path: &str) -> Result<TableStanding, String> {
+    if let Some(kept) = registered_table(path) {
+        return Ok(TableStanding::Kept(kept.generation()));
+    }
+    file_standing(path)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn file_standing(path: &str) -> Result<TableStanding, String> {
+    let metadata = std::fs::metadata(path).map_err(|error| error.to_string())?;
+    Ok(TableStanding::File(
+        metadata.len(),
+        metadata.modified().ok(),
+    ))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn file_standing(_: &str) -> Result<TableStanding, String> {
+    Err(BROWSER_READS_STORED_TABLES.to_owned())
+}
+
+/// Whether there is a table to read at `path`: bytes kept in the engine's
+/// memory under it, or a file.
+#[must_use]
+pub fn table_is_there(path: &str) -> bool {
+    registered_table(path).is_some() || file_is_there(path)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn file_is_there(path: &str) -> bool {
+    Path::new(path).is_file()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn file_is_there(_: &str) -> bool {
+    false
+}
+
+/// One table as it stood when it was checked, and the channel asked of it.
+type TableStamp = (PathBuf, TableStanding, Option<u16>);
+
+#[cfg(not(target_arch = "wasm32"))]
 fn verified_digests() -> &'static Mutex<HashSet<ContentDigest>> {
     static VERIFIED: OnceLock<Mutex<HashSet<ContentDigest>>> = OnceLock::new();
     VERIFIED.get_or_init(Mutex::default)
 }
 
 /// The user's cache, or the system's temporary folder where there is none.
+#[cfg(not(target_arch = "wasm32"))]
 fn cache_directory() -> PathBuf {
     dirs::cache_dir()
         .unwrap_or_else(std::env::temp_dir)
@@ -397,6 +578,7 @@ fn file_name(retained: &str, recording: bool) -> String {
     name
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let directory = path
         .parent()
@@ -413,13 +595,6 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 fn publish(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     rspice_output::write_atomic(path, |file| file.write_all(bytes))
         .map_err(rspice_output::AtomicArtifactError::into_io_error)
-}
-
-/// The browser has no file system for the engine to open a table from: the
-/// `create_dir_all` before this has already refused, as it always did there.
-#[cfg(target_arch = "wasm32")]
-fn publish(_path: &Path, _bytes: &[u8]) -> std::io::Result<()> {
-    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 /// Source data for a test circuit that belongs to no project: no data folder
@@ -599,6 +774,79 @@ mod tests {
             ),
             None
         );
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The browser's host reads a stored table from the stimulus's own bytes,
+    /// kept in the engine's memory: nothing is written, and a file of the
+    /// same name on disk, holding other numbers, is never read.
+    #[test]
+    fn the_browser_reads_a_stored_table_from_its_bytes_and_no_file() {
+        let folder = crate::fixture_root::canonical_temp_dir()
+            .join(format!("rspice-browser-table-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).expect("a scratch folder");
+        std::fs::write(folder.join("bench.csv"), "0 7\n1e-6 9\n").expect("a decoy file");
+        let stored = StoredDataFile::new("bench.csv", b"0 0.25\n1e-6 0.75\n2e-6 0.5\n".to_vec());
+
+        let (route, failure) =
+            KeptTables.route_retaining("bench.csv", Some(&folder), Some(&stored));
+        assert_eq!(failure, None);
+        let TableRoute::Retained(path) = route else {
+            panic!("the stored copy is read: {route:?}");
+        };
+        assert!(path.ends_with("/bench.csv"), "{path}");
+        assert!(!Path::new(&path).exists(), "nothing is written: {path}");
+        assert!(!folder.join(&path).exists(), "nothing is written: {path}");
+        assert_eq!(
+            KeptTables
+                .route_retaining("bench.csv", None, Some(&stored))
+                .0,
+            TableRoute::Retained(path.clone()),
+            "the same bytes land at the same path"
+        );
+        assert!(KeptTables.is_file(&path).expect("the kept table is there"));
+        assert_eq!(KeptTables.engine_refusal(&path, None), None);
+        assert!(table_is_there(&path));
+
+        let waveform = rspice_core::device::pwl_file::load_pwl_file_with_limits(
+            &path,
+            None,
+            rspice_core::ResourceLimits::default(),
+        )
+        .expect("the engine reads the kept table");
+        assert!((waveform.value_at(1e-6) - 0.75).abs() < 1e-12);
+
+        // A table the project does not store is not there, whatever the disk
+        // holds: the line names it, and the run refuses it.
+        let named = folder.join("bench.csv").to_string_lossy().into_owned();
+        assert_eq!(
+            KeptTables.route_retaining("bench.csv", Some(&folder), None),
+            (TableRoute::Named(named.clone()), None)
+        );
+        let refusal = KeptTables
+            .is_file(&named)
+            .expect_err("the browser opens no file");
+        assert!(
+            refusal
+                .to_string()
+                .contains("import the file into a stimulus")
+        );
+        assert_eq!(KeptTables.engine_refusal(&named, None), None);
+        assert_eq!(KeptTables.named_file_matches(&named, &stored), None);
+
+        // A stored table the engine would not read is refused from its bytes.
+        let bad = StoredDataFile::new("bad.csv", b"0 0\n200u 1\n".to_vec());
+        let (TableRoute::Retained(bad_path), _) =
+            KeptTables.route_retaining("bad.csv", None, Some(&bad))
+        else {
+            panic!("the stored copy is read");
+        };
+        let refusal = KeptTables
+            .engine_refusal(&bad_path, None)
+            .expect("the loader refuses the suffix");
+        assert!(refusal.contains("line 2"), "{refusal}");
+        assert_eq!(stored_table_refusal(&bad), Some(refusal));
+        assert_eq!(stored_table_refusal(&stored), None);
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

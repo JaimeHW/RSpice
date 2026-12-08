@@ -169,3 +169,98 @@ fn a_waiting_run_expires_only_for_a_stimulus_it_reads() {
         )
     );
 }
+
+/// A source following a PWL File stimulus runs from the table the stimulus
+/// stores, with no file of that name anywhere: the design check passes the
+/// follower, the run keeps the stored bytes, and the drive plays them.
+#[test]
+fn a_follower_of_a_file_stimulus_runs_from_the_table_it_stores() {
+    use crate::simulation::plan::{AnalysisDraft, AnalysisKind};
+    use rspice_design::stimulus_library::definition::StoredDataFile;
+    use rspice_simulation::results::SimulationResult;
+
+    let mut state = crate::simulation::controller::test_execution::parameterized_divider();
+    let file = format!("stored-only-{}.csv", uuid::Uuid::new_v4());
+    let mut table = StimulusDefinition::new("vin_table", ComponentType::VoltageSourcePwlFile, || 1)
+        .expect("a stimulus");
+    table.params = format!("file={file}");
+    table.data_file = Some(StoredDataFile::new(
+        &file,
+        b"0 0.25\n1e-6 0.75\n2e-6 0.5\n".to_vec(),
+    ));
+    let drive = state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .iter_mut()
+        .find(|component| component.name == "VCC")
+        .expect("the divider's drive");
+    table.use_on(drive).expect("the drive follows the table");
+    state
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .insert(table)
+        .expect("a fresh name");
+    let plan = state
+        .model
+        .sim_setup
+        .analysis_plan
+        .as_mut()
+        .expect("a plan");
+    let (id, _) = plan.insert(AnalysisKind::Transient).expect("a transient");
+    plan.edit(id, |draft| {
+        let AnalysisDraft::Transient(draft) = draft else {
+            unreachable!()
+        };
+        draft.stop = "2u".into();
+        draft.step = "10n".into();
+        draft.max_step = "10n".into();
+    })
+    .expect("the transient's times");
+    state.sync_active_schematic_to_workspace();
+    let checked = state.run_active_design_checks().expect("check the design");
+    assert!(!checked.has_errors(), "{checked:?}");
+
+    let mut controller = SimulationController::new();
+    controller
+        .preflight_run_set(&state)
+        .expect("the run prepares");
+    let mut tasks = controller
+        .consume_snapshot_for_dispatch(&state)
+        .expect("the run dispatches")
+        .into_tasks();
+    assert_eq!(tasks.len(), 1);
+    let mut runner = crate::simulation::SimulationRunner::new();
+    runner
+        .start_prepared(
+            tasks
+                .pop_front()
+                .expect("the transient")
+                .resolve_dependency_artifacts(&Default::default())
+                .expect("no dependencies"),
+            false,
+        )
+        .expect("the run starts");
+    crate::simulation::controller::test_execution::wait_until_finished_unpolled(&runner);
+    let result = runner
+        .poll_result()
+        .expect("a result")
+        .expect("the run solves");
+    let SimulationResult::Transient { waveforms, .. } = result else {
+        panic!("a transient result");
+    };
+    let close = |left: f64, right: f64| (left - right).abs() < 1e-6;
+    let driven = waveforms.values().any(|waveform| {
+        let levels = waveform.y_values.read_whole().expect("the levels");
+        let peak = levels.iter().copied().fold(f64::MIN, f64::max);
+        close(levels[0], 0.25) && close(levels[levels.len() - 1], 0.5) && close(peak, 0.75)
+    });
+    assert!(
+        driven,
+        "no node played the stored table: {:?}",
+        waveforms.keys()
+    );
+}

@@ -11,8 +11,9 @@
 //! two edges, and nothing is missed.
 //!
 //! A file is read by the engine's own loader with the card's scaling, as the
-//! run reads it, and remembered as the file stands (its length and modified
-//! time), so a preview asking every frame reads it once.
+//! run reads it, and remembered as the table stands (a file's length and
+//! modified time, or the generation of a table kept in the engine's memory),
+//! so a preview asking every frame reads it once.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -191,12 +192,11 @@ impl Table {
     }
 }
 
-/// What a read file was read with: its path, length and modified time, the
-/// card's scaling as bits, its channel and its repeat time.
+/// What a read table was read with: its path and the table there as it
+/// stood, the card's scaling as bits, its channel and its repeat time.
 type FileKey = (
     PathBuf,
-    u64,
-    Option<std::time::SystemTime>,
+    crate::simulation::table_route::TableStanding,
     [u64; 4],
     Option<u16>,
     Option<u64>,
@@ -216,11 +216,9 @@ fn read_file(
     const REMEMBERED: usize = 16;
     static READ: OnceLock<Mutex<HashMap<FileKey, ReadTable>>> = OnceLock::new();
 
-    let metadata = std::fs::metadata(path).map_err(|error| error.to_string())?;
     let key = (
         PathBuf::from(path),
-        metadata.len(),
-        metadata.modified().ok(),
+        crate::simulation::table_route::table_standing(path)?,
         scaling.map(f64::to_bits),
         channel,
         repeat_from.map(f64::to_bits),

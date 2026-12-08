@@ -314,15 +314,8 @@ pub fn stimulus_from_trace(
     let mut stimulus =
         StimulusDefinition::new(name.clone(), kind).map_err(|error| error.to_string())?;
     let stored = StoredDataFile::new(format!("{name}.txt"), table);
-    // The engine's own loader, reading the copy a run would read. The
-    // browser keeps no copy to read; its run is refused there instead.
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(refusal) = crate::simulation::table_route::materialized(&stored)
-        .ok()
-        .and_then(|copy| {
-            crate::simulation::table_route::engine_refusal(&copy.to_string_lossy(), None)
-        })
-    {
+    // The engine's own loader, reading the bytes a run would read.
+    if let Some(refusal) = crate::simulation::table_route::stored_table_refusal(&stored) {
         return Err(refusal);
     }
     let mut keeping = Keeping::new(model);

@@ -490,9 +490,15 @@ pub(crate) fn keep_data_file(
     Ok(name.rsplit(['/', '\\']).next().unwrap_or(name).to_owned())
 }
 
+/// The browser reads no file a line names, so a source there reads a data
+/// file only through a stimulus that stores it.
 #[cfg(target_arch = "wasm32")]
 fn attach_data_file(_data_root: Option<&std::path::Path>) -> Result<Option<String>, String> {
-    Err("Waveform data files are only available in the desktop application".to_owned())
+    Err(
+        "In the browser a source reads a data file only through a stimulus. Import the file \
+         into a stimulus in the Stimulus Library, then make this source follow it."
+            .to_owned(),
+    )
 }
 
 fn render_model_browser(

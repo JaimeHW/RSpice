@@ -811,7 +811,15 @@ fn data_file_to_store(
         &reference,
         model.workspace.content.project.data_root(),
     );
-    let bytes = std::fs::read(&path).map_err(|error| {
+    let bytes = named_file_bytes(&reference, &path)?;
+    crate::workbench::app::actions::stimulus::stored_data_file(&reference, bytes).map(Some)
+}
+
+/// The bytes of the file `reference` names, read from `path`, or why they
+/// cannot be stored.
+#[cfg(not(target_arch = "wasm32"))]
+fn named_file_bytes(reference: &str, path: &str) -> Result<Vec<u8>, String> {
+    std::fs::read(path).map_err(|error| {
         let why = if error.kind() == std::io::ErrorKind::NotFound {
             "there is no such file".to_owned()
         } else {
@@ -821,8 +829,18 @@ fn data_file_to_store(
             "{reference} cannot be stored with the stimulus: {why}. Put the file there, or \
              choose one that exists in the source's properties."
         )
-    })?;
-    crate::workbench::app::actions::stimulus::stored_data_file(&reference, bytes).map(Some)
+    })
+}
+
+/// The browser reads no file a line names: a table reaches a project there
+/// only by being imported into a stimulus.
+#[cfg(target_arch = "wasm32")]
+fn named_file_bytes(reference: &str, _: &str) -> Result<Vec<u8>, String> {
+    Err(format!(
+        "{reference} cannot be stored with the stimulus, because the browser reads no file a \
+         project names. Create the stimulus in the Stimulus Library and import the file into \
+         it there."
+    ))
 }
 
 /// Select one definition in the Stimulus Library and bring its workspace

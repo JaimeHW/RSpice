@@ -439,6 +439,13 @@ impl StoredDataFile {
         &self.bytes
     }
 
+    /// The stored bytes, shared rather than copied: a reader holding them
+    /// as long as it likes keeps one copy of the table, not two.
+    #[must_use]
+    pub fn shared_bytes(&self) -> Arc<[u8]> {
+        Arc::clone(&self.bytes)
+    }
+
     /// The stored bytes as text, when they are text.
     #[must_use]
     pub fn text(&self) -> Option<&str> {
