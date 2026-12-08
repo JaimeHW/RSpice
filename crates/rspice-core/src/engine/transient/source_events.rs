@@ -111,9 +111,16 @@ fn activation(spec: &SourceSpec, basis: SourceTimeBasis, rules: SourceRules) -> 
         | SourceSpec::DcAcTransient {
             transient: inner, ..
         } => activation(inner, basis, rules),
-        SourceSpec::Pwl { delay, .. }
-        | SourceSpec::PwlFile { delay, .. }
-        | SourceSpec::Pulse { delay, .. } => delay.max(0.0),
+        // A PWL table the dialect does not zero before TD is only shifted by
+        // it: every shifted knot from t = 0 on is one of its clocks.
+        SourceSpec::Pwl { delay, .. } | SourceSpec::PwlFile { delay, .. } => {
+            if VoltageSources::pwl_is_zero_before_delay(rules.dialect) {
+                delay.max(0.0)
+            } else {
+                0.0
+            }
+        }
+        SourceSpec::Pulse { delay, .. } => delay.max(0.0),
         SourceSpec::Exp {
             td1,
             tau1,
@@ -250,9 +257,11 @@ fn continuous(
     })
 }
 
-/// A nonzero first PWL value can jump when the waveform activates. That
-/// initial boundary does not reduce the continuity of later, distinct knots.
-fn pwl_starts_nonzero(spec: &SourceSpec) -> bool {
+/// A nonzero first PWL value jumps when the waveform activates, under a
+/// dialect that holds the table at 0 until TD; elsewhere the table holds its
+/// first value from t = 0 and nothing jumps there. That initial boundary does
+/// not reduce the continuity of later, distinct knots.
+fn pwl_jumps_at_activation(spec: &SourceSpec, rules: SourceRules) -> bool {
     match spec {
         SourceSpec::Distortion { inner, .. }
         | SourceSpec::RfPort { inner, .. }
@@ -264,8 +273,11 @@ fn pwl_starts_nonzero(spec: &SourceSpec) -> bool {
         }
         | SourceSpec::DcAcTransient {
             transient: inner, ..
-        } => pwl_starts_nonzero(inner),
-        SourceSpec::Pwl { points, .. } => points.first().is_some_and(|&(_, value)| value != 0.0),
+        } => pwl_jumps_at_activation(inner, rules),
+        SourceSpec::Pwl { points, .. } => {
+            VoltageSources::pwl_is_zero_before_delay(rules.dialect)
+                && points.first().is_some_and(|&(_, value)| value != 0.0)
+        }
         _ => false,
     }
 }
@@ -362,7 +374,7 @@ impl Engine {
                 remaining,
             )?;
             let base_order = u32::from(continuous(spec, basis, rules, abort)?);
-            let initial_jump = pwl_starts_nonzero(spec);
+            let initial_jump = pwl_jumps_at_activation(spec, rules);
             let activation_time = clocks.minimum;
             for (ordinal, bits) in clocks.times.into_iter().enumerate() {
                 if ordinal.is_multiple_of(64) && abort.is_aborted() {

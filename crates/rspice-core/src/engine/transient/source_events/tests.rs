@@ -24,15 +24,23 @@ fn collect(circuit: &crate::CircuitData, stop: Value) -> PhysicalSourceEvents {
         .unwrap()
 }
 
+/// Xyce's PWL is 0 until TD, so a nonzero first value steps there. QSPICE and
+/// ngspice hold the first value from t = 0, so TD is a plain knot under
+/// RSpice's own rules and the ngspice dialect. Either way the step does not
+/// poison the later, continuous corners.
 #[test]
-fn physical_source_events_nonzero_pwl_start_does_not_poison_later_corners() {
-    for dialect in [SpiceDialect::Ngspice, SpiceDialect::Xyce] {
+fn physical_source_events_nonzero_pwl_start_steps_at_td_only_under_xyce() {
+    for (dialect, order_at_td) in [
+        (SpiceDialect::BestAvailable, 1),
+        (SpiceDialect::Ngspice, 1),
+        (SpiceDialect::Xyce, 0),
+    ] {
         let circuit = circuit(
             "PWL initial value\nV1 a 0 DC 2 PWL(0 .6 1 .6 2 .7) TD=.25\nI1 0 n PWL(0 .6 1 .6 2 .7) TD=.25\nR1 n 0 1k\n.end\n",
             dialect,
         );
         let schedule = collect(&circuit, 2.25);
-        for (time, order) in [(0.25, 0), (1.25, 1), (2.25, 1)] {
+        for (time, order) in [(0.25, order_at_td), (1.25, 1), (2.25, 1)] {
             let events = schedule.at(time).unwrap();
             assert_eq!(events.len(), 2);
             for event in events {
@@ -43,6 +51,31 @@ fn physical_source_events_nonzero_pwl_start_does_not_poison_later_corners() {
                 );
             }
         }
+    }
+}
+
+/// A table whose first knot comes after t = 0 has no clock at TD unless the
+/// dialect makes a step there.
+#[test]
+fn physical_source_events_put_a_clock_at_pwl_td_only_where_it_steps() {
+    for (dialect, steps) in [
+        (SpiceDialect::BestAvailable, false),
+        (SpiceDialect::Ngspice, false),
+        (SpiceDialect::Xyce, true),
+    ] {
+        let circuit = circuit(
+            "PWL late first knot\nV1 a 0 PWL(.5 .6 1 .7) TD=.25\nR1 a 0 1k\n.end\n",
+            dialect,
+        );
+        let schedule = collect(&circuit, 2.0);
+        let at_td = schedule.at(0.25).unwrap();
+        if steps {
+            assert_eq!(at_td.len(), 1, "{dialect:?}");
+            assert_eq!(at_td[0].order, DelayEventOrder::AtLeast(0), "{dialect:?}");
+        } else {
+            assert!(at_td.is_empty(), "{dialect:?}: {at_td:?}");
+        }
+        assert_eq!(schedule.at(0.75).unwrap().len(), 1, "{dialect:?}");
     }
 }
 

@@ -8,18 +8,21 @@
 use super::*;
 use crate::numerics::is_integral_cycle_count as integral_cycles;
 
+/// `zero_before_delay`: the dialect's PWL rule for the time before TD
+/// ([`VoltageSources::pwl_is_zero_before_delay`]).
 fn periodic_linear_points(
     points: &[(Value, Value)],
     period: Value,
     delay: Value,
     repeat_from: Option<Value>,
     require_continuity: bool,
+    zero_before_delay: bool,
 ) -> bool {
     let Some(&(first_time, first_value)) = points.first() else {
         return true;
     };
     if points.iter().all(|&(_, value)| value == first_value) {
-        return delay <= 0.0 || first_value == 0.0;
+        return !zero_before_delay || delay <= 0.0 || first_value == 0.0;
     }
     let Some(start) = repeat_from else {
         return false;
@@ -37,6 +40,7 @@ fn periodic_linear_points(
                 0.0,
                 None,
                 super::sorted_pwl_times(points),
+                false,
             ) == last_value
                 && points.windows(2).all(|pair| {
                     let dt = pair[1].0 - pair[0].0;
@@ -216,7 +220,12 @@ impl VoltageSources {
                 points,
                 delay,
                 repeat_from,
-            } => Self::steady_pwl_drive(points.iter().copied(), *delay, *repeat_from),
+            } => Self::steady_pwl_drive(
+                points.iter().copied(),
+                *delay,
+                *repeat_from,
+                Self::pwl_zero_before_delay_in(context),
+            ),
             SourceSpec::PwlFile {
                 time_scale,
                 time_offset,
@@ -229,6 +238,7 @@ impl VoltageSources {
                         .map(|time| (time, file.value_at(time))),
                     *delay,
                     repeat_from.map(|start| time_offset + time_scale * start),
+                    Self::pwl_zero_before_delay_in(context),
                 ),
                 None => SteadyDrive::Aperiodic,
             },
@@ -326,11 +336,13 @@ impl VoltageSources {
     }
 
     /// A PWL table's drive: periodic over its repeated span when it repeats,
-    /// else settled at its last knot. Before its delay it is zero.
+    /// else settled at its last knot. Before its delay it holds its first
+    /// value, or is 0 where the dialect says so (`zero_before_delay`).
     fn steady_pwl_drive(
         points: impl Iterator<Item = (Value, Value)>,
         delay: Value,
         repeat_from: Option<Value>,
+        zero_before_delay: bool,
     ) -> SteadyDrive {
         let points: Vec<(Value, Value)> = points.collect();
         let Some(&(first_time, first_value)) = points.first() else {
@@ -338,7 +350,7 @@ impl VoltageSources {
         };
         let &(last, _) = points.last().unwrap_or(&(first_time, first_value));
         if points.iter().all(|&(_, value)| value == first_value) {
-            return if delay > 0.0 && first_value != 0.0 {
+            return if zero_before_delay && delay > 0.0 && first_value != 0.0 {
                 SteadyDrive::Settles { at: delay }
             } else {
                 SteadyDrive::Constant
@@ -598,11 +610,19 @@ impl VoltageSources {
                 delay,
                 repeat_from,
             } => {
+                // Quiet until TD where the dialect zeroes the table there;
+                // otherwise it holds its first value until its first knot.
+                let zero_before_delay = Self::pwl_zero_before_delay_in(context);
+                let quiet_until = match points.first() {
+                    Some(_) if zero_before_delay => *delay,
+                    Some(&(first_time, _)) => delay + first_time,
+                    None => Value::INFINITY,
+                };
                 // A repeating profile can wrap before the first changed
                 // knot; qualify only the non-repeating prefix here.
-                *delay > period
+                quiet_until > period
                     || points.first().is_none_or(|&(_, first)| {
-                        (*delay <= 0.0 || first == 0.0)
+                        (!zero_before_delay || *delay <= 0.0 || first == 0.0)
                             && (points.iter().all(|&(_, value)| value == first)
                                 || (repeat_from.is_none()
                                     && points.windows(2).all(|pair| {
@@ -610,7 +630,15 @@ impl VoltageSources {
                                     })))
                     })
             }
-            SourceSpec::PwlFile { delay, .. } => pwl.file.is_some() && *delay > period,
+            SourceSpec::PwlFile { delay, .. } => pwl.file.is_some_and(|file| {
+                let quiet_until = if Self::pwl_zero_before_delay_in(context) {
+                    *delay
+                } else {
+                    let (start, end) = file.time_range();
+                    delay + start.min(end)
+                };
+                quiet_until > period
+            }),
             SourceSpec::Pat {
                 vhi, vlo, delay, ..
             } => vhi == vlo || *delay > period,
@@ -729,7 +757,14 @@ impl VoltageSources {
                 points,
                 delay,
                 repeat_from,
-            } => periodic_linear_points(points, period, *delay, *repeat_from, require_continuity),
+            } => periodic_linear_points(
+                points,
+                period,
+                *delay,
+                *repeat_from,
+                require_continuity,
+                Self::pwl_zero_before_delay_in(context),
+            ),
             SourceSpec::PwlFile {
                 time_scale,
                 time_offset,
@@ -751,6 +786,7 @@ impl VoltageSources {
                     *delay,
                     repeat_from.map(|start| time_offset + time_scale * start),
                     require_continuity,
+                    Self::pwl_zero_before_delay_in(context),
                 )
             }
             SourceSpec::Pat {
@@ -789,6 +825,7 @@ impl VoltageSources {
                         *delay,
                         Some(0.0),
                         require_continuity,
+                        false,
                     )
             }
             SourceSpec::Exp { v1, v2, .. } => v1 == v2,
@@ -836,7 +873,7 @@ mod tests {
         for scale in [1e-30, 1e-18, 1e-12, 1.0, 1e12, 1e30] {
             let points = vec![(0.0, 0.0), (scale, 1.0), (2.0 * scale, 0.0)];
             assert!(
-                periodic_linear_points(&points, 2.0 * scale, 0.0, Some(0.0), true),
+                periodic_linear_points(&points, 2.0 * scale, 0.0, Some(0.0), true, false),
                 "scale={scale:e}"
             );
             let file_waveform =
@@ -877,6 +914,7 @@ mod tests {
                         0.0,
                         Some(0.0),
                         true,
+                        false,
                     ) - expected)
                         .abs()
                         < 1e-14
@@ -888,6 +926,7 @@ mod tests {
                         0.0,
                         Some(0.0),
                         true,
+                        false,
                     ) * scale
                         - slope)
                         .abs()
@@ -907,6 +946,7 @@ mod tests {
                 0.0,
                 None,
                 true,
+                false,
             );
             assert!(
                 (actual / amplitude - 0.5).abs() < 1e-14,
@@ -924,6 +964,7 @@ mod tests {
                 scale,
                 0.0,
                 Some(0.0),
+                false,
                 false
             ));
             assert!(!periodic_linear_points(
@@ -931,16 +972,31 @@ mod tests {
                 scale,
                 0.0,
                 Some(0.0),
-                true
+                true,
+                false
             ));
             let seam = 2.0 * scale;
             assert_eq!(
-                VoltageSources::pwl_time_component::<false>(&points, seam, 0.0, Some(0.0), true),
+                VoltageSources::pwl_time_component::<false>(
+                    &points,
+                    seam,
+                    0.0,
+                    Some(0.0),
+                    true,
+                    false
+                ),
                 2.0
             );
             assert!(
-                VoltageSources::pwl_time_component::<true>(&points, seam, 0.0, Some(0.0), true)
-                    .is_nan()
+                VoltageSources::pwl_time_component::<true>(
+                    &points,
+                    seam,
+                    0.0,
+                    Some(0.0),
+                    true,
+                    false
+                )
+                .is_nan()
             );
             let after = VoltageSources::pwl_time_component::<false>(
                 &points,
@@ -948,6 +1004,7 @@ mod tests {
                 0.0,
                 Some(0.0),
                 true,
+                false,
             );
             assert!(
                 (after - 1.0).abs() < 1e-14,
@@ -960,6 +1017,7 @@ mod tests {
                     0.0,
                     Some(0.0),
                     true,
+                    false,
                 ) * scale
                     - 1.0)
                     .abs()

@@ -434,6 +434,10 @@ impl Engine {
             context.geometry,
             SourceBreakpointGeometry::ExactPhysicalEvents
         );
+        // A PWL table steps at TD only where the dialect holds it at 0 until
+        // then; elsewhere TD only shifts its knots.
+        let pwl_steps_at_delay =
+            exact && crate::circuit::VoltageSources::pwl_is_zero_before_delay(rules.dialect);
         use crate::netlist::SourceSpec;
 
         match spec {
@@ -650,7 +654,7 @@ impl Engine {
                 delay,
                 repeat_from,
             } => {
-                if exact && !points.is_empty() {
+                if pwl_steps_at_delay && !points.is_empty() {
                     Self::add_source_clock_if_in_range(breakpoints, *delay, tstop);
                 }
                 let times = crate::numerics::pwl_event_points(
@@ -685,13 +689,13 @@ impl Engine {
                 repeat_from,
                 wav_channel,
             } => {
-                if exact {
+                if pwl_steps_at_delay {
                     Self::add_source_clock_if_in_range(breakpoints, *delay, tstop);
-                    if pwl_waveform.file.is_none() {
-                        return Err(SimulationError::Circuit(format!(
-                            "physical source events require the circuit-owned PWL snapshot for '{path}'"
-                        )));
-                    }
+                }
+                if exact && pwl_waveform.file.is_none() {
+                    return Err(SimulationError::Circuit(format!(
+                        "physical source events require the circuit-owned PWL snapshot for '{path}'"
+                    )));
                 }
                 match pwl_waveform.file {
                     Some(wf) => {

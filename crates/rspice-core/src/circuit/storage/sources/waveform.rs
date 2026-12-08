@@ -687,8 +687,16 @@ impl VoltageSources {
                 delay,
                 repeat_from,
             } => {
+                let zero_before_delay = Self::pwl_zero_before_delay_in(context);
                 if side != SourceTimeSide::Published {
-                    Self::pwl_limit::<DERIVATIVE>(points, time, *delay, *repeat_from, side)
+                    Self::pwl_limit::<DERIVATIVE>(
+                        points,
+                        time,
+                        *delay,
+                        *repeat_from,
+                        side,
+                        zero_before_delay,
+                    )
                 } else {
                     Self::pwl_time_component::<DERIVATIVE>(
                         points,
@@ -696,6 +704,7 @@ impl VoltageSources {
                         *delay,
                         *repeat_from,
                         pwl_waveform.sorted,
+                        zero_before_delay,
                     )
                 }
             }
@@ -709,25 +718,27 @@ impl VoltageSources {
                 repeat_from,
                 wav_channel,
             } => {
-                if let Some(waveform) = pwl_waveform.file {
+                let zero_before_delay = Self::pwl_zero_before_delay_in(context);
+                let play = |waveform: &crate::device::pwl_file::PwlWaveform| {
                     if side != SourceTimeSide::Published {
-                        return Self::pwl_file_limit::<DERIVATIVE>(
+                        Self::pwl_file_limit::<DERIVATIVE>(
                             waveform,
                             time,
                             *delay,
                             *repeat_from,
                             side,
-                        );
-                    }
-                    return if time < *delay {
+                            zero_before_delay,
+                        )
+                    } else if zero_before_delay && time < *delay {
                         0.0
+                    } else if DERIVATIVE {
+                        waveform.right_derivative_at_repeating(time - *delay, *repeat_from)
                     } else {
-                        if DERIVATIVE {
-                            waveform.right_derivative_at_repeating(time - *delay, *repeat_from)
-                        } else {
-                            waveform.value_at_repeating(time - *delay, *repeat_from)
-                        }
-                    };
+                        waveform.value_at_repeating(time - *delay, *repeat_from)
+                    }
+                };
+                if let Some(waveform) = pwl_waveform.file {
+                    return play(waveform);
                 }
                 let key = PwlCacheKey::new(
                     path,
@@ -749,26 +760,7 @@ impl VoltageSources {
                     *wav_channel,
                     resource_limits,
                 ) {
-                    Ok(waveform) => {
-                        if side != SourceTimeSide::Published {
-                            return Self::pwl_file_limit::<DERIVATIVE>(
-                                &waveform,
-                                time,
-                                *delay,
-                                *repeat_from,
-                                side,
-                            );
-                        }
-                        if time < *delay {
-                            0.0
-                        } else {
-                            if DERIVATIVE {
-                                waveform.right_derivative_at_repeating(time - *delay, *repeat_from)
-                            } else {
-                                waveform.value_at_repeating(time - *delay, *repeat_from)
-                            }
-                        }
-                    }
+                    Ok(waveform) => play(&waveform),
                     Err(err) => {
                         let message = format!("failed to load PWL file '{path}': {err}");
                         Self::log_pwl_error_once(
@@ -1172,7 +1164,14 @@ mod tests {
         let points = [(0.0, 0.0), (1.0, 2.0), (2.0, 0.0)];
         for (time, expected) in [(0.0, 2.0), (1.0, -2.0), (2.0, 2.0), (3.0, -2.0), (4.0, 2.0)] {
             assert_eq!(
-                VoltageSources::pwl_time_component::<true>(&points, time, 0.0, Some(0.0), true),
+                VoltageSources::pwl_time_component::<true>(
+                    &points,
+                    time,
+                    0.0,
+                    Some(0.0),
+                    true,
+                    false
+                ),
                 expected
             );
         }

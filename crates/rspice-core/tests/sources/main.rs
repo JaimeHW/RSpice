@@ -19,6 +19,7 @@ mod ltspice_state_machine;
 mod modulated_sources;
 mod multi_tone_sources;
 mod prbs_sources;
+mod pwl_before_delay;
 mod pwl_path_resolution;
 mod transient_source_events;
 mod wav_file_sources;

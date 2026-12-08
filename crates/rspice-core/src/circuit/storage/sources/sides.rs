@@ -211,8 +211,9 @@ impl VoltageSources {
         delay: Value,
         repeat_from: Option<Value>,
         side: SourceTimeSide,
+        zero_before_delay: bool,
     ) -> Value {
-        if points.is_empty() || before(time, delay, side) {
+        if points.is_empty() || (zero_before_delay && before(time, delay, side)) {
             return 0.0;
         }
         let first = points[0].0;
@@ -326,8 +327,9 @@ impl VoltageSources {
         delay: Value,
         repeat_from: Option<Value>,
         side: SourceTimeSide,
+        zero_before_delay: bool,
     ) -> Value {
-        if before(time, delay, side) {
+        if zero_before_delay && before(time, delay, side) {
             0.0
         } else if DERIVATIVE {
             waveform.derivative_limit_at_repeating(

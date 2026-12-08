@@ -170,6 +170,9 @@ fn physical_source_sides_preserve_pwl_duplicate_knots_and_repeat_seams() {
     check(&pair, 2.0, [3.0, 7.0]);
     check(&pair, 3.0, [9.0, 2.0]);
     check(&pair, 5.0, [9.0, 2.0]);
+    // ngspice holds the first value up to the first knot (`vsrcload.c`:
+    // `if (time <= t0) value = v0`), so the jump at t = 0 starts there, not
+    // at 0.
     let endpoint_jump = sources(
         SourceSpec::Pwl {
             points: vec![(0.0, 1.0), (0.0, 2.0), (1.0, 3.0), (1.0, 4.0)],
@@ -178,7 +181,7 @@ fn physical_source_sides_preserve_pwl_duplicate_knots_and_repeat_seams() {
         },
         SpiceDialect::Ngspice,
     );
-    check(&endpoint_jump, 0.0, [0.0, 2.0]);
+    check(&endpoint_jump, 0.0, [1.0, 2.0]);
     check(&endpoint_jump, 1.0, [3.0, 4.0]);
     let offset = 0.13;
     let knots = [0.0, 0.037, 0.1];

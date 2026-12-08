@@ -2276,19 +2276,50 @@ impl VoltageSources {
         Some((bytes[1], *bytes.last()?, bytes.len() - 1))
     }
 
+    /// Whether a PWL table, inline or from a file, is 0 until its TD under
+    /// `dialect`. Xyce's is (`PWLinData::updateSource`). QSPICE and ngspice
+    /// shift the table by TD, so before TD it holds its first value, and so
+    /// does the operating point; RSpice's own rules and the ngspice dialect
+    /// read it that way. Every reader of a PWL waveform asks this.
+    pub(crate) fn pwl_is_zero_before_delay(dialect: crate::config::SpiceDialect) -> bool {
+        dialect == crate::config::SpiceDialect::Xyce
+    }
+
+    #[inline]
+    fn pwl_zero_before_delay_in(context: Option<TransientSourceContext>) -> bool {
+        Self::pwl_is_zero_before_delay(Self::source_rules(context).dialect)
+    }
+
+    /// What a source's transient waveform reads at t = 0 under `dialect`, by
+    /// the transient's own evaluator: the operating point of a source whose
+    /// operating point is its waveform's start. No transient is named, so the
+    /// waveform must have no field that resolves against TSTEP or TSTOP.
+    pub(crate) fn value_at_transient_start(
+        spec: &crate::netlist::SourceSpec,
+        dialect: crate::config::SpiceDialect,
+        resource_limits: crate::resource::ResourceLimits,
+    ) -> Value {
+        let mut context = Self::stateless_preview_context(0.0, 0.0, dialect.into());
+        context.resource_limits = resource_limits;
+        Self::evaluate_source_at_time_with_context(spec, 0.0, Some(context))
+    }
+
     /// `sorted` is the source's build-time record that the table's times
-    /// never decrease ([`sorted_pwl_times`]).
+    /// never decrease ([`sorted_pwl_times`]). `zero_before_delay` is the
+    /// dialect's rule for the time before TD ([`Self::pwl_is_zero_before_delay`]);
+    /// without it the table is only shifted by TD.
     fn pwl_time_component<const DERIVATIVE: bool>(
         points: &[(Value, Value)],
         time: Value,
         delay: Value,
         repeat_from: Option<Value>,
         sorted: bool,
+        zero_before_delay: bool,
     ) -> Value {
         if points.is_empty() {
             return 0.0;
         }
-        if time < delay {
+        if zero_before_delay && time < delay {
             return 0.0;
         }
         let shifted_time = time - delay;
@@ -2308,7 +2339,7 @@ impl VoltageSources {
             let start = start.max(points[0].0);
             let period = time - start;
             if period.is_finite() && period > 0.0 {
-                if Self::pwl_time_component::<false>(points, start, 0.0, None, sorted)
+                if Self::pwl_time_component::<false>(points, start, 0.0, None, sorted, false)
                     != points[points.len() - 1].1
                 {
                     return Value::NAN;
@@ -3875,19 +3906,52 @@ mod tests {
         }
     }
 
+    /// TD shifts the table and R repeats it from its knot in every dialect.
+    /// Before TD, Xyce's table is 0 (`PWLinData::updateSource`); QSPICE and
+    /// ngspice (`vsrcload.c`: `time -= td; if (time <= t0) value = v0`) hold
+    /// the first value, under RSpice's own rules and the ngspice dialect.
     #[test]
-    fn pwl_delay_and_repeat_match_xyce_source_time_semantics() {
+    fn pwl_delay_and_repeat_follow_the_dialect_before_td() {
         let spec = SourceSpec::Pwl {
             points: vec![(0.0, 2.0), (2.0, 4.0), (4.0, 0.0)],
             delay: 1.0,
             repeat_from: Some(2.0),
         };
-
-        assert_close(source_at(&spec, 0.5, None), 0.0);
-        assert_close(source_at(&spec, 1.0, None), 2.0);
-        assert_close(source_at(&spec, 3.5, None), 3.0);
-        assert_close(source_at(&spec, 5.5, None), 3.0);
-        assert_close(source_at(&spec, 7.0, None), 0.0);
+        for (context, before_td) in [
+            (None, 2.0),
+            (transient_context(1e-3, 10.0), 2.0),
+            (ngspice_transient_context(1e-3, 10.0), 2.0),
+            (xyce_transient_context(1e-3, 10.0), 0.0),
+        ] {
+            for time in [0.0, 0.5] {
+                assert_close(source_at(&spec, time, context), before_td);
+                for side in [SourceTimeSide::LeftLimit, SourceTimeSide::RightLimit] {
+                    assert_eq!(
+                        VoltageSources::source_time_component_on_side::<false>(
+                            &spec,
+                            time.max(1e-3),
+                            context,
+                            PwlSnapshot::default(),
+                            side,
+                        ),
+                        before_td,
+                    );
+                }
+                assert_eq!(
+                    VoltageSources::source_time_component::<true>(
+                        &spec,
+                        time,
+                        context,
+                        PwlSnapshot::default()
+                    ),
+                    0.0
+                );
+            }
+            assert_close(source_at(&spec, 1.0, context), 2.0);
+            assert_close(source_at(&spec, 3.5, context), 3.0);
+            assert_close(source_at(&spec, 5.5, context), 3.0);
+            assert_close(source_at(&spec, 7.0, context), 0.0);
+        }
     }
 
     #[test]
@@ -3965,7 +4029,8 @@ mod tests {
                                     time,
                                     delay,
                                     repeat_from,
-                                    true
+                                    true,
+                                    false
                                 )
                                 .to_bits(),
                                 VoltageSources::pwl_time_component::<false>(
@@ -3973,6 +4038,7 @@ mod tests {
                                     time,
                                     delay,
                                     repeat_from,
+                                    false,
                                     false
                                 )
                                 .to_bits(),
@@ -3984,7 +4050,8 @@ mod tests {
                                     time,
                                     delay,
                                     repeat_from,
-                                    true
+                                    true,
+                                    false
                                 )
                                 .to_bits(),
                                 VoltageSources::pwl_time_component::<true>(
@@ -3992,6 +4059,7 @@ mod tests {
                                     time,
                                     delay,
                                     repeat_from,
+                                    false,
                                     false
                                 )
                                 .to_bits(),

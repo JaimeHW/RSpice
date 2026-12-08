@@ -2349,7 +2349,9 @@ pub enum SourceSpec {
     /// Piecewise linear source: PWL(t1 v1 t2 v2 ...) [TD=delay] [R=repeat_time]
     Pwl {
         points: Vec<(Value, Value)>,
-        /// Delay before the waveform starts. Before this time the source is zero.
+        /// Delay that shifts the table. Before it the source holds the first
+        /// point's value, as QSPICE and ngspice run it, and the operating
+        /// point takes that value; under the Xyce dialect it is 0 until then.
         delay: Value,
         /// Optional source-time knot where repetition starts after the last
         /// point. `R=0` repeats the whole waveform.
@@ -2370,7 +2372,9 @@ pub enum SourceSpec {
         time_offset: Value,
         /// Value offset (default 0.0)
         value_offset: Value,
-        /// Delay before the waveform starts. Before this time the source is zero.
+        /// Delay that shifts the file's waveform. Before it the source holds
+        /// the waveform's first value, as QSPICE runs it, and the operating
+        /// point takes that value; under the Xyce dialect it is 0 until then.
         delay: Value,
         /// Optional source-time knot where repetition starts after the last
         /// point. `R=0` repeats the whole waveform.
