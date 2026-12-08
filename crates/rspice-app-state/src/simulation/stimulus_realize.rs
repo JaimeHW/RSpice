@@ -21,7 +21,7 @@
 //! samples can carry the shape at all ([`trace`]) — and those are choices of
 //! x-range and of how the range is measured, never of value.
 
-use rspice_core::circuit::VoltageSources;
+use rspice_core::circuit::{PreparedSourceSpec, VoltageSources};
 use rspice_core::netlist::{SourceRules, SourceSpec};
 
 use std::path::Path;
@@ -445,6 +445,12 @@ fn evaluate_at(spec: &SourceSpec, time: f64, timing: PreviewTiming) -> f64 {
         timing.tstop,
         timing.rules,
     )
+}
+
+/// [`evaluate_at`] made ready for the many instants of one preview: a data
+/// file's table is looked up once, not at every instant.
+fn prepared(spec: &SourceSpec, timing: PreviewTiming) -> PreparedSourceSpec<'_> {
+    VoltageSources::prepare_source_spec_with_dialect(spec, timing.tstep, timing.tstop, timing.rules)
 }
 
 /// The numbers the preview card reads off its own curve.

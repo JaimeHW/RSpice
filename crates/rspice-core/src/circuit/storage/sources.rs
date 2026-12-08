@@ -81,6 +81,72 @@ pub(crate) struct PwlSnapshot<'a> {
     pub(crate) sorted: bool,
 }
 
+/// A source made ready to be evaluated at many instants of one transient, as
+/// a run's build makes it ready: its `PWL FILE=` table loaded once rather
+/// than looked up at every instant, and its inline table's order checked
+/// once. What [`VoltageSources::prepare_source_spec_with_dialect`] returns.
+#[derive(Debug, Clone)]
+pub struct PreparedSourceSpec<'a> {
+    spec: &'a crate::netlist::SourceSpec,
+    context: TransientSourceContext,
+    pwl: PwlRecord,
+}
+
+impl PreparedSourceSpec<'_> {
+    /// The source's value at `time`: what
+    /// [`VoltageSources::evaluate_source_spec_at_time_with_dialect`] gives
+    /// under the same transient.
+    #[must_use]
+    pub fn value_at(&self, time: Value) -> Value {
+        VoltageSources::evaluate_source_at_time_with_context_and_pwl(
+            self.spec,
+            time,
+            Some(self.context),
+            self.pwl.snapshot(),
+        )
+    }
+}
+
+/// The table a `PWL FILE=` source plays, under any wrapper that keeps its
+/// transient behavior, loaded as a run's build loads it: `None` for any other
+/// source, and for a file that cannot be read, whose evaluation then reports
+/// it as it does unprepared.
+fn loaded_pwl_file(
+    spec: &crate::netlist::SourceSpec,
+    resource_limits: crate::resource::ResourceLimits,
+) -> Option<Arc<crate::device::pwl_file::PwlWaveform>> {
+    use crate::netlist::SourceSpec;
+    match spec {
+        SourceSpec::PwlFile {
+            path,
+            time_scale,
+            value_scale,
+            time_offset,
+            value_offset,
+            wav_channel,
+            ..
+        } => VoltageSources::load_pwl_waveform_cached_with_limits(
+            path,
+            *time_scale,
+            *value_scale,
+            *time_offset,
+            *value_offset,
+            *wav_channel,
+            resource_limits,
+        )
+        .ok(),
+        SourceSpec::Distortion { inner, .. } | SourceSpec::RfPort { inner, .. } => {
+            loaded_pwl_file(inner, resource_limits)
+        }
+        SourceSpec::DcTransient { transient, .. }
+        | SourceSpec::AcTransient { transient, .. }
+        | SourceSpec::DcAcTransient { transient, .. } => {
+            loaded_pwl_file(transient, resource_limits)
+        }
+        _ => None,
+    }
+}
+
 /// The inline PWL table a source plays, under any wrapper that keeps its
 /// transient behavior.
 pub(crate) fn inline_pwl_points(spec: &crate::netlist::SourceSpec) -> Option<&[(Value, Value)]> {
@@ -120,6 +186,12 @@ fn pwl_segment(points: &[(Value, Value)], time: Value, sorted: bool) -> Option<u
 }
 use std::cell::Cell;
 use std::collections::VecDeque;
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread's loads parsed a `PWL FILE=` table.
+    static PWL_PARSES: Cell<usize> = const { Cell::new(0) };
+}
 
 #[derive(Debug, Default, Clone)]
 pub struct VoltageSources {
@@ -1540,10 +1612,28 @@ impl VoltageSources {
             return Ok(wf);
         }
 
-        let waveform =
+        // A table is parsed once as it stands, whatever card scales it: a
+        // scaled card scales a copy of the parse an unscaled one keeps.
+        let unscaled = [time_scale, value_scale, time_offset, value_offset].map(Value::to_bits)
+            == [1.0, 1.0, 0.0, 0.0].map(Value::to_bits);
+        let parsed = if unscaled {
+            #[cfg(test)]
+            PWL_PARSES.with(|parses| parses.set(parses.get() + 1));
             crate::device::pwl_file::load_pwl_file_with_limits(path, wav_channel, resource_limits)?
-                .with_scaling(time_scale, value_scale, time_offset, value_offset);
-        let waveform = Arc::new(waveform);
+        } else {
+            let parse = Self::load_pwl_waveform_cached_with_limits(
+                path,
+                1.0,
+                1.0,
+                0.0,
+                0.0,
+                wav_channel,
+                resource_limits,
+            )?;
+            crate::device::pwl_file::PwlWaveform::clone(&parse)
+        };
+        let waveform =
+            Arc::new(parsed.with_scaling(time_scale, value_scale, time_offset, value_offset));
 
         if let Ok(mut cache) = pwl_waveform_cache().write() {
             let retained_bytes = pwl_waveform_cache_entry_bytes(&key, &waveform);
@@ -1594,6 +1684,25 @@ impl VoltageSources {
             time,
             Some(Self::stateless_preview_context(tstep, tstop, rules.into())),
         )
+    }
+
+    /// [`Self::evaluate_source_spec_at_time_with_dialect`] for many instants
+    /// of one transient: the source is made ready once, as a run's build
+    /// makes it ready, so a preview reading a `PWL FILE=` table at a thousand
+    /// instants looks the file up once, not a thousand times.
+    #[must_use]
+    pub fn prepare_source_spec_with_dialect(
+        spec: &crate::netlist::SourceSpec,
+        tstep: Value,
+        tstop: Value,
+        rules: impl Into<crate::netlist::SourceRules>,
+    ) -> PreparedSourceSpec<'_> {
+        let context = Self::stateless_preview_context(tstep, tstop, rules.into());
+        PreparedSourceSpec {
+            spec,
+            context,
+            pwl: PwlRecord::new(Some(spec), loaded_pwl_file(spec, context.resource_limits)),
+        }
     }
 
     /// The transient a caller with no integration controller resolves omitted
@@ -2926,8 +3035,15 @@ mod tests {
         assert_close(sources.max_dc_to_transient_delta(0.5), 1.0);
     }
 
+    /// Held by a test that empties the shared PWL cache and by one that
+    /// counts on it keeping what it loaded.
+    static PWL_CACHE_RETENTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn pwl_loader_honors_zero_shared_cache_retention() {
+        let _retention = PWL_CACHE_RETENTION
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock after epoch")
@@ -2948,6 +3064,138 @@ mod tests {
         assert!(cache.get(&key).is_none());
 
         let _ = std::fs::remove_file(path);
+    }
+
+    /// A PWL fixture file of `text` under a name no other test uses.
+    fn pwl_fixture(name: &str, text: &str) -> std::path::PathBuf {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("rspice-{name}-{unique}.csv"));
+        std::fs::write(&path, text).expect("write PWL fixture");
+        path
+    }
+
+    /// A table is parsed once as it stands, whatever card scales it, and a
+    /// card that scales it plays what a parse of its own would play.
+    #[test]
+    fn a_table_is_parsed_once_whatever_card_scales_it() {
+        let _retention = PWL_CACHE_RETENTION
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let path = pwl_fixture("pwl-parsed-once", "0 0\n1 2\n2 -1\n");
+        let text = path.to_string_lossy().into_owned();
+        let limits = crate::resource::ResourceLimits::default();
+        PWL_PARSES.with(|parses| parses.set(0));
+        let scaled = [
+            (1.0, 1.0, 0.0),
+            (2.0, 1.0, 0.0),
+            (1.0, 3.0, 0.5),
+            (2.0, 3.0, 0.5),
+        ]
+        .map(|(time_scale, value_scale, value_offset)| {
+            VoltageSources::load_pwl_waveform_cached_with_limits(
+                &text,
+                time_scale,
+                value_scale,
+                0.0,
+                value_offset,
+                None,
+                limits,
+            )
+            .expect("the fixture loads")
+        });
+        assert_eq!(PWL_PARSES.with(Cell::get), 1, "one parse for four cards");
+
+        let own = crate::device::pwl_file::load_pwl_file_with_limits(&path, None, limits)
+            .expect("the fixture parses")
+            .with_scaling(2.0, 3.0, 0.0, 0.5);
+        for time in [0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0] {
+            assert_eq!(
+                scaled[3].value_at(time).to_bits(),
+                own.value_at(time).to_bits(),
+                "at {time}"
+            );
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// A file source made ready once plays the table it loaded at every
+    /// instant, exactly as each instant's own evaluation plays it, and never
+    /// looks the file up again: here the file is gone before the first
+    /// instant is read.
+    #[test]
+    fn a_prepared_file_source_plays_the_table_it_loaded() {
+        let path = pwl_fixture("pwl-prepared", "0 0\n1 2\n2 -1\n");
+        let file = SourceSpec::PwlFile {
+            path: path.to_string_lossy().into_owned(),
+            time_scale: 2.0,
+            value_scale: 0.5,
+            time_offset: 0.0,
+            value_offset: 0.25,
+            delay: 0.5,
+            repeat_from: None,
+            wav_channel: None,
+        };
+        let wrapped = SourceSpec::DcTransient {
+            dc_value: 0.0,
+            transient: Box::new(file.clone()),
+        };
+        let rules = crate::config::SpiceDialect::BestAvailable;
+        let times = [0.0, 0.4, 0.5, 1.0, 1.75, 2.5, 3.0, 4.5, 6.0];
+        for spec in [&file, &wrapped] {
+            let each = times.map(|time| {
+                VoltageSources::evaluate_source_spec_at_time_with_dialect(
+                    spec, time, 1e-3, 6.0, rules,
+                )
+            });
+            assert!(
+                each.iter().any(|value| *value != each[0]),
+                "the table played: {each:?}"
+            );
+            let prepared = VoltageSources::prepare_source_spec_with_dialect(spec, 1e-3, 6.0, rules);
+            let moved = path.with_extension("gone");
+            std::fs::rename(&path, &moved).expect("move the fixture away");
+            assert_eq!(
+                times.map(|time| prepared.value_at(time).to_bits()),
+                each.map(f64::to_bits)
+            );
+            std::fs::rename(&moved, &path).expect("put the fixture back");
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// An inline table made ready once is searched rather than scanned, and
+    /// reads what the scan reads at every instant, its corners included.
+    #[test]
+    fn a_prepared_inline_table_reads_what_each_instant_reads() {
+        let spec = SourceSpec::Pwl {
+            points: vec![
+                (0.0, 0.0),
+                (1e-6, 1.0),
+                (2e-6, 1.0),
+                (2e-6, -1.0),
+                (5e-6, 0.5),
+            ],
+            delay: 1e-7,
+            repeat_from: None,
+        };
+        let rules = crate::config::SpiceDialect::BestAvailable;
+        let prepared = VoltageSources::prepare_source_spec_with_dialect(&spec, 1e-8, 1e-5, rules);
+        let times = (0..=120)
+            .map(|step| f64::from(step) * 1e-7)
+            .chain([1.1e-6, 2.1e-6, 5.1e-6]);
+        for time in times {
+            assert_eq!(
+                prepared.value_at(time).to_bits(),
+                VoltageSources::evaluate_source_spec_at_time_with_dialect(
+                    &spec, time, 1e-8, 1e-5, rules
+                )
+                .to_bits(),
+                "at {time}"
+            );
+        }
     }
 
     fn transient_context(tstep: Value, tstop: Value) -> Option<TransientSourceContext> {

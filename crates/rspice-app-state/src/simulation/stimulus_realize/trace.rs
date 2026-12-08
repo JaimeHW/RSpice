@@ -31,11 +31,12 @@
 //! it read at a time, what does it call itself — so no painter has to know
 //! which one it was handed in order to state it correctly.
 
+use rspice_core::circuit::PreparedSourceSpec;
 use rspice_core::netlist::SourceSpec;
 
 use super::derived::{breakpoints_between, resolution_period};
 use super::table::Table;
-use super::{PreviewTiming, PreviewWindow, WaveformReadouts, evaluate_at, transient_part};
+use super::{PreviewTiming, PreviewWindow, WaveformReadouts, prepared, transient_part};
 
 /// How few columns of a window a period may cover before the window is drawn as
 /// an envelope.
@@ -229,13 +230,14 @@ pub fn sample_trace(
         return WaveformTrace::Curve(Vec::new());
     }
     let shape = transient_part(spec);
+    let source = prepared(spec, timing);
     let pitch = span / (window.samples - 1) as f64;
     if let Some(Ok(table)) = Table::of(shape) {
-        return table_trace(spec, shape, &table, window, timing, pitch);
+        return table_trace(&source, shape, &table, window, timing, pitch);
     }
     let period = resolution_period(shape, timing);
     if period.is_some_and(|period| repeats_too_fast(period, window)) {
-        return envelope(spec, shape, window, timing, period, pitch);
+        return envelope(&source, shape, window, timing, period, pitch);
     }
     let merged = breakpoints_between(
         shape,
@@ -245,9 +247,9 @@ pub fn sample_trace(
         MAX_MERGED_BREAKPOINTS,
     );
     if merged.saturated {
-        return envelope(spec, shape, window, timing, period, pitch);
+        return envelope(&source, shape, window, timing, period, pitch);
     }
-    curve(spec, window, timing, &merged.times)
+    curve(&source, window, &merged.times)
 }
 
 /// Whether a waveform repeating every `period` repeats too often for `window`
@@ -265,7 +267,7 @@ pub(super) fn repeats_too_fast(period: f64, window: PreviewWindow) -> bool {
 /// highest level the column holds, which for a table is its points' and its
 /// two edges' levels, exactly.
 fn table_trace(
-    spec: &SourceSpec,
+    source: &PreparedSourceSpec<'_>,
     shape: &SourceSpec,
     table: &Table,
     window: PreviewWindow,
@@ -287,7 +289,7 @@ fn table_trace(
             times.push(time);
             true
         });
-        return curve(spec, window, timing, &times);
+        return curve(source, window, &times);
     }
     let half = pitch * 0.5;
     let columns = (0..window.samples)
@@ -295,10 +297,7 @@ fn table_trace(
             let time = window.start + pitch * index as f64;
             let from = (time - half).max(window.start);
             let to = (time + half).min(window.stop);
-            let edges = [
-                evaluate_at(spec, from, timing),
-                evaluate_at(spec, to, timing),
-            ];
+            let edges = [source.value_at(from), source.value_at(to)];
             let (mut minimum, mut maximum) = (edges[0].min(edges[1]), edges[0].max(edges[1]));
             if let Some((low, high)) = table.extremes_between(from, to) {
                 minimum = minimum.min(low);
@@ -319,9 +318,8 @@ fn table_trace(
 
 /// The uniform grid with the window's own breakpoints merged into it.
 fn curve(
-    spec: &SourceSpec,
+    source: &PreparedSourceSpec<'_>,
     window: PreviewWindow,
-    timing: PreviewTiming,
     breakpoints: &[f64],
 ) -> WaveformTrace {
     let span = window.stop - window.start;
@@ -341,7 +339,7 @@ fn curve(
     WaveformTrace::Curve(
         times
             .into_iter()
-            .map(|time| (time, evaluate_at(spec, time, timing)))
+            .map(|time| (time, source.value_at(time)))
             .collect(),
     )
 }
@@ -357,7 +355,7 @@ fn curve(
 /// carrier — the column reports the period starting at its own time, so a band
 /// can lead a transition by at most one period, and never understates one.
 fn envelope(
-    spec: &SourceSpec,
+    source: &PreparedSourceSpec<'_>,
     shape: &SourceSpec,
     window: PreviewWindow,
     timing: PreviewTiming,
@@ -381,7 +379,7 @@ fn envelope(
                 ),
                 _ => (from, to),
             };
-            let (minimum, maximum) = extremes(spec, shape, timing, from, to);
+            let (minimum, maximum) = extremes(source, shape, timing, from, to);
             EnvelopeColumn {
                 time,
                 minimum,
@@ -406,7 +404,7 @@ fn envelope(
 /// smooth family, and the corners are where every piecewise-linear family takes
 /// its extremes exactly.
 fn extremes(
-    spec: &SourceSpec,
+    source: &PreparedSourceSpec<'_>,
     shape: &SourceSpec,
     timing: PreviewTiming,
     from: f64,
@@ -415,7 +413,7 @@ fn extremes(
     let mut minimum = f64::INFINITY;
     let mut maximum = f64::NEG_INFINITY;
     let mut read = |time: f64| {
-        let value = evaluate_at(spec, time, timing);
+        let value = source.value_at(time);
         minimum = minimum.min(value);
         maximum = maximum.max(value);
     };
@@ -434,6 +432,7 @@ fn extremes(
 
 #[cfg(test)]
 mod tests {
+    use super::super::evaluate_at;
     use super::*;
 
     /// A window of `stop` seconds at the density the instrument asks for.

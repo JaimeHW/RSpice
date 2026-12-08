@@ -30,7 +30,7 @@ pub use passive::{
     Capacitors, ResistorBranches, ResistorFlickerNoise, Resistors, ThermalResistorState,
 };
 pub(crate) use passive::{ResistorValues, SolutionDependentCompanionStep, ThermalUpdateError};
-pub use sources::{CurrentSources, VoltageSources};
+pub use sources::{CurrentSources, PreparedSourceSpec, VoltageSources};
 pub(crate) use sources::{
     PwlSnapshot, SourceExcitation, SourceTimeBasis, SourceTimeSide, SteadyDrive, inline_pwl_points,
 };

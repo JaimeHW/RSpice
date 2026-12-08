@@ -19,8 +19,8 @@ mod stamp_replay;
 mod storage;
 pub(crate) use magnetic::XyceCoreCompanionMode;
 pub use storage::{
-    Capacitors, CurrentSources, Diodes, InductorIcMode, Inductors, ResistorBranches,
-    ResistorFlickerNoise, Resistors, ThermalResistorState, VoltageSources,
+    Capacitors, CurrentSources, Diodes, InductorIcMode, Inductors, PreparedSourceSpec,
+    ResistorBranches, ResistorFlickerNoise, Resistors, ThermalResistorState, VoltageSources,
 };
 pub(crate) use storage::{
     PwlSnapshot, ResistorValues, SolutionDependentCompanionStep, SourceExcitation, SourceTimeBasis,

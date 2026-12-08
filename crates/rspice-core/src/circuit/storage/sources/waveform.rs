@@ -740,14 +740,6 @@ impl VoltageSources {
                 if let Some(waveform) = pwl_waveform.file {
                     return play(waveform);
                 }
-                let key = PwlCacheKey::new(
-                    path,
-                    *time_scale,
-                    *value_scale,
-                    *time_offset,
-                    *value_offset,
-                    *wav_channel,
-                );
                 let resource_limits = context
                     .map(|context| context.resource_limits)
                     .unwrap_or_default();
@@ -762,6 +754,16 @@ impl VoltageSources {
                 ) {
                     Ok(waveform) => play(&waveform),
                     Err(err) => {
+                        // Built only for a failure: the key reads the file's
+                        // standing, which a played table never needs again.
+                        let key = PwlCacheKey::new(
+                            path,
+                            *time_scale,
+                            *value_scale,
+                            *time_offset,
+                            *value_offset,
+                            *wav_channel,
+                        );
                         let message = format!("failed to load PWL file '{path}': {err}");
                         Self::log_pwl_error_once(
                             key,
