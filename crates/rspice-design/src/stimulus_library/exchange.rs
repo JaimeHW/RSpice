@@ -56,7 +56,7 @@ impl StimulusExchange {
                 .definitions()
                 .iter()
                 .filter(|stimulus| chosen.contains(&stimulus.id()))
-                .cloned()
+                .map(|stimulus| StimulusDefinition::clone(stimulus))
                 .collect(),
         )
     }
@@ -200,6 +200,7 @@ pub fn arrivals(library: &StimulusLibrary, incoming: &[StimulusDefinition]) -> V
     let mut taken: HashSet<String> = library
         .definitions()
         .iter()
+        .map(|held| &**held)
         .chain(incoming)
         .map(|stimulus| stimulus.name().to_ascii_lowercase())
         .collect();
@@ -237,6 +238,7 @@ fn already_here(library: &StimulusLibrary, stimulus: &StimulusDefinition) -> Opt
             library
                 .definitions()
                 .iter()
+                .map(|held| &**held)
                 .filter(|held| is_renamed_copy(stimulus.name(), held.name()))
                 .find(same)
         })
@@ -432,14 +434,14 @@ mod tests {
             ),
             table,
         ]);
-        let ids: Vec<_> = source
-            .definitions()
-            .iter()
-            .map(StimulusDefinition::id)
-            .collect();
+        let ids: Vec<_> = source.definitions().iter().map(|held| held.id()).collect();
         let text = StimulusExchange::of(&source, &ids).to_json();
         let read = StimulusExchange::from_json(&text).expect("a stimulus file");
-        assert_eq!(read.stimuli(), source.definitions());
+        assert!(
+            read.stimuli()
+                .iter()
+                .eq(source.definitions().iter().map(|held| &**held))
+        );
 
         let empty = StimulusLibrary::default();
         let arrivals = arrivals(&empty, read.stimuli());

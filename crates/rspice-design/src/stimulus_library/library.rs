@@ -7,19 +7,72 @@
 //! Every record is found by its id. A name finds a record too, the way a
 //! reader types it, but names are display text: two records never share a
 //! name, and a name a deleted record had means nothing afterwards.
+//!
+//! Each record is held once and shared. A copy of the library — the two
+//! sides of an Undo step, a surface's reading of it — holds the same records,
+//! so a PWL table or a stored file is never copied because another stimulus
+//! changed. A record is written through [`StimulusLibrary::get_mut`] and the
+//! other edits here, which copy that one record if anything else still holds
+//! it. The library's [stamp](StimulusLibrary::stamp) names its content: every
+//! change issues a new one, so a reading keyed on it is never read for content
+//! it was not taken from.
+
+use std::sync::{Arc, LazyLock};
 
 use serde::{Deserialize, Serialize};
+
+use crate::stamped::Stamped;
 
 use super::definition::{
     StimulusDefinition, StimulusDefinitionError, StimulusFamily, StimulusId, StimulusKind,
 };
 
 /// Every stimulus this project owns, in the order they are listed.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Default, Eq)]
 pub struct StimulusLibrary {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    definitions: Stamped<Vec<Arc<StimulusDefinition>>>,
+}
+
+/// Equal content, whatever stamps the two carry: one stamp is one content.
+impl PartialEq for StimulusLibrary {
+    fn eq(&self, other: &Self) -> bool {
+        self.definitions.stamp() == other.definitions.stamp()
+            || *self.definitions == *other.definitions
+    }
+}
+
+/// The library as the project document spells it.
+#[derive(Serialize)]
+#[serde(rename = "StimulusLibrary")]
+struct WrittenLibrary<'a> {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    definitions: Vec<&'a StimulusDefinition>,
+}
+
+/// The library as the project document is read.
+#[derive(Deserialize)]
+#[serde(rename = "StimulusLibrary", deny_unknown_fields)]
+struct ReadLibrary {
+    #[serde(default)]
     definitions: Vec<StimulusDefinition>,
+}
+
+impl Serialize for StimulusLibrary {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        WrittenLibrary {
+            definitions: self.definitions.iter().map(|held| &**held).collect(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for StimulusLibrary {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let read = ReadLibrary::deserialize(deserializer)?;
+        Ok(Self {
+            definitions: Stamped::new(read.definitions.into_iter().map(Arc::new).collect()),
+        })
+    }
 }
 
 impl StimulusLibrary {
@@ -27,10 +80,17 @@ impl StimulusLibrary {
     /// it: a test fixture or a deck read on its own.
     #[must_use]
     pub fn empty() -> &'static Self {
-        static EMPTY: StimulusLibrary = StimulusLibrary {
-            definitions: Vec::new(),
-        };
+        static EMPTY: LazyLock<StimulusLibrary> = LazyLock::new(StimulusLibrary::default);
         &EMPTY
+    }
+
+    /// The stamp of the library's content as it stands: two libraries with
+    /// the same stamp hold the same stimuli, and every change issues a stamp
+    /// no library carried before. A reading of the library keyed on it is
+    /// read again exactly when the library has changed.
+    #[must_use]
+    pub const fn stamp(&self) -> u64 {
+        self.definitions.stamp()
     }
 
     /// Whether this project has authored any stimulus at all.
@@ -49,25 +109,35 @@ impl StimulusLibrary {
         self.definitions.len()
     }
 
-    /// Every stimulus, in list order.
+    /// Every stimulus, in list order, each as the library holds it: a reader
+    /// that keeps one keeps the record itself, not a copy of it.
     #[must_use]
-    pub fn definitions(&self) -> &[StimulusDefinition] {
+    pub fn definitions(&self) -> &[Arc<StimulusDefinition>] {
         &self.definitions
     }
 
     /// The stimulus with this id, if the library holds it.
     #[must_use]
     pub fn get(&self, id: StimulusId) -> Option<&StimulusDefinition> {
+        self.shared(id).map(|held| &**held)
+    }
+
+    /// The stimulus with this id as the library holds it, to keep beside a
+    /// reading of it: the same record is the same content.
+    #[must_use]
+    pub fn shared(&self, id: StimulusId) -> Option<&Arc<StimulusDefinition>> {
         self.definitions
             .iter()
             .find(|definition| definition.id() == id)
     }
 
-    /// The stimulus with this id, to change in place.
+    /// The stimulus with this id, to change in place. Only this record is
+    /// copied, and only while another reading still holds it.
     pub fn get_mut(&mut self, id: StimulusId) -> Option<&mut StimulusDefinition> {
         self.definitions
             .iter_mut()
             .find(|definition| definition.id() == id)
+            .map(Arc::make_mut)
     }
 
     /// The stimulus of that name, if the library holds one.
@@ -77,9 +147,16 @@ impl StimulusLibrary {
     /// stimuli a reader cannot tell apart.
     #[must_use]
     pub fn by_name(&self, name: &str) -> Option<&StimulusDefinition> {
+        self.shared_by_name(name).map(|held| &**held)
+    }
+
+    /// The stimulus of that name as the library holds it.
+    #[must_use]
+    pub fn shared_by_name(&self, name: &str) -> Option<&Arc<StimulusDefinition>> {
+        let name = name.trim();
         self.definitions
             .iter()
-            .find(|definition| definition.name().eq_ignore_ascii_case(name.trim()))
+            .find(|definition| definition.name().eq_ignore_ascii_case(name))
     }
 
     /// Add a stimulus, refusing a name or an id the library already holds.
@@ -97,7 +174,7 @@ impl StimulusLibrary {
                 definition.name().to_owned(),
             ));
         }
-        self.definitions.push(definition);
+        self.definitions.push(Arc::new(definition));
         Ok(())
     }
 
@@ -118,9 +195,11 @@ impl StimulusLibrary {
             ));
         }
         let held = self
-            .get_mut(definition.id())
+            .definitions
+            .iter_mut()
+            .find(|held| held.id() == definition.id())
             .ok_or_else(|| StimulusDefinitionError::Unknown(definition.name().to_owned()))?;
-        *held = definition;
+        *held = Arc::new(definition);
         Ok(())
     }
 
@@ -143,7 +222,7 @@ impl StimulusLibrary {
             .definitions
             .iter()
             .position(|definition| definition.id() == id)?;
-        Some(self.definitions.remove(index))
+        Some(Arc::unwrap_or_clone(self.definitions.remove(index)))
     }
 
     /// Copy a stimulus under a fresh id and a free name.
@@ -193,6 +272,7 @@ impl StimulusLibrary {
         self.insert(definition)?;
         self.definitions
             .last()
+            .map(|held| &**held)
             .ok_or_else(|| StimulusDefinitionError::Unknown("the stimulus just added".to_owned()))
     }
 }
@@ -317,5 +397,66 @@ mod tests {
             .expect("the name is free");
         assert_ne!(library.by_name("a").map(StimulusDefinition::id), Some(a));
         assert!(library.get(a).is_none());
+    }
+
+    /// A copy of the library holds the records themselves: an edit of one
+    /// stimulus copies that record alone, and a table held by another is the
+    /// same table in both.
+    #[test]
+    fn an_edit_copies_only_the_record_it_changes() {
+        let mut library = library(&["edited", "table"]);
+        let table = library.by_name("table").expect("held").id();
+        library.get_mut(table).expect("held").value = "0 0 1m 5 2m 0".repeat(1000);
+        let edited = library.by_name("edited").expect("held").id();
+        let before = library.clone();
+
+        library.get_mut(edited).expect("held").value = "1.8".to_owned();
+
+        assert!(Arc::ptr_eq(
+            before.shared(table).expect("held"),
+            library.shared(table).expect("held"),
+        ));
+        assert!(!Arc::ptr_eq(
+            before.shared(edited).expect("held"),
+            library.shared(edited).expect("held"),
+        ));
+        assert_eq!(before.get(edited).map(|held| held.value.as_str()), Some(""));
+    }
+
+    /// The stamp names the content: a copy keeps it, every change issues a
+    /// new one, and equal content is equal whatever its stamps.
+    #[test]
+    fn every_change_issues_a_stamp_and_a_copy_keeps_it() {
+        let mut library = library(&["a"]);
+        let copy = library.clone();
+        assert_eq!(copy.stamp(), library.stamp());
+
+        let a = library.by_name("a").expect("held").id();
+        let stamps = [
+            library.stamp(),
+            {
+                library.rename(a, "b").expect("rename");
+                library.stamp()
+            },
+            {
+                library.duplicate(a).expect("duplicate");
+                library.stamp()
+            },
+            {
+                library.delete(a);
+                library.stamp()
+            },
+        ];
+        for (at, stamp) in stamps.iter().enumerate() {
+            assert!(
+                !stamps[..at].contains(stamp),
+                "change {at} issued a new stamp"
+            );
+        }
+
+        let read: StimulusLibrary =
+            serde_json::from_str(&serde_json::to_string(&copy).expect("write")).expect("read");
+        assert_ne!(read.stamp(), copy.stamp());
+        assert_eq!(read, copy);
     }
 }

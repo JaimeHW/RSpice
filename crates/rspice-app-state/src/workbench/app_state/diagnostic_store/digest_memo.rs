@@ -76,6 +76,14 @@ pub(super) enum DigestKey {
         design: DesignProjectionKey,
         project: ProjectId,
     },
+    /// The project's stimuli, by the library's stamp, and the simulator the
+    /// test writes its deck for, which decides what a line refuses.
+    Stimuli {
+        library: u64,
+        compatibility: rspice_simulation_contract::options::SimulationCompatibility,
+        source_simulator: rspice_simulation_contract::options::SourceSimulator,
+        project: ProjectId,
+    },
 }
 
 impl DigestKey {
@@ -158,9 +166,12 @@ impl DigestKey {
                 design: design()?,
                 project,
             }),
-            // The library keeps no stamp. Its digest reads each stimulus's
-            // line and a table's fingerprint, never a table itself.
-            DiagnosticInputs::Stimuli => None,
+            DiagnosticInputs::Stimuli => Some(Self::Stimuli {
+                library: model.workspace.content.stimulus_library.stamp(),
+                compatibility: model.sim_setup.options.compatibility,
+                source_simulator: model.sim_setup.options.source_simulator,
+                project,
+            }),
         }
     }
 }

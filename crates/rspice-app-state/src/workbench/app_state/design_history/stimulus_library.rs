@@ -25,7 +25,7 @@
 
 use super::*;
 use crate::product::SimulationPlanId;
-use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusId};
+use crate::state::stimulus_library::definition::StimulusId;
 use crate::state::{Component, StimulusLibrary};
 use rspice_design_model::stimulus::StimulusChoice;
 
@@ -558,7 +558,7 @@ impl StimulusLibraryRecord {
                 from.get(held.id())
                     .is_some_and(|was| was.component_type() != held.component_type())
             })
-            .map(StimulusDefinition::id)
+            .map(|held| held.id())
             .collect::<Vec<_>>();
         state.workspace.content.stimulus_library = library.clone();
         for change in &self.sources {

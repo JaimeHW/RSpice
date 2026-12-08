@@ -714,7 +714,17 @@ struct RetainedExcitations {
 /// answer a question no row asks. This stamp is what a row reads, compared in
 /// place against the live library so the hit path allocates nothing, and
 /// rebuilt only when the walk is rebuilt.
-struct LibraryStamp(Vec<StampedStimulus>);
+///
+/// The library's own [stamp](StimulusLibrary::stamp) answers first: while it
+/// is the one the rows were checked against, nothing in the library has
+/// changed and nothing is compared. A library that changed only where no row
+/// reads — a purpose typed — is compared once and its stamp kept, so the
+/// frames after it answer from the stamp again.
+struct LibraryStamp {
+    /// The library's stamp when the rows last matched it.
+    checked: u64,
+    stimuli: Vec<StampedStimulus>,
+}
 
 /// One stimulus, as far as a row reads it.
 struct StampedStimulus {
@@ -728,8 +738,9 @@ struct StampedStimulus {
 impl LibraryStamp {
     /// Stamp what the rows will read.
     fn of(library: &StimulusLibrary) -> Self {
-        Self(
-            library
+        Self {
+            checked: library.stamp(),
+            stimuli: library
                 .definitions()
                 .iter()
                 .map(|definition| StampedStimulus {
@@ -740,23 +751,30 @@ impl LibraryStamp {
                     params: definition.params.clone(),
                 })
                 .collect(),
-        )
+        }
     }
 
     /// Whether this stamp still describes `library`, without allocating.
     ///
     /// A stimulus that only moved in the list order reads as a miss, which
     /// costs one extra walk and can never answer wrongly.
-    fn still_describes(&self, library: &StimulusLibrary) -> bool {
+    fn still_describes(&mut self, library: &StimulusLibrary) -> bool {
+        if self.checked == library.stamp() {
+            return true;
+        }
         let held = library.definitions();
-        held.len() == self.0.len()
-            && held.iter().zip(&self.0).all(|(definition, stamped)| {
+        let describes = held.len() == self.stimuli.len()
+            && held.iter().zip(&self.stimuli).all(|(definition, stamped)| {
                 definition.id() == stamped.id
                     && definition.component_type() == stamped.component_type
                     && definition.name() == stamped.name
                     && definition.value == stamped.value
                     && definition.params == stamped.params
-            })
+            });
+        if describes {
+            self.checked = library.stamp();
+        }
+        describes
     }
 }
 
@@ -769,14 +787,12 @@ fn design_excitations(
     projection: &Arc<DesignProjection>,
 ) -> Arc<DesignExcitations> {
     let key: *const DesignProjection = Arc::as_ptr(projection);
-    let retained = DESIGN_EXCITATIONS.with_borrow(|slot| {
-        slot.as_ref()
-            .filter(|retained| {
-                std::ptr::eq(retained.projection.as_ptr(), key)
-                    && retained.library.still_describes(stimulus_library)
-                    && retained.data_root.as_deref() == data_root
-            })
-            .map(|retained| Arc::clone(&retained.excitations))
+    let retained = DESIGN_EXCITATIONS.with_borrow_mut(|slot| {
+        let retained = slot.as_mut()?;
+        (std::ptr::eq(retained.projection.as_ptr(), key)
+            && retained.data_root.as_deref() == data_root
+            && retained.library.still_describes(stimulus_library))
+        .then(|| Arc::clone(&retained.excitations))
     });
     if let Some(excitations) = retained {
         return excitations;
