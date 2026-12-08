@@ -51,6 +51,7 @@ use crate::workbench::MessageId;
 use crate::workbench::app_state::design_history::TestFollower;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::framework::feature::Cx;
+use crate::workbench::localization::MessageCatalog;
 use crate::workbench::state::stimulus_editor::{LiveReading, read_field_from, stated_in_editor};
 use crate::workbench::state::{NAME_FIELD, POINTS_FIELD, PreviewSpan};
 
@@ -447,7 +448,18 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
                 .map(str::to_owned)
         })
         .flatten();
-    let findings = findings(cx, &reading, typed_name.as_deref());
+    let name_problem = {
+        let library = &cx.model.workspace.content.stimulus_library;
+        let messages = cx.wb.messages();
+        let selected = cx.state.selected_stimulus_definition.as_deref();
+        let name = typed_name.as_deref().unwrap_or(reading.record.name());
+        cx.state
+            .stimulus_editor
+            .name_problem(library.stamp(), name, selected, messages, || {
+                name_problem(library, messages, selected, name)
+            })
+    };
+    let findings = findings(cx, &reading, name_problem);
     let data_root = cx
         .model
         .workspace
@@ -533,11 +545,11 @@ fn select_first_if_unresolved(cx: &mut Cx<'_, DesignFeature>) {
 fn findings(
     cx: &Cx<'_, DesignFeature>,
     reading: &LiveReading,
-    typed_name: Option<&str>,
+    name_problem: Option<String>,
 ) -> Vec<Finding> {
     let record = &*reading.record;
     let mut findings = Vec::new();
-    if let Some(message) = name_problem(cx, typed_name.unwrap_or(record.name())) {
+    if let Some(message) = name_problem {
         findings.push(Finding {
             field: Some(NAME_FIELD.to_owned()),
             severity: Severity::Error,
@@ -728,13 +740,19 @@ fn engine_refusal(
     })
 }
 
-/// Why `name` cannot be this definition's, if it cannot.
-fn name_problem(cx: &Cx<'_, DesignFeature>, name: &str) -> Option<String> {
+/// Why `name` cannot be the name of the definition selected as `selected` in
+/// `library`, if it cannot.
+fn name_problem(
+    library: &crate::state::StimulusLibrary,
+    messages: MessageCatalog,
+    selected: Option<&str>,
+    name: &str,
+) -> Option<String> {
     use crate::state::stimulus_library::definition::is_spice_identifier;
 
     let name = name.trim();
     if !is_spice_identifier(name) {
-        return Some(cx.wb.messages().format(
+        return Some(messages.format(
             if name.is_empty() {
                 MessageId::StimulusNameEmpty
             } else {
@@ -743,23 +761,11 @@ fn name_problem(cx: &Cx<'_, DesignFeature>, name: &str) -> Option<String> {
             &[("name", name)],
         ));
     }
-    let selected = cx.state.selected_stimulus_definition.as_deref();
-    let collides = cx
-        .model
-        .workspace
-        .content
-        .stimulus_library
-        .definitions()
-        .iter()
-        .any(|other| {
-            other.name().eq_ignore_ascii_case(name)
-                && !selected.is_some_and(|current| other.name().eq_ignore_ascii_case(current))
-        });
-    collides.then(|| {
-        cx.wb
-            .messages()
-            .format(MessageId::StimulusNameTaken, &[("name", name)])
-    })
+    let collides = library.definitions().iter().any(|other| {
+        other.name().eq_ignore_ascii_case(name)
+            && !selected.is_some_and(|current| other.name().eq_ignore_ascii_case(current))
+    });
+    collides.then(|| messages.format(MessageId::StimulusNameTaken, &[("name", name)]))
 }
 
 /// Lay the four bands into the stage and paint them.

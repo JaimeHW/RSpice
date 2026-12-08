@@ -33,11 +33,11 @@ pub mod tests;
 use std::sync::Arc;
 
 use egui::{Key, Modifiers, Rect, ScrollArea, Sense, Ui, UiBuilder};
+use rspice_core::netlist::SourceRules;
 use rspice_vocabulary::natural_order::natural_cmp;
 
 use crate::properties::source_preview;
 use crate::simulation::placed_sources;
-use crate::simulation::stimulus_realize::WaveformTrace;
 use crate::state::stimulus_library::definition::{
     StimulusDefinition, StimulusFamily, StimulusId, StimulusKind,
 };
@@ -71,15 +71,15 @@ const INSET: f32 = 8.0;
 const BAND_GAP: f32 = 4.0;
 
 /// One type's run of stimuli.
-struct Group<'a> {
+struct Group {
     family: StimulusFamily,
-    expanded: bool,
-    rows: Vec<Row<'a>>,
+    rows: Vec<Row>,
 }
 
 /// One stimulus, resolved before anything is painted.
-struct Row<'a> {
-    id: StimulusId,
+struct Row {
+    /// The stimulus as the library holds it, which its mini is found by.
+    definition: Arc<StimulusDefinition>,
     name: String,
     /// What the mini shows if this stimulus has no curve.
     gap: source_preview::MiniGap,
@@ -87,9 +87,121 @@ struct Row<'a> {
     meta: String,
     /// The mark of its worst problem.
     problem: Option<Problem>,
-    /// The stimulus's waveform, held by the browser rather than evaluated
-    /// here.
-    curve: &'a Result<WaveformTrace, String>,
+}
+
+impl Row {
+    fn id(&self) -> StimulusId {
+        self.definition.id()
+    }
+}
+
+/// The list as it was last resolved, and what it was resolved from.
+///
+/// Every row reads the stimulus, what the library's readings say about it
+/// and who uses it, and the list as a whole reads the filter, the scope and
+/// the order; resolved on every frame, that was a name, a figure and a line
+/// of words built per stimulus per frame. So the scope's counts are kept
+/// against the library, the rules its readings were read by and the use
+/// index, and the groups against those and what the reader asked of the
+/// list; a frame that changed none of them builds nothing. The waveform
+/// each row draws is the browser's own, found on the frame it is drawn.
+#[derive(Default)]
+pub struct Listing {
+    counts: Option<(Read, ScopeCounts)>,
+    groups: Option<(Read, Narrowing, Arc<Vec<Group>>)>,
+}
+
+/// A copy of the browser lists again, rather than share rows it does not own.
+impl Clone for Listing {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for Listing {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Listing").finish_non_exhaustive()
+    }
+}
+
+/// What every row reads: the library by its stamp, the rules its readings
+/// were read by, and who uses each stimulus, by the index's identity.
+#[derive(Clone)]
+struct Read {
+    library: u64,
+    rules: SourceRules,
+    uses: Arc<StimulusUseIndex>,
+}
+
+impl Read {
+    fn is(&self, other: &Self) -> bool {
+        self.library == other.library
+            && self.rules == other.rules
+            && Arc::ptr_eq(&self.uses, &other.uses)
+    }
+}
+
+/// How the reader narrowed and ordered the list: the filter as typed, the
+/// scope and the order; and the words its lines are said in.
+struct Narrowing {
+    filter: String,
+    scope: StimulusScope,
+    order: StimulusOrder,
+    messages: MessageCatalog,
+}
+
+/// [`Narrowing`] as this frame asks it, the filter borrowed.
+type Narrowed<'a> = (&'a str, StimulusScope, StimulusOrder, MessageCatalog);
+
+impl Narrowing {
+    fn is(&self, (filter, scope, order, messages): Narrowed<'_>) -> bool {
+        self.filter == filter
+            && self.scope == scope
+            && self.order == order
+            && self.messages == messages
+    }
+}
+
+impl Listing {
+    /// The scope's counts over the library `read` describes: `count`'s
+    /// answer, asked again only once `read` has changed.
+    fn counts(&mut self, read: &Read, count: impl FnOnce() -> ScopeCounts) -> ScopeCounts {
+        if let Some((held, counts)) = &self.counts
+            && held.is(read)
+        {
+            return *counts;
+        }
+        let counts = count();
+        self.counts = Some((read.clone(), counts));
+        counts
+    }
+
+    /// The groups and their rows for the library `read` describes, narrowed
+    /// and ordered as `narrowed` asks: `list`'s answer, asked again only once
+    /// either has changed.
+    fn groups(
+        &mut self,
+        read: Read,
+        narrowed: Narrowed<'_>,
+        list: impl FnOnce() -> Vec<Group>,
+    ) -> Arc<Vec<Group>> {
+        if let Some((held, narrowing, groups)) = &self.groups
+            && held.is(&read)
+            && narrowing.is(narrowed)
+        {
+            return Arc::clone(groups);
+        }
+        let groups = Arc::new(list());
+        let (filter, scope, order, messages) = narrowed;
+        let narrowing = Narrowing {
+            filter: filter.to_owned(),
+            scope,
+            order,
+            messages,
+        };
+        self.groups = Some((read, narrowing, Arc::clone(&groups)));
+        groups
+    }
 }
 
 /// What the reader asked of the browser this frame, carried out once it has
@@ -163,7 +275,12 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     if arrived {
         reveal(cx, &mut browser, open, &known);
     }
-    let counts = scope_counts(cx, &known);
+    let read = Read {
+        library: cx.model.workspace.content.stimulus_library.stamp(),
+        rules,
+        uses: Arc::clone(&uses),
+    };
+    let counts = browser.listing.counts(&read, || scope_counts(cx, &known));
     let writable = cx.model.stimuli_refusal().is_none();
     let mut asked = Vec::new();
 
@@ -197,7 +314,25 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     let mut rename = browser.rename.take();
     let mut shown = Vec::new();
     {
-        let groups = groups(cx, &browser, &known, browser.scope, order);
+        let scope = browser.scope;
+        let narrowing = (cx.wb.navigator_filter(), scope, order, messages);
+        let groups = browser
+            .listing
+            .groups(read, narrowing, || groups(cx, &known, scope, order));
+        // A filter narrows the tree to what it matched, so every group it
+        // leaves standing is open: a reader who typed a name and was shown a
+        // closed heading would read it as no match at all.
+        let filtering = !cx.wb.navigator_filter().trim().is_empty();
+        let expanded: Vec<bool> = groups
+            .iter()
+            .map(|group| {
+                filtering
+                    || !cx
+                        .wb
+                        .navigator_trees
+                        .holds(Workspace::Stimulus, &folded_node(group.family))
+            })
+            .collect();
         in_band(ui, tree_rect, |ui| {
             if groups.is_empty() {
                 if no_match(ui, cx) {
@@ -217,7 +352,15 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
                         writable,
                         messages,
                     };
-                    tree(ui, &groups, &drawn, &mut rename, &mut shown, &mut asked);
+                    tree(
+                        ui,
+                        &groups,
+                        &expanded,
+                        &drawn,
+                        &mut rename,
+                        &mut shown,
+                        &mut asked,
+                    );
                 });
         });
     }
@@ -259,7 +402,8 @@ struct Drawn<'a> {
 /// The groups and their rows, with each row's keys and menu.
 fn tree(
     ui: &mut Ui,
-    groups: &[Group<'_>],
+    groups: &[Group],
+    expanded: &[bool],
     drawn: &Drawn<'_>,
     rename: &mut Option<StimulusRename>,
     shown: &mut Vec<StimulusId>,
@@ -268,32 +412,36 @@ fn tree(
     let t = Tokens::get(ui.ctx());
     let mut row_ids = Vec::new();
     let mut focused = None;
-    for group in groups {
-        let heading = row::group_row(ui, group.family, group.rows.len(), group.expanded);
+    for (group, expanded) in groups.iter().zip(expanded.iter().copied()) {
+        let heading = row::group_row(ui, group.family, group.rows.len(), expanded);
         if heading.clicked() {
             asked.push(Asked::Fold(group.family));
         }
         group_menu(&heading, group.family, drawn, asked);
-        if !group.expanded {
+        if !expanded {
             continue;
         }
         for row in &group.rows {
-            let curve = row.curve;
+            let id = row.id();
+            let curve = drawn
+                .browser
+                .mini(&row.definition)
+                .unwrap_or(&source_preview::NO_MINI);
             let gap = row.gap;
             let paint = |painter: &egui::Painter, slot: Rect| {
                 source_preview::paint_mini(painter, &t, slot, curve, gap, true);
             };
             let field = rename
                 .as_mut()
-                .filter(|field| field.id == row.id)
+                .filter(|field| field.id == id)
                 .map(|field| ListRename {
                     text: &mut field.text,
                     focus: std::mem::take(&mut field.focus),
                 });
             let mut listed = ListRow::new(&row.name)
                 .thumbnail(source_preview::MINI_SIZE, &paint)
-                .open(drawn.open == Some(row.id))
-                .selected(drawn.browser.selection().contains(&row.id))
+                .open(drawn.open == Some(id))
+                .selected(drawn.browser.selection().contains(&id))
                 .problem(row.problem)
                 .renaming(field);
             if !row.meta.is_empty() {
@@ -301,10 +449,10 @@ fn tree(
             }
             let listed = listed.show(ui);
             let response = listed.response;
-            if drawn.arrived && drawn.open == Some(row.id) {
+            if drawn.arrived && drawn.open == Some(id) {
                 response.scroll_to_me(None);
             }
-            shown.push(row.id);
+            shown.push(id);
             row_ids.push(response.id);
             if response.has_focus() {
                 focused = Some(shown.len() - 1);
@@ -323,23 +471,23 @@ fn tree(
                 let modifiers = ui.input(|input| input.modifiers);
                 asked.push(if modifiers.command || modifiers.shift {
                     Asked::Pick {
-                        id: row.id,
+                        id,
                         toggle: modifiers.command,
                     }
                 } else {
-                    Asked::Open(row.id)
+                    Asked::Open(id)
                 });
             }
             if response.double_clicked() && drawn.writable {
-                asked.push(Asked::StartRename(row.id));
+                asked.push(Asked::StartRename(id));
             }
             // A press on a row outside the selection opens it, so what the
             // menu acts on is what is on screen.
-            if response.secondary_clicked() && !drawn.browser.selection().contains(&row.id) {
-                asked.push(Asked::Open(row.id));
+            if response.secondary_clicked() && !drawn.browser.selection().contains(&id) {
+                asked.push(Asked::Open(id));
             }
-            row_menu(&response, drawn, row.id, asked);
-            if let Err(refusal) = row.curve {
+            row_menu(&response, drawn, id, asked);
+            if let Err(refusal) = curve {
                 let _ = response.on_hover_text(refusal.as_str());
             }
         }
@@ -413,6 +561,7 @@ fn reveal(
 /// Over the library as a whole rather than over the filtered listing: a
 /// scope whose own numbers moved with the filter beside it could never say
 /// how much of the library the reader is not looking at.
+#[derive(Clone, Copy)]
 struct ScopeCounts {
     all: usize,
     in_use: usize,
@@ -463,19 +612,17 @@ fn scope_counts(cx: &Cx<'_, DesignFeature>, known: &Known<'_>) -> ScopeCounts {
     counts
 }
 
-/// The filtered library, in type order, with every group's fold state, each
-/// group's stimuli in `order`.
+/// The filtered library, in type order, each group's stimuli in `order`.
 ///
 /// A type with no stimulus left after the filter and the scope has no group:
 /// a reader narrowing a library to one name should not be handed eleven
 /// empty headings to scroll past.
-fn groups<'a>(
+fn groups(
     cx: &Cx<'_, DesignFeature>,
-    browser: &'a StimulusBrowserState,
     known: &Known<'_>,
     scope: StimulusScope,
     order: StimulusOrder,
-) -> Vec<Group<'a>> {
+) -> Vec<Group> {
     let query = cx.wb.navigator_filter().trim().to_lowercase();
     let library = &cx.model.workspace.content.stimulus_library;
     StimulusFamily::ALL
@@ -505,19 +652,9 @@ fn groups<'a>(
             });
             Some(Group {
                 family,
-                // A filter narrows the tree to what it matched, so every group
-                // it leaves standing is open: a reader who typed a name and was
-                // shown a closed heading would read it as no match at all.
-                expanded: !query.is_empty()
-                    || !cx
-                        .wb
-                        .navigator_trees
-                        .holds(Workspace::Stimulus, &folded_node(family)),
                 rows: members
                     .into_iter()
-                    .map(|(definition, users, _)| {
-                        row(browser, known, definition, users, cx.wb.messages())
-                    })
+                    .map(|(definition, users, _)| row(known, definition, users, cx.wb.messages()))
                     .collect(),
             })
         })
@@ -540,13 +677,12 @@ fn matches(definition: &StimulusDefinition, uses: &StimulusUseIndex, query: &str
 }
 
 /// One stimulus's row.
-fn row<'a>(
-    browser: &'a StimulusBrowserState,
+fn row(
     known: &Known<'_>,
     definition: &Arc<StimulusDefinition>,
     users: usize,
     messages: MessageCatalog,
-) -> Row<'a> {
+) -> Row {
     let facts = known.reading(definition);
     let figure = match facts {
         Some(facts) => facts.figure.clone(),
@@ -557,7 +693,7 @@ fn row<'a>(
     };
     let problems = facts.map_or(0, |facts| facts.problems);
     Row {
-        id: definition.id(),
+        definition: Arc::clone(definition),
         name: definition.name().to_owned(),
         gap: facts.map_or_else(
             || source_preview::MiniGap::of(definition),
@@ -571,7 +707,6 @@ fn row<'a>(
             meta_line(definition, &figure, users)
         },
         problem: facts.and_then(|facts| facts.worst),
-        curve: browser.mini(definition).unwrap_or(&source_preview::NO_MINI),
     }
 }
 

@@ -132,6 +132,8 @@ pub struct StimulusBrowserState {
     /// The open stimulus the list last brought into view. Another one open
     /// is one the reader arrived at, and the list shows it.
     revealed: Option<StimulusId>,
+    /// The list's rows and counts, resolved once per change of what they read.
+    pub(crate) listing: crate::workbench::design::navigator::stimulus::Listing,
     minis: MiniCache,
     /// How many minis have been evaluated since this browser was opened. The
     /// cache is a claim about per-frame cost, and this is what lets a test hold

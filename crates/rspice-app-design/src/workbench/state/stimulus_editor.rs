@@ -38,6 +38,7 @@ use std::sync::Arc;
 use crate::simulation::stimulus_realize::{PreviewTiming, PreviewVariables, StimulusRealization};
 use crate::state::SourceContractFinding;
 use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusId};
+use crate::workbench::localization::MessageCatalog;
 use rspice_core::netlist::SourceRules;
 
 /// Which window the proof surface looks through.
@@ -150,16 +151,62 @@ pub struct StimulusEditorState {
     /// The field a followed finding asked to take the keyboard.
     focus_field: Option<String>,
     pending_delete: Vec<StimulusId>,
+    /// The last name checked, and what was wrong with it.
+    name_check: Option<NameCheck>,
     /// How many times the engine has been asked to evaluate a waveform for
     /// this instrument. The cache is a claim about per-frame cost, and this
     /// is what lets a test hold it to that claim.
     evaluations: u64,
 }
 
+/// A name checked against the library, and what was wrong with it.
+#[derive(Debug, Clone)]
+struct NameCheck {
+    /// The library's stamp when the name was checked against it.
+    library: u64,
+    name: String,
+    /// The stimulus selected, whose own name the check let pass.
+    selected: Option<String>,
+    /// The words the answer was said in.
+    messages: MessageCatalog,
+    problem: Option<String>,
+}
+
 impl StimulusEditorState {
     /// Forget everything. The project changed, or its library was reverted.
     pub fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    /// What is wrong with `name` as the name of the stimulus selected as
+    /// `selected`, in the library standing at `library`, said in `messages`:
+    /// `check`'s answer, asked again only once one of those has changed, so a
+    /// frame that changed none of them compares no name in the library.
+    pub fn name_problem(
+        &mut self,
+        library: u64,
+        name: &str,
+        selected: Option<&str>,
+        messages: MessageCatalog,
+        check: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
+        if let Some(held) = &self.name_check
+            && held.library == library
+            && held.name == name
+            && held.selected.as_deref() == selected
+            && held.messages == messages
+        {
+            return held.problem.clone();
+        }
+        let problem = check();
+        self.name_check = Some(NameCheck {
+            library,
+            name: name.to_owned(),
+            selected: selected.map(str::to_owned),
+            messages,
+            problem: problem.clone(),
+        });
+        problem
     }
 
     /// Which PWL point this stimulus's table and plot have selected.
