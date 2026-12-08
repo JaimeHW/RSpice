@@ -4,8 +4,8 @@
 
 use super::verbs::Offer;
 use super::{
-    Tone, component_of, drawn_words, duplicate_port_note, port_verdict, readers_cell, row_key,
-    source_verdict, status_line,
+    Tone, ac_words, component_of, drawn_words, duplicate_port_note, port_verdict, readers_cell,
+    reading, row_key, source_verdict, status_line,
 };
 use crate::simulation::placed_sources::{Following, placed_rf_ports, placed_sources};
 use crate::simulation::plan::{AnalysisKind, SimulationPlan};
@@ -177,7 +177,7 @@ fn the_drawn_cell_names_the_stimulus_the_drawing_follows() {
     let source = sources.first().expect("the fixture places one source");
     assert!(matches!(&source.follows, Following::Stimulus { name, .. } if name == "sensor_drive"));
     assert_eq!(
-        drawn_words(source),
+        drawn_words(source, reading(4)),
         ("sensor_drive".to_owned(), Tone::Neutral)
     );
 
@@ -187,8 +187,55 @@ fn the_drawn_cell_names_the_stimulus_the_drawing_follows() {
     let source = sources.first().expect("the fixture places one source");
     assert_eq!(source.follows, Following::Missing);
     assert_eq!(
-        drawn_words(source),
+        drawn_words(source, reading(4)),
         ("missing stimulus".to_owned(), Tone::Warn)
+    );
+}
+
+/// The Drawn and AC columns spell a number as a Results readout does, to the
+/// reader's significant digits, and the AC magnitude carries its source's
+/// unit.
+#[test]
+fn the_drawn_and_ac_columns_read_as_readouts() {
+    let mut supply = Component::new(1, ComponentType::VoltageSource, Point::origin())
+        .with_name_value("V1", "3.3");
+    supply.params = "ac=1".to_owned();
+    let mut tone = Component::new(2, ComponentType::VoltageSourceSin, Point::origin())
+        .with_name_value("V2", "0");
+    tone.params = "va=1 freq=1k".to_owned();
+    let mut bias = Component::new(3, ComponentType::CurrentSource, Point::origin())
+        .with_name_value("I1", "1m");
+    bias.params = "ac=2m acphase=90".to_owned();
+    let sources = placed_sources(
+        &schematic_with(vec![supply, tone, bias]),
+        &StimulusLibrary::default(),
+        None,
+        None,
+    );
+    let words = |reference: &str| {
+        let source = sources
+            .iter()
+            .find(|source| source.reference == reference)
+            .expect("the fixture places the source");
+        (
+            drawn_words(source, reading(4)).0,
+            ac_words(source, reading(4)),
+        )
+    };
+    assert_eq!(
+        words("V1"),
+        (
+            "DC \u{b7} 3.3 V".to_owned(),
+            Some(("1 V".to_owned(), "0".to_owned()))
+        )
+    );
+    assert_eq!(words("V2"), ("SIN \u{b7} 1 kHz".to_owned(), None));
+    assert_eq!(
+        words("I1"),
+        (
+            "DC \u{b7} 1 mA".to_owned(),
+            Some(("2 mA".to_owned(), "90".to_owned()))
+        )
     );
 }
 

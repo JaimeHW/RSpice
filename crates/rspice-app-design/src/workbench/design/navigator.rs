@@ -1627,6 +1627,7 @@ pub fn stimulus_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
         })
         .filter(|source| {
             let occurrence = source.occurrence_label();
+            let figure = source.key_figure.to_string();
             let follows = match &source.follows {
                 Following::Stimulus { name, .. } => name.as_str(),
                 Following::Nothing | Following::Missing => "",
@@ -1636,7 +1637,7 @@ pub fn stimulus_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
                 &[
                     source.reference.as_str(),
                     source.family,
-                    source.key_figure.as_str(),
+                    figure.as_str(),
                     follows,
                     "stimulus",
                     occurrence.as_str(),

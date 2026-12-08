@@ -172,7 +172,7 @@ pub struct PlacedSource {
     /// The waveform family, which for these components is the kind itself.
     pub family: &'static str,
     /// The one number that identifies this source at a glance.
-    pub key_figure: String,
+    pub key_figure: KeyFigure,
     /// The small-signal magnitude an AC analysis drives this source at, as
     /// the deck writes it after `AC`; empty when the source carries none.
     pub ac_magnitude: String,
@@ -251,7 +251,7 @@ impl TestDrive {
 }
 
 /// The stimulus a test chose for a source, and what it drives there.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ChosenDrive {
     pub id: StimulusId,
     /// Its name in the library now.
@@ -259,7 +259,7 @@ pub struct ChosenDrive {
     /// The waveform family it drives, as [`PlacedSource::family`] names one.
     pub family: &'static str,
     /// Its key figure, as [`PlacedSource::key_figure`] states one.
-    pub key_figure: String,
+    pub key_figure: KeyFigure,
     /// The AC magnitude and phase it drives at, as [`PlacedSource::ac_magnitude`]
     /// and [`PlacedSource::ac_phase`] state them.
     pub ac_magnitude: String,
@@ -286,13 +286,17 @@ impl PlacedSource {
         if self.is_voltage { "V" } else { "I" }
     }
 
-    /// `PULSE · PER 2 µs`, the row's one-line identity.
+    /// `PULSE · PER 2us`, the row's one-line identity, its number spelled as
+    /// the deck spells it.
     pub fn summary(&self) -> String {
-        if self.key_figure.is_empty() {
-            self.family.to_owned()
-        } else {
-            format!("{} · {}", self.family, self.key_figure)
-        }
+        self.summary_spelled(deck_spelling)
+    }
+
+    /// [`Self::summary`], its number spelled by `spell`: `PULSE · PER 2 µs`
+    /// on a surface whose readouts beside it are spelled that way.
+    #[must_use]
+    pub fn summary_spelled(&self, spell: impl Fn(f64, &str) -> String) -> String {
+        identity_words(self.family, &self.key_figure, spell)
     }
 
     /// What an Occurrence column states for this row.
@@ -305,10 +309,15 @@ impl PlacedSource {
     /// read for: the chosen stimulus's waveform where the test chose one.
     #[must_use]
     pub fn driven_summary(&self) -> String {
+        self.driven_summary_spelled(deck_spelling)
+    }
+
+    /// [`Self::driven_summary`], its number spelled by `spell`.
+    #[must_use]
+    pub fn driven_summary_spelled(&self, spell: impl Fn(f64, &str) -> String) -> String {
         match self.test.chosen() {
-            Some(chosen) if chosen.key_figure.is_empty() => chosen.family.to_owned(),
-            Some(chosen) => format!("{} · {}", chosen.family, chosen.key_figure),
-            None => self.summary(),
+            Some(chosen) => identity_words(chosen.family, &chosen.key_figure, spell),
+            None => self.summary_spelled(spell),
         }
     }
 
@@ -616,7 +625,7 @@ fn as_the_test_drives(
                 id: stimulus.id(),
                 name: stimulus.name().to_owned(),
                 family: source_family(driven.kind).unwrap_or(source.family),
-                key_figure: key_figure(driven, &params, deck_spelling),
+                key_figure: key_figure(driven, &params),
                 ac_magnitude,
                 ac_phase,
             });
@@ -969,7 +978,7 @@ fn placed_source(
             reference: component.spice_instance_name(),
             is_voltage: is_voltage_source(component.kind),
             family,
-            key_figure: key_figure(component, &params, deck_spelling),
+            key_figure: key_figure(component, &params),
             ac_magnitude,
             ac_phase,
             follows,
@@ -1401,12 +1410,83 @@ pub fn source_key_figure_spelled(component: &Component, spell: fn(f64, &str) -> 
         return String::new();
     }
     let params = crate::state::parse_params_string(&component.params);
-    key_figure(component, &params, spell)
+    key_figure(component, &params).spelled(spell)
 }
 
 /// The spelling a netlist column uses: the deck's own suffixes, no space.
 fn deck_spelling(value: f64, unit: &str) -> String {
     format!("{}{unit}", crate::state::format_engineering(value))
+}
+
+/// The one number that tells two sources of a family apart, kept as a number
+/// until a surface spells it.
+///
+/// A row carries the number rather than its words because two surfaces spell
+/// one number two ways: a deck column writes `3.3V`, and a page whose readouts
+/// follow the reader's significant digits writes `3.3 V`. Words a spelling
+/// does not change — a design variable, a point count, a file name — are kept
+/// as words.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum KeyFigure {
+    /// The family has no such number, or the source does not state it.
+    #[default]
+    None,
+    /// `PER 2 µs`, or `1 V AC`: `label` before the number, `after` behind it.
+    Number {
+        label: &'static str,
+        value: f64,
+        unit: &'static str,
+        after: &'static str,
+    },
+    /// Words that are not a number.
+    Words(String),
+}
+
+impl KeyFigure {
+    /// Whether there is no figure to state.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    /// The figure, its number spelled by `spell`.
+    #[must_use]
+    pub fn spelled(&self, spell: impl Fn(f64, &str) -> String) -> String {
+        match self {
+            Self::None => String::new(),
+            Self::Number {
+                label,
+                value,
+                unit,
+                after,
+            } => {
+                let number = spell(*value, unit);
+                if label.is_empty() {
+                    format!("{number}{after}")
+                } else {
+                    format!("{label} {number}{after}")
+                }
+            }
+            Self::Words(words) => words.clone(),
+        }
+    }
+}
+
+/// The deck's spelling, which is what a netlist column and a search over one
+/// match.
+impl std::fmt::Display for KeyFigure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.spelled(deck_spelling))
+    }
+}
+
+/// `SIN · 1 kHz`: a family and its figure, or the family alone.
+fn identity_words(family: &str, figure: &KeyFigure, spell: impl Fn(f64, &str) -> String) -> String {
+    if figure.is_empty() {
+        family.to_owned()
+    } else {
+        format!("{family} \u{00b7} {}", figure.spelled(spell))
+    }
 }
 
 /// The quantity this source drives, as a unit symbol for an axis or a readout.
@@ -1425,25 +1505,24 @@ pub fn source_unit(component: &Component) -> &'static str {
 /// period, a sinusoid by its frequency, a modulated source by its carrier. The
 /// value is re-formatted rather than echoed so a row reads the same whether the
 /// field was typed as `1e6` or `1Meg`.
-fn key_figure(
-    component: &Component,
-    params: &HashMap<String, String>,
-    spell: fn(f64, &str) -> String,
-) -> String {
-    let quantity = if is_voltage_source(component.kind) {
-        "V"
-    } else {
-        "A"
-    };
-    let figure = |key: &str, label: &str, unit: &str| -> Option<String> {
+fn key_figure(component: &Component, params: &HashMap<String, String>) -> KeyFigure {
+    let quantity = source_unit(component);
+    let figure = |key: &str, label: &'static str, unit: &'static str| -> Option<KeyFigure> {
         let raw = params.get(key)?;
         let value = crate::quantity::parse_engineering_value(raw).ok()?;
-        let number = spell(value, unit);
-        Some(if label.is_empty() {
-            number
-        } else {
-            format!("{label} {number}")
+        Some(KeyFigure::Number {
+            label,
+            value,
+            unit,
+            after: "",
         })
+    };
+    let words = |words: String| {
+        if words.is_empty() {
+            KeyFigure::None
+        } else {
+            KeyFigure::Words(words)
+        }
     };
     match component.kind {
         // A level held by a design variable is named rather than left blank:
@@ -1452,17 +1531,27 @@ fn key_figure(
         ComponentType::VoltageSource | ComponentType::CurrentSource => {
             crate::quantity::parse_engineering_value(&component.value)
                 .ok()
-                .map(|value| spell(value, quantity))
+                .map(|value| KeyFigure::Number {
+                    label: "",
+                    value,
+                    unit: quantity,
+                    after: "",
+                })
                 .or_else(|| {
                     crate::simulation::stimulus_realize::design_variable(&component.value)
-                        .map(|variable| format!("{{{variable}}}"))
+                        .map(|variable| KeyFigure::Words(format!("{{{variable}}}")))
                 })
                 .unwrap_or_default()
         }
         ComponentType::VoltageSourceAc | ComponentType::CurrentSourceAc => {
             crate::quantity::parse_engineering_value(&component.value)
                 .ok()
-                .map(|value| format!("{} AC", spell(value, quantity)))
+                .map(|value| KeyFigure::Number {
+                    label: "",
+                    value,
+                    unit: quantity,
+                    after: " AC",
+                })
                 .unwrap_or_default()
         }
         ComponentType::VoltageSourcePulse | ComponentType::CurrentSourcePulse => {
@@ -1504,21 +1593,26 @@ fn key_figure(
                 .unwrap_or(component.value.as_str());
             let points = data.split_whitespace().count() / 2;
             if points == 0 {
-                String::new()
+                KeyFigure::None
             } else {
-                format!("{points} point{}", if points == 1 { "" } else { "s" })
+                KeyFigure::Words(format!(
+                    "{points} point{}",
+                    if points == 1 { "" } else { "s" }
+                ))
             }
         }
-        ComponentType::VoltageSourcePwlFile | ComponentType::CurrentSourcePwlFile => params
-            .get("file")
-            .map(String::as_str)
-            .filter(|path| !path.trim().is_empty())
-            .unwrap_or(component.value.as_str())
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or_default()
-            .to_owned(),
-        _ => String::new(),
+        ComponentType::VoltageSourcePwlFile | ComponentType::CurrentSourcePwlFile => words(
+            params
+                .get("file")
+                .map(String::as_str)
+                .filter(|path| !path.trim().is_empty())
+                .unwrap_or(component.value.as_str())
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or_default()
+                .to_owned(),
+        ),
+        _ => KeyFigure::None,
     }
 }
 

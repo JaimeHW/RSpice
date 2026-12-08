@@ -541,13 +541,14 @@ fn drawn_in(model: &Model, source: &PlacedSource) -> String {
 /// One source's cells. The reader column carries the finding, so it is the
 /// only cell besides the two drives that takes a mark.
 fn source_cells(model: &Model, source: &PlacedSource) -> Vec<Cell> {
+    let spell = reading(super::page_variables::significant_digits(model));
     let (readers, tone) = readers_cell(&source.consumers, ("no reader", Tone::Warn));
     let setters = run_set_rows(model, source);
     let occurrence = occurrence_words(model, source.occurrence.as_ref());
     let identity = format!(
         "{occurrence} \u{00b7} {} \u{00b7} {}\nDouble-click to show it on the schematic.",
         source.reference,
-        source.driven_summary()
+        source.driven_summary_spelled(spell)
     );
     let mut reading = reader_lines(
         &source.consumers,
@@ -579,9 +580,9 @@ fn source_cells(model: &Model, source: &PlacedSource) -> Vec<Cell> {
         Cell::text(source.reference.clone()).hint(identity),
         Cell::text(source.quantity()),
         Cell::code(occurrence),
-        drawn_cell(source),
-        driven_cell(model, source),
-        ac_cell(source),
+        drawn_cell(source, spell),
+        driven_cell(model, source, spell),
+        ac_cell(source, spell),
         Cell::code(source.nets.join(" \u{2192} ")),
         marked(Cell::text(readers), tone).hint(reading),
     ]
@@ -649,22 +650,35 @@ fn marked(cell: Cell, tone: Tone) -> Cell {
     }
 }
 
+/// A number on this page, spelled as a Results readout spells it: `3.3 V`,
+/// `1 kHz`, to the reader's significant digits.
+///
+/// The deck's own spelling, `3.300V`, is a netlist's; a page that reads a
+/// source's level beside a plot's axis and the run's readouts spells it the
+/// way they do.
+fn reading(digits: usize) -> impl Fn(f64, &str) -> String + Copy {
+    move |value: f64, unit: &str| rspice_results::number_format::fmt_reading(value, unit, digits)
+}
+
 /// What the drawing drives the source with: its own waveform, or the stimulus
 /// it follows, and whether that is a finding.
 ///
 /// Only a state a reader has to act on takes a mark: a source whose stimulus
 /// the project no longer has drives nothing.
-fn drawn_words(source: &PlacedSource) -> (String, Tone) {
+fn drawn_words(
+    source: &PlacedSource,
+    spell: impl Fn(f64, &str) -> String + Copy,
+) -> (String, Tone) {
     match &source.follows {
-        Following::Nothing => (source.summary(), Tone::Neutral),
+        Following::Nothing => (source.summary_spelled(spell), Tone::Neutral),
         Following::Stimulus { name, .. } => (name.clone(), Tone::Neutral),
         Following::Missing => ("missing stimulus".to_owned(), Tone::Warn),
     }
 }
 
 /// The Drawn cell, with what its words mean for this source on its hover.
-fn drawn_cell(source: &PlacedSource) -> Cell {
-    let (words, tone) = drawn_words(source);
+fn drawn_cell(source: &PlacedSource, spell: impl Fn(f64, &str) -> String + Copy) -> Cell {
+    let (words, tone) = drawn_words(source, spell);
     let note = match &source.follows {
         Following::Nothing => format!(
             "The drawing drives {} with its own fields.",
@@ -672,14 +686,14 @@ fn drawn_cell(source: &PlacedSource) -> Cell {
         ),
         Following::Stimulus { name, .. } => format!(
             "The drawing follows {name}, {}: editing {name} in the Stimulus Library changes it.",
-            source.summary()
+            source.summary_spelled(spell)
         ),
         Following::Missing => "The stimulus the drawing followed is no longer in the project, so \
                                the source drives nothing and a run refuses it."
             .to_owned(),
     };
     let cell = match &source.follows {
-        Following::Stimulus { .. } => Cell::text(words).suffix(source.summary()),
+        Following::Stimulus { .. } => Cell::text(words).suffix(source.summary_spelled(spell)),
         Following::Nothing | Following::Missing => Cell::text(words),
     };
     marked(cell, tone).hint(note)
@@ -687,7 +701,11 @@ fn drawn_cell(source: &PlacedSource) -> Cell {
 
 /// The Driven by cell: the select of what this test drives the source with,
 /// or, for a source drawn inside a cell, which cell.
-fn driven_cell(model: &Model, source: &PlacedSource) -> Cell {
+fn driven_cell(
+    model: &Model,
+    source: &PlacedSource,
+    spell: impl Fn(f64, &str) -> String + Copy,
+) -> Cell {
     if !source.on_testbench() {
         let cell = drawn_in(model, source);
         return Cell::text(format!("drawn in {cell}")).hint(format!(
@@ -707,7 +725,7 @@ fn driven_cell(model: &Model, source: &PlacedSource) -> Cell {
             "This test drives {} with {}, {}. The drawing is unchanged.",
             source.reference,
             chosen.name,
-            source.driven_summary()
+            source.driven_summary_spelled(spell)
         )),
         TestDrive::Missing(name) => select(name).marked(Problem::Warning).hint(format!(
             "This test chose {name}, which the project no longer has, so a run is refused. \
@@ -729,17 +747,38 @@ fn driven_cell(model: &Model, source: &PlacedSource) -> Cell {
     }
 }
 
-/// The AC cell: the small-signal drive the source applies in this test, as
-/// magnitude ∠ phase; empty for a source that carries none.
-fn ac_cell(source: &PlacedSource) -> Cell {
+/// The small-signal drive the source applies in this test, as its magnitude
+/// in the source's own unit and its phase in degrees; `None` for a source
+/// that carries none.
+///
+/// A magnitude held by a design variable is not a number until the run
+/// resolves it, so it is stated as written, beside its unit.
+fn ac_words(
+    source: &PlacedSource,
+    spell: impl Fn(f64, &str) -> String,
+) -> Option<(String, String)> {
     let (magnitude, phase) = source.driven_ac();
     if magnitude.is_empty() {
+        return None;
+    }
+    let unit = if source.is_voltage { "V" } else { "A" };
+    let magnitude = crate::quantity::parse_engineering_value(magnitude).map_or_else(
+        |_| format!("{magnitude} {unit}"),
+        |value| spell(value, unit),
+    );
+    let phase = if phase.is_empty() { "0" } else { phase };
+    Some((magnitude, phase.to_owned()))
+}
+
+/// The AC cell: [`ac_words`] as magnitude ∠ phase; empty for a source that
+/// carries none.
+fn ac_cell(source: &PlacedSource, spell: impl Fn(f64, &str) -> String) -> Cell {
+    let Some((magnitude, phase)) = ac_words(source, spell) else {
         return Cell::empty().hint(format!(
             "{} carries no AC drive: an AC analysis reads it at its operating point only.",
             source.reference
         ));
-    }
-    let phase = if phase.is_empty() { "0" } else { phase };
+    };
     Cell::text(format!("{magnitude} \u{2220} {phase}\u{b0}")).hint(format!(
         "An AC analysis drives {} at magnitude {magnitude}, phase {phase}\u{b0}.",
         source.reference
