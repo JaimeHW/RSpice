@@ -116,7 +116,7 @@ fn try_resize<T: Clone>(
 /// `seed` is the run seed: the transient card's `NOISESEED=` when it names
 /// one, else `.OPTIONS SEED`. Device noise draws from the same run seed, so
 /// one deck has one seed however its noise is authored.
-pub(in crate::engine) fn expand_transient_noise(
+pub fn expand_transient_noise(
     elements: &mut [Element],
     seed: Option<u64>,
     tstop: Value,

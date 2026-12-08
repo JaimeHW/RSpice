@@ -11,7 +11,7 @@ pub fn extract_dc_value(spec: &SourceSpec) -> Value {
     )
 }
 
-pub(crate) fn extract_dc_value_with_limits(
+pub fn extract_dc_value_with_limits(
     spec: &SourceSpec,
     dialect: crate::config::SpiceDialect,
     resource_limits: crate::resource::ResourceLimits,

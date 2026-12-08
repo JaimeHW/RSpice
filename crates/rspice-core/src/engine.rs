@@ -230,12 +230,16 @@ pub use waveform::{
     TransientResultCompressed, TransientResultIdentity, TransientSampleAbsence,
 };
 
-pub(crate) use source_values::extract_dc_value_with_limits;
 /// Independent-source introspection: the DC and AC quantities a parsed
 /// [`SourceSpec`](crate::netlist::SourceSpec) carries, as the engine reads
 /// them. Frontends showing a source's operating value need the engine's own
-/// interpretation rather than a second parse of the same spec.
-pub use source_values::{extract_ac_value, extract_dc_value};
+/// interpretation rather than a second parse of the same spec, under the
+/// dialect the run reads it with.
+pub use source_values::{extract_ac_value, extract_dc_value, extract_dc_value_with_limits};
+/// The noise and random sample trains a transient draws for its `TRNOISE`
+/// and `TRRANDOM` sources, for a frontend that shows one realisation of them
+/// before a run.
+pub use transient::noise::expand_transient_noise;
 
 /// Run `body` with `abort` as the hook every Verilog-A loop evaluated on this
 /// thread polls.
