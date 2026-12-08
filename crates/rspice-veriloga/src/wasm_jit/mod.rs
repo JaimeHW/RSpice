@@ -167,9 +167,10 @@ pub const WASM_JIT_ABI_VERSION: u32 = 20;
 /// spills to mutable globals past the engines' locals limit.
 /// Version 62 drops the loop trip counters: a loop runs until its condition
 /// clears, and one that never does ends on Stop, which terminates the worker.
-/// Version 63 exports a routed model's lane charges as one entry that
-/// publishes each lane's charge into a slot.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 63;
+/// Version 63 exported a routed model's lane charges as an entry of their own.
+/// Version 64 drops it: a routed model's contributions integrate their own
+/// charges in its value and Jacobian entries.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 64;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),
@@ -272,10 +273,6 @@ pub enum WasmJitValueRole {
     NoiseExponent {
         noise_index: u32,
     },
-    /// A routed model's lane charges: one entry that publishes each lane's
-    /// charge into the slot of its lane, run over the node potentials an
-    /// evaluation recorded. At most one per module.
-    RowCharges,
 }
 
 /// One deterministic export in a model-wide generated module.
@@ -310,8 +307,6 @@ pub struct WasmJitModelArtifact {
     prelude_export: Option<String>,
     /// How many prelude slots one evaluation of that pass publishes.
     prelude_slots: usize,
-    /// A routed model's lane charges, when the plan carried them.
-    row_charge_export: Option<String>,
     post_assignment_export: Option<String>,
     /// Whole-model drivers, present when the shared contribution-ordering rule
     /// allows fusing. Absent means the worker must use the per-entry exports.
@@ -340,11 +335,6 @@ impl WasmJitModelArtifact {
     /// How many prelude slots one evaluation publishes.
     pub fn prelude_slots(&self) -> usize {
         self.prelude_slots
-    }
-
-    /// A routed model's lane charges, when this artifact carries them.
-    pub fn row_charge_export(&self) -> Option<&str> {
-        self.row_charge_export.as_deref()
     }
 
     /// The module assignment pass, when this artifact carries one.
@@ -735,14 +725,6 @@ fn emit_model_value_module(
             });
         }
     }
-    let row_charge_entry = plan.row_charges.as_ref().map(|row_charges| {
-        let index = planned.len();
-        planned.push(PlannedValue {
-            program: row_charges.program.borrow(),
-            role: WasmJitValueRole::RowCharges,
-        });
-        index
-    });
 
     let programs = planned
         .iter()
@@ -848,16 +830,6 @@ fn emit_model_value_module(
                 })
         })
         .transpose()?;
-    let row_charge_export = row_charge_entry
-        .map(|entry| {
-            entries
-                .get(entry)
-                .map(|entry| entry.export_name().to_owned())
-                .ok_or_else(|| {
-                    WasmJitError::Encoding("row-charge entry has no published export".into())
-                })
-        })
-        .transpose()?;
     let cache_key = model_cache_key(canonical_ir);
     Ok(WasmJitModelArtifact {
         one_step_dae_split_safe: plan.one_step_dae_split_safe,
@@ -874,7 +846,6 @@ fn emit_model_value_module(
             .map(|_| codegen::WASM_JIT_ASSIGNMENT_EXPORT.to_owned()),
         prelude_export: prelude_export_name,
         prelude_slots: plan.prelude_slot_count(),
-        row_charge_export,
         post_assignment_export: has_post_assignment_kernel
             .then(|| codegen::WASM_JIT_POST_ASSIGNMENT_EXPORT.to_owned()),
         evaluation_kernel_export,
@@ -2370,68 +2341,6 @@ endmodule
             );
             assert_eq!(harness.call(&jacobian), 0);
             assert!((harness.read_f64(FRAME_RESULT_OFFSET as usize) - 24.0).abs() < 1e-12);
-        }
-    }
-
-    /// A routed model's lane charges ride one export, which publishes each
-    /// lane's charge into the slot of its lane: the canonical interpreter's
-    /// charge to the bit, either side of the bias that switches the weight.
-    #[test]
-    fn wasm_row_charge_entry_publishes_each_lanes_charge() {
-        use std::mem::size_of;
-
-        const SOURCE: &str = "module weighted_derivative(p,n,c); inout p,n,c;                               electrical p,n,c;                               analog I(p,n)<+((V(c,n)>0)?2.0:4.0)*ddt(V(p,n)); endmodule";
-        let mut harness = FusedKernelHarness::for_source(SOURCE, "weighted_derivative");
-        let export = harness
-            .artifact
-            .row_charge_export()
-            .expect("the weight routes the charge")
-            .to_owned();
-        let report = VerilogACompiler::new(CompilerOptions::default())
-            .compile_runtime(SOURCE, Some("weighted_derivative"))
-            .expect("compile the weighted charge");
-        let plan = report
-            .model
-            .row_charges
-            .as_ref()
-            .expect("a row-charge plan");
-        let context = crate::vm::VmContext::with_states(report.model.num_terminals, 0);
-        for potentials in [[3.0, 0.0, -2.0], [2.0, 0.5, 1.0], [-1.0, 0.25, 0.0]] {
-            harness.reset();
-            for (index, value) in potentials.into_iter().enumerate() {
-                harness.write_f64(
-                    FusedKernelHarness::VOLTAGES as usize + index * size_of::<f64>(),
-                    value,
-                );
-            }
-            harness.poke_frame_u32(
-                super::abi::FRAME_PRELUDE_SLOTS_LEN_OFFSET,
-                plan.lane_count() as u32,
-            );
-            assert_eq!(harness.call(&export), 0, "{potentials:?}");
-            let published = (0..plan.lane_count())
-                .map(|lane| {
-                    harness
-                        .read_f64(
-                            FusedKernelHarness::PRELUDE_SLOTS as usize + lane * size_of::<f64>(),
-                        )
-                        .to_bits()
-                })
-                .collect::<Vec<_>>();
-            let mut interpreted = Vec::new();
-            plan.evaluate(&context, &potentials, &mut interpreted)
-                .unwrap();
-            let weight = if potentials[2] > potentials[1] {
-                2.0
-            } else {
-                4.0
-            };
-            assert_eq!(interpreted, vec![weight * (potentials[0] - potentials[1])]);
-            assert_eq!(
-                published,
-                interpreted.iter().map(|q| q.to_bits()).collect::<Vec<_>>(),
-                "{potentials:?}"
-            );
         }
     }
 
@@ -6795,11 +6704,7 @@ endmodule
         let mut compared_noise_exponent = false;
         for entry in artifact.entries() {
             let expected = match entry.role() {
-                // Lane charges publish into slots rather than return a value;
-                // the row-charge test holds them to the interpreter.
-                WasmJitValueRole::Assignment { .. }
-                | WasmJitValueRole::Prelude
-                | WasmJitValueRole::RowCharges => continue,
+                WasmJitValueRole::Assignment { .. } | WasmJitValueRole::Prelude => continue,
                 WasmJitValueRole::ParameterDefault { parameter_index } => native
                     .run_parameter_default(
                         *parameter_index as usize,

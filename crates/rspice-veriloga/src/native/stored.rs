@@ -20,9 +20,10 @@ use std::sync::OnceLock;
 /// is refused and compiled afresh, and the version is part of every
 /// [`NativeImageKey`], so two versions never share a file.
 ///
-/// 3 adds the row-charge entry to the entry offsets: a 2 has no field for it,
-/// and a routed model's image without one cannot evaluate its lane charges.
-const STORED_IMAGE_FORMAT: u32 = 3;
+/// 3 added a row-charge entry to the entry offsets; 4 drops it again, since a
+/// routed model's contributions integrate their own charges in its value and
+/// Jacobian entries, and a 3 would carry an entry nothing reads.
+const STORED_IMAGE_FORMAT: u32 = 4;
 
 /// A compiled native image another process can install.
 ///

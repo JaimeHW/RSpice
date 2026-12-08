@@ -1140,7 +1140,6 @@ mod tests {
             reactive_jacobians: vec![vec![reactive_jacobian_entry]],
             noise_psd: vec![noise_psd_entry],
             noise_exponents: vec![Some(noise_exponent_entry)],
-            row_charges: None,
         };
         let dependencies = NativeCurrentDependencies {
             static_condition_branch_unknowns: vec![Vec::new()],

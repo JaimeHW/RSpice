@@ -1102,18 +1102,23 @@ impl VerilogACompiler {
             .collect()
     }
 
-    /// The contributions whose charges a transient integrates (see
-    /// [`row_charge`]), and the `ddt` records harmonic balance carries. A
-    /// model whose contributions integrate reads a coefficient that routes a
-    /// charge by operating mode as the generated route does; any other keeps
-    /// each site's own history, and harmonic balance carries such a site.
+    /// The contributions that integrate their own charges (see
+    /// [`row_charge`]), compiled into the model's programs, and the `ddt`
+    /// records harmonic balance carries. A model whose contributions
+    /// integrate reads a coefficient that routes a charge by operating mode
+    /// as the generated route does; any other keeps each site's own history,
+    /// and harmonic balance carries such a site.
     fn plan_charges(model: &mut CompiledModel, canonical_ir: &canonical_ir::CanonicalIrArtifact) {
         use canonical_ir::charge::{MergeReading, periodic_derivative_operators};
         let routing = periodic_derivative_operators(canonical_ir, MergeReading::Routing);
         model.row_charges = routing
             .as_ref()
             .ok()
-            .and_then(|carried| row_charge::RowChargePlan::build(model, canonical_ir, carried));
+            .and_then(|carried| row_charge::RowChargePlan::build(model, canonical_ir, carried))
+            .map(|(mut plan, code)| {
+                plan.integrate_into(model, code);
+                plan
+            });
         let carried = if model.row_charges.is_some() {
             routing.ok()
         } else {

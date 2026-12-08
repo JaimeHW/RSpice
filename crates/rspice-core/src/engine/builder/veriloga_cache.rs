@@ -574,7 +574,12 @@ use super::*;
 // Version 186 keeps a lane per integrating contribution rather than per row,
 // with the stamp program each lane belongs to. An earlier record's plan has
 // no programs to add the history half to.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 186;
+//
+// Version 187 compiles each lane into the model: the contributions' programs
+// integrate their own charges in lanes numbered after the model's records,
+// and the sites whose charge moved add nothing. An earlier record's programs
+// keep every site's own history, which its plan would then integrate twice.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 187;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_RECORD_EXTENSION: &str = "record";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

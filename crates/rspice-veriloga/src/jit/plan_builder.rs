@@ -578,9 +578,6 @@ fn build_model_plan_inner(
             #[cfg(all(test, feature = "native", target_arch = "x86_64"))]
             AssignmentRootPolicy::ObservationPass => NativeAssignmentCoverage::ObservableVariables,
         },
-        // A model's row charges join its plan in `build_default_model_plan`,
-        // whichever route built the rest of it.
-        row_charges: None,
     };
     // The CFG caller installs every deferred entry before validating the
     // completed plan. Empty entry vectors cannot be executed as a valid plan.

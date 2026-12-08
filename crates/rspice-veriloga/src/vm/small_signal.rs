@@ -551,6 +551,8 @@ pub(super) struct SmallSignalEngine<'a, V: DynamicOperators> {
     pub(super) context: &'a VmContext,
     variables: Vec<V>,
     stack: Vec<V>,
+    /// The locals a program's `StoreLocal` writes.
+    locals: Vec<V>,
     // A VM borrows one immutable operating-point context at one frequency.
     // Cache transfer responses across assignment and Jacobian programs, while
     // keeping each instruction's input/action outside the cache.
@@ -657,6 +659,7 @@ impl<'a, V: DynamicOperators> SmallSignalEngine<'a, V> {
             context,
             variables: scratch.variables,
             stack: scratch.stack,
+            locals: Vec::new(),
             laplace_responses: scratch.laplace_responses,
             zi_responses: scratch.zi_responses,
             frequency_hz,
@@ -1466,6 +1469,32 @@ impl<V: DynamicOperators> SmallSignalEngine<'_, V> {
             Instruction::DdtState(_) => {
                 let _input = self.pop_real("DdtState")?;
                 self.stack.push(V::constant(0.0));
+            }
+            Instruction::RowIntegratedDdt => {
+                self.pop("RowIntegratedDdt")?;
+                self.stack.push(V::constant(0.0));
+            }
+            Instruction::RowIntegratedDdtDerivative => {
+                self.pop("RowIntegratedDdtDerivative")?;
+                self.pop("RowIntegratedDdtDerivative")?;
+                self.stack.push(V::constant(0.0));
+            }
+            Instruction::StoreLocal(local) => {
+                let value = self.pop("StoreLocal")?;
+                if self.locals.len() <= *local {
+                    self.locals.resize(*local + 1, V::constant(0.0));
+                }
+                self.locals[*local] = value;
+            }
+            Instruction::LoadLocal(local) => {
+                let value = self
+                    .locals
+                    .get(*local)
+                    .cloned()
+                    .ok_or(VmError::InvalidInstruction(
+                        "local read before it is stored",
+                    ))?;
+                self.stack.push(value);
             }
             Instruction::IdtState(_) => {
                 let initial = self.pop_real("IdtState initial condition")?;

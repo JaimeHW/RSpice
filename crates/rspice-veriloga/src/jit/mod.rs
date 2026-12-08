@@ -14,7 +14,6 @@ pub(crate) mod cfg_plan_builder;
 pub(crate) mod cfg_prelude;
 #[path = "../native/cfg_program.rs"]
 pub(crate) mod cfg_program;
-mod cfg_row_charges;
 mod cfg_task_dispatch;
 pub(crate) mod coverage;
 pub(crate) mod current_dependencies;

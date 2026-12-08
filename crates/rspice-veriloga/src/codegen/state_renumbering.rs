@@ -1130,7 +1130,10 @@ fn permute<T>(
 /// [`CompiledModel`] stops the build here rather than shipping a program whose
 /// state slots keep the emitted numbering while the rest of the module moves to
 /// the per-site one.
-fn for_each_program_mut(model: &mut CompiledModel, visit: &mut impl FnMut(&mut BytecodeProgram)) {
+pub(crate) fn for_each_program_mut(
+    model: &mut CompiledModel,
+    visit: &mut impl FnMut(&mut BytecodeProgram),
+) {
     let CompiledModel {
         name: _,
         source_digest: _,

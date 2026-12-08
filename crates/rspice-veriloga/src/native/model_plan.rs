@@ -55,15 +55,6 @@ pub(crate) struct NativeModelPlan {
     /// plan's entries and not its assignment pass, so this is the postfix
     /// builder's answer and travels with the pass it describes.
     pub(crate) assignment_coverage: NativeAssignmentCoverage,
-    /// The program publishing each integrating contribution's charge of a
-    /// model that routes one by bias, one slot per lane (see
-    /// `crate::jit::cfg_row_charges`). `None` for every other model, and then
-    /// nothing a backend emits changes.
-    ///
-    /// It runs outside the evaluation, over the node potentials an
-    /// evaluation recorded, into a slot array of its own: it shares no slot
-    /// with [`Self::prelude`] and no kernel calls it.
-    pub(crate) row_charges: Option<NativePrelude>,
 }
 
 /// What an image's assignment pass was rooted on, and therefore whether a

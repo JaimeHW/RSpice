@@ -803,6 +803,17 @@ impl CfgStateAllocation {
         hir: &HirModel,
         function: &CfgFunction,
     ) -> Result<Self, Vec<CfgStateAllocationError>> {
+        Self::build_with_lanes(hir, function, &[])
+    }
+
+    /// [`Self::build`], where `lanes` are the sites a rewrite added after the
+    /// module's own: a routed model's contributions' `ddt`s (see
+    /// `crate::row_charge`), which no expression of the body owns.
+    pub(crate) fn build_with_lanes(
+        hir: &HirModel,
+        function: &CfgFunction,
+        lanes: &[CanonicalStateSite],
+    ) -> Result<Self, Vec<CfgStateAllocationError>> {
         let layout = CanonicalStateLayout::from_hir(hir);
         let correspondence = &hir.executed_correspondence;
 
@@ -815,6 +826,10 @@ impl CfgStateAllocation {
                 continue;
             };
             if by_operator.contains_key(&operator) {
+                continue;
+            }
+            if let Some(lane) = lanes.iter().find(|lane| lane.operator == operator) {
+                by_operator.insert(operator, *lane);
                 continue;
             }
             let Some(executed) = correspondence.executed(operator) else {

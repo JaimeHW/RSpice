@@ -150,9 +150,9 @@ pub struct CompiledModel {
     /// it; `None` when no choice of records leaves it so.
     #[serde(default)]
     pub periodic_derivative_slots: Option<Vec<u32>>,
-    /// The rows whose summed charge a transient integrates with the row's
-    /// own history, and the `ddt` sites whose charge they carry; `None` where
-    /// every site keeps its own.
+    /// The contributions that integrate their own charge, and the rows the
+    /// truncation estimate sums them on; `None` where every `ddt` site keeps
+    /// its own history.
     #[serde(default)]
     pub row_charges: Option<crate::row_charge::RowChargePlan>,
     /// Compiled stamp programs for each contribution
@@ -1119,6 +1119,19 @@ pub enum Instruction {
         site: u32,
         index: u32,
     },
+    /// A `ddt` whose charge the contributions it reaches integrate instead
+    /// (see [`crate::row_charge`]): it adds nothing where it is written.
+    /// Stack: `[expr] -> [0]`; appended to preserve serialized discriminants.
+    RowIntegratedDdt,
+    /// The derivative of a [`Self::RowIntegratedDdt`].
+    /// Stack: `[candidate, input_derivative] -> [0]`
+    RowIntegratedDdtDerivative,
+    /// Pop a value into this program's local.
+    /// Stack: `[value] -> []`
+    StoreLocal(usize),
+    /// Push this program's local, which an earlier instruction stored.
+    /// Stack: `[] -> [value]`
+    LoadLocal(usize),
 }
 
 impl CompiledModel {

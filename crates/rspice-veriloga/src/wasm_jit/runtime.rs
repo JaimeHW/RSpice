@@ -89,6 +89,7 @@ impl WasmJitRuntimeSession {
         let mut vm = Vm {
             context: &mut self.context,
             stack: std::mem::take(&mut self.scratch_stack),
+            locals: Vec::new(),
         };
         let result = vm
             .execute_instruction(&instruction)

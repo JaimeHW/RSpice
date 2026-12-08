@@ -1,37 +1,40 @@
-//! The contribution charges a runtime Verilog-A model's transient integrates.
+//! The contributions of a runtime Verilog-A model that integrate their own
+//! charge.
 //!
 //! ngspice integrates an OSDI device's reactive residual per equation row:
 //! the history, the companion current and the truncation error are each
 //! row's, whichever `ddt` carried which part of its charge, and a generated
 //! model does the same (`per_site_derivative_operators`). Xyce's Verilog-A
 //! backend puts `c·q` into the charge vector for `c·ddt(q)`, so a coefficient
-//! that switches across a step moves the charge, not only its rate. A
-//! runtime model's residual programs stay as compiled. Each `ddt` site whose
-//! charge is integrated here keeps an accepted history of zero
-//! (`pinned_slots`), so it evaluates to `a0·q` and its contribution holds
-//! `a0·Q` of the charge `Q` the contribution carries. The device keeps each
-//! contribution's charge in a state lane of its own after the model's,
-//! publishes it as a candidate at every evaluation a `ddt` publishes one, and
-//! adds the history half of the charge's companion to the contribution's
-//! value, so every reader of that value, the load's right-hand side among
-//! them, sees the integrated current. A row's charge is the signed sum of the
-//! charges landing on it, and the companion is linear in the charge, so the
-//! rows integrate their summed charges. Acceptance, rejection, checkpoints
-//! and the operating point's promotion treat each lane as they treat a
-//! site's; the truncation walk reads each row's sum of them.
+//! that switches across a step moves the charge, not only its rate.
+//!
+//! A runtime model gets the same at compile time. Every `ddt` site outside
+//! the ones that keep their own history leaves the residuals, and each
+//! contribution that carried a share of their charges gains one `ddt` of its
+//! whole charge, as a model written with one `ddt` per contribution does
+//! (`charge::integrate_row_charges`). That `ddt` is an ordinary site of the
+//! compiled model, numbered after the model's own integration records, so
+//! the companion, its candidate, the acceptance, a rejection, a checkpoint and
+//! the operating point's promotion all treat it as they treat any site. A
+//! row's charge is the signed sum of the charges landing on it, and the
+//! companion is linear in the charge, so the contributions' histories sum to
+//! the row's; the truncation walk reads each row's sum ([`RowChargePlan::rows`]).
+//!
+//! The rewrite is one function of the canonical CFG. The compiled backends
+//! lower the CFG they rewrite with it; the bytecode, lowered from the device
+//! IR, takes each contribution's charge and its derivatives from the same
+//! rewrite (`codegen::cfg_bytecode`), and its own copies of the moved sites
+//! add nothing.
 //!
 //! The charges are read off the canonical body. Only a body whose row
 //! charges are pure functions of the parameters, the node potentials and
-//! the temperature qualifies: their value then needs no state of the
-//! instance's, and an evaluation of the canonical body at the solution the
-//! residual programs saw reproduces the charge they differentiated. A model
-//! whose row charge reads anything else, or puts a charge on a branch
-//! unknown's row, keeps every site's own history, as it did before.
+//! the temperature qualifies. A model whose row charge reads anything else,
+//! or puts a charge on a branch unknown's row, keeps every site's own
+//! history.
 //!
 //! A plan is made only for a model that routes a charge by bias (see
 //! [`routes_by_bias`]): elsewhere each site's own history already integrates
-//! its share of every row's charge, and a plan would add an evaluation of the
-//! canonical body per accepted point for nothing.
+//! its share of every row's charge.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -39,52 +42,55 @@ use serde::{Deserialize, Serialize};
 
 use crate::canonical_ir::cfg::{CfgFunction, CfgTerminator, CfgValueKind};
 use crate::canonical_ir::{CanonicalIrArtifact, CfgModel, ExprId, ValueId};
-use crate::codegen::{CompiledModel, StampIndex};
-use crate::vm::VmContext;
+use crate::codegen::{ColumnAxis, CompiledModel, Instruction, StampIndex};
 
-#[cfg(all(test, feature = "native"))]
-thread_local! {
-    /// How many times this thread interpreted a plan's charges.
-    static INTERPRETED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// How many times this thread has interpreted a plan's charges: the count a
-/// compiled route must leave where it found it.
-#[cfg(all(test, feature = "native"))]
-pub(crate) fn interpreted_evaluations() -> usize {
-    INTERPRETED.with(std::cell::Cell::get)
-}
-
-/// Which contributions of a runtime model integrate their charge, and how
-/// to read each one's charge off an evaluation's inputs.
+/// Which contributions of a runtime model integrate their own charge.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RowChargePlan {
-    /// The canonical body sliced to the charges.
-    function: CfgFunction,
-    /// Each integrating contribution's charge, a value of `function`.
-    charges: Vec<ValueId>,
-    /// The stamp program of each entry of `charges`.
+    /// The `ddt` operators that keep their own history; every other site's
+    /// charge moves to the contributions it reaches.
+    held: BTreeSet<ExprId>,
+    /// The stamp program of each lane: a contribution that integrates its
+    /// charge, in stamp-program order.
     programs: Vec<usize>,
-    /// Each row's charges, terminals then internal nodes in model order: an
-    /// index into `charges` with its sign on the row.
+    /// Each row's lanes, terminals then internal nodes in model order: a lane
+    /// with its charge's sign on the row.
     rows: Vec<Vec<(usize, f64)>>,
-    /// The `ddt` state slots whose charge the contributions integrate.
-    pinned_slots: Vec<usize>,
-    /// Canonical node count: terminals, then internal nodes.
-    node_count: usize,
+    /// The integration record of the first lane; the others follow it,
+    /// after every record the model's own sites own.
+    first_slot: usize,
+    /// The canonical operator of the first lane's `ddt`; the others follow
+    /// it, past every expression of the canonical body.
+    first_operator: usize,
+}
+
+/// What the bytecode takes from the rewrite: the records of the sites whose
+/// charge moved, and each lane's charge and its derivatives as code.
+pub(crate) struct RowIntegrationCode {
+    /// The records of the `ddt` sites whose charge the lanes integrate.
+    moved_slots: BTreeSet<usize>,
+    /// Each lane's charge, as code that leaves it on the stack.
+    charges: Vec<Vec<Instruction>>,
+    /// Each lane's charge and its derivative along each node column its
+    /// stamp program has, as code that leaves both on the stack.
+    derivatives: Vec<BTreeMap<usize, Vec<Instruction>>>,
 }
 
 impl RowChargePlan {
-    /// The plan for `model`, or `None` where its rows cannot integrate
-    /// their charges (see the module documentation).
-    /// `carried` are the sites harmonic balance carries, reading a
-    /// coefficient that routes a charge as fixed.
+    /// The plan for `model`, and the code its bytecode takes, or `None`
+    /// where its rows cannot integrate their charges (see the module
+    /// documentation). `carried` are the sites harmonic balance carries,
+    /// reading a coefficient that routes a charge as fixed.
     pub(crate) fn build(
         model: &CompiledModel,
         artifact: &CanonicalIrArtifact,
         carried: &[ExprId],
-    ) -> Option<Self> {
+    ) -> Option<(Self, RowIntegrationCode)> {
+        use crate::canonical_ir::cfg::{CfgDdxAxis, CfgInstruction, CfgValueType};
         use crate::canonical_ir::charge;
+        use crate::canonical_ir::state::{
+            CanonicalStateFamily, CanonicalStateLayout, CanonicalStateOperator,
+        };
 
         crate::canonical_compat::validate_canonical_artifact_identity_for_model(model, artifact)
             .ok()?;
@@ -122,8 +128,12 @@ impl RowChargePlan {
                 _ => None,
             })
             .collect();
-        let residuals = cfg.residuals.clone();
-        let recovered = charge::row_charges_holding(&mut cfg.function, &residuals, &held)?;
+        let first_operator = artifact.hir.expressions.len();
+        let mut residuals = cfg.residuals.clone();
+        let recovered =
+            charge::integrate_row_charges(&mut cfg.function, &mut residuals, &held, |lane| {
+                ExprId::from(first_operator + lane)
+            })?;
 
         let mut charges: Vec<ValueId> = Vec::new();
         let mut programs: Vec<usize> = Vec::new();
@@ -154,10 +164,11 @@ impl RowChargePlan {
             return None;
         }
 
-        let cfg_charges = charges;
-        let (function, charges) =
-            crate::canonical_ir::cfg_opt::prune_to_outputs(&cfg.function, &cfg_charges);
-        let pure = function.values.iter().all(|value| match value.kind {
+        // The removal leaves every charge's cone as it was, and every
+        // operand: neither reads a `ddt`.
+        let (mut slice, slice_charges) =
+            crate::canonical_ir::cfg_opt::prune_to_outputs(&cfg.function, &charges);
+        let pure = slice.values.iter().all(|value| match value.kind {
             CfgValueKind::Parameter(parameter) => model
                 .parameters
                 .get(usize::from(parameter))
@@ -167,58 +178,120 @@ impl RowChargePlan {
         if !pure {
             return None;
         }
-        let watched: Vec<ValueId> = cfg_charges.iter().chain(&operands).copied().collect();
+        let watched: Vec<ValueId> = charges.iter().chain(&operands).copied().collect();
         let (routing, watched) =
             crate::canonical_ir::cfg_opt::prune_to_outputs(&cfg.function, &watched);
-        let (routed_charges, routed_operands) = watched.split_at(cfg_charges.len());
+        let (routed_charges, routed_operands) = watched.split_at(charges.len());
         if !routes_by_bias(&routing, routed_charges, routed_operands) {
             return None;
         }
 
         let hir = &artifact.hir;
-        let layout = crate::canonical_ir::state::CanonicalStateLayout::from_hir(hir);
-        let mut pinned_slots = integrated
+        let layout = CanonicalStateLayout::from_hir(hir);
+        let moved_slots = integrated
             .into_iter()
             .map(|operator| {
                 let site = layout.site(hir.executed_correspondence.executed(operator)?)?;
-                (site.kind == crate::canonical_ir::state::CanonicalStateOperator::Ddt)
-                    .then_some(site.slot as usize)
+                (site.kind == CanonicalStateOperator::Ddt).then_some(site.slot as usize)
             })
-            .collect::<Option<Vec<usize>>>()?;
-        pinned_slots.sort_unstable();
-        pinned_slots.dedup();
+            .collect::<Option<BTreeSet<usize>>>()?;
 
-        Some(Self {
-            function,
-            charges,
+        // Each lane's charge, and its derivative along each node it moves
+        // with. A charge that moves with a node its contribution has no
+        // column for would leave that capacitance unstamped.
+        let exit = slice
+            .blocks
+            .iter()
+            .position(|block| matches!(block.terminator, CfgTerminator::Return))?;
+        let mut readouts: Vec<BTreeMap<usize, ValueId>> = Vec::with_capacity(programs.len());
+        for (&program, &charge) in programs.iter().zip(&slice_charges) {
+            let columns: BTreeSet<usize> = model.stamp_programs[program]
+                .jacobian_programs
+                .iter()
+                .filter_map(|entry| match entry.col_axis {
+                    ColumnAxis::Node(node) => Some(node),
+                    ColumnAxis::Branch(_) => None,
+                })
+                .collect();
+            let moving = nodes_moving(&slice, charge);
+            if !moving.is_subset(&columns) {
+                return None;
+            }
+            let lane = moving
+                .into_iter()
+                .map(|node| {
+                    let readout = charge::push_value(
+                        &mut slice,
+                        CfgValueType::Real,
+                        CfgValueKind::Ddx {
+                            value: charge,
+                            axis: CfgDdxAxis::Potential {
+                                pos_node: Some(node.into()),
+                                neg_node: None,
+                            },
+                        },
+                    );
+                    slice.blocks[exit]
+                        .instructions
+                        .push(CfgInstruction { result: readout });
+                    (node, readout)
+                })
+                .collect();
+            readouts.push(lane);
+        }
+        let differentiated = crate::canonical_ir::ad::resolve_ddx_readbacks(&slice).ok()?;
+        let mut code_charges = Vec::with_capacity(programs.len());
+        let mut code_derivatives = Vec::with_capacity(programs.len());
+        for (&charge, readouts) in slice_charges.iter().zip(&readouts) {
+            code_charges.push(lower(&differentiated, &[charge])?);
+            let derivatives = readouts
+                .iter()
+                .map(|(&node, &readout)| Some((node, lower(&differentiated, &[charge, readout])?)))
+                .collect::<Option<BTreeMap<usize, Vec<Instruction>>>>()?;
+            code_derivatives.push(derivatives);
+        }
+
+        let plan = Self {
+            held,
             programs,
             rows: rows.into_values().collect(),
-            pinned_slots,
-            node_count: artifact.mir.nodes.len(),
-        })
+            first_slot: layout.family_len(CanonicalStateFamily::Integration),
+            first_operator,
+        };
+        let code = RowIntegrationCode {
+            moved_slots,
+            charges: code_charges,
+            derivatives: code_derivatives,
+        };
+        Some((plan, code))
     }
 
-    /// How many contributions integrate a charge: one state lane each.
+    /// How many contributions integrate their own charge.
     pub(crate) fn lane_count(&self) -> usize {
-        self.charges.len()
+        self.programs.len()
     }
 
-    /// The canonical body sliced to the charges, which a compiled backend
-    /// lowers once with the model to evaluate them.
-    #[cfg_attr(not(any(feature = "native", feature = "wasm-jit")), allow(dead_code))]
-    pub(crate) fn function(&self) -> &CfgFunction {
-        &self.function
+    /// The `ddt` operators that keep their own history.
+    #[cfg(any(feature = "native", feature = "wasm-jit"))]
+    pub(crate) fn held(&self) -> &BTreeSet<ExprId> {
+        &self.held
     }
 
-    /// Each lane's charge, a value of [`Self::function`].
-    #[cfg_attr(not(any(feature = "native", feature = "wasm-jit")), allow(dead_code))]
-    pub(crate) fn charges(&self) -> &[ValueId] {
-        &self.charges
-    }
-
-    /// The stamp program each lane's charge belongs to.
+    /// The stamp program each lane integrates the charge of.
+    #[cfg(any(feature = "native", feature = "wasm-jit"))]
     pub(crate) fn programs(&self) -> &[usize] {
         &self.programs
+    }
+
+    /// The canonical operator of lane `lane`'s `ddt`.
+    #[cfg(any(feature = "native", feature = "wasm-jit"))]
+    pub(crate) fn lane_operator(&self, lane: usize) -> ExprId {
+        ExprId::from(self.first_operator + lane)
+    }
+
+    /// The integration record of lane `lane`.
+    pub(crate) fn lane_slot(&self, lane: usize) -> usize {
+        self.first_slot + lane
     }
 
     /// Each row's lanes, with the sign each lane's charge has on the row.
@@ -226,95 +299,152 @@ impl RowChargePlan {
         self.rows.iter().map(Vec::as_slice)
     }
 
-    /// The `ddt` slots whose own history stays zero.
-    pub(crate) fn pinned_slots(&self) -> &[usize] {
-        &self.pinned_slots
-    }
+    /// Put the rewrite into `model`'s bytecode: each moved site adds nothing
+    /// where it is written, and each lane's contribution adds the `ddt` of
+    /// its charge to its value and that `ddt`'s derivative to each of its
+    /// node columns.
+    ///
+    /// The lanes' records follow every integration record the model's
+    /// programs address and every one its layout numbers.
+    pub(crate) fn integrate_into(&mut self, model: &mut CompiledModel, code: RowIntegrationCode) {
+        use crate::canonical_ir::state::{CanonicalStateFamily, CanonicalStateOperator};
 
-    /// The node potentials of the point `context` holds, terminals first,
-    /// into `out`: what a contribution's charge reads of the solution.
-    pub(crate) fn node_potentials(
-        &self,
-        context: &VmContext,
-        terminals: usize,
-        out: &mut Vec<f64>,
-    ) {
-        out.clear();
-        out.extend((0..self.node_count).map(|node| {
-            if node < terminals {
-                context.voltages.get(node).copied().unwrap_or(0.0)
-            } else {
-                context
-                    .internal_voltages
-                    .get(node - terminals)
-                    .copied()
-                    .unwrap_or(0.0)
+        let RowIntegrationCode {
+            moved_slots,
+            charges,
+            derivatives,
+        } = code;
+        let mut first_slot = self.first_slot;
+        crate::codegen::state_renumbering::for_each_program_mut(model, &mut |program| {
+            for instruction in &program.instructions {
+                for operator in CanonicalStateOperator::ALL {
+                    if operator.family() == CanonicalStateFamily::Integration
+                        && let Some(slot) = operator.bytecode_slot(instruction)
+                    {
+                        first_slot = first_slot.max(slot + 1);
+                    }
+                }
             }
-        }));
-    }
-
-    /// Each lane's charge at `node_potentials` (see
-    /// [`Self::node_potentials`]) with the parameters and temperature
-    /// `context` holds, into `out`, by the canonical interpreter: the
-    /// interpreter backend's route. A compiled backend evaluates the same
-    /// function as the code it compiled with the model, and builds without
-    /// this outside its tests.
-    #[cfg(any(
-        test,
-        not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))
-    ))]
-    pub(crate) fn evaluate(
-        &self,
-        context: &VmContext,
-        node_potentials: &[f64],
-        out: &mut Vec<f64>,
-    ) -> Result<(), crate::vm::VmError> {
-        use crate::canonical_ir::cfg_eval::{self, CfgEvalInputs};
-        use crate::vm::VmError;
-
-        #[cfg(all(test, feature = "native"))]
-        INTERPRETED.with(|count| count.set(count.get() + 1));
-        let inputs = CfgEvalInputs {
-            parameters: context.parameters.clone(),
-            parameter_given: context
-                .param_given
-                .iter()
-                .map(|given| *given != 0)
-                .collect(),
-            port_connected: context
-                .port_connected
-                .iter()
-                .map(|connected| *connected != 0)
-                .collect(),
-            event_state: Vec::new(),
-            node_potentials: node_potentials.to_vec(),
-            branch_flows: Vec::new(),
-            branch_unknown_flows: Vec::new(),
-            temperature: context.temperature,
-            thermal_voltage: context.vt(),
-            multiplicity: context.multiplicity,
-            time: context.time,
-            analyses: HashSet::new(),
-            simparams: Default::default(),
-            ddt: 0.0,
-            ddt_scale: 0.0,
-            idt: 0.0,
-            idt_scale: 0.0,
-            integral_derivatives: Default::default(),
-            event_controls: Default::default(),
-            staged: Vec::new(),
-        };
-        let snapshot = cfg_eval::evaluate(&self.function, &inputs).map_err(|error| {
-            VmError::InvalidNumericResult(format!("row charge evaluation failed: {error}"))
-        })?;
-        out.clear();
-        for &charge in &self.charges {
-            out.push(snapshot.value(charge).ok_or_else(|| {
-                VmError::InvalidNumericResult(format!("row charge {charge} has no value"))
-            })?);
+        });
+        self.first_slot = first_slot;
+        crate::codegen::state_renumbering::for_each_program_mut(model, &mut |program| {
+            for instruction in &mut program.instructions {
+                match *instruction {
+                    Instruction::DdtState(slot) if moved_slots.contains(&slot) => {
+                        *instruction = Instruction::RowIntegratedDdt;
+                    }
+                    Instruction::DdtDerivativeState(slot) if moved_slots.contains(&slot) => {
+                        *instruction = Instruction::RowIntegratedDdtDerivative;
+                    }
+                    _ => {}
+                }
+            }
+        });
+        for (lane, ((&program, charge), derivatives)) in self
+            .programs
+            .iter()
+            .zip(charges)
+            .zip(derivatives)
+            .enumerate()
+        {
+            let slot = self.lane_slot(lane);
+            let stamp = &mut model.stamp_programs[program];
+            let value = &mut stamp.value_program.instructions;
+            value.extend(charge);
+            value.extend([Instruction::DdtState(slot), Instruction::Add]);
+            for entry in &mut stamp.jacobian_programs {
+                let ColumnAxis::Node(node) = entry.col_axis else {
+                    continue;
+                };
+                if let Some(derivative) = derivatives.get(&node) {
+                    let program = &mut entry.program.instructions;
+                    program.extend(derivative.iter().cloned());
+                    program.extend([Instruction::DdtDerivativeState(slot), Instruction::Add]);
+                }
+            }
         }
-        Ok(())
     }
+}
+
+/// The nodes `value` of `function` moves with: those its arithmetic reads
+/// along a path a derivative follows. A condition, a comparison, a rounding
+/// or an integer operation only chooses or steps, so its derivative is zero
+/// and the nodes it reads do not move the value.
+fn nodes_moving(function: &CfgFunction, value: ValueId) -> BTreeSet<usize> {
+    use crate::canonical_ir::{CfgBinaryOp, CfgUnaryOp};
+
+    let mut incoming: HashMap<ValueId, Vec<ValueId>> = HashMap::new();
+    for block in &function.blocks {
+        let edges = match &block.terminator {
+            CfgTerminator::Jump { target, args } => vec![(*target, args)],
+            CfgTerminator::Branch {
+                then_target,
+                then_args,
+                else_target,
+                else_args,
+                ..
+            } => vec![(*then_target, then_args), (*else_target, else_args)],
+            _ => Vec::new(),
+        };
+        for (target, args) in edges {
+            for (parameter, argument) in function.block(target).params.iter().zip(args) {
+                incoming.entry(*parameter).or_default().push(*argument);
+            }
+        }
+    }
+    let mut nodes = BTreeSet::new();
+    let mut seen = HashSet::new();
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        if !seen.insert(value) {
+            continue;
+        }
+        match &function.value(value).kind {
+            CfgValueKind::NodePotential(node) => {
+                nodes.insert(usize::from(*node));
+            }
+            CfgValueKind::BlockParameter => {
+                pending.extend(incoming.get(&value).into_iter().flatten().copied());
+            }
+            CfgValueKind::Select {
+                then_value,
+                else_value,
+                ..
+            } => pending.extend([*then_value, *else_value]),
+            CfgValueKind::Binary { op, .. }
+                if matches!(
+                    op,
+                    CfgBinaryOp::Eq
+                        | CfgBinaryOp::Ne
+                        | CfgBinaryOp::Lt
+                        | CfgBinaryOp::Le
+                        | CfgBinaryOp::Gt
+                        | CfgBinaryOp::Ge
+                        | CfgBinaryOp::And
+                        | CfgBinaryOp::Or
+                ) => {}
+            CfgValueKind::Unary { op, .. }
+                if matches!(
+                    op,
+                    CfgUnaryOp::Not
+                        | CfgUnaryOp::Floor
+                        | CfgUnaryOp::Ceil
+                        | CfgUnaryOp::FreezeDerivative
+                ) => {}
+            kind @ (CfgValueKind::Unary { .. }
+            | CfgValueKind::Binary { .. }
+            | CfgValueKind::SumProductsDiv { .. }) => pending.extend(kind.operands()),
+            // Constants, parameters, the temperature and integer arithmetic.
+            _ => {}
+        }
+    }
+    nodes
+}
+
+/// The code computing `outputs` of `function`, pruned to them.
+fn lower(function: &CfgFunction, outputs: &[ValueId]) -> Option<Vec<Instruction>> {
+    let (function, outputs) = crate::canonical_ir::cfg_opt::prune_to_outputs(function, outputs);
+    crate::codegen::cfg_bytecode::lower_pure_cfg(&function, &outputs)
 }
 
 /// Whether a row's charge reaches the `ddt` operands `operands` through a

@@ -1923,6 +1923,17 @@ impl NativeProgram {
                     depth -= 1;
                     ops.push(NativeOp::DdtDerivativeState(*index));
                 }
+                // A routed model's bytecode carries its row integration;
+                // the native backends compile that model from canonical IR.
+                Instruction::RowIntegratedDdt
+                | Instruction::RowIntegratedDdtDerivative
+                | Instruction::StoreLocal(_)
+                | Instruction::LoadLocal(_) => {
+                    return Err(JitError::unsupported_program_op(
+                        model.clone(),
+                        instruction_name(instruction).to_string(),
+                    ));
+                }
                 Instruction::IdtDerivativeState(index)
                 | Instruction::IdtModDerivativeState(index) => {
                     let wrapped = matches!(instruction, Instruction::IdtModDerivativeState(_));
@@ -9506,6 +9517,10 @@ fn instruction_name(instruction: &Instruction) -> &'static str {
         Instruction::IdtDerivativeState(_) => "IdtDerivativeState",
         Instruction::IdtModDerivativeState(_) => "IdtModDerivativeState",
         Instruction::DdtDerivativeState(_) => "DdtDerivativeState",
+        Instruction::RowIntegratedDdt => "RowIntegratedDdt",
+        Instruction::RowIntegratedDdtDerivative => "RowIntegratedDdtDerivative",
+        Instruction::StoreLocal(_) => "StoreLocal",
+        Instruction::LoadLocal(_) => "LoadLocal",
         Instruction::IdtJacobian => "IdtJacobian",
         Instruction::TableDerivativeApply(_) => "TableDerivativeApply",
         Instruction::LimitState(_) => "LimitState",

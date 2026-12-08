@@ -214,7 +214,9 @@ use super::ssa::{BlockId, BuilderTerminator, Program, ProgramBuilder, ValueType}
 use super::{JitError, JitResult};
 use crate::canonical_ir::cfg_lower::CfgModel;
 use crate::canonical_ir::cfg_lower::CfgNoiseProcess;
+use crate::canonical_ir::charge::integrate_row_charges;
 use crate::canonical_ir::charge::stored_charges;
+use crate::canonical_ir::state::{CanonicalStateOperator, CanonicalStateSite};
 use crate::canonical_ir::{
     AdSeed, CanonicalIrArtifact, CfgBinaryOp, CfgBlock, CfgFunction, CfgInstruction,
     CfgStateAllocation, CfgTerminator, CfgValue, CfgValueKind, CfgValueType, MirModel, ValueId,
@@ -292,6 +294,10 @@ pub(crate) enum CfgPlanRefusal {
     /// case that cannot be: a *branch condition* on the union's own path reads
     /// one, and a cone carries every condition of every surviving block.
     PreludeLiveCurrent,
+    /// A routed model's contributions integrate their own charges, and this
+    /// CFG finds them on other contributions than the bytecode did, so its
+    /// lanes and the bytecode's would not be the same records.
+    RowChargesUnpaired,
 }
 
 impl CfgPlanRefusal {
@@ -311,6 +317,7 @@ impl CfgPlanRefusal {
             Self::NoiseUngrouped => "noise-ungrouped",
             Self::SlotUnclaimed => "slot-unclaimed",
             Self::PreludeLiveCurrent => "prelude-live-current",
+            Self::RowChargesUnpaired => "row-charges-unpaired",
         }
     }
 }
@@ -1039,19 +1046,54 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
         ));
     }
 
+    // A routed model's contributions integrate their own charges: the rewrite
+    // its bytecode took (see `crate::row_charge`), here on the CFG this route
+    // lowers, before the charges are read off the residuals.
+    let mut lanes = Vec::new();
+    if let Some(plan) = model.row_charges.as_ref() {
+        let recovered =
+            integrate_row_charges(&mut cfg.function, &mut cfg.residuals, plan.held(), |lane| {
+                plan.lane_operator(lane)
+            });
+        let programs: Option<Vec<usize>> = recovered.map(|recovered| {
+            recovered
+                .iter()
+                .enumerate()
+                .filter_map(|(program, charge)| charge.map(|_| program))
+                .collect()
+        });
+        if programs.as_deref() != Some(plan.programs()) {
+            return Err(refuse(
+                CfgPlanRefusal::RowChargesUnpaired,
+                format!(
+                    "the bytecode integrates the charges of stamp programs {:?}, this CFG {programs:?}",
+                    plan.programs()
+                ),
+            ));
+        }
+        lanes = (0..plan.lane_count())
+            .map(|lane| CanonicalStateSite {
+                operator: plan.lane_operator(lane),
+                kind: CanonicalStateOperator::Ddt,
+                slot: u32::try_from(plan.lane_slot(lane)).unwrap_or(u32::MAX),
+            })
+            .collect();
+    }
+
     // Charges first: the extraction *builds* the values a scaled or summed
     // charge needs (`k * ddt(q)` stores `k * q`, which exists nowhere until it
     // is spliced in), so it has to run before the state allocation is read off
     // the function and before anything is differentiated.
     let charges = stored_charges(&mut cfg.function, &cfg.residuals);
-    let state = CfgStateAllocation::build(&artifact.hir, &cfg.function).map_err(|errors| {
-        refuse(
-            CfgPlanRefusal::StateAllocation,
-            errors
-                .first()
-                .map_or_else(|| "unknown".to_string(), ToString::to_string),
-        )
-    })?;
+    let state = CfgStateAllocation::build_with_lanes(&artifact.hir, &cfg.function, &lanes)
+        .map_err(|errors| {
+            refuse(
+                CfgPlanRefusal::StateAllocation,
+                errors
+                    .first()
+                    .map_or_else(|| "unknown".to_string(), ToString::to_string),
+            )
+        })?;
 
     let (seeds, correction_lane) = derivative_seeds(&cfg, &artifact.mir);
     let mut differentiated = differentiate(&cfg.function, &seeds)
@@ -2008,18 +2050,17 @@ pub(crate) fn build_default_model_plan_reported(
     model: &CompiledModel,
     artifact: &CanonicalIrArtifact,
 ) -> JitResult<(NativeModelPlan, Option<CfgPlanRefused>)> {
-    let (mut plan, refused) = match build_model_plan_from_canonical_cfg(model, artifact) {
-        Ok(built) => (built.plan, None),
-        Err(refused) => (
-            build_model_plan_with_canonical_ir(model, artifact)?,
-            Some(refused),
-        ),
-    };
-    // Every route's: the charges a routed model's lanes read are a slice of
-    // the canonical body, lowered on their own whichever route the equations
-    // took.
-    plan.row_charges = super::cfg_row_charges::build(model, artifact)?;
-    Ok((plan, refused))
+    match build_model_plan_from_canonical_cfg(model, artifact) {
+        Ok(built) => Ok((built.plan, None)),
+        // A routed model's contributions integrate their own charges through
+        // the canonical rewrite, which the postfix plan, lowered from the
+        // bytecode, has no spelling for.
+        Err(refused) if model.row_charges.is_some() => Err(refused.into()),
+        Err(refused) => {
+            let plan = build_model_plan_with_canonical_ir(model, artifact)?;
+            Ok((plan, Some(refused)))
+        }
+    }
 }
 
 fn read_set(entries: &[PlanProgram], read: fn(&PlanProgram) -> &[usize]) -> Vec<Vec<usize>> {

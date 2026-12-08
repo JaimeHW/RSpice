@@ -1045,7 +1045,6 @@ pub(crate) fn per_site_derivative_operators(
 /// value reaches only residuals (`per_site_derivative_operators`), and the
 /// row charges carry the same coefficients, so a non-finite one still
 /// surfaces there. `residuals` are every root that names a residual.
-#[cfg(feature = "rust-codegen")]
 pub(crate) fn remove_row_integrated_derivatives<'a>(
     function: &mut CfgFunction,
     held: &BTreeSet<super::ExprId>,
@@ -1183,6 +1182,63 @@ pub(crate) fn remove_row_integrated_derivatives<'a>(
             *residual = positive_zero;
         }
     }
+}
+
+/// Makes each contribution integrate its own charge, as a model written with
+/// one `ddt` per contribution does: every `ddt` outside `held` leaves the
+/// residuals ([`remove_row_integrated_derivatives`]), and each residual that
+/// carried a share of their charges gains one `ddt` of its whole charge,
+/// owned by `lane(n)` for the `n`-th such residual in residual order. Its
+/// history is the contribution's, so a coefficient that moves a charge from
+/// one contribution to another across a step moves the charge, and the
+/// companion's ordinary state machinery integrates it.
+///
+/// The charges are those [`row_charges_holding`] recovers, returned per
+/// residual: `None` where any residual a removed `ddt` reaches has none.
+/// They read only the removed operands' inputs, so the removal leaves every
+/// one of them as it was.
+pub(crate) fn integrate_row_charges(
+    function: &mut CfgFunction,
+    residuals: &mut [ValueId],
+    held: &BTreeSet<super::ExprId>,
+    lane: impl Fn(usize) -> super::ExprId,
+) -> Option<Vec<Option<ValueId>>> {
+    let charges = row_charges_holding(function, residuals, held)?;
+    let exit = function
+        .blocks
+        .iter()
+        .position(|block| matches!(block.terminator, CfgTerminator::Return))?;
+    remove_row_integrated_derivatives(function, held, residuals.iter_mut());
+    let mut lanes = 0;
+    for (residual, charge) in residuals.iter_mut().zip(&charges) {
+        let Some(charge) = *charge else {
+            continue;
+        };
+        let derivative = push_value(
+            function,
+            CfgValueType::Real,
+            CfgValueKind::Ddt {
+                operator: lane(lanes),
+                input: charge,
+            },
+        );
+        let sum = push_value(
+            function,
+            CfgValueType::Real,
+            CfgValueKind::Binary {
+                op: CfgBinaryOp::Add,
+                left: *residual,
+                right: derivative,
+            },
+        );
+        function.blocks[exit].instructions.extend([
+            CfgInstruction { result: derivative },
+            CfgInstruction { result: sum },
+        ]);
+        *residual = sum;
+        lanes += 1;
+    }
+    Some(charges)
 }
 
 /// The `ddt` operators whose values reach any of `roots`, through operands

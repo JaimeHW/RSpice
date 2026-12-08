@@ -59,6 +59,9 @@ pub struct Vm<'a> {
     pub context: &'a mut VmContext,
     /// Evaluation stack
     pub stack: Vec<f64>,
+    /// The locals a program's [`Instruction::StoreLocal`] writes, each
+    /// written before the same program reads it.
+    pub locals: Vec<f64>,
 }
 
 /// Shared native/VM/Wasm observation of a Zi site. A not-yet-frozen
@@ -285,6 +288,7 @@ impl<'a> Vm<'a> {
         Self {
             context,
             stack: Vec::with_capacity(32),
+            locals: Vec::new(),
         }
     }
 
@@ -684,6 +688,33 @@ impl<'a> Vm<'a> {
                 self.binary_op(|a, b| if a != 0.0 || b != 0.0 { 1.0 } else { 0.0 })?
             }
             Instruction::Not => self.unary_op(|a| if a == 0.0 { 1.0 } else { 0.0 })?,
+
+            Instruction::RowIntegratedDdt => {
+                self.pop()?;
+                self.stack.push(0.0);
+            }
+            Instruction::RowIntegratedDdtDerivative => {
+                self.pop()?;
+                self.pop()?;
+                self.stack.push(0.0);
+            }
+            Instruction::StoreLocal(local) => {
+                let value = self.pop()?;
+                if self.locals.len() <= *local {
+                    self.locals.resize(*local + 1, 0.0);
+                }
+                self.locals[*local] = value;
+            }
+            Instruction::LoadLocal(local) => {
+                let value = self
+                    .locals
+                    .get(*local)
+                    .copied()
+                    .ok_or(VmError::InvalidInstruction(
+                        "local read before it is stored",
+                    ))?;
+                self.stack.push(value);
+            }
 
             // State-based ddt using the transient solver's companion rule.
             Instruction::DdtState(idx) => {

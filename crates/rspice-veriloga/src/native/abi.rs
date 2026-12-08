@@ -1026,49 +1026,8 @@ impl EvalContext {
         }
     }
 
-    /// A context for an entry that reads the parameters, the node potentials,
-    /// the temperature, the time, the analysis and the multiplicity alone, and
-    /// publishes into `slots` through the prelude-slot array: the row-charge
-    /// entry, run over the node potentials an evaluation recorded rather than
-    /// the ones the context holds now. It borrows nothing else, since
-    /// `crate::jit::cfg_row_charges` refuses an entry that reads anything
-    /// else; the pointers live as long as the borrows passed.
-    pub(crate) fn for_pure_readback(
-        context: &VmContext,
-        terminal_voltages: &[f64],
-        internal_voltages: &[f64],
-        slots: &mut [f64],
-    ) -> Self {
-        Self {
-            voltages: terminal_voltages.as_ptr(),
-            internal_voltages: internal_voltages.as_ptr(),
-            params: context.parameters.as_ptr(),
-            num_terminals: terminal_voltages.len(),
-            port_connected: context.port_connected.as_ptr(),
-            port_connected_len: context.port_connected.len(),
-            temperature: context.temperature,
-            time: context.time,
-            param_given: context.param_given.as_ptr(),
-            param_given_len: context.param_given.len(),
-            analysis_type: context.analysis_type,
-            analysis_phase: context.analysis_phase,
-            multiplicity: context.multiplicity,
-            prelude_slots: slots.as_mut_ptr(),
-            prelude_slots_len: slots.len(),
-            ..Self::detached()
-        }
-    }
-
     #[cfg(test)]
     pub(crate) fn empty_for_test() -> Self {
-        Self {
-            simulation_parameters: &crate::native::abi::DEFAULT_SIMULATION_PARAMETERS,
-            ..Self::detached()
-        }
-    }
-
-    /// A context that borrows nothing.
-    fn detached() -> Self {
         Self {
             voltages: std::ptr::null(),
             internal_voltages: std::ptr::null(),
@@ -1141,7 +1100,7 @@ impl EvalContext {
             prelude_slots: std::ptr::null_mut(),
             prelude_slots_len: 0,
             analog_effects: std::ptr::null_mut(),
-            simulation_parameters: std::ptr::null(),
+            simulation_parameters: &crate::native::abi::DEFAULT_SIMULATION_PARAMETERS,
             static_dae_probe: 0,
         }
     }
