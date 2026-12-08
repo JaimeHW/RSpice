@@ -248,6 +248,9 @@ impl ExecutableHierarchy {
 
 /// Validate an already parsed source without reparsing it or resampling its
 /// parameter expressions. Limits apply while hierarchy records are allocated.
+///
+/// The tables its sources read are the run's to seal, and every deck it
+/// solves is held to them (`data_files`), so they are not refused here.
 pub(crate) fn validated_parsed_hierarchy_with_limits_and_abort(
     parsed: &rspice_core::Netlist,
     limits: rspice_core::ResourceLimits,
@@ -270,21 +273,6 @@ pub(crate) fn validated_parsed_hierarchy_with_limits_and_abort(
             error,
         )
     })?;
-    for element in &flattened.elements {
-        PreparationError::check_abort(abort)?;
-        let dependency = rspice_core::netlist::independent_source_file_dependency(&element.kind)
-            .map_err(|error| {
-                PreparationError::new(PreparationStage::SourceChecks, error.to_string())
-            })?;
-        if let Some(path) = dependency {
-            return Err(PreparationError::new(
-                PreparationStage::SourceChecks,
-                format!(
-                    "Element '{}' reads a PWL file that is not kept with the run: {path}",
-                    element.name
-                ),
-            ));
-        }
-    }
+    PreparationError::check_abort(abort)?;
     Ok(flattened)
 }

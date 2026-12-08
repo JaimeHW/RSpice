@@ -13,6 +13,11 @@
 //! A prepared run's deck is solved without a source path, so a model asks for
 //! its path as the deck spells it. Preparation reads a relative path from the
 //! root deck's directory, as a deck run from its own file resolves it.
+//!
+//! The tables independent sources read (`PWL FILE=`, `WAVEFILE=`) are sealed
+//! the same way, beside the code models' files ([`tables`]).
+
+mod tables;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -59,13 +64,15 @@ impl std::fmt::Debug for SealedDataFile {
     }
 }
 
-/// The code-model data files one prepared run reads, in path order.
+/// The code-model data files and source tables one prepared run reads, each
+/// in path order.
 ///
 /// Shared, not copied, by every task of the run. Deserialized files are
 /// checked by [`Self::validate`] before a host registers them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PreparedDataFiles {
     files: Arc<[SealedDataFile]>,
+    tables: Arc<[tables::SealedTable]>,
 }
 
 impl Serialize for PreparedDataFiles {
@@ -73,8 +80,14 @@ impl Serialize for PreparedDataFiles {
         #[derive(Serialize)]
         struct Encoded<'a> {
             files: &'a [SealedDataFile],
+            #[serde(skip_serializing_if = "<[_]>::is_empty")]
+            tables: &'a [tables::SealedTable],
         }
-        Encoded { files: &self.files }.serialize(serializer)
+        Encoded {
+            files: &self.files,
+            tables: &self.tables,
+        }
+        .serialize(serializer)
     }
 }
 
@@ -84,16 +97,19 @@ impl<'de> Deserialize<'de> for PreparedDataFiles {
         #[serde(deny_unknown_fields)]
         struct Encoded {
             files: Vec<SealedDataFile>,
+            #[serde(default)]
+            tables: Vec<tables::SealedTable>,
         }
         Encoded::deserialize(deserializer).map(|encoded| Self {
             files: encoded.files.into(),
+            tables: encoded.tables.into(),
         })
     }
 }
 
 impl PreparedDataFiles {
     pub(crate) fn is_empty(&self) -> bool {
-        self.files.is_empty()
+        self.files.is_empty() && self.tables.is_empty()
     }
 
     /// Find and read every data file `deck`'s code models name.
@@ -162,8 +178,10 @@ impl PreparedDataFiles {
                 },
             );
         }
+        let tables = tables::capture(deck, root, limits, &mut total, abort)?;
         Ok(Self {
             files: files.into_values().collect(),
+            tables: tables.into(),
         })
     }
 
@@ -186,7 +204,7 @@ impl PreparedDataFiles {
                 ));
             }
         }
-        Ok(())
+        tables::cover(&self.tables, deck, limits, abort)
     }
 
     /// Check carried files against their digests and the run's limits.
@@ -217,6 +235,7 @@ impl PreparedDataFiles {
             .map_err(|error| error.to_string())?;
             total = total.saturating_add(file.contents.len());
         }
+        tables::validate(&self.tables, limits, &mut total)?;
         ResourceLimitError::ensure(
             ResourceKind::DependencySourceBytes,
             total,
@@ -232,9 +251,20 @@ impl PreparedDataFiles {
             .iter()
             .map(|file| (file.path.as_str(), file.digest))
             .collect::<Vec<_>>();
+        if self.tables.is_empty() {
+            return rspice_vocabulary::canonical::content_digest(
+                "rspice.prepared-code-model-data-files/v1",
+                &serde_json::to_vec(&entries).expect("data-file entries serialize"),
+            );
+        }
+        let tables = self
+            .tables
+            .iter()
+            .map(|table| (table.path.as_str(), table.digest))
+            .collect::<Vec<_>>();
         rspice_vocabulary::canonical::content_digest(
-            "rspice.prepared-code-model-data-files/v1",
-            &serde_json::to_vec(&entries).expect("data-file entries serialize"),
+            "rspice.prepared-data-files-and-tables/v1",
+            &serde_json::to_vec(&(entries, tables)).expect("data-file entries serialize"),
         )
     }
 
@@ -244,6 +274,11 @@ impl PreparedDataFiles {
         self.files
             .iter()
             .filter_map(|file| file.read_from.clone())
+            .chain(
+                self.tables
+                    .iter()
+                    .filter_map(|table| table.read_from.clone()),
+            )
             .collect()
     }
 
@@ -254,8 +289,11 @@ impl PreparedDataFiles {
     /// held again by a run with the same bytes, and refused to a run with
     /// different ones. The last hold to drop unregisters the file.
     pub(crate) fn hold(&self, limits: ResourceLimits) -> Result<HeldDataFiles, String> {
-        if self.files.is_empty() {
-            return Ok(HeldDataFiles { paths: Vec::new() });
+        if self.is_empty() {
+            return Ok(HeldDataFiles {
+                paths: Vec::new(),
+                tables: Vec::new(),
+            });
         }
         self.validate(limits)?;
         let mut leases = leases();
@@ -267,14 +305,21 @@ impl PreparedDataFiles {
             }
             paths.push(file.path.clone());
         }
-        Ok(HeldDataFiles { paths })
+        match tables::hold(&self.tables) {
+            Ok(tables) => Ok(HeldDataFiles { paths, tables }),
+            Err(error) => {
+                release(&mut leases, &paths);
+                Err(error)
+            }
+        }
     }
 }
 
-/// A run's data files, registered until this drops.
+/// A run's data files and tables, registered until this drops.
 #[must_use = "the files are unregistered when the hold drops"]
 pub(crate) struct HeldDataFiles {
     paths: Vec<String>,
+    tables: Vec<String>,
 }
 
 impl Drop for HeldDataFiles {
@@ -282,6 +327,7 @@ impl Drop for HeldDataFiles {
         if !self.paths.is_empty() {
             release(&mut leases(), &self.paths);
         }
+        tables::release(&self.tables);
     }
 }
 

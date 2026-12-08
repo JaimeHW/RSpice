@@ -308,6 +308,7 @@ fn a_run_solving_other_bytes_does_not_refuse_preparation() {
             read_from: None,
         }]
         .into(),
+        tables: Default::default(),
     };
     let held = solving.hold(ResourceLimits::default()).unwrap();
     fixture.write(path, "0 0s\n1n 1s\n");
@@ -341,6 +342,7 @@ fn held_files_are_shared_only_by_runs_that_agree_on_their_bytes() {
             read_from: None,
         }]
         .into(),
+        tables: Default::default(),
     };
     let limits = ResourceLimits::default();
     let first = sealed("0 0s\n");
@@ -358,4 +360,71 @@ fn held_files_are_shared_only_by_runs_that_agree_on_their_bytes() {
     let round_trip: PreparedDataFiles =
         serde_json::from_str(&serde_json::to_string(&first).unwrap()).unwrap();
     assert_eq!(round_trip, first);
+}
+
+/// The first and last level `node` takes in a transient result.
+fn first_and_last(result: &SimulationResult, node: &str) -> (f64, f64) {
+    let SimulationResult::Transient { waveforms, .. } = result else {
+        panic!("transient result")
+    };
+    let levels = waveforms
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(node))
+        .map(|(_, waveform)| waveform.y_values.read_whole().unwrap())
+        .unwrap_or_else(|| panic!("V({node}) in {:?}", waveforms.keys()));
+    (levels[0], levels[levels.len() - 1])
+}
+
+/// A deck whose drive reads the table `file`.
+fn pwl_file(file: &str) -> String {
+    format!("pwl table\nV1 in 0 PWL FILE=\"{file}\"\nR1 in 0 1k\n.end\n")
+}
+
+/// A source's table is sealed into the run as its line names it, and the
+/// run plays the bytes preparation read: the file is rewritten before the run
+/// solves. The table is part of the run's identity.
+#[test]
+fn a_pwl_table_plays_the_bytes_preparation_sealed() {
+    let fixture = Fixture::new();
+    let task = transient(3e-9);
+    let source = pwl_file("sealed-ramp.csv");
+    fixture.write("sealed-ramp.csv", "0 0\n1e-9 2\n");
+    let snapshot = prepare(&fixture, &source, &task).unwrap();
+    let again = prepare(&fixture, &source, &task).unwrap();
+    assert_eq!(snapshot.digest(), again.digest());
+    fixture.write("sealed-ramp.csv", "0 5\n1e-9 5\n");
+    let edited = prepare(&fixture, &source, &task).unwrap();
+    assert_ne!(snapshot.digest(), edited.digest());
+    std::fs::remove_file(fixture.0.join("sealed-ramp.csv")).unwrap();
+    // A table holds its last level past its last point.
+    assert_eq!(first_and_last(&execute(snapshot), "in"), (0.0, 2.0));
+}
+
+/// A table kept in memory under the path a line names, as a browser keeps
+/// the tables its project stores, is sealed with no file there to read, and a
+/// solve that keeps nothing itself plays it from the run.
+#[test]
+fn a_table_kept_in_memory_is_sealed_and_played_with_no_file() {
+    let fixture = Fixture::new();
+    let path = format!("kept-{}/bench.csv", AnalysisInstanceId::new());
+    rspice_core::device::pwl_file::register_table(path.clone(), Arc::from(&b"0 1\n1e-9 3\n"[..]));
+    let prepared = prepare(&fixture, &pwl_file(&path), &transient(3e-9));
+    rspice_core::device::pwl_file::unregister_table(&path);
+    let snapshot = prepared.unwrap();
+    assert!(!fixture.0.join(&path).exists());
+    assert!(snapshot.metadata().sealed_data_files.is_empty());
+    assert_eq!(first_and_last(&execute(snapshot), "in"), (1.0, 3.0));
+}
+
+/// A table neither on disk nor kept in memory is refused at preparation,
+/// naming the source and the file.
+#[test]
+fn a_missing_table_is_refused_at_preparation() {
+    let fixture = Fixture::new();
+    let error = prepare(&fixture, &pwl_file("absent-table.csv"), &transient(3e-9))
+        .expect_err("a missing table is refused")
+        .to_string();
+    for named in ["'V1'", "absent-table.csv", "cannot be read"] {
+        assert!(error.contains(named), "{named}: {error}");
+    }
 }

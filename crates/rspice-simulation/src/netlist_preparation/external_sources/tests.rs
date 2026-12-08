@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use super::*;
 use crate::netlist_preparation::validated_executable_hierarchy;
 
+/// The checks a deck meets before it is dispatched, by a run that keeps no
+/// data file and no table.
 fn reject_deferred_external_sources(netlist: &str) -> Result<(), PreparationError> {
     reject_deferred_external_sources_with_project_runtimes(
         netlist,
@@ -12,7 +14,12 @@ fn reject_deferred_external_sources(netlist: &str) -> Result<(), PreparationErro
         &Default::default(),
         rspice_core::ResourceLimits::default(),
     )?;
-    validated_executable_hierarchy(netlist).map(|_| ())
+    validated_executable_hierarchy(netlist)?;
+    crate::data_files::PreparedDataFiles::default().cover(
+        netlist,
+        rspice_core::ResourceLimits::default(),
+        &rspice_core::NoAbort,
+    )
 }
 
 #[test]

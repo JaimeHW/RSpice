@@ -210,6 +210,76 @@ fn sealed_code_model_data_files_travel_with_the_worker_request() {
     assert_eq!(replayed, expected);
 }
 
+/// A browser has no file system: the page keeps the tables its project
+/// stores in memory under the path each line names, preparation seals them
+/// from there, and they travel in the request, checked against their digests,
+/// to a worker that keeps no table of its own and plays the sealed bytes.
+#[test]
+fn a_kept_table_travels_with_the_worker_request_and_plays_with_no_file() {
+    let path = format!(
+        "kept-{}/worker-step.csv",
+        rspice_vocabulary::product::AnalysisInstanceId::new()
+    );
+    let table = "0 0\n1e-9 1.5\n";
+    rspice_core::device::pwl_file::register_table(path.clone(), table.as_bytes().into());
+    let source = format!("Worker table\nV1 in 0 PWL FILE=\"{path}\"\nR1 in 0 1k\n.end\n");
+    let limits = rspice_core::ResourceLimits::default();
+    let data_files =
+        crate::data_files::PreparedDataFiles::capture(&source, None, limits, &rspice_core::NoAbort);
+    rspice_core::device::pwl_file::unregister_table(&path);
+    let input = NetlistInput {
+        netlist: source.as_str().into(),
+        source_path: None,
+        project_veriloga_runtimes: Default::default(),
+        measurement_references: Default::default(),
+        data_files: data_files.expect("the kept table is sealed with no file to read"),
+        dependencies: Default::default(),
+        environment: None,
+        stream_transient_samples: false,
+        execution_limits: limits,
+        hdl_deck_directory: None,
+    };
+    let request = SimulationRequest::Config(Box::new(AnalysisConfig::Transient(
+        TransientAnalysisConfig {
+            stop_time: 3e-9,
+            step_time: 3e-11,
+            max_timestep: Some(3e-11),
+            ..Default::default()
+        },
+    )));
+    let wire = WorkerRequest::from_runner_parts(23, &request, &input).unwrap();
+    let mut transport = WorkerRequestTransport::from_request(wire).unwrap();
+    transport.request =
+        serde_json::from_str(&serde_json::to_string(&transport.request).unwrap()).unwrap();
+
+    let mut tampered = transport.clone();
+    let mut json = serde_json::to_value(&tampered.request).unwrap();
+    json["request"]["data_files"]["tables"][0]["bytes"] = serde_json::json!(
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, "0 9\n")
+    );
+    tampered.request = serde_json::from_value(json).unwrap();
+    let refusal = tampered.into_request().unwrap_err();
+    assert!(
+        refusal.contains("changed after the run kept it"),
+        "{refusal}"
+    );
+
+    let SimulationResult::Transient { waveforms, .. } =
+        worker_response_from_request(transport.into_request().unwrap())
+            .into_result()
+            .unwrap()
+    else {
+        panic!("transient result required")
+    };
+    let levels = waveforms
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("in"))
+        .map(|(_, waveform)| waveform.y_values.read_whole().unwrap())
+        .unwrap_or_else(|| panic!("V(in) in {:?}", waveforms.keys()));
+    assert_eq!((levels[0], levels[levels.len() - 1]), (0.0, 1.5));
+    assert!(rspice_core::device::pwl_file::registered_table(&path).is_none());
+}
+
 #[test]
 fn pole_zero_worker_result_accepts_numeric_and_missing_gain_with_explicit_evidence() {
     let numeric: WorkerSimulationResult = serde_json::from_str(
