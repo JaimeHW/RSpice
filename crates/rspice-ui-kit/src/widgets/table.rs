@@ -2903,10 +2903,20 @@ impl<'a> DataTable<'a> {
             }
         }
         if state.is_some() {
+            // egui reports the room the body was offered, not the height it
+            // shrank to under rows that fit: the focus frame hugs the rows,
+            // and what a page draws below a short table stays outside it.
+            let body = Rect::from_min_size(
+                output.inner_rect.min,
+                vec2(
+                    output.inner_rect.width(),
+                    output.inner_rect.height().min(output.content_size.y),
+                ),
+            );
             self.focus_target(
                 ui,
                 table_id,
-                head_block.union(output.inner_rect),
+                head_block.union(body),
                 selected.as_ref(),
                 state
                     .as_deref()
