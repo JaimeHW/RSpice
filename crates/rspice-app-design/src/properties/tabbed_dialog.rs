@@ -10,7 +10,4 @@ mod state;
 /// lands in the same place whichever surface asked for it.
 pub(crate) use render::attach_data_file;
 pub use render::render_tabbed_property_dialog;
-pub use state::{
-    ComponentPropertyContext, ComponentPropertySession, RetainedTableFile,
-    TabbedPropertyDialogState,
-};
+pub use state::{ComponentPropertyContext, ComponentPropertySession, TabbedPropertyDialogState};

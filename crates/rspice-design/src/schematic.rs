@@ -50,7 +50,6 @@ pub mod rotation;
 pub mod select_same;
 pub mod selection;
 pub mod spice_directive;
-pub mod stimulus_provenance;
 pub mod stretch;
 pub mod terminal_connection;
 pub mod tolerance;

@@ -289,7 +289,7 @@ mod tests {
             schematic,
             &[],
             &hierarchy,
-            &crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
+            &crate::netlist_gen::NetlistSourceData::fixture(),
         )
     }
 

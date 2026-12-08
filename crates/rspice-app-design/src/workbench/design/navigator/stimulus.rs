@@ -1,15 +1,15 @@
 //! The Stimulus Library's browser: the project's definitions, grouped by the
 //! shape they realize and shown as the waveforms they are.
 //!
-//! A definition list that states only a name and a keyword makes the reader
-//! open fourteen definitions to find the one they meant. So every row draws the
-//! saved revision's own waveform, evaluated once by the engine's own evaluator
-//! and held against (name, revision) — the same picture, from the same painter,
-//! the link dialog's pick list shows at the same size.
+//! A list that states only a name and a keyword makes the reader open
+//! fourteen stimuli to find the one they meant. So every row draws the
+//! stimulus's own waveform as the project holds it, evaluated once by the
+//! engine's own evaluator and held against what draws it — the same picture,
+//! from the same painter, the link dialog's pick list shows at the same size.
 //!
 //! Nothing here decides a fact. The groups are `StimulusFamily::ALL`, the key
-//! figure is `placed_sources::source_key_figure_spelled`, the adopter counts are
-//! the whole design's through `actions::stimulus::design_adopter_tally`, and the
+//! figure is `placed_sources::source_key_figure_spelled`, the use counts are
+//! the whole project's through `actions::stimulus::project_use_tally`, and the
 //! dirty dot is the editor's own answer about its draft. This module owns where
 //! those land and which press changes which of them.
 //!
@@ -38,7 +38,7 @@ use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{ViewOption, view_switch};
 use crate::workbench::MessageId;
-use crate::workbench::app::actions::stimulus::{self as stimulus_actions, AdopterTally};
+use crate::workbench::app::actions::stimulus::{self as stimulus_actions, UseTally};
 use crate::workbench::design::DesignFeature;
 use crate::workbench::docks::navigator::stimulus_browser_state::{
     StimulusBrowserState, StimulusScope,
@@ -55,8 +55,9 @@ const FOOTER_BAND: f32 = 30.0;
 /// The inset every band keeps from the dock's edges.
 const INSET: f32 = 8.0;
 
-/// How many adopters each definition has, by the name the library spells.
-type Tally = HashMap<String, AdopterTally>;
+/// How many sources in the project follow each stimulus, by the name the
+/// library spells.
+type Tally = HashMap<String, UseTally>;
 
 /// One family's run of definitions.
 struct Group<'a> {
@@ -70,14 +71,13 @@ struct Row<'a> {
     name: String,
     /// What the mini shows if this definition has no curve.
     gap: crate::properties::source_preview::MiniGap,
-    /// `I · PER 1 ms · 2 uses · outdated`, assembled from the owner of each
-    /// part.
+    /// `I · PER 1 ms · 2 uses`, assembled from the owner of each part.
     meta: String,
     /// The editor is holding an unapplied draft for this definition.
     dirty: bool,
     /// That draft says something the deck would refuse.
     refused: bool,
-    /// The saved revision's waveform, held by the browser rather than evaluated
+    /// The stimulus's waveform, held by the browser rather than evaluated
     /// here.
     curve: &'a Result<WaveformTrace, String>,
 }
@@ -93,14 +93,18 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     // is already holding.
     let mut browser = std::mem::take(&mut cx.state.stimulus_browser);
     let timing = crate::workbench::app::actions::property_edit::stimulus_preview_timing(cx.model);
-    browser.minis(&cx.model.workspace.content.stimulus_library, timing);
-    let tally = stimulus_actions::design_adopter_tally(cx.model);
+    browser.minis(
+        &cx.model.workspace.content.stimulus_library,
+        cx.model.workspace.content.project.data_root(),
+        timing,
+    );
+    let tally = stimulus_actions::project_use_tally(cx.model);
     let counts = scope_counts(cx, &tally);
     let mut scope = browser.scope;
     let mut chosen = None;
     let mut folded = None;
 
-    let report = footer_report(cx, &counts);
+    let report = footer_report(&counts);
     let frame = ui.available_rect_before_wrap();
     let (rect, _) = ui.allocate_exact_size(frame.size(), Sense::hover());
     let scope_rect =
@@ -177,10 +181,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
 /// of the library the reader is not looking at.
 struct ScopeCounts {
     all: usize,
-    adopted: usize,
-    unadopted: usize,
-    /// Every adopter in the design, and how many of them are behind.
-    total: AdopterTally,
+    in_use: usize,
+    unused: usize,
     /// The library-wide audit, at the two strengths `source_contract` speaks
     /// at — the same tally the Validate library verb reports.
     errors: usize,
@@ -190,22 +192,18 @@ struct ScopeCounts {
 fn scope_counts(cx: &Cx<'_, DesignFeature>, tally: &Tally) -> ScopeCounts {
     let mut counts = ScopeCounts {
         all: cx.model.workspace.content.stimulus_library.len(),
-        adopted: 0,
-        unadopted: 0,
-        total: AdopterTally::default(),
+        in_use: 0,
+        unused: 0,
         errors: 0,
         advisories: 0,
     };
     for definition in cx.model.workspace.content.stimulus_library.definitions() {
-        let held = tally.get(definition.name());
-        let adopters = held.map_or(0, |held| held.adopters);
-        if adopters > 0 {
-            counts.adopted += 1;
+        let users = tally.get(definition.name()).map_or(0, |held| held.users);
+        if users > 0 {
+            counts.in_use += 1;
         } else {
-            counts.unadopted += 1;
+            counts.unused += 1;
         }
-        counts.total.adopters += adopters;
-        counts.total.behind += held.map_or(0, |held| held.behind);
         let record = live_record(cx, definition);
         if crate::simulation::stimulus_realize::definition_card_text(&record, DETACHED_NETS)
             .is_err()
@@ -258,7 +256,7 @@ fn groups<'a>(
                 .filter(|definition| definition.family() == family)
                 .filter_map(|definition| {
                     let held = tally.get(definition.name());
-                    if !scope.admits(held.map_or(0, |held| held.adopters)) {
+                    if !scope.admits(held.map_or(0, |held| held.users)) {
                         return None;
                     }
                     if !matches(definition, held, &query) {
@@ -286,10 +284,10 @@ fn groups<'a>(
         .collect()
 }
 
-/// Whether one definition answers the filter: its name, the family keyword its
-/// card carries, the purpose it was saved with, or a placed source that adopted
-/// it.
-fn matches(definition: &StimulusDefinition, tally: Option<&AdopterTally>, query: &str) -> bool {
+/// Whether one stimulus answers the filter: its name, the type keyword its
+/// line carries, the purpose it was saved with, or a placed source that
+/// follows it.
+fn matches(definition: &StimulusDefinition, tally: Option<&UseTally>, query: &str) -> bool {
     if query.is_empty() {
         return true;
     }
@@ -309,7 +307,7 @@ fn row<'a>(
     cx: &Cx<'_, DesignFeature>,
     browser: &'a StimulusBrowserState,
     definition: &StimulusDefinition,
-    tally: Option<&AdopterTally>,
+    tally: Option<&UseTally>,
 ) -> Row<'a> {
     let dirty = cx.state.stimulus_editor.is_dirty(definition.name());
     Row {
@@ -318,16 +316,14 @@ fn row<'a>(
         meta: meta_line(definition, tally),
         dirty,
         refused: dirty && draft_is_refused(cx, definition),
-        curve: browser
-            .mini(definition.name(), definition.revision())
-            .unwrap_or(&source_preview::NO_MINI),
+        curve: browser.mini(definition).unwrap_or(&source_preview::NO_MINI),
     }
 }
 
 /// Whether the open draft says something the deck would refuse.
 ///
-/// Asked only of a definition that has one. The engine contract over a saved
-/// revision is what the footer's tally states; a per-row dot in error tone is
+/// Asked only of a stimulus that has one. The engine contract over what the
+/// project holds is what the footer's tally states; a per-row dot in error tone is
 /// about work in progress, which is the only thing a press can still fix here.
 fn draft_is_refused(cx: &Cx<'_, DesignFeature>, definition: &StimulusDefinition) -> bool {
     let record = live_record(cx, definition);
@@ -338,15 +334,15 @@ fn draft_is_refused(cx: &Cx<'_, DesignFeature>, definition: &StimulusDefinition)
 }
 
 /// The dim line under a row's name: the quantity when it is the rarer one, the
-/// one number that tells two definitions of a family apart, and who is carrying
-/// a copy.
+/// one number that tells two stimuli of a type apart, and how many sources
+/// follow it.
 ///
 /// `I` rather than a column of its own, because a current source is the rarer
 /// of the two and a letter in front of the figure is the whole of what
 /// distinguishes them. The figure is
 /// [`placed_sources::source_key_figure_spelled`], spelled the way the link
 /// dialog spells it so one definition reads the same on both surfaces.
-fn meta_line(definition: &StimulusDefinition, tally: Option<&AdopterTally>) -> String {
+fn meta_line(definition: &StimulusDefinition, tally: Option<&UseTally>) -> String {
     let mut parts = Vec::new();
     if definition.kind() == StimulusKind::Current {
         parts.push(StimulusKind::Current.letter().to_owned());
@@ -358,18 +354,14 @@ fn meta_line(definition: &StimulusDefinition, tally: Option<&AdopterTally>) -> S
     if !figure.is_empty() {
         parts.push(figure);
     }
-    // In words: an arrow and a bare number needed the tooltip to decode, and
-    // the up-arrow for a placed source behind this revision had no legend.
-    if let Some(tally) = tally.filter(|tally| tally.adopters > 0) {
-        parts.push(plural(tally.adopters, "use"));
-        if tally.behind > 0 {
-            parts.push("outdated".to_owned());
-        }
+    // In words: an arrow and a bare number needed the tooltip to decode.
+    if let Some(tally) = tally.filter(|tally| tally.users > 0) {
+        parts.push(plural(tally.users, "use"));
     }
     parts.join(" \u{b7} ")
 }
 
-/// The All / Adopted / Unadopted strip, each with the count it would show.
+/// The All / In use / Unused strip, each with the count it would show.
 fn scope_strip(ui: &mut Ui, scope: StimulusScope, counts: &ScopeCounts) -> StimulusScope {
     let labels = StimulusScope::ALL.map(|option| {
         format!(
@@ -377,8 +369,8 @@ fn scope_strip(ui: &mut Ui, scope: StimulusScope, counts: &ScopeCounts) -> Stimu
             option.label(),
             match option {
                 StimulusScope::All => counts.all,
-                StimulusScope::Adopted => counts.adopted,
-                StimulusScope::Unadopted => counts.unadopted,
+                StimulusScope::InUse => counts.in_use,
+                StimulusScope::Unused => counts.unused,
             }
         )
     });
@@ -407,22 +399,10 @@ fn scope_strip(ui: &mut Ui, scope: StimulusScope, counts: &ScopeCounts) -> Stimu
 /// What the footer band would say, or `None` when the library has nothing to
 /// report.
 ///
-/// A placed source behind the definition it carries, and a finding the audit
-/// raised: the two states a reader has to act on. Every placed source in
-/// step and a clean audit is the normal state, and a permanent band spelling
-/// it "no adopters · 0 E · 0 W" reported the absence of a problem.
-fn footer_report(cx: &Cx<'_, DesignFeature>, counts: &ScopeCounts) -> Option<(String, Problem)> {
-    let messages = cx.wb.messages();
-    let behind = (counts.total.behind > 0).then(|| {
-        messages.format(
-            if counts.total.behind == 1 {
-                MessageId::StimulusBrowserBehindSingular
-            } else {
-                MessageId::StimulusBrowserBehind
-            },
-            &[("behind", &counts.total.behind.to_string())],
-        )
-    });
+/// A finding the audit raised is the state a reader has to act on. A clean
+/// audit is the normal state, and a permanent band spelling it "0 E · 0 W"
+/// reported the absence of a problem.
+fn footer_report(counts: &ScopeCounts) -> Option<(String, Problem)> {
     let mut findings = Vec::new();
     if counts.errors > 0 {
         findings.push(plural(counts.errors, "error"));
@@ -430,17 +410,15 @@ fn footer_report(cx: &Cx<'_, DesignFeature>, counts: &ScopeCounts) -> Option<(St
     if counts.advisories > 0 {
         findings.push(plural(counts.advisories, "warning"));
     }
-    let findings = (!findings.is_empty()).then(|| findings.join(", "));
+    if findings.is_empty() {
+        return None;
+    }
     let problem = if counts.errors > 0 {
         Problem::Failure
     } else {
         Problem::Warning
     };
-    match (behind, findings) {
-        (None, None) => None,
-        (Some(text), None) | (None, Some(text)) => Some((text, problem)),
-        (Some(behind), Some(findings)) => Some((format!("{behind} · {findings}"), problem)),
-    }
+    Some((findings.join(", "), problem))
 }
 
 fn plural(count: usize, noun: &str) -> String {

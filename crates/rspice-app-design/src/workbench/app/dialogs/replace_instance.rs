@@ -1119,9 +1119,7 @@ fn generate_candidate_netlist(
         schematic,
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
-        ),
+        &model.source_data(),
     ))
 }
 

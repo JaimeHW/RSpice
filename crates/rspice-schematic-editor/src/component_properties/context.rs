@@ -4,8 +4,8 @@
 ///
 /// The property draft remains owned by [`super::ComponentPropertyDraft`]. This
 /// projection is rebuilt from authoritative application state every frame, so
-/// model provenance and stimulus provenance can never become a second source
-/// of truth.
+/// model provenance and the stimulus a source follows can never become a
+/// second source of truth.
 ///
 /// It carries only what this editor is for, which is changing the instance.
 /// Where its pins land and what a retained run measured on it are readings of
@@ -19,30 +19,35 @@ pub struct ComponentEditorContext {
     /// The master an instance stands for. Empty for a primitive, which the
     /// engine implements and no library holds.
     pub library_cell: String,
-    /// Where this instance stands with the project's stimulus library.
-    /// `None` for anything that is not an independent source, which is every
-    /// component with no waveform to adopt.
+    /// Which stimulus this instance follows, if any. `None` for anything that
+    /// is not an independent source, which is every component with no
+    /// waveform to follow.
     pub stimulus: Option<StimulusEditorContext>,
 }
 
 /// What the editor shows about one source's link to the stimulus library.
 ///
 /// Every field is read from the library and the instance when the frame is
-/// built; nothing here is retained, so the chip in the header, the section in
-/// the evidence pane and the Excitations page cannot describe one instance
-/// differently.
+/// built; nothing here is retained, so the section in the evidence pane and
+/// Simulate's Stimuli page cannot describe one instance differently.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StimulusEditorContext {
-    /// The lifecycle word, from the model that computes it.
-    pub state: rspice_design::stimulus_library::provenance::ProvenanceState,
-    /// The definition the receipt names, if it names one.
-    pub definition: Option<String>,
-    /// The revision the library holds of that definition now, if it still
-    /// holds it. `None` is what makes "open it" an offer the editor withholds.
-    pub library_revision: Option<u32>,
-    /// Whether the project has authored any definition at all: with none,
-    /// there is nothing to adopt and the verb is not offered.
+    /// What the source follows.
+    pub follows: SourceFollows,
+    /// Whether the project has any stimulus at all: with none, there is
+    /// nothing to use and the verb is not offered.
     pub library_is_empty: bool,
+}
+
+/// What a source follows, as the editor states it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceFollows {
+    /// Nothing: the source holds its own values.
+    Nothing,
+    /// The stimulus of this name.
+    Stimulus(String),
+    /// A stimulus the project no longer has.
+    Missing,
 }
 
 /// Result of the component editor interaction.
@@ -55,16 +60,16 @@ pub enum ComponentPropertyDialogResult {
     Applied,
     /// User clicked OK - commit and close after the host accepts the change.
     AppliedAndClose,
-    /// Close the editor and open the adopt half of the stimulus link dialog.
-    AdoptStimulus,
+    /// Close the editor and open the use half of the stimulus link dialog.
+    UseStimulus,
     /// Close the editor and open the save half of the stimulus link dialog.
-    ExtractStimulus,
-    /// Close the editor and show the adopted definition in the Stimulus
+    SaveAsStimulus,
+    /// Close the editor and show the followed stimulus in the Stimulus
     /// Library workspace.
-    OpenStimulusDefinition,
-    /// Copy the library's current revision onto this instance now, and reload
+    OpenInLibrary,
+    /// Give this instance its stimulus's values as its own now, and reload
     /// the editor from what that leaves behind.
-    ReadoptStimulus,
+    MakeLocalCopy,
     /// User clicked Cancel - changes discarded
     Cancelled,
 }

@@ -1,16 +1,22 @@
-//! The data files file-backed sources read.
+//! The project's source data, and the data files file-backed sources read.
 //!
-//! A `PWL FILE=` card names a table, and three questions about it are asked
-//! while a deck is written: which file the card is pointed at, whether that
+//! What a source drives can depend on two things outside the drawing: the
+//! project's stimulus library, which a source following a stimulus reads its
+//! drive from, and the project's data folder, against which a data file's
+//! project-relative reference resolves. [`NetlistSourceData::project`] binds
+//! both, and it is the only way to make the source data a generator reads:
+//! the run, every preview, the Netlist workspace and the exported deck all
+//! build it from the project, so none of them can write a different line.
+//!
+//! A `PWL FILE=` line names a table, and three questions about it are asked
+//! while a deck is written: which file the line is pointed at, whether that
 //! file will load, and whether the run should be told the table came from
-//! somewhere other than where the card says. The rule that answers the first
-//! belongs to the supplied host, shared with every preview; this binds it
-//! to what the generator was given — the project's data
-//! folder and its stimulus library — so a run and a preview cannot read
-//! different files.
+//! somewhere other than where the line says. The rule that answers the first
+//! belongs to the supplied host, shared with every preview.
 
 use super::*;
-use rspice_design::stimulus_library::definition::RetainedPwlFile;
+use rspice_design::stimulus_library::definition::StoredDataFile;
+use rspice_design::stimulus_library::library::StimulusLibrary;
 use std::path::Path;
 
 /// Host operations needed to resolve and validate file-backed source tables.
@@ -19,19 +25,19 @@ pub trait NetlistSourceHost {
         &self,
         stored: &str,
         data_root: Option<&Path>,
-        table: Option<&RetainedPwlFile>,
+        table: Option<&StoredDataFile>,
     ) -> (TableRoute, Option<String>);
     fn is_file(&self, path: &str) -> std::io::Result<bool>;
     fn engine_refusal(&self, path: &str) -> Option<String>;
-    fn named_file_matches(&self, path: &str, table: &RetainedPwlFile) -> Option<bool>;
+    fn named_file_matches(&self, path: &str, table: &StoredDataFile) -> Option<bool>;
 }
 
-/// The file a card's table is read from, and whose it is.
+/// The file a line's table is read from, and whose it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TableRoute {
-    /// The file the card names, resolved against the project's data folder.
+    /// The file the line names, resolved against the project's data folder.
     Named(String),
-    /// The definition's retained copy, because the named file is not there.
+    /// The stimulus's stored copy, because the named file is not there.
     Retained(String),
 }
 
@@ -45,45 +51,75 @@ impl TableRoute {
     }
 }
 
-/// File-backed stimulus inputs for this generation. Inspection may omit both.
+/// The project's source data for one generation.
+///
+/// Built only by [`NetlistSourceData::project`], which requires the project's
+/// stimulus library and data folder: a generator that could be handed source
+/// data without them would write a deck in which a follower drives nothing
+/// and a project-relative file resolves nowhere, and that deck would differ
+/// from the run's.
 #[derive(Clone, Copy)]
 pub struct NetlistSourceData<'a> {
     /// File authority explicitly supplied by the execution or inspection host.
-    pub files: &'a dyn NetlistSourceHost,
-    /// Directory against which project-relative data references resolve.
-    pub data_root: Option<&'a Path>,
-    /// Authored retained tables used when their named file is unavailable.
-    pub stimulus_library: Option<&'a rspice_design::stimulus_library::library::StimulusLibrary>,
+    pub(crate) files: &'a dyn NetlistSourceHost,
+    /// Directory against which project-relative data references resolve; an
+    /// unsaved project has none.
+    pub(crate) data_root: Option<&'a Path>,
+    /// The stimuli the project's sources follow.
+    pub(crate) stimulus_library: &'a StimulusLibrary,
 }
 
 impl<'a> NetlistSourceData<'a> {
-    /// Bind a file host without project-relative paths or retained source tables.
-    pub fn new(files: &'a dyn NetlistSourceHost) -> Self {
+    /// The source data of one project: its file host, its data folder (none
+    /// for an unsaved project) and its stimulus library.
+    #[must_use]
+    pub const fn project(
+        files: &'a dyn NetlistSourceHost,
+        data_root: Option<&'a Path>,
+        stimulus_library: &'a StimulusLibrary,
+    ) -> Self {
         Self {
             files,
-            data_root: None,
-            stimulus_library: None,
+            data_root,
+            stimulus_library,
         }
     }
 
-    fn retained_table(
-        &self,
-        component: &Component,
-    ) -> Option<&'a rspice_design::stimulus_library::definition::RetainedPwlFile> {
-        self.stimulus_library?.retained_pwl_table(component)
+    /// The same project's data read through another file host: a run records
+    /// every answer its files gave.
+    #[must_use]
+    pub const fn with_files(self, files: &'a dyn NetlistSourceHost) -> Self {
+        Self { files, ..self }
+    }
+
+    /// The stimuli the project's sources follow.
+    #[must_use]
+    pub const fn stimulus_library(&self) -> &'a StimulusLibrary {
+        self.stimulus_library
+    }
+
+    /// The folder project-relative data references resolve against.
+    #[must_use]
+    pub const fn data_root(&self) -> Option<&'a Path> {
+        self.data_root
+    }
+
+    fn stored_data_file(&self, component: &Component) -> Option<&'a StoredDataFile> {
+        self.stimulus_library.stored_data_file(component)
     }
 }
 
 impl<'a> NetlistGenerator<'a> {
     /// The data-file reference a file-backed source stores.
-    fn stored_data_file<'c>(
-        component: &'c Component,
-        params: &'c std::collections::HashMap<String, String>,
-    ) -> &'c str {
+    fn stored_data_file(
+        component: &Component,
+        params: &std::collections::HashMap<String, String>,
+    ) -> String {
         params
             .get("file")
             .map_or(component.value.as_str(), String::as_str)
             .trim()
+            .to_owned()
     }
 
     /// The file a source's stored data-file reference is read from.
@@ -92,10 +128,10 @@ impl<'a> NetlistGenerator<'a> {
     /// survives being moved or handed to someone else; the engine opens what it
     /// is given and does not resolve against the deck, so the reference is made
     /// absolute against the bound data root. When the file it names is not
-    /// there and the source's stimulus definition retains the table, the route
-    /// is that retained copy instead.
+    /// there and the source's stimulus stores the table under that name, the
+    /// route is that stored copy instead.
     ///
-    /// The second half is why a retained copy could not stand in, when it
+    /// The second half is why a stored copy could not stand in, when it
     /// could not.
     pub(super) fn source_table_route(
         &self,
@@ -105,13 +141,13 @@ impl<'a> NetlistGenerator<'a> {
         self.source_data.files.route_retaining(
             stored,
             self.source_data.data_root,
-            self.source_data.retained_table(component),
+            self.source_data.stored_data_file(component),
         )
     }
 
     /// Reason a file-backed PWL source cannot run, or `None` when its table is
-    /// present — as the file the card names, or as the copy its stimulus
-    /// definition retains — and is one the engine's loader reads.
+    /// present — as the file the line names, or as the copy its stimulus
+    /// stores — and is one the engine's loader reads.
     ///
     /// The engine already refuses to build a circuit whose PWL file will not
     /// load, but that happens after a run has been dispatched and reports a
@@ -131,7 +167,7 @@ impl<'a> NetlistGenerator<'a> {
             ));
         }
 
-        let (route, retained_failure) = self.source_table_route(component, stored);
+        let (route, retained_failure) = self.source_table_route(component, &stored);
         let unloadable = |path: &str| {
             self.source_data.files.engine_refusal(path).map(|refusal| {
                 format!(
@@ -143,8 +179,8 @@ impl<'a> NetlistGenerator<'a> {
                 )
             })
         };
-        // A definition's retained copy standing in for the file is a run that
-        // can happen, and `pwl_table_notice` says that it did.
+        // A stimulus's stored copy standing in for the file is a run that can
+        // happen, and `pwl_table_notice` says that it did.
         let resolved = match route {
             TableRoute::Named(resolved) => resolved,
             TableRoute::Retained(retained) => return unloadable(&retained),
@@ -177,36 +213,40 @@ impl<'a> NetlistGenerator<'a> {
     }
 
     /// What a run should be told about where a file-backed source's table came
-    /// from, or `None` when it is simply the file the card names.
+    /// from, or `None` when it is simply the file the line names.
     ///
-    /// Two things are worth a line in the log. The run read the definition's
-    /// retained copy because the named file is not reachable: the deck then
+    /// Two things are worth a line in the log. The run read the stimulus's
+    /// stored copy because the named file is not reachable: the deck then
     /// carries a cache path nobody typed, and this is what explains it. Or the
-    /// named file is there and no longer holds the bytes the definition
-    /// retains: the run reads the file, as the card says, and the definition's
-    /// digest describes something else.
+    /// named file is there and no longer holds the bytes the stimulus stores:
+    /// the run reads the file, as the line says.
     pub(super) fn pwl_table_notice(
         &self,
         component: &Component,
         params: &std::collections::HashMap<String, String>,
     ) -> Option<String> {
-        let table = self.source_data.retained_table(component)?;
-        let definition = &component.stimulus_provenance.as_ref()?.definition;
+        let table = self.source_data.stored_data_file(component)?;
+        let stimulus = self
+            .source_data
+            .stimulus_library
+            .drive_of(component)
+            .stimulus()?
+            .name();
         let stored = Self::stored_data_file(component, params);
-        match self.source_table_route(component, stored).0 {
+        match self.source_table_route(component, &stored).0 {
             TableRoute::Retained(_) => Some(format!(
-                "{} '{}' reads the copy of '{}' that stimulus definition '{definition}' retains: \
-                 the file the card names, '{stored}', is not reachable here",
+                "{} '{}' reads the copy of '{}' that stimulus '{stimulus}' stores in the \
+                 project: the file the line names, '{stored}', is not reachable here",
                 component.kind.display_name(),
                 component.name,
-                table.file_name,
+                table.file_name(),
             )),
             TableRoute::Named(named) => (self.source_data.files.named_file_matches(&named, table)
                 == Some(false))
             .then(|| {
                 format!(
                     "{} '{}' reads '{stored}', which no longer holds the bytes stimulus \
-                             definition '{definition}' retains; the run uses the file",
+                     '{stimulus}' stores; the run uses the file",
                     component.kind.display_name(),
                     component.name,
                 )

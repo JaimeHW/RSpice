@@ -1384,7 +1384,6 @@ fn a_stimulus_definition_is_listed_as_a_part_and_arms_the_cursor() {
         .as_ref()
         .expect("the click armed the definition");
     assert_eq!(armed.definition(), "sensor_drive");
-    assert_eq!(armed.revision(), 1);
 }
 
 /// A project that has authored no stimulus paints no section at all. An empty

@@ -1,4 +1,4 @@
-//! The stimulus-library verbs a placed source's menu offers.
+//! The stimulus verbs a placed source's menu offers.
 //!
 //! The menu is about one independent source when exactly one is selected, and
 //! only then does this group exist: a verb that could never apply to the kind
@@ -8,12 +8,9 @@
 //! source has no master to descend into, refresh or replace.
 //!
 //! Every verb goes through the entry point Component Properties uses for the
-//! same verb, so the two surfaces cannot link one instance differently. The
-//! editor states all four at once; the menu states the three that matter in the
-//! instance's present standing, because it has to fit without scrolling:
-//! re-adoption takes the place of adopting something else when the library has
-//! a revision to offer, and switching definitions stays one step away in the
-//! editor.
+//! same verb, so the two surfaces cannot link one instance differently. Make
+//! local copy and Open in library are about the stimulus a source follows, so
+//! they are offered only on a follower.
 
 // The application's entry points come through the menu's own imports: this
 // group reaches nothing the menu does not already reach.
@@ -26,42 +23,25 @@ use super::{
 pub(super) const fn owns(action: ContextAction) -> bool {
     matches!(
         action,
-        ContextAction::AdoptStimulus
-            | ContextAction::ReadoptStimulus
+        ContextAction::UseStimulus
+            | ContextAction::MakeLocalCopy
             | ContextAction::SaveStimulus
             | ContextAction::OpenStimulusDefinition
     )
 }
 
-/// The definition the selected source names, while the library still holds it.
-fn held_definition<'a>(state: &CanvasFacts<'a>) -> Option<&'a str> {
-    let name = clicked_source(state)?
-        .stimulus_provenance
-        .as_ref()?
-        .definition
-        .as_str();
+/// The name of the stimulus the selected source follows, while the library
+/// holds it.
+fn followed<'a>(state: &CanvasFacts<'a>) -> Option<&'a str> {
+    let source = clicked_source(state)?;
     state
         .model
         .workspace
         .content
         .stimulus_library
-        .get(name)
-        .is_some()
-        .then_some(name)
-}
-
-/// Whether the library has a revision to copy back onto the selected source.
-fn offers_readoption(state: &CanvasFacts<'_>) -> bool {
-    held_definition(state).is_some()
-        && clicked_source(state).is_some_and(|source| {
-            state
-                .model
-                .workspace
-                .content
-                .stimulus_library
-                .provenance_state(source)
-                .offers_readoption()
-        })
+        .drive_of(source)
+        .stimulus()
+        .map(|stimulus| stimulus.name())
 }
 
 /// Whether this verb is part of the menu for what is selected.
@@ -70,9 +50,9 @@ pub(super) fn shown(action: ContextAction, state: &CanvasFacts<'_>) -> bool {
         return false;
     }
     match action {
-        ContextAction::AdoptStimulus => !offers_readoption(state),
-        ContextAction::ReadoptStimulus => offers_readoption(state),
-        ContextAction::OpenStimulusDefinition => held_definition(state).is_some(),
+        ContextAction::MakeLocalCopy | ContextAction::OpenStimulusDefinition => {
+            followed(state).is_some()
+        }
         _ => true,
     }
 }
@@ -81,12 +61,10 @@ pub(super) fn shown(action: ContextAction, state: &CanvasFacts<'_>) -> bool {
 pub(super) fn availability(action: ContextAction, state: &CanvasFacts<'_>) -> (bool, &'static str) {
     let writable = !state.schematic_edit_read_only();
     match action {
-        ContextAction::AdoptStimulus
-            if state.model.workspace.content.stimulus_library.is_empty() =>
-        {
+        ContextAction::UseStimulus if state.model.workspace.content.stimulus_library.is_empty() => {
             (
                 false,
-                "This project holds no stimulus definitions yet; save this source as one first",
+                "This project has no stimuli yet; save this source as one first",
             )
         }
         ContextAction::OpenStimulusDefinition => (true, ""),
@@ -100,45 +78,33 @@ pub(super) fn availability(action: ContextAction, state: &CanvasFacts<'_>) -> (b
 
 /// Take the verb, through the entry point Component Properties uses for it.
 pub(super) fn execute(action: ContextAction, state: &mut CanvasParts<'_>) {
-    let Some((component_id, definition)) = clicked_source(&state.facts()).map(|source| {
-        (
-            source.id,
-            source
-                .stimulus_provenance
-                .as_ref()
-                .map(|provenance| provenance.definition.clone()),
-        )
-    }) else {
+    let facts = state.facts();
+    let Some(component_id) = clicked_source(&facts).map(|source| source.id) else {
         return;
     };
+    let followed = followed(&facts).map(str::to_owned);
     let outcome = match action {
-        ContextAction::AdoptStimulus => open_stimulus_link(
+        ContextAction::UseStimulus => open_stimulus_link(
             &mut state.design.stimulus_link,
             state.model,
             component_id,
-            StimulusLinkMode::Adopt,
+            StimulusLinkMode::Use,
         )
         .map(|()| None),
         ContextAction::SaveStimulus => open_stimulus_link(
             &mut state.design.stimulus_link,
             state.model,
             component_id,
-            StimulusLinkMode::Extract,
+            StimulusLinkMode::Save,
         )
         .map(|()| None),
-        ContextAction::ReadoptStimulus => match definition {
-            Some(definition) => state
-                .model
-                .readopt_stimulus(component_id, &definition)
-                .map(Some),
-            None => Ok(None),
-        },
+        ContextAction::MakeLocalCopy => state.model.make_local_copy(component_id).map(Some),
         ContextAction::OpenStimulusDefinition => {
-            if let Some(definition) = definition {
+            if let Some(name) = followed {
                 show_stimulus_definition(
                     &mut state.design.selected_stimulus_definition,
                     state.workbench,
-                    &definition,
+                    &name,
                 );
             }
             Ok(None)

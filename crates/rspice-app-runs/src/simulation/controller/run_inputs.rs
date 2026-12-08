@@ -33,7 +33,7 @@ use super::*;
 use crate::product::ContentDigest;
 use crate::simulation::execution::{PreparationError, PreparationStage, PreparedRunSnapshot};
 use crate::simulation::plan::AnalysisDraft;
-use rspice_design::stimulus_library::definition::RetainedPwlFile;
+use rspice_design::stimulus_library::definition::StoredDataFile;
 use rspice_results::transient_checkpoint::TransientCheckpointEvidence;
 use rspice_simulation::netlist_gen::{NetlistSourceHost, TableRoute};
 
@@ -134,7 +134,7 @@ struct RunSetReads {
     topology: Vec<(String, u64)>,
     design_management: rspice_design_model::design_management::DesignManagementCatalog,
     configuration_sets: rspice_design::configuration_set::ConfigurationSetCatalog,
-    stimulus_library: Option<rspice_design::stimulus_library::library::StimulusLibrary>,
+    stimulus_library: rspice_design::stimulus_library::library::StimulusLibrary,
     imported_transient_checkpoints:
         rspice_results::transient_checkpoint::TransientCheckpointLibrary,
     operating_points: Vec<Result<AnalysisSpec, String>>,
@@ -170,7 +170,7 @@ struct LiveInputs<'a> {
     compilation: Option<&'a rspice_simulation::project_veriloga::receipt::ProjectCompileReceipt>,
     design_management: &'a rspice_design_model::design_management::DesignManagementCatalog,
     configuration_sets: &'a rspice_design::configuration_set::ConfigurationSetCatalog,
-    stimulus_library: Option<&'a rspice_design::stimulus_library::library::StimulusLibrary>,
+    stimulus_library: &'a rspice_design::stimulus_library::library::StimulusLibrary,
     imported_transient_checkpoints:
         &'a rspice_results::transient_checkpoint::TransientCheckpointLibrary,
     design_checks: rspice_design::drc::DrcConfig,
@@ -232,11 +232,7 @@ impl<'a> LiveInputs<'a> {
         } = technology;
         // The data root is the project's; the files are the host's, and
         // their answers are recorded by the preparation itself.
-        let rspice_simulation::netlist_gen::NetlistSourceData {
-            files: _,
-            data_root: _,
-            stimulus_library,
-        } = source_data;
+        let stimulus_library = source_data.stimulus_library();
 
         Self {
             setup: debug_digest("rspice.run-input.setup/v1", sim_setup),
@@ -272,7 +268,7 @@ impl RunInputIdentity {
             topology: topology_revisions(model, live.schematic_topology_revision),
             design_management: live.design_management.clone(),
             configuration_sets: live.configuration_sets.clone(),
-            stimulus_library: live.stimulus_library.cloned(),
+            stimulus_library: live.stimulus_library.clone(),
             imported_transient_checkpoints: live.imported_transient_checkpoints.clone(),
             operating_points: operating_point_reads(model),
             checkpoint_resumes: checkpoint_resume_reads(model, &live),
@@ -431,7 +427,7 @@ impl RunSetReads {
                 "the design configuration",
             ),
             (
-                self.stimulus_library.as_ref() == live.stimulus_library,
+                self.stimulus_library == *live.stimulus_library,
                 "the stimulus library",
             ),
             (
@@ -641,7 +637,7 @@ enum SourceFileAnswer {
     Route {
         stored: String,
         data_root: Option<PathBuf>,
-        table: Option<RetainedPwlFile>,
+        table: Option<StoredDataFile>,
         answer: (TableRoute, Option<String>),
     },
     IsFile {
@@ -654,7 +650,7 @@ enum SourceFileAnswer {
     },
     NamedFileMatches {
         path: String,
-        table: RetainedPwlFile,
+        table: StoredDataFile,
         answer: Option<bool>,
     },
 }
@@ -723,7 +719,7 @@ impl NetlistSourceHost for RecordingSourceFiles {
         &self,
         stored: &str,
         data_root: Option<&Path>,
-        table: Option<&RetainedPwlFile>,
+        table: Option<&StoredDataFile>,
     ) -> (TableRoute, Option<String>) {
         let answer =
             crate::simulation::table_route::SourceFiles.route_retaining(stored, data_root, table);
@@ -754,7 +750,7 @@ impl NetlistSourceHost for RecordingSourceFiles {
         answer
     }
 
-    fn named_file_matches(&self, path: &str, table: &RetainedPwlFile) -> Option<bool> {
+    fn named_file_matches(&self, path: &str, table: &StoredDataFile) -> Option<bool> {
         let answer = crate::simulation::table_route::SourceFiles.named_file_matches(path, table);
         self.record(SourceFileAnswer::NamedFileMatches {
             path: path.to_owned(),

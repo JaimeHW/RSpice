@@ -603,15 +603,13 @@ pub struct Component {
     #[serde(default)]
     pub multiplicity: Option<InstanceMultiplicity>,
 
-    /// The stimulus definition this source's card was copied from, if any.
+    /// The stimulus this source follows, if any.
     ///
-    /// A receipt, never an authority: `value` and `params` above remain the
-    /// only description of the waveform, and the netlist generator does not
-    /// read this field at all. What it buys is the ability to say that an
-    /// instance has drifted from the definition it adopted, or that the
-    /// definition has moved on — both by comparison, so neither can go stale.
+    /// A follower's `value` and `params` hold only what the source owns; what
+    /// it drives is read from the stimulus through
+    /// `StimulusLibrary::driven`, never from this component's own fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stimulus_provenance: Option<super::stimulus_provenance::StimulusProvenance>,
+    pub follows: Option<crate::stimulus_library::definition::StimulusId>,
 
     /// The pins the author marked as meant to stay open, by terminal name.
     ///
@@ -667,7 +665,7 @@ struct PersistedComponent {
     #[serde(default)]
     multiplicity: Option<InstanceMultiplicity>,
     #[serde(default)]
-    stimulus_provenance: Option<super::stimulus_provenance::StimulusProvenance>,
+    follows: Option<crate::stimulus_library::definition::StimulusId>,
     #[serde(default)]
     no_connect_pins: std::collections::BTreeSet<String>,
     #[serde(default)]
@@ -710,7 +708,7 @@ impl From<PersistedComponent> for Component {
             mirror_v: persisted.mirror_v,
             library_cell: persisted.library_cell,
             multiplicity: persisted.multiplicity,
-            stimulus_provenance: persisted.stimulus_provenance,
+            follows: persisted.follows,
             no_connect_pins: persisted.no_connect_pins,
             excluded_from_simulation: persisted.excluded_from_simulation,
         };
@@ -748,7 +746,7 @@ impl Component {
             mirror_v: false,
             library_cell: None,
             multiplicity: None,
-            stimulus_provenance: None,
+            follows: None,
             no_connect_pins: std::collections::BTreeSet::new(),
             excluded_from_simulation: false,
         }
@@ -1727,18 +1725,22 @@ mod tests {
     }
 
     #[test]
-    fn a_component_written_before_provenance_existed_loads_without_it() {
+    fn a_source_that_follows_nothing_writes_no_link_and_a_follower_keeps_its_own() {
         let source = Component::new(3, ComponentType::VoltageSourceSin, Point::origin())
             .with_name_value("V3", "0");
         let encoded = ron::ser::to_string(&source).expect("serialize");
         assert!(
-            !encoded.contains("stimulus_provenance"),
-            "an unadopted source must not write the field: {encoded}"
+            !encoded.contains("follows"),
+            "a local source must not write the field: {encoded}"
         );
-
         let decoded: Component = ron::from_str(&encoded).expect("deserialize");
-        assert!(decoded.stimulus_provenance.is_none());
         assert_eq!(decoded, source);
+
+        let mut follower = source;
+        follower.follows = Some(crate::stimulus_library::definition::StimulusId::new());
+        let encoded = ron::ser::to_string(&follower).expect("serialize");
+        let decoded: Component = ron::from_str(&encoded).expect("deserialize");
+        assert_eq!(decoded.follows, follower.follows);
     }
 
     #[test]

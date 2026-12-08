@@ -325,10 +325,8 @@ mod tests {
             )
             .with_library_cell(binding),
         );
-        let mut generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
 
         generator.generate_library_view_includes();
 
@@ -344,10 +342,8 @@ mod tests {
     #[test]
     fn hierarchical_veriloga_directives_are_hoisted_and_deduplicated_once() {
         let schematic = rspice_design::schematic::owned::Schematic::default();
-        let mut generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
         generator.lines = WrittenLines::from(vec![
             "* RSpice Netlist".to_owned(),
             String::new(),
@@ -417,10 +413,8 @@ mod tests {
             )
             .with_library_cell(binding),
         );
-        let mut generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
 
         generator.generate_library_view_includes();
         generator.hoist_veriloga_directives();
@@ -474,10 +468,8 @@ mod tests {
                 .with_library_cell(binding),
             );
         }
-        let mut generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
 
         generator.generate_library_view_includes();
 
@@ -498,10 +490,8 @@ mod tests {
     #[test]
     fn a_hoisted_source_keeps_one_comment_however_many_subcircuits_named_it() {
         let schematic = rspice_design::schematic::owned::Schematic::default();
-        let mut generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
         generator.lines = WrittenLines::from(vec![
             "* RSpice Netlist".to_owned(),
             String::new(),
@@ -534,10 +524,8 @@ mod tests {
     #[test]
     fn conflicting_module_selections_fail_closed() {
         let schematic = rspice_design::schematic::owned::Schematic::default();
-        let mut generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
         generator.lines = WrittenLines::from(vec![
             "* RSpice Netlist".to_owned(),
             String::new(),

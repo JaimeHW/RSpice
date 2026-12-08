@@ -639,6 +639,13 @@ pub fn open_property_editor_in(
     else {
         return;
     };
+    // A follower is shown as it drives: its stimulus's values, beside its own.
+    let component = model
+        .workspace
+        .content
+        .stimulus_library
+        .driven(&component)
+        .into_owned();
     let component_type = component.kind;
     if component_type == ComponentType::CellInstance {
         match authoritative_cell_instance_sheet(model, &component) {

@@ -1,6 +1,6 @@
 //! The stimulus browser and its inspector drawn through the design context a
 //! whole application lends: the rows, the scope strip, the footer and the
-//! adopter cards.
+//! cards of the sources that follow a stimulus.
 
 use crate::workbench::{AppState, RSpiceApp};
 use rspice_app_design::workbench::design::inspector::stimulus as inspector_dock;
@@ -8,12 +8,11 @@ use rspice_app_design::workbench::design::navigator::stimulus::tests::NAVIGATOR;
 use rspice_app_design::workbench::design::navigator::stimulus::*;
 use rspice_app_design::workbench::docks::navigator::stimulus_browser_state::StimulusScope;
 use rspice_app_state::state::stimulus_library::definition::StimulusFamily;
-use rspice_app_state::state::stimulus_library::draft::DefinitionDraft;
 use rspice_app_state::state::stimulus_library::fixtures;
 use rspice_app_state::state::{Component, Point};
 use rspice_app_state::workbench::workspace::Workspace;
 
-/// The mockup's fourteen definitions, with nothing adopted, in the workspace
+/// The mockup's fourteen stimuli, with nothing following them, in the workspace
 /// whose navigator lists them.
 pub(super) fn library(state: &mut AppState) {
     state.model.workspace.content.stimulus_library = fixtures::library();
@@ -69,19 +68,27 @@ fn inspector(app: &mut RSpiceApp) -> Vec<String> {
     })
 }
 
-/// One placed source carrying `definition`, wired across two nets.
-fn adopt(state: &mut AppState, id: u64, reference: &str, definition: &str) {
-    let held = state
+/// The fixture library's stimulus called `name`.
+fn held(
+    state: &AppState,
+    name: &str,
+) -> rspice_app_state::state::stimulus_library::definition::StimulusDefinition {
+    state
         .model
         .workspace
         .content
         .stimulus_library
-        .get(definition)
+        .by_name(name)
         .cloned()
-        .expect("the fixture library holds it");
+        .expect("the fixture library holds it")
+}
+
+/// One placed source following `definition`.
+fn follow(state: &mut AppState, id: u64, reference: &str, definition: &str) {
+    let held = held(state, definition);
     let mut component = Component::new(id, held.component_type(), Point::new(4 + id as i32, 4));
     component.name = reference.to_owned();
-    held.adopt_onto(&mut component).expect("adopt");
+    held.use_on(&mut component).expect("use");
     state
         .model
         .schematic
@@ -121,13 +128,12 @@ fn definitions_are_grouped_under_the_family_they_realize() {
 /// how many placed sources use the definition are the whole of what tells two
 /// definitions of one family apart, and a reader working by ear is owed them.
 ///
-/// In words. "→1" needed the tooltip to decode, and the revision counter was
-/// "r1" down every row of a list whose selected row the inspector describes.
+/// In words: "→1" needed the tooltip to decode.
 #[test]
 fn a_row_announces_its_meta_beside_its_name() {
     let mut app = RSpiceApp::test_instance();
     library(&mut app.state);
-    adopt(&mut app.state, 1, "V1", "bridge_cal_step");
+    follow(&mut app.state, 1, "V1", "bridge_cal_step");
     let published = browser(&mut app);
 
     assert!(
@@ -135,10 +141,6 @@ fn a_row_announces_its_meta_beside_its_name() {
             .iter()
             .any(|run| run == "bridge_cal_step, PER 1 ms \u{b7} 1 use"),
         "the meta column never reached AccessKit: {published:?}"
-    );
-    assert!(
-        !published.iter().any(|run| run.contains(", r1")),
-        "the revision counter is off the rows: {published:?}"
     );
     // A current source says so in front of its figure; a voltage source does
     // not, because it is the ordinary case.
@@ -161,15 +163,7 @@ fn the_row_states_an_unapplied_draft_and_whether_it_is_refused() {
         "a clean library announced a draft"
     );
 
-    let saved = app
-        .state
-        .model
-        .workspace
-        .content
-        .stimulus_library
-        .get("sensor_diff_1k")
-        .cloned()
-        .expect("held");
+    let saved = held(&app.state, "sensor_diff_1k");
     app.state
         .design
         .stimulus_editor
@@ -184,15 +178,7 @@ fn the_row_states_an_unapplied_draft_and_whether_it_is_refused() {
 
     // A negative PWL delay is one of the few things the netlist parser refuses
     // outright, so it is a draft the deck would not take.
-    let ramp = app
-        .state
-        .model
-        .workspace
-        .content
-        .stimulus_library
-        .get("vdd_ramp_1ms")
-        .cloned()
-        .expect("held");
+    let ramp = held(&app.state, "vdd_ramp_1ms");
     app.state
         .design
         .stimulus_editor
@@ -207,13 +193,13 @@ fn the_row_states_an_unapplied_draft_and_whether_it_is_refused() {
 }
 
 /// The scope strip counts the library rather than the listing, and narrowing
-/// to Unadopted leaves exactly the definitions nothing carries.
+/// to In use leaves exactly the stimuli something follows.
 #[test]
 fn the_scope_strip_counts_the_library_and_narrows_the_tree() {
     let mut app = RSpiceApp::test_instance();
     library(&mut app.state);
-    adopt(&mut app.state, 1, "V1", "bridge_cal_step");
-    adopt(&mut app.state, 2, "V2", "vdd_operate");
+    follow(&mut app.state, 1, "V1", "bridge_cal_step");
+    follow(&mut app.state, 2, "V2", "vdd_operate");
 
     let published = browser(&mut app);
     for option in ["All 14", "In use 2", "Unused 12"] {
@@ -223,7 +209,7 @@ fn the_scope_strip_counts_the_library_and_narrows_the_tree() {
         );
     }
 
-    app.state.design.stimulus_browser.scope = StimulusScope::Adopted;
+    app.state.design.stimulus_browser.scope = StimulusScope::InUse;
     let published = browser(&mut app);
     assert!(
         published
@@ -232,7 +218,7 @@ fn the_scope_strip_counts_the_library_and_narrows_the_tree() {
     );
     assert!(
         !published.iter().any(|run| run.starts_with("emi_am_150k")),
-        "an unadopted definition survived the Adopted scope: {published:?}"
+        "an unused stimulus survived the In use scope: {published:?}"
     );
     // The counts are the library's either way, so the strip still says how
     // much of it the reader is not looking at.
@@ -286,8 +272,7 @@ fn an_unauthored_library_and_a_filter_that_matched_nothing_read_differently() {
     assert!(!published.contains(&"This project has no stimulus definitions".to_owned()));
 }
 
-/// The footer band states what the reader has to act on: a placed source
-/// behind the definition it carries, and what the audit found.
+/// The footer band states what the reader has to act on: what the audit found.
 ///
 /// It used to be permanent, and in a new or healthy project carried only "no
 /// adopters · 0 E · 0 W": thirty pixels reporting the absence of a problem,
@@ -296,16 +281,15 @@ fn an_unauthored_library_and_a_filter_that_matched_nothing_read_differently() {
 fn the_footer_states_only_what_the_library_needs_acting_on() {
     let mut app = RSpiceApp::test_instance();
     library(&mut app.state);
-    adopt(&mut app.state, 1, "V1", "bridge_cal_step");
-    adopt(&mut app.state, 2, "V2", "bridge_cal_step");
+    follow(&mut app.state, 1, "V1", "bridge_cal_step");
+    follow(&mut app.state, 2, "V2", "bridge_cal_step");
 
     let published = browser(&mut app);
     assert!(
         published.iter().any(|run| run == "In use 1"),
-        "the scope strip counts definitions: {published:?}"
+        "the scope strip counts stimuli: {published:?}"
     );
-    // Every placed source is in step, so the band carries the audit alone,
-    // in words rather than in "0 E · 4 W".
+    // The band carries the audit alone, in words rather than in "0 E · 4 W".
     assert!(
         published
             .iter()
@@ -315,33 +299,10 @@ fn the_footer_states_only_what_the_library_needs_acting_on() {
     for absent in ["adopter", " E \u{b7} "] {
         assert!(
             !published.iter().any(|run| run.contains(absent)),
-            "the footer counts no adopters and talks no shorthand, \
+            "the footer counts no users and talks no shorthand, \
              and said {absent:?}: {published:?}"
         );
     }
-
-    let mut draft = DefinitionDraft::new(
-        app.state
-            .model
-            .workspace
-            .content
-            .stimulus_library
-            .get("bridge_cal_step")
-            .cloned()
-            .expect("held"),
-    );
-    draft.edit(|working| working.params = "v2=20m per=1m".to_owned());
-    app.state.model.workspace.content.stimulus_library.apply(
-        &mut draft,
-        rspice_app_state::state::stimulus_library::now_unix_ms,
-    );
-    let published = browser(&mut app);
-    assert!(
-        published
-            .iter()
-            .any(|run| run.starts_with("2 placed sources use an older revision \u{b7} ")),
-        "the footer did not state what the publish left behind: {published:?}"
-    );
 }
 
 /// The engine is asked for a definition's waveform once, not once per frame.
@@ -368,28 +329,22 @@ fn the_minis_are_evaluated_once_across_two_frames() {
         "a frame that changed nothing asked the engine again"
     );
 
-    // Publishing moves the revision, which is half the cache key, so the row
+    // The stimulus's content is the cache key, so an edited stimulus's row
     // redraws rather than showing the picture it had.
-    let mut draft = DefinitionDraft::new(
-        app.state
-            .model
-            .workspace
-            .content
-            .stimulus_library
-            .get("sensor_diff_1k")
-            .cloned()
-            .expect("held"),
-    );
-    draft.edit(|working| working.params = "va=9m freq=1k".to_owned());
-    app.state.model.workspace.content.stimulus_library.apply(
-        &mut draft,
-        rspice_app_state::state::stimulus_library::now_unix_ms,
-    );
+    let id = held(&app.state, "sensor_diff_1k").id();
+    app.state
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .get_mut(id)
+        .expect("held")
+        .params = "va=9m freq=1k".to_owned();
     let _ = browser(&mut app);
     assert_eq!(
         app.state.design.stimulus_browser.evaluations(),
         after_first + 1,
-        "a published revision did not re-evaluate its mini"
+        "an edited stimulus did not re-evaluate its mini"
     );
 }
 
@@ -405,14 +360,14 @@ fn a_family_with_no_waveform_at_this_boundary_holds_its_refusal_rather_than_a_cu
     let browser_state = &app.state.design.stimulus_browser;
 
     let sine = browser_state
-        .mini("sensor_diff_1k", 1)
+        .mini(&held(&app.state, "sensor_diff_1k"))
         .expect("the sine was evaluated");
     assert!(
         matches!(sine, Ok(WaveformTrace::Curve(samples)) if samples.len() > 8),
         "the sine has no curve to draw"
     );
     let noise = browser_state
-        .mini("supply_trnoise", 1)
+        .mini(&held(&app.state, "supply_trnoise"))
         .expect("the noise train was evaluated");
     assert!(
         noise.is_err(),
@@ -420,24 +375,23 @@ fn a_family_with_no_waveform_at_this_boundary_holds_its_refusal_rather_than_a_cu
     );
 }
 
-/// The inspector lists every adopter in the design, states where the run
-/// reaches it, and offers the verbs its occurrence can carry.
+/// The inspector lists every source that follows the stimulus, states where
+/// the run reaches it, and offers the verbs its occurrence can carry.
 #[test]
-fn the_inspector_cards_every_adopter_in_the_design() {
+fn the_inspector_cards_every_source_that_follows_the_stimulus() {
     let mut app = RSpiceApp::test_instance();
     library(&mut app.state);
     app.state.design.selected_stimulus_definition = Some("bridge_cal_step".to_owned());
-    adopt(&mut app.state, 1, "V1", "bridge_cal_step");
-    adopt(&mut app.state, 2, "V2", "bridge_cal_step");
+    follow(&mut app.state, 1, "V1", "bridge_cal_step");
+    follow(&mut app.state, 2, "V2", "bridge_cal_step");
     let published = inspector(&mut app);
 
     assert!(
-        published.contains(&"Adopters, 2".to_owned()),
+        published.contains(&"Used by, 2".to_owned()),
         "{published:?}"
     );
     // At the design root a card is its instance and nothing else: "/" is not
-    // a place to be told about, and an adopter in step with the library has
-    // no decision on it to chip.
+    // a place to be told about.
     for reference in ["V1", "V2"] {
         assert!(
             published.iter().any(|run| run == reference),
@@ -446,29 +400,25 @@ fn the_inspector_cards_every_adopter_in_the_design() {
     }
     assert!(published.contains(&"Show in schematic".to_owned()));
     assert!(published.contains(&"Properties\u{2026}".to_owned()));
-    assert!(
-        !published.iter().any(|run| run.contains("adopted \u{b7} r")),
-        "an in-step adopter chipped its normal state: {published:?}"
-    );
 }
 
-/// A definition nothing has adopted states that, rather than heading an empty
-/// list or explaining how adoption works.
+/// A stimulus nothing follows states that, rather than heading an empty list
+/// or explaining how following works.
 #[test]
-fn the_inspector_says_the_definition_is_unused_when_nothing_has_adopted_it() {
+fn the_inspector_says_the_stimulus_is_unused_when_nothing_follows_it() {
     let mut app = RSpiceApp::test_instance();
     library(&mut app.state);
     let published = inspector(&mut app);
 
     assert!(
-        published.contains(&"Adopters, 0".to_owned()),
+        published.contains(&"Used by, 0".to_owned()),
         "{published:?}"
     );
     assert!(
         published.contains(&"Not used in this design".to_owned()),
         "{published:?}"
     );
-    // With no adopter there is no reader, so the consumers section is absent
+    // With no user there is no reader, so the consumers section is absent
     // rather than headed over nothing.
     assert!(
         !published
@@ -506,7 +456,7 @@ fn the_inspector_drops_the_family_reference_and_the_edit_impact_block() {
         );
     }
     // What is left is the definition's own bookkeeping.
-    for present in ["Adopters, 0", "Definition"] {
+    for present in ["Used by, 0", "Definition"] {
         assert!(
             published.iter().any(|run| run.starts_with(present)),
             "{present:?} left with it: {published:?}"

@@ -11,6 +11,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use rspice_design::stimulus_library::library::StimulusLibrary;
 use rspice_simulation::analysis_preparation::AnalysisInputs;
 use rspice_simulation::execution::PreparedRunAuthorization;
 use rspice_simulation::execution::preparation::{
@@ -31,7 +32,7 @@ impl NetlistSourceHost for NoSchematicFiles {
         &self,
         _: &str,
         _: Option<&Path>,
-        _: Option<&rspice_design::stimulus_library::definition::RetainedPwlFile>,
+        _: Option<&rspice_design::stimulus_library::definition::StoredDataFile>,
     ) -> (TableRoute, Option<String>) {
         panic!("a manual deck asked for a schematic source table")
     }
@@ -44,7 +45,7 @@ impl NetlistSourceHost for NoSchematicFiles {
     fn named_file_matches(
         &self,
         _: &str,
-        _: &rspice_design::stimulus_library::definition::RetainedPwlFile,
+        _: &rspice_design::stimulus_library::definition::StoredDataFile,
     ) -> Option<bool> {
         panic!("a manual deck asked for a retained-file comparison")
     }
@@ -82,7 +83,7 @@ fn prepared_manual_run(source: &str, origin: &Path) -> Vec<Observation> {
         project_sources: &Default::default(),
         design_management: &Default::default(),
         configuration_sets: &Default::default(),
-        source_data: NetlistSourceData::new(&NoSchematicFiles),
+        source_data: NetlistSourceData::project(&NoSchematicFiles, None, StimulusLibrary::empty()),
         schematic_file: None,
         schematic_topology_revision: 0,
         imported_transient_checkpoints: &Default::default(),

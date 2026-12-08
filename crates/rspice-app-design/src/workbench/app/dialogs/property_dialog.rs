@@ -19,7 +19,7 @@ use crate::workbench::app::dialogs::stimulus_link::{
 use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
 use rspice_schematic_editor::component_properties::{
-    ComponentEditorContext, ComponentPropertyDialogResult, StimulusEditorContext,
+    ComponentEditorContext, ComponentPropertyDialogResult, SourceFollows, StimulusEditorContext,
 };
 
 /// What the schematic component editor draws over and changes: its draft,
@@ -35,8 +35,8 @@ pub struct PropertyDialog<'a> {
 }
 
 impl PropertyDialog<'_> {
-    /// Render the floating schematic component editor. A re-adopted stimulus
-    /// asks the shell to reopen the editor on the instance's new card.
+    /// Render the floating schematic component editor. A source made a local
+    /// copy asks the shell to reopen the editor on the values it now holds.
     pub fn render_property_dialog(&mut self, ctx: &egui::Context) -> ComponentPropertyDialogResult {
         if self.dialog.open {
             self.dialog.session_error = component_property_session_error(self.dialog, self.model);
@@ -50,6 +50,7 @@ impl PropertyDialog<'_> {
             ctx,
             self.dialog,
             &editor_context,
+            &self.model.workspace.content.stimulus_library,
             self.registry,
             &self.model.model_library_manager,
             quantity_policy,
@@ -94,7 +95,15 @@ impl PropertyDialog<'_> {
                 );
                 return ComponentPropertyDialogResult::None;
             };
-            let mut candidate = component.clone();
+            // A follower is edited as it drives, so the draft's values land on
+            // the values the form showed.
+            let mut candidate = self
+                .model
+                .workspace
+                .content
+                .stimulus_library
+                .driven(component)
+                .into_owned();
             // A function chosen in the draft goes with the rest of it: the
             // part becomes the new function's, every value the draft's.
             if self.dialog.draft.changes_kind()
@@ -160,6 +169,16 @@ impl PropertyDialog<'_> {
             let changed_port_contract =
                 candidate.kind == crate::state::ComponentType::Port && &candidate != component;
             let expected = component.clone();
+            // An edit that leaves a follower's drive as its stimulus has it
+            // keeps it following; one that changes the drive or the Function
+            // makes it a local copy holding the edit, in this same step.
+            let stopped_following = self
+                .model
+                .workspace
+                .content
+                .stimulus_library
+                .settle_edit(&mut candidate);
+            let reference = candidate.spice_instance_name();
             if let Err(error) =
                 self.model
                     .edit_component_transaction(&expected, candidate, "edit properties")
@@ -168,6 +187,11 @@ impl PropertyDialog<'_> {
                 self.dialog.draft.commit_error =
                     Some(format!("The component was not changed: {error}"));
                 return ComponentPropertyDialogResult::None;
+            }
+            if let Some(stimulus) = stopped_following {
+                self.workbench.prompt(format!(
+                    "{reference} no longer follows {stimulus}: it holds its own values now."
+                ));
             }
             if changed_port_contract {
                 sync_active_schematic(self.model, self.workbench);
@@ -185,11 +209,17 @@ impl PropertyDialog<'_> {
                     .iter()
                     .find(|component| component.id == comp_id)
                     .expect("committed component retains its identity");
+                let component = self
+                    .model
+                    .workspace
+                    .content
+                    .stimulus_library
+                    .driven(component);
                 let values = crate::properties::property_bridge::collect_properties_from_component(
-                    component,
+                    &component,
                     self.registry,
                 );
-                self.dialog.component_baseline = Some(component.clone());
+                self.dialog.component_baseline = Some(component.clone().into_owned());
                 self.dialog.component_name = Some(component.name.clone());
                 self.dialog.source = Some(crate::workbench::app::schematic_editor_request_source(
                     &*self.model,
@@ -205,16 +235,16 @@ impl PropertyDialog<'_> {
         }
 
         match result {
-            ComponentPropertyDialogResult::AdoptStimulus
-            | ComponentPropertyDialogResult::ExtractStimulus => {
+            ComponentPropertyDialogResult::UseStimulus
+            | ComponentPropertyDialogResult::SaveAsStimulus => {
                 // The link transaction is about the instance on the sheet, not
                 // about this editor's draft, so the editor closes first: two modal
                 // surfaces over one component would let a reader apply one edit
                 // through each and see only the second.
-                let mode = if result == ComponentPropertyDialogResult::AdoptStimulus {
-                    StimulusLinkMode::Adopt
+                let mode = if result == ComponentPropertyDialogResult::UseStimulus {
+                    StimulusLinkMode::Use
                 } else {
-                    StimulusLinkMode::Extract
+                    StimulusLinkMode::Save
                 };
                 if let Some(component_id) = self.dialog.component_id {
                     self.dialog.close();
@@ -225,36 +255,32 @@ impl PropertyDialog<'_> {
                     }
                 }
             }
-            ComponentPropertyDialogResult::OpenStimulusDefinition => {
-                let definition = editor_context
+            ComponentPropertyDialogResult::OpenInLibrary => {
+                let followed = editor_context
                     .editor
                     .stimulus
                     .as_ref()
-                    .and_then(|stimulus| stimulus.definition.clone());
+                    .and_then(|stimulus| match &stimulus.follows {
+                        SourceFollows::Stimulus(name) => Some(name.clone()),
+                        SourceFollows::Nothing | SourceFollows::Missing => None,
+                    });
                 self.dialog.close();
-                if let Some(definition) = definition {
+                if let Some(name) = followed {
                     show_stimulus_definition(
                         self.selected_stimulus_definition,
                         self.workbench,
-                        &definition,
+                        &name,
                     );
                 }
             }
-            ComponentPropertyDialogResult::ReadoptStimulus => {
-                let definition = editor_context
-                    .editor
-                    .stimulus
-                    .as_ref()
-                    .and_then(|stimulus| stimulus.definition.clone());
-                if let (Some(component_id), Some(definition)) =
-                    (self.dialog.component_id, definition)
-                {
-                    match self.model.readopt_stimulus(component_id, &definition) {
+            ComponentPropertyDialogResult::MakeLocalCopy => {
+                if let Some(component_id) = self.dialog.component_id {
+                    match self.model.make_local_copy(component_id) {
                         Ok(line) => {
                             self.workbench.prompt(line);
-                            // Reopened rather than patched in place: the copy is a
-                            // whole new card, and the draft the reader was typing
-                            // into describes the one it replaced.
+                            // Reopened rather than patched in place: the draft
+                            // the reader was typing into describes a follower,
+                            // and the source now holds its own values.
                             self.dialog.close();
                             // The shell reopens it straight after this step draws.
                             self.workbench
@@ -535,12 +561,8 @@ fn component_editor_context(
         library_cell,
         stimulus: None,
     };
-    let (stimulus, retained_table) = component_stimulus_context(model, component);
-    editor.stimulus = stimulus;
-    ComponentPropertyContext {
-        editor,
-        retained_table,
-    }
+    editor.stimulus = component_stimulus_context(model, component);
+    ComponentPropertyContext { editor }
 }
 
 /// Where this instance stands with the project's stimulus library.
@@ -552,34 +574,22 @@ fn component_editor_context(
 fn component_stimulus_context(
     model: &Model,
     component: &Component,
-) -> (
-    Option<StimulusEditorContext>,
-    Option<crate::properties::RetainedTableFile>,
-) {
+) -> Option<StimulusEditorContext> {
     if !crate::simulation::stimulus_realize::is_independent_source(component.kind) {
-        return (None, None);
+        return None;
     }
     let library = &model.workspace.content.stimulus_library;
-    let definition = component
-        .stimulus_provenance
-        .as_ref()
-        .map(|provenance| provenance.definition.clone());
-    let editor = StimulusEditorContext {
-        state: library.provenance_state(component),
-        library_revision: definition
-            .as_deref()
-            .and_then(|name| library.get(name))
-            .map(crate::state::stimulus_library::definition::StimulusDefinition::revision),
-        definition,
-        library_is_empty: library.is_empty(),
+    let follows = match library.drive_of(component) {
+        crate::state::stimulus_library::follow::Drive::Local => SourceFollows::Nothing,
+        crate::state::stimulus_library::follow::Drive::Follows(stimulus) => {
+            SourceFollows::Stimulus(stimulus.name().to_owned())
+        }
+        crate::state::stimulus_library::follow::Drive::Missing(_) => SourceFollows::Missing,
     };
-    let retained_table = library.retained_pwl_table(component).and_then(|table| {
-        Some(crate::properties::RetainedTableFile {
-            reference: crate::simulation::stimulus_realize::data_file_reference(component)?,
-            path: crate::simulation::table_route::materialized(table).ok()?,
-        })
-    });
-    (Some(editor), retained_table)
+    Some(StimulusEditorContext {
+        follows,
+        library_is_empty: library.is_empty(),
+    })
 }
 
 fn model_is_component_value(kind: ComponentType) -> bool {
@@ -654,7 +664,9 @@ pub fn component_property_session_error(
                 .to_owned(),
         );
     };
-    if current != baseline {
+    // The editor holds a follower as it drives, so a stimulus edited while it
+    // is open changes what it shows as much as an edit of the source does.
+    if *model.workspace.content.stimulus_library.driven(current) != *baseline {
         return Some("The selected component changed while properties were open. Close and reopen the current object.".to_owned());
     }
     if source != &crate::workbench::app::schematic_editor_request_source(model) {

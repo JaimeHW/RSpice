@@ -1,11 +1,11 @@
-//! Publishing one placed source's card as a library definition.
+//! Saving one placed source's waveform as a stimulus it then follows.
 //!
 //! The left pane is the only part of this transaction a reader authors: a name
 //! the netlist reader will accept, and a sentence saying what the stimulus is
 //! for. Everything under it is what saving will record, stated before it
 //! happens rather than reported after.
 //!
-//! The right pane is the definition itself. A definition is a shape, not a run,
+//! The right pane is the stimulus itself. A stimulus is a shape, not a run,
 //! so the strip here is captioned with the window it was actually drawn over
 //! and the facts beside it are read off those same samples — never off the
 //! parameter string, which is how a readout and the curve above it come to
@@ -26,10 +26,10 @@ use crate::workbench::app_state::Model;
 use super::shell::{self, Fact};
 use super::{StimulusLinkDialogState, extract_refusal, family_line};
 
-/// The authoring pane. Narrower than the adopt list, because it holds two
-/// fields and four facts rather than a library.
+/// The authoring pane. Narrower than the use list, because it holds two
+/// fields and three facts rather than a library.
 const FORM_WIDTH: f32 = 280.0;
-/// The one strip. Taller than either adopt strip: there is nothing to compare
+/// The one strip. Taller than either use strip: there is nothing to compare
 /// it against, so the whole pane is this shape.
 const STRIP_HEIGHT: f32 = 84.0;
 /// Below this the two panes stop being panes.
@@ -38,7 +38,7 @@ const MIN_BODY: f32 = 268.0;
 /// What the modal is for, for a reader who arrives through the accessibility
 /// tree rather than through the schematic.
 const PURPOSE: &str =
-    "Publish this instance's card as a project stimulus definition and adopt it back";
+    "Save this instance's waveform as a project stimulus, and make the instance follow it";
 
 /// Render the save transaction.
 pub(super) fn render(
@@ -50,8 +50,9 @@ pub(super) fn render(
     component: &Component,
 ) {
     let refusal = extract_refusal(model, component, &session.name);
-    let title = format!("Save {} as a definition", session.reference);
-    let dialog = Dialog::new(title.clone(), "Save definition")
+    let title = format!("Save {} as a stimulus", session.reference);
+    let curves = source_preview::source_curve(component, session.timing, model.source_data());
+    let dialog = Dialog::new(title.clone(), "Save stimulus")
         .description(PURPOSE)
         .size(DialogSize::Transaction)
         .without_header()
@@ -60,7 +61,7 @@ pub(super) fn render(
         .ghost("Cancel")
         .primary_enabled(refusal.is_none())
         .hint(format!(
-            "{} keeps its card. The library gains a reusable copy.",
+            "{} writes the same line, now from the stimulus it follows.",
             session.reference
         ))
         .initial_focus(DialogInitialFocus::BodyControl);
@@ -76,10 +77,9 @@ pub(super) fn render(
                 title: &title,
                 card: &session.card,
                 chip: &session.chip,
-                provenance: session.provenance,
+                missing: session.missing,
             },
         );
-        let curves = source_curve(component, session);
         let body_height = body_height(ui);
         let mut focus = None;
         shell::panes(
@@ -111,7 +111,7 @@ pub(super) fn render(
     }
     match choice {
         DialogChoice::Primary => {
-            match super::commit_extraction(link, selected_definition, model, session.component_id) {
+            match super::commit_save(link, selected_definition, model, session.component_id) {
                 Ok(line) => {
                     model.record(
                         crate::diagnostics::LogSeverity::Info,
@@ -128,12 +128,6 @@ pub(super) fn render(
     }
 }
 
-/// The shape this definition publishes, over the part of the run it reads as
-/// a line over.
-fn source_curve(component: &Component, session: &StimulusLinkDialogState) -> SourceCurves {
-    source_preview::source_curve(component, session.timing, session.instance_tables())
-}
-
 /// How tall the body is: what the right pane needs, never less than the form.
 fn body_height(ui: &Ui) -> f32 {
     let form = 14.0
@@ -142,7 +136,7 @@ fn body_height(ui: &Ui) -> f32 {
         + 18.0
         + 14.0
         + 16.0
-        + 4.0 * shell::FACT_PITCH
+        + 3.0 * shell::FACT_PITCH
         + 16.0;
     let pane = 16.0
         + source_preview::instrument_height(1, STRIP_HEIGHT)
@@ -181,7 +175,7 @@ fn form_pane(
                 "Name",
                 egui::TextEdit::singleline(name).id(name_id),
                 refusal,
-                "The name this definition is listed and placed under",
+                "The name this stimulus is listed and placed under",
             );
             if select_name {
                 select_whole_name(ui, name_id, name);
@@ -195,22 +189,22 @@ fn form_pane(
                 purpose,
                 "Gate drive for the buck stage",
                 None,
-                "Shown beside the definition wherever it is offered",
+                "Shown beside the stimulus wherever it is offered",
             );
             ui.add_space(16.0);
             let becomes = format!("{} becomes", session.reference);
+            let follows = format!("follows {}", name.trim());
             shell::facts(
                 ui,
                 84.0,
                 &[
-                    ("Family", Fact::Plain(&family_line(component))),
-                    ("Revision", Fact::Plain("r1")),
+                    ("Type", Fact::Plain(&family_line(component))),
                     ("Stored in", Fact::Plain("Project document")),
                     // Where the instance stands now is in the header, two lines
                     // above this row; saying it again here only costs the
                     // narrowest column in the dialog the words it needs for
                     // where the instance ends up.
-                    (becomes.as_str(), Fact::Plain("adopted \u{00b7} r1")),
+                    (becomes.as_str(), Fact::Plain(&follows)),
                 ],
             );
         });
@@ -284,7 +278,7 @@ fn definition_pane(
                         unit,
                         accent: true,
                         caption: "Published card",
-                        label: "the waveform this definition publishes",
+                        label: "the waveform this stimulus saves",
                     }],
                     row_height: STRIP_HEIGHT,
                     span: curves.span,

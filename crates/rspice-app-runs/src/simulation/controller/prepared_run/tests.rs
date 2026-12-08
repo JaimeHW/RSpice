@@ -1053,9 +1053,7 @@ fn configured_cell_view_compiles_the_exact_sealed_veriloga_bundle() {
         projection.root_schematic().expect("materialized root"),
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
-        ),
+        &crate::simulation::table_route::fixture_source_data(),
     );
     assert!(generated.errors.is_empty(), "{:?}", generated.errors);
 
@@ -1737,9 +1735,7 @@ fn an_error_inside_an_instantiated_cellview_refuses_the_run() {
         root,
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
-        ),
+        &crate::simulation::table_route::fixture_source_data(),
     );
     assert!(
         generated.errors.is_empty(),
@@ -1859,9 +1855,7 @@ fn the_prepared_snapshot_carries_the_decks_emission_map() {
             .expect("the projection carries the root"),
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
-        ),
+        &crate::simulation::table_route::fixture_source_data(),
     );
     assert!(generated.errors.is_empty(), "{:?}", generated.errors);
 

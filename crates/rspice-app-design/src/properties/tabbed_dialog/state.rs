@@ -130,23 +130,10 @@ impl ComponentPropertySession {
     }
 }
 
-/// Live display projection and the host-only retained waveform file.
+/// Live display projection.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ComponentPropertyContext {
     pub editor: rspice_schematic_editor::component_properties::ComponentEditorContext,
-    pub retained_table: Option<RetainedTableFile>,
-}
-
-/// A definition's retained table as a file the engine can open.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RetainedTableFile {
-    /// The data-file reference the adopted card carries. The retained copy
-    /// stands in for that file and no other: a draft that has been pointed
-    /// somewhere else is no longer the copy, and a run of it would not be
-    /// offered these bytes either.
-    pub reference: String,
-    /// Where the copy is.
-    pub path: std::path::PathBuf,
 }
 
 impl TabbedPropertyDialogState {

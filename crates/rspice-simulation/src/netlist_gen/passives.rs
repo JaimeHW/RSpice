@@ -110,11 +110,7 @@ mod tests {
             component.params = (*params).to_owned();
             state.document_mut_for_test().components.push(component);
         }
-        NetlistGenerator::new(
-            &state,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        )
-        .generate()
+        NetlistGenerator::new(&state, crate::netlist_gen::NetlistSourceData::fixture()).generate()
     }
 
     fn card<'a>(deck: &'a str, head: &str) -> &'a str {
@@ -201,11 +197,7 @@ mod tests {
             }
             document.components.push(component);
         }
-        NetlistGenerator::new(
-            &state,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        )
-        .generate()
+        NetlistGenerator::new(&state, crate::netlist_gen::NetlistSourceData::fixture()).generate()
     }
 
     /// A capacitor's series inductance is written in series with it, and

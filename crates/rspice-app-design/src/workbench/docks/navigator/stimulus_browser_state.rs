@@ -3,7 +3,7 @@
 //! Two runtime facts, and neither of them is the project: which slice of the
 //! library the scope strip is showing, and the waveform each row draws. Both
 //! are readings rather than data — a reader who narrowed the list to the
-//! definitions nothing has adopted has not changed the library — so they live
+//! stimuli nothing follows has not changed the library — so they live
 //! here beside the editor's drafts and are cleared with them.
 //!
 //! The minis are here rather than in the painter because a painter has no
@@ -11,53 +11,52 @@
 //! nearly a thousand sample steps; doing it per frame would cost that on every
 //! pointer move, and nothing on screen would show it. The cache is the link
 //! dialog's own ([`crate::properties::source_preview::MiniCache`]), keyed by
-//! name and revision, so the browser's row and the dialog's row are one
+//! what draws each stimulus, so the browser's row and the dialog's row are one
 //! evaluation of one picture at two sizes.
 
-use crate::properties::source_preview::{self, MiniCache};
+use crate::properties::source_preview::{self, MiniCache, MiniKey};
 use crate::simulation::stimulus_realize::{PreviewTiming, WaveformTrace};
 use crate::state::StimulusLibrary;
+use crate::state::stimulus_library::definition::StimulusDefinition;
 
 /// Which slice of the library the browser is showing.
 ///
-/// Adoption is the one axis worth a strip: it is the fact a definition cannot
+/// Use is the one axis worth a strip: it is the fact a stimulus cannot
 /// state about itself, it is what a reader tidying a library is looking for,
 /// and it is the fact the footer already counts. A second strip over family
 /// would return the list the tree's own groups already separate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StimulusScope {
-    /// Every definition the project owns.
+    /// Every stimulus the project owns.
     #[default]
     All,
-    /// The definitions something in the design has adopted.
-    Adopted,
-    /// The definitions nothing has adopted.
-    Unadopted,
+    /// The stimuli a source in the project follows.
+    InUse,
+    /// The stimuli nothing follows.
+    Unused,
 }
 
 impl StimulusScope {
     /// The three scopes, in the order the strip offers them.
-    pub const ALL: [Self; 3] = [Self::All, Self::Adopted, Self::Unadopted];
+    pub const ALL: [Self; 3] = [Self::All, Self::InUse, Self::Unused];
 
     /// The word on the switch.
     #[must_use]
-    /// "Adopted" is the library's own word for a placed source carrying a
-    /// copy; on a filter strip the reader sees it as "is this one used".
     pub const fn label(self) -> &'static str {
         match self {
             Self::All => "All",
-            Self::Adopted => "In use",
-            Self::Unadopted => "Unused",
+            Self::InUse => "In use",
+            Self::Unused => "Unused",
         }
     }
 
-    /// Whether a definition with this many adopters belongs to this scope.
+    /// Whether a stimulus this many sources follow belongs to this scope.
     #[must_use]
-    pub const fn admits(self, adopters: usize) -> bool {
+    pub const fn admits(self, users: usize) -> bool {
         match self {
             Self::All => true,
-            Self::Adopted => adopters > 0,
-            Self::Unadopted => adopters == 0,
+            Self::InUse => users > 0,
+            Self::Unused => users == 0,
         }
     }
 }
@@ -81,16 +80,22 @@ impl StimulusBrowserState {
     /// A definition whose saved card the engine refuses is cached as that
     /// refusal, so the row shows its family mark rather than asking again on
     /// the next frame.
-    pub fn minis(&mut self, library: &StimulusLibrary, timing: PreviewTiming) -> &MiniCache {
-        let evaluated = source_preview::ensure_minis(&mut self.minis, library, timing);
+    pub fn minis(
+        &mut self,
+        library: &StimulusLibrary,
+        data_root: Option<&std::path::Path>,
+        timing: PreviewTiming,
+    ) -> &MiniCache {
+        let evaluated = source_preview::ensure_minis(&mut self.minis, library, data_root, timing);
         self.evaluations = self.evaluations.saturating_add(evaluated as u64);
         &self.minis
     }
 
-    /// The mini for one saved revision, if it has been evaluated.
+    /// The mini for one stimulus as the project holds it, if it has been
+    /// evaluated.
     #[must_use]
-    pub fn mini(&self, name: &str, revision: u32) -> Option<&Result<WaveformTrace, String>> {
-        self.minis.get(&(name.to_owned(), revision))
+    pub fn mini(&self, definition: &StimulusDefinition) -> Option<&Result<WaveformTrace, String>> {
+        self.minis.get(&MiniKey::of(definition))
     }
 
     /// How many waveforms this browser has asked the engine for.

@@ -6,22 +6,23 @@ use super::*;
 mod tests {
     use super::*;
     use crate::state::StimulusLibrary;
-    use crate::state::stimulus_library::definition::{RetainedPwlFile, StimulusDefinition};
+    use crate::state::stimulus_library::definition::{StimulusDefinition, StoredDataFile};
 
-    /// A library holding one `PWL FILE` definition that retains `contents`, and
-    /// the placed source that has adopted it.
-    fn adopted_pwl_file(file: &std::path::Path, contents: &str) -> (StimulusLibrary, Component) {
+    /// A library holding one `PWL FILE` stimulus that stores `contents` for
+    /// the file it names, and a placed source that follows it.
+    fn followed_pwl_file(file: &std::path::Path, contents: &str) -> (StimulusLibrary, Component) {
         let mut definition = StimulusDefinition::new(
             "bridge_step",
             ComponentType::VoltageSourcePwlFile,
             crate::state::stimulus_library::now_unix_ms,
         )
         .expect("a definition");
-        definition.params = format!("file={}", file.display());
-        definition.pwl_file = Some(RetainedPwlFile::new("step.csv", contents, 0));
+        let reference = file.display().to_string();
+        definition.params = format!("file={reference}");
+        definition.data_file = Some(StoredDataFile::new(reference, contents.as_bytes()));
         let mut source = Component::new(1, ComponentType::VoltageSourcePwlFile, Point::origin())
             .with_name_value("V1", "");
-        definition.adopt_onto(&mut source).expect("adopt");
+        definition.use_on(&mut source).expect("use");
         let mut library = StimulusLibrary::default();
         library.insert(definition).expect("insert");
         (library, source)
@@ -32,11 +33,7 @@ mod tests {
         state.document_mut_for_test().components = vec![source];
         let buffers: HashMap<String, SchematicDocument> = HashMap::new();
         let hierarchy = HierarchySource::from_buffers(&buffers);
-        let source_data = NetlistSourceData {
-            files: &crate::simulation::table_route::SourceFiles,
-            data_root: None,
-            stimulus_library: Some(library),
-        };
+        let source_data = crate::simulation::table_route::project_source_data(None, library);
         generate_netlist_hierarchical(&state, &[], &hierarchy, &source_data)
     }
 
@@ -47,14 +44,14 @@ mod tests {
         folder
     }
 
-    /// A missing file on a source whose definition retains the table: the run
-    /// reads the retained copy, the deck names a file that exists and holds
+    /// A missing file on a source whose stimulus stores the table: the run
+    /// reads the stored copy, the deck names a file that exists and holds
     /// exactly those bytes, and the log says whose bytes they are.
     #[test]
-    fn a_missing_pwl_data_file_runs_from_the_copy_its_definition_retains() {
+    fn a_missing_pwl_data_file_runs_from_the_copy_its_stimulus_stores() {
         let absent = std::env::temp_dir().join("rspice-no-such-waveform-51d0.csv");
         let contents = "0 0\n1e-9 1.5\n3e-9 0.25\n";
-        let (library, source) = adopted_pwl_file(&absent, contents);
+        let (library, source) = followed_pwl_file(&absent, contents);
         let result = netlist_with_library(&library, source);
         assert!(result.errors.is_empty(), "{:?}", result.errors);
         let card = result
@@ -75,7 +72,7 @@ mod tests {
             result.warnings.iter().any(|warning| {
                 warning.contains("V1")
                     && warning.contains("bridge_step")
-                    && warning.contains("retains")
+                    && warning.contains("stores")
             }),
             "{:?}",
             result.warnings
@@ -84,15 +81,15 @@ mod tests {
     }
 
     /// The named file wins while it is there. When it no longer holds what the
-    /// definition retains, the run still reads it — the card says so — and the
+    /// stimulus stores, the run still reads it — the card says so — and the
     /// log says the two have parted.
     #[test]
-    fn a_named_pwl_file_that_parted_from_its_retained_copy_is_reported() {
+    fn a_named_pwl_file_that_parted_from_its_stored_copy_is_reported() {
         let folder = scratch_folder("parted");
         let named = folder.join("step.csv");
         std::fs::write(&named, "0 0\n1e-9 2\n").expect("a named table");
 
-        let (library, source) = adopted_pwl_file(&named, "0 0\n1e-9 1\n");
+        let (library, source) = followed_pwl_file(&named, "0 0\n1e-9 1\n");
         let result = netlist_with_library(&library, source);
         assert!(result.errors.is_empty(), "{:?}", result.errors);
         assert!(
@@ -112,13 +109,13 @@ mod tests {
         );
 
         // The same bytes in both places is the ordinary case and says nothing.
-        let (library, source) = adopted_pwl_file(&named, "0 0\n1e-9 2\n");
+        let (library, source) = followed_pwl_file(&named, "0 0\n1e-9 2\n");
         let result = netlist_with_library(&library, source);
         assert!(
             !result
                 .warnings
                 .iter()
-                .any(|warning| warning.contains("retains")),
+                .any(|warning| warning.contains("stores")),
             "{:?}",
             result.warnings
         );

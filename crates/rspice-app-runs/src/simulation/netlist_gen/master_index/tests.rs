@@ -143,9 +143,7 @@ fn project_cell_emits_subckt_definition() {
         &top,
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
-        ),
+        &crate::simulation::table_route::fixture_source_data(),
     );
 
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
@@ -176,9 +174,7 @@ fn two_instances_of_one_cellview_share_one_master_body() {
         &top,
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
-        ),
+        &crate::simulation::table_route::fixture_source_data(),
     );
 
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
@@ -216,9 +212,7 @@ fn cross_library_cell_name_collision_qualifies_the_second_master() {
         &top,
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
-        ),
+        &crate::simulation::table_route::fixture_source_data(),
     );
 
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
@@ -256,9 +250,7 @@ fn nested_cells_emit_leaf_first() {
         &top,
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
-        ),
+        &crate::simulation::table_route::fixture_source_data(),
     );
 
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
@@ -297,9 +289,7 @@ fn typed_port_order_drives_subckt_header_after_storage_reordering() {
         &top,
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
-        ),
+        &crate::simulation::table_route::fixture_source_data(),
     );
 
     assert!(
@@ -322,9 +312,7 @@ fn empty_binding_resolves_master_ports() {
         &top,
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
-        ),
+        &crate::simulation::table_route::fixture_source_data(),
     );
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     assert!(result.netlist.to_lowercase().contains(".subckt div a b"));
@@ -344,9 +332,7 @@ fn explicit_zero_port_project_cell_is_netlistable() {
         &top,
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
-        ),
+        &crate::simulation::table_route::fixture_source_data(),
     );
 
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
@@ -407,9 +393,7 @@ fn authored_symbol_pin_positions_define_cell_instance_connectivity() {
         &top,
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
-        ),
+        &crate::simulation::table_route::fixture_source_data(),
     );
 
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
@@ -452,9 +436,7 @@ fn recursion_by_lib_cell_view_is_a_typed_defect() {
         &top,
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
-        ),
+        &crate::simulation::table_route::fixture_source_data(),
     );
 
     let chain = result
@@ -490,9 +472,7 @@ fn missing_master_is_an_error() {
         &top,
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
-        ),
+        &crate::simulation::table_route::fixture_source_data(),
     );
     assert!(
         result
@@ -527,9 +507,7 @@ fn stale_interface_is_one_typed_defect_at_every_site() {
             &top,
             &[],
             &hierarchy,
-            &rspice_simulation::netlist_gen::NetlistSourceData::new(
-                &crate::simulation::table_route::SourceFiles,
-            ),
+            &crate::simulation::table_route::fixture_source_data(),
         );
         let stale = result
             .defects
@@ -596,9 +574,7 @@ fn legacy_instance_cannot_bind_a_zero_port_master() {
         &top,
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
-        ),
+        &crate::simulation::table_route::fixture_source_data(),
     );
     assert!(
         result
@@ -624,9 +600,7 @@ fn port_tied_to_ground_is_an_error() {
         &top,
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
-        ),
+        &crate::simulation::table_route::fixture_source_data(),
     );
     assert!(
         result
@@ -690,9 +664,7 @@ fn declared_parameters_reach_the_subckt_header_and_the_deck_parses() {
         &top,
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
-        ),
+        &crate::simulation::table_route::fixture_source_data(),
     );
 
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
@@ -723,9 +695,7 @@ fn required_parameter_without_default_is_a_defect() {
         &top,
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
-        ),
+        &crate::simulation::table_route::fixture_source_data(),
     );
 
     assert!(
@@ -768,9 +738,7 @@ fn emission_map_covers_every_occurrence() {
         &top,
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
-        ),
+        &crate::simulation::table_route::fixture_source_data(),
     );
 
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
@@ -846,9 +814,7 @@ fn a_design_past_a_million_occurrences_netlists_as_its_masters() {
         &top,
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
-        ),
+        &crate::simulation::table_route::fixture_source_data(),
     );
 
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
@@ -972,9 +938,7 @@ fn configured_exact_paths_materialize_distinct_schematic_and_source_views() {
         projection.root_schematic().expect("root schematic"),
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
-        ),
+        &crate::simulation::table_route::fixture_source_data(),
     );
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let source_literal = source_path.to_string_lossy();
@@ -1118,9 +1082,7 @@ fn two_instances_with_different_descendant_bindings_emit_v2() {
         projection.root_schematic().expect("root schematic"),
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
-        ),
+        &crate::simulation::table_route::fixture_source_data(),
     );
 
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
@@ -1204,9 +1166,7 @@ fn configured_builtin_xspice_is_a_valid_executable_leaf() {
         projection.root_schematic().expect("root schematic"),
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
-        ),
+        &crate::simulation::table_route::fixture_source_data(),
     );
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     assert!(result.netlist.contains(".MODEL a1_model astate"));
@@ -1285,9 +1245,7 @@ fn a_cell_bound_in_a_placements_place_meets_its_pins_by_name() {
             projection.root_schematic().expect("root schematic"),
             &[],
             &hierarchy,
-            &rspice_simulation::netlist_gen::NetlistSourceData::new(
-                &crate::simulation::table_route::SourceFiles,
-            ),
+            &crate::simulation::table_route::fixture_source_data(),
         );
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
         (projection, result.netlist)

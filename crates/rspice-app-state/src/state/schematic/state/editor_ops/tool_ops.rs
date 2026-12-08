@@ -103,9 +103,7 @@ mod tests {
         let placed =
             schematic.add_armed_component(ComponentType::VoltageSourceSin, Point::new(4, 4));
         assert!(
-            schematic.design.document().components[0]
-                .stimulus_provenance
-                .is_none(),
+            schematic.design.document().components[0].follows.is_none(),
             "so the next placement is a default instance ({placed})"
         );
     }
@@ -137,8 +135,8 @@ mod tests {
                 .document()
                 .components
                 .iter()
-                .all(|component| component.stimulus_provenance.is_some()),
-            "both clicks placed an adopter"
+                .all(|component| component.follows == Some(definition.id())),
+            "both clicks placed a follower"
         );
     }
 }

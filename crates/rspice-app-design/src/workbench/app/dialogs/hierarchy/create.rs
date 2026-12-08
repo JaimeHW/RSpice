@@ -538,6 +538,7 @@ pub fn commit_create_hierarchy(
         &model.schematic,
         &model.workspace.content.schematic_buffers,
         &model.library_manager,
+        &model.source_data(),
     );
 
     let mut next_libraries = model.library_manager.clone();
@@ -560,11 +561,13 @@ pub fn commit_create_hierarchy(
         &candidate.parent,
         &next_workspace.content.schematic_buffers,
         &next_libraries,
+        &model.source_data(),
     );
     let child_generation = Model::hierarchy_netlist(
         &candidate.child,
         &next_workspace.content.schematic_buffers,
         &next_libraries,
+        &model.source_data(),
     );
     reject_new_diagnostics(
         "netlist error",
@@ -1447,6 +1450,7 @@ mod tests {
                     &model.schematic,
                     &model.workspace.content.schematic_buffers,
                     &model.library_manager,
+                    &model.source_data(),
                 )
                 .netlist
             };
@@ -1609,6 +1613,7 @@ mod tests {
                     &model.schematic,
                     &model.workspace.content.schematic_buffers,
                     &model.library_manager,
+                    &model.source_data(),
                 )
                 .netlist
             };
@@ -1891,6 +1896,7 @@ mod tests {
                 &model.schematic,
                 &model.workspace.content.schematic_buffers,
                 &model.library_manager,
+                &model.source_data(),
             )
             .netlist
         };

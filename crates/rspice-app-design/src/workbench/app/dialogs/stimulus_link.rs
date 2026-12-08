@@ -1,47 +1,42 @@
 //! Linking a placed source to the project's stimulus library.
 //!
-//! Two directions, one transaction, one shell. Adopting copies a definition
-//! onto the instance; saving publishes the instance's card as a definition and
-//! points the instance at it. Both are one edit of one component against one
-//! library, and both have to show the reader the same three things before they
-//! commit — which instance, which card, and what the card becomes — so the
-//! header, the pane split and the fact rows live in [`shell`] and are called
-//! twice. The two bodies differ enough to be their own files: one is a library
-//! to choose from, the other a record to author.
+//! Two directions, one transaction, one shell. Using a stimulus makes the
+//! instance follow it; saving stores the instance's waveform as a stimulus and
+//! makes the instance follow that. Both are one edit of one component against
+//! one library, and both have to show the reader the same three things before
+//! they commit — which instance, which line, and what the line becomes — so
+//! the header, the pane split and the fact rows live in [`shell`] and are
+//! called twice. The two bodies differ enough to be their own files: one is a
+//! library to choose from, the other a record to author.
 //!
-//! Nothing here decides a lifecycle word or a refusal. `AdoptionFit`,
-//! `kind_refusal`, `adopt_onto` and `extract_from` are the model's, the card
-//! comes from the netlist generator through `stimulus_realize`, and every curve
-//! is drawn by [`crate::properties::source_preview`] — the same painter the
-//! component editor's evidence pane uses, because this dialog draws the same
-//! source.
+//! Nothing here decides a refusal. `use_on`, `refusal_for` and `extract_from`
+//! are the model's, the line comes from the netlist generator through
+//! `stimulus_realize`, and every curve is drawn by
+//! [`crate::properties::source_preview`] — the same painter the component
+//! editor's evidence pane uses, because this dialog draws the same source.
 //!
-//! **Adopting across families re-places the instance.** Family is waveform
-//! shape and it is spelled as a `ComponentType`, so a `SIN` definition on a
-//! `PULSE` source is a new component type, symbol and property sheet. It is
-//! performed as the narrowest possible re-type — the component's `kind` is
-//! changed and the definition copied onto it in one component transaction —
-//! rather than through the replace-instance machinery, which resolves a
-//! library master and maps a pin contract that these 24 types do not have.
-//! Every independent source shares one terminal geometry
-//! (`component_type::geometry`: `+` at `(0, -20)`, `-` at `(0, 20)`), so both
-//! terminals stay exactly where they were and every attached conductor keeps
-//! its net; undo restores the old type and the old card together because the
+//! **Using a stimulus of another type re-places the instance.** Type is
+//! waveform shape and it is spelled as a `ComponentType`, so a `SIN` stimulus
+//! on a `PULSE` source is a new component type, symbol and property sheet. It
+//! is performed as the narrowest possible re-type in one transaction
+//! ([`Model::use_stimulus`]). Every independent source shares one terminal
+//! geometry (`component_type::geometry`: `+` at `(0, -20)`, `-` at `(0, 20)`),
+//! so both terminals stay exactly where they were and every attached conductor
+//! keeps its net; undo restores the old type and values together because the
 //! whole thing is one entry.
 
-pub mod adopt;
 mod extract;
 mod shell;
+pub mod use_stimulus;
 
 use egui::Context;
 
 use crate::simulation::stimulus_realize::{self, PreviewTiming};
-use crate::simulation::table_route::TableSources;
 use crate::state::Component;
 use crate::state::stimulus_library::definition::{
     StimulusDefinition, StimulusDefinitionError, StimulusFamily,
 };
-use crate::state::stimulus_library::provenance::{AdoptionFit, ProvenanceState};
+use crate::state::stimulus_library::follow::Drive;
 use crate::workbench::app_state::Model;
 use crate::workbench::state::{WorkbenchSession, Workspace};
 
@@ -50,11 +45,11 @@ use shell::MiniCache;
 /// Which direction the dialog is open in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum StimulusLinkMode {
-    /// Copy a definition onto the instance.
+    /// Make the instance follow a stimulus.
     #[default]
-    Adopt,
-    /// Publish the instance's card as a definition.
-    Extract,
+    Use,
+    /// Save the instance's waveform as a stimulus the instance then follows.
+    Save,
 }
 
 /// One open link transaction over one placed source.
@@ -69,29 +64,28 @@ pub struct StimulusLinkDialogState {
     mode: StimulusLinkMode,
     component_id: u64,
     reference: String,
+    /// What the instance follows now, in the header's words.
     pub chip: String,
-    pub provenance: ProvenanceState,
+    /// Whether it follows a stimulus the project no longer has, which is the
+    /// one standing the header marks.
+    pub missing: bool,
     card: String,
     nets: [String; 2],
     timing: PreviewTiming,
-    /// Where a file-backed instance's table is found: the project's folder,
-    /// and the copy the definition it has already adopted retains.
-    data_root: Option<std::path::PathBuf>,
-    retained_table: Option<std::path::PathBuf>,
-    /// Adopt: the definition the reader has picked.
+    /// Use: the stimulus the reader has picked.
     pub pick: Option<String>,
-    /// Adopt: what the reader has typed into the list filter.
+    /// Use: what the reader has typed into the list filter.
     filter: String,
-    /// Extract: the name and purpose being authored.
+    /// Save: the name and purpose being authored.
     pub name: String,
     pub purpose: String,
-    /// Extract: whether the generated name is still the untouched suggestion
+    /// Save: whether the generated name is still the untouched suggestion
     /// and should be offered whole to the first keystroke.
     select_name: bool,
     /// The refusal the last commit attempt produced.
     error: Option<String>,
     /// Every definition's list mini, evaluated once each while this dialog is
-    /// open. See [`adopt::ensure_minis`].
+    /// open. See [`crate::properties::source_preview::ensure_minis`].
     minis: MiniCache,
 }
 
@@ -103,12 +97,10 @@ impl Default for StimulusLinkDialogState {
             component_id: 0,
             reference: String::new(),
             chip: String::new(),
-            provenance: ProvenanceState::FromSchematic,
+            missing: false,
             card: String::new(),
             nets: [String::new(), String::new()],
             timing: PreviewTiming::default(),
-            data_root: None,
-            retained_table: None,
             pick: None,
             filter: String::new(),
             name: String::new(),
@@ -123,14 +115,6 @@ impl Default for StimulusLinkDialogState {
 impl StimulusLinkDialogState {
     pub(crate) fn close(&mut self) {
         *self = Self::default();
-    }
-
-    /// What the instance's own data file is found with, as it stands now.
-    fn instance_tables(&self) -> TableSources<'_> {
-        TableSources {
-            data_root: self.data_root.as_deref(),
-            retained: self.retained_table.as_deref(),
-        }
     }
 }
 
@@ -165,61 +149,52 @@ pub fn open_stimulus_link(
                 .to_owned(),
         );
     };
-    if mode == StimulusLinkMode::Adopt && model.workspace.content.stimulus_library.is_empty() {
+    if mode == StimulusLinkMode::Use && model.workspace.content.stimulus_library.is_empty() {
         return Err(
-            "This project holds no stimulus definitions yet. Save this source as one first, or \
-             author one in the Stimulus Library workspace."
+            "This project has no stimuli yet. Save this source as one first, or author one in \
+             the Stimulus Library workspace."
                 .to_owned(),
         );
     }
     let component = component.clone();
+    let library = &model.workspace.content.stimulus_library;
     let nets = instance_nets(model, component_id);
-    let card = stimulus_realize::source_card_text(&component, [nets[0].as_str(), nets[1].as_str()])
-        .unwrap_or_else(|errors| errors.join("; "));
+    let card = stimulus_realize::stated_card_text(
+        &component,
+        [nets[0].as_str(), nets[1].as_str()],
+        library,
+    )
+    .unwrap_or_else(|errors| errors.join("; "));
     let reference = component.spice_instance_name();
     let name = format!(
         "{}_{}",
         reference.to_lowercase(),
         family_stem(&component).unwrap_or("stimulus")
     );
-    // The definition the instance already adopted, when the library still
-    // holds it; otherwise the first one whose card this instance already
-    // carries, which is what a reader saving and re-adopting almost always
-    // means.
-    let pick = component
-        .stimulus_provenance
-        .as_ref()
-        .map(|provenance| provenance.definition.clone())
-        .filter(|name| model.workspace.content.stimulus_library.get(name).is_some())
+    // The stimulus the instance already follows; otherwise the first one
+    // whose drive this local source already carries, which is what a reader
+    // saving and then using almost always means.
+    let drive = library.drive_of(&component);
+    let pick = drive
+        .stimulus()
+        .map(|stimulus| stimulus.name().to_owned())
         .or_else(|| first_equal_definition(model, &component));
-    let provenance = model
-        .workspace
-        .content
-        .stimulus_library
-        .provenance_state(&component);
+    let (chip, missing) = match drive {
+        Drive::Local => ("local".to_owned(), false),
+        Drive::Follows(stimulus) => (format!("follows {}", stimulus.name()), false),
+        Drive::Missing(_) => ("follows a deleted stimulus".to_owned(), true),
+    };
 
     *link = StimulusLinkDialogState {
         open: true,
         mode,
         component_id,
-        chip: provenance.label(),
-        provenance,
+        chip,
+        missing,
         reference,
         card,
         nets,
         timing: crate::workbench::app::actions::property_edit::stimulus_preview_timing(model),
-        data_root: model
-            .workspace
-            .content
-            .project
-            .data_root()
-            .map(std::path::Path::to_path_buf),
-        retained_table: model
-            .workspace
-            .content
-            .stimulus_library
-            .retained_pwl_table(&component)
-            .and_then(|table| crate::simulation::table_route::materialized(table).ok()),
         pick,
         name,
         select_name: true,
@@ -228,21 +203,20 @@ pub fn open_stimulus_link(
     Ok(())
 }
 
-/// The definition an instance's own card already equals, if the library holds
-/// one. It is the pick a reader almost always wants when nothing was adopted.
+/// The stimulus a local source's own drive already equals, if the library
+/// holds one. It is the pick a reader almost always wants when the source
+/// follows nothing.
 fn first_equal_definition(model: &Model, component: &Component) -> Option<String> {
-    model
-        .workspace
-        .content
-        .stimulus_library
+    let library = &model.workspace.content.stimulus_library;
+    library
         .definitions()
         .iter()
         .find(|definition| {
-            use crate::state::stimulus_library::definition::normalize_params;
-
-            definition.adoption_fit(component) == AdoptionFit::Same
-                && definition.value.trim() == component.value.trim()
-                && normalize_params(&definition.params) == normalize_params(&component.params)
+            let driven = definition.drive_onto(component);
+            definition.component_type() == component.kind
+                && driven.value.trim() == component.value.trim()
+                && crate::state::parse_params_string(&driven.params)
+                    == crate::state::parse_params_string(&component.params)
         })
         .map(|definition| definition.name().to_owned())
 }
@@ -252,7 +226,6 @@ fn first_equal_definition(model: &Model, component: &Component) -> Option<String
 fn family_stem(component: &Component) -> Option<&'static str> {
     Some(match StimulusFamily::of(component.kind)? {
         StimulusFamily::Dc => "dc",
-        StimulusFamily::Ac => "ac",
         StimulusFamily::Pulse => "pulse",
         StimulusFamily::Sin => "sin",
         StimulusFamily::Pwl => "pwl",
@@ -298,39 +271,39 @@ fn instance_nets(model: &Model, component_id: u64) -> [String; 2] {
     }
 }
 
-/// The instance as it would be once `definition` is on it, including the
-/// re-type a family change performs. `None` when the definition cannot be
-/// adopted onto it at all.
+/// The instance as it would be once it follows `definition`, including the
+/// re-type a change of type performs. `None` when the stimulus cannot drive
+/// it at all.
 fn realized(component: &Component, definition: &StimulusDefinition) -> Option<Component> {
-    crate::state::SchematicState::prepare_stimulus_adoption(component, definition)
+    crate::state::SchematicState::prepare_stimulus_use(component, definition)
+        .ok()
         .map(|prepared| prepared.into_component())
 }
 
 /// What confirming would do, in the one line a footer has for it.
 ///
-/// Deliberately shorter than `AdoptionFit::replace_warning`, which is the
-/// model's full second-level warning and is what `readopt_onto` refuses with,
-/// where there is a console line's worth of room. A footer note sits beside two
-/// buttons: a sentence that has to elide to fit is a sentence a reader does not
-/// finish, so this one names the instance, the verb, and the way back.
+/// A footer note sits beside two buttons: a sentence that has to elide to fit
+/// is a sentence a reader does not finish, so this one names the instance, the
+/// verb, and the way back.
 fn consequence(component: &Component, definition: &StimulusDefinition) -> String {
     let reference = component.spice_instance_name();
-    match definition.adoption_fit(component) {
-        AdoptionFit::Same => format!(
-            "Copies {} r{} onto {reference}. Later edits in Component Properties read modified.",
-            definition.name(),
-            definition.revision(),
-        ),
-        AdoptionFit::Replace { from, to } => {
-            let from = StimulusFamily::of(from).map_or("this", StimulusFamily::label);
-            let to = StimulusFamily::of(to).map_or("that", StimulusFamily::label);
-            format!(
-                "Re-places {reference} as {} {to} source. One undo restores the {from} instance.",
-                rspice_schematic_editor::indefinite_article(to)
-            )
-        }
-        AdoptionFit::Kind => definition.kind_refusal(component),
+    if let Some(refusal) = definition.refusal_for(component) {
+        return refusal;
     }
+    if definition.component_type() == component.kind {
+        return format!(
+            "{reference} follows {} and keeps its own resistances, capacitance and model.",
+            definition.name(),
+        );
+    }
+    let from = StimulusFamily::of(component.kind).map_or("this", StimulusFamily::label);
+    let to = definition.family().label();
+    format!(
+        "Changes {reference} to {} {to} source that follows {}. One undo restores the {from} \
+         source.",
+        rspice_schematic_editor::indefinite_article(to),
+        definition.name(),
+    )
 }
 
 /// Why this name cannot be saved, in the model's own words.
@@ -346,7 +319,7 @@ pub fn extract_refusal(model: &Model, component: &Component, name: &str) -> Opti
         .workspace
         .content
         .stimulus_library
-        .get(name)
+        .by_name(name)
         .map(|held| StimulusDefinitionError::DuplicateName(held.name().to_owned()).to_string())
 }
 
@@ -392,10 +365,10 @@ pub fn render_stimulus_link_dialog(
     };
 
     match session.mode {
-        StimulusLinkMode::Adopt => adopt::render(
+        StimulusLinkMode::Use => use_stimulus::render(
             ctx, dialog, model, workbench, &session, &component, &mut minis,
         ),
-        StimulusLinkMode::Extract => extract::render(
+        StimulusLinkMode::Save => extract::render(
             ctx,
             dialog,
             selected_definition,
@@ -409,76 +382,19 @@ pub fn render_stimulus_link_dialog(
     }
 }
 
-/// Copy one definition onto the instance, re-typing it first when the family
-/// differs. One component transaction, so one undo restores the type and the
-/// card together.
-pub fn commit_adoption(
+/// Make the instance follow one stimulus: [`Model::use_stimulus`], the one
+/// transaction every surface that offers Use commits through.
+pub fn commit_use(
     model: &mut Model,
     component_id: u64,
     definition: &StimulusDefinition,
 ) -> Result<String, String> {
-    let expected = model
-        .schematic
-        .document()
-        .components
-        .iter()
-        .find(|component| component.id == component_id)
-        .cloned()
-        .ok_or_else(|| "That instance is no longer on this sheet.".to_owned())?;
-    let re_placed = match definition.adoption_fit(&expected) {
-        AdoptionFit::Same => false,
-        AdoptionFit::Replace { .. } => true,
-        AdoptionFit::Kind => return Err(definition.kind_refusal(&expected)),
-    };
-    let candidate = crate::state::SchematicState::prepare_stimulus_adoption(&expected, definition)
-        .ok_or_else(|| definition.kind_refusal(&expected))?;
-    let reference = candidate.component().spice_instance_name();
-    if re_placed {
-        // Not a property edit, and the property-edit transaction says so:
-        // `prepare_component_edit` refuses any candidate whose type differs
-        // from the one on the sheet, because a typed parameter commit must
-        // never be able to change what a component *is*. A family change is
-        // exactly that change, so it is written as its own operation — one
-        // undo entry, the instance replaced in place, and the topology version
-        // bumped because the netlister must re-read the card.
-        if model.schematic_edit_read_only() {
-            return Err(format!(
-                "{reference} was not re-placed: the active schematic view is read-only."
-            ));
-        }
-        let description = format!("adopt {} onto {reference}", definition.name());
-        let replaced = candidate.replace_family(&mut model.schematic, description);
-        if !replaced {
-            return Err(format!(
-                "{reference} was not re-placed: the active schematic view is read-only."
-            ));
-        }
-    } else {
-        model.edit_component_transaction(
-            &expected,
-            candidate.into_component(),
-            "adopt stimulus definition",
-        )?;
-    }
-    Ok(if re_placed {
-        format!(
-            "{reference} was re-placed as {} and adopted {} r{}; both terminals kept their nets.",
-            rspice_schematic_editor::primitive_name(definition.component_type()),
-            definition.name(),
-            definition.revision(),
-        )
-    } else {
-        format!(
-            "{reference} adopted {} r{}.",
-            definition.name(),
-            definition.revision(),
-        )
-    })
+    model.use_stimulus(component_id, definition.id())
 }
 
-/// Publish the instance's card as a new `r1` definition and point the instance
-/// at it.
-pub fn commit_extraction(
+/// Save the instance's waveform as a new stimulus and make the instance follow
+/// it.
+pub fn commit_save(
     dialog: &StimulusLinkDialogState,
     selected_definition: &mut Option<String>,
     model: &mut Model,
@@ -496,36 +412,71 @@ pub fn commit_extraction(
     if let Some(refusal) = extract_refusal(model, &expected, &session.name) {
         return Err(refusal);
     }
-    let mut candidate = expected.clone();
+    // A follower saves what it writes: its stimulus's drive, and that
+    // stimulus's stored data where it has some, beside its own fields.
+    let library = &model.workspace.content.stimulus_library;
+    let followed_data = library
+        .drive_of(&expected)
+        .stimulus()
+        .map(|stimulus| stimulus.data_file.clone());
+    let mut candidate = library.driven(&expected).into_owned();
+    let data_file = match followed_data {
+        Some(stored) => stored,
+        None => data_file_to_store(model, &candidate)?,
+    };
     let definition = StimulusDefinition::extract_from(
         &mut candidate,
         &session.name,
         &session.purpose,
+        data_file,
         crate::state::stimulus_library::now_unix_ms,
     )
     .map_err(|error| error.to_string())?;
     let name = definition.name().to_owned();
+    let id = definition.id();
     // The library first, then the instance, and the library back out if the
-    // instance refuses. The other order leaves a receipt naming a definition
-    // the project does not hold — which every surface reads as `definition
-    // removed`, over an extraction the reader was told had failed.
+    // instance refuses. The other order leaves a source following a stimulus
+    // the project does not hold, over a save the reader was told had failed.
     model
         .workspace
         .content
         .stimulus_library
         .insert(definition)
         .map_err(|error| error.to_string())?;
-    if let Err(refusal) =
-        model.edit_component_transaction(&expected, candidate, "save stimulus definition")
+    if let Err(refusal) = model.edit_component_transaction(&expected, candidate, "save as stimulus")
     {
-        let _ = model.workspace.content.stimulus_library.delete(&name);
+        let _ = model.workspace.content.stimulus_library.delete(id);
         return Err(refusal);
     }
     *selected_definition = Some(name.clone());
     Ok(format!(
-        "Saved stimulus definition {name} at r1 from {}.",
+        "Saved {} as stimulus {name}; it follows {name} now.",
         session.reference
     ))
+}
+
+/// The bytes a file source's new stimulus stores: the file its line names,
+/// read now from where the run reads it. A source that names no file stores
+/// nothing; a file that cannot be read is refused with the reason, rather
+/// than saving a stimulus whose data is not in the project.
+fn data_file_to_store(
+    model: &Model,
+    component: &Component,
+) -> Result<Option<crate::state::stimulus_library::definition::StoredDataFile>, String> {
+    let Some(reference) = stimulus_realize::data_file_reference(component) else {
+        return Ok(None);
+    };
+    if reference.is_empty() {
+        return Ok(None);
+    }
+    let path = crate::simulation::table_route::resolved(
+        &reference,
+        model.workspace.content.project.data_root(),
+    );
+    let bytes = std::fs::read(&path).map_err(|error| {
+        format!("{reference} cannot be stored with the stimulus: it cannot be read here ({error}).")
+    })?;
+    crate::workbench::app::actions::stimulus::stored_data_file(&reference, bytes).map(Some)
 }
 
 /// Select one definition in the Stimulus Library and bring its workspace

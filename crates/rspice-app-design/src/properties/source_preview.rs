@@ -23,12 +23,12 @@ use rspice_core::netlist::SourceSpec;
 use crate::simulation::stimulus_realize::{
     self, PreviewTiming, PreviewWindow, WaveformReadouts, WaveformTrace,
 };
-use crate::simulation::table_route::TableSources;
 use crate::state::Component;
-use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusFamily};
+use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusFamily, StimulusId};
 use crate::ui::plot::si_tick_label;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
+use rspice_simulation::netlist_gen::NetlistSourceData;
 use rspice_ui_kit::panels::measured_text_width;
 
 /// How many points a preview asks the engine for.
@@ -61,7 +61,7 @@ pub(crate) fn display_spelling(value: f64, unit: &str) -> String {
     si_tick_label(value, unit, 2)
 }
 
-/// One definition's evaluated mini, keyed by name and revision.
+/// One definition's evaluated mini, keyed by what draws it.
 ///
 /// Every list that draws a library beside its names holds one of these: the
 /// link dialog's pick list and the Stimulus Library's browser. Evaluating per
@@ -69,9 +69,38 @@ pub(crate) fn display_spelling(value: f64, unit: &str) -> String {
 /// frame — for a twenty-four row library, 1,536 sample steps for every pointer
 /// move, and nothing about the drawing would show it.
 ///
-/// The revision is part of the key so a definition published in another surface
-/// while the list is up redraws rather than showing the picture it had.
-pub type MiniCache = std::collections::HashMap<(String, u32), Result<WaveformTrace, String>>;
+/// The key is the stimulus and everything its waveform is drawn from, so a
+/// stimulus edited in another surface while the list is up redraws rather
+/// than showing the picture it had.
+pub type MiniCache = std::collections::HashMap<MiniKey, Result<WaveformTrace, String>>;
+
+/// What one stimulus's mini is drawn from: the stimulus, its type, its line
+/// and its stored data.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MiniKey {
+    id: StimulusId,
+    kind: crate::state::ComponentType,
+    value: String,
+    params: String,
+    stored: Option<rspice_vocabulary::product::ContentDigest>,
+}
+
+impl MiniKey {
+    /// The key `definition`'s mini is held under.
+    #[must_use]
+    pub fn of(definition: &StimulusDefinition) -> Self {
+        Self {
+            id: definition.id(),
+            kind: definition.component_type(),
+            value: definition.value.clone(),
+            params: definition.params.clone(),
+            stored: definition
+                .data_file
+                .as_ref()
+                .map(|stored| stored.fingerprint()),
+        }
+    }
+}
 
 /// Evaluate every definition's mini that is not already held, and report how
 /// many were evaluated.
@@ -81,11 +110,12 @@ pub type MiniCache = std::collections::HashMap<(String, u32), Result<WaveformTra
 pub fn ensure_minis(
     cache: &mut MiniCache,
     library: &crate::state::StimulusLibrary,
+    data_root: Option<&std::path::Path>,
     timing: PreviewTiming,
 ) -> usize {
     let mut evaluated = 0;
     for definition in library.definitions() {
-        let key = (definition.name().to_owned(), definition.revision());
+        let key = MiniKey::of(definition);
         if cache.contains_key(&key) {
             continue;
         }
@@ -96,7 +126,7 @@ pub fn ensure_minis(
         cache.insert(
             key,
             stimulus_realize::shape_trace(
-                &crate::simulation::stimulus_realize::definition_preview_component(definition),
+                stimulus_realize::definition_spec(definition, data_root),
                 MINI_SAMPLES,
                 timing,
             ),
@@ -127,14 +157,13 @@ pub(crate) struct SourceCurves {
 /// the field, so they are carried through unrewritten: a preview that reworded
 /// them would be a second voice saying the same thing differently.
 ///
-/// `tables` is what a file-backed source's table can be found with here, so
-/// the preview reads the file the run would.
+/// `source_data` is the project's, so a follower reads its stimulus and a
+/// data file is read from the file the run would.
 pub(crate) fn preview_spec(
     component: &Component,
-    tables: TableSources<'_>,
+    source_data: NetlistSourceData<'_>,
 ) -> Result<SourceSpec, String> {
-    let component = stimulus_realize::reading_reachable_table(component, tables);
-    let spec = stimulus_realize::source_spec(&component)?;
+    let spec = stimulus_realize::source_spec(component, source_data)?;
     match stimulus_realize::preview_defect(&spec) {
         Some(defect) => Err(defect),
         None => Ok(spec),
@@ -168,9 +197,9 @@ pub(crate) fn source_curves(
 pub(crate) fn source_curve(
     component: &Component,
     timing: PreviewTiming,
-    tables: TableSources<'_>,
+    source_data: NetlistSourceData<'_>,
 ) -> SourceCurves {
-    source_curves(&[preview_spec(component, tables)], timing)
+    source_curves(&[preview_spec(component, source_data)], timing)
 }
 
 /// One row of a stacked waveform instrument.
@@ -830,10 +859,8 @@ pub(crate) fn paint_family_mark(
     let y = |fraction: f32| egui::lerp(box_rect.bottom()..=box_rect.top(), fraction);
     let line = |points: Vec<egui::Pos2>| painter.add(egui::Shape::line(points, stroke));
     match family {
+        // DC / AC: a level with the small signal riding on it.
         StimulusFamily::Dc => {
-            line(vec![pos2(x(0.0), y(0.5)), pos2(x(1.0), y(0.5))]);
-        }
-        StimulusFamily::Ac => {
             line(vec![pos2(x(0.0), y(0.5)), pos2(x(1.0), y(0.5))]);
             line(family_sine(&x, &y, 1.0, 0.18));
         }

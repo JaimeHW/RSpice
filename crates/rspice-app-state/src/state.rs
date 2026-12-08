@@ -205,11 +205,11 @@ pub use simulation::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use simulation::{SavedOutputAxis, SavedOutputBoundSource, SavedOutputSourceBindings};
-// Only the two types the persisted model itself names are hoisted here. The
-// rest of the stimulus vocabulary — the definition record, the draft state
-// machine, the adoption verbs — is read through `state::stimulus_library::*`,
-// where the module the name belongs to is part of the path: `adopt` and
-// `extract` say nothing on their own, and a `use` list is not where a reader
+// Only the library the persisted model itself names is hoisted here. The rest
+// of the stimulus vocabulary — the stimulus record, its id, the ownership
+// table and the follow resolver — is read through `state::stimulus_library::*`,
+// where the module the name belongs to is part of the path: `driven` and
+// `use_on` say nothing on their own, and a `use` list is not where a reader
 // should have to learn what they act on.
 pub use stimulus_library::library::StimulusLibrary;
 pub use symbol::{

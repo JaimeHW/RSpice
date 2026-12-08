@@ -17,7 +17,7 @@ use rspice_design::schematic::net_label::NetLabel;
 use rspice_design::schematic::owned::Schematic;
 use rspice_design_model::Point;
 
-use super::{FixtureSourceFiles, NetlistSourceData, generate_netlist_hierarchical};
+use super::{NetlistSourceData, generate_netlist_hierarchical};
 
 /// A schematic built part by part, every terminal tied to its net by a label.
 #[derive(Default)]
@@ -72,7 +72,7 @@ impl Bench {
             &self.schematic,
             &[],
             &hierarchy,
-            &NetlistSourceData::new(&FixtureSourceFiles),
+            &NetlistSourceData::fixture(),
         );
         assert!(generated.errors.is_empty(), "{:?}", generated.errors);
         Netlist::parse(&generated.netlist)

@@ -527,6 +527,11 @@ struct CheckInput {
     projection: rspice_design::projection::ConfigurationExecutionProjection,
     libraries: rspice_design::library::LibraryCatalog,
     include_search: rspice_simulation::netlist_preparation::IncludeSearchChain,
+    /// The stimuli the project's sources follow, and the folder its data
+    /// files resolve in: a check that netlisted without them would refuse
+    /// every source that follows a stimulus.
+    stimulus_library: rspice_design::stimulus_library::library::StimulusLibrary,
+    data_root: Option<std::path::PathBuf>,
     #[cfg(target_arch = "wasm32")]
     sealed: rspice_simulation::model_sources::SealedModelExecutionSources,
 }
@@ -558,6 +563,12 @@ fn check_input(model: &Model, catalog: &ConfigurationSetCatalog) -> Result<Check
         projection,
         libraries: model.library_manager.catalog().clone(),
         include_search: model.include_search_chain(),
+        stimulus_library: workspace.content.stimulus_library.clone(),
+        data_root: workspace
+            .content
+            .project
+            .data_root()
+            .map(std::path::Path::to_path_buf),
         #[cfg(target_arch = "wasm32")]
         sealed: rspice_simulation::model_sources::seal_catalog_execution_sources(
             model.model_library_manager.catalog(),
@@ -583,8 +594,9 @@ fn check(input: CheckInput) -> Result<(), String> {
         root,
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
+        &crate::simulation::table_route::project_source_data(
+            input.data_root.as_deref(),
+            &input.stimulus_library,
         ),
     );
     if !generated.errors.is_empty() {

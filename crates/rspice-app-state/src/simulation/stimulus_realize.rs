@@ -24,10 +24,13 @@
 use rspice_core::circuit::VoltageSources;
 use rspice_core::netlist::{ParamContext, SourceRules, SourceSpec};
 
-use crate::simulation::table_route::{self, TableSources};
+use std::path::Path;
+
 use crate::state::stimulus_library::definition::StimulusDefinition;
+use crate::state::stimulus_library::library::StimulusLibrary;
 use crate::state::{Component, ComponentType};
-use rspice_simulation::netlist_gen::TableRoute;
+use rspice_design::stimulus_library::definition::StoredDataFile;
+use rspice_simulation::netlist_gen::{NetlistSourceData, NetlistSourceHost, TableRoute};
 
 /// The two nets a source is realized against when nobody is asking about a
 /// particular sheet.
@@ -38,46 +41,136 @@ pub const DETACHED_NETS: [&str; 2] = ["p", "n"];
 
 /// The card this placed source emits, between these two nets.
 ///
-/// The generator writes it, so this is the same text the deck carries for the
-/// same instance — minus only the companion elements a source's parasitics add
-/// beside it, which are separate devices.
-pub fn source_card_text(component: &Component, nets: [&str; 2]) -> Result<String, Vec<String>> {
+/// The generator writes it from the project's source data, so this is the
+/// same text the deck carries for the same instance — a follower as its
+/// stimulus drives it, a data file read from where the run reads it — minus
+/// only the companion elements a source's parasitics add beside it, which are
+/// separate devices.
+pub fn source_card_text(
+    component: &Component,
+    nets: [&str; 2],
+    source_data: NetlistSourceData<'_>,
+) -> Result<String, Vec<String>> {
     rspice_simulation::netlist_gen::independent_source_card(
         component,
         nets,
         &component.spice_instance_name(),
-        rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
-        ),
+        source_data,
     )
 }
 
-/// The card this definition realizes to, between these two nets.
+/// The card a placed source states, between these two nets: a follower as
+/// its stimulus drives it, a data file named as the source names it.
 ///
-/// The generator writes it, through the instance the definition would be
-/// adopted onto, so a library's realization line and a placed adopter's
-/// deck line cannot spell the same definition differently.
+/// What a surface shows beside a source. The run's deck reads the file the
+/// project resolves, and may name a stored copy's cache path instead, which is
+/// not the source's to state.
+pub fn stated_card_text(
+    component: &Component,
+    nets: [&str; 2],
+    stimulus_library: &StimulusLibrary,
+) -> Result<String, Vec<String>> {
+    source_card_text(
+        component,
+        nets,
+        NetlistSourceData::project(&StatedFiles, None, stimulus_library),
+    )
+}
+
+/// One stimulus as a source that follows it is written.
+///
+/// A stimulus is previewed through exactly the route a follower takes: a
+/// source following it, in a library holding it, with the project's data
+/// folder. So the library's preview reads the project's data file and the
+/// stimulus's stored copy the way a run does, and a stimulus being edited is
+/// previewed as it stands rather than as the project last stored it.
+pub struct StimulusSource {
+    library: StimulusLibrary,
+    source: Component,
+}
+
+impl StimulusSource {
+    /// `definition` with one source following it.
+    #[must_use]
+    pub fn of(definition: &StimulusDefinition) -> Self {
+        let mut library = StimulusLibrary::default();
+        let mut source = definition.transient_component();
+        // A library of one cannot hold a second record under the same name
+        // or id, so this insert cannot be refused.
+        if library.insert(definition.clone()).is_ok() {
+            source.follows = Some(definition.id());
+        }
+        Self { library, source }
+    }
+
+    /// The follower, as its stimulus drives it.
+    #[must_use]
+    pub const fn component(&self) -> &Component {
+        &self.source
+    }
+
+    /// The engine's own reading of the follower's card, a data file read from
+    /// the project's folder `data_root` and else from the stimulus's stored
+    /// copy, as the run reads it.
+    pub fn spec(&self, data_root: Option<&Path>) -> Result<SourceSpec, String> {
+        source_spec(
+            &self.source,
+            crate::simulation::table_route::project_source_data(data_root, &self.library),
+        )
+    }
+
+    /// The card the follower states, between these two nets: a data file
+    /// named as the stimulus names it.
+    pub fn stated_card_text(&self, nets: [&str; 2]) -> Result<String, Vec<String>> {
+        stated_card_text(&self.source, nets, &self.library)
+    }
+}
+
+/// The card this stimulus states, between these two nets.
+///
+/// The generator writes it, through a source that follows the stimulus, so a
+/// library's realization line and a placed follower's deck line cannot spell
+/// the same stimulus differently. A data file is named the way the stimulus
+/// names it: where a run reads the stored copy instead, its deck names the
+/// copy's cache path, which is not the stimulus's to state.
 pub fn definition_card_text(
     definition: &StimulusDefinition,
     nets: [&str; 2],
 ) -> Result<String, Vec<String>> {
-    source_card_text(&definition.transient_component(), nets)
+    StimulusSource::of(definition).stated_card_text(nets)
 }
 
-/// [`StimulusDefinition::transient_component`] as a preview evaluates it: a `PWL FILE`
-/// definition whose named file is not here reads the table it retains.
-///
-/// Kept apart from the component the card is written from, because the
-/// realization line states the card a deck would carry and that card names
-/// the file, not a cache path.
-#[must_use]
-pub fn definition_preview_component(definition: &StimulusDefinition) -> Component {
-    let component = definition.transient_component();
-    let Some(stored) = data_file_reference(&component) else {
-        return component;
-    };
-    let (route, _) = table_route::route_retaining(&stored, None, definition.pwl_file.as_ref());
-    reading_table(&component, &route).unwrap_or(component)
+/// The engine's own reading of this stimulus, as a follower reads it.
+pub fn definition_spec(
+    definition: &StimulusDefinition,
+    data_root: Option<&Path>,
+) -> Result<SourceSpec, String> {
+    StimulusSource::of(definition).spec(data_root)
+}
+
+/// The file host a stimulus's stated line is written through: every file is
+/// named as written and nothing is read, so the line says what the stimulus
+/// says rather than where this machine finds it.
+struct StatedFiles;
+
+impl NetlistSourceHost for StatedFiles {
+    fn route_retaining(
+        &self,
+        stored: &str,
+        _: Option<&Path>,
+        _: Option<&StoredDataFile>,
+    ) -> (TableRoute, Option<String>) {
+        (TableRoute::Named(stored.trim().to_owned()), None)
+    }
+    fn is_file(&self, _: &str) -> std::io::Result<bool> {
+        Ok(true)
+    }
+    fn engine_refusal(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn named_file_matches(&self, _: &str, _: &StoredDataFile) -> Option<bool> {
+        None
+    }
 }
 
 /// The data file a file-backed source's card names, as stored.
@@ -95,56 +188,25 @@ pub fn data_file_reference(component: &Component) -> Option<String> {
     )
 }
 
-/// This source with its card pointed at the file `route` names, or `None` when
-/// that is the file it names already.
-fn reading_table(component: &Component, route: &TableRoute) -> Option<Component> {
-    let stored = data_file_reference(component)?;
-    if route.path() == stored {
-        return None;
-    }
-    let params =
-        crate::state::params_string::set_parameter_value(&component.params, "file", route.path())
-            .ok()?;
-    let mut reading = component.clone();
-    reading.params = params;
-    Some(reading)
-}
-
-/// A placed source as a preview evaluates it: its data-file reference resolved
-/// the way a run resolves it, against the project's folder and then the copy
-/// its definition retains.
-///
-/// Without this a preview and a run read different files — a project-relative
-/// reference is relative to the project for a run and to the process's working
-/// directory for the parser — and a preview refused a table the run would
-/// have read.
-#[must_use]
-pub fn reading_reachable_table<'c>(
-    component: &'c Component,
-    sources: TableSources<'_>,
-) -> std::borrow::Cow<'c, Component> {
-    let Some(stored) = data_file_reference(component) else {
-        return std::borrow::Cow::Borrowed(component);
-    };
-    match reading_table(component, &table_route::route(&stored, sources)) {
-        Some(reading) => std::borrow::Cow::Owned(reading),
-        None => std::borrow::Cow::Borrowed(component),
-    }
-}
-
 /// The engine's own reading of this source's card.
 ///
 /// The card is written first and then read back, rather than the spec being
 /// assembled from the property sheet: a preview that agreed with the sheet but
 /// not with the text would be exactly the class of disagreement this module
-/// exists to close.
+/// exists to close. The card is written from the project's source data, so a
+/// data file is read from the file the run reads: the named file resolved
+/// against the project's folder, else the copy its stimulus stores.
 ///
 /// The parse runs against an empty [`ParamContext`], so a field holding a
 /// design variable does not resolve and is reported here rather than silently
 /// taking some other scope's value — resolving design variables is the
 /// netlister's business, at the point where a deck knows its own `.param`s.
-pub fn source_spec(component: &Component) -> Result<SourceSpec, String> {
-    let card = source_card_text(component, DETACHED_NETS).map_err(|errors| errors.join("; "))?;
+pub fn source_spec(
+    component: &Component,
+    source_data: NetlistSourceData<'_>,
+) -> Result<SourceSpec, String> {
+    let card = source_card_text(component, DETACHED_NETS, source_data)
+        .map_err(|errors| errors.join("; "))?;
     let specification = specification_of(&card).ok_or_else(|| {
         format!(
             "{} '{}' emitted a card with no source specification",
@@ -345,12 +407,11 @@ impl WaveformReadouts {
 ///
 /// - `PWL FILE=` is read from the path the card names, and when that read fails
 ///   the evaluator logs and returns the value offset — a flat line that looks
-///   like a waveform and is not one. A caller holding the definition's retained
-///   copy of the table has already pointed the card at it by the time the spec
-///   arrives here ([`StimulusDefinition::preview_component`],
-///   [`reading_reachable_table`]), so what is refused is a table nobody has —
-///   or a file that is there and that the engine's loader will not read, which
-///   is refused in the loader's own words.
+///   like a waveform and is not one. The card was written from the project's
+///   source data, so it already names the copy a stimulus stores when the
+///   named file is not there ([`source_spec`]); what is refused is a table
+///   nobody has — or a file that is there and that the engine's loader will
+///   not read, which is refused in the loader's own words.
 /// - `TRNOISE` evaluates to exactly 0 here. The noise train is expanded into a
 ///   seeded PWL sample series when the transient's circuit is built, so it is
 ///   not a function of time the spec can be asked for, which is the same reason
@@ -367,7 +428,7 @@ pub fn preview_defect(spec: &SourceSpec) -> Option<String> {
         )),
         // There, and not a table: the evaluator would log the load failure and
         // return the offset, which is the same flat line a missing file draws.
-        SourceSpec::PwlFile { path, .. } => table_route::engine_refusal(path)
+        SourceSpec::PwlFile { path, .. } => crate::simulation::table_route::engine_refusal(path)
             .map(|refusal| format!("The engine cannot read the table in '{path}': {refusal}.")),
         SourceSpec::TrNoise { .. } => Some(
             "A noise source has no waveform until a run builds it: the engine expands TRNOISE \

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::state::NetLabel;
-use rspice_simulation::netlist_gen::{NetlistResult, NetlistSourceData};
+use rspice_simulation::netlist_gen::NetlistResult;
 
 /// `user/top` with no configuration: V1 drives `in`, R1 joins `in` to
 /// `out`, R2 joins `out` to ground, and X1, an instance of `work/amp`,
@@ -106,7 +106,7 @@ fn netlist(
         projection.root_schematic().expect("the root is drawn"),
         &[],
         &hierarchy,
-        &NetlistSourceData::new(&crate::simulation::table_route::SourceFiles),
+        &crate::simulation::table_route::fixture_source_data(),
     );
     assert!(
         result.errors.is_empty(),

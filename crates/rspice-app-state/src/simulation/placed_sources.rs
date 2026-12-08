@@ -82,7 +82,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use crate::simulation::plan::{AnalysisDraft, SimulationPlan};
-use crate::state::stimulus_library::provenance::ProvenanceState;
+use crate::state::stimulus_library::definition::StimulusId;
+use crate::state::stimulus_library::follow::Drive;
 use crate::state::workspace::DesignProjection;
 use crate::state::{
     CellViewRef, Component, ComponentType, InstancePath, LibraryManager, SchematicState,
@@ -126,6 +127,39 @@ impl SourceConsumer {
     }
 }
 
+/// Where a placed source's drive comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Following {
+    /// Its own fields: a local source.
+    Nothing,
+    /// The stimulus it follows, by id and by the name it has now.
+    Stimulus { id: StimulusId, name: String },
+    /// A stimulus the project no longer has; the source drives nothing.
+    Missing,
+}
+
+impl Following {
+    fn of(drive: Drive<'_>) -> Self {
+        match drive {
+            Drive::Local => Self::Nothing,
+            Drive::Follows(stimulus) => Self::Stimulus {
+                id: stimulus.id(),
+                name: stimulus.name().to_owned(),
+            },
+            Drive::Missing(_) => Self::Missing,
+        }
+    }
+
+    /// The stimulus followed, when there is one.
+    #[must_use]
+    pub const fn stimulus(&self) -> Option<StimulusId> {
+        match self {
+            Self::Stimulus { id, .. } => Some(*id),
+            Self::Nothing | Self::Missing => None,
+        }
+    }
+}
+
 /// One independent source placed in the design.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlacedSource {
@@ -143,23 +177,17 @@ pub struct PlacedSource {
     /// The phase of that drive in degrees, as the deck writes it; empty when
     /// the source carries no AC magnitude.
     pub ac_phase: String,
-    /// The Definition column, as [`StimulusLibrary::studio_definition_cell`]
-    /// writes it: which definition this instance copied, and where it stands.
-    pub definition_cell: String,
-    /// Where it stands, for the cell's tone and for the row's own verbs.
+    /// Which stimulus this source follows, if any.
     ///
     /// Resolved here rather than on the page because the page has no component
     /// in hand: the walk does, and a second derivation from a row is exactly
     /// how a chip and a cell come to disagree.
-    pub provenance: ProvenanceState,
-    /// The definition the receipt names, for the verb that opens it. `None`
-    /// when the instance adopted nothing.
-    pub definition: Option<String>,
+    pub follows: Following,
     /// The deck line this instance emits between its own nets, or why the
     /// generator will not write one.
     ///
     /// Resolved here because this is the one walk that holds both the component
-    /// and the nets it sits across. Every surface that shows an adopter's card —
+    /// and the nets it sits across. Every surface that shows a follower's card —
     /// the Stimulus Library's realization band and its inspector — used to
     /// re-resolve the sheet's connectivity to name those two nets, which is how
     /// a stage listing one sheet and an inspector listing the design came to
@@ -526,18 +554,26 @@ struct RetainedExcitations {
 
 /// Exactly what a placed source's row reads from the stimulus library.
 ///
-/// [`StimulusLibrary::provenance_state`] asks one question of each definition
-/// — the revision it holds and the type it places — and
-/// [`StimulusLibrary::studio_definition_cell`] is that state in words, so those
-/// two fields per definition are the whole of the library a row depends on.
+/// A follower's row states its stimulus's name and the drive the stimulus
+/// gives it: its type, value and fields. Those are the whole of the library a
+/// row depends on.
 ///
 /// Keying the memo on the library *itself* would have been correct and far too
-/// expensive: a definition can retain the bytes of a `PWL FILE=` table, so a
-/// by-value key is megabytes cloned on every change and memcmp'd several times
-/// a frame to answer a question no row asks. This stamp is a name, a number
-/// and a type per definition, compared in place against the live library so the
-/// hit path allocates nothing, and rebuilt only when the walk is rebuilt.
-struct LibraryStamp(Vec<(String, u32, ComponentType)>);
+/// expensive: a stimulus can store the bytes of a data file, so a by-value key
+/// is megabytes cloned on every change and memcmp'd several times a frame to
+/// answer a question no row asks. This stamp is what a row reads, compared in
+/// place against the live library so the hit path allocates nothing, and
+/// rebuilt only when the walk is rebuilt.
+struct LibraryStamp(Vec<StampedStimulus>);
+
+/// One stimulus, as far as a row reads it.
+struct StampedStimulus {
+    id: StimulusId,
+    name: String,
+    component_type: ComponentType,
+    value: String,
+    params: String,
+}
 
 impl LibraryStamp {
     /// Stamp what the rows will read.
@@ -546,12 +582,12 @@ impl LibraryStamp {
             library
                 .definitions()
                 .iter()
-                .map(|definition| {
-                    (
-                        definition.name().to_owned(),
-                        definition.revision(),
-                        definition.component_type(),
-                    )
+                .map(|definition| StampedStimulus {
+                    id: definition.id(),
+                    name: definition.name().to_owned(),
+                    component_type: definition.component_type(),
+                    value: definition.value.clone(),
+                    params: definition.params.clone(),
                 })
                 .collect(),
         )
@@ -559,17 +595,17 @@ impl LibraryStamp {
 
     /// Whether this stamp still describes `library`, without allocating.
     ///
-    /// Names are compared the way the library resolves them, which is
-    /// case-insensitively; a definition that only moved in the list order
-    /// reads as a miss, which costs one extra walk and can never answer
-    /// wrongly.
+    /// A stimulus that only moved in the list order reads as a miss, which
+    /// costs one extra walk and can never answer wrongly.
     fn still_describes(&self, library: &StimulusLibrary) -> bool {
         let held = library.definitions();
         held.len() == self.0.len()
             && held.iter().zip(&self.0).all(|(definition, stamped)| {
-                definition.revision() == stamped.1
-                    && definition.component_type() == stamped.2
-                    && definition.name().eq_ignore_ascii_case(&stamped.0)
+                definition.id() == stamped.id
+                    && definition.component_type() == stamped.component_type
+                    && definition.name() == stamped.name
+                    && definition.value == stamped.value
+                    && definition.params == stamped.params
             })
     }
 }
@@ -735,16 +771,23 @@ fn placed_source(
     nets: &HashMap<(u64, String), String>,
     stimulus_library: &StimulusLibrary,
 ) -> Option<(PlacedSource, SourceDrive)> {
+    // A follower's row states the drive its stimulus gives it, through the
+    // one resolver every reader uses.
+    let follows = Following::of(stimulus_library.drive_of(component));
+    let placed = component;
+    let driven = stimulus_library.driven(component);
+    let component = driven.as_ref();
     let family = source_family(component.kind)?;
     let params = crate::state::parse_params_string(&component.params);
     let terminals = terminal_nets(component, nets);
     let (ac_magnitude, ac_phase) = ac_drive(component, &params);
-    let card = crate::simulation::stimulus_realize::source_card_text(
-        component,
+    let card = crate::simulation::stimulus_realize::stated_card_text(
+        placed,
         [
             terminals.first().map_or("unconnected", String::as_str),
             terminals.get(1).map_or("unconnected", String::as_str),
         ],
+        stimulus_library,
     )
     .map_err(|errors| errors.join("; "));
     Some((
@@ -756,12 +799,7 @@ fn placed_source(
             key_figure: key_figure(component, &params, deck_spelling),
             ac_magnitude,
             ac_phase,
-            definition_cell: stimulus_library.studio_definition_cell(component),
-            provenance: stimulus_library.provenance_state(component),
-            definition: component
-                .stimulus_provenance
-                .as_ref()
-                .map(|provenance| provenance.definition.clone()),
+            follows,
             card,
             nets: terminals,
             consumers: Vec::new(),
@@ -2432,17 +2470,16 @@ mod tests {
 
         /// The library half of the key is exactly what a row reads from it.
         ///
-        /// Publishing a revision moves every adopter's state, so the walk has
-        /// to run again. Everything else a definition holds — its purpose, the
-        /// bytes of a retained `PWL FILE=` table — is invisible to a row, and a
-        /// key that noticed it would re-walk the whole design because someone
-        /// typed in a description field. The retained table is the reason this
-        /// is a stamp rather than the library itself: it is megabytes, and it
-        /// answers no question this list asks.
+        /// A changed drive moves every follower's row, so the walk has to run
+        /// again. Everything else a stimulus holds — its purpose, the bytes of
+        /// a stored data file — is invisible to a row, and a key that noticed
+        /// it would re-walk the whole design because someone typed in a
+        /// description field. The stored data is the reason this is a stamp
+        /// rather than the library itself: it is megabytes, and it answers no
+        /// question this list asks.
         #[test]
-        fn the_walk_follows_the_revisions_a_row_reads_and_nothing_else() {
-            use crate::state::stimulus_library::definition::{RetainedPwlFile, StimulusDefinition};
-            use crate::state::stimulus_library::draft::DefinitionDraft;
+        fn the_walk_follows_the_drive_a_row_reads_and_nothing_else() {
+            use crate::state::stimulus_library::definition::{StimulusDefinition, StoredDataFile};
 
             let mut root = SchematicState::default();
             root.document_mut_for_test().components.push(source(
@@ -2471,30 +2508,29 @@ mod tests {
             assert_eq!(count(Derivation::PlacedSources), 1, "the second does not");
 
             // Neither of these is a fact any row states.
-            let held = library.get("sensor_drive").cloned().expect("held");
+            let held = library.by_name("sensor_drive").cloned().expect("held");
             let mut quiet = library.clone();
-            let _ = quiet.delete("sensor_drive");
             let mut edited = held.clone();
             edited.purpose = "bench clock".to_owned();
-            edited.pwl_file = Some(RetainedPwlFile::new("step.csv", "0 0\n1e-9 1\n", 17));
-            quiet.insert(edited).expect("insert");
+            edited.data_file = Some(StoredDataFile::new("step.csv", "0 0\n1e-9 1\n".as_bytes()));
+            quiet.replace(edited).expect("replace");
             let _ = design_sources(&design.libraries, &quiet, &projection, None);
             assert_eq!(
                 count(Derivation::PlacedSources),
                 1,
-                "a purpose and a retained table are invisible to every row"
+                "a purpose and stored data are invisible to every row"
             );
 
-            // Publishing is, because every adopter reads `behind` off it.
-            let mut published = library.clone();
-            let mut draft = DefinitionDraft::new(held);
-            draft.edit(|working| working.params = "freq=2k".to_owned());
-            published.apply(&mut draft, crate::state::stimulus_library::now_unix_ms);
-            let _ = design_sources(&design.libraries, &published, &projection, None);
+            // A changed drive is, because every follower's row states it.
+            let mut changed = library.clone();
+            let mut edited = held;
+            edited.params = "freq=2k".to_owned();
+            changed.replace(edited).expect("replace");
+            let _ = design_sources(&design.libraries, &changed, &projection, None);
             assert_eq!(
                 count(Derivation::PlacedSources),
                 2,
-                "a published revision moves every adopter's state"
+                "a changed drive moves every follower's row"
             );
         }
     }

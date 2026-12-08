@@ -1,11 +1,11 @@
-//! Adopting a library definition onto one placed source.
+//! Making one placed source follow a stimulus.
 //!
-//! The left pane is the whole library, grouped by what adopting each definition
-//! would *do* to this instance rather than by what it is: a plain copy, a
-//! re-place, or a refusal. That grouping is the reason the list is worth
-//! reading — a name and a family alone leave the reader to work the consequence
-//! out twenty-four times — and it comes from `AdoptionFit`, which is the
-//! model's answer rather than a second reading of it here.
+//! The left pane is the whole library, grouped by what using each stimulus
+//! would *do* to this instance rather than by what it is: follow it as the
+//! type it is, follow it and change type, or a refusal. That grouping is the
+//! reason the list is worth reading — a name and a type alone leave the reader
+//! to work the consequence out twenty-four times — and the refusal is the
+//! model's own (`refusal_for`), not a second reading of it here.
 //!
 //! The right pane answers the one question the left cannot: what the deck line
 //! becomes. It stacks the instance's current waveform over the waveform it
@@ -19,18 +19,18 @@ use crate::simulation::placed_sources;
 use crate::simulation::stimulus_realize::{self, WaveformTrace};
 use crate::state::Component;
 use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusFamily};
-use crate::state::stimulus_library::provenance::AdoptionFit;
 use crate::ui::input::focus_filter_on_typing;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{Dialog, DialogChoice, DialogHintTone, DialogInitialFocus, DialogSize};
 use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
+use rspice_simulation::netlist_gen::NetlistSourceData;
 
-use super::shell::{self, Fact, MiniCache};
+use super::shell::{self, Fact, MiniCache, MiniKey};
 use super::{StimulusLinkDialogState, consequence, realized};
 
-/// The definition list's pane, and the width it falls back to when the dialog
+/// The stimulus list's pane, and the width it falls back to when the dialog
 /// itself has been narrowed to the viewport.
 const LIST_WIDTH: f32 = 300.0;
 const NARROW_LIST_WIDTH: f32 = 260.0;
@@ -38,7 +38,7 @@ const NARROW_LIST_WIDTH: f32 = 260.0;
 /// loses more by narrowing than a column of names does.
 const NARROW_BODY: f32 = 840.0;
 
-/// One definition row, and the group label above a run of them.
+/// One stimulus row, and the group label above a run of them.
 const ROW_HEIGHT: f32 = 36.0;
 const GROUP_LABEL_HEIGHT: f32 = 24.0;
 
@@ -50,43 +50,42 @@ const MAX_BODY: f32 = 460.0;
 
 /// What the modal is for, for a reader who arrives at it through the
 /// accessibility tree rather than through the schematic.
-const PURPOSE: &str =
-    "Copy a stimulus definition's card onto this instance and record the revision it came from";
+const PURPOSE: &str = "Make this instance follow a stimulus, keeping its own resistances, \
+     capacitance and model";
 
-/// One definition as the list states it.
-pub struct AdoptRow<'a> {
+/// One stimulus as the list states it.
+pub struct UseRow<'a> {
     pub name: String,
-    pub(super) revision: u32,
-    /// What the mini shows if this definition has no curve.
+    /// What the mini shows if this stimulus has no curve.
     pub(super) gap: source_preview::MiniGap,
     /// The dim line under the name, in the order a narrow row should give them
     /// up: the family when its group does not already say it, the key figure,
     /// then the levels. Held apart rather than joined so a row too narrow for
     /// all three drops the last one whole instead of eliding a number.
     pub(super) meta: Vec<String>,
-    /// Why this definition cannot be adopted onto this instance at all.
+    /// Why this stimulus cannot drive this instance at all.
     pub(super) refusal: Option<String>,
     /// The saved waveform, held by the session rather than evaluated here.
     curve: &'a Result<WaveformTrace, String>,
 }
 
 /// One run of rows under one label.
-pub struct AdoptGroup<'a> {
+pub struct UseGroup<'a> {
     pub label: String,
-    pub rows: Vec<AdoptRow<'a>>,
+    pub rows: Vec<UseRow<'a>>,
 }
 
-/// Every definition the library holds, grouped by what adopting it would do and
+/// Every stimulus the library holds, grouped by what using it would do and
 /// narrowed by the filter.
 ///
 /// An empty group is absent rather than headed by nothing: a project with no
 /// current sources should not be told twice that it has none.
-pub fn adopt_groups<'a>(
+pub fn use_groups<'a>(
     model: &Model,
     component: &Component,
     filter: &str,
     cache: &'a MiniCache,
-) -> Vec<AdoptGroup<'a>> {
+) -> Vec<UseGroup<'a>> {
     let reference = component.spice_instance_name();
     let unit = placed_sources::source_unit(component);
     let needle = filter.trim().to_ascii_lowercase();
@@ -109,40 +108,42 @@ pub fn adopt_groups<'a>(
     });
 
     let mut same = Vec::new();
-    let mut replace = Vec::new();
+    let mut retype = Vec::new();
     let mut refused = Vec::new();
     for definition in ordered {
-        let fit = definition.adoption_fit(component);
-        let curve = cache.get(&(definition.name().to_owned(), definition.revision()));
-        let row = AdoptRow {
+        let refusal = definition.refusal_for(component);
+        let same_type = refusal.is_none() && definition.component_type() == component.kind;
+        let curve = cache.get(&MiniKey::of(definition));
+        let row = UseRow {
             name: definition.name().to_owned(),
-            revision: definition.revision(),
             gap: source_preview::MiniGap::of(definition),
-            meta: meta_line(definition, fit == AdoptionFit::Same, unit, curve),
-            refusal: (fit == AdoptionFit::Kind).then(|| definition.kind_refusal(component)),
+            meta: meta_line(definition, same_type, unit, curve),
             curve: curve.unwrap_or(&source_preview::NO_MINI),
+            refusal: refusal.clone(),
         };
-        match fit {
-            AdoptionFit::Same => same.push(row),
-            AdoptionFit::Replace { .. } => replace.push(row),
-            AdoptionFit::Kind => refused.push(row),
+        if refusal.is_some() {
+            refused.push(row);
+        } else if same_type {
+            same.push(row);
+        } else {
+            retype.push(row);
         }
     }
 
-    let family = StimulusFamily::of(component.kind).map_or("this family", StimulusFamily::label);
+    let family = StimulusFamily::of(component.kind).map_or("this type", StimulusFamily::label);
     let other_quantity = if unit == "V" {
-        "Current sources"
+        "Current stimuli"
     } else {
-        "Voltage sources"
+        "Voltage stimuli"
     };
     [
         (
-            format!("Same family \u{00b7} {family} \u{00b7} copies parameters"),
+            format!("Same type \u{00b7} {family} \u{00b7} keeps its own fields"),
             same,
         ),
         (
-            format!("Other families \u{00b7} re-places {reference}"),
-            replace,
+            format!("Other types \u{00b7} changes {reference}'s type"),
+            retype,
         ),
         (
             format!("{other_quantity} \u{00b7} cannot drive {reference}"),
@@ -151,12 +152,12 @@ pub fn adopt_groups<'a>(
     ]
     .into_iter()
     .filter(|(_, rows)| !rows.is_empty())
-    .map(|(label, rows)| AdoptGroup { label, rows })
+    .map(|(label, rows)| UseGroup { label, rows })
     .collect()
 }
 
-/// Whether one definition answers the filter: its name, the family keyword its
-/// card carries, or the purpose it was saved with.
+/// Whether one stimulus answers the filter: its name, the type keyword its
+/// line carries, or the purpose it was saved with.
 fn matches(definition: &StimulusDefinition, needle: &str) -> bool {
     if needle.is_empty() {
         return true;
@@ -206,7 +207,7 @@ fn meta_line(
     parts
 }
 
-/// Render the adopt transaction.
+/// Render the use transaction.
 pub(super) fn render(
     ctx: &egui::Context,
     link: &mut StimulusLinkDialogState,
@@ -219,66 +220,56 @@ pub(super) fn render(
     source_preview::ensure_minis(
         cache,
         &model.workspace.content.stimulus_library,
+        model.workspace.content.project.data_root(),
         session.timing,
     );
-    let groups = adopt_groups(model, component, &session.filter, cache);
+    let groups = use_groups(model, component, &session.filter, cache);
+    let library = &model.workspace.content.stimulus_library;
     let picked = session.pick.as_ref().and_then(|name| {
-        model
-            .workspace
-            .content
-            .stimulus_library
-            .get(name)
-            .filter(|definition| definition.adoption_fit(component) != AdoptionFit::Kind)
+        library
+            .by_name(name)
+            .filter(|definition| definition.refusal_for(component).is_none())
             .cloned()
     });
-    let replaces = picked.as_ref().is_some_and(|definition| {
-        matches!(
-            definition.adoption_fit(component),
-            AdoptionFit::Replace { .. }
-        )
-    });
+    let retypes = picked
+        .as_ref()
+        .is_some_and(|definition| definition.component_type() != component.kind);
     let after = picked
         .as_ref()
         .and_then(|definition| realized(component, definition));
     let after_card = after.as_ref().map(|candidate| {
-        stimulus_realize::source_card_text(
+        stimulus_realize::stated_card_text(
             candidate,
             [session.nets[0].as_str(), session.nets[1].as_str()],
+            library,
         )
         .unwrap_or_else(|errors| errors.join("; "))
     });
     let note = session.error.clone().unwrap_or_else(|| match &picked {
         Some(definition) => consequence(component, definition),
-        None => format!("Pick a definition to copy onto {}.", session.reference),
+        None => format!("Pick a stimulus for {} to follow.", session.reference),
     });
     let tone = if session.error.is_some() {
         DialogHintTone::Error
-    } else if replaces {
+    } else if retypes {
         DialogHintTone::Warn
     } else {
         DialogHintTone::Neutral
     };
-    let title = format!("Adopt a definition onto {}", session.reference);
+    let title = format!("Use a stimulus on {}", session.reference);
     let body_height = body_height(picked.is_some(), after_card.as_deref(), &session.card);
 
-    let dialog = Dialog::new(
-        title.clone(),
-        if replaces {
-            "Re-place and adopt"
-        } else {
-            "Adopt"
-        },
-    )
-    .description(PURPOSE)
-    .size(DialogSize::StimulusLink)
-    .without_header()
-    .flush_body()
-    .manual_body_scroll()
-    .ghost("Cancel")
-    .primary_enabled(picked.is_some())
-    .hint(note)
-    .hint_tone(tone)
-    .initial_focus(DialogInitialFocus::BodyControl);
+    let dialog = Dialog::new(title.clone(), "Use")
+        .description(PURPOSE)
+        .size(DialogSize::StimulusLink)
+        .without_header()
+        .flush_body()
+        .manual_body_scroll()
+        .ghost("Cancel")
+        .primary_enabled(picked.is_some())
+        .hint(note)
+        .hint_tone(tone)
+        .initial_focus(DialogInitialFocus::BodyControl);
 
     let mut pick = session.pick.clone();
     let mut filter = session.filter.clone();
@@ -290,7 +281,7 @@ pub(super) fn render(
                 title: &title,
                 card: &session.card,
                 chip: &session.chip,
-                provenance: session.provenance,
+                missing: session.missing,
             },
         );
         let list_width = if ui.available_width() < NARROW_BODY {
@@ -309,9 +300,12 @@ pub(super) fn render(
                     ui,
                     session,
                     component,
-                    picked.as_ref(),
-                    after.as_ref(),
-                    after_card.as_deref(),
+                    model.source_data(),
+                    Picked {
+                        definition: picked.as_ref(),
+                        after: after.as_ref(),
+                        after_card: after_card.as_deref(),
+                    },
                 );
             },
         );
@@ -327,7 +321,7 @@ pub(super) fn render(
     match choice {
         DialogChoice::Primary => {
             let Some(definition) = picked else { return };
-            match super::commit_adoption(model, session.component_id, &definition) {
+            match super::commit_use(model, session.component_id, &definition) {
                 Ok(line) => {
                     workbench.prompt(line);
                     link.close();
@@ -369,13 +363,13 @@ fn body_height(picked: bool, after_card: Option<&str>, card: &str) -> f32 {
 /// which is where the dialog opens its focus.
 fn list_pane(
     ui: &mut Ui,
-    groups: &[AdoptGroup<'_>],
+    groups: &[UseGroup<'_>],
     filter: &mut String,
     pick: &mut Option<String>,
 ) -> egui::Id {
     let t = Tokens::get(ui.ctx());
     let width = ui.available_width();
-    let filter_id = ui.id().with("stimulus-adopt-filter");
+    let filter_id = ui.id().with("stimulus-use-filter");
     egui::Frame::NONE
         .inner_margin(egui::Margin {
             left: shell::PANE_INSET,
@@ -389,13 +383,13 @@ fn list_pane(
                 [ui.available_width(), t.metrics.ctl_h],
                 egui::TextEdit::singleline(filter)
                     .id(filter_id)
-                    .hint_text("Filter definitions")
+                    .hint_text("Filter stimuli")
                     .font(theme::field_mono())
                     .margin(egui::Margin::symmetric(8, 4)),
             );
             ui.ctx().accesskit_node_builder(response.id, |node| {
-                node.set_label("Filter definitions");
-                node.set_description("Matches a definition's name, family or purpose");
+                node.set_label("Filter stimuli");
+                node.set_description("Matches a stimulus's name, type or purpose");
             });
             // Escape belongs to the filter while the filter holds something and
             // to the dialog otherwise. Consumed here, before the kit reads it,
@@ -410,7 +404,7 @@ fn list_pane(
             focus_filter_on_typing(ui, filter_id);
             ui.add_space(10.0);
             egui::ScrollArea::vertical()
-                .id_salt("stimulus-adopt-definitions")
+                .id_salt("stimulus-use-stimuli")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     for (index, group) in groups.iter().enumerate() {
@@ -428,7 +422,7 @@ fn list_pane(
                     if groups.is_empty() {
                         ui.add_space(10.0);
                         ui.label(
-                            egui::RichText::new("No definition matches this filter")
+                            egui::RichText::new("No stimulus matches this filter")
                                 .font(theme::sans(tokens::FS_0, FontWeight::Regular))
                                 .color(t.color.text_faint),
                         );
@@ -439,12 +433,12 @@ fn list_pane(
 }
 
 /// Move the pick with the arrow keys, across the group boundaries and over the
-/// rows that cannot be adopted.
+/// rows whose stimulus cannot drive this instance.
 ///
 /// A disabled row is skipped rather than selected and then refused: the primary
 /// reads its enablement from the pick, so landing on one would leave a reader
 /// pressing a button that does nothing with no sentence saying why.
-fn step_selection(ui: &Ui, groups: &[AdoptGroup<'_>], pick: &mut Option<String>) {
+fn step_selection(ui: &Ui, groups: &[UseGroup<'_>], pick: &mut Option<String>) {
     let step = ui.input_mut(|input| {
         i32::from(input.consume_key(Modifiers::NONE, Key::ArrowDown))
             - i32::from(input.consume_key(Modifiers::NONE, Key::ArrowUp))
@@ -462,7 +456,7 @@ fn step_selection(ui: &Ui, groups: &[AdoptGroup<'_>], pick: &mut Option<String>)
 /// Separated from the input read so the rule can be stated without a frame: the
 /// claim worth holding is that no walk of this list ever arrives on a row the
 /// primary would refuse.
-pub fn stepped(groups: &[AdoptGroup<'_>], pick: Option<&str>, step: i32) -> Option<String> {
+pub fn stepped(groups: &[UseGroup<'_>], pick: Option<&str>, step: i32) -> Option<String> {
     let reachable: Vec<&str> = groups
         .iter()
         .flat_map(|group| group.rows.iter())
@@ -497,12 +491,11 @@ fn group_label(ui: &mut Ui, label: &str) {
     );
 }
 
-/// One definition row: its saved waveform, its name over its facts, and the
-/// revision this copy would come from.
+/// One stimulus row: its waveform, and its name over its facts.
 ///
 /// Every run is painted rather than added as a label: a label inside a click
 /// rect swallows the press that was meant for the row.
-fn definition_row(ui: &mut Ui, row: &AdoptRow<'_>, selected: bool) -> egui::Response {
+fn definition_row(ui: &mut Ui, row: &UseRow<'_>, selected: bool) -> egui::Response {
     let t = Tokens::get(ui.ctx());
     let enabled = row.refusal.is_none();
     let (rect, response) = ui.allocate_exact_size(
@@ -515,8 +508,8 @@ fn definition_row(ui: &mut Ui, row: &AdoptRow<'_>, selected: bool) -> egui::Resp
     );
     let meta = row.meta.join(" \u{00b7} ");
     let announcement = match row.refusal.as_deref() {
-        Some(refusal) => format!("{} r{} {meta}. {refusal}", row.name, row.revision),
-        None => format!("{} r{} {meta}", row.name, row.revision),
+        Some(refusal) => format!("{} {meta}. {refusal}", row.name),
+        None => format!("{} {meta}", row.name),
     };
     response.widget_info(|| {
         egui::WidgetInfo::selected(
@@ -549,25 +542,8 @@ fn definition_row(ui: &mut Ui, row: &AdoptRow<'_>, selected: bool) -> egui::Resp
     );
     source_preview::paint_mini(ui.painter(), &t, mini, row.curve, row.gap, enabled);
 
-    let revision_left = rect.right() - 34.0;
-    ui.painter().rect_filled(
-        Rect::from_min_size(
-            egui::pos2(revision_left, rect.center().y - 7.0),
-            vec2(24.0, 14.0),
-        ),
-        3.0,
-        t.color.bg_inset,
-    );
-    ui.painter().text(
-        egui::pos2(revision_left + 12.0, rect.center().y),
-        egui::Align2::CENTER_CENTER,
-        format!("r{}", row.revision),
-        theme::mono(tokens::FS_0, FontWeight::Regular),
-        t.color.text_faint,
-    );
-
     let text_left = mini.right() + 10.0;
-    let text_width = (revision_left - 8.0 - text_left).max(20.0);
+    let text_width = (rect.right() - 10.0 - text_left).max(20.0);
     let name_colour = if enabled {
         t.color.text
     } else {
@@ -581,8 +557,8 @@ fn definition_row(ui: &mut Ui, row: &AdoptRow<'_>, selected: bool) -> egui::Resp
         theme::mono(tokens::FS_0, FontWeight::Medium),
         name_colour,
     );
-    // The meta line says what the definition *is*, on a refused row as much as
-    // on an adoptable one: why it is refused is on the row's hover, where a
+    // The meta line says what the stimulus *is*, on a refused row as much as
+    // on a usable one: why it is refused is on the row's hover, where a
     // whole sentence has room, and repeating it here only elides it.
     let meta_font = theme::mono(tokens::FS_MICRO, FontWeight::Regular);
     let fitted = fitted_meta(ui, &row.meta, text_width, meta_font.clone());
@@ -636,16 +612,27 @@ fn elided(
     shell::painted_run(ui, rect, false, text, font, color);
 }
 
-/// The right pane: the two strips, the card the transaction writes, and the
+/// The stimulus picked, and the instance and line it would leave.
+struct Picked<'a> {
+    definition: Option<&'a StimulusDefinition>,
+    after: Option<&'a Component>,
+    after_card: Option<&'a str>,
+}
+
+/// The right pane: the two strips, the line the transaction writes, and the
 /// three facts a reader checks before committing.
 fn preview_pane(
     ui: &mut Ui,
     session: &StimulusLinkDialogState,
     component: &Component,
-    picked: Option<&StimulusDefinition>,
-    after: Option<&Component>,
-    after_card: Option<&str>,
+    source_data: NetlistSourceData<'_>,
+    picked: Picked<'_>,
 ) {
+    let Picked {
+        definition: picked,
+        after,
+        after_card,
+    } = picked;
     let width = ui.available_width();
     let unit = placed_sources::source_unit(component);
     let family = StimulusFamily::of(component.kind).map_or_else(
@@ -657,25 +644,12 @@ fn preview_pane(
         .show(ui, |ui| {
             ui.set_width(width - 2.0 * f32::from(shell::PANE_INSET));
             ui.spacing_mut().item_spacing.y = 0.0;
-            // The candidate carries the picked definition's card, so its table
-            // is found with that definition's retained copy, not the one the
-            // instance may have adopted before.
-            let picked_table = picked
-                .and_then(|definition| definition.pwl_file.as_ref())
-                .and_then(|table| crate::simulation::table_route::materialized(table).ok());
-            let mut specs = vec![source_preview::preview_spec(
-                component,
-                session.instance_tables(),
-            )];
-            specs.extend(after.map(|candidate| {
-                source_preview::preview_spec(
-                    candidate,
-                    crate::simulation::table_route::TableSources {
-                        retained: picked_table.as_deref(),
-                        ..session.instance_tables()
-                    },
-                )
-            }));
+            // The candidate follows the picked stimulus, so both rows are read
+            // through the project's source data as the run reads them.
+            let mut specs = vec![source_preview::preview_spec(component, source_data)];
+            specs.extend(
+                after.map(|candidate| source_preview::preview_spec(candidate, source_data)),
+            );
             // Both rows over one part of the run, so an edge in one stands over
             // the same time in the other.
             let curves = source_preview::source_curves(&specs, session.timing);
@@ -683,9 +657,8 @@ fn preview_pane(
             let next = curves.curves.get(1);
             let after_caption = picked.map(|definition| {
                 format!(
-                    "After adoption \u{00b7} {} r{} \u{00b7} {}",
+                    "Following \u{00b7} {} \u{00b7} {}",
                     definition.name(),
-                    definition.revision(),
                     definition.family().label()
                 )
             });
@@ -720,7 +693,7 @@ fn preview_pane(
                 shell::caption_row(
                     ui,
                     &format!(
-                        "Pick a definition to see the card {} would hold",
+                        "Pick a stimulus to see the line {} would write",
                         session.reference
                     ),
                     None,
@@ -732,7 +705,7 @@ fn preview_pane(
                 ui.add_space(4.0);
                 ui.add(egui::Label::new(
                     egui::RichText::new(format!(
-                        "{} already holds this card; adopting records the receipt",
+                        "{} already writes this line; using the stimulus keeps it",
                         session.reference
                     ))
                     .font(theme::sans(tokens::FS_0, FontWeight::Regular))
@@ -743,28 +716,25 @@ fn preview_pane(
                 return;
             };
             ui.add_space(12.0);
-            let re_placed = matches!(
-                definition.adoption_fit(component),
-                AdoptionFit::Replace { .. }
-            );
+            let retyped = definition.component_type() != component.kind;
             let from_family = format!("{family} source");
             let to_family = format!("{} source", definition.family().label());
             let terminals = format!("{}, {} kept", session.nets[0], session.nets[1]);
-            let adopted = format!("adopted \u{00b7} r{}", definition.revision());
+            let follows = format!("follows {}", definition.name());
             shell::facts(
                 ui,
                 96.0,
                 &[
                     (
                         "Component",
-                        if re_placed {
+                        if retyped {
                             Fact::Transition(&from_family, &to_family)
                         } else {
                             Fact::Plain(&from_family)
                         },
                     ),
                     ("Terminals", Fact::Plain(&terminals)),
-                    ("Provenance", Fact::Transition(&session.chip, &adopted)),
+                    ("Drive", Fact::Transition(&session.chip, &follows)),
                 ],
             );
         });

@@ -60,17 +60,17 @@ fn editing_the_purpose_goes_through_the_draft_and_is_undoable() {
             .workspace
             .content
             .stimulus_library
-            .get("sensor_diff_1k")
+            .by_name("sensor_diff_1k")
             .expect("held")
             .purpose
             .is_empty()
     );
 }
 
-/// Place arms the cursor with the library's saved revision, and says so when
+/// Place arms the cursor with the library's saved stimulus, and says so when
 /// the editor is holding a draft it is not placing.
 #[test]
-fn place_arms_the_saved_revision_and_warns_about_an_unapplied_draft() {
+fn place_arms_the_saved_stimulus_and_warns_about_an_unapplied_draft() {
     use rspice_app_state::state::Tool;
 
     let mut app = RSpiceApp::test_instance();
@@ -96,7 +96,6 @@ fn place_arms_the_saved_revision_and_warns_about_an_unapplied_draft() {
         .clone()
         .expect("a definition is armed");
     assert_eq!(armed.definition(), "sensor_diff_1k");
-    assert_eq!(armed.revision(), 1);
     assert!(
         !prompt_says(&app.state, "apply the draft first"),
         "a clean definition was warned about"
@@ -108,7 +107,7 @@ fn place_arms_the_saved_revision_and_warns_about_an_unapplied_draft() {
         .workspace
         .content
         .stimulus_library
-        .get("sensor_diff_1k")
+        .by_name("sensor_diff_1k")
         .cloned()
         .expect("held");
     app.state
@@ -125,9 +124,9 @@ fn place_arms_the_saved_revision_and_warns_about_an_unapplied_draft() {
     assert!(
         prompt_says(
             &app.state,
-            "Placement copies the saved r1 of 'sensor_diff_1k'; apply the draft first"
+            "The placed source follows 'sensor_diff_1k' as the library holds it"
         ),
-        "the reader was not told which revision the pointer is carrying"
+        "the reader was not told what the pointer is carrying"
     );
     assert_eq!(
         app.state
@@ -137,8 +136,7 @@ fn place_arms_the_saved_revision_and_warns_about_an_unapplied_draft() {
             .editor
             .pending_stimulus
             .as_ref()
-            .map(rspice_app_state::state::PendingStimulusPlacement::revision),
-        Some(1),
-        "the draft was armed instead of the published revision"
+            .map(rspice_app_state::state::PendingStimulusPlacement::definition),
+        Some("sensor_diff_1k"),
     );
 }

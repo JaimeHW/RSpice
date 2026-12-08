@@ -5,7 +5,6 @@
 //! design check equals its node in the emitted deck. A disagreement is fixed in
 //! the shared extraction, never patched into one consumer.
 
-use crate::simulation::table_route::SourceFiles;
 use crate::state::ComponentType;
 use crate::state::{
     Bus, BusDeclaration, BusSlice, BusTapOrientation, Cell, CellViewRef, Component, Library,
@@ -17,7 +16,7 @@ use rspice_design::drc::{DrcConfig, DrcResult, extract_checked_design, run_check
 use rspice_design::drc::{DrcLocation, DrcSeverity, DrcViolation, DrcViolationType};
 use rspice_design::hierarchy::HierarchySource;
 use rspice_design::schematic::document::SchematicDocument;
-use rspice_simulation::netlist_gen::{NetlistSourceData, generate_netlist_hierarchical};
+use rspice_simulation::netlist_gen::generate_netlist_hierarchical;
 use std::collections::HashMap;
 
 fn port(name: &str, direction: PortDirection) -> PortSpec {
@@ -601,7 +600,7 @@ fn a_bus_bit_terminal_carries_the_deck_node_in_the_check() {
         &HierarchySource::from_buffers(
             &std::collections::HashMap::<String, SchematicDocument>::new(),
         ),
-        &NetlistSourceData::new(&SourceFiles),
+        &crate::simulation::table_route::fixture_source_data(),
     );
     assert_eq!(
         deck.point_to_net.get(&Point::new(60, 40)),
@@ -695,7 +694,7 @@ fn assert_erc_and_deck_agree(
         schematic,
         &[],
         hierarchy,
-        &NetlistSourceData::new(&SourceFiles),
+        &crate::simulation::table_route::fixture_source_data(),
     );
     let (components, _) = extract_checked_design(schematic, hierarchy);
     for component in &components {

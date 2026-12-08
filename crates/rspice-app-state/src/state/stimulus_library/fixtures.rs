@@ -15,7 +15,7 @@
 
 use crate::state::ComponentType;
 
-use super::definition::{RetainedPwlFile, StimulusDefinition};
+use super::definition::{StimulusDefinition, StoredDataFile};
 use super::library::StimulusLibrary;
 
 /// One fixture row: name, type, primary value, parameter string.
@@ -104,7 +104,7 @@ const ROWS: [Row; 14] = [
     ),
 ];
 
-/// The retained table `bridge_meas_step` carries, so the file editor has bytes
+/// The stored table `bridge_meas_step` carries, so the file editor has bytes
 /// to describe — and the preview a waveform to draw — without reaching a lab
 /// share that is not there.
 ///
@@ -128,11 +128,7 @@ pub(crate) fn definition(name: &str) -> StimulusDefinition {
     definition.value = value.to_owned();
     definition.params = params.to_owned();
     if kind == ComponentType::VoltageSourcePwlFile {
-        definition.pwl_file = Some(RetainedPwlFile::new(
-            "bridge_step_c07.csv",
-            MEASURED_TABLE,
-            1_755_000_000_000,
-        ));
+        definition.data_file = Some(StoredDataFile::new(value, MEASURED_TABLE.as_bytes()));
     }
     definition
 }

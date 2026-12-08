@@ -49,19 +49,19 @@ pub fn stage_size(width: f32, height: f32) -> egui::Vec2 {
     vec2(columns.max(320.0), rows.max(240.0))
 }
 
-/// One placed source that has adopted a fixture definition.
-pub fn adopter(model: &mut Model, name: &str, instance: &str) -> u64 {
+/// One placed source that follows a fixture stimulus.
+pub fn follower(model: &mut Model, name: &str, instance: &str) -> u64 {
     let definition = model
         .workspace
         .content
         .stimulus_library
-        .get(name)
+        .by_name(name)
         .cloned()
-        .expect("fixture definition");
+        .expect("fixture stimulus");
     let id = 7;
     let mut component = Component::new(id, definition.component_type(), Point::new(4, 4));
     component.name = instance.to_owned();
-    definition.adopt_onto(&mut component).expect("adopt");
+    definition.use_on(&mut component).expect("use");
     model
         .schematic
         .document_mut_for_test()

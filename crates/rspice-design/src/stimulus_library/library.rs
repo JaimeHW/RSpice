@@ -1,19 +1,19 @@
-//! The set of definitions one project owns.
+//! The set of stimuli one project owns.
 //!
-//! The library is a field of `ProjectWorkspace`, not a file beside it. A
-//! sidecar would spend from the durable-path budget every save already hangs
-//! sidecars off, and it would give a project two halves that can be separated;
-//! definitions ride the project document exactly as report and visualization
-//! documents do, and a project written before the library existed loads with an
-//! empty one.
+//! The library is a field of `ProjectWorkspace`, not a file beside it: stimuli
+//! ride the project document exactly as report and visualization documents
+//! do, and a project with no stimulus writes nothing for it.
+//!
+//! Every record is found by its id. A name finds a record too, the way a
+//! reader types it, but names are display text: two records never share a
+//! name, and a name a deleted record had means nothing afterwards.
 
 use serde::{Deserialize, Serialize};
 
-use super::definition::{StimulusDefinition, StimulusDefinitionError, StimulusFamily};
-use super::draft::DefinitionDraft;
+use super::definition::{StimulusDefinition, StimulusDefinitionError, StimulusFamily, StimulusId};
 use crate::schematic::component_type::ComponentType;
 
-/// Every stimulus definition this project owns, in the order they are listed.
+/// Every stimulus this project owns, in the order they are listed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StimulusLibrary {
@@ -22,64 +22,76 @@ pub struct StimulusLibrary {
 }
 
 impl StimulusLibrary {
+    /// A library holding no stimulus, for a generator with no project behind
+    /// it: a test fixture or a deck read on its own.
+    #[must_use]
+    pub fn empty() -> &'static Self {
+        static EMPTY: StimulusLibrary = StimulusLibrary {
+            definitions: Vec::new(),
+        };
+        &EMPTY
+    }
+
     /// Whether this project has authored any stimulus at all.
     ///
     /// Named rather than derived because it is the `skip_serializing_if` the
-    /// project field uses: an untouched library must leave no trace in the
-    /// document, so a project that never opened the workspace round-trips byte
-    /// for byte.
+    /// project field uses: an untouched library leaves no trace in the
+    /// document.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.definitions.is_empty()
     }
 
-    /// How many definitions the library holds.
+    /// How many stimuli the library holds.
     #[must_use]
     pub fn len(&self) -> usize {
         self.definitions.len()
     }
 
-    /// Every definition, in list order.
+    /// Every stimulus, in list order.
     #[must_use]
     pub fn definitions(&self) -> &[StimulusDefinition] {
         &self.definitions
     }
 
-    /// The definition of that name, if the library holds one.
-    ///
-    /// Names are compared case-insensitively, because SPICE reads instance and
-    /// source names that way and a library that let `VDD` and `vdd` coexist
-    /// would produce two definitions that place the same card.
-    ///
-    /// A name a definition used to answer to resolves to it as well, and that
-    /// is what makes renaming safe: a placed source keeps the name it copied
-    /// until someone re-adopts, so a library that only knew current names
-    /// would tell every adopter its definition had been removed the moment a
-    /// spelling was corrected. Current names are searched first, so a name in
-    /// use is never shadowed by another record's history.
+    /// The stimulus with this id, if the library holds it.
     #[must_use]
-    pub fn get(&self, name: &str) -> Option<&StimulusDefinition> {
+    pub fn get(&self, id: StimulusId) -> Option<&StimulusDefinition> {
         self.definitions
             .iter()
-            .find(|definition| definition.name().eq_ignore_ascii_case(name))
-            .or_else(|| {
-                self.definitions
-                    .iter()
-                    .find(|definition| definition.answers_to(name))
-            })
+            .find(|definition| definition.id() == id)
     }
 
-    /// Add a definition, refusing a name the library already answers to.
+    /// The stimulus with this id, to change in place.
+    pub fn get_mut(&mut self, id: StimulusId) -> Option<&mut StimulusDefinition> {
+        self.definitions
+            .iter_mut()
+            .find(|definition| definition.id() == id)
+    }
+
+    /// The stimulus of that name, if the library holds one.
     ///
-    /// A name another record used to carry is refused as firmly as one in use:
-    /// an instance that adopted under the old name would otherwise resolve to
-    /// whichever record the search reached first, and the card it is holding
-    /// came from neither.
+    /// Names are compared case-insensitively, because SPICE reads names that
+    /// way and a library that let `VDD` and `vdd` coexist would hold two
+    /// stimuli a reader cannot tell apart.
+    #[must_use]
+    pub fn by_name(&self, name: &str) -> Option<&StimulusDefinition> {
+        self.definitions
+            .iter()
+            .find(|definition| definition.name().eq_ignore_ascii_case(name.trim()))
+    }
+
+    /// Add a stimulus, refusing a name or an id the library already holds.
     pub fn insert(
         &mut self,
         definition: StimulusDefinition,
     ) -> Result<(), StimulusDefinitionError> {
-        if self.get(definition.name()).is_some() {
+        if self.by_name(definition.name()).is_some() {
+            return Err(StimulusDefinitionError::DuplicateName(
+                definition.name().to_owned(),
+            ));
+        }
+        if self.get(definition.id()).is_some() {
             return Err(StimulusDefinitionError::DuplicateName(
                 definition.name().to_owned(),
             ));
@@ -88,80 +100,68 @@ impl StimulusLibrary {
         Ok(())
     }
 
-    /// Publish the draft's working record as the next revision.
+    /// Replace the record with the same id, keeping its place in the list.
     ///
-    /// Returns the revision the library now holds. Adopters are deliberately
-    /// untouched: they own their cards, so publishing moves the library and
-    /// leaves every instance reading `behind` until someone re-adopts.
-    pub fn apply(&mut self, draft: &mut DefinitionDraft, now_unix_ms: impl FnOnce() -> u64) -> u32 {
-        let published = draft.apply(now_unix_ms);
-        let revision = published.revision();
-        match self
-            .definitions
-            .iter_mut()
-            .find(|definition| definition.name().eq_ignore_ascii_case(published.name()))
+    /// Refuses a name another record holds. Followers read the record by id,
+    /// so every one of them reads the replacement at once.
+    pub fn replace(
+        &mut self,
+        definition: StimulusDefinition,
+    ) -> Result<(), StimulusDefinitionError> {
+        if self
+            .by_name(definition.name())
+            .is_some_and(|holder| holder.id() != definition.id())
         {
-            Some(existing) => *existing = published,
-            None => self.definitions.push(published),
+            return Err(StimulusDefinitionError::DuplicateName(
+                definition.name().to_owned(),
+            ));
         }
-        revision
+        let held = self
+            .get_mut(definition.id())
+            .ok_or_else(|| StimulusDefinitionError::Unknown(definition.name().to_owned()))?;
+        *held = definition;
+        Ok(())
     }
 
-    /// Rename a definition in place, refusing a name the library already
-    /// holds.
-    ///
-    /// In place, because [`Self::apply`] matches the record it publishes by
-    /// name: a renamed draft applied without this would be appended beside the
-    /// record it came from and the library would hold the definition twice.
-    /// The instances that adopted it are the caller's to repoint — they carry
-    /// their own copy of the name and the library has never seen them.
-    pub fn rename(&mut self, old: &str, new: &str) -> Result<(), StimulusDefinitionError> {
-        // A record may take back a name it used to answer to, and only that
-        // record may: `get` resolves former names, so the refusal asks whether
-        // the name resolves to somebody else.
-        let taken = self.get(new).is_some_and(|holder| !holder.answers_to(old));
-        if taken {
-            return Err(StimulusDefinitionError::DuplicateName(new.to_owned()));
+    /// Rename a stimulus in place, refusing a name another record holds.
+    pub fn rename(&mut self, id: StimulusId, name: &str) -> Result<(), StimulusDefinitionError> {
+        if self.by_name(name).is_some_and(|holder| holder.id() != id) {
+            return Err(StimulusDefinitionError::DuplicateName(
+                name.trim().to_owned(),
+            ));
         }
-        self.definitions
-            .iter_mut()
-            .find(|definition| definition.name().eq_ignore_ascii_case(old))
-            .ok_or_else(|| StimulusDefinitionError::Unknown(old.to_owned()))?
-            .rename(new)
+        self.get_mut(id)
+            .ok_or_else(|| StimulusDefinitionError::Unknown(name.to_owned()))?
+            .rename(name)
     }
 
-    /// Remove a definition. Adopters keep their cards and read
-    /// `definition removed`.
-    pub fn delete(&mut self, name: &str) -> Option<StimulusDefinition> {
+    /// Remove a stimulus. Its name is free again at once, and nothing that
+    /// followed it follows anything the library holds.
+    pub fn delete(&mut self, id: StimulusId) -> Option<StimulusDefinition> {
         let index = self
             .definitions
             .iter()
-            .position(|definition| definition.name().eq_ignore_ascii_case(name))?;
+            .position(|definition| definition.id() == id)?;
         Some(self.definitions.remove(index))
     }
 
-    /// Copy a definition under a fresh name, starting its revisions over.
-    ///
-    /// A duplicate is a new definition rather than a branch of an old one, so
-    /// it opens at `r1`: there is no history for it to be behind.
+    /// Copy a stimulus under a fresh id and a free name.
     pub fn duplicate(
         &mut self,
-        name: &str,
+        id: StimulusId,
         now_unix_ms: impl FnOnce() -> u64,
     ) -> Result<&StimulusDefinition, StimulusDefinitionError> {
         let source = self
-            .get(name)
-            .ok_or_else(|| StimulusDefinitionError::Unknown(name.to_owned()))?;
-        let mut copy = source.clone();
-        copy.rename(self.unique_name(&format!("{}_copy", source.name())))?;
-        copy.restart_revisions(now_unix_ms);
-        self.definitions.push(copy);
-        self.definitions.last().ok_or_else(|| {
-            StimulusDefinitionError::Unknown("the definition just pushed".to_owned())
-        })
+            .get(id)
+            .ok_or_else(|| StimulusDefinitionError::Unknown(id.to_string()))?;
+        let copy = source.copy_as(
+            self.unique_name(&format!("{}_copy", source.name())),
+            now_unix_ms,
+        );
+        self.push(copy)
     }
 
-    /// A fresh `r1` definition of one family, under a generated unique name.
+    /// A fresh stimulus of one type, under a generated free name.
     pub fn new_definition(
         &mut self,
         component_type: ComponentType,
@@ -172,21 +172,29 @@ impl StimulusLibrary {
             .name_stem();
         let definition =
             StimulusDefinition::new(self.unique_name(stem), component_type, now_unix_ms)?;
-        self.definitions.push(definition);
-        self.definitions.last().ok_or_else(|| {
-            StimulusDefinitionError::Unknown("the definition just pushed".to_owned())
-        })
+        self.push(definition)
     }
 
-    /// `stem`, or the first `stem_2`, `stem_3`, … the library does not hold.
-    fn unique_name(&self, stem: &str) -> String {
-        if self.get(stem).is_none() {
+    /// `stem`, or the first `stem_2`, `stem_3`, … no record holds.
+    #[must_use]
+    pub fn unique_name(&self, stem: &str) -> String {
+        if self.by_name(stem).is_none() {
             return stem.to_owned();
         }
         (2_u32..)
             .map(|suffix| format!("{stem}_{suffix}"))
-            .find(|candidate| self.get(candidate).is_none())
+            .find(|candidate| self.by_name(candidate).is_none())
             .unwrap_or_else(|| stem.to_owned())
+    }
+
+    fn push(
+        &mut self,
+        definition: StimulusDefinition,
+    ) -> Result<&StimulusDefinition, StimulusDefinitionError> {
+        self.insert(definition)?;
+        self.definitions
+            .last()
+            .ok_or_else(|| StimulusDefinitionError::Unknown("the stimulus just added".to_owned()))
     }
 }
 
@@ -194,14 +202,22 @@ impl StimulusLibrary {
 mod tests {
     use super::*;
 
+    fn library(names: &[&str]) -> StimulusLibrary {
+        let mut library = StimulusLibrary::default();
+        for name in names {
+            library
+                .insert(
+                    StimulusDefinition::new(*name, ComponentType::VoltageSource, || 42)
+                        .expect("stimulus"),
+                )
+                .expect("insert");
+        }
+        library
+    }
+
     #[test]
     fn names_are_unique_case_insensitively() {
-        let mut library = StimulusLibrary::default();
-        library
-            .insert(
-                StimulusDefinition::new("vdd", ComponentType::VoltageSource, || 42).expect("ok"),
-            )
-            .expect("insert");
+        let mut library = library(&["vdd"]);
         assert!(
             library
                 .insert(
@@ -210,33 +226,23 @@ mod tests {
                 )
                 .is_err()
         );
-        assert!(library.get("VdD").is_some());
+        assert!(library.by_name("VdD").is_some());
     }
 
     #[test]
-    fn a_new_definition_is_named_after_its_family_and_never_collides() {
+    fn a_new_stimulus_is_named_after_its_type_and_never_collides() {
         let mut library = StimulusLibrary::default();
-        assert_eq!(
-            library
-                .new_definition(ComponentType::VoltageSourcePulse, || 42)
-                .expect("new")
-                .name(),
-            "pulse"
-        );
-        assert_eq!(
-            library
-                .new_definition(ComponentType::CurrentSourcePulse, || 42)
-                .expect("new")
-                .name(),
-            "pulse_2"
-        );
-        assert_eq!(
-            library
-                .new_definition(ComponentType::VoltageSourcePwlFile, || 42)
-                .expect("new")
-                .name(),
-            "pwl_file"
-        );
+        for (kind, expected) in [
+            (ComponentType::VoltageSourcePulse, "pulse"),
+            (ComponentType::CurrentSourcePulse, "pulse_2"),
+            (ComponentType::VoltageSourcePwlFile, "pwl_file"),
+            (ComponentType::VoltageSourceAc, "dc"),
+        ] {
+            assert_eq!(
+                library.new_definition(kind, || 42).expect("new").name(),
+                expected
+            );
+        }
         assert!(
             library
                 .new_definition(ComponentType::Resistor, || 42)
@@ -244,178 +250,70 @@ mod tests {
         );
     }
 
+    /// A duplicate is a new stimulus: its own id under a free name, so
+    /// nothing that follows the original ever reads it.
     #[test]
-    fn a_duplicate_opens_at_r1_under_a_fresh_name() {
-        let mut library = StimulusLibrary::default();
-        let mut definition =
-            StimulusDefinition::new("vdd_operate", ComponentType::VoltageSource, || 42)
-                .expect("ok");
-        definition.publish_next_revision(|| 42);
-        definition.publish_next_revision(|| 42);
-        library.insert(definition).expect("insert");
-
-        let name = library
-            .duplicate("vdd_operate", || 42)
-            .expect("duplicate")
-            .name()
-            .to_owned();
-        assert_eq!(name, "vdd_operate_copy");
-        assert_eq!(
-            library.get(&name).map(StimulusDefinition::revision),
-            Some(1)
-        );
+    fn a_duplicate_has_its_own_id_under_a_free_name() {
+        let mut library = library(&["vdd_operate"]);
+        let original = library.by_name("vdd_operate").expect("held").id();
+        let copy = library.duplicate(original, || 42).expect("duplicate");
+        assert_eq!(copy.name(), "vdd_operate_copy");
+        assert_ne!(copy.id(), original);
         assert_eq!(
             library
-                .duplicate("vdd_operate", || 42)
+                .duplicate(original, || 42)
                 .expect("duplicate")
                 .name(),
             "vdd_operate_copy_2"
         );
-        assert!(library.duplicate("nothing", || 42).is_err());
+        assert!(library.duplicate(StimulusId::new(), || 42).is_err());
     }
 
-    #[test]
-    fn apply_publishes_the_next_revision_in_place() {
-        let mut library = StimulusLibrary::default();
-        let definition =
-            StimulusDefinition::new("vdd_operate", ComponentType::VoltageSource, || 42)
-                .expect("ok");
-        library.insert(definition.clone()).expect("insert");
-
-        let mut draft = DefinitionDraft::new(definition);
-        draft.edit(|working| working.value = "1.8".to_owned());
-        assert_eq!(library.apply(&mut draft, || 42), 2);
-        assert_eq!(library.len(), 1);
-        assert_eq!(library.get("vdd_operate").expect("held").value, "1.8");
-    }
-
-    /// A rename keeps the record where it was, so publishing the renamed
-    /// draft replaces it rather than appending a second copy.
     #[test]
     fn a_rename_moves_the_record_in_place_and_refuses_a_name_in_use() {
-        let mut library = StimulusLibrary::default();
-        for name in ["first", "second"] {
-            library
-                .insert(
-                    StimulusDefinition::new(name, ComponentType::VoltageSource, || 42).expect("ok"),
-                )
-                .expect("insert");
-        }
-
-        assert!(library.rename("first", "SECOND").is_err());
-        assert!(library.rename("missing", "third").is_err());
-        library.rename("first", "renamed").expect("rename");
+        let mut library = library(&["first", "second"]);
+        let first = library.by_name("first").expect("held").id();
+        assert!(library.rename(first, "SECOND").is_err());
+        assert!(library.rename(StimulusId::new(), "third").is_err());
+        library.rename(first, "renamed").expect("rename");
         assert_eq!(
-            library
-                .definitions()
-                .iter()
-                .map(StimulusDefinition::name)
-                .collect::<Vec<_>>(),
-            vec!["renamed", "second"]
+            library.get(first).map(StimulusDefinition::name),
+            Some("renamed")
         );
-
-        let mut draft = DefinitionDraft::new(library.get("renamed").expect("held").clone());
-        draft.edit(|working| working.value = "1.8".to_owned());
-        assert_eq!(library.apply(&mut draft, || 42), 2);
-        assert_eq!(library.len(), 2);
-    }
-
-    /// A name a definition used to carry still finds it, and no other
-    /// definition may take that name: an instance that adopted under it would
-    /// otherwise resolve to a record whose card it never copied.
-    #[test]
-    fn a_former_name_resolves_to_its_definition_and_cannot_be_taken() {
-        let mut library = StimulusLibrary::default();
-        library
-            .insert(
-                StimulusDefinition::new("vdd_oprate", ComponentType::VoltageSource, || 42)
-                    .expect("ok"),
-            )
-            .expect("insert");
-        library.rename("vdd_oprate", "vdd_operate").expect("rename");
-
+        assert!(library.by_name("first").is_none());
+        // Taking one's own name back in another case is a rename like any other.
+        library.rename(first, "RENAMED").expect("rename");
         assert_eq!(
-            library.get("vdd_oprate").map(StimulusDefinition::name),
-            Some("vdd_operate")
-        );
-        assert_eq!(
-            library.get("VDD_OPRATE").map(StimulusDefinition::name),
-            Some("vdd_operate")
-        );
-        assert!(
-            library
-                .insert(
-                    StimulusDefinition::new("vdd_oprate", ComponentType::VoltageSource, || 42)
-                        .expect("ok")
-                )
-                .is_err()
-        );
-        // Taking a name back leaves the record answering to the one it just
-        // left, and to that one only once: anything that adopted under
-        // `vdd_operate` in between still has to resolve.
-        assert!(library.rename("vdd_operate", "vdd_oprate").is_ok());
-        let record = library.get("vdd_oprate").expect("held");
-        assert_eq!(record.name(), "vdd_oprate");
-        assert_eq!(record.former_names(), ["vdd_operate"]);
-    }
-
-    /// A duplicate and a generated name both go through the same uniqueness
-    /// test, so neither can land on a name another record still answers to.
-    #[test]
-    fn a_generated_name_never_lands_on_a_former_name() {
-        let mut library = StimulusLibrary::default();
-        library
-            .insert(
-                StimulusDefinition::new("pulse", ComponentType::VoltageSourcePulse, || 42)
-                    .expect("ok"),
-            )
-            .expect("insert");
-        library.rename("pulse", "clock_edge").expect("rename");
-
-        assert_eq!(
-            library
-                .new_definition(ComponentType::VoltageSourcePulse, || 42)
-                .expect("new")
-                .name(),
-            "pulse_2"
+            library.get(first).map(StimulusDefinition::name),
+            Some("RENAMED")
         );
     }
 
-    /// Every project written before definitions kept their former names loads,
-    /// and a record that has never been renamed writes nothing extra.
     #[test]
-    fn a_record_with_no_former_names_round_trips_through_the_document() {
-        let definition =
-            StimulusDefinition::new("sensor_diff_1k", ComponentType::VoltageSourceSin, || 42)
-                .expect("ok");
-        let encoded = ron::ser::to_string(&definition).expect("serialize");
-        assert!(
-            !encoded.contains("former_names"),
-            "an unrenamed definition must not write the list: {encoded}"
-        );
-        let decoded: StimulusDefinition = ron::from_str(&encoded).expect("deserialize");
-        assert_eq!(decoded, definition);
-        assert!(decoded.former_names().is_empty());
+    fn replace_keeps_the_place_and_refuses_another_records_name() {
+        let mut library = library(&["a", "b"]);
+        let a = library.by_name("a").expect("held").clone();
+        let mut edited = a.clone();
+        edited.value = "1.8".to_owned();
+        library.replace(edited).expect("replace");
+        assert_eq!(library.definitions()[0].value, "1.8");
 
-        let mut renamed = definition;
-        renamed.rename("sensor_diff_2k").expect("rename");
-        let encoded = ron::ser::to_string(&renamed).expect("serialize");
-        let decoded: StimulusDefinition = ron::from_str(&encoded).expect("deserialize");
-        assert_eq!(decoded.former_names(), ["sensor_diff_1k"]);
+        let mut clash = a;
+        clash.rename("b").expect("identifier");
+        assert!(library.replace(clash).is_err());
     }
 
     #[test]
-    fn delete_removes_exactly_one_definition() {
-        let mut library = StimulusLibrary::default();
+    fn a_deleted_name_is_free_for_an_unrelated_stimulus() {
+        let mut library = library(&["a", "b"]);
+        let a = library.by_name("a").expect("held").id();
+        assert!(library.delete(a).is_some());
+        assert!(library.delete(a).is_none());
+        assert_eq!(library.len(), 1);
         library
             .insert(StimulusDefinition::new("a", ComponentType::VoltageSource, || 42).expect("ok"))
-            .expect("insert");
-        library
-            .insert(StimulusDefinition::new("b", ComponentType::VoltageSource, || 42).expect("ok"))
-            .expect("insert");
-
-        assert!(library.delete("A").is_some());
-        assert!(library.delete("A").is_none());
-        assert_eq!(library.len(), 1);
+            .expect("the name is free");
+        assert_ne!(library.by_name("a").map(StimulusDefinition::id), Some(a));
+        assert!(library.get(a).is_none());
     }
 }

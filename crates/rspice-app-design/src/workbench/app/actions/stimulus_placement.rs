@@ -1,22 +1,17 @@
-//! Arming the placement cursor with a stimulus definition.
+//! Arming the placement cursor with a stimulus.
 //!
-//! The ADS sources-palette idiom: a definition is a part, so picking one arms
-//! the cursor and the next click on the canvas draws an instance that has
-//! already adopted it. Every door onto that — the Component shelf's Stimulus
-//! library section, the Stimulus Library workspace, the schematic's own menu —
-//! comes through here, so there is one refusal vocabulary and one console line
-//! for all of them.
-//!
-//! The armed copy is the library's **saved** revision. A draft being edited in
-//! the Stimulus Library workspace is not a revision anything can adopt: an
-//! instance stamped from one would read `modified` against a definition the
-//! library never published.
+//! The ADS sources-palette idiom: a stimulus is a part, so picking one arms
+//! the cursor and the next click on the canvas draws an instance that follows
+//! it. Every door onto that — the Component shelf's Stimulus library section,
+//! the Stimulus Library workspace, the schematic's own menu — comes through
+//! here, so there is one refusal vocabulary and one console line for all of
+//! them.
 
 use crate::state::{PendingStimulusPlacement, Tool};
 use crate::workbench::app_state::Model;
 use crate::workbench::state::{WorkbenchSession, Workspace};
 
-/// Arm the next placement with the saved revision of one definition.
+/// Arm the next placement with one stimulus.
 ///
 /// Returns the refusal sentence when there is nothing to arm: the caller shows
 /// it where the reader asked, rather than this pushing a console line for a
@@ -32,14 +27,14 @@ pub fn arm_placement_from_definition(
              the view in an editable context first."
         ));
     }
-    let Some(definition) = model.workspace.content.stimulus_library.get(name) else {
+    let Some(definition) = model.workspace.content.stimulus_library.by_name(name) else {
         return Err(format!(
             "This project defines no '{name}', so there is no stimulus to place."
         ));
     };
     let placement = PendingStimulusPlacement::of(definition);
     let reference = definition.kind().letter().to_owned();
-    let armed = format!("{} r{}", placement.definition(), placement.revision());
+    let armed = placement.definition().to_owned();
 
     model
         .schematic

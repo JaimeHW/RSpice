@@ -45,7 +45,6 @@ pub mod services {
 pub mod simulation {
     pub(crate) use rspice_app_runs::simulation::controller;
     pub(crate) use rspice_app_state::simulation::plan;
-    pub(crate) use rspice_app_state::simulation::table_route;
 }
 
 pub mod workbench {

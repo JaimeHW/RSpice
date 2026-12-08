@@ -18,6 +18,7 @@ mod tests {
         definition.value = "0".to_owned();
         definition.params = "va=3m freq=1k".to_owned();
         definition.purpose = "differential sensor drive".to_owned();
+        let id = definition.id();
         workspace
             .content
             .stimulus_library
@@ -34,9 +35,9 @@ mod tests {
             decoded
                 .content
                 .stimulus_library
-                .get("sensor_diff_1k")
-                .map(StimulusDefinition::revision),
-            Some(1)
+                .by_name("sensor_diff_1k")
+                .map(StimulusDefinition::id),
+            Some(id)
         );
     }
 }

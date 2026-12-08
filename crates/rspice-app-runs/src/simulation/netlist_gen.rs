@@ -6,9 +6,7 @@ use crate::state::{
 use rspice_design::connectivity::summary::projection_nets;
 use rspice_design::hierarchy::{ConfigurationExecutionPlan, HierarchySource};
 use rspice_design::schematic::document::SchematicDocument;
-use rspice_simulation::netlist_gen::{
-    NetlistDefect, NetlistResult, NetlistSourceData, generate_netlist_hierarchical,
-};
+use rspice_simulation::netlist_gen::{NetlistDefect, NetlistResult, generate_netlist_hierarchical};
 use std::collections::HashMap;
 
 mod extraction;

@@ -39,10 +39,20 @@ pub enum DesignCommand {
     RevertStimulusDraft,
     /// Audit every definition in the library.
     ValidateStimulusLibrary,
-    /// Arm a placement with the selected definition's saved revision.
+    /// Arm a placement whose source follows the selected stimulus.
     PlaceSourceFromDefinition,
-    /// Show the selected definition's first adopter on the drawing.
-    ShowAdopterOnSchematic,
+    /// Show the first source that follows the selected stimulus on the
+    /// drawing.
+    ShowUserOnSchematic,
+    /// Open the Use half of the stimulus link dialog over the selected source.
+    UseStimulusOnSource,
+    /// Show the stimulus the selected source follows in the Stimulus Library.
+    OpenSourceStimulus,
+    /// Give the selected follower its stimulus's values as its own.
+    MakeSourceLocalCopy,
+    /// Open the Save half of the stimulus link dialog over the selected
+    /// source.
+    SaveSourceAsStimulus,
     /// Open Grid, snap and wire routing.
     GridSnapRouting,
     /// Open Display options.
@@ -458,7 +468,7 @@ const EXIT_SYMBOL_IN_PLACE: &[ShortcutBinding] = &[primary(
 
 impl DesignCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 122] = [
+    pub const ALL: [Self; 126] = [
         Self::NewStimulusDefinition,
         Self::DuplicateStimulusDefinition,
         Self::DeleteStimulusDefinition,
@@ -466,7 +476,11 @@ impl DesignCommand {
         Self::RevertStimulusDraft,
         Self::ValidateStimulusLibrary,
         Self::PlaceSourceFromDefinition,
-        Self::ShowAdopterOnSchematic,
+        Self::ShowUserOnSchematic,
+        Self::UseStimulusOnSource,
+        Self::OpenSourceStimulus,
+        Self::MakeSourceLocalCopy,
+        Self::SaveSourceAsStimulus,
         Self::GridSnapRouting,
         Self::VisibilityOptions,
         Self::SelectionBulkEdit,
@@ -593,7 +607,11 @@ impl DesignCommand {
             Self::RevertStimulusDraft => CommandKey::new("stimulus-revert"),
             Self::ValidateStimulusLibrary => CommandKey::new("stimulus-validate"),
             Self::PlaceSourceFromDefinition => CommandKey::new("stimulus-place"),
-            Self::ShowAdopterOnSchematic => CommandKey::new("stimulus-show-adopter"),
+            Self::ShowUserOnSchematic => CommandKey::new("stimulus-show-user"),
+            Self::UseStimulusOnSource => CommandKey::new("stimulus-use"),
+            Self::OpenSourceStimulus => CommandKey::new("stimulus-open-in-library"),
+            Self::MakeSourceLocalCopy => CommandKey::new("stimulus-make-local-copy"),
+            Self::SaveSourceAsStimulus => CommandKey::new("stimulus-save-from-source"),
             Self::GridSnapRouting => CommandKey::new("grid-snap-routing"),
             Self::VisibilityOptions => CommandKey::new("visibility-options"),
             Self::SelectionBulkEdit => CommandKey::new("design-bulk-tools"),
@@ -871,8 +889,18 @@ impl DesignCommand {
             Self::PlaceSourceFromDefinition => {
                 ("Place source from definition", STIMULUS, open, global, NONE)
             }
-            Self::ShowAdopterOnSchematic => {
-                ("Show adopter on schematic", STIMULUS, open, global, NONE)
+            Self::ShowUserOnSchematic => (
+                "Show a source that follows it on the schematic",
+                STIMULUS,
+                open,
+                global,
+                NONE,
+            ),
+            Self::UseStimulusOnSource => ("Use stimulus\u{2026}", STIMULUS, edits, design, NONE),
+            Self::OpenSourceStimulus => ("Open in library", STIMULUS, open, design, NONE),
+            Self::MakeSourceLocalCopy => ("Make local copy", STIMULUS, edits, design, NONE),
+            Self::SaveSourceAsStimulus => {
+                ("Save as stimulus\u{2026}", STIMULUS, edits, design, NONE)
             }
             Self::GridSnapRouting => (
                 "Grid, snap and wire routing\u{2026}",

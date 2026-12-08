@@ -1,6 +1,6 @@
 //! Component property services and dialog lifecycle adapter.
 
-use super::state::{ComponentPropertyContext, RetainedTableFile, TabbedPropertyDialogState};
+use super::state::{ComponentPropertyContext, TabbedPropertyDialogState};
 use crate::properties::PropertyEditorSchema;
 use crate::quantity::{QuantityPresentationPolicy, UiNumberLocale};
 use crate::simulation::stimulus_realize::PreviewTiming;
@@ -16,6 +16,7 @@ pub fn render_tabbed_property_dialog(
     ctx: &egui::Context,
     state: &mut TabbedPropertyDialogState,
     context: &ComponentPropertyContext,
+    stimulus_library: &crate::state::StimulusLibrary,
     registry: &PropertyEditorSchema,
     model_library_manager: &crate::state::ModelLibraryManager,
     quantity_policy: QuantityPresentationPolicy,
@@ -56,7 +57,7 @@ pub fn render_tabbed_property_dialog(
             kind,
             data_root: state.data_root.as_deref(),
             timing: state.preview_timing,
-            retained_table: context.retained_table.as_ref(),
+            stimulus_library,
             registry,
         },
     };
@@ -137,7 +138,8 @@ struct ComponentPreview<'a> {
     kind: ComponentType,
     data_root: Option<&'a std::path::Path>,
     timing: PreviewTiming,
-    retained_table: Option<&'a RetainedTableFile>,
+    /// The project's stimuli, which a follower's draft is read against.
+    stimulus_library: &'a crate::state::StimulusLibrary,
     registry: &'a PropertyEditorSchema,
 }
 
@@ -267,8 +269,13 @@ fn source_preview_card(
     let spec = component
         .ok_or_else(|| "This editor has no instance to evaluate.".to_owned())
         .and_then(|component| {
-            let tables = preview_tables(preview, &component);
-            crate::properties::source_preview::preview_spec(&component, tables)
+            crate::properties::source_preview::preview_spec(
+                &component,
+                crate::simulation::table_route::project_source_data(
+                    preview.data_root,
+                    preview.stimulus_library,
+                ),
+            )
         });
     let curves = crate::properties::source_preview::source_curves(&[spec], timing);
     crate::properties::source_preview::paint_preview_card(ui, &curves, timing, unit);
@@ -278,8 +285,10 @@ fn source_preview_card(
 ///
 /// Built from the editor's live values rather than from the baseline, so the
 /// curve follows the field being typed into; built through the property bridge
-/// rather than field by field, so it is the same component a commit would
-/// write.
+/// rather than field by field, and settled against the stimulus a follower
+/// follows, so it is the same component a commit would write: a follower
+/// whose drive the draft has not changed still reads its stimulus, and one
+/// whose drive it has changed is previewed as the local copy it would become.
 fn preview_component(
     draft: &ComponentPropertyDraft,
     preview: &ComponentPreview<'_>,
@@ -296,24 +305,8 @@ fn preview_component(
         preview.registry,
     )
     .ok()?;
+    preview.stimulus_library.settle_edit(&mut component);
     Some(component)
-}
-
-/// What the draft's data file can be found with: the project's folder, and the
-/// adopted definition's retained copy while the draft still names the file
-/// that copy stands in for.
-fn preview_tables<'a>(
-    preview: &ComponentPreview<'a>,
-    draft: &Component,
-) -> crate::simulation::table_route::TableSources<'a> {
-    let reference = crate::simulation::stimulus_realize::data_file_reference(draft);
-    crate::simulation::table_route::TableSources {
-        data_root: preview.data_root,
-        retained: preview
-            .retained_table
-            .filter(|table| reference.as_deref() == Some(table.reference.as_str()))
-            .map(|table| table.path.as_path()),
-    }
 }
 
 /// Folder inside a project that attached waveform data is copied into.
@@ -498,6 +491,9 @@ mod tests {
         (state, registry)
     }
 
+    static NO_STIMULI: std::sync::LazyLock<crate::state::StimulusLibrary> =
+        std::sync::LazyLock::new(crate::state::StimulusLibrary::default);
+
     fn preview<'a>(
         state: &'a TabbedPropertyDialogState,
         kind: ComponentType,
@@ -509,7 +505,7 @@ mod tests {
             kind,
             data_root: state.data_root.as_deref(),
             timing: state.preview_timing,
-            retained_table: None,
+            stimulus_library: &NO_STIMULI,
             registry,
         }
     }
@@ -526,7 +522,7 @@ mod tests {
         crate::properties::source_preview::source_curve(
             &component,
             state.preview_timing,
-            crate::simulation::table_route::TableSources::default(),
+            crate::simulation::table_route::fixture_source_data(),
         )
         .curves
         .remove(0)
@@ -579,7 +575,11 @@ mod tests {
             &preview(&state, ComponentType::CurrentSourceNoise, &registry),
         )
         .expect("built");
-        let spec = stimulus_realize::source_spec(&component).expect("spec");
+        let spec = stimulus_realize::source_spec(
+            &component,
+            crate::simulation::table_route::fixture_source_data(),
+        )
+        .expect("spec");
 
         assert!(stimulus_realize::preview_defect(&spec).is_some());
     }

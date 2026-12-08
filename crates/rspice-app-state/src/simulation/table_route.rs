@@ -1,31 +1,33 @@
 //! Where a file-backed source's table is read from.
 //!
 //! A `PWL FILE=` card names a file, and the engine opens what it is given: its
-//! loader takes a path, never bytes. A stimulus definition also retains the
-//! table's text in the project document, so a project that has been zipped,
-//! mailed and opened where the original share is not mounted still holds the
-//! data its run needs — but only if something turns those bytes back into a
-//! file the engine can be pointed at.
+//! loader takes a path, never bytes. A stimulus also stores the file's bytes
+//! in the project document, so a project that has been zipped, mailed and
+//! opened where the original share is not mounted still holds the data its
+//! run needs — but only if something turns those bytes back into a file the
+//! engine can be pointed at.
 //!
 //! This module is that something, and it is the one owner of the rule every
 //! reader follows:
 //!
 //! 1. the file the card names, when it is there to be read;
-//! 2. otherwise the definition's retained copy, written once to a
+//! 2. otherwise the stimulus's stored copy, written once to a
 //!    content-addressed file in the user's cache;
 //! 3. otherwise the named file again, so the refusal names what the user typed.
 //!
 //! The deck writer and every preview route through [`route`], so a waveform
 //! cannot draw in the instrument and then be refused by the run, or the other
-//! way round.
+//! way round. Every generator gets its source data from [`project_source_data`],
+//! so the run, the previews and the exported deck read the same files.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use crate::product::ContentDigest;
-use crate::state::stimulus_library::definition::RetainedPwlFile;
-use rspice_simulation::netlist_gen::{NetlistSourceHost, TableRoute};
+use rspice_design::stimulus_library::definition::StoredDataFile;
+use rspice_design::stimulus_library::library::StimulusLibrary;
+use rspice_simulation::netlist_gen::{NetlistSourceData, NetlistSourceHost, TableRoute};
 
 /// Application file operations shared by generation and stimulus previews.
 pub struct SourceFiles;
@@ -35,7 +37,7 @@ impl NetlistSourceHost for SourceFiles {
         &self,
         stored: &str,
         data_root: Option<&Path>,
-        table: Option<&RetainedPwlFile>,
+        table: Option<&StoredDataFile>,
     ) -> (TableRoute, Option<String>) {
         route_retaining(stored, data_root, table)
     }
@@ -45,9 +47,25 @@ impl NetlistSourceHost for SourceFiles {
     fn engine_refusal(&self, path: &str) -> Option<String> {
         engine_refusal(path)
     }
-    fn named_file_matches(&self, path: &str, table: &RetainedPwlFile) -> Option<bool> {
+    fn named_file_matches(&self, path: &str, table: &StoredDataFile) -> Option<bool> {
         named_file_matches(path, table)
     }
+}
+
+/// The project's source data: the one value every netlist generator is given.
+///
+/// The run, every waveform preview, the Netlist workspace, the exported deck
+/// and every other generator build their deck from this, so a follower reads
+/// its stimulus, a project-relative data file resolves against the project's
+/// data folder, and stored data stands in for a missing file the same way
+/// everywhere. A deck that would be refused by the run is refused by every
+/// other reader for the same reason.
+#[must_use]
+pub fn project_source_data<'a>(
+    data_root: Option<&'a Path>,
+    stimulus_library: &'a StimulusLibrary,
+) -> NetlistSourceData<'a> {
+    NetlistSourceData::project(&SourceFiles, data_root, stimulus_library)
 }
 
 /// What a reader has to find a table with.
@@ -67,7 +85,7 @@ pub struct TableSources<'a> {
 /// the reference is made absolute here. An absolute path is the user's own
 /// choice of a file outside the project and is left alone.
 #[must_use]
-pub(crate) fn resolved(stored: &str, data_root: Option<&Path>) -> String {
+pub fn resolved(stored: &str, data_root: Option<&Path>) -> String {
     let trimmed = stored.trim();
     match data_root {
         Some(root) if !trimmed.is_empty() && !Path::new(trimmed).is_absolute() => {
@@ -101,7 +119,7 @@ pub(crate) fn route(stored: &str, sources: TableSources<'_>) -> TableRoute {
 pub(crate) fn route_retaining(
     stored: &str,
     data_root: Option<&Path>,
-    table: Option<&RetainedPwlFile>,
+    table: Option<&StoredDataFile>,
 ) -> (TableRoute, Option<String>) {
     let named = route(
         stored,
@@ -141,38 +159,39 @@ pub(crate) fn route_retaining(
 ///
 /// A digest this process has already written or verified is not checked again:
 /// previews ask every frame.
-pub fn materialized(table: &RetainedPwlFile) -> Result<PathBuf, String> {
+pub fn materialized(table: &StoredDataFile) -> Result<PathBuf, String> {
+    let fingerprint = table.fingerprint();
     let path = cache_directory()
-        .join(short_digest(&table.digest))
-        .join(file_name(&table.file_name));
+        .join(short_digest(&fingerprint))
+        .join(file_name(table.file_name()));
     let mut verified = verified_digests()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if verified.contains(&table.digest) && path.is_file() {
+    if verified.contains(&fingerprint) && path.is_file() {
         return Ok(path);
     }
-    let current = std::fs::read(&path).is_ok_and(|bytes| bytes == table.contents.as_bytes());
+    let current = std::fs::read(&path).is_ok_and(|bytes| bytes == table.bytes());
     if !current {
-        write_atomically(&path, table.contents.as_bytes()).map_err(|error| {
+        write_atomically(&path, table.bytes()).map_err(|error| {
             format!(
-                "the retained copy of '{}' could not be written to '{}': {error}",
-                table.file_name,
+                "the stored copy of '{}' could not be written to '{}': {error}",
+                table.file_name(),
                 path.display()
             )
         })?;
     }
-    verified.insert(table.digest);
+    verified.insert(fingerprint);
     Ok(path)
 }
 
-/// Whether the file a card names still holds the bytes the definition retains.
+/// Whether the file a card names still holds the bytes the stimulus stores.
 ///
 /// `None` when the named file cannot be read, which is the route's business
 /// rather than a disagreement.
 #[must_use]
-pub(crate) fn named_file_matches(named: &str, table: &RetainedPwlFile) -> Option<bool> {
+pub(crate) fn named_file_matches(named: &str, table: &StoredDataFile) -> Option<bool> {
     let bytes = std::fs::read(named).ok()?;
-    Some(bytes == table.contents.as_bytes())
+    Some(bytes == table.bytes())
 }
 
 /// Why the engine cannot load the table in this file, or `None` when it can.
@@ -299,21 +318,29 @@ fn publish(_path: &Path, _bytes: &[u8]) -> std::io::Result<()> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
+/// Source data for a test circuit that belongs to no project: no data folder
+/// and no stimuli, read through the real file host.
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub fn fixture_source_data() -> NetlistSourceData<'static> {
+    project_source_data(None, StimulusLibrary::empty())
+}
+
 /// Flat generation for application integration fixtures through the real file host.
 #[cfg(any(test, feature = "test-support"))]
 pub fn generate_netlist(
     schematic: &impl AsRef<rspice_design::schematic::document::SchematicDocument>,
 ) -> rspice_simulation::netlist_gen::NetlistResult {
-    use rspice_simulation::netlist_gen::{NetlistGenerator, NetlistSourceData};
-    NetlistGenerator::new(schematic, NetlistSourceData::new(&SourceFiles)).finish(&[], &[])
+    use rspice_simulation::netlist_gen::NetlistGenerator;
+    NetlistGenerator::new(schematic, fixture_source_data()).finish(&[], &[])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn table(name: &str, contents: &str) -> RetainedPwlFile {
-        RetainedPwlFile::new(name, contents, 0)
+    fn table(name: &str, contents: &str) -> StoredDataFile {
+        StoredDataFile::new(name, contents.as_bytes())
     }
 
     #[test]
@@ -321,8 +348,8 @@ mod tests {
         let retained = table("route-bytes.csv", "0 0\n1e-9 1.25\n2e-9 0\n");
         let path = materialized(&retained).expect("the cache is writable");
         assert_eq!(
-            std::fs::read_to_string(&path).expect("the copy is readable"),
-            retained.contents
+            std::fs::read(&path).expect("the copy is readable"),
+            retained.bytes()
         );
         assert_eq!(
             path.file_name().and_then(|name| name.to_str()),
@@ -343,8 +370,8 @@ mod tests {
         let again = materialized(&retained).expect("the cache is writable");
         assert_eq!(again, path);
         assert_eq!(
-            std::fs::read_to_string(&again).expect("the copy is readable"),
-            retained.contents
+            std::fs::read(&again).expect("the copy is readable"),
+            retained.bytes()
         );
     }
 

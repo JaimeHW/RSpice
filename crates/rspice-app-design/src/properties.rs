@@ -17,6 +17,6 @@ pub(crate) mod tabbed_dialog;
 // Re-export main types
 
 pub use tabbed_dialog::{
-    ComponentPropertyContext, ComponentPropertySession, RetainedTableFile,
-    TabbedPropertyDialogState, render_tabbed_property_dialog,
+    ComponentPropertyContext, ComponentPropertySession, TabbedPropertyDialogState,
+    render_tabbed_property_dialog,
 };

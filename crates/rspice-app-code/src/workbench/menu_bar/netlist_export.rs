@@ -202,9 +202,7 @@ pub fn build_menu_netlist_in(
         &hierarchy,
         &model.sim_setup.variables_of(&plan_payload.design_variables),
         &root_reference,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
-        ),
+        &model.source_data(),
     );
 
     if !generation.errors.is_empty() {

@@ -9,9 +9,9 @@
 //! instance name.
 //!
 //! None of this is the project. A draft is unapplied by definition, the
-//! library document holds only what Apply published, and the whole record is
-//! runtime-only: restoring a half-typed pulse width into a project someone
-//! else has since republished would show a revision nobody wrote. Closing the
+//! library document holds only what Apply wrote, and the whole record is
+//! runtime-only: restoring a half-typed pulse width into a project whose
+//! stimulus has since changed would show a record nobody wrote. Closing the
 //! project, reverting the library document and resetting the workspace view
 //! therefore clear it outright.
 //!
@@ -29,7 +29,9 @@ use std::collections::HashMap;
 
 use crate::simulation::stimulus_realize::{PreviewTiming, StimulusRealization};
 use crate::state::stimulus_library::definition::StimulusDefinition;
-use crate::state::stimulus_library::draft::DefinitionDraft;
+
+mod draft;
+pub use draft::DefinitionDraft;
 
 /// Which span the proof surface looks through.
 ///
@@ -77,6 +79,8 @@ struct PreviewCache {
     record: StimulusDefinition,
     span: PreviewSpan,
     timing: PreviewTiming,
+    /// The project's data folder the record's file was read from.
+    data_root: Option<std::path::PathBuf>,
     realization: StimulusRealization,
 }
 
@@ -210,10 +214,14 @@ impl StimulusEditorState {
         record: &StimulusDefinition,
         span: PreviewSpan,
         timing: PreviewTiming,
+        data_root: Option<&std::path::Path>,
     ) -> &StimulusRealization {
         let normalized = record.normalized();
         let reusable = self.cache.as_ref().is_some_and(|cache| {
-            cache.span == span && cache.timing == timing && cache.record == normalized
+            cache.span == span
+                && cache.timing == timing
+                && cache.record == normalized
+                && cache.data_root.as_deref() == data_root
         });
         if !reusable {
             self.evaluations = self.evaluations.saturating_add(1);
@@ -221,7 +229,8 @@ impl StimulusEditorState {
                 record: normalized,
                 span,
                 timing,
-                realization: StimulusRealization::of(record, span_seconds(span), timing),
+                data_root: data_root.map(std::path::Path::to_path_buf),
+                realization: StimulusRealization::of(record, span_seconds(span), timing, data_root),
             });
         }
         // The branch above has just written it when it was not there.
@@ -527,18 +536,18 @@ mod tests {
         let definition = sine("sensor_diff_1k");
         let timing = PreviewTiming::default();
 
-        editor.realization(&definition, PreviewSpan::Fit, timing);
+        editor.realization(&definition, PreviewSpan::Fit, timing, None);
         let after_first = editor.evaluations();
-        editor.realization(&definition, PreviewSpan::Fit, timing);
-        editor.realization(&definition, PreviewSpan::Fit, timing);
+        editor.realization(&definition, PreviewSpan::Fit, timing, None);
+        editor.realization(&definition, PreviewSpan::Fit, timing, None);
         assert_eq!(editor.evaluations(), after_first, "nothing changed");
 
-        editor.realization(&definition, PreviewSpan::Transient, timing);
+        editor.realization(&definition, PreviewSpan::Transient, timing, None);
         assert_eq!(editor.evaluations(), after_first + 1, "the span changed");
 
         let mut edited = definition.clone();
         edited.params = "va=6m freq=1k".to_owned();
-        editor.realization(&edited, PreviewSpan::Transient, timing);
+        editor.realization(&edited, PreviewSpan::Transient, timing, None);
         assert_eq!(editor.evaluations(), after_first + 2, "the record changed");
     }
 }

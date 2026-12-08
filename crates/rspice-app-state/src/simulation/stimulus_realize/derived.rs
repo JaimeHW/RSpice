@@ -27,10 +27,9 @@ use rspice_core::netlist::SourceSpec;
 
 use super::trace::repeats_too_fast;
 use super::{
-    DETACHED_NETS, PreviewTiming, PreviewWindow, WaveformReadouts, WaveformTrace, preview_defect,
-    sample_trace, source_spec, transient_part,
+    DETACHED_NETS, PreviewTiming, PreviewWindow, StimulusSource, WaveformReadouts, WaveformTrace,
+    preview_defect, sample_trace, transient_part,
 };
-use crate::state::Component;
 use crate::state::format_engineering_display;
 use crate::state::stimulus_library::definition::{
     StimulusDefinition, StimulusFamily, StimulusKind,
@@ -103,10 +102,15 @@ pub struct StimulusRealization {
 }
 
 impl StimulusRealization {
-    /// Realize one definition over one span, under this transient.
-    pub fn of(record: &StimulusDefinition, choice: SpanChoice, timing: PreviewTiming) -> Self {
-        let component = crate::simulation::stimulus_realize::definition_preview_component(record);
-        let spec = match source_spec(&component) {
+    /// Realize one stimulus over one span, under this transient, reading a
+    /// data file from the project's folder `data_root`.
+    pub fn of(
+        record: &StimulusDefinition,
+        choice: SpanChoice,
+        timing: PreviewTiming,
+        data_root: Option<&std::path::Path>,
+    ) -> Self {
+        let spec = match StimulusSource::of(record).spec(data_root) {
             Ok(spec) => spec,
             Err(reason) => {
                 return Self {
@@ -180,7 +184,7 @@ impl StimulusRealization {
     /// the instance name is the library's own key rather than any placed
     /// source's reference, so the line would not parse as the source card it
     /// resembles. What is left is the text every adopter's card carries
-    /// verbatim, and the text [`source_spec`] hands the engine's own parser.
+    /// verbatim, and the text [`source_spec`](super::source_spec) hands the engine's own parser.
     ///
     /// Stated here so the footer and the findings read one result rather than
     /// asking the generator twice and disagreeing about whether it refused.
@@ -325,11 +329,11 @@ fn fundamental_period(spec: &SourceSpec, timing: PreviewTiming) -> Option<f64> {
 ///
 /// The refusals are the instrument's too, carried through unrewritten.
 pub fn shape_trace(
-    component: &Component,
+    spec: Result<SourceSpec, String>,
     samples: usize,
     timing: PreviewTiming,
 ) -> Result<WaveformTrace, String> {
-    let spec = source_spec(component)?;
+    let spec = spec?;
     if let Some(defect) = preview_defect(&spec) {
         return Err(defect);
     }
@@ -1077,7 +1081,7 @@ fn readouts_of(
         SourceSpec::Dc(level) => rows.push(row("level", seconds_free(*level, unit))),
         _ => {}
     }
-    if record.family() == StimulusFamily::Dc || record.family() == StimulusFamily::Ac {
+    if record.family() == StimulusFamily::Dc {
         rows.extend(unresolved_readouts(record));
     }
     if rows.is_empty() {
@@ -1317,7 +1321,7 @@ mod tests {
             "0",
             "v2=5 tr=1u tf=1u pw=500u per=1m",
         );
-        let realization = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-2));
+        let realization = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-2), None);
 
         assert_eq!(readout(&realization, "PER"), "1 ms");
         assert_eq!(readout(&realization, "duty"), "50.1 %");
@@ -1365,7 +1369,7 @@ mod tests {
             "0",
             "va=1 fc=0 mdi=0 fm=0",
         );
-        let realization = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-3));
+        let realization = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-3), None);
 
         assert_eq!(readout(&realization, "FC"), "1 kHz");
         assert_eq!(readout(&realization, "FM"), "1 kHz");
@@ -1376,11 +1380,11 @@ mod tests {
     #[test]
     fn an_exponential_reads_the_time_constants_the_engine_substitutes() {
         let record = definition(ComponentType::VoltageSourceExp, "0", "v2=1 tau1=0 tau2=0");
-        let ngspice = StimulusRealization::of(&record, SpanChoice::Fit, ngspice_timing(1e-3));
+        let ngspice = StimulusRealization::of(&record, SpanChoice::Fit, ngspice_timing(1e-3), None);
         assert_eq!(readout(&ngspice, "τ rise"), "1 µs");
         assert_eq!(readout(&ngspice, "τ fall"), "1 µs");
 
-        let own = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-3));
+        let own = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-3), None);
         assert_eq!(readout(&own, "τ rise"), "0 s");
         assert_eq!(readout(&own, "τ fall"), "0 s");
     }
@@ -1388,7 +1392,7 @@ mod tests {
     #[test]
     fn a_pwl_table_reads_its_points_span_and_steepest_segment() {
         let record = definition(ComponentType::VoltageSourcePwl, "0 0 1m 5 6m 5", "");
-        let realization = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-2));
+        let realization = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-2), None);
 
         assert_eq!(readout(&realization, "points"), "3");
         assert_eq!(readout(&realization, "span"), "6 ms");
@@ -1405,7 +1409,7 @@ mod tests {
             "5",
             "vlo=0 data=B00111 tsample=200u",
         );
-        let realization = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-2));
+        let realization = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-2), None);
 
         assert_eq!(readout(&realization, "bits"), "5");
         assert_eq!(readout(&realization, "rate"), "5 kb/s");
@@ -1416,7 +1420,7 @@ mod tests {
     #[test]
     fn a_noise_train_states_its_defect_and_keeps_the_readouts_that_hold() {
         let record = definition(ComponentType::VoltageSourceNoise, "20u", "nt=1u");
-        let realization = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-3));
+        let realization = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-3), None);
 
         assert!(
             realization
@@ -1436,7 +1440,7 @@ mod tests {
             "500u",
             "type=gaussian param1=2m param2=0",
         );
-        let realization = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-3));
+        let realization = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-3), None);
 
         assert_eq!(readout(&realization, "TYPE"), "Gaussian");
         assert_eq!(readout(&realization, "TS"), "500 µs");
@@ -1448,7 +1452,7 @@ mod tests {
     #[test]
     fn a_design_variable_level_names_the_variable_and_states_it_cannot_resolve() {
         let record = definition(ComponentType::VoltageSource, "{VSUP}", "");
-        let realization = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-3));
+        let realization = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-3), None);
 
         assert!(realization.defect.is_some());
         assert_eq!(readout(&realization, "variable"), "VSUP");
@@ -1457,7 +1461,7 @@ mod tests {
     #[test]
     fn a_dc_level_reads_its_level_and_has_no_fundamental() {
         let record = definition(ComponentType::VoltageSource, "1.8", "");
-        let realization = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-3));
+        let realization = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-3), None);
 
         assert_eq!(readout(&realization, "level"), "1.800 V");
         assert_eq!(realization.fundamental, None);
@@ -1476,7 +1480,8 @@ mod tests {
             "1",
             "v2=5 td=100u tr=1n tf=1n pw=1u per=2u",
         );
-        let realization = StimulusRealization::of(&record, SpanChoice::Transient, timing(1e-3));
+        let realization =
+            StimulusRealization::of(&record, SpanChoice::Transient, timing(1e-3), None);
 
         assert_eq!(
             realization.trace.caption().as_deref(),
@@ -1504,7 +1509,7 @@ mod tests {
             "1",
             "v2=5 td=100u tr=1n tf=1n pw=1u per=2u",
         );
-        let realization = StimulusRealization::of(&record, SpanChoice::Period, timing(1e-3));
+        let realization = StimulusRealization::of(&record, SpanChoice::Period, timing(1e-3), None);
 
         assert_eq!(realization.span, 2e-6);
         assert_eq!(realization.trace.caption(), None);
@@ -1512,7 +1517,8 @@ mod tests {
 
     fn spec_of(kind: ComponentType, value: &str, params: &str) -> SourceSpec {
         let record = definition(kind, value, params);
-        source_spec(&crate::simulation::stimulus_realize::definition_preview_component(&record))
+        StimulusSource::of(&record)
+            .spec(None)
             .expect("the card parses")
     }
 
@@ -1603,8 +1609,8 @@ mod tests {
     #[test]
     fn the_period_span_falls_back_to_the_fit_span_where_there_is_no_period() {
         let record = definition(ComponentType::VoltageSourceExp, "0", "v2=1 tau1=1u tau2=1u");
-        let fit = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-3));
-        let period = StimulusRealization::of(&record, SpanChoice::Period, timing(1e-3));
+        let fit = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-3), None);
+        let period = StimulusRealization::of(&record, SpanChoice::Period, timing(1e-3), None);
 
         assert_eq!(fit.span, period.span);
     }

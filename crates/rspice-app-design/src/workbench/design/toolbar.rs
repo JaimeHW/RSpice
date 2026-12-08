@@ -531,7 +531,7 @@ const STIMULUS: &[ToolbarEntry<DesignFeature>] = &[
         "Validate library",
     ),
     icon(
-        DesignCommand::ShowAdopterOnSchematic.key(),
+        DesignCommand::ShowUserOnSchematic.key(),
         WorkbenchIcon::Target,
     ),
 ];

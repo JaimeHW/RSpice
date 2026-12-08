@@ -81,8 +81,8 @@ fn separators_in(entries: &[ContextEntry]) -> usize {
 }
 
 /// One placed sine source, selected, in a project whose library holds
-/// `sensor_drive` at the given revision-bumping edits.
-fn state_with_selected_source(library_edits: usize, adopt: bool) -> DesignTestHost {
+/// `sensor_drive`, following it or not.
+fn state_with_selected_source(follows: bool) -> DesignTestHost {
     use crate::state::stimulus_library::definition::StimulusDefinition;
 
     let mut state = DesignTestHost::default();
@@ -102,8 +102,8 @@ fn state_with_selected_source(library_edits: usize, adopt: bool) -> DesignTestHo
     definition.params = "va=1 freq=1k".to_owned();
     let mut source = Component::new(7, ComponentType::VoltageSourceSin, Point::origin());
     source.name = "V1".to_owned();
-    if adopt {
-        definition.adopt_onto(&mut source).expect("adopt");
+    if follows {
+        definition.use_on(&mut source).expect("use");
     }
     state
         .model
@@ -112,24 +112,6 @@ fn state_with_selected_source(library_edits: usize, adopt: bool) -> DesignTestHo
         .stimulus_library
         .insert(definition)
         .expect("insert");
-    for edit in 0..library_edits {
-        let held = state
-            .model
-            .workspace
-            .content
-            .stimulus_library
-            .get("sensor_drive")
-            .expect("held")
-            .clone();
-        let mut draft = crate::state::stimulus_library::draft::DefinitionDraft::new(held);
-        draft.edit(|working| working.params = format!("va=1 freq={}k", edit + 2));
-        state
-            .model
-            .workspace
-            .content
-            .stimulus_library
-            .apply(&mut draft, crate::state::stimulus_library::now_unix_ms);
-    }
     state
         .model
         .schematic
@@ -398,7 +380,7 @@ fn each_target_gets_the_catalog_its_kind_calls_for() {
 /// opens is the sheet's and no row acts on a part across the sheet.
 #[test]
 fn a_right_click_on_empty_sheet_lets_go_of_the_selection() {
-    let mut state = state_with_selected_source(0, false);
+    let mut state = state_with_selected_source(false);
     assert!(labels_of(&menu_entries(&state, ContextTarget::Canvas)).contains(&"Cut"));
 
     let target = super::select_context_target(&mut canvas_parts(&mut state), None);
@@ -596,46 +578,36 @@ fn a_parts_fullest_menu_fits_without_scrolling() {
     assert_eq!((labels.len(), separators_in(&entries)), (22, 3));
 }
 
-/// A placed source's menu states the stimulus-library verbs its standing calls
+/// A placed source's menu states the stimulus verbs what it follows calls
 /// for, in a group of their own, in place of the three rows about a cell
 /// instance's master.
 #[test]
-fn a_placed_source_gets_the_stimulus_verbs_its_standing_calls_for() {
+fn a_placed_source_gets_the_stimulus_verbs_what_it_follows_calls_for() {
     let group = |state: &DesignTestHost| -> Vec<&'static str> {
         labels_of(&menu_entries(state, ContextTarget::Component(7)))
             .into_iter()
-            .filter(|label| label.contains("timulus") || label.contains("Re-adopt"))
+            .filter(|label| {
+                label.contains("timulus") || label.contains("library") || label.contains("copy")
+            })
             .collect()
     };
 
-    // Drawn on the sheet: adopt one, or publish this one.
-    let local = state_with_selected_source(0, false);
+    // A local source: use one, or save this one as one.
+    let local = state_with_selected_source(false);
+    assert_eq!(group(&local), vec!["Use stimulus…", "Save as stimulus…"]);
+    // A follower: its stimulus can also be opened, or its values made its own.
+    let follower = state_with_selected_source(true);
     assert_eq!(
-        group(&local),
-        vec!["Adopt stimulus definition…", "Save as stimulus definition…"]
-    );
-    // Adopted and current: the definition can also be opened.
-    let adopted = state_with_selected_source(0, true);
-    assert_eq!(
-        group(&adopted),
+        group(&follower),
         vec![
-            "Adopt stimulus definition…",
-            "Save as stimulus definition…",
-            "Open in Stimulus Library",
-        ]
-    );
-    // The library has published past the copy: re-adoption takes adopt's row.
-    let behind = state_with_selected_source(1, true);
-    assert_eq!(
-        group(&behind),
-        vec![
-            "Re-adopt library revision",
-            "Save as stimulus definition…",
-            "Open in Stimulus Library",
+            "Use stimulus…",
+            "Open in library",
+            "Make local copy",
+            "Save as stimulus…",
         ]
     );
 
-    for state in [&local, &adopted, &behind] {
+    for state in [&local, &follower] {
         // The source is the menu's subject whether it was right-clicked or
         // is what the canvas menu acts on.
         for target in [ContextTarget::Component(7), ContextTarget::Canvas] {
@@ -666,51 +638,42 @@ fn a_placed_source_gets_the_stimulus_verbs_its_standing_calls_for() {
 /// The verbs are the editor's: the same entry points, so the same outcomes.
 #[test]
 fn a_stimulus_verb_goes_where_component_properties_sends_it() {
-    let mut behind = state_with_selected_source(1, true);
-    assert!(action_availability(ContextAction::ReadoptStimulus, &behind).0);
+    let mut follower = state_with_selected_source(true);
+    assert!(action_availability(ContextAction::MakeLocalCopy, &follower).0);
     stimulus::execute(
-        ContextAction::ReadoptStimulus,
-        &mut canvas_parts(&mut behind),
+        ContextAction::MakeLocalCopy,
+        &mut canvas_parts(&mut follower),
     );
-    let source = &behind.model.schematic.document().components[0];
-    assert!(source.params.contains("freq=2k"), "{}", source.params);
-    assert_eq!(
-        behind
-            .model
-            .workspace
-            .content
-            .stimulus_library
-            .provenance_state(source)
-            .label(),
-        "adopted · r2"
-    );
+    let source = &follower.model.schematic.document().components[0];
+    assert_eq!(source.follows, None);
+    assert!(source.params.contains("freq=1k"), "{}", source.params);
 
-    let mut local = state_with_selected_source(0, false);
+    let mut local = state_with_selected_source(false);
     stimulus::execute(ContextAction::SaveStimulus, &mut canvas_parts(&mut local));
     assert!(local.design.stimulus_link.open);
 
-    let mut adopted = state_with_selected_source(0, true);
+    let mut follower = state_with_selected_source(true);
     stimulus::execute(
         ContextAction::OpenStimulusDefinition,
-        &mut canvas_parts(&mut adopted),
+        &mut canvas_parts(&mut follower),
     );
     assert_eq!(
-        adopted.design.selected_stimulus_definition.as_deref(),
+        follower.design.selected_stimulus_definition.as_deref(),
         Some("sensor_drive")
     );
 
-    // With nothing in the library there is nothing to adopt, and the row says
+    // With nothing in the library there is nothing to use, and the row says
     // what to do about it rather than opening a dialog that refuses.
-    let mut empty = state_with_selected_source(0, false);
+    let mut empty = state_with_selected_source(false);
     empty.model.workspace.content.stimulus_library = crate::state::StimulusLibrary::default();
-    let (enabled, reason) = action_availability(ContextAction::AdoptStimulus, &empty);
+    let (enabled, reason) = action_availability(ContextAction::UseStimulus, &empty);
     assert!(!enabled);
     assert!(reason.contains("save this source"), "{reason}");
 }
 
 #[test]
 fn a_bare_canvas_menu_names_nothing_and_offers_paste_from_a_filled_clipboard() {
-    let mut state = state_with_selected_source(0, false);
+    let mut state = state_with_selected_source(false);
     assert!(
         menu_summary(&state, ContextTarget::Canvas).is_some(),
         "a menu on a selection keeps its header"

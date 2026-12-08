@@ -8,6 +8,7 @@ use rspice_design::parameters::source_value_is_zero_or_blank;
 use rspice_design::schematic::component_references::{
     InstanceReference, resolve_instance_reference,
 };
+use rspice_design::stimulus_library::ownership;
 
 /// The card one independent source emits, without a schematic around it.
 ///
@@ -21,7 +22,9 @@ use rspice_design::schematic::component_references::{
 /// What comes back is the source's own line. A source carrying parasitics
 /// emits companion `R`/`C` elements beside it in a real deck, and those are
 /// separate devices with their own cards; a caller showing "the card this
-/// instance emits" is showing the source, not the network around it.
+/// instance emits" is showing the source, not the network around it. A source
+/// that follows a stimulus is written with its stimulus's drive, read from
+/// the library in `source_data`.
 ///
 /// `Err` carries the generator's own refusals, in the words the netlist error
 /// list would have used.
@@ -40,7 +43,8 @@ pub fn independent_source_card(
     let schematic = SchematicDocument::default();
     let mut generator = NetlistGenerator::new(&schematic, source_data);
     let nodes = [node_names[0].to_owned(), node_names[1].to_owned()];
-    match generator.generate_independent_source(component, &nodes, instance_name) {
+    let driven = source_data.stimulus_library.driven(component);
+    match generator.generate_independent_source(&driven, &nodes, instance_name) {
         Some(card) if generator.errors.is_empty() => Ok(card),
         _ if generator.errors.is_empty() => Err(vec![format!(
             "{} '{}' emits no source card",
@@ -81,15 +85,19 @@ impl<'a> NetlistGenerator<'a> {
                 continue;
             }
 
-            // A swept part is written with its deck parameter in place of
-            // the value it is swept from, and an instance on the way down to
-            // one passes that parameter on.
+            // A source following a stimulus is written as its stimulus
+            // drives it, so a sweep of one of its driven fields writes into
+            // that line. A swept part is written with its deck parameter in
+            // place of the value it is swept from, and an instance on the way
+            // down to one passes that parameter on.
+            let library = self.source_data.stimulus_library;
+            let driven = library.driven(component);
             let swept = self
                 .part_sweeps
                 .zip(self.cell_view.as_ref())
-                .and_then(|(routes, view)| routes.written(view, component));
+                .and_then(|(routes, view)| routes.written(view, &driven));
             let line = self
-                .generate_instance_line(swept.as_ref().unwrap_or(component))
+                .generate_instance_line(swept.as_ref().unwrap_or(&driven))
                 .map(|mut line| {
                     if component.kind == ComponentType::CellInstance
                         && let Some((routes, view)) = self.part_sweeps.zip(self.cell_view.as_ref())
@@ -102,6 +110,13 @@ impl<'a> NetlistGenerator<'a> {
                 let nets = std::mem::take(&mut self.card_nets);
                 let origin = self.component_origin(component, nets);
                 self.lines.push_for(line, origin);
+                if let Some(stimulus) = library.drive_of(component).stimulus() {
+                    self.lines.push(format!(
+                        "* {} follows stimulus {}",
+                        self.instance_name(component),
+                        stimulus.name()
+                    ));
+                }
             }
         }
         self.state_unmodelled_placements();
@@ -1197,13 +1212,28 @@ impl<'a> NetlistGenerator<'a> {
             ));
             return None;
         }
+        // The caller hands over a follower as its stimulus drives it, a part
+        // sweep already written into its driven fields; one whose stimulus is
+        // gone cannot be written at all.
+        if let Some(defect) = self
+            .source_data
+            .stimulus_library
+            .drive_of(component)
+            .defect(component)
+        {
+            self.errors.push(defect);
+            return None;
+        }
 
         let params = rspice_design::parameters::parse_params_string(&component.params);
-        let (waveform, is_voltage) = independent_source_parameter_names(component.kind);
-        let common = common_source_parameter_names(is_voltage);
+        let waveform = ownership::family_fields(component.kind);
         let mut unknown = params
             .keys()
-            .filter(|name| !waveform.contains(&name.as_str()) && !common.contains(&name.as_str()))
+            .filter(|name| {
+                !waveform.contains(&name.as_str())
+                    && !ownership::shared_drive_fields().contains(&name.as_str())
+                    && !ownership::source_fields(component.kind).contains(&name.as_str())
+            })
             .cloned()
             .collect::<Vec<_>>();
         unknown.sort();
@@ -1213,24 +1243,6 @@ impl<'a> NetlistGenerator<'a> {
                 component.kind.display_name(),
                 component.name,
                 unknown.join(", ")
-            ));
-            return None;
-        }
-
-        let unsupported_analysis_parameters = ["xfmag", "pacmag", "pacdbm", "pacphase"]
-            .into_iter()
-            .filter(|name| {
-                params
-                    .get(*name)
-                    .is_some_and(|value| source_analysis_parameter_is_active(name, value))
-            })
-            .collect::<Vec<_>>();
-        if !unsupported_analysis_parameters.is_empty() {
-            self.errors.push(format!(
-                "{} '{}' configures {}, but source-level XF/PAC excitation is not yet connected to the RSpice analysis engine",
-                component.kind.display_name(),
-                component.name,
-                unsupported_analysis_parameters.join(", ")
             ));
             return None;
         }
@@ -1293,6 +1305,9 @@ impl<'a> NetlistGenerator<'a> {
         }
 
         let mut specification = self.format_source_value(component);
+        if let Some(level) = Self::waveform_dc_level(component.kind, &params) {
+            specification = format!("DC {level} {specification}");
+        }
         if !matches!(
             component.kind,
             ComponentType::VoltageSourceAc | ComponentType::CurrentSourceAc
@@ -1437,122 +1452,31 @@ fn initial_state(params: &std::collections::HashMap<String, String>) -> &'static
     }
 }
 
-/// Instance parameters an independent source accepts, beyond its waveform
-/// fields.
-///
-/// Voltage sources own a series resistance; a current source cannot, because
-/// wrapping one in series would change the node topology.
-fn common_source_parameter_names(is_voltage: bool) -> &'static [&'static str] {
-    const CURRENT: &[&str] = &[
-        "ac",
-        "acphase",
-        "xfmag",
-        "pacmag",
-        "pacdbm",
-        "pacphase",
-        "distof1_mag",
-        "distof1_phase",
-        "distof2_mag",
-        "distof2_phase",
-        "rp",
-        "cpar",
-        "isnoisy",
-        "model_library",
-        "model_corner",
-    ];
-    const VOLTAGE: &[&str] = &[
-        "ac",
-        "acphase",
-        "xfmag",
-        "pacmag",
-        "pacdbm",
-        "pacphase",
-        "distof1_mag",
-        "distof1_phase",
-        "distof2_mag",
-        "distof2_phase",
-        "rs",
-        "rp",
-        "cpar",
-        "isnoisy",
-        "model_library",
-        "model_corner",
-    ];
-    if is_voltage { VOLTAGE } else { CURRENT }
-}
-
-/// Waveform fields for one independent-source family, paired with the shared
-/// block every source carries.
-///
-/// The two halves are returned separately rather than concatenated so the
-/// waveform lists stay one line each. SFFM, AM, PAT, TRNOISE and TRRANDOM keep
-/// ngspice's `V`-prefixed spellings on current sources too, so one list serves
-/// both quantities.
-fn independent_source_parameter_names(kind: ComponentType) -> (&'static [&'static str], bool) {
-    const SFFM: &[&str] = &["vo", "va", "fc", "mdi", "fm", "td", "phasem", "phasec"];
-    const AM: &[&str] = &["vo", "vmo", "vma", "fm", "fc", "td", "phasem", "phasec"];
-    const PAT: &[&str] = &[
-        "vhi",
-        "vlo",
-        "td",
-        "tr",
-        "tf",
-        "tsample",
-        "data",
-        "repeat_count",
-    ];
-    const TRNOISE: &[&str] = &[
-        "dc", "na", "nt", "nalpha", "namp", "rtsam", "rtscapt", "rtsemt",
-    ];
-    const TRRANDOM: &[&str] = &["type", "ts", "td", "param1", "param2"];
-    const PWL: &[&str] = &["pwl_data", "td", "repeat"];
-    const PWL_FILE: &[&str] = &["file", "td", "r", "tscale", "vscale", "toffset", "voffset"];
-    const BIAS_AC: &[&str] = &["dc", "phase"];
-
-    match kind {
-        ComponentType::VoltageSource => (&[], true),
-        ComponentType::VoltageSourceAc => (BIAS_AC, true),
-        ComponentType::VoltageSourcePulse => (
-            &[
-                "v1", "v2", "td", "tr", "tf", "pw", "per", "period", "phase", "np",
-            ],
-            true,
-        ),
-        ComponentType::VoltageSourceSin => (&["vo", "va", "freq", "td", "theta", "phase"], true),
-        ComponentType::VoltageSourcePwl => (PWL, true),
-        ComponentType::VoltageSourcePwlFile => (PWL_FILE, true),
-        ComponentType::VoltageSourceExp => (&["v1", "v2", "td1", "tau1", "td2", "tau2"], true),
-        ComponentType::VoltageSourceSffm => (SFFM, true),
-        ComponentType::VoltageSourceAm => (AM, true),
-        ComponentType::VoltageSourcePat => (PAT, true),
-        ComponentType::VoltageSourceNoise => (TRNOISE, true),
-        ComponentType::VoltageSourceRandom => (TRRANDOM, true),
-        ComponentType::CurrentSource => (&[], false),
-        ComponentType::CurrentSourceAc => (BIAS_AC, false),
-        ComponentType::CurrentSourcePulse => (
-            &[
-                "i1", "i2", "td", "tr", "tf", "pw", "per", "period", "phase", "np",
-            ],
-            false,
-        ),
-        ComponentType::CurrentSourceSin => (&["io", "ia", "freq", "td", "theta", "phase"], false),
-        ComponentType::CurrentSourcePwl => (PWL, false),
-        ComponentType::CurrentSourcePwlFile => (PWL_FILE, false),
-        ComponentType::CurrentSourceExp => (&["i1", "i2", "td1", "tau1", "td2", "tau2"], false),
-        ComponentType::CurrentSourceSffm => (SFFM, false),
-        ComponentType::CurrentSourceAm => (AM, false),
-        ComponentType::CurrentSourcePat => (PAT, false),
-        ComponentType::CurrentSourceNoise => (TRNOISE, false),
-        ComponentType::CurrentSourceRandom => (TRRANDOM, false),
-        _ => (&[], false),
-    }
-}
-
-fn source_analysis_parameter_is_active(name: &str, value: &str) -> bool {
-    if name == "pacdbm" {
-        !value.trim().is_empty()
-    } else {
-        !source_value_is_zero_or_blank(value)
+impl NetlistGenerator<'_> {
+    /// The DC level a waveform source writes ahead of its waveform, when one
+    /// is set: `DC <level> PULSE(…)`. The operating point reads it; the
+    /// transient run starts from the waveform. The DC / AC and noise lines
+    /// write their level themselves.
+    fn waveform_dc_level(
+        kind: ComponentType,
+        params: &std::collections::HashMap<String, String>,
+    ) -> Option<String> {
+        if matches!(
+            kind,
+            ComponentType::VoltageSource
+                | ComponentType::CurrentSource
+                | ComponentType::VoltageSourceAc
+                | ComponentType::CurrentSourceAc
+                | ComponentType::VoltageSourceNoise
+                | ComponentType::CurrentSourceNoise
+        ) {
+            return None;
+        }
+        params
+            .get("dc")
+            .map(|level| level.trim())
+            .filter(|level| !level.is_empty())
+            .map(str::to_owned)
     }
 }
 
@@ -1871,10 +1795,8 @@ mod model_bound_template_tests {
     #[test]
     fn model_bound_reference_is_not_reprefixed_as_a_subcircuit() {
         let schematic = Schematic::default();
-        let generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
         let mut binding = LibraryCellInstance::new("models", "nmos_18", "spice");
         binding.netlist_template = Some("M{name} {nodes} {model}".to_owned());
         binding.reference_prefix = Some("M".to_owned());
@@ -2084,10 +2006,8 @@ mod controlled_source_lowering_tests {
     #[test]
     fn unlimited_op_amp_stays_a_linear_vcvs() {
         let schematic = Schematic::default();
-        let mut generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
         let component =
             Component::new(1, ComponentType::OpAmp, Point::origin()).with_name_value("E1", "100k");
 
@@ -2105,10 +2025,8 @@ mod controlled_source_lowering_tests {
     #[test]
     fn op_amp_output_rails_lower_to_a_behavioral_voltage_source() {
         let schematic = Schematic::default();
-        let mut generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
         let mut component =
             Component::new(1, ComponentType::OpAmp, Point::origin()).with_name_value("E4", "100k");
         component.params = "vmax=12 vmin=-12".to_owned();
@@ -2126,10 +2044,8 @@ mod controlled_source_lowering_tests {
     #[test]
     fn a_single_op_amp_rail_leaves_the_other_side_unbounded() {
         let schematic = Schematic::default();
-        let mut generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
         let mut component =
             Component::new(1, ComponentType::OpAmp, Point::origin()).with_name_value("E9", "1e5");
         component.params = "vmax=5".to_owned();
@@ -2146,10 +2062,8 @@ mod controlled_source_lowering_tests {
     #[test]
     fn vcvs_multiplier_is_lowered_into_the_linear_gain_expression() {
         let schematic = Schematic::default();
-        let mut generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
         let mut component =
             Component::new(1, ComponentType::Vcvs, Point::origin()).with_name_value("E1", "10");
         component.params = "m=2".to_owned();
@@ -2167,10 +2081,8 @@ mod controlled_source_lowering_tests {
     #[test]
     fn vcvs_polynomial_and_limits_lower_to_a_behavioral_voltage_source() {
         let schematic = Schematic::default();
-        let mut generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
         let mut component =
             Component::new(1, ComponentType::Vcvs, Point::origin()).with_name_value("E7", "1");
         component.params = "poly=\"1,2,3\" m=4 vmin=-5 vmax=5".to_owned();
@@ -2189,10 +2101,8 @@ mod controlled_source_lowering_tests {
     #[test]
     fn vccs_polynomial_lowers_to_a_behavioral_current_source() {
         let schematic = Schematic::default();
-        let mut generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
         let mut component =
             Component::new(1, ComponentType::Vccs, Point::origin()).with_name_value("G3", "1m");
         component.params = "poly=\"0,1m\"".to_owned();
@@ -2210,10 +2120,8 @@ mod controlled_source_lowering_tests {
     #[test]
     fn unsupported_controlled_source_ac_override_fails_before_netlisting() {
         let schematic = Schematic::default();
-        let mut generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
         let mut component =
             Component::new(1, ComponentType::Vcvs, Point::origin()).with_name_value("E1", "10");
         component.params = "ac_gain=2 ac_phase=45".to_owned();
@@ -2592,10 +2500,8 @@ mod independent_source_lowering_tests {
     #[test]
     fn transient_voltage_source_preserves_ac_excitation_and_lowers_parasitics() {
         let schematic = Schematic::default();
-        let mut generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
         let mut component = Component::new(17, ComponentType::VoltageSourcePulse, Point::origin())
             .with_name_value("V1", "0");
         component.params =
@@ -2627,10 +2533,8 @@ mod independent_source_lowering_tests {
     fn a_bounded_pulse_train_emits_np_under_either_spelling() {
         for spelling in ["np=8", "phase=8"] {
             let schematic = Schematic::default();
-            let mut generator = NetlistGenerator::new(
-                &schematic,
-                crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-            );
+            let mut generator =
+                NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
             let mut component =
                 Component::new(4, ComponentType::VoltageSourcePulse, Point::origin())
                     .with_name_value("V1", "0");
@@ -2650,10 +2554,8 @@ mod independent_source_lowering_tests {
     #[test]
     fn an_unbounded_pulse_train_emits_seven_arguments() {
         let schematic = Schematic::default();
-        let mut generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
         let mut component = Component::new(5, ComponentType::VoltageSourcePulse, Point::origin())
             .with_name_value("V1", "0");
         component.params = "v2=5 pw=1u per=2u np=0".to_owned();
@@ -2673,10 +2575,8 @@ mod independent_source_lowering_tests {
     #[test]
     fn distortion_tones_are_lowered_to_card_annotations() {
         let schematic = Schematic::default();
-        let mut generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
         let mut component = Component::new(3, ComponentType::VoltageSourceSin, Point::origin())
             .with_name_value("V1", "0");
         component.params =
@@ -2699,10 +2599,8 @@ mod independent_source_lowering_tests {
     #[test]
     fn a_zero_distortion_magnitude_emits_no_tone() {
         let schematic = Schematic::default();
-        let mut generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
         let mut component = Component::new(6, ComponentType::CurrentSource, Point::origin())
             .with_name_value("I1", "1m");
         component.params = "distof1_mag=0 distof1_phase=45 distof2_phase=30".to_owned();
@@ -2718,10 +2616,8 @@ mod independent_source_lowering_tests {
     #[test]
     fn explicit_ac_source_keeps_its_dc_operating_point() {
         let schematic = Schematic::default();
-        let mut generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
         let mut component = Component::new(2, ComponentType::CurrentSourceAc, Point::origin())
             .with_name_value("I2", "3m");
         component.params = "dc=1m acphase=-45".to_owned();
@@ -2734,13 +2630,13 @@ mod independent_source_lowering_tests {
         assert_generated_cards_parse(&generator, &main);
     }
 
+    /// PAC and XF are analysis settings, not source fields: a source that
+    /// still carries one is refused, by the field's name, before netlisting.
     #[test]
     fn source_level_pac_and_xf_fields_fail_before_netlisting() {
         let schematic = Schematic::default();
-        let mut generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
         let mut component = Component::new(1, ComponentType::VoltageSource, Point::origin())
             .with_name_value("V1", "1");
         component.params = "pacmag=1 pacphase=30".to_owned();
@@ -2750,16 +2646,21 @@ mod independent_source_lowering_tests {
                 .generate_independent_source(&component, &nodes(), "V1")
                 .is_none()
         );
-        assert!(generator.errors().iter().any(|error| error.contains("PAC")));
+        assert!(
+            generator
+                .errors()
+                .iter()
+                .any(|error| error.contains("pacmag") && error.contains("pacphase")),
+            "{:?}",
+            generator.errors()
+        );
     }
 
     #[test]
     fn unknown_source_assignments_fail_closed() {
         let schematic = Schematic::default();
-        let mut generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
         let mut component = Component::new(1, ComponentType::CurrentSource, Point::origin())
             .with_name_value("I1", "1m");
         component.params = "invented_parameter=7".to_owned();

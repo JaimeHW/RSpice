@@ -33,7 +33,7 @@ mod reference_preparation;
 mod renumber;
 mod setup_rename;
 mod simulation_setup;
-mod stimulus_readoption;
+mod stimulus_use;
 mod test_catalog;
 mod veriloga_build;
 
@@ -43,6 +43,7 @@ pub use library_operation::DRAWINGS_TAKEN;
 pub use library_operation::LibraryOperationStart;
 pub use renumber::RenumberExtent;
 pub use simulation_setup::{SetupParts, SetupSnapshot};
+pub use stimulus_use::StimulusUser;
 pub use veriloga_build::{VerilogABuildSettingsHistoryEntry, VerilogAModuleBinding};
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};

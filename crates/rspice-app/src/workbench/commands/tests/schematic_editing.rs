@@ -1371,9 +1371,7 @@ fn repairing_a_stale_instance_restores_its_x_line() {
             &app.state.model.schematic,
             &[],
             &hierarchy,
-            &rspice_simulation::netlist_gen::NetlistSourceData::new(
-                &rspice_app_state::simulation::table_route::SourceFiles,
-            ),
+            &rspice_app_state::simulation::table_route::fixture_source_data(),
         )
     };
     assert!(
@@ -1402,9 +1400,7 @@ fn repairing_a_stale_instance_restores_its_x_line() {
             &app.state.model.schematic,
             &[],
             &hierarchy,
-            &rspice_simulation::netlist_gen::NetlistSourceData::new(
-                &rspice_app_state::simulation::table_route::SourceFiles,
-            ),
+            &rspice_app_state::simulation::table_route::fixture_source_data(),
         )
     };
     assert!(

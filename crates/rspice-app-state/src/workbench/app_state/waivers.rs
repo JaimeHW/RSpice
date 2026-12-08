@@ -282,7 +282,7 @@ impl Model {
 
     /// Every schematic document the workspace holds, by cellview, the view in
     /// front of the reader read from its live editor.
-    fn schematic_documents(&self) -> Vec<(CellViewRef, &SchematicDocument)> {
+    pub(crate) fn schematic_documents(&self) -> Vec<(CellViewRef, &SchematicDocument)> {
         let active = self.active_schematic_view();
         let mut documents = Vec::new();
         if let Some(active) = &active {

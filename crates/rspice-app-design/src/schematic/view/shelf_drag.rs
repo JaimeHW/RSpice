@@ -110,9 +110,7 @@ impl SchematicShelfDragPayload {
                     || format!("{}/{}", binding.library, binding.cell),
                     |part| part.display_name.to_owned(),
                 ),
-            Self::Stimulus(placement) => {
-                format!("{} r{}", placement.definition(), placement.revision())
-            }
+            Self::Stimulus(placement) => placement.definition().to_owned(),
             // The row's own name, and the card when it carries one: "Zener
             // Diode", "Diode 1N4148".
             Self::NativeDevice {

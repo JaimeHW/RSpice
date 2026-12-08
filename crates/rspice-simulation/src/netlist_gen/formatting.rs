@@ -297,7 +297,7 @@ impl<'a> NetlistGenerator<'a> {
                 if !Self::has_any_source_parameter(
                     &params,
                     &[
-                        "dc", "na", "nt", "nalpha", "namp", "rtsam", "rtscapt", "rtsemt", "isnoisy",
+                        "dc", "na", "nt", "nalpha", "namp", "rtsam", "rtscapt", "rtsemt",
                     ],
                 ) && let Some(literal) = Self::legacy_waveform_literal(value, "TRNOISE")
                 {
@@ -311,26 +311,20 @@ impl<'a> NetlistGenerator<'a> {
                 let rtscapt = Self::get_param_owned(&params, "rtscapt", "", "0");
                 let rtsemt = Self::get_param_owned(&params, "rtsemt", "", "0");
                 let dc = Self::get_param_owned(&params, "dc", "", "0");
-                if params
-                    .get("isnoisy")
-                    .is_some_and(|enabled| enabled.eq_ignore_ascii_case("false") || enabled == "0")
-                {
-                    format!("DC {dc}")
-                } else {
-                    // The RTS triple is a positional tail, so it is trimmed
-                    // back to the last field that carries information rather
-                    // than appending ` 0 0 0` to every noise source in every
-                    // deck. A card that stops after RTSAM reads identically to
-                    // one that spells two explicit zeroes after it: the parser
-                    // defaults an omitted RTS field to zero, and zero capture
-                    // and emission means disable the group
-                    // (`source_specs.rs:586-607`).
-                    let arguments = Self::waveform_arguments(
-                        &[na, nt, nalpha, namp],
-                        &[(rtsam, "0"), (rtscapt, "0"), (rtsemt, "0")],
-                    );
-                    format!("DC {dc} TRNOISE({arguments})")
-                }
+                // The RTS triple is a positional tail, so it is trimmed back
+                // to the last field that carries information rather than
+                // appending ` 0 0 0` to every noise source in every deck. A
+                // line that stops after RTSAM reads identically to one that
+                // spells two explicit zeroes after it: the parser defaults an
+                // omitted RTS field to zero, and zero capture and emission
+                // means disable the group (`source_specs.rs:586-607`). The
+                // source's noise switch is not read here: it belongs to the
+                // source's parasitic resistors, never to the noise train.
+                let arguments = Self::waveform_arguments(
+                    &[na, nt, nalpha, namp],
+                    &[(rtsam, "0"), (rtscapt, "0"), (rtsemt, "0")],
+                );
+                format!("DC {dc} TRNOISE({arguments})")
             }
             ComponentType::VoltageSourceRandom | ComponentType::CurrentSourceRandom => {
                 // TRRANDOM(TYPE TS TD PARAM1 PARAM2). All five are written every
@@ -613,10 +607,8 @@ mod tests {
             component.value = "1k".to_owned();
             component.params = params.to_owned();
             schematic.document_mut_for_test().components.push(component);
-            let mut generator = NetlistGenerator::new(
-                &schematic,
-                crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-            );
+            let mut generator =
+                NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
             let deck = generator.generate();
             assert!(
                 !generator.nets().is_empty(),
@@ -643,7 +635,11 @@ mod tests {
             &component,
             ["in", "0"],
             "V1",
-            NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
+            NetlistSourceData::project(
+                &crate::netlist_gen::FixtureSourceFiles,
+                None,
+                rspice_design::stimulus_library::library::StimulusLibrary::empty(),
+            ),
         )
         .unwrap_err();
         assert!(errors[0].contains("unterminated"));
@@ -652,10 +648,8 @@ mod tests {
     #[test]
     fn pwl_delay_and_repeat_are_present_in_the_canonical_source_specification() {
         let schematic = Schematic::default();
-        let generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
         let mut source = Component::new(1, ComponentType::VoltageSourcePwl, Point::origin())
             .with_name_value("V1", "0 0 1u 1");
         source.params = "td=2u repeat=true".to_owned();
@@ -666,27 +660,26 @@ mod tests {
         );
     }
 
+    /// The noise switch belongs to the source's parasitic resistors on every
+    /// source type; it never turns a noise source's own train off.
     #[test]
-    fn disabled_transient_noise_source_emits_only_its_dc_bias() {
+    fn the_noise_switch_never_turns_off_a_noise_train() {
         let schematic = Schematic::default();
-        let generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
         let mut source = Component::new(1, ComponentType::CurrentSourceNoise, Point::origin())
             .with_name_value("I1", "1n");
         source.params = "dc=2m isnoisy=false nt=1u".to_owned();
 
-        assert_eq!(generator.format_source_value(&source), "DC 2m");
+        let line = generator.format_source_value(&source);
+        assert!(line.starts_with("DC 2m TRNOISE(1n 1u"), "{line}");
     }
 
     #[test]
     fn ac_phase_is_positional_and_editor_catalog_metadata_is_not_netlisted() {
         let schematic = Schematic::default();
-        let generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
         let mut source = Component::new(1, ComponentType::VoltageSourceAc, Point::origin())
             .with_name_value("V1", "2");
         source.params = "acphase=90 model_library=vendor model_corner=fast".to_owned();

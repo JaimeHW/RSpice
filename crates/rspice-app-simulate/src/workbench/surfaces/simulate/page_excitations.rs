@@ -26,10 +26,9 @@
 use egui::Ui;
 
 use crate::simulation::placed_sources::{
-    PlacedRfPort, PlacedSource, SourceConsumer, duplicate_port_numbers,
+    Following, PlacedRfPort, PlacedSource, SourceConsumer, duplicate_port_numbers,
 };
 use crate::state::InstancePath;
-use crate::state::stimulus_library::provenance::ProvenanceState;
 use crate::ui::widgets::table::{
     CELL_PAD, Cell, Column, DataTable, Group, RowKey, TABLE_EDGE_INSET, TableState, TextRun,
     Tone as Ink, fitted_standard_width,
@@ -47,7 +46,7 @@ const TABLE_ID: &str = "simulation.stimuli";
 
 /// The heads, in the page's order: reference, kind, the occurrence it is
 /// reached through, what it applies, terminals, what reads it, and which
-/// stimulus definition it copied.
+/// stimulus drives it.
 ///
 /// The occurrence sits beside the reference because it qualifies it: `V1` is
 /// not a name in a hierarchical design until the path in front of it is read,
@@ -64,7 +63,7 @@ const HEADS: [&str; 7] = [
     "Stimulus",
     "Terminals",
     "Read by",
-    "Definition",
+    "Driven by",
 ];
 
 /// The last column, which takes the spare width.
@@ -80,8 +79,8 @@ const HEAD_HOVERS: [&str; 7] = [
      impedance.",
     "The nets it connects, in pin order.",
     "The analyses that are switched on and read it, and the part it plays in each.",
-    "The Stimulus Library definition the source copied, and whether the library has \
-     changed it since.",
+    "The Stimulus Library stimulus the source follows, or As drawn when its own fields \
+     drive it.",
 ];
 
 /// The page renders the lists its own heading counted.
@@ -265,31 +264,17 @@ fn banded(group: Group, verdict: Option<(String, Tone)>) -> Group {
 
 /// What the Sources band says its rows amount to.
 ///
-/// The library having published past what these instances copied outranks
-/// a source no analysis reads: an unread source still drives the circuit,
-/// while a source behind its definition drives it with a card the project no
-/// longer describes. A band whose sources are all read says nothing: success
-/// is the absence of a status.
+/// A source following a stimulus the project no longer has outranks a source
+/// no analysis reads: an unread source still drives the circuit, while one
+/// whose stimulus is gone drives nothing and stops the run. A band whose
+/// sources are all read says nothing: success is the absence of a status.
 fn source_verdict(sources: &[PlacedSource]) -> Option<(String, Tone)> {
     let unread = sources.iter().filter(|source| !source.is_read()).count();
-    let adopted = sources
+    let missing = sources
         .iter()
-        .filter(|source| source.provenance != ProvenanceState::FromSchematic)
-        .count();
-    let behind = sources
-        .iter()
-        .filter(|source| {
-            matches!(
-                source.provenance,
-                ProvenanceState::Behind { .. } | ProvenanceState::ModifiedBehind { .. }
-            )
-        })
-        .count();
-    if behind > 0 {
-        Some((
-            format!("{adopted} adopted \u{00b7} {behind} behind"),
-            Tone::Warn,
-        ))
+        .any(|source| source.follows == Following::Missing);
+    if missing {
+        Some(("sources with a missing stimulus".to_owned(), Tone::Warn))
     } else if unread > 0 {
         Some(("sources with no reader".to_owned(), Tone::Warn))
     } else {
@@ -392,15 +377,16 @@ fn occurrence_words(model: &Model, occurrence: Option<&InstancePath>) -> String 
 }
 
 /// One source's cells. The reader column carries the finding, so it is the
-/// only cell besides the definition that takes a mark.
+/// only cell besides the driving stimulus that takes a mark.
 fn source_cells(model: &Model, source: &PlacedSource) -> Vec<Cell> {
     let (readers, tone) = readers_cell(&source.consumers, ("no reader", Tone::Warn));
     let summary = source.summary();
     let occurrence = occurrence_words(model, source.occurrence.as_ref());
+    let (driver, driver_tone) = driven_by(&source.follows);
     let identity = row_tooltip(
         &format!(
-            "{occurrence} \u{00b7} {} \u{00b7} {summary} \u{00b7} {}",
-            source.reference, source.definition_cell
+            "{occurrence} \u{00b7} {} \u{00b7} {summary} \u{00b7} {driver}",
+            source.reference
         ),
         elsewhere(model, source.occurrence.as_ref()),
     );
@@ -419,10 +405,7 @@ fn source_cells(model: &Model, source: &PlacedSource) -> Vec<Cell> {
         Cell::text(summary),
         Cell::code(source.nets.join(" \u{2192} ")),
         marked(Cell::text(readers), tone).hint(reading),
-        marked(
-            Cell::text(source.definition_cell.clone()),
-            definition_tone(source.provenance),
-        ),
+        marked(Cell::text(driver), driver_tone).hint(driven_by_note(&source.follows)),
     ]
 }
 
@@ -489,21 +472,30 @@ fn marked(cell: Cell, tone: Tone) -> Cell {
     }
 }
 
-/// What the Definition cell's mark says.
+/// What the Driven by cell says, and its mark.
 ///
-/// Only a state a reader has to act on takes a mark. `behind` and
-/// `definition removed` are the library having moved out from under the
-/// instance, which is a finding; `modified` is a deliberate local edit, which
-/// the cell's words already state; everything else is the ordinary state and
-/// stays in the metadata register with the cells beside it.
-fn definition_tone(provenance: ProvenanceState) -> Tone {
-    match provenance {
-        ProvenanceState::Behind { .. }
-        | ProvenanceState::ModifiedBehind { .. }
-        | ProvenanceState::Removed { .. } => Tone::Warn,
-        ProvenanceState::Modified { .. }
-        | ProvenanceState::FromSchematic
-        | ProvenanceState::Adopted { .. } => Tone::Neutral,
+/// Only a state a reader has to act on takes a mark: a source whose stimulus
+/// the project no longer has drives nothing. Following a stimulus and driving
+/// itself are both ordinary, and stay in the metadata register with the cells
+/// beside them.
+fn driven_by(follows: &Following) -> (String, Tone) {
+    match follows {
+        Following::Nothing => ("As drawn".to_owned(), Tone::Neutral),
+        Following::Stimulus { name, .. } => (name.clone(), Tone::Neutral),
+        Following::Missing => ("missing stimulus".to_owned(), Tone::Warn),
+    }
+}
+
+/// The Driven by cell's hover: what the words mean for this source.
+fn driven_by_note(follows: &Following) -> String {
+    match follows {
+        Following::Nothing => "Its own fields drive this source.".to_owned(),
+        Following::Stimulus { name, .. } => format!(
+            "This source follows {name}: editing {name} in the Stimulus Library changes it."
+        ),
+        Following::Missing => "The stimulus this source followed is no longer in the project, \
+                               so the source drives nothing and a run refuses it."
+            .to_owned(),
     }
 }
 
@@ -515,11 +507,8 @@ pub(super) enum SourceVerb {
     Show,
     /// Select the instance and open Component Properties on it.
     Properties,
-    /// Show the named definition in the Stimulus Library workspace.
+    /// Show the named stimulus in the Stimulus Library workspace.
     OpenDefinition(String),
-    /// Copy the library's current revision of the adopted definition back onto
-    /// this instance, in one undo group.
-    Readopt(String),
 }
 
 impl SourceVerb {
@@ -529,19 +518,11 @@ impl SourceVerb {
     /// scans this tree for `.label(` with an argument and flags every hit that
     /// names no font: a getter that hands back a word is not a call that paints
     /// one, and the guard is worth more than the shorter name.
-    fn row_label(&self, provenance: ProvenanceState) -> String {
+    const fn row_label(&self) -> &'static str {
         match self {
-            Self::Show => "Show in schematic".to_owned(),
-            Self::Properties => "Properties".to_owned(),
-            Self::OpenDefinition(_) => "Open in Stimulus Library".to_owned(),
-            Self::Readopt(_) => match provenance {
-                ProvenanceState::Behind { library, .. }
-                | ProvenanceState::ModifiedBehind { library, .. } => {
-                    format!("Re-adopt r{library}")
-                }
-                ProvenanceState::Modified { from } => format!("Re-adopt r{from}"),
-                _ => "Re-adopt".to_owned(),
-            },
+            Self::Show => "Show in schematic",
+            Self::Properties => "Properties",
+            Self::OpenDefinition(_) => "Open in Stimulus Library",
         }
     }
 }
@@ -549,21 +530,12 @@ impl SourceVerb {
 /// The verbs this row offers, in the order they are listed.
 ///
 /// Every source row offers to show its instance on the schematic and
-/// Properties, because every source is drawn and has an editor. The other two
-/// are the provenance's own answers — a definition the library still holds
-/// can be opened, and an instance that has drifted can be re-adopted — so
-/// nothing here re-derives a lifecycle word.
+/// Properties, because every source is drawn and has an editor; a source that
+/// follows a stimulus the project holds also opens it.
 fn source_verbs(source: &PlacedSource) -> Vec<SourceVerb> {
     let mut verbs = vec![SourceVerb::Show, SourceVerb::Properties];
-    let held = source.definition.as_ref().filter(|_| {
-        !matches!(source.provenance, ProvenanceState::Removed { .. })
-            && source.provenance != ProvenanceState::FromSchematic
-    });
-    if let Some(definition) = held {
-        verbs.push(SourceVerb::OpenDefinition(definition.clone()));
-        if source.provenance.offers_readoption() {
-            verbs.push(SourceVerb::Readopt(definition.clone()));
-        }
+    if let Following::Stimulus { name, .. } = &source.follows {
+        verbs.push(SourceVerb::OpenDefinition(name.clone()));
     }
     verbs
 }
@@ -589,11 +561,9 @@ fn verbs_menu(
         return;
     };
     let occurrence = occurrence.cloned();
-    let source = sources.get(row);
-    let (verbs, provenance) = source.map_or_else(
-        || (vec![SourceVerb::Show], ProvenanceState::FromSchematic),
-        |source| (source_verbs(source), source.provenance),
-    );
+    let verbs = sources
+        .get(row)
+        .map_or_else(|| vec![SourceVerb::Show], source_verbs);
     let unreachable = unreachable(cx.model, occurrence.as_ref());
     let mut open = true;
     let mut taken = None;
@@ -608,10 +578,8 @@ fn verbs_menu(
     .show(|ui| {
         for verb in &verbs {
             let unavailable = verb_unavailable(verb, unreachable);
-            let response = ui.add_enabled(
-                unavailable.is_none(),
-                egui::Button::new(verb.row_label(provenance)),
-            );
+            let response =
+                ui.add_enabled(unavailable.is_none(), egui::Button::new(verb.row_label()));
             let response = match unavailable {
                 Some(reason) => response.on_disabled_hover_text(reason),
                 None => response,
@@ -645,9 +613,6 @@ fn take(
         SourceVerb::OpenDefinition(definition) => {
             cx.wb.outbox.push(OpenStimulusDefinition(definition));
         }
-        SourceVerb::Readopt(definition) => {
-            readopt(cx, occurrence.as_ref(), component_id, &definition);
-        }
     }
 }
 
@@ -672,38 +637,34 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<SourceVer
         (Some(_), None) => vec![SourceVerb::Show],
         (None, _) => Vec::new(),
     };
-    let provenance = source.map_or(ProvenanceState::FromSchematic, |source| source.provenance);
     let unreachable = row
         .and_then(|row| instance_at(&sources, &ports, row))
         .and_then(|(occurrence, _)| unreachable(cx.model, occurrence));
-    let definition = source
-        .and_then(|source| source.definition.clone())
-        .unwrap_or_default();
+    let followed = match source.map(|source| &source.follows) {
+        Some(Following::Stimulus { name, .. }) => name.clone(),
+        _ => String::new(),
+    };
     let verbs = [
         SourceVerb::Show,
         SourceVerb::Properties,
-        SourceVerb::OpenDefinition(definition.clone()),
-        SourceVerb::Readopt(definition),
+        SourceVerb::OpenDefinition(followed),
     ];
     let mut taken = None;
     for (index, verb) in verbs.into_iter().enumerate() {
         let why = if row.is_none() {
             Some("Select a source first.")
         } else if !offered.contains(&verb) {
-            Some(match (&verb, source) {
-                (_, None) => "An RF port is only shown on the schematic.",
-                (SourceVerb::Readopt(_), Some(_)) => {
-                    "The source is as its Stimulus Library definition has it."
-                }
-                _ => "The source copied no Stimulus Library definition.",
+            Some(match source {
+                None => "An RF port is only shown on the schematic.",
+                Some(_) => "The source follows no stimulus.",
             })
         } else {
             verb_unavailable(&verb, unreachable)
         };
-        let label = verb.row_label(provenance);
+        let label = verb.row_label();
         let pressed = ui
             .push_id(("stimuli verb", index), |ui| {
-                Button::new(&label).unavailable(why).show(ui).clicked()
+                Button::new(label).unavailable(why).show(ui).clicked()
             })
             .inner;
         if pressed {
@@ -728,7 +689,7 @@ pub(super) fn hold_presses(cx: &mut Cx<'_, SimulateFeature>, verb: Option<Source
 /// not.
 fn verb_unavailable(verb: &SourceVerb, unreachable: Option<&'static str>) -> Option<&'static str> {
     match verb {
-        SourceVerb::Show | SourceVerb::Properties | SourceVerb::Readopt(_) => unreachable,
+        SourceVerb::Show | SourceVerb::Properties => unreachable,
         SourceVerb::OpenDefinition(_) => None,
     }
 }
@@ -864,32 +825,15 @@ fn show_in_schematic(
     );
 }
 
-/// Show the instance in the design and re-adopt `definition` onto it, as the
-/// model's one re-adoption transaction, with its sentence on the status bar.
-/// The row's other verbs open the property editor or the Stimulus Library,
-/// which the shell answers as requests.
-fn readopt(
-    cx: &mut Cx<'_, SimulateFeature>,
-    occurrence: Option<&InstancePath>,
-    component_id: u64,
-    definition: &str,
-) {
-    show_in_schematic(cx, occurrence, component_id);
-    match cx.model.readopt_stimulus(component_id, definition) {
-        Ok(line) | Err(line) => cx.wb.prompt(line),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        ProvenanceState, SourceVerb, Tone, definition_tone, duplicate_port_note, port_verdict,
-        readers_cell, source_verbs, source_verdict,
+        SourceVerb, Tone, driven_by, duplicate_port_note, port_verdict, readers_cell, source_verbs,
+        source_verdict,
     };
-    use crate::simulation::placed_sources::{placed_rf_ports, placed_sources};
+    use crate::simulation::placed_sources::{Following, placed_rf_ports, placed_sources};
     use crate::simulation::plan::{AnalysisKind, SimulationPlan};
     use crate::state::stimulus_library::definition::StimulusDefinition;
-    use crate::state::stimulus_library::draft::DefinitionDraft;
     use crate::state::{Component, ComponentType, Point, SchematicState, StimulusLibrary};
 
     fn schematic_with(components: Vec<Component>) -> SchematicState {
@@ -1020,9 +964,8 @@ mod tests {
         );
     }
 
-    /// A design fixture whose one source has adopted `definition`, with the
-    /// library holding `library_revision` of it.
-    fn adopted_design(library_revision: u32) -> (SchematicState, StimulusLibrary) {
+    /// A design whose one source follows `sensor_drive`, and its library.
+    fn following_design() -> (SchematicState, StimulusLibrary) {
         let mut definition = StimulusDefinition::new(
             "sensor_drive",
             ComponentType::VoltageSourceSin,
@@ -1034,123 +977,100 @@ mod tests {
         let mut component = Component::new(1, ComponentType::VoltageSourceSin, Point::origin())
             .with_name_value("V1", "0");
         definition
-            .adopt_onto(&mut component)
-            .expect("the fixture instance is of the definition's own type");
+            .use_on(&mut component)
+            .expect("the fixture instance is of the stimulus's own type");
         let mut library = StimulusLibrary::default();
-        library.insert(definition.clone()).expect("insert");
-        // Published through the library itself: `apply` is the one verb that
-        // advances a revision, so a fixture that moved the number some other
-        // way would be testing a state the product cannot reach.
-        let mut draft = DefinitionDraft::new(definition);
-        for revision in 1..library_revision {
-            draft.edit(|working| working.params = format!("va={revision}m freq=1k"));
-            library.apply(&mut draft, crate::state::stimulus_library::now_unix_ms);
-        }
+        library.insert(definition).expect("insert");
         (schematic_with(vec![component]), library)
     }
 
-    /// The Definition column states which definition an instance copied and
-    /// where it stands, in the library's own words rather than the page's.
+    /// The Driven by column names the stimulus a source follows, by the name
+    /// the library holds now, and marks only a stimulus that is gone.
     #[test]
-    fn the_definition_cell_is_the_provenance_state_the_library_reports() {
-        let (schematic, library) = adopted_design(1);
+    fn the_driven_by_cell_names_the_stimulus_the_source_follows() {
+        let (schematic, mut library) = following_design();
         let sources = placed_sources(&schematic, &library, None);
         let source = sources.first().expect("the fixture places one source");
-        assert_eq!(source.definition.as_deref(), Some("sensor_drive"));
-        assert_eq!(source.provenance, ProvenanceState::Adopted { revision: 1 });
-        assert_eq!(source.definition_cell, "sensor_drive · r1");
-        assert_eq!(definition_tone(source.provenance), Tone::Neutral);
-
-        let (schematic, library) = adopted_design(3);
-        let sources = placed_sources(&schematic, &library, None);
-        let source = sources.first().expect("the fixture places one source");
-        assert_eq!(
-            source.provenance,
-            ProvenanceState::Behind {
-                adopted: 1,
-                library: 3
-            }
+        assert!(
+            matches!(&source.follows, Following::Stimulus { name, .. } if name == "sensor_drive")
         );
-        assert_eq!(source.definition_cell, "sensor_drive · r1 · library r3");
-        assert_eq!(definition_tone(source.provenance), Tone::Warn);
+        assert_eq!(
+            driven_by(&source.follows),
+            ("sensor_drive".to_owned(), Tone::Neutral)
+        );
+
+        let id = source.follows.stimulus().expect("it follows a stimulus");
+        library.delete(id).expect("the stimulus is in the library");
+        let sources = placed_sources(&schematic, &library, None);
+        let source = sources.first().expect("the fixture places one source");
+        assert_eq!(source.follows, Following::Missing);
+        assert_eq!(
+            driven_by(&source.follows),
+            ("missing stimulus".to_owned(), Tone::Warn)
+        );
     }
 
-    /// An instance drawn on the sheet adopted nothing, so its cell says so and
+    /// A source drawn on the sheet follows nothing, so its cell says so and
     /// its verbs are the ones every source has: its place on the schematic
     /// and its editor.
     #[test]
-    fn a_source_that_adopted_nothing_offers_only_its_place_and_its_editor() {
+    fn a_source_that_follows_nothing_offers_only_its_place_and_its_editor() {
         let schematic = schematic_with(vec![
             Component::new(1, ComponentType::VoltageSourcePulse, Point::origin())
                 .with_name_value("V1", "0"),
         ]);
         let sources = placed_sources(&schematic, &StimulusLibrary::default(), None);
         let source = sources.first().expect("the fixture places one source");
-        assert_eq!(source.provenance, ProvenanceState::FromSchematic);
-        assert_eq!(source.definition_cell, "From schematic");
+        assert_eq!(source.follows, Following::Nothing);
+        assert_eq!(
+            driven_by(&source.follows),
+            ("As drawn".to_owned(), Tone::Neutral)
+        );
         assert_eq!(
             source_verbs(source),
             vec![SourceVerb::Show, SourceVerb::Properties]
         );
-        assert_eq!(
-            SourceVerb::Show.row_label(source.provenance),
-            "Show in schematic"
-        );
+        assert_eq!(SourceVerb::Show.row_label(), "Show in schematic");
     }
 
-    /// Re-adoption is offered exactly when the model says it would change
-    /// something, and the verb names the revision it would copy.
+    /// A following source also opens its stimulus, and nothing offers to copy
+    /// the library back onto it: it already drives with what the library holds.
     #[test]
-    fn the_readopt_verb_appears_only_once_the_library_has_moved_past_the_copy() {
-        let (schematic, library) = adopted_design(1);
-        let current = placed_sources(&schematic, &library, None);
-        let current = current.first().expect("one source");
+    fn a_following_source_opens_its_stimulus_and_offers_nothing_to_copy_back() {
+        let (schematic, library) = following_design();
+        let sources = placed_sources(&schematic, &library, None);
+        let source = sources.first().expect("one source");
         assert_eq!(
-            source_verbs(current),
+            source_verbs(source),
             vec![
                 SourceVerb::Show,
                 SourceVerb::Properties,
                 SourceVerb::OpenDefinition("sensor_drive".to_owned())
-            ],
-            "an instance holding the library's own revision has nothing to re-adopt"
-        );
-
-        let (schematic, library) = adopted_design(4);
-        let behind = placed_sources(&schematic, &library, None);
-        let behind = behind.first().expect("one source");
-        assert_eq!(
-            source_verbs(behind),
-            vec![
-                SourceVerb::Show,
-                SourceVerb::Properties,
-                SourceVerb::OpenDefinition("sensor_drive".to_owned()),
-                SourceVerb::Readopt("sensor_drive".to_owned())
             ]
-        );
-        assert_eq!(
-            SourceVerb::Readopt("sensor_drive".to_owned()).row_label(behind.provenance),
-            "Re-adopt r4"
         );
     }
 
-    /// The chip counts the drift, because that is the finding a reader can act
-    /// on from this page. An unread source still drives the circuit; a source
-    /// behind its definition drives it with a card the project no longer holds.
+    /// The chip names a source whose stimulus is gone, because that source
+    /// drives nothing; with every stimulus present the page states the
+    /// finding it always stated.
     #[test]
-    fn the_chip_counts_adopters_that_are_behind_their_definition() {
-        let (schematic, library) = adopted_design(2);
-        let sources = placed_sources(&schematic, &library, None);
-        assert_eq!(
-            source_verdict(&sources),
-            Some(("1 adopted · 1 behind".to_owned(), Tone::Warn))
-        );
-
-        let (schematic, library) = adopted_design(1);
+    fn the_chip_names_sources_whose_stimulus_is_missing() {
+        let (schematic, mut library) = following_design();
         let sources = placed_sources(&schematic, &library, None);
         assert_eq!(
             source_verdict(&sources),
             Some(("sources with no reader".to_owned(), Tone::Warn)),
-            "with nothing behind, the page states the finding it always stated"
+        );
+
+        let id = sources[0]
+            .follows
+            .stimulus()
+            .expect("it follows a stimulus");
+        library.delete(id).expect("the stimulus is in the library");
+        let sources = placed_sources(&schematic, &library, None);
+        assert_eq!(
+            source_verdict(&sources),
+            Some(("sources with a missing stimulus".to_owned(), Tone::Warn))
         );
     }
 }

@@ -84,7 +84,7 @@ pub(super) fn show(
             ui.add_space(8.0);
             lifecycle_chip(ui, cx, stage);
             ui.add_space(8.0);
-            adopter_summary(ui, cx, stage);
+            user_summary(ui, cx, stage);
         },
         |ui| {
             ui.add_space(8.0);
@@ -106,7 +106,7 @@ pub(super) fn show(
             if icon_button(
                 ui,
                 WorkbenchIcon::Trash,
-                &delete_label(&messages, stage),
+                &messages.text(MessageId::StimulusDelete),
                 false,
                 BUTTON,
             )
@@ -262,24 +262,14 @@ fn lifecycle_chip(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, stage: &Stage) {
     let errors = stage.errors();
     // Each state's fact, then the same fact at the length a narrow band can
     // give it. The short form is the lifecycle word alone, because the detail
-    // it drops — which revision, how many errors — is stated whole by the
-    // realization band and the audit strip under it, while the word is the one
-    // thing only this chip says.
+    // it drops — how many errors — is stated whole by the audit strip under
+    // it, while the word is the one thing only this chip says.
     //
     // Saved and unapplied are where the definition is; only a draft the
     // generator refused is a problem, and it is the words that say which of
     // the three this is.
     let (spellings, problem) = if !stage.dirty {
-        (
-            vec![
-                messages.format(
-                    MessageId::StimulusSavedRevision,
-                    &[("revision", &stage.saved.revision().to_string())],
-                ),
-                messages.text(MessageId::StimulusSaved),
-            ],
-            None,
-        )
+        (vec![messages.text(MessageId::StimulusSaved)], None)
     } else if errors > 0 {
         (
             vec![
@@ -321,43 +311,49 @@ fn lifecycle_chip(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, stage: &Stage) {
     response.on_hover_text(hover);
 }
 
-/// Who is carrying a copy of this definition, and how far each has drifted.
+/// Which sources follow this stimulus: those the active test's design
+/// reaches, by name, and how many follow it across the whole project.
 ///
-/// Three spellings, longest first, and the first that fits whole is the one
-/// painted: every instance by name, then how many there are, then nothing. A
-/// fact cut off mid-word (`no ad…`) is worse than the fact missing, and it is
-/// never missing from the instrument — the realization band heads its list
-/// with the same count.
-fn adopter_summary(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, stage: &Stage) {
+/// Two answers, because they are two questions: what this test's run reads,
+/// and what an edit of the stimulus reaches, which is every cell view of the
+/// project whether the test reaches it or not.
+///
+/// Spellings longest first, and the first that fits whole is the one
+/// painted: every instance by name, then the two counts, then nothing. A fact
+/// cut off mid-word (`not u…`) is worse than the fact missing, and it is never
+/// missing from the instrument — the inspector heads its list with the count.
+fn user_summary(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, stage: &Stage) {
     let messages = cx.wb.messages();
     let tokens = Tokens::get(ui.ctx());
     let font = theme::mono(tokens::FS_0, FontWeight::Regular);
-    let named = if stage.adopters.is_empty() {
-        messages.text(MessageId::StimulusNoAdopters)
+    let in_project = messages.format(
+        MessageId::StimulusUsedInProject,
+        &[("count", &stage.project_users.to_string())],
+    );
+    let mut spellings = Vec::new();
+    if stage.project_users == 0 {
+        spellings.push(messages.text(MessageId::StimulusNotUsed));
     } else {
-        stage
-            .adopters
+        let names = stage
+            .users
             .iter()
-            .map(|adopter| {
-                format!(
-                    "{}{}{}",
-                    adopter.source.reference,
-                    if adopter.behind { "\u{2191}" } else { "" },
-                    if adopter.modified { "\u{270e}" } else { "" }
-                )
-            })
+            .map(|user| user.source.reference.as_str())
             .collect::<Vec<_>>()
-            .join(" \u{b7} ")
-    };
-    let mut spellings = vec![named];
-    if !stage.adopters.is_empty() {
+            .join(" \u{b7} ");
+        spellings.push(if names.is_empty() {
+            format!(
+                "{} \u{b7} {in_project}",
+                messages.text(MessageId::StimulusNotInThisTest)
+            )
+        } else {
+            format!("{names} \u{b7} {in_project}")
+        });
         spellings.push(messages.format(
-            if stage.adopters.len() == 1 {
-                MessageId::StimulusAdopterCountSingular
-            } else {
-                MessageId::StimulusAdopterCount
-            },
-            &[("count", &stage.adopters.len().to_string())],
+            MessageId::StimulusUseCounts,
+            &[
+                ("test", &stage.users.len().to_string()),
+                ("project", &stage.project_users.to_string()),
+            ],
         ));
     }
     let room = ui.available_width() - 8.0;
@@ -376,12 +372,12 @@ fn adopter_summary(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, stage: &Stage) {
     ui.painter().galley(rect.min, galley, tokens.color.text_dim);
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &text));
-    if !stage.adopters.is_empty() {
+    if !stage.users.is_empty() {
         response.on_hover_text(
             stage
-                .adopters
+                .users
                 .iter()
-                .map(|adopter| format!("{} \u{b7} {}", adopter.source.reference, adopter.chip))
+                .map(|user| format!("{} \u{b7} {}", user.source.reference, user.occurrence))
                 .collect::<Vec<_>>()
                 .join("\n"),
         );
@@ -415,28 +411,12 @@ fn apply_button(
     }
 }
 
-/// What Delete promises, which depends on who is reading this definition.
-fn delete_label(messages: &crate::workbench::MessageCatalog, stage: &Stage) -> String {
-    if stage.adopters.is_empty() {
-        messages.text(MessageId::StimulusDelete)
-    } else {
-        messages.format(
-            if stage.adopters.len() == 1 {
-                MessageId::StimulusDeleteWithAdopterSingular
-            } else {
-                MessageId::StimulusDeleteWithAdopters
-            },
-            &[("count", &stage.adopters.len().to_string())],
-        )
-    }
-}
-
 /// One status chip, painted rather than labelled so a press anywhere in the
 /// band reaches the control under it.
 ///
 /// `spellings` are the same fact at decreasing length, longest first, and the
 /// first that fits its own frame whole is the one painted — the rule
-/// [`adopter_summary`] follows, for the same reason: this band ends where the
+/// [`user_summary`] follows, for the same reason: this band ends where the
 /// verbs begin, and a lifecycle elided into them (`draft · 1 erro`) is a state
 /// a reader has to guess at. Whatever is painted, the whole spelling is what
 /// the chip announces and what it says under the pointer.

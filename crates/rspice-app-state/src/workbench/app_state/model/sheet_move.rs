@@ -20,9 +20,7 @@ use crate::state::{
 };
 use rspice_design::hierarchy::HierarchySource;
 use rspice_design::schematic::owned::Schematic;
-use rspice_simulation::netlist_gen::{
-    NetlistResult, NetlistSourceData, generate_netlist_hierarchical,
-};
+use rspice_simulation::netlist_gen::{NetlistResult, generate_netlist_hierarchical};
 
 impl Model {
     /// Whether Create hierarchy can take the selection: one or more
@@ -104,6 +102,7 @@ impl Model {
             &self.schematic,
             &self.workspace.content.schematic_buffers,
             &self.library_manager,
+            &self.source_data(),
         );
         self.schematic
             .plan_hierarchy_extraction(
@@ -192,14 +191,10 @@ impl Model {
         schematic: &SchematicState,
         buffers: &HashMap<String, Schematic>,
         libraries: &LibraryManager,
+        source_data: &rspice_simulation::netlist_gen::NetlistSourceData<'_>,
     ) -> NetlistResult {
         let hierarchy = HierarchySource::from_workspace(libraries.catalog(), buffers);
-        generate_netlist_hierarchical(
-            schematic,
-            &[],
-            &hierarchy,
-            &NetlistSourceData::new(&crate::simulation::table_route::SourceFiles),
-        )
+        generate_netlist_hierarchical(schematic, &[], &hierarchy, source_data)
     }
 
     /// The direction and discipline `component`'s `terminal_name` carries:

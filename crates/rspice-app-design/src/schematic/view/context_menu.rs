@@ -194,30 +194,17 @@ const CONTEXT_ENTRIES: &[ContextEntry] = &[
         super::simulation_exclusion::EXCLUDE_FROM_SIMULATION,
         None,
     ),
-    // The stimulus-library group, which exists only in a placed source's menu
-    // and states the verbs that source's standing with the library calls for;
-    // see `stimulus`.
+    // The stimulus group, which exists only in a placed source's menu and
+    // states the verbs what the source follows calls for; see `stimulus`.
     ContextEntry::Separator,
-    named_row(
-        ContextAction::AdoptStimulus,
-        "Adopt stimulus definition…",
-        None,
-    ),
-    named_row(
-        ContextAction::ReadoptStimulus,
-        "Re-adopt library revision",
-        None,
-    ),
-    named_row(
-        ContextAction::SaveStimulus,
-        "Save as stimulus definition…",
-        None,
-    ),
+    named_row(ContextAction::UseStimulus, "Use stimulus…", None),
     named_row(
         ContextAction::OpenStimulusDefinition,
-        "Open in Stimulus Library",
+        "Open in library",
         None,
     ),
+    named_row(ContextAction::MakeLocalCopy, "Make local copy", None),
+    named_row(ContextAction::SaveStimulus, "Save as stimulus…", None),
     ContextEntry::Separator,
     workbench_row(ContextAction::Cut, WorkbenchCommand::Cut, None),
     workbench_row(ContextAction::Copy, WorkbenchCommand::Copy, None),
@@ -658,8 +645,8 @@ fn row_belongs(action: ContextAction, subject: MenuSubject) -> bool {
         ContextAction::SnapToStandardValue | ContextAction::ResetLabelPosition => {
             part || subject == S::Selection
         }
-        ContextAction::AdoptStimulus
-        | ContextAction::ReadoptStimulus
+        ContextAction::UseStimulus
+        | ContextAction::MakeLocalCopy
         | ContextAction::SaveStimulus
         | ContextAction::OpenStimulusDefinition => subject == S::Source,
         ContextAction::DrawWireFromHere | ContextAction::NameNet => {
@@ -1783,8 +1770,8 @@ pub fn action_availability(action: ContextAction, state: &CanvasFacts<'_>) -> (b
         | ContextAction::PlaceWire
         | ContextAction::PlaceLabel
         | ContextAction::PlaceText => (true, ""),
-        ContextAction::AdoptStimulus
-        | ContextAction::ReadoptStimulus
+        ContextAction::UseStimulus
+        | ContextAction::MakeLocalCopy
         | ContextAction::SaveStimulus
         | ContextAction::OpenStimulusDefinition => stimulus::availability(action, state),
         ContextAction::Cut => (
@@ -2033,8 +2020,8 @@ pub fn execute_context_action(
             state.model.schematic.session.editor.zoom_box.arm();
             state.prompt("Drag a box to zoom to it.");
         }
-        ContextAction::AdoptStimulus
-        | ContextAction::ReadoptStimulus
+        ContextAction::UseStimulus
+        | ContextAction::MakeLocalCopy
         | ContextAction::SaveStimulus
         | ContextAction::OpenStimulusDefinition => stimulus::execute(action, state),
         ContextAction::Cut => {

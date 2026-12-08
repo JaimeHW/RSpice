@@ -822,18 +822,14 @@ fn advanced_option_sections_open_on_a_press_and_stay_open() {
 
 // ------------------------------------------------------------- excitations
 
-/// A source row's re-adoption, pressed on Simulate's bar with the row
-/// selected, runs in the frame it is pressed. The press asks for the next
-/// frame straight away, and that frame's row offers what the re-adopted
-/// instance offers: its definition and its editor, and no re-adoption,
-/// because it holds the library's revision again.
-///
-/// This harness draws the Simulate surface on every pass; in the product the
-/// reveal that comes with the re-adoption takes the reader to the design.
+/// A following source's row, selected, offers its stimulus on Simulate's bar,
+/// and the press opens it in the Stimulus Library in the frame it is pressed.
+/// The row's right-click menu lists the same verb, and nothing that copies
+/// the library back onto the source: it already drives with what the library
+/// holds.
 #[test]
-fn a_readoption_is_drawn_by_the_frame_after_the_press() {
+fn a_following_row_opens_its_stimulus_from_the_bar() {
     use rspice_app_state::state::stimulus_library::definition::StimulusDefinition;
-    use rspice_app_state::state::stimulus_library::draft::DefinitionDraft;
     use rspice_app_state::state::stimulus_library::now_unix_ms;
     use rspice_app_state::state::{ComponentType, Point};
 
@@ -841,7 +837,7 @@ fn a_readoption_is_drawn_by_the_frame_after_the_press() {
     let model = &mut app.state.model;
     let mut definition =
         StimulusDefinition::new("sensor_drive", ComponentType::VoltageSourceSin, now_unix_ms)
-            .expect("a definition");
+            .expect("a stimulus");
     definition.value = "0".to_owned();
     definition.params = "va=1 freq=1k".to_owned();
     let id = model
@@ -855,12 +851,13 @@ fn a_readoption_is_drawn_by_the_frame_after_the_press() {
         .find(|component| component.id == id)
         .expect("the source just placed");
     source.name = "VSENSE".to_owned();
-    definition.adopt_onto(source).expect("adopt");
-    let library = &mut model.workspace.content.stimulus_library;
-    library.insert(definition).expect("insert");
-    let mut draft = DefinitionDraft::new(library.get("sensor_drive").expect("held").clone());
-    draft.edit(|working| working.params = "va=1 freq=2k".to_owned());
-    library.apply(&mut draft, now_unix_ms);
+    definition.use_on(source).expect("use");
+    model
+        .workspace
+        .content
+        .stimulus_library
+        .insert(definition)
+        .expect("insert");
 
     let mut studio = Studio::open(app, SimulationPage::Excitations, DESKTOP);
     studio.app.state.workbench.activate(Workspace::Simulate);
@@ -878,33 +875,25 @@ fn a_readoption_is_drawn_by_the_frame_after_the_press() {
     let at = studio
         .controls
         .iter()
-        .find(|(label, _)| label == "Re-adopt r2")
+        .find(|(label, _)| label == "Open in Stimulus Library")
         .map(|(_, rect)| rect.center())
-        .expect("the bar offers the selected source's re-adoption");
+        .expect("the bar offers the selected source's stimulus");
 
     studio.pass(click_events(at));
 
-    assert!(
-        studio.repaint_now,
-        "the press that re-adopted asks for the next frame"
-    );
-    let params = studio
-        .app
-        .state
-        .model
-        .schematic
-        .document()
-        .components
-        .iter()
-        .find(|component| component.id == id)
-        .map(|component| component.params.clone())
-        .expect("the source");
-    assert!(params.contains("freq=2k"), "{params}");
+    assert_eq!(studio.app.state.workbench.workspace, Workspace::Stimulus);
     assert_eq!(
-        studio.app.state.prompt_text(),
-        Some("VSENSE re-adopted sensor_drive r2; its card is the library's again.")
+        studio
+            .app
+            .state
+            .design
+            .selected_stimulus_definition
+            .as_deref(),
+        Some("sensor_drive")
     );
 
+    // This harness draws the Simulate surface on every pass, so the row is
+    // still there to ask.
     studio.pass(Vec::new());
     // The row's right-click menu, which lists only what the row offers,
     // stands below the bar: its entries are the ones under the press.
@@ -927,34 +916,11 @@ fn a_readoption_is_drawn_by_the_frame_after_the_press() {
         .collect::<Vec<_>>();
     assert!(
         menu.contains(&"Open in Stimulus Library"),
-        "the next frame's row still offers the definition it adopted"
+        "the row offers the stimulus it follows: {menu:?}"
     );
     assert!(
-        !menu.iter().any(|label| label.starts_with("Re-adopt")),
-        "the next frame's row holds the library's revision, so it offers no re-adoption"
-    );
-
-    // The re-adoption changed the source on the sheet and revealed it there,
-    // so Undo, pressed where the reveal took the reader, takes it back as the
-    // design edit it is.
-    assert_eq!(studio.app.state.workbench.workspace, Workspace::Design);
-    studio.app.execute_command_key(
-        rspice_app_workbench::workbench::framework::command_registry::ids::UNDO,
-    );
-    let params = studio
-        .app
-        .state
-        .model
-        .schematic
-        .document()
-        .components
-        .iter()
-        .find(|component| component.id == id)
-        .map(|component| component.params.clone())
-        .expect("the source");
-    assert!(
-        params.contains("freq=1k"),
-        "Undo restores the adopted card: {params}"
+        !menu.iter().any(|label| label.contains("adopt")),
+        "nothing offers to copy the library back onto a follower: {menu:?}"
     );
 }
 

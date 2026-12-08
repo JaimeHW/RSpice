@@ -1,6 +1,6 @@
 //! The Stimulus Library instrument.
 //!
-//! One fused instrument rather than four panels: a definition is a single
+//! One fused instrument rather than four panels: a stimulus is a single
 //! object, and the four bands are four things to know about that one object —
 //! what it is, what it does, what it is made of, and what comes out of it.
 //! They share a frame and are separated by a rule, because a card per band
@@ -12,7 +12,7 @@
 //! is the engine's own evaluator and resolvers; the parameter rows come from
 //! the `PropertySheet` the registry already holds for the component type; the
 //! findings come from `state::source_contract`; the card comes from the
-//! netlister; the provenance chips come from `ProvenanceState`. This module
+//! netlister; who follows the stimulus comes from the project. This module
 //! owns exactly one thing: where those facts land on screen, and which
 //! keystroke changes which of them.
 //!
@@ -40,7 +40,7 @@ use crate::state::stimulus_library::definition::{
 };
 use crate::ui::tokens::Tokens;
 use crate::workbench::MessageId;
-use crate::workbench::app::actions::stimulus::StimulusAdopter;
+use crate::workbench::app::actions::stimulus::StimulusUser;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::state::{NAME_FIELD, PreviewSpan};
@@ -80,22 +80,22 @@ pub(super) enum StageAction {
     SelectPoint(Option<usize>),
     /// Look through a different span.
     SetSpan(PreviewSpan),
-    /// Publish the draft as the next revision.
+    /// Write the draft to the library.
     Apply,
     /// Discard the draft, as one undoable step.
     Revert,
     /// Copy the definition into an editable copy.
     Duplicate,
-    /// Remove the definition. Adopters keep their cards.
+    /// Remove the stimulus, when nothing follows it.
     Delete,
     /// Import a data file and retain its bytes in the definition.
     ImportDataFile,
     /// Copy text to the clipboard.
     Copy(String),
-    /// Arm the placement cursor with the saved revision.
+    /// Arm the placement cursor with a source that follows the stimulus.
     ///
-    /// Re-adopting a revision onto a placed source, and opening Component
-    /// Properties on one, are the inspector's — it is where the adopters are
+    /// Making a placed follower a local copy, and opening Component
+    /// Properties on one, are the inspector's — it is where the users are
     /// listed, and it addresses an instance by a component id that means
     /// something only inside the buffer on screen.
     Place,
@@ -141,8 +141,12 @@ pub struct Stage {
     pub selected_point: Option<usize>,
     /// The specification this definition emits, or the generator's refusals.
     pub spec: Result<String, Vec<String>>,
-    /// Every placed source in the design that adopted this definition.
-    pub adopters: Vec<StimulusAdopter>,
+    /// Every placed source the active test's design reaches that follows
+    /// this stimulus.
+    pub users: Vec<StimulusUser>,
+    /// How many placed sources in the whole project follow it, in every cell
+    /// view whether the test reaches it or not.
+    pub project_users: usize,
     /// Everything the contract says about this record, errors first.
     pub findings: Vec<Finding>,
     /// The field the reader is typing into, if any.
@@ -222,9 +226,10 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
 
 /// The second question a delete asks when it would cost something.
 ///
-/// A definition nothing has adopted and nothing is editing is removed on the
-/// press; one with adopters or an unapplied draft says what deleting it costs
-/// first, because both of those are work the press throws away.
+/// A stimulus with no unapplied draft is removed on the press (or refused,
+/// naming its users, while anything follows it); one with an unapplied draft
+/// says what deleting it costs first, because that is work the press throws
+/// away.
 fn ask_before_deleting(ui: &Ui, cx: &mut Cx<'_, DesignFeature>) {
     use crate::ui::widgets::{Dialog, DialogChoice, DialogSize};
 
@@ -251,6 +256,7 @@ fn ask_before_deleting(ui: &Ui, cx: &mut Cx<'_, DesignFeature>) {
                 &mut cx.state.selected_stimulus_definition,
                 &mut cx.state.stimulus_editor,
                 cx.model,
+                cx.wb,
             );
         }
         DialogChoice::Ghost | DialogChoice::Cancelled => {
@@ -294,7 +300,7 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
         .workspace
         .content
         .stimulus_library
-        .get(&name)?
+        .by_name(&name)?
         .clone();
     let timing = crate::workbench::app::actions::property_edit::stimulus_preview_timing(cx.model);
     let editor = &mut cx.state.stimulus_editor;
@@ -308,12 +314,20 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
     let focus_name = editor.take_focus_name();
     let live = editor.live_record(saved.name(), &working);
     let spec = StimulusRealization::spec(&live);
-    let adopters = crate::workbench::app::actions::stimulus::design_adopters(cx.model, &name);
+    let users = crate::workbench::app::actions::stimulus::design_users(cx.model, &name);
+    let project_users = cx.model.stimulus_users(saved.id()).len();
     let findings = findings(cx, &live, &spec);
+    let data_root = cx
+        .model
+        .workspace
+        .content
+        .project
+        .data_root()
+        .map(std::path::Path::to_path_buf);
     let realization = cx
         .state
         .stimulus_editor
-        .realization(&live, span, timing)
+        .realization(&live, span, timing, data_root.as_deref())
         .clone();
     Some(Stage {
         saved,
@@ -325,7 +339,8 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
         span,
         selected_point,
         spec,
-        adopters,
+        users,
+        project_users,
         findings,
         editing_field,
         focus_name,
@@ -348,7 +363,7 @@ fn select_first_if_unresolved(cx: &mut Cx<'_, DesignFeature>) {
                 .workspace
                 .content
                 .stimulus_library
-                .get(name)
+                .by_name(name)
                 .is_some()
         });
     if resolved {
@@ -648,6 +663,7 @@ fn apply(cx: &mut Cx<'_, DesignFeature>, stage: &Stage, action: StageAction) {
                     &mut cx.state.selected_stimulus_definition,
                     &mut cx.state.stimulus_editor,
                     cx.model,
+                    cx.wb,
                 );
             }
         }

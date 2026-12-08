@@ -1,27 +1,26 @@
 //! The parts both directions of the stimulus link dialog are built from.
 //!
-//! Adopting and saving are one transaction over one instance against one
+//! Using and saving are one transaction over one instance against one
 //! library, and a reader moving between them should meet the same surface with
 //! a different verb on it. So the header, the pane split, the captions, the
 //! card block and the fact list live here and are called twice, rather than
 //! being written twice and drifting apart on a margin.
 //!
 //! Nothing here decides anything. Every string these painters take is already
-//! owned somewhere else — the netlister's card, the model's refusal, the
-//! library's provenance word — and this module only places them.
+//! owned somewhere else — the netlister's card, the model's refusal, what the
+//! instance follows — and this module only places them.
 
 use egui::{Align, Layout, Rect, Sense, Stroke, Ui, vec2};
 
-use crate::state::stimulus_library::provenance::ProvenanceState;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 
-/// One definition's evaluated mini, kept for as long as the dialog is open.
+/// One stimulus's evaluated mini, kept for as long as the dialog is open.
 ///
 /// The cache and the evaluation that fills it belong to the painter of the
 /// picture, because the Stimulus Library's browser holds exactly the same list
 /// against exactly the same cost.
-pub(super) use crate::properties::source_preview::MiniCache;
+pub(super) use crate::properties::source_preview::{MiniCache, MiniKey};
 
 /// How this dialog spells a number, which is how the library browser spells it
 /// too — see [`crate::properties::source_preview::display_spelling`].
@@ -34,14 +33,15 @@ pub(super) const PANE_INSET: i8 = 16;
 
 /// What the header says about the instance this transaction is over.
 pub(super) struct Identity<'a> {
-    /// `Adopt a definition onto V1`.
+    /// `Use a stimulus on V1`.
     pub title: &'a str,
     /// The instance's card exactly as the netlister writes it.
     pub card: &'a str,
-    /// Where this instance stands with the library, in the library's words.
+    /// What the instance follows: `local`, or the stimulus it follows.
     pub chip: &'a str,
-    /// The state behind the chip, which decides its tone.
-    pub provenance: ProvenanceState,
+    /// Whether it follows a stimulus the project no longer has, which the
+    /// chip marks.
+    pub missing: bool,
 }
 
 /// The dialog's own header: what this is, what it is about, and where the
@@ -56,15 +56,18 @@ pub(super) struct Identity<'a> {
 pub(super) fn header(ui: &mut Ui, identity: &Identity<'_>) -> bool {
     let t = Tokens::get(ui.ctx());
     let c = t.color;
-    let chip_color =
-        rspice_schematic_editor::component_properties::provenance_colour(ui, identity.provenance);
+    let chip_color = if identity.missing {
+        c.warn
+    } else {
+        c.text_faint
+    };
     let chip_font = theme::mono(tokens::FS_0, FontWeight::Medium);
     let chip_track = measured_width(ui, identity.chip, chip_font.clone()).clamp(80.0, 210.0);
     // Placed against one allocated band rather than by nesting a right-aligned
     // row inside a left-aligned one: that nesting reads its track from the
     // parent's *remaining* rect, and a child that has already claimed its width
     // leaves the right-hand group free to run off the surface, which is where
-    // the provenance chip ended up the first time this header was written.
+    // the chip ended up the first time this header was written.
     let (band, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), HEADER_HEIGHT), Sense::hover());
     ui.painter().rect_filled(band, 0.0, c.bg_panel);
@@ -93,10 +96,10 @@ pub(super) fn header(ui: &mut Ui, identity: &Identity<'_>) -> bool {
         .show(&mut close_ui)
         .clicked();
 
-    // The provenance reads as a chip rather than as a run of coloured text:
-    // it is the one thing in this header that is a *state* rather than a name,
-    // and the tone alone does not say so to a reader who cannot use it. The
-    // tone itself stays the component editor's, through one owner.
+    // What the instance follows reads as a chip rather than as a run of
+    // coloured text: it is the one thing in this header that is a *state*
+    // rather than a name, and the tone alone does not say so to a reader who
+    // cannot use it.
     let chip_rect = Rect::from_min_size(
         egui::pos2(
             close_rect.left() - 10.0 - chip_track - 2.0 * CHIP_PAD,

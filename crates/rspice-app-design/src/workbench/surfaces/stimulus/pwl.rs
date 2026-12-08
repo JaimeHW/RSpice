@@ -509,19 +509,23 @@ pub(super) fn file_editor(
 ) {
     let messages = cx.wb.messages();
     let palette = Tokens::get(ui.ctx()).color;
-    let retained = match stage.working.pwl_file.as_ref() {
-        Some(file) => messages.format(
-            MessageId::StimulusRetainedFileDetail,
+    // The stored bytes are for the file they were imported as: a line that
+    // names another file never reads them, and the band says so rather than
+    // offering them as this file's data.
+    let reference = stage.working.file_reference();
+    let retained = match stage.working.data_file.as_ref() {
+        Some(file) if file.is_for(&reference) => messages.format(
+            MessageId::StimulusStoredFileDetail,
             &[
-                ("name", file.file_name.as_str()),
-                ("bytes", &file.contents.len().to_string()),
-                (
-                    "digest",
-                    &crate::state::model_library::short_digest(&file.digest.to_string()),
-                ),
+                ("name", file.file_name()),
+                ("bytes", &file.bytes().len().to_string()),
             ],
         ),
-        None => messages.text(MessageId::StimulusNoFileRetained),
+        Some(file) => messages.format(
+            MessageId::StimulusStoredForAnotherFile,
+            &[("name", file.file_name())],
+        ),
+        None => messages.text(MessageId::StimulusNoFileStored),
     };
     let mut trailing = Vec::new();
     super::split_row(
@@ -557,7 +561,7 @@ pub(super) fn file_editor(
     );
     actions.append(&mut trailing);
     field_grid(ui, cx, stage, &shape_fields(sheet, stage), actions);
-    note(ui, &messages.text(MessageId::StimulusRetainedNote));
+    note(ui, &messages.text(MessageId::StimulusStoredNote));
 }
 
 /// What [`file_editor`] will take in a column `width` wide.
@@ -572,7 +576,7 @@ pub(super) fn file_height(
         + grid_height(ui, &shape_fields(sheet, stage), width)
         + note_height(
             ui,
-            &cx.wb.messages().text(MessageId::StimulusRetainedNote),
+            &cx.wb.messages().text(MessageId::StimulusStoredNote),
             width,
         )
 }

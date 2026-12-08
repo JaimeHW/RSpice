@@ -172,9 +172,7 @@ fn the_reference_project_netlists_through_the_configured_execution_projection() 
             .expect("the projection carries the root schematic"),
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &rspice_app_state::simulation::table_route::SourceFiles,
-        ),
+        &rspice_app_state::simulation::table_route::fixture_source_data(),
     );
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     assert!(

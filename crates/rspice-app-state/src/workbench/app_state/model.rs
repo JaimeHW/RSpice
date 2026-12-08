@@ -230,6 +230,15 @@ impl Model {
         }
     }
 
+    /// The project's source data, as every netlist generator reads it: the
+    /// stimuli its sources follow and the folder its data files resolve in.
+    pub fn source_data(&self) -> rspice_simulation::netlist_gen::NetlistSourceData<'_> {
+        crate::simulation::table_route::project_source_data(
+            self.workspace.content.project.data_root(),
+            &self.workspace.content.stimulus_library,
+        )
+    }
+
     /// The chain the project's `.include` and `.lib` files resolve through:
     /// its own search paths, then the library folders set in Preferences.
     pub fn include_search_chain(

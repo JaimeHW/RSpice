@@ -7,11 +7,12 @@ mod context;
 mod dialog;
 mod evidence;
 mod form;
-pub use context::{ComponentEditorContext, ComponentPropertyDialogResult, StimulusEditorContext};
+pub use context::{
+    ComponentEditorContext, ComponentPropertyDialogResult, SourceFollows, StimulusEditorContext,
+};
 pub use dialog::{
     ComponentPropertyDialogView, ComponentPropertyServices, render_component_property_dialog,
 };
-pub use evidence::provenance_colour;
 pub use form::{
     InstanceIdentity, ParametersPane, PropertyBrowseRequest, PropertyForm, PropertyGroup,
     SOURCE_FUNCTION, advanced_fold_id, fold_id, folds_when_unset, inspector_label_width,

@@ -338,7 +338,7 @@ fn a_vector_port_becomes_deck_formals_and_per_bit_instance_nodes() {
         &top,
         &[],
         &hierarchy,
-        &crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
+        &crate::netlist_gen::NetlistSourceData::fixture(),
     );
 
     assert!(result.errors.is_empty(), "{:?}", result.errors);
@@ -435,7 +435,7 @@ fn one_four_bit_vector_joins_two_instances_of_one_master() {
         &top,
         &[],
         &hierarchy,
-        &crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
+        &crate::netlist_gen::NetlistSourceData::fixture(),
     );
 
     assert!(result.errors.is_empty(), "{:?}", result.errors);
@@ -610,7 +610,7 @@ fn widening_a_vector_port_makes_every_placement_of_it_stale() {
         &top,
         &[],
         &hierarchy,
-        &crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
+        &crate::netlist_gen::NetlistSourceData::fixture(),
     );
 
     let stale = result
@@ -657,7 +657,7 @@ fn a_vector_terminal_on_a_narrower_bus_is_reported_with_both_widths() {
         &top,
         &[],
         &hierarchy,
-        &crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
+        &crate::netlist_gen::NetlistSourceData::fixture(),
     );
 
     let reported = result
@@ -724,7 +724,7 @@ fn an_implicit_width_mismatch_never_reaches_the_deck() {
         &top,
         &[],
         &hierarchy,
-        &crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
+        &crate::netlist_gen::NetlistSourceData::fixture(),
     );
 
     assert!(

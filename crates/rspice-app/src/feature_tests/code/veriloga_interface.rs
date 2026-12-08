@@ -388,9 +388,7 @@ pub(super) fn configured_deck(app: &RSpiceApp) -> Result<String, String> {
         projection.root_schematic().expect("a materialized root"),
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &rspice_app_state::simulation::table_route::SourceFiles,
-        ),
+        &rspice_app_state::simulation::table_route::fixture_source_data(),
     );
     if generated.errors.is_empty() {
         Ok(generated.netlist)

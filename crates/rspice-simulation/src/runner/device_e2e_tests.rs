@@ -9,7 +9,7 @@ use super::spec::run_spec_request;
 use crate::engine_bridge::EngineBridge;
 use crate::execution_artifact::ResolvedExecutionDependencies;
 use crate::execution_options::SpecExecutionOptions;
-use crate::netlist_gen::{FixtureSourceFiles, NetlistGenerator, NetlistSourceData};
+use crate::netlist_gen::{NetlistGenerator, NetlistSourceData};
 use rspice_design::schematic::component::Component;
 use rspice_design::schematic::component_type::ComponentType;
 use rspice_design::schematic::net_label::NetLabel;
@@ -99,9 +99,8 @@ impl Bench {
     /// The deck with `parameter_lines` where a run writes its design
     /// variables.
     fn netlist_with_parameters(&self, parameter_lines: &[String]) -> String {
-        let result =
-            NetlistGenerator::new(&self.state, NetlistSourceData::new(&FixtureSourceFiles))
-                .finish(&[], parameter_lines);
+        let result = NetlistGenerator::new(&self.state, NetlistSourceData::fixture())
+            .finish(&[], parameter_lines);
         assert!(
             result.errors.is_empty(),
             "netlist generation errors: {:?}\n{}",
@@ -663,7 +662,7 @@ fn a_cell_drawn_without_its_prefix_is_read_through_its_drawn_path() {
         &top,
         &[],
         &hierarchy,
-        &crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
+        &crate::netlist_gen::NetlistSourceData::fixture(),
     );
     assert!(
         generated.errors.is_empty(),
@@ -780,7 +779,7 @@ fn a_part_swept_in_one_copy_of_a_cell_leaves_the_other_copy_as_drawn() {
         &hierarchy,
         &[],
         &root_view,
-        &crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
+        &crate::netlist_gen::NetlistSourceData::fixture(),
         Some(&routes),
     );
     assert!(

@@ -58,11 +58,10 @@ use rspice_simulation::project_veriloga::preparation::{
 fn project_netlist_source_data(
     model: &Model,
 ) -> rspice_simulation::netlist_gen::NetlistSourceData<'_> {
-    rspice_simulation::netlist_gen::NetlistSourceData {
-        files: &crate::simulation::table_route::SourceFiles,
-        data_root: model.workspace.content.project.data_root(),
-        stimulus_library: Some(&model.workspace.content.stimulus_library),
-    }
+    crate::simulation::table_route::project_source_data(
+        model.workspace.content.project.data_root(),
+        &model.workspace.content.stimulus_library,
+    )
 }
 
 /// The configuration catalog the active plan's runs elaborate under, or the
@@ -114,10 +113,7 @@ fn run_preparation_inputs_reading<'a>(
         project_sources: &model.workspace.content.project_sources,
         design_management: &model.workspace.content.design_management,
         configuration_sets: &model.workspace.content.configuration_sets,
-        source_data: rspice_simulation::netlist_gen::NetlistSourceData {
-            files,
-            ..project_netlist_source_data(model)
-        },
+        source_data: project_netlist_source_data(model).with_files(files),
         schematic_file: schematic.current_file,
         schematic_topology_revision: schematic.schematic.topology_version(),
         imported_transient_checkpoints: &model.simulation.retained.imported_transient_checkpoints,
@@ -381,11 +377,11 @@ impl FrozenRunInputs {
             project_sources: &self.project_sources,
             design_management: &self.design_management,
             configuration_sets: &self.configuration_sets,
-            source_data: rspice_simulation::netlist_gen::NetlistSourceData {
-                files: &self.source_files,
-                data_root: self.project.data_root(),
-                stimulus_library: Some(&self.stimulus_library),
-            },
+            source_data: rspice_simulation::netlist_gen::NetlistSourceData::project(
+                &self.source_files,
+                self.project.data_root(),
+                &self.stimulus_library,
+            ),
             schematic_file: self.schematic_file.as_deref(),
             schematic_topology_revision: self.schematic_topology_revision,
             imported_transient_checkpoints: &self.imported_transient_checkpoints,

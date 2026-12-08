@@ -3,7 +3,9 @@
 use super::*;
 use rspice_design::properties::PropertyCatalog;
 
-use crate::state::stimulus_library::definition::{StimulusFamily, StimulusKind};
+use crate::simulation::table_route::{fixture_source_data, project_source_data};
+use crate::state::stimulus_library::definition::{StimulusFamily, StimulusKind, StoredDataFile};
+use crate::state::stimulus_library::library::StimulusLibrary;
 use crate::state::{Point, SchematicState, Wire};
 
 /// The samples of a trace the window can carry, or a failure naming the band
@@ -48,7 +50,7 @@ fn every_placeable_source_seeded_from_its_sheet_parses_as_the_engine_reads_it() 
                 "{component_type:?} has no property sheet"
             );
             let component = seeded(component_type);
-            let spec = source_spec(&component)
+            let spec = source_spec(&component, fixture_source_data())
                 .unwrap_or_else(|error| panic!("{component_type:?}: {error}"));
             assert!(
                 !matches!(spec, SourceSpec::RfPort { .. }),
@@ -72,7 +74,8 @@ fn the_bridge_writes_the_card_the_generated_deck_carries() {
         .components
         .push(source.clone());
 
-    let generator_card = source_card_text(&source, ["in", "0"]).expect("card");
+    let generator_card =
+        source_card_text(&source, ["in", "0"], fixture_source_data()).expect("card");
     assert_eq!(generator_card, "V1 in 0 PULSE(0 5 0 1n 1n 1u 2u)");
 
     // The same instance inside a real deck emits the same specification; only
@@ -82,14 +85,10 @@ fn the_bridge_writes_the_card_the_generated_deck_carries() {
         .document_mut_for_test()
         .wires
         .push(Wire::new(1, vec![Point::new(4, 4), Point::new(8, 4)]));
-    let deck = rspice_simulation::netlist_gen::NetlistGenerator::new(
-        &schematic,
-        rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &crate::simulation::table_route::SourceFiles,
-        ),
-    )
-    .finish(&[], &[])
-    .netlist;
+    let deck =
+        rspice_simulation::netlist_gen::NetlistGenerator::new(&schematic, fixture_source_data())
+            .finish(&[], &[])
+            .netlist;
     let deck_card = deck
         .lines()
         .find(|line| line.starts_with("V1 "))
@@ -98,32 +97,43 @@ fn the_bridge_writes_the_card_the_generated_deck_carries() {
     assert_eq!(specification, "PULSE(0 5 0 1n 1n 1u 2u)");
 }
 
+/// A source that follows a stimulus writes the card a local source holding
+/// the same drive writes: following is where the values come from, never a
+/// second spelling of them.
 #[test]
-fn provenance_never_reaches_the_card() {
+fn a_follower_writes_the_card_a_local_source_with_its_drive_writes() {
     let mut plain = Component::new(1, ComponentType::VoltageSourceSin, Point::origin());
     plain.name = "V1".to_owned();
     plain.params = "va=3m freq=1k".to_owned();
 
-    let mut adopted = plain.clone();
-    let definition = crate::state::stimulus_library::definition::StimulusDefinition::new(
+    let mut definition = crate::state::stimulus_library::definition::StimulusDefinition::new(
         "sensor_diff_1k",
         ComponentType::VoltageSourceSin,
         crate::state::stimulus_library::now_unix_ms,
     )
     .expect("definition");
-    let mut copy = definition.clone();
-    copy.params = "va=3m freq=1k".to_owned();
-    copy.adopt_onto(&mut adopted).expect("adopt");
+    definition.params = "va=3m freq=1k".to_owned();
+    let mut follower = plain.clone();
+    definition.use_on(&mut follower).expect("use");
+    let mut library = StimulusLibrary::default();
+    library.insert(definition).expect("insert");
 
-    assert!(adopted.stimulus_provenance.is_some());
+    assert!(follower.follows.is_some());
     assert_eq!(
-        source_card_text(&adopted, ["in", "0"]),
-        source_card_text(&plain, ["in", "0"])
+        source_card_text(&follower, ["in", "0"], project_source_data(None, &library)),
+        source_card_text(&plain, ["in", "0"], fixture_source_data())
+    );
+    // Without its stimulus the follower drives nothing, and says so.
+    let refusal = source_card_text(&follower, ["in", "0"], fixture_source_data())
+        .expect_err("a follower whose stimulus is gone is refused");
+    assert!(
+        refusal.iter().any(|error| error.contains("V1")),
+        "{refusal:?}"
     );
 }
 
 #[test]
-fn a_definition_realizes_through_the_instance_it_would_be_adopted_onto() {
+fn a_definition_realizes_through_a_source_that_follows_it() {
     let mut definition = crate::state::stimulus_library::definition::StimulusDefinition::new(
         "sensor_diff_1k",
         ComponentType::VoltageSourceSin,
@@ -139,9 +149,11 @@ fn a_definition_realizes_through_the_instance_it_would_be_adopted_onto() {
 
     let mut instance = Component::new(9, ComponentType::VoltageSourceSin, Point::origin());
     instance.name = "V9".to_owned();
-    definition.adopt_onto(&mut instance).expect("adopt");
+    definition.use_on(&mut instance).expect("use");
+    let mut library = StimulusLibrary::default();
+    library.insert(definition).expect("insert");
     assert_eq!(
-        source_card_text(&instance, ["p", "n"]).expect("card"),
+        source_card_text(&instance, ["p", "n"], project_source_data(None, &library)).expect("card"),
         "V9 p n SIN(0 3m 1k 0 0 0)"
     );
 }
@@ -273,7 +285,7 @@ fn an_authored_pulse_width_still_previews_as_a_train() {
     source.value = "0".to_owned();
     source.params = "v2=5 tr=1n tf=1n pw=1u per=2u".to_owned();
 
-    let spec = source_spec(&source).expect("spec");
+    let spec = source_spec(&source, fixture_source_data()).expect("spec");
     let readouts = sample_trace(
         &spec,
         PreviewWindow {
@@ -299,7 +311,7 @@ fn an_sffm_carrier_of_zero_previews_with_the_engine_tstop_substitution() {
     source.value = "0".to_owned();
     source.params = "va=1 fc=0 mdi=0 fm=1k".to_owned();
 
-    let spec = source_spec(&source).expect("spec");
+    let spec = source_spec(&source, fixture_source_data()).expect("spec");
     let window = PreviewWindow {
         start: 0.0,
         stop: 1e-3,
@@ -326,13 +338,13 @@ fn a_file_backed_source_says_what_its_preview_is_missing() {
     source.name = "V1".to_owned();
     source.value = "bridge_step.csv".to_owned();
 
-    let spec = source_spec(&source).expect("spec");
+    let spec = source_spec(&source, fixture_source_data()).expect("spec");
     let defect = preview_defect(&spec).expect("a stated defect");
     assert!(defect.contains("bridge_step.csv"), "{defect}");
 
     let mut sine = Component::new(2, ComponentType::VoltageSourceSin, Point::origin());
     sine.name = "V2".to_owned();
-    assert!(preview_defect(&source_spec(&sine).expect("spec")).is_none());
+    assert!(preview_defect(&source_spec(&sine, fixture_source_data()).expect("spec")).is_none());
 }
 
 /// The engine's spec evaluator returns exactly 0 for TRNOISE — the train is
@@ -344,7 +356,7 @@ fn a_noise_source_says_it_has_no_waveform_until_a_run_builds_one() {
     source.name = "I1".to_owned();
     source.params = "dc=2m na=1n nt=1u".to_owned();
 
-    let spec = source_spec(&source).expect("spec");
+    let spec = source_spec(&source, fixture_source_data()).expect("spec");
     let defect = preview_defect(&spec).expect("a stated defect");
     assert!(defect.contains("TRNOISE"), "{defect}");
 
@@ -372,11 +384,11 @@ fn a_random_source_writes_the_card_the_engine_parses_field_for_field() {
     source.params = "type=gaussian ts=1u td=0 param1=1.0 param2=0".to_owned();
 
     assert_eq!(
-        source_card_text(&source, ["in", "0"]).expect("card"),
+        source_card_text(&source, ["in", "0"], fixture_source_data()).expect("card"),
         "V1 in 0 TRRANDOM(2 1u 0 1.0 0)"
     );
 
-    let spec = source_spec(&source).expect("spec");
+    let spec = source_spec(&source, fixture_source_data()).expect("spec");
     let SourceSpec::TrRandom {
         distribution,
         sample_interval,
@@ -403,7 +415,7 @@ fn a_random_source_says_it_has_no_waveform_until_a_run_builds_one() {
     source.name = "I1".to_owned();
     source.params = "type=uniform ts=1u param1=1m param2=2m".to_owned();
 
-    let spec = source_spec(&source).expect("spec");
+    let spec = source_spec(&source, fixture_source_data()).expect("spec");
     let defect = preview_defect(&spec).expect("a stated defect");
     assert!(defect.contains("TRRANDOM"), "{defect}");
 
@@ -428,17 +440,16 @@ fn an_absolute_data_file_that_is_not_there_is_refused_at_the_card() {
     source.name = "I1".to_owned();
     source.value = missing_file.to_string_lossy().into_owned();
 
-    let error = source_spec(&source).expect_err("the card cannot be written");
+    let error =
+        source_spec(&source, fixture_source_data()).expect_err("the card cannot be written");
     assert!(error.contains("bridge_step.csv"), "{error}");
 }
 
-/// The same missing file, in a definition that retains the table: the preview
-/// draws the retained bytes, and the card the library shows still names the
-/// file, because that is what a deck would carry.
+/// The same missing file, in a stimulus that stores the table: the preview
+/// draws the stored bytes, and the line the library states still names the
+/// file, as the stimulus does.
 #[test]
-fn a_definition_previews_the_table_it_retains_when_the_named_file_is_gone() {
-    use crate::state::stimulus_library::definition::RetainedPwlFile;
-
+fn a_definition_previews_the_table_it_stores_when_the_named_file_is_gone() {
     let mut definition = StimulusDefinition::new(
         "bridge_step",
         ComponentType::VoltageSourcePwlFile,
@@ -446,18 +457,26 @@ fn a_definition_previews_the_table_it_retains_when_the_named_file_is_gone() {
     )
     .expect("a definition");
     definition.params = "file=bridge_step_not_here.csv".to_owned();
-    let without = StimulusRealization::of(&definition, SpanChoice::Transient, timing(4e-9));
+    let without = StimulusRealization::of(&definition, SpanChoice::Transient, timing(4e-9), None);
+    assert!(without.defect.is_some(), "nothing stored, nothing to draw");
+
+    // Bytes stored for another file name are never read for this one.
+    definition.data_file = Some(StoredDataFile::new(
+        "bridge_step.csv",
+        "0 0\n1e-9 1.5\n3e-9 0.25\n".as_bytes(),
+    ));
+    let other_name =
+        StimulusRealization::of(&definition, SpanChoice::Transient, timing(4e-9), None);
     assert!(
-        without.defect.is_some(),
-        "nothing retained, nothing to draw"
+        other_name.defect.is_some(),
+        "another file's bytes are not read"
     );
 
-    definition.pwl_file = Some(RetainedPwlFile::new(
-        "bridge_step.csv",
-        "0 0\n1e-9 1.5\n3e-9 0.25\n",
-        0,
+    definition.data_file = Some(StoredDataFile::new(
+        "bridge_step_not_here.csv",
+        "0 0\n1e-9 1.5\n3e-9 0.25\n".as_bytes(),
     ));
-    let with = StimulusRealization::of(&definition, SpanChoice::Transient, timing(4e-9));
+    let with = StimulusRealization::of(&definition, SpanChoice::Transient, timing(4e-9), None);
     assert_eq!(with.defect, None);
     let readouts = with.readouts.expect("a drawn table has extremes");
     assert!(readouts.minimum.abs() < 1e-9, "{readouts:?}");
@@ -470,7 +489,7 @@ fn a_definition_previews_the_table_it_retains_when_the_named_file_is_gone() {
 }
 
 /// A placed source's project-relative reference is found the way a run finds
-/// it: against the project's folder first, then the retained copy.
+/// it: against the project's folder first, then the copy its stimulus stores.
 #[test]
 fn a_placed_source_previews_the_file_a_run_would_read() {
     let folder = crate::fixture_root::canonical_temp_dir()
@@ -481,39 +500,71 @@ fn a_placed_source_previews_the_file_a_run_would_read() {
     source.name = "V1".to_owned();
     source.params = "file=data/step.csv".to_owned();
 
-    let unbound = reading_reachable_table(&source, TableSources::default());
     assert!(
-        preview_defect(&source_spec(&unbound).expect("spec")).is_some(),
+        preview_defect(&source_spec(&source, fixture_source_data()).expect("spec")).is_some(),
         "relative to nothing, the file is not found"
     );
-    let bound = reading_reachable_table(
-        &source,
-        TableSources {
-            data_root: Some(&folder),
-            retained: None,
-        },
-    );
+    let library = StimulusLibrary::default();
     assert_eq!(
-        preview_defect(&source_spec(&bound).expect("spec")),
+        preview_defect(
+            &source_spec(&source, project_source_data(Some(&folder), &library)).expect("spec")
+        ),
         None,
-        "{}",
-        bound.params
     );
 
-    let retained = folder.join("retained.csv");
-    std::fs::write(&retained, "0 0\n1e-9 3\n").expect("a retained copy");
-    source.params = "file=data/gone.csv".to_owned();
-    let fallen_back = reading_reachable_table(
-        &source,
-        TableSources {
-            data_root: Some(&folder),
-            retained: Some(&retained),
-        },
-    );
+    let mut stimulus = StimulusDefinition::new(
+        "gone_step",
+        ComponentType::VoltageSourcePwlFile,
+        crate::state::stimulus_library::now_unix_ms,
+    )
+    .expect("a stimulus");
+    stimulus.params = "file=data/gone.csv".to_owned();
+    stimulus.data_file = Some(StoredDataFile::new(
+        "data/gone.csv",
+        "0 0\n1e-9 3\n".as_bytes(),
+    ));
+    stimulus.use_on(&mut source).expect("use");
+    let mut library = StimulusLibrary::default();
+    library.insert(stimulus).expect("insert");
     assert_eq!(
-        preview_defect(&source_spec(&fallen_back).expect("spec")),
+        preview_defect(
+            &source_spec(&source, project_source_data(Some(&folder), &library)).expect("spec")
+        ),
         None
     );
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// The library previews a stimulus's project-relative data file from the
+/// project's data folder, the file a run of a follower reads.
+#[test]
+fn a_stimulus_previews_its_project_relative_file_from_the_project_folder() {
+    let folder = crate::fixture_root::canonical_temp_dir()
+        .join(format!("rspice-library-table-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(folder.join("data")).expect("a scratch folder");
+    std::fs::write(folder.join("data/ramp.csv"), "0 0\n1e-9 2.5\n2e-9 2.5\n").expect("a table");
+    let mut definition = StimulusDefinition::new(
+        "ramp",
+        ComponentType::VoltageSourcePwlFile,
+        crate::state::stimulus_library::now_unix_ms,
+    )
+    .expect("a definition");
+    definition.params = "file=data/ramp.csv".to_owned();
+
+    let unbound = StimulusRealization::of(&definition, SpanChoice::Transient, timing(2e-9), None);
+    assert!(
+        unbound.defect.is_some(),
+        "relative to nothing, the file is not found"
+    );
+    let bound = StimulusRealization::of(
+        &definition,
+        SpanChoice::Transient,
+        timing(2e-9),
+        Some(&folder),
+    );
+    assert_eq!(bound.defect, None);
+    let readouts = bound.readouts.expect("a drawn table has extremes");
+    assert!((readouts.maximum - 2.5).abs() < 1e-2, "{readouts:?}");
     let _ = std::fs::remove_dir_all(&folder);
 }
 
@@ -546,7 +597,7 @@ fn a_window_of_fewer_than_two_samples_is_no_curve() {
     let mut source = Component::new(1, ComponentType::VoltageSource, Point::origin());
     source.name = "V1".to_owned();
     source.value = "1.8".to_owned();
-    let spec = source_spec(&source).expect("spec");
+    let spec = source_spec(&source, fixture_source_data()).expect("spec");
 
     for window in [
         PreviewWindow {

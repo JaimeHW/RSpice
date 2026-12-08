@@ -81,27 +81,22 @@ mod tests {
     }
 
     #[test]
-    fn an_adopted_source_round_trips_its_provenance() {
+    fn a_follower_round_trips_the_stimulus_it_follows() {
         let mut source = Component::new(3, ComponentType::VoltageSourceSin, Point::origin())
             .with_name_value("V3", "0");
-        source.params = "va=3m freq=1k".to_owned();
+        source.params = "va=3m freq=1k rs=50".to_owned();
         let definition = crate::state::stimulus_library::definition::StimulusDefinition::new(
             "sensor_diff_1k",
             ComponentType::VoltageSourceSin,
             crate::state::stimulus_library::now_unix_ms,
         )
         .expect("definition");
-        definition.adopt_onto(&mut source).expect("adopt");
+        definition.use_on(&mut source).expect("use");
 
         let encoded = ron::ser::to_string(&source).expect("serialize");
         let decoded: Component = ron::from_str(&encoded).expect("deserialize");
         assert_eq!(decoded, source);
-        assert_eq!(
-            decoded
-                .stimulus_provenance
-                .as_ref()
-                .map(|provenance| provenance.definition.as_str()),
-            Some("sensor_diff_1k")
-        );
+        assert_eq!(decoded.follows, Some(definition.id()));
+        assert_eq!(decoded.params, "rs=50");
     }
 }

@@ -1509,8 +1509,7 @@ fn stimulus_library_rows(model: &Model) -> Vec<StimulusShelfRow> {
             let instance = definition.transient_component();
             let meta = crate::simulation::placed_sources::source_identity_line(&instance)
                 .unwrap_or_else(|| definition.family().label().to_owned());
-            let revision = definition.revision();
-            let mut hover = format!("{} \u{00b7} r{revision} \u{00b7} {meta}", definition.name());
+            let mut hover = format!("{} \u{00b7} {meta}", definition.name());
             if !definition.purpose.trim().is_empty() {
                 hover.push('\n');
                 hover.push_str(definition.purpose.trim());

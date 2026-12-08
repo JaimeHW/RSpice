@@ -428,7 +428,7 @@ fn shape_height(
     PANEL_SECTION_H
         + HEAD_GAP
         + match stage.working.family() {
-            StimulusFamily::Dc | StimulusFamily::Ac => note_height(
+            StimulusFamily::Dc => note_height(
                 ui,
                 &cx.wb.messages().text(MessageId::StimulusDcShapeNote),
                 width,
@@ -459,7 +459,7 @@ fn shape_column(
     );
     ui.add_space(HEAD_GAP);
     match family {
-        StimulusFamily::Dc | StimulusFamily::Ac => {
+        StimulusFamily::Dc => {
             note(ui, &messages.text(MessageId::StimulusDcShapeNote));
         }
         StimulusFamily::Pwl => pwl::points_editor(ui, cx, stage, sheet, actions),

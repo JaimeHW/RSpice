@@ -435,9 +435,7 @@ fn a_hierarchy_past_a_million_instances_opens_on_the_page_and_netlists() {
         projection.root_schematic().expect("a materialized root"),
         &[],
         &hierarchy,
-        &rspice_simulation::netlist_gen::NetlistSourceData::new(
-            &rspice_app_state::simulation::table_route::SourceFiles,
-        ),
+        &rspice_app_state::simulation::table_route::fixture_source_data(),
     );
     assert!(generated.errors.is_empty(), "{:?}", generated.errors);
     let bodies = generated

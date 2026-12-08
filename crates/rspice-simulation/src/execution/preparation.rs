@@ -1705,7 +1705,11 @@ mod tests {
                 project_sources: &self.project_sources,
                 design_management: &self.design_management,
                 configuration_sets: &self.configuration_sets,
-                source_data: NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
+                source_data: NetlistSourceData::project(
+                    &crate::netlist_gen::FixtureSourceFiles,
+                    None,
+                    rspice_design::stimulus_library::library::StimulusLibrary::empty(),
+                ),
                 schematic_file: None,
                 schematic_topology_revision: 0,
                 imported_transient_checkpoints: &self.transient,

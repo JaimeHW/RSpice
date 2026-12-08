@@ -694,11 +694,26 @@ impl CommandSet for DesignCommand {
                 ))
                 .then_some("this definition has no draft to apply")
             }
-            Self::ShowAdopterOnSchematic => (!stimulus::selected_definition_has_adopter(
+            Self::ShowUserOnSchematic => (!stimulus::selected_definition_has_user(
                 reads.state.selected_stimulus_definition.as_deref(),
                 reads.model,
             ))
-            .then_some("no placed source has adopted this definition"),
+            .then_some("no source in this test's design follows this stimulus"),
+            Self::UseStimulusOnSource
+                if reads.model.workspace.content.stimulus_library.is_empty() =>
+            {
+                Some("this project has no stimuli yet")
+            }
+            Self::UseStimulusOnSource | Self::SaveSourceAsStimulus | Self::MakeSourceLocalCopy => {
+                stimulus::source_verb_refusal(reads.model, self == Self::MakeSourceLocalCopy)
+                    .or_else(|| {
+                        reads
+                            .model
+                            .schematic_edit_read_only()
+                            .then_some("the active schematic is read-only")
+                    })
+            }
+            Self::OpenSourceStimulus => stimulus::source_verb_refusal(reads.model, true),
         };
         refusal.map_or(
             CommandAvailability::Available,
@@ -756,6 +771,7 @@ impl CommandSet for DesignCommand {
                 &mut cx.state.selected_stimulus_definition,
                 &mut cx.state.stimulus_editor,
                 cx.model,
+                cx.wb,
             ),
             Self::ApplyStimulusDraft => stimulus::apply_draft(
                 &mut cx.state.selected_stimulus_definition,
@@ -924,14 +940,32 @@ impl CommandSet for DesignCommand {
             Self::GridDots => cx.state.set_grid_style(GridStyle::Dots),
             Self::GridLines => cx.state.set_grid_style(GridStyle::Lines),
             Self::GridOff => cx.state.set_grid_style(GridStyle::Off),
-            Self::ShowAdopterOnSchematic => {
-                stimulus::show_adopter_on_schematic(
+            Self::ShowUserOnSchematic => {
+                stimulus::show_user_on_schematic(
                     cx.state.selected_stimulus_definition.as_deref(),
                     cx.model,
                     cx.wb,
                 );
                 cx.wb.activate(Workspace::Design);
             }
+            Self::UseStimulusOnSource => stimulus::link_selected_source(
+                &mut cx.state.stimulus_link,
+                cx.model,
+                cx.wb,
+                stimulus_link::StimulusLinkMode::Use,
+            ),
+            Self::SaveSourceAsStimulus => stimulus::link_selected_source(
+                &mut cx.state.stimulus_link,
+                cx.model,
+                cx.wb,
+                stimulus_link::StimulusLinkMode::Save,
+            ),
+            Self::MakeSourceLocalCopy => stimulus::make_selected_source_local(cx.model, cx.wb),
+            Self::OpenSourceStimulus => stimulus::open_selected_source_stimulus(
+                &mut cx.state.selected_stimulus_definition,
+                cx.model,
+                cx.wb,
+            ),
             Self::AscendHierarchy
                 if in_place_session(&cx.state.symbol.in_place, cx.model).is_some() =>
             {
@@ -1865,8 +1899,8 @@ impl DesignFeature {
         );
     }
 
-    /// Adopt a stimulus definition onto a placed source, or save its card as
-    /// one, over the draft and the definition the Stimulus Library selects.
+    /// Make a placed source follow a stimulus, or save its waveform as one,
+    /// over the stimulus the Stimulus Library selects.
     fn render_stimulus_link_dialog(cx: &mut Cx<'_, Self>, ctx: &Context) {
         stimulus_link::render_stimulus_link_dialog(
             &mut cx.state.stimulus_link,

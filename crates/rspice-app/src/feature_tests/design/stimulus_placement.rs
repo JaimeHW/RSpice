@@ -4,7 +4,6 @@ use crate::workbench::RSpiceApp;
 use rspice_app_design::workbench::app::actions::stimulus_placement::arm_placement_from_definition;
 use rspice_app_state::state::Tool;
 use rspice_app_state::state::stimulus_library::definition::StimulusDefinition;
-use rspice_app_state::state::stimulus_library::provenance::ProvenanceState;
 use rspice_app_state::state::{ComponentType, Point};
 
 fn app_with_definition() -> RSpiceApp {
@@ -28,7 +27,7 @@ fn app_with_definition() -> RSpiceApp {
 }
 
 #[test]
-fn arming_carries_the_saved_revision_onto_the_next_placement() {
+fn the_armed_stimulus_is_the_one_the_next_placement_follows() {
     let mut app = app_with_definition();
     arm_placement_from_definition(
         &mut app.state.model,
@@ -51,7 +50,6 @@ fn arming_carries_the_saved_revision_onto_the_next_placement() {
         .clone()
         .expect("a definition is armed");
     assert_eq!(armed.definition(), "sensor_drive");
-    assert_eq!(armed.revision(), 1);
 
     let id = app
         .state
@@ -67,14 +65,14 @@ fn arming_carries_the_saved_revision_onto_the_next_placement() {
         .iter()
         .find(|component| component.id == id)
         .expect("placed");
+    let library = &app.state.model.workspace.content.stimulus_library;
     assert_eq!(
-        app.state
-            .model
-            .workspace
-            .content
-            .stimulus_library
-            .provenance_state(component),
-        ProvenanceState::Adopted { revision: 1 }
+        component.follows,
+        library.by_name("sensor_drive").map(|held| held.id())
+    );
+    assert!(
+        component.value.is_empty() && component.params.is_empty(),
+        "a follower holds no drive of its own: {component:?}"
     );
 }
 

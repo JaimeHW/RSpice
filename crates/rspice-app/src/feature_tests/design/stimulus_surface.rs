@@ -116,8 +116,8 @@ fn every_band_publishes_its_own_strings() {
         "Name",
         "Family",
         "Quantity",
-        "saved \u{b7} r1",
-        "no adopters",
+        "saved",
+        "not used",
         "Apply",
         // Proof.
         "Fit",

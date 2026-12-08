@@ -27,6 +27,7 @@ work-observation = ["rspice-design-model/work-observation"]
 test-support = ["rspice-design-model/test-support"]
 
 [dependencies]
+base64.workspace = true
 log.workspace = true
 regex.workspace = true
 rspice-vocabulary.workspace = true

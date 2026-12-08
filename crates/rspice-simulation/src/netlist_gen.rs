@@ -169,11 +169,8 @@ pub struct MasterCrossProbe {
 #[cfg(test)]
 pub fn generate_netlist(schematic: &impl AsRef<SchematicDocument>) -> NetlistResult {
     let schematic = schematic.as_ref();
-    NetlistGenerator::new(
-        schematic,
-        crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-    )
-    .finish(&[], &[])
+    NetlistGenerator::new(schematic, crate::netlist_gen::NetlistSourceData::fixture())
+        .finish(&[], &[])
 }
 
 /// Generate a netlist with project-cell hierarchy: placed cells whose
@@ -693,7 +690,7 @@ impl NetlistSourceHost for FixtureSourceFiles {
         &self,
         _: &str,
         _: Option<&std::path::Path>,
-        _: Option<&rspice_design::stimulus_library::definition::RetainedPwlFile>,
+        _: Option<&rspice_design::stimulus_library::definition::StoredDataFile>,
     ) -> (TableRoute, Option<String>) {
         panic!("headless circuit fixture requested a file-backed source")
     }
@@ -706,9 +703,22 @@ impl NetlistSourceHost for FixtureSourceFiles {
     fn named_file_matches(
         &self,
         _: &str,
-        _: &rspice_design::stimulus_library::definition::RetainedPwlFile,
+        _: &rspice_design::stimulus_library::definition::StoredDataFile,
     ) -> Option<bool> {
-        panic!("unexpected retained-file comparison")
+        panic!("unexpected stored-file comparison")
+    }
+}
+
+#[cfg(test)]
+impl NetlistSourceData<'static> {
+    /// A test circuit that belongs to no project: no data folder, no stimuli,
+    /// and a file host that refuses to be asked anything.
+    pub(crate) fn fixture() -> Self {
+        Self::project(
+            &FixtureSourceFiles,
+            None,
+            rspice_design::stimulus_library::library::StimulusLibrary::empty(),
+        )
     }
 }
 
@@ -916,11 +926,8 @@ mod tests {
                 .with_name_value("R1", "2k"),
         ]);
         let top = CellViewRef::new("user", "top", "schematic");
-        let mut generator = NetlistGenerator::with_hierarchy(
-            &schematic,
-            &hierarchy,
-            NetlistSourceData::new(&FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::with_hierarchy(&schematic, &hierarchy, NetlistSourceData::fixture());
         generator.cell_view = Some(top.clone());
         let result = generator.finish(&[".op".to_owned()], &[]);
         assert!(result.errors.is_empty(), "{:?}", result.errors);
@@ -1048,10 +1055,8 @@ mod tests {
             .net_labels
             .push(NetLabel::new(3, Point::new(30, 30), "diag"));
 
-        let mut generator = NetlistGenerator::new(
-            &state,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&state, crate::netlist_gen::NetlistSourceData::fixture());
         generator.generate();
         let diagonal = generator
             .net_at(Point::new(0, 0))
@@ -1088,10 +1093,8 @@ mod tests {
             Point::new(40, 0),
         ));
 
-        let mut disconnected = NetlistGenerator::new(
-            &state,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut disconnected =
+            NetlistGenerator::new(&state, crate::netlist_gen::NetlistSourceData::fixture());
         disconnected.generate();
         assert_ne!(
             disconnected.net_at(Point::new(0, 0)).map(|net| net.id),
@@ -1100,10 +1103,8 @@ mod tests {
         );
 
         state.add_junction(crossing);
-        let mut connected = NetlistGenerator::new(
-            &state,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut connected =
+            NetlistGenerator::new(&state, crate::netlist_gen::NetlistSourceData::fixture());
         connected.generate();
         assert_eq!(
             connected.net_at(Point::new(0, 0)).map(|net| net.id),
@@ -1115,10 +1116,8 @@ mod tests {
     #[test]
     fn transient_source_formatter_uses_the_typed_property_contract() {
         let schematic = Schematic::default();
-        let generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
 
         let mut voltage_pulse =
             Component::new(1, ComponentType::VoltageSourcePulse, Point::origin())
@@ -1161,10 +1160,8 @@ mod tests {
     #[test]
     fn optional_waveform_tails_appear_only_when_they_are_set() {
         let schematic = Schematic::default();
-        let generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
 
         let mut pulse = Component::new(1, ComponentType::VoltageSourcePulse, Point::origin())
             .with_name_value("VPULSE", "0");
@@ -1197,10 +1194,8 @@ mod tests {
     #[test]
     fn an_sffm_source_authored_under_either_spelling_emits_the_same_card() {
         let schematic = Schematic::default();
-        let generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
 
         let mut authored = Component::new(2, ComponentType::VoltageSourceSffm, Point::origin())
             .with_name_value("V2", "0");
@@ -1227,10 +1222,8 @@ mod tests {
     #[test]
     fn modulated_and_pattern_sources_emit_their_engine_spelling() {
         let schematic = Schematic::default();
-        let generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
 
         let mut am = Component::new(1, ComponentType::VoltageSourceAm, Point::origin())
             .with_name_value("VAM", "0");
@@ -1264,10 +1257,8 @@ mod tests {
     #[test]
     fn transient_source_formatter_preserves_legacy_waveform_literals_once() {
         let schematic = Schematic::default();
-        let generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
         let pulse = Component::new(1, ComponentType::VoltageSourcePulse, Point::origin())
             .with_name_value("VIN", "pulse(0 1.8 0 1n 1n 5n 10n)");
 
@@ -1282,10 +1273,8 @@ mod tests {
     #[test]
     fn transient_source_formatter_keeps_the_words_after_a_literal_waveform() {
         let schematic = Schematic::default();
-        let generator = NetlistGenerator::new(
-            &schematic,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
         let load = Component::new(1, ComponentType::CurrentSourcePulse, Point::origin())
             .with_name_value("I1", "PULSE(.2 5 0 1u 1u 5u 10u) load");
         assert_eq!(
@@ -1324,10 +1313,8 @@ mod tests {
             .net_labels
             .push(NetLabel::new(2, Point::new(20, 100), "bus"));
 
-        let mut generator = NetlistGenerator::new(
-            &state,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&state, crate::netlist_gen::NetlistSourceData::fixture());
         generator.generate();
         let bus_nets = generator
             .nets()
@@ -1390,10 +1377,8 @@ mod tests {
             "DATA[3]",
         ));
 
-        let mut generator = NetlistGenerator::new(
-            &state,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&state, crate::netlist_gen::NetlistSourceData::fixture());
         generator.generate();
 
         // The label agrees with the tap, so it is not a conflict — and agreeing
@@ -1444,10 +1429,8 @@ mod tests {
         add_scalar_bus_tap(&mut state, 30, 31, -20, 32, 0, "DATA[3]");
         add_scalar_bus_tap(&mut state, 40, 41, 80, 42, 100, "DATA[3]");
 
-        let mut generator = NetlistGenerator::new(
-            &state,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&state, crate::netlist_gen::NetlistSourceData::fixture());
         generator.generate();
 
         assert!(generator.errors().is_empty(), "{:?}", generator.errors());
@@ -1463,10 +1446,8 @@ mod tests {
         add_scalar_bus_tap(&mut state, 50, 51, -20, 52, 0, "DATA[3]");
         add_scalar_bus_tap(&mut state, 60, 61, 80, 62, 100, "DATA[4]");
 
-        let mut generator = NetlistGenerator::new(
-            &state,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&state, crate::netlist_gen::NetlistSourceData::fixture());
         generator.generate();
 
         assert!(generator.errors().is_empty(), "{:?}", generator.errors());
@@ -1525,10 +1506,8 @@ mod tests {
             .net_labels
             .push(NetLabel::new(1, Point::new(20, 0), "GND"));
 
-        let mut generator = NetlistGenerator::new(
-            &state,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&state, crate::netlist_gen::NetlistSourceData::fixture());
         generator.generate();
         assert_eq!(
             generator.net_at(Point::new(20, 0)).map(|n| n.spice_name()),
@@ -2585,10 +2564,8 @@ mod tests {
             "lost",
         ));
 
-        let mut generator = NetlistGenerator::new(
-            &state,
-            crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
+        let mut generator =
+            NetlistGenerator::new(&state, crate::netlist_gen::NetlistSourceData::fixture());
         generator.generate();
         assert!(
             generator
@@ -2638,7 +2615,7 @@ mod tests {
             &schematic,
             &[],
             &hierarchy,
-            &crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
+            &crate::netlist_gen::NetlistSourceData::fixture(),
         );
 
         // Declared by placement: both rails are global, and the two VDD
@@ -2697,9 +2674,7 @@ mod tests {
                 &schematic,
                 &[],
                 &hierarchy,
-                &crate::netlist_gen::NetlistSourceData::new(
-                    &crate::netlist_gen::FixtureSourceFiles,
-                ),
+                &crate::netlist_gen::NetlistSourceData::fixture(),
             );
 
             for result in [generate_netlist(&schematic), hierarchical] {
@@ -2787,7 +2762,7 @@ mod tests {
             &top,
             &[],
             &hierarchy,
-            &crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
+            &crate::netlist_gen::NetlistSourceData::fixture(),
         );
 
         assert!(result.errors.is_empty(), "{:?}", result.errors);

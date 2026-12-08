@@ -60,45 +60,12 @@ fn evidence_contents(
     );
 }
 
-/// The colour a provenance chip takes.
-///
-/// Only the two states a reader has to act on are coloured: the library having
-/// moved past the copy, or the definition having gone away, is a finding; a
-/// local edit is deliberate and marked rather than flagged. This is the same
-/// rule the Studio's Definition column follows, because it is the same fact.
-///
-/// Shared with the stimulus link dialog, whose header carries the same chip
-/// over the same instance: two tables of this rule would let one surface call a
-/// state a finding while the other beside it called it routine.
-pub fn provenance_colour(
-    ui: &Ui,
-    provenance: rspice_design::stimulus_library::provenance::ProvenanceState,
-) -> egui::Color32 {
-    use rspice_design::stimulus_library::provenance::ProvenanceState;
-
-    let c = Tokens::get(ui.ctx()).color;
-    match provenance {
-        ProvenanceState::Behind { .. }
-        | ProvenanceState::ModifiedBehind { .. }
-        | ProvenanceState::Removed { .. } => c.warn,
-        ProvenanceState::Modified { .. } => c.accent,
-        ProvenanceState::FromSchematic | ProvenanceState::Adopted { .. } => c.text_faint,
-    }
-}
-
 /// What waveform this source carries, where it came from, and the verbs that
 /// change that.
 ///
-/// One section rather than two. The curve and the library record are one
-/// subject — the curve *is* what the adopted card evaluates to — and showing
-/// them as two banded blocks made one thing look like two, with the engine
-/// named three times between them: once in a band title, once in its status,
-/// and once in the plot's own caption.
-///
-/// The band's status is the definition this instance copied, which is the one
-/// fact the two rows under the old card spent four lines on. The lifecycle
-/// word is not repeated here: the dialog header already carries it, in the
-/// same colours, two inches up.
+/// One section rather than two. The curve and the stimulus are one subject —
+/// the curve *is* what the followed stimulus drives — and showing them as two
+/// banded blocks made one thing look like two.
 ///
 /// Drawn whenever the dialog gave this pane its half, which it does for either
 /// half of the section, and each half is drawn on what it needs alone. Both
@@ -128,98 +95,82 @@ fn stimulus_section(
     });
 }
 
-/// The note this source's provenance needs, and the verbs that move it.
+/// What this source follows, and the verbs that change that.
 ///
 /// Split from the section so the gate below can read the verbs without a
 /// waveform evaluator behind it: what the verbs offer is decided by the draft
 /// and the library, and neither needs a curve to be drawn.
 ///
-/// Only two of the verbs are unconditional. Opening a definition and
-/// re-adopting one are offers about a record the library may not hold and a
-/// revision that may not exist, so they are absent rather than disabled: a
-/// control that is here works, and the band above already states what there is
-/// to open.
+/// Opening the stimulus and making a local copy are offers about a stimulus
+/// the source follows, so they are absent rather than disabled on a local
+/// source: a control that is here works.
 ///
-/// Three of the four act on the card the *instance* carries, not on the draft
-/// in front of the reader, and all three leave this editor. While the draft
-/// holds unapplied edits they are therefore disabled, with the reason on them:
-/// a reader who retuned a frequency and pressed Save would otherwise publish
-/// the card they had just edited away from, and the editor would close over
-/// the edit without a word. This is the rule the model binding already keeps —
-/// `Open model detail…` goes unavailable while the draft names a model the
-/// instance has not been given — applied to the whole card, because adopting
-/// and extracting read the whole card.
+/// Every verb but Open acts on the values the *instance* holds, not on the
+/// draft in front of the reader, and leaves this editor. While the draft holds
+/// unapplied edits they are therefore disabled, with the reason on them: a
+/// reader who retuned a frequency and pressed Save would otherwise save the
+/// values they had just edited away from, and the editor would close over the
+/// edit without a word.
 ///
-/// Opening the definition is the one verb that reads nothing of the draft: it
-/// shows a library record the draft cannot change, exactly as `Open model
-/// detail…` stays available while the draft's model is the committed one.
+/// Opening the stimulus is the one verb that reads nothing of the draft: it
+/// shows a library record the draft cannot change.
 fn stimulus_body(
     ui: &mut Ui,
     draft: &ComponentPropertyDraft,
     stimulus: &super::StimulusEditorContext,
     action: &mut ComponentPropertyDialogResult,
 ) {
+    use super::SourceFollows;
+
     let unapplied = draft
         .has_modifications()
         .then_some("Apply or cancel this editor's edits first");
-    let held = stimulus
-        .definition
-        .as_deref()
-        .zip(stimulus.library_revision);
-    // Which definition this card came from, when it came from one. A source
-    // drawn on the sheet adopted nothing, which is the ordinary state of a
-    // source and not a row.
-    match (held, stimulus.definition.as_deref()) {
-        (Some((definition, revision)), _) => {
-            evidence_row(
-                ui,
-                "Definition",
-                &format!("{definition} \u{b7} r{revision}"),
-            );
-        }
-        (None, Some(definition)) => {
-            evidence_row(ui, "Definition", definition);
+    // What this source follows, when it follows anything. A local source is
+    // the ordinary state of a source and not a row.
+    match &stimulus.follows {
+        SourceFollows::Stimulus(name) => evidence_row(ui, "Follows", name),
+        SourceFollows::Missing => {
+            evidence_row(ui, "Follows", "a deleted stimulus");
             problem_line(
                 ui,
-                Problem::Warning,
-                "Definition deleted from the library; this source keeps its copy.",
+                Problem::Failure,
+                "This source follows a stimulus the project no longer has, so it drives \
+                 nothing. Use another stimulus on it.",
             );
         }
-        (None, None) => {}
+        SourceFollows::Nothing => {}
     }
-    let readopt = held
-        .filter(|_| stimulus.state.offers_readoption())
-        .map(|(_, revision)| format!("Re-adopt r{revision}"));
+    let follows = matches!(stimulus.follows, SourceFollows::Stimulus(_));
     let mut verbs = Vec::new();
     if !stimulus.library_is_empty {
         verbs.push(Verb {
-            label: "Adopt definition…",
+            label: "Use stimulus…",
             unavailable: unapplied,
-            hover: "Copy a library definition's card onto this instance and record which revision \
-                    it came from",
-            result: ComponentPropertyDialogResult::AdoptStimulus,
+            hover: "Make this source follow a stimulus from the project's library; it keeps its \
+                    own resistances, capacitance and model",
+            result: ComponentPropertyDialogResult::UseStimulus,
         });
     }
-    verbs.push(Verb {
-        label: "Save as library definition…",
-        unavailable: unapplied,
-        hover: "Publish this instance's card as a project stimulus definition",
-        result: ComponentPropertyDialogResult::ExtractStimulus,
-    });
-    if held.is_some() {
+    if follows {
         verbs.push(Verb {
-            label: "Open in Stimulus Library",
+            label: "Make local copy",
+            unavailable: unapplied,
+            hover: "Give this source its stimulus's values as its own and stop following it",
+            result: ComponentPropertyDialogResult::MakeLocalCopy,
+        });
+        verbs.push(Verb {
+            label: "Open in library",
             unavailable: None,
-            hover: "Show this definition in the Stimulus Library workspace",
-            result: ComponentPropertyDialogResult::OpenStimulusDefinition,
+            hover: "Show the stimulus this source follows in the Stimulus Library workspace",
+            result: ComponentPropertyDialogResult::OpenInLibrary,
         });
-    }
-    if let Some(label) = readopt.as_deref() {
+    } else {
         verbs.push(Verb {
-            label,
+            label: "Save as stimulus…",
             unavailable: unapplied,
-            hover: "Copy the library's revision onto this instance and reload this editor from it",
-            result: ComponentPropertyDialogResult::ReadoptStimulus,
+            hover: "Save this source's waveform as a project stimulus that this source then \
+                    follows",
+            result: ComponentPropertyDialogResult::SaveAsStimulus,
         });
     }
     ui.add_space(10.0);
@@ -367,23 +318,21 @@ mod tests {
         .collect()
     }
 
-    /// One source that has adopted `sensor_drive`, with the library one
-    /// revision past it so every verb is offered at once.
-    fn adopted_context() -> ComponentEditorContext {
-        use rspice_design::stimulus_library::provenance::ProvenanceState;
-
+    /// One source that follows `sensor_drive`, or holds its own values.
+    fn source_context(follows: super::super::SourceFollows) -> ComponentEditorContext {
         ComponentEditorContext {
             stimulus: Some(super::super::StimulusEditorContext {
-                state: ProvenanceState::Behind {
-                    adopted: 1,
-                    library: 2,
-                },
-                definition: Some("sensor_drive".to_owned()),
-                library_revision: Some(2),
+                follows,
                 library_is_empty: false,
             }),
             ..ComponentEditorContext::default()
         }
+    }
+
+    fn follower_context() -> ComponentEditorContext {
+        source_context(super::super::SourceFollows::Stimulus(
+            "sensor_drive".to_owned(),
+        ))
     }
 
     /// A preview service that draws a stand-in for the curve.
@@ -441,34 +390,33 @@ mod tests {
             has(&unresolved, "Stimulus") && has(&unresolved, "waveform"),
             "a source with no library record still shows its curve: {unresolved:?}"
         );
-        let record_only = painted(&adopted_context(), false);
+        let record_only = painted(&source_context(super::super::SourceFollows::Nothing), false);
         assert!(
-            has(&record_only, "Stimulus") && has(&record_only, "Save as library definition…"),
+            has(&record_only, "Stimulus") && has(&record_only, "Save as stimulus…"),
             "a library record shows its verbs without a curve: {record_only:?}"
+        );
+        let follower = painted(&follower_context(), false);
+        assert!(
+            has(&follower, "sensor_drive") && has(&follower, "Make local copy"),
+            "a follower names its stimulus: {follower:?}"
         );
     }
 
-    /// A verb that acts on the instance's card is withheld while the editor
-    /// holds edits that card does not have yet.
+    /// A verb that acts on the instance's values is withheld while the editor
+    /// holds edits those values do not have yet.
     ///
-    /// Adopting, saving and re-adopting all read or replace the whole card and
-    /// all three leave this editor; a reader who retuned a frequency and
-    /// pressed Save would otherwise publish the card they had just edited away
-    /// from, with the edit discarded and nothing said. Opening the definition
+    /// Using a stimulus and making a local copy replace the instance's values
+    /// and leave this editor; a reader who retuned a frequency and pressed one
+    /// would otherwise lose the edit with nothing said. Opening the stimulus
     /// reads nothing of the draft, so it stays available — which is the rule
     /// `Open model detail…` already keeps for the model binding.
     #[test]
     fn the_card_verbs_are_withheld_while_the_editor_holds_unapplied_edits() {
         let mut draft = ComponentPropertyDraft::default();
-        let context = adopted_context();
+        let context = follower_context();
 
         let clean = stimulus_verbs(&draft, &context);
-        for verb in [
-            "Adopt definition…",
-            "Save as library definition…",
-            "Open in Stimulus Library",
-            "Re-adopt r2",
-        ] {
+        for verb in ["Use stimulus…", "Make local copy", "Open in library"] {
             assert!(
                 clean
                     .iter()
@@ -480,11 +428,7 @@ mod tests {
         draft.set_value("freq", PropertyValue::string("2k"));
         assert!(draft.has_modifications());
         let dirty = stimulus_verbs(&draft, &context);
-        for verb in [
-            "Adopt definition…",
-            "Save as library definition…",
-            "Re-adopt r2",
-        ] {
+        for verb in ["Use stimulus…", "Make local copy"] {
             assert!(
                 dirty
                     .iter()
@@ -495,8 +439,18 @@ mod tests {
         assert!(
             dirty
                 .iter()
-                .any(|(label, disabled)| label == "Open in Stimulus Library" && !disabled),
-            "opening the definition reads nothing of the draft: {dirty:?}"
+                .any(|(label, disabled)| label == "Open in library" && !disabled),
+            "opening the stimulus reads nothing of the draft: {dirty:?}"
+        );
+        let local = stimulus_verbs(
+            &draft,
+            &source_context(super::super::SourceFollows::Nothing),
+        );
+        assert!(
+            local
+                .iter()
+                .any(|(label, disabled)| label == "Save as stimulus…" && *disabled),
+            "{local:?}"
         );
     }
 }

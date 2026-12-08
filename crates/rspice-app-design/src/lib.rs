@@ -56,7 +56,7 @@ pub mod workbench {
     pub(crate) use rspice_app_workbench::workbench::{framework, layout, localization, routing};
     pub(crate) use rspice_ui_kit::panels as design_system;
 
-    pub(crate) use localization::{MessageCatalog, MessageId};
+    pub(crate) use localization::MessageId;
     #[cfg(test)]
     pub(crate) use preferences::UserPreferences;
     pub(crate) use preferences::{ChoicePreference, TogglePreference};

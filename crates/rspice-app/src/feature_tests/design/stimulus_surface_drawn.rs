@@ -1,7 +1,7 @@
 //! The stimulus surface drawn through a whole application.
 
 use super::stimulus_surface::seeded;
-use rspice_app_design::workbench::surfaces::stimulus::tests::adopter;
+use rspice_app_design::workbench::surfaces::stimulus::tests::follower;
 use rspice_app_state::state::ComponentType;
 use rspice_app_state::state::stimulus_library::definition::StimulusFamily;
 
@@ -14,7 +14,7 @@ fn a_family_switch_resets_the_shape_parameters_and_undo_restores_them() {
         .workspace
         .content
         .stimulus_library
-        .get("bridge_cal_step")
+        .by_name("bridge_cal_step")
         .expect("fixture")
         .params
         .clone();
@@ -54,15 +54,48 @@ fn a_family_switch_resets_the_shape_parameters_and_undo_restores_them() {
     assert!(!draft.is_dirty());
 }
 
-/// A rename is published as a rename of the library's record, and every
-/// adopter keeps the receipt it took. Nothing reads "definition removed"
-/// because of a corrected spelling, and nothing reaches into the design to
-/// make that true — which is what keeps an adopter on an unloaded sheet as
+/// Renaming a stimulus changes nothing in the sources that follow it: they
+/// follow its id, so the line they write is the line they wrote, and every
+/// surface names the stimulus by the name it has now. Nothing reaches into the
+/// design to make that true, which keeps a follower on an unloaded sheet as
 /// safe as the one on this one.
 #[test]
-fn applying_a_rename_repoints_every_adopter() {
+fn renaming_a_stimulus_changes_nothing_in_the_sources_that_follow_it() {
+    use rspice_app_state::simulation::placed_sources::{Following, placed_sources};
+    use rspice_app_state::simulation::stimulus_realize::stated_card_text;
+
     let mut app = seeded("bridge_cal_step");
-    let id = adopter(&mut app.state.model, "bridge_cal_step", "V1");
+    let id = follower(&mut app.state.model, "bridge_cal_step", "V1");
+    let stimulus = app
+        .state
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .by_name("bridge_cal_step")
+        .expect("fixture")
+        .id();
+    let component = |app: &crate::workbench::RSpiceApp| {
+        app.state
+            .model
+            .schematic
+            .document()
+            .components
+            .iter()
+            .find(|component| component.id == id)
+            .cloned()
+            .expect("the follower")
+    };
+    let before = component(&app);
+    let line = |app: &crate::workbench::RSpiceApp| {
+        stated_card_text(
+            &component(app),
+            ["a", "b"],
+            &app.state.model.workspace.content.stimulus_library,
+        )
+    };
+    let line_before = line(&app);
+
     rspice_app_design::workbench::app::actions::stimulus::edit_name(
         app.state.design.selected_stimulus_definition.as_deref(),
         &mut app.state.design.stimulus_editor,
@@ -76,12 +109,9 @@ fn applying_a_rename_repoints_every_adopter() {
         &mut app.state.workbench,
     );
 
+    let library = &app.state.model.workspace.content.stimulus_library;
     assert_eq!(
-        app.state
-            .model
-            .workspace
-            .content
-            .stimulus_library
+        library
             .definitions()
             .iter()
             .filter(|definition| definition.name().starts_with("bridge_cal"))
@@ -89,51 +119,30 @@ fn applying_a_rename_repoints_every_adopter() {
         1,
         "a rename moves one record rather than leaving two"
     );
-    assert_eq!(
-        app.state
-            .model
-            .workspace
-            .content
-            .stimulus_library
-            .get("bridge_cal_step")
-            .map(|definition| definition.name()),
-        Some("bridge_cal_pulse"),
-        "the name an adopter copied still resolves to the record"
+    assert!(
+        library.by_name("bridge_cal_step").is_none(),
+        "the old name answers for nothing"
     );
-    let definition = app
-        .state
-        .model
-        .workspace
-        .content
-        .stimulus_library
-        .get("bridge_cal_pulse")
-        .expect("the renamed definition");
-    assert_eq!(definition.revision(), 2);
-    let component = app
-        .state
-        .model
-        .schematic
-        .document()
-        .components
+    assert_eq!(
+        library.by_name("bridge_cal_pulse").map(|held| held.id()),
+        Some(stimulus)
+    );
+    assert_eq!(component(&app), before, "the follower is not touched");
+    assert_eq!(
+        line(&app),
+        line_before,
+        "the line it writes does not change"
+    );
+    let sources = placed_sources(&app.state.model.schematic, library, None);
+    let source = sources
         .iter()
-        .find(|component| component.id == id)
-        .expect("the adopter");
+        .find(|source| source.component_id == id)
+        .expect("placed");
     assert_eq!(
-        component
-            .stimulus_provenance
-            .as_ref()
-            .map(|provenance| provenance.definition.as_str()),
-        Some("bridge_cal_step"),
-        "the receipt keeps the name it copied; the library resolves it"
-    );
-    assert_eq!(
-        app.state
-            .model
-            .workspace
-            .content
-            .stimulus_library
-            .provenance_state(component)
-            .label(),
-        "behind \u{b7} library r2"
+        source.follows,
+        Following::Stimulus {
+            id: stimulus,
+            name: "bridge_cal_pulse".to_owned()
+        }
     );
 }

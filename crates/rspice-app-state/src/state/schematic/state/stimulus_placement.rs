@@ -1,15 +1,10 @@
-//! Placing a source that is born having adopted a library definition.
+//! Placing a source that follows a stimulus from the moment it exists.
 //!
-//! A definition is a placeable part, exactly as a library part is: the
-//! reader picks it, the cursor carries it, and the instance it becomes already
-//! holds the definition's card and the receipt for it. Anything else would make
-//! placement a two-step ritual — place a default source, then adopt onto it —
-//! with an intermediate instance in the undo history that nobody authored.
-//!
-//! The payload is the receipt itself rather than a second copy of the four
-//! fields. [`StimulusDefinition::provenance`] is the one place that decides what a
-//! receipt records, so carrying the receipt is what keeps a placed adopter and
-//! a dialog adopter provably identical: both stamp the same value.
+//! A stimulus is a placeable part, exactly as a library part is: the reader
+//! picks it, the cursor carries it, and the instance it becomes already
+//! follows it. Anything else would make placement a two-step ritual — place a
+//! default source, then use the stimulus on it — with an intermediate instance
+//! in the undo history that nobody authored.
 
 use super::super::component::Component;
 use super::super::component_type::ComponentType;
@@ -20,9 +15,9 @@ use rspice_design_model::Point;
 pub use rspice_schematic_editor::session::stimulus_placement::PendingStimulusPlacement;
 
 impl SchematicState {
-    /// Place one `kind` at `pos` the way the armed tool means it: as an adopter
-    /// of the armed stimulus definition when one is armed for exactly this
-    /// type, and as a default instance otherwise.
+    /// Place one `kind` at `pos` the way the armed tool means it: as a
+    /// follower of the armed stimulus when one is armed for exactly this type,
+    /// and as a default instance otherwise.
     ///
     /// The choice lives here rather than at the click that asks for it,
     /// because the payload is this document's runtime state and the rule for
@@ -40,29 +35,30 @@ impl SchematicState {
         }
     }
 
-    /// Place one source that has already adopted `placement`.
+    /// Place one source that follows `placement`'s stimulus.
     ///
-    /// The copy and the receipt are written inside the same call that creates
-    /// the instance, so a caller wrapping this in one `with_undo` group gets
-    /// one undo entry that removes an adopted instance rather than two that
-    /// step through a default source nobody placed.
+    /// The link is written inside the same call that creates the instance, so
+    /// a caller wrapping this in one `with_undo` group gets one undo entry that
+    /// removes a follower rather than two that step through a default source
+    /// nobody placed.
     pub fn add_stimulus_component(
         &mut self,
         placement: &PendingStimulusPlacement,
         pos: Point,
     ) -> u64 {
         let id = self.add_component(placement.component_type, pos);
-        self.design.stamp_placed_stimulus(id, &placement.receipt);
+        self.design.set_placed_follows(id, placement.stimulus);
         id
     }
 }
 
-/// A definition-realized candidate; callers may preview it or consume it once.
-pub struct PreparedStimulusAdoption {
+/// A source with a stimulus used on it; callers may preview it or commit it
+/// once.
+pub struct PreparedStimulusUse {
     candidate: Component,
 }
 
-impl PreparedStimulusAdoption {
+impl PreparedStimulusUse {
     pub fn component(&self) -> &Component {
         &self.candidate
     }
@@ -71,7 +67,9 @@ impl PreparedStimulusAdoption {
         self.candidate
     }
 
-    pub fn replace_family(self, schematic: &mut SchematicState, description: String) -> bool {
+    /// Put the follower in place of the source it was prepared from, as one
+    /// undoable edit.
+    pub fn commit(self, schematic: &mut SchematicState, description: String) -> bool {
         if schematic.session.read_only {
             return false;
         }
@@ -84,26 +82,21 @@ impl PreparedStimulusAdoption {
 }
 
 impl SchematicState {
-    pub fn prepare_stimulus_adoption(
+    /// `component` following `definition`, keeping every field the source
+    /// owns, or why the stimulus cannot drive it.
+    pub fn prepare_stimulus_use(
         component: &Component,
         definition: &StimulusDefinition,
-    ) -> Option<PreparedStimulusAdoption> {
-        use crate::state::stimulus_library::provenance::AdoptionFit;
-
-        if definition.adoption_fit(component) == AdoptionFit::Kind {
-            return None;
-        }
+    ) -> Result<PreparedStimulusUse, String> {
         let mut candidate = component.clone();
-        candidate.kind = definition.component_type();
-        definition.adopt_onto(&mut candidate).ok()?;
-        Some(PreparedStimulusAdoption { candidate })
+        definition.use_on(&mut candidate)?;
+        Ok(PreparedStimulusUse { candidate })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::stimulus_library::provenance::ProvenanceState;
     use crate::state::{StimulusLibrary, Tool};
 
     fn library_with_sin() -> (StimulusLibrary, StimulusDefinition) {
@@ -121,7 +114,7 @@ mod tests {
     }
 
     #[test]
-    fn a_placed_instance_is_born_having_adopted_the_saved_revision() {
+    fn a_placed_instance_follows_the_stimulus_it_was_placed_from() {
         let (library, definition) = library_with_sin();
         let placement = PendingStimulusPlacement::of(&definition);
         let mut schematic = SchematicState::default();
@@ -136,19 +129,19 @@ mod tests {
             .find(|component| component.id == id)
             .expect("the instance was placed");
         assert_eq!(component.kind, ComponentType::VoltageSourceSin);
-        assert_eq!(component.value, "0");
-        assert_eq!(component.params, "va=3m freq=1k");
-        assert_eq!(
-            library.provenance_state(component),
-            ProvenanceState::Adopted { revision: 1 }
-        );
+        assert_eq!(component.follows, Some(definition.id()));
+        // The follower holds none of the drive; it reads it from the stimulus.
+        assert_eq!(component.params, "");
+        let driven = library.driven(component);
+        assert_eq!(driven.value, "0");
+        assert_eq!(driven.params, "va=3m freq=1k");
     }
 
-    /// One undo removes the instance, because the copy and the receipt are
-    /// written inside the same operation that created it. Driven through
-    /// `add_armed_component`, which is the call the canvas click makes.
+    /// One undo removes the instance, because the link is written inside the
+    /// same operation that created it. Driven through `add_armed_component`,
+    /// which is the call the canvas click makes.
     #[test]
-    fn one_undo_removes_the_whole_adopted_placement() {
+    fn one_undo_removes_the_whole_follower_placement() {
         let (_, definition) = library_with_sin();
         let mut schematic = SchematicState::default();
         schematic.init_undo_history();
@@ -158,17 +151,16 @@ mod tests {
             schematic.add_armed_component(ComponentType::VoltageSourceSin, Point::new(4, 4));
         });
         assert_eq!(schematic.design.document().components.len(), 1);
-        assert!(
-            schematic.design.document().components[0]
-                .stimulus_provenance
-                .is_some(),
-            "the armed definition is on the placed instance"
+        assert_eq!(
+            schematic.design.document().components[0].follows,
+            Some(definition.id()),
+            "the armed stimulus is followed by the placed instance"
         );
         assert!(schematic.undo());
         assert!(schematic.design.document().components.is_empty());
     }
 
-    /// A definition armed for one type says nothing about another: the same
+    /// A stimulus armed for one type says nothing about another: the same
     /// call places a default instance of any other type.
     #[test]
     fn an_armed_definition_applies_only_to_its_own_type() {
@@ -185,10 +177,10 @@ mod tests {
             .find(|component| component.id == id)
             .expect("placed");
         assert_eq!(placed.kind, ComponentType::VoltageSourcePulse);
-        assert!(placed.stimulus_provenance.is_none());
+        assert!(placed.follows.is_none());
     }
 
-    /// Arming anything retires the armed definition, so a resistor can never
+    /// Arming anything retires the armed stimulus, so a resistor can never
     /// be placed carrying a sine card. Arming is the only way to set one, and
     /// the payload is written after the tool, which is what leaves it armed.
     #[test]
@@ -213,5 +205,45 @@ mod tests {
         schematic.cancel_tool();
         assert!(schematic.session.editor.pending_stimulus.is_none());
         assert_eq!(schematic.session.editor.tool, Tool::Select);
+    }
+
+    /// Using a stimulus on a placed source keeps everything the source owns
+    /// — its parasitics and its model binding — and takes the drive from the
+    /// stimulus; a current stimulus cannot drive a voltage source.
+    #[test]
+    fn using_a_stimulus_keeps_what_the_source_owns() {
+        let (library, definition) = library_with_sin();
+        let mut source = Component::new(7, ComponentType::VoltageSourcePulse, Point::origin())
+            .with_name_value("V7", "0");
+        source.params =
+            "v2=5 tr=1n rs=50 rp=1meg cpar=2p model_library=vendor model_corner=fast".to_owned();
+
+        let follower = SchematicState::prepare_stimulus_use(&source, &definition)
+            .expect("a voltage stimulus drives a voltage source")
+            .into_component();
+        assert_eq!(follower.follows, Some(definition.id()));
+        assert_eq!(follower.kind, ComponentType::VoltageSourceSin);
+        let driven = library.driven(&follower);
+        let params = crate::state::parse_params_string(&driven.params);
+        for (field, value) in [
+            ("rs", "50"),
+            ("rp", "1meg"),
+            ("cpar", "2p"),
+            ("model_library", "vendor"),
+            ("model_corner", "fast"),
+            ("va", "3m"),
+            ("freq", "1k"),
+        ] {
+            assert_eq!(
+                params.get(field).map(String::as_str),
+                Some(value),
+                "{field}"
+            );
+        }
+        assert!(!params.contains_key("v2") && !params.contains_key("tr"));
+
+        let current = Component::new(8, ComponentType::CurrentSourcePulse, Point::origin())
+            .with_name_value("I8", "0");
+        assert!(SchematicState::prepare_stimulus_use(&current, &definition).is_err());
     }
 }
