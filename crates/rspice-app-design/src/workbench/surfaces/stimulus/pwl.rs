@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use egui::{Key, Modifiers, Ui, Vec2};
 use rspice_design::properties::pwl_table::{
-    self, Affine, Move, PointCell, PointProblem, PwlTable, Reading, Severity,
+    self, Affine, CellRefusal, Move, PointCell, PointProblem, PwlTable, Reading, Severity,
 };
 use rspice_ui_kit::widgets::table::{
     Cell, CellEditor, Column, DataTable, EditOutcome, LineHeights, RowKey, Selection, TableState,
@@ -721,20 +721,32 @@ const fn cell_of(slot: usize) -> PointCell {
 /// Why what was typed into a cell cannot be its value, if it cannot. The
 /// table keeps the point as it was: a point list has no spelling for an
 /// empty cell, and writing `0` in its place would be a value nobody typed.
+///
+/// The cell takes what [`PwlTable::set`] takes, by the same rule, so a cell
+/// that commits is a cell the table writes.
 fn entry_refusal(cx: &Cx<'_, DesignFeature>, slot: usize, text: &str) -> Option<String> {
     let messages = cx.wb.messages();
-    let cell = match cell_of(slot) {
-        PointCell::Time => messages.text(MessageId::StimulusPwlTimeWord),
-        PointCell::Level => messages.text(MessageId::StimulusPwlLevelWord),
-    };
-    let count = pwl_table::tokens(text).len();
-    if count == 0 {
-        Some(messages.format(MessageId::StimulusPwlEmptyCell, &[("cell", &cell)]))
-    } else if count > 1 {
-        Some(messages.text(MessageId::StimulusPwlOneValue))
-    } else {
-        None
-    }
+    Some(match pwl_table::cell_refusal(text.trim())? {
+        CellRefusal::Empty => {
+            let cell = match cell_of(slot) {
+                PointCell::Time => messages.text(MessageId::StimulusPwlTimeWord),
+                PointCell::Level => messages.text(MessageId::StimulusPwlLevelWord),
+            };
+            messages.format(MessageId::StimulusPwlEmptyCell, &[("cell", &cell)])
+        }
+        CellRefusal::Several => messages.text(MessageId::StimulusPwlOneValue),
+        CellRefusal::Unclosed(open) => {
+            let close = if open == '{' { '}' } else { open };
+            messages.format(
+                MessageId::StimulusPwlUnclosed,
+                &[("mark", &open.to_string()), ("close", &close.to_string())],
+            )
+        }
+        CellRefusal::Stray(mark) => {
+            messages.format(MessageId::StimulusPwlStray, &[("mark", &mark.to_string())])
+        }
+        CellRefusal::Parenthesis => messages.text(MessageId::StimulusPwlParenthesis),
+    })
 }
 
 /// The mark on each cell a problem is about, by its token's slot.

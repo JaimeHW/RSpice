@@ -234,6 +234,56 @@ fn unreadable(point: usize, cell: PointCell, text: &str) -> PointProblem {
     }
 }
 
+/// Why text typed into one cell cannot be that cell's value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CellRefusal {
+    /// Nothing but blanks: a point list has no spelling for an empty cell.
+    Empty,
+    /// More than one value.
+    Several,
+    /// A brace or a quote opened and never closed, which would take every
+    /// point after the cell into it.
+    Unclosed(char),
+    /// A closing brace with nothing open before it.
+    Stray(char),
+    /// A parenthesis outside braces, which the list reads as grouping.
+    Parenthesis,
+}
+
+/// Why `text` cannot be one cell's value, if it cannot.
+#[must_use]
+pub fn cell_refusal(text: &str) -> Option<CellRefusal> {
+    let mut braces = 0usize;
+    let mut quote: Option<char> = None;
+    for character in text.chars() {
+        if let Some(open) = quote {
+            if character == open {
+                quote = None;
+            }
+            continue;
+        }
+        match character {
+            '{' => braces += 1,
+            '}' if braces == 0 => return Some(CellRefusal::Stray('}')),
+            '}' => braces -= 1,
+            '\'' | '"' if braces == 0 => quote = Some(character),
+            '(' | ')' if braces == 0 => return Some(CellRefusal::Parenthesis),
+            _ => {}
+        }
+    }
+    if let Some(open) = quote {
+        return Some(CellRefusal::Unclosed(open));
+    }
+    if braces > 0 {
+        return Some(CellRefusal::Unclosed('{'));
+    }
+    match tokens(text).len() {
+        0 => Some(CellRefusal::Empty),
+        1 => None,
+        _ => Some(CellRefusal::Several),
+    }
+}
+
 /// The first problem the netlister refuses the table for.
 #[must_use]
 pub fn refusal(text: &str) -> Option<PointProblem> {
@@ -342,12 +392,13 @@ impl PwlTable {
         }
     }
 
-    /// Write one cell. Text with no characters in it leaves the cell as it
-    /// was: a point list has no spelling for an empty cell, and writing `0`
-    /// in its place would be a value nobody typed.
+    /// Write one cell. Text that is not one value leaves the cell as it was
+    /// ([`cell_refusal`] says why): a point list has no spelling for an empty
+    /// cell, writing `0` in its place would be a value nobody typed, and a
+    /// brace left open would take the points after it into the cell.
     pub fn set(&mut self, point: usize, cell: PointCell, text: &str) {
         let text = text.trim();
-        if text.is_empty() || tokens(text).len() != 1 {
+        if cell_refusal(text).is_some() {
             return;
         }
         let at = slot(point, cell);
@@ -868,5 +919,27 @@ mod tests {
             pasted_points("\u{feff}0,0\r\n1m,5\r\n").map(|points| points.len()),
             Ok(2)
         );
+    }
+
+    /// A cell holds one value as the point list reads it. A brace or a quote
+    /// left open would take every point after it into the cell, and a
+    /// parenthesis outside braces would regroup the list; the table keeps
+    /// what the cell held.
+    #[test]
+    fn a_cell_left_open_or_with_a_bare_parenthesis_leaves_the_point_as_it_was() {
+        let mut table = PwlTable::parse("0 0 1m 5 2m 5");
+        for typed in ["{tr*2", "1m)", "(1m", "'tr", "\"tr", "tr}"] {
+            table.set(1, PointCell::Time, typed);
+            assert_eq!(table.text(), "0 0 1m 5 2m 5", "{typed:?}");
+        }
+        table.set(1, PointCell::Time, "{(tr)*2}");
+        assert_eq!(table.text(), "0 0 {(tr)*2} 5 2m 5");
+        assert_eq!(cell_refusal("{tr*2"), Some(CellRefusal::Unclosed('{')));
+        assert_eq!(cell_refusal("'tr"), Some(CellRefusal::Unclosed('\'')));
+        assert_eq!(cell_refusal("tr}"), Some(CellRefusal::Stray('}')));
+        assert_eq!(cell_refusal("1m)"), Some(CellRefusal::Parenthesis));
+        assert_eq!(cell_refusal("  "), Some(CellRefusal::Empty));
+        assert_eq!(cell_refusal("1m 2m"), Some(CellRefusal::Several));
+        assert_eq!(cell_refusal("{(tr)*2}"), None);
     }
 }
