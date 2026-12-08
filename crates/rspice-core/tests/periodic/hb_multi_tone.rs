@@ -11,6 +11,7 @@
 use num_complex::Complex64;
 use rspice_core::abort_signal::NoAbort;
 use rspice_core::analysis::harmonic_balance::HbConfig;
+use rspice_core::analysis::pac::{PacConfig, PacResult, PacSweepType};
 use rspice_core::analysis::quasi_periodic::QuasiPeriodicGrid;
 use rspice_core::engine::{
     Engine, HbAnalysisResult, QpssConfig, QpssOperatingPoint, SimulationConfig, SimulationError,
@@ -243,5 +244,79 @@ fn a_tone_off_the_quasi_periodic_lattice_is_refused_before_solving() {
         "nor a mixing product it keeps; add the tone to the analysis or remove it from V1",
     ] {
         assert!(error.contains(part), "{error}");
+    }
+}
+
+/// Periodic AC around a steady state pumped by one two-tone source:
+/// `out = in (1 + lo^2)` with `lo = A1 sin(w t) + A2 sin(2 w t + phi)` has the
+/// time-varying gain `g(t) = 1 + lo^2`, whose Fourier coefficients are the
+/// conversion from the input's sideband 0 to each output sideband:
+/// `g0 = 1 + (A1^2 + A2^2)/2`, `g1 = A1 A2 e^{j phi}/2`, `g2 = -A1^2/4`,
+/// `g3 = -A1 A2 e^{j phi}/2`, `g4 = -A2^2 e^{2j phi}/4`, and `g-n = conj(gn)`.
+/// The same pump from two series SINs converts the same.
+#[test]
+fn periodic_ac_around_a_two_tone_pump_converts_by_the_pumps_fourier_series() {
+    let (a1, a2, phi) = (0.5, 0.2, 30.0_f64.to_radians());
+    let mixer = |pump: &str| {
+        let deck = format!(
+            "two-tone pump\n{pump}\nRLO lo 0 1k\nVIN in 0 DC 0 AC 1\nRIN in 0 1k\n\
+             B1 out 0 V=V(in)*(1+V(lo)*V(lo))\nROUT out 0 1k\n.end\n"
+        );
+        Netlist::parse(&deck).unwrap_or_else(|error| panic!("{deck}\n{error}"))
+    };
+    let pac = |netlist: &Netlist| -> PacResult {
+        let engine = Engine::new(SimulationConfig::default());
+        let carrier = engine
+            .run_hb(
+                netlist,
+                HbConfig::new(1e6).with_harmonics(8).with_tolerance(1e-10),
+            )
+            .expect("harmonic balance solves");
+        let config = PacConfig::new()
+            .with_fundamental(1e6)
+            .with_sweep(1e4, 3e5, 3)
+            .with_sweep_type(PacSweepType::Linear)
+            .with_sidebands(-4, 4)
+            .with_input_source("VIN")
+            .with_output_node("out")
+            .with_tolerances(1e-10, 1e-15);
+        engine
+            .run_pac_from_hb_with_abort(netlist, config, &carrier.operating_point, &NoAbort)
+            .expect("periodic AC on the harmonic-balance steady state")
+            .result
+    };
+    let one = pac(&mixer("VLO lo 0 SIN(0 0.5 1MEG) TONE(0.2 2MEG 30)"));
+    let series = pac(&mixer(
+        "VLO lo mid SIN(0 0.5 1MEG)\nVLO2 mid 0 SIN(0 0.2 2MEG 0 0 30)",
+    ));
+    let turn = Complex64::from_polar(1.0, phi);
+    let positive = [
+        Complex64::new(1.0 + (a1 * a1 + a2 * a2) / 2.0, 0.0),
+        a1 * a2 / 2.0 * turn,
+        Complex64::new(-a1 * a1 / 4.0, 0.0),
+        -a1 * a2 / 2.0 * turn,
+        -a2 * a2 / 4.0 * turn * turn,
+    ];
+    let gain = |n: i32| {
+        let coefficient = positive[n.unsigned_abs() as usize];
+        if n < 0 {
+            coefficient.conj()
+        } else {
+            coefficient
+        }
+    };
+    for index in 0..one.frequencies.len() {
+        for k in -4..=4 {
+            let expected = gain(k);
+            let (actual, stacked) = (
+                one.conversion_matrix.get(index, k, 0).unwrap(),
+                series.conversion_matrix.get(index, k, 0).unwrap(),
+            );
+            assert!(
+                (actual - expected).norm() <= 1e-9 * positive[0].norm()
+                    && (stacked - expected).norm() <= 1e-9 * positive[0].norm(),
+                "sideband {k}: one source {actual}, series SINs {stacked}, closed form {expected}"
+            );
+        }
     }
 }
