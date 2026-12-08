@@ -1,11 +1,11 @@
 //! The Stimuli page's own readings, without a frame: the verdict a row
 //! states, the cell that names what drives it, what the bar offers for a
-//! selection, and the line counting what the test drives otherwise.
+//! selection, and the bar's fact counting what the test drives otherwise.
 
 use super::verbs::Offer;
 use super::{
-    Tone, ac_words, component_of, drawn_words, duplicate_port_note, port_verdict, readers_cell,
-    reading, row_key, source_verdict, status_line,
+    Tone, ac_words, component_of, drawn_words, driven_otherwise, duplicate_port_note, port_verdict,
+    readers_cell, reading, row_key, source_verdict,
 };
 use crate::simulation::placed_sources::{Following, placed_rf_ports, placed_sources};
 use crate::simulation::plan::{AnalysisKind, SimulationPlan};
@@ -390,19 +390,21 @@ fn a_row_key_names_its_component() {
     assert_eq!(component_of(&row_key(None, 7)), Some(7));
 }
 
-/// The status line counts the sources the test drives differently from the
-/// drawing, and says so when it drives them all as drawn.
+/// The bar's fact counts the sources the test drives differently from the
+/// drawing, says so when it drives them all as drawn, and says nothing of a
+/// design that places none.
 #[test]
-fn the_status_line_counts_what_the_test_drives_otherwise() {
+fn the_bar_counts_what_the_test_drives_otherwise() {
     let (schematic, library) = following_design();
     let mut sources = placed_sources(&schematic, &library, None, None);
     assert_eq!(
-        status_line(&sources),
-        "This test drives every source as drawn."
+        driven_otherwise(&sources).as_deref(),
+        Some("every source as drawn")
     );
     sources[0].test = crate::simulation::placed_sources::TestDrive::Missing("gone".to_owned());
     assert_eq!(
-        status_line(&sources),
-        "This test drives its one source, V1, differently from the drawing."
+        driven_otherwise(&sources).as_deref(),
+        Some("1 of 1 driven differently")
     );
+    assert_eq!(driven_otherwise(&[]), None);
 }

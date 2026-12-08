@@ -14,8 +14,9 @@
 //! A row has no control of its own beside that cell. Simulate's bar acts on
 //! the selected rows, and so does a row's right-click menu: Show in schematic,
 //! Assign stimulus… and Open in Stimulus Library. The selection is kept per
-//! test, and the selected sources' waveforms are drawn under the table on one
-//! time axis, to check the right stimulus is on the right input.
+//! test. The bar also says, at its right end, how many sources this test
+//! drives differently from the drawing. The table runs to the page's foot:
+//! nothing stands under it, whatever the number of rows.
 //!
 //! The two lists are one table, a band each. A reader asking what drives this
 //! circuit is asking one question, and a port is an answer to it: the Drawn
@@ -44,7 +45,6 @@ use rspice_simulation_contract::run_set::{AxisTarget, PRINCIPAL_VALUE, RunSetDim
 
 use super::page_kit::Tone;
 
-mod overlay;
 #[cfg(test)]
 mod tests;
 mod verbs;
@@ -238,10 +238,6 @@ pub(super) fn show(
     }
 
     let test = open_test(cx.model);
-    let selected = cx.state.stimuli.selected_rows(test, cells.len());
-    let drawn = overlay::Overlay::of(cx.model, sources, &selected);
-    let status = (!sources.is_empty()).then(|| status_line(sources));
-    let below = drawn.height() + if status.is_some() { STATUS_HEIGHT } else { 0.0 };
     let table = cx.state.stimuli.tables.entry(test).or_default();
     let response = DataTable::new(TABLE_ID, &columns, cells.len())
         .state(table)
@@ -249,7 +245,7 @@ pub(super) fn show(
         .groups(&groups)
         .standard_rows()
         .multi_select()
-        .max_height((ui.available_height() - below).max(MIN_TABLE_HEIGHT))
+        .max_height(ui.available_height())
         .show(ui, |index| cells.get(index).cloned().unwrap_or_default());
     // A right-click on a row outside the selection selects the row whose
     // menu it opens.
@@ -282,25 +278,18 @@ pub(super) fn show(
         verbs::show_in_schematic(cx, occurrence.as_ref(), component_id);
     }
 
-    if let Some(status) = status {
-        ui.add_space(STATUS_GAP);
-        ui.horizontal(|ui| {
-            ui.add_space(TABLE_EDGE_INSET);
-            let _ = super::page_kit::note_line(ui, &status, Tone::Neutral);
-        });
-    }
-    drawn.show(ui, cx.model);
     verbs::row_menu(ui, cx, sources, ports);
     verbs::driven_select(ui, cx, sources);
     verbs::assign_menu(ui, cx, sources, ports);
 }
 
-/// The least height the table keeps when the plot under it is tall.
-const MIN_TABLE_HEIGHT: f32 = 120.0;
-/// Air between the table and the status line.
-const STATUS_GAP: f32 = 6.0;
-/// The status line's height, its gap above it included.
-const STATUS_HEIGHT: f32 = 26.0;
+/// What Simulate's bar says of the page at its right end: how many of the
+/// sources the open test drives differently from the drawing, or that it
+/// drives every one as drawn; nothing for a design that places none.
+pub(super) fn report(model: &Model) -> Option<String> {
+    let (sources, _) = super::pages::design_excitations(model);
+    driven_otherwise(&sources)
+}
 
 /// Every column as wide as its widest words. Read by takes the width the
 /// others leave and is never narrower than its words; where the table is
@@ -385,35 +374,22 @@ fn banded(group: Group, verdict: Option<(String, Tone)>) -> Group {
     }
 }
 
-/// How many sources this test drives differently from the drawing, and
-/// which.
-fn status_line(sources: &[PlacedSource]) -> String {
+/// How many of `sources` this test drives differently from the drawing, as
+/// a fact: "1 of 4 driven differently", or "every source as drawn". Which
+/// ones, the Driven by column says.
+fn driven_otherwise(sources: &[PlacedSource]) -> Option<String> {
+    if sources.is_empty() {
+        return None;
+    }
     let chosen = sources
         .iter()
         .filter(|source| source.test.is_chosen())
-        .map(|source| source.reference.as_str())
-        .collect::<Vec<_>>();
-    let Some((last, rest)) = chosen.split_last() else {
-        return "This test drives every source as drawn.".to_owned();
-    };
-    let named = if rest.is_empty() {
-        (*last).to_owned()
+        .count();
+    Some(if chosen == 0 {
+        "every source as drawn".to_owned()
     } else {
-        format!("{} and {last}", rest.join(", "))
-    };
-    match (chosen.len(), sources.len()) {
-        (_, 1) => {
-            format!("This test drives its one source, {named}, differently from the drawing.")
-        }
-        (count, total) if count == total => {
-            format!(
-                "This test drives all {total} of its sources differently from the drawing: {named}."
-            )
-        }
-        (count, total) => format!(
-            "This test drives {count} of its {total} sources differently from the drawing: {named}."
-        ),
-    }
+        format!("{chosen} of {} driven differently", sources.len())
+    })
 }
 
 /// What the Sources band says its rows amount to.

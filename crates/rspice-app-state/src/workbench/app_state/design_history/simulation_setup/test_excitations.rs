@@ -1,7 +1,5 @@
 //! What drives the design the open test runs: every excitation it places,
-//! each source as the test drives it, and the waveform a source drives.
-
-use rspice_core::netlist::SourceSpec;
+//! each source as the test drives it, and what a stimulus preview reads.
 
 use super::*;
 use crate::simulation::placed_sources::{PlacedRfPort, PlacedSource};
@@ -27,44 +25,6 @@ impl Model {
             &self.test_stimuli(),
             self.sim_setup.analysis_plan.as_ref(),
         )
-    }
-
-    /// The engine's own reading of what `source`, a row of
-    /// [`Self::test_excitations`], drives in the open test, or why it
-    /// cannot be drawn; `None` when the drawing that places it is not held.
-    #[must_use]
-    pub fn test_source_spec(&self, source: &PlacedSource) -> Option<Result<SourceSpec, String>> {
-        let cell_view = source.cell_view.as_ref()?;
-        let drawn = self.workspace.schematic_of_root(
-            cell_view,
-            &self.workspace.content.active_view,
-            &self.schematic,
-        )?;
-        let component = drawn
-            .design
-            .document()
-            .components
-            .iter()
-            .find(|component| component.id == source.component_id)?;
-        let library = &self.workspace.content.stimulus_library;
-        // A source inside a cell is shared by every instance of it, so no
-        // test chooses for it: it drives as drawn.
-        let driven = if source.on_testbench() {
-            self.test_stimuli().driven(Some(cell_view), component)
-        } else {
-            library.driven(component)
-        };
-        let spec = crate::simulation::stimulus_realize::source_spec(
-            &driven,
-            crate::simulation::table_route::project_source_data(
-                self.workspace.content.project.data_root(),
-                library,
-            ),
-            &self.stimulus_preview_variables(),
-        );
-        Some(spec.and_then(|spec| {
-            crate::simulation::stimulus_realize::preview_defect(&spec).map_or(Ok(spec), Err)
-        }))
     }
 
     /// The open test's variables, as its run resolves them: what a preview of

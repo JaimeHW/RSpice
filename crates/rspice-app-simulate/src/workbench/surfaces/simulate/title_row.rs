@@ -113,7 +113,8 @@ fn page_action(page: SimulationPage) -> Option<(&'static str, PageAction)> {
 /// runs and the configuration it runs it in; the page's own action; then, at
 /// the right end, the plot under the Analyses page and the test's newest run,
 /// and on a run set page whose mode Run does not use, the mode Run uses and
-/// the control that makes it this page's.
+/// the control that makes it this page's. The Stimuli page reports how many
+/// sources the test drives differently from the drawing.
 pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: SimulationPage) {
     let test = cx.model.sim_setup.active_plan_name().as_str().to_owned();
     let root = cx.model.plan_root_reference();
@@ -153,6 +154,11 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
     let mut bar = PageBar::new();
     if let Some((report, _)) = &note {
         bar = bar.report(report.clone(), None);
+    }
+    if page == SimulationPage::Excitations
+        && let Some(report) = page_excitations::report(cx.model)
+    {
+        bar = bar.report(report, None);
     }
     bar.show_with_end(
         ui,
