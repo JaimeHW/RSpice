@@ -1180,9 +1180,10 @@ fn a_function_chosen_in_properties_applies_with_ok_as_one_step() {
     let params = rspice_app_state::state::parse_params_string(&sine.params);
     assert_eq!(params.get("ac").map(String::as_str), Some("1"));
     assert_eq!(params.get("rs").map(String::as_str), Some("50"));
-    assert!(
-        !params.contains_key("dc"),
-        "a sine has no DC level: {params:?}"
+    assert_eq!(
+        params.get("dc").map(String::as_str),
+        Some("3.3"),
+        "the DC level carries, as a sine has one: {params:?}"
     );
 
     assert!(editor.state.model.schematic.undo());
@@ -1209,8 +1210,8 @@ fn a_function_chosen_in_properties_goes_with_cancel() {
 }
 
 /// Choosing the part's own function again returns the draft to the part as
-/// it stands: its level, which the sine had no field for, is back and there
-/// is nothing to apply.
+/// it stands: its level is back where the DC source keeps it and there is
+/// nothing to apply.
 #[test]
 fn choosing_the_parts_own_function_again_leaves_nothing_to_apply() {
     let (mut editor, _, _) = Editor::on_a_dc_source();
@@ -1225,10 +1226,97 @@ fn choosing_the_parts_own_function_again_leaves_nothing_to_apply() {
     editor.click("Function");
     editor.click("SIN");
     editor.click("Function");
-    editor.click("DC");
+    editor.click("DC / AC");
 
     let draft = &editor.state.design.tabbed_property_dialog.draft;
     assert_eq!(draft.component_type, Some(ComponentType::VoltageSource));
     assert!(!draft.has_modifications(), "{:?}", draft.values);
     assert_eq!(draft.values.get("dc"), opened.get("dc"));
+}
+
+/// Changing only what a follower is in its Properties (its name and series
+/// resistance) keeps it following, however the dialog respells the drive it
+/// shows on the way back: `3m` returns as `0.003`, a field at its default
+/// returns empty, and a PWL stimulus's empty list returns as the list the
+/// field shows. None of that is an edit of the drive.
+#[test]
+fn a_properties_edit_of_a_followers_own_fields_keeps_it_following() {
+    use rspice_app_state::state::parse_params_string;
+    use rspice_app_state::state::stimulus_library::definition::StimulusDefinition;
+    use rspice_app_state::state::stimulus_library::follow::is_source_field;
+
+    for (kind, params) in [
+        (ComponentType::VoltageSourceSin, "va=3m freq=1k td=0"),
+        (ComponentType::VoltageSourcePwl, ""),
+    ] {
+        let ctx = egui::Context::default();
+        rspice_app_workbench::ui::Theme::default().apply(&ctx);
+        let mut state = AppState::default();
+        let mut stimulus = StimulusDefinition::new("drive", kind, || 1).expect("a stimulus");
+        stimulus.params = params.to_owned();
+        let followed = stimulus.id();
+        state
+            .model
+            .workspace
+            .content
+            .stimulus_library
+            .insert(stimulus.clone())
+            .expect("the library takes it");
+        let id = state.model.schematic.add_component(kind, Point::origin());
+        let placed = |state: &AppState| {
+            state
+                .model
+                .schematic
+                .document()
+                .components
+                .iter()
+                .find(|component| component.id == id)
+                .cloned()
+                .expect("the follower stands")
+        };
+        {
+            let source = state
+                .model
+                .schematic
+                .document_mut_for_test()
+                .components
+                .iter_mut()
+                .find(|component| component.id == id)
+                .expect("the placed source");
+            stimulus.use_on(source).expect("it follows");
+        }
+        state.model.schematic.clear_undo_history();
+
+        state.open_property_editor(id);
+        let draft = &mut state.design.tabbed_property_dialog.draft;
+        draft.set_value("name", PropertyValue::String("VDRIVE".to_owned()));
+        draft.set_value("rs", PropertyValue::Expression("5".to_owned()));
+        let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| {
+            render_property_dialog(ctx, &mut state);
+        });
+        let _ = ctx.run_ui(dialog_input(vec![key_event(egui::Key::Enter)]), |ctx| {
+            render_property_dialog(ctx, &mut state);
+        });
+
+        assert!(
+            !state.design.tabbed_property_dialog.open,
+            "{kind:?}: {:?}",
+            state.design.tabbed_property_dialog.draft.commit_error
+        );
+        let source = placed(&state);
+        assert_eq!(source.name, "VDRIVE", "{kind:?}");
+        assert_eq!(
+            source.follows,
+            Some(followed),
+            "{kind:?}: {:?}",
+            state.prompt_text()
+        );
+        assert_eq!(source.value, "", "{kind:?}: a follower holds no drive");
+        let own = parse_params_string(&source.params);
+        assert_eq!(own.get("rs").map(String::as_str), Some("5"), "{kind:?}");
+        assert!(
+            own.keys().all(|key| is_source_field(key)),
+            "{kind:?}: only its own fields stay on it: {own:?}"
+        );
+    }
 }

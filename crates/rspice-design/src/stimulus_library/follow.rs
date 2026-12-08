@@ -139,9 +139,11 @@ impl StimulusLibrary {
         let (driven, own) = ownership::split(&edited.params);
         let (stimulus_driven, _) = ownership::split(&stimulus.params);
         let unchanged = edited.kind == stimulus.component_type()
-            && edited.value.trim() == stimulus.value.trim()
-            && crate::parameters::parse_params_string(&driven)
-                == crate::parameters::parse_params_string(&stimulus_driven);
+            && same_drive(
+                edited.kind,
+                (&edited.value, &driven),
+                (&stimulus.value, &stimulus_driven),
+            );
         if unchanged {
             edited.value.clear();
             edited.params = own;
@@ -295,6 +297,71 @@ impl StimulusDefinition {
 #[must_use]
 pub fn is_source_field(parameter: &str) -> bool {
     ownership::owner(parameter) == Owner::Source
+}
+
+/// Whether two drives of one `kind` of source, each its primary value and
+/// its driven fields, drive the same: compared as values, not as spellings.
+///
+/// Component Properties writes a source back through typed fields, so a
+/// number comes back respelled (`3m` as `0.003`) and a field at its sheet's
+/// default comes back absent. A field absent or empty on one side therefore
+/// counts as its sheet's default, and two numbers are the same when they are
+/// equal however they are spelled.
+fn same_drive(kind: ComponentType, a: (&str, &str), b: (&str, &str)) -> bool {
+    use crate::properties::component::{get_primary_property_name, property_value_to_string};
+    use std::collections::HashMap;
+
+    let primary = get_primary_property_name(kind);
+    let fields = |(value, params): (&str, &str)| {
+        let mut fields = crate::parameters::parse_params_string(params)
+            .into_iter()
+            .map(|(key, value)| (key.to_ascii_lowercase(), value.trim().to_owned()))
+            .filter(|(_, value)| !value.is_empty())
+            .collect::<HashMap<_, _>>();
+        // A field the parameters spell is the one the line reads, as the
+        // netlister reads it; the value stands in only where they do not.
+        let value = value.trim();
+        if !value.is_empty() {
+            fields
+                .entry(primary.to_owned())
+                .or_insert_with(|| value.to_owned());
+        }
+        fields
+    };
+    let sheet = crate::properties::PropertyCatalog::shared().get(kind);
+    let default = |key: &str| {
+        sheet
+            .and_then(|sheet| sheet.get(key))
+            .map(|definition| property_value_to_string(&definition.default_value))
+            .unwrap_or_default()
+    };
+    let (a, b) = (fields(a), fields(b));
+    a.keys().chain(b.keys()).all(|key| {
+        let side = |fields: &HashMap<String, String>| {
+            fields.get(key).cloned().unwrap_or_else(|| default(key))
+        };
+        same_value(&side(&a), &side(&b))
+    })
+}
+
+/// Whether two spellings of a field's value are the same value: the same
+/// words, ignoring case, with numbers equal however they are written (`3m`,
+/// `0.003`, `3e-3`). A list such as a PWL table compares word by word.
+fn same_value(a: &str, b: &str) -> bool {
+    let words = |text: &str| {
+        text.split(|character: char| character.is_whitespace() || character == ',')
+            .filter(|word| !word.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let number = rspice_vocabulary::quantity::parse_engineering_value;
+    let (a, b) = (words(a), words(b));
+    a.len() == b.len()
+        && a.iter().zip(&b).all(|(a, b)| {
+            a.eq_ignore_ascii_case(b)
+                || matches!((number(a), number(b)), (Ok(x), Ok(y))
+                    if (x - y).abs() <= 1e-12 * x.abs().max(y.abs()))
+        })
 }
 
 #[cfg(test)]
