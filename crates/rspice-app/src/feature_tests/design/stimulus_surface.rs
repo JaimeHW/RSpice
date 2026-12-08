@@ -377,9 +377,12 @@ fn value_axis(painted: &[(String, Rect, Rect)]) -> Vec<(f64, f32)> {
             .or_default()
             .push((value, rect.center().y));
     }
+    // An axis states different values at different heights; a column of
+    // one value repeated is a form's fields, not an axis.
     columns
         .into_values()
         .filter(|ticks| ticks.iter().any(|(_, y)| (y - ticks[0].1).abs() > 1.0))
+        .filter(|ticks| ticks.iter().any(|(value, _)| *value != ticks[0].0))
         .max_by_key(Vec::len)
         .unwrap_or_default()
 }

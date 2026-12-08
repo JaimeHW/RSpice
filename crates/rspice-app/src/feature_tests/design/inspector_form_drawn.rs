@@ -522,9 +522,10 @@ fn a_sources_function_changes_in_place() {
     assert!(kept.points.contains(&pin), "{kept:?}");
     let params = rspice_app_state::state::parse_params_string(&sine.params);
     assert_eq!(params.get("ac").map(String::as_str), Some("1"));
-    assert!(
-        !params.contains_key("dc"),
-        "a sine has no DC level: {params:?}"
+    assert_eq!(
+        params.get("dc").map(String::as_str),
+        Some("3.3"),
+        "the DC level carries, as every type has one: {params:?}"
     );
 
     assert!(panel.app.state.model.schematic.undo());

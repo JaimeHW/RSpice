@@ -204,13 +204,7 @@ fn op_amp_gain_is_the_positional_primary_value() {
 fn blank_optional_source_defaults_are_omitted_from_durable_parameters() {
     let registry = PropertyCatalog::new();
     let mut component = Component::new(1, ComponentType::VoltageSource, Point::origin());
-    let properties = HashMap::from([
-        (
-            "pacdbm".to_owned(),
-            PropertyValue::Expression(String::new()),
-        ),
-        ("rp".to_owned(), PropertyValue::Expression(String::new())),
-    ]);
+    let properties = HashMap::from([("rp".to_owned(), PropertyValue::Expression(String::new()))]);
 
     let sheet = registry.get(component.kind);
     apply_properties_with_sheet(&mut component, &properties, sheet).unwrap();

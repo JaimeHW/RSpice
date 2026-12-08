@@ -66,7 +66,54 @@ impl PropertyCatalog {
         self.register_rf_port();
         self.register_loop_probe();
         self.register_ground();
+        self.hint_source_defaults();
     }
+
+    /// Give every source field the netlister fills in when it is left empty
+    /// that value as its default, so the grey hint in an empty field is what
+    /// the line carries: one table, read by both.
+    fn hint_source_defaults(&mut self) {
+        for (kind, sheet) in &mut self.sheets {
+            let names = sheet
+                .iter()
+                .map(|definition| definition.name.clone())
+                .collect::<Vec<_>>();
+            for name in names {
+                let Some(spelled) = crate::stimulus_library::defaults::field_default(*kind, &name)
+                else {
+                    continue;
+                };
+                let Some(mut definition) = sheet.get(&name).cloned() else {
+                    continue;
+                };
+                if let Some(value) = table_value(&definition.default_value, spelled) {
+                    definition.default_value = value;
+                    sheet.add(definition);
+                }
+            }
+        }
+    }
+}
+
+/// `spelled`, a line's spelling of a field's value, as a value of the kind
+/// `current` holds. `None` when it cannot be one: the sheet's own default
+/// then stands, and the hint-equals-line test names the field.
+fn table_value(current: &PropertyValue, spelled: &str) -> Option<PropertyValue> {
+    Some(match current {
+        PropertyValue::Number { unit, .. } => PropertyValue::Number {
+            value: rspice_vocabulary::quantity::parse_engineering_value(spelled).ok()?,
+            unit: unit.clone(),
+        },
+        PropertyValue::Expression(_) => PropertyValue::expression(spelled),
+        PropertyValue::String(_) => PropertyValue::string(spelled),
+        PropertyValue::Enum { options, .. } => {
+            let selected = options
+                .iter()
+                .find(|option| option.eq_ignore_ascii_case(spelled))?;
+            PropertyValue::enumeration(selected.clone(), options.clone())
+        }
+        PropertyValue::Boolean(_) => return None,
+    })
 }
 
 #[cfg(test)]

@@ -2677,4 +2677,195 @@ mod independent_source_lowering_tests {
                 .any(|error| error.contains("invented_parameter"))
         );
     }
+
+    /// A source that follows no stimulus writes the line it always wrote, on
+    /// every type and both quantities: following a stimulus is new, and
+    /// nothing about a local source moved with it. (A data-file source's
+    /// line names its file's path, which its own tests pin.)
+    #[test]
+    fn a_local_source_writes_the_line_it_always_wrote_on_every_type() {
+        let cases = [
+            (
+                ComponentType::VoltageSource,
+                "1.8",
+                "",
+                "V1 source_p source_n DC 1.8",
+            ),
+            (
+                ComponentType::CurrentSource,
+                "2m",
+                "",
+                "V1 source_p source_n DC 2m",
+            ),
+            (
+                ComponentType::VoltageSourceAc,
+                "2",
+                "acphase=90 dc=0.5",
+                "V1 source_p source_n DC 0.5 AC 2 90",
+            ),
+            (
+                ComponentType::CurrentSourceAc,
+                "1m",
+                "",
+                "V1 source_p source_n DC 0 AC 1m 0",
+            ),
+            (
+                ComponentType::VoltageSourcePulse,
+                "0",
+                "v2=5 td=1n tr=2n tf=3n pw=4n per=10n",
+                "V1 source_p source_n PULSE(0 5 1n 2n 3n 4n 10n)",
+            ),
+            (
+                ComponentType::CurrentSourcePulse,
+                "0",
+                "i2=1m td=0 tr=1n tf=1n pw=5n per=10n np=3",
+                "V1 source_p source_n PULSE(0 1m 0 1n 1n 5n 10n 3)",
+            ),
+            (
+                ComponentType::VoltageSourceSin,
+                "0.5",
+                "va=1 freq=1k phase=90",
+                "V1 source_p source_n SIN(0.5 1 1k 0 0 90)",
+            ),
+            (
+                ComponentType::CurrentSourceSin,
+                "0",
+                "ia=1m freq=10k",
+                "V1 source_p source_n SIN(0 1m 10k 0 0 0)",
+            ),
+            (
+                ComponentType::VoltageSourceExp,
+                "0",
+                "v2=1 td1=1u tau1=2u td2=5u tau2=3u",
+                "V1 source_p source_n EXP(0 1 1u 2u 5u 3u)",
+            ),
+            (
+                ComponentType::CurrentSourceExp,
+                "0",
+                "i2=2m tau1=1u",
+                "V1 source_p source_n EXP(0 2m 0 1u 5u 1u)",
+            ),
+            (
+                ComponentType::VoltageSourcePwl,
+                "0 0 1u 1 2u 0",
+                "",
+                "V1 source_p source_n PWL(0 0 1u 1 2u 0)",
+            ),
+            (
+                ComponentType::CurrentSourcePwl,
+                "0 0 1u 1m",
+                "td=1u repeat=true",
+                "V1 source_p source_n PWL(0 0 1u 1m) TD=1u R=0",
+            ),
+            (
+                ComponentType::VoltageSourceSffm,
+                "0",
+                "va=1 fc=1Meg mdi=2 fm=1k",
+                "V1 source_p source_n SFFM(0 1 1Meg 2 1k)",
+            ),
+            (
+                ComponentType::CurrentSourceSffm,
+                "0",
+                "va=1m fc=1Meg mdi=3 fm=2k phasec=45",
+                "V1 source_p source_n SFFM(0 1m 1Meg 3 2k 0 0 45)",
+            ),
+            (
+                ComponentType::VoltageSourceAm,
+                "0",
+                "vmo=1 vma=0.5 fm=1k fc=1Meg",
+                "V1 source_p source_n AM(0 1 0.5 1k 1Meg)",
+            ),
+            (
+                ComponentType::CurrentSourceAm,
+                "0",
+                "vmo=1m vma=0.5m fm=1k fc=1Meg td=1u",
+                "V1 source_p source_n AM(0 1m 0.5m 1k 1Meg 1u)",
+            ),
+            (
+                ComponentType::VoltageSourcePat,
+                "3.3",
+                "vlo=0 td=0 tr=1n tf=1n tsample=10n data=b1010",
+                "V1 source_p source_n PAT(3.3 0 0 1n 1n 10n b1010)",
+            ),
+            (
+                ComponentType::CurrentSourcePat,
+                "1m",
+                "data=0110 repeat_count=2",
+                "V1 source_p source_n PAT(1m 0 0 1n 1n 1u b0110 R=2)",
+            ),
+            (
+                ComponentType::VoltageSourceNoise,
+                "1n",
+                "nt=1u dc=1",
+                "V1 source_p source_n DC 1 TRNOISE(1n 1u 0 0)",
+            ),
+            (
+                ComponentType::CurrentSourceNoise,
+                "1n",
+                "nt=1u nalpha=1 namp=1p rtsam=1n rtscapt=1u rtsemt=2u",
+                "V1 source_p source_n DC 0 TRNOISE(1n 1u 1 1p 1n 1u 2u)",
+            ),
+            (
+                ComponentType::VoltageSourceRandom,
+                "1u",
+                "type=2 param1=1 param2=0.5",
+                "V1 source_p source_n TRRANDOM(2 1u 0 1 0.5)",
+            ),
+            (
+                ComponentType::CurrentSourceRandom,
+                "1u",
+                "type=1 td=1n param1=1m",
+                "V1 source_p source_n TRRANDOM(1 1u 1n 1m 0)",
+            ),
+        ];
+        for (kind, value, params, line) in cases {
+            let schematic = Schematic::default();
+            let mut generator =
+                NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
+            let mut component =
+                Component::new(9, kind, Point::origin()).with_name_value("V1", value);
+            component.params = params.to_owned();
+            let main = generator
+                .generate_independent_source(&component, &nodes(), "V1")
+                .unwrap_or_else(|| panic!("{kind:?}: {:?}", generator.errors()));
+            assert_eq!(main, line, "{kind:?}");
+            assert_generated_cards_parse(&generator, &main);
+        }
+    }
+
+    /// Every waveform type takes a DC level, written ahead of the waveform as
+    /// the level an operating point reads.
+    #[test]
+    fn every_waveform_type_writes_its_dc_level_ahead_of_the_waveform() {
+        for (kind, value, params, waveform) in [
+            (ComponentType::VoltageSourcePulse, "0", "v2=1", "PULSE("),
+            (ComponentType::CurrentSourceSin, "0", "ia=1m", "SIN("),
+            (ComponentType::VoltageSourceExp, "0", "v2=1", "EXP("),
+            (ComponentType::CurrentSourcePwl, "0 0 1u 1m", "", "PWL("),
+            (ComponentType::VoltageSourceSffm, "0", "va=1", "SFFM("),
+            (ComponentType::CurrentSourceAm, "0", "vma=1m", "AM("),
+            (ComponentType::VoltageSourcePat, "1", "data=b10", "PAT("),
+            (
+                ComponentType::CurrentSourceRandom,
+                "1u",
+                "type=1",
+                "TRRANDOM(",
+            ),
+        ] {
+            let schematic = Schematic::default();
+            let mut generator =
+                NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
+            let mut component =
+                Component::new(9, kind, Point::origin()).with_name_value("V1", value);
+            component.params = format!("{params} dc=0.7");
+            let main = generator
+                .generate_independent_source(&component, &nodes(), "V1")
+                .unwrap_or_else(|| panic!("{kind:?}: {:?}", generator.errors()));
+            assert!(
+                main.starts_with(&format!("V1 source_p source_n DC 0.7 {waveform}")),
+                "{kind:?}: {main}"
+            );
+            assert_generated_cards_parse(&generator, &main);
+        }
+    }
 }

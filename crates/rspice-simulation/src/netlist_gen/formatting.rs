@@ -94,21 +94,41 @@ impl<'a> NetlistGenerator<'a> {
 
     /// Format source value specification
     pub(super) fn format_source_value(&self, component: &Component) -> String {
+        // An empty field writes what the property sheet hints for it: one
+        // table, read by both.
+        let default = |field: &str| {
+            rspice_design::stimulus_library::defaults::field_default_or_empty(component.kind, field)
+        };
         let value = &component.value;
 
         match component.kind {
             ComponentType::VoltageSource | ComponentType::CurrentSource => {
-                format!("DC {}", if value.is_empty() { "0" } else { value })
+                format!(
+                    "DC {}",
+                    if value.is_empty() {
+                        default("dc")
+                    } else {
+                        value
+                    }
+                )
             }
             ComponentType::VoltageSourceAc | ComponentType::CurrentSourceAc => {
                 let params = rspice_design::parameters::parse_params_string(&component.params);
-                let phase =
-                    Self::get_param_owned_with_aliases(&params, &["acphase", "phase"], "", "0");
-                let dc = Self::get_param_owned(&params, "dc", "", "0");
+                let phase = Self::get_param_owned_with_aliases(
+                    &params,
+                    &["acphase", "phase"],
+                    "",
+                    default("acphase"),
+                );
+                let dc = Self::get_param_owned(&params, "dc", "", default("dc"));
                 format!(
                     "DC {} AC {} {}",
                     dc,
-                    if value.is_empty() { "1" } else { value },
+                    if value.is_empty() {
+                        default("ac")
+                    } else {
+                        value
+                    },
                     phase
                 )
             }
@@ -124,14 +144,24 @@ impl<'a> NetlistGenerator<'a> {
                 {
                     return literal;
                 }
-                let v1 = Self::get_param_owned(&params, "v1", value, "0");
-                let v2 = Self::get_param_owned(&params, "v2", "", "1");
-                let td = Self::get_param_owned(&params, "td", "", "0");
-                let tr = Self::get_param_owned(&params, "tr", "", "1n");
-                let tf = Self::get_param_owned(&params, "tf", "", "1n");
-                let pw = Self::get_param_owned(&params, "pw", "", "1u");
-                let per = Self::get_param_owned_with_aliases(&params, &["per", "period"], "", "2u");
-                let np = Self::get_param_owned_with_aliases(&params, &["np", "phase"], "", "0");
+                let v1 = Self::get_param_owned(&params, "v1", value, default("v1"));
+                let v2 = Self::get_param_owned(&params, "v2", "", default("v2"));
+                let td = Self::get_param_owned(&params, "td", "", default("td"));
+                let tr = Self::get_param_owned(&params, "tr", "", default("tr"));
+                let tf = Self::get_param_owned(&params, "tf", "", default("tf"));
+                let pw = Self::get_param_owned(&params, "pw", "", default("pw"));
+                let per = Self::get_param_owned_with_aliases(
+                    &params,
+                    &["per", "period"],
+                    "",
+                    default("per"),
+                );
+                let np = Self::get_param_owned_with_aliases(
+                    &params,
+                    &["np", "phase"],
+                    "",
+                    default("np"),
+                );
                 format!(
                     "PULSE({})",
                     Self::waveform_arguments(&[v1, v2, td, tr, tf, pw, per], &[(np, "0")])
@@ -149,14 +179,24 @@ impl<'a> NetlistGenerator<'a> {
                 {
                     return literal;
                 }
-                let i1 = Self::get_param_owned(&params, "i1", value, "0");
-                let i2 = Self::get_param_owned(&params, "i2", "", "1m");
-                let td = Self::get_param_owned(&params, "td", "", "0");
-                let tr = Self::get_param_owned(&params, "tr", "", "1n");
-                let tf = Self::get_param_owned(&params, "tf", "", "1n");
-                let pw = Self::get_param_owned(&params, "pw", "", "1u");
-                let per = Self::get_param_owned_with_aliases(&params, &["per", "period"], "", "2u");
-                let np = Self::get_param_owned_with_aliases(&params, &["np", "phase"], "", "0");
+                let i1 = Self::get_param_owned(&params, "i1", value, default("i1"));
+                let i2 = Self::get_param_owned(&params, "i2", "", default("i2"));
+                let td = Self::get_param_owned(&params, "td", "", default("td"));
+                let tr = Self::get_param_owned(&params, "tr", "", default("tr"));
+                let tf = Self::get_param_owned(&params, "tf", "", default("tf"));
+                let pw = Self::get_param_owned(&params, "pw", "", default("pw"));
+                let per = Self::get_param_owned_with_aliases(
+                    &params,
+                    &["per", "period"],
+                    "",
+                    default("per"),
+                );
+                let np = Self::get_param_owned_with_aliases(
+                    &params,
+                    &["np", "phase"],
+                    "",
+                    default("np"),
+                );
                 format!(
                     "PULSE({})",
                     Self::waveform_arguments(&[i1, i2, td, tr, tf, pw, per], &[(np, "0")])
@@ -172,12 +212,12 @@ impl<'a> NetlistGenerator<'a> {
                 {
                     return literal;
                 }
-                let vo = Self::get_param_owned(&params, "vo", value, "0");
-                let va = Self::get_param_owned(&params, "va", "", "1");
-                let freq = Self::get_param_owned(&params, "freq", "", "1Meg");
-                let td = Self::get_param_owned(&params, "td", "", "0");
-                let theta = Self::get_param_owned(&params, "theta", "", "0");
-                let phase = Self::get_param_owned(&params, "phase", "", "0");
+                let vo = Self::get_param_owned(&params, "vo", value, default("vo"));
+                let va = Self::get_param_owned(&params, "va", "", default("va"));
+                let freq = Self::get_param_owned(&params, "freq", "", default("freq"));
+                let td = Self::get_param_owned(&params, "td", "", default("td"));
+                let theta = Self::get_param_owned(&params, "theta", "", default("theta"));
+                let phase = Self::get_param_owned(&params, "phase", "", default("phase"));
                 format!("SIN({} {} {} {} {} {})", vo, va, freq, td, theta, phase)
             }
             ComponentType::CurrentSourceSin => {
@@ -190,12 +230,12 @@ impl<'a> NetlistGenerator<'a> {
                 {
                     return literal;
                 }
-                let io = Self::get_param_owned(&params, "io", value, "0");
-                let ia = Self::get_param_owned(&params, "ia", "", "1m");
-                let freq = Self::get_param_owned(&params, "freq", "", "1Meg");
-                let td = Self::get_param_owned(&params, "td", "", "0");
-                let theta = Self::get_param_owned(&params, "theta", "", "0");
-                let phase = Self::get_param_owned(&params, "phase", "", "0");
+                let io = Self::get_param_owned(&params, "io", value, default("io"));
+                let ia = Self::get_param_owned(&params, "ia", "", default("ia"));
+                let freq = Self::get_param_owned(&params, "freq", "", default("freq"));
+                let td = Self::get_param_owned(&params, "td", "", default("td"));
+                let theta = Self::get_param_owned(&params, "theta", "", default("theta"));
+                let phase = Self::get_param_owned(&params, "phase", "", default("phase"));
                 format!("SIN({} {} {} {} {} {})", io, ia, freq, td, theta, phase)
             }
             ComponentType::VoltageSourcePwl | ComponentType::CurrentSourcePwl => {
@@ -206,7 +246,8 @@ impl<'a> NetlistGenerator<'a> {
                 {
                     return literal;
                 }
-                let pwl_data = Self::get_param_owned(&params, "pwl_data", value, "0 0 1n 1");
+                let pwl_data =
+                    Self::get_param_owned(&params, "pwl_data", value, default("pwl_data"));
                 let mut specification = format!("PWL({})", pwl_data);
                 if let Some(delay) = params.get("td").filter(|delay| {
                     !delay.trim().is_empty() && !matches!(delay.trim(), "0" | "0.0" | "0s")
@@ -224,7 +265,7 @@ impl<'a> NetlistGenerator<'a> {
             ComponentType::VoltageSourcePwlFile | ComponentType::CurrentSourcePwlFile => {
                 // PWL FILE="path" [TD=][R=][TSCALE=][VSCALE=][TOFFSET=][VOFFSET=]
                 let params = rspice_design::parameters::parse_params_string(&component.params);
-                let path = Self::get_param_owned(&params, "file", value, "");
+                let path = Self::get_param_owned(&params, "file", value, default("file"));
                 // The path is always quoted: the reader refuses a bare path
                 // containing '=', and a directory name may hold spaces.
                 let (route, _) = self.source_table_route(component, &path);
@@ -259,12 +300,12 @@ impl<'a> NetlistGenerator<'a> {
                 {
                     return literal;
                 }
-                let v1 = Self::get_param_owned(&params, "v1", value, "0");
-                let v2 = Self::get_param_owned(&params, "v2", "", "1");
-                let td1 = Self::get_param_owned(&params, "td1", "", "0");
-                let tau1 = Self::get_param_owned(&params, "tau1", "", "1u");
-                let td2 = Self::get_param_owned(&params, "td2", "", "5u");
-                let tau2 = Self::get_param_owned(&params, "tau2", "", "1u");
+                let v1 = Self::get_param_owned(&params, "v1", value, default("v1"));
+                let v2 = Self::get_param_owned(&params, "v2", "", default("v2"));
+                let td1 = Self::get_param_owned(&params, "td1", "", default("td1"));
+                let tau1 = Self::get_param_owned(&params, "tau1", "", default("tau1"));
+                let td2 = Self::get_param_owned(&params, "td2", "", default("td2"));
+                let tau2 = Self::get_param_owned(&params, "tau2", "", default("tau2"));
                 format!("EXP({} {} {} {} {} {})", v1, v2, td1, tau1, td2, tau2)
             }
             ComponentType::CurrentSourceExp => {
@@ -277,12 +318,12 @@ impl<'a> NetlistGenerator<'a> {
                 {
                     return literal;
                 }
-                let i1 = Self::get_param_owned(&params, "i1", value, "0");
-                let i2 = Self::get_param_owned(&params, "i2", "", "1m");
-                let td1 = Self::get_param_owned(&params, "td1", "", "0");
-                let tau1 = Self::get_param_owned(&params, "tau1", "", "1u");
-                let td2 = Self::get_param_owned(&params, "td2", "", "5u");
-                let tau2 = Self::get_param_owned(&params, "tau2", "", "1u");
+                let i1 = Self::get_param_owned(&params, "i1", value, default("i1"));
+                let i2 = Self::get_param_owned(&params, "i2", "", default("i2"));
+                let td1 = Self::get_param_owned(&params, "td1", "", default("td1"));
+                let tau1 = Self::get_param_owned(&params, "tau1", "", default("tau1"));
+                let td2 = Self::get_param_owned(&params, "td2", "", default("td2"));
+                let tau2 = Self::get_param_owned(&params, "tau2", "", default("tau2"));
                 format!("EXP({} {} {} {} {} {})", i1, i2, td1, tau1, td2, tau2)
             }
             ComponentType::VoltageSourceNoise | ComponentType::CurrentSourceNoise => {
@@ -303,14 +344,14 @@ impl<'a> NetlistGenerator<'a> {
                 {
                     return literal;
                 }
-                let na = Self::get_param_owned(&params, "na", value, "1n");
-                let nt = Self::get_param_owned(&params, "nt", "", "1u");
-                let nalpha = Self::get_param_owned(&params, "nalpha", "", "0");
-                let namp = Self::get_param_owned(&params, "namp", "", "0");
-                let rtsam = Self::get_param_owned(&params, "rtsam", "", "0");
-                let rtscapt = Self::get_param_owned(&params, "rtscapt", "", "0");
-                let rtsemt = Self::get_param_owned(&params, "rtsemt", "", "0");
-                let dc = Self::get_param_owned(&params, "dc", "", "0");
+                let na = Self::get_param_owned(&params, "na", value, default("na"));
+                let nt = Self::get_param_owned(&params, "nt", "", default("nt"));
+                let nalpha = Self::get_param_owned(&params, "nalpha", "", default("nalpha"));
+                let namp = Self::get_param_owned(&params, "namp", "", default("namp"));
+                let rtsam = Self::get_param_owned(&params, "rtsam", "", default("rtsam"));
+                let rtscapt = Self::get_param_owned(&params, "rtscapt", "", default("rtscapt"));
+                let rtsemt = Self::get_param_owned(&params, "rtsemt", "", default("rtsemt"));
+                let dc = Self::get_param_owned(&params, "dc", "", default("dc"));
                 // The RTS triple is a positional tail, so it is trimmed back
                 // to the last field that carries information rather than
                 // appending ` 0 0 0` to every noise source in every deck. A
@@ -347,17 +388,17 @@ impl<'a> NetlistGenerator<'a> {
                 {
                     return literal;
                 }
-                let authored_type = Self::get_param_owned(&params, "type", "", "uniform");
+                let authored_type = Self::get_param_owned(&params, "type", "", default("type"));
                 let distribution =
                     rspice_design::properties::trrandom_distribution_number(&authored_type)
                         .map_or_else(
                             || authored_type.trim().to_owned(),
                             |number| number.to_string(),
                         );
-                let ts = Self::get_param_owned(&params, "ts", value, "1u");
-                let td = Self::get_param_owned(&params, "td", "", "0");
-                let param1 = Self::get_param_owned(&params, "param1", "", "1");
-                let param2 = Self::get_param_owned(&params, "param2", "", "0");
+                let ts = Self::get_param_owned(&params, "ts", value, default("ts"));
+                let td = Self::get_param_owned(&params, "td", "", default("td"));
+                let param1 = Self::get_param_owned(&params, "param1", "", default("param1"));
+                let param2 = Self::get_param_owned(&params, "param2", "", default("param2"));
                 format!("TRRANDOM({distribution} {ts} {td} {param1} {param2})")
             }
             ComponentType::VoltageSourceSffm | ComponentType::CurrentSourceSffm => {
@@ -370,14 +411,14 @@ impl<'a> NetlistGenerator<'a> {
                 {
                     return literal;
                 }
-                let vo = Self::get_param_owned(&params, "vo", value, "0");
-                let va = Self::get_param_owned(&params, "va", "", "1");
-                let fc = Self::get_param_owned(&params, "fc", "", "1Meg");
-                let mdi = Self::get_param_owned(&params, "mdi", "", "1");
-                let fm = Self::get_param_owned(&params, "fm", "", "1k");
-                let td = Self::get_param_owned(&params, "td", "", "0");
-                let phasem = Self::get_param_owned(&params, "phasem", "", "0");
-                let phasec = Self::get_param_owned(&params, "phasec", "", "0");
+                let vo = Self::get_param_owned(&params, "vo", value, default("vo"));
+                let va = Self::get_param_owned(&params, "va", "", default("va"));
+                let fc = Self::get_param_owned(&params, "fc", "", default("fc"));
+                let mdi = Self::get_param_owned(&params, "mdi", "", default("mdi"));
+                let fm = Self::get_param_owned(&params, "fm", "", default("fm"));
+                let td = Self::get_param_owned(&params, "td", "", default("td"));
+                let phasem = Self::get_param_owned(&params, "phasem", "", default("phasem"));
+                let phasec = Self::get_param_owned(&params, "phasec", "", default("phasec"));
                 format!(
                     "SFFM({})",
                     Self::waveform_arguments(
@@ -396,14 +437,14 @@ impl<'a> NetlistGenerator<'a> {
                 {
                     return literal;
                 }
-                let vo = Self::get_param_owned(&params, "vo", value, "0");
-                let vmo = Self::get_param_owned(&params, "vmo", "", "0");
-                let vma = Self::get_param_owned(&params, "vma", "", "1");
-                let fm = Self::get_param_owned(&params, "fm", "", "1k");
-                let fc = Self::get_param_owned(&params, "fc", "", "1Meg");
-                let td = Self::get_param_owned(&params, "td", "", "0");
-                let phasem = Self::get_param_owned(&params, "phasem", "", "0");
-                let phasec = Self::get_param_owned(&params, "phasec", "", "0");
+                let vo = Self::get_param_owned(&params, "vo", value, default("vo"));
+                let vmo = Self::get_param_owned(&params, "vmo", "", default("vmo"));
+                let vma = Self::get_param_owned(&params, "vma", "", default("vma"));
+                let fm = Self::get_param_owned(&params, "fm", "", default("fm"));
+                let fc = Self::get_param_owned(&params, "fc", "", default("fc"));
+                let td = Self::get_param_owned(&params, "td", "", default("td"));
+                let phasem = Self::get_param_owned(&params, "phasem", "", default("phasem"));
+                let phasec = Self::get_param_owned(&params, "phasec", "", default("phasec"));
                 format!(
                     "AM({})",
                     Self::waveform_arguments(
@@ -434,15 +475,20 @@ impl<'a> NetlistGenerator<'a> {
                 {
                     return literal;
                 }
-                let vhi = Self::get_param_owned(&params, "vhi", value, "1");
-                let vlo = Self::get_param_owned(&params, "vlo", "", "0");
-                let td = Self::get_param_owned(&params, "td", "", "0");
-                let tr = Self::get_param_owned(&params, "tr", "", "1n");
-                let tf = Self::get_param_owned(&params, "tf", "", "1n");
-                let tsample = Self::get_param_owned(&params, "tsample", "", "1u");
-                let data =
-                    Self::pattern_bit_string(&Self::get_param_owned(&params, "data", "", "b0101"));
-                let repeat = Self::get_param_owned(&params, "repeat_count", "", "0");
+                let vhi = Self::get_param_owned(&params, "vhi", value, default("vhi"));
+                let vlo = Self::get_param_owned(&params, "vlo", "", default("vlo"));
+                let td = Self::get_param_owned(&params, "td", "", default("td"));
+                let tr = Self::get_param_owned(&params, "tr", "", default("tr"));
+                let tf = Self::get_param_owned(&params, "tf", "", default("tf"));
+                let tsample = Self::get_param_owned(&params, "tsample", "", default("tsample"));
+                let data = Self::pattern_bit_string(&Self::get_param_owned(
+                    &params,
+                    "data",
+                    "",
+                    default("data"),
+                ));
+                let repeat =
+                    Self::get_param_owned(&params, "repeat_count", "", default("repeat_count"));
                 let mut specification = format!("PAT({vhi} {vlo} {td} {tr} {tf} {tsample} {data}");
                 if !matches!(repeat.trim(), "" | "0") {
                     specification.push_str(&format!(" R={}", repeat.trim()));
@@ -687,5 +733,191 @@ mod tests {
         assert_eq!(generator.format_source_value(&source), "DC 0 AC 2 90");
         assert_eq!(generator.format_params(&source.params), " acphase=90");
         assert!(!generator.format_params(&source.params).contains("model_"));
+    }
+
+    /// Every independent source type, on both quantities.
+    const SOURCE_KINDS: [ComponentType; 24] = [
+        ComponentType::VoltageSource,
+        ComponentType::VoltageSourceAc,
+        ComponentType::VoltageSourcePulse,
+        ComponentType::VoltageSourceSin,
+        ComponentType::VoltageSourceExp,
+        ComponentType::VoltageSourcePwl,
+        ComponentType::VoltageSourcePwlFile,
+        ComponentType::VoltageSourceSffm,
+        ComponentType::VoltageSourceAm,
+        ComponentType::VoltageSourcePat,
+        ComponentType::VoltageSourceNoise,
+        ComponentType::VoltageSourceRandom,
+        ComponentType::CurrentSource,
+        ComponentType::CurrentSourceAc,
+        ComponentType::CurrentSourcePulse,
+        ComponentType::CurrentSourceSin,
+        ComponentType::CurrentSourceExp,
+        ComponentType::CurrentSourcePwl,
+        ComponentType::CurrentSourcePwlFile,
+        ComponentType::CurrentSourceSffm,
+        ComponentType::CurrentSourceAm,
+        ComponentType::CurrentSourcePat,
+        ComponentType::CurrentSourceNoise,
+        ComponentType::CurrentSourceRandom,
+    ];
+
+    /// Whether two source lines carry the same values: the same words, and
+    /// numbers equal however they are spelled (`1n`, `1.000n`, `1e-9`).
+    fn same_drive(a: &str, b: &str) -> bool {
+        let words = |line: &str| {
+            line.replace(['(', ')'], " ")
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let number = rspice_vocabulary::quantity::parse_engineering_value;
+        let (a, b) = (words(a), words(b));
+        a.len() == b.len()
+            && a.iter().zip(&b).all(|(a, b)| {
+                a.eq_ignore_ascii_case(b)
+                    || matches!((number(a), number(b)), (Ok(x), Ok(y))
+                        if (x - y).abs() <= 1e-12 * x.abs().max(y.abs()))
+            })
+    }
+
+    /// A data folder in which every file a line names is there and readable.
+    struct EveryFileThere;
+
+    impl crate::netlist_gen::NetlistSourceHost for EveryFileThere {
+        fn route_retaining(
+            &self,
+            stored: &str,
+            _: Option<&std::path::Path>,
+            _: Option<&rspice_design::stimulus_library::definition::StoredDataFile>,
+        ) -> (crate::netlist_gen::TableRoute, Option<String>) {
+            (
+                crate::netlist_gen::TableRoute::Named(stored.to_owned()),
+                None,
+            )
+        }
+        fn is_file(&self, _: &str) -> std::io::Result<bool> {
+            Ok(true)
+        }
+        fn engine_refusal(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn named_file_matches(
+            &self,
+            _: &str,
+            _: &rspice_design::stimulus_library::definition::StoredDataFile,
+        ) -> Option<bool> {
+            Some(true)
+        }
+    }
+
+    /// What an empty source field shows as its hint is what the line carries
+    /// when the field is left empty, on every type and both quantities:
+    /// typing the hint into the field changes nothing the engine reads. A
+    /// current FM source once hinted 1 mA for its amplitude and wrote 1 A.
+    #[test]
+    fn an_empty_source_fields_hint_is_what_its_line_carries() {
+        use rspice_design::properties::PropertyCatalog;
+        use rspice_design::properties::component::{
+            get_primary_property_name, property_value_to_string,
+        };
+        use rspice_design::stimulus_library::defaults::field_default;
+        use rspice_vocabulary::property::PropertyValue;
+
+        let schematic = Schematic::default();
+        let generator = NetlistGenerator::new(
+            &schematic,
+            NetlistSourceData::project(
+                &EveryFileThere,
+                None,
+                rspice_design::stimulus_library::library::StimulusLibrary::empty(),
+            ),
+        );
+        let catalog = PropertyCatalog::new();
+        for kind in SOURCE_KINDS {
+            let sheet = catalog.get(kind).expect("every source type has a sheet");
+            let empty = Component::new(1, kind, Point::origin()).with_name_value("X1", "");
+            let empty_line = generator.format_source_value(&empty);
+            let mut checked = 0;
+            for definition in sheet.iter() {
+                let Some(table) = field_default(kind, &definition.name) else {
+                    continue;
+                };
+                // A choice shows its default as its state; a typed field
+                // shows it as the faint text in the empty well.
+                let shown = match &definition.default_value {
+                    PropertyValue::Enum { .. } | PropertyValue::Boolean(_) => {
+                        property_value_to_string(&definition.default_value)
+                    }
+                    _ => definition.empty_reading(),
+                };
+                if table.is_empty() {
+                    assert!(
+                        shown.is_empty(),
+                        "{kind:?} {}: an empty field writes nothing, so it hints nothing, not {shown:?}",
+                        definition.name
+                    );
+                    continue;
+                }
+                let mut typed = empty.clone();
+                if definition.name == get_primary_property_name(kind) {
+                    typed.value = shown.clone();
+                } else {
+                    typed.params = format!("{}={shown}", definition.name);
+                }
+                let typed_line = generator.format_source_value(&typed);
+                assert!(
+                    same_drive(&typed_line, &empty_line),
+                    "{kind:?} {}: the field hints {shown:?}; typed, the line is {typed_line:?}, \
+                     left empty it is {empty_line:?}",
+                    definition.name
+                );
+                checked += 1;
+            }
+            assert!(checked > 0, "{kind:?}: no field of its sheet was checked");
+        }
+    }
+
+    /// A pulse, sine or exponential stimulus switched to the other quantity
+    /// is written with the levels it carried, and a source of the quantity
+    /// it left refuses it.
+    #[test]
+    fn a_quantity_switched_stimulus_netlists_its_levels_and_the_other_quantity_refuses_it() {
+        use rspice_design::stimulus_library::definition::{StimulusDefinition, StimulusKind};
+
+        let schematic = Schematic::default();
+        let generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
+        for (kind, params, line) in [
+            (
+                ComponentType::VoltageSourcePulse,
+                "v1=0 v2=3.3 pw=1u",
+                "PULSE(0 3.3 0 1n 1n 1u 2u)",
+            ),
+            (
+                ComponentType::VoltageSourceSin,
+                "vo=1 va=2 freq=1k",
+                "SIN(1 2 1k 0 0 0)",
+            ),
+            (
+                ComponentType::VoltageSourceExp,
+                "v1=0 v2=1 tau1=1u",
+                "EXP(0 1 0 1u 5u 1u)",
+            ),
+        ] {
+            let mut voltage = StimulusDefinition::new("drive", kind, || 42).expect("a stimulus");
+            voltage.params = params.to_owned();
+            let current = voltage.with_kind(StimulusKind::Current);
+            assert_eq!(
+                generator.format_source_value(&current.transient_component()),
+                line,
+                "{kind:?}"
+            );
+            let mut source = Component::new(1, kind, Point::origin()).with_name_value("V1", "");
+            assert!(current.use_on(&mut source).is_err(), "{kind:?}");
+            assert_eq!(source.follows, None, "{kind:?}");
+            assert_eq!(source.kind, kind, "{kind:?}");
+        }
     }
 }

@@ -11,6 +11,7 @@
 //! the line comes from the netlist generator in `rspice-simulation`, which
 //! depends on this crate, so the library stays a value model.
 
+pub mod defaults;
 pub mod definition;
 pub mod follow;
 pub mod library;

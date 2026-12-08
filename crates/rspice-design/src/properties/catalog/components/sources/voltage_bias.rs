@@ -9,7 +9,6 @@ impl PropertyCatalog {
     /// Implements the complete vsource parameter set matching Cadence Spectre:
     /// - DC bias value
     /// - AC small-signal parameters (magnitude, phase)
-    /// - Advanced AC analysis (XF, PAC)
     /// - Distortion excitation (DISTOF1, DISTOF2)
     /// - Parasitics (series/parallel resistance, capacitance)
     /// - Noise contribution control
@@ -68,55 +67,6 @@ impl PropertyCatalog {
                 .with_range(-360.0, 360.0)
                 .with_order(21)
                 .with_category("AC"),
-        );
-
-        // =========================================================================
-        // Advanced AC Category (order 30-39) - XF/PAC analysis
-        // =========================================================================
-        sheet.add(
-            PropertyDefinition::new("xfmag")
-                .with_display_name("XF magnitude")
-                .with_description("Transfer function (XF) analysis magnitude")
-                .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::number(0.0))
-                .with_unit("V")
-                .with_order(30)
-                .with_category("Advanced AC")
-                .advanced(),
-        );
-        sheet.add(
-            PropertyDefinition::new("pacmag")
-                .with_display_name("PAC magnitude")
-                .with_description("Periodic AC analysis magnitude (linear)")
-                .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::number(0.0))
-                .with_unit("V")
-                .with_order(31)
-                .with_category("Advanced AC")
-                .advanced(),
-        );
-        sheet.add(
-            PropertyDefinition::new("pacdbm")
-                .with_display_name("PAC dBm")
-                .with_description("Periodic AC magnitude in dBm; leave blank to disable")
-                .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::expression(""))
-                .with_unit("dBm")
-                .with_order(32)
-                .with_category("Advanced AC")
-                .advanced(),
-        );
-        sheet.add(
-            PropertyDefinition::new("pacphase")
-                .with_display_name("PAC phase")
-                .with_description("Periodic AC phase angle")
-                .with_type(PropertyType::Number)
-                .with_default(PropertyValue::number(0.0))
-                .with_unit("°")
-                .with_range(-360.0, 360.0)
-                .with_order(33)
-                .with_category("Advanced AC")
-                .advanced(),
         );
 
         // =========================================================================
@@ -241,55 +191,6 @@ impl PropertyCatalog {
                 .with_range(-360.0, 360.0)
                 .with_order(21)
                 .with_category("AC"),
-        );
-
-        // =========================================================================
-        // Advanced AC Category (order 30-39) - XF/PAC analysis
-        // =========================================================================
-        sheet.add(
-            PropertyDefinition::new("xfmag")
-                .with_display_name("XF magnitude")
-                .with_description("Transfer function (XF) analysis magnitude")
-                .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::number(0.0))
-                .with_unit("V")
-                .with_order(30)
-                .with_category("Advanced AC")
-                .advanced(),
-        );
-        sheet.add(
-            PropertyDefinition::new("pacmag")
-                .with_display_name("PAC magnitude")
-                .with_description("Periodic AC analysis magnitude (linear)")
-                .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::number(0.0))
-                .with_unit("V")
-                .with_order(31)
-                .with_category("Advanced AC")
-                .advanced(),
-        );
-        sheet.add(
-            PropertyDefinition::new("pacdbm")
-                .with_display_name("PAC dBm")
-                .with_description("Periodic AC magnitude in dBm; leave blank to disable")
-                .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::expression(""))
-                .with_unit("dBm")
-                .with_order(32)
-                .with_category("Advanced AC")
-                .advanced(),
-        );
-        sheet.add(
-            PropertyDefinition::new("pacphase")
-                .with_display_name("PAC phase")
-                .with_description("Periodic AC phase angle")
-                .with_type(PropertyType::Number)
-                .with_default(PropertyValue::number(0.0))
-                .with_unit("°")
-                .with_range(-360.0, 360.0)
-                .with_order(33)
-                .with_category("Advanced AC")
-                .advanced(),
         );
 
         // =========================================================================

@@ -731,20 +731,18 @@ mod tests {
             ComponentType::CurrentSourceAc,
         ] {
             let sheet = registry.get(kind).expect("source property sheet");
-            for name in ["pacdbm", "rp"] {
-                let definition = sheet.get(name).expect("optional source property");
-                assert_eq!(definition.prop_type, PropertyType::Expression);
-                assert_eq!(
-                    definition.default_value,
-                    PropertyValue::Expression(String::new())
-                );
-                let source = numeric_source_text(&definition.default_value);
-                assert!(source.is_empty());
-                assert_eq!(
-                    parse_expression_source(definition, &source, policy, locale),
-                    Ok(PropertyValue::Expression(String::new()))
-                );
-            }
+            let definition = sheet.get("rp").expect("optional source property");
+            assert_eq!(definition.prop_type, PropertyType::Expression);
+            assert_eq!(
+                definition.default_value,
+                PropertyValue::Expression(String::new())
+            );
+            let source = numeric_source_text(&definition.default_value);
+            assert!(source.is_empty());
+            assert_eq!(
+                parse_expression_source(definition, &source, policy, locale),
+                Ok(PropertyValue::Expression(String::new()))
+            );
         }
     }
 

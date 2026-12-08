@@ -22,6 +22,27 @@ pub(super) fn source_symbol_property(
 }
 
 impl PropertyCatalog {
+    /// Add the DC level a waveform source carries, which its line writes as
+    /// `DC` ahead of the waveform. A sheet that names its own DC level, as
+    /// the noise sheet does, keeps it.
+    pub(super) fn add_dc_level(sheet: &mut PropertySheet, unit: &str) {
+        if sheet.get("dc").is_some() {
+            return;
+        }
+        sheet.add(
+            PropertyDefinition::new("dc")
+                .with_display_name("DC level")
+                .with_description(
+                    "Its level in an operating point and a DC sweep; a transient follows the waveform",
+                )
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::number(0.0))
+                .with_unit(unit)
+                .with_order(19)
+                .with_category("DC"),
+        );
+    }
+
     /// Add AC small-signal parameters to a source sheet.
     ///
     /// Parameters: ac (magnitude), acphase (phase in degrees)
@@ -47,58 +68,6 @@ impl PropertyCatalog {
                 .with_range(-360.0, 360.0)
                 .with_order(21)
                 .with_category("AC"),
-        );
-    }
-
-    /// Add Advanced AC analysis parameters (XF/PAC) to a source sheet.
-    ///
-    /// Parameters: xfmag, pacmag, pacdbm, pacphase
-    /// Used by: All sources for transfer function and periodic AC analysis
-    pub(super) fn add_advanced_ac_params(sheet: &mut PropertySheet, unit: &str) {
-        sheet.add(
-            PropertyDefinition::new("xfmag")
-                .with_display_name("XF magnitude")
-                .with_description("Transfer function (XF) analysis magnitude")
-                .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::number(0.0))
-                .with_unit(unit)
-                .with_order(30)
-                .with_category("Advanced AC")
-                .advanced(),
-        );
-        sheet.add(
-            PropertyDefinition::new("pacmag")
-                .with_display_name("PAC magnitude")
-                .with_description("Periodic AC analysis magnitude")
-                .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::number(0.0))
-                .with_unit(unit)
-                .with_order(31)
-                .with_category("Advanced AC")
-                .advanced(),
-        );
-        sheet.add(
-            PropertyDefinition::new("pacdbm")
-                .with_display_name("PAC power (dBm)")
-                .with_description("Periodic AC power in dBm; leave blank to disable")
-                .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::expression(""))
-                .with_unit("dBm")
-                .with_order(32)
-                .with_category("Advanced AC")
-                .advanced(),
-        );
-        sheet.add(
-            PropertyDefinition::new("pacphase")
-                .with_display_name("PAC phase")
-                .with_description("Periodic AC phase in degrees")
-                .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::number(0.0))
-                .with_unit("°")
-                .with_range(-360.0, 360.0)
-                .with_order(33)
-                .with_category("Advanced AC")
-                .advanced(),
         );
     }
 

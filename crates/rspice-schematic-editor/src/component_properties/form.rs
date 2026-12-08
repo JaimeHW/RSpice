@@ -246,7 +246,6 @@ pub fn property_form(
 /// holds.
 const RARELY_SET: &[&str] = &[
     "Aging",
-    "Advanced AC",
     "Distortion",
     "Initial conditions",
     "Mismatch",
