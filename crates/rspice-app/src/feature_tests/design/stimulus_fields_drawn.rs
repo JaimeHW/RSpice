@@ -226,7 +226,8 @@ fn a_typed_name_is_in_the_stimulus_when_save_close_or_exit_runs() {
 /// source the stimulus's values, and one Undo brings back both.
 #[test]
 fn every_route_to_delete_a_stimulus_in_use_asks_first() {
-    let routes: [(&str, fn(&mut Replay)); 3] = [
+    type Route = (&'static str, fn(&mut Replay));
+    let routes: [Route; 3] = [
         ("the Delete key", |replay| {
             replay.key(Key::Delete, Modifiers::NONE);
         }),
