@@ -34,6 +34,12 @@ pub trait NetlistSourceHost {
     /// channel `wav_channel` of a WAV when a wave file names one.
     fn engine_refusal(&self, path: &str, wav_channel: Option<u16>) -> Option<String>;
     fn named_file_matches(&self, path: &str, table: &StoredDataFile) -> Option<bool>;
+    /// Whether this host reads the files lines name. One that reads only the
+    /// tables stimuli store (the browser's) has no other route to a table,
+    /// so its runs are not told they took the stored copy.
+    fn reads_named_files(&self) -> bool {
+        true
+    }
 }
 
 /// The file a line's table is read from, and whose it is.
@@ -257,7 +263,8 @@ impl<'a> NetlistGenerator<'a> {
     /// stored copy because the named file is not reachable: the deck then
     /// carries a cache path nobody typed, and this is what explains it. Or the
     /// named file is there and no longer holds the bytes the stimulus stores:
-    /// the run reads the file, as the line says.
+    /// the run reads the file, as the line says. A host that reads no named
+    /// file has nothing to explain: the stored copy is its only route.
     pub(super) fn pwl_table_notice(
         &self,
         component: &Component,
@@ -272,6 +279,7 @@ impl<'a> NetlistGenerator<'a> {
             .name();
         let stored = Self::stored_data_file(component, params);
         match self.source_table_route(component, &stored).0 {
+            TableRoute::Retained(_) if !self.source_data.files.reads_named_files() => None,
             TableRoute::Retained(_) => Some(format!(
                 "{} '{}' reads the copy of '{}' that stimulus '{stimulus}' stores in the \
                  project: the file the line names, '{stored}', is not reachable here",

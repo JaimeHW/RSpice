@@ -83,6 +83,9 @@ impl NetlistSourceHost for SourceFiles {
     fn named_file_matches(&self, path: &str, table: &StoredDataFile) -> Option<bool> {
         KeptTables.named_file_matches(path, table)
     }
+    fn reads_named_files(&self) -> bool {
+        KeptTables.reads_named_files()
+    }
 }
 
 /// The browser's data-file host. The browser has no file system, so a table
@@ -125,6 +128,11 @@ impl NetlistSourceHost for KeptTables {
     /// There is no named file to disagree with the stored bytes.
     fn named_file_matches(&self, _: &str, _: &StoredDataFile) -> Option<bool> {
         None
+    }
+    /// The stored copy is the only table there is, so a run is not told it
+    /// read one.
+    fn reads_named_files(&self) -> bool {
+        false
     }
 }
 

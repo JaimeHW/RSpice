@@ -955,3 +955,47 @@ fn the_browser_previews_a_stored_table_from_its_bytes() {
     assert_eq!(table.rows(), 2);
     assert_eq!(table.level_range(), (0.0, 4.0));
 }
+
+/// The browser reads only the tables stimuli store, so its runs are never
+/// told that the file a line names is out of reach: that would be every run
+/// there. The desktop reads named files, and still says when it fell back to
+/// the stored copy.
+#[test]
+fn only_a_host_that_reads_named_files_says_a_run_took_the_stored_copy() {
+    use rspice_simulation::netlist_gen::{NetlistGenerator, NetlistSourceData, NetlistSourceHost};
+
+    let file = format!("unreachable-{}.csv", uuid::Uuid::new_v4());
+    let mut stimulus = crate::state::stimulus_library::definition::StimulusDefinition::new(
+        "bench_table",
+        ComponentType::VoltageSourcePwlFile,
+    )
+    .expect("a stimulus");
+    stimulus.params = format!("file={file}");
+    stimulus.data_file = Some(StoredDataFile::new(&file, "0 0\n1e-6 4\n".as_bytes()));
+    let mut follower = Component::new(1, ComponentType::VoltageSource, Point::new(4, 4));
+    follower.name = "V1".to_owned();
+    stimulus.use_on(&mut follower).expect("use");
+    let mut library = StimulusLibrary::default();
+    library.insert(stimulus).expect("insert");
+    let mut schematic = SchematicState::default();
+    schematic.document_mut_for_test().components.push(follower);
+    let told = |host: &dyn NetlistSourceHost| {
+        let result =
+            NetlistGenerator::new(&schematic, NetlistSourceData::project(host, None, &library))
+                .finish(&[], &[]);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        result
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("stores in the project"))
+    };
+
+    assert!(
+        !told(&crate::simulation::table_route::KeptTables),
+        "the browser says nothing of a file it never reads"
+    );
+    assert!(
+        told(&crate::simulation::table_route::SourceFiles),
+        "the desktop says it read the stored copy"
+    );
+}
