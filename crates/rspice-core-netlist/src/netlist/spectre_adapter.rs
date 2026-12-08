@@ -20,6 +20,7 @@ use std::path::Path;
 mod names;
 mod periodic;
 mod ports;
+mod prbs;
 mod values;
 
 use names::SpectreNames;
@@ -2786,6 +2787,7 @@ fn source_waveform(
                 level(&pulsed)
             )
         }
+        "prbs" => prbs::waveform(instance, parameters, line, level)?,
         _ => {
             return Err(error(
                 line,
