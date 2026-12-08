@@ -368,7 +368,7 @@ fn document_name(document: &ProjectDocumentId) -> String {
         ProjectDocumentId::ResultHistory => "Run history".to_owned(),
         ProjectDocumentId::ModelCatalog => "Model catalog".to_owned(),
         ProjectDocumentId::NetlistSource => "Source deck".to_owned(),
-        ProjectDocumentId::StimulusLibrary => "Stimulus library".to_owned(),
+        ProjectDocumentId::StimulusLibrary => "Stimulus Library".to_owned(),
     }
 }
 

@@ -151,8 +151,8 @@ fn window_row(
                 .seed
                 .map_or_else(|| "default seed".to_owned(), |seed| format!("seed {seed}"));
             notes.push(match realisation.band {
-                Some(_) => format!("One realisation \u{b7} {seed} \u{b7} band \u{b1}3\u{3c3}"),
-                None => format!("One realisation \u{b7} {seed}"),
+                Some(_) => format!("One random draw \u{b7} {seed} \u{b7} band \u{b1}3\u{3c3}"),
+                None => format!("One random draw \u{b7} {seed}"),
             });
         }
         notes.extend(values_used(realization, digits));

@@ -244,7 +244,7 @@ fn an_unauthored_library_and_a_filter_that_matched_nothing_read_differently() {
         .workbench
         .set_navigator_filter("nothing_matches_this");
     let published = browser(&mut filtered);
-    assert!(published.contains(&"No definition matches this filter".to_owned()));
+    assert!(published.contains(&"No stimulus matches this filter".to_owned()));
     assert!(published.contains(&"Clear filters".to_owned()));
 }
 

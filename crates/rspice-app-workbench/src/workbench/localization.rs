@@ -51,6 +51,13 @@ macro_rules! define_messages {
                 }
             }
 
+            /// The message as written, placeholders and all: what a scan
+            /// of the product's words reads.
+            #[cfg(any(test, feature = "test-support"))]
+            pub const fn template(self) -> &'static str {
+                self.english_template()
+            }
+
             #[cfg(test)]
             const fn stable_key(self) -> &'static str {
                 match self {
@@ -1057,14 +1064,20 @@ define_messages! {
     NetlistCompletionPackageOpensBeforeMany => "It opens only before one of them.",
     NetlistCompletionAccessible => "{kind} completion: {label}, {detail}",
     NetlistCompletionAccept => "{note}\u{a0}\u{a0}·\u{a0}\u{a0}⇥\u{a0}to\u{a0}accept",
-    StimulusLibraryEmpty => "No stimulus definitions",
-    StimulusLibraryEmptyDetail => "This project has no stimulus definitions yet. Definitions are authored here or saved from a placed source's properties.",
+    StimulusLibraryEmpty => "No stimuli yet",
+    StimulusLibraryEmptyDetail => "This project has no stimuli yet. Make one here with New, or save a placed source as one with Save as stimulus in its menu.",
+    StimulusLibraryTitle => "Stimulus Library",
+    StimulusLibraryTitleOf => "{name} · Stimulus Library",
+    StimulusLibraryPaneTitle => "Library",
+    StimulusLibrarySearchHint => "Search stimuli…",
+    StimulusDetailsPaneTitle => "Details",
+    StimulusLinkNamesNone => "This link names a stimulus the project does not have.",
     StimulusFieldName => "Name",
     StimulusFieldFamily => "Type",
     StimulusFieldQuantity => "Quantity",
     StimulusQuantityVoltage => "Voltage",
     StimulusQuantityCurrent => "Current",
-    StimulusBrowserNoMatch => "No definition matches this filter",
+    StimulusBrowserNoMatch => "No stimulus matches this filter",
     StimulusBrowserClearFilters => "Clear filters",
     StimulusUsersSection => "Used by",
     StimulusUsersNone => "No source in this project follows it",
@@ -1109,7 +1122,7 @@ define_messages! {
     StimulusNotInThisTest => "not in this test",
     StimulusUsedInProject => "{count} in the project",
     StimulusUseCounts => "{test} in this test · {project} in the project",
-    StimulusWaveformOf => "Engine-evaluated waveform of {name} over {span}",
+    StimulusWaveformOf => "Waveform of {name} over {span}, as a run computes it",
     StimulusNoCurve => "There is no curve to draw for these values",
     StimulusDcColumn => "DC (operating point)",
     StimulusAcColumn => "AC (small signal)",
@@ -1187,7 +1200,7 @@ define_messages! {
     StimulusWaveNote => "The source plays one channel of the recording, a sample every 1/rate from 0 s with full scale as 1 V (1 A for a current source), and holds the last sample once the recording ends. The project stores the file's bytes with the stimulus.",
     StimulusStoredForAnotherFile => "{name} stored · the line names another file",
     StimulusStoredNote => "The project stores the file's bytes with the stimulus. The line still names the file; where that file cannot be read, previews and runs read the stored copy and the run log says so.",
-    StimulusCopySpec => "Copy the source specification",
+    StimulusCopySpec => "Copy the netlist line",
     StimulusMakeLocalCopy => "Make local copy",
     NetlistShowValueNothing => "No value or name at the caret.",
     // An include row's section select: its well when the card binds no

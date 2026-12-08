@@ -125,7 +125,7 @@ fn collect_text(shape: &egui::epaint::Shape, clip: Rect, out: &mut Vec<(String, 
 fn an_empty_library_offers_the_one_verb_that_resolves_it() {
     let mut app = RSpiceApp::test_instance();
     let published = published(&mut app, vec2(900.0, 470.0));
-    assert!(published.contains(&"No stimulus definitions".to_owned()));
+    assert!(published.contains(&"No stimuli yet".to_owned()));
     assert!(published.contains(&"New stimulus".to_owned()));
 }
 
@@ -187,13 +187,11 @@ fn a_noise_definition_draws_one_realisation() {
     assert!(
         published
             .iter()
-            .any(|text| text.starts_with("One realisation")),
+            .any(|text| text.starts_with("One random draw")),
         "{published:?}"
     );
     assert!(
-        published
-            .iter()
-            .any(|text| text.contains("Engine-evaluated waveform of")),
+        published.iter().any(|text| text.contains("Waveform of")),
         "the plot never announced a waveform: {published:?}"
     );
     assert!(
@@ -486,7 +484,7 @@ fn a_many_cycle_window_announces_its_band_and_a_curve_does_not() {
     );
     assert!(
         band.iter()
-            .any(|text| text.contains("Engine-evaluated waveform of")
+            .any(|text| text.contains("Waveform of")
                 && text.contains("500 cycles \u{b7} envelope")),
         "the plot announced itself as a waveform: {band:?}"
     );

@@ -60,7 +60,7 @@ impl ProjectDocumentId {
             Self::ResultHistory => "Result history".to_owned(),
             Self::ModelCatalog => "Model catalog".to_owned(),
             Self::NetlistSource => "Netlist source".to_owned(),
-            Self::StimulusLibrary => "Stimulus library".to_owned(),
+            Self::StimulusLibrary => "Stimulus Library".to_owned(),
         }
     }
 

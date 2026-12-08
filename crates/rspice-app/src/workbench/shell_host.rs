@@ -535,7 +535,9 @@ impl Host for RSpiceApp {
             // The rail's first list heads it: the tests, over the open
             // one's pages.
             Workspace::Simulate => "Tests".into(),
-            Workspace::Stimulus => "Library browser".into(),
+            // The list of the project's stimuli; Simulate's page that
+            // chooses among them for a test is its "Stimuli".
+            Workspace::Stimulus => messages.text(MessageId::StimulusLibraryPaneTitle).into(),
             Workspace::Results => "Data browser".into(),
             // The views, then the plan's runs under their own header.
             Workspace::Verify => "Views".into(),
@@ -546,7 +548,7 @@ impl Host for RSpiceApp {
             Workspace::Project => "".into(),
             Workspace::Design => "Find instance, net or port…".into(),
             Workspace::Simulate => "".into(),
-            Workspace::Stimulus => "Search definitions…".into(),
+            Workspace::Stimulus => messages.text(MessageId::StimulusLibrarySearchHint).into(),
             Workspace::Results => "Find signal, expression or run…".into(),
             // The filter narrows the open view's rows, so it names them.
             Workspace::Verify => match app.state.simulate.verification_page {
@@ -676,7 +678,7 @@ impl Host for RSpiceApp {
             }
             Workspace::Design => "Inspector".to_owned(),
             Workspace::Simulate => "Analysis".to_owned(),
-            Workspace::Stimulus => "Definition details".to_owned(),
+            Workspace::Stimulus => messages.text(MessageId::StimulusDetailsPaneTitle),
             Workspace::Models => "Model details".to_owned(),
         }
     }
@@ -729,7 +731,30 @@ impl Host for RSpiceApp {
                 .active_plan_name()
                 .as_str()
                 .to_owned(),
-            Workspace::Stimulus => "Stimulus Library".to_owned(),
+            // The stimulus open in the library, as Design names its cell
+            // and the kind of view.
+            Workspace::Stimulus => {
+                let messages = app.state.workbench.messages();
+                app.state
+                    .design
+                    .selected_stimulus_definition
+                    .as_deref()
+                    .filter(|name| {
+                        app.state
+                            .model
+                            .workspace
+                            .content
+                            .stimulus_library
+                            .by_name(name)
+                            .is_some()
+                    })
+                    .map_or_else(
+                        || messages.text(MessageId::StimulusLibraryTitle),
+                        |name| {
+                            messages.format(MessageId::StimulusLibraryTitleOf, &[("name", name)])
+                        },
+                    )
+            }
             Workspace::Results => "Results".to_owned(),
             Workspace::Verify => workspace.label().to_owned(),
             Workspace::Models => "Models & PDKs".to_owned(),

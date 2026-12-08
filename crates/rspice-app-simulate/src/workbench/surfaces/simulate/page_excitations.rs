@@ -94,7 +94,7 @@ impl Col {
     const fn head(self) -> &'static str {
         match self {
             Self::Reference => "Reference",
-            Self::Kind => "Kind",
+            Self::Kind => "Type",
             Self::Occurrence => "Occurrence",
             Self::Drawn => "Drawn",
             Self::DrivenBy => "Driven by",

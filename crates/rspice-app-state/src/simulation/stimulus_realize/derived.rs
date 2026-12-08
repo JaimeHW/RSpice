@@ -295,7 +295,7 @@ impl StimulusRealization {
             .map(ToOwned::to_owned)
             .ok_or_else(|| {
                 vec![format!(
-                    "'{}' emits a card with no source specification",
+                    "'{}' writes a netlist line that names no waveform",
                     record.name()
                 )]
             })

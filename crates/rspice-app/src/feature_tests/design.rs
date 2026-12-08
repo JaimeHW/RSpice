@@ -87,6 +87,7 @@ mod stimulus_placement;
 mod stimulus_point_table;
 mod stimulus_surface;
 mod stimulus_surface_drawn;
+mod stimulus_words;
 mod subcircuit_symbol;
 mod symbol_actions;
 pub(super) mod symbol_actions_drawn;

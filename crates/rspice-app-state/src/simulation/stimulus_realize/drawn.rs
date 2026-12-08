@@ -99,7 +99,7 @@ impl std::ops::Deref for Drawn<'_> {
 }
 
 /// What stands where a curve will be while its train is being drawn.
-pub const BEING_DRAWN: &str = "Drawing one realisation\u{2026}";
+pub const BEING_DRAWN: &str = "Computing one random draw\u{2026}";
 
 /// Whether `message` says a train is being drawn, rather than why there is
 /// no curve: a surface showing it asks to be drawn again shortly.

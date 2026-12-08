@@ -242,7 +242,7 @@ pub fn read_source(
         .map_err(|errors| errors.join("; "))?;
     let specification = specification_of(&card).ok_or_else(|| {
         format!(
-            "{} '{}' emitted a card with no source specification",
+            "{} '{}' wrote a netlist line that names no waveform",
             component.kind_name(),
             component.name
         )

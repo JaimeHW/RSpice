@@ -66,7 +66,7 @@ fn paste(replay: &mut Replay, text: &str) -> Vec<Control> {
 fn a_cell_emptied_to_type_a_new_value_leaves_the_plot_drawn() {
     let mut replay = ramp();
     let before = plot(&replay.frames(Vec::new()));
-    assert!(before.starts_with("Engine-evaluated waveform"), "{before}");
+    assert!(before.starts_with("Waveform of"), "{before}");
 
     replay.click("Edit Time: 6m", Role::Button);
     replay.key(Key::A, PRIMARY);
@@ -85,7 +85,7 @@ fn a_cell_emptied_to_type_a_new_value_leaves_the_plot_drawn() {
 
     replay.type_text("4m");
     let typed = replay.frames(Vec::new());
-    assert!(plot(&typed).starts_with("Engine-evaluated waveform"));
+    assert!(plot(&typed).starts_with("Waveform of"));
     replay.key(Key::Enter, Modifiers::NONE);
     assert_eq!(points(&replay), "0 0 1m 5 4m 5");
 }
