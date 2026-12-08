@@ -38,12 +38,15 @@ pub enum StimulusDefinitionError {
     DuplicateName(String),
     /// The stimulus is not in the library.
     Unknown(String),
-    /// The quantity cannot change while sources follow the stimulus.
+    /// The quantity cannot change while sources follow the stimulus or tests
+    /// choose it for a source.
     QuantityInUse {
         /// The stimulus's name.
         name: String,
         /// How many sources follow it.
         followers: usize,
+        /// How many tests choose it for a source.
+        tests: usize,
     },
 }
 
@@ -74,12 +77,35 @@ impl fmt::Display for StimulusDefinitionError {
                 )
             }
             Self::Unknown(name) => write!(formatter, "This project has no stimulus '{name}'."),
-            Self::QuantityInUse { name, followers } => write!(
-                formatter,
-                "'{name}' drives {followers} {}, so its quantity cannot change. Duplicate it and \
-                 change the copy's quantity instead.",
-                if *followers == 1 { "source" } else { "sources" }
-            ),
+            Self::QuantityInUse {
+                name,
+                followers,
+                tests,
+            } => {
+                let follow = if *followers == 1 {
+                    "source follows"
+                } else {
+                    "sources follow"
+                };
+                let choose = if *tests == 1 {
+                    "test chooses"
+                } else {
+                    "tests choose"
+                };
+                match (*followers, *tests) {
+                    (_, 0) => write!(formatter, "{followers} {follow} '{name}'")?,
+                    (0, _) => write!(formatter, "{tests} {choose} '{name}' for a source")?,
+                    _ => write!(
+                        formatter,
+                        "{followers} {follow} '{name}' and {tests} {choose} it"
+                    )?,
+                }
+                write!(
+                    formatter,
+                    ", so its quantity cannot change. Duplicate it and change the copy's \
+                     quantity instead."
+                )
+            }
         }
     }
 }

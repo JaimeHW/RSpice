@@ -36,3 +36,57 @@ fn a_stimulus_a_test_chooses_is_in_use() {
     assert_eq!(uses.count(id), 1, "a chosen stimulus is in use");
     assert_eq!(uses.references(id).collect::<Vec<_>>(), ["VIN"]);
 }
+
+/// A stimulus the test chooses for a voltage source keeps its quantity, as
+/// one a source follows does: a current cannot drive VIN. The refusal counts
+/// the followers and the tests.
+#[test]
+fn a_test_that_chooses_a_stimulus_holds_its_quantity() {
+    let mut host = DesignTestHost::default();
+    let model = &mut host.model;
+    let mut vin = Component::new(
+        41,
+        ComponentType::VoltageSourcePulse,
+        rspice_design_model::Point::new(0, 0),
+    );
+    vin.name = "VIN".to_owned();
+    model.schematic.document_mut_for_test().components.push(vin);
+    let tone =
+        StimulusDefinition::new("vin_tone", ComponentType::VoltageSourceSin).expect("a stimulus");
+    let id = tone.id();
+    model
+        .workspace
+        .content
+        .stimulus_library
+        .insert(tone)
+        .expect("the library takes it");
+    model
+        .choose_test_stimulus(41, id)
+        .expect("the test chooses the tone");
+
+    library::edit_kind(
+        Some("vin_tone"),
+        &mut host.model,
+        &mut host.workbench,
+        crate::state::stimulus_library::definition::StimulusKind::Current,
+    );
+
+    let held = host
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .get(id)
+        .expect("the tone is kept");
+    assert_eq!(
+        held.kind(),
+        crate::state::stimulus_library::definition::StimulusKind::Voltage
+    );
+    assert_eq!(
+        host.prompt_text(),
+        Some(
+            "1 test chooses 'vin_tone' for a source, so its quantity cannot change. Duplicate it \
+             and change the copy's quantity instead."
+        )
+    );
+}

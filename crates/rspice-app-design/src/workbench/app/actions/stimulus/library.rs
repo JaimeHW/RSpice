@@ -491,8 +491,8 @@ pub fn edit_family(
 }
 
 /// Switch the selected stimulus's driven quantity, keeping the shape.
-/// Refused while anything follows it: a voltage source cannot be driven by a
-/// current.
+/// Refused while a source follows it or a test chooses it for a source: a
+/// voltage source cannot be driven by a current.
 pub(crate) fn edit_kind(
     selection: Option<&str>,
     model: &mut Model,
@@ -503,12 +503,14 @@ pub(crate) fn edit_kind(
     else {
         return;
     };
-    let followers = model.stimulus_users(id).len();
+    let uses = model.stimulus_uses(id);
+    let (followers, tests) = (uses.followers.len(), uses.tests.len());
     edit_stimulus(model, wb, id, "change the quantity of", |held| {
-        if followers > 0 && held.kind() != kind {
+        if followers + tests > 0 && held.kind() != kind {
             return Err(StimulusDefinitionError::QuantityInUse {
                 name: held.name().to_owned(),
                 followers,
+                tests,
             }
             .to_string());
         }
