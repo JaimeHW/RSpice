@@ -688,9 +688,12 @@ fn markers(
             .iter()
             .find(|marker| mapper.screen(marker.time, marker.value).distance(at) <= MARKER_GRAB)
     };
+    // A drag starts only once the pointer has left the press by more than a
+    // click's slack, so the point taken is the one under the press.
+    let pressed_at = ui.input(|input| input.pointer.press_origin());
     if response.drag_started()
         && !stage.read_only
-        && let Some(marker) = pointer.and_then(near)
+        && let Some(marker) = pressed_at.or(pointer).and_then(near)
     {
         drag = Some(Drag {
             index: marker.index,

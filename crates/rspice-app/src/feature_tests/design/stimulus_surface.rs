@@ -202,6 +202,100 @@ fn a_noise_definition_draws_one_realisation() {
     assert!(published.iter().any(|text| text.starts_with("white RMS ")));
 }
 
+/// A PWL point dragged on the plot moves to where it is let go, on the grid
+/// the plot draws, every other point as written; and one Undo puts it back.
+#[test]
+fn a_pwl_point_dragged_on_the_plot_moves_and_one_undo_puts_it_back() {
+    use rspice_app_state::workbench::workspace::Workspace;
+    use rspice_app_workbench::workbench::framework::command_registry::ids;
+
+    let mut app = seeded("vdd_ramp_1ms");
+    let written = "0 0 1m 5 6m 5";
+    let points = |app: &RSpiceApp| {
+        app.state
+            .model
+            .workspace
+            .content
+            .stimulus_library
+            .by_name("vdd_ramp_1ms")
+            .expect("the fixture")
+            .value
+            .clone()
+    };
+    assert_eq!(points(&app), written);
+
+    let size = stage_size(1024.0, 640.0);
+    let ctx = egui::Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    let frame = |app: &mut RSpiceApp, events: Vec<egui::Event>| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| show(ui, &mut app.design_cx()));
+            },
+        )
+    };
+    let shown = frame(&mut app, Vec::new());
+    // The points are the plot's small rings; nothing else on the stage is.
+    let mut rings = shown
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::epaint::Shape::Circle(ring)
+                if (ring.radius - 3.0).abs() < 0.01 && (ring.stroke.width - 1.2).abs() < 0.01 =>
+            {
+                Some(ring.center)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    rings.sort_by(|left, right| left.x.total_cmp(&right.x));
+    assert_eq!(rings.len(), 3, "the three points are not drawn: {rings:?}");
+
+    let from = rings[1];
+    let to = from + vec2(-80.0, 60.0);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&mut app, vec![egui::Event::PointerMoved(from)]);
+    frame(&mut app, vec![button(from, true)]);
+    frame(
+        &mut app,
+        vec![egui::Event::PointerMoved(from + vec2(-12.0, 8.0))],
+    );
+    frame(&mut app, vec![egui::Event::PointerMoved(to)]);
+    frame(&mut app, vec![button(to, false)]);
+    frame(&mut app, Vec::new());
+
+    let moved = points(&app);
+    let tokens = moved.split_whitespace().collect::<Vec<_>>();
+    assert_eq!(tokens.len(), 6, "{moved}");
+    assert_eq!(
+        (tokens[0], tokens[1], tokens[4], tokens[5]),
+        ("0", "0", "6m", "5"),
+        "the points not dragged were rewritten: {moved}"
+    );
+    let time = rspice_app_state::quantity::parse_engineering_value(tokens[2]).expect("a time");
+    let value = rspice_app_state::quantity::parse_engineering_value(tokens[3]).expect("a level");
+    assert!(
+        time < 1e-3 && value < 5.0,
+        "the point did not move left and down: {moved}"
+    );
+
+    app.state.workbench.workspace = Workspace::Stimulus;
+    app.execute_command_key(ids::UNDO);
+    assert_eq!(points(&app), written, "one Undo did not put the point back");
+}
+
 /// A field holding a design variable is drawn at the active test's value, and
 /// the strip says which value it used.
 #[test]
