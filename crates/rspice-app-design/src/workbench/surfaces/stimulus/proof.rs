@@ -164,6 +164,7 @@ fn window_row(
                 None => MessageId::StimulusDraw,
             };
             notes.push(messages.format(draw, &[("seed", &seed)]));
+            notes.push(messages.text(MessageId::StimulusDrawDepends));
         }
         notes.extend(values_used(realization, digits));
         for note in notes {

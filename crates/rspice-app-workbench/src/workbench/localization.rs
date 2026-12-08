@@ -1114,6 +1114,7 @@ define_messages! {
     StimulusSeed => "seed {seed}",
     StimulusDraw => "One random draw · {seed}",
     StimulusDrawBand => "One random draw · {seed} · band ±3σ",
+    StimulusDrawDepends => "The source name changes it; noise Scale does not apply.",
     StimulusClearCursors => "Clear cursors",
     StimulusEndOfRun => "end of run",
     StimulusDcLevel => "DC level {level}",
