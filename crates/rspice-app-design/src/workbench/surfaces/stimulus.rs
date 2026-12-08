@@ -232,6 +232,10 @@ pub const IDENTITY_HEIGHT: f32 = 36.0;
 /// Below this the plot is a line rather than a waveform, so the program band
 /// yields — and scrolls — instead: a squashed curve proves nothing.
 const PROOF_MINIMUM_HEIGHT: f32 = 120.0;
+/// The share of the plot and the field form together that the plot keeps
+/// however long the form is: the form scrolls first, so a stimulus with many
+/// fields still shows its waveform at a height a shape can be read at.
+const PROOF_MINIMUM_SHARE: f32 = 0.45;
 const SEAM: f32 = 1.0;
 
 pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
@@ -542,8 +546,9 @@ fn paint(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, stage: &Stage, actions: &mut V
     let seam_color = Tokens::get(ui.ctx()).color.border_strong;
     let fixed = IDENTITY_HEIGHT + footer::HEIGHT + 3.0 * SEAM;
     let proof_and_program = (rect.height() - fixed).max(PROOF_MINIMUM_HEIGHT);
+    let proof_floor = (proof_and_program * PROOF_MINIMUM_SHARE).max(PROOF_MINIMUM_HEIGHT);
     let program = program::content_height(ui, cx, stage, rect.width())
-        .min((proof_and_program - PROOF_MINIMUM_HEIGHT).max(0.0));
+        .min((proof_and_program - proof_floor).max(0.0));
     let proof = proof_and_program - program;
 
     let mut top = rect.top();
