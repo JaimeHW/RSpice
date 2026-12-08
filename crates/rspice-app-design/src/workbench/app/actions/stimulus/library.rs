@@ -136,17 +136,15 @@ pub fn delete_question(model: &Model, stimulus: StimulusId) -> Option<DeleteQues
     if users.is_empty() {
         return None;
     }
-    let in_test = super::design_users(model, held.name()).len();
-    let mut consequence = format!(
-        "{} it. Each keeps the waveform it drives now as its own values.",
+    let in_test = match super::design_users(model, held.name()).len() {
+        0 => "None of them is in this test.".to_owned(),
+        1 => "1 of them is in this test.".to_owned(),
+        count => format!("{count} of them are in this test."),
+    };
+    let consequence = format!(
+        "{} it. Each keeps the waveform it drives now as its own values. {in_test}",
         counted(users.len(), "source follows", "sources follow")
     );
-    if in_test > 0 {
-        consequence.push_str(&format!(
-            " This test reads {}.",
-            counted(in_test, "of them", "of them")
-        ));
-    }
     Some(DeleteQuestion {
         name: held.name().to_owned(),
         consequence,
