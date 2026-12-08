@@ -97,6 +97,10 @@ const BAND_FOOT: f32 = 2.0;
 const UNIT_GAP: f32 = 5.0;
 /// The side of a note's information mark.
 const NOTE_MARK_SIDE: f32 = 12.0;
+/// The room a row leaves at its column's right edge, as wide as the label's
+/// room at its left. The column's scroll bar floats over that edge, and a
+/// unit or a mark drawn up to it is drawn under the bar.
+pub(super) const END_INSET: f32 = 10.0;
 /// Air between a field and the problem line under it.
 const PROBLEM_GAP: f32 = 2.0;
 
@@ -392,6 +396,7 @@ impl GridLayout {
         width: f32,
         most_columns: usize,
     ) -> Self {
+        let width = (width - END_INSET).max(0.0);
         let trail = trail_width(ui, stage, fields);
         let shape = grid_shape(ui, fields, width, most_columns, trail);
         let (cells, rows) = grid_cells(fields, shape.columns);
@@ -697,13 +702,11 @@ fn bias_column(
         return;
     }
     let open = more_is_open(ui, stage);
-    let reach = ui.available_rect_before_wrap().x_range();
-    let response = group_fold_across(
+    let response = more_fold(
         ui,
         &messages.text(MessageId::StimulusMore),
-        Some(&messages.text(MessageId::StimulusMoreDistortion)),
+        &messages.text(MessageId::StimulusMoreDistortion),
         open,
-        reach,
     );
     if fold_pressed(&response) {
         remember_fold(ui, more_id(), !open);
@@ -712,6 +715,20 @@ fn bias_column(
         ui.add_space(HEAD_GAP);
         field_grid_of(ui, cx, stage, &distortion, 1, actions);
     }
+}
+
+/// A "More" fold: its band across the whole column, its words clear of the
+/// column's right edge by [`END_INSET`], as the grid's units are.
+fn more_fold(ui: &mut Ui, title: &str, meta: &str, open: bool) -> egui::Response {
+    let room = ui.available_rect_before_wrap();
+    let words = Rect::from_min_max(
+        room.min,
+        egui::pos2((room.right() - END_INSET).max(room.left()), room.bottom()),
+    );
+    ui.scope_builder(UiBuilder::new().max_rect(words), |ui| {
+        group_fold_across(ui, title, Some(meta), open, room.x_range())
+    })
+    .inner
 }
 
 /// The fold that keeps the distortion tones.
@@ -885,13 +902,11 @@ fn jitter_more(
     }
     let messages = cx.wb.messages();
     let open = jitter_is_open(ui, stage, &fields);
-    let reach = ui.available_rect_before_wrap().x_range();
-    let response = group_fold_across(
+    let response = more_fold(
         ui,
         &messages.text(MessageId::StimulusMore),
-        Some(&messages.text(MessageId::StimulusMoreJitter)),
+        &messages.text(MessageId::StimulusMoreJitter),
         open,
-        reach,
     );
     if fold_pressed(&response) {
         remember_fold(ui, jitter_id(), !open);

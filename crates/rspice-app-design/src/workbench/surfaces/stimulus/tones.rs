@@ -10,6 +10,7 @@
 
 use egui::{Rect, Ui, UiBuilder};
 
+use crate::state::property_types::tone_frequency_refused;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::workbench::MessageId;
@@ -96,6 +97,10 @@ pub(super) fn tones_editor(
             .id_salt("workbench.stimulus.tones")
             .auto_shrink([false, false])
             .max_height(rows.min(VISIBLE_ROWS) as f32 * ROW_HEIGHT)
+            // A scroll area is otherwise at least 64 points tall, which is
+            // two and a half rows: one or two tones would sit over a gap the
+            // band's height does not count.
+            .min_scrolled_height(0.0)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for index in 0..rows {
@@ -222,10 +227,14 @@ impl ToneColumns {
 fn table_header(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, stage: &Stage) {
     let palette = Tokens::get(ui.ctx()).color;
     let font = theme::sans(tokens::FS_MICRO, FontWeight::Medium);
-    let (row, _) = ui.allocate_exact_size(
+    let (row, response) = ui.allocate_exact_size(
         egui::Vec2::new(ui.available_width(), HEADER_HEIGHT),
         egui::Sense::hover(),
     );
+    let heads = heads(cx, stage);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), heads.join(", "))
+    });
     let columns = ToneColumns::of(row);
     ui.painter().text(
         egui::pos2(columns.index.right(), row.center().y),
@@ -234,7 +243,7 @@ fn table_header(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, stage: &Stage) {
         font.clone(),
         palette.text_faint,
     );
-    for (rect, head) in columns.cells.iter().zip(heads(cx, stage)) {
+    for (rect, head) in columns.cells.iter().zip(heads) {
         ui.painter().with_clip_rect(*rect).text(
             // Over the text inside the cell, not over the cell's frame.
             egui::pos2(rect.left() + 6.0, row.center().y),
@@ -277,10 +286,26 @@ fn tone_row(
 ) {
     let palette = Tokens::get(ui.ctx()).color;
     let messages = cx.wb.messages();
-    let (row, _) = ui.allocate_exact_size(
+    let (row, response) = ui.allocate_exact_size(
         egui::Vec2::new(ui.available_width(), ROW_HEIGHT),
         egui::Sense::hover(),
     );
+    let word = |column: usize, unit: &str| {
+        let word = words.get(index * 3 + column).map_or("", String::as_str);
+        format!("{word} {unit}").trim().to_owned()
+    };
+    let spoken = messages.format(
+        MessageId::StimulusToneRow,
+        &[
+            ("index", &(index + 1).to_string()),
+            ("amplitude", &word(0, quantity_unit(stage.working.kind()))),
+            ("frequency", &word(1, "Hz")),
+            ("phase", &word(2, "deg")),
+        ],
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &spoken)
+    });
     let columns = ToneColumns::of(row);
     ui.painter().text(
         egui::pos2(columns.index.right(), row.center().y),
@@ -365,9 +390,13 @@ fn cell_edit(
     } else {
         word.to_owned()
     };
+    // A cell's own text the field refuses, or the frequency the card refuses:
+    // missing from its tone, or not greater than 0. The tones' contract states
+    // the second under the table; the outline says which cell it means.
     let refused = stage
         .field_findings(&field)
-        .any(|finding| finding.blocking());
+        .any(|finding| finding.blocking())
+        || (slot % 3 == 1 && (word.is_empty() || tone_frequency_refused(word)));
     let response = ui.put(
         cell,
         egui::TextEdit::singleline(&mut text)

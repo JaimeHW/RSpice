@@ -480,6 +480,16 @@ pub fn tone_rows(text: &str) -> Vec<Vec<&str>> {
     words.chunks(3).map(<[&str]>::to_vec).collect()
 }
 
+/// Whether the parser refuses `word` as an added tone's frequency: a number
+/// that is not greater than 0. A word that is not a number is the field's own
+/// problem ([`field_text_problem`]), not this one. The editor outlines the
+/// cell by the same rule the contract states the refusal by.
+#[must_use]
+pub fn tone_frequency_refused(word: &str) -> bool {
+    rspice_vocabulary::quantity::parse_engineering_value(word)
+        .is_ok_and(|frequency| frequency <= 0.0)
+}
+
 /// `SIN(VO VA FREQ TD THETA PHASE) TONE(VA FREQ PHASE) …`.
 ///
 /// The parser refuses a tone it cannot play (`parser/source_specs/multi_tone.rs`
@@ -513,9 +523,7 @@ fn multi_tone_findings(
                 ));
                 continue;
             }
-            if rspice_vocabulary::quantity::parse_engineering_value(row[1])
-                .is_ok_and(|frequency| frequency <= 0.0)
-            {
+            if tone_frequency_refused(row[1]) {
                 findings.push(SourceContractFinding::refusal(
                     "tones",
                     format!(

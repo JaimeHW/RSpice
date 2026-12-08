@@ -28,7 +28,7 @@ pub mod value;
 
 pub use source_contract::{
     ContractStrength, SourceContractFinding, SourceFields, TRRANDOM_DISTRIBUTIONS,
-    field_text_problem, prbs_taps, source_contract_findings, tone_rows,
+    field_text_problem, prbs_taps, source_contract_findings, tone_frequency_refused, tone_rows,
     trrandom_distribution_number,
 };
 

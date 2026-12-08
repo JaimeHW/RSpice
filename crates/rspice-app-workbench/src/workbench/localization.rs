@@ -1105,6 +1105,7 @@ define_messages! {
     StimulusToneFrequency => "Frequency",
     StimulusTonePhase => "Phase",
     StimulusToneCellOf => "{column} of added tone {index}",
+    StimulusToneRow => "Added tone {index}: {amplitude}, {frequency}, {phase}",
     StimulusShapeColumn => "Transient shape · {family}",
     StimulusTypeReadByPeriodic => "Harmonic balance and PSS read the transient shape of every type.",
     StimulusNameNotIdentifier => "'{name}' cannot be a stimulus name. A name is one word that starts with a letter or _ and holds only letters, digits and the characters _ . # : %.",
