@@ -2,8 +2,9 @@
 //!
 //! A frame that reads a stimulus again paints exactly what a frame that kept
 //! its reading paints, so these count instead of reading: the probe counts
-//! every netlist line written and every walk of the project's uses, and a
-//! frame in which nothing changed may write none and walk none. Kept
+//! every netlist line written and every walk of the project's uses or of
+//! the design, and a frame in which nothing changed may write none and walk
+//! none, as an edit may walk only what it changed. Kept
 //! readings are only safe if a change reaches them, so the same frames are
 //! read after an edit, an undo and a rename.
 
@@ -11,8 +12,9 @@ use egui::{Pos2, Rect, vec2};
 use rspice_app_design::workbench::app::actions::stimulus::{edit_field, edit_name};
 use rspice_app_state::simulation::stimulus_realize::StimulusRealization;
 use rspice_app_state::state::stimulus_library::definition::{
-    StimulusFamily, StimulusId, StimulusKind, StoredDataFile,
+    StimulusDefinition, StimulusFamily, StimulusId, StimulusKind, StoredDataFile,
 };
+use rspice_app_state::state::{Component, Point};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 use rspice_simulation_contract::cost_probe::{Derivation, count, reset};
@@ -178,6 +180,67 @@ fn a_frame_that_changes_nothing_writes_no_line_and_walks_nothing() {
         count(Derivation::SourceLine),
         0,
         "the frame after that one wrote nothing"
+    );
+}
+
+/// Who follows a stimulus is no part of its values, so an edit of one of its
+/// fields in a design of five thousand followers walks none of them: neither
+/// the project's uses nor the design's placed sources.
+#[test]
+fn a_field_edit_walks_no_follower_of_a_large_design() {
+    const FOLLOWERS: u64 = 5_000;
+    let mut app = library_in_front();
+    let held: Vec<StimulusDefinition> = app
+        .state
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .definitions()
+        .iter()
+        .map(|definition| StimulusDefinition::clone(definition))
+        .collect();
+    let components = &mut app.state.model.schematic.document_mut_for_test().components;
+    for index in 0..FOLLOWERS {
+        let definition = &held[index as usize % held.len()];
+        let at = Point::new((index % 100) as i32 * 80, (index / 100) as i32 * 80);
+        let mut component = Component::new(10_000 + index, definition.component_type(), at);
+        definition.use_on(&mut component).expect("a follower");
+        components.push(component);
+    }
+    let mut frames = Frames::new();
+    for _ in 0..3 {
+        frames.draw(&mut app);
+    }
+    let id = id_of(&app, OPEN);
+    let users = app.state.model.stimulus_use_index().count(id);
+    assert!(
+        users as u64 > FOLLOWERS / held.len() as u64,
+        "the open stimulus has its share of the followers: {users}"
+    );
+
+    reset();
+    edit_field(
+        id,
+        &mut app.state.model,
+        &mut app.state.workbench,
+        "freq",
+        "3.3k",
+    );
+    frames.draw(&mut app);
+    frames.draw(&mut app);
+    assert_eq!(
+        (
+            count(Derivation::StimulusUses),
+            count(Derivation::PlacedSources)
+        ),
+        (0, 0),
+        "a field edit walked the uses or the design"
+    );
+    assert_eq!(
+        app.state.model.stimulus_use_index().count(id),
+        users,
+        "and every follower is still counted"
     );
 }
 
