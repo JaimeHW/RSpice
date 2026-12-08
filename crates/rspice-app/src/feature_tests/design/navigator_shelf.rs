@@ -1428,13 +1428,19 @@ fn a_part_two_libraries_hold_names_its_library_and_places_from_it() {
 
     let mut shelf = shelf.settled();
     let (text, runs) = shelf.frame(Vec::new());
-    for meta in [
-        "Subcircuit \u{00b7} vendor_a",
-        "Subcircuit \u{00b7} vendor_b",
-    ] {
-        assert!(paints_line(&text, meta), "{meta} in {text}");
+    // A row's detail gives up its leading items before the part's name is
+    // cut, and keeps the library, which is what tells the two rows apart.
+    for library in ["vendor_a", "vendor_b"] {
+        assert!(
+            text.lines().any(|line| line.ends_with(library)),
+            "a row names {library}: {text}"
+        );
     }
-    let row = run_rect(&runs, "Subcircuit \u{00b7} vendor_b").expect("the second row is drawn");
+    let row = runs
+        .iter()
+        .find(|(run, _, _)| run.ends_with("vendor_b"))
+        .map(|(_, rect, _)| *rect)
+        .expect("the second row is drawn");
     let _ = shelf.frame(click_events(row.center()));
 
     let armed = shelf

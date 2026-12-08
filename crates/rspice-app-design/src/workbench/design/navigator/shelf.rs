@@ -1192,17 +1192,35 @@ pub(super) fn shelf_part_row(
         ),
         t.color.symbol,
     );
-    let meta_width = meta.map_or(0.0, |meta| {
-        ui.painter()
-            .layout_no_wrap(
-                meta.to_owned(),
-                theme::mono(SCHEMATIC_NAV_META_SIZE, FontWeight::Regular),
-                t.color.text_faint,
+    let label_font = theme::sans(SCHEMATIC_NAV_LABEL_SIZE, FontWeight::Regular);
+    let meta_font = theme::mono(SCHEMATIC_NAV_META_SIZE, FontWeight::Regular);
+    let label_left = rect.left() + 47.0 + indent;
+    // The row is named by its label, so the label reads whole and the meta
+    // takes the room left beside it, shortened, or none; the label is cut
+    // only where it outruns the row alone. Sized the other way round, a
+    // stimulus's line, `V · Sinusoidal · 1kHz`, cut the stimulus's own name
+    // to its first seven letters.
+    let label_width = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), label_font.clone(), t.color.text_dim)
+        .size()
+        .x;
+    let meta = meta
+        .map(|meta| {
+            shelf_meta_in(
+                ui,
+                meta,
+                &meta_font,
+                rect.right() - 14.0 - label_left - label_width,
             )
+        })
+        .filter(|meta| !meta.is_empty());
+    let meta_width = meta.as_ref().map_or(0.0, |meta| {
+        ui.painter()
+            .layout_no_wrap(meta.clone(), meta_font.clone(), t.color.text_faint)
             .size()
             .x
     });
-    let label_left = rect.left() + 47.0 + indent;
     let label_right = if meta.is_some() {
         rect.right() - 14.0 - meta_width
     } else {
@@ -1217,7 +1235,7 @@ pub(super) fn shelf_part_row(
             egui::pos2(label_left, rect.center().y),
             egui::Align2::LEFT_CENTER,
             label,
-            theme::sans(SCHEMATIC_NAV_LABEL_SIZE, FontWeight::Regular),
+            label_font,
             if selected {
                 t.color.text
             } else {
@@ -1229,13 +1247,41 @@ pub(super) fn shelf_part_row(
             egui::pos2(rect.right() - 8.0, rect.center().y),
             egui::Align2::RIGHT_CENTER,
             meta,
-            theme::mono(SCHEMATIC_NAV_META_SIZE, FontWeight::Regular),
+            meta_font,
             t.color.text_faint,
         );
     }
     theme::paint_focus_ring(ui, &response, rect);
     rail::row(ui, &response, level + 1, None);
     response
+}
+
+/// A shelf row's `meta` in `room`, its leading items given up first. The
+/// line runs from the general to the particular, `Subcircuit · vendor_a`,
+/// `V · Sinusoidal · 1kHz`, and the particular is what tells two rows of one
+/// name apart, so an ellipsis stands where the leading items were. The last
+/// item is cut itself only where it outruns the room alone; empty where
+/// nothing fits.
+fn shelf_meta_in(ui: &Ui, meta: &str, font: &egui::FontId, room: f32) -> String {
+    let fits = |text: &str| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+            <= room
+    };
+    if fits(meta) {
+        return meta.to_owned();
+    }
+    let mut rest = meta;
+    while let Some((_, tail)) = rest.split_once(" \u{00b7} ") {
+        rest = tail;
+        let shown = format!("\u{2026} {rest}");
+        if fits(&shown) {
+            return shown;
+        }
+    }
+    crate::workbench::design_system::elide_text(ui, rest, font, room)
 }
 
 fn primitive_row(
