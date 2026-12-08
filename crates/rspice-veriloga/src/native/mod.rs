@@ -445,6 +445,46 @@ endmodule
         }
     }
 
+    #[test]
+    fn a_routed_model_the_canonical_route_refuses_loads_with_each_sites_history() {
+        use crate::canonical_ir::charge::{MergeReading, periodic_derivative_operators};
+
+        // The weighted charge routes, as above; the `ddt` that steers the
+        // `case` sends the model to the bytecode's route, which has no
+        // spelling for a contribution's own `ddt`.
+        let source = "module refused_weight(p,n,c); inout p,n,c; electrical p,n,c;
+             analog begin
+             case (ddt(V(c,n))>0.0) 1: I(c,n)<+V(c,n); default: I(c,n)<+2.0*V(c,n); endcase
+             I(p,n)<+((V(c,n)>0)?2.0:4.0)*ddt(V(p,n));
+             end endmodule";
+        let report = VerilogACompiler::new(CompilerOptions::default())
+            .compile_runtime(source, None)
+            .expect("compile the weighted charge");
+        let routing = periodic_derivative_operators(&report.canonical_ir, MergeReading::Routing)
+            .expect("the steering site is carried");
+        assert!(
+            crate::row_charge::RowChargePlan::build(&report.model, &report.canonical_ir, &routing)
+                .is_some(),
+            "the weight routes the charge"
+        );
+        assert!(
+            crate::jit::cfg_plan_builder::build_model_plan_from_canonical_cfg(
+                &report.model,
+                &report.canonical_ir
+            )
+            .is_err(),
+            "the canonical route refuses the model"
+        );
+        assert!(report.model.row_charges.is_none());
+        crate::device::VerilogADevice::try_new_with_canonical_ir(
+            "X",
+            report.model,
+            &report.canonical_ir,
+            &[1, 0, 2],
+        )
+        .expect("the model loads");
+    }
+
     /// A module contributing a right-nested `?:` chain of `branches` arms:
     /// arm `i` selects `i` below `i + 0.5`, and the last else-branch is -1.
     fn conditional_chain_source(branches: usize) -> String {

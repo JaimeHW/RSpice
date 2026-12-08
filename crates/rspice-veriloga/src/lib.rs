@@ -1111,14 +1111,14 @@ impl VerilogACompiler {
     fn plan_charges(model: &mut CompiledModel, canonical_ir: &canonical_ir::CanonicalIrArtifact) {
         use canonical_ir::charge::{MergeReading, periodic_derivative_operators};
         let routing = periodic_derivative_operators(canonical_ir, MergeReading::Routing);
-        model.row_charges = routing
+        model.row_charges = None;
+        if let Some((plan, code)) = routing
             .as_ref()
             .ok()
             .and_then(|carried| row_charge::RowChargePlan::build(model, canonical_ir, carried))
-            .map(|(mut plan, code)| {
-                plan.integrate_into(model, code);
-                plan
-            });
+        {
+            Self::integrate_row_charges(model, canonical_ir, plan, code);
+        }
         let carried = if model.row_charges.is_some() {
             routing.ok()
         } else {
@@ -1126,6 +1126,31 @@ impl VerilogACompiler {
         };
         model.periodic_derivative_slots =
             carried.and_then(|carried| Self::periodic_derivative_slots(canonical_ir, carried));
+    }
+
+    /// Put `plan`'s row integration into `model`'s programs. A compiled
+    /// backend lowers the same rewrite from the canonical CFG, and has no
+    /// other route for a model that carries it. Where that lowering refuses
+    /// the rewritten model, the model keeps each `ddt` site's own history and
+    /// loads, rather than carrying a rewrite no compiled backend can run.
+    fn integrate_row_charges(
+        model: &mut CompiledModel,
+        canonical_ir: &canonical_ir::CanonicalIrArtifact,
+        mut plan: row_charge::RowChargePlan,
+        code: row_charge::RowIntegrationCode,
+    ) {
+        let mut rewritten = model.clone();
+        plan.integrate_into(&mut rewritten, code);
+        rewritten.row_charges = Some(plan);
+        #[cfg(any(feature = "native", feature = "wasm-jit"))]
+        if jit::cfg_plan_builder::build_model_plan_from_canonical_cfg(&rewritten, canonical_ir)
+            .is_err()
+        {
+            return;
+        }
+        #[cfg(not(any(feature = "native", feature = "wasm-jit")))]
+        let _ = canonical_ir;
+        *model = rewritten;
     }
 
     fn locate_analog_tasks(
