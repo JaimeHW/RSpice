@@ -73,9 +73,12 @@ pub(super) fn show(
             );
             ui.add_space(6.0);
 
+            // The name, the Type and the Quantity stand one control gap
+            // apart: no select touches its neighbour.
             name_rect = name_field(ui, cx, stage, actions);
-            ui.add_space(6.0);
+            ui.add_space(tokens::SP_3);
             family_combo(ui, cx, stage, actions);
+            ui.add_space(tokens::SP_3);
             kind_combo(ui, cx, stage, actions);
 
             ui.add_space(8.0);
