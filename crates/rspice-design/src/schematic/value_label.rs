@@ -22,7 +22,7 @@ pub fn component_value_label(component: &Component) -> Cow<'_, str> {
 
 /// A function source's value on one line, for a row that lists parts: the
 /// function and the levels it moves between ("PULSE 0 → 5 V"), else
-/// the function and its annotation's lines ("SIN Amp: 1 V, Freq: 1k"). `None`
+/// the function and its annotation's lines ("SIN Amp: 1 V, Freq: 1Meg"). `None`
 /// for every other part, whose value is its value.
 pub fn source_function_line(component: &Component) -> Option<String> {
     use ComponentType as Kind;
@@ -122,6 +122,10 @@ pub fn cell_instance_value(component: &Component) -> &str {
 fn format_source_label(component: &Component) -> String {
     let params = crate::parameters::parse_params_string(&component.params);
     let primary = primary_or_default(component.value.as_str(), "0");
+    // The value as typed, for a type whose value stands for a field the
+    // line does not fill with zero: an empty value there is the field's own
+    // default (a three-point table, a 1 V pattern), not a level of zero.
+    let stated = component.value.trim();
 
     match component.kind {
         ComponentType::VoltageSource => format_dc_source_label(&params, primary, "V"),
@@ -130,26 +134,30 @@ fn format_source_label(component: &Component) -> String {
         ComponentType::CurrentSourceAc => format_ac_source_label(&params, primary, "A"),
         ComponentType::VoltageSourcePulse => format_pulse_label(&params, primary, true),
         ComponentType::CurrentSourcePulse => format_pulse_label(&params, primary, false),
-        ComponentType::VoltageSourceSin => format_sin_label(&params, primary, true),
-        ComponentType::CurrentSourceSin => format_sin_label(&params, primary, false),
+        ComponentType::VoltageSourceSin | ComponentType::CurrentSourceSin => {
+            format_sin_label(&params, primary, component.kind)
+        }
         ComponentType::VoltageSourcePwl | ComponentType::CurrentSourcePwl => {
-            format_pwl_label(&params, primary)
+            format_pwl_label(&params, stated, component.kind)
         }
         ComponentType::VoltageSourcePwlFile | ComponentType::CurrentSourcePwlFile => {
-            format_pwl_file_label(&params, primary)
+            format_pwl_file_label(&params, stated)
         }
         ComponentType::VoltageSourceExp => format_exp_label(&params, primary, true),
         ComponentType::CurrentSourceExp => format_exp_label(&params, primary, false),
-        ComponentType::VoltageSourceSffm => format_sffm_label(&params, primary, true),
-        ComponentType::CurrentSourceSffm => format_sffm_label(&params, primary, false),
-        ComponentType::VoltageSourceAm => format_am_label(&params, primary, true),
-        ComponentType::CurrentSourceAm => format_am_label(&params, primary, false),
-        ComponentType::VoltageSourcePat => format_pat_label(&params, primary, true),
-        ComponentType::CurrentSourcePat => format_pat_label(&params, primary, false),
-        ComponentType::VoltageSourceNoise => format_noise_label(&params, primary, true),
-        ComponentType::CurrentSourceNoise => format_noise_label(&params, primary, false),
-        ComponentType::VoltageSourceRandom => format_random_label(&params, primary, true),
-        ComponentType::CurrentSourceRandom => format_random_label(&params, primary, false),
+        ComponentType::VoltageSourceSffm | ComponentType::CurrentSourceSffm => {
+            format_sffm_label(&params, primary, component.kind)
+        }
+        ComponentType::VoltageSourceAm | ComponentType::CurrentSourceAm => {
+            format_am_label(&params, primary, component.kind)
+        }
+        ComponentType::VoltageSourcePat | ComponentType::CurrentSourcePat => {
+            format_pat_label(&params, stated, component.kind)
+        }
+        ComponentType::VoltageSourceNoise => format_noise_label(&params, stated, true),
+        ComponentType::CurrentSourceNoise => format_noise_label(&params, stated, false),
+        ComponentType::VoltageSourceRandom => format_random_label(&params, stated, true),
+        ComponentType::CurrentSourceRandom => format_random_label(&params, stated, false),
         ComponentType::VoltageSourcePrbs => format_prbs_label(&params, primary, true),
         ComponentType::CurrentSourcePrbs => format_prbs_label(&params, primary, false),
         ComponentType::VoltageSourceMultiTone => format_multi_tone_label(&params, primary, true),
@@ -265,16 +273,26 @@ fn format_pulse_label(params: &HashMap<String, String>, primary: &str, is_voltag
     lines.join("\n")
 }
 
-fn format_sin_label(params: &HashMap<String, String>, primary: &str, is_voltage: bool) -> String {
-    let (offset_keys, amp_keys, unit) = if is_voltage {
+/// What an empty `field` of a `kind` source plays: the value the netlister
+/// writes into its line, so a label never names a value the line does not.
+fn line_default(kind: ComponentType, field: &str) -> &'static str {
+    crate::stimulus_library::defaults::field_default_or_empty(kind, field)
+}
+
+fn format_sin_label(
+    params: &HashMap<String, String>,
+    primary: &str,
+    kind: ComponentType,
+) -> String {
+    let (offset_keys, amp_keys, unit) = if kind == ComponentType::VoltageSourceSin {
         (&["vo"][..], &["va"][..], "V")
     } else {
         (&["io"][..], &["ia"][..], "A")
     };
 
     let offset = get_param_with_aliases(params, offset_keys, primary, "0");
-    let amp = get_param_with_aliases(params, amp_keys, "", "1");
-    let freq = get_param_with_aliases(params, &["freq", "f"], "", "1k");
+    let amp = get_param_with_aliases(params, amp_keys, "", line_default(kind, amp_keys[0]));
+    let freq = get_param_with_aliases(params, &["freq", "f"], "", line_default(kind, "freq"));
 
     let mut lines = vec![
         "SIN".to_string(),
@@ -304,8 +322,17 @@ fn format_sin_label(params: &HashMap<String, String>, primary: &str, is_voltage:
     lines.join("\n")
 }
 
-fn format_pwl_label(params: &HashMap<String, String>, primary: &str) -> String {
-    let data = get_param_with_aliases(params, &["pwl_data"], primary, "0 0 1u 1");
+fn format_pwl_label(
+    params: &HashMap<String, String>,
+    primary: &str,
+    kind: ComponentType,
+) -> String {
+    let data = get_param_with_aliases(
+        params,
+        &["pwl_data"],
+        primary,
+        line_default(kind, "pwl_data"),
+    );
     let (points, t0, tn) = summarize_pwl(data);
 
     let mut lines = vec![
@@ -393,13 +420,19 @@ fn format_exp_label(params: &HashMap<String, String>, primary: &str, is_voltage:
     lines.join("\n")
 }
 
-fn format_sffm_label(params: &HashMap<String, String>, primary: &str, is_voltage: bool) -> String {
-    let unit = if is_voltage { "V" } else { "A" };
+fn format_sffm_label(
+    params: &HashMap<String, String>,
+    primary: &str,
+    kind: ComponentType,
+) -> String {
+    let unit = if kind == ComponentType::VoltageSourceSffm {
+        "V"
+    } else {
+        "A"
+    };
     let offset = get_param_with_aliases(params, &["vo"], primary, "0");
-    let amp = get_param_with_aliases(params, &["va"], "", "1");
-    let fc = get_param_with_aliases(params, &["fc"], "", "1k");
-    let mdi = get_param_with_aliases(params, &["mdi"], "", "1");
-    let fm = get_param_with_aliases(params, &["fm"], "", "10");
+    let [amp, fc, mdi, fm] = ["va", "fc", "mdi", "fm"]
+        .map(|field| get_param_with_aliases(params, &[field], "", line_default(kind, field)));
 
     let mut lines = vec![
         "SFFM".to_string(),
@@ -424,13 +457,15 @@ fn format_sffm_label(params: &HashMap<String, String>, primary: &str, is_voltage
 /// AM(VO VMO VMA FM FC TD PHASEM PHASEC): the carrier sits at FC and the
 /// envelope swings by VMA about VMO at FM, so the label leads with the two
 /// frequencies an engineer scans a schematic for.
-fn format_am_label(params: &HashMap<String, String>, primary: &str, is_voltage: bool) -> String {
-    let unit = if is_voltage { "V" } else { "A" };
+fn format_am_label(params: &HashMap<String, String>, primary: &str, kind: ComponentType) -> String {
+    let unit = if kind == ComponentType::VoltageSourceAm {
+        "V"
+    } else {
+        "A"
+    };
     let offset = get_param_with_aliases(params, &["vo"], primary, "0");
-    let mod_offset = get_param_with_aliases(params, &["vmo"], "", "0");
-    let mod_amplitude = get_param_with_aliases(params, &["vma"], "", "1");
-    let fm = get_param_with_aliases(params, &["fm"], "", "1k");
-    let fc = get_param_with_aliases(params, &["fc"], "", "1Meg");
+    let [mod_offset, mod_amplitude, fm, fc] = ["vmo", "vma", "fm", "fc"]
+        .map(|field| get_param_with_aliases(params, &[field], "", line_default(kind, field)));
 
     let mut lines = vec![
         "AM".to_string(),
@@ -457,12 +492,19 @@ fn format_am_label(params: &HashMap<String, String>, primary: &str, is_voltage: 
 /// PAT(VHI VLO TD TR TF TSAMPLE DATA [R=n]): the bit string is the point of
 /// the device, so it leads — truncated, because a long pattern would push the
 /// rest of the annotation off the sheet.
-fn format_pat_label(params: &HashMap<String, String>, primary: &str, is_voltage: bool) -> String {
-    let unit = if is_voltage { "V" } else { "A" };
-    let high = get_param_with_aliases(params, &["vhi"], primary, "1");
-    let low = get_param_with_aliases(params, &["vlo"], "", "0");
-    let sample = get_param_with_aliases(params, &["tsample"], "", "1u");
-    let data = get_param_with_aliases(params, &["data"], "", "b0101");
+fn format_pat_label(
+    params: &HashMap<String, String>,
+    primary: &str,
+    kind: ComponentType,
+) -> String {
+    let unit = if kind == ComponentType::VoltageSourcePat {
+        "V"
+    } else {
+        "A"
+    };
+    let high = get_param_with_aliases(params, &["vhi"], primary, line_default(kind, "vhi"));
+    let [low, sample, data] = ["vlo", "tsample", "data"]
+        .map(|field| get_param_with_aliases(params, &[field], "", line_default(kind, field)));
 
     let mut lines = vec!["PAT".to_string(), format!("Data: {}", truncate_bits(data))];
     lines.push(format!("High: {} {}", high, unit));
@@ -774,5 +816,56 @@ mod tests {
         let label = component_value_label(&component);
 
         assert!(label.contains("AC:"), "{label}");
+    }
+
+    /// A label names what the line plays: an empty field is labelled with
+    /// the value the netlister writes for it. A source following a new sine
+    /// stimulus said "Freq: 1k" while it played 1 MHz, and a current sine
+    /// said "Amp: 1 A" while it played 1 mA.
+    #[test]
+    fn an_empty_field_is_labelled_with_the_value_the_line_writes() {
+        use crate::stimulus_library::defaults::field_default_or_empty;
+        for (kind, fields) in [
+            (ComponentType::VoltageSourceSin, &["va", "freq"][..]),
+            (ComponentType::CurrentSourceSin, &["ia", "freq"]),
+            (ComponentType::VoltageSourcePwl, &["pwl_data"]),
+            (ComponentType::CurrentSourcePwl, &["pwl_data"]),
+            (ComponentType::VoltageSourceSffm, &["va", "fc", "mdi", "fm"]),
+            (ComponentType::CurrentSourceSffm, &["va", "fc", "mdi", "fm"]),
+            (ComponentType::VoltageSourceAm, &["vma", "fm", "fc"]),
+            (ComponentType::CurrentSourceAm, &["vma", "fm", "fc"]),
+            (
+                ComponentType::VoltageSourcePat,
+                &["vhi", "vlo", "tsample", "data"],
+            ),
+            (
+                ComponentType::CurrentSourcePat,
+                &["vhi", "vlo", "tsample", "data"],
+            ),
+            (ComponentType::VoltageSourceNoise, &["na", "nt"]),
+            (
+                ComponentType::CurrentSourceRandom,
+                &["type", "ts", "param1"],
+            ),
+        ] {
+            let empty = Component::new(1, kind, Point::origin());
+            let mut stated = empty.clone();
+            stated.params = crate::parameters::format_params_string(
+                &fields
+                    .iter()
+                    .map(|field| {
+                        (
+                            (*field).to_owned(),
+                            field_default_or_empty(kind, field).to_owned(),
+                        )
+                    })
+                    .collect(),
+            );
+            assert_eq!(
+                component_value_label(&empty),
+                component_value_label(&stated),
+                "{kind:?}"
+            );
+        }
     }
 }
