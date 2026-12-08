@@ -874,7 +874,7 @@ fn an_inline_source_edit_is_refused_by_the_gate_the_editor_commits_through() {
             .expect("the editor refuses the same value");
 
     assert_eq!(inline, editor, "one refusal, two surfaces");
-    assert!(inline.contains("PWL TD"), "was {inline}");
+    assert!(inline.contains("TD cannot be negative"), "was {inline}");
     assert!(
         field_rejection(
             &state.design,
