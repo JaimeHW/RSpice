@@ -291,7 +291,23 @@ fn family_combo(
         fact(ui, &label, current.plain_name(), COMBO_WIDTH);
         return;
     }
-    let periodic = messages.text(MessageId::StimulusTypeReadByPeriodic);
+    let periodic = messages.text(periodic_reading(current));
+    // The list shows every type and the note under them, with no scroll bar,
+    // wherever the window has room below the box; the theme's list height
+    // stops short of thirteen types.
+    let room = ui.ctx().content_rect().bottom()
+        - ui.cursor().top()
+        - ui.spacing().interact_size.y
+        - TYPE_LIST_MARGIN;
+    let list_height = ui.spacing().combo_height;
+    ui.spacing_mut().combo_height = room.max(list_height);
+    // egui sizes a popup on its first frame within the style's default area
+    // height, 400 points, and keeps that size while it stays open; fourteen
+    // types and the note are taller, so the list's first frame is given the
+    // same room.
+    let area = ui.ctx().global_style().spacing.default_area_size;
+    ui.ctx()
+        .global_style_mut(|style| style.spacing.default_area_size.y = room.max(area.y));
     let response = crate::ui::widgets::Combo::from_id_salt("workbench.stimulus.identity.family")
         .width(COMBO_WIDTH)
         .selected_text(current.plain_name())
@@ -299,24 +315,64 @@ fn family_combo(
             for family in StimulusFamily::ALL {
                 if ui
                     .selectable_label(family == current, type_entry(ui, family))
+                    .on_hover_text(messages.text(periodic_reading(family)))
                     .clicked()
                     && family != current
                 {
                     actions.push(StageAction::SetFamily(family));
                 }
             }
+            // The note wraps at the list's width rather than widening it,
+            // ragged right: the list's justified layout would space its
+            // words out to the edge.
+            let list_width = ui.min_rect().width();
             ui.separator();
-            ui.label(
-                egui::RichText::new(periodic.as_str())
-                    .font(theme::sans(tokens::FS_0, FontWeight::Regular))
-                    .color(Tokens::get(ui.ctx()).color.text_dim),
-            );
+            ui.set_max_width(list_width);
+            ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(periodic.as_str())
+                            .font(theme::sans(tokens::FS_0, FontWeight::Regular))
+                            .color(Tokens::get(ui.ctx()).color.text_dim),
+                    )
+                    .wrap(),
+                );
+            });
         });
+    ui.spacing_mut().combo_height = list_height;
+    ui.ctx()
+        .global_style_mut(|style| style.spacing.default_area_size = area);
     ui.ctx()
         .accesskit_node_builder(response.response.id, |node| {
             node.set_label(label.as_str());
         });
     response.response.on_hover_text(periodic);
+}
+
+/// The room the type list keeps from the window's bottom edge: its own frame
+/// and a gap.
+const TYPE_LIST_MARGIN: f32 = 16.0;
+
+/// What the periodic analyses do with a stimulus of `family`, as the engine
+/// does it: harmonic balance reads a type's harmonics, QPSS projects it onto
+/// its tones, and PSS reads its transient shape over one period. Every one of
+/// them refuses a changing bit sequence.
+fn periodic_reading(family: StimulusFamily) -> MessageId {
+    match family {
+        StimulusFamily::Dc | StimulusFamily::Pulse | StimulusFamily::Sin => {
+            MessageId::StimulusPeriodicReadsAll
+        }
+        StimulusFamily::MultiTone => MessageId::StimulusPeriodicReadsKeptTones,
+        StimulusFamily::Pwl => MessageId::StimulusPeriodicReadsRepeatingPwl,
+        StimulusFamily::Sffm | StimulusFamily::Am => MessageId::StimulusPeriodicReadsModulated,
+        StimulusFamily::PwlFile
+        | StimulusFamily::WaveFile
+        | StimulusFamily::Pat
+        | StimulusFamily::Exp
+        | StimulusFamily::Trnoise
+        | StimulusFamily::Trrandom => MessageId::StimulusPeriodicReadsPssOnly,
+        StimulusFamily::Prbs => MessageId::StimulusPeriodicRefusesBits,
+    }
 }
 
 /// One entry of the type menu: the plain name, and the keyword after it in
