@@ -636,3 +636,56 @@ fn a_range_opens_as_written_and_escape_leaves_the_row_alone() {
         }
     );
 }
+
+/// The Source and Supply menus list every source the run reaches, a cell's
+/// by its occurrence path, and offer only those a row can set: a source
+/// inside a cell, or one with no DC level, is listed with the reason.
+#[test]
+fn the_source_axis_lists_a_child_cells_source_by_its_path() {
+    use rspice_app_simulate::workbench::surfaces::simulate::page_runset::axis_sources;
+    use rspice_app_state::state::{Component, ComponentType, Point};
+
+    let mut app = crate::workbench::RSpiceApp::test_instance();
+    super::excitations::hierarchical_excitations(&mut app);
+    let mut chirp = Component::new(804, ComponentType::VoltageSourceSin, Point::new(40, 120));
+    chirp.name = "VIN".to_owned();
+    chirp.params = "va=1 freq=1k".to_owned();
+    app.state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .push(chirp);
+    app.state.sync_active_schematic_to_workspace();
+
+    let cell = app.state.model.plan_root_reference().cell;
+    let inside = |path: &str, occurrence: &str| {
+        Some(format!(
+            "{path} is drawn inside {occurrence}, and a run can set only the sources drawn on {cell}."
+        ))
+    };
+    let listed = axis_sources(&app.state.model);
+    assert_eq!(
+        listed
+            .iter()
+            .map(|source| (source.label.as_str(), source.source_refusal.clone()))
+            .collect::<Vec<_>>(),
+        [
+            ("VDD", None),
+            (
+                "VIN",
+                Some("VIN has no DC level for a run to set.".to_owned())
+            ),
+            ("/XA/V1", inside("/XA/V1", "/XA")),
+            ("/XB/V1", inside("/XB/V1", "/XB")),
+        ]
+    );
+    assert_eq!(
+        listed[1].supply_refusal.as_deref(),
+        Some("VIN is not a DC source, and a supply row scales only a DC source.")
+    );
+    assert_eq!(
+        listed[0].supply_refusal, None,
+        "VDD is a supply a row scales"
+    );
+}

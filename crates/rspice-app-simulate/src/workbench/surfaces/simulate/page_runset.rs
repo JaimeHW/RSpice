@@ -38,6 +38,9 @@ mod kept_trials;
 mod monte_carlo;
 mod optimization;
 mod points;
+mod sources;
+
+pub use sources::{AxisSource, axis_sources};
 #[cfg(test)]
 mod tests;
 
@@ -796,7 +799,7 @@ pub fn family_query_for_point(
 }
 
 /// What an axis of this plan may name: the test's variables and the
-/// independent sources the design places.
+/// independent sources drawn on the testbench.
 pub fn run_set_targets(model: &Model) -> run_set::RunSetTargets {
     let test_variables = model
         .sim_setup
@@ -813,15 +816,14 @@ pub fn run_set_targets(model: &Model) -> run_set::RunSetTargets {
         .as_ref()
         .map(|test_variables| run_set::quantities_of(test_variables))
         .unwrap_or_default();
-    let (sources, _) = crate::simulation::placed_sources::whole_design_excitations(
-        &model.library_manager,
-        &model.workspace,
-        &model.schematic,
-        model.sim_setup.analysis_plan.as_ref(),
-    );
+    let sources = axis_sources(model)
+        .into_iter()
+        .filter(|source| source.on_testbench)
+        .map(|source| source.reference)
+        .collect();
     run_set::RunSetTargets {
         variables,
-        sources: Some(sources.into_iter().map(|source| source.reference).collect()),
+        sources: Some(sources),
         parts: None,
         quantities,
         machine: machine_here(),

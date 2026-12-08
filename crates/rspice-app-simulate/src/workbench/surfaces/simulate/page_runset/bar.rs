@@ -276,15 +276,15 @@ fn add_menu(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<AddRow> {
         .response
         .menu_row_reason("Add a variable on the Variables page first.");
     });
-    let sources = sources(cx);
+    let sources = super::axis_sources(cx.model);
     ui.add_enabled_ui(!sources.is_empty(), |ui| {
         menu_button(ui, "Source/supply\u{2026}", |ui| {
-            let voltages = sources.iter().filter(|(_, voltage)| *voltage);
+            let voltages = sources.iter().filter(|source| source.voltage);
             ui.add_enabled_ui(addable.contains(&RunSetDimensionKind::Supply), |ui| {
                 menu_button(ui, "Supply", |ui| {
-                    for (name, _) in voltages {
-                        if ui.button(name).clicked() {
-                            picked = Some(AddRow::Supply(name.clone()));
+                    for source in voltages {
+                        if source_row(ui, source, source.supply_refusal.as_deref()) {
+                            picked = Some(AddRow::Supply(source.reference.clone()));
                         }
                     }
                 })
@@ -292,9 +292,9 @@ fn add_menu(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<AddRow> {
                 .menu_row_reason("There is a supply row already.");
             });
             ui.separator();
-            for (name, _) in &sources {
-                if ui.button(name).clicked() {
-                    picked = Some(AddRow::Source(name.clone()));
+            for source in &sources {
+                if source_row(ui, source, source.source_refusal.as_deref()) {
+                    picked = Some(AddRow::Source(source.reference.clone()));
                 }
             }
         })
@@ -323,19 +323,14 @@ fn variables(cx: &Cx<'_, SimulateFeature>) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The design's independent sources, each with whether it is a voltage
-/// source, which a supply row may set.
-fn sources(cx: &Cx<'_, SimulateFeature>) -> Vec<(String, bool)> {
-    let (sources, _) = crate::simulation::placed_sources::whole_design_excitations(
-        &cx.model.library_manager,
-        &cx.model.workspace,
-        &cx.model.schematic,
-        cx.model.sim_setup.analysis_plan.as_ref(),
-    );
-    sources
-        .into_iter()
-        .map(|source| (source.reference, source.is_voltage))
-        .collect()
+/// One source's row of the Source or Supply menu, listed by its occurrence
+/// and greyed with `refusal` when a row cannot set it. Whether it was taken.
+fn source_row(ui: &mut Ui, source: &super::AxisSource, refusal: Option<&str>) -> bool {
+    let row = ui.add_enabled(refusal.is_none(), egui::Button::new(source.label.as_str()));
+    match refusal {
+        Some(reason) => row.menu_row_reason(reason).clicked(),
+        None => row.clicked(),
+    }
 }
 
 /// Keep what was pressed in the bar for the page to apply after its tables

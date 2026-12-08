@@ -59,7 +59,7 @@ fn seeded(
 
 /// A root placing one supply and two instances of a master that places a sine
 /// source and an RF port.
-fn hierarchical_excitations(app: &mut RSpiceApp) {
+pub(super) fn hierarchical_excitations(app: &mut RSpiceApp) {
     use rspice_app_state::state::{ComponentType, LibraryCellInstance, Point};
 
     app.state

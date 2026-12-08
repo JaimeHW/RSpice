@@ -55,6 +55,37 @@ pub fn independent_source_card(
     }
 }
 
+/// Whether the card the source `driven` writes states a DC level: a DC, AC
+/// or noise source's own level, or `DC <level>` ahead of a waveform. A run
+/// set's Source or Supply row sets a source by rewriting that level, so it
+/// can set only such a source.
+#[must_use]
+pub fn source_card_states_dc(driven: &Component) -> bool {
+    matches!(
+        driven.kind,
+        ComponentType::VoltageSource
+            | ComponentType::CurrentSource
+            | ComponentType::VoltageSourceAc
+            | ComponentType::CurrentSourceAc
+            | ComponentType::VoltageSourceNoise
+            | ComponentType::CurrentSourceNoise
+    ) || NetlistGenerator::waveform_dc_level(
+        driven.kind,
+        &rspice_design::parameters::parse_params_string(&driven.params),
+    )
+    .is_some()
+}
+
+/// Whether a run set's Supply row can scale the source `driven`: its card is
+/// a DC level, with or without an AC drive, and no waveform.
+#[must_use]
+pub const fn supply_card_scales(driven: &Component) -> bool {
+    matches!(
+        driven.kind,
+        ComponentType::VoltageSource | ComponentType::VoltageSourceAc
+    )
+}
+
 impl<'a> NetlistGenerator<'a> {
     pub(super) fn validate_instance_parameters(&mut self) -> bool {
         for component in &self.schematic.components {

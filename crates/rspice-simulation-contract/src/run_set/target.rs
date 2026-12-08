@@ -255,8 +255,8 @@ pub struct PartTarget {
     pub parameters: Vec<String>,
 }
 
-/// What an axis may name: the test's variables, the design's independent
-/// sources and the drawing's parts. A list the caller cannot say is `None`,
+/// What an axis may name: the test's variables, the independent sources
+/// drawn on the testbench and the drawing's parts. A list the caller cannot say is `None`,
 /// and a name is then taken as written. Beside them, the quantity each
 /// variable is labelled with, which a unit written on its axis must agree
 /// with, and the machine the run set's points are held on, which bounds how
@@ -356,9 +356,11 @@ impl RunSetTargets {
         named(self.variables.as_deref(), name, "variable", "test")
     }
 
-    /// The design's source `name`, spelled as the deck spells it.
+    /// The testbench's source `name`, spelled as the deck spells it. A
+    /// source drawn inside a cell is not one: a run sets only the sources at
+    /// the top of its deck.
     pub fn source_named(&self, name: &str) -> Result<String, String> {
-        named(self.sources.as_deref(), name, "source", "design")
+        named(self.sources.as_deref(), name, "source", "testbench")
     }
 
     /// The part `name` names, a path from the design root (`/amp/R3`) or a
