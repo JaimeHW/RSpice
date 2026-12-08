@@ -1,7 +1,6 @@
 //! What the library says uses a stimulus: the sources that follow it, and
 //! each test's choice of it for a source on its testbench.
 
-use super::*;
 use crate::state::stimulus_library::definition::StimulusDefinition;
 use crate::state::{Component, ComponentType};
 use crate::workbench::design::test_host::DesignTestHost;
@@ -33,8 +32,7 @@ fn a_stimulus_a_test_chooses_is_in_use() {
         .choose_test_stimulus(41, id)
         .expect("the test chooses the tone");
 
-    let tally = project_use_tally(model);
-    let tone = tally.get("vin_tone").expect("a chosen stimulus is in use");
-    assert_eq!(tone.users, 1);
-    assert_eq!(tone.references, vec!["VIN".to_owned()]);
+    let uses = model.stimulus_use_index();
+    assert_eq!(uses.count(id), 1, "a chosen stimulus is in use");
+    assert_eq!(uses.references(id).collect::<Vec<_>>(), ["VIN"]);
 }

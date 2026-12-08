@@ -30,6 +30,7 @@ pub(crate) mod problems;
 pub mod program;
 mod proof;
 mod pwl;
+mod readings;
 mod tones;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -47,7 +48,7 @@ use crate::state::stimulus_library::definition::{
 };
 use crate::ui::tokens::Tokens;
 use crate::workbench::MessageId;
-use crate::workbench::app::actions::stimulus::StimulusUser;
+use crate::workbench::app_state::design_history::TestFollower;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::state::stimulus_editor::{LiveReading, read_field_from, stated_in_editor};
@@ -56,6 +57,7 @@ use crate::workbench::state::{NAME_FIELD, POINTS_FIELD, PreviewSpan};
 use super::super::design_system::{WorkbenchIcon, empty_state_with_actions};
 
 pub use problems::refresh as refresh_problems;
+pub use readings::{StimulusReadings, StoredReading};
 
 /// One thing the reader asked the instrument to do.
 ///
@@ -191,7 +193,7 @@ pub struct Stage {
     pub spec: Arc<Result<String, Vec<String>>>,
     /// Every placed source the active test's design reaches that follows
     /// this stimulus.
-    pub users: Vec<StimulusUser>,
+    pub users: Arc<[TestFollower]>,
     /// The sources the active test drives with it by its own choice, by name.
     pub chosen: Vec<String>,
     /// How many uses it has in the whole project: the placed sources that
@@ -391,14 +393,30 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
     let can_redo =
         !read_only && stimulus_step_available(cx.model, &cx.state.symbol, HistoryDirection::Redo);
     let reading = {
-        let held = cx.model.workspace.content.stimulus_library.by_name(&name)?;
+        let held = cx
+            .model
+            .workspace
+            .content
+            .stimulus_library
+            .shared_by_name(&name)?;
         let registry = &cx.state.property_registry;
+        let readings = &mut cx.state.stimulus_readings;
         // The contract is read by the rules the active test's run reads the
         // card by, so they key the reading too.
         let rules = timing.rules;
         cx.state
             .stimulus_editor
             .live_reading(held, rules, |record, run| {
+                // Nothing typed: the record is the one the project holds, and
+                // the list has read it already.
+                if Arc::ptr_eq(record, held) && Arc::ptr_eq(run, held) {
+                    let stored = readings.of(registry, held, rules);
+                    return (
+                        Arc::clone(&stored.spec),
+                        Arc::clone(&stored.contract),
+                        Arc::clone(&stored.engine_refusal),
+                    );
+                }
                 let spec = StimulusRealization::spec(run).map_err(|errors| {
                     errors
                         .iter()
@@ -406,9 +424,9 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
                         .collect()
                 });
                 (
-                    spec,
-                    stimulus::contract_findings_under(registry, record, rules),
-                    parser_refusal(run),
+                    Arc::new(spec),
+                    Arc::new(stimulus::contract_findings_under(registry, record, rules)),
+                    Arc::new(parser_refusal(run)),
                 )
             })
     };
@@ -419,9 +437,9 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
     let editing_field = editor.editing_field(reading.held.id()).map(str::to_owned);
     let focus_field = editor.take_focus_field();
     let focus_name = focus_field.as_deref() == Some(NAME_FIELD) && !read_only;
-    let users = stimulus::design_users(cx.model, &name);
+    let users = cx.model.test_followers().of(reading.held.id());
     let chosen = stimulus::chosen_in_this_test(cx.model, reading.held.id());
-    let project_users = cx.model.stimulus_uses(reading.held.id()).count();
+    let project_users = cx.model.stimulus_use_index().count(reading.held.id());
     let typed_name = (editing_field.as_deref() == Some(NAME_FIELD))
         .then(|| {
             cx.state
@@ -527,16 +545,26 @@ fn findings(
             message,
         });
     }
-    findings.extend(record_findings(
-        &cx.state.property_registry,
-        RecordReading {
-            record,
-            params: &reading.params,
-            spec: &reading.spec,
-            contract: &reading.contract,
-            engine_refusal: reading.engine_refusal.as_deref(),
-        },
-    ));
+    let stored = cx
+        .state
+        .stimulus_readings
+        .get(&reading.held)
+        .filter(|_| Arc::ptr_eq(&reading.record, &reading.held));
+    match stored {
+        // Nothing typed: what the list and the Problems page read off the
+        // record the project holds.
+        Some(stored) => findings.extend(stored.findings.iter().cloned()),
+        None => findings.extend(record_findings(
+            &cx.state.property_registry,
+            RecordReading {
+                record,
+                params: &reading.params,
+                spec: &reading.spec,
+                contract: &reading.contract,
+                engine_refusal: reading.engine_refusal.as_deref(),
+            },
+        )),
+    }
     findings.sort_by_key(|finding| finding.severity);
     findings
 }
@@ -550,6 +578,18 @@ struct RecordReading<'a> {
     engine_refusal: Option<&'a str>,
 }
 
+/// What [`stored_findings`] reads off a record, and the findings it makes.
+pub(crate) struct StoredFindings {
+    /// The specification the generator writes, or its refusals.
+    pub spec: Result<String, Vec<String>>,
+    /// What the source contract says.
+    pub contract: Vec<crate::state::SourceContractFinding>,
+    /// What the engine's parser says when it refuses the card.
+    pub engine_refusal: Option<String>,
+    /// Every finding, errors first.
+    pub findings: Vec<Finding>,
+}
+
 /// Everything wrong or worth saying about a stimulus as the project holds
 /// it, read by `rules`, errors first: what the Problems page lists and the
 /// library's rows mark. The instrument reads the same findings off the
@@ -558,7 +598,7 @@ pub(crate) fn stored_findings(
     registry: &crate::properties::PropertyEditorSchema,
     record: &StimulusDefinition,
     rules: rspice_core::netlist::SourceRules,
-) -> Vec<Finding> {
+) -> StoredFindings {
     let params = crate::state::parse_params_string(&record.params);
     let spec = StimulusRealization::spec(record).map_err(|errors| {
         errors
@@ -580,7 +620,12 @@ pub(crate) fn stored_findings(
         },
     );
     findings.sort_by_key(|finding| finding.severity);
-    findings
+    StoredFindings {
+        spec,
+        contract,
+        engine_refusal,
+        findings,
+    }
 }
 
 /// What the generator, the field sheet, the contract and the engine's

@@ -94,6 +94,7 @@ pub fn use_groups<'a>(
         .stimulus_library
         .definitions()
         .iter()
+        .map(|held| &**held)
         .filter(|definition| definition.refusal_for(component).is_none())
         .filter(|definition| matches(definition, &needle))
         .collect();

@@ -252,21 +252,27 @@ impl StimulusEditorState {
     /// The record on screen and what is read off it, read again only when
     /// the record the project holds or the text typed into it has changed.
     ///
+    /// `held` is the library's own shared record, and the reading keeps it,
+    /// so a frame handed the same record knows the reading current without
+    /// comparing a field: a record the library changed is another record.
+    /// With nothing typed into it, the record on screen and the record a run
+    /// reads are `held` itself, never a copy.
+    ///
     /// `read` is asked once per change, with the record on screen and the
     /// record a run reads, for the generator's line, the contract's findings
     /// and the engine parser's refusal; every frame in between shares what
     /// it said.
     pub fn live_reading(
         &mut self,
-        held: &StimulusDefinition,
+        held: &Arc<StimulusDefinition>,
         rules: SourceRules,
         read: impl FnOnce(
-            &StimulusDefinition,
-            &StimulusDefinition,
+            &Arc<StimulusDefinition>,
+            &Arc<StimulusDefinition>,
         ) -> (
-            Result<String, Vec<String>>,
-            Vec<SourceContractFinding>,
-            Option<String>,
+            Arc<Result<String, Vec<String>>>,
+            Arc<Vec<SourceContractFinding>>,
+            Arc<Option<String>>,
         ),
     ) -> LiveReading {
         let field = self
@@ -277,13 +283,17 @@ impl StimulusEditorState {
         if let Some((typed, read_by, reading)) = &self.reading
             && *typed == field
             && *read_by == rules
-            && *reading.held == *held
+            && Arc::ptr_eq(&reading.held, held)
         {
             return reading.clone();
         }
-        let record = Arc::new(self.live_record(held));
+        let held = Arc::clone(held);
+        let record = if field.is_some() {
+            Arc::new(self.live_record(&held))
+        } else {
+            Arc::clone(&held)
+        };
         let params = crate::state::parse_params_string(&record.params);
-        let held = Arc::new(held.clone());
         // Text its field refuses stays in the field with the reason under
         // it, and committing it writes nothing: the line and the waveform
         // are the run's, so they keep what the project holds.
@@ -301,9 +311,9 @@ impl StimulusEditorState {
             record,
             run,
             params: Arc::new(params),
-            spec: Arc::new(spec),
-            contract: Arc::new(contract),
-            engine_refusal: Arc::new(engine_refusal),
+            spec,
+            contract,
+            engine_refusal,
         };
         self.reading = Some((field, rules, reading.clone()));
         reading

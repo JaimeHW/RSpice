@@ -477,7 +477,7 @@ fn user_summary(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, stage: &Stage) {
         let names = stage
             .users
             .iter()
-            .map(|user| user.source.reference.as_str())
+            .map(|user| user.reference.as_str())
             .chain(stage.chosen.iter().map(String::as_str))
             .collect::<Vec<_>>()
             .join(" \u{b7} ");
@@ -517,14 +517,19 @@ fn user_summary(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, stage: &Stage) {
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &text));
     if !stage.users.is_empty() {
-        response.on_hover_text(
-            stage
-                .users
-                .iter()
-                .map(|user| format!("{} \u{b7} {}", user.source.reference, user.occurrence))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
+        // Spelled only while the pointer is on it: a design of thousands of
+        // followers is a line each.
+        response.on_hover_ui(|ui| {
+            ui.set_max_width(ui.spacing().tooltip_width);
+            ui.add(egui::Label::new(
+                stage
+                    .users
+                    .iter()
+                    .map(|user| format!("{} \u{b7} {}", user.reference, user.occurrence))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ));
+        });
     }
 }
 

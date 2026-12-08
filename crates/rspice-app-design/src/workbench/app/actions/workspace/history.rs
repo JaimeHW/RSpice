@@ -341,7 +341,7 @@ fn take_stimulus_step(parts: &mut HistoryStepParts<'_>, direction: HistoryDirect
         .stimulus_library
         .definitions()
         .iter()
-        .find(|held| before.get(held.id()) != Some(*held))
+        .find(|held| before.shared(held.id()) != Some(*held))
         .map(|held| held.name().to_owned());
     if let Some(name) = changed {
         *parts.design.selected_stimulus_definition = Some(name);

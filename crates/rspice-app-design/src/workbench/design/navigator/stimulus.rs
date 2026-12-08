@@ -15,8 +15,9 @@
 //!
 //! Nothing here decides a fact. The groups are `StimulusFamily::ALL`, the key
 //! figure is `placed_sources::source_key_figure_spelled`, the use counts are
-//! the whole project's through `actions::stimulus::project_use_tally`, and a
-//! row's problems are the ones the Problems page lists about it. This module
+//! the whole project's through `Model::stimulus_use_index`, and a row's
+//! problems are the ones the Problems page lists about it, read once per
+//! change of the stimulus through `StimulusReadings`. This module
 //! owns where those land and which press changes which of them.
 //!
 //! The scope and order above the tree and the problem count below it are
@@ -29,12 +30,12 @@ mod row;
 #[cfg(any(test, feature = "test-support"))]
 pub mod tests;
 
-use std::collections::HashMap;
+use std::sync::Arc;
 
 use egui::{Key, Modifiers, Rect, ScrollArea, Sense, Ui, UiBuilder};
 use rspice_vocabulary::natural_order::natural_cmp;
 
-use crate::properties::{PropertyEditorSchema, source_preview};
+use crate::properties::source_preview;
 use crate::simulation::placed_sources;
 use crate::simulation::stimulus_realize::WaveformTrace;
 use crate::state::stimulus_library::definition::{
@@ -46,16 +47,17 @@ use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::table::EditOutcome;
 use crate::ui::widgets::{ListRename, ListRow, row_menu_popup};
 use crate::workbench::MessageId;
-use crate::workbench::app::actions::stimulus::{self as stimulus_actions, UseTally};
+use crate::workbench::app::actions::stimulus as stimulus_actions;
+use crate::workbench::app_state::design_history::StimulusUseIndex;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::design::commands::DesignCommand;
 use crate::workbench::docks::navigator::stimulus_browser_state::{
-    RowFacts, StimulusBrowserState, StimulusOrder, StimulusRename, StimulusScope,
+    StimulusBrowserState, StimulusOrder, StimulusRename, StimulusScope,
 };
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::localization::MessageCatalog;
 use crate::workbench::state::{NavigatorTreeNode, Workspace};
-use crate::workbench::surfaces::stimulus::{Finding, new_menu, problems};
+use crate::workbench::surfaces::stimulus::{StimulusReadings, StoredReading, new_menu};
 
 use super::super::super::design_system::{Problem, WorkbenchIcon, labeled_icon_button};
 use crate::workbench::docks::navigator::{empty_navigator_row, nav_matches};
@@ -67,10 +69,6 @@ const FOOTER_BAND: f32 = 30.0;
 const INSET: f32 = 8.0;
 /// Air between the scope and the view options.
 const BAND_GAP: f32 = 4.0;
-
-/// How many sources in the project follow each stimulus, by the name the
-/// library spells.
-type Tally = HashMap<String, UseTally>;
 
 /// One type's run of stimuli.
 struct Group<'a> {
@@ -135,6 +133,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     // sixty-four samples per stimulus per frame to draw a picture the cache
     // is already holding.
     let mut browser = std::mem::take(&mut cx.state.stimulus_browser);
+    // The readings too, so the rows can borrow them while the frame acts.
+    let mut readings = std::mem::take(&mut cx.state.stimulus_readings);
     let timing = crate::workbench::app::actions::property_edit::stimulus_preview_timing(cx.model);
     let rules = timing.rules;
     let variables =
@@ -146,11 +146,12 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         timing,
         &variables,
     );
-    let registry = &cx.state.property_registry;
-    browser.facts(library, rules, |definition| {
-        row_facts(registry, definition, rules)
-    });
-    let tally = stimulus_actions::project_use_tally(cx.model);
+    readings.settle(&cx.state.property_registry, library, rules);
+    let uses = cx.model.stimulus_use_index();
+    let known = Known {
+        readings: &readings,
+        uses: &uses,
+    };
     let open = cx
         .state
         .selected_stimulus_definition
@@ -160,9 +161,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     browser.settle_selection(library, open);
     let arrived = browser.arrived(open);
     if arrived {
-        reveal(cx, &mut browser, open, &tally);
+        reveal(cx, &mut browser, open, &known);
     }
-    let counts = scope_counts(cx, &browser, &tally);
+    let counts = scope_counts(cx, &known);
     let writable = cx.model.stimuli_refusal().is_none();
     let mut asked = Vec::new();
 
@@ -196,7 +197,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     let mut rename = browser.rename.take();
     let mut shown = Vec::new();
     {
-        let groups = groups(cx, &browser, browser.scope, order, &tally);
+        let groups = groups(cx, &browser, &known, browser.scope, order);
         in_band(ui, tree_rect, |ui| {
             if groups.is_empty() {
                 if no_match(ui, cx) {
@@ -238,6 +239,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     });
     browser.set_shown(shown);
     cx.state.stimulus_browser = browser;
+    cx.state.stimulus_readings = readings;
     for action in asked {
         apply(cx, open, action);
     }
@@ -349,30 +351,24 @@ fn tree(
     }
 }
 
-/// What one stimulus's row reads off it: its problems, the one number that
-/// tells it apart from others of its type, and what its mini shows without
-/// a curve.
-fn row_facts(
-    registry: &PropertyEditorSchema,
-    definition: &StimulusDefinition,
-    rules: rspice_core::netlist::SourceRules,
-) -> RowFacts {
-    let found = problems::problems(registry, definition, rules);
-    let worst = if found.iter().any(Finding::blocking) {
-        Some(Problem::Failure)
-    } else if found.is_empty() {
-        None
-    } else {
-        Some(Problem::Warning)
-    };
-    RowFacts {
-        problems: found.len(),
-        worst,
-        figure: placed_sources::source_key_figure_spelled(
-            &definition.transient_component(),
-            source_preview::display_spelling,
-        ),
-        gap: source_preview::MiniGap::of(definition),
+/// What every row reads that the stimulus does not hold itself: what it
+/// says, read once per change of it, and who uses it, read once per change
+/// of the project.
+struct Known<'a> {
+    readings: &'a StimulusReadings,
+    uses: &'a StimulusUseIndex,
+}
+
+impl Known<'_> {
+    /// What `definition` says, as the project holds it.
+    fn reading(&self, definition: &Arc<StimulusDefinition>) -> Option<&StoredReading> {
+        self.readings.get(definition)
+    }
+
+    /// How many problems the Problems page lists about `definition`.
+    fn problems(&self, definition: &Arc<StimulusDefinition>) -> usize {
+        self.reading(definition)
+            .map_or(0, |reading| reading.problems)
     }
 }
 
@@ -383,19 +379,16 @@ fn reveal(
     cx: &mut Cx<'_, DesignFeature>,
     browser: &mut StimulusBrowserState,
     open: Option<StimulusId>,
-    tally: &Tally,
+    known: &Known<'_>,
 ) {
     let library = &cx.model.workspace.content.stimulus_library;
-    let Some(open) = open.and_then(|id| library.get(id)) else {
+    let Some(open) = open.and_then(|id| library.shared(id)) else {
         return;
     };
-    let held = tally.get(open.name());
     let query = cx.wb.navigator_filter().trim().to_lowercase();
-    let hidden_by_filter = !matches(open, held, &query);
-    let users = held.map_or(0, |held| held.users);
-    let has_problems = browser
-        .row_facts(open)
-        .is_some_and(|facts| facts.problems > 0);
+    let hidden_by_filter = !matches(open, known.uses, &query);
+    let users = known.uses.count(open.id());
+    let has_problems = known.problems(open) > 0;
     if !browser.scope.admits(users, has_problems) {
         browser.scope = StimulusScope::All;
     }
@@ -443,11 +436,7 @@ impl ScopeCounts {
     }
 }
 
-fn scope_counts(
-    cx: &Cx<'_, DesignFeature>,
-    browser: &StimulusBrowserState,
-    tally: &Tally,
-) -> ScopeCounts {
+fn scope_counts(cx: &Cx<'_, DesignFeature>, known: &Known<'_>) -> ScopeCounts {
     let library = &cx.model.workspace.content.stimulus_library;
     let mut counts = ScopeCounts {
         all: library.len(),
@@ -458,15 +447,12 @@ fn scope_counts(
         failing: false,
     };
     for definition in library.definitions() {
-        if tally
-            .get(definition.name())
-            .is_some_and(|held| held.users > 0)
-        {
+        if known.uses.count(definition.id()) > 0 {
             counts.in_use += 1;
         } else {
             counts.unused += 1;
         }
-        if let Some(facts) = browser.row_facts(definition)
+        if let Some(facts) = known.reading(definition)
             && facts.problems > 0
         {
             counts.with_problems += 1;
@@ -486,39 +472,35 @@ fn scope_counts(
 fn groups<'a>(
     cx: &Cx<'_, DesignFeature>,
     browser: &'a StimulusBrowserState,
+    known: &Known<'_>,
     scope: StimulusScope,
     order: StimulusOrder,
-    tally: &Tally,
 ) -> Vec<Group<'a>> {
     let query = cx.wb.navigator_filter().trim().to_lowercase();
     let library = &cx.model.workspace.content.stimulus_library;
     StimulusFamily::ALL
         .into_iter()
         .filter_map(|family| {
-            let mut members: Vec<(&StimulusDefinition, Option<&UseTally>)> = library
+            // Each name folded once, not once per comparison.
+            let mut members: Vec<(&Arc<StimulusDefinition>, usize, String)> = library
                 .definitions()
                 .iter()
                 .filter(|definition| definition.family() == family)
-                .map(|definition| (definition, tally.get(definition.name())))
-                .filter(|(definition, held)| {
-                    let users = held.map_or(0, |held| held.users);
-                    let has_problems = browser
-                        .row_facts(definition)
-                        .is_some_and(|facts| facts.problems > 0);
-                    scope.admits(users, has_problems) && matches(definition, *held, &query)
+                .map(|definition| (definition, known.uses.count(definition.id())))
+                .filter(|(definition, users)| {
+                    let has_problems = known.problems(definition) > 0;
+                    scope.admits(*users, has_problems) && matches(definition, known.uses, &query)
                 })
+                .map(|(definition, users)| (definition, users, definition.name().to_lowercase()))
                 .collect();
             if members.is_empty() {
                 return None;
             }
-            members.sort_by(|(a, a_held), (b, b_held)| {
-                let by_name = || natural_cmp(&a.name().to_lowercase(), &b.name().to_lowercase());
+            members.sort_by(|(_, a_users, a), (_, b_users, b)| {
+                let by_name = || natural_cmp(a, b);
                 match order {
                     StimulusOrder::Name => by_name(),
-                    StimulusOrder::Uses => {
-                        let uses = |held: &Option<&UseTally>| held.map_or(0, |held| held.users);
-                        uses(b_held).cmp(&uses(a_held)).then_with(by_name)
-                    }
+                    StimulusOrder::Uses => b_users.cmp(a_users).then_with(by_name),
                 }
             });
             Some(Group {
@@ -533,7 +515,9 @@ fn groups<'a>(
                         .holds(Workspace::Stimulus, &folded_node(family)),
                 rows: members
                     .into_iter()
-                    .map(|(definition, held)| row(browser, definition, held, cx.wb.messages()))
+                    .map(|(definition, users, _)| {
+                        row(browser, known, definition, users, cx.wb.messages())
+                    })
                     .collect(),
             })
         })
@@ -543,29 +527,27 @@ fn groups<'a>(
 /// Whether one stimulus answers the filter: its name, its type by name or by
 /// the keyword its line carries, the purpose it was saved with, or a placed
 /// source that follows it.
-fn matches(definition: &StimulusDefinition, tally: Option<&UseTally>, query: &str) -> bool {
+fn matches(definition: &StimulusDefinition, uses: &StimulusUseIndex, query: &str) -> bool {
     if query.is_empty() {
         return true;
     }
     nav_matches(query, definition.name())
         || definition.family().answers(query)
         || nav_matches(query, &definition.purpose)
-        || tally.is_some_and(|tally| {
-            tally
-                .references
-                .iter()
-                .any(|reference| nav_matches(query, reference))
-        })
+        || uses
+            .references(definition.id())
+            .any(|reference| nav_matches(query, reference))
 }
 
 /// One stimulus's row.
 fn row<'a>(
     browser: &'a StimulusBrowserState,
-    definition: &StimulusDefinition,
-    tally: Option<&UseTally>,
+    known: &Known<'_>,
+    definition: &Arc<StimulusDefinition>,
+    users: usize,
     messages: MessageCatalog,
 ) -> Row<'a> {
-    let facts = browser.row_facts(definition);
+    let facts = known.reading(definition);
     let figure = match facts {
         Some(facts) => facts.figure.clone(),
         None => placed_sources::source_key_figure_spelled(
@@ -586,7 +568,7 @@ fn row<'a>(
         meta: if problems > 0 {
             problems_text(messages, problems)
         } else {
-            meta_line(definition, &figure, tally)
+            meta_line(definition, &figure, users)
         },
         problem: facts.and_then(|facts| facts.worst),
         curve: browser.mini(definition).unwrap_or(&source_preview::NO_MINI),
@@ -602,7 +584,7 @@ fn row<'a>(
 /// distinguishes them. The figure is
 /// [`placed_sources::source_key_figure_spelled`], spelled the way the link
 /// dialog spells it so one stimulus reads the same on both surfaces.
-fn meta_line(definition: &StimulusDefinition, figure: &str, tally: Option<&UseTally>) -> String {
+fn meta_line(definition: &StimulusDefinition, figure: &str, users: usize) -> String {
     let mut parts = Vec::new();
     if definition.kind() == StimulusKind::Current {
         parts.push(StimulusKind::Current.letter().to_owned());
@@ -610,8 +592,8 @@ fn meta_line(definition: &StimulusDefinition, figure: &str, tally: Option<&UseTa
     if !figure.is_empty() {
         parts.push(figure.to_owned());
     }
-    if let Some(tally) = tally.filter(|tally| tally.users > 0) {
-        parts.push(counted(tally.users, "use", "uses"));
+    if users > 0 {
+        parts.push(counted(users, "use", "uses"));
     }
     parts.join(" \u{b7} ")
 }

@@ -223,6 +223,10 @@ pub struct DesignState {
     /// slice, and the waveform each row draws. Runtime-only, because both are
     /// readings of the project rather than part of it.
     pub stimulus_browser: crate::workbench::docks::StimulusBrowserState,
+    /// What each stimulus says as the project holds it, read once per change
+    /// of it and shared by the list, the instrument and the Problems page.
+    /// Runtime-only, as the browser is.
+    pub stimulus_readings: crate::workbench::surfaces::stimulus::StimulusReadings,
     /// What Copy in the library last took: the copied stimuli as a stimulus
     /// file's text. It belongs to the app, not to one project, so Paste
     /// brings them into another, as the schematic clipboard does. Never
@@ -448,6 +452,7 @@ impl DesignState {
         self.selected_stimulus_definition = None;
         self.stimulus_editor.clear();
         self.stimulus_browser.clear();
+        self.stimulus_readings.clear();
         // What the clash question asked was about the project that closed.
         self.stimulus_exchange.close();
     }

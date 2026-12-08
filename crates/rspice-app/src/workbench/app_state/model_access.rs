@@ -245,6 +245,7 @@ impl AppState {
         rspice_app_design::workbench::surfaces::stimulus::refresh_problems(
             &mut self.model,
             &self.design.property_registry,
+            &mut self.design.stimulus_readings,
             facts,
         );
         let published = self.model.diagnostics.generation();

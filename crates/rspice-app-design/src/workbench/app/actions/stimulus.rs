@@ -14,8 +14,6 @@
 //! What both halves read — who uses a stimulus, and what the engine contract
 //! says about one — is here.
 
-use std::collections::HashMap;
-
 use crate::diagnostics::{LogSeverity, LogSource};
 use crate::properties::PropertyEditorSchema;
 use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusId};
@@ -147,47 +145,6 @@ pub struct StimulusUser {
     pub on_this_sheet: bool,
     /// The occurrence the run reaches it through, as a column states it.
     pub occurrence: String,
-}
-
-/// How many uses each stimulus has in the project: the sources that follow
-/// it, and the sources tests drive with it.
-///
-/// One pass for the whole library rather than a search per row: a browser
-/// listing fourteen stimuli would otherwise read the project fourteen times
-/// for one number per row. Every cell view and every test counts, whether
-/// the active plan reaches it or not, because that is what a change to the
-/// stimulus reaches.
-#[must_use]
-pub(crate) fn project_use_tally(model: &Model) -> HashMap<String, UseTally> {
-    let library = &model.workspace.content.stimulus_library;
-    let mut tally: HashMap<String, UseTally> = HashMap::new();
-    for definition in library.definitions() {
-        let uses = model.stimulus_uses(definition.id());
-        if uses.is_empty() {
-            continue;
-        }
-        let entry = tally.entry(definition.name().to_owned()).or_default();
-        entry.users = uses.count();
-        entry.references = uses
-            .followers
-            .into_iter()
-            .map(|user| user.reference)
-            .chain(uses.tests.into_iter().flat_map(|choosing| choosing.sources))
-            .collect();
-    }
-    tally
-}
-
-/// What one stimulus's users amount to, for a row that has space for one
-/// number and a filter that searches for a second thing.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct UseTally {
-    /// How many uses: placed sources that follow this stimulus, and sources
-    /// a test drives with it.
-    pub users: usize,
-    /// The name of each source using it, so a browser can answer a filter
-    /// naming an instance without reading the project once per row.
-    pub references: Vec<String>,
 }
 
 /// The stimulus the library browser is on, by the name the library spells.

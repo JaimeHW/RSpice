@@ -17,15 +17,11 @@
 //! browser's row and the dialog's row are one evaluation of one picture at two
 //! sizes.
 
-use std::collections::HashMap;
-
-use crate::properties::source_preview::{self, MiniCache, MiniGap, MiniKey};
+use crate::properties::source_preview::{self, MiniCache};
 use crate::simulation::stimulus_realize::{PreviewTiming, WaveformTrace};
 use crate::state::StimulusLibrary;
 use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusId};
-use crate::ui::widgets::Problem;
 use crate::workbench::MessageId;
-use rspice_core::netlist::SourceRules;
 
 /// Which slice of the library the browser is showing.
 ///
@@ -107,19 +103,6 @@ impl StimulusOrder {
     }
 }
 
-/// What a row and the strip's counts read off one stimulus.
-#[derive(Debug, Clone)]
-pub(crate) struct RowFacts {
-    /// How many problems the Problems page lists about it.
-    pub problems: usize,
-    /// The mark of the worst of them.
-    pub worst: Option<Problem>,
-    /// The one number that tells it apart from others of its type.
-    pub figure: String,
-    /// What its mini shows where it has no curve.
-    pub gap: MiniGap,
-}
-
 /// A name being typed into its row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StimulusRename {
@@ -150,13 +133,6 @@ pub struct StimulusBrowserState {
     /// is one the reader arrived at, and the list shows it.
     revealed: Option<StimulusId>,
     minis: MiniCache,
-    /// Each stimulus's row facts, beside the version of it they were read
-    /// from. The generator's line, the contract and the key figure each read
-    /// the whole record, a PWL table point by point; a frame that changed
-    /// nothing compares the record and reads none of it.
-    facts: HashMap<StimulusId, (StimulusDefinition, RowFacts)>,
-    /// The rules the row facts were read by.
-    facts_read_by: Option<SourceRules>,
     /// How many minis have been evaluated since this browser was opened. The
     /// cache is a claim about per-frame cost, and this is what lets a test hold
     /// the browser to it.
@@ -183,47 +159,11 @@ impl StimulusBrowserState {
         &self.minis
     }
 
-    /// Read the row facts of every stimulus that changed since they were
-    /// last read, by `rules`, and drop those of stimuli the library no
-    /// longer holds. Rules other than the ones they were read by read every
-    /// row again: what the deck refuses depends on them.
-    pub(crate) fn facts(
-        &mut self,
-        library: &StimulusLibrary,
-        rules: SourceRules,
-        read: impl Fn(&StimulusDefinition) -> RowFacts,
-    ) {
-        if self.facts_read_by != Some(rules) {
-            self.facts.clear();
-            self.facts_read_by = Some(rules);
-        }
-        self.facts.retain(|id, _| library.get(*id).is_some());
-        for definition in library.definitions() {
-            let fresh = self
-                .facts
-                .get(&definition.id())
-                .is_some_and(|(held, _)| held == definition);
-            if !fresh {
-                self.facts
-                    .insert(definition.id(), (definition.clone(), read(definition)));
-            }
-        }
-    }
-
-    /// One stimulus's row facts, as last read.
-    #[must_use]
-    pub(crate) fn row_facts(&self, definition: &StimulusDefinition) -> Option<&RowFacts> {
-        self.facts
-            .get(&definition.id())
-            .filter(|(held, _)| held == definition)
-            .map(|(_, facts)| facts)
-    }
-
     /// The mini for one stimulus as the project holds it, if it has been
     /// evaluated.
     #[must_use]
     pub fn mini(&self, definition: &StimulusDefinition) -> Option<&Result<WaveformTrace, String>> {
-        self.minis.get(&MiniKey::of(definition))
+        self.minis.of(definition)
     }
 
     /// How many waveforms this browser has asked the engine for.
@@ -322,7 +262,7 @@ impl StimulusBrowserState {
             held = library
                 .definitions()
                 .iter()
-                .map(StimulusDefinition::id)
+                .map(|record| record.id())
                 .collect();
             held.as_slice()
         };

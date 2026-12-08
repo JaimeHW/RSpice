@@ -21,7 +21,7 @@ use crate::workbench::app_state::diagnostic_store::{
 };
 use crate::workbench::app_state::{Model, SlotFacts};
 
-use super::{Finding, Severity};
+use super::{Finding, Severity, StimulusReadings};
 
 /// Producer identity every stimulus record carries.
 const STIMULUS_PRODUCER: &str = "rspice.design.stimuli";
@@ -33,8 +33,14 @@ const REFUSED: &str = "STIMULUS-REFUSED";
 const ADVISORY: &str = "STIMULUS-ADVISORY";
 
 /// Publish what is wrong in the project's stimuli, unless the batch on the
-/// page still describes them.
-pub fn refresh(model: &mut Model, registry: &PropertyEditorSchema, facts: SlotFacts) {
+/// page still describes them. Each stimulus is read through `readings`, so
+/// a change to one reads that one again and no other.
+pub fn refresh(
+    model: &mut Model,
+    registry: &PropertyEditorSchema,
+    readings: &mut StimulusReadings,
+    facts: SlotFacts,
+) {
     let inputs = DiagnosticInputs::Stimuli;
     if model
         .diagnostics
@@ -43,7 +49,7 @@ pub fn refresh(model: &mut Model, registry: &PropertyEditorSchema, facts: SlotFa
     {
         return;
     }
-    let records = records(model, registry);
+    let records = records(model, registry, readings);
     // One record per finding, keyed by the stimulus and the field; the
     // store's refusals are for batches no producer here can make.
     if let Err(error) = model.publish_diagnostics(inputs, records, facts) {
@@ -51,36 +57,28 @@ pub fn refresh(model: &mut Model, registry: &PropertyEditorSchema, facts: SlotFa
     }
 }
 
-/// The findings a row and the Problems page count for one stimulus: those
-/// the deck refuses and those that are most likely a mistake. A note says
-/// what a field does, and is no problem.
-pub(crate) fn problems(
-    registry: &PropertyEditorSchema,
-    stimulus: &StimulusDefinition,
-    rules: rspice_core::netlist::SourceRules,
-) -> Vec<Finding> {
-    super::stored_findings(registry, stimulus, rules)
-        .into_iter()
-        .filter(|finding| finding.severity != Severity::Note)
-        .collect()
-}
-
 /// One canonical record per problem of every stimulus, in the library's
 /// order.
-fn records(model: &Model, registry: &PropertyEditorSchema) -> Vec<DiagnosticRecord> {
+fn records(
+    model: &Model,
+    registry: &PropertyEditorSchema,
+    readings: &mut StimulusReadings,
+) -> Vec<DiagnosticRecord> {
     let project = model.workspace.content.project.id();
     let revision = model.workspace.content.project.revision().get();
     let rules = crate::workbench::app::actions::property_edit::stimulus_preview_timing(model).rules;
-    let found: Vec<(&StimulusDefinition, Finding)> = model
-        .workspace
-        .content
-        .stimulus_library
+    let library = &model.workspace.content.stimulus_library;
+    readings.settle(registry, library, rules);
+    let readings = &*readings;
+    let found: Vec<(&StimulusDefinition, Finding)> = library
         .definitions()
         .iter()
         .flat_map(|stimulus| {
-            problems(registry, stimulus, rules)
+            readings
+                .get(stimulus)
                 .into_iter()
-                .map(move |finding| (stimulus, finding))
+                .flat_map(|reading| reading.problem_findings().cloned())
+                .map(move |finding| (&**stimulus, finding))
         })
         .collect();
     let keys: Vec<FindingKey> = found

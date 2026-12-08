@@ -71,11 +71,13 @@ enum Verb {
 
 pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     let library = &cx.model.workspace.content.stimulus_library;
+    // The library's own record, shared rather than copied, and the users
+    // read once per change of the project.
     let Some(definition) = cx
         .state
         .selected_stimulus_definition
         .as_deref()
-        .and_then(|name| library.by_name(name))
+        .and_then(|name| library.shared_by_name(name))
         .cloned()
     else {
         muted_inspector_copy(
@@ -85,14 +87,15 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         return;
     };
 
-    let users = cx.model.stimulus_users(definition.id());
+    let uses = cx.model.stimulus_use_index();
+    let users = uses.followers(definition.id());
     let chosen = stimulus_actions::tests_choosing(cx.model, definition.id());
     let mut verbs = Vec::new();
-    users_section(ui, cx, &users, &chosen, &mut verbs);
+    users_section(ui, cx, users, &chosen, &mut verbs);
     variables_section(ui, cx, &definition);
     notes_section(ui, cx, &definition, &mut verbs);
     for verb in verbs {
-        apply(cx, &definition, &users, verb);
+        apply(cx, &definition, users, verb);
     }
 }
 

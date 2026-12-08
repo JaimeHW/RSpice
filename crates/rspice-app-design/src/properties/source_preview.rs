@@ -17,6 +17,8 @@
 //! `{:.2e}`, so a 3 mV sine was labelled `3.00e-3` on a surface whose whole job
 //! is to say what a source does.
 
+use std::sync::Arc;
+
 use egui::{Align2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use rspice_core::netlist::SourceSpec;
 
@@ -82,7 +84,22 @@ pub(crate) fn display_spelling(value: f64, unit: &str) -> String {
 pub struct MiniCache {
     timing: Option<PreviewTiming>,
     variables: Option<PreviewVariables>,
-    minis: std::collections::HashMap<MiniKey, Result<WaveformTrace, String>>,
+    /// Each stimulus's mini, beside the record it was drawn from and what
+    /// draws it. The record is the library's own shared record, so a frame
+    /// handed the same record knows the mini current without comparing a
+    /// field of it.
+    minis: std::collections::HashMap<StimulusId, Mini>,
+    /// The library, by its stamp, every mini of which is held and drawn: a
+    /// frame on that library evaluates nothing and compares nothing.
+    settled: Option<u64>,
+}
+
+/// One stimulus's mini.
+#[derive(Debug, Clone)]
+struct Mini {
+    record: Arc<StimulusDefinition>,
+    key: MiniKey,
+    trace: Result<WaveformTrace, String>,
 }
 
 impl MiniCache {
@@ -95,7 +112,23 @@ impl MiniCache {
     /// The mini held under `key`, if it has been evaluated.
     #[must_use]
     pub fn get(&self, key: &MiniKey) -> Option<&Result<WaveformTrace, String>> {
-        self.minis.get(key)
+        self.minis
+            .get(&key.id)
+            .filter(|mini| mini.key == *key)
+            .map(|mini| &mini.trace)
+    }
+
+    /// The mini of `record`, if it has been evaluated. The library's own
+    /// record is known by where it is, which the cache keeps alive; any other
+    /// is compared with what drew the mini.
+    #[must_use]
+    pub fn of(&self, record: &StimulusDefinition) -> Option<&Result<WaveformTrace, String>> {
+        self.minis
+            .get(&record.id())
+            .filter(|mini| {
+                std::ptr::eq(Arc::as_ptr(&mini.record), record) || mini.key.describes(record)
+            })
+            .map(|mini| &mini.trace)
     }
 
     /// How many minis are held.
@@ -142,6 +175,20 @@ impl MiniKey {
                 .map(|stored| stored.fingerprint()),
         }
     }
+
+    /// Whether `definition` draws the mini held under this key, compared in
+    /// place.
+    fn describes(&self, definition: &StimulusDefinition) -> bool {
+        self.id == definition.id()
+            && self.kind == definition.component_type()
+            && self.value == definition.value
+            && self.params == definition.params
+            && self.stored
+                == definition
+                    .data_file
+                    .as_ref()
+                    .map(|stored| stored.fingerprint())
+    }
 }
 
 /// Evaluate every definition's mini that is not already held at `timing`
@@ -159,43 +206,61 @@ pub fn ensure_minis(
 ) -> usize {
     if cache.timing != Some(timing) || cache.variables.as_ref() != Some(variables) {
         cache.minis.clear();
+        cache.settled = None;
         cache.timing = Some(timing);
         cache.variables = Some(variables.clone());
+    }
+    if cache.settled == Some(library.stamp()) {
+        return 0;
     }
     let held = library
         .definitions()
         .iter()
-        .map(MiniKey::of)
+        .map(|record| record.id())
         .collect::<std::collections::HashSet<_>>();
-    cache.minis.retain(|key, _| held.contains(key));
+    cache.minis.retain(|id, _| held.contains(id));
     let mut evaluated = 0;
-    for definition in library.definitions() {
-        let key = MiniKey::of(definition);
-        // A mini whose noise train is still being drawn is asked again
-        // until it is ready.
-        if cache.minis.get(&key).is_some_and(|mini| {
-            !mini
+    let mut drawing = false;
+    for record in library.definitions() {
+        if let Some(mini) = cache.minis.get_mut(&record.id())
+            // A mini whose noise train is still being drawn is asked again
+            // until it is ready.
+            && !mini
+                .trace
                 .as_ref()
                 .is_err_and(|reason| stimulus_realize::is_being_drawn(reason))
-        }) {
-            continue;
+        {
+            if Arc::ptr_eq(&mini.record, record) {
+                continue;
+            }
+            // Another record drawing the same picture, a purpose typed, keeps
+            // its mini.
+            if mini.key.describes(record) {
+                mini.record = Arc::clone(record);
+                continue;
+            }
         }
         // In the shape's own window, which is the window the instrument
         // opens a definition in: a list row says what a definition is, and a
         // forty millisecond brownout drawn over a one millisecond transient is
         // a flat line that says nothing.
+        let trace =
+            stimulus_realize::definition_trace(record, data_root, variables, MINI_SAMPLES, timing);
+        drawing |= trace
+            .as_ref()
+            .is_err_and(|reason| stimulus_realize::is_being_drawn(reason));
         cache.minis.insert(
-            key,
-            stimulus_realize::definition_trace(
-                definition,
-                data_root,
-                variables,
-                MINI_SAMPLES,
-                timing,
-            ),
+            record.id(),
+            Mini {
+                record: Arc::clone(record),
+                key: MiniKey::of(record),
+                trace,
+            },
         );
         evaluated += 1;
     }
+    // A train still being drawn is asked for again on the next frame.
+    cache.settled = (!drawing).then(|| library.stamp());
     evaluated
 }
 

@@ -231,9 +231,10 @@ pub fn delete_question(
     }
     let mut lines = Vec::new();
     if !users.is_empty() {
+        let followers = model.test_followers();
         let in_test = held
             .iter()
-            .map(|stimulus| super::design_users(model, stimulus.name()).len())
+            .map(|stimulus| followers.of(stimulus.id()).len())
             .sum::<usize>();
         let in_test = match in_test {
             0 => "None of them is in this test.".to_owned(),
@@ -340,7 +341,7 @@ pub(crate) fn delete_definitions(
             let library = &model.workspace.content.stimulus_library;
             let next = neighbour
                 .and_then(|id| library.get(id))
-                .or_else(|| library.definitions().first())
+                .or_else(|| library.definitions().first().map(|held| &**held))
                 .map(|held| (held.name().to_owned(), held.id()));
             match next {
                 Some((name, id)) => parts.open(name, id),
