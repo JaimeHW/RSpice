@@ -6,13 +6,16 @@ use egui::{Context, Key, Modifiers, Rect, pos2, vec2};
 
 use crate::workbench::RSpiceApp;
 use rspice_app_design::workbench::design::commands::DesignCommand;
-use rspice_app_state::state::command_catalog::CommandPlatform;
+use rspice_app_state::state::command_catalog::{CommandKey, CommandPlatform};
 use rspice_app_state::state::stimulus_library::definition::StimulusDefinition;
 use rspice_app_state::state::{Component, ComponentType, Point};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::app::command_palette::{
     PaletteEntry, PaletteScope, palette_rows, render_command_palette,
 };
+use rspice_app_workbench::workbench::chrome::title_bar::application_menus::ApplicationMenu;
+use rspice_app_workbench::workbench::chrome::title_bar::menu_entries::MenuEntry;
+use rspice_app_workbench::workbench::framework::host::Host;
 
 /// A project with one voltage stimulus, `sensor_drive`, and a sine source V1
 /// drawn on the open schematic, following it when `follows` says so and
@@ -69,6 +72,15 @@ fn pressed(key: Key, modifiers: Modifiers) -> Vec<egui::Event> {
             modifiers,
         })
         .collect()
+}
+
+/// Whether `entries` list `command` anywhere, in a submenu or not.
+fn lists(entries: &[MenuEntry], command: CommandKey) -> bool {
+    entries.iter().any(|entry| match *entry {
+        MenuEntry::Command(item) => item.command == command,
+        MenuEntry::Submenu { entries, .. } | MenuEntry::Only(_, entries) => lists(entries, command),
+        MenuEntry::Separator | MenuEntry::RecentFiles(_) => false,
+    })
 }
 
 /// The stimulus the library has open.
@@ -146,4 +158,28 @@ fn new_stimulus_from_the_palette_in_design_opens_the_library_and_makes_one() {
         !before.iter().any(|name| name == made) && library.by_name(made).is_some(),
         "the open stimulus is the new one: {made}"
     );
+}
+
+/// Open in Stimulus Library is on the Simulate menu, and taken there with a
+/// following source selected in Design it opens the stimulus that source
+/// follows, as the source's own menu does.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn open_in_library_from_the_menu_bar_opens_the_stimulus_the_selected_source_follows() {
+    let mut app = drawn_source(true);
+    let key = DesignCommand::OpenSourceStimulus.key();
+    assert!(
+        lists(app.menu_entries(ApplicationMenu::Simulate), key),
+        "the Simulate menu holds Open in Stimulus Library"
+    );
+    assert!(
+        app.command_availability(key).is_available(),
+        "{:?}",
+        app.command_availability(key)
+    );
+
+    app.execute_command_key(key);
+
+    assert_eq!(app.state.workbench.workspace, Workspace::Stimulus);
+    assert_eq!(open_stimulus(&app), Some("sensor_drive"));
 }

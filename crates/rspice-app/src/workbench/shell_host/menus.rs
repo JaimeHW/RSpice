@@ -703,6 +703,7 @@ const SIMULATE_MENU: &[MenuEntry] = &[
     simulate(SimulateCommand::AddAnalysis).access('A'),
     Separator,
     MenuEntry::submenu("Setup", SETUP_MENU).access('U'),
+    MenuEntry::submenu("Stimulus Library", STIMULUS_LIBRARY_MENU).access('L'),
     Separator,
     simulate(SimulateCommand::Check).access('C'),
     simulate(SimulateCommand::Run).access('R'),
@@ -734,8 +735,8 @@ const SIMULATE_MENU: &[MenuEntry] = &[
     .access('O'),
 ];
 
-/// Simulate's pages in the order a test is authored, then what the test
-/// draws on from outside it.
+/// Simulate's pages in the order a test is authored, then the configuration
+/// sets the test draws on from outside it.
 const SETUP_MENU: &[MenuEntry] = &[
     simulate(SimulateCommand::Page(SimulationPage::Analyses)).access('A'),
     simulate(SimulateCommand::Page(SimulationPage::Excitations)).access('T'),
@@ -749,11 +750,34 @@ const SETUP_MENU: &[MenuEntry] = &[
     simulate(SimulateCommand::Page(SimulationPage::Solver)).access('P'),
     Separator,
     command(ShellCommand::ConfigurationSets).access('C'),
+];
+
+/// The Stimulus Library: the way in, then its verbs on the project's
+/// stimuli, then the verbs on the sources selected on the schematic, then
+/// the ways stimuli come and go between projects. Each verb opens the
+/// library when it acts there, so every row works from anywhere. It sits
+/// beside Setup rather than inside it, so the library is never read as
+/// Setup's Stimuli page.
+const STIMULUS_LIBRARY_MENU: &[MenuEntry] = &[
     command_as(
         ShellCommand::OpenWorkspace(Workspace::Stimulus),
-        "Stimulus library",
+        "Open Stimulus Library",
     )
-    .access('L'),
+    .access('O'),
+    Separator,
+    design(DesignCommand::NewStimulusDefinition).access('N'),
+    design(DesignCommand::DuplicateStimulusDefinition).access('U'),
+    design(DesignCommand::DeleteStimulusDefinition).access('D'),
+    design(DesignCommand::PlaceSourceFromDefinition).access('P'),
+    Separator,
+    design(DesignCommand::UseStimulusOnSource).access('S'),
+    design(DesignCommand::OpenSourceStimulus).access('L'),
+    design(DesignCommand::MakeSourceLocalCopy).access('M'),
+    design(DesignCommand::SaveSourceAsStimulus).access('V'),
+    Separator,
+    design(DesignCommand::ImportStimuli).access('I'),
+    design(DesignCommand::ExportStimuli).access('X'),
+    design(DesignCommand::CopyStimuliFromProject).access('C'),
 ];
 
 /// Results: where results are read, what is built from them, then what is
@@ -997,7 +1021,7 @@ const WORKSPACE_MENU: &[MenuEntry] = &[
     command_as(ShellCommand::OpenWorkspace(Workspace::Simulate), "Simulate").access('S'),
     command_as(
         ShellCommand::OpenWorkspace(Workspace::Stimulus),
-        "Stimulus library",
+        "Stimulus Library",
     )
     .access('L'),
     command_as(ShellCommand::OpenWorkspace(Workspace::Results), "Results").access('R'),
