@@ -126,6 +126,11 @@ pub struct DesignState {
     /// names.
     pub renumber_parts: crate::workbench::app::dialogs::renumber::RenumberDialogState,
 
+    /// Stimuli imported, exported, copied from another project or brought
+    /// by a paste, and the clash question they ask.
+    pub stimulus_exchange:
+        crate::workbench::app::dialogs::stimulus_exchange::StimulusExchangeState,
+
     /// Find over the whole design, and its Replace row.
     pub find_replace: crate::workbench::app::dialogs::find_replace::FindState,
 
@@ -286,6 +291,7 @@ impl DesignState {
             canvas_view_center: self.canvas_view_center,
             clipboard: &self.schematic_clipboard,
             duplicate_external_nets: self.duplicate_external_nets,
+            stimulus_exchange: &mut self.stimulus_exchange,
         }
     }
 
@@ -425,6 +431,8 @@ impl DesignState {
         self.selected_stimulus_definition = None;
         self.stimulus_editor.clear();
         self.stimulus_browser.clear();
+        // What the clash question asked was about the project that closed.
+        self.stimulus_exchange.close();
     }
 }
 

@@ -1105,6 +1105,22 @@ impl<'u> FormRows<'u> {
         })
     }
 
+    /// How wide rows of [`Self::choice`] among `options` need to be to set
+    /// `columns` of them to a line, each column as wide as the widest
+    /// option: what a dialog narrows such rows to, so the choices of a row
+    /// sit together as one decision rather than spread across the dialog.
+    #[must_use]
+    pub fn choice_width(ui: &Ui, columns: usize, options: &[&str]) -> f32 {
+        let column_w = options
+            .iter()
+            .map(|words| MARK_SIDE + MARK_GAP + mark_galley(ui, words).size().x)
+            .fold(0.0_f32, f32::max);
+        let columns = columns.max(1) as f32;
+        // A pixel over, so rounding never drops the last column to a line
+        // of its own.
+        form::LABEL_COL + LABEL_GAP + columns * column_w + (columns - 1.0) * MARK_COLUMN_GAP + 1.0
+    }
+
     /// A list of short values the reader adds to and removes from: each entry
     /// on its own line with a remove button at the line's end, then the field
     /// that takes the next entry and its add button. Past

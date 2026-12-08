@@ -30,9 +30,10 @@ use crate::state::{
 };
 use crate::workbench::{
     app::{
-        SymbolInPlace, SymbolInPlaceRefusal, deny_read_only_edit, finish_symbol_parent_edit,
-        hierarchy_master_for_component, in_place_bounds, in_place_placement, in_place_session,
-        in_place_session_mut, place_floating_paste, reconcile_conductor_route, record_symbol_edit,
+        SymbolInPlace, SymbolInPlaceRefusal, bring_floating_stimuli, deny_read_only_edit,
+        finish_symbol_parent_edit, hierarchy_master_for_component, in_place_bounds,
+        in_place_placement, in_place_session, in_place_session_mut, land_floating_paste,
+        place_floating_paste, reconcile_conductor_route, record_symbol_edit,
         selected_hierarchy_master, selected_instance_veriloga_source,
         selected_symbol_in_place_target, start_canvas_bus, start_canvas_wire,
         store_symbol_canvas_frame, symbol_editor_request_source, sync_active_schematic,
@@ -566,7 +567,8 @@ impl CanvasParts<'_> {
     }
 
     /// Land the floating copy where it sits now. The probe markers it
-    /// carries are probed again where they land, in the same undo step.
+    /// carries are probed again where they land, and the stimuli its
+    /// sources bring come in, all in the same undo step.
     pub(crate) fn place_floating_paste(&mut self) -> bool {
         let Some(probes) =
             super::interaction::PastedProbes::of(&self.design.floating_paste, self.model)
@@ -582,12 +584,24 @@ impl CanvasParts<'_> {
             .floating_paste
             .as_ref()
             .map_or("paste", |floating| floating.origin.undo_step());
-        self.model.schematic.begin_operation(step);
-        let placed =
-            place_floating_paste(&mut self.design.floating_paste, self.model, self.workbench);
-        let probed = probes.land(self, placed);
-        self.model.schematic.end_operation();
-        placed || probed
+        crate::state::one_undo_step(|| {
+            // The stimuli come in before the drawing's step opens: the
+            // project's stimuli do not change while a gesture is open.
+            let Some(brought) =
+                bring_floating_stimuli(&mut self.design.floating_paste, self.model, self.workbench)
+            else {
+                return false;
+            };
+            self.model.schematic.begin_operation(step);
+            let placed =
+                land_floating_paste(&mut self.design.floating_paste, self.model, self.workbench);
+            let probed = probes.land(self, placed);
+            self.model.schematic.end_operation();
+            if brought && !placed {
+                self.model.withdraw_stimulus_step();
+            }
+            placed || probed
+        })
     }
 
     pub(crate) fn prepare_schematic_drag(&mut self) {

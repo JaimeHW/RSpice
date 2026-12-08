@@ -112,7 +112,8 @@ pub fn copy_active_schematic_selection(
 }
 
 /// The active sheet's selection as a clipboard would hold it, or `None`
-/// when nothing is selected. Nothing is stored anywhere.
+/// when nothing is selected. Nothing is stored anywhere. The stimuli its
+/// sources follow go with it, so a paste into another project brings them.
 pub(crate) fn capture_active_schematic_selection(
     model: &Model,
 ) -> Option<rspice_design::schematic::clipboard::ClipboardData> {
@@ -122,7 +123,7 @@ pub(crate) fn capture_active_schematic_selection(
     let symbols = model.schematic_symbol_context();
     let on_sheet =
         |id| crate::schematic::view::sheet_visibility::object_is_on_active_sheet(model, id);
-    Some(model.schematic.capture_complete_selection_resolved(
+    let mut copy = model.schematic.capture_complete_selection_resolved(
         |component| {
             symbols
                 .named_terminal_points(component)
@@ -131,7 +132,10 @@ pub(crate) fn capture_active_schematic_selection(
                 .collect()
         },
         &on_sheet,
-    ))
+    );
+    copy.stimuli = super::stimulus::followed_stimuli(model, &copy.components);
+    copy.copied_in = (!copy.stimuli.is_empty()).then(|| super::stimulus::copied_in(model));
+    Some(copy)
 }
 
 /// Why a row carrying `anchor` cannot jump, or `None` if it can.

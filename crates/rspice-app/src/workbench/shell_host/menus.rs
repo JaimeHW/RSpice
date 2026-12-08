@@ -806,6 +806,11 @@ const TRACE_MENU: &[MenuEntry] = &[
     )
     .access('C'),
     MenuEntry::command_as(ResultsCommand::TraceSpectrum.key(), "Spectrum").access('S'),
+    MenuEntry::command_as(
+        ResultsCommand::SaveTraceAsStimulus.key(),
+        "Save as stimulus",
+    )
+    .access('A'),
 ];
 
 /// How many runs of the shown run's plan just before it are drawn behind

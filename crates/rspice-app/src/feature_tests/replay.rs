@@ -185,7 +185,7 @@ impl Replay {
     }
 
     /// A press and release at `at`, the pointer brought there first.
-    fn press_at(&mut self, at: egui::Pos2) -> Vec<Control> {
+    pub(super) fn press_at(&mut self, at: egui::Pos2) -> Vec<Control> {
         let press = |pressed| egui::Event::PointerButton {
             pos: at,
             button: egui::PointerButton::Primary,

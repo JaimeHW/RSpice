@@ -8,6 +8,7 @@
 
 use rspice_design::schematic::clipboard::ClipboardData;
 use rspice_design::schematic::component_edit::{SelectionTransform, transform_clipboard};
+use rspice_design::stimulus_library::exchange::{Arrival, ClashChoice};
 
 use super::{bound_to_active_cell, named_net_connections, object_count};
 use crate::state::{DuplicateExternalNets, Point, Tool};
@@ -49,6 +50,10 @@ pub struct FloatingPaste {
     /// The drawing the placement would leave, for the position, content and
     /// orientation it was worked out for.
     pub preview: Option<FloatingPastePreview>,
+    /// The stimuli the copy's sources follow that this project does not
+    /// hold, and what each does: they come in when the copy lands, and not
+    /// before, so a paste let go brings nothing.
+    pub bringing: Vec<(Arrival, ClashChoice)>,
 }
 
 impl FloatingPaste {
@@ -92,6 +97,10 @@ pub struct FloatingCopyParts<'a> {
     pub(crate) canvas_view_center: Option<(f64, f64)>,
     pub(crate) clipboard: &'a ClipboardData,
     pub(crate) duplicate_external_nets: DuplicateExternalNets,
+    /// Where a paste that brings stimuli whose names are in use asks what
+    /// each does.
+    pub(crate) stimulus_exchange:
+        &'a mut crate::workbench::app::dialogs::stimulus_exchange::StimulusExchangeState,
 }
 
 impl FloatingCopyParts<'_> {
@@ -124,6 +133,7 @@ pub(super) fn float_schematic_objects(
     objects: &ClipboardData,
     anchor: Point,
     origin: FloatingPasteOrigin,
+    bringing: Vec<(Arrival, ClashChoice)>,
 ) -> Result<(), String> {
     let objects = bound_to_active_cell(model, objects)?.into_owned();
     // A copy floating is the command now running; the one before it
@@ -154,6 +164,7 @@ pub(super) fn float_schematic_objects(
         sheet: active_sheet(model),
         origin,
         preview: None,
+        bringing,
     });
     wb.prompt(format!(
         "Click to place {}. R rotates, M mirrors, Esc cancels.",
@@ -162,9 +173,67 @@ pub(super) fn float_schematic_objects(
     Ok(())
 }
 
-/// Land the floating copy where it sits now. Returns whether anything was
-/// placed.
+/// Land the floating copy where it sits now, with the stimuli its sources
+/// bring, as one step of Undo. Returns whether anything was placed.
 pub fn place_floating_paste(
+    floating: &mut Option<FloatingPaste>,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+) -> bool {
+    crate::state::one_undo_step(|| {
+        let Some(brought) = bring_floating_stimuli(floating, model, wb) else {
+            return false;
+        };
+        let placed = land_floating_paste(floating, model, wb);
+        if brought && !placed {
+            model.withdraw_stimulus_step();
+        }
+        placed
+    })
+}
+
+/// Bring in the stimuli the floating copy's sources follow, as each was
+/// answered, and point those sources at what each answers to here: the
+/// first part of a landing, before the drawing opens its step, so that one
+/// Undo takes back the stimuli and the paste together. `Some` with whether
+/// a step was taken, which the caller withdraws when the copy then does
+/// not land; `None`, with the reason on the status line and the copy let
+/// go, when they cannot come in.
+pub(crate) fn bring_floating_stimuli(
+    floating: &mut Option<FloatingPaste>,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+) -> Option<bool> {
+    let Some(held) = floating.as_mut() else {
+        return Some(false);
+    };
+    if held.bringing.is_empty()
+        || model.schematic_edit_read_only()
+        || floating_scope(model, held).is_err()
+    {
+        return Some(false);
+    }
+    match crate::workbench::app::actions::stimulus::exchange::bring_with_paste(
+        model,
+        &held.objects,
+        &held.bringing,
+    ) {
+        Ok((objects, taken)) => {
+            held.objects = objects;
+            held.bringing.clear();
+            Some(taken)
+        }
+        Err(reason) => {
+            wb.prompt(format!("{} cancelled: {reason}", held.origin.verb()));
+            *floating = None;
+            None
+        }
+    }
+}
+
+/// Land the floating copy where it sits now, as the drawing's step. Returns
+/// whether anything was placed.
+pub(crate) fn land_floating_paste(
     floating: &mut Option<FloatingPaste>,
     model: &mut Model,
     wb: &mut WorkbenchSession,

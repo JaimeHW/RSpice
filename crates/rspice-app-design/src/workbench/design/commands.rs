@@ -49,6 +49,12 @@ pub enum DesignCommand {
     /// Open the Save half of the stimulus link dialog over the selected
     /// source.
     SaveSourceAsStimulus,
+    /// Bring every stimulus in a stimulus file into the library.
+    ImportStimuli,
+    /// Write the selected stimuli to a stimulus file.
+    ExportStimuli,
+    /// List another project's stimuli to pick and copy into the library.
+    CopyStimuliFromProject,
     /// Open Grid, snap and wire routing.
     GridSnapRouting,
     /// Open Display options.
@@ -454,7 +460,7 @@ const EXIT_SYMBOL_IN_PLACE: &[ShortcutBinding] = &[primary(
 
 impl DesignCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 124] = [
+    pub const ALL: [Self; 127] = [
         Self::NewStimulusDefinition,
         Self::DuplicateStimulusDefinition,
         Self::DeleteStimulusDefinition,
@@ -465,6 +471,9 @@ impl DesignCommand {
         Self::OpenSourceStimulus,
         Self::MakeSourceLocalCopy,
         Self::SaveSourceAsStimulus,
+        Self::ImportStimuli,
+        Self::ExportStimuli,
+        Self::CopyStimuliFromProject,
         Self::GridSnapRouting,
         Self::VisibilityOptions,
         Self::SelectionBulkEdit,
@@ -594,6 +603,9 @@ impl DesignCommand {
             Self::OpenSourceStimulus => CommandKey::new("stimulus-open-in-library"),
             Self::MakeSourceLocalCopy => CommandKey::new("stimulus-make-local-copy"),
             Self::SaveSourceAsStimulus => CommandKey::new("stimulus-save-from-source"),
+            Self::ImportStimuli => CommandKey::new("stimulus-import"),
+            Self::ExportStimuli => CommandKey::new("stimulus-export"),
+            Self::CopyStimuliFromProject => CommandKey::new("stimulus-copy-from-project"),
             Self::GridSnapRouting => CommandKey::new("grid-snap-routing"),
             Self::VisibilityOptions => CommandKey::new("visibility-options"),
             Self::SelectionBulkEdit => CommandKey::new("design-bulk-tools"),
@@ -876,6 +888,15 @@ impl DesignCommand {
             Self::SaveSourceAsStimulus => {
                 ("Save as stimulus\u{2026}", STIMULUS, edits, design, NONE)
             }
+            Self::ImportStimuli => ("Import stimuli\u{2026}", STIMULUS, open, global, NONE),
+            Self::ExportStimuli => ("Export stimuli\u{2026}", STIMULUS, open, global, NONE),
+            Self::CopyStimuliFromProject => (
+                "Copy stimuli from another project\u{2026}",
+                STIMULUS,
+                open,
+                global,
+                NONE,
+            ),
             Self::GridSnapRouting => (
                 "Grid, snap and wire routing\u{2026}",
                 "View",

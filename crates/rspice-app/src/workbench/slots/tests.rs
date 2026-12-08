@@ -414,6 +414,9 @@ const DIALOG_GATE: &[DialogRow] = &[
     ("renumber_parts", |dialogs| {
         dialogs.design.renumber_parts.open = true;
     }),
+    ("stimulus_exchange", |dialogs| {
+        dialogs.design.stimulus_exchange.open = true;
+    }),
     ("rename_selection", |dialogs| {
         dialogs.design.rename_selection.open = true
     }),
@@ -504,6 +507,7 @@ const OUTSIDE_THE_DIALOG_GATE: &[DialogRow] = &[
             sheet: None,
             origin: FloatingPasteOrigin::Paste,
             preview: None,
+            bringing: Vec::new(),
         });
     }),
 ];

@@ -575,6 +575,7 @@ mod tests {
             sheet: None,
             origin,
             preview: None,
+            bringing: Vec::new(),
         };
         design.floating_paste = Some(floating(FloatingPasteOrigin::Paste));
         assert_eq!(

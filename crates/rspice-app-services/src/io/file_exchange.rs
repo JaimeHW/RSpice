@@ -98,6 +98,9 @@ pub struct FileKind {
 pub struct OpenedFile {
     pub name: String,
     pub text: String,
+    /// The folder the file is in, where there is one to read beside it: a
+    /// browser's pick is the file alone.
+    pub folder: Option<std::path::PathBuf>,
 }
 
 /// A destination the reader chose, already written.
@@ -158,6 +161,7 @@ pub fn open_file(ctx: &Context, id: Id, kind: FileKind, max_bytes: usize) -> Res
                 Some(OpenedFile {
                     name: chosen_name(&path, kind),
                     text,
+                    folder: path.parent().map(std::path::Path::to_path_buf),
                 })
             }),
             None => Ok(None),
@@ -176,8 +180,13 @@ pub fn open_file(ctx: &Context, id: Id, kind: FileKind, max_bytes: usize) -> Res
             {
                 Some(file) => {
                     let name = file.file_name();
-                    decode_bounded_utf8(file.read().await, kind, max_bytes)
-                        .map(|text| Some(OpenedFile { name, text }))
+                    decode_bounded_utf8(file.read().await, kind, max_bytes).map(|text| {
+                        Some(OpenedFile {
+                            name,
+                            text,
+                            folder: None,
+                        })
+                    })
                 }
                 None => Ok(None),
             };
@@ -601,6 +610,7 @@ mod tests {
             Ok(Some(OpenedFile {
                 name: "loads.csv".to_owned(),
                 text: "name\n".to_owned(),
+                folder: None,
             })),
         );
         let opened = take_opened(&ctx, id)

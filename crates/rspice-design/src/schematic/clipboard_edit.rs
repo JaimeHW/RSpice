@@ -157,6 +157,8 @@ pub fn capture_complete_selection(
         design_notes: design_notes_to_copy,
         documentation_shapes: documentation_shapes_to_copy,
         probes: probes_to_copy,
+        stimuli: Vec::new(),
+        copied_in: None,
         origin: Point::origin(),
     });
     // A paste moves everything by the anchor less this origin. The anchor is

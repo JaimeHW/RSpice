@@ -74,6 +74,7 @@ use crate::workbench::app::dialogs::selection::commands::{
     schematic_selection_has_live_object, select_schematic_objects_of_kind,
 };
 use crate::workbench::app::dialogs::selection::{array, bulk_edit, rename, shared_properties};
+use crate::workbench::app::dialogs::stimulus_exchange;
 use crate::workbench::app::dialogs::{
     object_properties, placement, rule_setup, stimulus_link, subcircuit_symbol, symbol_definition,
     visibility_options,
@@ -91,7 +92,8 @@ use crate::workbench::framework::feature::{
     FeatureSurface, NoHandles, Reads, held_back,
 };
 use crate::workbench::framework::requests::{
-    FocusNavigatorSearch, FocusPlacementSearch, OpenSymbolAuthoring, SubcircuitSymbolSource,
+    FocusNavigatorSearch, FocusPlacementSearch, OpenSymbolAuthoring, SaveTraceAsStimulus,
+    SubcircuitSymbolSource,
 };
 use crate::workbench::slots::DesignState;
 use crate::workbench::state::{Drawer, WorkbenchSession, Workspace};
@@ -680,11 +682,17 @@ impl CommandSet for DesignCommand {
             Self::NewStimulusDefinition
             | Self::DuplicateStimulusDefinition
             | Self::DeleteStimulusDefinition
+            | Self::ImportStimuli
+            | Self::CopyStimuliFromProject
                 if reads.model.safe_mode.project_read_only() =>
             {
                 Some("the project is open read-only")
             }
-            Self::NewStimulusDefinition => None,
+            Self::NewStimulusDefinition | Self::ImportStimuli | Self::CopyStimuliFromProject => {
+                None
+            }
+            // Writing a file reads the project, so a read-only one exports.
+            Self::ExportStimuli => (!selected).then_some("select a stimulus definition"),
             Self::DuplicateStimulusDefinition | Self::DeleteStimulusDefinition => {
                 (!selected).then_some("select a stimulus definition")
             }
@@ -780,6 +788,22 @@ impl CommandSet for DesignCommand {
                     cx.model,
                     cx.wb,
                 );
+            }
+            Self::ImportStimuli => cx.state.stimulus_exchange.request_import(),
+            Self::CopyStimuliFromProject => cx.state.stimulus_exchange.request_copy_from_project(),
+            Self::ExportStimuli => {
+                let library = &cx.model.workspace.content.stimulus_library;
+                let chosen: Vec<_> = cx
+                    .state
+                    .selected_stimulus_definition
+                    .as_deref()
+                    .and_then(|name| library.by_name(name))
+                    .map(|held| held.id())
+                    .into_iter()
+                    .collect();
+                if let Err(refusal) = cx.state.stimulus_exchange.request_export(cx.model, &chosen) {
+                    cx.wb.prompt(refusal);
+                }
             }
             Self::GridSnapRouting => {
                 open_grid_snap_routing_dialog(
@@ -1593,6 +1617,11 @@ const DIALOGS: &[FeatureDialog<DesignFeature>] = &[
         render: DesignFeature::render_renumber_dialog,
     },
     FeatureDialog {
+        key: DialogKey("design.stimulus_exchange"),
+        is_open: |design| design.stimulus_exchange.open,
+        render: DesignFeature::render_stimulus_exchange_dialog,
+    },
+    FeatureDialog {
         key: DialogKey("design.selection_model"),
         is_open: |design| design.selection_model.browser.open,
         render: DesignFeature::render_selection_model_browser,
@@ -1672,6 +1701,26 @@ impl DesignFeature {
             cx.wb,
             name,
         );
+    }
+
+    /// Make a trace of a run a stimulus, as Results asked, and show it in
+    /// the Stimulus Library.
+    pub fn save_trace_as_stimulus(cx: &mut Cx<'_, Self>, request: SaveTraceAsStimulus) {
+        let SaveTraceAsStimulus {
+            name,
+            current,
+            table,
+        } = request;
+        match stimulus::exchange::stimulus_from_trace(cx.model, &name, current, table) {
+            Ok(name) => stimulus_link::show_stimulus_definition(
+                &mut cx.state.selected_stimulus_definition,
+                cx.wb,
+                &name,
+            ),
+            Err(refusal) => cx
+                .wb
+                .prompt(format!("The trace was not saved as a stimulus. {refusal}")),
+        }
     }
 
     /// Show `annotations` on the schematic, as a result viewer that locates
@@ -1881,6 +1930,33 @@ impl DesignFeature {
             cx.wb,
             ctx,
         );
+    }
+
+    /// Stimuli brought in from a file, another project or a paste, and
+    /// written out to a file. What came in is shown in the Stimulus Library;
+    /// a paste whose clash question was answered floats.
+    fn render_stimulus_exchange_dialog(cx: &mut Cx<'_, Self>, ctx: &Context) {
+        let design = &mut *cx.state;
+        match stimulus_exchange::render(&mut design.stimulus_exchange, cx.model, cx.wb, ctx) {
+            stimulus_exchange::Outcome::Nothing => {}
+            stimulus_exchange::Outcome::Brought(name) => stimulus_link::show_stimulus_definition(
+                &mut design.selected_stimulus_definition,
+                cx.wb,
+                &name,
+            ),
+            stimulus_exchange::Outcome::Paste { anchor, bringing } => {
+                let floated = crate::workbench::app::dialogs::selection::commands::paste_bringing(
+                    design.floating_copy_parts(),
+                    cx.model,
+                    cx.wb,
+                    anchor,
+                    bringing,
+                );
+                if let Err(reason) = floated {
+                    cx.wb.prompt(reason);
+                }
+            }
+        }
     }
 
     /// Make a placed source follow a stimulus, or save its waveform as one,

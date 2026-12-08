@@ -408,6 +408,21 @@ impl Request for OpenStimulusDefinition {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
+/// Make a trace of a run a stimulus of the project: a PWL File stimulus
+/// named after the trace, `name`, holding `table`, the trace's times and
+/// values, of a current when `current` says so. Raised by Results' Save
+/// trace as stimulus, and taken straight after the command that raised it.
+#[derive(Clone, Debug)]
+pub struct SaveTraceAsStimulus {
+    pub name: String,
+    pub current: bool,
+    pub table: Vec<u8>,
+}
+
+impl Request for SaveTraceAsStimulus {
+    const DRAIN: Drain = Drain::AfterContribution;
+}
+
 /// Show these waveforms in the waveform viewer: each revealed where its
 /// dataset hides it, `selected` made the selected trace, and the cursors
 /// cleared. Raised by a hand-off that opens the viewer on them, just before

@@ -1,4 +1,5 @@
-//! SPICE PWL publication: one trace as a piecewise-linear source.
+//! SPICE PWL publication: one trace as a piecewise-linear source, written
+//! to a file or kept as a stimulus's table.
 //!
 //! A waveform recorded in one simulation drives another: the file is a
 //! subcircuit holding one independent source whose PWL breakpoints are the
@@ -60,6 +61,12 @@ pub(super) fn pwl_traces(analysis: &AnalysisResult) -> impl Iterator<Item = &Ret
         .into_iter()
         .flatten()
         .filter(|waveform| waveform.complex.is_none())
+}
+
+/// Whether `trace` of `analysis` is a waveform in time, which a PWL source
+/// is.
+pub(crate) fn takes_pwl_form(analysis: &AnalysisResult, trace: &RetainedTrace) -> bool {
+    carries_time_waveforms(analysis.analysis_type) && trace.complex.is_none()
 }
 
 /// What a written source file holds.
@@ -157,38 +164,45 @@ fn read_window<'a>(
         .map(Option::unwrap_or_default)
 }
 
-/// Whether `trace` has a PWL form, checked without reading a sample: one value at each time.
-fn check_pwl(trace: &RetainedTrace) -> Result<(), String> {
-    if trace.x.len() != trace.y.len() {
-        return Err(format!(
-            "'{}' holds {} times and {} values, so it has no PWL form.",
-            trace.name,
-            trace.x.len(),
-            trace.y.len()
-        ));
+/// The name a stimulus made of `trace` is given: the trace's name in the
+/// characters every SPICE accepts in one, starting with a letter.
+pub(crate) fn stimulus_name(trace: &str) -> String {
+    let name = readable_name(trace);
+    if name.starts_with(|character: char| character.is_ascii_alphabetic()) {
+        name
+    } else {
+        format!("trace_{name}")
     }
-    if trace.x.is_empty() {
-        return Err(format!("'{}' holds no samples to export.", trace.name));
-    }
-    Ok(())
 }
 
-/// Write `trace` of the analysis `label` as a PWL source subcircuit to `out`: every sample
-/// checked and the breakpoints counted in a first pass, written in a second.
-pub(super) fn write_pwl(
-    label: &str,
+/// Whether `trace` is a current: its unit says so, or, with no unit, its
+/// name does.
+fn is_current(trace: &RetainedTrace) -> bool {
+    trace.unit.as_deref() == Some("A") || (trace.unit.is_none() && named_as_current(&trace.name))
+}
+
+/// `trace` as a stimulus's table, and whether it is a current: a line of
+/// time and value for each breakpoint of its PWL form, in the plain numbers
+/// the engine's table loader reads, every one reading back as the sample it
+/// was written from.
+pub(crate) fn stimulus_table(trace: &RetainedTrace) -> Result<(Vec<u8>, bool), String> {
+    let mut table = Vec::new();
+    each_breakpoint(trace, |time, value| {
+        writeln!(table, "{time:e} {value:e}")
+            .map_err(|error| format!("the table could not be written: {error}"))
+    })?;
+    Ok((table, is_current(trace)))
+}
+
+/// Each breakpoint of `trace`'s PWL form in order, handed to `visit` as
+/// (time, value): every sample checked as a PWL source takes it, and a
+/// sample that repeats its predecessor exactly dropped.
+fn each_breakpoint(
     trace: &RetainedTrace,
-    out: &mut dyn Write,
-) -> Result<PwlFacts, String> {
+    mut visit: impl FnMut(f64, f64) -> Result<(), String>,
+) -> Result<(), String> {
     check_pwl(trace)?;
-    let current = trace.unit.as_deref() == Some("A")
-        || (trace.unit.is_none() && named_as_current(&trace.name));
-    let source = if current { 'I' } else { 'V' };
-    let unit = if current { "A" } else { "V" };
-    // The first pass: what the header states, and every refusal before a byte is written.
     let mut previous: Option<(f64, f64)> = None;
-    let mut first = None;
-    let mut points = 0_usize;
     each_sample(trace, |time, value| {
         if !time.is_finite() || !value.is_finite() {
             return Err(format!(
@@ -214,12 +228,46 @@ pub(super) fn write_pwl(
                 ));
             }
         }
-        first.get_or_insert(time);
         previous = Some((time, value));
+        visit(time, value)
+    })
+}
+
+/// Whether `trace` has a PWL form, checked without reading a sample: one value at each time.
+fn check_pwl(trace: &RetainedTrace) -> Result<(), String> {
+    if trace.x.len() != trace.y.len() {
+        return Err(format!(
+            "'{}' holds {} times and {} values, so it has no PWL form.",
+            trace.name,
+            trace.x.len(),
+            trace.y.len()
+        ));
+    }
+    if trace.x.is_empty() {
+        return Err(format!("'{}' holds no samples to export.", trace.name));
+    }
+    Ok(())
+}
+
+/// Write `trace` of the analysis `label` as a PWL source subcircuit to `out`: every sample
+/// checked and the breakpoints counted in a first pass, written in a second.
+pub(super) fn write_pwl(
+    label: &str,
+    trace: &RetainedTrace,
+    out: &mut dyn Write,
+) -> Result<PwlFacts, String> {
+    let current = is_current(trace);
+    let source = if current { 'I' } else { 'V' };
+    let unit = if current { "A" } else { "V" };
+    // The first pass: what the header states, and every refusal before a byte is written.
+    let mut span: Option<(f64, f64)> = None;
+    let mut points = 0_usize;
+    each_breakpoint(trace, |time, _| {
+        span = Some(span.map_or((time, time), |(first, _)| (first, time)));
         points += 1;
         Ok(())
     })?;
-    let (Some(first), Some((last, _))) = (first, previous) else {
+    let Some((first, last)) = span else {
         return Err(format!("'{}' holds no samples to export.", trace.name));
     };
     let subcircuit = subcircuit_name(&trace.name);
@@ -242,14 +290,7 @@ pub(super) fn write_pwl(
     writeln!(out, ".subckt {subcircuit} p n").map_err(written)?;
     writeln!(out, "{source}1 p n PWL(").map_err(written)?;
     // The second pass: the breakpoints, a sample that repeats its predecessor dropped again.
-    let mut previous: Option<(f64, f64)> = None;
-    each_sample(trace, |time, value| {
-        if previous.is_some_and(|(previous_time, previous_value)| {
-            time == previous_time && value.to_bits() == previous_value.to_bits()
-        }) {
-            return Ok(());
-        }
-        previous = Some((time, value));
+    each_breakpoint(trace, |time, value| {
         writeln!(out, "+ {time:e} {value:e}").map_err(written)
     })?;
     writeln!(out, "+ )").map_err(written)?;

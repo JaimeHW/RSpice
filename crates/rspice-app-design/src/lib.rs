@@ -105,8 +105,9 @@ pub mod workbench {
         };
         pub(crate) use dialogs::selection::bulk_edit::SelectionBulkEditDialogState;
         pub(crate) use dialogs::selection::commands::floating::{
-            FloatingCopyParts, cancel_floating_paste_in, floating_paste_scope, on_grid,
-            place_floating_paste, turn_floating_paste,
+            FloatingCopyParts, bring_floating_stimuli, cancel_floating_paste_in,
+            floating_paste_scope, land_floating_paste, on_grid, place_floating_paste,
+            turn_floating_paste,
         };
         pub(crate) use dialogs::selection::commands::{
             cut_schematic_selection, delete_schematic_selection, duplicate_schematic_selection,
@@ -177,6 +178,7 @@ pub mod workbench {
             pub mod replace_instance;
             pub mod rule_setup;
             pub mod selection;
+            pub mod stimulus_exchange;
             pub mod stimulus_link;
             pub mod subcircuit_symbol;
             pub mod symbol_definition;

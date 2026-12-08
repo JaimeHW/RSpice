@@ -348,33 +348,52 @@ fn take_stimulus_step(parts: &mut HistoryStepParts<'_>, direction: HistoryDirect
     }
 }
 
-/// Take every step one gesture recorded across the setup and the drawing,
-/// a probe's saved output and its flag, as the one step the reader made:
-/// they share a place in the global order ([`crate::state::one_undo_step`]),
-/// and they are taken back, or put back, together and keep sharing one.
-/// False when the setup's next step and the drawing's are not one gesture.
+/// Take every step one gesture recorded across the setup or the project and
+/// the drawing, as the one step the reader made: a probe's saved output and
+/// its flag, or the stimuli a paste brought and the paste. They share a
+/// place in the global order ([`crate::state::one_undo_step`]), and they
+/// are taken back, or put back, together and keep sharing one. False when
+/// neither the setup's next step nor the project's is one gesture with the
+/// drawing's.
 fn take_joined_steps(parts: &mut HistoryStepParts<'_>, direction: HistoryDirection) -> bool {
     let setup = |model: &Model| match direction {
         HistoryDirection::Undo => model.simulation_setup_undo_sequence(),
         HistoryDirection::Redo => model.simulation_setup_redo_sequence(),
     };
+    let project = |model: &Model| match direction {
+        HistoryDirection::Undo => model.project_undo_sequence(),
+        HistoryDirection::Redo => model.live_project_redo_sequence(),
+    };
     let drawing = |model: &Model| match direction {
         HistoryDirection::Undo => model.schematic.history().undo_sequence(),
         HistoryDirection::Redo => model.live_schematic_redo_sequence(),
     };
-    let gesture = match (setup(parts.model), drawing(parts.model)) {
-        (Some(setup), Some(drawing)) if setup == drawing => setup,
-        _ => return false,
+    let Some(gesture) = drawing(parts.model) else {
+        return false;
     };
-    if parts.wb.workspace != Workspace::Design
+    let with_setup = setup(parts.model) == Some(gesture);
+    let with_project = project(parts.model) == Some(gesture);
+    // A newer setup step is the one to take, on its own.
+    let setup_is_newer = setup(parts.model) > Some(gesture);
+    if !(with_setup || with_project)
+        || setup_is_newer
+        || parts.wb.workspace != Workspace::Design
         || parts.model.workspace.content.active_view_type() == Some(ViewType::Symbol)
     {
         return false;
     }
     crate::state::one_undo_step(|| {
         while setup(parts.model) == Some(gesture) && take_setup_history_step(parts, direction) {}
+        // The project's step brought what the drawing's places: Redo puts it
+        // back first, and Undo takes it back once nothing placed uses it.
+        if with_project && direction == HistoryDirection::Redo {
+            take_project_history_step(parts, direction);
+        }
         while drawing(parts.model) == Some(gesture) && take_document_history_step(parts, direction)
         {
+        }
+        if with_project && direction == HistoryDirection::Undo {
+            take_project_history_step(parts, direction);
         }
     });
     true

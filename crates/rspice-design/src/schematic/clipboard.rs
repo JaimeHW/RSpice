@@ -62,10 +62,32 @@ pub struct ClipboardData {
     #[serde(default)]
     pub probes: Vec<SchematicProbe>,
 
+    /// The stimuli the copied sources follow, as the project they were
+    /// copied from holds them, so a paste into another project can bring
+    /// them. Not content: a copy of no source carries none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stimuli: Vec<crate::stimulus_library::definition::StimulusDefinition>,
+
+    /// The project the copy was made in, when it carries stimuli: a paste
+    /// there keeps its sources following what they followed, and a paste
+    /// anywhere else, a Save As copy too, brings what they follow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied_in: Option<CopiedIn>,
+
     /// Origin point (center of copied selection)
     ///
     /// Used to calculate offsets when pasting at a new location.
     pub origin: Point,
+}
+
+/// Which project a copy was made in: its id, and the file it was saved as
+/// then. Save As keeps a project's id, so the file tells the copy it makes
+/// from the project it was made from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopiedIn {
+    pub project: rspice_vocabulary::product::ProjectId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<std::path::PathBuf>,
 }
 
 impl ClipboardData {
@@ -177,6 +199,8 @@ impl ClipboardData {
             design_notes: Vec::new(),
             documentation_shapes: Vec::new(),
             probes: Vec::new(),
+            stimuli: Vec::new(),
+            copied_in: None,
             origin: Point::origin(),
         })
     }

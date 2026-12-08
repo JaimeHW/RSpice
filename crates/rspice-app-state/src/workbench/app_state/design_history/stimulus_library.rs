@@ -76,6 +76,64 @@ pub struct StimulusLibraryRecord {
     after: StimulusLibrary,
     sources: Vec<SourceChange>,
     choices: Vec<ChoiceChange>,
+    /// The files the step wrote into the project's data folder.
+    files: Vec<KeptFile>,
+    /// Where the project's newest step sat before this one, for a step
+    /// withdrawn as if it had not been taken.
+    committed_before: Option<UndoSequence>,
+}
+
+/// A table a change to the stimuli keeps in the project's data folder: where,
+/// and the bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptFile {
+    path: std::path::PathBuf,
+    bytes: std::sync::Arc<[u8]>,
+}
+
+impl KeptFile {
+    #[must_use]
+    pub fn new(path: std::path::PathBuf, bytes: std::sync::Arc<[u8]>) -> Self {
+        Self { path, bytes }
+    }
+
+    /// Where the file goes.
+    #[must_use]
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    /// Whether the file is to hold `bytes`.
+    #[must_use]
+    pub fn holds(&self, bytes: &[u8]) -> bool {
+        *self.bytes == *bytes
+    }
+
+    /// Whether the file there holds these bytes now.
+    fn is_there(&self) -> bool {
+        std::fs::read(&self.path).is_ok_and(|held| *held == *self.bytes)
+    }
+
+    /// Write the file, unless it is there already. Refused when another
+    /// file stands where it goes. Whether it was written.
+    fn write(&self) -> Result<bool, String> {
+        if self.is_there() {
+            return Ok(false);
+        }
+        if self.path.exists() {
+            return Err(format!(
+                "'{}' holds another file now, so the table was not kept.",
+                self.path.display()
+            ));
+        }
+        if let Some(folder) = self.path.parent() {
+            std::fs::create_dir_all(folder)
+                .map_err(|error| format!("cannot create '{}': {error}", folder.display()))?;
+        }
+        std::fs::write(&self.path, &*self.bytes)
+            .map_err(|error| format!("cannot write '{}': {error}", self.path.display()))?;
+        Ok(true)
+    }
 }
 
 impl Model {
@@ -95,16 +153,31 @@ impl Model {
         sources: Vec<(CellViewRef, Component)>,
         description: impl Into<String>,
     ) -> Result<bool, String> {
-        self.publish_stimulus_step(library, sources, Vec::new(), description.into())
+        self.publish_stimulus_library_keeping(library, sources, Vec::new(), description)
     }
 
-    /// [`Model::publish_stimulus_library`], dropping in the same step the
-    /// test choices in `choices`.
+    /// [`Self::publish_stimulus_library`], keeping `files` in the project's
+    /// data folder in the same step: written once every refusal has passed,
+    /// taken away by Undo and written again by Redo. A file already there
+    /// with the same bytes is the project's, and Undo leaves it.
+    pub fn publish_stimulus_library_keeping(
+        &mut self,
+        library: StimulusLibrary,
+        sources: Vec<(CellViewRef, Component)>,
+        files: Vec<KeptFile>,
+        description: impl Into<String>,
+    ) -> Result<bool, String> {
+        self.publish_stimulus_step(library, sources, Vec::new(), files, description.into())
+    }
+
+    /// [`Self::publish_stimulus_library_keeping`], rewriting in the same step
+    /// the test choices in `choices`.
     fn publish_stimulus_step(
         &mut self,
         library: StimulusLibrary,
         sources: Vec<(CellViewRef, Component)>,
         choices: Vec<ChoiceChange>,
+        files: Vec<KeptFile>,
         description: String,
     ) -> Result<bool, String> {
         if self.safe_mode.project_read_only() {
@@ -144,18 +217,34 @@ impl Model {
                 });
             }
         }
-        let record = StimulusLibraryRecord {
+        let mut record = StimulusLibraryRecord {
             description,
             before: self.workspace.content.stimulus_library.clone(),
             after: library,
             sources: changes,
             choices,
+            files: Vec::new(),
+            committed_before: self.project_design_history.committed,
         };
-        if record.before == record.after && record.sources.is_empty() && record.choices.is_empty() {
+        if record.before == record.after
+            && record.sources.is_empty()
+            && record.choices.is_empty()
+            && files.is_empty()
+        {
             return Ok(false);
         }
         if let Some(refusal) = record.consequence_refusal(self, true) {
             return Err(refusal);
+        }
+        for file in files {
+            match file.write() {
+                Ok(true) => record.files.push(file),
+                Ok(false) => {}
+                Err(refusal) => {
+                    record.remove_files(self);
+                    return Err(refusal);
+                }
+            }
         }
         record.write(self, true);
         self.push_project_record(
@@ -163,6 +252,27 @@ impl Model {
             ProjectDesignBody::StimulusLibrary(Box::new(record)),
         );
         Ok(true)
+    }
+
+    /// Take back the change to the stimuli just published, as if it had not
+    /// been made, files and all, and leave nothing to Redo: for a gesture
+    /// that brought stimuli in and then could not finish. False when the
+    /// project's newest step is not a change to the stimuli.
+    pub fn withdraw_stimulus_step(&mut self) -> bool {
+        if !self.next_project_step_is_stimulus_library(true) {
+            return false;
+        }
+        let Some(ProjectDesignRecord {
+            body: ProjectDesignBody::StimulusLibrary(record),
+            ..
+        }) = self.project_design_history.undo.pop()
+        else {
+            return false;
+        };
+        record.write(self, false);
+        record.remove_files(self);
+        self.project_design_history.committed = record.committed_before;
+        true
     }
 
     /// Delete `stimulus`, giving every source that follows it, in every cell
@@ -218,6 +328,7 @@ impl Model {
             library,
             sources,
             choices,
+            Vec::new(),
             format!("delete stimulus {}", deleted.name()),
         )?;
         Ok(count)
@@ -299,8 +410,25 @@ impl StimulusLibraryRecord {
             ));
         }
         self.validate_mutation(state, operation)?;
-        self.write(state, forward);
+        if forward {
+            for (written, file) in self.files.iter().enumerate() {
+                if let Err(refusal) = file.write() {
+                    remove_unread(state, &self.files[..written]);
+                    return Err(format!("The stimulus change cannot be redone: {refusal}"));
+                }
+            }
+            self.write(state, true);
+        } else {
+            self.write(state, false);
+            self.remove_files(state);
+        }
         Ok(())
+    }
+
+    /// Take away the files this step wrote, those still holding what it
+    /// wrote and read by no stimulus the project holds now.
+    fn remove_files(&self, state: &Model) {
+        remove_unread(state, &self.files);
     }
 
     /// Whether the library and every source and test this step rewrote are
@@ -440,6 +568,29 @@ impl StimulusLibraryRecord {
         }
         for stimulus in retyped {
             state.retype_followers(stimulus);
+        }
+    }
+}
+
+/// Remove each of `files` that still holds the bytes kept there and that no
+/// stimulus `state` holds reads.
+fn remove_unread(state: &Model, files: &[KeptFile]) {
+    let root = state.workspace.content.project.data_root();
+    let read: Vec<std::path::PathBuf> = state
+        .workspace
+        .content
+        .stimulus_library
+        .definitions()
+        .iter()
+        .filter(|stimulus| stimulus.reads_a_file())
+        .map(|stimulus| {
+            crate::simulation::table_route::resolved(&stimulus.file_reference(), root).into()
+        })
+        .collect();
+    for file in files {
+        if file.is_there() && !read.iter().any(|path| path == file.path()) {
+            // A file that cannot be removed stays, read by nothing.
+            let _ = std::fs::remove_file(file.path());
         }
     }
 }

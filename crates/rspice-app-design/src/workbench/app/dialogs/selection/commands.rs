@@ -24,7 +24,9 @@ use rspice_design::connectivity::summary::{
 };
 use rspice_design::hierarchy::HierarchySource;
 use rspice_design::schematic::clipboard::ClipboardData;
+use rspice_design::stimulus_library::exchange::{Arrival, ClashChoice};
 
+use crate::workbench::app::actions::stimulus::exchange as stimulus_exchange;
 use crate::workbench::app::actions::workspace::{
     capture_active_schematic_selection, sync_active_schematic,
 };
@@ -216,7 +218,10 @@ pub fn duplicate_schematic_selection_at(
         kept,
         unresolved_nets,
     };
-    if let Err(reason) = float_schematic_objects(&mut design, model, wb, &copy, anchor, origin) {
+    // A duplicate stays in the project it was taken from, following what
+    // its sources follow.
+    let float = float_schematic_objects(&mut design, model, wb, &copy, anchor, origin, Vec::new());
+    if let Err(reason) = float {
         model.schematic.session.editor.selection = previous_selection;
         wb.prompt(reason);
         return false;
@@ -225,9 +230,14 @@ pub fn duplicate_schematic_selection_at(
 }
 
 /// Float the app's clipboard at `anchor`, whichever cell view it was
-/// copied from, until a click places it. Returns whether anything floats.
+/// copied from, until a click places it. Returns whether anything floats,
+/// or is asked about first.
+///
+/// Sources copied in another project bring the stimuli they follow. When a
+/// name one of them has is in use here for another stimulus, the stimulus
+/// exchange asks what it does before anything floats.
 pub fn paste_schematic_clipboard_at(
-    mut design: FloatingCopyParts<'_>,
+    design: FloatingCopyParts<'_>,
     model: &mut Model,
     wb: &mut WorkbenchSession,
     anchor: Point,
@@ -235,6 +245,31 @@ pub fn paste_schematic_clipboard_at(
     if model.schematic_edit_read_only() || !design.clipboard.has_content() {
         return Ok(false);
     }
+    let bringing = stimulus_exchange::stimuli_a_paste_brings(model, design.clipboard);
+    if bringing.iter().any(Arrival::asks) {
+        if let Some(refusal) = model.stimuli_refusal() {
+            return Err(refusal.to_owned());
+        }
+        design.stimulus_exchange.ask_for_paste(bringing, anchor);
+        return Ok(true);
+    }
+    let bringing = bringing
+        .into_iter()
+        .map(|arrival| (arrival, ClashChoice::Rename))
+        .collect();
+    paste_bringing(design, model, wb, anchor, bringing)?;
+    Ok(true)
+}
+
+/// Float the app's clipboard at `anchor`, bringing the stimuli its sources
+/// follow as `bringing` chose, when it lands.
+pub fn paste_bringing(
+    mut design: FloatingCopyParts<'_>,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+    anchor: Point,
+    bringing: Vec<(Arrival, ClashChoice)>,
+) -> Result<(), String> {
     let clipboard = design.clipboard.clone();
     float_schematic_objects(
         &mut design,
@@ -243,8 +278,8 @@ pub fn paste_schematic_clipboard_at(
         &clipboard,
         anchor,
         FloatingPasteOrigin::Paste,
-    )?;
-    Ok(true)
+        bringing,
+    )
 }
 
 /// Float the app's clipboard at the pointer, or at the middle of the view,

@@ -35,8 +35,9 @@ use crate::workbench::framework::feature::{
     FeatureSurface, Reads, RoutedCommand, Session,
 };
 use crate::workbench::framework::requests::{
-    ClipboardText, ExportDataset, OpenTestAt, RevealExecutedDeck,
+    ClipboardText, ExportDataset, OpenTestAt, RevealExecutedDeck, SaveTraceAsStimulus,
 };
+use crate::workbench::menu_bar::waveform_export::{stimulus_name, stimulus_table, takes_pwl_form};
 use crate::workbench::slots::ResultsState;
 use crate::workbench::state::{WorkbenchSession, Workspace};
 use crate::workbench::workflows::result_import_workflow::import_result_dataset;
@@ -799,6 +800,18 @@ impl CommandSet for ResultsCommand {
                 }
                 Some((_, true)) => CommandAvailability::Available,
             },
+            Self::SaveTraceAsStimulus => {
+                match selected_waveform(state.results, &model.simulation) {
+                    None => CommandAvailability::Disabled("select a trace in Results"),
+                    Some((analysis, trace)) if !takes_pwl_form(analysis, trace) => {
+                        CommandAvailability::Disabled("a stimulus is made of a waveform in time")
+                    }
+                    Some(_) if model.safe_mode.project_read_only() => {
+                        CommandAvailability::Disabled("the project is open read-only")
+                    }
+                    Some(_) => CommandAvailability::Available,
+                }
+            }
             Self::OverlayPrevious(_) => {
                 if workbench.workspace != Workspace::Results {
                     CommandAvailability::Disabled("open a result in Results")
@@ -1004,6 +1017,19 @@ impl CommandSet for ResultsCommand {
                     cx.wb.show_calculator_page();
                 }
             }
+            Self::SaveTraceAsStimulus => {
+                if let Some((_, trace)) = selected_waveform(&cx.state.results, &cx.model.simulation)
+                {
+                    match stimulus_table(trace) {
+                        Ok((table, current)) => cx.wb.outbox().push(SaveTraceAsStimulus {
+                            name: stimulus_name(&trace.name),
+                            current,
+                            table,
+                        }),
+                        Err(refusal) => cx.wb.prompt(refusal),
+                    }
+                }
+            }
             Self::TraceSpectrum => {
                 if let Some((name, true)) = selected_trace(&cx.state.results, &cx.model.simulation)
                 {
@@ -1135,6 +1161,20 @@ impl CommandSet for ResultsCommand {
 
 #[cfg(test)]
 mod tests;
+
+/// The trace selected in the analysis Results shows, and that analysis.
+fn selected_waveform<'a>(
+    results: &crate::workbench::documents::result_document::ResultsState,
+    simulation: &'a crate::state::SimulationState,
+) -> Option<(
+    &'a crate::state::AnalysisResult,
+    &'a crate::state::RetainedTrace,
+)> {
+    let selected = results.valid_selected_trace(simulation)?;
+    let run = simulation.active_run()?;
+    let (analysis_index, _, analysis, trace) = selected.resolve(run)?;
+    (simulation.view.active_analysis_idx == Some(analysis_index)).then_some((analysis, trace))
+}
 
 /// The trace selected in the analysis Results shows, by name, and whether
 /// that analysis runs in time, so a spectrum can be taken of it.

@@ -1239,6 +1239,7 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("lib.rs", "stimulus"),
             ("lib.rs", "stimulus_browser_state"),
             ("lib.rs", "stimulus_editor"),
+            ("lib.rs", "stimulus_exchange"),
             ("lib.rs", "stimulus_link"),
             ("lib.rs", "stimulus_placement"),
             ("lib.rs", "subcircuit_symbol"),

@@ -9,6 +9,7 @@ mod members;
 mod noise_stack;
 mod numpy;
 mod pwl;
+pub(crate) use pwl::{stimulus_name, stimulus_table, takes_pwl_form};
 mod raw;
 mod typed_csv;
 mod vcd;

@@ -1,10 +1,12 @@
 //! The stimulus verbs.
 //!
-//! Two halves. [`library`] acts on the project's stimuli, each change one
+//! Three parts. [`library`] acts on the project's stimuli, each change one
 //! step of the project's Undo: New, Duplicate, Delete, Rename and field
 //! edits. [`on_source`]
 //! acts on a placed source: Use, Make local copy, Save as stimulus, Place and
-//! Show. Both are reached from the toolbar, the command palette, menus and
+//! Show. [`exchange`] carries stimuli between projects: Import, Export, Copy
+//! from another project, and the stimuli a pasted source brings. All are
+//! reached from the toolbar, the command palette, menus and
 //! keyboard chords, which is why they live here rather than inside a painted
 //! button: a verb that only existed inside a button would be a verb the
 //! palette could not find.
@@ -18,11 +20,13 @@ use crate::properties::PropertyEditorSchema;
 use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusId};
 use crate::workbench::app_state::Model;
 
+pub(crate) mod exchange;
 mod library;
 mod on_source;
 #[cfg(test)]
 mod tests;
 
+pub use exchange::{copied_in, followed_stimuli};
 pub use library::{
     DELETE_CHOSEN, DELETE_IN_USE, DeleteQuestion, commit_field, commit_pending_field,
     delete_question, edit_family, edit_field, edit_name,

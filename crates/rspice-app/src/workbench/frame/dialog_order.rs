@@ -184,6 +184,14 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         render: |app, ctx| features::render_dialog(app, ctx, DialogKey("design.stimulus_link")),
     },
     DialogSpec {
+        key: DialogKey("design.stimulus_exchange"),
+        modality: Modality::Dialog,
+        is_open: Some(|state| features::dialog_open(state, DialogKey("design.stimulus_exchange"))),
+        render: |app, ctx| {
+            features::render_dialog(app, ctx, DialogKey("design.stimulus_exchange"));
+        },
+    },
+    DialogSpec {
         key: DialogKey("design.create_hierarchy"),
         modality: Modality::Dialog,
         is_open: Some(|state| features::dialog_open(state, DialogKey("design.create_hierarchy"))),

@@ -114,6 +114,9 @@ pub enum ResultsCommand {
     SendTraceToCalculator,
     /// Show the spectrum of the selected trace.
     TraceSpectrum,
+    /// Make the selected trace a stimulus of the project, which drives a
+    /// source with the waveform the run recorded.
+    SaveTraceAsStimulus,
     /// Place or open what a key names where the pointer stands over a
     /// strip's plot; from a menu, where the Cursors page's Add would.
     AtPointer(AtPointer),
@@ -198,7 +201,7 @@ const PROJECT_HOP: CommandFlags = PROJECT.with(CommandFlags::STATES_ITS_REFUSAL,
 
 impl ResultsCommand {
     /// Every command of the feature.
-    pub const ALL: [Self; 83] = [
+    pub const ALL: [Self; 84] = [
         Self::ImportResultDataset,
         Self::ExportWaveformsCsv,
         Self::ResultViewer(ResultViewer::Waves),
@@ -271,6 +274,7 @@ impl ResultsCommand {
         Self::OverlayPrevious(3),
         Self::SendTraceToCalculator,
         Self::TraceSpectrum,
+        Self::SaveTraceAsStimulus,
         Self::AtPointer(AtPointer::CursorA),
         Self::AtPointer(AtPointer::CursorB),
         Self::AtPointer(AtPointer::HorizontalCursor),
@@ -340,6 +344,7 @@ impl ResultsCommand {
             Self::OverlayPrevious(_) => CommandKey::new("overlay-previous-3-runs"),
             Self::SendTraceToCalculator => CommandKey::new("send-trace-to-calculator"),
             Self::TraceSpectrum => CommandKey::new("trace-spectrum"),
+            Self::SaveTraceAsStimulus => CommandKey::new("trace-save-as-stimulus"),
             Self::AtPointer(AtPointer::CursorA) => CommandKey::new("cursor-a-at-pointer"),
             Self::AtPointer(AtPointer::CursorB) => CommandKey::new("cursor-b-at-pointer"),
             Self::AtPointer(AtPointer::HorizontalCursor) => {
@@ -631,6 +636,13 @@ impl ResultsCommand {
                 "Spectrum of selected trace",
                 "Results",
                 ANYWHERE,
+                ShortcutContext::ResultsWorkspace,
+                NONE,
+            ),
+            Self::SaveTraceAsStimulus => (
+                "Save selected trace as stimulus",
+                "Results",
+                PROJECT,
                 ShortcutContext::ResultsWorkspace,
                 NONE,
             ),
