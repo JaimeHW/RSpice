@@ -655,6 +655,71 @@ fn a_hundred_thousand_row_table_draws_a_spike_one_row_wide() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// A 20 ms recording is fitted over its own length, not the transient's
+/// millisecond, and its strip names the channel it plays rather than a
+/// repeat the card never asked for.
+#[test]
+fn a_recording_is_fitted_over_its_length_and_names_its_channel() {
+    let folder = crate::fixture_root::canonical_temp_dir()
+        .join(format!("rspice-preview-wav-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(folder.join("data")).expect("a scratch folder");
+    // 160 samples of 16-bit mono PCM at 8 kHz: 20 ms of a slow ramp.
+    let samples = (0..160_i16).map(|index| index * 100).collect::<Vec<_>>();
+    let data_len = u32::try_from(samples.len() * 2).expect("small");
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16_u32.to_le_bytes());
+    wav.extend_from_slice(&1_u16.to_le_bytes());
+    wav.extend_from_slice(&1_u16.to_le_bytes());
+    wav.extend_from_slice(&8000_u32.to_le_bytes());
+    wav.extend_from_slice(&16_000_u32.to_le_bytes());
+    wav.extend_from_slice(&2_u16.to_le_bytes());
+    wav.extend_from_slice(&16_u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    for sample in samples {
+        wav.extend_from_slice(&sample.to_le_bytes());
+    }
+    std::fs::write(folder.join("data/ramp.wav"), wav).expect("a recording");
+    let mut definition = StimulusDefinition::new(
+        "ramp",
+        ComponentType::VoltageSourcePwlFile,
+        crate::state::stimulus_library::now_unix_ms,
+    )
+    .expect("a stimulus");
+    definition.params = "file=data/ramp.wav".to_owned();
+
+    let realization = StimulusRealization::of(
+        &definition,
+        SpanChoice::Fit,
+        timing(1e-3),
+        &PreviewVariables::none(),
+        Some(&folder),
+    );
+    assert_eq!(realization.defect, None);
+    assert!(
+        realization.window.stop >= 19e-3,
+        "the recording was fitted over less than its length: {:?}",
+        realization.window
+    );
+    let labels = realization
+        .derived
+        .iter()
+        .map(|readout| (readout.label.as_str(), readout.reading.text(4)))
+        .collect::<Vec<_>>();
+    assert!(
+        labels.contains(&("channel", "0".to_owned())),
+        "the channel is not named: {labels:?}"
+    );
+    assert!(
+        !labels.iter().any(|(label, _)| *label == "repeats"),
+        "a recording that does not repeat says so: {labels:?}"
+    );
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// A placed source's project-relative reference is found the way a run finds
 /// it: against the project's folder first, then the copy its stimulus stores.
 #[test]

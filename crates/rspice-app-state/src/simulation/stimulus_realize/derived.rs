@@ -1190,11 +1190,28 @@ fn readouts_of(
             rows.push(readout("repeats", repeat_reading(*repeat_from)));
         }
         SourceSpec::PwlFile {
-            path, repeat_from, ..
+            path,
+            repeat_from,
+            wav_channel,
+            ..
         } => {
             rows.push(readout("file", Reading::Words(file_name(path))));
             rows.extend(table_readouts(shape, unit));
-            rows.push(readout("repeats", repeat_reading(*repeat_from)));
+            // A recording plays one of its channels, and that is what a reader
+            // of it needs; it repeats only where the card says so.
+            let recording = wav_channel.is_some()
+                || std::path::Path::new(path)
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("wav"));
+            if recording {
+                rows.push(readout(
+                    "channel",
+                    Reading::Words(wav_channel.unwrap_or(0).to_string()),
+                ));
+            }
+            if !recording || repeat_from.is_some() {
+                rows.push(readout("repeats", repeat_reading(*repeat_from)));
+            }
         }
         SourceSpec::Pat {
             sample,
