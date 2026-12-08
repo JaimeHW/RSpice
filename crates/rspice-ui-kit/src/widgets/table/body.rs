@@ -496,7 +496,10 @@ impl DataTable<'_> {
                             None => words.push_str(state),
                         }
                     }
-                    if let Some(icon) = cell.trailing {
+                    // A state, such as a lock, is read after the words. A
+                    // chevron only marks a select, which its words and value
+                    // already announce: it is drawn, never read.
+                    if let Some(icon) = cell.trailing.filter(|icon| !icon.is_chevron()) {
                         words.push_str(", ");
                         words.push_str(icon.accessible_label());
                     }

@@ -1213,6 +1213,53 @@ fn an_unsaved_cell_carries_the_dot_after_its_words_and_says_so() {
     );
 }
 
+/// A lock beside a cell's words is a state and is read after them. A
+/// chevron only marks a select: a reader hears the select's words, never
+/// "Move down".
+#[test]
+fn a_trailing_lock_is_read_and_a_select_chevron_is_not() {
+    let ctx = context();
+    ctx.enable_accesskit();
+    let columns = named_columns();
+    let draw = |ui: &mut egui::Ui| {
+        DataTable::new("trailing", &columns, 2).show(ui, |row| {
+            let mut cells = named_row(row);
+            cells[0] = if row == 0 {
+                Cell::text("Row 0").trailing(Icon::Lock)
+            } else {
+                Cell::text("Row 1").trailing(Icon::ChevronDown).editable()
+            };
+            cells
+        })
+    };
+    let _ = frame(&ctx, WIDTH, Vec::new(), draw);
+    let (_, _, output) = frame(&ctx, WIDTH, Vec::new(), draw);
+    let spoken = output
+        .platform_output
+        .accesskit_update
+        .expect("the frame publishes its tree")
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| node.label().or(node.value()).map(str::to_owned))
+        .collect::<Vec<_>>();
+    assert!(
+        spoken
+            .iter()
+            .any(|label| label.starts_with("Output: Row 0, Read-only")),
+        "{spoken:?}"
+    );
+    assert!(
+        spoken
+            .iter()
+            .any(|label| label.starts_with("Output: Row 1")),
+        "{spoken:?}"
+    );
+    assert!(
+        !spoken.iter().any(|label| label.contains("Move down")),
+        "{spoken:?}"
+    );
+}
+
 /// A column of readings ends every row's digits at one x: a reading printed
 /// without a prefix keeps its prefix's slot blank before its unit, one glyph
 /// wide, so `1.144 V` sets as `1.144  V` under `604.8 mV`, digit over digit

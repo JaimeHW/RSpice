@@ -110,6 +110,16 @@ pub enum Icon {
 }
 
 impl Icon {
+    /// Whether the icon is one of the four chevrons: an arrow on a control
+    /// of its own, decoration beside the words of a select or a menu.
+    #[must_use]
+    pub const fn is_chevron(self) -> bool {
+        matches!(
+            self,
+            Self::ChevronUp | Self::ChevronDown | Self::ChevronLeft | Self::ChevronRight
+        )
+    }
+
     /// Stable text alternative used by icon-only controls when a more
     /// specific tooltip has not been supplied by the caller.
     pub const fn accessible_label(self) -> &'static str {
