@@ -108,10 +108,12 @@ fn rows(first: &TestSetup, second: &TestSetup, values: Values<'_>, all: bool) ->
         &SetupSide {
             setup: first,
             value: values.0,
+            stimulus: &stored_names,
         },
         &SetupSide {
             setup: second,
             value: values.1,
+            stimulus: &stored_names,
         },
         &stop_line,
         all,
@@ -120,6 +122,11 @@ fn rows(first: &TestSetup, second: &TestSetup, values: Values<'_>, all: bool) ->
 
 fn silent(_: &str) -> Option<String> {
     None
+}
+
+/// A choice's source and stimulus by the names it was made under.
+fn stored_names(choice: &StimulusChoice) -> (String, String) {
+    (choice.source_name.clone(), choice.stimulus_name.clone())
 }
 
 /// `(page, setting, standing)` of each row.
@@ -271,6 +278,34 @@ fn an_output_changed_since_leaves_a_run_computing_alike() {
     assert!(compute_alike(&ran, &now));
     let now = with_field(&now, "reltol", serde_json::json!(5e-4));
     assert!(!compute_alike(&ran, &now));
+}
+
+/// A choice is compared by its source and its stimulus, never by the names
+/// they had when it was made: renaming either since a run leaves the run
+/// computing alike; choosing another stimulus does not.
+#[test]
+fn a_choice_renamed_since_leaves_a_run_computing_alike() {
+    use rspice_design_model::cell_view::CellViewRef;
+    use rspice_design_model::stimulus::{StimulusChoice, StimulusId, TestbenchSource};
+
+    let chirp = StimulusId::new();
+    let choice = |stimulus: StimulusId, source_name: &str, stimulus_name: &str| StimulusChoice {
+        source: TestbenchSource {
+            cell_view: CellViewRef::new("work", "bench", "schematic"),
+            component: 41,
+        },
+        stimulus,
+        source_name: source_name.to_owned(),
+        stimulus_name: stimulus_name.to_owned(),
+    };
+    let mut ran = setup();
+    ran.payload.stimulus_choices = vec![choice(chirp, "VIN", "vin_chirp")];
+    let mut renamed = ran.clone();
+    renamed.payload.stimulus_choices = vec![choice(chirp, "VDRIVE", "drive_chirp")];
+    assert!(compute_alike(&ran, &renamed));
+    let mut other = ran.clone();
+    other.payload.stimulus_choices = vec![choice(StimulusId::new(), "VIN", "vin_chirp")];
+    assert!(!compute_alike(&ran, &other));
 }
 
 /// A Save tick turned on an output the run held makes a rerun keep other

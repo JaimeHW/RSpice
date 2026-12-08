@@ -24,6 +24,7 @@ use crate::plan_model::AnalysisInstance;
 use crate::plan_payload::SimulationPlanPayload;
 use crate::run_set::{RunSetCompositionMode, RunSetDimensionKind};
 use crate::run_setup::TestSetup;
+use rspice_design_model::stimulus::StimulusChoice;
 
 /// The pages a setting is grouped under, in the order a test is set up.
 pub const GROUPS: [&str; 7] = [
@@ -78,6 +79,27 @@ pub struct SetupSide<'a> {
     /// The number a variable comes to, by name, in the reader's digits;
     /// `None` where it comes to none or the reader is not owed it.
     pub value: &'a dyn Fn(&str) -> Option<String>,
+    /// The source and the stimulus a stimulus choice names, as the reader
+    /// knows them now: a choice is kept by their identities, and the names
+    /// it was made under may have changed since.
+    pub stimulus: StimulusNames<'a>,
+}
+
+/// The source and the stimulus a stimulus choice names, in words.
+pub type StimulusNames<'a> = &'a dyn Fn(&StimulusChoice) -> (String, String);
+
+/// A choice's source and stimulus by their identities, which no rename
+/// changes: what two setups are compared by when no one reads the rows.
+#[must_use]
+pub fn choice_identities(choice: &StimulusChoice) -> (String, String) {
+    (
+        format!(
+            "{}#{}",
+            choice.source.cell_view.key().to_ascii_lowercase(),
+            choice.source.component
+        ),
+        choice.stimulus.to_string(),
+    )
 }
 
 /// One line of an analysis's settings, as its page shows them, given the
@@ -100,7 +122,7 @@ pub fn setting_rows(
         [
             analyses(setup, analysis_line),
             variables(&setup.variables(), side.value),
-            stimuli(&setup.payload),
+            stimuli(&setup.payload, side.stimulus),
             outputs(&setup.payload),
             sweeps(setup),
             models(setup),
@@ -143,10 +165,12 @@ fn differences(first: &TestSetup, second: &TestSetup) -> Vec<SettingRow> {
         &SetupSide {
             setup: first,
             value: &silent,
+            stimulus: &choice_identities,
         },
         &SetupSide {
             setup: second,
             value: &silent,
+            stimulus: &choice_identities,
         },
         &line,
         false,
@@ -462,13 +486,15 @@ fn variables(variables: &[DesignVariable], value: &dyn Fn(&str) -> Option<String
     records
 }
 
-/// The stimulus the test drives each source with, by the names they were
-/// chosen under.
-fn stimuli(payload: &SimulationPlanPayload) -> Vec<Record> {
+/// The stimulus the test drives each source with, each named by `names`.
+fn stimuli(payload: &SimulationPlanPayload, names: StimulusNames<'_>) -> Vec<Record> {
     payload
         .stimulus_choices
         .iter()
-        .map(|choice| Record::plain(&choice.source_name, &choice.stimulus_name))
+        .map(|choice| {
+            let (source, stimulus) = names(choice);
+            Record::plain(source, stimulus)
+        })
         .collect()
 }
 

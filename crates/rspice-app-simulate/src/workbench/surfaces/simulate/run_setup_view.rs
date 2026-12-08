@@ -76,10 +76,12 @@ fn read(model: &Model, run: RunId) -> Result<Reading, String> {
         &SetupSide {
             setup: &ran,
             value: &silent,
+            stimulus: &|choice| model.choice_names(choice),
         },
         &SetupSide {
             setup: now.as_ref().unwrap_or(&ran),
             value: &silent,
+            stimulus: &|choice| model.choice_names(choice),
         },
         &analysis_line,
         true,

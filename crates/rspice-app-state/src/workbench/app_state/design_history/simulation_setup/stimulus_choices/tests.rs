@@ -104,10 +104,12 @@ fn a_choice_makes_the_last_run_stale() {
         &setup_compare::SetupSide {
             setup: &ran,
             value: &silent,
+            stimulus: &|choice| model.choice_names(choice),
         },
         &setup_compare::SetupSide {
             setup: &now,
             value: &silent,
+            stimulus: &|choice| model.choice_names(choice),
         },
         &line,
         false,
