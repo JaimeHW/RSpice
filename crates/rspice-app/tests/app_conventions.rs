@@ -15,6 +15,9 @@
 //! - A row painted with words reaches the accessibility tree, or is listed as
 //!   debt in [`UNPUBLISHED_PAINTED_ROWS`].
 //! - Every peer a feature's context lends is read by a feature.
+//! - Every window opened outside RSpice's own goes through the services'
+//!   `native_window`, and every crate whose tests can reach it builds it with
+//!   the test build's refusal on.
 //! - A module is public only where [`PUBLIC_MODULES`] lists it: nowhere in the
 //!   shell, and exactly the listed ones in each crate below it.
 //!
@@ -3333,5 +3336,118 @@ fn every_peer_a_feature_context_lends_is_read() {
         unread.is_empty(),
         "no feature reads these peers, so each is plumbing for nothing; delete the port: \
          {unread:?}"
+    );
+}
+
+/// Every window RSpice opens outside its own goes through one module, the one
+/// a test build refuses in, and every application crate whose tests can reach
+/// it builds it with that refusal on.
+///
+/// A window a test opens appears on the desktop of whoever runs the tests, and
+/// a dialog holds the test until they close it. So the desktop's file dialogs
+/// and message boxes (`rfd`) and the commands that hand a folder, a document
+/// or an address to the desktop are named only in the services'
+/// `native_window`, whose windows panic in a build with the services'
+/// `test-support`; rfd is a dependency of the services alone; and every
+/// application crate with tests that depends on the services turns that
+/// feature on in its dev-dependencies, which feature unification carries into
+/// the whole test binary.
+#[test]
+fn every_native_window_goes_through_the_module_a_test_build_refuses() {
+    const SEAM_CRATE: &str = "rspice-app-services";
+    const SEAM: &str = "rspice-app-services/src/io/native_window.rs";
+    // The dialog library, and every way of handing a path or an address to
+    // the desktop to open.
+    const OPENERS: &[&str] = &[
+        "rfd::",
+        "use rfd",
+        "Command::new(\"explorer",
+        "Command::new(\"open\")",
+        "Command::new(\"xdg-open\")",
+        "Command::new(\"cmd\")",
+        "open::that",
+        "opener::",
+        "webbrowser::",
+        "ShellExecute",
+    ];
+
+    let sources = app_sources();
+    assert_reads_every_app_crate(
+        "the native window scan",
+        sources.iter().map(|source| source.krate.as_str()),
+    );
+    let mut failures = Vec::new();
+    for source in sources.iter().filter(|source| source.shown != SEAM) {
+        let text = fs::read_to_string(&source.file)
+            .unwrap_or_else(|error| panic!("read {}: {error}", source.shown));
+        for (number, line) in strip_line_comments(&text).lines().enumerate() {
+            if OPENERS.iter().any(|opener| line.contains(opener)) {
+                failures.push(format!(
+                    "  {}:{}: {} opens a native window outside {SEAM}",
+                    source.shown,
+                    number + 1,
+                    line.trim()
+                ));
+            }
+        }
+    }
+
+    for src in app_src_dirs() {
+        let krate = crate_of(&src);
+        let root = src.parent().expect("a crate directory");
+        let manifest = fs::read_to_string(root.join("Cargo.toml"))
+            .unwrap_or_else(|error| panic!("read {krate}/Cargo.toml: {error}"));
+        let mut normal = Vec::new();
+        let mut dev = Vec::new();
+        let mut section = "";
+        for line in manifest.lines().map(str::trim) {
+            if line.starts_with('[') {
+                section = line;
+                continue;
+            }
+            if section.ends_with("dev-dependencies]") {
+                dev.push(line);
+            } else if section.ends_with("dependencies]")
+                && !section.ends_with("build-dependencies]")
+            {
+                normal.push(line);
+            }
+        }
+        if krate != SEAM_CRATE
+            && normal
+                .iter()
+                .chain(&dev)
+                .any(|line| line.starts_with("rfd ") || line.starts_with("rfd="))
+        {
+            failures.push(format!(
+                "  {krate} depends on rfd; a native dialog opens through {SEAM}"
+            ));
+        }
+        if krate == SEAM_CRATE || !normal.iter().any(|line| line.starts_with(SEAM_CRATE)) {
+            continue;
+        }
+        let tested = root.join("tests").is_dir()
+            || rust_sources(&src)
+                .iter()
+                .any(|file| fs::read_to_string(file).is_ok_and(|text| text.contains("#[test]")));
+        let guarded = dev
+            .iter()
+            .any(|line| line.starts_with(SEAM_CRATE) && line.contains("\"test-support\""));
+        if tested && !guarded {
+            failures.push(format!(
+                "  {krate} has tests and depends on {SEAM_CRATE}, but its dev-dependencies do \
+                 not turn on its test-support feature, so a test of it could open a native \
+                 window"
+            ));
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "a native window can open outside the module a test build refuses in:\n{}\n\
+         Open it through rspice_app_services::io::native_window, and give a crate with tests \
+         `{SEAM_CRATE} = {{ workspace = true, features = [\"test-support\"] }}` in its \
+         dev-dependencies.",
+        failures.join("\n")
     );
 }
