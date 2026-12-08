@@ -9,9 +9,8 @@
 //!
 //! Nothing here decides a fact. The groups are `StimulusFamily::ALL`, the key
 //! figure is `placed_sources::source_key_figure_spelled`, the use counts are
-//! the whole project's through `actions::stimulus::project_use_tally`, and the
-//! dirty dot is the editor's own answer about its draft. This module owns where
-//! those land and which press changes which of them.
+//! the whole project's through `actions::stimulus::project_use_tally`. This
+//! module owns where those land and which press changes which of them.
 //!
 //! The scope strip above the tree and the tally below it are bands rather than
 //! rows inside the scroll: a scope a reader has to scroll to reach is a scope
@@ -73,10 +72,6 @@ struct Row<'a> {
     gap: crate::properties::source_preview::MiniGap,
     /// `I · PER 1 ms · 2 uses`, assembled from the owner of each part.
     meta: String,
-    /// The editor is holding an unapplied draft for this definition.
-    dirty: bool,
-    /// That draft says something the deck would refuse.
-    refused: bool,
     /// The stimulus's waveform, held by the browser rather than evaluated
     /// here.
     curve: &'a Result<WaveformTrace, String>,
@@ -170,6 +165,14 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             .toggle(folded_node(family));
     }
     if let Some(name) = chosen {
+        // The field being typed is the stimulus it was typed into before
+        // another one is on screen.
+        stimulus_actions::commit_pending_field(
+            &mut cx.state.selected_stimulus_definition,
+            &mut cx.state.stimulus_editor,
+            cx.model,
+            cx.wb,
+        );
         cx.state.selected_stimulus_definition = Some(name);
     }
 }
@@ -204,13 +207,13 @@ fn scope_counts(cx: &Cx<'_, DesignFeature>, tally: &Tally) -> ScopeCounts {
         } else {
             counts.unused += 1;
         }
-        let record = live_record(cx, definition);
-        if crate::simulation::stimulus_realize::definition_card_text(&record, DETACHED_NETS)
+        if crate::simulation::stimulus_realize::definition_card_text(definition, DETACHED_NETS)
             .is_err()
         {
             counts.errors += 1;
         }
-        for finding in stimulus_actions::contract_findings(&cx.state.property_registry, &record) {
+        for finding in stimulus_actions::contract_findings(&cx.state.property_registry, definition)
+        {
             if finding.strength == ContractStrength::Refusal {
                 counts.errors += 1;
             } else {
@@ -219,16 +222,6 @@ fn scope_counts(cx: &Cx<'_, DesignFeature>, tally: &Tally) -> ScopeCounts {
         }
     }
     counts
-}
-
-/// The record a row states facts about: the draft when one is open, so the
-/// browser's dot, the footer's tally and the instrument's audit strip are all
-/// looking at the same unapplied edit.
-fn live_record(cx: &Cx<'_, DesignFeature>, definition: &StimulusDefinition) -> StimulusDefinition {
-    cx.state
-        .stimulus_editor
-        .draft(definition.name())
-        .map_or_else(|| definition.clone(), |draft| draft.working().clone())
 }
 
 /// The filtered library, in family order, with every group's fold state.
@@ -262,7 +255,7 @@ fn groups<'a>(
                     if !matches(definition, held, &query) {
                         return None;
                     }
-                    Some(row(cx, browser, definition, held))
+                    Some(row(browser, definition, held))
                 })
                 .collect();
             if rows.is_empty() {
@@ -304,33 +297,16 @@ fn matches(definition: &StimulusDefinition, tally: Option<&UseTally>, query: &st
 
 /// One definition's row.
 fn row<'a>(
-    cx: &Cx<'_, DesignFeature>,
     browser: &'a StimulusBrowserState,
     definition: &StimulusDefinition,
     tally: Option<&UseTally>,
 ) -> Row<'a> {
-    let dirty = cx.state.stimulus_editor.is_dirty(definition.name());
     Row {
         name: definition.name().to_owned(),
         gap: crate::properties::source_preview::MiniGap::of(definition),
         meta: meta_line(definition, tally),
-        dirty,
-        refused: dirty && draft_is_refused(cx, definition),
         curve: browser.mini(definition).unwrap_or(&source_preview::NO_MINI),
     }
-}
-
-/// Whether the open draft says something the deck would refuse.
-///
-/// Asked only of a stimulus that has one. The engine contract over what the
-/// project holds is what the footer's tally states; a per-row dot in error tone is
-/// about work in progress, which is the only thing a press can still fix here.
-fn draft_is_refused(cx: &Cx<'_, DesignFeature>, definition: &StimulusDefinition) -> bool {
-    let record = live_record(cx, definition);
-    crate::simulation::stimulus_realize::definition_card_text(&record, DETACHED_NETS).is_err()
-        || stimulus_actions::contract_findings(&cx.state.property_registry, &record)
-            .iter()
-            .any(|finding| finding.strength == ContractStrength::Refusal)
 }
 
 /// The dim line under a row's name: the quantity when it is the rarer one, the

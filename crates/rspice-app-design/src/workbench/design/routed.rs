@@ -8,13 +8,15 @@
 //!
 //! The edit commands (Cut, Copy, Paste, Duplicate, Delete, Select all and
 //! Deselect all) act on the selection in a schematic or symbol editor;
-//! Results takes Copy first where it is in front. Find in design opens the
+//! Results takes Copy first where it is in front. In the Stimulus Library,
+//! Delete deletes the selected stimulus, asking first when sources follow it. Find in design opens the
 //! Navigator's search from anywhere but a Verilog-A cell view.
 //!
 //! Undo and Redo step the design's histories everywhere the shell lets the
 //! key through: the shell steps the netlist page's own history first. While
 //! a wire or bus is being drawn, Undo takes back its last point, as
-//! Backspace does, and Redo waits for the route to end.
+//! Backspace does, and Redo waits for the route to end. In the Stimulus
+//! Library they take only a change to the stimuli.
 //!
 //! Cancel lets go of the innermost thing the design workspace holds, from
 //! any workspace: the shell asks the design feature first, Results after it.
@@ -28,7 +30,7 @@ use crate::workbench::app::actions::workspace::symbol_in_place::{
     symbol_in_place_canvas_idle,
 };
 use crate::workbench::app::actions::workspace::{
-    HistoryDirection, HistoryStepParts, take_history_step,
+    HistoryDirection, HistoryStepParts, stimulus_step_available, take_history_step,
 };
 use crate::workbench::app::actions::{
     cancel_symbol_gesture, copy_selected_symbol_shape, delete_selected_symbol_item,
@@ -138,7 +140,7 @@ pub(super) const ROUTED: &[RoutedCommand<DesignFeature>] = &[
     },
     RoutedCommand {
         key: ids::DELETE,
-        takes: in_editor,
+        takes: |reads| in_editor(reads) || in_stimulus_library(reads),
         enabled: can_delete,
         execute: delete_selection,
     },
@@ -203,6 +205,11 @@ fn schematic_editor(workspace: Workspace, model: &Model) -> bool {
 
 fn in_editor(reads: &Reads<'_, DesignFeature>) -> bool {
     symbol_editor(reads.wb.workspace, reads.model) || in_schematic(reads)
+}
+
+/// Whether the Stimulus Library is in front.
+fn in_stimulus_library(reads: &Reads<'_, DesignFeature>) -> bool {
+    reads.wb.workspace == Workspace::Stimulus
 }
 
 /// Zoom in, out and 100% are the canvas's unless a source editor is in
@@ -409,7 +416,22 @@ fn can_duplicate(reads: &Reads<'_, DesignFeature>) -> bool {
 }
 
 fn can_delete(reads: &Reads<'_, DesignFeature>) -> bool {
-    if symbol_editor(reads.wb.workspace, reads.model) {
+    if in_stimulus_library(reads) {
+        !reads.model.safe_mode.project_read_only()
+            && reads
+                .state
+                .selected_stimulus_definition
+                .as_deref()
+                .is_some_and(|name| {
+                    reads
+                        .model
+                        .workspace
+                        .content
+                        .stimulus_library
+                        .by_name(name)
+                        .is_some()
+                })
+    } else if symbol_editor(reads.wb.workspace, reads.model) {
         symbol_selection_editable(reads)
     } else {
         !reads.model.schematic_edit_read_only()
@@ -476,7 +498,14 @@ fn duplicate_selection(cx: &mut Cx<'_, DesignFeature>) {
 }
 
 fn delete_selection(cx: &mut Cx<'_, DesignFeature>) {
-    if symbol_editor(cx.wb.workspace, cx.model) {
+    if cx.wb.workspace == Workspace::Stimulus {
+        crate::workbench::app::actions::stimulus::request_delete(
+            &mut cx.state.selected_stimulus_definition,
+            &mut cx.state.stimulus_editor,
+            cx.model,
+            cx.wb,
+        );
+    } else if symbol_editor(cx.wb.workspace, cx.model) {
         let modal_open = cx.application_modal_open();
         delete_selected_symbol_item(&mut cx.state.symbol, cx.model, cx.wb, modal_open, false);
     } else {
@@ -562,7 +591,8 @@ fn routing(reads: &Reads<'_, DesignFeature>) -> bool {
 /// Whether Undo would take a step: on a Simulate page or a Verify view, where
 /// the setup's own history holds one; while a route is being drawn, its last
 /// point; elsewhere never while the project is read-only or a schematic edit
-/// is under way, and otherwise where the project's history, the setup's in
+/// is under way; in the Stimulus Library where the newest step is a change
+/// to the stimuli; and otherwise where the project's history, the setup's in
 /// Design (whose Setup tab edits it), the symbol editor's or an editable
 /// schematic's holds one.
 fn can_undo(reads: &Reads<'_, DesignFeature>) -> bool {
@@ -573,6 +603,8 @@ fn can_undo(reads: &Reads<'_, DesignFeature>) -> bool {
         true
     } else if model.safe_mode.project_read_only() || reads.state.schematic_edit_in_progress(model) {
         false
+    } else if in_stimulus_library(reads) {
+        stimulus_step_available(model, &reads.state.symbol, HistoryDirection::Undo)
     } else if model.can_undo_project_design()
         || (reads.wb.workspace == Workspace::Design && model.can_undo_simulation_setup())
     {
@@ -599,6 +631,8 @@ fn can_redo(reads: &Reads<'_, DesignFeature>) -> bool {
         || reads.state.schematic_edit_in_progress(model)
     {
         false
+    } else if in_stimulus_library(reads) {
+        stimulus_step_available(model, &reads.state.symbol, HistoryDirection::Redo)
     } else if model.can_redo_project_design()
         || (reads.wb.workspace == Workspace::Design && model.can_redo_simulation_setup())
     {

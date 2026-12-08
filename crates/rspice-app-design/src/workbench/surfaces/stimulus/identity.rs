@@ -1,10 +1,14 @@
 //! What this definition is, and the verbs that change it.
 //!
 //! One row: the family's own mark, the name, the two things that decide which
-//! card the netlister writes, where the definition stands against the library,
-//! who has adopted it, and the four verbs. It is the band a reader looks at to
-//! answer "which definition am I editing and is it saved", so nothing that
-//! cannot be read at a glance belongs in it.
+//! card the netlister writes, whether the deck would refuse it, who follows
+//! it, its verbs, and Undo and Redo. It is the band a reader looks at to
+//! answer "which stimulus am I editing", so nothing that cannot be read at a
+//! glance belongs in it.
+//!
+//! There is nothing to apply: a field changes the stimulus in the project as
+//! it is committed, and Undo here takes that change back. A project open
+//! read-only draws the name, the type and the quantity as the facts they are.
 
 use egui::{Pos2, Sense, Ui, Vec2};
 
@@ -16,9 +20,7 @@ use crate::workbench::design::DesignFeature;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::state::NAME_FIELD;
 
-use super::super::super::design_system::{
-    Problem, WorkbenchIcon, icon_button, labeled_icon_button_sized, paint_problem_mark,
-};
+use super::super::super::design_system::{Problem, WorkbenchIcon, icon_button, paint_problem_mark};
 use super::{Stage, StageAction};
 
 /// Width of the editable name field. Wide enough for the longest name the
@@ -36,9 +38,9 @@ use crate::ui::widgets::PROBLEM_MARK_SIDE as CHIP_MARK_SIDE;
 /// inside its own padding, and 5 pt is what keeps the mark off the chip edge
 /// without the words drifting out of the chip.
 const CHIP_MARK_GAP: f32 = 5.0;
-/// Room the five verbs keep at the right of the identity row: Apply plus four
-/// icon buttons and the spacing between them.
-const VERB_WIDTH: f32 = 250.0;
+/// Room the five verbs keep at the right of the identity row: five icon
+/// buttons and the spacing between them.
+const VERB_WIDTH: f32 = 176.0;
 
 pub(super) fn show(
     ui: &mut Ui,
@@ -82,47 +84,46 @@ pub(super) fn show(
             );
 
             ui.add_space(8.0);
-            lifecycle_chip(ui, cx, stage);
-            ui.add_space(8.0);
+            if error_chip(ui, cx, stage) {
+                ui.add_space(8.0);
+            }
             user_summary(ui, cx, stage);
         },
         |ui| {
             ui.add_space(8.0);
-            apply_button(ui, cx, stage, &mut trailing);
-            ui.add_space(4.0);
-            if icon_button(
+            if verb_button(
+                ui,
+                WorkbenchIcon::Redo,
+                &messages.text(MessageId::StimulusRedo),
+                stage.can_redo,
+            ) {
+                trailing.push(StageAction::Redo);
+            }
+            if verb_button(
                 ui,
                 WorkbenchIcon::Undo,
-                &messages.text(MessageId::StimulusRevert),
-                false,
-                BUTTON,
-            )
-            .clicked()
-                && stage.dirty
-            {
-                trailing.push(StageAction::Revert);
+                &messages.text(MessageId::StimulusUndo),
+                stage.can_undo,
+            ) {
+                trailing.push(StageAction::Undo);
             }
             ui.add_space(6.0);
-            if icon_button(
+            // A read-only project's stimuli cannot change, so the two verbs
+            // that change them are drawn off, as Undo is with nothing to take.
+            if verb_button(
                 ui,
                 WorkbenchIcon::Trash,
                 &messages.text(MessageId::StimulusDelete),
-                false,
-                BUTTON,
-            )
-            .clicked()
-            {
+                !stage.read_only,
+            ) {
                 trailing.push(StageAction::Delete);
             }
-            if icon_button(
+            if verb_button(
                 ui,
                 WorkbenchIcon::Copy,
                 &messages.text(MessageId::StimulusDuplicate),
-                false,
-                BUTTON,
-            )
-            .clicked()
-            {
+                !stage.read_only,
+            ) {
                 trailing.push(StageAction::Duplicate);
             }
             ui.add_space(6.0);
@@ -144,13 +145,23 @@ pub(super) fn show(
     actions.append(&mut trailing);
 }
 
+/// A verb of the band, drawn off while it has nothing it may do: Undo or Redo
+/// with no step to take that way, Delete and Duplicate in a project open
+/// read-only. Whether it was pressed.
+fn verb_button(ui: &mut Ui, icon: WorkbenchIcon, label: &str, available: bool) -> bool {
+    ui.add_enabled_ui(available, |ui| icon_button(ui, icon, label, false, BUTTON))
+        .inner
+        .clicked()
+}
+
 /// The name, as an editable identifier.
 ///
-/// Renaming is an edit like any other: it lands on the working record, and it
-/// is Apply that rewrites every adopter's provenance to the new name. Typing a
-/// name the library already holds is reported by the audit strip and blocks
-/// Apply rather than being refused keystroke by keystroke, because a name is
-/// typed through states that are not yet valid.
+/// Renaming is an edit like any other: committed when the field is left, as
+/// one step Undo takes back. Every source that follows the stimulus follows
+/// its id, so it follows the new name. A name the library already holds, or
+/// one that is not an identifier, is refused when it is committed and the
+/// console says why; while it is typed the field outlines it, because a name
+/// is typed through states that are not yet valid.
 fn name_field(
     ui: &mut Ui,
     cx: &Cx<'_, DesignFeature>,
@@ -159,11 +170,15 @@ fn name_field(
 ) {
     let messages = cx.wb.messages();
     let label = messages.text(MessageId::StimulusFieldName);
+    if stage.read_only {
+        fact(ui, &label, stage.held.name(), NAME_WIDTH);
+        return;
+    }
     let editing = stage.editing_field.as_deref() == Some(NAME_FIELD);
     let mut text = if editing {
         cx.state
             .stimulus_editor
-            .field_text(stage.saved.name(), NAME_FIELD)
+            .field_text(stage.held.id(), NAME_FIELD)
             .unwrap_or_default()
             .to_owned()
     } else {
@@ -181,6 +196,8 @@ fn name_field(
             .desired_width(NAME_WIDTH)
             .margin(egui::Margin::symmetric(6, 3)),
     );
+    // Escape is the field's: it drops what was typed, and is no shortcut.
+    crate::workbench::app_state::report_escape_owner(&response);
     // A refused field outlines, exactly as every other field on the stage
     // does. The typed name stays in the ordinary ink: what the reader entered
     // is not itself the error.
@@ -207,7 +224,14 @@ fn name_field(
         response.request_focus();
     }
     if response.lost_focus() {
-        actions.push(StageAction::Rename(text));
+        actions.push(if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            StageAction::CancelField
+        } else {
+            StageAction::CommitField {
+                field: NAME_FIELD.to_owned(),
+                value: text,
+            }
+        });
     } else if response.changed() || response.gained_focus() {
         actions.push(StageAction::TypeField {
             field: NAME_FIELD.to_owned(),
@@ -218,6 +242,10 @@ fn name_field(
 
 fn family_combo(ui: &mut Ui, label: &str, stage: &Stage, actions: &mut Vec<StageAction>) {
     let current = stage.working.family();
+    if stage.read_only {
+        fact(ui, label, current.label(), COMBO_WIDTH);
+        return;
+    }
     let response = crate::ui::widgets::Combo::from_id_salt("workbench.stimulus.identity.family")
         .width(COMBO_WIDTH)
         .selected_text(current.label())
@@ -238,6 +266,10 @@ fn family_combo(ui: &mut Ui, label: &str, stage: &Stage, actions: &mut Vec<Stage
 
 fn kind_combo(ui: &mut Ui, label: &str, stage: &Stage, actions: &mut Vec<StageAction>) {
     let current = stage.working.kind();
+    if stage.read_only {
+        fact(ui, label, current.letter(), KIND_WIDTH);
+        return;
+    }
     let response = crate::ui::widgets::Combo::from_id_salt("workbench.stimulus.identity.kind")
         .width(KIND_WIDTH)
         .selected_text(current.letter())
@@ -256,59 +288,57 @@ fn kind_combo(ui: &mut Ui, label: &str, stage: &Stage, actions: &mut Vec<StageAc
         .accesskit_node_builder(response.response.id, |node| node.set_label(label));
 }
 
-/// Where this definition stands: published, edited, or edited and refused.
-fn lifecycle_chip(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, stage: &Stage) {
-    let messages = cx.wb.messages();
+/// How many findings the deck would refuse, when there are any.
+///
+/// A committed field is in the project at once, so the one state worth a
+/// mark in this row is a stimulus the deck would refuse; the fields carry
+/// each finding where it is, and the footer states the card. Whether a chip
+/// was drawn.
+fn error_chip(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, stage: &Stage) -> bool {
     let errors = stage.errors();
-    // Each state's fact, then the same fact at the length a narrow band can
-    // give it. The short form is the lifecycle word alone, because the detail
-    // it drops — how many errors — is stated whole by the audit strip under
-    // it, while the word is the one thing only this chip says.
-    //
-    // Saved and unapplied are where the definition is; only a draft the
-    // generator refused is a problem, and it is the words that say which of
-    // the three this is.
-    let (spellings, problem) = if !stage.dirty {
-        (vec![messages.text(MessageId::StimulusSaved)], None)
-    } else if errors > 0 {
-        (
-            vec![
-                messages.format(
-                    if errors == 1 {
-                        MessageId::StimulusDraftErrorSingular
-                    } else {
-                        MessageId::StimulusDraftErrors
-                    },
-                    &[("count", &errors.to_string())],
-                ),
-                messages.text(MessageId::StimulusDraft),
-            ],
-            Some(Problem::Failure),
-        )
-    } else {
-        (
-            vec![
-                messages.text(MessageId::StimulusDraftNotApplied),
-                messages.text(MessageId::StimulusDraft),
-            ],
-            None,
-        )
+    if errors == 0 {
+        return false;
+    }
+    let messages = cx.wb.messages();
+    let spelling = messages.format(
+        if errors == 1 {
+            MessageId::StimulusErrorSingular
+        } else {
+            MessageId::StimulusErrors
+        },
+        &[("count", &errors.to_string())],
+    );
+    let Some(response) = chip(ui, std::slice::from_ref(&spelling), Some(Problem::Failure)) else {
+        return false;
     };
-    let Some(response) = chip(ui, &spellings, problem) else {
-        return;
-    };
-    // The whole fact under the pointer whatever was painted, and — because a
-    // reader looking at "not applied" is exactly the reader who wants it —
-    // that undo will take the draft back.
-    let hover = match (spellings.first(), stage.can_undo) {
-        (Some(full), true) => format!(
-            "{full}\n{}",
-            messages.text(MessageId::StimulusUndoAvailable)
-        ),
-        (Some(full), false) => full.clone(),
-        (None, _) => return,
-    };
-    response.on_hover_text(hover);
+    let reasons = stage
+        .findings
+        .iter()
+        .filter(|finding| finding.blocking)
+        .map(|finding| finding.message.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    response.on_hover_text(reasons);
+    true
+}
+
+/// One value of the row drawn as the fact it is, `width` wide, for a project
+/// open read-only: the text in the field's own face, no field around it.
+fn fact(ui: &mut Ui, label: &str, value: &str, width: f32) {
+    let tokens = Tokens::get(ui.ctx());
+    let font = theme::field_mono();
+    let galley = ui
+        .painter()
+        .layout_no_wrap(value.to_owned(), font, tokens.color.text);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 26.0), Sense::hover());
+    ui.painter().with_clip_rect(rect).galley(
+        Pos2::new(rect.left() + 6.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        tokens.color.text,
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{label}: {value}"))
+    });
 }
 
 /// Which sources follow this stimulus: those the active test's design
@@ -384,41 +414,14 @@ fn user_summary(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, stage: &Stage) {
     }
 }
 
-/// Apply, and the reason it is unavailable when it is.
-fn apply_button(
-    ui: &mut Ui,
-    cx: &Cx<'_, DesignFeature>,
-    stage: &Stage,
-    actions: &mut Vec<StageAction>,
-) {
-    let messages = cx.wb.messages();
-    let label = messages.text(MessageId::StimulusApply);
-    let block = stage.apply_block();
-    let response = ui
-        .add_enabled_ui(block.is_none(), |ui| {
-            labeled_icon_button_sized(ui, WorkbenchIcon::Check, &label, false, 82.0, 26.0)
-        })
-        .inner;
-    match block {
-        Some(reason) => {
-            response.on_disabled_hover_text(reason);
-        }
-        None => {
-            if response.clicked() {
-                actions.push(StageAction::Apply);
-            }
-        }
-    }
-}
-
 /// One status chip, painted rather than labelled so a press anywhere in the
 /// band reaches the control under it.
 ///
 /// `spellings` are the same fact at decreasing length, longest first, and the
 /// first that fits its own frame whole is the one painted — the rule
 /// [`user_summary`] follows, for the same reason: this band ends where the
-/// verbs begin, and a lifecycle elided into them (`draft · 1 erro`) is a state
-/// a reader has to guess at. Whatever is painted, the whole spelling is what
+/// verbs begin, and a count elided into them (`2 erro`) is a state a reader
+/// has to guess at. Whatever is painted, the whole spelling is what
 /// the chip announces and what it says under the pointer.
 ///
 /// `None` when not even the shortest fits, which is the one case where a band

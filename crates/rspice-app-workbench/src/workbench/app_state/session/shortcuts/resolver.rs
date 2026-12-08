@@ -462,7 +462,9 @@ fn shell_key_beside(focus: KeyFocus, sequence: &crate::state::shortcuts::Shortcu
 /// `false` for that workspace by construction, so requiring canvas focus
 /// there requires a condition that can never hold — which is why the
 /// magnification chords the View menu prints did nothing on a result sheet.
-/// Typing is still covered: this context is suppressed by text focus, so a
+/// The Stimulus Library has no canvas either, and Delete there deletes the
+/// selected stimulus, asking first when sources follow it. Typing is still
+/// covered: this context is suppressed by text focus, so a
 /// bare `F` typed into a filter field never reaches here.
 fn single_key_canvas_binding_allowed(
     context: ShortcutContext,
@@ -476,8 +478,10 @@ fn single_key_canvas_binding_allowed(
             | ShortcutContext::EngineeringCanvas
             | ShortcutContext::SymbolCanvas
             | ShortcutContext::DrawingCanvas
-    ) || environment.workspace == Workspace::Results
-        || sequence.strokes().len() != 1
+    ) || matches!(
+        environment.workspace,
+        Workspace::Results | Workspace::Stimulus
+    ) || sequence.strokes().len() != 1
         || sequence.strokes()[0].primary()
         || sequence.strokes()[0].alt()
         || sequence.strokes()[0].shift()
@@ -500,18 +504,21 @@ fn context_is_active(context: ShortcutContext, environment: ShortcutEnvironment)
         // Must agree with `ShortcutContext::matches`, which the menus and the
         // palette ask the same question of. Results carries the magnification
         // and copy commands; the schematic-editing family that shares this
-        // context is filtered out there by `is_available`.
+        // context is filtered out there by `is_available`. The Stimulus
+        // Library carries Undo, Redo and Delete.
         ShortcutContext::EditContext => {
-            environment.workspace == Workspace::Results
-                || match environment.active_view {
-                    Some(ViewType::Schematic | ViewType::Testbench) => {
-                        environment.workspace == Workspace::Design
-                    }
-                    Some(ViewType::Symbol) => {
-                        matches!(environment.workspace, Workspace::Design | Workspace::Models)
-                    }
-                    _ => false,
+            matches!(
+                environment.workspace,
+                Workspace::Results | Workspace::Stimulus
+            ) || match environment.active_view {
+                Some(ViewType::Schematic | ViewType::Testbench) => {
+                    environment.workspace == Workspace::Design
                 }
+                Some(ViewType::Symbol) => {
+                    matches!(environment.workspace, Workspace::Design | Workspace::Models)
+                }
+                _ => false,
+            }
         }
         ShortcutContext::EngineeringCanvas => {
             environment.workspace == Workspace::Design

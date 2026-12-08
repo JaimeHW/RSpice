@@ -315,6 +315,9 @@ impl RSpiceApp {
         {
             return;
         }
+        // A field typed in the Stimulus Library is in the stimulus before any
+        // command runs, so the command acts on what the reader typed.
+        self.state.commit_pending_stimulus_field();
         if flags.contains(CommandFlags::COMMITS_INSPECTOR_EDIT) {
             // The open Simulate field lets go first, and the command waits for
             // its form to draw that: the frame's keystrokes land in it, and it

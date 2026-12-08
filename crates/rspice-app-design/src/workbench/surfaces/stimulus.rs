@@ -43,7 +43,7 @@ use crate::workbench::MessageId;
 use crate::workbench::app::actions::stimulus::StimulusUser;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::framework::feature::Cx;
-use crate::workbench::state::{NAME_FIELD, PreviewSpan};
+use crate::workbench::state::{NAME_FIELD, POINTS_FIELD, PreviewSpan};
 
 use super::super::design_system::{WorkbenchIcon, empty_state_with_actions, labeled_icon_button};
 
@@ -54,8 +54,6 @@ use super::super::design_system::{WorkbenchIcon, empty_state_with_actions, label
 /// definition the ones before it did not.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum StageAction {
-    /// Rename the working record.
-    Rename(String),
     /// Switch the waveform shape, which resets the shape parameters.
     SetFamily(StimulusFamily),
     /// Switch the driven quantity, which keeps the card.
@@ -67,26 +65,29 @@ pub(super) enum StageAction {
         /// The text as it currently stands.
         value: String,
     },
-    /// Write one waveform field, in the instance's own spelling.
+    /// Write one field, in the instance's own spelling: the name, a waveform
+    /// field or one cell of a PWL table.
     CommitField {
         /// The property name the sheet uses.
         field: String,
         /// Authored text, empty meaning "leave it to the engine".
         value: String,
     },
+    /// Drop the text being typed, leaving the field as the stimulus holds it.
+    CancelField,
     /// Replace the authored PWL table.
     SetPoints(String),
     /// Select one PWL row, from the table or from its marker.
     SelectPoint(Option<usize>),
     /// Look through a different span.
     SetSpan(PreviewSpan),
-    /// Write the draft to the library.
-    Apply,
-    /// Discard the draft, as one undoable step.
-    Revert,
+    /// Take back the last change to the project's stimuli.
+    Undo,
+    /// Put back the change Undo took back.
+    Redo,
     /// Copy the definition into an editable copy.
     Duplicate,
-    /// Remove the stimulus, when nothing follows it.
+    /// Remove the stimulus, asking first when sources follow it.
     Delete,
     /// Import a data file and retain its bytes in the definition.
     ImportDataFile,
@@ -115,7 +116,7 @@ pub struct Finding {
     /// specification rather than any one field, and which the footer states in
     /// the specification's place.
     pub field: Option<&'static str>,
-    /// Whether it blocks Apply.
+    /// Whether the deck would refuse it.
     pub blocking: bool,
     /// What it says.
     pub message: String,
@@ -123,14 +124,17 @@ pub struct Finding {
 
 /// Everything the five bands read, resolved once per frame.
 pub struct Stage {
-    /// The definition as the library holds it.
-    pub saved: StimulusDefinition,
-    /// The definition as it is being edited, including the field in progress.
+    /// The definition as the project holds it.
+    pub held: StimulusDefinition,
+    /// The definition with the field being typed laid over it.
     pub working: StimulusDefinition,
-    /// Whether the working record says anything the saved one does not.
-    pub dirty: bool,
-    /// Whether a step back is available.
+    /// Whether Undo here would take back a change to the stimuli.
     pub can_undo: bool,
+    /// Whether Redo here would put one back.
+    pub can_redo: bool,
+    /// Whether the project is open read-only, which draws every field as
+    /// the fact it is.
+    pub read_only: bool,
     /// The engine's reading of the working record over the chosen span.
     pub realization: StimulusRealization,
     /// The transient the preview resolved omitted fields against.
@@ -156,7 +160,7 @@ pub struct Stage {
 }
 
 impl Stage {
-    /// How many findings block Apply.
+    /// How many findings the deck would refuse.
     pub fn errors(&self) -> usize {
         self.findings
             .iter()
@@ -174,14 +178,6 @@ impl Stage {
         self.findings
             .iter()
             .filter(move |finding| finding.field.is_some_and(|named| named == field))
-    }
-
-    /// Why Apply is unavailable, or `None` when it is available.
-    pub fn apply_block(&self) -> Option<String> {
-        if let Some(error) = self.findings.iter().find(|finding| finding.blocking) {
-            return Some(format!("Blocked · {}", error.message));
-        }
-        (!self.dirty).then(|| "No draft to apply".to_owned())
     }
 }
 
@@ -224,37 +220,50 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     }
 }
 
-/// The second question a delete asks when it would cost something.
+/// The question deleting a stimulus that sources follow asks, whichever
+/// route asked for the delete.
 ///
-/// A stimulus with no unapplied draft is removed on the press (or refused,
-/// naming its users, while anything follows it); one with an unapplied draft
-/// says what deleting it costs first, because that is work the press throws
-/// away.
+/// It names every source that follows the stimulus, because each of them is
+/// about to be given the values it drives as its own, and the one answer that
+/// deletes says so. A stimulus nothing follows never reaches here.
 fn ask_before_deleting(ui: &Ui, cx: &mut Cx<'_, DesignFeature>) {
     use crate::ui::widgets::{Dialog, DialogChoice, DialogSize};
+    use crate::workbench::app::actions::stimulus;
 
-    let Some(name) = cx.state.stimulus_editor.pending_delete().map(str::to_owned) else {
+    let Some(id) = cx.state.stimulus_editor.pending_delete() else {
         return;
     };
-    let consequence = crate::workbench::app::actions::stimulus::delete_needs_confirmation(
-        cx.state.selected_stimulus_definition.as_deref(),
-        &cx.state.stimulus_editor,
-        cx.model,
+    let Some(question) = stimulus::delete_question(cx.model, id) else {
+        // Nothing follows it any more, so there is nothing left to ask.
+        cx.state.stimulus_editor.take_pending_delete();
+        stimulus::delete_definition(
+            id,
+            &mut cx.state.selected_stimulus_definition,
+            cx.model,
+            cx.wb,
+        );
+        return;
+    };
+    let choice = Dialog::new(
+        format!("Delete \u{201c}{}\u{201d}?", question.name),
+        stimulus::DELETE_IN_USE,
     )
-    .unwrap_or_default();
-    let choice = Dialog::new(format!("Delete \u{201c}{name}\u{201d}?"), "Delete")
-        .description(consequence.clone())
-        .size(DialogSize::Confirmation)
-        .ghost("Cancel")
-        .show(ui.ctx(), |ui| {
-            ui.label(consequence.as_str());
-        });
+    .description(question.consequence.clone())
+    .size(DialogSize::Confirmation)
+    .ghost("Cancel")
+    .show(ui.ctx(), |ui| {
+        ui.label(question.consequence.as_str());
+        ui.add_space(4.0);
+        for user in &question.users {
+            ui.label(user.as_str());
+        }
+    });
     match choice {
         DialogChoice::Primary => {
             cx.state.stimulus_editor.take_pending_delete();
-            crate::workbench::app::actions::stimulus::delete_definition(
+            stimulus::delete_definition(
+                id,
                 &mut cx.state.selected_stimulus_definition,
-                &mut cx.state.stimulus_editor,
                 cx.model,
                 cx.wb,
             );
@@ -286,16 +295,43 @@ fn show_empty(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     }
 }
 
-/// Read the definition the browser is on, opening its draft if this is the
-/// first frame that asked for it.
+/// Read the definition the browser is on.
+///
+/// A field typed into another stimulus is committed to it first: whatever
+/// moved the selection on, what was typed belongs to the stimulus it was
+/// typed into.
 ///
 /// A selection the library no longer holds resolves to nothing rather than to
 /// an empty definition, and the caller falls back to the empty stage — which
 /// cannot happen after [`select_first_if_unresolved`] except in the single
 /// frame a delete lands on.
 pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
+    use crate::workbench::app::actions::stimulus;
+    use crate::workbench::app::actions::workspace::{HistoryDirection, stimulus_step_available};
+
     let name = cx.state.selected_stimulus_definition.clone()?;
-    let saved = cx
+    let selected = cx
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .by_name(&name)
+        .map(StimulusDefinition::id);
+    if cx
+        .state
+        .stimulus_editor
+        .pending_field()
+        .is_some_and(|edit| Some(edit.stimulus) != selected)
+    {
+        stimulus::commit_pending_field(
+            &mut cx.state.selected_stimulus_definition,
+            &mut cx.state.stimulus_editor,
+            cx.model,
+            cx.wb,
+        );
+    }
+    let name = cx.state.selected_stimulus_definition.clone()?;
+    let held = cx
         .model
         .workspace
         .content
@@ -303,19 +339,20 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
         .by_name(&name)?
         .clone();
     let timing = crate::workbench::app::actions::property_edit::stimulus_preview_timing(cx.model);
+    let read_only = cx.model.safe_mode.project_read_only();
+    let can_undo =
+        !read_only && stimulus_step_available(cx.model, &cx.state.symbol, HistoryDirection::Undo);
+    let can_redo =
+        !read_only && stimulus_step_available(cx.model, &cx.state.symbol, HistoryDirection::Redo);
     let editor = &mut cx.state.stimulus_editor;
-    let draft = editor.draft_for(&saved);
-    let working = draft.working().clone();
-    let dirty = draft.is_dirty();
-    let can_undo = draft.can_undo();
     let span = editor.span;
-    let selected_point = editor.selected_point(saved.name());
-    let editing_field = editor.editing_field(saved.name()).map(str::to_owned);
-    let focus_name = editor.take_focus_name();
-    let live = editor.live_record(saved.name(), &working);
+    let selected_point = editor.selected_point(held.id());
+    let editing_field = editor.editing_field(held.id()).map(str::to_owned);
+    let focus_name = editor.take_focus_name() && !read_only;
+    let live = editor.live_record(&held);
     let spec = StimulusRealization::spec(&live);
-    let users = crate::workbench::app::actions::stimulus::design_users(cx.model, &name);
-    let project_users = cx.model.stimulus_users(saved.id()).len();
+    let users = stimulus::design_users(cx.model, &name);
+    let project_users = cx.model.stimulus_users(held.id()).len();
     let findings = findings(cx, &live, &spec);
     let data_root = cx
         .model
@@ -330,10 +367,11 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
         .realization(&live, span, timing, data_root.as_deref())
         .clone();
     Some(Stage {
-        saved,
+        held,
         working: live,
-        dirty,
         can_undo,
+        can_redo,
+        read_only,
         realization,
         timing,
         span,
@@ -384,7 +422,7 @@ fn select_first_if_unresolved(cx: &mut Cx<'_, DesignFeature>) {
 /// Errors are the two things that stop a definition from becoming a card: the
 /// generator refusing to write one, and a name the library cannot hold. The
 /// rest is `source_contract`, at the strength that module assigns — a refusal
-/// blocks Apply because the deck would refuse it, and an advisory does not
+/// is an error because the deck would refuse it, and an advisory is not
 /// because the card runs.
 ///
 /// Each one carries the field it is about, which `source_contract` has always
@@ -570,107 +608,99 @@ fn in_band(ui: &mut Ui, rect: Rect, content: impl FnOnce(&mut Ui)) {
 }
 
 /// Carry out one thing the reader asked for.
+///
+/// A field is committed to the stimulus it was typed into before anything
+/// else is done: a press on another verb is the reader leaving the field, and
+/// a verb that ran first would act on a stimulus that did not yet say what
+/// the reader had typed.
 fn apply(cx: &mut Cx<'_, DesignFeature>, stage: &Stage, action: StageAction) {
     use crate::workbench::app::actions::stimulus;
+    use crate::workbench::framework::command_registry::ids;
 
+    let stimulus_id = stage.held.id();
+    let leaves_the_field = !matches!(
+        action,
+        StageAction::TypeField { .. }
+            | StageAction::CommitField { .. }
+            | StageAction::CancelField
+            | StageAction::SelectPoint(_)
+            | StageAction::SetSpan(_)
+            | StageAction::Copy(_)
+    );
+    if leaves_the_field {
+        stimulus::commit_pending_field(
+            &mut cx.state.selected_stimulus_definition,
+            &mut cx.state.stimulus_editor,
+            cx.model,
+            cx.wb,
+        );
+    }
     match action {
-        StageAction::Rename(name) => {
-            cx.state.stimulus_editor.clear_field();
-            stimulus::edit_name(
-                cx.state.selected_stimulus_definition.as_deref(),
-                &mut cx.state.stimulus_editor,
-                cx.model,
-                &name,
-            );
-        }
-        StageAction::SetFamily(family) => {
-            cx.state.stimulus_editor.clear_field();
-            stimulus::edit_family(
-                cx.state.selected_stimulus_definition.as_deref(),
-                &mut cx.state.stimulus_editor,
-                cx.model,
-                family,
-            );
-        }
-        StageAction::SetKind(kind) => {
-            cx.state.stimulus_editor.clear_field();
-            stimulus::edit_kind(
-                cx.state.selected_stimulus_definition.as_deref(),
-                &mut cx.state.stimulus_editor,
-                cx.model,
-                kind,
-            );
-        }
-        StageAction::TypeField { field, value } => {
-            let name = stage.saved.name().to_owned();
-            cx.state
-                .stimulus_editor
-                .set_field_text(&name, &field, value);
-        }
-        StageAction::CommitField { field, value } => {
-            cx.state.stimulus_editor.clear_field();
-            stimulus::edit_field(
-                cx.state.selected_stimulus_definition.as_deref(),
-                &mut cx.state.stimulus_editor,
-                cx.model,
-                &field,
-                &value,
-            );
-        }
-        StageAction::SetPoints(points) => {
-            cx.state.stimulus_editor.clear_field();
-            stimulus::edit_field(
-                cx.state.selected_stimulus_definition.as_deref(),
-                &mut cx.state.stimulus_editor,
-                cx.model,
-                "pwl_data",
-                &points,
-            );
-        }
-        StageAction::SelectPoint(index) => {
-            let name = stage.saved.name().to_owned();
-            cx.state.stimulus_editor.select_point(&name, index);
-        }
-        StageAction::SetSpan(span) => cx.state.stimulus_editor.span = span,
-        StageAction::Apply => stimulus::apply_draft(
-            &mut cx.state.selected_stimulus_definition,
-            &mut cx.state.stimulus_editor,
-            cx.model,
-            cx.wb,
-        ),
-        StageAction::Revert => stimulus::revert_draft(
+        StageAction::SetFamily(family) => stimulus::edit_family(
             cx.state.selected_stimulus_definition.as_deref(),
-            &mut cx.state.stimulus_editor,
-            cx.model,
-        ),
-        StageAction::Duplicate => stimulus::duplicate_definition(
-            &mut cx.state.selected_stimulus_definition,
             cx.model,
             cx.wb,
+            family,
         ),
-        StageAction::Delete => {
-            if stimulus::delete_needs_confirmation(
-                cx.state.selected_stimulus_definition.as_deref(),
-                &cx.state.stimulus_editor,
-                cx.model,
-            )
-            .is_some()
-            {
-                let name = stage.saved.name().to_owned();
-                cx.state.stimulus_editor.ask_before_deleting(&name);
-            } else {
-                stimulus::delete_definition(
+        StageAction::SetKind(kind) => stimulus::edit_kind(
+            cx.state.selected_stimulus_definition.as_deref(),
+            cx.model,
+            cx.wb,
+            kind,
+        ),
+        StageAction::TypeField { field, value } => {
+            // Typing into a second field leaves the first: it is committed
+            // before the second takes the slot.
+            let elsewhere = cx
+                .state
+                .stimulus_editor
+                .pending_field()
+                .is_some_and(|edit| edit.stimulus != stimulus_id || edit.field != field);
+            if elsewhere {
+                stimulus::commit_pending_field(
                     &mut cx.state.selected_stimulus_definition,
                     &mut cx.state.stimulus_editor,
                     cx.model,
                     cx.wb,
                 );
             }
+            cx.state
+                .stimulus_editor
+                .set_field_text(stimulus_id, &field, value);
         }
-        StageAction::ImportDataFile => stimulus::import_data_file(
-            cx.state.selected_stimulus_definition.as_deref(),
+        StageAction::CommitField { field, value } => stimulus::commit_field(
+            stimulus_id,
+            &mut cx.state.selected_stimulus_definition,
             &mut cx.state.stimulus_editor,
             cx.model,
+            cx.wb,
+            (&field, &value),
+        ),
+        StageAction::CancelField => cx.state.stimulus_editor.clear_field(),
+        StageAction::SetPoints(points) => {
+            stimulus::edit_field(stimulus_id, cx.model, cx.wb, POINTS_FIELD, &points);
+        }
+        StageAction::SelectPoint(index) => {
+            cx.state.stimulus_editor.select_point(stimulus_id, index);
+        }
+        StageAction::SetSpan(span) => cx.state.stimulus_editor.span = span,
+        StageAction::Undo => cx.execute(ids::UNDO),
+        StageAction::Redo => cx.execute(ids::REDO),
+        StageAction::Duplicate => stimulus::duplicate_definition(
+            &mut cx.state.selected_stimulus_definition,
+            cx.model,
+            cx.wb,
+        ),
+        StageAction::Delete => stimulus::request_delete(
+            &mut cx.state.selected_stimulus_definition,
+            &mut cx.state.stimulus_editor,
+            cx.model,
+            cx.wb,
+        ),
+        StageAction::ImportDataFile => stimulus::import_data_file(
+            cx.state.selected_stimulus_definition.as_deref(),
+            cx.model,
+            cx.wb,
         ),
         StageAction::Copy(text) => cx
             .wb
@@ -678,7 +708,6 @@ fn apply(cx: &mut Cx<'_, DesignFeature>, stage: &Stage, action: StageAction) {
             .push(crate::workbench::framework::requests::ClipboardText(text)),
         StageAction::Place => stimulus::place_selected_definition(
             cx.state.selected_stimulus_definition.as_deref(),
-            &cx.state.stimulus_editor,
             cx.model,
             cx.wb,
         ),

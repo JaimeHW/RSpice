@@ -188,3 +188,187 @@ fn a_read_only_project_refuses_a_library_change() {
     );
     assert_eq!(app.state.model.workspace.content.stimulus_library, before);
 }
+
+/// Every change to the stimuli is one step: New, Duplicate, a rename, a type
+/// change and a field edit are taken back one at a time, newest first, and
+/// put back in the order they were made.
+#[test]
+fn undo_and_redo_take_every_library_change_one_step_at_a_time() {
+    use rspice_app_design::workbench::app::actions::stimulus as verbs;
+    use rspice_app_design::workbench::design::commands::DesignCommand;
+    use rspice_app_state::state::stimulus_library::definition::StimulusFamily;
+
+    let mut app = seeded("bridge_cal_step");
+    let library = |app: &RSpiceApp| app.state.model.workspace.content.stimulus_library.clone();
+    let mut states = vec![library(&app)];
+
+    app.execute_command_key(DesignCommand::NewStimulusDefinition.key());
+    states.push(library(&app));
+    app.execute_command_key(DesignCommand::DuplicateStimulusDefinition.key());
+    states.push(library(&app));
+    verbs::edit_name(
+        &mut app.state.design.selected_stimulus_definition,
+        &mut app.state.model,
+        &mut app.state.workbench,
+        "bench_edge",
+    );
+    states.push(library(&app));
+    verbs::edit_family(
+        app.state.design.selected_stimulus_definition.as_deref(),
+        &mut app.state.model,
+        &mut app.state.workbench,
+        StimulusFamily::Sin,
+    );
+    states.push(library(&app));
+    let edited = stimulus(&app, "bench_edge").expect("renamed");
+    verbs::edit_field(
+        edited,
+        &mut app.state.model,
+        &mut app.state.workbench,
+        "td",
+        "5u",
+    );
+    states.push(library(&app));
+    for (index, pair) in states.windows(2).enumerate() {
+        assert_ne!(pair[0], pair[1], "change {index} changed nothing");
+    }
+
+    for expected in states.iter().rev().skip(1) {
+        step(&mut app, Workspace::Stimulus, true);
+        assert_eq!(&library(&app), expected);
+    }
+    assert!(
+        !app.command_availability(ids::UNDO).is_available(),
+        "every change was taken back"
+    );
+    for expected in states.iter().skip(1) {
+        step(&mut app, Workspace::Stimulus, false);
+        assert_eq!(&library(&app), expected);
+    }
+}
+
+/// Undo in the Stimulus Library takes only a change to the stimuli, and only
+/// while it is the newest step: with none, or with a drawing step newer, it
+/// is off and leaves every sheet as it is. The drawing's own Undo takes the
+/// drawing's step, and then the library's is the newest again.
+#[test]
+fn undo_in_the_library_takes_a_library_step_and_never_a_sheet() {
+    use rspice_app_design::workbench::app::actions::stimulus as verbs;
+
+    let mut app = seeded("bridge_cal_step");
+    let parts = |app: &RSpiceApp| app.state.model.schematic.document().components.len();
+    let empty = parts(&app);
+    let schematic = &mut app.state.model.schematic;
+    schematic.begin_operation("place resistor");
+    schematic.add_component(ComponentType::Resistor, Point::new(40, 40));
+    assert!(schematic.end_operation());
+    assert!(
+        app.state.model.schematic.can_undo(),
+        "the placement is a step"
+    );
+
+    app.state.workbench.workspace = Workspace::Stimulus;
+    assert!(!app.command_availability(ids::UNDO).is_available());
+    app.execute_command_key(ids::UNDO);
+    assert_eq!(parts(&app), empty + 1, "the sheet keeps its resistor");
+
+    let held = stimulus(&app, "bridge_cal_step").expect("fixture");
+    let before = app.state.model.workspace.content.stimulus_library.clone();
+    verbs::edit_field(
+        held,
+        &mut app.state.model,
+        &mut app.state.workbench,
+        "td",
+        "9u",
+    );
+    let schematic = &mut app.state.model.schematic;
+    schematic.begin_operation("place capacitor");
+    schematic.add_component(ComponentType::Capacitor, Point::new(80, 40));
+    assert!(schematic.end_operation());
+    app.state.workbench.workspace = Workspace::Stimulus;
+    assert!(
+        !app.command_availability(ids::UNDO).is_available(),
+        "the drawing's step is newer than the library's"
+    );
+    app.execute_command_key(ids::UNDO);
+    assert_eq!(parts(&app), empty + 2);
+
+    step(&mut app, Workspace::Design, true);
+    assert_eq!(
+        parts(&app),
+        empty + 1,
+        "the drawing's Undo took the capacitor"
+    );
+    app.state.workbench.workspace = Workspace::Stimulus;
+    assert!(app.command_availability(ids::UNDO).is_available());
+    step(&mut app, Workspace::Stimulus, true);
+    assert_eq!(app.state.model.workspace.content.stimulus_library, before);
+    assert_eq!(
+        parts(&app),
+        empty + 1,
+        "and the library's took nothing from the sheet"
+    );
+}
+
+/// Deleting a stimulus nothing follows asks nothing, and one Undo brings it
+/// back.
+#[test]
+fn deleting_an_unused_stimulus_asks_nothing_and_undo_brings_it_back() {
+    use rspice_app_design::workbench::design::commands::DesignCommand;
+
+    let mut app = seeded("bridge_cal_step");
+    let held = stimulus(&app, "bridge_cal_step").expect("fixture");
+    app.execute_command_key(DesignCommand::DeleteStimulusDefinition.key());
+    assert_eq!(app.state.design.stimulus_editor.pending_delete(), None);
+    assert_eq!(stimulus(&app, "bridge_cal_step"), None, "deleted at once");
+
+    step(&mut app, Workspace::Stimulus, true);
+    assert_eq!(stimulus(&app, "bridge_cal_step"), Some(held));
+}
+
+/// A new project shows nothing of the last one's library: no selection, no
+/// text being typed, no thumbnail, no scope and no filter.
+#[test]
+fn a_new_project_keeps_nothing_of_the_last_ones_library() {
+    use crate::workbench::app_state::services_access::reset_for_new_project;
+    use rspice_app_design::workbench::docks::navigator::stimulus_browser_state::StimulusScope;
+    use rspice_app_state::simulation::stimulus_realize::PreviewTiming;
+
+    let mut app = seeded("bridge_cal_step");
+    let held = app
+        .state
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .by_name("bridge_cal_step")
+        .cloned()
+        .expect("fixture");
+    app.state
+        .design
+        .stimulus_editor
+        .set_field_text(held.id(), "td", "3u".to_owned());
+    app.state.design.stimulus_browser.scope = StimulusScope::Unused;
+    app.state.workbench.set_navigator_filter("bridge");
+    let library = app.state.model.workspace.content.stimulus_library.clone();
+    app.state
+        .design
+        .stimulus_browser
+        .minis(&library, None, PreviewTiming::default());
+    assert!(app.state.design.stimulus_browser.mini(&held).is_some());
+
+    reset_for_new_project(&mut app.state);
+
+    let design = &app.state.design;
+    assert_eq!(design.selected_stimulus_definition, None);
+    assert!(design.stimulus_editor.pending_field().is_none());
+    assert!(design.stimulus_browser.mini(&held).is_none());
+    assert_eq!(design.stimulus_browser.scope, StimulusScope::default());
+    assert_eq!(
+        app.state
+            .workbench
+            .navigator_trees
+            .filter(Workspace::Stimulus),
+        ""
+    );
+}

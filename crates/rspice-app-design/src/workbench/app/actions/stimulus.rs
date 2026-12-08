@@ -1,7 +1,8 @@
 //! The stimulus verbs.
 //!
-//! Two halves. [`library`] acts on the project's stimuli and the instrument's
-//! open drafts: New, Duplicate, Delete, Rename and field edits. [`on_source`]
+//! Two halves. [`library`] acts on the project's stimuli, each change one
+//! step of the project's Undo: New, Duplicate, Delete, Rename and field
+//! edits. [`on_source`]
 //! acts on a placed source: Use, Make local copy, Save as stimulus, Place and
 //! Show. Both are reached from the toolbar, the command palette, menus and
 //! keyboard chords, which is why they live here rather than inside a painted
@@ -20,11 +21,13 @@ use crate::workbench::app_state::Model;
 mod library;
 mod on_source;
 
-pub use library::{apply_draft, edit_family, edit_field, edit_name, undo_draft};
+pub use library::{
+    DELETE_IN_USE, DeleteQuestion, commit_field, commit_pending_field, delete_question,
+    edit_family, edit_field, edit_name,
+};
 pub(crate) use library::{
-    delete_definition, delete_needs_confirmation, duplicate_definition, edit_kind,
-    import_data_file, new_definition, redo_draft, revert_draft, selected_draft_is_dirty,
-    stored_data_file, validate_library,
+    delete_definition, duplicate_definition, edit_kind, import_data_file, new_definition,
+    request_delete, stored_data_file, validate_library,
 };
 pub use on_source::place_selected_definition;
 pub(crate) use on_source::{

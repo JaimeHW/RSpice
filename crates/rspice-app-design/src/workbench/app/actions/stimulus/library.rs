@@ -1,24 +1,26 @@
 //! The library's verbs: New, Duplicate, Delete, Rename and field edits.
 //!
-//! Every one of them acts on the project's stimuli and the instrument's open
-//! drafts, and nothing else; none of them takes the application.
-//!
-//! Editing is through [`DefinitionDraft`]: the working record changes, the
-//! history gets one entry, and the library document is untouched until Apply
-//! writes it. That is what makes Ctrl+Z on this workspace mean "step my edit
-//! back" rather than "undo whatever the application did last". Every source
-//! that follows a stimulus reads it, so an applied edit reaches them at once.
+//! Every one of them changes the project's stimuli at once, as one step of
+//! the project's Undo ([`Model::publish_stimulus_library`]): there is no copy
+//! of a stimulus to apply. A project opened read-only refuses each of them
+//! with the notice's sentence, as every other workspace does. Every source
+//! that follows a stimulus reads it, so an edit reaches them at once.
 
 use super::selected;
 use crate::diagnostics::{LogSeverity, LogSource};
 use crate::properties::PropertyEditorSchema;
+use crate::state::StimulusLibrary;
 use crate::state::stimulus_library::definition::{
-    StimulusDefinitionError, StimulusFamily, StimulusKind, StoredDataFile,
+    StimulusDefinition, StimulusDefinitionError, StimulusFamily, StimulusId, StimulusKind,
+    StoredDataFile,
 };
 use crate::ui::accessibility::counted;
 use crate::workbench::app_state::Model;
-use crate::workbench::state::write_field;
-use crate::workbench::state::{DefinitionDraft, StimulusEditorState, WorkbenchSession};
+use crate::workbench::state::{NAME_FIELD, StimulusEditorState, WorkbenchSession, write_field};
+
+/// The one answer that deletes a stimulus sources follow, saying what it
+/// does to them.
+pub const DELETE_IN_USE: &str = "Make them local copies and delete";
 
 /// The type a new stimulus opens on.
 ///
@@ -35,17 +37,20 @@ pub(crate) fn new_definition(
     model: &mut Model,
     wb: &mut WorkbenchSession,
 ) {
-    match model.workspace.content.stimulus_library.new_definition(
+    let mut library = model.workspace.content.stimulus_library.clone();
+    let name = match library.new_definition(
         NEW_DEFINITION_FAMILY,
         crate::state::stimulus_library::now_unix_ms,
     ) {
-        Ok(definition) => {
-            let name = definition.name().to_owned();
-            *selection = Some(name.clone());
-            editor.focus_name();
-            wb.prompt(format!("Stimulus '{name}' created."));
+        Ok(definition) => definition.name().to_owned(),
+        Err(error) => {
+            wb.prompt(error.to_string());
+            return;
         }
-        Err(error) => wb.prompt(error.to_string()),
+    };
+    if publish(model, wb, library, format!("new stimulus {name}")) {
+        *selection = Some(name);
+        editor.focus_name();
     }
 }
 
@@ -64,271 +69,317 @@ pub(crate) fn duplicate_definition(
     let Some(id) = super::stimulus_named(model, &name) else {
         return;
     };
-    match model
-        .workspace
-        .content
-        .stimulus_library
-        .duplicate(id, crate::state::stimulus_library::now_unix_ms)
-    {
-        Ok(copy) => {
-            let copy = copy.name().to_owned();
-            *selection = Some(copy.clone());
-            wb.prompt(format!("Stimulus '{name}' duplicated as '{copy}'."));
+    let mut library = model.workspace.content.stimulus_library.clone();
+    let copy = match library.duplicate(id, crate::state::stimulus_library::now_unix_ms) {
+        Ok(copy) => copy.name().to_owned(),
+        Err(error) => {
+            wb.prompt(error.to_string());
+            return;
         }
-        Err(error) => wb.prompt(error.to_string()),
+    };
+    if publish(model, wb, library, format!("duplicate stimulus {name}")) {
+        *selection = Some(copy);
     }
 }
 
-/// Remove the selected stimulus, when nothing in the project follows it.
+/// Delete the selected stimulus, the one way every route deletes one: the
+/// toolbar, the palette, the menu, the identity band and the Delete key.
 ///
-/// A source following a stimulus holds none of the values it drives, so
-/// deleting a stimulus in use would leave its users driving nothing. It is
-/// refused instead, naming them, until each is given its own copy or another
-/// stimulus.
-pub(crate) fn delete_definition(
+/// A stimulus nothing follows goes at once. One that sources follow asks
+/// first, naming them, because each of them is given the values it drives as
+/// its own; the question is [`delete_question`], answered by
+/// [`delete_definition`]. Either way it is one step Undo takes back.
+pub(crate) fn request_delete(
     selection: &mut Option<String>,
     editor: &mut StimulusEditorState,
     model: &mut Model,
     wb: &mut WorkbenchSession,
 ) {
-    let Some(name) = selected(selection.as_deref(), model) else {
-        return;
-    };
-    let Some(id) = super::stimulus_named(model, &name) else {
-        return;
-    };
-    if let Some(refusal) = delete_refusal(model, &name) {
-        wb.prompt(refusal);
-        return;
-    }
-    if model
-        .workspace
-        .content
-        .stimulus_library
-        .delete(id)
-        .is_none()
-    {
-        return;
-    }
-    editor.close(&name);
-    *selection = model
-        .workspace
-        .content
-        .stimulus_library
-        .definitions()
-        .first()
-        .map(|definition| definition.name().to_owned());
-    model.record(
-        LogSeverity::Info,
-        LogSource::Studio,
-        format!("Stimulus '{name}' deleted."),
-    );
-}
-
-/// Why the stimulus `name` cannot be deleted: the sources that follow it,
-/// across every cell view of the project.
-fn delete_refusal(model: &Model, name: &str) -> Option<String> {
-    let id = super::stimulus_named(model, name)?;
-    let users = model.stimulus_users(id);
-    if users.is_empty() {
-        return None;
-    }
-    let references = users
-        .iter()
-        .map(|user| format!("{} in {}", user.reference, user.cell_view.display_path()))
-        .collect::<Vec<_>>()
-        .join(", ");
-    Some(format!(
-        "'{name}' cannot be deleted while {} it ({references}). Make each a local copy or use \
-         another stimulus on it first.",
-        counted(users.len(), "source follows", "sources follow")
-    ))
-}
-
-/// Whether deleting the selection needs to be confirmed first, and what the
-/// question says: unapplied work is discarded by a delete.
-#[must_use]
-pub(crate) fn delete_needs_confirmation(
-    selection: Option<&str>,
-    editor: &StimulusEditorState,
-    model: &Model,
-) -> Option<String> {
-    let name = selection?;
-    if delete_refusal(model, name).is_some() {
-        // The delete itself is refused, and says why; there is nothing to
-        // confirm.
-        return None;
-    }
-    editor.is_dirty(name).then(|| {
-        format!(
-            "'{name}' has edits that have not been applied. Deleting the stimulus discards them."
-        )
-    })
-}
-
-/// Write the draft to the library.
-///
-/// A rename is written here too, as a rename of the library's own record; the
-/// sources that follow the stimulus follow its id, so they follow it under its
-/// new name. A quantity change is refused while anything follows the
-/// stimulus: a voltage source cannot be driven by a current.
-pub fn apply_draft(
-    selection: &mut Option<String>,
-    editor: &mut StimulusEditorState,
-    model: &mut Model,
-    wb: &mut WorkbenchSession,
-) {
-    let Some(name) = selected(selection.as_deref(), model) else {
-        return;
-    };
-    let Some(saved) = model
-        .workspace
-        .content
-        .stimulus_library
-        .by_name(&name)
-        .cloned()
+    let Some(id) =
+        selected(selection.as_deref(), model).and_then(|name| super::stimulus_named(model, &name))
     else {
         return;
     };
-    let draft = editor.draft_for(&saved);
-    if !draft.is_dirty() {
+    // Refused before anything is asked: a question whose answer is then
+    // refused would have asked for nothing.
+    if let Some(refusal) = model.stimuli_refusal() {
+        wb.prompt(refusal);
         return;
     }
-    let applied = draft.to_apply(crate::state::stimulus_library::now_unix_ms);
-    let users = model.stimulus_users(saved.id()).len();
-    if applied.kind() != saved.kind() && users > 0 {
-        wb.prompt(
-            StimulusDefinitionError::QuantityInUse {
-                name: saved.name().to_owned(),
-                followers: users,
-            }
-            .to_string(),
-        );
-        return;
+    if model.stimulus_users(id).is_empty() {
+        delete_definition(id, selection, model, wb);
+    } else {
+        editor.ask_before_deleting(id);
     }
-    if let Err(error) = model
+}
+
+/// What deleting a stimulus in use asks: its name, and one line per source
+/// that follows it, with the cell view it is drawn in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteQuestion {
+    /// The stimulus's name.
+    pub name: String,
+    /// What deleting it does to its users.
+    pub consequence: String,
+    /// Each user, `V1 in lib/cell/schematic`.
+    pub users: Vec<String>,
+}
+
+/// The question deleting `stimulus` asks, or `None` when nothing follows it
+/// or the library no longer holds it.
+#[must_use]
+pub fn delete_question(model: &Model, stimulus: StimulusId) -> Option<DeleteQuestion> {
+    let held = model.workspace.content.stimulus_library.get(stimulus)?;
+    let users = model.stimulus_users(stimulus);
+    if users.is_empty() {
+        return None;
+    }
+    let in_test = super::design_users(model, held.name()).len();
+    let mut consequence = format!(
+        "{} it. Each keeps the waveform it drives now as its own values.",
+        counted(users.len(), "source follows", "sources follow")
+    );
+    if in_test > 0 {
+        consequence.push_str(&format!(
+            " This test reads {}.",
+            counted(in_test, "of them", "of them")
+        ));
+    }
+    Some(DeleteQuestion {
+        name: held.name().to_owned(),
+        consequence,
+        users: users
+            .iter()
+            .map(|user| format!("{} in {}", user.reference, user.cell_view.display_path()))
+            .collect(),
+    })
+}
+
+/// Delete `stimulus`, giving every source that follows it its values as its
+/// own in the same step, and select the first stimulus left.
+pub(crate) fn delete_definition(
+    stimulus: StimulusId,
+    selection: &mut Option<String>,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+) {
+    let Some(name) = model
         .workspace
         .content
         .stimulus_library
-        .replace(applied.clone())
-    {
+        .get(stimulus)
+        .map(|held| held.name().to_owned())
+    else {
+        return;
+    };
+    match model.delete_stimulus(stimulus) {
+        Ok(_) => {
+            *selection = model
+                .workspace
+                .content
+                .stimulus_library
+                .definitions()
+                .first()
+                .map(|definition| definition.name().to_owned());
+            model.record(
+                LogSeverity::Info,
+                LogSource::Studio,
+                format!("Stimulus '{name}' deleted."),
+            );
+        }
+        Err(refusal) => wb.prompt(refusal),
+    }
+}
+
+/// Rename the selected stimulus. The sources that follow it follow its id,
+/// so they follow it under its new name.
+pub fn edit_name(
+    selection: &mut Option<String>,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+    name: &str,
+) {
+    let Some(id) =
+        selected(selection.as_deref(), model).and_then(|held| super::stimulus_named(model, &held))
+    else {
+        return;
+    };
+    rename(id, selection, model, wb, name);
+}
+
+/// Rename `stimulus`, keeping the selection on it when it was the selected
+/// one. A name the library refuses is said why, and nothing changes.
+fn rename(
+    stimulus: StimulusId,
+    selection: &mut Option<String>,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+    name: &str,
+) {
+    let name = name.trim();
+    let mut library = model.workspace.content.stimulus_library.clone();
+    let Some(old) = library.get(stimulus).map(|held| held.name().to_owned()) else {
+        return;
+    };
+    if old == name {
+        return;
+    }
+    if let Err(error) = library.rename(stimulus, name) {
         wb.prompt(error.to_string());
         return;
     }
-    if applied.component_type() != saved.component_type() {
-        model.retype_followers(saved.id());
+    let was_selected = selection
+        .as_deref()
+        .is_some_and(|current| current.eq_ignore_ascii_case(&old));
+    if publish(model, wb, library, format!("rename stimulus {old}")) && was_selected {
+        *selection = Some(name.to_owned());
     }
-    let renamed = applied.name().to_owned();
-    if !renamed.eq_ignore_ascii_case(&name) {
-        editor.rename_key(&name, &renamed);
-    }
-    editor.draft_for(&applied).applied(applied);
-    *selection = Some(renamed.clone());
-    model.record(
-        LogSeverity::Info,
-        LogSource::Studio,
-        if users == 0 {
-            format!("Stimulus '{renamed}' saved.")
-        } else {
-            format!(
-                "Stimulus '{renamed}' saved; {} it.",
-                counted(users, "source follows", "sources follow")
-            )
-        },
-    );
 }
 
-/// Throw the draft away, as one undoable step.
-pub(crate) fn revert_draft(
-    selection: Option<&str>,
-    editor: &mut StimulusEditorState,
-    model: &Model,
-) {
-    with_draft(selection, editor, model, DefinitionDraft::revert);
-}
-
-/// Step the selected stimulus's draft back, if it has one.
-pub fn undo_draft(
-    selection: Option<&str>,
-    editor: &mut StimulusEditorState,
-    model: &Model,
-) -> bool {
-    let mut stepped = false;
-    with_draft(selection, editor, model, |draft| stepped = draft.undo());
-    stepped
-}
-
-/// Step the selected stimulus's draft forward, if it has one.
-pub(crate) fn redo_draft(
-    selection: Option<&str>,
-    editor: &mut StimulusEditorState,
-    model: &Model,
-) -> bool {
-    let mut stepped = false;
-    with_draft(selection, editor, model, |draft| stepped = draft.redo());
-    stepped
-}
-
-/// Rename the working record.
-pub fn edit_name(
-    selection: Option<&str>,
-    editor: &mut StimulusEditorState,
-    model: &Model,
-    name: &str,
-) {
-    with_draft(selection, editor, model, |draft| {
-        draft.edit(|working| {
-            let _ = working.rename(name.trim());
-        });
-    });
-}
-
-/// Switch the waveform type. The level, the small-signal drive and every
-/// field the two types share are kept; undo restores the rest.
+/// Switch the selected stimulus's waveform type. The level, the
+/// small-signal drive and every field the two types share are kept; Undo
+/// restores the rest. Every follower is drawn as the new type.
 pub fn edit_family(
     selection: Option<&str>,
-    editor: &mut StimulusEditorState,
-    model: &Model,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
     family: StimulusFamily,
 ) {
-    with_draft(selection, editor, model, |draft| {
-        draft.edit(|working| *working = working.with_family(family));
+    edit_selected(selection, model, wb, "change the type of", |held| {
+        *held = held.with_family(family);
+        Ok(())
     });
 }
 
-/// Switch the driven quantity, keeping the shape.
+/// Switch the selected stimulus's driven quantity, keeping the shape.
+/// Refused while anything follows it: a voltage source cannot be driven by a
+/// current.
 pub(crate) fn edit_kind(
     selection: Option<&str>,
-    editor: &mut StimulusEditorState,
-    model: &Model,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
     kind: StimulusKind,
 ) {
-    with_draft(selection, editor, model, |draft| {
-        draft.edit(|working| *working = working.with_kind(kind));
+    let Some(id) = selected(selection, model).and_then(|name| super::stimulus_named(model, &name))
+    else {
+        return;
+    };
+    let followers = model.stimulus_users(id).len();
+    edit_stimulus(model, wb, id, "change the quantity of", |held| {
+        if followers > 0 && held.kind() != kind {
+            return Err(StimulusDefinitionError::QuantityInUse {
+                name: held.name().to_owned(),
+                followers,
+            }
+            .to_string());
+        }
+        *held = held.with_kind(kind);
+        Ok(())
     });
 }
 
-/// Write one waveform field, in the instance's own spelling.
+/// Write one field of the stimulus `stimulus`, in the instance's own
+/// spelling, as one step.
 pub fn edit_field(
-    selection: Option<&str>,
-    editor: &mut StimulusEditorState,
-    model: &Model,
+    stimulus: StimulusId,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
     field: &str,
     value: &str,
 ) {
-    with_draft(selection, editor, model, |draft| {
-        draft.edit(|working| write_field(working, field, value));
+    edit_stimulus(model, wb, stimulus, "edit", |held| {
+        write_field(held, field, value);
+        Ok(())
     });
 }
 
-/// Import a data file and store its bytes in the stimulus.
+/// Commit a field the reader has left, drawn for `stimulus`: `typed` is the
+/// field's name and the text it shows.
+///
+/// The field's widget is one widget whichever stimulus is on screen, so it
+/// can report leaving after the selection has moved on, showing the new
+/// stimulus's value. What was typed into the stimulus before belongs to that
+/// one, and is what is committed; the widget's text is the new stimulus's own
+/// and commits nothing.
+pub fn commit_field(
+    stimulus: StimulusId,
+    selection: &mut Option<String>,
+    editor: &mut StimulusEditorState,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+    typed: (&str, &str),
+) {
+    let (field, value) = typed;
+    match editor.take_field() {
+        Some(edit) if edit.field == field && edit.stimulus != stimulus => {
+            write_typed(
+                edit.stimulus,
+                selection,
+                model,
+                wb,
+                (&edit.field, &edit.text),
+            );
+        }
+        Some(edit) if edit.field != field => {
+            write_typed(
+                edit.stimulus,
+                selection,
+                model,
+                wb,
+                (&edit.field, &edit.text),
+            );
+            write_typed(stimulus, selection, model, wb, typed);
+        }
+        _ => write_typed(stimulus, selection, model, wb, (field, value)),
+    }
+}
+
+/// Commit the field being typed into, if any, to the stimulus it belongs to.
+///
+/// Every route away from a field comes here first: another stimulus
+/// selected, a command, a workspace change, Save, Close and Exit. A field
+/// that still says what the stimulus holds commits nothing.
+pub fn commit_pending_field(
+    selection: &mut Option<String>,
+    editor: &mut StimulusEditorState,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+) {
+    if let Some(edit) = editor.take_field() {
+        write_typed(
+            edit.stimulus,
+            selection,
+            model,
+            wb,
+            (&edit.field, &edit.text),
+        );
+    }
+}
+
+/// Write one typed field into `stimulus`: its name through the library's
+/// rename, which keeps the selection on it, and any other field as an edit.
+fn write_typed(
+    stimulus: StimulusId,
+    selection: &mut Option<String>,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+    (field, value): (&str, &str),
+) {
+    if field == NAME_FIELD {
+        rename(stimulus, selection, model, wb, value);
+    } else {
+        edit_field(stimulus, model, wb, field, value);
+    }
+}
+
+/// Import a data file and store its bytes in the selected stimulus.
 ///
 /// The line names the file and the project keeps a copy of it, which is what
 /// lets a project that has been zipped and mailed still describe the same run.
 pub(crate) fn import_data_file(
     selection: Option<&str>,
-    editor: &mut StimulusEditorState,
     model: &mut Model,
+    wb: &mut WorkbenchSession,
 ) {
     let data_root = model
         .workspace
@@ -396,17 +447,18 @@ pub(crate) fn import_data_file(
         }
     };
     let stored_bytes = stored.bytes().len();
-    with_draft(selection, editor, model, |draft| {
-        draft.edit(|working| {
-            write_field(working, "file", &reference);
-            working.data_file = Some(stored.clone());
-        });
+    let imported = edit_selected(selection, model, wb, "import a data file into", |held| {
+        write_field(held, "file", &reference);
+        held.data_file = Some(stored);
+        Ok(())
     });
-    model.record(
-        LogSeverity::Info,
-        LogSource::Studio,
-        format!("Stored '{name}' ({stored_bytes} B) in the stimulus."),
-    );
+    if imported {
+        model.record(
+            LogSeverity::Info,
+            LogSource::Studio,
+            format!("Stored '{name}' ({stored_bytes} B) in the stimulus."),
+        );
+    }
 }
 
 /// One picked file as a stimulus's stored table, under the reference its
@@ -417,7 +469,7 @@ pub(crate) fn import_data_file(
 /// samples in a binary container. Reading one as text surfaces as an
 /// operating-system decoding error naming a byte offset, which tells the
 /// reader nothing about what they picked, so the refusal is stated here in the
-/// product's own terms and the draft is left exactly as it was.
+/// product's own terms and the stimulus is left exactly as it was.
 pub(crate) fn stored_data_file(reference: &str, bytes: Vec<u8>) -> Result<StoredDataFile, String> {
     let file_name = reference.rsplit(['/', '\\']).next().unwrap_or(reference);
     if std::str::from_utf8(&bytes).is_err() {
@@ -429,11 +481,7 @@ pub(crate) fn stored_data_file(reference: &str, bytes: Vec<u8>) -> Result<Stored
 }
 
 /// Audit every stimulus in the library and report the totals.
-pub(crate) fn validate_library(
-    editor: &StimulusEditorState,
-    registry: &PropertyEditorSchema,
-    model: &mut Model,
-) {
+pub(crate) fn validate_library(registry: &PropertyEditorSchema, model: &mut Model) {
     let definitions = model
         .workspace
         .content
@@ -442,14 +490,11 @@ pub(crate) fn validate_library(
         .to_vec();
     let mut errors = 0_usize;
     let mut advisories = 0_usize;
-    for definition in &definitions {
-        let record = editor
-            .draft(definition.name())
-            .map_or_else(|| definition.clone(), |draft| draft.working().clone());
-        if crate::simulation::stimulus_realize::definition_card_text(&record, ["p", "n"]).is_err() {
+    for record in &definitions {
+        if crate::simulation::stimulus_realize::definition_card_text(record, ["p", "n"]).is_err() {
             errors += 1;
         }
-        for finding in super::contract_findings(registry, &record) {
+        for finding in super::contract_findings(registry, record) {
             if finding.strength == crate::state::ContractStrength::Refusal {
                 errors += 1;
             } else {
@@ -469,35 +514,72 @@ pub(crate) fn validate_library(
     );
 }
 
-/// Whether the selected stimulus has an unapplied draft.
-#[must_use]
-pub(crate) fn selected_draft_is_dirty(
+/// Change the selected stimulus, as one step described as `verb` it. Whether
+/// anything changed.
+fn edit_selected(
     selection: Option<&str>,
-    editor: &StimulusEditorState,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+    verb: &str,
+    edit: impl FnOnce(&mut StimulusDefinition) -> Result<(), String>,
 ) -> bool {
-    selection.is_some_and(|name| editor.is_dirty(name))
+    let Some(id) = selected(selection, model).and_then(|name| super::stimulus_named(model, &name))
+    else {
+        return false;
+    };
+    edit_stimulus(model, wb, id, verb, edit)
 }
 
-/// Run one edit against the selected stimulus's draft.
-fn with_draft(
-    selection: Option<&str>,
-    editor: &mut StimulusEditorState,
-    model: &Model,
-    edit: impl FnOnce(&mut DefinitionDraft),
-) {
-    let Some(name) = selected(selection, model) else {
-        return;
+/// Change the stimulus `stimulus`, as one step described as `verb` it,
+/// saying why where the change is refused. Whether anything changed: an
+/// edit that leaves the stimulus as it was is no step at all.
+fn edit_stimulus(
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+    stimulus: StimulusId,
+    verb: &str,
+    edit: impl FnOnce(&mut StimulusDefinition) -> Result<(), String>,
+) -> bool {
+    let mut library = model.workspace.content.stimulus_library.clone();
+    let Some(held) = library.get(stimulus).cloned() else {
+        return false;
     };
-    let Some(saved) = model
-        .workspace
-        .content
-        .stimulus_library
-        .by_name(&name)
-        .cloned()
-    else {
-        return;
-    };
-    edit(editor.draft_for(&saved));
+    let mut candidate = held.clone();
+    if let Err(refusal) = edit(&mut candidate) {
+        wb.prompt(refusal);
+        return false;
+    }
+    if candidate.normalized() == held.normalized() {
+        return false;
+    }
+    candidate.touch(crate::state::stimulus_library::now_unix_ms);
+    if let Err(error) = library.replace(candidate) {
+        wb.prompt(error.to_string());
+        return false;
+    }
+    publish(
+        model,
+        wb,
+        library,
+        format!("{verb} stimulus {}", held.name()),
+    )
+}
+
+/// Make `library` the project's stimuli as one step of Undo, saying why where
+/// it is refused. Whether anything changed.
+fn publish(
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+    library: StimulusLibrary,
+    description: String,
+) -> bool {
+    match model.publish_stimulus_library(library, Vec::new(), description) {
+        Ok(changed) => changed,
+        Err(refusal) => {
+            wb.prompt(refusal);
+            false
+        }
+    }
 }
 
 #[cfg(test)]

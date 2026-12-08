@@ -156,10 +156,11 @@ impl HistoryDirection {
 pub struct DesignHistoryParts<'a> {
     /// Whether a schematic edit is under way, which refuses the step.
     pub(crate) schematic_edit_in_progress: bool,
-    /// The stimulus definition selected on the Stimulus workspace.
-    pub(crate) selected_stimulus_definition: Option<&'a str>,
-    /// The stimulus draft editor, whose own history that workspace steps
-    /// first.
+    /// The stimulus selected on the Stimulus workspace, which a step there
+    /// moves to the stimulus it changed.
+    pub(crate) selected_stimulus_definition: &'a mut Option<String>,
+    /// The Stimulus Library's editor, whose field being typed is committed
+    /// before any step is taken.
     pub(crate) stimulus_editor: &'a mut StimulusEditorState,
     /// What taking up a restored schematic reads and writes, the symbol
     /// editor's state among it.
@@ -207,6 +208,14 @@ pub fn take_history_step<H>(
             ));
             return;
         }
+        // A field typed in the Stimulus Library is a step of its own before
+        // any step is taken back: Undo then takes back what was typed.
+        stimulus::commit_pending_field(
+            parts.design.selected_stimulus_definition,
+            parts.design.stimulus_editor,
+            parts.model,
+            parts.wb,
+        );
     }
     let waivers = lend(host).model.stored_waivers();
     take_step(host, lend, netlist, direction);
@@ -220,12 +229,11 @@ pub fn take_history_step<H>(
     }
 }
 
-/// The step itself. A stimulus draft is the workspace's own edit history,
-/// like the symbol document's: it is stepped first while that workspace is
-/// open, so Ctrl+Z means "take back what I just typed" rather than reaching
-/// past the instrument into the design. Then the netlist page's, where the
-/// shell hands that step; then the history holding the newer step, which in
-/// Design weighs the setup's steps, edited on its Setup tab, against the
+/// The step itself. In the Stimulus Library, the project history's step
+/// when it is a change to the stimuli and nothing else: a step there never
+/// changes a sheet that is not on screen. Elsewhere the netlist page's, where
+/// the shell hands that step; then the history holding the newer step, which
+/// in Design weighs the setup's steps, edited on its Setup tab, against the
 /// drawing's. With nothing to step the command is silent: the Edit menu
 /// already shows it disabled.
 fn take_step<H>(
@@ -235,21 +243,10 @@ fn take_step<H>(
     direction: HistoryDirection,
 ) {
     {
-        let parts = lend(host);
+        let mut parts = lend(host);
         if parts.wb.workspace == Workspace::Stimulus {
-            let design = parts.design;
-            let selection = design.selected_stimulus_definition;
-            let stepped = match direction {
-                HistoryDirection::Undo => {
-                    stimulus::undo_draft(selection, design.stimulus_editor, parts.model)
-                }
-                HistoryDirection::Redo => {
-                    stimulus::redo_draft(selection, design.stimulus_editor, parts.model)
-                }
-            };
-            if stepped {
-                return;
-            }
+            take_stimulus_step(&mut parts, direction);
+            return;
         }
     }
     if let Some(netlist) = netlist {
@@ -296,6 +293,55 @@ fn take_step<H>(
     }
     if !take_document_history_step(&mut parts, direction) && !project_first {
         take_project_history_step(&mut parts, direction);
+    }
+}
+
+/// Whether Undo or Redo `direction` in the Stimulus Library has a step to
+/// take: the project history's next step is a change to the stimuli, it is
+/// the newest step that way across the project and the drawing in front, and
+/// it can be taken. One history orders the stimuli and the drawings, so a
+/// drawing step newer than the stimuli's leaves the library nothing to take
+/// rather than reaching past it. Nothing changes here.
+pub fn stimulus_step_available(
+    model: &Model,
+    symbol: &SymbolUiState,
+    direction: HistoryDirection,
+) -> bool {
+    let undo = direction == HistoryDirection::Undo;
+    model.next_project_step_is_stimulus_library(undo)
+        && project_step_comes_first(model, symbol, direction)
+        && if undo {
+            model.can_undo_project_design()
+        } else {
+            model.can_redo_project_design()
+        }
+}
+
+/// Take the Stimulus Library's step `direction`, and select the stimulus it
+/// changed: the one it put back, renamed or edited. A step that took a
+/// stimulus away leaves the selection to fall to the first one left.
+fn take_stimulus_step(parts: &mut HistoryStepParts<'_>, direction: HistoryDirection) {
+    if direction == HistoryDirection::Redo {
+        parts.model.retire_replaced_redo_steps();
+    }
+    if !stimulus_step_available(parts.model, parts.design.restore.symbol, direction) {
+        return;
+    }
+    let before = parts.model.workspace.content.stimulus_library.clone();
+    if !take_project_history_step(parts, direction) {
+        return;
+    }
+    let changed = parts
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .definitions()
+        .iter()
+        .find(|held| before.get(held.id()) != Some(*held))
+        .map(|held| held.name().to_owned());
+    if let Some(name) = changed {
+        *parts.design.selected_stimulus_definition = Some(name);
     }
 }
 

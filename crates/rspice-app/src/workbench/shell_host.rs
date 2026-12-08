@@ -88,6 +88,10 @@ impl Host for RSpiceApp {
             // from the workspace's page.
             Point::Surface(workspace) => {
                 use rspice_app_code::workbench::surfaces::{netlist, veriloga};
+
+                if workspace != Workspace::Stimulus {
+                    settle_left_stimulus_field(app);
+                }
                 use rspice_app_design::workbench::surfaces::stimulus;
                 use rspice_app_project::workbench::surfaces::project;
                 use rspice_app_simulate::workbench::surfaces::{simulate, verify};
@@ -1127,10 +1131,6 @@ impl WorkbenchHost for RSpiceApp {
         ModelsPort::model_editor_has_unsaved_changes(&*self.state.models)
     }
 
-    fn unapplied_stimulus_drafts(&self) -> Vec<String> {
-        self.state.design.stimulus_editor.dirty_definitions()
-    }
-
     fn unapplied_configuration_edits(&self) -> Option<String> {
         self.state
             .project
@@ -1385,6 +1385,17 @@ impl DocumentHost for AppState {
 
     fn commit_pending_edit(&mut self) -> bool {
         self.commit_pending_inspector_edit()
+    }
+}
+
+/// A field typed in the Stimulus Library and not committed is the stimulus's
+/// once the reader is working in another workspace: the first frame another
+/// workspace draws commits it, as leaving the field would have. Whatever
+/// moved the reader on, a rail press, a shortcut or a command that opened
+/// another workspace, what was typed is in the project.
+fn settle_left_stimulus_field(app: &mut RSpiceApp) {
+    if app.state.design.stimulus_editor.pending_field().is_some() {
+        app.state.commit_pending_stimulus_field();
     }
 }
 

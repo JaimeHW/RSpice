@@ -1,4 +1,4 @@
-//! The engine's own evaluation of the draft, drawn.
+//! The engine's own evaluation of the stimulus, drawn.
 //!
 //! This is the band the instrument is for. Every other band describes the
 //! definition; this one shows what a run will do with it, sampled by the same

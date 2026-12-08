@@ -1060,11 +1060,6 @@ define_messages! {
     StimulusLibraryEmpty => "No stimulus definitions",
     StimulusLibraryEmptyDetail => "This project has no stimulus definitions yet. Definitions are authored here or saved from a placed source's properties.",
     StimulusDefinitionSection => "Definition",
-    // The lifecycle chip where the band is too narrow to carry the whole
-    // spelling. The word only; the revision and the error count are stated by
-    // the realization band and the audit strip.
-    StimulusSaved => "saved",
-    StimulusDraft => "draft",
     StimulusFieldName => "Name",
     StimulusFieldFamily => "Family",
     StimulusFieldQuantity => "Quantity",
@@ -1086,12 +1081,10 @@ define_messages! {
     StimulusNewDefinition => "New definition",
     StimulusDuplicate => "Duplicate definition",
     StimulusDelete => "Delete definition",
-    StimulusRevert => "Revert draft",
-    StimulusApply => "Apply",
-    StimulusDraftNotApplied => "draft · not applied",
-    StimulusUndoAvailable => "Undo steps this draft back",
-    StimulusDraftErrorSingular => "draft · {count} error",
-    StimulusDraftErrors => "draft · {count} errors",
+    StimulusUndo => "Undo",
+    StimulusRedo => "Redo",
+    StimulusErrorSingular => "{count} error",
+    StimulusErrors => "{count} errors",
     StimulusNotUsed => "not used",
     StimulusNotInThisTest => "not in this test",
     StimulusUsedInProject => "{count} in the project",

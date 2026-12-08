@@ -69,9 +69,9 @@ impl Model {
     /// nothing changes.
     ///
     /// Refused, with the sentence to show, while the project is read-only,
-    /// when a stimulus would leave the library while a source not rewritten
-    /// here still follows it, and when a stimulus in use would change
-    /// quantity.
+    /// while a canvas gesture is still editing the drawing, when a stimulus
+    /// would leave the library while a source not rewritten here still
+    /// follows it, and when a stimulus in use would change quantity.
     pub fn publish_stimulus_library(
         &mut self,
         library: StimulusLibrary,
@@ -80,6 +80,14 @@ impl Model {
     ) -> Result<bool, String> {
         if self.safe_mode.project_read_only() {
             return Err(READ_ONLY.to_owned());
+        }
+        // A step taken now would be folded into the gesture's own undo
+        // record when it lands, as an Undo taken then would be.
+        if self.canvas_gesture_in_progress() {
+            return Err(
+                "Finish or cancel the active schematic gesture before changing the stimuli."
+                    .to_owned(),
+            );
         }
         let mut changes = Vec::new();
         for (document, candidate) in sources {
@@ -159,6 +167,13 @@ impl Model {
             format!("delete stimulus {}", deleted.name()),
         )?;
         Ok(count)
+    }
+
+    /// The sentence every change to the stimuli is refused with while the
+    /// project is open read-only, or `None` while they can change.
+    #[must_use]
+    pub fn stimuli_refusal(&self) -> Option<&'static str> {
+        self.safe_mode.project_read_only().then_some(READ_ONLY)
     }
 
     /// Whether the project history's next step `undo` (or redo) is a change

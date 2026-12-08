@@ -9,7 +9,7 @@
 
 use super::{design_users, selected};
 use crate::workbench::app_state::Model;
-use crate::workbench::state::{StimulusEditorState, WorkbenchSession};
+use crate::workbench::state::WorkbenchSession;
 
 /// The one independent source selected on the drawing in front, when exactly
 /// one is: what the source verbs of the palette and the menus act on.
@@ -113,29 +113,16 @@ pub(crate) fn make_local_copy(model: &mut Model, wb: &mut WorkbenchSession, comp
 }
 
 /// Arm the next placement with the selected stimulus.
-///
-/// A stimulus with an unapplied draft is armed anyway, and the status bar
-/// says the placed source follows what the library holds. Refusing would be
-/// the wrong trade: the reader asked to place the stimulus, and a verb that
-/// declines rather than stating what it did sends them looking for a setting.
 pub fn place_selected_definition(
     selection: Option<&str>,
-    editor: &StimulusEditorState,
     model: &mut Model,
     wb: &mut WorkbenchSession,
 ) {
     let Some(name) = selected(selection, model) else {
         return;
     };
-    match crate::workbench::app::arm_placement_from_definition(model, wb, &name) {
-        // Issued after arming, so it replaces the arming prompt rather than
-        // being replaced by it: what the placed source will follow is the news.
-        Ok(()) if editor.is_dirty(&name) => wb.prompt(format!(
-            "The placed source follows '{name}' as the library holds it; apply your edits to \
-             change what it drives."
-        )),
-        Ok(()) => {}
-        Err(refusal) => wb.prompt(refusal),
+    if let Err(refusal) = crate::workbench::app::arm_placement_from_definition(model, wb, &name) {
+        wb.prompt(refusal);
     }
 }
 

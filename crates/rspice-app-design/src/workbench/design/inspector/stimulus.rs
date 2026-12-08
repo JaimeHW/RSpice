@@ -11,8 +11,8 @@
 //! are the ones the plan resolved onto those users, the cards come from the
 //! netlister through the same walk the Studio's Excitations ledger lists, the
 //! engine contract is `source_contract` asked about an empty card of this
-//! family, and the purpose writes through the draft so it is undoable and
-//! dirties the definition exactly as a waveform field does.
+//! family, and the purpose is committed as a waveform field is: one step of
+//! the project's Undo.
 
 use egui::{Sense, Ui};
 
@@ -67,8 +67,10 @@ enum Verb {
     OpenPlanReaders,
     /// Keep the purpose a reader is typing, without making it an edit yet.
     TypePurpose(String),
-    /// Write the purpose into the draft, as one undoable step.
+    /// Write the purpose into the stimulus, as one undoable step.
     CommitPurpose(String),
+    /// Drop the purpose being typed, leaving the one the stimulus holds.
+    CancelPurpose,
 }
 
 pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
@@ -94,7 +96,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     }
     definition_section(ui, cx, &definition, &mut verbs);
     for verb in verbs {
-        apply(cx, &users, verb);
+        apply(cx, &definition, &users, verb);
     }
 }
 
@@ -326,13 +328,17 @@ fn definition_section(
         &messages.text(MessageId::StimulusFieldModified),
         &crate::time_compat::utc_stamp(definition.modified_unix_ms()),
     );
-    let working = editor.draft(definition.name()).map_or_else(
-        || definition.purpose.clone(),
-        |draft| draft.working().purpose.clone(),
-    );
+    if cx.model.safe_mode.project_read_only() {
+        property_row(
+            ui,
+            &messages.text(MessageId::StimulusFieldPurpose),
+            &definition.purpose,
+        );
+        return;
+    }
     let mut purpose = editor
-        .field_text(definition.name(), PURPOSE_FIELD)
-        .map_or(working, str::to_owned);
+        .field_text(definition.id(), PURPOSE_FIELD)
+        .map_or_else(|| definition.purpose.clone(), str::to_owned);
     let response = property_row_input_with_hint(
         ui,
         &messages.text(MessageId::StimulusFieldPurpose),
@@ -340,8 +346,14 @@ fn definition_section(
         &messages.text(MessageId::StimulusPurposeHint),
         false,
     );
+    // Escape is the field's: it drops what was typed, and is no shortcut.
+    crate::workbench::app_state::report_escape_owner(&response);
     if response.lost_focus() {
-        verbs.push(Verb::CommitPurpose(purpose));
+        verbs.push(if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            Verb::CancelPurpose
+        } else {
+            Verb::CommitPurpose(purpose)
+        });
     } else if response.changed() || response.gained_focus() {
         verbs.push(Verb::TypePurpose(purpose));
     }
@@ -395,12 +407,12 @@ fn action(ui: &mut Ui, label: &str) -> bool {
 }
 
 /// Carry out one thing the reader asked for.
-fn apply(cx: &mut Cx<'_, DesignFeature>, users: &[StimulusUser], verb: Verb) {
-    let name = cx
-        .state
-        .selected_stimulus_definition
-        .clone()
-        .unwrap_or_default();
+fn apply(
+    cx: &mut Cx<'_, DesignFeature>,
+    definition: &StimulusDefinition,
+    users: &[StimulusUser],
+    verb: Verb,
+) {
     match verb {
         Verb::Reveal(index) => {
             if let Some(user) = users.get(index) {
@@ -431,19 +443,33 @@ fn apply(cx: &mut Cx<'_, DesignFeature>, users: &[StimulusUser], verb: Verb) {
         // workspace, once the inspector has drawn.
         Verb::OpenPlanReaders => cx.execute(ids::SIMULATION_EXCITATIONS),
         Verb::TypePurpose(text) => {
+            let elsewhere = cx
+                .state
+                .stimulus_editor
+                .pending_field()
+                .is_some_and(|edit| {
+                    edit.stimulus != definition.id() || edit.field != PURPOSE_FIELD
+                });
+            if elsewhere {
+                stimulus_actions::commit_pending_field(
+                    &mut cx.state.selected_stimulus_definition,
+                    &mut cx.state.stimulus_editor,
+                    cx.model,
+                    cx.wb,
+                );
+            }
             cx.state
                 .stimulus_editor
-                .set_field_text(&name, PURPOSE_FIELD, text);
+                .set_field_text(definition.id(), PURPOSE_FIELD, text);
         }
-        Verb::CommitPurpose(text) => {
-            cx.state.stimulus_editor.clear_field();
-            stimulus_actions::edit_field(
-                cx.state.selected_stimulus_definition.as_deref(),
-                &mut cx.state.stimulus_editor,
-                cx.model,
-                PURPOSE_FIELD,
-                &text,
-            );
-        }
+        Verb::CommitPurpose(text) => stimulus_actions::commit_field(
+            definition.id(),
+            &mut cx.state.selected_stimulus_definition,
+            &mut cx.state.stimulus_editor,
+            cx.model,
+            cx.wb,
+            (PURPOSE_FIELD, &text),
+        ),
+        Verb::CancelPurpose => cx.state.stimulus_editor.clear_field(),
     }
 }

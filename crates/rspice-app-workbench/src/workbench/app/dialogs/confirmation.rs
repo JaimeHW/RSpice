@@ -229,16 +229,6 @@ fn render_close_project_review(
     if app.model_draft_unsaved() {
         unsaved.push((WorkbenchIcon::Models, "Device model draft".to_owned()));
     }
-    // A stimulus draft is runtime-only, so it is not an unsaved document
-    // and saving the project would not publish it. Naming it is the only
-    // honest thing to do: closing discards it, and nothing offered here
-    // can apply a draft the audit strip may be refusing.
-    for definition in app.unapplied_stimulus_drafts() {
-        unsaved.push((
-            WorkbenchIcon::Source,
-            format!("Stimulus definition {definition}: draft not applied (discarded on close)"),
-        ));
-    }
     // Configuration edits are page state too, applied only by the page.
     if let Some(configuration) = app.unapplied_configuration_edits() {
         unsaved.push((

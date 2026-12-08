@@ -3,8 +3,10 @@
 
 use crate::workbench::RSpiceApp;
 use egui::{Pos2, Rect, vec2};
+use rspice_app_design::workbench::state::stimulus_editor::NAME_FIELD;
 use rspice_app_design::workbench::surfaces::stimulus::tests::stage_size;
 use rspice_app_design::workbench::surfaces::stimulus::*;
+use rspice_app_state::state::stimulus_library::definition::StimulusId;
 use rspice_app_state::state::stimulus_library::fixtures;
 
 /// An application whose project holds the fixture library.
@@ -14,6 +16,41 @@ pub(super) fn seeded(selection: &str) -> RSpiceApp {
     app.state.workbench.workspace = rspice_app_state::workbench::workspace::Workspace::Stimulus;
     app.state.design.selected_stimulus_definition = Some(selection.to_owned());
     app
+}
+
+/// The id of the fixture stimulus called `name`.
+fn held(app: &RSpiceApp, name: &str) -> StimulusId {
+    app.state
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .by_name(name)
+        .expect("a fixture stimulus")
+        .id()
+}
+
+/// Type `text` into `field` of the stimulus called `name`, without leaving
+/// the field.
+fn type_into(app: &mut RSpiceApp, name: &str, field: &str, text: &str) {
+    let id = held(app, name);
+    app.state
+        .design
+        .stimulus_editor
+        .set_field_text(id, field, text.to_owned());
+}
+
+/// Commit `value` into `field` of the stimulus called `name`, as leaving the
+/// field does.
+fn commit(app: &mut RSpiceApp, name: &str, field: &str, value: &str) {
+    let id = held(app, name);
+    rspice_app_design::workbench::app::actions::stimulus::edit_field(
+        id,
+        &mut app.state.model,
+        &mut app.state.workbench,
+        field,
+        value,
+    );
 }
 
 /// Render the stage at one size and return every string it publishes.
@@ -116,9 +153,9 @@ fn every_band_publishes_its_own_strings() {
         "Name",
         "Family",
         "Quantity",
-        "saved",
         "not used",
-        "Apply",
+        "Undo",
+        "Redo",
         // Proof.
         "Fit",
         "Transient",
@@ -223,13 +260,7 @@ fn a_many_cycle_window_announces_its_band_and_a_curve_does_not() {
 fn many_cycle_train() -> RSpiceApp {
     let mut app = seeded("bridge_cal_step");
     for (field, value) in [("tr", "1n"), ("tf", "1n"), ("pw", "1u"), ("per", "2u")] {
-        rspice_app_design::workbench::app::actions::stimulus::edit_field(
-            app.state.design.selected_stimulus_definition.as_deref(),
-            &mut app.state.design.stimulus_editor,
-            &app.state.model,
-            field,
-            value,
-        );
+        commit(&mut app, "bridge_cal_step", field, value);
     }
     app.state.design.stimulus_editor.span =
         rspice_app_design::workbench::state::stimulus_editor::PreviewSpan::Transient;
@@ -265,20 +296,16 @@ fn a_finding_lands_on_the_field_its_rule_named() {
     );
 }
 
-/// A name the library cannot hold is stated at the name, and nowhere else.
+/// A name the library cannot hold is stated at the name while it is typed,
+/// and nowhere else.
 #[test]
 fn a_name_collision_is_stated_at_the_name_field() {
     let mut app = seeded("bridge_cal_step");
-    rspice_app_design::workbench::app::actions::stimulus::edit_name(
-        app.state.design.selected_stimulus_definition.as_deref(),
-        &mut app.state.design.stimulus_editor,
-        &app.state.model,
-        "sensor_diff_1k",
-    );
+    type_into(&mut app, "bridge_cal_step", NAME_FIELD, "sensor_diff_1k");
     let stage = resolve(&mut app.design_cx()).expect("stage");
     assert!(
         stage
-            .field_findings(rspice_app_design::workbench::state::stimulus_editor::NAME_FIELD)
+            .field_findings(NAME_FIELD)
             .any(|finding| finding.blocking
                 && finding.message.contains("already defines 'sensor_diff_1k'")),
         "{:?}",
@@ -307,29 +334,50 @@ fn the_footer_states_a_specification_rather_than_a_card() {
     );
 }
 
-/// Apply is blocked while a refusal stands and available once it is fixed.
+/// A name the library already holds is refused when it is committed, the
+/// stimulus keeps its name and the console says why; a free name is taken.
 #[test]
-fn apply_is_blocked_by_an_error_and_available_after_the_fix() {
+fn a_name_the_library_holds_is_refused_when_committed() {
+    use rspice_app_design::workbench::app::actions::stimulus::commit_pending_field;
+
     let mut app = seeded("bridge_cal_step");
-    rspice_app_design::workbench::app::actions::stimulus::edit_name(
-        app.state.design.selected_stimulus_definition.as_deref(),
-        &mut app.state.design.stimulus_editor,
-        &app.state.model,
-        "sensor_diff_1k",
-    );
+    let id = held(&app, "bridge_cal_step");
+    type_into(&mut app, "bridge_cal_step", NAME_FIELD, "sensor_diff_1k");
     let stage = resolve(&mut app.design_cx()).expect("stage");
     assert!(stage.errors() > 0);
-    assert!(stage.apply_block().is_some());
 
-    rspice_app_design::workbench::app::actions::stimulus::edit_name(
+    let state = &mut app.state;
+    commit_pending_field(
+        &mut state.design.selected_stimulus_definition,
+        &mut state.design.stimulus_editor,
+        &mut state.model,
+        &mut state.workbench,
+    );
+    assert_eq!(held(&app, "bridge_cal_step"), id, "the name is kept");
+    assert!(
+        app.state
+            .prompt_text()
+            .is_some_and(|line| line.contains("sensor_diff_1k")),
+        "{:?}",
+        app.state.prompt_text()
+    );
+
+    type_into(&mut app, "bridge_cal_step", NAME_FIELD, "bridge_cal_step_2");
+    let state = &mut app.state;
+    commit_pending_field(
+        &mut state.design.selected_stimulus_definition,
+        &mut state.design.stimulus_editor,
+        &mut state.model,
+        &mut state.workbench,
+    );
+    assert_eq!(held(&app, "bridge_cal_step_2"), id);
+    assert_eq!(
         app.state.design.selected_stimulus_definition.as_deref(),
-        &mut app.state.design.stimulus_editor,
-        &app.state.model,
-        "bridge_cal_step_2",
+        Some("bridge_cal_step_2"),
+        "the selection follows the stimulus it was on"
     );
     let stage = resolve(&mut app.design_cx()).expect("stage");
     assert_eq!(stage.errors(), 0, "{:?}", stage.findings);
-    assert!(stage.apply_block().is_none());
 }
 
 /// The proof surface is evaluated when something it depends on changes, and
@@ -343,13 +391,7 @@ fn a_frame_that_changed_nothing_does_not_re_evaluate_the_waveform() {
     let _ = published(&mut app, size);
     assert_eq!(app.state.design.stimulus_editor.evaluations(), after_first);
 
-    rspice_app_design::workbench::app::actions::stimulus::edit_field(
-        app.state.design.selected_stimulus_definition.as_deref(),
-        &mut app.state.design.stimulus_editor,
-        &app.state.model,
-        "va",
-        "9m",
-    );
+    commit(&mut app, "sensor_diff_1k", "va", "9m");
     let _ = published(&mut app, size);
     assert_eq!(
         app.state.design.stimulus_editor.evaluations(),
@@ -424,20 +466,15 @@ fn every_value_tick_is_drawn_at_the_value_it_states() {
 ///
 /// The footer used to repeat the count as its own verdict word beside a
 /// `1 E · 0 W` tally, which made three spellings of one fact on one screen.
-/// The lifecycle chip is the one that states it; the footer states the
+/// The header's chip is the one that states it; the footer states the
 /// finding itself.
 #[test]
 fn a_count_of_one_is_singular() {
     let mut app = seeded("bridge_cal_step");
-    rspice_app_design::workbench::app::actions::stimulus::edit_name(
-        app.state.design.selected_stimulus_definition.as_deref(),
-        &mut app.state.design.stimulus_editor,
-        &app.state.model,
-        "sensor_diff_1k",
-    );
+    type_into(&mut app, "bridge_cal_step", NAME_FIELD, "sensor_diff_1k");
     let published = published(&mut app, vec2(1000.0, 470.0));
     assert!(
-        published.iter().any(|text| text == "draft \u{b7} 1 error"),
+        published.iter().any(|text| text == "1 error"),
         "{published:?}"
     );
     assert_eq!(

@@ -152,46 +152,6 @@ fn a_row_announces_its_meta_beside_its_name() {
     );
 }
 
-/// The dirty dot follows the editor, and reads error rather than warning when
-/// the draft says something the deck would refuse.
-#[test]
-fn the_row_states_an_unapplied_draft_and_whether_it_is_refused() {
-    let mut app = RSpiceApp::test_instance();
-    library(&mut app.state);
-    assert!(
-        !browser(&mut app).iter().any(|run| run.contains("draft")),
-        "a clean library announced a draft"
-    );
-
-    let saved = held(&app.state, "sensor_diff_1k");
-    app.state
-        .design
-        .stimulus_editor
-        .draft_for(&saved)
-        .edit(|working| working.params = "va=4m freq=2k".to_owned());
-    assert!(
-        browser(&mut app)
-            .iter()
-            .any(|run| run.contains("sensor_diff_1k") && run.contains("draft not applied")),
-        "an unapplied draft was not announced"
-    );
-
-    // A negative PWL delay is one of the few things the netlist parser refuses
-    // outright, so it is a draft the deck would not take.
-    let ramp = held(&app.state, "vdd_ramp_1ms");
-    app.state
-        .design
-        .stimulus_editor
-        .draft_for(&ramp)
-        .edit(|working| working.params = "td=-1n".to_owned());
-    assert!(
-        browser(&mut app)
-            .iter()
-            .any(|run| run.contains("vdd_ramp_1ms") && run.contains("draft refused")),
-        "a refused draft read the same as an ordinary one"
-    );
-}
-
 /// The scope strip counts the library rather than the listing, and narrowing
 /// to In use leaves exactly the stimuli something follows.
 #[test]

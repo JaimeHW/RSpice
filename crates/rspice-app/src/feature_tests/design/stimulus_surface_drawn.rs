@@ -4,57 +4,38 @@ use super::stimulus_surface::seeded;
 use rspice_app_design::workbench::surfaces::stimulus::tests::follower;
 use rspice_app_state::state::ComponentType;
 use rspice_app_state::state::stimulus_library::definition::StimulusFamily;
+use rspice_app_workbench::workbench::framework::command_registry::ids;
 
 /// A type change keeps the fields both shapes share, as a source's Function
 /// row does: a pulse's delay is a sine's delay. Every other field of the
-/// old shape goes.
+/// old shape goes, and Undo brings it back.
 #[test]
 fn a_family_switch_keeps_only_the_shared_fields_and_undo_restores_them() {
     let mut app = seeded("bridge_cal_step");
-    let before = app
-        .state
-        .model
-        .workspace
-        .content
-        .stimulus_library
-        .by_name("bridge_cal_step")
-        .expect("fixture")
-        .params
-        .clone();
+    let held = |app: &crate::workbench::RSpiceApp| {
+        app.state
+            .model
+            .workspace
+            .content
+            .stimulus_library
+            .by_name("bridge_cal_step")
+            .expect("fixture")
+            .clone()
+    };
+    let before = held(&app);
 
     rspice_app_design::workbench::app::actions::stimulus::edit_family(
         app.state.design.selected_stimulus_definition.as_deref(),
-        &mut app.state.design.stimulus_editor,
-        &app.state.model,
+        &mut app.state.model,
+        &mut app.state.workbench,
         StimulusFamily::Sin,
     );
-    let draft = app
-        .state
-        .design
-        .stimulus_editor
-        .draft("bridge_cal_step")
-        .expect("draft");
-    assert_eq!(
-        draft.working().component_type(),
-        ComponentType::VoltageSourceSin
-    );
-    assert_eq!(draft.working().params, "td=100u");
+    assert_eq!(held(&app).component_type(), ComponentType::VoltageSourceSin);
+    assert_eq!(held(&app).params, "td=100u");
 
-    assert!(
-        rspice_app_design::workbench::app::actions::stimulus::undo_draft(
-            app.state.design.selected_stimulus_definition.as_deref(),
-            &mut app.state.design.stimulus_editor,
-            &app.state.model,
-        )
-    );
-    let draft = app
-        .state
-        .design
-        .stimulus_editor
-        .draft("bridge_cal_step")
-        .expect("draft");
-    assert_eq!(draft.working().params, before);
-    assert!(!draft.is_dirty());
+    app.execute_command_key(ids::UNDO);
+    assert_eq!(held(&app).params, before.params);
+    assert_eq!(held(&app).component_type(), before.component_type());
 }
 
 /// Renaming a stimulus changes nothing in the sources that follow it: they
@@ -100,16 +81,10 @@ fn renaming_a_stimulus_changes_nothing_in_the_sources_that_follow_it() {
     let line_before = line(&app);
 
     rspice_app_design::workbench::app::actions::stimulus::edit_name(
-        app.state.design.selected_stimulus_definition.as_deref(),
-        &mut app.state.design.stimulus_editor,
-        &app.state.model,
-        "bridge_cal_pulse",
-    );
-    rspice_app_design::workbench::app::actions::stimulus::apply_draft(
         &mut app.state.design.selected_stimulus_definition,
-        &mut app.state.design.stimulus_editor,
         &mut app.state.model,
         &mut app.state.workbench,
+        "bridge_cal_pulse",
     );
 
     let library = &app.state.model.workspace.content.stimulus_library;
@@ -234,15 +209,9 @@ fn a_stimulus_type_change_draws_its_followers_as_the_new_type() {
 
     rspice_app_design::workbench::app::actions::stimulus::edit_family(
         app.state.design.selected_stimulus_definition.as_deref(),
-        &mut app.state.design.stimulus_editor,
-        &app.state.model,
-        StimulusFamily::Sin,
-    );
-    rspice_app_design::workbench::app::actions::stimulus::apply_draft(
-        &mut app.state.design.selected_stimulus_definition,
-        &mut app.state.design.stimulus_editor,
         &mut app.state.model,
         &mut app.state.workbench,
+        StimulusFamily::Sin,
     );
 
     assert_eq!(placed(&app, id).kind, ComponentType::VoltageSourceSin);

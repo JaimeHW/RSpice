@@ -1,37 +1,33 @@
 //! What the Stimulus Library instrument is in the middle of editing.
 //!
-//! A draft belongs to the definition it edits, not to the workspace: switching
-//! to another definition and back has to find the same unapplied working
-//! record and the same undo history, or the browser beside the stage becomes a
-//! way to lose work by clicking on it. So the editor keeps one
-//! [`DefinitionDraft`] per definition, keyed the way the library compares
-//! names — case-insensitively, because SPICE reads `VDD` and `vdd` as one
-//! instance name.
+//! There is no copy of a stimulus here. A committed field changes the
+//! stimulus in the project, as one step of the project's Undo; what is kept
+//! here is only what is not yet a commit, and the reading the instrument has
+//! of the library.
 //!
-//! None of this is the project. A draft is unapplied by definition, the
-//! library document holds only what Apply wrote, and the whole record is
-//! runtime-only: restoring a half-typed pulse width into a project whose
-//! stimulus has since changed would show a record nobody wrote. Closing the
-//! project, reverting the library document and resetting the workspace view
-//! therefore clear it outright.
+//! The one thing typed and not yet committed is the field being typed into.
+//! A keystroke is not an edit: a pulse width typed digit by digit would bury
+//! the previous state under six undo steps. So the text is held here, beside
+//! the stimulus it belongs to, and committed once: when the field loses
+//! focus, Enter closes it, another stimulus is selected, or any command,
+//! workspace change, Save, Close or Exit comes first. Escape drops it.
 //!
-//! The preview cache lives here for the same reason the drafts do: the proof
-//! surface is the engine's own evaluator, and asking it for a window's worth of
-//! a modulated carrier on every frame is real work — a window drawn as measured
-//! extremes sweeps each of its columns, so it is tens of thousands of
-//! evaluations rather than hundreds. It is keyed on the three things that can
-//! change what the engine would answer — the working record, the span the
-//! surface is looking through, and the transient the plan resolves omitted
-//! fields against — so a frame that changed none of them repaints the trace it
-//! already had.
+//! None of this is the project, so it is cleared whenever the project
+//! changes: opened, created, closed or reverted.
+//!
+//! The preview cache lives here for the same reason: the proof surface is the
+//! engine's own evaluator, and asking it for a window's worth of a modulated
+//! carrier on every frame is real work — a window drawn as measured extremes
+//! sweeps each of its columns, so it is tens of thousands of evaluations
+//! rather than hundreds. It is keyed on the three things that can change what
+//! the engine would answer — the record, the span the surface is looking
+//! through, and the transient the plan resolves omitted fields against — so a
+//! frame that changed none of them repaints the trace it already had.
 
 use std::collections::HashMap;
 
 use crate::simulation::stimulus_realize::{PreviewTiming, StimulusRealization};
-use crate::state::stimulus_library::definition::StimulusDefinition;
-
-mod draft;
-pub use draft::DefinitionDraft;
+use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusId};
 
 /// Which span the proof surface looks through.
 ///
@@ -63,16 +59,6 @@ impl PreviewSpan {
     }
 }
 
-/// One definition's open editing session.
-#[derive(Debug, Clone)]
-struct EditorEntry {
-    draft: DefinitionDraft,
-    /// Which PWL row is selected, as a row index into the authored table.
-    /// The plot's markers and the table's rows read the same slot, so
-    /// clicking either one selects in both.
-    selected_point: Option<usize>,
-}
-
 /// What the preview was last asked, and what the engine answered.
 #[derive(Debug, Clone)]
 struct PreviewCache {
@@ -84,33 +70,34 @@ struct PreviewCache {
     realization: StimulusRealization,
 }
 
-/// The field a reader is typing into, before it becomes an edit.
-///
-/// A draft's history is one entry per edit, and a keystroke is not an edit: a
-/// pulse width typed digit by digit would bury the previous state under six
-/// undo steps. So the in-progress text is held here and committed to the draft
-/// once, when the field loses focus or Enter closes it. The proof surface
-/// reads the record with this text laid over it, so the curve still follows
-/// the typing.
-#[derive(Debug, Clone)]
-struct FieldEdit {
-    definition: String,
-    field: String,
-    text: String,
+/// The field a reader is typing into, before it becomes an edit, and the
+/// stimulus it belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldEdit {
+    /// The stimulus the field belongs to, whichever is selected now.
+    pub stimulus: StimulusId,
+    /// The field's name, in the instance's own spelling.
+    pub field: String,
+    /// The text as it stands.
+    pub text: String,
 }
 
-/// Every definition the instrument has open, and the preview it last drew.
+/// The field in progress, the preview the instrument last drew, and its
+/// per-stimulus reading.
 #[derive(Debug, Clone, Default)]
 pub struct StimulusEditorState {
-    entries: HashMap<String, EditorEntry>,
+    /// Which PWL row each stimulus's table and plot have selected. The plot's
+    /// markers and the table's rows read the same slot, so clicking either
+    /// one selects in both.
+    selected_points: HashMap<StimulusId, usize>,
     /// Which span the proof surface is looking through. One choice for the
-    /// instrument rather than one per definition: it is a way of looking, and
-    /// a reader who chose "Transient" means it for the next definition too.
+    /// instrument rather than one per stimulus: it is a way of looking, and
+    /// a reader who chose "Transient" means it for the next stimulus too.
     pub span: PreviewSpan,
     cache: Option<PreviewCache>,
     field: Option<FieldEdit>,
     focus_name: bool,
-    pending_delete: Option<String>,
+    pending_delete: Option<StimulusId>,
     /// How many times the engine has been asked to evaluate a waveform for
     /// this instrument. The cache is a claim about per-frame cost, and this
     /// is what lets a test hold it to that claim.
@@ -118,93 +105,23 @@ pub struct StimulusEditorState {
 }
 
 impl StimulusEditorState {
-    /// The draft for this definition, opened from the library's record if the
-    /// instrument has not opened it yet.
-    ///
-    /// A clean draft whose saved record no longer matches the library's is
-    /// reopened: the library moved under it, through an Apply somewhere else
-    /// or a revert of the document, and a clean draft has nothing to lose. A
-    /// dirty one is kept, because its working record is unapplied work and
-    /// discarding it here would be exactly the silent loss the workspace's
-    /// close guard exists to prevent.
-    pub fn draft_for(&mut self, saved: &StimulusDefinition) -> &mut DefinitionDraft {
-        let key = Self::key(saved.name());
-        let entry = self.entries.entry(key).or_insert_with(|| EditorEntry {
-            draft: DefinitionDraft::new(saved.clone()),
-            selected_point: None,
-        });
-        if !entry.draft.is_dirty() && entry.draft.saved().normalized() != saved.normalized() {
-            entry.draft = DefinitionDraft::new(saved.clone());
-        }
-        &mut entry.draft
-    }
-
-    /// The draft for this definition, if one is open.
-    #[must_use]
-    pub fn draft(&self, name: &str) -> Option<&DefinitionDraft> {
-        self.entries.get(&Self::key(name)).map(|entry| &entry.draft)
-    }
-
-    /// Whether this definition has unapplied edits.
-    #[must_use]
-    pub fn is_dirty(&self, name: &str) -> bool {
-        self.draft(name).is_some_and(DefinitionDraft::is_dirty)
-    }
-
-    /// Every definition with unapplied edits, by the name its draft carries,
-    /// sorted so two readers of the same editor list them the same way.
-    #[must_use]
-    pub fn dirty_definitions(&self) -> Vec<String> {
-        let mut names = self
-            .entries
-            .values()
-            .filter(|entry| entry.draft.is_dirty())
-            .map(|entry| entry.draft.working().name().to_owned())
-            .collect::<Vec<_>>();
-        names.sort();
-        names
-    }
-
-    /// Forget this definition's draft and its point selection.
-    pub fn close(&mut self, name: &str) {
-        self.entries.remove(&Self::key(name));
-        self.cache = None;
-    }
-
-    /// Follow a rename, so the draft the reader is typing into stays theirs.
-    pub fn rename_key(&mut self, old: &str, new: &str) {
-        let old_key = Self::key(old);
-        let new_key = Self::key(new);
-        if old_key == new_key {
-            return;
-        }
-        if let Some(entry) = self.entries.remove(&old_key) {
-            self.entries.insert(new_key, entry);
-        }
-    }
-
-    /// Forget everything. The project closed, or its library was reverted.
+    /// Forget everything. The project changed, or its library was reverted.
     pub fn clear(&mut self) {
-        self.entries.clear();
-        self.span = PreviewSpan::default();
-        self.cache = None;
-        self.field = None;
-        self.pending_delete = None;
+        *self = Self::default();
     }
 
-    /// Which PWL point this definition's table and plot have selected.
+    /// Which PWL point this stimulus's table and plot have selected.
     #[must_use]
-    pub fn selected_point(&self, name: &str) -> Option<usize> {
-        self.entries
-            .get(&Self::key(name))
-            .and_then(|entry| entry.selected_point)
+    pub fn selected_point(&self, stimulus: StimulusId) -> Option<usize> {
+        self.selected_points.get(&stimulus).copied()
     }
 
-    /// Select a PWL point, by row index, for this definition.
-    pub fn select_point(&mut self, name: &str, point: Option<usize>) {
-        if let Some(entry) = self.entries.get_mut(&Self::key(name)) {
-            entry.selected_point = point;
-        }
+    /// Select a PWL point, by row index, for this stimulus.
+    pub fn select_point(&mut self, stimulus: StimulusId, point: Option<usize>) {
+        match point {
+            Some(point) => self.selected_points.insert(stimulus, point),
+            None => self.selected_points.remove(&stimulus),
+        };
     }
 
     /// The engine's reading of this record over this span, evaluated only when
@@ -250,7 +167,7 @@ impl StimulusEditorState {
 
     /// Ask the identity band to put the caret in the name field.
     ///
-    /// A definition created from a verb opens under a generated name, and the
+    /// A stimulus created from a verb opens under a generated name, and the
     /// first thing anyone does with it is give it a real one.
     pub fn focus_name(&mut self) {
         self.focus_name = true;
@@ -261,48 +178,43 @@ impl StimulusEditorState {
         std::mem::take(&mut self.focus_name)
     }
 
-    /// Which field of this definition is being typed into, if any.
+    /// Which field of this stimulus is being typed into, if any.
     #[must_use]
-    pub fn editing_field(&self, definition: &str) -> Option<&str> {
+    pub fn editing_field(&self, stimulus: StimulusId) -> Option<&str> {
         self.field
             .as_ref()
-            .filter(|edit| edit.definition == Self::key(definition))
+            .filter(|edit| edit.stimulus == stimulus)
             .map(|edit| edit.field.as_str())
     }
 
     /// The in-progress text of one field, if that field is the one being
     /// typed into.
     #[must_use]
-    pub fn field_text(&self, definition: &str, field: &str) -> Option<&str> {
+    pub fn field_text(&self, stimulus: StimulusId, field: &str) -> Option<&str> {
         self.field
             .as_ref()
-            .filter(|edit| edit.definition == Self::key(definition) && edit.field == field)
+            .filter(|edit| edit.stimulus == stimulus && edit.field == field)
             .map(|edit| edit.text.as_str())
     }
 
+    /// The field being typed into, whichever stimulus it belongs to.
+    #[must_use]
+    pub const fn pending_field(&self) -> Option<&FieldEdit> {
+        self.field.as_ref()
+    }
+
     /// Start, or continue, typing into one field.
-    pub fn set_field_text(&mut self, definition: &str, field: &str, text: String) {
+    pub fn set_field_text(&mut self, stimulus: StimulusId, field: &str, text: String) {
         self.field = Some(FieldEdit {
-            definition: Self::key(definition),
+            stimulus,
             field: field.to_owned(),
             text,
         });
     }
 
-    /// Which definition a delete is waiting on an answer about.
-    #[must_use]
-    pub fn pending_delete(&self) -> Option<&str> {
-        self.pending_delete.as_deref()
-    }
-
-    /// Ask before deleting this definition.
-    pub fn ask_before_deleting(&mut self, definition: &str) {
-        self.pending_delete = Some(definition.to_owned());
-    }
-
-    /// Take the definition a delete was waiting on, answered either way.
-    pub fn take_pending_delete(&mut self) -> Option<String> {
-        self.pending_delete.take()
+    /// Take the field being typed into, to commit it.
+    pub fn take_field(&mut self) -> Option<FieldEdit> {
+        self.field.take()
     }
 
     /// Abandon the field being typed into without committing it.
@@ -310,40 +222,47 @@ impl StimulusEditorState {
         self.field = None;
     }
 
-    /// The working record with the in-progress field laid over it.
+    /// Which stimulus a delete is waiting on an answer about.
+    #[must_use]
+    pub const fn pending_delete(&self) -> Option<StimulusId> {
+        self.pending_delete
+    }
+
+    /// Ask before deleting this stimulus.
+    pub fn ask_before_deleting(&mut self, stimulus: StimulusId) {
+        self.pending_delete = Some(stimulus);
+    }
+
+    /// Take the stimulus a delete was waiting on, answered either way.
+    pub fn take_pending_delete(&mut self) -> Option<StimulusId> {
+        self.pending_delete.take()
+    }
+
+    /// The record with the in-progress field laid over it.
     ///
     /// This is what the proof surface, the realization band and the audit
     /// strip all read, so a half-typed frequency is previewed, realized and
     /// audited as one record rather than three.
     #[must_use]
-    pub fn live_record(
-        &self,
-        definition: &str,
-        working: &StimulusDefinition,
-    ) -> StimulusDefinition {
-        let Some(edit) = self
+    pub fn live_record(&self, record: &StimulusDefinition) -> StimulusDefinition {
+        let mut live = record.clone();
+        if let Some(edit) = self
             .field
             .as_ref()
-            .filter(|edit| edit.definition == Self::key(definition))
-        else {
-            return working.clone();
-        };
-        let mut live = working.clone();
-        write_field(&mut live, &edit.field, &edit.text);
+            .filter(|edit| edit.stimulus == record.id())
+        {
+            write_field(&mut live, &edit.field, &edit.text);
+        }
         live
-    }
-
-    fn key(name: &str) -> String {
-        name.trim().to_lowercase()
     }
 }
 
-/// The field name a definition's own name is filed under while it is being
+/// The field name a stimulus's own name is filed under while it is being
 /// typed. It is not a property of the sheet, and `name` is the spelling every
 /// source sheet already uses for an instance's own name.
 pub const NAME_FIELD: &str = "name";
 
-/// The field the author's note about a definition is filed under.
+/// The field the author's note about a stimulus is filed under.
 ///
 /// Like the name, it is a property of the library record rather than of the
 /// source sheet — no independent source carries a `purpose` parameter — and it
@@ -351,13 +270,18 @@ pub const NAME_FIELD: &str = "name";
 /// rather than one per keystroke.
 pub const PURPOSE_FIELD: &str = "purpose";
 
+/// The field a PWL table's points are filed under. One cell of the table is
+/// typed as `pwl_data.<slot>`, the slot counting times and levels alike.
+pub const POINTS_FIELD: &str = "pwl_data";
+
 /// Write one field into a record, in the instance's own spelling.
 ///
 /// The primary field is what `Component::value` carries and everything else
 /// lives in the parameter string, so which of the two a field belongs to is
 /// the property bridge's answer and not this module's. A name that is not an
 /// identifier is left unwritten: the audit strip is where a reader learns
-/// that, and a record that refused the name still previews the waveform.
+/// that, and a record that refused the name still previews the waveform. A
+/// PWL cell writes its one token of the table, an emptied one as `0`.
 pub fn write_field(record: &mut StimulusDefinition, field: &str, value: &str) {
     if field == NAME_FIELD {
         let _ = record.rename(value.trim());
@@ -365,6 +289,22 @@ pub fn write_field(record: &mut StimulusDefinition, field: &str, value: &str) {
     }
     if field == PURPOSE_FIELD {
         record.purpose = value.trim().to_owned();
+        return;
+    }
+    if let Some(slot) = field
+        .strip_prefix(POINTS_FIELD)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .and_then(|slot| slot.parse::<usize>().ok())
+    {
+        let mut tokens = read_field(record, POINTS_FIELD)
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        if let Some(token) = tokens.get_mut(slot) {
+            let typed = value.trim();
+            *token = if typed.is_empty() { "0" } else { typed }.to_owned();
+        }
+        write_field(record, POINTS_FIELD, &tokens.join(" "));
         return;
     }
     let primary =
@@ -435,99 +375,57 @@ mod tests {
         definition
     }
 
+    /// The text typed belongs to the stimulus it was typed into: selecting
+    /// another one neither shows it there nor loses it.
     #[test]
-    fn a_dirty_draft_survives_a_switch_to_another_definition_and_back() {
+    fn a_typed_field_belongs_to_its_stimulus() {
         let mut editor = StimulusEditorState::default();
         let first = sine("sensor_diff_1k");
         let second = sine("bridge_drive");
-        editor
-            .draft_for(&first)
-            .edit(|working| working.params = "va=6m freq=1k".to_owned());
-        editor.draft_for(&second);
+        editor.set_field_text(first.id(), "va", "6m".to_owned());
 
-        assert!(editor.is_dirty("sensor_diff_1k"));
-        assert!(!editor.is_dirty("bridge_drive"));
-        let reopened = editor.draft_for(&first);
-        assert_eq!(reopened.working().params, "va=6m freq=1k");
-        assert!(reopened.can_undo(), "the undo history came back with it");
+        assert_eq!(editor.field_text(first.id(), "va"), Some("6m"));
+        assert_eq!(editor.field_text(second.id(), "va"), None);
+        assert_eq!(editor.live_record(&second), second);
+        assert_eq!(read_field(&editor.live_record(&first), "va"), "6m");
+        assert_eq!(
+            editor.take_field().map(|edit| edit.stimulus),
+            Some(first.id())
+        );
+        assert_eq!(editor.pending_field(), None);
+    }
+
+    /// A PWL cell writes its one token of the table rather than a parameter
+    /// of its own name.
+    #[test]
+    fn a_pwl_cell_writes_its_token_of_the_table() {
+        let mut ramp = StimulusDefinition::new(
+            "ramp",
+            ComponentType::VoltageSourcePwl,
+            crate::state::stimulus_library::now_unix_ms,
+        )
+        .expect("a PWL source is placeable");
+        write_field(&mut ramp, POINTS_FIELD, "0 0 1u 1 2u 0");
+        write_field(&mut ramp, "pwl_data.3", "3.3");
+        write_field(&mut ramp, "pwl_data.4", "");
+        assert_eq!(read_field(&ramp, POINTS_FIELD), "0 0 1u 3.3 0 0");
+        assert!(!ramp.params.contains("pwl_data."));
     }
 
     #[test]
-    fn names_are_matched_the_way_the_library_matches_them() {
+    fn clearing_the_editor_forgets_every_reading() {
         let mut editor = StimulusEditorState::default();
-        editor
-            .draft_for(&sine("VDD_OPERATE"))
-            .edit(|working| working.value = "1.8".to_owned());
-        assert!(editor.is_dirty("vdd_operate"));
-        assert!(editor.draft("Vdd_Operate").is_some());
-    }
-
-    #[test]
-    fn closing_one_definition_forgets_it_and_leaves_the_others() {
-        let mut editor = StimulusEditorState::default();
-        editor
-            .draft_for(&sine("one"))
-            .edit(|working| working.value = "1".to_owned());
-        editor
-            .draft_for(&sine("two"))
-            .edit(|working| working.value = "2".to_owned());
-
-        editor.close("one");
-        assert!(editor.draft("one").is_none());
-        assert!(editor.is_dirty("two"));
-        assert_eq!(editor.dirty_definitions(), vec!["two".to_owned()]);
-    }
-
-    #[test]
-    fn clearing_the_editor_forgets_every_draft() {
-        let mut editor = StimulusEditorState::default();
+        let one = sine("one");
         editor.span = PreviewSpan::Transient;
-        editor
-            .draft_for(&sine("one"))
-            .edit(|working| working.value = "1".to_owned());
+        editor.select_point(one.id(), Some(2));
+        editor.set_field_text(one.id(), "va", "1".to_owned());
+        editor.ask_before_deleting(one.id());
         editor.clear();
 
-        assert!(editor.dirty_definitions().is_empty());
-        assert!(editor.draft("one").is_none());
+        assert_eq!(editor.selected_point(one.id()), None);
+        assert_eq!(editor.pending_field(), None);
+        assert_eq!(editor.pending_delete(), None);
         assert_eq!(editor.span, PreviewSpan::Fit);
-    }
-
-    #[test]
-    fn a_rename_carries_the_draft_to_the_new_name() {
-        let mut editor = StimulusEditorState::default();
-        editor
-            .draft_for(&sine("old_name"))
-            .edit(|working| working.value = "9".to_owned());
-        editor.rename_key("old_name", "new_name");
-
-        assert!(editor.draft("old_name").is_none());
-        assert_eq!(
-            editor
-                .draft("new_name")
-                .map(|draft| draft.working().value.as_str()),
-            Some("9")
-        );
-    }
-
-    /// The library can move under a draft — another Apply, or a revert of the
-    /// document. A clean draft follows it; a dirty one keeps the work.
-    #[test]
-    fn a_clean_draft_reopens_on_the_library_record_and_a_dirty_one_does_not() {
-        let mut editor = StimulusEditorState::default();
-        editor.draft_for(&sine("moved"));
-        let mut republished = sine("moved");
-        republished.params = "va=9m freq=1k".to_owned();
-        assert_eq!(
-            editor.draft_for(&republished).working().params,
-            "va=9m freq=1k"
-        );
-
-        editor
-            .draft_for(&republished)
-            .edit(|working| working.value = "1".to_owned());
-        let mut again = sine("moved");
-        again.params = "va=12m freq=1k".to_owned();
-        assert_eq!(editor.draft_for(&again).working().params, "va=9m freq=1k");
     }
 
     #[test]

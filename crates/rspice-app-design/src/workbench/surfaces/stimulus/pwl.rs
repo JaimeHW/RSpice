@@ -27,9 +27,12 @@ use crate::workbench::state::read_field;
 use rspice_schematic_editor::pwl_editor::PwlData;
 
 use super::super::super::design_system::{
-    WorkbenchIcon, labeled_icon_button_sized, property_row_height, property_row_input_with_hint,
+    WorkbenchIcon, labeled_icon_button_sized, property_row, property_row_height,
+    property_row_input_with_hint,
 };
-use super::program::{field_grid, grid_height, note, note_height, quantity_unit, shape_fields};
+use super::program::{
+    field_grid, grid_height, left_field, note, note_height, quantity_unit, shape_fields,
+};
 use super::{Stage, StageAction};
 
 /// The field an authored PWL table is stored in.
@@ -85,6 +88,9 @@ pub(super) fn points_editor(
             );
         },
         |ui| {
+            if stage.read_only {
+                return;
+            }
             ui.add_space(INSET);
             let deletable = rows > 1;
             let delete = ui
@@ -193,11 +199,15 @@ fn raw_table(
     actions: &mut Vec<StageAction>,
 ) {
     let messages = cx.wb.messages();
+    if stage.read_only {
+        property_row(ui, &messages.text(MessageId::StimulusPwlTable), text);
+        return;
+    }
     let editing = stage.editing_field.as_deref() == Some(POINTS_FIELD);
     let mut buffer = if editing {
         cx.state
             .stimulus_editor
-            .field_text(stage.saved.name(), POINTS_FIELD)
+            .field_text(stage.held.id(), POINTS_FIELD)
             .unwrap_or_default()
             .to_owned()
     } else {
@@ -210,11 +220,9 @@ fn raw_table(
         "0 0 1u 1 2u 0",
         true,
     );
+    crate::workbench::app_state::report_escape_owner(&response);
     if response.lost_focus() {
-        actions.push(StageAction::CommitField {
-            field: POINTS_FIELD.to_owned(),
-            value: buffer,
-        });
+        actions.push(left_field(ui, POINTS_FIELD, buffer));
     } else if response.changed() || response.gained_focus() {
         actions.push(StageAction::TypeField {
             field: POINTS_FIELD.to_owned(),
@@ -379,7 +387,10 @@ fn table_header(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, stage: &Stage) {
     );
 }
 
-/// One cell of the table, editing the token at `slot` inside `cell`.
+/// One cell of the table, editing the token at `slot` inside `cell`: one
+/// field of its own, `pwl_data.<slot>`, so that what is typed into it is
+/// committed to its one token. A project open read-only draws the token as
+/// the fact it is.
 ///
 /// Reports whether the caret has just arrived, which selects the row: a reader
 /// who tabs into a point is on that point, and the marker above should say so.
@@ -393,11 +404,24 @@ fn cell_edit(
     actions: &mut Vec<StageAction>,
 ) -> bool {
     let field = format!("{POINTS_FIELD}.{slot}");
+    if stage.read_only {
+        let token = tokens.get(slot).map_or("", String::as_str);
+        let font = theme::mono(tokens::FS_0, FontWeight::Regular);
+        let ink = Tokens::get(ui.ctx()).color.text;
+        ui.painter().with_clip_rect(cell).text(
+            egui::pos2(cell.left() + 6.0, cell.center().y),
+            egui::Align2::LEFT_CENTER,
+            token,
+            font,
+            ink,
+        );
+        return false;
+    }
     let editing = stage.editing_field.as_deref() == Some(field.as_str());
     let mut text = if editing {
         cx.state
             .stimulus_editor
-            .field_text(stage.saved.name(), &field)
+            .field_text(stage.held.id(), &field)
             .unwrap_or_default()
             .to_owned()
     } else {
@@ -420,20 +444,13 @@ fn cell_edit(
             .margin(egui::Margin::symmetric(6, 3))
             .id_salt(("workbench.stimulus.pwl.cell", slot)),
     );
+    crate::workbench::app_state::report_escape_owner(&response);
     let arrived = response.gained_focus();
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_label(label.as_str());
     });
     if response.lost_focus() {
-        let mut next = tokens.to_vec();
-        if let Some(slot) = next.get_mut(slot) {
-            *slot = if text.trim().is_empty() {
-                "0".to_owned()
-            } else {
-                text.trim().to_owned()
-            };
-        }
-        actions.push(StageAction::SetPoints(next.join(" ")));
+        actions.push(left_field(ui, &field, text));
     } else if response.changed() || response.gained_focus() {
         actions.push(StageAction::TypeField { field, value: text });
     }
@@ -544,6 +561,9 @@ pub(super) fn file_editor(
             );
         },
         |ui| {
+            if stage.read_only {
+                return;
+            }
             ui.add_space(INSET);
             if labeled_icon_button_sized(
                 ui,

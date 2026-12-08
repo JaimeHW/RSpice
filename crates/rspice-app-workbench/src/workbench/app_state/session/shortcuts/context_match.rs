@@ -26,18 +26,21 @@ impl ShortcutContextMatch for ShortcutContext {
             // surfaces. Membership is not permission — every command in this
             // context still answers `is_enabled` for the surface in front of
             // it, and the schematic-editing family answers `false` on a
-            // result sheet.
+            // result sheet. The Stimulus Library is here for Undo, Redo and
+            // Delete, which act on its stimuli; nothing else here takes one.
             Self::EditContext => {
-                workbench.workspace == Workspace::Results
-                    || match model.workspace.content.active_view_type() {
-                        Some(ViewType::Schematic | ViewType::Testbench) => {
-                            workbench.workspace == Workspace::Design
-                        }
-                        Some(ViewType::Symbol) => {
-                            matches!(workbench.workspace, Workspace::Design | Workspace::Models)
-                        }
-                        _ => false,
+                matches!(
+                    workbench.workspace,
+                    Workspace::Results | Workspace::Stimulus
+                ) || match model.workspace.content.active_view_type() {
+                    Some(ViewType::Schematic | ViewType::Testbench) => {
+                        workbench.workspace == Workspace::Design
                     }
+                    Some(ViewType::Symbol) => {
+                        matches!(workbench.workspace, Workspace::Design | Workspace::Models)
+                    }
+                    _ => false,
+                }
             }
             Self::EngineeringCanvas => {
                 workbench.workspace == Workspace::Design

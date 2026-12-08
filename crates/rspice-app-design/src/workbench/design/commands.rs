@@ -31,12 +31,8 @@ pub enum DesignCommand {
     NewStimulusDefinition,
     /// Copy the selected definition into an editable duplicate.
     DuplicateStimulusDefinition,
-    /// Remove the selected definition.
+    /// Remove the selected definition, asking first when sources follow it.
     DeleteStimulusDefinition,
-    /// Publish the selected definition's draft.
-    ApplyStimulusDraft,
-    /// Throw the selected definition's draft away.
-    RevertStimulusDraft,
     /// Audit every definition in the library.
     ValidateStimulusLibrary,
     /// Arm a placement whose source follows the selected stimulus.
@@ -308,16 +304,6 @@ const HIGHLIGHT_NET: &[ShortcutBinding] = &[primary(
     EVERYWHERE,
 )];
 const STIMULUS: &str = "Stimulus";
-/// Publishing the draft the library instrument is editing.
-///
-/// Desktop only, because the browser spends `Ctrl+Enter` on Run — it has no
-/// F5 to give that command — and a chord that meant "publish this definition"
-/// on one platform and "start a simulation" on another would be the worst of
-/// both.
-const STIMULUS_APPLY_DRAFT: &[ShortcutBinding] = &[primary(
-    chord(Key::Enter, true, false, false, "Ctrl+Enter"),
-    DESKTOP,
-)];
 const RENAME_SELECTION: &[ShortcutBinding] = &[primary(
     chord(Key::F2, false, false, false, "F2"),
     DESKTOP_BROWSER,
@@ -468,12 +454,10 @@ const EXIT_SYMBOL_IN_PLACE: &[ShortcutBinding] = &[primary(
 
 impl DesignCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 126] = [
+    pub const ALL: [Self; 124] = [
         Self::NewStimulusDefinition,
         Self::DuplicateStimulusDefinition,
         Self::DeleteStimulusDefinition,
-        Self::ApplyStimulusDraft,
-        Self::RevertStimulusDraft,
         Self::ValidateStimulusLibrary,
         Self::PlaceSourceFromDefinition,
         Self::ShowUserOnSchematic,
@@ -603,8 +587,6 @@ impl DesignCommand {
             Self::NewStimulusDefinition => CommandKey::new("stimulus-new"),
             Self::DuplicateStimulusDefinition => CommandKey::new("stimulus-duplicate"),
             Self::DeleteStimulusDefinition => CommandKey::new("stimulus-delete"),
-            Self::ApplyStimulusDraft => CommandKey::new("stimulus-apply"),
-            Self::RevertStimulusDraft => CommandKey::new("stimulus-revert"),
             Self::ValidateStimulusLibrary => CommandKey::new("stimulus-validate"),
             Self::PlaceSourceFromDefinition => CommandKey::new("stimulus-place"),
             Self::ShowUserOnSchematic => CommandKey::new("stimulus-show-user"),
@@ -875,14 +857,6 @@ impl DesignCommand {
             Self::DeleteStimulusDefinition => {
                 ("Delete stimulus definition", STIMULUS, open, global, NONE)
             }
-            Self::ApplyStimulusDraft => (
-                "Apply stimulus draft",
-                STIMULUS,
-                open,
-                global,
-                STIMULUS_APPLY_DRAFT,
-            ),
-            Self::RevertStimulusDraft => ("Revert stimulus draft", STIMULUS, open, global, NONE),
             Self::ValidateStimulusLibrary => {
                 ("Validate stimulus library", STIMULUS, open, global, NONE)
             }

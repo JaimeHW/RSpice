@@ -676,7 +676,15 @@ impl CommandSet for DesignCommand {
             | Self::PlaceVoltageSource
             | Self::PlaceCurrentSource => None,
             _ if reads.wb.workspace != Workspace::Stimulus => Some("open the Stimulus Library"),
-            Self::NewStimulusDefinition | Self::ValidateStimulusLibrary => None,
+            Self::ValidateStimulusLibrary => None,
+            Self::NewStimulusDefinition
+            | Self::DuplicateStimulusDefinition
+            | Self::DeleteStimulusDefinition
+                if reads.model.safe_mode.project_read_only() =>
+            {
+                Some("the project is open read-only")
+            }
+            Self::NewStimulusDefinition => None,
             Self::DuplicateStimulusDefinition | Self::DeleteStimulusDefinition => {
                 (!selected).then_some("select a stimulus definition")
             }
@@ -686,13 +694,6 @@ impl CommandSet for DesignCommand {
                 } else {
                     (!selected).then_some("select a stimulus definition")
                 }
-            }
-            Self::ApplyStimulusDraft | Self::RevertStimulusDraft => {
-                (!stimulus::selected_draft_is_dirty(
-                    reads.state.selected_stimulus_definition.as_deref(),
-                    &reads.state.stimulus_editor,
-                ))
-                .then_some("this definition has no draft to apply")
             }
             Self::ShowUserOnSchematic => (!stimulus::selected_definition_has_user(
                 reads.state.selected_stimulus_definition.as_deref(),
@@ -767,32 +768,18 @@ impl CommandSet for DesignCommand {
                     cx.wb,
                 );
             }
-            Self::DeleteStimulusDefinition => stimulus::delete_definition(
+            Self::DeleteStimulusDefinition => stimulus::request_delete(
                 &mut cx.state.selected_stimulus_definition,
                 &mut cx.state.stimulus_editor,
                 cx.model,
                 cx.wb,
             ),
-            Self::ApplyStimulusDraft => stimulus::apply_draft(
-                &mut cx.state.selected_stimulus_definition,
-                &mut cx.state.stimulus_editor,
-                cx.model,
-                cx.wb,
-            ),
-            Self::RevertStimulusDraft => stimulus::revert_draft(
-                cx.state.selected_stimulus_definition.as_deref(),
-                &mut cx.state.stimulus_editor,
-                cx.model,
-            ),
-            Self::ValidateStimulusLibrary => stimulus::validate_library(
-                &cx.state.stimulus_editor,
-                &cx.state.property_registry,
-                cx.model,
-            ),
+            Self::ValidateStimulusLibrary => {
+                stimulus::validate_library(&cx.state.property_registry, cx.model);
+            }
             Self::PlaceSourceFromDefinition => {
                 stimulus::place_selected_definition(
                     cx.state.selected_stimulus_definition.as_deref(),
-                    &cx.state.stimulus_editor,
                     cx.model,
                     cx.wb,
                 );

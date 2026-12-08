@@ -186,9 +186,23 @@ impl AppState {
         commit_inline_component_edit(&mut self.model, &mut self.workbench)
     }
 
-    /// [`commit_pending_inspector_edit`] for the session.
+    /// [`commit_pending_inspector_edit`] for the session, after the field
+    /// typed in the Stimulus Library: Save, Close, Exit and every command
+    /// that commits the inspector's field commit that one first.
     pub(crate) fn commit_pending_inspector_edit(&mut self) -> bool {
+        self.commit_pending_stimulus_field();
         commit_pending_inspector_edit(&mut self.model, &mut self.workbench)
+    }
+
+    /// Commit the field being typed in the Stimulus Library, if any, to the
+    /// stimulus it was typed into.
+    pub(crate) fn commit_pending_stimulus_field(&mut self) {
+        rspice_app_design::workbench::app::actions::stimulus::commit_pending_field(
+            &mut self.design.selected_stimulus_definition,
+            &mut self.design.stimulus_editor,
+            &mut self.model,
+            &mut self.workbench,
+        );
     }
 
     /// [`store_active_symbol_document`] for the session.

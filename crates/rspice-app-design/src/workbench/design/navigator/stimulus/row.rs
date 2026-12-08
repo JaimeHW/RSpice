@@ -1,7 +1,7 @@
 //! The two rows the library browser is made of.
 //!
 //! Both are painted rather than assembled from labels. A definition row carries
-//! a waveform, two registers of text and a state dot inside one click target,
+//! a waveform and two registers of text inside one click target,
 //! and a label laid over a click rect eats the press that was meant for the row.
 //! Selection is the active fill plus the two point accent bar every other list
 //! in the product uses, never a coloured box.
@@ -28,9 +28,6 @@ pub(super) const INDENT: f32 = 20.0;
 pub(super) const TEXT_GAP: f32 = 8.0;
 /// The inset every row keeps at its right edge.
 pub(super) const RIGHT_INSET: f32 = 8.0;
-/// The state mark's diameter and the column it sits in.
-const DOT: f32 = 7.0;
-pub(super) const DOT_TRACK: f32 = 14.0;
 /// The twist arrow's half-size, and where its column ends.
 const TWIST: f32 = 3.2;
 /// The family mark on a heading.
@@ -102,8 +99,7 @@ pub(super) fn group_row(
     response.clicked()
 }
 
-/// One definition: the waveform it saved, its name, what it is, and whether the
-/// editor is holding an unapplied draft of it.
+/// One definition: the waveform it drives, its name, and what it is.
 pub(super) fn definition_row(ui: &mut Ui, row: &Row<'_>, selected: bool) -> egui::Response {
     let t = Tokens::get(ui.ctx());
     let (rect, response) =
@@ -134,17 +130,6 @@ pub(super) fn definition_row(ui: &mut Ui, row: &Row<'_>, selected: bool) -> egui
         source_preview::MINI_SIZE,
     );
     source_preview::paint_mini(ui.painter(), &t, mini, row.curve, row.gap, true);
-    if row.dirty {
-        state_mark(
-            ui,
-            row,
-            &t,
-            egui::pos2(
-                rect.right() - RIGHT_INSET - DOT_TRACK * 0.5,
-                rect.top() + 12.0,
-            ),
-        );
-    }
 
     let text_left = mini.right() + TEXT_GAP;
     // No revision counter: it was "r3" down every row of the list, and the
@@ -163,7 +148,7 @@ pub(super) fn definition_row(ui: &mut Ui, row: &Row<'_>, selected: bool) -> egui
             Some((rect.bottom() - 17.0, rect.bottom() - 3.0)),
         )
     };
-    let text_right = rect.right() - RIGHT_INSET - if row.dirty { DOT_TRACK } else { 0.0 };
+    let text_right = rect.right() - RIGHT_INSET;
     let name_font = theme::mono(tokens::FS_0, FontWeight::Medium);
     let name_elided =
         measured_text_width(ui, &row.name, name_font.clone()) > (text_right - text_left).max(0.0);
@@ -202,39 +187,12 @@ pub(super) fn definition_row(ui: &mut Ui, row: &Row<'_>, selected: bool) -> egui
     }
 }
 
-/// The mark that says the editor is holding an unapplied draft of this
-/// definition. A draft the deck would refuse carries the Failure mark rather
-/// than a dot in error ink: a dot is for live state, and this is a problem.
-///
-/// A saved card the engine will not write is deliberately not marked here: the
-/// mini already carries that warning, in the slot the curve would have been in,
-/// and a second mark on the same row for the same fact is a column a reader has
-/// to learn twice.
-fn state_mark(ui: &Ui, row: &Row<'_>, t: &Tokens, centre: egui::Pos2) {
-    if row.refused {
-        crate::ui::widgets::paint_problem_mark(
-            ui.painter(),
-            Rect::from_center_size(centre, egui::Vec2::splat(DOT * 2.0)),
-            crate::ui::widgets::Problem::Failure,
-        );
-    } else {
-        ui.painter().circle_filled(centre, DOT * 0.5, t.color.warn);
-    }
-}
-
 /// The whole row as one sentence, for a reader working by ear.
 fn spoken(row: &Row<'_>) -> String {
     let mut line = row.name.clone();
     if !row.meta.is_empty() {
         line.push_str(", ");
         line.push_str(&row.meta);
-    }
-    if row.dirty {
-        line.push_str(if row.refused {
-            ", draft refused"
-        } else {
-            ", draft not applied"
-        });
     }
     if let Err(refusal) = row.curve {
         line.push_str(". ");
@@ -252,16 +210,6 @@ fn hover_text(row: &Row<'_>, name_elided: bool) -> Option<String> {
     let mut parts = Vec::new();
     if name_elided {
         parts.push(row.name.clone());
-    }
-    if row.dirty {
-        parts.push(
-            if row.refused {
-                "draft refused"
-            } else {
-                "draft not applied"
-            }
-            .to_owned(),
-        );
     }
     if let Err(refusal) = row.curve {
         parts.push(refusal.clone());

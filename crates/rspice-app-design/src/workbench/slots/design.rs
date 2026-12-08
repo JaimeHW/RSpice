@@ -1,7 +1,7 @@
 //! The design feature's dialogs and canvas transactions: placement, selection
 //! edits, hierarchy, display options, rule setup and the symbol workflows; the
 //! schematic and symbol editors' interaction session; the design panel, the
-//! component chooser's filter and the Stimulus Library's reading and drafts.
+//! component chooser's filter and the Stimulus Library's readings.
 
 use crate::state::{GridStyle, SchematicVisibilityPolicy};
 use crate::ui::widgets::DialogChoice;
@@ -208,12 +208,11 @@ pub struct DesignState {
     /// session of the same project, and restoring a name that no longer
     /// resolves would open the workspace on a definition nobody can see.
     pub selected_stimulus_definition: Option<String>,
-    /// What the Stimulus Library instrument is in the middle of editing: one
-    /// unapplied draft per definition, each with its own undo history, and the
-    /// proof surface's cached evaluation. Runtime-only for the same reason the
-    /// selection is, and for one more: a draft is by construction not in the
-    /// project document, so restoring one would offer a revision the library
-    /// never published.
+    /// What the Stimulus Library instrument is in the middle of: the field
+    /// being typed, a delete waiting on its question, each stimulus's
+    /// selected PWL point and the proof surface's cached evaluation. Every
+    /// committed edit is in the project; this is runtime-only for the reason
+    /// the selection is.
     pub stimulus_editor: crate::workbench::state::StimulusEditorState,
     /// How the library browser is looking at that library: the scope strip's
     /// slice, and the waveform each row draws. Runtime-only, because both are
@@ -342,7 +341,7 @@ impl DesignState {
     pub fn history_parts(&mut self, model: &Model) -> DesignHistoryParts<'_> {
         DesignHistoryParts {
             schematic_edit_in_progress: self.schematic_edit_in_progress(model),
-            selected_stimulus_definition: self.selected_stimulus_definition.as_deref(),
+            selected_stimulus_definition: &mut self.selected_stimulus_definition,
             stimulus_editor: &mut self.stimulus_editor,
             restore: SchematicRestoreParts {
                 drag: &mut self.interaction.drag,
@@ -413,16 +412,15 @@ impl DesignState {
         next
     }
 
-    /// The project's stimulus library went away or went back to its accepted
-    /// revision: when the project closes, or its library is reverted.
+    /// The project's stimuli went away or were replaced: when a project is
+    /// opened, created or closed, or its library is reverted.
     ///
-    /// The selection may name a definition the library no longer holds, and a
-    /// selection that resolves to nothing leaves the workspace on an empty
-    /// stage with a name in the dock. The drafts belonged to the revisions now
-    /// gone; the close guard has already named every unapplied one, so what is
-    /// left is bookkeeping. Keeping one would leave the instrument editing a
-    /// record whose saved side no longer exists, and Apply would publish it as
-    /// a revision of a definition the library does not hold.
+    /// Everything the workspace keeps is a reading of the project before:
+    /// the selection may name a stimulus the new one does not hold, the
+    /// thumbnails and the preview are of its waveforms, and the scope strip
+    /// sliced its library. A field being typed was committed before the
+    /// project went (every route away commits it), so what is left is
+    /// bookkeeping.
     pub fn on_project_changed(&mut self) {
         self.selected_stimulus_definition = None;
         self.stimulus_editor.clear();

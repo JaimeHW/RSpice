@@ -18,8 +18,8 @@
 //! shown in the specification's place, because a generator that refused wrote
 //! no text to show; everything else `source_contract` says is shown at the
 //! field it is about, which is where the reader who can act on it is looking.
-//! The identity band's lifecycle chip states whether there is anything wrong
-//! at all, and Apply states what is blocking it.
+//! The identity band's error chip states how many findings the deck would
+//! refuse.
 
 use egui::{Sense, Ui, UiBuilder, Vec2};
 

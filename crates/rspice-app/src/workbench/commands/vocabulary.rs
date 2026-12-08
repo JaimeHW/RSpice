@@ -783,8 +783,6 @@ static COMMAND_ORDER: &[CommandKey] = &[
     DesignCommand::NewStimulusDefinition.key(),
     DesignCommand::DuplicateStimulusDefinition.key(),
     DesignCommand::DeleteStimulusDefinition.key(),
-    DesignCommand::ApplyStimulusDraft.key(),
-    DesignCommand::RevertStimulusDraft.key(),
     DesignCommand::ValidateStimulusLibrary.key(),
     DesignCommand::PlaceSourceFromDefinition.key(),
     DesignCommand::ShowUserOnSchematic.key(),

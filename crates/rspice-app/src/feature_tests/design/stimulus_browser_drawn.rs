@@ -1,60 +1,19 @@
 //! The navigator's stimulus browser drawn through a whole application.
 
 use super::stimulus_browser::library;
-use crate::workbench::{AppState, RSpiceApp};
+use crate::workbench::RSpiceApp;
 use rspice_app_design::workbench::app::actions::stimulus as stimulus_verbs;
 use rspice_app_design::workbench::state::stimulus_editor::PURPOSE_FIELD;
 use rspice_app_state::state::ComponentType;
+use rspice_app_workbench::workbench::framework::command_registry::ids;
 
-/// Whether the console holds a user line containing `fragment`.
-fn prompt_says(state: &AppState, fragment: &str) -> bool {
-    state
-        .prompt_text()
-        .is_some_and(|prompt| prompt.contains(fragment))
-}
-
-/// The purpose writes through the draft, so it is undoable and dirties the
-/// definition exactly as a waveform field does.
+/// The purpose is a field like any other: committed into the stimulus as
+/// one step of the project's Undo.
 #[test]
-fn editing_the_purpose_goes_through_the_draft_and_is_undoable() {
+fn editing_the_purpose_is_one_undo_step() {
     let mut app = RSpiceApp::test_instance();
     library(&mut app.state);
-    stimulus_verbs::edit_field(
-        app.state.design.selected_stimulus_definition.as_deref(),
-        &mut app.state.design.stimulus_editor,
-        &app.state.model,
-        PURPOSE_FIELD,
-        "differential sensor drive",
-    );
-
-    assert!(
-        app.state.design.stimulus_editor.is_dirty("sensor_diff_1k"),
-        "the purpose edit did not dirty the definition"
-    );
-    assert_eq!(
-        app.state
-            .design
-            .stimulus_editor
-            .draft("sensor_diff_1k")
-            .map(|draft| draft.working().purpose.as_str()),
-        Some("differential sensor drive")
-    );
-    assert!(stimulus_verbs::undo_draft(
-        app.state.design.selected_stimulus_definition.as_deref(),
-        &mut app.state.design.stimulus_editor,
-        &app.state.model,
-    ));
-    assert_eq!(
-        app.state
-            .design
-            .stimulus_editor
-            .draft("sensor_diff_1k")
-            .map(|draft| draft.working().purpose.as_str()),
-        Some("")
-    );
-    // The library itself is untouched until Apply publishes, exactly as it is
-    // for every other field.
-    assert!(
+    let purpose = |app: &RSpiceApp| {
         app.state
             .model
             .workspace
@@ -63,21 +22,39 @@ fn editing_the_purpose_goes_through_the_draft_and_is_undoable() {
             .by_name("sensor_diff_1k")
             .expect("held")
             .purpose
-            .is_empty()
+            .clone()
+    };
+    let id = app
+        .state
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .by_name("sensor_diff_1k")
+        .expect("held")
+        .id();
+    stimulus_verbs::edit_field(
+        id,
+        &mut app.state.model,
+        &mut app.state.workbench,
+        PURPOSE_FIELD,
+        "differential sensor drive",
     );
+    assert_eq!(purpose(&app), "differential sensor drive");
+
+    app.execute_command_key(ids::UNDO);
+    assert_eq!(purpose(&app), "");
 }
 
-/// Place arms the cursor with the library's saved stimulus, and says so when
-/// the editor is holding a draft it is not placing.
+/// Place arms the cursor with the stimulus as the library holds it.
 #[test]
-fn place_arms_the_saved_stimulus_and_warns_about_an_unapplied_draft() {
+fn place_arms_the_selected_stimulus() {
     use rspice_app_state::state::Tool;
 
     let mut app = RSpiceApp::test_instance();
     library(&mut app.state);
     stimulus_verbs::place_selected_definition(
         app.state.design.selected_stimulus_definition.as_deref(),
-        &app.state.design.stimulus_editor,
         &mut app.state.model,
         &mut app.state.workbench,
     );
@@ -96,47 +73,4 @@ fn place_arms_the_saved_stimulus_and_warns_about_an_unapplied_draft() {
         .clone()
         .expect("a definition is armed");
     assert_eq!(armed.definition(), "sensor_diff_1k");
-    assert!(
-        !prompt_says(&app.state, "apply the draft first"),
-        "a clean definition was warned about"
-    );
-
-    let saved = app
-        .state
-        .model
-        .workspace
-        .content
-        .stimulus_library
-        .by_name("sensor_diff_1k")
-        .cloned()
-        .expect("held");
-    app.state
-        .design
-        .stimulus_editor
-        .draft_for(&saved)
-        .edit(|working| working.params = "va=9m freq=1k".to_owned());
-    stimulus_verbs::place_selected_definition(
-        app.state.design.selected_stimulus_definition.as_deref(),
-        &app.state.design.stimulus_editor,
-        &mut app.state.model,
-        &mut app.state.workbench,
-    );
-    assert!(
-        prompt_says(
-            &app.state,
-            "The placed source follows 'sensor_diff_1k' as the library holds it"
-        ),
-        "the reader was not told what the pointer is carrying"
-    );
-    assert_eq!(
-        app.state
-            .model
-            .schematic
-            .session
-            .editor
-            .pending_stimulus
-            .as_ref()
-            .map(rspice_app_state::state::PendingStimulusPlacement::definition),
-        Some("sensor_diff_1k"),
-    );
 }

@@ -36,7 +36,7 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::state::read_field;
 
 use super::super::super::design_system::{
-    PANEL_SECTION_H, property_row_combo_labelled, property_row_height,
+    Fact, PANEL_SECTION_H, fact_rows_on, property_row_combo_labelled, property_row_height,
     property_row_input_with_hint_labelled, property_row_width_for_label, section_header,
 };
 use super::pwl;
@@ -586,11 +586,15 @@ fn text_row(
     actions: &mut Vec<StageAction>,
 ) {
     let field = definition.name.as_str();
+    if stage.read_only {
+        read_only_row(ui, stage, definition, label);
+        return;
+    }
     let editing = stage.editing_field.as_deref() == Some(field);
     let mut text = if editing {
         cx.state
             .stimulus_editor
-            .field_text(stage.saved.name(), field)
+            .field_text(stage.held.id(), field)
             .unwrap_or_default()
             .to_owned()
     } else {
@@ -614,6 +618,8 @@ fn text_row(
         unparsed || refused,
         label.column,
     );
+    // Escape is the field's: it drops what was typed, and is no shortcut.
+    crate::workbench::app_state::report_escape_owner(&response);
     advisory_outline(ui, stage, field, &response, unparsed || refused);
     // Whatever the cell had room to paint, the field is announced by its name.
     let announced = row_label(definition, false);
@@ -626,16 +632,38 @@ fn text_row(
         None => response,
     };
     if response.lost_focus() {
-        actions.push(StageAction::CommitField {
-            field: field.to_owned(),
-            value: text,
-        });
+        actions.push(left_field(ui, field, text));
     } else if response.changed() || response.gained_focus() {
         actions.push(StageAction::TypeField {
             field: field.to_owned(),
             value: text,
         });
     }
+}
+
+/// What leaving a text field asks: Escape drops what was typed, and any
+/// other way out commits it.
+pub(super) fn left_field(ui: &Ui, field: &str, text: String) -> StageAction {
+    if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+        StageAction::CancelField
+    } else {
+        StageAction::CommitField {
+            field: field.to_owned(),
+            value: text,
+        }
+    }
+}
+
+/// A field of a project open read-only, drawn as the fact it is: what the
+/// stimulus holds, or the default the engine takes when it holds nothing.
+fn read_only_row(ui: &mut Ui, stage: &Stage, definition: &PropertyDefinition, label: &RowLabel) {
+    let held = read_field(&stage.held, &definition.name);
+    let value = if held.trim().is_empty() {
+        default_hint(definition)
+    } else {
+        held
+    };
+    let _ = fact_rows_on(ui, &[Fact::code(&label.text, &value)], label.column);
 }
 
 /// A field whose sheet declares its choices.
@@ -648,6 +676,10 @@ fn enum_row(
     actions: &mut Vec<StageAction>,
 ) {
     let field = definition.name.as_str();
+    if stage.read_only {
+        read_only_row(ui, stage, definition, label);
+        return;
+    }
     let current = read_field(&stage.working, field);
     let mut selected = if current.trim().is_empty() {
         options.first().cloned().unwrap_or_default()
@@ -685,6 +717,10 @@ fn boolean_row(
 ) {
     let messages = cx.wb.messages();
     let field = definition.name.as_str();
+    if stage.read_only {
+        read_only_row(ui, stage, definition, label);
+        return;
+    }
     let authored = read_field(&stage.working, field);
     let default_on = matches!(definition.default_value, PropertyValue::Boolean(true));
     let on = if authored.trim().is_empty() {

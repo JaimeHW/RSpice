@@ -69,9 +69,6 @@ pub trait WorkbenchHost: Host<WorkspaceKey = Workspace, Layout = LayoutSpec> {
     /// Whether the device-model editor holds a draft with unsaved changes.
     fn model_draft_unsaved(&self) -> bool;
 
-    /// The stimulus definitions whose drafts are not applied, by name.
-    fn unapplied_stimulus_drafts(&self) -> Vec<String>;
-
     /// The configuration whose edits on the Configuration page are not
     /// applied, by name.
     fn unapplied_configuration_edits(&self) -> Option<String>;

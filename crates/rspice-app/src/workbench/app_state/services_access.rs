@@ -116,13 +116,14 @@ pub(crate) fn initialize_from_session(state: &mut AppState) {
 /// feature's selections, and its navigator's filter, which names that
 /// project's libraries, configurations and checkpoints. Design's search box
 /// is Find's text, and its hits, ticks and current hit were that project's.
+/// The Stimulus Library's filter named that project's stimuli.
 fn forget_project_presentation(state: &mut AppState) {
     use rspice_app_state::workbench::workspace::Workspace;
 
     // The project going away had its unsaved work saved or given up.
     autosave::project_left(&mut state.platform);
     state.project.on_project_changed();
-    for workspace in [Workspace::Project, Workspace::Design] {
+    for workspace in [Workspace::Project, Workspace::Design, Workspace::Stimulus] {
         state
             .workbench
             .navigator_trees
@@ -140,6 +141,7 @@ pub(crate) fn accept_loaded_project(
     binding: Option<PersistenceBinding>,
 ) {
     state.models.on_project_changed();
+    state.design.on_project_changed();
     state.model.clear_project_design_history();
     forget_project_presentation(state);
     project_lifecycle::accept_loaded_project(state, baseline, binding);
@@ -151,6 +153,7 @@ pub(crate) fn accept_loaded_project(
 /// the project it replaces.
 pub(crate) fn reset_for_new_project(state: &mut AppState) {
     state.models.on_project_changed();
+    state.design.on_project_changed();
     state.model.clear_project_design_history();
     forget_project_presentation(state);
     project_lifecycle::reset_for_new_project(state);
