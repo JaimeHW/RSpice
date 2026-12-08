@@ -990,38 +990,136 @@ fn a_count_of_one_is_singular() {
     }
 }
 
-/// A file stimulus's line names the file a run reads, not the name the
-/// stimulus gives it. With no project folder to find
-/// `meas/bridge_step_c07.csv` in, a run reads the stored copy, and the footer
-/// says so by naming that copy.
+/// A short recording: 16-bit mono at 8 kHz, eight samples of a ramp.
+fn short_take() -> Vec<u8> {
+    let samples: Vec<i16> = (0..8).map(|sample| sample * 4_000).collect();
+    let data = u32::try_from(samples.len() * 2).expect("a short take");
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&8_000u32.to_le_bytes());
+    bytes.extend_from_slice(&16_000u32.to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data.to_le_bytes());
+    for sample in samples {
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    bytes
+}
+
+/// A file stimulus's line names its file as the stimulus does, relative to
+/// the project, for a PWL File and a Wave file alike. With no project folder
+/// the files are missing on disk and a run reads the stored copies; the line
+/// still names the stored reference, never the copy's place on this machine.
 #[test]
-fn a_file_stimulus_line_names_the_file_a_run_reads() {
+fn a_file_stimulus_line_names_the_stored_reference() {
+    use rspice_app_state::state::ComponentType;
+    use rspice_app_state::state::stimulus_library::definition::{
+        StimulusDefinition, StoredDataFile,
+    };
+
     let mut app = seeded("bridge_meas_step");
-    let stage = resolve(&mut app.design_cx()).expect("stage");
-    let line = stage
-        .run_line
+    let mut wave = StimulusDefinition::new(
+        "mic_take",
+        ComponentType::VoltageSourcePwlFile,
+        rspice_app_state::state::stimulus_library::now_unix_ms,
+    )
+    .expect("a stimulus");
+    wave.value = "data/mic_take.wav".to_owned();
+    wave.params = "chan=0".to_owned();
+    wave.data_file = Some(StoredDataFile::new("data/mic_take.wav", short_take()));
+    app.state
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .insert(wave)
+        .expect("a unique name");
+    for (name, line) in [
+        ("bridge_meas_step", "PWL FILE=\"meas/bridge_step_c07.csv\""),
+        ("mic_take", "WAVEFILE=\"data/mic_take.wav\" CHAN=0"),
+    ] {
+        app.state.design.selected_stimulus_definition = Some(name.to_owned());
+        let stage = resolve(&mut app.design_cx()).expect("stage");
+        assert_eq!(
+            stage.spec.as_ref().as_ref().map(String::as_str),
+            Ok(line),
+            "the line names the stored reference"
+        );
+        assert!(
+            stage.realization.defect.is_none(),
+            "the stored copy is read in the missing file's place: {:?}",
+            stage.realization.defect
+        );
+        let published = published(&mut app, vec2(1600.0, 900.0));
+        assert!(
+            published.iter().any(|text| text == line),
+            "the footer states the line: {published:?}"
+        );
+        assert!(
+            !published
+                .iter()
+                .any(|text| text.contains("stimulus-tables")),
+            "nothing names the stored copy's place: {published:?}"
+        );
+    }
+}
+
+/// Text a field refuses is not written, so the line a run writes, which the
+/// footer states, and the waveform the plot draws keep what the stimulus
+/// holds: `1nn` typed into the rise time leaves both as they were.
+#[test]
+fn a_refused_field_leaves_the_footer_line_and_the_plot_unchanged() {
+    use rspice_app_design::workbench::app::actions::stimulus::commit_field;
+
+    let mut app = seeded("bridge_cal_step");
+    let id = held(&app, "bridge_cal_step");
+    let before = resolve(&mut app.design_cx()).expect("stage");
+    let line = before
+        .spec
+        .as_ref()
         .clone()
-        .expect("a file stimulus states the line a run writes");
-    let path = line
-        .strip_prefix("PWL FILE=")
-        .and_then(|rest| rest.split_whitespace().next())
-        .map(|path| path.trim_matches('"'))
-        .unwrap_or_else(|| panic!("not a file line: {line}"));
-    assert!(
-        std::path::Path::new(path).is_file() && !path.ends_with("meas/bridge_step_c07.csv"),
-        "the line names the copy a run reads: {line}"
+        .expect("a pulse states its line");
+    type_into(&mut app, "bridge_cal_step", "tr", "1nn");
+    let state = &mut app.state;
+    commit_field(
+        id,
+        &mut state.design.selected_stimulus_definition,
+        &mut state.design.stimulus_editor,
+        &mut state.model,
+        &mut state.workbench,
+        ("tr", "1nn"),
     );
-    let published = published(&mut app, vec2(1600.0, 700.0));
+    let after = resolve(&mut app.design_cx()).expect("stage");
+    assert_eq!(
+        after.field("tr"),
+        "1nn",
+        "what was typed stays in the field"
+    );
+    assert_eq!(
+        after.spec.as_ref().as_ref().ok(),
+        Some(&line),
+        "the line keeps the stored rise time"
+    );
+    assert!(
+        std::sync::Arc::ptr_eq(&before.realization, &after.realization),
+        "the plot draws the waveform it drew before"
+    );
+    let published = published(&mut app, vec2(1600.0, 900.0));
     assert!(
         published.iter().any(|text| text == &line),
-        "the footer states the run's line: {published:?}"
+        "the footer states the stored line: {published:?}"
     );
     assert!(
-        stage
-            .spec
-            .as_deref()
-            .is_ok_and(|spec| spec.contains("bridge_step_c07.csv")),
-        "the stated line still names the file as the stimulus does: {:?}",
-        stage.spec
+        !published
+            .iter()
+            .any(|text| text.starts_with("PULSE(") && text.contains("1nn")),
+        "{published:?}"
     );
 }

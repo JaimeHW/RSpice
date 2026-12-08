@@ -413,27 +413,13 @@ fn write_typed(
     if field == NAME_FIELD {
         return rename(stimulus, selection, model, wb, value);
     }
-    let unreadable = model
+    let refused = model
         .workspace
         .content
         .stimulus_library
         .get(stimulus)
-        .and_then(|held| {
-            let sheet = crate::state::property_types::PropertyCatalog::shared()
-                .get(held.component_type())?;
-            let definition = crate::workbench::state::field_definition(sheet, held, field)?;
-            crate::state::property_types::field_text_problem(&definition, value)
-        });
-    if let Some(reason) = unreadable {
-        return Err(reason);
-    }
-    let no_period = model
-        .workspace
-        .content
-        .stimulus_library
-        .get(stimulus)
-        .and_then(|held| crate::workbench::state::pulse_rate_problem(held, field, value));
-    if let Some(reason) = no_period {
+        .and_then(|held| crate::workbench::state::typed_text_problem(held, field, value));
+    if let Some(reason) = refused {
         return Err(reason);
     }
     edit_field(stimulus, model, wb, field, value);

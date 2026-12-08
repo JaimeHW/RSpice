@@ -145,23 +145,6 @@ pub fn definition_card_text(
     StimulusSource::of(definition).stated_card_text(nets)
 }
 
-/// The specification a run's deck carries for this stimulus: a data file
-/// named where the run reads it, the project's folder `data_root` or else the
-/// stimulus's stored copy, which [`definition_card_text`] leaves as the
-/// stimulus names it.
-pub fn definition_run_spec(
-    definition: &StimulusDefinition,
-    data_root: Option<&Path>,
-) -> Result<String, Vec<String>> {
-    let source = StimulusSource::of(definition);
-    let card = source_card_text(
-        &source.source,
-        DETACHED_NETS,
-        crate::simulation::table_route::project_source_data(data_root, &source.library),
-    )?;
-    Ok(specification_of(&card).unwrap_or_default().to_owned())
-}
-
 /// The engine's own reading of this stimulus, as a follower reads it in the
 /// test whose variables are `variables`.
 pub fn definition_spec(

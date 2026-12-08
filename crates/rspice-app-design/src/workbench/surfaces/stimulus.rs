@@ -180,7 +180,8 @@ pub struct Stage {
     /// Whether the project is open read-only, which draws every field as
     /// the fact it is.
     pub read_only: bool,
-    /// The engine's reading of the working record over the chosen span.
+    /// The engine's reading, over the chosen span, of the record a run
+    /// reads: text typed into a field that refuses it is not part of it.
     pub realization: Arc<StimulusRealization>,
     /// The transient the preview resolved omitted fields against.
     pub timing: PreviewTiming,
@@ -190,11 +191,11 @@ pub struct Stage {
     pub cursors: rspice_ui_kit::plot::CursorPair,
     /// Which PWL row is selected.
     pub selected_point: Option<usize>,
-    /// The specification this definition emits, or the generator's refusals.
+    /// The specification a run of this definition writes, in the project's
+    /// own words, or the generator's refusals: text typed into a field that
+    /// refuses it is not part of it, and a data file is named as the
+    /// stimulus names it, never by the copy a run may read in its place.
     pub spec: Arc<Result<String, Vec<String>>>,
-    /// For a file-backed stimulus, the specification a run's deck carries,
-    /// naming the file where the run reads it, which the footer states.
-    pub run_line: Option<String>,
     /// Every placed source the active test's design reaches that follows
     /// this stimulus.
     pub users: Vec<StimulusUser>,
@@ -409,17 +410,17 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
         let rules = timing.rules;
         cx.state
             .stimulus_editor
-            .live_reading(held, rules, |record| {
-                let spec = StimulusRealization::spec(record).map_err(|errors| {
+            .live_reading(held, rules, |record, run| {
+                let spec = StimulusRealization::spec(run).map_err(|errors| {
                     errors
                         .iter()
-                        .map(|error| stated_in_editor(record.name(), error))
+                        .map(|error| stated_in_editor(run.name(), error))
                         .collect()
                 });
                 (
                     spec,
                     stimulus::contract_findings_under(registry, record, rules),
-                    parser_refusal(record),
+                    parser_refusal(run),
                 )
             })
     };
@@ -448,16 +449,12 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
         .data_root()
         .map(std::path::Path::to_path_buf);
     let realization = cx.state.stimulus_editor.realization(
-        &reading.record,
+        &reading.run,
         span,
         timing,
         &variables,
         data_root.as_deref(),
     );
-    let run_line = cx
-        .state
-        .stimulus_editor
-        .run_line(&reading.record, data_root.as_deref());
     Some(Stage {
         held: reading.held,
         working: reading.record,
@@ -471,7 +468,6 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
         cursors,
         selected_point,
         spec: reading.spec,
-        run_line,
         users,
         project_users,
         findings,

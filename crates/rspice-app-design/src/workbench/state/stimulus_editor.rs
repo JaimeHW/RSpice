@@ -98,24 +98,19 @@ pub struct LiveReading {
     pub held: Arc<StimulusDefinition>,
     /// The record with the field being typed laid over it.
     pub record: Arc<StimulusDefinition>,
+    /// The record a run reads: [`Self::record`], unless the text typed into
+    /// it is text its field refuses, which is never written, and then the
+    /// record as the project holds it.
+    pub run: Arc<StimulusDefinition>,
     /// The record's parameters by name, read out of their text once.
     pub params: Arc<HashMap<String, String>>,
-    /// The specification the generator writes for the record, or its
-    /// refusals.
+    /// The specification the generator writes for the record a run reads,
+    /// or its refusals.
     pub spec: Arc<Result<String, Vec<String>>>,
     /// What the source contract says about the record.
     pub contract: Arc<Vec<SourceContractFinding>>,
     /// What the engine's parser says when it refuses the record's card.
     pub engine_refusal: Arc<Option<String>>,
-}
-
-/// The line a run writes for a file-backed stimulus, kept until the record or
-/// the project's data folder changes: resolving the file asks the disk.
-#[derive(Debug, Clone)]
-struct RunLineCache {
-    record: StimulusDefinition,
-    data_root: Option<std::path::PathBuf>,
-    line: Option<String>,
 }
 
 /// The field a reader is typing into, before it becomes an edit, and the
@@ -151,7 +146,6 @@ pub struct StimulusEditorState {
     /// The last reading of the record on screen, the field that was being
     /// typed into it, and the rules the contract was read by.
     reading: Option<(Option<FieldEdit>, SourceRules, LiveReading)>,
-    run_line: Option<RunLineCache>,
     field: Option<FieldEdit>,
     focus_name: bool,
     pending_delete: Option<StimulusId>,
@@ -257,13 +251,16 @@ impl StimulusEditorState {
     /// The record on screen and what is read off it, read again only when
     /// the record the project holds or the text typed into it has changed.
     ///
-    /// `read` is asked once per change for the generator's line and the
-    /// contract's findings; every frame in between shares what it said.
+    /// `read` is asked once per change, with the record on screen and the
+    /// record a run reads, for the generator's line, the contract's findings
+    /// and the engine parser's refusal; every frame in between shares what
+    /// it said.
     pub fn live_reading(
         &mut self,
         held: &StimulusDefinition,
         rules: SourceRules,
         read: impl FnOnce(
+            &StimulusDefinition,
             &StimulusDefinition,
         ) -> (
             Result<String, Vec<String>>,
@@ -283,12 +280,25 @@ impl StimulusEditorState {
         {
             return reading.clone();
         }
-        let record = self.live_record(held);
+        let record = Arc::new(self.live_record(held));
         let params = crate::state::parse_params_string(&record.params);
-        let (spec, contract, engine_refusal) = read(&record);
+        let held = Arc::new(held.clone());
+        // Text its field refuses stays in the field with the reason under
+        // it, and committing it writes nothing: the line and the waveform
+        // are the run's, so they keep what the project holds.
+        let refused = field
+            .as_ref()
+            .is_some_and(|edit| typed_text_problem(&held, &edit.field, &edit.text).is_some());
+        let run = if refused {
+            Arc::clone(&held)
+        } else {
+            Arc::clone(&record)
+        };
+        let (spec, contract, engine_refusal) = read(&record, &run);
         let reading = LiveReading {
-            held: Arc::new(held.clone()),
-            record: Arc::new(record),
+            held,
+            record,
+            run,
             params: Arc::new(params),
             spec: Arc::new(spec),
             contract: Arc::new(contract),
@@ -296,36 +306,6 @@ impl StimulusEditorState {
         };
         self.reading = Some((field, rules, reading.clone()));
         reading
-    }
-
-    /// The specification a run's deck carries for a file-backed stimulus,
-    /// naming the file where the run reads it; `None` for every other type,
-    /// whose run line is the line the stimulus states.
-    pub fn run_line(
-        &mut self,
-        record: &StimulusDefinition,
-        data_root: Option<&std::path::Path>,
-    ) -> Option<String> {
-        use crate::state::stimulus_library::definition::StimulusFamily;
-        if !matches!(
-            record.family(),
-            StimulusFamily::PwlFile | StimulusFamily::WaveFile
-        ) {
-            return None;
-        }
-        let normalized = record.normalized();
-        let reusable = self.run_line.as_ref().is_some_and(|cache| {
-            cache.record == normalized && cache.data_root.as_deref() == data_root
-        });
-        if !reusable {
-            self.run_line = Some(RunLineCache {
-                record: normalized,
-                data_root: data_root.map(std::path::Path::to_path_buf),
-                line: crate::simulation::stimulus_realize::definition_run_spec(record, data_root)
-                    .ok(),
-            });
-        }
-        self.run_line.as_ref().and_then(|cache| cache.line.clone())
     }
 
     /// How many times this editor has asked the engine for a waveform.
@@ -785,6 +765,23 @@ pub fn pulse_rate_problem(record: &StimulusDefinition, field: &str, value: &str)
          first."
             .to_owned()
     })
+}
+
+/// Why `text` typed into `field` of `record` is not written when the field
+/// is left, if it is not: text the field cannot read or hold, or a duty
+/// cycle with no period. Such text stays in the field with this reason
+/// under it, and the record keeps its value. A name is the library's to
+/// refuse, when it is renamed.
+#[must_use]
+pub fn typed_text_problem(record: &StimulusDefinition, field: &str, text: &str) -> Option<String> {
+    if field == NAME_FIELD {
+        return None;
+    }
+    crate::state::property_types::PropertyCatalog::shared()
+        .get(record.component_type())
+        .and_then(|sheet| field_definition(sheet, record, field))
+        .and_then(|definition| crate::state::property_types::field_text_problem(&definition, text))
+        .or_else(|| pulse_rate_problem(record, field, text))
 }
 
 /// Write a pulse's frequency or duty cycle as the PER and PW it stands for.
