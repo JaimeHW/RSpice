@@ -79,6 +79,9 @@ pub struct StimulusLinkDialogState {
     card: String,
     nets: [String; 2],
     timing: PreviewTiming,
+    /// The active test's variables, which every preview here reads a field
+    /// holding one with.
+    variables: crate::simulation::stimulus_realize::PreviewVariables,
     /// Use: the stimulus the reader has picked.
     pub pick: Option<String>,
     /// Use: what the reader has typed into the list filter.
@@ -323,6 +326,7 @@ fn shown_source(model: &Model, component: &Component) -> StimulusLinkDialogState
         card,
         nets,
         timing: crate::workbench::app::actions::property_edit::stimulus_preview_timing(model),
+        variables: crate::workbench::app::actions::property_edit::stimulus_preview_variables(model),
         ..StimulusLinkDialogState::default()
     }
 }

@@ -108,8 +108,10 @@ impl StimulusBrowserState {
         library: &StimulusLibrary,
         data_root: Option<&std::path::Path>,
         timing: PreviewTiming,
+        variables: &crate::simulation::stimulus_realize::PreviewVariables,
     ) -> &MiniCache {
-        let evaluated = source_preview::ensure_minis(&mut self.minis, library, data_root, timing);
+        let evaluated =
+            source_preview::ensure_minis(&mut self.minis, library, data_root, timing, variables);
         self.evaluations = self.evaluations.saturating_add(evaluated as u64);
         &self.minis
     }

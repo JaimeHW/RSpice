@@ -325,6 +325,23 @@ pub fn names_read_by(component: &Component) -> Vec<String> {
     names
 }
 
+/// The names the expressions in one source card's text read, as
+/// [`names_read_by`] reads a part's fields: once each, in the order they are
+/// read, and none the engine defines itself. A source that follows a stimulus
+/// holds its fields in the library, so its card, not the part, says what it
+/// reads.
+pub fn names_read_in(text: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for name in names_in(text, false) {
+        if !is_known_to_the_engine(&name.to_ascii_uppercase())
+            && !names.iter().any(|held| held.eq_ignore_ascii_case(&name))
+        {
+            names.push(name);
+        }
+    }
+    names
+}
+
 /// The names the `.param` cards of one drawing's notes define, folded to
 /// upper case.
 #[must_use]

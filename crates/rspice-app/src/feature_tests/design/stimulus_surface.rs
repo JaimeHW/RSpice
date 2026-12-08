@@ -159,7 +159,6 @@ fn every_band_publishes_its_own_strings() {
         // Proof.
         "Fit",
         "Transient",
-        "engine evaluator",
         // Program. Section heads publish their title as written, which is
         // how a reader hears them in every other workspace.
         "Bias & small-signal",
@@ -178,19 +177,76 @@ fn every_band_publishes_its_own_strings() {
     }
 }
 
-/// A defect is stated where a curve would have been, and the readouts that
-/// still hold are kept.
+/// A noise stimulus draws one realisation of the train a run draws, says
+/// that it is one, and keeps the figures that describe the whole train.
 #[test]
-fn a_noise_definition_states_why_it_has_no_curve() {
+fn a_noise_definition_draws_one_realisation() {
     let mut app = seeded("supply_trnoise");
     let published = published(&mut app, vec2(1000.0, 470.0));
     assert!(
         published
             .iter()
-            .any(|text| text.contains("TRNOISE") && text.contains("no waveform")),
+            .any(|text| text.starts_with("One realisation")),
         "{published:?}"
     );
-    assert!(published.iter().any(|text| text.starts_with("RMS ")));
+    assert!(
+        published
+            .iter()
+            .any(|text| text.contains("Engine-evaluated waveform of")),
+        "the plot never announced a waveform: {published:?}"
+    );
+    assert!(
+        !published.iter().any(|text| text.contains("no waveform")),
+        "{published:?}"
+    );
+    assert!(published.iter().any(|text| text.starts_with("white RMS ")));
+}
+
+/// A field holding a design variable is drawn at the active test's value, and
+/// the strip says which value it used.
+#[test]
+fn a_stimulus_reading_a_variable_draws_with_the_test_value_and_lists_it() {
+    use rspice_app_state::state::{DesignVariable, DesignVariableQuantity};
+
+    let mut app = seeded("bridge_cal_step");
+    app.state.open_project_session();
+    let plan = app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("the test instance has a stable plan")
+        .id();
+    let variable = DesignVariable::new(
+        "VDD",
+        "3.3",
+        DesignVariableQuantity::Dimensionless,
+        "supply",
+        None,
+        false,
+    )
+    .expect("valid design variable");
+    app.state
+        .model
+        .workspace
+        .content
+        .add_design_variable(plan, variable)
+        .expect("the test accepts it");
+    commit(&mut app, "bridge_cal_step", "v2", "{vdd}");
+
+    let published = published(&mut app, vec2(1000.0, 470.0));
+    assert!(
+        published.iter().any(|text| text == "VDD = 3.3"),
+        "the strip never said which value it used: {published:?}"
+    );
+    assert!(
+        published.iter().any(|text| text == "\u{394} 3.31 V"),
+        "the step is not drawn to the test's 3.3 V: {published:?}"
+    );
+    assert!(
+        !published.iter().any(|text| text.contains("not defined")),
+        "{published:?}"
+    );
 }
 
 /// A waveform centred on zero states zero, not the rounding two float steps
@@ -399,16 +455,20 @@ fn a_frame_that_changed_nothing_does_not_re_evaluate_the_waveform() {
     );
 }
 
-/// The number a tick label states, read back the way a reader would.
+/// The number a tick label states, read back the way a reader would: the
+/// typographic minus the axis draws is a minus.
 fn tick_value(text: &str) -> Option<f64> {
     let digits = text.strip_suffix('V').unwrap_or(text);
-    rspice_app_state::quantity::parse_engineering_value(&digits.replace('\u{b5}', "u")).ok()
+    rspice_app_state::quantity::parse_engineering_value(
+        &digits.replace('\u{b5}', "u").replace('\u{2212}', "-"),
+    )
+    .ok()
 }
 
-/// The value axis of one painted frame: `(value, y)` for every label in the
-/// right-aligned column left of the plot.
-fn value_axis(painted: &[(String, Rect, Rect)]) -> Vec<(f64, f32)> {
-    let mut columns = std::collections::BTreeMap::<i32, Vec<(f64, f32)>>::new();
+/// The value axis of one painted frame: `(value, label)` for every label in
+/// the right-aligned column left of the plot.
+fn value_axis(painted: &[(String, Rect, Rect)]) -> Vec<(f64, Rect)> {
+    let mut columns = std::collections::BTreeMap::<i32, Vec<(f64, Rect)>>::new();
     for (text, rect, _) in painted {
         let Some(value) = tick_value(text) else {
             continue;
@@ -417,13 +477,17 @@ fn value_axis(painted: &[(String, Rect, Rect)]) -> Vec<(f64, f32)> {
         columns
             .entry((rect.right() * 2.0).round() as i32)
             .or_default()
-            .push((value, rect.center().y));
+            .push((value, *rect));
     }
     // An axis states different values at different heights; a column of
     // one value repeated is a form's fields, not an axis.
     columns
         .into_values()
-        .filter(|ticks| ticks.iter().any(|(_, y)| (y - ticks[0].1).abs() > 1.0))
+        .filter(|ticks| {
+            ticks
+                .iter()
+                .any(|(_, at)| (at.center().y - ticks[0].1.center().y).abs() > 1.0)
+        })
         .filter(|ticks| ticks.iter().any(|(value, _)| *value != ticks[0].0))
         .max_by_key(Vec::len)
         .unwrap_or_default()
@@ -436,6 +500,9 @@ fn value_axis(painted: &[(String, Rect, Rect)]) -> Vec<(f64, f32)> {
 /// a ramp to 5 V read `-1`, `2`, `6`. Every label is held here to be a number
 /// on one straight scale with every other: equal steps in value are equal
 /// steps on the screen, which a rounded label at an unrounded position breaks.
+/// The scale is taken from the labels inside the axis; a label at either end
+/// is centred on its line, or, where its line is the plot's edge, stands on
+/// that line from inside, as every Results axis draws its ends.
 #[test]
 fn every_value_tick_is_drawn_at_the_value_it_states() {
     for name in [
@@ -448,15 +515,23 @@ fn every_value_tick_is_drawn_at_the_value_it_states() {
         let painted = painted(&mut app, stage_size(1440.0, 900.0));
         let mut axis = value_axis(&painted);
         axis.sort_by(|left, right| left.0.total_cmp(&right.0));
-        assert!(axis.len() >= 3, "{name}: the axis states {axis:?}");
-        let (first, last) = (axis[0], axis[axis.len() - 1]);
-        let scale = (last.1 - first.1) / (last.0 - first.0) as f32;
-        for (value, y) in &axis {
-            let expected = first.1 + (*value - first.0) as f32 * scale;
+        assert!(axis.len() >= 4, "{name}: the axis states {axis:?}");
+        let last = axis.len() - 1;
+        let (low, high) = (axis[1], axis[last - 1]);
+        let scale = (high.1.center().y - low.1.center().y) / (high.0 - low.0) as f32;
+        let at = |value: f64| low.1.center().y + (value - low.0) as f32 * scale;
+        for (index, (value, label)) in axis.iter().enumerate() {
+            let expected = at(*value);
+            let centred = (label.center().y - expected).abs() <= 0.75;
+            let standing = match index {
+                0 => (label.bottom() - expected).abs() <= 1.0,
+                index if index == last => (label.top() - expected).abs() <= 1.0,
+                _ => false,
+            };
             assert!(
-                (y - expected).abs() <= 0.75,
-                "{name}: the label for {value} is at y={y}, and a straight scale puts it at \
-                 {expected}: {axis:?}"
+                centred || standing,
+                "{name}: the label for {value} is at {label:?}, and a straight scale puts its \
+                 line at {expected}: {axis:?}"
             );
         }
     }

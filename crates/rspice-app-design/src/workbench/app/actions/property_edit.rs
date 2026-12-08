@@ -725,6 +725,7 @@ pub fn open_property_editor_in(
                     .map(std::path::Path::to_path_buf),
             )
             .with_preview_timing(stimulus_preview_timing(model))
+            .with_preview_variables(stimulus_preview_variables(model))
             .with_model_reads(model_reads),
         );
         parts.tabbed_property_dialog.draft.empty_readings = empty_readings;
@@ -769,7 +770,22 @@ pub(in crate::workbench) fn stimulus_preview_timing(model: &Model) -> PreviewTim
             options.compatibility.core_override().unwrap_or_default(),
             options.source_simulator.core_source(),
         ),
+        // The seed the run's transient noise block draws with; with the block
+        // off, the run draws with the engine's own default seed.
+        noise_seed: setup
+            .noise
+            .enabled
+            .then(|| setup.noise.parsed_seed().ok().flatten())
+            .flatten(),
     }
+}
+
+/// The active test's variables, as its run resolves them: what every preview
+/// of a source reads a field holding a design variable with.
+pub(crate) fn stimulus_preview_variables(
+    model: &Model,
+) -> crate::simulation::stimulus_realize::PreviewVariables {
+    crate::simulation::stimulus_realize::PreviewVariables::of(&model.test_variables())
 }
 
 /// Open the canonical properties workflow for the one selected editable

@@ -1,6 +1,7 @@
 //! What the bridge has to agree with: the deck, the parser, and the evaluator.
 
 use super::*;
+use rspice_core::netlist::ParamContext;
 use rspice_design::properties::PropertyCatalog;
 
 use crate::simulation::table_route::{fixture_source_data, project_source_data};
@@ -50,7 +51,7 @@ fn every_placeable_source_seeded_from_its_sheet_parses_as_the_engine_reads_it() 
                 "{component_type:?} has no property sheet"
             );
             let component = seeded(component_type);
-            let spec = source_spec(&component, fixture_source_data())
+            let spec = source_spec(&component, fixture_source_data(), &PreviewVariables::none())
                 .unwrap_or_else(|error| panic!("{component_type:?}: {error}"));
             assert!(
                 !matches!(spec, SourceSpec::RfPort { .. }),
@@ -155,6 +156,64 @@ fn a_definition_realizes_through_a_source_that_follows_it() {
     assert_eq!(
         source_card_text(&instance, ["p", "n"], project_source_data(None, &library)).expect("card"),
         "V9 p n SIN(0 3m 1k 0 0 0)"
+    );
+}
+
+/// A source that follows a stimulus reading `{vdd}` holds none of its fields
+/// itself, so what it reads is taken from its card: it is drawn at the active
+/// test's value and lists it, and without one says which name is missing.
+#[test]
+fn a_follower_reads_its_stimulus_variables_at_the_test_value() {
+    use rspice_simulation_contract::design_variable::DesignVariable;
+    use rspice_simulation_contract::design_variable_quantity::DesignVariableQuantity;
+    use rspice_simulation_contract::effective_variables::EffectiveDesignVariables;
+
+    let mut definition = crate::state::stimulus_library::definition::StimulusDefinition::new(
+        "vdd_step",
+        ComponentType::VoltageSourcePulse,
+        crate::state::stimulus_library::now_unix_ms,
+    )
+    .expect("definition");
+    definition.value = "0".to_owned();
+    definition.params = "v2={vdd} tr=1u tf=1u pw=500u per=1m".to_owned();
+    let mut follower = Component::new(3, ComponentType::VoltageSourcePulse, Point::origin());
+    follower.name = "V3".to_owned();
+    definition.use_on(&mut follower).expect("use");
+    let mut library = StimulusLibrary::default();
+    library.insert(definition).expect("insert");
+    let variables = PreviewVariables::of(&EffectiveDesignVariables::own(&[DesignVariable::new(
+        "VDD",
+        "3.3",
+        DesignVariableQuantity::Dimensionless,
+        "",
+        None,
+        false,
+    )
+    .expect("a variable")]));
+
+    let read = read_source(&follower, project_source_data(None, &library), &variables)
+        .expect("the follower reads");
+    assert_eq!(
+        read.used,
+        vec![VariableUsed {
+            name: "VDD".to_owned(),
+            value: 3.3,
+        }]
+    );
+    let SourceSpec::Pulse { v2, .. } = read.spec else {
+        panic!("a pulse: {:?}", read.spec);
+    };
+    assert!((v2 - 3.3).abs() < 1e-12, "{v2}");
+
+    let refusal = read_source(
+        &follower,
+        project_source_data(None, &library),
+        &PreviewVariables::none(),
+    )
+    .expect_err("a test without vdd cannot read it");
+    assert!(
+        refusal.eq_ignore_ascii_case("vdd is not defined in the active test."),
+        "{refusal}"
     );
 }
 
@@ -285,7 +344,8 @@ fn an_authored_pulse_width_still_previews_as_a_train() {
     source.value = "0".to_owned();
     source.params = "v2=5 tr=1n tf=1n pw=1u per=2u".to_owned();
 
-    let spec = source_spec(&source, fixture_source_data()).expect("spec");
+    let spec =
+        source_spec(&source, fixture_source_data(), &PreviewVariables::none()).expect("spec");
     let readouts = sample_trace(
         &spec,
         PreviewWindow {
@@ -311,7 +371,8 @@ fn an_sffm_carrier_of_zero_previews_with_the_engine_tstop_substitution() {
     source.value = "0".to_owned();
     source.params = "va=1 fc=0 mdi=0 fm=1k".to_owned();
 
-    let spec = source_spec(&source, fixture_source_data()).expect("spec");
+    let spec =
+        source_spec(&source, fixture_source_data(), &PreviewVariables::none()).expect("spec");
     let window = PreviewWindow {
         start: 0.0,
         stop: 1e-3,
@@ -338,33 +399,59 @@ fn a_file_backed_source_says_what_its_preview_is_missing() {
     source.name = "V1".to_owned();
     source.value = "bridge_step.csv".to_owned();
 
-    let spec = source_spec(&source, fixture_source_data()).expect("spec");
+    let spec =
+        source_spec(&source, fixture_source_data(), &PreviewVariables::none()).expect("spec");
     let defect = preview_defect(&spec).expect("a stated defect");
     assert!(defect.contains("bridge_step.csv"), "{defect}");
 
     let mut sine = Component::new(2, ComponentType::VoltageSourceSin, Point::origin());
     sine.name = "V2".to_owned();
-    assert!(preview_defect(&source_spec(&sine, fixture_source_data()).expect("spec")).is_none());
+    assert!(
+        preview_defect(
+            &source_spec(&sine, fixture_source_data(), &PreviewVariables::none()).expect("spec")
+        )
+        .is_none()
+    );
 }
 
-/// The engine's spec evaluator returns exactly 0 for TRNOISE — the train is
-/// built when the transient is, not read out of the spec — so a card that drew
-/// it would be drawing a flat line and calling it noise.
+/// The engine's spec evaluator returns exactly the DC level for TRNOISE: the
+/// train is built when the transient is, not read out of the spec. The preview
+/// draws it through that same expansion, so it is the train a run of the
+/// source draws: the same for the same source, another for another name.
 #[test]
-fn a_noise_source_says_it_has_no_waveform_until_a_run_builds_one() {
+fn a_noise_source_draws_the_train_a_run_of_it_draws() {
     let mut source = Component::new(1, ComponentType::CurrentSourceNoise, Point::origin());
     source.name = "I1".to_owned();
     source.params = "dc=2m na=1n nt=1u".to_owned();
 
-    let spec = source_spec(&source, fixture_source_data()).expect("spec");
-    let defect = preview_defect(&spec).expect("a stated defect");
-    assert!(defect.contains("TRNOISE"), "{defect}");
+    let spec =
+        source_spec(&source, fixture_source_data(), &PreviewVariables::none()).expect("spec");
+    assert_eq!(preview_defect(&spec), None);
 
-    let trace = sample_trace(&spec, timing(1e-3).window(16), timing(1e-3));
+    let window = PreviewWindow {
+        start: 0.0,
+        stop: 20e-6,
+        samples: 480,
+    };
+    let trace = draw_trace(&spec, "I1", window, timing(1e-3)).expect("drawn");
     let samples = curve_of(&trace);
     assert!(
-        samples.iter().all(|(_, value)| *value == 0.0),
-        "the defect is stated because the evaluator has nothing: {samples:?}"
+        samples.iter().any(|(_, value)| *value != 2e-3),
+        "a drawn train is not the flat level: {samples:?}"
+    );
+    assert!(
+        samples
+            .iter()
+            .all(|(_, value)| (value - 2e-3).abs() < 10e-9),
+        "a 1 nA RMS train stays within ten of it: {samples:?}"
+    );
+    assert_eq!(
+        draw_trace(&spec, "I1", window, timing(1e-3)).expect("drawn"),
+        trace
+    );
+    assert_ne!(
+        draw_trace(&spec, "I2", window, timing(1e-3)).expect("drawn"),
+        trace
     );
 }
 
@@ -388,7 +475,8 @@ fn a_random_source_writes_the_card_the_engine_parses_field_for_field() {
         "V1 in 0 TRRANDOM(2 1u 0 1.0 0)"
     );
 
-    let spec = source_spec(&source, fixture_source_data()).expect("spec");
+    let spec =
+        source_spec(&source, fixture_source_data(), &PreviewVariables::none()).expect("spec");
     let SourceSpec::TrRandom {
         distribution,
         sample_interval,
@@ -406,24 +494,35 @@ fn a_random_source_writes_the_card_the_engine_parses_field_for_field() {
     assert_eq!(parameter2, 0.0);
 }
 
-/// The same class as TRNOISE, and for the same reason: the draw is expanded
-/// against the transient's own stop time and seed, so the spec alone evaluates
-/// to a flat PARAM2 that would read as a waveform if the card drew it.
+/// The same class as TRNOISE: the spec alone evaluates to a flat PARAM2, and
+/// the preview draws the train a run draws, uniform samples within PARAM1 of
+/// PARAM2.
 #[test]
-fn a_random_source_says_it_has_no_waveform_until_a_run_builds_one() {
+fn a_random_source_draws_samples_within_its_range() {
     let mut source = Component::new(1, ComponentType::CurrentSourceRandom, Point::origin());
     source.name = "I1".to_owned();
     source.params = "type=uniform ts=1u param1=1m param2=2m".to_owned();
 
-    let spec = source_spec(&source, fixture_source_data()).expect("spec");
-    let defect = preview_defect(&spec).expect("a stated defect");
-    assert!(defect.contains("TRRANDOM"), "{defect}");
+    let spec =
+        source_spec(&source, fixture_source_data(), &PreviewVariables::none()).expect("spec");
+    assert_eq!(preview_defect(&spec), None);
 
-    let trace = sample_trace(&spec, timing(1e-3).window(16), timing(1e-3));
+    let window = PreviewWindow {
+        start: 0.0,
+        stop: 40e-6,
+        samples: 480,
+    };
+    let trace = draw_trace(&spec, "I1", window, timing(1e-3)).expect("drawn");
     let samples = curve_of(&trace);
     assert!(
-        samples.iter().all(|(_, value)| *value == 2e-3),
-        "the defect is stated because the evaluator returns PARAM2: {samples:?}"
+        samples.iter().any(|(_, value)| (value - 2e-3).abs() > 1e-6),
+        "a drawn train is not the flat PARAM2: {samples:?}"
+    );
+    assert!(
+        samples
+            .iter()
+            .all(|(_, value)| (1e-3 - 1e-12..=3e-3 + 1e-12).contains(value)),
+        "every sample lies within PARAM1 of PARAM2: {samples:?}"
     );
 }
 
@@ -440,8 +539,8 @@ fn an_absolute_data_file_that_is_not_there_is_refused_at_the_card() {
     source.name = "I1".to_owned();
     source.value = missing_file.to_string_lossy().into_owned();
 
-    let error =
-        source_spec(&source, fixture_source_data()).expect_err("the card cannot be written");
+    let error = source_spec(&source, fixture_source_data(), &PreviewVariables::none())
+        .expect_err("the card cannot be written");
     assert!(error.contains("bridge_step.csv"), "{error}");
 }
 
@@ -457,7 +556,13 @@ fn a_definition_previews_the_table_it_stores_when_the_named_file_is_gone() {
     )
     .expect("a definition");
     definition.params = "file=bridge_step_not_here.csv".to_owned();
-    let without = StimulusRealization::of(&definition, SpanChoice::Transient, timing(4e-9), None);
+    let without = StimulusRealization::of(
+        &definition,
+        SpanChoice::Transient,
+        timing(4e-9),
+        &PreviewVariables::none(),
+        None,
+    );
     assert!(without.defect.is_some(), "nothing stored, nothing to draw");
 
     // Bytes stored for another file name are never read for this one.
@@ -465,8 +570,13 @@ fn a_definition_previews_the_table_it_stores_when_the_named_file_is_gone() {
         "bridge_step.csv",
         "0 0\n1e-9 1.5\n3e-9 0.25\n".as_bytes(),
     ));
-    let other_name =
-        StimulusRealization::of(&definition, SpanChoice::Transient, timing(4e-9), None);
+    let other_name = StimulusRealization::of(
+        &definition,
+        SpanChoice::Transient,
+        timing(4e-9),
+        &PreviewVariables::none(),
+        None,
+    );
     assert!(
         other_name.defect.is_some(),
         "another file's bytes are not read"
@@ -476,7 +586,13 @@ fn a_definition_previews_the_table_it_stores_when_the_named_file_is_gone() {
         "bridge_step_not_here.csv",
         "0 0\n1e-9 1.5\n3e-9 0.25\n".as_bytes(),
     ));
-    let with = StimulusRealization::of(&definition, SpanChoice::Transient, timing(4e-9), None);
+    let with = StimulusRealization::of(
+        &definition,
+        SpanChoice::Transient,
+        timing(4e-9),
+        &PreviewVariables::none(),
+        None,
+    );
     assert_eq!(with.defect, None);
     let readouts = with.readouts.expect("a drawn table has extremes");
     assert!(readouts.minimum.abs() < 1e-9, "{readouts:?}");
@@ -486,6 +602,57 @@ fn a_definition_previews_the_table_it_stores_when_the_named_file_is_gone() {
         crate::simulation::stimulus_realize::definition_card_text(&definition, DETACHED_NETS)
             .expect("card");
     assert!(card.contains("bridge_step_not_here.csv"), "{card}");
+}
+
+/// A table of a hundred thousand rows is drawn from its own points: a spike
+/// one row wide is in the band its column draws, the shape's own window is
+/// the whole table, and the strip states the rows, the span and the extremes.
+/// Sampled at the plot's columns, the spike fell between two of them.
+#[test]
+fn a_hundred_thousand_row_table_draws_a_spike_one_row_wide() {
+    let folder = crate::fixture_root::canonical_temp_dir()
+        .join(format!("rspice-preview-spike-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(folder.join("data")).expect("a scratch folder");
+    let mut table = String::with_capacity(100_000 * 24);
+    for row in 0..100_000_u32 {
+        let level = if row == 54_321 { 1.0 } else { 0.0 };
+        table.push_str(&format!("{:e} {level}\n", f64::from(row) * 1e-6));
+    }
+    std::fs::write(folder.join("data/spike.csv"), table).expect("a table");
+    let mut definition = StimulusDefinition::new(
+        "spike",
+        ComponentType::VoltageSourcePwlFile,
+        crate::state::stimulus_library::now_unix_ms,
+    )
+    .expect("a stimulus");
+    definition.params = "file=data/spike.csv".to_owned();
+
+    let realization = StimulusRealization::of(
+        &definition,
+        SpanChoice::Fit,
+        timing(1e-3),
+        &PreviewVariables::none(),
+        Some(&folder),
+    );
+    assert_eq!(realization.defect, None);
+    assert!(
+        realization.window.stop >= 99_999e-6,
+        "the shape's own window is the whole table: {:?}",
+        realization.window
+    );
+    let readouts = realization.readouts.expect("a drawn table");
+    assert_eq!(readouts.maximum, 1.0, "the one-row spike was missed");
+    assert_eq!(readouts.minimum, 0.0);
+    let stated = |label: &str| {
+        realization
+            .derived
+            .iter()
+            .find(|readout| readout.label == label)
+            .map(|readout| readout.reading.text(4))
+    };
+    assert_eq!(stated("rows").as_deref(), Some("100000"));
+    assert_eq!(stated("max").as_deref(), Some("1 V"));
+    let _ = std::fs::remove_dir_all(&folder);
 }
 
 /// A placed source's project-relative reference is found the way a run finds
@@ -501,13 +668,21 @@ fn a_placed_source_previews_the_file_a_run_would_read() {
     source.params = "file=data/step.csv".to_owned();
 
     assert!(
-        preview_defect(&source_spec(&source, fixture_source_data()).expect("spec")).is_some(),
+        preview_defect(
+            &source_spec(&source, fixture_source_data(), &PreviewVariables::none()).expect("spec")
+        )
+        .is_some(),
         "relative to nothing, the file is not found"
     );
     let library = StimulusLibrary::default();
     assert_eq!(
         preview_defect(
-            &source_spec(&source, project_source_data(Some(&folder), &library)).expect("spec")
+            &source_spec(
+                &source,
+                project_source_data(Some(&folder), &library),
+                &PreviewVariables::none()
+            )
+            .expect("spec")
         ),
         None,
     );
@@ -528,7 +703,12 @@ fn a_placed_source_previews_the_file_a_run_would_read() {
     library.insert(stimulus).expect("insert");
     assert_eq!(
         preview_defect(
-            &source_spec(&source, project_source_data(Some(&folder), &library)).expect("spec")
+            &source_spec(
+                &source,
+                project_source_data(Some(&folder), &library),
+                &PreviewVariables::none()
+            )
+            .expect("spec")
         ),
         None
     );
@@ -551,7 +731,13 @@ fn a_stimulus_previews_its_project_relative_file_from_the_project_folder() {
     .expect("a definition");
     definition.params = "file=data/ramp.csv".to_owned();
 
-    let unbound = StimulusRealization::of(&definition, SpanChoice::Transient, timing(2e-9), None);
+    let unbound = StimulusRealization::of(
+        &definition,
+        SpanChoice::Transient,
+        timing(2e-9),
+        &PreviewVariables::none(),
+        None,
+    );
     assert!(
         unbound.defect.is_some(),
         "relative to nothing, the file is not found"
@@ -560,6 +746,7 @@ fn a_stimulus_previews_its_project_relative_file_from_the_project_folder() {
         &definition,
         SpanChoice::Transient,
         timing(2e-9),
+        &PreviewVariables::none(),
         Some(&folder),
     );
     assert_eq!(bound.defect, None);
@@ -591,7 +778,13 @@ fn a_stimulus_previews_the_projects_file_rather_than_its_stored_copy() {
         ),
     );
 
-    let stored = StimulusRealization::of(&definition, SpanChoice::Transient, timing(2e-9), None);
+    let stored = StimulusRealization::of(
+        &definition,
+        SpanChoice::Transient,
+        timing(2e-9),
+        &PreviewVariables::none(),
+        None,
+    );
     assert_eq!(stored.defect, None, "the stored copy stands in");
     let readouts = stored.readouts.expect("a drawn table has extremes");
     assert!((readouts.maximum - 9.0).abs() < 1e-2, "{readouts:?}");
@@ -600,6 +793,7 @@ fn a_stimulus_previews_the_projects_file_rather_than_its_stored_copy() {
         &definition,
         SpanChoice::Transient,
         timing(2e-9),
+        &PreviewVariables::none(),
         Some(&folder),
     );
     assert_eq!(project.defect, None);
@@ -609,7 +803,7 @@ fn a_stimulus_previews_the_projects_file_rather_than_its_stored_copy() {
 }
 
 #[test]
-fn the_timing_caption_names_the_transient_and_whether_the_plan_holds_one() {
+fn the_timing_caption_names_the_transient_and_whether_the_test_holds_one() {
     assert_eq!(
         PreviewTiming {
             tstep: 1e-8,
@@ -628,7 +822,7 @@ fn the_timing_caption_names_the_transient_and_whether_the_plan_holds_one() {
             ..PreviewTiming::default()
         }
         .caption()
-        .ends_with("· test default")
+        .starts_with("Default TRAN 1ms")
     );
 }
 
@@ -637,7 +831,8 @@ fn a_window_of_fewer_than_two_samples_is_no_curve() {
     let mut source = Component::new(1, ComponentType::VoltageSource, Point::origin());
     source.name = "V1".to_owned();
     source.value = "1.8".to_owned();
-    let spec = source_spec(&source, fixture_source_data()).expect("spec");
+    let spec =
+        source_spec(&source, fixture_source_data(), &PreviewVariables::none()).expect("spec");
 
     for window in [
         PreviewWindow {

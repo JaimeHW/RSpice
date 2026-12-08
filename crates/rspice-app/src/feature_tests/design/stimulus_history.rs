@@ -351,10 +351,12 @@ fn a_new_project_keeps_nothing_of_the_last_ones_library() {
     app.state.design.stimulus_browser.scope = StimulusScope::Unused;
     app.state.workbench.set_navigator_filter("bridge");
     let library = app.state.model.workspace.content.stimulus_library.clone();
-    app.state
-        .design
-        .stimulus_browser
-        .minis(&library, None, PreviewTiming::default());
+    app.state.design.stimulus_browser.minis(
+        &library,
+        None,
+        PreviewTiming::default(),
+        &rspice_app_state::simulation::stimulus_realize::PreviewVariables::none(),
+    );
     assert!(app.state.design.stimulus_browser.mini(&held).is_some());
 
     reset_for_new_project(&mut app.state);

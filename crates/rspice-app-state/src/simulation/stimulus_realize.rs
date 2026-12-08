@@ -22,7 +22,7 @@
 //! x-range and of how the range is measured, never of value.
 
 use rspice_core::circuit::VoltageSources;
-use rspice_core::netlist::{ParamContext, SourceRules, SourceSpec};
+use rspice_core::netlist::{SourceRules, SourceSpec};
 
 use std::path::Path;
 
@@ -111,11 +111,16 @@ impl StimulusSource {
 
     /// The engine's own reading of the follower's card, a data file read from
     /// the project's folder `data_root` and else from the stimulus's stored
-    /// copy, as the run reads it.
-    pub fn spec(&self, data_root: Option<&Path>) -> Result<SourceSpec, String> {
+    /// copy, with the active test's `variables`, as the run reads it.
+    pub fn spec(
+        &self,
+        data_root: Option<&Path>,
+        variables: &PreviewVariables,
+    ) -> Result<SourceSpec, String> {
         source_spec(
             &self.source,
             crate::simulation::table_route::project_source_data(data_root, &self.library),
+            variables,
         )
     }
 
@@ -140,12 +145,14 @@ pub fn definition_card_text(
     StimulusSource::of(definition).stated_card_text(nets)
 }
 
-/// The engine's own reading of this stimulus, as a follower reads it.
+/// The engine's own reading of this stimulus, as a follower reads it in the
+/// test whose variables are `variables`.
 pub fn definition_spec(
     definition: &StimulusDefinition,
     data_root: Option<&Path>,
+    variables: &PreviewVariables,
 ) -> Result<SourceSpec, String> {
-    StimulusSource::of(definition).spec(data_root)
+    StimulusSource::of(definition).spec(data_root, variables)
 }
 
 /// The file host a stimulus's stated line is written through: every file is
@@ -197,14 +204,40 @@ pub fn data_file_reference(component: &Component) -> Option<String> {
 /// data file is read from the file the run reads: the named file resolved
 /// against the project's folder, else the copy its stimulus stores.
 ///
-/// The parse runs against an empty [`ParamContext`], so a field holding a
-/// design variable does not resolve and is reported here rather than silently
-/// taking some other scope's value — resolving design variables is the
-/// netlister's business, at the point where a deck knows its own `.param`s.
+/// The parse reads a field holding a design variable at the value the active
+/// test gives it, `variables`, as the test's run reads it. A name the test
+/// does not define is refused in a sentence that names it, rather than in the
+/// parser's words.
 pub fn source_spec(
     component: &Component,
     source_data: NetlistSourceData<'_>,
+    variables: &PreviewVariables,
 ) -> Result<SourceSpec, String> {
+    read_source(component, source_data, variables).map(|read| read.spec)
+}
+
+/// A source as the engine reads it, and the active test's variables it read.
+#[derive(Debug, Clone)]
+pub struct ReadSource {
+    /// The specification the engine parses from the source's card.
+    pub spec: SourceSpec,
+    /// The variables the card reads that the test gives a value, at that
+    /// value. A follower's fields are the stimulus's, so they are read off
+    /// the card rather than the part.
+    pub used: Vec<VariableUsed>,
+}
+
+/// [`source_spec`], with the variables the source's card read.
+///
+/// # Errors
+///
+/// Why the card cannot be written or parsed, naming a variable the active
+/// test leaves without a value where that is why.
+pub fn read_source(
+    component: &Component,
+    source_data: NetlistSourceData<'_>,
+    variables: &PreviewVariables,
+) -> Result<ReadSource, String> {
     let card = source_card_text(component, DETACHED_NETS, source_data)
         .map_err(|errors| errors.join("; "))?;
     let specification = specification_of(&card).ok_or_else(|| {
@@ -214,8 +247,16 @@ pub fn source_spec(
             component.name
         )
     })?;
-    rspice_core::netlist::parse_source_spec_text(specification, 0, &ParamContext::new())
-        .map_err(|error| error.to_string())
+    let spec = rspice_core::netlist::parse_source_spec_text(specification, 0, &variables.context())
+        .map_err(|error| {
+            variables
+                .refusal_in(specification)
+                .unwrap_or_else(|| error.to_string())
+        })?;
+    Ok(ReadSource {
+        spec,
+        used: variables.used_in(specification),
+    })
 }
 
 /// The specification part of a card: everything after the instance name and its
@@ -266,6 +307,10 @@ pub struct PreviewTiming {
     /// the simulator a drawing came from, whose defaults fill the fields a
     /// card leaves out.
     pub rules: SourceRules,
+    /// The seed the test's transient noise draws with, or `None` for the
+    /// engine's own default seed: what a noise or random source's one drawn
+    /// realisation is drawn with.
+    pub noise_seed: Option<u64>,
 }
 
 impl Default for PreviewTiming {
@@ -280,6 +325,7 @@ impl Default for PreviewTiming {
             tstop: 1e-3,
             from_analysis: false,
             rules: SourceRules::default(),
+            noise_seed: None,
         }
     }
 }
@@ -299,7 +345,9 @@ impl PreviewTiming {
         }
     }
 
-    /// How the preview names the transient it is showing, for the card's title.
+    /// How the preview names the transient it is showing, for the card's
+    /// title. A transient the test does not hold is called the default, never
+    /// the test's.
     #[must_use]
     pub fn caption(&self) -> String {
         let stop = crate::state::format_engineering(self.tstop);
@@ -307,7 +355,7 @@ impl PreviewTiming {
         if self.from_analysis {
             format!("TRAN {stop}s · TSTEP {step}s")
         } else {
-            format!("TRAN {stop}s · TSTEP {step}s · test default")
+            format!("Default TRAN {stop}s · TSTEP {step}s: the active test has no transient")
         }
     }
 
@@ -318,7 +366,7 @@ impl PreviewTiming {
         if self.from_analysis {
             format!("TRAN {stop}s")
         } else {
-            format!("TRAN {stop}s · test default")
+            format!("Default TRAN {stop}s")
         }
     }
 }
@@ -402,25 +450,20 @@ impl WaveformReadouts {
 
 /// Why the engine cannot draw this spec, or `None` when it can.
 ///
-/// Two families have no waveform at this boundary, and both are the engine's
-/// own answer rather than a limitation of the preview:
+/// A data file is the one shape with no waveform at this boundary, and that is
+/// the engine's own answer rather than a limitation of the preview: `PWL
+/// FILE=` is read from the path the card names, and when that read fails the
+/// evaluator logs and returns the value offset, a flat line that looks like a
+/// waveform and is not one. The card was written from the project's source
+/// data, so it already names the copy a stimulus stores when the named file is
+/// not there ([`source_spec`]); what is refused is a table nobody has, or a
+/// file that is there and that the engine's loader will not read, which is
+/// refused in the loader's own words.
 ///
-/// - `PWL FILE=` is read from the path the card names, and when that read fails
-///   the evaluator logs and returns the value offset — a flat line that looks
-///   like a waveform and is not one. The card was written from the project's
-///   source data, so it already names the copy a stimulus stores when the
-///   named file is not there ([`source_spec`]); what is refused is a table
-///   nobody has — or a file that is there and that the engine's loader will
-///   not read, which is refused in the loader's own words.
-/// - `TRNOISE` evaluates to exactly 0 here. The noise train is expanded into a
-///   seeded PWL sample series when the transient's circuit is built, so it is
-///   not a function of time the spec can be asked for, which is the same reason
-///   the operating point sees zero from it.
-/// - `TRRANDOM` is the same class and evaluates to exactly `PARAM2`
-///   (`core:circuit/storage/sources.rs:1385`). It is expanded by the same pass
-///   as TRNOISE (`core:engine/transient/noise.rs` `replace_transient_random`),
-///   and its sample count is a function of the transient's stop time, so the
-///   flat line the spec does return is the offset rather than the draw.
+/// `TRNOISE` and `TRRANDOM` evaluate to their level alone here, because the
+/// engine expands them into seeded sample trains when a transient's circuit is
+/// built. They are not refused: [`draw_trace`] draws them through that same
+/// expansion, as one realisation.
 pub fn preview_defect(spec: &SourceSpec) -> Option<String> {
     match transient_part(spec) {
         SourceSpec::PwlFile { path, .. } if !std::path::Path::new(path).is_file() => Some(format!(
@@ -432,18 +475,6 @@ pub fn preview_defect(spec: &SourceSpec) -> Option<String> {
             path, wav_channel, ..
         } => crate::simulation::table_route::engine_refusal(path, *wav_channel)
             .map(|refusal| format!("The engine cannot read the table in '{path}': {refusal}.")),
-        SourceSpec::TrNoise { .. } => Some(
-            "A noise source has no waveform until a run builds it: the engine expands TRNOISE \
-             into a seeded sample train when the transient starts, and the source contributes \
-             exactly its DC level until then."
-                .to_owned(),
-        ),
-        SourceSpec::TrRandom { .. } => Some(
-            "A random source has no waveform until a run builds it: the engine draws TRRANDOM's \
-             sample train against the transient's own stop time and seed, and the spec alone \
-             evaluates to exactly PARAM2 at every time."
-                .to_owned(),
-        ),
         _ => None,
     }
 }
@@ -473,13 +504,19 @@ pub fn is_independent_source(kind: ComponentType) -> bool {
 }
 
 mod derived;
+mod drawn;
+mod table;
 mod trace;
+mod variables;
 
 pub(crate) use derived::design_variable;
 pub use derived::{
-    Guide, SpanChoice, StimulusRealization, legible_window, names_design_variable, shape_trace,
+    Guide, PwlMarker, Reading, Readout, SpanChoice, StimulusRealization, definition_trace,
+    draw_trace, legible_window, names_design_variable, shape_trace,
 };
+pub use drawn::{Realisation, draws_a_train};
 pub use trace::{EnvelopeColumn, TraceReading, WaveformTrace, sample_trace};
+pub use variables::{PreviewVariables, VariableUsed};
 
 #[cfg(test)]
 mod tests;

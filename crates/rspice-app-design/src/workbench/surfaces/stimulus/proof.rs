@@ -1,61 +1,58 @@
-//! The engine's own evaluation of the stimulus, drawn.
+//! The engine's own evaluation of the stimulus, drawn on the kit plot.
 //!
 //! This is the band the instrument is for. Every other band describes the
 //! definition; this one shows what a run will do with it, sampled by the same
-//! evaluator the transient steps with, over a window whose length is stated
-//! rather than assumed. When a family has no waveform at this boundary — a
-//! noise train, a random draw, a table in a file the host cannot read — the
-//! plot states that instead of drawing the flat line the spec would return,
-//! because a flat line looks like an answer.
+//! evaluator the transient steps with. It is drawn on the plot every Results
+//! pane draws on, so it reads with the same axis grammar and answers the same
+//! gestures: the wheel zooms time about the pointer, a drag pans, a Shift-drag
+//! draws a zoom box, a double-click goes back to the shape's own window, and
+//! two clicks place the A and B cursors, whose readings and difference the
+//! strip states.
 //!
 //! A window holding more cycles than it has columns is drawn as a band between
 //! each column's measured extremes rather than as a polyline through samples
-//! that would land wherever the grid's own phase put them. Which of the two it
-//! is comes from the realization, is stated on the strip and in the plot's own
-//! announcement, and changes what a hover can honestly report: a band covers a
-//! range, and naming one value out of it would be a number the run never
-//! produced.
-//!
-//! The strip above the plot carries the three spans, what the trace is, the
-//! derived readouts the engine resolved, the transient those substitutions were
-//! made against, and the hover readout. Nothing in it is computed here.
+//! that would land wherever the grid's own phase put them; the strip says
+//! which it is. A noise or random shape is one realisation of the train a run
+//! draws, and says so. A level with no shape over time is stated, not drawn as
+//! a flat line.
 
 use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use rspice_ui_kit::plot::{
+    self, Axis, CursorPair, DecimationCache, InteractionMode, PlotMapper, PlotSpec, ReadoutRow,
+    Trace, XScale,
+};
 
-use crate::simulation::stimulus_realize::{EnvelopeColumn, Guide, TraceReading, WaveformTrace};
-use crate::state::format_engineering_display;
+use crate::simulation::stimulus_realize::{
+    Guide, PreviewWindow, Readout, StimulusRealization, TraceReading, WaveformTrace,
+};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{ViewOption, view_switch};
 use crate::workbench::MessageId;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::framework::feature::Cx;
-use crate::workbench::state::PreviewSpan;
+use crate::workbench::state::{POINTS_FIELD, PreviewSpan, read_field};
+use rspice_results::number_format::fmt_reading;
 
 use super::{Stage, StageAction};
 
-/// Height of the strip above the plot.
-const STRIP_HEIGHT: f32 = 24.0;
-/// Room for the value axis on the left and the time axis underneath.
-/// The value gutter the band keeps even when its labels are shorter, so the
-/// plot does not jump sideways as a waveform's range changes decade. The real
-/// gutter is measured from the labels; this is its floor.
-const MINIMUM_VALUE_GUTTER: f32 = 34.0;
-/// Space between the longest value label and the plot's left edge.
-const TICK_LABEL_GAP: f32 = 5.0;
-/// What a measured gutter adds to its widest label: the gap to the plot, and
-/// the band's own left inset.
-const TICK_LABEL_INSET: f32 = TICK_LABEL_GAP + 6.0;
-const TIME_GUTTER: f32 = 16.0;
-/// How close a pointer has to be to a PWL marker to select it.
+/// Height of one row of the strip above the plot.
+const STRIP_ROW: f32 = 26.0;
+/// The strip's two rows: the window and what the curve is, then the figures.
+const STRIP_HEIGHT: f32 = 2.0 * STRIP_ROW;
+/// How close a pointer has to be to a PWL marker to take it.
 const MARKER_GRAB: f32 = 7.0;
-/// Stroke the results engine gives a primary trace, and the thinner one it
-/// gives an envelope's edges. Stated here so the two surfaces a reader
-/// compares a waveform across are drawn with the same pen.
+/// The pen of a primary trace, as every Results pane draws it.
 const TRACE_WIDTH: f32 = 1.8;
+/// The pen of an envelope's edges.
 const ENVELOPE_WIDTH: f32 = 1.4;
-/// Air between a readout's label and its value.
+/// Air between a readout's label and its value, and between two readouts.
 const READOUT_GAP: f32 = 4.0;
+const READOUT_SPACING: f32 = 12.0;
+/// The width of one typed window field.
+const WINDOW_FIELD_WIDTH: f32 = 84.0;
+/// Air two guide labels keep between them before they are read as one.
+const GUIDE_LABEL_GAP: f32 = 6.0;
 
 pub(super) fn show(
     ui: &mut Ui,
@@ -69,64 +66,109 @@ pub(super) fn show(
         Pos2::new(band.right(), band.top() + STRIP_HEIGHT.min(band.height())),
     );
     let plot = Rect::from_min_max(Pos2::new(band.left(), strip.bottom()), band.max);
-    let hover = plot_body(ui, cx, stage, plot, actions);
-    strip_row(ui, cx, stage, strip, hover, actions);
+    let digits = significant_digits(cx);
+    plot_body(ui, cx, stage, plot, digits, actions);
+    strip_rows(ui, stage, strip, digits, actions);
 }
 
-/// The control strip: spans, readouts, evaluator chip, hover value.
-fn strip_row(
+/// The reader's significant-digits preference, which every figure here is
+/// spelled in, as every Results readout is.
+fn significant_digits(cx: &Cx<'_, DesignFeature>) -> usize {
+    usize::from(
+        cx.model
+            .preferences
+            .result_presentation_policy()
+            .displayed_significant_digits()
+            .get(),
+    )
+}
+
+/// The two strip rows: the window, what the curve is and the cursors' clear
+/// verb; then the figures and the cursors' readings.
+fn strip_rows(
     ui: &mut Ui,
-    cx: &Cx<'_, DesignFeature>,
     stage: &Stage,
     rect: Rect,
-    hover: Option<TraceReading>,
+    digits: usize,
     actions: &mut Vec<StageAction>,
 ) {
-    let messages = cx.wb.messages();
+    let top = Rect::from_min_size(rect.min, Vec2::new(rect.width(), STRIP_ROW));
+    let bottom = Rect::from_min_max(Pos2::new(rect.left(), top.bottom()), rect.max);
+    window_row(ui, stage, top, digits, actions);
+    figures_row(ui, stage, bottom, digits);
+}
+
+/// The named windows, the typed one, and what the curve is.
+fn window_row(
+    ui: &mut Ui,
+    stage: &Stage,
+    rect: Rect,
+    digits: usize,
+    actions: &mut Vec<StageAction>,
+) {
     let tokens = Tokens::get(ui.ctx());
-    // The strip reads from both ends: spans and derived readouts from the
-    // left, the transient the substitutions were made under and the hover
-    // value from the right. The right-hand pair is painted into measured
-    // positions rather than laid out, because a row has one cursor and a
-    // right-aligned group appended to it takes whatever the left half left
-    // over — which at this band's width is nothing.
-    let trailing_width = (rect.width() * 0.42).clamp(0.0, 320.0);
+    let realization = &stage.realization;
+    let clear_width = if stage.cursors.any() { 116.0 } else { 0.0 };
     let leading = Rect::from_min_max(
         rect.min,
-        Pos2::new(
-            (rect.right() - trailing_width).max(rect.left()),
-            rect.bottom(),
-        ),
+        Pos2::new((rect.right() - clear_width).max(rect.left()), rect.bottom()),
     );
-    let trailing = Rect::from_min_max(Pos2::new(leading.right(), rect.top()), rect.max);
-
-    let mut strip = ui.new_child(egui::UiBuilder::new().max_rect(leading));
-    strip.set_clip_rect(ui.clip_rect().intersect(leading));
-    strip.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+    let mut row = ui.new_child(egui::UiBuilder::new().max_rect(leading));
+    row.set_clip_rect(ui.clip_rect().intersect(leading));
+    row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.add_space(8.0);
-        // Period stays in the switch for a family with no fundamental, faint,
-        // saying why: the other two do not move when the family changes.
-        let no_fundamental = messages.text(MessageId::StimulusNoFundamental);
         let options = PreviewSpan::ALL.map(|span| ViewOption {
-            label: span.label(),
-            unavailable: (span == PreviewSpan::Period && stage.realization.fundamental.is_none())
-                .then_some(no_fundamental.as_str()),
+            label: if span == PreviewSpan::Transient && !stage.timing.from_analysis {
+                "Default transient"
+            } else {
+                span.label()
+            },
+            unavailable: None,
         });
+        // A window the reader chose is neither of the named two.
         let selected = PreviewSpan::ALL
             .iter()
             .position(|span| *span == stage.span)
-            .unwrap_or(0);
+            .unwrap_or(PreviewSpan::ALL.len());
         if let Some(index) = view_switch(ui, "workbench.stimulus.proof.span", &options, selected) {
             actions.push(StageAction::SetSpan(PreviewSpan::ALL[index]));
         }
         ui.add_space(10.0);
-        // What the reader is looking at comes before what it measures: a band
-        // read as a curve is a waveform with a period nobody authored.
-        if let Some(caption) = stage.realization.trace.caption() {
+        window_fields(ui, realization.window, digits, actions);
+        ui.add_space(10.0);
+        let mut notes = Vec::new();
+        if let Some(caption) = realization.trace.caption() {
+            notes.push(caption);
+        }
+        if let Some(realisation) = &realization.realisation {
+            let seed = realisation
+                .seed
+                .map_or_else(|| "default seed".to_owned(), |seed| format!("seed {seed}"));
+            notes.push(match realisation.band {
+                Some(_) => format!("One realisation \u{b7} {seed} \u{b7} band \u{b1}3\u{3c3}"),
+                None => format!("One realisation \u{b7} {seed}"),
+            });
+        }
+        if !realization.variables.is_empty() {
+            notes.push(
+                realization
+                    .variables
+                    .iter()
+                    .map(|variable| {
+                        format!(
+                            "{} = {}",
+                            variable.name,
+                            fmt_reading(variable.value, "", digits)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+        }
+        for note in notes {
             ui.add(
                 egui::Label::new(
-                    // What the curve is, not a warning about it.
-                    egui::RichText::new(caption)
+                    egui::RichText::new(note)
                         .font(theme::mono(tokens::FS_MICRO, FontWeight::Regular))
                         .color(tokens.color.text_dim),
                 )
@@ -134,30 +176,155 @@ fn strip_row(
             );
             ui.add_space(10.0);
         }
-        for (label, value) in &stage.realization.derived {
-            // A readout is a label and its value, and it is painted whole or
-            // not at all: half a number beside a full one reads as a different
-            // number, and a label with nothing beside it reads as a fault.
+    });
+    if clear_width > 0.0 {
+        let trailing = Rect::from_min_max(Pos2::new(leading.right(), rect.top()), rect.max);
+        let mut right = ui.new_child(egui::UiBuilder::new().max_rect(trailing));
+        right.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(8.0);
+            if rspice_ui_kit::widgets::Button::new("Clear cursors")
+                .compact()
+                .show(ui)
+                .clicked()
+            {
+                actions.push(StageAction::ClearCursors);
+            }
+        });
+    }
+}
+
+/// The typed window: where it starts and where it stops, in seconds, as the
+/// plot shows it. A window typed and left, or confirmed with Enter, is the
+/// window drawn.
+fn window_fields(
+    ui: &mut Ui,
+    window: PreviewWindow,
+    digits: usize,
+    actions: &mut Vec<StageAction>,
+) {
+    let id = ui.make_persistent_id("workbench.stimulus.proof.window");
+    let shown = [window.start, window.stop].map(|end| field_text(end, digits));
+    let mut texts: [String; 2] = ui
+        .data(|data| data.get_temp(id))
+        .unwrap_or_else(|| shown.clone());
+    let mut typed = None;
+    for (index, label) in ["From", "To"].into_iter().enumerate() {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(label)
+                    .font(theme::sans(tokens::FS_0, FontWeight::Regular))
+                    .color(Tokens::get(ui.ctx()).color.text_dim),
+            )
+            .selectable(false),
+        );
+        ui.add_space(4.0);
+        let response = rspice_ui_kit::widgets::compact_mono_input_with_unit(
+            ui,
+            &format!("Window {}", label.to_lowercase()),
+            &mut texts[index],
+            WINDOW_FIELD_WIDTH,
+            "s",
+        );
+        if response.lost_focus() {
+            typed = Some(index);
+        } else if !response.has_focus() {
+            texts[index].clone_from(&shown[index]);
+        }
+        ui.add_space(8.0);
+    }
+    if typed.is_some() {
+        let parsed = texts
+            .clone()
+            .map(|text| crate::quantity::parse_engineering_value(text.trim()).ok());
+        if let [Some(start), Some(stop)] = parsed
+            && start.is_finite()
+            && stop.is_finite()
+            && stop > start
+            && (start, stop) != (window.start, window.stop)
+        {
+            actions.push(StageAction::SetSpan(PreviewSpan::Window { start, stop }));
+        } else {
+            texts = shown;
+        }
+    }
+    ui.data_mut(|data| data.insert_temp(id, texts));
+}
+
+/// A window end as the field shows it: in the reader's significant digits,
+/// so a stop of `0.10499999` reads `105m`, and in text the field reads back.
+fn field_text(value: f64, digits: usize) -> String {
+    let rounded = if value == 0.0 || !value.is_finite() {
+        value
+    } else {
+        let places = i32::try_from(digits).unwrap_or(i32::MAX).max(1)
+            - 1
+            - value.abs().log10().floor() as i32;
+        let scale = 10f64.powi(places);
+        (value * scale).round() / scale
+    };
+    crate::quantity::engineering::format_engineering_value_with(
+        rounded,
+        crate::quantity::EngineeringPrecision::Adaptive,
+    )
+}
+
+/// The figures the engine resolved, as many as the row holds, and every one
+/// of them in a hover on the rest; then the cursors' readings.
+fn figures_row(ui: &mut Ui, stage: &Stage, rect: Rect, digits: usize) {
+    let tokens = Tokens::get(ui.ctx());
+    let realization = &stage.realization;
+    let cursor_text = cursor_readout(realization, stage.cursors, unit(stage), digits);
+    let label_font = theme::sans(tokens::FS_MICRO, FontWeight::Regular);
+    let value_font = theme::mono(tokens::FS_0, FontWeight::Medium);
+    let cursor_width = cursor_text.as_ref().map_or(0.0, |text| {
+        ui.painter()
+            .layout_no_wrap(text.clone(), value_font.clone(), tokens.color.text)
+            .size()
+            .x
+            + 16.0
+    });
+    let leading = Rect::from_min_max(
+        rect.min,
+        Pos2::new(
+            (rect.right() - cursor_width).max(rect.left()),
+            rect.bottom(),
+        ),
+    );
+    let mut row = ui.new_child(egui::UiBuilder::new().max_rect(leading));
+    row.set_clip_rect(ui.clip_rect().intersect(leading));
+    row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.add_space(8.0);
+        let texts = realization
+            .derived
+            .iter()
+            .map(|readout| (readout.label.clone(), readout.reading.text(digits)))
+            .collect::<Vec<_>>();
+        let more_width = 64.0;
+        for (shown, (label, value)) in texts.iter().enumerate() {
             let label_galley = ui.painter().layout_no_wrap(
                 label.clone(),
-                theme::sans(tokens::FS_MICRO, FontWeight::Regular),
+                label_font.clone(),
                 tokens.color.text_faint,
             );
-            let value_galley = ui.painter().layout_no_wrap(
-                value.clone(),
-                theme::mono(tokens::FS_0, FontWeight::Medium),
-                tokens.color.text,
-            );
+            let value_galley =
+                ui.painter()
+                    .layout_no_wrap(value.clone(), value_font.clone(), tokens.color.text);
             let size = Vec2::new(
                 label_galley.size().x + READOUT_GAP + value_galley.size().x,
                 label_galley.size().y.max(value_galley.size().y),
             );
-            if ui.next_widget_position().x + size.x > leading.right() - 4.0 {
+            let room = leading.right()
+                - 4.0
+                - if shown + 1 < texts.len() {
+                    more_width
+                } else {
+                    0.0
+                };
+            if ui.next_widget_position().x + size.x > room {
+                more(ui, &texts[shown..], &texts);
                 break;
             }
             let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-            // Both runs sit on one baseline, which a small label beside a
-            // larger value does not do when each is centred on its own height.
             ui.painter().galley(
                 Pos2::new(rect.left(), rect.bottom() - label_galley.size().y - 0.5),
                 label_galley,
@@ -178,489 +345,492 @@ fn strip_row(
                     format!("{label} {value}"),
                 )
             });
-            ui.add_space(10.0);
+            ui.add_space(READOUT_SPACING);
         }
     });
+    if let Some(text) = cursor_text {
+        let at = Pos2::new(rect.right() - 8.0, rect.center().y);
+        ui.painter().text(
+            at,
+            Align2::RIGHT_CENTER,
+            &text,
+            value_font,
+            tokens.color.text_dim,
+        );
+        let response = ui.interact(
+            Rect::from_min_max(Pos2::new(leading.right(), rect.top()), rect.max),
+            ui.id().with("workbench.stimulus.proof.cursors"),
+            Sense::hover(),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text.as_str())
+        });
+    }
+}
 
-    // A band has no single value at a time, and picking one out of the range it
-    // covers would be a number the run never produced.
-    let readout = match hover {
-        Some(TraceReading::Sample { time, value }) => format!(
-            "t = {}s \u{b7} {} = {}{}",
-            format_engineering_display(time),
-            stage.working.kind().letter().to_lowercase(),
-            format_engineering_display(value),
-            unit(stage)
-        ),
-        Some(TraceReading::Band {
-            time,
-            minimum,
-            maximum,
-        }) => format!(
-            "t = {}s \u{b7} {} = {} to {}{}",
-            format_engineering_display(time),
-            stage.working.kind().letter().to_lowercase(),
-            format_engineering_display(minimum),
-            format_engineering_display(maximum),
-            unit(stage)
-        ),
-        None => messages.text(MessageId::StimulusHoverUnset),
+/// The figures a row had no room for, behind one word whose hover lists them
+/// all, so a figure is never dropped without a mark.
+fn more(ui: &mut Ui, hidden: &[(String, String)], all: &[(String, String)]) {
+    let tokens = Tokens::get(ui.ctx());
+    let text = format!("+{} more", hidden.len());
+    let response = ui.add(
+        egui::Label::new(
+            egui::RichText::new(&text)
+                .font(theme::sans(tokens::FS_MICRO, FontWeight::Medium))
+                .color(tokens.color.text_dim),
+        )
+        .sense(Sense::hover()),
+    );
+    let listed = all
+        .iter()
+        .map(|(label, value)| format!("{label}  {value}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    response.on_hover_text(listed);
+}
+
+/// The cursors' readings, `A 1 ms 3.3 V · B 2 ms 0 V · Δ 1 ms −3.3 V`, or
+/// nothing while neither is placed.
+fn cursor_readout(
+    realization: &StimulusRealization,
+    cursors: CursorPair,
+    unit: &str,
+    digits: usize,
+) -> Option<String> {
+    let reading = |time: f64| -> (String, Option<f64>) {
+        match realization.trace.reading_at(time) {
+            Some(TraceReading::Sample { value, .. }) => {
+                (fmt_reading(value, unit, digits), Some(value))
+            }
+            Some(TraceReading::Band {
+                minimum, maximum, ..
+            }) => (
+                format!(
+                    "{} to {}",
+                    fmt_reading(minimum, unit, digits),
+                    fmt_reading(maximum, unit, digits)
+                ),
+                None,
+            ),
+            None => ("\u{2014}".to_owned(), None),
+        }
     };
-    let chip = messages.text(MessageId::StimulusEngineEvaluator);
-    let right = paint_from_right(
-        ui,
-        trailing,
-        rect.right() - 8.0,
-        &readout,
-        theme::mono(tokens::FS_0, FontWeight::Regular),
-        tokens.color.text_dim,
-    );
-    let chip_rect = paint_chip_from_right(
-        ui,
-        trailing,
-        right - 8.0,
-        &chip,
-        theme::mono(tokens::FS_MICRO, FontWeight::Regular),
-        tokens.color.text_faint,
-    );
-    // The chip is the one thing here a reader can ask a question of: which
-    // transient every substitution above was resolved against.
-    let response = ui.interact(
-        chip_rect,
-        ui.id().with("workbench.stimulus.proof.evaluator"),
-        Sense::hover(),
-    );
-    response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &chip));
-    response.on_hover_text(stage.timing.caption());
+    let mut parts = Vec::new();
+    let mut values = [None, None];
+    for (slot, (letter, at)) in [("A", cursors.a), ("B", cursors.b)].into_iter().enumerate() {
+        let Some(time) = at else { continue };
+        let (text, value) = reading(time);
+        values[slot] = value;
+        parts.push(format!(
+            "{letter} {} {text}",
+            fmt_reading(time, "s", digits)
+        ));
+    }
+    if let (Some(a), Some(b)) = (cursors.a, cursors.b) {
+        let difference = match values {
+            [Some(first), Some(second)] => {
+                format!(" {}", fmt_reading(second - first, unit, digits))
+            }
+            _ => String::new(),
+        };
+        parts.push(format!(
+            "\u{394} {}{difference}",
+            fmt_reading(b - a, "s", digits)
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join(" \u{b7} "))
 }
 
-/// Paint one run of text so that it ends at `right`, elided into the room it
-/// has, and report where it starts.
-fn paint_from_right(
-    ui: &Ui,
-    region: Rect,
-    right: f32,
-    text: &str,
-    font: egui::FontId,
-    color: Color32,
-) -> f32 {
-    let room = (right - region.left()).max(0.0);
-    let text = crate::workbench::design_system::elide_text(ui, text, &font, room);
-    let painter = ui
-        .painter()
-        .with_clip_rect(region.intersect(ui.clip_rect()));
-    let galley = painter.layout_no_wrap(text, font, color);
-    let left = right - galley.size().x;
-    painter.galley(
-        Pos2::new(left, region.center().y - galley.size().y * 0.5),
-        galley,
-        color,
-    );
-    left
-}
-
-/// The same, reporting the rectangle the run occupies so it can be hovered.
-fn paint_chip_from_right(
-    ui: &Ui,
-    region: Rect,
-    right: f32,
-    text: &str,
-    font: egui::FontId,
-    color: Color32,
-) -> Rect {
-    let left = paint_from_right(ui, region, right, text, font, color);
-    Rect::from_min_max(
-        Pos2::new(left, region.top()),
-        Pos2::new(right.max(left), region.bottom()),
-    )
-}
-
-/// The plot itself, and the hovered sample it reports back.
+/// The plot, or the statement standing where a curve would have been.
 fn plot_body(
     ui: &mut Ui,
     cx: &Cx<'_, DesignFeature>,
     stage: &Stage,
     rect: Rect,
+    digits: usize,
     actions: &mut Vec<StageAction>,
-) -> Option<TraceReading> {
-    let tokens = Tokens::get(ui.ctx());
-    let colors = tokens.color;
-    // The waveform is the first trace of a plot, and it is drawn in the colour
-    // every results pane gives its first trace. The accent is the interface's
-    // own colour — a control under the pointer, a selected row — and a curve
-    // painted in it is the one line on screen that cannot be told from chrome.
-    let trace = colors.traces[0];
-    let response = ui.interact(
-        rect,
-        ui.id().with("workbench.stimulus.proof"),
-        Sense::click(),
-    );
-    ui.painter().rect_filled(rect, 0.0, colors.canvas_bg);
-    theme::paint_focus_ring(ui, &response, rect);
-
-    let label = accessible_label(cx, stage);
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Image, ui.is_enabled(), &label)
-    });
-    ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_role(egui::accesskit::Role::Image);
-        node.set_label(label.as_str());
-    });
-
-    let Some(readouts) = stage
-        .realization
-        .readouts
-        .filter(|_| stage.realization.defect.is_none())
-    else {
-        let plot = plot_rect(rect, MINIMUM_VALUE_GUTTER);
-        if plot.width() > 1.0 && plot.height() > 1.0 {
-            statement(ui, plot, cx, stage);
-        }
-        return None;
-    };
-
-    let (minimum, maximum) = padded_range(readouts.minimum, readouts.maximum);
-    // The plot's height does not depend on its gutter, so the ladder can be
-    // chosen before the rectangle it is drawn in.
-    let axis = value_ticks(
-        ui,
-        minimum,
-        maximum,
-        plot_rect(rect, MINIMUM_VALUE_GUTTER).height(),
-        unit(stage),
-    );
-    // The gutter is measured from the labels it has to hold. A fixed one is a
-    // guess, and the frame that disproves the guess paints a tick label at a
-    // negative x — outside the band, outside the stage, and unreadable.
-    let gutter = axis
-        .ticks
-        .iter()
-        .map(|(_, _, width)| *width)
-        .fold(0.0_f32, f32::max)
-        + TICK_LABEL_INSET;
-    let plot = plot_rect(
-        rect,
-        gutter.clamp(
-            MINIMUM_VALUE_GUTTER,
-            (rect.width() * 0.4).max(MINIMUM_VALUE_GUTTER),
-        ),
-    );
-    if plot.width() <= 1.0 || plot.height() <= 1.0 {
-        return None;
+) {
+    let realization = &stage.realization;
+    if rect.width() <= 1.0 || rect.height() <= 1.0 {
+        return;
     }
-    let projector = Projector {
-        plot,
-        span: stage.realization.span.max(f64::MIN_POSITIVE),
-        minimum,
-        maximum,
+    let label = accessible_label(cx, stage, digits);
+    let readouts = realization
+        .readouts
+        .filter(|_| realization.defect.is_none());
+    let Some(readouts) = readouts.filter(|_| !realization.level_only) else {
+        statement(ui, cx, stage, rect, &label, digits);
+        return;
     };
-
-    paint_grid(ui, &projector, colors.canvas_grid, &axis);
-    // Zero is a reference line, not a gridline, and the results engine draws
-    // every reference line dashed in `text_faint`. Drawn solid it was a hard
-    // grey bar across the middle of the window — the one thing on the plot
-    // that is not data reading as the strongest thing on it.
-    if minimum < 0.0 && maximum > 0.0 {
-        let y = projector.y(0.0);
-        ui.painter().extend(egui::Shape::dashed_line(
-            &[Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)],
-            Stroke::new(1.0, colors.text_faint),
-            4.0,
-            3.0,
+    let colors = Tokens::get(ui.ctx()).color;
+    // The waveform is drawn in the colour every results pane gives its first
+    // trace, here and in every list and dialog that draws a stimulus.
+    let ink = colors.traces[0];
+    let window = realization.window;
+    let band = realization
+        .realisation
+        .as_ref()
+        .and_then(|realisation| realisation.band);
+    let (low, high) = band.map_or((readouts.minimum, readouts.maximum), |(below, above)| {
+        (readouts.minimum.min(below), readouts.maximum.max(above))
+    });
+    let (low, high) = value_range(low, high);
+    let mut x_axis = Axis::linear(window.start, window.stop, "s");
+    if window.start > 0.0 && realization.delay > 0.0 {
+        // A window that starts past zero says where the shape's delay is.
+        x_axis = x_axis.with_label(format!(
+            "TIME (TD {})",
+            fmt_reading(realization.delay, "s", digits)
         ));
     }
-    paint_guides(ui, &projector, &stage.realization.guides, colors.warn);
-    // The two axes the results engine rules, in the same colour: a plot whose
-    // canvas is the document well needs its left and bottom stated, and a box
-    // around it would state two edges the data never reaches.
-    ui.painter().vline(
-        plot.left(),
-        plot.y_range(),
-        Stroke::new(1.0, colors.border_strong),
-    );
-    ui.painter().hline(
-        plot.x_range(),
-        plot.bottom(),
-        Stroke::new(1.0, colors.border_strong),
-    );
-
-    match &stage.realization.trace {
-        WaveformTrace::Curve(samples) => {
-            let points = samples
-                .iter()
-                .map(|(time, value)| Pos2::new(projector.x(*time), projector.y(*value)))
-                .collect::<Vec<_>>();
-            ui.painter()
-                .add(egui::Shape::line(points, Stroke::new(TRACE_WIDTH, trace)));
-        }
-        WaveformTrace::Envelope { columns, .. } => {
-            paint_envelope(ui, &projector, columns, trace);
-        }
+    let unit = unit(stage);
+    let y_axis = Axis::linear(low, high, unit);
+    let x_step = grid_step(&x_axis);
+    let y_step = grid_step(&y_axis);
+    let (times, values): (Vec<f64>, Vec<f64>) = match &realization.trace {
+        WaveformTrace::Curve(samples) => samples.iter().copied().unzip(),
+        WaveformTrace::Envelope { .. } => (Vec::new(), Vec::new()),
+    };
+    let mut spec = PlotSpec::new(x_axis, XScale::Linear, y_axis).accessible_name(&label);
+    spec.significant_digits = digits;
+    spec.minor_grid = true;
+    if !times.is_empty() {
+        spec.traces
+            .push(Trace::new(&times, &values, ink).width(TRACE_WIDTH));
     }
-
-    if paint_markers(ui, stage, &projector, &response, actions) {
-        return None;
-    }
-    response.hover_pos().and_then(|pointer| {
-        let fraction = ((pointer.x - plot.left()) / plot.width()).clamp(0.0, 1.0) as f64;
-        stage
-            .realization
-            .trace
-            .reading_at(fraction * projector.span)
-    })
-}
-
-/// The band between each column's extremes, projected onto the plot.
-fn paint_envelope(ui: &Ui, projector: &Projector, columns: &[EnvelopeColumn], color: Color32) {
-    let projected = columns
-        .iter()
-        .map(|column| {
-            let x = projector.x(column.time);
-            (
-                Pos2::new(x, projector.y(column.maximum)),
-                Pos2::new(x, projector.y(column.minimum)),
-            )
-        })
-        .collect::<Vec<_>>();
-    crate::ui::plot::paint_min_max_band(ui.painter(), &projected, color, ENVELOPE_WIDTH);
-}
-
-/// Where a `(time, value)` lands inside the plot.
-///
-/// One projection shared by the grid, the curve, the guides and the markers:
-/// two of them computed separately would put a breakpoint rule beside the edge
-/// it marks rather than on it.
-struct Projector {
-    plot: Rect,
-    span: f64,
-    minimum: f64,
-    maximum: f64,
-}
-
-impl Projector {
-    fn x(&self, time: f64) -> f32 {
-        egui::lerp(
-            self.plot.left()..=self.plot.right(),
-            (time / self.span).clamp(0.0, 1.0) as f32,
-        )
-    }
-
-    fn y(&self, value: f64) -> f32 {
-        egui::lerp(
-            self.plot.bottom()..=self.plot.top(),
-            ((value - self.minimum) / (self.maximum - self.minimum)).clamp(0.0, 1.0) as f32,
-        )
-    }
-}
-
-/// What a reader who cannot see the plot is told about it.
-///
-/// A band says so here as well as on the strip: the one thing a reader who
-/// cannot see this surface most needs from it is whether the shape it states is
-/// one curve or the extremes of five hundred of them.
-fn accessible_label(cx: &Cx<'_, DesignFeature>, stage: &Stage) -> String {
-    let messages = cx.wb.messages();
-    match stage.realization.defect.as_deref() {
-        Some(defect) => defect.to_owned(),
-        None => {
-            let waveform = messages.format(
-                MessageId::StimulusWaveformOf,
-                &[
-                    ("name", stage.working.name()),
-                    (
-                        "span",
-                        &format!("{}s", format_engineering_display(stage.realization.span)),
-                    ),
-                ],
-            );
-            match stage.realization.trace.caption() {
-                Some(caption) => format!("{waveform} \u{b7} {caption}"),
-                None => waveform,
+    let guides = &realization.guides;
+    let run_end = realization.run_end;
+    let trace = &realization.trace;
+    let faint = colors.text_faint;
+    spec.underlay = Some(Box::new(move |painter, mapper| {
+        if let Some((below, above)) = band {
+            let area =
+                Rect::from_x_y_ranges(mapper.rect.x_range(), mapper.y(above)..=mapper.y(below));
+            painter.rect_filled(area, 0.0, ink.gamma_multiply(0.10));
+            // The band's edges, so it reads as a band where the curve fills it.
+            for edge in [above, below] {
+                painter.hline(
+                    mapper.rect.x_range(),
+                    mapper.y(edge),
+                    Stroke::new(1.0, ink.gamma_multiply(0.45)),
+                );
             }
         }
+        paint_guides(painter, mapper, guides, faint);
+        if let Some(end) = run_end {
+            paint_rule(painter, mapper, end, "end of run", faint);
+        }
+        if let WaveformTrace::Envelope { columns, .. } = trace {
+            let projected = columns
+                .iter()
+                .map(|column| {
+                    let x = mapper.x(column.time);
+                    (
+                        Pos2::new(x, mapper.y(column.maximum)),
+                        Pos2::new(x, mapper.y(column.minimum)),
+                    )
+                })
+                .collect::<Vec<_>>();
+            plot::paint_min_max_band(painter, &projected, ink, ENVELOPE_WIDTH);
+        }
+    }));
+    let letter = stage.working.kind().letter().to_lowercase();
+    let hover = |time: f64| -> Vec<ReadoutRow> {
+        match trace.reading_at(time) {
+            Some(TraceReading::Sample { time, value }) => vec![
+                ("t".to_owned(), fmt_reading(time, "s", digits)),
+                (letter.clone(), fmt_reading(value, unit, digits)),
+            ],
+            Some(TraceReading::Band {
+                time,
+                minimum,
+                maximum,
+            }) => vec![
+                ("t".to_owned(), fmt_reading(time, "s", digits)),
+                (
+                    letter.clone(),
+                    format!(
+                        "{} to {}",
+                        fmt_reading(minimum, unit, digits),
+                        fmt_reading(maximum, unit, digits)
+                    ),
+                ),
+            ],
+            None => Vec::new(),
+        }
+    };
+    plot::set_interaction_mode(ui.ctx(), InteractionMode::All);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    child.set_clip_rect(ui.clip_rect().intersect(rect));
+    let response = plot::show(
+        &mut child,
+        &spec,
+        &mut DecimationCache::default(),
+        Some(&stage.cursors),
+        Some(&hover),
+    );
+    let mapper = Projection::of(&response);
+    let dragged = markers(
+        ui,
+        stage,
+        &mapper,
+        &response.response,
+        (x_step, y_step),
+        actions,
+    );
+    if dragged {
+        return;
+    }
+    if response.view.reset {
+        actions.push(StageAction::SetSpan(PreviewSpan::Fit));
+    } else if let Some((start, stop)) = response.view.x
+        && start.is_finite()
+        && stop.is_finite()
+        && stop > start
+    {
+        actions.push(StageAction::SetSpan(PreviewSpan::Window { start, stop }));
+    }
+    if let Some((cursor, time)) = response.cursor_drag {
+        actions.push(StageAction::MoveCursor(cursor, time));
+    } else if let Some(time) = response.clicked_x {
+        actions.push(StageAction::PlaceCursor(time));
     }
 }
 
-/// Why there is no curve, stated where the curve would have been.
-fn statement(ui: &mut Ui, plot: Rect, cx: &Cx<'_, DesignFeature>, stage: &Stage) {
-    let messages = cx.wb.messages();
-    let tokens = Tokens::get(ui.ctx());
-    let text = stage
-        .realization
-        .defect
-        .clone()
-        .unwrap_or_else(|| messages.text(MessageId::StimulusNoCurve));
-    let galley = ui.painter().layout(
-        text,
-        theme::sans(tokens::FS_0, FontWeight::Regular),
-        tokens.color.text_dim,
-        (plot.width() - 32.0).max(80.0),
-    );
-    ui.painter().galley(
-        Pos2::new(
-            plot.center().x - galley.size().x * 0.5,
-            plot.center().y - galley.size().y * 0.5,
-        ),
-        galley,
-        tokens.color.text_dim,
-    );
+/// A value range with room above and below the curve, and a range of its own
+/// for a curve that holds one level.
+fn value_range(low: f64, high: f64) -> (f64, f64) {
+    if high - low > f64::EPSILON * high.abs().max(low.abs()).max(f64::MIN_POSITIVE) {
+        return plot::padded_fit((low, high));
+    }
+    let pad = if high == 0.0 { 1.0 } else { high.abs() * 0.1 };
+    (low - pad, high + pad)
 }
 
-/// The value ticks an axis states, with the width each label needs.
-///
-/// The plot kit's own ladder — the one the Results axes are drawn from — over
-/// the padded range, so every label is a round number and its grid line is
-/// drawn at exactly that number. The first version of this band labelled the
-/// padded minimum, midpoint and maximum and let the formatter round them: a
-/// sine of 2 mV read `2m` at a line 2.48 mV up, above its own crest, and a
-/// ramp to 5 V read `-1`, `2`, `6` for -0.6, 2.5 and 5.6. A proof surface may
-/// be coarse; it may not state a number that is not where it says it is.
-///
-/// Zero is on the ladder whenever it is in range, and the ladder's zero is
-/// exact, so a waveform centred on it states `0` rather than the `-6.9e-16`
-/// two float steps leave behind.
-fn value_ticks(ui: &Ui, minimum: f64, maximum: f64, height: f32, unit: &str) -> ValueAxis {
-    let font = theme::mono(tokens::FS_MICRO, FontWeight::Regular);
-    let target = ((height / VALUE_TICK_PITCH).floor() as usize).clamp(2, 6);
-    let series = crate::ui::plot::linear_ticks(minimum, maximum, target);
-    let anchor = crate::ui::plot::anchor_label(&series, unit);
-    let ticks = series
+/// The step between two lines of an axis' visible grid: a quarter of its
+/// tick step, which is where the plot draws its minor lines.
+fn grid_step(axis: &Axis) -> f64 {
+    let step = axis
         .ticks
-        .into_iter()
-        .map(|(value, label)| {
-            // An offset axis states its unit once, on the anchor; an absolute
-            // one states it on every tick but zero, which has none.
-            let text = if anchor.is_some() || value == 0.0 {
-                label
-            } else {
-                crate::ui::plot::tick_with_unit(&label, unit)
-            };
-            let width = ui
-                .painter()
-                .layout_no_wrap(text.clone(), font.clone(), Color32::PLACEHOLDER)
-                .size()
-                .x;
-            (value, text, width)
-        })
-        .collect();
-    ValueAxis { ticks, anchor }
+        .windows(2)
+        .map(|pair| pair[1].0 - pair[0].0)
+        .find(|step| *step > 0.0)
+        .unwrap_or((axis.max - axis.min).abs());
+    step / 4.0
 }
 
-/// One value axis: its ticks, and the anchor its labels are offsets from when
-/// the range is too narrow against its own level to label absolutely.
-struct ValueAxis {
-    ticks: Vec<(f64, String, f32)>,
-    anchor: Option<String>,
+/// The plot's data-to-screen mapping as it drew this frame, for what is drawn
+/// over it and for a pointer read against it.
+struct Projection {
+    rect: Rect,
+    x: (f64, f64),
+    y: (f64, f64),
 }
 
-/// Roughly how far apart two value ticks are drawn.
-const VALUE_TICK_PITCH: f32 = 44.0;
-/// Roughly how far apart two time ticks are drawn: a label is about sixty
-/// points wide and wants air either side.
-const TIME_TICK_PITCH: f32 = 110.0;
+impl Projection {
+    fn of(response: &plot::PlotResponse) -> Self {
+        Self {
+            rect: response.plot_rect,
+            x: response.axes.0,
+            y: response.axes.1,
+        }
+    }
 
-/// The plotting area inside the band, given the gutter its value labels need.
-fn plot_rect(band: Rect, value_gutter: f32) -> Rect {
-    Rect::from_min_max(
-        Pos2::new(band.left() + value_gutter, band.top() + 6.0),
-        Pos2::new(band.right() - 12.0, band.bottom() - TIME_GUTTER),
-    )
+    fn screen(&self, time: f64, value: f64) -> Pos2 {
+        let across = ((time - self.x.0) / (self.x.1 - self.x.0)) as f32;
+        let up = ((value - self.y.0) / (self.y.1 - self.y.0)) as f32;
+        Pos2::new(
+            self.rect.left() + across * self.rect.width(),
+            self.rect.bottom() - up * self.rect.height(),
+        )
+    }
+
+    fn data(&self, at: Pos2) -> (f64, f64) {
+        let across = f64::from((at.x - self.rect.left()) / self.rect.width());
+        let up = f64::from((self.rect.bottom() - at.y) / self.rect.height());
+        (
+            self.x.0 + across * (self.x.1 - self.x.0),
+            self.y.0 + up * (self.y.1 - self.y.0),
+        )
+    }
 }
 
-/// A range that never collapses, so a flat curve still has a plot to sit in.
-fn padded_range(minimum: f64, maximum: f64) -> (f64, f64) {
-    let span = maximum - minimum;
-    let pad = if span > 0.0 {
-        span * 0.12
-    } else {
-        maximum.abs().max(1.0) * 0.12
+/// What a PWL drag is moving, held between frames.
+#[derive(Debug, Clone, Copy)]
+struct Drag {
+    index: usize,
+    at: (f64, f64),
+}
+
+/// The authored PWL points: a click selects one, and a drag moves it, snapped
+/// to the plot's visible grid, as one change when it is let go. Reports
+/// whether a point is being dragged, so the drag does not also pan the plot.
+fn markers(
+    ui: &Ui,
+    stage: &Stage,
+    mapper: &Projection,
+    response: &egui::Response,
+    snap: (f64, f64),
+    actions: &mut Vec<StageAction>,
+) -> bool {
+    let realization = &stage.realization;
+    if realization.markers.is_empty() {
+        return false;
+    }
+    let colors = Tokens::get(ui.ctx()).color;
+    let ink = colors.traces[0];
+    let id = ui.make_persistent_id("workbench.stimulus.proof.drag");
+    let mut drag: Option<Drag> = ui.data(|data| data.get_temp(id));
+    let pointer = response.interact_pointer_pos().or(response.hover_pos());
+    let near = |at: Pos2| {
+        realization
+            .markers
+            .iter()
+            .find(|marker| mapper.screen(marker.time, marker.value).distance(at) <= MARKER_GRAB)
     };
-    (minimum - pad, maximum + pad)
-}
-
-/// The grid and both axes' labels: one line per tick, at the tick.
-///
-/// The time axis comes off the same ladder as the value axis, so a grid line
-/// and the label under it are the same number. Labels are laid left to right
-/// and one that would run into the label before it, or off the plot, is not
-/// painted; its grid line still is.
-fn paint_grid(ui: &Ui, projector: &Projector, color: Color32, axis: &ValueAxis) {
-    let plot = projector.plot;
-    let tokens = Tokens::get(ui.ctx());
-    let font = theme::mono(tokens::FS_MICRO, FontWeight::Regular);
-    // The register the results engine labels an axis in. Its ticks are chrome
-    // a reader reads against the curve, not annotations hung on it.
-    let ink = tokens.color.text_dim;
-    let stroke = Stroke::new(0.5, color);
-    let target = ((plot.width() / TIME_TICK_PITCH).floor() as usize).clamp(2, 8);
-    let mut painted_to = f32::NEG_INFINITY;
-    for (time, label) in crate::ui::plot::linear_ticks(0.0, projector.span, target).ticks {
-        let x = projector.x(time);
-        ui.painter().vline(x, plot.y_range(), stroke);
-        let text = if time == 0.0 {
-            label
-        } else {
-            crate::ui::plot::tick_with_unit(&label, "s")
+    if response.drag_started()
+        && !stage.read_only
+        && let Some(marker) = pointer.and_then(near)
+    {
+        drag = Some(Drag {
+            index: marker.index,
+            at: (marker.time, marker.value),
+        });
+        actions.push(StageAction::SelectPoint(Some(marker.index)));
+    }
+    if let Some(held) = drag.as_mut()
+        && response.dragged()
+        && let Some(at) = pointer
+    {
+        let (time, value) = mapper.data(at);
+        held.at = (snapped(time, snap.0), snapped(value, snap.1));
+    }
+    let released = drag.filter(|_| response.drag_stopped());
+    if let Some(done) = released {
+        if let Some(points) = moved_point(stage, done) {
+            actions.push(StageAction::SetPoints(points));
+        }
+        drag = None;
+    }
+    ui.data_mut(|data| match drag {
+        Some(held) => {
+            data.insert_temp(id, held);
+        }
+        None => {
+            data.remove::<Drag>(id);
+        }
+    });
+    for marker in &realization.markers {
+        let (time, value) = match drag.filter(|held| held.index == marker.index) {
+            Some(held) => held.at,
+            None => (marker.time, marker.value),
         };
-        let galley = ui.painter().layout_no_wrap(text, font.clone(), ink);
-        let left = (x - galley.size().x * 0.5).clamp(
-            plot.left(),
-            (plot.right() - galley.size().x).max(plot.left()),
-        );
-        if left < painted_to + 8.0 {
+        let center = mapper.screen(time, value);
+        if !mapper.rect.expand(4.0).contains(center) {
             continue;
         }
-        painted_to = left + galley.size().x;
-        ui.painter()
-            .galley(Pos2::new(left, plot.bottom() + 2.0), galley, ink);
-    }
-    for (value, text, _) in &axis.ticks {
-        let y = projector.y(*value);
-        ui.painter().hline(plot.x_range(), y, stroke);
-        ui.painter().text(
-            Pos2::new(plot.left() - TICK_LABEL_GAP, y),
-            Align2::RIGHT_CENTER,
-            text,
-            font.clone(),
-            ink,
+        let selected = stage.selected_point == Some(marker.index);
+        ui.painter().circle(
+            center,
+            if selected { 4.5 } else { 3.0 },
+            if selected { ink } else { colors.canvas_bg },
+            Stroke::new(1.2, ink),
         );
     }
-    if let Some(anchor) = &axis.anchor {
-        ui.painter().text(
-            Pos2::new(plot.left() + 4.0, plot.top() + 2.0),
-            Align2::LEFT_TOP,
-            anchor,
-            font,
-            ink,
-        );
+    if drag.is_none()
+        && released.is_none()
+        && response.clicked()
+        && let Some(marker) = pointer.and_then(near)
+    {
+        actions.push(StageAction::SelectPoint(Some(marker.index)));
+        return true;
+    }
+    drag.is_some() || released.is_some()
+}
+
+/// `value` on the nearest line of a grid `step` apart.
+fn snapped(value: f64, step: f64) -> f64 {
+    if step.is_finite() && step > 0.0 {
+        (value / step).round() * step
+    } else {
+        value
     }
 }
 
-/// The breakpoint rules and their labels.
+/// The authored table with one point moved, every other token as written.
+///
+/// The table is the card's own text and the point table edits it token by
+/// token, so a drag does too: the two tokens of the moved row are rewritten,
+/// and a time someone wrote as `1m` elsewhere in the table stays `1m`.
+fn moved_point(stage: &Stage, drag: Drag) -> Option<String> {
+    let text = read_field(&stage.working, POINTS_FIELD);
+    let mut tokens = text
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let slot = drag.index.checked_mul(2)?;
+    if slot + 1 >= tokens.len() {
+        return None;
+    }
+    let (time, value) = drag.at;
+    let time = (time - stage.realization.delay).max(0.0);
+    tokens[slot] = crate::state::format_engineering(time);
+    tokens[slot + 1] = crate::state::format_engineering(value);
+    Some(tokens.join(" "))
+}
+
+/// A labelled construction line at one time, in the neutral ink.
+fn paint_rule(painter: &egui::Painter, mapper: &PlotMapper, time: f64, label: &str, ink: Color32) {
+    let x = mapper.x(time);
+    if !(mapper.rect.left()..=mapper.rect.right()).contains(&x) {
+        return;
+    }
+    painter.extend(egui::Shape::dashed_line(
+        &[
+            Pos2::new(x, mapper.rect.top()),
+            Pos2::new(x, mapper.rect.bottom()),
+        ],
+        Stroke::new(1.0, ink),
+        4.0,
+        3.0,
+    ));
+    let font = theme::mono(tokens::FS_MICRO, FontWeight::Regular);
+    let galley = painter.layout_no_wrap(label.to_owned(), font, ink);
+    let left = if x + 2.0 + galley.size().x <= mapper.rect.right() {
+        x + 2.0
+    } else {
+        x - 2.0 - galley.size().x
+    };
+    painter.galley(
+        Pos2::new(left, mapper.rect.bottom() - galley.size().y - 2.0),
+        galley,
+        ink,
+    );
+}
+
+/// The breakpoint rules and their labels, as construction lines in the
+/// neutral ink.
 ///
 /// Every rule is drawn where it is. Labels are another matter: a pulse with
 /// microsecond edges in a millisecond window puts `TD` and `TR` a pixel apart,
 /// and two labels a pixel apart are one smear. Rules whose labels would touch
 /// share one label, in time order (`TD·TR`), hung on the first of them.
-fn paint_guides(ui: &Ui, projector: &Projector, guides: &[Guide], color: Color32) {
-    let plot = projector.plot;
-    let tokens = Tokens::get(ui.ctx());
+fn paint_guides(painter: &egui::Painter, mapper: &PlotMapper, guides: &[Guide], ink: Color32) {
+    let plot = mapper.rect;
     let font = theme::mono(tokens::FS_MICRO, FontWeight::Regular);
     let width = |text: &str| {
-        ui.painter()
-            .layout_no_wrap(text.to_owned(), font.clone(), tokens.color.text_faint)
+        painter
+            .layout_no_wrap(text.to_owned(), font.clone(), ink)
             .size()
             .x
     };
     let mut groups: Vec<(f32, String)> = Vec::new();
     for guide in guides {
-        let x = projector.x(guide.time);
-        ui.painter().vline(
-            x,
-            plot.y_range(),
-            Stroke::new(1.0, color.gamma_multiply(0.45)),
-        );
+        let x = mapper.x(guide.time);
+        if !(plot.left()..=plot.right()).contains(&x) {
+            continue;
+        }
+        painter.vline(x, plot.y_range(), Stroke::new(1.0, ink.gamma_multiply(0.6)));
         let touches = groups
             .last()
             .is_some_and(|(start, label)| x < start + 2.0 + width(label) + GUIDE_LABEL_GAP);
@@ -673,62 +843,142 @@ fn paint_guides(ui: &Ui, projector: &Projector, guides: &[Guide], color: Color32
         }
     }
     for (x, label) in groups {
-        let galley = ui
-            .painter()
-            .layout_no_wrap(label, font.clone(), tokens.color.text_faint);
-        // A rule near the right edge carries its tag on its left, so the tag
-        // stays on the plot it names rather than running into the gutter.
+        let galley = painter.layout_no_wrap(label, font.clone(), ink);
         let left = if x + 2.0 + galley.size().x <= plot.right() {
             x + 2.0
         } else {
             (x - 2.0 - galley.size().x).max(plot.left())
         };
-        ui.painter()
-            .galley(Pos2::new(left, plot.top()), galley, tokens.color.text_faint);
+        painter.galley(Pos2::new(left, plot.top()), galley, ink);
     }
 }
 
-/// Air two guide labels keep between them before they are read as one.
-const GUIDE_LABEL_GAP: f32 = 6.0;
+/// What a reader who cannot see the plot is told about it.
+fn accessible_label(cx: &Cx<'_, DesignFeature>, stage: &Stage, digits: usize) -> String {
+    let realization = &stage.realization;
+    if let Some(defect) = realization.defect.as_deref() {
+        return defect.to_owned();
+    }
+    let window = realization.window;
+    let waveform = cx.wb.messages().format(
+        MessageId::StimulusWaveformOf,
+        &[
+            ("name", stage.working.name()),
+            (
+                "span",
+                &fmt_reading(window.stop - window.start, "s", digits),
+            ),
+        ],
+    );
+    match realization.trace.caption() {
+        Some(caption) => format!("{waveform} \u{b7} {caption}"),
+        None => waveform,
+    }
+}
 
-/// The authored PWL points, and the click that selects one.
-///
-/// Reports whether the pointer is over a marker, so the hover readout does not
-/// also fire on a press that was aimed at a point.
-fn paint_markers(
-    ui: &Ui,
+/// Why there is no curve, or the level and small signal a stimulus with no
+/// shape over time holds, stated where a curve would have been.
+fn statement(
+    ui: &mut Ui,
+    cx: &Cx<'_, DesignFeature>,
     stage: &Stage,
-    projector: &Projector,
-    response: &egui::Response,
-    actions: &mut Vec<StageAction>,
-) -> bool {
-    let colors = Tokens::get(ui.ctx()).color;
-    let trace = colors.traces[0];
-    let mut over_marker = false;
-    for marker in &stage.realization.markers {
-        let center = Pos2::new(projector.x(marker.time), projector.y(marker.value));
-        let selected = stage.selected_point == Some(marker.index);
-        ui.painter().circle(
-            center,
-            if selected { 4.5 } else { 3.0 },
-            if selected { trace } else { colors.canvas_bg },
-            Stroke::new(1.2, trace),
-        );
-        let hit = Rect::from_center_size(center, Vec2::splat(MARKER_GRAB * 2.0));
-        if response
-            .hover_pos()
-            .is_some_and(|pointer| hit.contains(pointer))
-        {
-            over_marker = true;
-            if response.clicked() {
-                actions.push(StageAction::SelectPoint(Some(marker.index)));
-            }
-        }
+    rect: Rect,
+    label: &str,
+    digits: usize,
+) {
+    let tokens = Tokens::get(ui.ctx());
+    let realization = &stage.realization;
+    let response = ui.interact(
+        rect,
+        ui.id().with("workbench.stimulus.proof"),
+        Sense::hover(),
+    );
+    ui.painter().rect_filled(rect, 0.0, tokens.color.canvas_bg);
+    let lines: Vec<(String, egui::FontId, Color32)> = match realization.defect.as_deref() {
+        Some(defect) => vec![(
+            defect.to_owned(),
+            theme::sans(tokens::FS_0, FontWeight::Regular),
+            tokens.color.text_dim,
+        )],
+        None if realization.level_only => level_lines(&realization.derived, digits)
+            .into_iter()
+            .enumerate()
+            .map(|(index, line)| {
+                if index == 0 {
+                    (
+                        line,
+                        theme::mono(tokens::FS_1, FontWeight::Medium),
+                        tokens.color.text,
+                    )
+                } else {
+                    (
+                        line,
+                        theme::mono(tokens::FS_0, FontWeight::Regular),
+                        tokens.color.text_dim,
+                    )
+                }
+            })
+            .collect(),
+        None => vec![(
+            cx.wb.messages().text(MessageId::StimulusNoCurve),
+            theme::sans(tokens::FS_0, FontWeight::Regular),
+            tokens.color.text_dim,
+        )],
+    };
+    let spoken = lines
+        .iter()
+        .map(|(line, ..)| line.as_str())
+        .collect::<Vec<_>>()
+        .join(". ");
+    let spoken = if realization.level_only {
+        spoken
+    } else {
+        label.to_owned()
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, &spoken));
+    let galleys = lines
+        .into_iter()
+        .map(|(line, font, color)| {
+            ui.painter()
+                .layout(line, font, color, (rect.width() - 32.0).max(80.0))
+        })
+        .collect::<Vec<_>>();
+    let height = galleys
+        .iter()
+        .map(|galley| galley.size().y + 4.0)
+        .sum::<f32>();
+    let mut top = rect.center().y - height * 0.5;
+    for galley in galleys {
+        let left = rect.center().x - galley.size().x * 0.5;
+        let size = galley.size();
+        ui.painter()
+            .galley(Pos2::new(left, top), galley, tokens.color.text);
+        top += size.y + 4.0;
     }
-    over_marker
 }
 
-/// The unit the hover readout states its value in.
+/// What a level-only stimulus states: its operating point, then its small
+/// signal where it has one.
+fn level_lines(derived: &[Readout], digits: usize) -> Vec<String> {
+    let find = |label: &str| derived.iter().find(|readout| readout.label == label);
+    let mut lines = Vec::new();
+    if let Some(level) = find("OP") {
+        lines.push(format!("DC level {}", level.reading.text(digits)));
+    }
+    match (find("AC"), find("AC level")) {
+        (Some(ac), Some(level)) => lines.push(format!(
+            "AC {} ({})",
+            ac.reading.text(digits),
+            level.reading.text(digits)
+        )),
+        (Some(ac), None) => lines.push(format!("AC {}", ac.reading.text(digits))),
+        _ => lines.push("No AC small signal".to_owned()),
+    }
+    lines.push("A level with no shape over time: a run holds it from the start".to_owned());
+    lines
+}
+
+/// The unit the values are stated in.
 fn unit(stage: &Stage) -> &'static str {
     match stage.working.kind() {
         crate::state::stimulus_library::definition::StimulusKind::Voltage => "V",

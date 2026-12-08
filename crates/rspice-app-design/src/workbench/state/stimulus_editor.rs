@@ -19,10 +19,11 @@
 //! engine's own evaluator, and asking it for a window's worth of a modulated
 //! carrier on every frame is real work — a window drawn as measured extremes
 //! sweeps each of its columns, so it is tens of thousands of evaluations
-//! rather than hundreds. It is keyed on the three things that can change what
-//! the engine would answer — the record, the span the surface is looking
-//! through, and the transient the plan resolves omitted fields against — so a
-//! frame that changed none of them repaints the trace it already had.
+//! rather than hundreds. It is keyed on the things that can change what the
+//! engine would answer — the record, the window the surface is looking
+//! through, the transient the test resolves omitted fields against, and the
+//! test's variables — so a frame that changed none of them repaints the trace
+//! it already had.
 //!
 //! The record itself is read the same way. A PWL table can hold a hundred
 //! thousand points, and the generator's line, the contract's findings and
@@ -34,36 +35,42 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::simulation::stimulus_realize::{PreviewTiming, StimulusRealization};
+use crate::simulation::stimulus_realize::{PreviewTiming, PreviewVariables, StimulusRealization};
 use crate::state::SourceContractFinding;
 use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusId};
 
-/// Which span the proof surface looks through.
+/// Which window the proof surface looks through.
 ///
-/// Three spans, because a waveform answers three different questions: what
-/// shape is this, what does one cycle look like, and what will the run see.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Two named windows, because a waveform answers two questions: what shape is
+/// this, and what will the run see. Any other window is one the reader chose,
+/// by typing it, zooming or panning.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum PreviewSpan {
-    /// The natural span of the shape, derived from its own resolved timing.
+    /// The shape's own window, derived from its own resolved timing.
     #[default]
     Fit,
-    /// One fundamental period, for the families that have one.
-    Period,
-    /// The plan's own transient window, which is what a run would show.
+    /// The test's own transient window, which is what a run would show.
     Transient,
+    /// A window the reader chose.
+    Window {
+        /// Where it starts, in seconds.
+        start: f64,
+        /// Where it stops, in seconds.
+        stop: f64,
+    },
 }
 
 impl PreviewSpan {
-    /// The three spans, in the order the strip offers them.
-    pub const ALL: [Self; 3] = [Self::Fit, Self::Period, Self::Transient];
+    /// The named windows, in the order the strip offers them.
+    pub const ALL: [Self; 2] = [Self::Fit, Self::Transient];
 
     /// The word on the button.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Fit => "Fit",
-            Self::Period => "Period",
             Self::Transient => "Transient",
+            Self::Window { .. } => "Window",
         }
     }
 }
@@ -77,6 +84,7 @@ struct PreviewCache {
     record: StimulusDefinition,
     span: PreviewSpan,
     timing: PreviewTiming,
+    variables: PreviewVariables,
     /// The project's data folder the record's file was read from.
     data_root: Option<std::path::PathBuf>,
     realization: Arc<StimulusRealization>,
@@ -122,6 +130,10 @@ pub struct StimulusEditorState {
     /// instrument rather than one per stimulus: it is a way of looking, and
     /// a reader who chose "Transient" means it for the next stimulus too.
     pub span: PreviewSpan,
+    /// The plot's two measurement cursors, in seconds of source time. They
+    /// stay where the reader put them while the window or the stimulus
+    /// changes, as a waveform viewer's do.
+    pub cursors: rspice_ui_kit::plot::CursorPair,
     cache: Option<PreviewCache>,
     /// The last reading of the record on screen, and the field that was
     /// being typed into it.
@@ -155,8 +167,9 @@ impl StimulusEditorState {
         };
     }
 
-    /// The engine's reading of this record over this span, evaluated only when
-    /// one of the three things it depends on has changed.
+    /// The engine's reading of this record over this span, with the active
+    /// test's `variables`, evaluated only when one of the things it depends on
+    /// has changed.
     ///
     /// The record handed in on the frame before is compared as it stands; only
     /// a record that differs from it is normalized, so a record whose keys
@@ -166,10 +179,14 @@ impl StimulusEditorState {
         record: &Arc<StimulusDefinition>,
         span: PreviewSpan,
         timing: PreviewTiming,
+        variables: &PreviewVariables,
         data_root: Option<&std::path::Path>,
     ) -> Arc<StimulusRealization> {
         let window = |cache: &PreviewCache| {
-            cache.span == span && cache.timing == timing && cache.data_root.as_deref() == data_root
+            cache.span == span
+                && cache.timing == timing
+                && &cache.variables == variables
+                && cache.data_root.as_deref() == data_root
         };
         if let Some(cache) = &self.cache
             && window(cache)
@@ -187,7 +204,7 @@ impl StimulusEditorState {
         }
         self.evaluations = self.evaluations.saturating_add(1);
         let mut realization =
-            StimulusRealization::of(record, span_seconds(span), timing, data_root);
+            StimulusRealization::of(record, span_seconds(span), timing, variables, data_root);
         realization.defect = realization
             .defect
             .map(|defect| stated_in_editor(record.name(), &defect));
@@ -197,6 +214,7 @@ impl StimulusEditorState {
             record: normalized,
             span,
             timing,
+            variables: variables.clone(),
             data_root: data_root.map(std::path::Path::to_path_buf),
             realization: Arc::clone(&realization),
         });
@@ -479,14 +497,14 @@ fn own_field(record: &StimulusDefinition, field: &str) -> Option<String> {
 ///
 /// The span choice is the instrument's, and the arithmetic that turns it into
 /// seconds is the engine bridge's; this is the one word that crosses between
-/// them, so the two never grow separate notions of "Period".
+/// them, so the two never grow separate notions of a window.
 const fn span_seconds(span: PreviewSpan) -> crate::simulation::stimulus_realize::SpanChoice {
     use crate::simulation::stimulus_realize::SpanChoice;
 
     match span {
         PreviewSpan::Fit => SpanChoice::Fit,
-        PreviewSpan::Period => SpanChoice::Period,
         PreviewSpan::Transient => SpanChoice::Transient,
+        PreviewSpan::Window { start, stop } => SpanChoice::Window { start, stop },
     }
 }
 
@@ -566,18 +584,48 @@ mod tests {
         let definition = Arc::new(sine("sensor_diff_1k"));
         let timing = PreviewTiming::default();
 
-        editor.realization(&definition, PreviewSpan::Fit, timing, None);
+        editor.realization(
+            &definition,
+            PreviewSpan::Fit,
+            timing,
+            &PreviewVariables::none(),
+            None,
+        );
         let after_first = editor.evaluations();
-        editor.realization(&definition, PreviewSpan::Fit, timing, None);
-        editor.realization(&definition, PreviewSpan::Fit, timing, None);
+        editor.realization(
+            &definition,
+            PreviewSpan::Fit,
+            timing,
+            &PreviewVariables::none(),
+            None,
+        );
+        editor.realization(
+            &definition,
+            PreviewSpan::Fit,
+            timing,
+            &PreviewVariables::none(),
+            None,
+        );
         assert_eq!(editor.evaluations(), after_first, "nothing changed");
 
-        editor.realization(&definition, PreviewSpan::Transient, timing, None);
+        editor.realization(
+            &definition,
+            PreviewSpan::Transient,
+            timing,
+            &PreviewVariables::none(),
+            None,
+        );
         assert_eq!(editor.evaluations(), after_first + 1, "the span changed");
 
         let mut edited = (*definition).clone();
         edited.params = "va=6m freq=1k".to_owned();
-        editor.realization(&Arc::new(edited), PreviewSpan::Transient, timing, None);
+        editor.realization(
+            &Arc::new(edited),
+            PreviewSpan::Transient,
+            timing,
+            &PreviewVariables::none(),
+            None,
+        );
         assert_eq!(editor.evaluations(), after_first + 2, "the record changed");
     }
 }

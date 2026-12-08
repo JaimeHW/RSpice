@@ -52,6 +52,10 @@ pub struct TabbedPropertyDialogState {
     /// transient when it has one, and the card says which it used.
     pub(super) preview_timing: crate::simulation::stimulus_realize::PreviewTiming,
 
+    /// The active test's variables, which the preview reads a field holding a
+    /// design variable with, as the test's run does.
+    pub(super) preview_variables: crate::simulation::stimulus_realize::PreviewVariables,
+
     /// The instance parameters the bound model reads, when that is known:
     /// the form offers only those, as the inspector does.
     pub(super) model_reads: Option<&'static [&'static str]>,
@@ -66,6 +70,7 @@ pub struct ComponentPropertySession {
     view_path: String,
     data_root: Option<std::path::PathBuf>,
     preview_timing: crate::simulation::stimulus_realize::PreviewTiming,
+    preview_variables: crate::simulation::stimulus_realize::PreviewVariables,
     model_reads: Option<&'static [&'static str]>,
 }
 
@@ -81,6 +86,7 @@ impl ComponentPropertySession {
             component_baseline,
             data_root: None,
             preview_timing: crate::simulation::stimulus_realize::PreviewTiming::default(),
+            preview_variables: crate::simulation::stimulus_realize::PreviewVariables::none(),
             model_reads: None,
         }
     }
@@ -94,6 +100,7 @@ impl ComponentPropertySession {
             view_path: String::new(),
             data_root: None,
             preview_timing: crate::simulation::stimulus_realize::PreviewTiming::default(),
+            preview_variables: crate::simulation::stimulus_realize::PreviewVariables::none(),
             model_reads: None,
         }
     }
@@ -128,6 +135,17 @@ impl ComponentPropertySession {
         self.preview_timing = preview_timing;
         self
     }
+
+    /// Bind the active test's variables the stimulus preview reads this
+    /// source's fields with, captured when the editor opens as the timing is.
+    #[must_use]
+    pub fn with_preview_variables(
+        mut self,
+        preview_variables: crate::simulation::stimulus_realize::PreviewVariables,
+    ) -> Self {
+        self.preview_variables = preview_variables;
+        self
+    }
 }
 
 /// Live display projection.
@@ -155,10 +173,12 @@ impl TabbedPropertyDialogState {
             view_path,
             data_root,
             preview_timing,
+            preview_variables,
             model_reads,
         } = session;
         self.data_root = data_root;
         self.preview_timing = preview_timing;
+        self.preview_variables = preview_variables;
         self.model_reads = model_reads;
         self.open = true;
         self.component_id = Some(component_id);

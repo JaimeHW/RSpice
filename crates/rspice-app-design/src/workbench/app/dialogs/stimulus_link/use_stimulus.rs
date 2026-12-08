@@ -208,6 +208,7 @@ pub(super) fn render(
         &model.workspace.content.stimulus_library,
         model.workspace.content.project.data_root(),
         session.timing,
+        &session.variables,
     );
     let groups = use_groups(model, component, &session.filter, cache);
     let library = &model.workspace.content.stimulus_library;
@@ -319,9 +320,6 @@ pub(super) fn render(
                         after: after.as_ref(),
                         after_card: after_card.as_deref(),
                         changes: changes.as_ref(),
-                        undefined: undefined
-                            .as_ref()
-                            .map_or(&[][..], |(_, names)| names.as_slice()),
                     },
                 );
             },
@@ -611,9 +609,6 @@ struct Picked<'a> {
     after: Option<&'a Component>,
     after_card: Option<&'a str>,
     changes: Option<&'a UseChanges>,
-    /// The design variables the picked stimulus reads that the active test
-    /// does not define.
-    undefined: &'a [String],
 }
 
 /// The right pane: the two strips, the line the transaction writes, and what
@@ -630,7 +625,6 @@ fn preview_pane(
         after,
         after_card,
         changes,
-        undefined,
     } = picked;
     let width = ui.available_width();
     let unit = placed_sources::source_unit(component);
@@ -645,24 +639,32 @@ fn preview_pane(
             ui.spacing_mut().item_spacing.y = 0.0;
             // The candidate follows the picked stimulus, so both rows are read
             // through the project's source data as the run reads them.
-            let mut specs = vec![source_preview::preview_spec(component, source_data)];
+            let mut specs = vec![source_preview::preview_spec(
+                component,
+                source_data,
+                &session.variables,
+            )];
             specs.extend(after.map(|candidate| {
-                source_preview::preview_spec(candidate, source_data)
-                    .map_err(|reason| plain_problem(reason, undefined))
+                source_preview::preview_spec(candidate, source_data, &session.variables)
             }));
-            // Both rows over one part of the run, so an edge in one stands over
-            // the same time in the other.
+            // Both rows over one window that holds both shapes, so an edge in
+            // one stands over the same time in the other, and a stimulus whose
+            // first edge comes after the current source's whole shape still
+            // shows that edge.
             let curves = source_preview::source_curves(&specs, session.timing);
             let now = &curves.curves[0];
             let next = curves.curves.get(1);
             let after_caption = picked.map(|definition| {
-                format!(
-                    "Following \u{00b7} {} \u{00b7} {}",
-                    definition.name(),
-                    definition.family().label()
+                curves.caption(
+                    1,
+                    &format!(
+                        "Following \u{00b7} {} \u{00b7} {}",
+                        definition.name(),
+                        definition.family().label()
+                    ),
                 )
             });
-            let now_caption = format!("Now \u{00b7} {family}");
+            let now_caption = curves.caption(0, &format!("Now \u{00b7} {family}"));
             let mut strips = vec![source_preview::Strip {
                 curve: now,
                 unit,
@@ -688,6 +690,10 @@ fn preview_pane(
                     window: Some(session.timing),
                 },
             );
+            if let Some(values) = source_preview::values_used(&curves.used) {
+                ui.add_space(4.0);
+                shell::caption_row(ui, &format!("Drawn with {values}"), None);
+            }
             if picked.is_none() {
                 ui.add_space(6.0);
                 shell::caption_row(
@@ -725,21 +731,4 @@ fn preview_pane(
                 ],
             );
         });
-}
-
-/// The preview's refusal in the dialog's words: a stimulus that reads a
-/// design variable the active test leaves undefined says so by name, as the
-/// warning under the list does, rather than in the engine's terms.
-fn plain_problem(reason: String, undefined: &[String]) -> String {
-    undefined
-        .iter()
-        .find(|name| {
-            reason.to_ascii_lowercase().contains(&format!(
-                "undefined parameter: {}",
-                name.to_ascii_lowercase()
-            ))
-        })
-        .map_or(reason, |name| {
-            format!("{name} is not defined in the active test.")
-        })
 }

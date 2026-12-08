@@ -34,6 +34,7 @@
 use rspice_core::netlist::SourceSpec;
 
 use super::derived::{breakpoints_between, resolution_period};
+use super::table::Table;
 use super::{PreviewTiming, PreviewWindow, WaveformReadouts, evaluate_at, transient_part};
 
 /// How few columns of a window a period may cover before the window is drawn as
@@ -213,6 +214,9 @@ pub fn sample_trace(
     }
     let shape = transient_part(spec);
     let pitch = span / (window.samples - 1) as f64;
+    if let Some(Ok(table)) = Table::of(shape) {
+        return table_trace(spec, shape, &table, window, timing, pitch);
+    }
     let period = resolution_period(shape, timing);
     if period.is_some_and(|period| repeats_too_fast(period, window)) {
         return envelope(spec, shape, window, timing, period, pitch);
@@ -238,6 +242,63 @@ pub(super) fn repeats_too_fast(period: f64, window: PreviewWindow) -> bool {
     window.samples >= 2
         && span > 0.0
         && period < ENVELOPE_COLUMNS_PER_CYCLE * span / (window.samples - 1) as f64
+}
+
+/// A table drawn from its own points: a curve through every one of them where
+/// the window can carry them, else one band per column between the lowest and
+/// highest level the column holds, which for a table is its points' and its
+/// two edges' levels, exactly.
+fn table_trace(
+    spec: &SourceSpec,
+    shape: &SourceSpec,
+    table: &Table,
+    window: PreviewWindow,
+    timing: PreviewTiming,
+    pitch: f64,
+) -> WaveformTrace {
+    if table.count_between(window.start, window.stop, MAX_MERGED_BREAKPOINTS)
+        <= MAX_MERGED_BREAKPOINTS
+    {
+        let mut times = breakpoints_between(
+            shape,
+            timing,
+            window.start,
+            window.stop,
+            MAX_MERGED_BREAKPOINTS,
+        )
+        .times;
+        table.points_between(window.start, window.stop, |time, _| {
+            times.push(time);
+            true
+        });
+        return curve(spec, window, timing, &times);
+    }
+    let half = pitch * 0.5;
+    let columns = (0..window.samples)
+        .map(|index| {
+            let time = window.start + pitch * index as f64;
+            let from = (time - half).max(window.start);
+            let to = (time + half).min(window.stop);
+            let edges = [
+                evaluate_at(spec, from, timing),
+                evaluate_at(spec, to, timing),
+            ];
+            let (mut minimum, mut maximum) = (edges[0].min(edges[1]), edges[0].max(edges[1]));
+            if let Some((low, high)) = table.extremes_between(from, to) {
+                minimum = minimum.min(low);
+                maximum = maximum.max(high);
+            }
+            EnvelopeColumn {
+                time,
+                minimum,
+                maximum,
+            }
+        })
+        .collect();
+    WaveformTrace::Envelope {
+        columns,
+        cycles: None,
+    }
 }
 
 /// The uniform grid with the window's own breakpoints merged into it.
@@ -293,9 +354,16 @@ fn envelope(
             let time = window.start + pitch * index as f64;
             let from = (time - half).max(window.start);
             let to = (time + half).min(window.stop);
-            let to = match period {
-                Some(period) if period < to - from => from + period,
-                _ => to,
+            // A column is measured over one whole cycle: a column narrower
+            // than the cycle would miss the peak in some columns and not in
+            // others, and the band's edge would be notched where it missed.
+            let (from, to) = match period {
+                Some(period) if period < to - from => (from, from + period),
+                Some(period) if period > pitch => (
+                    (time - period * 0.5).max(window.start),
+                    (time + period * 0.5).min(window.stop),
+                ),
+                _ => (from, to),
             };
             let (minimum, maximum) = extremes(spec, shape, timing, from, to);
             EnvelopeColumn {
@@ -417,6 +485,42 @@ mod tests {
             sample_trace(&pulse, window(2e-6), timing(1e-3)).readouts(),
             "a measured window reads what one period of it reads"
         );
+    }
+
+    /// An AM carrier whose cycle is a little wider than a column is measured
+    /// over a whole cycle at every column, so the band's edge follows the
+    /// modulation. Measured over the column alone, one column in five missed
+    /// the carrier's peak and the edge was notched a quarter of its height.
+    #[test]
+    fn an_am_band_states_the_carriers_whole_swing_at_every_column() {
+        let am = spec("AM(0 100m 80m 1k 150k)");
+        let span = window(2.5e-3);
+        let trace = sample_trace(&am, span, timing(1e-3));
+        let carrier = 1.0 / 150e3;
+        for column in columns_of(&trace) {
+            let (from, to) = (column.time - carrier * 0.5, column.time + carrier * 0.5);
+            if from < span.start || to > span.stop {
+                continue;
+            }
+            let swing = (0..=400)
+                .map(|step| {
+                    evaluate_at(
+                        &am,
+                        from + (to - from) * f64::from(step) / 400.0,
+                        timing(1e-3),
+                    )
+                })
+                .fold(f64::NEG_INFINITY, f64::max);
+            // A sweep of COLUMN_SWEEP steps a cycle reads a sine's peak to
+            // within 1 - cos(pi / 24), under one per cent; a notch was a
+            // quarter of the swing.
+            assert!(
+                (column.maximum - swing).abs() <= swing.abs() * 0.01,
+                "at {} s the band reads {} V and the carrier swings to {swing} V",
+                column.time,
+                column.maximum
+            );
+        }
     }
 
     /// A window that can carry its waveform keeps carrying it: the uniform

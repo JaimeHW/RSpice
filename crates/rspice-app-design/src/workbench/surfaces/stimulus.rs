@@ -87,6 +87,12 @@ pub(super) enum StageAction {
     SelectPoint(Option<usize>),
     /// Look through a different span.
     SetSpan(PreviewSpan),
+    /// Place the next measurement cursor at this time.
+    PlaceCursor(f64),
+    /// Move one measurement cursor to this time.
+    MoveCursor(rspice_ui_kit::plot::CursorId, f64),
+    /// Take both measurement cursors off the plot.
+    ClearCursors,
     /// Take back the last change to the project's stimuli.
     Undo,
     /// Put back the change Undo took back.
@@ -158,6 +164,8 @@ pub struct Stage {
     pub timing: PreviewTiming,
     /// Which span the surface is looking through.
     pub span: PreviewSpan,
+    /// Where the plot's measurement cursors stand.
+    pub cursors: rspice_ui_kit::plot::CursorPair,
     /// Which PWL row is selected.
     pub selected_point: Option<usize>,
     /// The specification this definition emits, or the generator's refusals.
@@ -356,6 +364,8 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
     }
     let name = cx.state.selected_stimulus_definition.clone()?;
     let timing = crate::workbench::app::actions::property_edit::stimulus_preview_timing(cx.model);
+    let variables =
+        crate::workbench::app::actions::property_edit::stimulus_preview_variables(cx.model);
     let read_only = cx.model.safe_mode.project_read_only();
     let can_undo =
         !read_only && stimulus_step_available(cx.model, &cx.state.symbol, HistoryDirection::Undo);
@@ -376,6 +386,7 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
     };
     let editor = &mut cx.state.stimulus_editor;
     let span = editor.span;
+    let cursors = editor.cursors;
     let selected_point = editor.selected_point(reading.held.id());
     let editing_field = editor.editing_field(reading.held.id()).map(str::to_owned);
     let focus_name = editor.take_focus_name() && !read_only;
@@ -389,10 +400,13 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
         .project
         .data_root()
         .map(std::path::Path::to_path_buf);
-    let realization =
-        cx.state
-            .stimulus_editor
-            .realization(&reading.record, span, timing, data_root.as_deref());
+    let realization = cx.state.stimulus_editor.realization(
+        &reading.record,
+        span,
+        timing,
+        &variables,
+        data_root.as_deref(),
+    );
     Some(Stage {
         held: reading.held,
         working: reading.record,
@@ -403,6 +417,7 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
         realization,
         timing,
         span,
+        cursors,
         selected_point,
         spec: reading.spec,
         users,
@@ -652,6 +667,9 @@ fn apply(cx: &mut Cx<'_, DesignFeature>, stage: &Stage, action: StageAction) {
             | StageAction::CancelField
             | StageAction::SelectPoint(_)
             | StageAction::SetSpan(_)
+            | StageAction::PlaceCursor(_)
+            | StageAction::MoveCursor(..)
+            | StageAction::ClearCursors
             | StageAction::Copy(_)
             | StageAction::Refused(_)
     );
@@ -712,6 +730,13 @@ fn apply(cx: &mut Cx<'_, DesignFeature>, stage: &Stage, action: StageAction) {
             cx.state.stimulus_editor.select_point(stimulus_id, index);
         }
         StageAction::SetSpan(span) => cx.state.stimulus_editor.span = span,
+        StageAction::PlaceCursor(time) => {
+            cx.state.stimulus_editor.cursors.place(time);
+        }
+        StageAction::MoveCursor(cursor, time) => {
+            cx.state.stimulus_editor.cursors.set(cursor, time);
+        }
+        StageAction::ClearCursors => cx.state.stimulus_editor.cursors.clear(),
         StageAction::Undo => cx.execute(ids::UNDO),
         StageAction::Redo => cx.execute(ids::REDO),
         StageAction::Duplicate => stimulus::duplicate_definition(

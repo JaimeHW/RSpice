@@ -324,9 +324,19 @@ fn the_minis_follow_the_plan_timing_and_forget_a_deleted_stimulus() {
     };
     let library = app.state.model.workspace.content.stimulus_library.clone();
     let browser = &mut app.state.design.stimulus_browser;
-    browser.minis(&library, None, timing);
+    browser.minis(
+        &library,
+        None,
+        timing,
+        &rspice_app_state::simulation::stimulus_realize::PreviewVariables::none(),
+    );
     let first = browser.evaluations();
-    browser.minis(&library, None, longer);
+    browser.minis(
+        &library,
+        None,
+        longer,
+        &rspice_app_state::simulation::stimulus_realize::PreviewVariables::none(),
+    );
     assert_eq!(
         browser.evaluations(),
         first * 2,
@@ -339,17 +349,30 @@ fn the_minis_follow_the_plan_timing_and_forget_a_deleted_stimulus() {
         .expect("nothing follows it");
     let library = app.state.model.workspace.content.stimulus_library.clone();
     let browser = &mut app.state.design.stimulus_browser;
-    assert_eq!(browser.minis(&library, None, longer).len(), 13);
+    assert_eq!(
+        browser
+            .minis(
+                &library,
+                None,
+                longer,
+                &rspice_app_state::simulation::stimulus_realize::PreviewVariables::none()
+            )
+            .len(),
+        13
+    );
     assert!(
         browser.mini(&gone).is_none(),
         "a deleted stimulus kept its picture"
     );
 }
 
-/// A definition the engine can step through holds a curve; one it cannot holds
-/// the refusal, which is what the row paints a mark for instead of a line.
+/// A definition the engine can step through holds a curve, a noise train
+/// included, drawn as the one realisation a run of it would play; one it
+/// cannot draw, because it reads a variable the active test does not define,
+/// holds the refusal, which is what the row paints a mark for instead of a
+/// line.
 #[test]
-fn a_family_with_no_waveform_at_this_boundary_holds_its_refusal_rather_than_a_curve() {
+fn a_row_holds_a_curve_for_every_shape_the_test_can_draw_and_a_refusal_otherwise() {
     use rspice_app_state::simulation::stimulus_realize::WaveformTrace;
 
     let mut app = RSpiceApp::test_instance();
@@ -368,8 +391,15 @@ fn a_family_with_no_waveform_at_this_boundary_holds_its_refusal_rather_than_a_cu
         .mini(&held(&app.state, "supply_trnoise"))
         .expect("the noise train was evaluated");
     assert!(
-        noise.is_err(),
-        "a noise train claimed a waveform it has no way to produce"
+        matches!(noise, Ok(WaveformTrace::Curve(samples)) if samples.len() > 8),
+        "the noise train has no realisation to draw: {noise:?}"
+    );
+    let undefined = browser_state
+        .mini(&held(&app.state, "vref_mid"))
+        .expect("the level was evaluated");
+    assert!(
+        matches!(undefined, Err(why) if why.contains("VCM_REF")),
+        "a level the test cannot resolve drew as if it could: {undefined:?}"
     );
 }
 

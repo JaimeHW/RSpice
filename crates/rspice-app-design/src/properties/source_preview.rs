@@ -21,7 +21,8 @@ use egui::{Align2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use rspice_core::netlist::SourceSpec;
 
 use crate::simulation::stimulus_realize::{
-    self, PreviewTiming, PreviewWindow, WaveformReadouts, WaveformTrace,
+    self, PreviewTiming, PreviewVariables, PreviewWindow, VariableUsed, WaveformReadouts,
+    WaveformTrace,
 };
 use crate::state::Component;
 use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusFamily, StimulusId};
@@ -73,12 +74,14 @@ pub(crate) fn display_spelling(value: f64, unit: &str) -> String {
 /// stimulus edited in another surface while the list is up redraws rather
 /// than showing the picture it had. The plot timing the minis were drawn at
 /// is held beside them: a field a stimulus leaves out resolves against the
-/// plan's transient, so a changed transient redraws every mini. A stimulus
+/// test's transient, and a field holding a design variable reads the test's
+/// value, so a changed transient or variable redraws every mini. A stimulus
 /// the library no longer holds has its mini dropped, so a list held for a
 /// whole session keeps only the pictures it can still show.
 #[derive(Debug, Clone, Default)]
 pub struct MiniCache {
     timing: Option<PreviewTiming>,
+    variables: Option<PreviewVariables>,
     minis: std::collections::HashMap<MiniKey, Result<WaveformTrace, String>>,
 }
 
@@ -141,9 +144,9 @@ impl MiniKey {
     }
 }
 
-/// Evaluate every definition's mini that is not already held at `timing`,
-/// drop the minis of stimuli `library` no longer holds as it stands, and
-/// report how many were evaluated.
+/// Evaluate every definition's mini that is not already held at `timing`
+/// with the active test's `variables`, drop the minis of stimuli `library` no
+/// longer holds as it stands, and report how many were evaluated.
 ///
 /// The count is what the tests read: a claim about per-frame cost is only worth
 /// making if something can hold the surface to it.
@@ -152,10 +155,12 @@ pub fn ensure_minis(
     library: &crate::state::StimulusLibrary,
     data_root: Option<&std::path::Path>,
     timing: PreviewTiming,
+    variables: &PreviewVariables,
 ) -> usize {
-    if cache.timing != Some(timing) {
+    if cache.timing != Some(timing) || cache.variables.as_ref() != Some(variables) {
         cache.minis.clear();
         cache.timing = Some(timing);
+        cache.variables = Some(variables.clone());
     }
     let held = library
         .definitions()
@@ -169,14 +174,16 @@ pub fn ensure_minis(
         if cache.minis.contains_key(&key) {
             continue;
         }
-        // Over the shape's own fit span, which is the window the instrument
+        // In the shape's own window, which is the window the instrument
         // opens a definition in: a list row says what a definition is, and a
         // forty millisecond brownout drawn over a one millisecond transient is
         // a flat line that says nothing.
         cache.minis.insert(
             key,
-            stimulus_realize::shape_trace(
-                stimulus_realize::definition_spec(definition, data_root),
+            stimulus_realize::definition_trace(
+                definition,
+                data_root,
+                variables,
                 MINI_SAMPLES,
                 timing,
             ),
@@ -199,6 +206,37 @@ pub(crate) struct SourceCurves {
     /// Each source's waveform over the span, or why the engine cannot draw
     /// one, in the order the sources were given.
     pub curves: Vec<Result<WaveformTrace, String>>,
+    /// The active test's variables the sources read, at the values they were
+    /// drawn with, each named once.
+    pub used: Vec<VariableUsed>,
+    /// For each curve, whether it is one realisation of a noise or random
+    /// train rather than the source's one waveform.
+    pub realisations: Vec<bool>,
+    /// The run seed the realisations were drawn from: the test's noise seed,
+    /// or `None` for the engine's own default.
+    pub seed: Option<u64>,
+}
+
+impl SourceCurves {
+    /// What the curve at `index` is, in a row caption's words: one
+    /// realisation and its seed for a noise or random train, else `plain`.
+    pub(crate) fn caption(&self, index: usize, plain: &str) -> String {
+        if !self.realisations.get(index).copied().unwrap_or(false) {
+            return plain.to_owned();
+        }
+        let seed = self
+            .seed
+            .map_or_else(|| "default seed".to_owned(), |seed| format!("seed {seed}"));
+        format!("{plain} \u{b7} one realisation \u{b7} {seed}")
+    }
+}
+
+/// A source the engine can draw: its specification, the name a run of it
+/// draws a noise train for, and the variables it reads.
+pub(crate) struct PreviewSource {
+    spec: SourceSpec,
+    name: String,
+    used: Vec<VariableUsed>,
 }
 
 /// This source's specification as the engine reads it, or why it cannot.
@@ -208,38 +246,64 @@ pub(crate) struct SourceCurves {
 /// them would be a second voice saying the same thing differently.
 ///
 /// `source_data` is the project's, so a follower reads its stimulus and a
-/// data file is read from the file the run would.
+/// data file is read from the file the run would; `variables` are the active
+/// test's, so a field holding one reads the value the test's run reads.
 pub(crate) fn preview_spec(
     component: &Component,
     source_data: NetlistSourceData<'_>,
-) -> Result<SourceSpec, String> {
-    let spec = stimulus_realize::source_spec(component, source_data)?;
-    match stimulus_realize::preview_defect(&spec) {
+    variables: &PreviewVariables,
+) -> Result<PreviewSource, String> {
+    let read = stimulus_realize::read_source(component, source_data, variables)?;
+    match stimulus_realize::preview_defect(&read.spec) {
         Some(defect) => Err(defect),
-        None => Ok(spec),
+        None => Ok(PreviewSource {
+            spec: read.spec,
+            name: component.spice_instance_name(),
+            used: read.used,
+        }),
     }
 }
 
-/// Each of these sources' waveforms over the one part of the run every one of
-/// them reads as a line over.
+/// Each of these sources' waveforms over one window that shows every one of
+/// them: the union of their own windows.
 pub(crate) fn source_curves(
-    specs: &[Result<SourceSpec, String>],
+    sources: &[Result<PreviewSource, String>],
     timing: PreviewTiming,
 ) -> SourceCurves {
-    let drawable = specs
+    let drawable = sources
         .iter()
-        .filter_map(|spec| spec.as_ref().ok())
+        .filter_map(|source| source.as_ref().ok().map(|source| &source.spec))
         .collect::<Vec<_>>();
     let span = stimulus_realize::legible_window(&drawable, timing, PREVIEW_SAMPLES);
+    let mut used: Vec<VariableUsed> = Vec::new();
+    for variable in sources
+        .iter()
+        .filter_map(|source| source.as_ref().ok())
+        .flat_map(|source| source.used.iter())
+    {
+        if !used.iter().any(|held| held.name == variable.name) {
+            used.push(variable.clone());
+        }
+    }
     SourceCurves {
         span,
-        curves: specs
+        curves: sources
             .iter()
-            .map(|spec| {
-                let spec = spec.as_ref().map_err(Clone::clone)?;
-                Ok(stimulus_realize::sample_trace(spec, span, timing))
+            .map(|source| {
+                let source = source.as_ref().map_err(Clone::clone)?;
+                stimulus_realize::draw_trace(&source.spec, &source.name, span, timing)
             })
             .collect(),
+        used,
+        realisations: sources
+            .iter()
+            .map(|source| {
+                source
+                    .as_ref()
+                    .is_ok_and(|source| stimulus_realize::draws_a_train(&source.spec))
+            })
+            .collect(),
+        seed: timing.noise_seed,
     }
 }
 
@@ -248,8 +312,25 @@ pub(crate) fn source_curve(
     component: &Component,
     timing: PreviewTiming,
     source_data: NetlistSourceData<'_>,
+    variables: &PreviewVariables,
 ) -> SourceCurves {
-    source_curves(&[preview_spec(component, source_data)], timing)
+    source_curves(&[preview_spec(component, source_data, variables)], timing)
+}
+
+/// The values a preview was drawn with, as one line: `VDD = 3.3, VCM = 1.65`.
+pub(crate) fn values_used(used: &[VariableUsed]) -> Option<String> {
+    (!used.is_empty()).then(|| {
+        used.iter()
+            .map(|variable| {
+                format!(
+                    "{} = {}",
+                    variable.name,
+                    rspice_results::number_format::fmt_reading(variable.value, "", 6)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    })
 }
 
 /// One row of a stacked waveform instrument.
@@ -265,8 +346,8 @@ pub(crate) struct Strip<'a> {
     /// The quantity the value labels carry: `V` for a voltage source, `A` for
     /// a current source.
     pub unit: &'a str,
-    /// Accent for the card a transaction would leave behind, neutral for the
-    /// card that is there now.
+    /// The trace ink for the card a transaction would leave behind, neutral
+    /// for the card that is there now.
     pub accent: bool,
     /// What this row shows, in its own caption row above its plot.
     pub caption: &'a str,
@@ -619,7 +700,7 @@ fn paint_row(
     }
     let Ok(trace) = strip.curve else { return };
     let ink = if strip.accent {
-        t.color.accent
+        t.color.traces[0]
     } else {
         t.color.text_dim
     };
@@ -825,7 +906,7 @@ pub(crate) fn paint_mini(
         egui::StrokeKind::Inside,
     );
     let ink = if enabled {
-        t.color.accent
+        t.color.traces[0]
     } else {
         t.color.text_faint
     };
@@ -841,6 +922,12 @@ pub(crate) fn paint_mini(
             };
             paint_trace(painter, trace, &placement, ink, 1.0);
         }
+        // A definition reading a variable the active test does not define is
+        // still the shape its type draws: its type's mark, faint, never a flat
+        // line that reads as a level.
+        (Err(_), _) if gap.names_variable => {
+            paint_family_mark(painter, plot, gap.family, t.color.text_faint);
+        }
         // A card the engine refused, for a definition that should have drawn,
         // is the one case a mark must not read as data: the flat line this
         // used to draw is a level the definition does not hold.
@@ -850,7 +937,7 @@ pub(crate) fn paint_mini(
             crate::ui::widgets::StatusMark::Warning,
             t.color.warn,
         ),
-        _ => paint_boundary_mark(painter, plot, gap.family, t.color.text_faint),
+        _ => paint_unread_table(painter, plot, t.color.text_faint),
     }
 }
 
@@ -860,43 +947,24 @@ pub(crate) struct MiniGap {
     /// The family whose mark stands in for the curve.
     family: StimulusFamily,
     /// Whether having no curve is ordinary for this definition, so the mark is
-    /// the family's own rather than a warning.
+    /// not a warning: a `PWL FILE` table or a wave file is read from a path
+    /// this process may not be able to reach.
     ordinary: bool,
+    /// Whether the definition reads a design variable, so having no curve
+    /// means the active test does not define it, and the mark is its type's.
+    names_variable: bool,
 }
 
 impl MiniGap {
     /// What a definition with no curve shows.
-    ///
-    /// Two cases are ordinary. A noise train, a random train and a `PWL FILE`
-    /// table have no waveform until a run builds them. And a definition that
-    /// names a design variable (`{VSUP}` for a supply level is how most
-    /// libraries are written) resolves when a deck knows its own `.param`s,
-    /// which a preview parsing against an empty scope never does. A warning on
-    /// either would teach a reader to ignore the mark.
     pub(crate) fn of(definition: &StimulusDefinition) -> Self {
         let family = definition.family();
         Self {
             family,
-            ordinary: boundary_family(family)
-                || stimulus_realize::names_design_variable(definition),
+            ordinary: matches!(family, StimulusFamily::PwlFile | StimulusFamily::WaveFile),
+            names_variable: stimulus_realize::names_design_variable(definition),
         }
     }
-}
-
-/// Whether this family has no waveform at this boundary at all, as opposed to
-/// one the engine declined to evaluate.
-///
-/// The three are `preview_defect`'s own: a noise train and a random train are
-/// expanded when a transient starts, and a `PWL FILE` table is read from a path
-/// this process may not be able to reach.
-const fn boundary_family(family: StimulusFamily) -> bool {
-    matches!(
-        family,
-        StimulusFamily::Trnoise
-            | StimulusFamily::Trrandom
-            | StimulusFamily::PwlFile
-            | StimulusFamily::WaveFile
-    )
 }
 
 /// The family's own mark, drawn as geometry.
@@ -1024,68 +1092,10 @@ fn family_sine(
         .collect()
 }
 
-/// The mark a family with no waveform at this boundary shows instead of a
-/// curve.
-///
-/// Drawn as vectors: the bundled Plex faces carry no glyph for any of these, so
-/// a character here would rasterize as a tofu box, and the three families that
-/// reach this arm are exactly the three the engine cannot step through until a
-/// run builds them.
-///
-/// Deliberately not [`paint_family_mark`]: this arm is drawn because there is
-/// no waveform, and the identity mark is a picture of one.
-fn paint_boundary_mark(
-    painter: &egui::Painter,
-    plot: Rect,
-    family: StimulusFamily,
-    ink: egui::Color32,
-) {
-    let stroke = Stroke::new(1.0, ink);
-    let middle = plot.center().y;
-    match family {
-        // A noise train: many small excursions about the level it holds.
-        StimulusFamily::Trnoise => {
-            let amplitudes = [
-                0.0_f32, 0.7, -0.4, 0.9, -0.8, 0.3, -0.6, 0.5, -0.9, 0.4, 0.0,
-            ];
-            let last = (amplitudes.len() - 1) as f32;
-            let points = amplitudes
-                .iter()
-                .enumerate()
-                .map(|(index, amplitude)| {
-                    pos2(
-                        egui::lerp(plot.left()..=plot.right(), index as f32 / last),
-                        middle + amplitude * plot.height() * 0.4,
-                    )
-                })
-                .collect::<Vec<_>>();
-            painter.add(egui::Shape::line(points, stroke));
-        }
-        // A random sample train: held levels with abrupt transitions.
-        StimulusFamily::Trrandom => {
-            let levels = [0.5_f32, -0.6, 0.2, -0.3];
-            let mut points = Vec::with_capacity(levels.len() * 2);
-            for (index, level) in levels.iter().enumerate() {
-                let left = egui::lerp(
-                    plot.left()..=plot.right(),
-                    index as f32 / levels.len() as f32,
-                );
-                let right = egui::lerp(
-                    plot.left()..=plot.right(),
-                    (index + 1) as f32 / levels.len() as f32,
-                );
-                let y = middle + level * plot.height() * 0.4;
-                points.push(pos2(left, y));
-                points.push(pos2(right, y));
-            }
-            painter.add(egui::Shape::line(points, stroke));
-        }
-        // Everything else that reaches this arm is a table the engine could not
-        // read: the level it does hold, drawn as the flat line it is.
-        _ => {
-            painter.hline(plot.x_range(), middle, stroke);
-        }
-    }
+/// What a mini shows for a table the engine could not read: a flat line, the
+/// level a missing table leaves the source at, in the faint ink.
+fn paint_unread_table(painter: &egui::Painter, plot: Rect, ink: egui::Color32) {
+    painter.hline(plot.x_range(), plot.center().y, Stroke::new(1.0, ink));
 }
 
 /// The component editor's preview card: one waveform row in its own frame.
@@ -1101,6 +1111,12 @@ pub(crate) fn paint_preview_card(
     let Some(curve) = curves.curves.first() else {
         return;
     };
+    // The values a variable-held field was drawn with, said where the curve
+    // is, so a reader knows which test's numbers they are looking at.
+    let caption = match values_used(&curves.used) {
+        Some(values) => curves.caption(0, &format!("Waveform with {values}")),
+        None => curves.caption(0, "Waveform"),
+    };
     paint_instrument(
         ui,
         &Instrument {
@@ -1108,7 +1124,7 @@ pub(crate) fn paint_preview_card(
                 curve,
                 unit,
                 accent: true,
-                caption: "Engine-evaluated waveform",
+                caption: &caption,
                 label: "the waveform this source produces",
             }],
             row_height: 104.0,

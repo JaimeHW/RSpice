@@ -61,7 +61,12 @@ pub(super) fn render(
         .stimulus_library
         .driven(component)
         .into_owned();
-    let curves = source_preview::source_curve(&driven, session.timing, model.source_data());
+    let curves = source_preview::source_curve(
+        &driven,
+        session.timing,
+        model.source_data(),
+        &session.variables,
+    );
     // The refusal of the last attempt stays in the dialog, where the reader
     // can change what it names, rather than in a log they are not reading.
     let (hint, tone) = match &session.error {

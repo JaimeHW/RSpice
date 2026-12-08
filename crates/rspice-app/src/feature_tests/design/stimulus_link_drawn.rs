@@ -73,6 +73,7 @@ fn groups_of(app: &RSpiceApp, id: u64, filter: &str, cache: &mut MiniCache) -> V
         &app.state.model.workspace.content.stimulus_library,
         None,
         PreviewTiming::default(),
+        &rspice_app_state::simulation::stimulus_realize::PreviewVariables::none(),
     );
     let component = instance_of(app, id);
     use_groups(&app.state.model, &component, filter, cache)
@@ -379,6 +380,7 @@ fn arrow_keys_walk_across_the_groups_and_stop_at_the_ends() {
         &app.state.model.workspace.content.stimulus_library,
         None,
         PreviewTiming::default(),
+        &rspice_app_state::simulation::stimulus_realize::PreviewVariables::none(),
     );
     let component = instance_of(&app, id);
     let groups = use_groups(&app.state.model, &component, "", &cache);
@@ -426,13 +428,25 @@ fn the_list_minis_are_evaluated_once_per_stimulus_content() {
     let timing = PreviewTiming::default();
     let library = |app: &RSpiceApp| app.state.model.workspace.content.stimulus_library.clone();
     assert_eq!(
-        ensure_minis(&mut cache, &library(&app), None, timing),
+        ensure_minis(
+            &mut cache,
+            &library(&app),
+            None,
+            timing,
+            &rspice_app_state::simulation::stimulus_realize::PreviewVariables::none()
+        ),
         5,
         "the first frame evaluates every stimulus the library holds"
     );
     for _ in 0..3 {
         assert_eq!(
-            ensure_minis(&mut cache, &library(&app), None, timing),
+            ensure_minis(
+                &mut cache,
+                &library(&app),
+                None,
+                timing,
+                &rspice_app_state::simulation::stimulus_realize::PreviewVariables::none()
+            ),
             0,
             "later frames evaluate nothing"
         );
@@ -451,7 +465,13 @@ fn the_list_minis_are_evaluated_once_per_stimulus_content() {
         ))
         .expect("insert");
     assert_eq!(
-        ensure_minis(&mut cache, &library(&app), None, timing),
+        ensure_minis(
+            &mut cache,
+            &library(&app),
+            None,
+            timing,
+            &rspice_app_state::simulation::stimulus_realize::PreviewVariables::none()
+        ),
         1,
         "a stimulus the library gained is evaluated, and only it"
     );
@@ -469,7 +489,13 @@ fn the_list_minis_are_evaluated_once_per_stimulus_content() {
         .expect("held")
         .params = "v2=3.3 pw=1u per=2u".to_owned();
     assert_eq!(
-        ensure_minis(&mut cache, &library(&app), None, timing),
+        ensure_minis(
+            &mut cache,
+            &library(&app),
+            None,
+            timing,
+            &rspice_app_state::simulation::stimulus_realize::PreviewVariables::none()
+        ),
         1,
         "the edited stimulus is evaluated again, and only it"
     );
@@ -802,8 +828,9 @@ fn nothing_the_dialog_paints_is_exponent_notation() {
 }
 
 /// A pulse train the run holds five hundred cycles of is previewed over its
-/// first three periods, both rows over that one span, and the caption says
-/// which part of the run it is. Over the whole run it painted a solid band.
+/// first two periods, as the editor fits it, both rows over that one span, and
+/// the caption says which part of the run it is. Over the whole run it painted
+/// a solid band.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_fast_source_is_previewed_over_its_first_periods() {
@@ -815,7 +842,7 @@ fn a_fast_source_is_previewed_over_its_first_periods() {
     let runs = painted.text.lines().collect::<Vec<_>>();
     assert!(
         runs.iter()
-            .any(|run| run.starts_with("Now \u{b7} PULSE \u{b7} first 6 ") && run.ends_with('s')),
+            .any(|run| run.starts_with("Now \u{b7} PULSE \u{b7} first 4 ") && run.ends_with('s')),
         "the caption never said what part of the run it shows: {runs:?}"
     );
     assert!(
@@ -824,12 +851,37 @@ fn a_fast_source_is_previewed_over_its_first_periods() {
     );
     assert!(
         runs.iter()
-            .any(|run| run.starts_with("6 ") && run.ends_with('s')),
+            .any(|run| run.starts_with("4 ") && run.ends_with('s')),
         "the time axis does not end at the span's end: {runs:?}"
     );
     assert!(
         !runs.iter().any(|run| run.contains("envelope")),
         "a row was still drawn as a band: {runs:?}"
+    );
+}
+
+/// A stimulus whose first edge comes long after the current source's whole
+/// shape is previewed over a window that holds both: its edge is drawn, not a
+/// flat line over the current source's first microseconds. The current
+/// source is a clock that keeps running, so the window starts at the delay
+/// and both rows are drawn as curves rather than a hundred cycles of a band.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_after_strip_shows_a_delayed_stimulus_first_edge() {
+    let painted = painted(Scene::UseDelayed, egui::vec2(1024.0, 640.0), Mode::Dark);
+    let runs = painted.text.lines().collect::<Vec<_>>();
+    assert!(
+        runs.iter()
+            .any(|run| run.starts_with("104 ") && run.ends_with('s')),
+        "the time axis does not reach past the delayed edge: {runs:?}"
+    );
+    assert!(
+        runs.iter().any(|run| run.contains("1.8 V")),
+        "the after strip never reached its high level: {runs:?}"
+    );
+    assert!(
+        !runs.iter().any(|run| run.contains("envelope")),
+        "a row was drawn as a band: {runs:?}"
     );
 }
 
@@ -1000,6 +1052,8 @@ pub(crate) fn instance_of(app: &RSpiceApp, id: u64) -> Component {
 enum Scene {
     /// Use over the five-stimulus library, with an optional pick.
     Use(Option<&'static str>),
+    /// Use with a clock delayed by 100 µs added to the library and picked.
+    UseDelayed,
     /// Save, optionally with a name the library already holds.
     Save(Option<&'static str>),
 }
@@ -1009,9 +1063,23 @@ impl Scene {
     /// One app with this scene's dialog already open on it.
     fn open(self) -> RSpiceApp {
         let (mut app, id) = wide_fixture();
+        if matches!(self, Self::UseDelayed) {
+            app.state
+                .model
+                .workspace
+                .content
+                .stimulus_library
+                .insert(definition(
+                    "late_clock",
+                    ComponentType::VoltageSourcePulse,
+                    "0",
+                    "v2=1.8 td=100u pw=1u per=2u",
+                ))
+                .expect("insert");
+        }
         let mode = match self {
             Self::Save(_) => StimulusLinkMode::Save,
-            Self::Use(_) => StimulusLinkMode::Use,
+            Self::Use(_) | Self::UseDelayed => StimulusLinkMode::Use,
         };
         open_stimulus_link(
             &mut app.state.design.stimulus_link,
@@ -1022,6 +1090,9 @@ impl Scene {
         .expect("opens");
         match self {
             Self::Use(pick) => app.state.design.stimulus_link.pick = pick.map(str::to_owned),
+            Self::UseDelayed => {
+                app.state.design.stimulus_link.pick = Some("late_clock".to_owned());
+            }
             Self::Save(Some(name)) => {
                 app.state.design.stimulus_link.name = name.to_owned();
             }

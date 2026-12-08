@@ -88,10 +88,13 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     // is already holding.
     let mut browser = std::mem::take(&mut cx.state.stimulus_browser);
     let timing = crate::workbench::app::actions::property_edit::stimulus_preview_timing(cx.model);
+    let variables =
+        crate::workbench::app::actions::property_edit::stimulus_preview_variables(cx.model);
     browser.minis(
         &cx.model.workspace.content.stimulus_library,
         cx.model.workspace.content.project.data_root(),
         timing,
+        &variables,
     );
     browser.facts(&cx.model.workspace.content.stimulus_library, |definition| {
         row_facts(cx, definition)

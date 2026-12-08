@@ -25,40 +25,44 @@
 use rspice_core::circuit::VoltageSources;
 use rspice_core::netlist::SourceSpec;
 
-use super::trace::repeats_too_fast;
+use super::drawn::{Realisation, drawn};
+use super::table::Table;
+use super::variables::{PreviewVariables, VariableUsed};
 use super::{
     DETACHED_NETS, PreviewTiming, PreviewWindow, StimulusSource, WaveformReadouts, WaveformTrace,
-    preview_defect, sample_trace, transient_part,
+    evaluate_at, preview_defect, sample_trace, transient_part,
 };
-use crate::state::format_engineering_display;
-use crate::state::stimulus_library::definition::{
-    StimulusDefinition, StimulusFamily, StimulusKind,
-};
-use rspice_results::number_format::tick_with_unit;
+use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusKind};
+use rspice_results::number_format::fmt_reading;
 
-/// How many points the proof surface asks the engine for.
+/// How many columns the instrument asks the engine for.
 ///
 /// Finer than the widest stage the instrument fits in, so the curve is limited
 /// by the stroke rather than by the sampling, and re-evaluated only when the
-/// record, the span or the transient changes.
+/// record, the window or the transient changes.
 const PREVIEW_SAMPLES: usize = 480;
 
-/// Which span the surface is looking through.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Which window the surface is looking through.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SpanChoice {
-    /// The natural span of this shape.
+    /// The shape's own span: [`legible_window`] of it alone, the window every
+    /// surface that draws a stimulus opens it in.
     Fit,
-    /// One fundamental period, where the family has one; the fit span
-    /// otherwise, so a button that cannot answer never draws a blank plot.
-    Period,
-    /// The plan's transient window, which is what a run will show.
+    /// The test's transient window, which is what a run will show.
     Transient,
+    /// A window the reader chose, by typing it, zooming or panning.
+    Window {
+        /// Where it starts, in seconds.
+        start: f64,
+        /// Where it stops, in seconds.
+        stop: f64,
+    },
 }
 
 /// One labelled breakpoint the surface draws a rule at.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Guide {
-    /// Where it lands, in seconds from the start of the window.
+    /// Where it lands, in seconds of source time.
     pub time: f64,
     /// What the card calls it.
     pub label: &'static str,
@@ -75,17 +79,80 @@ pub struct PwlMarker {
     pub index: usize,
 }
 
-/// Everything the proof surface needs about one definition, at one span.
+/// One figure the strip states about a stimulus.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Readout {
+    /// What it is.
+    pub label: String,
+    /// Its value, which the surface spells in the reader's significant digits.
+    pub reading: Reading,
+}
+
+/// A figure, kept as the number it is until a surface spells it, so every
+/// readout follows the reader's significant digits through the Results
+/// reading formatter.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Reading {
+    /// A quantity in a unit.
+    Quantity(f64, String),
+    /// A spread either side of a level: `±1 V`.
+    Spread(f64, String),
+    /// A count of rows, bits or samples.
+    Count(usize),
+    /// A small signal: its magnitude in a unit and its phase in degrees.
+    Phasor {
+        /// Magnitude.
+        magnitude: f64,
+        /// Phase, in degrees.
+        degrees: f64,
+        /// The magnitude's unit.
+        unit: String,
+    },
+    /// Words.
+    Words(String),
+}
+
+impl Reading {
+    /// The figure as a surface prints it, in `digits` significant digits.
+    #[must_use]
+    pub fn text(&self, digits: usize) -> String {
+        match self {
+            Self::Quantity(value, unit) => quantity(*value, unit, digits),
+            Self::Spread(value, unit) => format!("\u{b1}{}", quantity(value.abs(), unit, digits)),
+            Self::Count(count) => count.to_string(),
+            Self::Phasor {
+                magnitude,
+                degrees,
+                unit,
+            } => format!(
+                "{} \u{2220} {}",
+                quantity(*magnitude, unit, digits),
+                quantity(*degrees, "\u{b0}", digits)
+            ),
+            Self::Words(words) => words.clone(),
+        }
+    }
+}
+
+/// A quantity through the Results reading formatter, or a dash when the
+/// number is not one a reader can act on.
+fn quantity(value: f64, unit: &str, digits: usize) -> String {
+    if value.is_finite() {
+        fmt_reading(value, unit, digits)
+    } else {
+        "\u{2014}".to_owned()
+    }
+}
+
+/// Everything the proof surface needs about one definition, in one window.
 ///
 /// Built in one pass because every part of it comes from the same parse: a
 /// realization whose guides came from one reading of the card and whose curve
 /// came from another is the disagreement this whole module exists to close.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StimulusRealization {
-    /// The window's length in seconds.
-    pub span: f64,
-    /// The fundamental period, where this family has one.
-    pub fundamental: Option<f64>,
+    /// The window drawn, in seconds of source time.
+    pub window: PreviewWindow,
     /// The waveform, as the engine steps it: a curve where the window can
     /// carry one, a measured envelope where it cannot.
     pub trace: WaveformTrace,
@@ -93,85 +160,112 @@ pub struct StimulusRealization {
     pub guides: Vec<Guide>,
     /// Authored PWL points inside the window.
     pub markers: Vec<PwlMarker>,
-    /// Label and value pairs the strip states, in reading order.
-    pub derived: Vec<(String, String)>,
+    /// The figures the strip states, in reading order.
+    pub derived: Vec<Readout>,
     /// What the curve covers vertically.
     pub readouts: Option<WaveformReadouts>,
     /// Why there is no curve, when there is none.
     pub defect: Option<String>,
+    /// The active test's variables the stimulus reads, at the values it was
+    /// drawn with.
+    pub variables: Vec<VariableUsed>,
+    /// What a noise or random curve is one draw of.
+    pub realisation: Option<Realisation>,
+    /// Whether the stimulus is a level and a small signal only, with no shape
+    /// over time to draw.
+    pub level_only: bool,
+    /// Where the test's transient stops, when the window reaches past it.
+    pub run_end: Option<f64>,
+    /// The shape's delay, as the engine resolved it: where a window that
+    /// starts past zero starts from, which the plot's time axis states.
+    pub delay: f64,
 }
 
 impl StimulusRealization {
-    /// Realize one stimulus over one span, under this transient, reading a
-    /// data file from the project's folder `data_root`.
+    /// Realize one stimulus in one window, under this transient, with the
+    /// active test's `variables`, reading a data file from the project's
+    /// folder `data_root`.
     pub fn of(
         record: &StimulusDefinition,
         choice: SpanChoice,
         timing: PreviewTiming,
+        variables: &PreviewVariables,
         data_root: Option<&std::path::Path>,
     ) -> Self {
-        let spec = match StimulusSource::of(record).spec(data_root) {
+        let source = StimulusSource::of(record);
+        let used = variables.used_by(source.component());
+        let spec = match source.spec(data_root, variables) {
             Ok(spec) => spec,
             Err(reason) => {
                 return Self {
-                    span: timing.tstop,
-                    fundamental: None,
+                    window: timing.window(PREVIEW_SAMPLES),
                     trace: WaveformTrace::Curve(Vec::new()),
                     guides: Vec::new(),
                     markers: Vec::new(),
-                    derived: unresolved_readouts(record),
+                    derived: Vec::new(),
                     readouts: None,
                     defect: Some(reason),
+                    variables: used,
+                    realisation: None,
+                    level_only: false,
+                    run_end: None,
+                    delay: 0.0,
                 };
             }
         };
         let transient = transient_part(&spec);
-        let fundamental = fundamental_period(transient, timing);
-        let span = match choice {
-            SpanChoice::Transient => timing.tstop,
-            SpanChoice::Period => fundamental.unwrap_or_else(|| fit_span(transient, timing)),
-            SpanChoice::Fit => fit_span(transient, timing),
-        };
-        let span = if span.is_finite() && span > 0.0 {
-            span
-        } else {
-            timing.tstop
-        };
-        let defect = preview_defect(&spec);
-        let trace = if defect.is_some() {
-            WaveformTrace::Curve(Vec::new())
-        } else {
-            sample_trace(
-                &spec,
+        let window = match choice {
+            SpanChoice::Transient => timing.window(PREVIEW_SAMPLES),
+            SpanChoice::Window { start, stop }
+                if start.is_finite() && stop.is_finite() && stop > start =>
+            {
                 PreviewWindow {
-                    start: 0.0,
-                    stop: span,
+                    start,
+                    stop,
                     samples: PREVIEW_SAMPLES,
-                },
-                timing,
-            )
+                }
+            }
+            SpanChoice::Fit | SpanChoice::Window { .. } => {
+                legible_window(&[&spec], timing, PREVIEW_SAMPLES)
+            }
+        };
+        let name = source.component().spice_instance_name();
+        let played = match preview_defect(&spec) {
+            Some(defect) => Err(defect),
+            None => drawn(&spec, &name, timing, window.stop),
+        };
+        let (trace, defect) = match &played {
+            Ok(drawn) => (sample_trace(drawn, window, timing), None),
+            Err(reason) => (WaveformTrace::Curve(Vec::new()), Some(reason.clone())),
         };
         let readouts = trace.readouts();
         // A band drawn over five hundred cycles has every breakpoint a family
         // names inside its first column, and five rules on one column is five
         // labels on top of each other. Keep what the window can tell apart.
+        let span = window.stop - window.start;
         let resolution = matches!(trace, WaveformTrace::Envelope { .. })
             .then(|| span / (PREVIEW_SAMPLES - 1) as f64);
         let mut guides = guides(transient, timing);
-        guides.retain(|guide| guide.time > 0.0 && guide.time <= span && guide.time.is_finite());
+        guides.retain(|guide| {
+            guide.time > window.start && guide.time <= window.stop && guide.time.is_finite()
+        });
         collapse(&mut guides, resolution, |guide| guide.time);
         let mut markers = markers(transient);
-        markers.retain(|marker| marker.time >= 0.0 && marker.time <= span);
+        markers.retain(|marker| marker.time >= window.start && marker.time <= window.stop);
         collapse(&mut markers, resolution, |marker| marker.time);
         Self {
-            span,
-            fundamental,
+            window,
             trace,
             guides,
             markers,
-            derived: readouts_of(record, transient, timing, span),
+            derived: readouts_of(record, &spec, played.as_ref().ok(), window, timing),
             readouts,
             defect,
+            variables: used,
+            realisation: Realisation::of(&spec, &name, timing),
+            level_only: is_level(transient),
+            run_end: (window.stop > timing.tstop).then_some(timing.tstop),
+            delay: onset(transient, timing),
         }
     }
 
@@ -183,7 +277,7 @@ impl StimulusRealization {
     /// placeholders — a definition has no sheet to resolve them against — and
     /// the instance name is the library's own key rather than any placed
     /// source's reference, so the line would not parse as the source card it
-    /// resembles. What is left is the text every adopter's card carries
+    /// resembles. What is left is the text every follower's card carries
     /// verbatim, and the text [`source_spec`](super::source_spec) hands the engine's own parser.
     ///
     /// Stated here so the footer and the findings read one result rather than
@@ -200,6 +294,15 @@ impl StimulusRealization {
                 )]
             })
     }
+}
+
+/// Whether a shape is a level and a small signal only: nothing changes over
+/// time, so the instrument states it rather than drawing a flat line.
+const fn is_level(shape: &SourceSpec) -> bool {
+    matches!(
+        shape,
+        SourceSpec::Dc(_) | SourceSpec::DcAc { .. } | SourceSpec::Ac { .. }
+    )
 }
 
 /// Drop the entries a window cannot draw apart from the one before them.
@@ -228,20 +331,6 @@ fn unit(record: &StimulusDefinition) -> &'static str {
         StimulusKind::Voltage => "V",
         StimulusKind::Current => "A",
     }
-}
-
-/// What a definition whose card could not be read can still say.
-///
-/// A DC level holding a design variable is the ordinary case: the netlister
-/// resolves `{VSUP}` at elaboration, and a preview parsing against an empty
-/// parameter scope cannot. Naming the variable is the only fact left, and it
-/// is the one the reader wants.
-fn unresolved_readouts(record: &StimulusDefinition) -> Vec<(String, String)> {
-    let mut rows = Vec::new();
-    if let Some(variable) = design_variable(&record.value) {
-        rows.push(("variable".to_owned(), variable));
-    }
-    rows
 }
 
 /// The period a preview may measure one column's extremes over, instead of the
@@ -319,123 +408,197 @@ fn fundamental_period(spec: &SourceSpec, timing: PreviewTiming) -> Option<f64> {
     }
 }
 
-/// A stored shape over its own fit span, at the density a list mini draws at.
+/// A stored shape in its own window, at the density a list mini draws at.
 ///
 /// A list row shows what a definition *is*, not what one run makes of it: a
 /// supply brownout that takes forty milliseconds is a flat line over a
 /// millisecond transient, and a row of flat lines tells a reader nothing about
 /// which definition they want. The instrument's Fit view and this are the same
-/// window, so the picture in the list is the picture the row opens.
+/// window, [`legible_window`], so the picture in the list is the picture the
+/// row opens. A noise or random shape is the one realisation the editor draws
+/// for a source named `drawn_for`.
 ///
 /// The refusals are the instrument's too, carried through unrewritten.
 pub fn shape_trace(
     spec: Result<SourceSpec, String>,
+    drawn_for: &str,
     samples: usize,
     timing: PreviewTiming,
 ) -> Result<WaveformTrace, String> {
     let spec = spec?;
-    if let Some(defect) = preview_defect(&spec) {
-        return Err(defect);
-    }
-    let span = fit_span(transient_part(&spec), timing);
-    let stop = if span.is_finite() && span > 0.0 {
-        span
-    } else {
-        timing.tstop
-    };
-    Ok(sample_trace(
-        &spec,
-        PreviewWindow {
-            start: 0.0,
-            stop,
-            samples,
-        },
-        timing,
-    ))
+    let window = legible_window(&[&spec], timing, samples);
+    draw_trace(&spec, drawn_for, window, timing)
 }
 
-/// How many periods a preview shows of a waveform that repeats too often for
-/// the run to be drawn as a line.
-const SHORT_SPAN_PERIODS: f64 = 3.0;
+/// A stored stimulus in its own window, as a list mini draws it, read with the
+/// active test's `variables` and a data file from the project's folder
+/// `data_root`.
+pub fn definition_trace(
+    definition: &StimulusDefinition,
+    data_root: Option<&std::path::Path>,
+    variables: &PreviewVariables,
+    samples: usize,
+    timing: PreviewTiming,
+) -> Result<WaveformTrace, String> {
+    let source = StimulusSource::of(definition);
+    shape_trace(
+        source.spec(data_root, variables),
+        &source.component().spice_instance_name(),
+        samples,
+        timing,
+    )
+}
 
-/// The part of the run a preview of these waveforms draws, so that each reads
-/// as a line rather than as the band a thousand cycles fill.
+/// One stimulus over one window, as the engine steps it: a noise or random
+/// shape as the one realisation a run of the source named `drawn_for` would
+/// draw, every other shape as itself.
 ///
-/// The whole run, where every waveform repeats slowly enough over it.
-/// Otherwise a short span: three periods past the waveform's delay, counted
-/// from the start of the run, or from one period before the delay ends where
-/// the delay alone would squeeze the periods into a sliver. PSpice's Stimulus
-/// Editor does the same, drawing a stimulus over a short window of its own
-/// rather than over the run. Where several waveforms share the window, as the
-/// link dialog's before and after do, it is the longest short span every one
-/// of them still reads as a line over, else the shortest.
+/// # Errors
 ///
-/// What repeats is the period [`sample_trace`] tests: an `SFFM`'s carrier, but
-/// an `AM` source's modulation, because the band an `AM` carrier fills traces
-/// its modulation, which is the picture of `AM` a scope gives.
+/// Why the shape cannot be drawn here, in a sentence for the reader.
+pub fn draw_trace(
+    spec: &SourceSpec,
+    drawn_for: &str,
+    window: PreviewWindow,
+    timing: PreviewTiming,
+) -> Result<WaveformTrace, String> {
+    if let Some(defect) = preview_defect(spec) {
+        return Err(defect);
+    }
+    let drawn = drawn(spec, drawn_for, timing, window.stop)?;
+    Ok(sample_trace(&drawn, window, timing))
+}
+
+/// What share of a window a delay may take before the window starts at the
+/// delay instead of at zero: past half, what follows it would be squeezed into
+/// the end of the plot.
+const DELAY_SHARE: f64 = 0.5;
+
+/// How much of the shape a window that starts at the delay shows before it,
+/// as a share of what follows: enough for the level held before the delay and
+/// the first edge to read as an edge.
+const LEAD_SHARE: f64 = 0.1;
+
+/// The window a preview of these waveforms draws, so that each reads as the
+/// shape it is.
+///
+/// Each shape's own window is its fit span: three periods past the delay of a
+/// waveform that repeats, six time constants of an exponential, the whole of a
+/// table. It starts at zero, unless the delay would take more than half of it,
+/// in which case it starts just before the delay and the plot says so: a
+/// 1 MHz clock delayed by 100 µs is three cycles at the delay, not three
+/// cycles squeezed into the last few pixels of a 103 µs window. Where several
+/// shapes share one window, as the Use dialog's before and after do, it is the
+/// union of theirs, so the first edge of each is in it. A shape that keeps
+/// repeating looks the same at any later time, so where every shape that
+/// starts earlier than the latest one keeps repeating, the window starts at
+/// the latest one: a 1 µs clock beside a clock delayed by 100 µs is both
+/// clocks' cycles at the delay, not a hundred cycles of one drawn as a band.
+///
+/// A level with no shape over time (`DC`, `AC`) asks for no window of its own;
+/// with nothing else asking, the window is the test's transient.
 pub fn legible_window(
     specs: &[&SourceSpec],
     timing: PreviewTiming,
     samples: usize,
 ) -> PreviewWindow {
-    let run = timing.window(samples);
-    let rows = specs
+    let own = specs
         .iter()
-        .map(|spec| {
+        .filter_map(|spec| {
             let shape = transient_part(spec);
-            (drawn_period(shape, timing), onset(shape, timing))
+            shape_window(shape, timing).map(|window| (window, keeps_repeating(shape)))
         })
         .collect::<Vec<_>>();
-    let short = rows
+    let (mut start, mut stop) = own.iter().fold(
+        (f64::INFINITY, f64::NEG_INFINITY),
+        |(start, stop), (own, _)| (start.min(own.0), stop.max(own.1)),
+    );
+    let latest = own
         .iter()
-        .filter_map(|(period, onset)| {
-            let period = (*period)?;
-            if !repeats_too_fast(period, run) || *onset >= run.stop {
-                return None;
-            }
-            let stop = (onset + SHORT_SPAN_PERIODS * period).min(run.stop);
-            let start = if repeats_too_fast(period, PreviewWindow { stop, ..run }) {
-                (stop - (SHORT_SPAN_PERIODS + 1.0) * period).max(0.0)
-            } else {
-                0.0
-            };
-            Some(PreviewWindow { start, stop, ..run })
-        })
-        .collect::<Vec<_>>();
-    let span = |window: &&PreviewWindow| window.stop - window.start;
-    let reads_as_lines = |window: &&PreviewWindow| {
-        rows.iter()
-            .all(|(period, _)| period.is_none_or(|period| !repeats_too_fast(period, **window)))
-    };
-    short
-        .iter()
-        .filter(reads_as_lines)
-        .max_by(|left, right| span(left).total_cmp(&span(right)))
-        .or_else(|| {
-            short
-                .iter()
-                .min_by(|left, right| span(left).total_cmp(&span(right)))
-        })
-        .copied()
-        .unwrap_or(run)
-}
-
-/// The period that decides whether a run can draw this waveform as a line.
-fn drawn_period(spec: &SourceSpec, timing: PreviewTiming) -> Option<f64> {
-    match spec {
-        SourceSpec::Am { .. } => fundamental_period(spec, timing),
-        other => resolution_period(other, timing),
+        .map(|((start, _), _)| *start)
+        .fold(f64::NEG_INFINITY, f64::max);
+    if latest > start
+        && own
+            .iter()
+            .all(|((own_start, _), repeats)| *own_start >= latest || *repeats)
+    {
+        let longest = own
+            .iter()
+            .filter(|(_, repeats)| *repeats)
+            .map(|((own_start, own_stop), _)| own_stop - own_start)
+            .fold(0.0, f64::max);
+        start = latest;
+        stop = stop.max(latest + longest);
+    }
+    if start.is_finite() && stop.is_finite() && stop > start {
+        PreviewWindow {
+            start,
+            stop,
+            samples,
+        }
+    } else {
+        timing.window(samples)
     }
 }
 
-/// When this waveform starts doing what it repeats: its delay.
-fn onset(spec: &SourceSpec, timing: PreviewTiming) -> f64 {
+/// Whether this shape goes on doing what it does for as long as a run lasts,
+/// so that a window anywhere past its delay shows what it is.
+fn keeps_repeating(shape: &SourceSpec) -> bool {
+    match shape {
+        SourceSpec::Pulse { pulse_count, .. } => *pulse_count <= 0.0,
+        SourceSpec::Sin { damping, .. } => *damping == 0.0,
+        SourceSpec::Pat { repeat_count, .. } => *repeat_count < 0,
+        SourceSpec::Pwl { repeat_from, .. } | SourceSpec::PwlFile { repeat_from, .. } => {
+            repeat_from.is_some()
+        }
+        SourceSpec::Sffm { .. }
+        | SourceSpec::Am { .. }
+        | SourceSpec::MultiTone(_)
+        | SourceSpec::Prbs(_)
+        | SourceSpec::ExpTrain(_)
+        | SourceSpec::TrNoise { .. }
+        | SourceSpec::TrRandom { .. } => true,
+        _ => false,
+    }
+}
+
+/// One shape's own window, or `None` for a level with no shape over time.
+fn shape_window(shape: &SourceSpec, timing: PreviewTiming) -> Option<(f64, f64)> {
+    if is_level(shape) {
+        return None;
+    }
+    let stop = fit_span(shape, timing);
+    if !stop.is_finite() || stop <= 0.0 {
+        return None;
+    }
+    let onset = onset(shape, timing);
+    let shown = stop - onset;
+    if onset > DELAY_SHARE * stop && shown > 0.0 {
+        Some(((onset - LEAD_SHARE * shown).max(0.0), stop))
+    } else {
+        Some((0.0, stop))
+    }
+}
+
+/// When this waveform starts doing what it does: its delay.
+pub(super) fn onset(spec: &SourceSpec, timing: PreviewTiming) -> f64 {
     let delay = match spec {
         SourceSpec::Pulse { .. } => pulse_timing(spec, timing).map_or(0.0, |timing| timing.0),
+        SourceSpec::Exp {
+            td1,
+            tau1,
+            td2,
+            tau2,
+            ..
+        } => exp_timing(*td1, *tau1, *td2, *tau2, timing).0,
+        SourceSpec::ExpTrain(train) => train.td1,
         SourceSpec::Sin { delay, .. }
         | SourceSpec::Sffm { delay, .. }
         | SourceSpec::Am { delay, .. }
-        | SourceSpec::Pat { delay, .. } => *delay,
+        | SourceSpec::Pat { delay, .. }
+        | SourceSpec::Pwl { delay, .. }
+        | SourceSpec::PwlFile { delay, .. }
+        | SourceSpec::TrRandom { delay, .. } => *delay,
         _ => 0.0,
     };
     if delay.is_finite() {
@@ -483,7 +646,19 @@ fn fit_span(spec: &SourceSpec, timing: PreviewTiming) -> f64 {
             } else {
                 2.0
             };
-            lead + (cycles * period).min(stop)
+            // Whole periods where the run holds them; one whole period where it
+            // is longer than the run but not far longer than the pulse; and a
+            // one-shot pulse framed by its own edges, not by a period it never
+            // reaches.
+            let active = 4.0 * (rise + width + fall);
+            let shown = if cycles * period <= stop {
+                cycles * period
+            } else if period <= stop.max(active) {
+                period
+            } else {
+                active.max(stop).min(period)
+            };
+            lead + shown
         }
         SourceSpec::Sin {
             frequency, delay, ..
@@ -507,17 +682,16 @@ fn fit_span(spec: &SourceSpec, timing: PreviewTiming) -> f64 {
         SourceSpec::ExpTrain(train) => (train.td1 + 3.0 * train.period)
             .max(train.td2 + 6.0 * train.tau2)
             .max(train.td1 + 6.0 * train.tau1),
-        SourceSpec::Pwl {
-            points,
-            delay,
-            repeat_from,
-        } => {
-            let Some((last, _)) = points.last() else {
-                return stop;
-            };
-            let folds = repeat_from.is_some_and(|knot| knot < *last);
-            (delay.max(0.0) + last) * if folds { 2.5 } else { 1.05 }
-        }
+        // A table's own span, read from its points whether they are typed on
+        // the card or held in a file, and two and a half passes of one that
+        // repeats.
+        SourceSpec::Pwl { .. } | SourceSpec::PwlFile { .. } => match Table::of(spec) {
+            Some(Ok(table)) => {
+                let end = table.end().max(0.0);
+                end * if table.repeats() { 2.5 } else { 1.05 }
+            }
+            _ => stop,
+        },
         SourceSpec::Pat {
             delay,
             sample,
@@ -537,11 +711,12 @@ fn fit_span(spec: &SourceSpec, timing: PreviewTiming) -> f64 {
             carrier_freq,
             modulation_index,
             signal_freq,
+            delay,
             ..
         } => {
             let (_, fm, _) =
                 sffm_parameters(*carrier_freq, *modulation_index, *signal_freq, timing);
-            2.0 / fm
+            delay.max(0.0) + 2.0 / fm
         }
         SourceSpec::Am {
             modulating_freq,
@@ -559,11 +734,13 @@ fn fit_span(spec: &SourceSpec, timing: PreviewTiming) -> f64 {
                 stop
             }
         }
+        // A train is drawn as the run draws it, and the run draws none past
+        // its own end, so neither is shown past it.
         SourceSpec::TrRandom {
             sample_interval,
             delay,
             ..
-        } => delay.max(0.0) + resolved_sample(*sample_interval, timing) * 40.0,
+        } => (delay.max(0.0) + resolved_sample(*sample_interval, timing) * 40.0).min(stop),
         _ => stop,
     }
 }
@@ -885,29 +1062,84 @@ fn markers(spec: &SourceSpec) -> Vec<PwlMarker> {
     }
 }
 
-/// The numbers the strip states, per family.
+/// One figure for the strip.
+fn readout(label: &str, reading: Reading) -> Readout {
+    Readout {
+        label: label.to_owned(),
+        reading,
+    }
+}
+
+/// A quantity in a unit.
+fn amount(value: f64, unit: &str) -> Reading {
+    Reading::Quantity(value, unit.to_owned())
+}
+
+/// The figures the strip states: the operating point and the small signal the
+/// engine reads off the whole card, then the shape's own, per family.
+///
+/// The operating point is the engine's own value under the preview's dialect,
+/// not a second reading of the card: what a `PWL` holds before its delay, or
+/// what an `SFFM` biases at, differs between dialects, and the strip says what
+/// this run will use. `drawn` is the one realisation a noise or random shape
+/// was drawn as, which is what its RMS is measured on.
 fn readouts_of(
     record: &StimulusDefinition,
     spec: &SourceSpec,
+    drawn: Option<&SourceSpec>,
+    window: PreviewWindow,
     timing: PreviewTiming,
-    span: f64,
-) -> Vec<(String, String)> {
+) -> Vec<Readout> {
     let unit = unit(record);
-    let row = |label: &str, value: String| (label.to_owned(), value);
-    let mut rows = Vec::new();
-    match spec {
+    let mut rows = vec![readout(
+        "OP",
+        amount(
+            rspice_core::engine::extract_dc_value_with_limits(
+                spec,
+                timing.rules.dialect,
+                rspice_core::ResourceLimits::default(),
+            ),
+            unit,
+        ),
+    )];
+    let (magnitude, phase) = rspice_core::engine::extract_ac_value(spec);
+    if magnitude.is_finite() && magnitude != 0.0 {
+        rows.push(readout(
+            "AC",
+            Reading::Phasor {
+                magnitude,
+                degrees: phase.to_degrees(),
+                unit: unit.to_owned(),
+            },
+        ));
+        rows.push(readout(
+            "AC level",
+            amount(
+                20.0 * magnitude.abs().log10(),
+                if unit == "A" { "dBA" } else { "dBV" },
+            ),
+        ));
+    }
+    let shape = transient_part(spec);
+    match shape {
         SourceSpec::Sin {
             amplitude,
             frequency,
+            damping,
             ..
         } => {
             let frequency = sin_frequency(*frequency, timing);
-            rows.push(row("f", seconds_free(frequency, "Hz")));
-            rows.push(row("T", seconds_free(1.0 / frequency, "s")));
-            rows.push(row(
-                &format!("{unit}pp"),
-                seconds_free(2.0 * amplitude, unit),
-            ));
+            rows.push(readout("f", amount(frequency, "Hz")));
+            rows.push(readout("T", amount(1.0 / frequency, "s")));
+            // The swing is twice the amplitude's size whichever way the card
+            // signs it; a damped sine only has that swing at its delay.
+            let swing = amount(2.0 * amplitude.abs(), unit);
+            if damping.is_finite() && *damping != 0.0 {
+                rows.push(readout(&format!("{unit}pp at TD"), swing));
+                rows.push(readout("τ", amount(1.0 / damping, "s")));
+            } else {
+                rows.push(readout(&format!("{unit}pp"), swing));
+            }
         }
         SourceSpec::Pulse {
             v1,
@@ -915,30 +1147,31 @@ fn readouts_of(
             pulse_count,
             ..
         } => {
-            let Some((delay, rise, fall, width, period)) = pulse_timing(spec, timing) else {
+            let Some((delay, rise, fall, width, period)) = pulse_timing(shape, timing) else {
                 return rows;
             };
-            rows.push(row("Δ", seconds_free(v2 - v1, unit)));
-            rows.push(row("PW", seconds_free(width, "s")));
-            rows.push(row("PER", seconds_free(period, "s")));
-            rows.push(row(
+            rows.push(readout("Δ", amount(v2 - v1, unit)));
+            rows.push(readout("PW", amount(width, "s")));
+            rows.push(readout("PER", amount(period, "s")));
+            rows.push(readout(
                 "duty",
                 if is_one_triangle(width, period, timing) {
-                    "one triangle".to_owned()
+                    Reading::Words("one triangle".to_owned())
                 } else if period > 0.0 {
-                    format!("{:.1} %", (width + (rise + fall) * 0.5) / period * 100.0)
+                    // The engine cuts a pulse whose edges and width outlast
+                    // its period at the period, so it is never high for more
+                    // than all of it.
+                    amount(
+                        ((width + (rise + fall) * 0.5) / period).clamp(0.0, 1.0) * 100.0,
+                        "%",
+                    )
                 } else {
-                    "held".to_owned()
+                    Reading::Words("held".to_owned())
                 },
             ));
             if *pulse_count > 0.0 {
-                rows.push(row(
-                    "NP",
-                    format!(
-                        "×{pulse_count} · ends {}",
-                        seconds_free(delay + pulse_count * period, "s")
-                    ),
-                ));
+                rows.push(readout("NP", Reading::Words(format!("{pulse_count}"))));
+                rows.push(readout("ends", amount(delay + pulse_count * period, "s")));
             }
         }
         SourceSpec::Pwl {
@@ -946,34 +1179,22 @@ fn readouts_of(
             repeat_from,
             ..
         } => {
-            rows.push(row("points", points.len().to_string()));
-            rows.push(row(
-                "span",
-                seconds_free(points.last().map_or(0.0, |(time, _)| *time), "s"),
-            ));
-            rows.push(row(
+            rows.extend(table_readouts(shape, unit));
+            rows.push(readout(
                 "max slew",
-                seconds_free(max_slew(points), &format!("{unit}/s")),
-            ));
-            rows.push(row(
-                "R",
-                match repeat_from {
-                    Some(knot) => format!("from {}", seconds_free(*knot, "s")),
-                    None => "off".to_owned(),
+                match max_slew(points) {
+                    Some(slew) => amount(slew, &format!("{unit}/s")),
+                    None => Reading::Words("a step".to_owned()),
                 },
             ));
+            rows.push(readout("repeats", repeat_reading(*repeat_from)));
         }
         SourceSpec::PwlFile {
             path, repeat_from, ..
         } => {
-            rows.push(row("file", file_name(path)));
-            rows.push(row(
-                "R",
-                match repeat_from {
-                    Some(knot) => format!("from {}", seconds_free(*knot, "s")),
-                    None => "off".to_owned(),
-                },
-            ));
+            rows.push(readout("file", Reading::Words(file_name(path))));
+            rows.extend(table_readouts(shape, unit));
+            rows.push(readout("repeats", repeat_reading(*repeat_from)));
         }
         SourceSpec::Pat {
             sample,
@@ -983,39 +1204,44 @@ fn readouts_of(
         } => {
             let bits = pattern_bits(data);
             let sample = resolved_sample(*sample, timing);
-            rows.push(row("bits", bits.len().to_string()));
-            rows.push(row("rate", seconds_free(1.0 / sample, "b/s")));
-            rows.push(row(
-                "pattern",
-                seconds_free(bits.len() as f64 * sample, "s"),
-            ));
-            rows.push(row(
-                "R",
-                if *repeat_count < 0 {
-                    "forever".to_owned()
-                } else {
-                    format!("×{}", repeat_count + 1)
-                },
+            rows.push(readout("bits", Reading::Count(bits.len())));
+            rows.push(readout("rate", amount(1.0 / sample, "b/s")));
+            rows.push(readout("pattern", amount(bits.len() as f64 * sample, "s")));
+            rows.push(readout(
+                "plays",
+                Reading::Words(match i64::from(*repeat_count) + 1 {
+                    ..=0 => "forever".to_owned(),
+                    1 => "once".to_owned(),
+                    2 => "twice".to_owned(),
+                    count => format!("{count} times"),
+                }),
             ));
         }
         SourceSpec::Exp {
             v1,
-            v2,
             td1,
             tau1,
             td2,
             tau2,
+            ..
         } => {
-            let (_, tau1, _, tau2) = exp_timing(*td1, *tau1, *td2, *tau2, timing);
-            rows.push(row("τ rise", seconds_free(tau1, "s")));
-            rows.push(row("τ fall", seconds_free(tau2, "s")));
-            rows.push(row("Δ", seconds_free(v2 - v1, unit)));
+            let (td1, tau1, td2, tau2) = exp_timing(*td1, *tau1, *td2, *tau2, timing);
+            rows.push(readout("τ rise", amount(tau1, "s")));
+            rows.push(readout("τ fall", amount(tau2, "s")));
+            // How far the level gets before the fall starts, as the engine
+            // steps it: the asymptote only where the fall never comes.
+            let peak = if td2.is_finite() && td2 > td1 {
+                evaluate_at(shape, td2, timing)
+            } else {
+                evaluate_at(shape, td1 + 10.0 * tau1, timing)
+            };
+            rows.push(readout("Δ", amount(peak - v1, unit)));
         }
         SourceSpec::ExpTrain(train) => {
-            rows.push(row("τ rise", seconds_free(train.tau1, "s")));
-            rows.push(row("τ fall", seconds_free(train.tau2, "s")));
-            rows.push(row("Period", seconds_free(train.period, "s")));
-            rows.push(row("Δ", seconds_free(train.v2 - train.v1, unit)));
+            rows.push(readout("τ rise", amount(train.tau1, "s")));
+            rows.push(readout("τ fall", amount(train.tau2, "s")));
+            rows.push(readout("PER", amount(train.period, "s")));
+            rows.push(readout("Δ", amount(train.v2 - train.v1, unit)));
         }
         SourceSpec::Sffm {
             carrier_freq,
@@ -1025,9 +1251,13 @@ fn readouts_of(
         } => {
             let (fc, fm, mdi) =
                 sffm_parameters(*carrier_freq, *modulation_index, *signal_freq, timing);
-            rows.push(row("FC", seconds_free(fc, "Hz")));
-            rows.push(row("FM", seconds_free(fm, "Hz")));
-            rows.push(row("MDI", format!("{mdi:.2}")));
+            rows.push(readout("FC", amount(fc, "Hz")));
+            rows.push(readout("FM", amount(fm, "Hz")));
+            rows.push(readout("MDI", amount(mdi, "")));
+            rows.push(readout(
+                "deviation",
+                Reading::Spread(mdi * fm, "Hz".to_owned()),
+            ));
         }
         SourceSpec::Am {
             modulation_offset,
@@ -1037,29 +1267,40 @@ fn readouts_of(
             ..
         } => {
             let (fm, fc) = am_frequencies(*modulating_freq, *carrier_freq, timing);
-            rows.push(row("FC", seconds_free(fc, "Hz")));
-            rows.push(row("FM", seconds_free(fm, "Hz")));
-            rows.push(row(
+            rows.push(readout("FC", amount(fc, "Hz")));
+            rows.push(readout("FM", amount(fm, "Hz")));
+            rows.push(readout(
                 "depth",
                 if *modulation_offset == 0.0 {
-                    "suppressed carrier".to_owned()
+                    Reading::Words("suppressed carrier".to_owned())
                 } else {
-                    format!(
-                        "{:.0} %",
-                        modulation_amplitude / modulation_offset.abs() * 100.0
-                    )
+                    amount(modulation_amplitude / modulation_offset.abs() * 100.0, "%")
                 },
             ));
         }
-        SourceSpec::TrNoise { na, nt, .. } => {
-            rows.push(row("RMS", seconds_free(*na, unit)));
-            rows.push(row("NT", seconds_free(*nt, "s")));
-            if nt.is_finite() && *nt > 0.0 {
-                rows.push(row(
-                    "samples / TRAN",
-                    format!("{:.0}", (timing.tstop / nt).floor()),
+        SourceSpec::TrNoise {
+            na,
+            nt,
+            nalpha,
+            namp,
+            rts_amplitude,
+            ..
+        } => {
+            rows.push(readout("white RMS", amount(*na, unit)));
+            if namp.is_finite() && *namp > 0.0 {
+                rows.push(readout("1/f", amount(*namp, unit)));
+                rows.push(readout("α", amount(*nalpha, "")));
+            }
+            if rts_amplitude.is_finite() && *rts_amplitude > 0.0 {
+                rows.push(readout(
+                    "RTS",
+                    Reading::Spread(*rts_amplitude, unit.to_owned()),
                 ));
             }
+            if let Some(rms) = drawn.and_then(|drawn| drawn_rms(drawn, window)) {
+                rows.push(readout("RMS drawn", amount(rms, unit)));
+            }
+            rows.push(readout("NT", amount(*nt, "s")));
         }
         SourceSpec::TrRandom {
             distribution,
@@ -1067,27 +1308,75 @@ fn readouts_of(
             parameter1,
             ..
         } => {
-            rows.push(row("TYPE", distribution_label(*distribution).to_owned()));
-            rows.push(row("TS", seconds_free(*sample_interval, "s")));
-            rows.push(row(
+            rows.push(readout(
+                "type",
+                Reading::Words(distribution_label(*distribution).to_owned()),
+            ));
+            rows.push(readout(
+                "TS",
+                amount(resolved_sample(*sample_interval, timing), "s"),
+            ));
+            rows.push(readout(
                 distribution_parameter_label(*distribution),
-                if *distribution == 4 {
-                    format!("{parameter1}")
-                } else {
-                    seconds_free(*parameter1, unit)
+                match distribution {
+                    // The engine draws a uniform sample between −PARAM1 and
+                    // +PARAM1, so PARAM1 is half the range.
+                    1 => Reading::Spread(*parameter1, unit.to_owned()),
+                    4 => amount(*parameter1, ""),
+                    _ => amount(*parameter1, unit),
                 },
             ));
         }
-        SourceSpec::Dc(level) => rows.push(row("level", seconds_free(*level, unit))),
         _ => {}
     }
-    if record.family() == StimulusFamily::Dc {
-        rows.extend(unresolved_readouts(record));
-    }
-    if rows.is_empty() {
-        rows.push(row("window", seconds_free(span, "s")));
-    }
     rows
+}
+
+/// What a table states: how many rows, what span of time, and the levels it
+/// stays between.
+fn table_readouts(shape: &SourceSpec, unit: &str) -> Vec<Readout> {
+    let Some(Ok(table)) = Table::of(shape) else {
+        return Vec::new();
+    };
+    let (first, last) = table.time_range();
+    let (low, high) = table.level_range();
+    vec![
+        readout("rows", Reading::Count(table.rows())),
+        readout("span", amount(last - first, "s")),
+        readout("min", amount(low, unit)),
+        readout("max", amount(high, unit)),
+    ]
+}
+
+/// What a table's repeat does.
+fn repeat_reading(repeat_from: Option<f64>) -> Reading {
+    match repeat_from {
+        Some(knot) => Reading::Words(format!("from {}", fmt_reading(knot, "s", 4))),
+        None => Reading::Words("never".to_owned()),
+    }
+}
+
+/// The RMS of one drawn realisation about its own mean, over the window.
+fn drawn_rms(drawn: &SourceSpec, window: PreviewWindow) -> Option<f64> {
+    let SourceSpec::Pwl { points, delay, .. } = drawn else {
+        return None;
+    };
+    let levels = points
+        .iter()
+        .filter(|(time, _)| (window.start..=window.stop).contains(&(delay + time)))
+        .map(|(_, level)| *level)
+        .collect::<Vec<_>>();
+    if levels.len() < 2 {
+        return None;
+    }
+    let count = levels.len() as f64;
+    let mean = levels.iter().sum::<f64>() / count;
+    let variance = levels
+        .iter()
+        .map(|level| (level - mean).powi(2))
+        .sum::<f64>()
+        / count;
+    Some(variance.sqrt())
 }
 
 /// Whether a resolved `PULSE` is a single zero-width triangle: no width, and a
@@ -1197,15 +1486,20 @@ fn pattern_bits(data: &str) -> &str {
         .unwrap_or(trimmed)
 }
 
-/// The steepest segment of an authored point list.
-fn max_slew(points: &[(f64, f64)]) -> f64 {
-    points
-        .windows(2)
-        .filter_map(|pair| {
-            let step = pair[1].0 - pair[0].0;
-            (step > 0.0).then(|| (pair[1].1 - pair[0].1).abs() / step)
-        })
-        .fold(0.0_f64, f64::max)
+/// The steepest segment of an authored point list, or `None` where two
+/// points share a time and change level: a step, steeper than any slope.
+fn max_slew(points: &[(f64, f64)]) -> Option<f64> {
+    points.windows(2).try_fold(0.0_f64, |steepest, pair| {
+        let step = pair[1].0 - pair[0].0;
+        let rise = (pair[1].1 - pair[0].1).abs();
+        if step > 0.0 {
+            Some(steepest.max(rise / step))
+        } else if rise > 0.0 {
+            None
+        } else {
+            Some(steepest)
+        }
+    })
 }
 
 /// The file's own name, which is what a one-line readout has room for.
@@ -1241,19 +1535,6 @@ const fn distribution_parameter_label(distribution: u8) -> &'static str {
     }
 }
 
-/// An engineering-formatted quantity with its unit, or a dash when the number
-/// is not one a reader can act on.
-///
-/// Spelled the way the axis under it spells a tick (`1 kHz`, `2 mV`): the
-/// readouts sit a few points above those ticks, and one number written two
-/// ways in one band reads as two numbers.
-fn seconds_free(value: f64, unit: &str) -> String {
-    if !value.is_finite() {
-        return "—".to_owned();
-    }
-    tick_with_unit(&format_engineering_display(value), unit)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1281,8 +1562,8 @@ mod tests {
         realization
             .derived
             .iter()
-            .find(|(name, _)| name == label)
-            .map(|(_, value)| value.clone())
+            .find(|row| row.label == label)
+            .map(|row| row.reading.text(4))
             .unwrap_or_else(|| panic!("no {label} readout in {:?}", realization.derived))
     }
 
@@ -1321,12 +1602,17 @@ mod tests {
             "0",
             "v2=5 tr=1u tf=1u pw=500u per=1m",
         );
-        let realization = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-2), None);
+        let realization = StimulusRealization::of(
+            &record,
+            SpanChoice::Fit,
+            timing(1e-2),
+            &PreviewVariables::none(),
+            None,
+        );
 
         assert_eq!(readout(&realization, "PER"), "1 ms");
         assert_eq!(readout(&realization, "duty"), "50.1 %");
         assert_eq!(readout(&realization, "Δ"), "5 V");
-        assert_eq!(realization.fundamental, Some(1e-3));
         assert_eq!(guide(&realization, "PER"), Some(1e-3));
     }
 
@@ -1369,7 +1655,13 @@ mod tests {
             "0",
             "va=1 fc=0 mdi=0 fm=0",
         );
-        let realization = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-3), None);
+        let realization = StimulusRealization::of(
+            &record,
+            SpanChoice::Fit,
+            timing(1e-3),
+            &PreviewVariables::none(),
+            None,
+        );
 
         assert_eq!(readout(&realization, "FC"), "1 kHz");
         assert_eq!(readout(&realization, "FM"), "1 kHz");
@@ -1380,11 +1672,23 @@ mod tests {
     #[test]
     fn an_exponential_reads_the_time_constants_the_engine_substitutes() {
         let record = definition(ComponentType::VoltageSourceExp, "0", "v2=1 tau1=0 tau2=0");
-        let ngspice = StimulusRealization::of(&record, SpanChoice::Fit, ngspice_timing(1e-3), None);
+        let ngspice = StimulusRealization::of(
+            &record,
+            SpanChoice::Fit,
+            ngspice_timing(1e-3),
+            &PreviewVariables::none(),
+            None,
+        );
         assert_eq!(readout(&ngspice, "τ rise"), "1 µs");
         assert_eq!(readout(&ngspice, "τ fall"), "1 µs");
 
-        let own = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-3), None);
+        let own = StimulusRealization::of(
+            &record,
+            SpanChoice::Fit,
+            timing(1e-3),
+            &PreviewVariables::none(),
+            None,
+        );
         assert_eq!(readout(&own, "τ rise"), "0 s");
         assert_eq!(readout(&own, "τ fall"), "0 s");
     }
@@ -1392,12 +1696,18 @@ mod tests {
     #[test]
     fn a_pwl_table_reads_its_points_span_and_steepest_segment() {
         let record = definition(ComponentType::VoltageSourcePwl, "0 0 1m 5 6m 5", "");
-        let realization = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-2), None);
+        let realization = StimulusRealization::of(
+            &record,
+            SpanChoice::Fit,
+            timing(1e-2),
+            &PreviewVariables::none(),
+            None,
+        );
 
-        assert_eq!(readout(&realization, "points"), "3");
+        assert_eq!(readout(&realization, "rows"), "3");
         assert_eq!(readout(&realization, "span"), "6 ms");
         assert_eq!(readout(&realization, "max slew"), "5 kV/s");
-        assert_eq!(readout(&realization, "R"), "off");
+        assert_eq!(readout(&realization, "repeats"), "never");
         assert_eq!(realization.markers.len(), 3);
         assert_eq!(realization.markers[1].index, 1);
     }
@@ -1409,27 +1719,48 @@ mod tests {
             "5",
             "vlo=0 data=B00111 tsample=200u",
         );
-        let realization = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-2), None);
+        let realization = StimulusRealization::of(
+            &record,
+            SpanChoice::Fit,
+            timing(1e-2),
+            &PreviewVariables::none(),
+            None,
+        );
 
         assert_eq!(readout(&realization, "bits"), "5");
         assert_eq!(readout(&realization, "rate"), "5 kb/s");
         assert_eq!(readout(&realization, "pattern"), "1 ms");
-        assert_eq!(realization.fundamental, Some(1e-3));
     }
 
+    /// A noise source draws one realisation of the engine's own train, with
+    /// the seed and the source name a run of it uses, and a band three times
+    /// its white RMS either side of its level.
     #[test]
-    fn a_noise_train_states_its_defect_and_keeps_the_readouts_that_hold() {
+    fn a_noise_source_draws_one_realisation_of_its_train() {
         let record = definition(ComponentType::VoltageSourceNoise, "20u", "nt=1u");
-        let realization = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-3), None);
-
-        assert!(
-            realization
-                .defect
-                .as_deref()
-                .is_some_and(|defect| defect.contains("TRNOISE"))
+        let realization = StimulusRealization::of(
+            &record,
+            SpanChoice::Fit,
+            timing(1e-3),
+            &PreviewVariables::none(),
+            None,
         );
-        assert_eq!(realization.trace, WaveformTrace::Curve(Vec::new()));
-        assert_eq!(readout(&realization, "RMS"), "20 µV");
+
+        assert_eq!(realization.defect, None);
+        let WaveformTrace::Curve(points) = &realization.trace else {
+            panic!("a 240-sample draw is a curve: {:?}", realization.trace);
+        };
+        assert!(points.len() > 100, "{} points", points.len());
+        let (low, high) = points.iter().fold(
+            (f64::INFINITY, f64::NEG_INFINITY),
+            |(low, high), (_, value)| (low.min(*value), high.max(*value)),
+        );
+        assert!(high > low, "a drawn train is not a flat line");
+        assert!(high.abs() < 20e-6 * 6.0 && low.abs() < 20e-6 * 6.0);
+        let realisation = realization.realisation.clone().expect("one realisation");
+        let (below, above) = realisation.band.expect("a noise band");
+        assert!((below + 60e-6).abs() < 1e-15 && (above - 60e-6).abs() < 1e-15);
+        assert_eq!(readout(&realization, "white RMS"), "20 µV");
         assert_eq!(readout(&realization, "NT"), "1 µs");
     }
 
@@ -1440,32 +1771,53 @@ mod tests {
             "500u",
             "type=gaussian param1=2m param2=0",
         );
-        let realization = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-3), None);
+        let realization = StimulusRealization::of(
+            &record,
+            SpanChoice::Fit,
+            timing(1e-3),
+            &PreviewVariables::none(),
+            None,
+        );
 
-        assert_eq!(readout(&realization, "TYPE"), "Gaussian");
+        assert_eq!(readout(&realization, "type"), "Gaussian");
         assert_eq!(readout(&realization, "TS"), "500 µs");
         assert_eq!(readout(&realization, "σ"), "2 mV");
     }
 
-    /// A DC level holding a design variable cannot be parsed against an empty
-    /// scope, and the realization says so rather than drawing a flat zero.
+    /// A level held by a design variable the active test does not define is
+    /// not drawn as a flat zero: the realization names the variable.
     #[test]
-    fn a_design_variable_level_names_the_variable_and_states_it_cannot_resolve() {
+    fn a_design_variable_the_test_does_not_define_is_named_in_a_sentence() {
         let record = definition(ComponentType::VoltageSource, "{VSUP}", "");
-        let realization = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-3), None);
+        let realization = StimulusRealization::of(
+            &record,
+            SpanChoice::Fit,
+            timing(1e-3),
+            &PreviewVariables::none(),
+            None,
+        );
 
-        assert!(realization.defect.is_some());
-        assert_eq!(readout(&realization, "variable"), "VSUP");
+        assert_eq!(
+            realization.defect.as_deref(),
+            Some("VSUP is not defined in the active test.")
+        );
+        assert!(realization.variables.is_empty());
     }
 
     #[test]
-    fn a_dc_level_reads_its_level_and_has_no_fundamental() {
+    fn a_dc_level_reads_its_operating_point_and_is_stated_not_drawn() {
         let record = definition(ComponentType::VoltageSource, "1.8", "");
-        let realization = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-3), None);
+        let realization = StimulusRealization::of(
+            &record,
+            SpanChoice::Fit,
+            timing(1e-3),
+            &PreviewVariables::none(),
+            None,
+        );
 
-        assert_eq!(readout(&realization, "level"), "1.800 V");
-        assert_eq!(realization.fundamental, None);
-        assert_eq!(realization.span, 1e-3);
+        assert_eq!(readout(&realization, "OP"), "1.8 V");
+        assert!(realization.level_only);
+        assert_eq!(realization.window.stop, 1e-3);
     }
 
     /// A transient window holding hundreds of cycles is measured, and the rules
@@ -1480,8 +1832,13 @@ mod tests {
             "1",
             "v2=5 td=100u tr=1n tf=1n pw=1u per=2u",
         );
-        let realization =
-            StimulusRealization::of(&record, SpanChoice::Transient, timing(1e-3), None);
+        let realization = StimulusRealization::of(
+            &record,
+            SpanChoice::Transient,
+            timing(1e-3),
+            &PreviewVariables::none(),
+            None,
+        );
 
         assert_eq!(
             realization.trace.caption().as_deref(),
@@ -1500,8 +1857,8 @@ mod tests {
         assert_eq!((readouts.minimum, readouts.maximum), (1.0, 5.0));
     }
 
-    /// The same definition over one period is a curve, and says nothing about
-    /// cycles because there is one.
+    /// The same definition over a typed window of one period is a curve, and
+    /// says nothing about cycles because there is one.
     #[test]
     fn one_period_of_the_same_train_is_a_curve() {
         let record = definition(
@@ -1509,16 +1866,28 @@ mod tests {
             "1",
             "v2=5 td=100u tr=1n tf=1n pw=1u per=2u",
         );
-        let realization = StimulusRealization::of(&record, SpanChoice::Period, timing(1e-3), None);
+        let realization = StimulusRealization::of(
+            &record,
+            SpanChoice::Window {
+                start: 100e-6,
+                stop: 102e-6,
+            },
+            timing(1e-3),
+            &PreviewVariables::none(),
+            None,
+        );
 
-        assert_eq!(realization.span, 2e-6);
+        assert_eq!(
+            (realization.window.start, realization.window.stop),
+            (100e-6, 102e-6)
+        );
         assert_eq!(realization.trace.caption(), None);
     }
 
     fn spec_of(kind: ComponentType, value: &str, params: &str) -> SourceSpec {
         let record = definition(kind, value, params);
         StimulusSource::of(&record)
-            .spec(None)
+            .spec(None, &PreviewVariables::none())
             .expect("the card parses")
     }
 
@@ -1546,19 +1915,10 @@ mod tests {
         assert!((readouts.minimum + 1.0).abs() < 1e-2, "{readouts:?}");
     }
 
-    /// Ten cycles over the run draw as a line, so the run is what is drawn.
+    /// A delay that would squeeze three periods into a sliver of the window
+    /// starts the window just before the delay ends.
     #[test]
-    fn a_sine_the_run_holds_ten_cycles_of_keeps_the_whole_run() {
-        let spec = spec_of(ComponentType::VoltageSourceSin, "0", "va=1 freq=10k");
-        let window = legible_window(&[&spec], timing(1e-3), 96);
-
-        assert_eq!(window, timing(1e-3).window(96));
-    }
-
-    /// A delay that would squeeze three periods into a sliver of the span
-    /// moves the span up to the end of the delay, one period before it.
-    #[test]
-    fn a_long_delay_starts_the_span_one_period_before_the_waveform() {
+    fn a_long_delay_starts_the_window_just_before_the_waveform() {
         let spec = spec_of(
             ComponentType::VoltageSourceSin,
             "0",
@@ -1566,15 +1926,15 @@ mod tests {
         );
         let window = legible_window(&[&spec], timing(1e-3), 96);
 
-        assert!(close(spans(window), (499e-6, 503e-6)), "{window:?}");
+        assert!(close(spans(window), (499.7e-6, 503e-6)), "{window:?}");
         let trace = sample_trace(&spec, window, timing(1e-3));
         assert!(matches!(trace, WaveformTrace::Curve(_)), "{trace:?}");
     }
 
-    /// A short delay is part of the span: the first periods are counted from
-    /// the start of the run, after it.
+    /// A short delay is part of the window: the periods are counted from the
+    /// start of the run, after it.
     #[test]
-    fn a_pulse_trains_span_runs_three_periods_past_a_short_delay() {
+    fn a_pulse_trains_window_runs_two_periods_past_a_short_delay() {
         let spec = spec_of(
             ComponentType::VoltageSourcePulse,
             "0",
@@ -1582,13 +1942,13 @@ mod tests {
         );
         let window = legible_window(&[&spec], timing(1e-3), 96);
 
-        assert!(close(spans(window), (0.0, 7e-6)), "{window:?}");
+        assert!(close(spans(window), (0.0, 5e-6)), "{window:?}");
     }
 
-    /// Two waveforms drawn one over the other share one span: the longest one
-    /// both still read as lines over, here the pulse train's.
+    /// Two waveforms drawn one over the other share one window, the union of
+    /// their own, over which both still read as lines.
     #[test]
-    fn two_fast_waveforms_share_the_longest_span_both_read_over() {
+    fn two_fast_waveforms_share_the_union_of_their_windows() {
         let pulse = spec_of(
             ComponentType::VoltageSourcePulse,
             "5",
@@ -1597,21 +1957,128 @@ mod tests {
         let sine = spec_of(ComponentType::VoltageSourceSin, "0", "va=1 freq=1Meg");
         let window = legible_window(&[&pulse, &sine], timing(1e-3), 96);
 
-        assert!(close(spans(window), (0.0, 6e-6)), "{window:?}");
+        assert!(close(spans(window), (0.0, 4e-6)), "{window:?}");
         for spec in [&pulse, &sine] {
             let trace = sample_trace(spec, window, timing(1e-3));
             assert!(matches!(trace, WaveformTrace::Curve(_)), "{trace:?}");
         }
     }
 
-    /// Period falls back to the fit span for a family with no fundamental, so
-    /// the button never produces an empty window.
+    /// A clock that keeps running beside one delayed by 100 µs is drawn at the
+    /// delay, where both read as clocks: a window from zero would hold fifty
+    /// cycles of the first and paint it as a band.
     #[test]
-    fn the_period_span_falls_back_to_the_fit_span_where_there_is_no_period() {
-        let record = definition(ComponentType::VoltageSourceExp, "0", "v2=1 tau1=1u tau2=1u");
-        let fit = StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-3), None);
-        let period = StimulusRealization::of(&record, SpanChoice::Period, timing(1e-3), None);
+    fn a_running_clock_beside_a_delayed_one_shares_the_delayed_window() {
+        let running = spec_of(
+            ComponentType::VoltageSourcePulse,
+            "5",
+            "v2=1 tr=1n tf=1n pw=1u per=2u",
+        );
+        let delayed = spec_of(
+            ComponentType::VoltageSourcePulse,
+            "0",
+            "v2=1.8 td=100u tr=1n tf=1n pw=1u per=2u",
+        );
+        let window = legible_window(&[&running, &delayed], timing(1e-3), 96);
 
-        assert_eq!(fit.span, period.span);
+        assert!(close(spans(window), (99.6e-6, 104e-6)), "{window:?}");
+        for spec in [&running, &delayed] {
+            let trace = sample_trace(spec, window, timing(1e-3));
+            assert!(matches!(trace, WaveformTrace::Curve(_)), "{trace:?}");
+        }
+    }
+
+    /// A single step does not repeat, so beside a delayed clock the window
+    /// still starts at zero, where the step is.
+    #[test]
+    fn a_one_shot_step_beside_a_delayed_clock_keeps_the_window_from_zero() {
+        let step = spec_of(ComponentType::VoltageSourcePwl, "0 0 1u 1 2u 1", "");
+        let delayed = spec_of(
+            ComponentType::VoltageSourcePulse,
+            "0",
+            "v2=1.8 td=100u tr=1n tf=1n pw=1u per=2u",
+        );
+        let window = legible_window(&[&step, &delayed], timing(1e-3), 96);
+
+        assert!(close(spans(window), (0.0, 104e-6)), "{window:?}");
+    }
+
+    /// A pulse whose period is longer than the run, delayed by 100 µs, is
+    /// drawn through one whole period after its delay, in the editor's Fit
+    /// and in every surface that uses the legible window.
+    #[test]
+    fn a_pulse_delayed_by_100_us_is_drawn_through_one_full_period() {
+        let record = definition(
+            ComponentType::VoltageSourcePulse,
+            "0",
+            "v2=5 td=100u tr=1u tf=1u pw=500u per=2m",
+        );
+        let realization = StimulusRealization::of(
+            &record,
+            SpanChoice::Fit,
+            timing(1e-3),
+            &PreviewVariables::none(),
+            None,
+        );
+        assert!(
+            realization.window.start <= 100e-6,
+            "{:?}",
+            realization.window
+        );
+        assert!(
+            realization.window.stop >= 100e-6 + 2e-3,
+            "{:?}",
+            realization.window
+        );
+        assert_eq!(realization.run_end, Some(1e-3));
+
+        let spec = spec_of(
+            ComponentType::VoltageSourcePulse,
+            "-10m",
+            "v2=10m td=100u tr=1u tf=1u pw=500u per=1m",
+        );
+        let window = legible_window(&[&spec], timing(1e-3), 96);
+        assert!(
+            window.start <= 100e-6 && window.stop >= 1.1e-3,
+            "{window:?}"
+        );
+    }
+
+    /// A field holding a design variable is read at the active test's value,
+    /// and the realization lists the value it used.
+    #[test]
+    fn a_design_variable_is_read_at_the_test_value_and_listed() {
+        use rspice_simulation_contract::design_variable::DesignVariable;
+        use rspice_simulation_contract::design_variable_quantity::DesignVariableQuantity;
+        use rspice_simulation_contract::effective_variables::EffectiveDesignVariables;
+
+        let record = definition(
+            ComponentType::VoltageSourcePulse,
+            "0",
+            "v2={vdd} tr=1u tf=1u pw=500u per=1m",
+        );
+        let variables =
+            PreviewVariables::of(&EffectiveDesignVariables::own(&[DesignVariable::new(
+                "VDD",
+                "3.3",
+                DesignVariableQuantity::Dimensionless,
+                "",
+                None,
+                false,
+            )
+            .expect("a variable")]));
+        let realization =
+            StimulusRealization::of(&record, SpanChoice::Fit, timing(1e-3), &variables, None);
+
+        assert_eq!(realization.defect, None);
+        let readouts = realization.readouts.expect("a curve");
+        assert!((readouts.maximum - 3.3).abs() < 1e-12, "{readouts:?}");
+        assert_eq!(
+            realization.variables,
+            vec![VariableUsed {
+                name: "VDD".to_owned(),
+                value: 3.3,
+            }]
+        );
     }
 }

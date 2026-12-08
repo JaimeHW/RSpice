@@ -45,11 +45,12 @@ fn points(replay: &Replay) -> String {
     read_field(held, "pwl_data")
 }
 
-/// What the plot says it draws: the waveform, or why there is none.
+/// What the plot says it draws: the waveform, announced as the plot's
+/// graphics document, or why there is none, announced as an image.
 fn plot(controls: &[Control]) -> String {
-    controls
-        .iter()
-        .find(|control| control.role == Role::Image)
+    let announced = |role| controls.iter().find(|control| control.role == role);
+    announced(Role::GraphicsDocument)
+        .or_else(|| announced(Role::Image))
         .map(|control| control.label.clone())
         .expect("the plot is announced")
 }

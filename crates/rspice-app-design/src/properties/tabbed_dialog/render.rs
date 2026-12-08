@@ -57,6 +57,7 @@ pub fn render_tabbed_property_dialog(
             kind,
             data_root: state.data_root.as_deref(),
             timing: state.preview_timing,
+            variables: &state.preview_variables,
             stimulus_library,
             registry,
         },
@@ -138,6 +139,8 @@ struct ComponentPreview<'a> {
     kind: ComponentType,
     data_root: Option<&'a std::path::Path>,
     timing: PreviewTiming,
+    /// The active test's variables, which a field holding one is read with.
+    variables: &'a crate::simulation::stimulus_realize::PreviewVariables,
     /// The project's stimuli, which a follower's draft is read against.
     stimulus_library: &'a crate::state::StimulusLibrary,
     registry: &'a PropertyEditorSchema,
@@ -275,6 +278,7 @@ fn source_preview_card(
                     preview.data_root,
                     preview.stimulus_library,
                 ),
+                preview.variables,
             )
         });
     let curves = crate::properties::source_preview::source_curves(&[spec], timing);
@@ -566,6 +570,7 @@ mod tests {
             kind,
             data_root: state.data_root.as_deref(),
             timing: state.preview_timing,
+            variables: &state.preview_variables,
             stimulus_library: &NO_STIMULI,
             registry,
         }
@@ -584,6 +589,7 @@ mod tests {
             &component,
             state.preview_timing,
             crate::simulation::table_route::fixture_source_data(),
+            &state.preview_variables,
         )
         .curves
         .remove(0)
@@ -629,19 +635,17 @@ mod tests {
     /// waveform the spec can be asked for, so the card says so instead of
     /// drawing a plausible-looking realization nobody will ever simulate.
     #[test]
-    fn a_noise_source_states_its_defect_rather_than_drawing_a_realization() {
+    fn a_noise_source_draws_a_realisation_rather_than_a_flat_line() {
         let (state, registry) = editor(ComponentType::CurrentSourceNoise);
-        let component = preview_component(
-            &state.draft,
-            &preview(&state, ComponentType::CurrentSourceNoise, &registry),
-        )
-        .expect("built");
-        let spec = stimulus_realize::source_spec(
-            &component,
-            crate::simulation::table_route::fixture_source_data(),
-        )
-        .expect("spec");
-
-        assert!(stimulus_realize::preview_defect(&spec).is_some());
+        let stimulus_realize::WaveformTrace::Curve(samples) =
+            trace_of(&state, ComponentType::CurrentSourceNoise, &registry)
+        else {
+            panic!("a short draw is a curve");
+        };
+        let first = samples.first().expect("samples").1;
+        assert!(
+            samples.iter().any(|(_, value)| *value != first),
+            "a drawn train is not a flat line: {samples:?}"
+        );
     }
 }
