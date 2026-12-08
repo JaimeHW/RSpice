@@ -256,7 +256,7 @@ impl StimulusRealization {
             guide.time > window.start && guide.time <= window.stop && guide.time.is_finite()
         });
         collapse(&mut guides, resolution, |guide| guide.time);
-        let mut markers = markers(transient);
+        let mut markers = markers(transient, &record.value);
         markers.retain(|marker| marker.time >= window.start && marker.time <= window.stop);
         collapse(&mut markers, resolution, |marker| marker.time);
         Self {
@@ -1046,14 +1046,19 @@ fn just_before(time: f64) -> f64 {
     time - (time.abs() * 8.0 * f64::EPSILON).max(f64::MIN_POSITIVE)
 }
 
-/// The authored points a PWL table marks on the plot.
-fn markers(spec: &SourceSpec) -> Vec<PwlMarker> {
+/// The authored points a PWL table marks on the plot, as `written`.
+///
+/// Each mark is a handle a drag moves by rewriting its row's two tokens of
+/// the written table, so a table that is not written one token per value (a
+/// braced expression with spaces in it) is marked nowhere: a rewrite would
+/// land on the wrong tokens.
+fn markers(spec: &SourceSpec, written: &str) -> Vec<PwlMarker> {
     match spec {
         SourceSpec::Pwl {
             points,
             delay,
             repeat_from,
-        } => {
+        } if written.split_whitespace().count() == points.len() * 2 => {
             let last = points.len().saturating_sub(1);
             points
                 .iter()
@@ -2027,7 +2032,7 @@ mod tests {
             "0 0 1m 5 3m 0",
             "td=2m repeat=true",
         );
-        let marked = markers(&table);
+        let marked = markers(&table, "0 0 1m 5 3m 0");
         let near =
             |found: f64, expected: f64| found == expected || (found - expected).abs() < 1e-12;
         let expected = [
@@ -2048,6 +2053,16 @@ mod tests {
                 "{marker:?}"
             );
         }
+    }
+
+    /// A table written with a spaced braced expression is marked nowhere: a
+    /// drag rewrites a row's two tokens, and there the tokens are not one per
+    /// value, so the rewrite would land on the wrong ones.
+    #[test]
+    fn a_table_not_written_one_token_per_value_offers_no_handles() {
+        let table = spec_of(ComponentType::VoltageSourcePwl, "0 0 1m 5 6m 5", "");
+        assert_eq!(markers(&table, "0 0 1m 5 6m 5").len(), 3);
+        assert!(markers(&table, "0 0 {0.5m + 0.5m} 5 6m 5").is_empty());
     }
 
     /// A clock that keeps running beside one delayed by 100 µs is drawn at the
