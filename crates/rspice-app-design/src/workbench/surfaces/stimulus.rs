@@ -614,14 +614,15 @@ fn engine_refusal(
     record: &StimulusDefinition,
     reason: Option<&str>,
 ) -> Option<Finding> {
+    // The preview's reading has already put the parser's words plainly; a
+    // name the active test leaves without a value is the test's to fix, and
+    // the preview says so.
     let reason = reason?;
-    let reason = reason
-        .split_once(": ")
-        .filter(|(head, _)| head.starts_with("Syntax error at line"))
-        .map_or(reason, |(_, tail)| tail)
-        .trim()
-        .trim_end_matches('.');
-    if reason.contains("expected numeric value") || reason.contains("undefined") {
+    if crate::simulation::stimulus_realize::PreviewVariables::is_refusal(reason) {
+        return None;
+    }
+    let reason = reason.trim().trim_end_matches('.');
+    if reason.contains("expected numeric value") {
         return None;
     }
     let sheet = cx.state.property_registry.get(record.component_type())?;

@@ -13,12 +13,13 @@ use rspice_schematic_editor::tones_table::{
     INSET, TABLE_GAP, ToneTable, ToneTableEvent, ToneTableWords,
 };
 
+use crate::state::property_types::tones_table;
 use crate::state::property_types::{tone_frequency_refused, tones_text};
 use crate::workbench::MessageId;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::localization::MessageCatalog;
-use crate::workbench::state::{TONES_FIELD, tone_slot, tone_table};
+use crate::workbench::state::{TONES_FIELD, tone_slot};
 
 use super::program::{NOTE_INSET, paint_problem, problem_text_height, quantity_unit};
 use super::{Severity, Stage, StageAction};
@@ -82,7 +83,7 @@ pub(super) fn tones_editor(
     actions: &mut Vec<StageAction>,
 ) {
     let words = Words(cx.wb.messages());
-    let rows = tone_table(&stage.working);
+    let rows = tones_table(&stage.field(TONES_FIELD));
     let kind = stage.working.kind();
     let component_type = stage.working.component_type();
     let cell_field = |slot: usize| format!("{TONES_FIELD}.{slot}");
@@ -176,7 +177,7 @@ pub(super) fn tones_height(ui: &Ui, stage: &Stage, width: f32) -> f32 {
     let problem = problem(stage).map_or(0.0, |(_, text)| {
         PROBLEM_GAP + problem_text_height(ui, &text, width - INSET)
     });
-    ToneTable::height(tone_table(&stage.working).len()) + problem + TABLE_GAP
+    ToneTable::height(tones_table(&stage.field(TONES_FIELD)).len()) + problem + TABLE_GAP
 }
 
 fn commit_tones(rows: &[[String; 3]]) -> StageAction {
