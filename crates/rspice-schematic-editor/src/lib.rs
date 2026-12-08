@@ -14,6 +14,7 @@ pub mod session;
 pub mod source_labels;
 pub mod symbol_editor;
 pub mod symbols;
+pub mod tones_table;
 pub mod vector_preview;
 pub mod view;
 pub mod xspice_placement;

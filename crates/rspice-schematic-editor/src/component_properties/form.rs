@@ -262,6 +262,7 @@ pub fn property_form(
         .iter()
         .filter(|definition| definition.name != "name")
         .filter(|definition| !(kind.is_pwl_source() && definition.name == "pwl_data"))
+        .filter(|definition| !(is_multi_tone(kind) && definition.name == "tones"))
         .filter(|definition| definition.display_mode != DisplayMode::Hidden)
         .filter(|definition| property_is_visible(definition, values))
         .filter(|definition| read_by_the_model(&definition.name))
@@ -481,6 +482,14 @@ fn parameters_contents(
             // Whether the last thing drawn is a shut group's band: the next
             // band stands right on it, so shut groups stack as one list.
             let mut on_shut_band = false;
+            // A multi-tone's added tones stand under the group their field is
+            // in, the sine's own, rather than after the whole form.
+            let tones_group = is_multi_tone(component_type)
+                .then(|| sheet.get("tones").map(|tones| tones.category.clone()))
+                .flatten();
+            let tones_in_a_group = groups
+                .iter()
+                .any(|group| tones_group.as_deref() == Some(group.category.as_str()));
             for group in &groups {
                 ui.add_space(if on_shut_band { 0.0 } else { GROUP_GAP });
                 let open = group.category.is_empty()
@@ -502,6 +511,17 @@ fn parameters_contents(
                     pane.driven_by,
                     browse,
                 ));
+                if tones_group.as_deref() == Some(group.category.as_str()) {
+                    ui.add_space(ROW_GAP);
+                    // A follower's tones are its stimulus's.
+                    added_tones(
+                        ui,
+                        draft,
+                        component_type,
+                        advisories,
+                        pane.driven_by.is_some(),
+                    );
+                }
             }
 
             if component_type.is_pwl_source() {
@@ -527,6 +547,19 @@ fn parameters_contents(
                     );
                 }
                 draft.sync_pwl_validation_error();
+            }
+
+            if is_multi_tone(component_type) && !tones_in_a_group {
+                on_shut_band = false;
+                ui.add_space(GROUP_GAP);
+                // A follower's tones are its stimulus's.
+                added_tones(
+                    ui,
+                    draft,
+                    component_type,
+                    advisories,
+                    pane.driven_by.is_some(),
+                );
             }
 
             // After everything else and opening downward, so showing the
@@ -1325,6 +1358,184 @@ fn render_property_field(
         response.on_hover_text(hint);
     }
     editor_id
+}
+
+/// Whether `kind` is a multi-tone sine, whose added tones the form edits in
+/// their table rather than as one field.
+fn is_multi_tone(kind: rspice_design::schematic::component_type::ComponentType) -> bool {
+    use rspice_design::schematic::component_type::ComponentType;
+    matches!(
+        kind,
+        ComponentType::VoltageSourceMultiTone | ComponentType::CurrentSourceMultiTone
+    )
+}
+
+/// The table's words.
+struct ToneWords;
+
+impl crate::tones_table::ToneTableWords for ToneWords {
+    fn title(&self, tones: usize) -> String {
+        format!("Added tones \u{b7} {tones}")
+    }
+
+    fn add(&self) -> String {
+        "Add".to_owned()
+    }
+
+    fn column(&self, column: usize) -> String {
+        ["Amplitude", "Frequency", "Phase"][column.min(2)].to_owned()
+    }
+
+    fn cell(&self, head: &str, tone: usize) -> String {
+        format!("{head} of added tone {tone}")
+    }
+
+    fn row(&self, tone: usize, [amplitude, frequency, phase]: [&str; 3]) -> String {
+        format!("Added tone {tone}: {amplitude}, {frequency}, {phase}")
+    }
+
+    fn remove(&self, tone: usize) -> String {
+        format!("Remove added tone {tone}")
+    }
+}
+
+/// A multi-tone sine's added tones, in the table the stimulus editor edits
+/// them in. A cell left writes its tone back into the `tones` field; a cell
+/// whose text is no value keeps the text, with the reason under the table,
+/// and holds Apply back until it is put right.
+fn added_tones(
+    ui: &mut Ui,
+    draft: &mut ComponentPropertyDraft,
+    kind: rspice_design::schematic::component_type::ComponentType,
+    advisories: &[SourceContractFinding],
+    read_only: bool,
+) {
+    use crate::tones_table::{INSET, TABLE_GAP, ToneTable, ToneTableEvent};
+    use rspice_design::properties::{
+        field_text_problem, tone_cell_definition, tone_frequency_refused, tones_table, tones_text,
+    };
+
+    let text = match draft.get_value("tones") {
+        Some(PropertyValue::String(text) | PropertyValue::Expression(text)) => text.clone(),
+        _ => String::new(),
+    };
+    let rows = tones_table(&text);
+    let unit = if matches!(
+        kind,
+        rspice_design::schematic::component_type::ComponentType::CurrentSourceMultiTone
+    ) {
+        "A"
+    } else {
+        "V"
+    };
+    let cell = |slot: usize| format!("tones.{slot}");
+    let kept = |slot: usize| {
+        let name = cell(slot);
+        draft
+            .validation_errors
+            .contains_key(&name)
+            .then(|| draft.numeric_text_draft(&name).map(str::to_owned))
+            .flatten()
+    };
+    let refused = |slot: usize, text: &str| {
+        draft.validation_errors.contains_key(&cell(slot))
+            || (slot % 3 == 1 && (text.trim().is_empty() || tone_frequency_refused(text)))
+    };
+    let events = ToneTable::new("component_properties.tones", &rows, unit, &ToneWords)
+        .read_only(read_only)
+        .show(ui, &kept, &refused, &mut |_| {});
+
+    let mut next = rows.clone();
+    let mut changed = false;
+    // Cells first, then the presses that move rows, so a cell left by the
+    // same press is written into the tone it was typed into.
+    for event in &events {
+        if let ToneTableEvent::Left {
+            slot,
+            text,
+            escaped: false,
+        } = event
+        {
+            let problem = field_text_problem(&tone_cell_definition(*slot, unit), text);
+            draft.update_numeric_text_draft(&cell(*slot), text.clone(), problem.clone());
+            if problem.is_none()
+                && let Some(row) = next.get_mut(slot / 3)
+            {
+                row[slot % 3] = text.trim().to_owned();
+                changed = true;
+            }
+        }
+    }
+    for event in events {
+        match event {
+            ToneTableEvent::Add => {
+                if let Some(tone) = rspice_design::stimulus_library::defaults::new_tone(kind) {
+                    next.push(tone.map(str::to_owned));
+                    changed = true;
+                }
+            }
+            ToneTableEvent::Remove(index) if index < next.len() => {
+                next.remove(index);
+                changed = true;
+                // A kept cell's text belongs to the slot it was typed into.
+                for slot in 0..(next.len() + 1) * 3 {
+                    if draft.validation_errors.contains_key(&cell(slot)) {
+                        let value = next
+                            .get(slot / 3)
+                            .map_or_else(String::new, |row| row[slot % 3].clone());
+                        draft.update_numeric_text_draft(&cell(slot), value, None);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if changed {
+        draft.set_value("tones", PropertyValue::String(tones_text(&next)));
+    }
+
+    // The table's problems under it: a cell's text that is no value, then
+    // what the tones' contract says of them.
+    let cells = (0..rows.len().max(next.len()) * 3)
+        .filter_map(|slot| draft.validation_errors.get(&cell(slot)).cloned());
+    let contract = advisories.iter().filter(|finding| finding.field == "tones");
+    let refusals = cells.clone().count()
+        + contract
+            .clone()
+            .filter(|finding| {
+                matches!(
+                    finding.strength,
+                    rspice_design::properties::ContractStrength::Refusal
+                )
+            })
+            .count();
+    let hint = cells
+        .chain(contract.map(|finding| finding.message.clone()))
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ");
+    if !hint.is_empty() {
+        let width = ui.available_width() - INSET;
+        let galley = ui.fonts_mut(|fonts| fonts.layout_job(hint_layout_job(&hint, width)));
+        let (rect, response) = ui.allocate_exact_size(
+            vec2(
+                ui.available_width(),
+                galley.size().y.max(HINT_LINE_H) + TRACK_GAP,
+            ),
+            Sense::hover(),
+        );
+        let palette = Tokens::get(ui.ctx()).color;
+        ui.painter().galley(
+            egui::pos2(rect.left() + INSET, rect.top() + TRACK_GAP),
+            galley,
+            if refusals > 0 {
+                palette.err
+            } else {
+                palette.text_faint
+            },
+        );
+        response.on_hover_text(hint);
+    }
+    ui.add_space(TABLE_GAP);
 }
 
 /// The caption track: label, required marker and unsaved-edit dot.
