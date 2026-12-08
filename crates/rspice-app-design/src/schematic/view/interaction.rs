@@ -775,8 +775,19 @@ pub(super) fn place_component(
                 log::info!("Placed library cell instance at {:?}", grid_pos);
             }
         }
-        // An armed stimulus definition is placed as an adopter in this undo group.
+        // An armed stimulus is placed as a follower in this undo group, while
+        // the project still holds it.
         _ => {
+            if let Some(refusal) =
+                crate::workbench::app::actions::stimulus_placement::armed_stimulus_refusal(
+                    state.model,
+                    component_type,
+                )
+            {
+                state.prompt(refusal);
+                state.model.schematic.cancel_tool();
+                return;
+            }
             let symbols = state.model.schematic_symbol_context();
             let workspace = &state.model.workspace;
             let changed = state.model.schematic.with_undo(

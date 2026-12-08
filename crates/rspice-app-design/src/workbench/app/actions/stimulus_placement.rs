@@ -7,9 +7,59 @@
 //! here, so there is one refusal vocabulary and one console line for all of
 //! them.
 
-use crate::state::{PendingStimulusPlacement, Tool};
+use crate::state::{ComponentType, PendingStimulusPlacement, Tool, ViewType};
 use crate::workbench::app_state::Model;
 use crate::workbench::state::{WorkbenchSession, Workspace};
+
+/// Why no stimulus can be placed now, as the Design workspace's own Place
+/// commands say it, or `None` when one can.
+///
+/// A source is placed on the schematic or testbench in front in Design. A
+/// symbol, a Verilog-A view or a project read from a deck with nothing drawn
+/// has no canvas a source can go on, so arming one there would hand the
+/// reader a cursor that places nothing.
+#[must_use]
+pub fn placement_refusal(model: &Model) -> Option<&'static str> {
+    let schematic_in_front = matches!(
+        model.workspace.content.active_view_type(),
+        Some(ViewType::Schematic | ViewType::Testbench)
+    ) && !model.is_netlist_first_without_schematic();
+    if !schematic_in_front {
+        return Some("open an editable schematic or testbench");
+    }
+    model
+        .schematic_edit_read_only()
+        .then_some("the active schematic is read-only")
+}
+
+/// Why the source armed for `kind` must not be placed at this click, or `None`
+/// when it may be.
+///
+/// The stimulus is checked when the click lands, not only when it was armed:
+/// between the two the reader can delete it in the library, and a source
+/// born following a stimulus the project no longer holds would drive nothing.
+#[must_use]
+pub fn armed_stimulus_refusal(model: &Model, kind: ComponentType) -> Option<String> {
+    let armed = model
+        .schematic
+        .session
+        .editor
+        .pending_stimulus
+        .as_ref()
+        .filter(|armed| armed.component_type == kind)?;
+    model
+        .workspace
+        .content
+        .stimulus_library
+        .get(armed.stimulus)
+        .is_none()
+        .then(|| {
+            format!(
+                "Nothing was placed: this project no longer has the stimulus '{}'.",
+                armed.definition()
+            )
+        })
+}
 
 /// Arm the next placement with one stimulus.
 ///
@@ -21,11 +71,8 @@ pub fn arm_placement_from_definition(
     wb: &mut WorkbenchSession,
     name: &str,
 ) -> Result<(), String> {
-    if model.schematic_edit_read_only() {
-        return Err(format!(
-            "The active schematic view is read-only, so '{name}' cannot be placed on it. Reopen \
-             the view in an editable context first."
-        ));
+    if let Some(refusal) = placement_refusal(model) {
+        return Err(format!("'{name}' cannot be placed: {refusal}."));
     }
     let Some(definition) = model.workspace.content.stimulus_library.by_name(name) else {
         return Err(format!(

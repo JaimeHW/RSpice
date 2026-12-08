@@ -689,11 +689,8 @@ impl CommandSet for DesignCommand {
                 (!selected).then_some("select a stimulus definition")
             }
             Self::PlaceSourceFromDefinition => {
-                if reads.model.schematic_edit_read_only() {
-                    Some("the active schematic view is read-only")
-                } else {
-                    (!selected).then_some("select a stimulus definition")
-                }
+                crate::workbench::app::actions::stimulus_placement::placement_refusal(reads.model)
+                    .or_else(|| (!selected).then_some("select a stimulus definition"))
             }
             Self::ShowUserOnSchematic => (!stimulus::selected_definition_has_user(
                 reads.state.selected_stimulus_definition.as_deref(),

@@ -95,6 +95,118 @@ fn arming_refuses_a_definition_the_library_does_not_hold() {
     assert_eq!(app.state.model.schematic.session.editor.tool, Tool::Select);
 }
 
+/// Design places a source only on a schematic or testbench in front; a
+/// symbol in front refuses the arming in Design's own words, and nothing is
+/// armed or shown.
+#[test]
+fn arming_refuses_unless_a_schematic_is_in_front_in_design() {
+    use rspice_app_state::state::{Cell, CellViewRef, Library, View, ViewType};
+    let mut app = app_with_definition();
+    let mut library = Library::new("work");
+    let mut amp = Cell::new("amp");
+    amp.add_view(View::new("symbol", ViewType::Symbol));
+    library.add_cell(amp);
+    app.state.model.library_manager.add_library(library);
+    app.state
+        .open_workspace_view(CellViewRef::new("work", "amp", "symbol"));
+    assert_eq!(
+        app.state.model.workspace.content.active_view_type(),
+        Some(ViewType::Symbol)
+    );
+
+    let refusal = arm_placement_from_definition(
+        &mut app.state.model,
+        &mut app.state.workbench,
+        "sensor_drive",
+    )
+    .expect_err("a symbol takes no source");
+    assert_eq!(
+        refusal,
+        "'sensor_drive' cannot be placed: open an editable schematic or testbench."
+    );
+    assert!(
+        app.state
+            .model
+            .schematic
+            .session
+            .editor
+            .pending_stimulus
+            .is_none()
+    );
+}
+
+/// The stimulus is checked again when the click lands: armed, then deleted
+/// from the library, the click places nothing, disarms the cursor and says
+/// why, so no source is ever born following a stimulus the project lacks.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_stimulus_deleted_while_armed_is_not_placed_at_the_click() {
+    let mut app = app_with_definition();
+    let editor = &mut app.state.model.schematic.session.editor;
+    (editor.needs_fit, editor.needs_drawing_sheet_fit) = (false, false);
+    (editor.pan, editor.zoom) = ((0.0, 0.0), 1.0);
+    arm_placement_from_definition(
+        &mut app.state.model,
+        &mut app.state.workbench,
+        "sensor_drive",
+    )
+    .expect("armed");
+    let library = &mut app.state.model.workspace.content.stimulus_library;
+    let id = library.by_name("sensor_drive").expect("held").id();
+    library.delete(id).expect("deleted");
+
+    let ctx = egui::Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let at = egui::pos2(300.0, 300.0);
+    for events in [
+        vec![egui::Event::PointerMoved(at)],
+        vec![egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        vec![egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        Vec::new(),
+    ] {
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                rspice_app_design::schematic::view::render_schematic_view(
+                    ui,
+                    &mut app.state.canvas_frame(),
+                    None,
+                );
+            },
+        );
+    }
+
+    assert!(
+        app.state.model.schematic.document().components.is_empty(),
+        "nothing is placed for a stimulus the project no longer has"
+    );
+    assert_eq!(app.state.model.schematic.session.editor.tool, Tool::Select);
+    assert!(
+        app.state
+            .prompt_text()
+            .is_some_and(|prompt| prompt.contains(
+                "Nothing was placed: this project no longer has the stimulus 'sensor_drive'."
+            )),
+        "{:?}",
+        app.state.prompt_text()
+    );
+}
+
 #[test]
 fn arming_refuses_a_read_only_view() {
     let mut app = app_with_definition();
