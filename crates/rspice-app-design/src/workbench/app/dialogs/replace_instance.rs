@@ -733,7 +733,24 @@ fn replacement_authority(
     model
         .schematic
         .replacement_authority_with_spec(source_spec)
+        .map(|authority| driving(model, component, authority))
         .map_err(|error| error.to_string())
+}
+
+/// `authority` for `component` as it drives: a follower's type is its
+/// stimulus's, which the drawn one can lag after a schematic undo.
+fn driving(
+    model: &Model,
+    component: &Component,
+    authority: SchematicReplacementAuthority,
+) -> SchematicReplacementAuthority {
+    let kind = model
+        .workspace
+        .content
+        .stimulus_library
+        .driven(component)
+        .kind;
+    authority.driving_as(kind)
 }
 
 fn authored_source_spec(
@@ -1177,6 +1194,7 @@ fn every_instance_authorities(
             model
                 .schematic
                 .replacement_authority_for(other.id, spec)
+                .map(|authority| driving(model, other, authority))
                 .map_err(|error| error.to_string())
         });
         authorities.push(authority.map_err(|error| format!("{}: {error}", other.name))?);
@@ -1215,6 +1233,62 @@ pub(crate) mod tests {
             .selection
             .select_only_component(id);
         state
+    }
+
+    /// A follower whose drawing lags its stimulus's type, as a schematic undo
+    /// past a stimulus retype leaves it, is judged by the type it drives as:
+    /// a replacement of the stimulus's type is offered, and one of the type it
+    /// was drawn with is refused.
+    #[test]
+    fn a_follower_is_replaced_by_the_type_its_stimulus_drives_not_the_one_it_was_drawn() {
+        use crate::state::SchematicReplacementError;
+        use crate::state::stimulus_library::definition::StimulusDefinition;
+
+        let mut state = placed_source("");
+        let mut stimulus = StimulusDefinition::new("tone", ComponentType::VoltageSourceSin, || 1)
+            .expect("a stimulus");
+        stimulus.params = "va=1 freq=1k".to_owned();
+        state
+            .model
+            .workspace
+            .content
+            .stimulus_library
+            .insert(stimulus.clone())
+            .expect("the library takes it");
+        let id = state
+            .model
+            .schematic
+            .session
+            .editor
+            .selection
+            .single_component()
+            .expect("the source is selected");
+        {
+            let source = state
+                .model
+                .schematic
+                .document_mut_for_test()
+                .components
+                .iter_mut()
+                .find(|component| component.id == id)
+                .expect("the placed source");
+            stimulus.use_on(source).expect("it follows");
+            // Drawn with the type its stimulus had before a retype.
+            source.kind = ComponentType::VoltageSourcePulse;
+        }
+        let authority = replacement_authority(&state.design.property_registry, &state.model)
+            .expect("the follower can be reviewed");
+        let refused = |kind| {
+            matches!(
+                state.model.schematic.preview_instance_replacement(
+                    &authority,
+                    &SchematicReplacementTargetSpec::primitive(kind)
+                ),
+                Err(SchematicReplacementError::FollowsStimulus { .. })
+            )
+        };
+        assert!(refused(ComponentType::VoltageSourcePulse));
+        assert!(!refused(ComponentType::VoltageSourceSin));
     }
 
     #[test]

@@ -50,6 +50,7 @@ pub fn replacement_authority_with_spec(
     Ok(SchematicReplacementAuthority {
         component_id,
         topology_version: context.topology_version,
+        drives_as: source_component.kind,
         source_component,
         source_spec,
     })
@@ -170,9 +171,10 @@ fn build_instance_replacement(
     validate_target_spec(target)?;
 
     let source = &authority.source_component;
-    // A follower draws its stimulus's type: another type here would be a
-    // drawing the line it writes does not match.
-    if source.follows.is_some() && target.kind() != source.kind {
+    // A follower's type is its stimulus's: another type here would be a
+    // drawing the line it writes does not match. The authority says which
+    // type that is, since the drawn one can lag a retyped stimulus.
+    if source.follows.is_some() && target.kind() != authority.drives_as {
         return Err(SchematicReplacementError::FollowsStimulus {
             reference: source.name.clone(),
         });

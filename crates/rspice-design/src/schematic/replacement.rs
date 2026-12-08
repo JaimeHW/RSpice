@@ -268,11 +268,24 @@ pub struct SchematicReplacementAuthority {
     pub(super) topology_version: u64,
     pub(super) source_component: Component,
     pub(super) source_spec: SchematicReplacementSourceSpec,
+    /// The type the source drives as: its stimulus's, for a source that
+    /// follows one. The drawing's own type can lag it, since a schematic undo
+    /// restores the type a follower was drawn with before its stimulus was
+    /// retyped.
+    pub(super) drives_as: ComponentType,
 }
 
 impl SchematicReplacementAuthority {
     pub const fn component_id(&self) -> u64 {
         self.component_id
+    }
+
+    /// The same authority for a source that drives as `kind`: a follower's
+    /// stimulus's type, which is the one a replacement may not change.
+    #[must_use]
+    pub const fn driving_as(mut self, kind: ComponentType) -> Self {
+        self.drives_as = kind;
+        self
     }
 
     pub fn source_component(&self) -> &Component {
