@@ -492,12 +492,13 @@ pub(crate) fn keep_data_file(
 }
 
 /// The browser reads no file a line names, so a source there reads a data
-/// file only through a stimulus that stores it.
+/// file only through a stimulus that stores it. The sentence fits the
+/// footer's one line beside its actions at the smallest window.
 #[cfg(target_arch = "wasm32")]
 fn attach_data_file(_data_root: Option<&std::path::Path>) -> Result<Option<String>, String> {
     Err(
-        "In the browser a source reads a data file only through a stimulus. Import the file \
-         into a stimulus in the Stimulus Library, then make this source follow it."
+        "In the browser, import the file into a stimulus in the Stimulus Library, then make \
+         this source follow it."
             .to_owned(),
     )
 }
