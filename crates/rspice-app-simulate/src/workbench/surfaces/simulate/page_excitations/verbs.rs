@@ -172,11 +172,26 @@ fn one_stimulus(selected: &[&PlacedSource], any_row: bool) -> Result<String, Str
         [] => Err(match selected {
             [] if any_row => "An RF port follows no stimulus.".to_owned(),
             [] => "Select a source first.".to_owned(),
-            [source] => match &source.test {
-                TestDrive::Missing(name) => {
+            // What stands in the way is what this source is: a choice of
+            // the test's that cannot drive it, or a drawing that follows
+            // nothing the project holds.
+            [source] => match (&source.test, &source.follows) {
+                (TestDrive::Missing(name), _) => {
                     format!("This test chose {name}, which the project no longer has.")
                 }
-                _ => format!("{} is driven as drawn, by no stimulus.", source.reference),
+                (_, Following::Missing) => format!(
+                    "{} follows a stimulus the project no longer has.",
+                    source.reference
+                ),
+                (TestDrive::OtherQuantity(name), _) => format!(
+                    "This test chose {name}, a stimulus of the other quantity, and {} has values \
+                     of its own.",
+                    source.reference
+                ),
+                _ => format!(
+                    "{} has values of its own and follows no stimulus.",
+                    source.reference
+                ),
             },
             _ => "None of the selected sources is driven by a stimulus.".to_owned(),
         }),

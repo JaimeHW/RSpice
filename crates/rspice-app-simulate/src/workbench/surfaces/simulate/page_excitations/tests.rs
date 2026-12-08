@@ -281,7 +281,7 @@ fn open_is_offered_while_the_selection_is_driven_by_one_stimulus() {
         }
         components.push(component);
     }
-    let sources = placed_sources(&schematic_with(components), &library, None, None);
+    let sources = placed_sources(&schematic_with(components.clone()), &library, None, None);
     let open = |rows: &[usize]| Offer::of("tb", &sources, &[], rows).open;
 
     assert_eq!(open(&[0, 2]), Ok("sensor_drive".to_owned()));
@@ -296,7 +296,17 @@ fn open_is_offered_while_the_selection_is_driven_by_one_stimulus() {
     );
     assert_eq!(
         open(&[2]),
-        Err("V3 is driven as drawn, by no stimulus.".to_owned())
+        Err("V3 has values of its own and follows no stimulus.".to_owned())
+    );
+
+    // A source whose stimulus was deleted says that, not that it follows
+    // nothing.
+    let ramp = library.by_name("ramp").expect("ramp").id();
+    assert!(library.delete(ramp).is_some());
+    let sources = placed_sources(&schematic_with(components), &library, None, None);
+    assert_eq!(
+        Offer::of("tb", &sources, &[], &[1]).open,
+        Err("V2 follows a stimulus the project no longer has.".to_owned())
     );
 }
 
