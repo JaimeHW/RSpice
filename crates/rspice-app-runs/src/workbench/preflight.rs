@@ -642,6 +642,13 @@ fn conclude(
             .model_mut()
             .record(LogSeverity::Warning, LogSource::Studio, message);
     }
+    // What the run will drive otherwise than drawn is information in the
+    // summary, with no mark and no count on Problems.
+    if let Some(facts) = test_stimuli::stimulus_facts(state.model()) {
+        state
+            .model_mut()
+            .record(LogSeverity::Info, LogSource::Plan, facts);
+    }
     // The Problems page says only that an analysis is damaged; the developer
     // log keeps exactly how, keys included, which the Console never shows.
     if blocked {
@@ -1085,11 +1092,9 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
     }
 
     unless_stopped()?;
-    // The sources the test drives otherwise than drawn are said; a choice
-    // that cannot be in force stops the run.
-    let (stimulus_blockers, stimulus_notes) = test_stimuli::stimulus_findings(model);
-    blockers.extend(stimulus_blockers);
-    advisories.extend(stimulus_notes);
+    // A choice that cannot be in force stops the run. One in force is not a
+    // finding: the check's summary says it.
+    blockers.extend(test_stimuli::stimulus_findings(model));
 
     unless_stopped()?;
     // A project need not have a technology; if it has one it must be valid,

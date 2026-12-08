@@ -315,6 +315,24 @@ impl Model {
             crate::product::SimulationPlanId,
         ) -> Result<(), String>,
     ) -> Result<(), String> {
+        let receipt = self.commit_plan_payload_unsaid(plan_id, detail, page, change)?;
+        self.record_plan_receipt(receipt);
+        Ok(())
+    }
+
+    /// [`Self::commit_plan_payload`], with the receipt returned rather than
+    /// recorded: for a change whose fact the pre-run check's summary states,
+    /// so the Console states it once.
+    pub(crate) fn commit_plan_payload_unsaid(
+        &mut self,
+        plan_id: crate::product::SimulationPlanId,
+        detail: &str,
+        page: &str,
+        change: impl FnOnce(
+            &mut crate::state::ProjectWorkspace,
+            crate::product::SimulationPlanId,
+        ) -> Result<(), String>,
+    ) -> Result<String, String> {
         let step = self.setup_snapshot(SetupParts::PLAN_DATA);
         let mut workspace = self.workspace.clone();
         let mut setup = self.sim_setup.clone();
@@ -339,8 +357,7 @@ impl Model {
         self.workspace = workspace;
         self.sim_setup = setup;
         self.record_setup_change(page, step);
-        self.record_plan_receipt(receipt.status_line());
-        Ok(())
+        Ok(receipt.status_line())
     }
 
     /// The `parts` of the setup as they stand, for a commit to record.

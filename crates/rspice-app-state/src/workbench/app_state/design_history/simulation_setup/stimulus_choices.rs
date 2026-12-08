@@ -247,7 +247,10 @@ impl Model {
             "This test drives {source_name} with {}.",
             choice.stimulus_name
         );
-        self.commit_plan_payload(test, &detail, STIMULI_PAGE, |workspace, test| {
+        // The pre-run check's summary states the choice for every run, so the
+        // Console does not state it a second time here; the caller says it
+        // where the choice was made.
+        self.commit_plan_payload_unsaid(test, &detail, STIMULI_PAGE, |workspace, test| {
             workspace.content.choose_stimulus(test, choice);
             Ok(())
         })?;

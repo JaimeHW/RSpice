@@ -135,12 +135,16 @@ fn two_tests_of_one_testbench_drive_the_same_source_differently() {
     assert_eq!(drive_lines(&run_deck(&app)), chosen);
 }
 
-/// The pre-run check lists the source the test drives otherwise than drawn,
-/// and stops the run, naming the test, the source and the stimulus, once
-/// that stimulus is gone.
+/// The pre-run check states the source the test drives otherwise than drawn
+/// as information, once, in the Console's record of the check, and never as
+/// a problem; it stops the run, naming the test, the source and the
+/// stimulus, once that stimulus is gone.
 #[test]
 fn the_pre_run_check_names_a_chosen_stimulus_and_stops_for_a_missing_one() {
+    use rspice_app_state::diagnostics::LogSeverity;
+
     let (mut app, vin, chirp) = rc_with_chirp();
+    let from = app.state.model.log_buffer.entries().count();
     app.state
         .model
         .choose_test_stimulus(vin, chirp)
@@ -152,13 +156,40 @@ fn the_pre_run_check_names_a_chosen_stimulus_and_stops_for_a_missing_one() {
         .active_plan_name()
         .as_str()
         .to_owned();
-    let report = collect_report(&app.state);
+    start(&mut app.state, &mut app.simulation_controller, false);
+    app.settle_preflight();
+    let report = app
+        .state
+        .runs
+        .preflight
+        .report
+        .clone()
+        .expect("the check reports");
     assert!(
-        report.advisories.iter().any(|note| note.message
-            == format!("Test '{test}' drives VIN with vin_chirp instead of as drawn.")
-            && note.remediation == Some(PreflightRemediation::TestStimuli)),
-        "{:?}",
+        report
+            .advisories
+            .iter()
+            .all(|note| !note.message.contains("vin_chirp")),
+        "a choice is not a problem: {:?}",
         report.advisories
+    );
+    let said = app
+        .state
+        .model
+        .log_buffer
+        .entries()
+        .skip(from)
+        .filter(|entry| entry.severity == LogSeverity::Info)
+        .map(|entry| entry.message.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        said.iter()
+            .filter(|message| message.contains("vin_chirp"))
+            .collect::<Vec<_>>(),
+        vec![&format!(
+            "Test '{test}' drives VIN with stimulus 'vin_chirp' instead of the drawn source."
+        )],
+        "the Console states the choice once: {said:?}"
     );
     assert!(
         report.blockers.iter().all(|issue| issue.check != "Stimuli"),

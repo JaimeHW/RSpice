@@ -1,25 +1,25 @@
 //! What the pre-run check says of the stimuli the test chooses.
 //!
-//! A choice in force is a fact the reader should see before a run: the
-//! test drives a source otherwise than the drawing shows, and one note lists
-//! every such source. A choice that cannot be in force stops the run, in a
-//! sentence naming the test, the source and the stimulus.
+//! A choice in force is a fact the reader should see before a run, not a
+//! problem: the test drives a source otherwise than the drawing shows, and
+//! one sentence of the check's summary lists every such source. A choice
+//! that cannot be in force stops the run, in a sentence naming the test,
+//! the source and the stimulus.
 
 use rspice_design::stimulus_library::test_choice::SourceDrive;
 
-use crate::state::{PreflightAdvisory, PreflightIssue, PreflightRemediation};
+use crate::state::{PreflightIssue, PreflightRemediation};
 use rspice_app_state::workbench::app_state::model::Model;
 
 /// The check a choice that cannot be in force is reported under.
 const CHECK: &str = "Stimuli";
 
-/// The open test's choices that stop its run, and the one note listing the
-/// sources it drives otherwise than drawn.
-pub(super) fn stimulus_findings(model: &Model) -> (Vec<PreflightIssue>, Vec<PreflightAdvisory>) {
+/// The open test's choices that stop its run.
+pub(super) fn stimulus_findings(model: &Model) -> Vec<PreflightIssue> {
     let stimuli = model.test_stimuli();
     let choices = stimuli.choices();
     if choices.is_empty() {
-        return (Vec::new(), Vec::new());
+        return Vec::new();
     }
     let test = model.sim_setup.active_plan_name().as_str().to_owned();
     let testbench = model.plan_root_reference();
@@ -29,7 +29,6 @@ pub(super) fn stimulus_findings(model: &Model) -> (Vec<PreflightIssue>, Vec<Pref
         &model.schematic,
     );
     let mut blockers = Vec::new();
-    let mut driven = Vec::new();
     for choice in choices {
         let source = drawn.as_ref().and_then(|drawn| {
             drawn
@@ -85,26 +84,53 @@ pub(super) fn stimulus_findings(model: &Model) -> (Vec<PreflightIssue>, Vec<Pref
                     ),
                 ));
             }
-            Some((source, SourceDrive::Chosen(stimulus))) => {
-                driven.push(format!("{} with {}", source.name, stimulus.name()));
-            }
+            Some((_, SourceDrive::Chosen(_))) => {}
         }
     }
-    let advisories = if driven.is_empty() {
-        Vec::new()
+    blockers
+}
+
+/// The sentence the check's summary gives the sources the open test drives
+/// with stimuli of its own choosing, or `None` when it chooses none that are
+/// in force: `Test 'Default test' drives VIN with stimulus 'vin_tone'
+/// instead of the drawn source.` A fact, not a problem.
+pub(super) fn stimulus_facts(model: &Model) -> Option<String> {
+    let stimuli = model.test_stimuli();
+    if stimuli.choices().is_empty() {
+        return None;
+    }
+    let testbench = model.plan_root_reference();
+    let drawn = model.workspace.schematic_of_root(
+        &testbench,
+        &model.workspace.content.active_view,
+        &model.schematic,
+    )?;
+    let driven = drawn
+        .design
+        .document()
+        .components
+        .iter()
+        .filter_map(|source| match stimuli.drive_of(Some(&testbench), source) {
+            SourceDrive::Chosen(stimulus) => Some(format!(
+                "{} with stimulus '{}'",
+                source.name,
+                stimulus.name()
+            )),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let sources = if driven.len() == 1 {
+        "source"
     } else {
-        let mut note = PreflightAdvisory::about(
-            "test-stimuli",
-            test.clone(),
-            format!(
-                "Test '{test}' drives {} instead of as drawn.",
-                in_words(&driven)
-            ),
-        );
-        note.remediation = Some(PreflightRemediation::TestStimuli);
-        vec![note]
+        "sources"
     };
-    (blockers, advisories)
+    (!driven.is_empty()).then(|| {
+        format!(
+            "Test '{}' drives {} instead of the drawn {sources}.",
+            model.sim_setup.active_plan_name().as_str(),
+            in_words(&driven)
+        )
+    })
 }
 
 /// `items` as a sentence lists them: "a", "a and b", "a, b and c".
