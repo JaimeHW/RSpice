@@ -660,6 +660,32 @@ impl Projection {
 struct Drag {
     index: usize,
     at: (f64, f64),
+    /// The times the point may move between, and the time it must stay
+    /// after, as its marker states them.
+    reach: (f64, f64),
+    after: Option<f64>,
+}
+
+impl Drag {
+    /// The time a drag to `time` puts the point at: on the grid `step` apart,
+    /// held between its neighbours' times (an equal time is a step), and past
+    /// the repeat time when the table repeats from before it, on the first
+    /// grid line after it.
+    fn time(&self, time: f64, step: f64) -> f64 {
+        let (earliest, latest) = self.reach;
+        let held = snapped(time, step).min(latest).max(earliest);
+        match self.after {
+            Some(after) if held <= after => {
+                let past = if step.is_finite() && step > 0.0 {
+                    ((after / step).floor() + 1.0) * step
+                } else {
+                    self.at.0
+                };
+                past.max(earliest)
+            }
+            _ => held,
+        }
+    }
 }
 
 /// The authored PWL points: a click selects one, and a drag moves it, snapped
@@ -698,6 +724,8 @@ fn markers(
         drag = Some(Drag {
             index: marker.index,
             at: (marker.time, marker.value),
+            reach: marker.reach,
+            after: marker.after,
         });
         actions.push(StageAction::SelectPoint(Some(marker.index)));
     }
@@ -706,7 +734,7 @@ fn markers(
         && let Some(at) = pointer
     {
         let (time, value) = mapper.data(at);
-        held.at = (snapped(time, snap.0), snapped(value, snap.1));
+        held.at = (held.time(time, snap.0), snapped(value, snap.1));
     }
     let released = drag.filter(|_| response.drag_stopped());
     if let Some(done) = released {

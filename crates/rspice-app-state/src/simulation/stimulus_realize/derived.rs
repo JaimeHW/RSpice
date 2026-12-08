@@ -77,6 +77,12 @@ pub struct PwlMarker {
     pub value: f64,
     /// Row index in the authored table, so a marker and a row select together.
     pub index: usize,
+    /// The source times a drag may move the point between: its neighbours'
+    /// times, where an equal time makes a step, and never before the delay.
+    pub reach: (f64, f64),
+    /// A source time the point must stay after: the repeat time, for the last
+    /// point of a table that repeats.
+    pub after: Option<f64>,
 }
 
 /// One figure the strip states about a stimulus.
@@ -1052,15 +1058,30 @@ fn just_before(time: f64) -> f64 {
 /// The authored points a PWL table marks on the plot.
 fn markers(spec: &SourceSpec) -> Vec<PwlMarker> {
     match spec {
-        SourceSpec::Pwl { points, delay, .. } => points
-            .iter()
-            .enumerate()
-            .map(|(index, (time, value))| PwlMarker {
-                time: delay + time,
-                value: *value,
-                index,
-            })
-            .collect(),
+        SourceSpec::Pwl {
+            points,
+            delay,
+            repeat_from,
+        } => {
+            let last = points.len().saturating_sub(1);
+            points
+                .iter()
+                .enumerate()
+                .map(|(index, (time, value))| {
+                    let earlier = index.checked_sub(1).map_or(0.0, |before| points[before].0);
+                    let later = points.get(index + 1).map_or(f64::INFINITY, |after| after.0);
+                    PwlMarker {
+                        time: delay + time,
+                        value: *value,
+                        index,
+                        reach: (delay + earlier.max(0.0), delay + later),
+                        after: repeat_from
+                            .filter(|_| index == last)
+                            .map(|from| delay + from),
+                    }
+                })
+                .collect()
+        }
         _ => Vec::new(),
     }
 }
@@ -2003,6 +2024,39 @@ mod tests {
         let once = spec_of(ComponentType::VoltageSourcePwl, "0 0 1m 5 2m 5", "");
         let window = legible_window(&[&once], timing(1e-3), 96);
         assert!(close(spans(window), (0.0, 2.1e-3)), "{window:?}");
+    }
+
+    /// Each point of a table marks the times a drag may move it between: its
+    /// neighbours' times, never before the delay; and the last point of a
+    /// repeating table must stay after the time it repeats from.
+    #[test]
+    fn a_table_point_is_held_between_its_neighbours_and_after_the_repeat() {
+        let table = spec_of(
+            ComponentType::VoltageSourcePwl,
+            "0 0 1m 5 3m 0",
+            "td=2m repeat=true",
+        );
+        let marked = markers(&table);
+        let near =
+            |found: f64, expected: f64| found == expected || (found - expected).abs() < 1e-12;
+        let expected = [
+            ((2e-3, 3e-3), None),
+            ((2e-3, 5e-3), None),
+            ((3e-3, f64::INFINITY), Some(2e-3)),
+        ];
+        assert_eq!(marked.len(), expected.len(), "{marked:?}");
+        for (marker, ((earliest, latest), after)) in marked.iter().zip(expected) {
+            assert!(
+                near(marker.reach.0, earliest)
+                    && near(marker.reach.1, latest)
+                    && marker.after.is_some() == after.is_some()
+                    && marker
+                        .after
+                        .zip(after)
+                        .is_none_or(|(found, at)| near(found, at)),
+                "{marker:?}"
+            );
+        }
     }
 
     /// A clock that keeps running beside one delayed by 100 µs is drawn at the

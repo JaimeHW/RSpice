@@ -202,28 +202,23 @@ fn a_noise_definition_draws_one_realisation() {
     assert!(published.iter().any(|text| text.starts_with("white RMS ")));
 }
 
-/// A PWL point dragged on the plot moves to where it is let go, on the grid
-/// the plot draws, every other point as written; and one Undo puts it back.
-#[test]
-fn a_pwl_point_dragged_on_the_plot_moves_and_one_undo_puts_it_back() {
-    use rspice_app_state::workbench::workspace::Workspace;
-    use rspice_app_workbench::workbench::framework::command_registry::ids;
+/// The points of the library definition called `name`, as written.
+fn written_points(app: &RSpiceApp, name: &str) -> String {
+    app.state
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .by_name(name)
+        .expect("the fixture")
+        .value
+        .clone()
+}
 
-    let mut app = seeded("vdd_ramp_1ms");
-    let written = "0 0 1m 5 6m 5";
-    let points = |app: &RSpiceApp| {
-        app.state
-            .model
-            .workspace
-            .content
-            .stimulus_library
-            .by_name("vdd_ramp_1ms")
-            .expect("the fixture")
-            .value
-            .clone()
-    };
-    assert_eq!(points(&app), written);
-
+/// Drag a point of the open PWL definition on the plot to where `to` puts it,
+/// given the drawn points from left to right, and let it go. Returns how many
+/// points were drawn.
+fn drag_point(app: &mut RSpiceApp, index: usize, to: &dyn Fn(&[Pos2]) -> Pos2) -> usize {
     let size = stage_size(1024.0, 640.0);
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
@@ -241,7 +236,7 @@ fn a_pwl_point_dragged_on_the_plot_moves_and_one_undo_puts_it_back() {
             },
         )
     };
-    let shown = frame(&mut app, Vec::new());
+    let shown = frame(app, Vec::new());
     // The points are the plot's small rings; nothing else on the stage is.
     let mut rings = shown
         .shapes
@@ -256,27 +251,41 @@ fn a_pwl_point_dragged_on_the_plot_moves_and_one_undo_puts_it_back() {
         })
         .collect::<Vec<_>>();
     rings.sort_by(|left, right| left.x.total_cmp(&right.x));
-    assert_eq!(rings.len(), 3, "the three points are not drawn: {rings:?}");
-
-    let from = rings[1];
-    let to = from + vec2(-80.0, 60.0);
+    let Some(&from) = rings.get(index) else {
+        return rings.len();
+    };
+    let to = to(&rings);
     let button = |pos, pressed| egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
         pressed,
         modifiers: egui::Modifiers::NONE,
     };
-    frame(&mut app, vec![egui::Event::PointerMoved(from)]);
-    frame(&mut app, vec![button(from, true)]);
-    frame(
-        &mut app,
-        vec![egui::Event::PointerMoved(from + vec2(-12.0, 8.0))],
-    );
-    frame(&mut app, vec![egui::Event::PointerMoved(to)]);
-    frame(&mut app, vec![button(to, false)]);
-    frame(&mut app, Vec::new());
+    let leaving = from + (to - from).normalized() * 14.0;
+    frame(app, vec![egui::Event::PointerMoved(from)]);
+    frame(app, vec![button(from, true)]);
+    frame(app, vec![egui::Event::PointerMoved(leaving)]);
+    frame(app, vec![egui::Event::PointerMoved(to)]);
+    frame(app, vec![button(to, false)]);
+    frame(app, Vec::new());
+    rings.len()
+}
 
-    let moved = points(&app);
+/// A PWL point dragged on the plot moves to where it is let go, on the grid
+/// the plot draws, every other point as written; and one Undo puts it back.
+#[test]
+fn a_pwl_point_dragged_on_the_plot_moves_and_one_undo_puts_it_back() {
+    use rspice_app_state::workbench::workspace::Workspace;
+    use rspice_app_workbench::workbench::framework::command_registry::ids;
+
+    let mut app = seeded("vdd_ramp_1ms");
+    let written = "0 0 1m 5 6m 5";
+    assert_eq!(written_points(&app, "vdd_ramp_1ms"), written);
+
+    let drawn = drag_point(&mut app, 1, &|rings| rings[1] + vec2(-80.0, 60.0));
+    assert_eq!(drawn, 3, "the three points are not drawn");
+
+    let moved = written_points(&app, "vdd_ramp_1ms");
     let tokens = moved.split_whitespace().collect::<Vec<_>>();
     assert_eq!(tokens.len(), 6, "{moved}");
     assert_eq!(
@@ -293,7 +302,51 @@ fn a_pwl_point_dragged_on_the_plot_moves_and_one_undo_puts_it_back() {
 
     app.state.workbench.workspace = Workspace::Stimulus;
     app.execute_command_key(ids::UNDO);
-    assert_eq!(points(&app), written, "one Undo did not put the point back");
+    assert_eq!(
+        written_points(&app, "vdd_ramp_1ms"),
+        written,
+        "one Undo did not put the point back"
+    );
+}
+
+/// A PWL point let go past a neighbour stops on the neighbour's time, a step,
+/// so a drag never writes a table whose times run backwards, which every run
+/// refuses.
+#[test]
+fn a_pwl_point_dragged_past_a_neighbour_stops_at_its_time() {
+    let times = |app: &RSpiceApp| {
+        written_points(app, "vdd_ramp_1ms")
+            .split_whitespace()
+            .step_by(2)
+            .map(|token| {
+                rspice_app_state::quantity::parse_engineering_value(token).expect("a time")
+            })
+            .collect::<Vec<_>>()
+    };
+    let same = |found: &[f64], expected: [f64; 3]| {
+        found.len() == expected.len()
+            && found.iter().zip(expected).all(|(found, expected)| {
+                (found - expected).abs() <= 1e-9 * expected.abs().max(1e-3)
+            })
+    };
+
+    // The middle point, let go far past the last.
+    let mut app = seeded("vdd_ramp_1ms");
+    assert_eq!(
+        drag_point(&mut app, 1, &|rings| rings[2] + vec2(300.0, 0.0)),
+        3
+    );
+    let found = times(&app);
+    assert!(same(&found, [0.0, 6e-3, 6e-3]), "{found:?}");
+
+    // The last point, let go before the first.
+    let mut app = seeded("vdd_ramp_1ms");
+    assert_eq!(
+        drag_point(&mut app, 2, &|rings| rings[0] + vec2(-100.0, 0.0)),
+        3
+    );
+    let found = times(&app);
+    assert!(same(&found, [0.0, 1e-3, 1e-3]), "{found:?}");
 }
 
 /// A field holding a design variable is drawn at the active test's value, and
