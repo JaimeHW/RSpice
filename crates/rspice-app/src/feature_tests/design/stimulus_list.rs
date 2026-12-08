@@ -376,13 +376,9 @@ fn notes_keep_a_note_of_several_lines_and_a_read_only_project_takes_none() {
         "bench drive\nfrom the 1 kHz reference"
     );
 
-    replay
-        .app
-        .state
-        .model
-        .safe_mode
-        .applied
-        .open_project_read_only = true;
+    let safe_mode = &mut replay.app.state.model.safe_mode;
+    safe_mode.active = true;
+    safe_mode.applied.open_project_read_only = true;
     replay.frames(Vec::new());
     replay.press_at(notes);
     replay.type_text("more");
