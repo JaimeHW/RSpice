@@ -36,7 +36,6 @@ serde_json.workspace = true
 sha2 = "0.10"
 log = "0.4"
 uuid = { version = "1", features = ["v4", "v5", "v7", "serde"] }
-rfd = { version = "0.17", features = ["file-handle-inner"] }
 
 [dev-dependencies]
 rspice-app-state = { workspace = true, features = ["test-support"] }

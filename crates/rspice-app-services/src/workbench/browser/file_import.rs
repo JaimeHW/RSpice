@@ -209,7 +209,7 @@ pub fn pick_text_file(
         .map(BrowserTextImportKind::max_bytes)
         .unwrap_or(crate::io::project_io::BROWSER_FILE_BYTES);
     wasm_bindgen_futures::spawn_local(async move {
-        let file = rfd::AsyncFileDialog::new()
+        let file = crate::io::native_window::AsyncFileDialog::new()
             .add_filter(filter_name, filter_extensions)
             .pick_file()
             .await;
@@ -273,7 +273,7 @@ pub fn pick_result_file(
         .map(BrowserTextImportKind::max_bytes)
         .unwrap_or(crate::io::project_io::BROWSER_FILE_BYTES);
     wasm_bindgen_futures::spawn_local(async move {
-        let picked = rfd::AsyncFileDialog::new()
+        let picked = crate::io::native_window::AsyncFileDialog::new()
             .add_filter(filter_name, filter_extensions)
             .pick_file()
             .await;
@@ -333,7 +333,7 @@ pub fn pick_files(
         .map(BrowserTextImportKind::max_bytes)
         .unwrap_or(crate::io::project_io::BROWSER_FILE_BYTES);
     wasm_bindgen_futures::spawn_local(async move {
-        let picked = rfd::AsyncFileDialog::new()
+        let picked = crate::io::native_window::AsyncFileDialog::new()
             .add_filter(filter_name, filter_extensions)
             .pick_files()
             .await;

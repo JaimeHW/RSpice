@@ -166,7 +166,7 @@ fn sources_rail(ui: &mut Ui, state: &mut PdkSettingsDialogState) -> bool {
             // imports accept one complete sibling-file dependency bundle.
             #[cfg(not(target_arch = "wasm32"))]
             if Button::new("Browse…").compact().show(ui).clicked()
-                && let Some(path) = rfd::FileDialog::new().pick_folder()
+                && let Some(path) = crate::io::native_window::FileDialog::new().pick_folder()
             {
                 state.add_library_path(path.to_string_lossy().to_string());
             }

@@ -518,7 +518,7 @@ fn show_in_folder(cx: &mut Cx<'_, ProjectFeature>, _: &str) {
 
 #[cfg(all(not(any(test, feature = "test-support")), not(target_arch = "wasm32")))]
 fn reveal(folder: &Path) -> Result<(), String> {
-    crate::workbench::lifecycle::recovery::reveal_directory(folder)
+    crate::io::native_window::reveal_directory(folder)
 }
 
 #[cfg(all(any(test, feature = "test-support"), not(target_arch = "wasm32")))]
@@ -552,7 +552,9 @@ pub(crate) fn pick_folder(_: &str) -> Option<PathBuf> {
 
 #[cfg(all(not(any(test, feature = "test-support")), not(target_arch = "wasm32")))]
 pub(crate) fn pick_folder(title: &str) -> Option<PathBuf> {
-    rfd::FileDialog::new().set_title(title).pick_folder()
+    crate::io::native_window::FileDialog::new()
+        .set_title(title)
+        .pick_folder()
 }
 
 #[cfg(all(not(any(test, feature = "test-support")), target_arch = "wasm32"))]

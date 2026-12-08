@@ -31,7 +31,7 @@ pub fn open_binary_file(
     {
         let repaint = ctx.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let outcome = match rfd::AsyncFileDialog::new()
+            let outcome = match crate::io::native_window::AsyncFileDialog::new()
                 .add_filter(kind.label, kind.extensions)
                 .pick_file()
                 .await
@@ -47,7 +47,7 @@ pub fn open_binary_file(
 
 #[cfg(target_arch = "wasm32")]
 async fn read_browser_file(
-    file: &rfd::FileHandle,
+    file: &crate::io::native_window::FileHandle,
     kind: FileKind,
     max_bytes: usize,
 ) -> Result<OpenedBinaryFile, String> {

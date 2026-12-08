@@ -22,7 +22,7 @@ fn validate_source_bytes(name: &str, bytes: Vec<u8>) -> Result<String, String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn pick_symbol_source(state: &mut SymbolImportDialogState) {
-    let Some(path) = rfd::FileDialog::new()
+    let Some(path) = crate::io::native_window::FileDialog::new()
         .add_filter(SYMBOL_SOURCE_FILTER_NAME, SYMBOL_SOURCE_EXTENSIONS)
         .pick_file()
     else {

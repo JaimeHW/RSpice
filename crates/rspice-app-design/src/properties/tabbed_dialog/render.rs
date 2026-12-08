@@ -331,7 +331,7 @@ const PROJECT_DATA_DIR: &str = "data";
 pub(crate) fn attach_data_file(
     data_root: Option<&std::path::Path>,
 ) -> Result<Option<String>, String> {
-    let Some(source) = rfd::FileDialog::new()
+    let Some(source) = crate::io::native_window::FileDialog::new()
         .add_filter("Waveform data", &["csv", "wav"])
         .add_filter("All files", &["*"])
         .pick_file()

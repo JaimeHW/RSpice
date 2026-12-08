@@ -14,7 +14,7 @@ pub const PROJECT_FILTER: (&str, &[&str]) = ("RSpice Project", &["rspiceproj", "
 /// Ask the reader which project to open.
 #[cfg(all(not(target_arch = "wasm32"), not(any(test, feature = "test-support"))))]
 pub fn show_open_project_dialog() -> Result<PathBuf, ProjectIoError> {
-    rfd::FileDialog::new()
+    crate::io::native_window::FileDialog::new()
         .add_filter(PROJECT_FILTER.0, PROJECT_FILTER.1)
         .add_filter(
             "RSpice Project with Results",
@@ -29,7 +29,7 @@ pub fn show_open_project_dialog() -> Result<PathBuf, ProjectIoError> {
 /// Ask the reader where to save the project, opening on `default_name`.
 #[cfg(all(not(target_arch = "wasm32"), not(any(test, feature = "test-support"))))]
 pub fn show_save_project_dialog(default_name: Option<&str>) -> Result<PathBuf, ProjectIoError> {
-    let mut dialog = rfd::FileDialog::new()
+    let mut dialog = crate::io::native_window::FileDialog::new()
         .add_filter(PROJECT_FILTER.0, PROJECT_FILTER.1)
         .set_title("Save RSpice Project");
 

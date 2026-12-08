@@ -619,7 +619,7 @@ fn include_folder_field(
                 && ui.input(|input| input.key_pressed(egui::Key::Enter));
             #[cfg(not(target_arch = "wasm32"))]
             if browse.show(ui).clicked()
-                && let Some(picked) = rfd::FileDialog::new()
+                && let Some(picked) = crate::io::native_window::FileDialog::new()
                     .set_title(messages.text(MessageId::NetlistIncludeSearchPaths))
                     .pick_folder()
             {

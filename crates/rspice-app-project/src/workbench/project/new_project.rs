@@ -158,7 +158,8 @@ fn location_field(ui: &mut Ui, form: &Form, dialog: &mut NewProjectDialogState) 
         let field = text_field(ui, edit, (width - browse_width - tokens::SP_4).max(0.0));
         ui.add_space(tokens::SP_4);
         if browse.show(ui).clicked() {
-            let mut picker = rfd::FileDialog::new().set_title("Project location");
+            let mut picker =
+                crate::io::native_window::FileDialog::new().set_title("Project location");
             let current = std::path::Path::new(location.trim());
             if current.is_dir() {
                 picker = picker.set_directory(current);

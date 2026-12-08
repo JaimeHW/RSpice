@@ -30,7 +30,6 @@ rspice-app-services = { workspace = true, features = ["test-support"] }
 rspice-app-workbench = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-rfd = { version = "0.17", features = ["file-handle-inner"] }
 dirs = "7.0"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

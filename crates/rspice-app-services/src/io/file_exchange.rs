@@ -169,7 +169,7 @@ pub fn open_file(ctx: &Context, id: Id, kind: FileKind, max_bytes: usize) -> Res
     {
         let repaint = ctx.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let outcome = match rfd::AsyncFileDialog::new()
+            let outcome = match crate::io::native_window::AsyncFileDialog::new()
                 .add_filter(kind.label, kind.extensions)
                 .pick_file()
                 .await
@@ -215,7 +215,7 @@ pub fn save_file(
     {
         let repaint = ctx.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let outcome = match rfd::AsyncFileDialog::new()
+            let outcome = match crate::io::native_window::AsyncFileDialog::new()
                 .add_filter(kind.label, kind.extensions)
                 .set_file_name(&file_name)
                 .save_file()
@@ -304,7 +304,7 @@ where
 /// Ask the reader which file to read.
 #[cfg(all(not(target_arch = "wasm32"), not(any(test, feature = "test-support"))))]
 fn chosen_source(kind: FileKind) -> Option<std::path::PathBuf> {
-    rfd::FileDialog::new()
+    crate::io::native_window::FileDialog::new()
         .add_filter(kind.label, kind.extensions)
         .pick_file()
 }
@@ -312,7 +312,7 @@ fn chosen_source(kind: FileKind) -> Option<std::path::PathBuf> {
 /// Ask the reader where to write, opening on `file_name`.
 #[cfg(all(not(target_arch = "wasm32"), not(any(test, feature = "test-support"))))]
 fn chosen_destination(kind: FileKind, file_name: &str) -> Option<std::path::PathBuf> {
-    rfd::FileDialog::new()
+    crate::io::native_window::FileDialog::new()
         .add_filter(kind.label, kind.extensions)
         .set_file_name(file_name)
         .save_file()
@@ -321,7 +321,7 @@ fn chosen_destination(kind: FileKind, file_name: &str) -> Option<std::path::Path
 /// Ask the reader which file to read, offering every file beside `kind`'s.
 #[cfg(all(not(target_arch = "wasm32"), not(any(test, feature = "test-support"))))]
 fn chosen_source_or_any(kind: FileKind) -> Option<std::path::PathBuf> {
-    rfd::FileDialog::new()
+    crate::io::native_window::FileDialog::new()
         .add_filter(kind.label, kind.extensions)
         .add_filter("All files", &["*"])
         .pick_file()
@@ -330,7 +330,7 @@ fn chosen_source_or_any(kind: FileKind) -> Option<std::path::PathBuf> {
 /// Ask the reader which files to read, offering every file beside `kind`'s.
 #[cfg(all(not(target_arch = "wasm32"), not(any(test, feature = "test-support"))))]
 fn chosen_sources_or_any(kind: FileKind) -> Vec<std::path::PathBuf> {
-    rfd::FileDialog::new()
+    crate::io::native_window::FileDialog::new()
         .add_filter(kind.label, kind.extensions)
         .add_filter("All files", &["*"])
         .pick_files()

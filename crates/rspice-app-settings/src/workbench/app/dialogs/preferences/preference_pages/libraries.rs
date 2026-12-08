@@ -51,7 +51,7 @@ pub fn section(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
                 };
                 let next = match edit {
                     Edit::Add => {
-                        let Some(picked) = rfd::FileDialog::new()
+                        let Some(picked) = crate::io::native_window::FileDialog::new()
                             .set_title("Add a library folder")
                             .pick_folder()
                         else {

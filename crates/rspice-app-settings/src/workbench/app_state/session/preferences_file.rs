@@ -801,7 +801,7 @@ pub fn stage_settings_import(
     any(target_os = "windows", target_os = "macos", target_os = "linux")
 ))]
 fn show_folder(folder: &std::path::Path) -> Result<(), String> {
-    crate::workbench::lifecycle::recovery::reveal_directory(folder)
+    crate::io::native_window::reveal_directory(folder)
 }
 
 #[cfg(all(

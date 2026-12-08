@@ -2271,7 +2271,7 @@ fn pick_results_folder() -> Option<std::path::PathBuf> {
 
 #[cfg(not(any(test, feature = "test-support", target_arch = "wasm32")))]
 fn pick_results_folder() -> Option<std::path::PathBuf> {
-    rfd::FileDialog::new()
+    crate::io::native_window::FileDialog::new()
         .set_title("Locate results")
         .pick_folder()
 }

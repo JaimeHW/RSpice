@@ -89,7 +89,7 @@ pub fn poll_veriloga_import(
             "Import Verilog/Verilog-A/AMS source".to_owned()
         };
         let (types, extensions) = VERILOGA_FILE_TYPES;
-        let dialog = rfd::FileDialog::new()
+        let dialog = crate::io::native_window::FileDialog::new()
             .add_filter(types, extensions)
             .add_filter("All files", &["*"])
             .set_title(title);

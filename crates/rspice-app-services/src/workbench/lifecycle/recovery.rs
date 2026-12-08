@@ -1278,7 +1278,7 @@ pub fn open_diagnostics_folder(model: &Model, platform: &PlatformState) -> Resul
                 )
             },
         )?;
-        reveal_directory(&directory)?;
+        crate::io::native_window::reveal_directory(&directory)?;
         Ok(directory)
     }
     #[cfg(not(all(
@@ -1289,37 +1289,6 @@ pub fn open_diagnostics_folder(model: &Model, platform: &PlatformState) -> Resul
         let _ = (model, platform);
         Err("Opening a diagnostic folder is unavailable on this platform".to_owned())
     }
-}
-
-#[cfg(all(not(target_arch = "wasm32"), target_os = "windows"))]
-pub fn reveal_directory(directory: &Path) -> Result<(), String> {
-    use std::os::windows::process::CommandExt as _;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    std::process::Command::new("explorer.exe")
-        .arg(directory)
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("Windows Explorer could not be started: {error}"))
-}
-
-#[cfg(all(not(target_arch = "wasm32"), target_os = "macos"))]
-pub fn reveal_directory(directory: &Path) -> Result<(), String> {
-    std::process::Command::new("open")
-        .arg(directory)
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("Finder could not be started: {error}"))
-}
-
-#[cfg(all(not(target_arch = "wasm32"), target_os = "linux"))]
-pub fn reveal_directory(directory: &Path) -> Result<(), String> {
-    std::process::Command::new("xdg-open")
-        .arg(directory)
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("The desktop file manager could not be started: {error}"))
 }
 
 /// A new directory under the system temporary directory, named for `label`,

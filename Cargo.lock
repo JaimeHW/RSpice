@@ -5152,7 +5152,6 @@ dependencies = [
  "objc2-app-kit 0.2.2",
  "objc2-foundation 0.2.2",
  "png",
- "rfd",
  "ron",
  "rspice-app-cloud",
  "rspice-app-code",
@@ -5249,7 +5248,6 @@ dependencies = [
  "dirs",
  "egui",
  "lopdf",
- "rfd",
  "ropey",
  "rspice-app-runs",
  "rspice-app-services",
@@ -5282,7 +5280,6 @@ version = "0.1.0"
 dependencies = [
  "egui",
  "log",
- "rfd",
  "rspice-app-runs",
  "rspice-app-services",
  "rspice-app-state",
@@ -5343,7 +5340,6 @@ version = "0.1.0"
 dependencies = [
  "egui",
  "js-sys",
- "rfd",
  "rspice-app-runs",
  "rspice-app-services",
  "rspice-app-state",
@@ -5374,7 +5370,6 @@ version = "0.1.0"
 dependencies = [
  "egui",
  "log",
- "rfd",
  "rspice-app-runs",
  "rspice-app-services",
  "rspice-app-state",
@@ -5404,7 +5399,6 @@ dependencies = [
  "matfile",
  "num-complex",
  "parquet",
- "rfd",
  "rspice-app-runs",
  "rspice-app-services",
  "rspice-app-state",
@@ -5504,7 +5498,6 @@ dependencies = [
  "egui",
  "js-sys",
  "log",
- "rfd",
  "rspice-app-services",
  "rspice-app-state",
  "rspice-app-workbench",
@@ -5536,7 +5529,6 @@ version = "0.1.0"
 dependencies = [
  "egui",
  "log",
- "rfd",
  "ron",
  "rspice-app-runs",
  "rspice-app-services",

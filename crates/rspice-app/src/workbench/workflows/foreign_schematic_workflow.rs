@@ -38,6 +38,9 @@ use rspice_simulation_contract::run_set::RunSetState;
 use crate::workbench::RSpiceApp;
 use crate::workbench::app_state::AppState;
 use rspice_app_project::workbench::workflows::file_workflow::SchematicLoadOrigin;
+use rspice_app_services::io::native_window::{
+    FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel,
+};
 use rspice_app_services::workbench::slots::platform::foreign_import_refusal_in;
 use rspice_app_state::diagnostics::{LogSeverity, LogSource};
 use rspice_app_state::state::model_library::SimulationPlanModelBinding;
@@ -59,7 +62,7 @@ const fn picker(tool: ForeignTool) -> (&'static str, &'static str, &'static str)
 /// Asks for a schematic file and imports it.
 pub(crate) fn import_foreign_schematic_with_dialog(app: &mut RSpiceApp, tool: ForeignTool) {
     let (filter, extension, title) = picker(tool);
-    let Some(path) = rfd::FileDialog::new()
+    let Some(path) = FileDialog::new()
         .add_filter(filter, &[extension])
         .add_filter("All Files", &["*"])
         .set_title(title)
@@ -81,18 +84,18 @@ pub(crate) fn import_foreign_schematic_with_dialog(app: &mut RSpiceApp, tool: Fo
 /// project runs, which changes nothing the reader has not agreed to.
 fn ask_natively(question: &PlanQuestion) -> PlanAnswer {
     let replace = "Replace";
-    let answer = rfd::MessageDialog::new()
-        .set_level(rfd::MessageLevel::Info)
+    let answer = MessageDialog::new()
+        .set_level(MessageLevel::Info)
         .set_title(&question.title)
         .set_description(&question.description)
-        .set_buttons(rfd::MessageButtons::OkCancelCustom(
+        .set_buttons(MessageButtons::OkCancelCustom(
             replace.to_owned(),
             question.keep.clone(),
         ))
         .show();
     match answer {
-        rfd::MessageDialogResult::Ok => PlanAnswer::Replace,
-        rfd::MessageDialogResult::Custom(label) if label == replace => PlanAnswer::Replace,
+        MessageDialogResult::Ok => PlanAnswer::Replace,
+        MessageDialogResult::Custom(label) if label == replace => PlanAnswer::Replace,
         _ => PlanAnswer::Keep,
     }
 }

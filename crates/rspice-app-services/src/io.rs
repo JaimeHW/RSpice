@@ -7,6 +7,8 @@
 //! - `session_io` - Session state serialization
 //! - `file_exchange` - Desktop and browser file pickers, bounded reads, and
 //!   destination extensions
+//! - `native_window` - Every window opened outside RSpice's own: the
+//!   desktop's file dialogs and message boxes, and the file manager
 //! - `schematic_io` - Schematic file save/load, and the workflows' I/O port
 //! - `generated_bundle` - Portable generated-netlist archive writing
 //! - `waveform_io` - Waveform export (CSV, TSV, Touchstone)
@@ -15,6 +17,7 @@
 pub use rspice_output::durable_file;
 pub mod file_exchange;
 pub mod generated_bundle;
+pub mod native_window;
 mod project_execution;
 pub mod project_io;
 #[cfg(not(target_arch = "wasm32"))]

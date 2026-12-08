@@ -7,7 +7,7 @@ use crate::workbench::{MessageCatalog, MessageId};
 #[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub fn show_open_deck_dialog(messages: MessageCatalog) -> Option<std::path::PathBuf> {
-    rfd::FileDialog::new()
+    crate::io::native_window::FileDialog::new()
         .add_filter(
             messages.text(MessageId::NetlistDeckFilter),
             super::NETLIST_EXTENSIONS,
@@ -43,7 +43,7 @@ pub fn show_deck_save_dialog(
     folder: Option<&std::path::Path>,
     messages: MessageCatalog,
 ) -> Option<std::path::PathBuf> {
-    let dialog = rfd::FileDialog::new()
+    let dialog = crate::io::native_window::FileDialog::new()
         .add_filter(
             messages.text(MessageId::NetlistDeckFilter),
             super::NETLIST_EXTENSIONS,
@@ -67,7 +67,7 @@ pub fn show_zip_save_dialog(
     folder: Option<&std::path::Path>,
     messages: MessageCatalog,
 ) -> Option<std::path::PathBuf> {
-    let dialog = rfd::FileDialog::new()
+    let dialog = crate::io::native_window::FileDialog::new()
         .add_filter(messages.text(MessageId::NetlistZipFilter), &["zip"])
         .set_title(title)
         .set_file_name(file_name);
@@ -87,7 +87,7 @@ pub fn show_add_deck_file_dialog(
     messages: MessageCatalog,
 ) -> Option<std::path::PathBuf> {
     let name = requested.rsplit(['/', '\\']).next().unwrap_or(requested);
-    rfd::FileDialog::new()
+    crate::io::native_window::FileDialog::new()
         .add_filter(messages.text(MessageId::NetlistAllFilesFilter), &["*"])
         .set_title(messages.format(MessageId::NetlistAddFileTitle, &[("name", name)]))
         .set_file_name(name)

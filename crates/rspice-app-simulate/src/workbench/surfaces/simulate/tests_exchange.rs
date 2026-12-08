@@ -407,7 +407,7 @@ pub(crate) fn poll(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn save_file(name: &str, bytes: Vec<u8>) -> Result<(), String> {
-    let Some(path) = rfd::FileDialog::new()
+    let Some(path) = crate::io::native_window::FileDialog::new()
         .add_filter(FILTER_LABEL, &[EXTENSION, JSON_EXTENSION])
         .set_file_name(name)
         .save_file()
@@ -426,7 +426,7 @@ fn save_file(name: &str, bytes: Vec<u8>) -> Result<(), String> {
 fn save_file(name: &str, bytes: Vec<u8>) -> Result<(), String> {
     let name = name.to_owned();
     wasm_bindgen_futures::spawn_local(async move {
-        if let Some(file) = rfd::AsyncFileDialog::new()
+        if let Some(file) = crate::io::native_window::AsyncFileDialog::new()
             .add_filter(FILTER_LABEL, &[EXTENSION, JSON_EXTENSION])
             .set_file_name(&name)
             .save_file()
@@ -454,7 +454,7 @@ type Chosen = Option<Result<(String, String), String>>;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn choose_file(_ctx: &egui::Context) -> Chosen {
-    let path = rfd::FileDialog::new()
+    let path = crate::io::native_window::FileDialog::new()
         .add_filter(FILTER_LABEL, &[EXTENSION, JSON_EXTENSION])
         .pick_file()?;
     let stem = stem_of(&path.to_string_lossy());
@@ -492,7 +492,7 @@ mod chooser {
         ctx.data_mut(|data| data.insert_temp(id, mailbox.clone()));
         let repaint = ctx.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let picked = rfd::AsyncFileDialog::new()
+            let picked = crate::io::native_window::AsyncFileDialog::new()
                 .add_filter(
                     super::FILTER_LABEL,
                     &[super::EXTENSION, super::JSON_EXTENSION],

@@ -127,7 +127,7 @@ fn pick_pack_destination(project: &Path) -> Option<PathBuf> {
         || "project".into(),
         |stem| stem.to_string_lossy().into_owned(),
     );
-    let mut archive = rfd::FileDialog::new()
+    let mut archive = rspice_app_services::io::native_window::FileDialog::new()
         .add_filter("RSpice Project with Results", &[PACK_EXTENSION])
         .set_title("Pack Project with Results")
         .set_file_name(format!("{stem}.{PACK_EXTENSION}"))

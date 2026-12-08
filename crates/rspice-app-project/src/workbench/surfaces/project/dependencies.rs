@@ -1263,7 +1263,7 @@ fn remove_model_library(cx: &mut Cx<'_, ProjectFeature>, name: &str) {
 
 #[cfg(all(not(any(test, feature = "test-support")), not(target_arch = "wasm32")))]
 fn show_folder(folder: &std::path::Path) -> Result<(), String> {
-    crate::workbench::lifecycle::recovery::reveal_directory(folder)
+    crate::io::native_window::reveal_directory(folder)
 }
 
 #[cfg(all(any(test, feature = "test-support"), not(target_arch = "wasm32")))]
@@ -1276,7 +1276,7 @@ fn show_folder(folder: &std::path::Path) -> Result<(), String> {
 /// The model file the reader chooses for library `name`.
 #[cfg(all(not(any(test, feature = "test-support")), not(target_arch = "wasm32")))]
 fn pick_model_file(name: &str) -> Option<std::path::PathBuf> {
-    rfd::FileDialog::new()
+    crate::io::native_window::FileDialog::new()
         .set_title(format!("Relink model library {name}"))
         .add_filter(
             "SPICE model source",

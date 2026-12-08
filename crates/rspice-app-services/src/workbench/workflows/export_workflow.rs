@@ -143,7 +143,7 @@ pub struct NativeExportWorkflowIo;
 impl ExportWorkflowIo for NativeExportWorkflowIo {
     #[cfg(not(target_arch = "wasm32"))]
     fn show_save_dialog(&self, config: SaveDialogConfig<'_>) -> Result<Option<PathBuf>, String> {
-        Ok(rfd::FileDialog::new()
+        Ok(crate::io::native_window::FileDialog::new()
             .add_filter(config.filter_name, config.filter_extensions)
             .set_file_name(config.default_name)
             .set_title(config.title)

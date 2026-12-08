@@ -310,7 +310,7 @@ pub(crate) fn import_result_dataset(state: &mut ResultsParts<'_>) -> bool {
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let Some(path) = rfd::FileDialog::new()
+        let Some(path) = crate::io::native_window::FileDialog::new()
             .add_filter(RESULT_DATASET_FILTER.0, RESULT_DATASET_FILTER.1)
             .set_title("Import result dataset")
             .pick_file()
@@ -698,7 +698,7 @@ pub(crate) fn name_result_import_runs(
 fn choose_result_import_log(draft: &mut ResultImportDialogState) {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let Some(path) = rfd::FileDialog::new()
+        let Some(path) = crate::io::native_window::FileDialog::new()
             .add_filter("LTspice log", &["log"])
             .set_title("Choose the log of the stepped run")
             .pick_file()

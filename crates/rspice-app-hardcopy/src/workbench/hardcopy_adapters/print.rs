@@ -1182,10 +1182,6 @@ struct SystemDesktopPrintLauncher;
 #[cfg(not(target_arch = "wasm32"))]
 impl DesktopPrintLauncher for SystemDesktopPrintLauncher {
     fn launch(&self, document: &std::path::Path) -> Result<(), HardcopyPrintError> {
-        #[cfg(target_os = "macos")]
-        let mut command = std::process::Command::new("open");
-        #[cfg(target_os = "linux")]
-        let mut command = std::process::Command::new("xdg-open");
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             let _ = document;
@@ -1195,16 +1191,12 @@ impl DesktopPrintLauncher for SystemDesktopPrintLauncher {
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            let status = command
-                .arg(document)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .map_err(|error| HardcopyPrintError::DesktopHandoff {
+            let status = crate::io::native_window::open_document(document).map_err(|error| {
+                HardcopyPrintError::DesktopHandoff {
                     operation: "starting the system document launcher",
                     message: error.to_string(),
-                })?;
+                }
+            })?;
             if !status.success() {
                 return Err(HardcopyPrintError::DesktopHandoff {
                     operation: "opening the print-ready document",

@@ -41,7 +41,6 @@ serde = { version = "1", features = ["derive", "rc"] }
 serde_json.workspace = true
 log = "0.4"
 uuid = { version = "1", features = ["v5"] }
-rfd = { version = "0.17", features = ["file-handle-inner"] }
 
 [dev-dependencies]
 rspice-app-state = { workspace = true, features = ["test-support"] }

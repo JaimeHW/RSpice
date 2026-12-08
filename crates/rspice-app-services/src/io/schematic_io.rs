@@ -219,7 +219,7 @@ pub const SCHEMATIC_FILTER: (&str, &[&str]) = ("RSpice Schematic", &["rsch", "js
 /// Returns `Err(Cancelled)` if user cancels.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn show_open_dialog() -> Result<PathBuf, SchematicIoError> {
-    let handle = rfd::FileDialog::new()
+    let handle = crate::io::native_window::FileDialog::new()
         .add_filter(SCHEMATIC_FILTER.0, SCHEMATIC_FILTER.1)
         .add_filter("All Files", &["*"])
         .set_title("Open Schematic")
@@ -234,7 +234,7 @@ pub fn show_open_dialog() -> Result<PathBuf, SchematicIoError> {
 /// Returns `Err(Cancelled)` if user cancels.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn show_save_dialog(default_name: Option<&str>) -> Result<PathBuf, SchematicIoError> {
-    let mut dialog = rfd::FileDialog::new()
+    let mut dialog = crate::io::native_window::FileDialog::new()
         .add_filter(SCHEMATIC_FILTER.0, SCHEMATIC_FILTER.1)
         .set_title("Save Schematic");
 

@@ -367,7 +367,7 @@ impl ModelsFeature {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let picked = rfd::FileDialog::new()
+            let picked = crate::io::native_window::FileDialog::new()
                 .add_filter(
                     "SPICE model source",
                     crate::state::pdk_config::MODEL_FILE_EXTENSIONS,

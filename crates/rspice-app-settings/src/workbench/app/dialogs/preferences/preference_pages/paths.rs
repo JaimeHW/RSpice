@@ -244,7 +244,7 @@ fn table(ui: &mut Ui, variables: &[Variable], draft: &mut Draft) -> Option<Edit>
                 );
                 #[cfg(not(target_arch = "wasm32"))]
                 if browse.show(ui).clicked()
-                    && let Some(picked) = rfd::FileDialog::new()
+                    && let Some(picked) = crate::io::native_window::FileDialog::new()
                         .set_title("Pick the root's folder")
                         .pick_folder()
                 {
