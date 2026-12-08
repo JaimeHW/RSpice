@@ -818,13 +818,19 @@ fn function_choice(
         .truncate()
         .selected_text(closed)
         .show_ui(ui, |ui| {
-            for (function, name) in functions {
-                let entry = rspice_ui_kit::widgets::noted(ui, name, function_keyword(*function));
-                if ui
-                    .selectable_label(Some(*function) == kind, entry)
-                    .clicked()
-                {
-                    picked = Some(*function);
+            let entries = functions
+                .iter()
+                .map(|(function, name)| {
+                    (
+                        *function,
+                        rspice_ui_kit::widgets::noted(ui, name, function_keyword(*function)),
+                    )
+                })
+                .collect::<Vec<_>>();
+            rspice_ui_kit::widgets::fit_list(ui, entries.iter().map(|(_, entry)| entry));
+            for (function, entry) in entries {
+                if ui.selectable_label(Some(function) == kind, entry).clicked() {
+                    picked = Some(function);
                 }
             }
         });

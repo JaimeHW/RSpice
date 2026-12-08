@@ -32,6 +32,21 @@ pub fn noted(ui: &Ui, name: &str, note: Option<&str>) -> egui::text::LayoutJob {
     job
 }
 
+/// Widen an open list to what the widest of its `entries` needs: the entry
+/// whole, then the room every pane keeps for the scroll bar that floats over
+/// its right edge. A list only as wide as its widest entry ran that entry
+/// under the bar. egui opens a list too wide for the window's room beside
+/// its field leftward from the field's right edge, so the list stays in the
+/// window. Call it first in the list.
+pub fn fit_list<'a>(ui: &mut Ui, entries: impl IntoIterator<Item = &'a egui::text::LayoutJob>) {
+    let widest = entries
+        .into_iter()
+        .map(|job| ui.fonts_mut(|fonts| fonts.layout_job(job.clone())).size().x)
+        .fold(0.0, f32::max);
+    let room = widest + 2.0 * ui.spacing().button_padding.x + theme::scroll_thumb_room(ui);
+    ui.set_min_width(room.ceil());
+}
+
 /// egui's combo box, drawing its value and its list at the field size.
 ///
 /// egui sets a combo box's value and the choices in its list in the button

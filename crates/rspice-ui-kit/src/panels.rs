@@ -3028,8 +3028,14 @@ pub fn property_row_combo_noted(
             close_behavior: egui::PopupCloseBehavior::CloseOnClick,
         },
         |ui| {
-            for (value, name, note) in options {
-                let entry = crate::widgets::noted(ui, name, note.as_deref());
+            let entries = options
+                .iter()
+                .map(|(value, name, note)| {
+                    (value, crate::widgets::noted(ui, name, note.as_deref()))
+                })
+                .collect::<Vec<_>>();
+            crate::widgets::fit_list(ui, entries.iter().map(|(_, entry)| entry));
+            for (value, entry) in entries {
                 ui.selectable_value(selected, value.clone(), entry);
             }
         },
