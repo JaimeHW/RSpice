@@ -228,3 +228,74 @@ fn arming_refuses_a_read_only_view() {
             .is_none()
     );
 }
+
+/// A press and release on the schematic at `at`, through the real canvas.
+#[cfg(not(target_arch = "wasm32"))]
+fn click_canvas(app: &mut RSpiceApp, at: egui::Pos2) {
+    let editor = &mut app.state.model.schematic.session.editor;
+    (editor.needs_fit, editor.needs_drawing_sheet_fit) = (false, false);
+    (editor.pan, editor.zoom) = ((0.0, 0.0), 1.0);
+    let ctx = egui::Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for events in [
+        vec![egui::Event::PointerMoved(at)],
+        vec![button(true)],
+        vec![button(false)],
+        Vec::new(),
+    ] {
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                rspice_app_design::schematic::view::render_schematic_view(
+                    ui,
+                    &mut app.state.canvas_frame(),
+                    None,
+                );
+            },
+        );
+    }
+}
+
+/// The cursor carries the stimulus as the library holds it now: armed as a
+/// voltage sine, then changed to a current pulse, the click places a current
+/// pulse source that follows it, never a voltage sine.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_stimulus_retyped_while_armed_is_placed_as_its_new_type() {
+    use rspice_app_state::state::stimulus_library::definition::{StimulusFamily, StimulusKind};
+    let mut app = app_with_definition();
+    arm_placement_from_definition(
+        &mut app.state.model,
+        &mut app.state.workbench,
+        "sensor_drive",
+    )
+    .expect("armed");
+    let library = &mut app.state.model.workspace.content.stimulus_library;
+    let held = library.by_name("sensor_drive").expect("held");
+    let (id, retyped) = (
+        held.id(),
+        held.with_family(StimulusFamily::Pulse)
+            .with_kind(StimulusKind::Current),
+    );
+    let kind = retyped.component_type();
+    assert_eq!(kind, ComponentType::CurrentSourcePulse);
+    library.replace(retyped).expect("replaced");
+
+    click_canvas(&mut app, egui::pos2(300.0, 300.0));
+
+    let placed = &app.state.model.schematic.document().components;
+    assert_eq!(placed.len(), 1, "one source is placed: {placed:?}");
+    assert_eq!(placed[0].kind, kind, "placed as the stimulus's type now");
+    assert_eq!(placed[0].follows, Some(id));
+}

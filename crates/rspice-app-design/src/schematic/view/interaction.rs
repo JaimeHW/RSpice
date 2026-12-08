@@ -59,6 +59,9 @@ pub fn handle_tool_interactions(
         return;
     }
     state.model.retain_selection_on_active_sheet();
+    // The cursor carries the armed stimulus as it is now, so the ghost and
+    // the click both take its current type.
+    crate::workbench::app::actions::stimulus_placement::follow_armed_stimulus(state.model);
     if super::selection_drag::pinch_holds_canvas(ui.ctx(), state)
         || primary_pan_gesture_active(ui, response)
     {

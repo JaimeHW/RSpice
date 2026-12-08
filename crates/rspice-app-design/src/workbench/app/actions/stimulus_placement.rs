@@ -61,6 +61,34 @@ pub fn armed_stimulus_refusal(model: &Model, kind: ComponentType) -> Option<Stri
         })
 }
 
+/// Keep an armed placement in step with its stimulus as the library holds it
+/// now.
+///
+/// Between arming and the click the reader can change the stimulus's type or
+/// its quantity in the library; the cursor then carries, and the click
+/// places, a source of the type the stimulus has now, never the one it had
+/// when armed. A stimulus that is gone is left to the click, which refuses
+/// it with its reason.
+pub fn follow_armed_stimulus(model: &mut Model) {
+    let Some(armed) = model.schematic.session.editor.pending_stimulus.as_ref() else {
+        return;
+    };
+    let Some(definition) = model.workspace.content.stimulus_library.get(armed.stimulus) else {
+        return;
+    };
+    let now = PendingStimulusPlacement::of(definition);
+    if now == *armed {
+        return;
+    }
+    if now.component_type != armed.component_type
+        && model.schematic.session.editor.tool == Tool::Place(armed.component_type)
+    {
+        // Arming another type retires the payload, so it is put back after.
+        model.schematic.arm_tool(Tool::Place(now.component_type));
+    }
+    model.schematic.session.editor.pending_stimulus = Some(now);
+}
+
 /// Arm the next placement with one stimulus.
 ///
 /// Returns the refusal sentence when there is nothing to arm: the caller shows
