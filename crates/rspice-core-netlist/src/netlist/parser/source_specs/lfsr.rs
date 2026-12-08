@@ -7,6 +7,9 @@
 //! `PJTYPE=sine|square|sawtooth` for periodic jitter. These are the names of
 //! Spectre's `prbs` parameters, so one spelling serves both front ends.
 
+#[cfg(test)]
+mod tests;
+
 use super::*;
 use crate::netlist::{Prbs, PrbsJitter, PrbsJitterShape, PrbsJitterTone, PrbsTiming};
 
@@ -211,19 +214,16 @@ fn parse_options(
         skip_commas(stream);
         match key.as_str() {
             "PJTYPE" => {
-                let shape = match &stream.peek().kind {
+                let (shape, written) = match &stream.peek().kind {
                     TokenKind::Ident(name) | TokenKind::StringLit(name) => {
-                        PrbsJitterShape::named(name)
+                        (PrbsJitterShape::named(name), name.clone())
                     }
-                    _ => None,
+                    other => (None, other.to_string()),
                 };
                 let Some(shape) = shape else {
                     return Err(syntax(
                         line_num,
-                        format!(
-                            "LFSR PJTYPE must be sine, square or sawtooth, got {}",
-                            stream.peek().kind
-                        ),
+                        format!("LFSR PJTYPE must be sine, square or sawtooth, got {written}"),
                     ));
                 };
                 stream.advance();

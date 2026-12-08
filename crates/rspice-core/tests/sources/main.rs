@@ -17,6 +17,7 @@ mod laplace_sources;
 mod ltspice_special_functions;
 mod ltspice_state_machine;
 mod modulated_sources;
+mod prbs_sources;
 mod pwl_path_resolution;
 mod transient_source_events;
 mod wav_file_sources;
