@@ -1,7 +1,6 @@
 //! Opening the property editor for a schematic component.
 
 use crate::properties::{PropertyEditorSchema, TabbedPropertyDialogState};
-use crate::simulation::plan::AnalysisDraft;
 use crate::simulation::stimulus_realize::PreviewTiming;
 use crate::state::{
     Component, ComponentType, MODEL_BOUND_SYMBOL_METADATA_KEY, ModelBoundSymbolDefinition,
@@ -745,40 +744,7 @@ pub fn open_property_editor_in(
 /// and the program a drawing came from decide whose defaults fill the fields a
 /// card leaves out, as they do for the run.
 pub(in crate::workbench) fn stimulus_preview_timing(model: &Model) -> PreviewTiming {
-    let authored = model.sim_setup.analysis_plan.as_ref().and_then(|plan| {
-        plan.instances()
-            .iter()
-            .filter(|instance| instance.enabled())
-            .find_map(|instance| match instance.draft() {
-                AnalysisDraft::Transient(setup) => Some(setup.clone()),
-                _ => None,
-            })
-    });
-    let from_analysis = authored.is_some();
-    let setup = authored.unwrap_or_default();
-    let seconds = |text: &str| crate::quantity::parse_engineering_value(text).ok();
-    let default = PreviewTiming::default();
-    let options = &model.sim_setup.options;
-    PreviewTiming {
-        tstep: seconds(&setup.step)
-            .filter(|step| step.is_finite() && *step > 0.0)
-            .unwrap_or(default.tstep),
-        tstop: seconds(&setup.stop)
-            .filter(|stop| stop.is_finite() && *stop > 0.0)
-            .unwrap_or(default.tstop),
-        from_analysis,
-        rules: rspice_core::netlist::SourceRules::new(
-            options.compatibility.core_override().unwrap_or_default(),
-            options.source_simulator.core_source(),
-        ),
-        // The seed the run's transient noise block draws with; with the block
-        // off, the run draws with the engine's own default seed.
-        noise_seed: setup
-            .noise
-            .enabled
-            .then(|| setup.noise.parsed_seed().ok().flatten())
-            .flatten(),
-    }
+    model.stimulus_preview_timing()
 }
 
 /// The active test's variables, as its run resolves them: what every preview
@@ -786,8 +752,7 @@ pub(in crate::workbench) fn stimulus_preview_timing(model: &Model) -> PreviewTim
 pub(crate) fn stimulus_preview_variables(
     model: &Model,
 ) -> crate::simulation::stimulus_realize::PreviewVariables {
-    crate::simulation::stimulus_realize::PreviewVariables::of(&model.test_variables())
-        .with_cards(&model.deck_param_cards())
+    model.stimulus_preview_variables()
 }
 
 /// Open the canonical properties workflow for the one selected editable

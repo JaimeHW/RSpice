@@ -95,6 +95,7 @@ use rspice_design::connectivity::summary::{
 };
 use rspice_design::parameters::carries_source_value as carries_value;
 pub use rspice_design::rf_ports::RfPortMode;
+use rspice_design::stimulus_library::test_choice::{SourceDrive as TestSourceDrive, TestStimuli};
 use rspice_vocabulary::natural_order::natural_cmp;
 
 /// Net names keyed by (component id, terminal name), as
@@ -207,6 +208,62 @@ pub struct PlacedSource {
     /// resolve — but it is not a claim about where the run reaches it, which
     /// is what [`design_sources`] answers.
     pub occurrence: Option<InstancePath>,
+    /// The cell view the source is drawn in, when the list was read from a
+    /// design: the testbench for a source its root places, the master for
+    /// one drawn inside a cell.
+    pub cell_view: Option<CellViewRef>,
+    /// What the test the list was read for drives the source with, beside
+    /// what is drawn; as drawn for a list read for no test.
+    pub test: TestDrive,
+}
+
+/// What one test drives a placed source with, against its drawing.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum TestDrive {
+    /// The source as it is drawn.
+    #[default]
+    AsDrawn,
+    /// A stimulus the test chose, which the project holds.
+    Chosen(ChosenDrive),
+    /// A stimulus the test chose that the project no longer has, by the name
+    /// it was chosen under.
+    Missing(String),
+    /// A stimulus the test chose of the other quantity, by its name.
+    OtherQuantity(String),
+}
+
+impl TestDrive {
+    /// The stimulus the test chose, by id, when the project holds it.
+    #[must_use]
+    pub const fn chosen(&self) -> Option<&ChosenDrive> {
+        match self {
+            Self::Chosen(chosen) => Some(chosen),
+            Self::AsDrawn | Self::Missing(_) | Self::OtherQuantity(_) => None,
+        }
+    }
+
+    /// Whether the test, rather than the drawing, says what drives the
+    /// source.
+    #[must_use]
+    pub const fn is_chosen(&self) -> bool {
+        !matches!(self, Self::AsDrawn)
+    }
+}
+
+/// The stimulus a test chose for a source, and what it drives there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChosenDrive {
+    pub id: StimulusId,
+    /// Its name in the library now.
+    pub name: String,
+    /// The waveform family it drives, as [`PlacedSource::family`] names one.
+    pub family: &'static str,
+    /// Its key figure, as [`PlacedSource::key_figure`] states one.
+    pub key_figure: String,
+    /// The AC magnitude and phase it drives at, as [`PlacedSource::ac_magnitude`]
+    /// and [`PlacedSource::ac_phase`] state them.
+    pub ac_magnitude: String,
+    pub ac_phase: String,
 }
 
 impl PlacedSource {
@@ -242,6 +299,35 @@ impl PlacedSource {
     #[must_use]
     pub fn occurrence_label(&self) -> String {
         occurrence_label(self.occurrence.as_ref())
+    }
+
+    /// [`Self::summary`] of what drives the source in the test the list was
+    /// read for: the chosen stimulus's waveform where the test chose one.
+    #[must_use]
+    pub fn driven_summary(&self) -> String {
+        match self.test.chosen() {
+            Some(chosen) if chosen.key_figure.is_empty() => chosen.family.to_owned(),
+            Some(chosen) => format!("{} · {}", chosen.family, chosen.key_figure),
+            None => self.summary(),
+        }
+    }
+
+    /// The AC magnitude and phase the source drives at in the test the list
+    /// was read for; two empty strings where it carries none.
+    #[must_use]
+    pub fn driven_ac(&self) -> (&str, &str) {
+        match self.test.chosen() {
+            Some(chosen) => (&chosen.ac_magnitude, &chosen.ac_phase),
+            None => (&self.ac_magnitude, &self.ac_phase),
+        }
+    }
+
+    /// Whether a test can choose what drives this source: one drawn on the
+    /// testbench, the root of the design the test runs. A source inside a
+    /// cell is shared by every instance of that cell.
+    #[must_use]
+    pub fn on_testbench(&self) -> bool {
+        self.occurrence.as_ref().is_none_or(InstancePath::is_root)
     }
 }
 
@@ -358,6 +444,19 @@ pub fn placed_sources(
     data_root: Option<&Path>,
     plan: Option<&SimulationPlan>,
 ) -> Vec<PlacedSource> {
+    sheet_sources(schematic, stimulus_library, data_root)
+        .into_iter()
+        .map(|(source, drive)| with_source_consumers(source, drive, plan))
+        .collect()
+}
+
+/// Every independent source on this sheet, in reference order, each with
+/// what its own annotations drive and no reader yet.
+fn sheet_sources(
+    schematic: &impl AsRef<SchematicDocument>,
+    stimulus_library: &StimulusLibrary,
+    data_root: Option<&Path>,
+) -> Vec<(PlacedSource, SourceDrive)> {
     #[cfg(any(test, feature = "test-support"))]
     rspice_simulation_contract::cost_probe::record(
         rspice_simulation_contract::cost_probe::Derivation::PlacedSources,
@@ -371,16 +470,13 @@ pub fn placed_sources(
         return Vec::new();
     }
     let nets = net_names_by_terminal(schematic);
-    let mut sources: Vec<PlacedSource> = schematic
+    let mut sources: Vec<(PlacedSource, SourceDrive)> = schematic
         .as_ref()
         .components
         .iter()
-        .filter_map(|component| {
-            let (source, drive) = placed_source(component, &nets, stimulus_library, data_root)?;
-            Some(with_source_consumers(source, drive, plan))
-        })
+        .filter_map(|component| placed_source(component, &nets, stimulus_library, data_root))
         .collect();
-    sources.sort_by(source_order);
+    sources.sort_by(|(a, _), (b, _)| source_order(a, b));
     sources
 }
 
@@ -467,6 +563,120 @@ pub fn whole_design_excitations(
             placed_sources(active_schematic, stimulus_library, data_root, plan),
             placed_rf_ports(active_schematic, plan),
         ),
+    }
+}
+
+/// Every excitation of the design one test runs, each source as that test
+/// drives it.
+///
+/// `projection` is the design under the test's own configuration, whose root
+/// is the test's testbench, and `stimuli` holds the test's choices there:
+/// a source the test chooses a stimulus for states that stimulus's waveform,
+/// key figure and AC drive, and is read by the analyses as that stimulus
+/// drives it. A projection that does not resolve falls back to the editor's
+/// buffer, as [`whole_design_excitations`] does, and the test's choices are
+/// in force there when that buffer is the testbench.
+pub fn test_excitations<E>(
+    libraries: &LibraryManager,
+    workspace: &crate::state::ProjectWorkspace,
+    active_schematic: &SchematicState,
+    projection: Result<Arc<DesignProjection>, E>,
+    stimuli: &TestStimuli<'_>,
+    plan: Option<&SimulationPlan>,
+) -> (Vec<PlacedSource>, Vec<PlacedRfPort>) {
+    let stimulus_library = &workspace.content.stimulus_library;
+    let data_root = workspace.content.project.data_root();
+    let Ok(projection) = projection else {
+        let buffer = &workspace.content.active_view;
+        let testbench = stimuli
+            .testbench()
+            .filter(|testbench| testbench.key().eq_ignore_ascii_case(&buffer.key()));
+        let sources = sheet_sources(active_schematic, stimulus_library, data_root)
+            .into_iter()
+            .map(|(mut source, drive)| {
+                source.cell_view = Some(buffer.clone());
+                let drive = match testbench.zip(
+                    active_schematic
+                        .document()
+                        .components
+                        .iter()
+                        .find(|component| component.id == source.component_id),
+                ) {
+                    Some((testbench, component)) => {
+                        as_the_test_drives(&mut source, drive, stimuli, testbench, component)
+                    }
+                    None => drive,
+                };
+                with_source_consumers(source, drive, plan)
+            })
+            .collect();
+        return (sources, placed_rf_ports(active_schematic, plan));
+    };
+    let excitations = design_excitations(libraries, stimulus_library, data_root, &projection);
+    let root = projection.root();
+    let testbench = projection.root_schematic();
+    let sources = excitations
+        .sources
+        .iter()
+        .map(|(source, drive)| {
+            let mut source = source.clone();
+            let drive = match testbench.and_then(|testbench| {
+                testbench
+                    .document()
+                    .components
+                    .iter()
+                    .find(|component| component.id == source.component_id)
+            }) {
+                Some(component) if source.on_testbench() => {
+                    as_the_test_drives(&mut source, *drive, stimuli, root, component)
+                }
+                _ => *drive,
+            };
+            with_source_consumers(source, drive, plan)
+        })
+        .collect();
+    (
+        sources,
+        design_rf_ports(libraries, stimulus_library, data_root, &projection, plan),
+    )
+}
+
+/// `source`, drawn on `testbench` as `component`, as the test `stimuli`
+/// drives it, and what its annotations drive there; `drive`, what they drive
+/// as drawn, when the test drives it as drawn or its choice cannot be in
+/// force.
+fn as_the_test_drives(
+    source: &mut PlacedSource,
+    drive: SourceDrive,
+    stimuli: &TestStimuli<'_>,
+    testbench: &CellViewRef,
+    component: &Component,
+) -> SourceDrive {
+    match stimuli.drive_of(Some(testbench), component) {
+        TestSourceDrive::Drawn(_) => drive,
+        TestSourceDrive::ChosenMissing(choice) => {
+            source.test = TestDrive::Missing(choice.stimulus_name.clone());
+            drive
+        }
+        TestSourceDrive::ChosenOtherQuantity(stimulus) => {
+            source.test = TestDrive::OtherQuantity(stimulus.name().to_owned());
+            drive
+        }
+        TestSourceDrive::Chosen(stimulus) => {
+            let driven = stimuli.driven(Some(testbench), component);
+            let driven = driven.as_ref();
+            let params = crate::state::parse_params_string(&driven.params);
+            let (ac_magnitude, ac_phase) = ac_drive(driven, &params);
+            source.test = TestDrive::Chosen(ChosenDrive {
+                id: stimulus.id(),
+                name: stimulus.name().to_owned(),
+                family: source_family(driven.kind).unwrap_or(source.family),
+                key_figure: key_figure(driven, &params, deck_spelling),
+                ac_magnitude,
+                ac_phase,
+            });
+            SourceDrive::of(driven.kind, &params)
+        }
     }
 }
 
@@ -712,6 +922,7 @@ fn walk_design(
                 placed_source(component, &nets, stimulus_library, data_root)
             {
                 source.occurrence = Some(occurrence.clone());
+                source.cell_view = Some(master.clone());
                 sources.push((source, drive));
             } else if component.kind == ComponentType::RfPort {
                 let mut port = placed_rf_port(component, &nets);
@@ -788,6 +999,17 @@ struct SourceDrive {
     distof2: bool,
 }
 
+impl SourceDrive {
+    /// What a source of `kind` whose parameters are `params` drives.
+    fn of(kind: ComponentType, params: &HashMap<String, String>) -> Self {
+        Self {
+            ac: carries_ac_excitation(params, kind),
+            distof1: carries_value(params.get("distof1_mag").map(String::as_str)),
+            distof2: carries_value(params.get("distof2_mag").map(String::as_str)),
+        }
+    }
+}
+
 /// One component read as a source, with what its annotations drive, or `None`
 /// for anything that is not an independent source.
 fn placed_source(
@@ -842,12 +1064,10 @@ fn placed_source(
             nets: terminals,
             consumers: Vec::new(),
             occurrence: None,
+            cell_view: None,
+            test: TestDrive::AsDrawn,
         },
-        SourceDrive {
-            ac: carries_ac_excitation(&params, component.kind),
-            distof1: carries_value(params.get("distof1_mag").map(String::as_str)),
-            distof2: carries_value(params.get("distof2_mag").map(String::as_str)),
-        },
+        SourceDrive::of(component.kind, &params),
     ))
 }
 
@@ -1062,10 +1282,9 @@ fn source_role(draft: &AnalysisDraft, reference: &str, drive: SourceDrive) -> &'
             }
         }
         AnalysisDraft::Qpxf(qpxf) => named(&qpxf.input_source, "quasi-periodic transfer input"),
-        // These drafts name no source. A corner run carries a supply-source
-        // list on its *config*, which is built at dispatch from the design
-        // rather than authored in the draft; inventing the reference from the
-        // config would report a binding the user never made.
+        // These drafts name no source. The Corners & sweeps rows that set a
+        // source (a Source, Supply or Part row) are the run set's, not an
+        // analysis's, and the Stimuli page names them beside these readers.
         AnalysisDraft::OperatingPoint(_)
         | AnalysisDraft::PoleZero(_)
         | AnalysisDraft::Sensitivity(_)

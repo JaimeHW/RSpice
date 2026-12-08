@@ -226,38 +226,98 @@ impl Model {
         component: u64,
         stimulus: StimulusId,
     ) -> Result<String, String> {
-        let (test, source, source_name) = self.testbench_source(component)?;
-        let quantity = self.testbench_source_quantity(component);
+        self.assign_test_stimulus(&[component], Some(stimulus))
+    }
+
+    /// Make the open test drive every source of `components`, each drawn on
+    /// its testbench, with `stimulus`, or as drawn for `None`, as one step
+    /// of the test's setup history. Returns what was done, or why it was
+    /// refused with everything left as it was: nothing changes when any one
+    /// source cannot take the stimulus.
+    pub fn assign_test_stimulus(
+        &mut self,
+        components: &[u64],
+        stimulus: Option<StimulusId>,
+    ) -> Result<String, String> {
+        let mut sources = Vec::with_capacity(components.len());
+        let mut test = None;
+        for &component in components {
+            let (plan, source, name) = self.testbench_source(component)?;
+            test = Some(plan);
+            sources.push((component, source, name));
+        }
+        let test = test.ok_or_else(|| "Select a source first.".to_owned())?;
+        let Some(stimulus) = stimulus else {
+            return self.drive_as_drawn(test, sources);
+        };
         let chosen = self
             .workspace
             .content
             .stimulus_library
             .get(stimulus)
             .ok_or_else(|| "The project no longer has that stimulus.".to_owned())?;
-        if quantity != Some(chosen.kind()) {
-            return Err(format!(
-                "{source_name} is a {} source, and '{}' is a {} stimulus. Choose a {} stimulus.",
-                quantity.unwrap_or(StimulusKind::Voltage).word(),
-                chosen.name(),
-                chosen.kind().word(),
-                quantity.unwrap_or(StimulusKind::Voltage).word(),
-            ));
+        let mut choices = Vec::with_capacity(sources.len());
+        for (component, source, source_name) in sources {
+            let quantity = self.testbench_source_quantity(component);
+            if quantity != Some(chosen.kind()) {
+                return Err(format!(
+                    "{source_name} is a {} source, and '{}' is a {} stimulus. Choose a {} \
+                     stimulus.",
+                    quantity.unwrap_or(StimulusKind::Voltage).word(),
+                    chosen.name(),
+                    chosen.kind().word(),
+                    quantity.unwrap_or(StimulusKind::Voltage).word(),
+                ));
+            }
+            choices.push(StimulusChoice {
+                source,
+                stimulus,
+                source_name,
+                stimulus_name: chosen.name().to_owned(),
+            });
         }
-        let choice = StimulusChoice {
-            source,
-            stimulus,
-            source_name: source_name.clone(),
-            stimulus_name: chosen.name().to_owned(),
-        };
         let detail = format!(
-            "This test drives {source_name} with {}.",
-            choice.stimulus_name
+            "This test drives {} with {}.",
+            listed(choices.iter().map(|choice| choice.source_name.as_str())),
+            chosen.name()
         );
         // The pre-run check's summary states the choice for every run, so the
         // Console does not state it a second time here; the caller says it
         // where the choice was made.
         self.commit_plan_payload_unsaid(test, &detail, STIMULI_PAGE, |workspace, test| {
-            workspace.content.choose_stimulus(test, choice);
+            for choice in choices {
+                workspace.content.choose_stimulus(test, choice);
+            }
+            Ok(())
+        })?;
+        Ok(detail)
+    }
+
+    /// Drop the choices `test` makes for `sources`, each named, as one step
+    /// of its setup history; refused when it makes none of them.
+    fn drive_as_drawn(
+        &mut self,
+        test: crate::product::SimulationPlanId,
+        sources: Vec<(u64, TestbenchSource, String)>,
+    ) -> Result<String, String> {
+        let choices = self.open_test_choices();
+        let (held, drawn): (Vec<_>, Vec<_>) = sources
+            .into_iter()
+            .partition(|(_, source, _)| choices.iter().any(|choice| choice.source == *source));
+        if held.is_empty() {
+            return Err(format!(
+                "This test already drives {} as drawn.",
+                listed(drawn.iter().map(|(_, _, name)| name.as_str()))
+            ));
+        }
+        let detail = format!(
+            "This test drives {} as drawn.",
+            listed(held.iter().map(|(_, _, name)| name.as_str()))
+        );
+        self.commit_plan_payload(test, &detail, STIMULI_PAGE, |workspace, test| {
+            for (_, source, _) in &held {
+                workspace.content.clear_stimulus_choice(test, source);
+            }
             Ok(())
         })?;
         Ok(detail)
@@ -495,6 +555,17 @@ impl Model {
                     .find(|placed| placed.id == component)
                     .and_then(|placed| StimulusKind::of(placed.kind))
             })
+    }
+}
+
+/// Names as a sentence lists them: `VIN`, `VIN and VREF`, `VIN, VREF and
+/// VB`.
+fn listed<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    let names = names.collect::<Vec<_>>();
+    match names.split_last() {
+        None => String::new(),
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
     }
 }
 

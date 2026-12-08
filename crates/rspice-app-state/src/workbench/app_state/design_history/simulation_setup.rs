@@ -40,6 +40,7 @@ use rspice_simulation_contract::soa_draft::SoaDialogState;
 
 mod run_setup;
 mod stimulus_choices;
+mod test_excitations;
 
 pub use stimulus_choices::TestChoosing;
 
