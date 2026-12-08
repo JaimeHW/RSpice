@@ -357,6 +357,12 @@ pub struct PreviewTiming {
     pub tstop: f64,
     /// Whether these came from a transient analysis the plan actually holds.
     pub from_analysis: bool,
+    /// Whether that transient's stop was not a number the preview could read
+    /// (`{tstop}`), so [`Self::tstop`] is the default's and is never named as
+    /// the test's.
+    pub unread_stop: bool,
+    /// The same for the transient's step.
+    pub unread_step: bool,
     /// How the plan's run reads its sources: its compatibility dialect and
     /// the simulator a drawing came from, whose defaults fill the fields a
     /// card leaves out.
@@ -378,6 +384,8 @@ impl Default for PreviewTiming {
             tstep: 1e-8,
             tstop: 1e-3,
             from_analysis: false,
+            unread_stop: false,
+            unread_step: false,
             rules: SourceRules::default(),
             noise_seed: None,
         }
@@ -401,14 +409,25 @@ impl PreviewTiming {
 
     /// How the preview names the transient it is showing, for the card's
     /// title. A transient the test does not hold is called the default, never
-    /// the test's.
+    /// the test's, and a field of the test's the preview could not read is
+    /// not named at all: the caption says what was drawn instead.
     #[must_use]
     pub fn caption(&self) -> String {
         let (stop, step) = (spelled_time(self.tstop), spelled_time(self.tstep));
-        if self.from_analysis {
-            format!("TRAN {stop} · TSTEP {step}")
-        } else {
-            format!("Default TRAN {stop} · TSTEP {step}: the active test has no transient")
+        if !self.from_analysis {
+            return format!("Default TRAN {stop} · TSTEP {step}: the active test has no transient");
+        }
+        match (self.unread_stop, self.unread_step) {
+            (false, false) => format!("TRAN {stop} · TSTEP {step}"),
+            (true, false) => {
+                format!("TSTEP {step} · drawn to {stop}: the preview cannot read the test's stop")
+            }
+            (false, true) => format!(
+                "TRAN {stop} · drawn at {step} steps: the preview cannot read the test's step"
+            ),
+            (true, true) => format!(
+                "Drawn to {stop} at {step} steps: the preview cannot read the test's stop or step"
+            ),
         }
     }
 
@@ -416,11 +435,20 @@ impl PreviewTiming {
     #[must_use]
     pub fn short_caption(&self) -> String {
         let stop = spelled_time(self.tstop);
-        if self.from_analysis {
-            format!("TRAN {stop}")
-        } else {
+        if !self.from_analysis {
             format!("Default TRAN {stop}")
+        } else if self.unread_stop {
+            format!("Drawn to {stop}")
+        } else {
+            format!("TRAN {stop}")
         }
+    }
+
+    /// Whether the window's stop is the active test's own, read from its
+    /// transient.
+    #[must_use]
+    pub const fn stop_is_the_tests(&self) -> bool {
+        self.from_analysis && !self.unread_stop
     }
 }
 

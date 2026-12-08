@@ -49,8 +49,8 @@ use crate::workbench::state::{TONES_FIELD, derived_fields, read_field, tone_cell
 
 use super::super::super::design_system::{
     Fact, PANEL_SECTION_H, PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, StatusMark,
-    fact_rows_on, fold_is_open, fold_pressed, group_fold_across, paint_problem_mark,
-    paint_status_mark, property_row_combo_labelled, property_row_height,
+    fact_row_width, fact_rows_on, fold_is_open, fold_pressed, group_fold_across,
+    paint_problem_mark, paint_status_mark, property_row_combo_labelled, property_row_height,
     property_row_input_with_hint_labelled, property_row_switch_labelled,
     property_row_width_for_label, remember_fold, section_header,
 };
@@ -227,6 +227,9 @@ struct GridShape {
 
 /// Air between the widest label and the value column.
 const LABEL_AIR: f32 = 6.0;
+/// The widest a value's box is drawn: the well an analysis form gives a
+/// quantity, a count or a short word.
+const VALUE_FIELD_WIDTH: f32 = 140.0;
 
 /// The most columns whose cells still hold every label whole.
 ///
@@ -532,17 +535,6 @@ fn lay_grid(
             egui::pos2(rect.left() + column as f32 * layout.cell_width, top),
             Vec2::new(layout.cell_width * span as f32, pitch),
         );
-        let field = Rect::from_min_max(
-            cell.min,
-            egui::pos2(cell.right() - layout.trail, cell.bottom()),
-        );
-        let mut child = ui.new_child(
-            UiBuilder::new()
-                .id_salt(("workbench.stimulus.program.cell", definition.name.as_str()))
-                .max_rect(field)
-                .layout(egui::Layout::top_down(egui::Align::Min)),
-        );
-        child.set_clip_rect(ui.clip_rect().intersect(field));
         // A field with the whole row to itself has room for its name, and its
         // value starts where the column under it starts when the name allows.
         let spelled_out = span > 1 || !layout.shape.compact;
@@ -550,7 +542,23 @@ fn lay_grid(
         let label_column = layout
             .shape
             .label_width
-            .max(label_width(&child, &label) + LABEL_AIR);
+            .max(label_width(ui, &label) + LABEL_AIR);
+        // A value is held at a form's field width, with its unit straight
+        // after it, however wide the cell: a wide window spreads the grid, it
+        // does not stretch a number's box. A field with the row to itself
+        // holds a sequence or a path and keeps the row.
+        let mut right = cell.right() - layout.trail;
+        if span == 1 {
+            right = right.min(cell.left() + fact_row_width(label_column, VALUE_FIELD_WIDTH));
+        }
+        let field = Rect::from_min_max(cell.min, egui::pos2(right, cell.bottom()));
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .id_salt(("workbench.stimulus.program.cell", definition.name.as_str()))
+                .max_rect(field)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        child.set_clip_rect(ui.clip_rect().intersect(field));
         field_row(
             &mut child,
             cx,

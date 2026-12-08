@@ -128,7 +128,7 @@ fn window_row(
         ui.add_space(8.0);
         let words = PreviewSpan::ALL.map(|span| {
             messages.text(
-                if span == PreviewSpan::Transient && !stage.timing.from_analysis {
+                if span == PreviewSpan::Transient && !stage.timing.stop_is_the_tests() {
                     MessageId::StimulusSpanDefaultTransient
                 } else {
                     span.message()

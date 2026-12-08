@@ -82,9 +82,11 @@ pub(super) fn show(
     card_well(&mut row, spec, trailing);
     if let Ok(text) = spec {
         row.add_space(GAP);
+        // The line's own glyph, not the two sheets: those are Duplicate's on
+        // every toolbar and menu, and both verbs stand on this surface.
         if icon_button(
             &mut row,
-            WorkbenchIcon::Copy,
+            WorkbenchIcon::Code,
             &messages.text(MessageId::StimulusCopySpec),
             false,
             BUTTON,

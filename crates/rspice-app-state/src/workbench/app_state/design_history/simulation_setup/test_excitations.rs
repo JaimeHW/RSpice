@@ -56,17 +56,22 @@ impl Model {
         });
         let from_analysis = authored.is_some();
         let setup = authored.unwrap_or_default();
-        let seconds = |text: &str| crate::quantity::parse_engineering_value(text).ok();
+        // A time the preview cannot read, `{tstop}`, is drawn with the
+        // default's and the caption says so rather than naming it the test's.
+        let seconds = |text: &str| {
+            crate::quantity::parse_engineering_value(text)
+                .ok()
+                .filter(|time| time.is_finite() && *time > 0.0)
+        };
+        let (step, stop) = (seconds(&setup.step), seconds(&setup.stop));
         let default = PreviewTiming::default();
         let options = &self.sim_setup.options;
         PreviewTiming {
-            tstep: seconds(&setup.step)
-                .filter(|step| step.is_finite() && *step > 0.0)
-                .unwrap_or(default.tstep),
-            tstop: seconds(&setup.stop)
-                .filter(|stop| stop.is_finite() && *stop > 0.0)
-                .unwrap_or(default.tstop),
+            tstep: step.unwrap_or(default.tstep),
+            tstop: stop.unwrap_or(default.tstop),
             from_analysis,
+            unread_stop: from_analysis && stop.is_none(),
+            unread_step: from_analysis && step.is_none(),
             rules: rspice_core::netlist::SourceRules::new(
                 options.compatibility.core_override().unwrap_or_default(),
                 options.source_simulator.core_source(),

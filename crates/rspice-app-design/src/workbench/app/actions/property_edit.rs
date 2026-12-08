@@ -940,6 +940,44 @@ mod tests {
         assert!(!fallback.from_analysis);
     }
 
+    /// A stop the preview cannot read is drawn with the default's, and the
+    /// caption says so rather than naming the default the test's.
+    #[test]
+    fn a_stop_the_preview_cannot_read_is_never_captioned_as_the_tests() {
+        use crate::simulation::plan::AnalysisDraft;
+        let mut state = DesignTestHost::default();
+        let plan = state
+            .model
+            .sim_setup
+            .stable_analysis_plan_mut()
+            .expect("the plan resolves");
+        let transient = plan
+            .instances()
+            .iter()
+            .find(|instance| matches!(instance.draft(), AnalysisDraft::Transient(_)))
+            .expect("a new project's plan holds a transient")
+            .id();
+        plan.edit(transient, |draft| {
+            if let AnalysisDraft::Transient(setup) = draft {
+                "{tstop}".clone_into(&mut setup.stop);
+            }
+        })
+        .expect("the transient takes a parameter for its stop");
+
+        let timing = stimulus_preview_timing(&state.model);
+        assert!(timing.unread_stop && !timing.unread_step);
+        assert!(!timing.stop_is_the_tests());
+        assert_eq!(timing.tstop, PreviewTiming::default().tstop);
+        let caption = timing.caption();
+        assert!(
+            caption.starts_with("TSTEP ")
+                && caption
+                    .ends_with(" \u{b7} drawn to 1 ms: the preview cannot read the test's stop"),
+            "{caption}"
+        );
+        assert_eq!(timing.short_caption(), "Drawn to 1 ms");
+    }
+
     /// The preview reads omitted source fields as the plan's run will: under
     /// its compatibility dialect, with the defaults of the program a drawing
     /// came from.
