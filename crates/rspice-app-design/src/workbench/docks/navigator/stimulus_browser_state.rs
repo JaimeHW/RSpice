@@ -266,7 +266,7 @@ impl StimulusBrowserState {
             library
                 .definitions()
                 .iter()
-                .map(StimulusDefinition::id)
+                .map(|definition| definition.id())
                 .collect()
         } else {
             self.shown.clone()

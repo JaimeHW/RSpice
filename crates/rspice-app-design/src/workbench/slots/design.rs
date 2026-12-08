@@ -490,13 +490,13 @@ impl DesignState {
         let library = &model.workspace.content.stimulus_library;
         let (open, name) = place.open?;
         let nearest = place.rows.iter().position(|row| *row == open).map_or_else(
-            || library.definitions().first(),
+            || library.definitions().first().map(AsRef::as_ref),
             |at| {
                 place.rows[at + 1..]
                     .iter()
                     .chain(place.rows[..at].iter().rev())
                     .find_map(|row| library.get(*row))
-                    .or_else(|| library.definitions().first())
+                    .or_else(|| library.definitions().first().map(AsRef::as_ref))
             },
         );
         let reopened = library.get(open).or(nearest)?;
