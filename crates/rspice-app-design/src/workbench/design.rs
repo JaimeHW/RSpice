@@ -1587,6 +1587,11 @@ const DIALOGS: &[FeatureDialog<DesignFeature>] = &[
         render: DesignFeature::render_stimulus_link_dialog,
     },
     FeatureDialog {
+        key: DialogKey("design.stimulus_exchange"),
+        is_open: |design| design.stimulus_exchange.open,
+        render: DesignFeature::render_stimulus_exchange_dialog,
+    },
+    FeatureDialog {
         key: DialogKey("design.create_hierarchy"),
         is_open: |design| design.create_hierarchy.open,
         render: DesignFeature::render_create_hierarchy_dialog,
@@ -1625,11 +1630,6 @@ const DIALOGS: &[FeatureDialog<DesignFeature>] = &[
         key: DialogKey("design.renumber_parts"),
         is_open: |design| design.renumber_parts.open,
         render: DesignFeature::render_renumber_dialog,
-    },
-    FeatureDialog {
-        key: DialogKey("design.stimulus_exchange"),
-        is_open: |design| design.stimulus_exchange.open,
-        render: DesignFeature::render_stimulus_exchange_dialog,
     },
     FeatureDialog {
         key: DialogKey("design.selection_model"),
