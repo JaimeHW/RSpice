@@ -39,6 +39,7 @@ pub(in crate::workbench) enum DocsTopic {
     GettingStarted,
     SchematicEntry,
     SimulationSetup,
+    StimulusLibrary,
     Results,
     Verification,
     ModelsAndPdks,
@@ -50,10 +51,11 @@ pub(in crate::workbench) enum DocsTopic {
 
 impl DocsTopic {
     #[cfg(test)]
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::GettingStarted,
         Self::SchematicEntry,
         Self::SimulationSetup,
+        Self::StimulusLibrary,
         Self::Results,
         Self::Verification,
         Self::ModelsAndPdks,
@@ -69,6 +71,7 @@ impl DocsTopic {
             Self::GettingStarted => "getting-started",
             Self::SchematicEntry => "schematic-entry",
             Self::SimulationSetup => "simulation-setup",
+            Self::StimulusLibrary => "stimulus-library",
             Self::Results => "results",
             Self::Verification => "verification",
             Self::ModelsAndPdks => "models-and-pdks",
@@ -97,7 +100,8 @@ const fn workspace_topic(workspace: Workspace, view: Option<ViewType>) -> DocsTo
             DocsTopic::VerilogA
         }
         Workspace::Design => DocsTopic::SchematicEntry,
-        Workspace::Simulate | Workspace::Stimulus => DocsTopic::SimulationSetup,
+        Workspace::Simulate => DocsTopic::SimulationSetup,
+        Workspace::Stimulus => DocsTopic::StimulusLibrary,
         Workspace::Results => DocsTopic::Results,
         Workspace::Verify => DocsTopic::Verification,
         Workspace::Models => DocsTopic::ModelsAndPdks,
@@ -128,8 +132,8 @@ const DIALOG_TOPICS: &[(&str, DocsTopic)] = &[
     ("design.rename_selection", DocsTopic::SchematicEntry),
     ("design.renumber_parts", DocsTopic::SchematicEntry),
     ("design.selection_model", DocsTopic::SchematicEntry),
-    ("design.stimulus_link", DocsTopic::SimulationSetup),
-    ("design.stimulus_exchange", DocsTopic::SimulationSetup),
+    ("design.stimulus_link", DocsTopic::StimulusLibrary),
+    ("design.stimulus_exchange", DocsTopic::StimulusLibrary),
     ("simulate.workflow_dialogs", DocsTopic::SimulationSetup),
     ("results.result_import", DocsTopic::Results),
     ("results.clear_history", DocsTopic::Results),
@@ -273,7 +277,7 @@ mod tests {
             (Workspace::Project, DocsTopic::GettingStarted),
             (Workspace::Design, DocsTopic::SchematicEntry),
             (Workspace::Simulate, DocsTopic::SimulationSetup),
-            (Workspace::Stimulus, DocsTopic::SimulationSetup),
+            (Workspace::Stimulus, DocsTopic::StimulusLibrary),
             (Workspace::Results, DocsTopic::Results),
             (Workspace::Verify, DocsTopic::Verification),
             (Workspace::Models, DocsTopic::ModelsAndPdks),
@@ -339,6 +343,7 @@ mod tests {
 
         for (workspace, slug) in [
             (Workspace::Design, "schematic-entry"),
+            (Workspace::Stimulus, "stimulus-library"),
             (Workspace::Results, "results"),
             (Workspace::Models, "models-and-pdks"),
         ] {
@@ -380,5 +385,18 @@ mod tests {
             opened_pages_after(&mut app, vec![f1()]),
             [OpenUrl::new_tab("https://rspice.app/docs/results")]
         );
+    }
+
+    /// F1 in the Stimulus Library opens the library's page, and so does F1
+    /// over the dialog that links a source to a stimulus, wherever it opened.
+    #[test]
+    fn f1_in_the_stimulus_library_opens_its_page() {
+        let page = [OpenUrl::new_tab("https://rspice.app/docs/stimulus-library")];
+        let mut app = open_project_on(Workspace::Stimulus);
+        assert_eq!(opened_pages_after(&mut app, vec![f1()]), page);
+
+        let mut app = open_project_on(Workspace::Design);
+        app.state.design.stimulus_link.open = true;
+        assert_eq!(opened_pages_after(&mut app, vec![f1()]), page);
     }
 }
