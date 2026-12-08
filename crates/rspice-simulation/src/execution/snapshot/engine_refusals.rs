@@ -44,12 +44,16 @@ pub enum EngineRefusalKind {
         /// about the rules themselves, which no instance owns.
         instance: Option<String>,
     },
-    /// A multi-tone sine with a tone a harmonic-balance analysis does not
-    /// keep, which the engine refuses before it solves, in its words.
+    /// A multi-tone sine with a tone a harmonic-balance or quasi-periodic
+    /// steady-state analysis does not keep, which the engine refuses before
+    /// it solves, in its words.
     OffBasisTone {
         message: String,
         /// The deck instance of the source.
         source: String,
+        /// Whether the refusing analysis is the quasi-periodic steady state
+        /// rather than harmonic balance.
+        quasi_periodic: bool,
     },
     /// Any other refusal the build raised, in the engine's words.
     Build {
@@ -148,6 +152,8 @@ enum DeckVerdict {
         loops: Vec<DcBranchVoltageLoop>,
         converters: Vec<ConverterInsertion>,
         multi_tones: MultiToneSources,
+        /// The limits the run builds a quasi-periodic tone lattice under.
+        limits: Box<rspice_core::ResourceLimits>,
     },
     Refused(Vec<EngineRefusalKind>),
 }
@@ -350,6 +356,7 @@ impl PreparedRunSnapshot {
                 loops: circuit.dc_branch_voltage_loops(),
                 converters: circuit.converter_insertions().to_vec(),
                 multi_tones: MultiToneSources::of(&circuit),
+                limits: Box::new(engine.config().resource_limits),
             }),
             Err(
                 rspice_core::SimulationError::Aborted
@@ -412,6 +419,7 @@ fn task_refusals(task: &PreparedTask, verdict: &DeckVerdict) -> Vec<EngineRefusa
             loops,
             converters: _,
             multi_tones,
+            limits,
         } => {
             let checks_dc_bias = checks_dc_bias_before_solving(task);
             let mut refused = Vec::new();
@@ -432,30 +440,43 @@ fn task_refusals(task: &PreparedTask, verdict: &DeckVerdict) -> Vec<EngineRefusa
                         .map(EngineRefusalKind::BranchVoltageLoop),
                 );
             }
-            refused.extend(off_basis_tone(task, multi_tones));
+            refused.extend(off_basis_tone(task, multi_tones, limits));
             refused
         }
     }
 }
 
-/// A harmonic-balance task's refusal of a multi-tone sine with a tone off its
-/// basis, which the engine makes before it solves, on the configuration the
-/// runner gives it. A configuration the run refuses for its own reason is left
-/// to the run.
+/// A harmonic-balance or quasi-periodic steady-state task's refusal of a
+/// multi-tone sine with a tone off its basis, which the engine makes before
+/// it solves, on the configuration the runner gives it. A configuration the
+/// run refuses for its own reason is left to the run.
 fn off_basis_tone(
     task: &PreparedTask,
     multi_tones: &MultiToneSources,
+    limits: &rspice_core::ResourceLimits,
 ) -> Option<EngineRefusalKind> {
-    if multi_tones.is_empty() || !matches!(task.task.spec, AnalysisSpec::HarmonicBalance { .. }) {
+    if multi_tones.is_empty() {
         return None;
     }
-    let abort = rspice_core::abort_signal::NoAbort;
-    let run = crate::runner::hb_run_config(task.task.spec.clone(), &abort).ok()?;
-    let config = crate::periodic::build_core_hb_config(&run, &abort).ok()?;
-    let (source, message) = multi_tones.harmonic_balance_refusal(&config)?;
+    let (source, message, quasi_periodic) = match &task.task.spec {
+        AnalysisSpec::HarmonicBalance { .. } => {
+            let abort = rspice_core::abort_signal::NoAbort;
+            let run = crate::runner::hb_run_config(task.task.spec.clone(), &abort).ok()?;
+            let config = crate::periodic::build_core_hb_config(&run, &abort).ok()?;
+            let (source, message) = multi_tones.harmonic_balance_refusal(&config)?;
+            (source, message, false)
+        }
+        spec @ AnalysisSpec::Qpss { .. } => {
+            let config = spec.qpss_config().ok()?;
+            let (source, message) = multi_tones.quasi_periodic_refusal(&config, limits)?;
+            (source, message, true)
+        }
+        _ => return None,
+    };
     Some(EngineRefusalKind::OffBasisTone {
         message,
         source: source.to_owned(),
+        quasi_periodic,
     })
 }
 

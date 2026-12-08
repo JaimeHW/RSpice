@@ -36,6 +36,7 @@ const BIN_CHECK: &str = "Model-bin coverage";
 const BUILD_CHECK: &str = "Netlist";
 const CONNECT_CHECK: &str = "Connect rules";
 const TONE_CHECK: &str = "Harmonic-balance tones";
+const QUASI_PERIODIC_TONE_CHECK: &str = "Quasi-periodic tones";
 
 /// How many refused tasks a finding names before it counts the rest.
 const QUOTED_TASK_LIMIT: usize = 4;
@@ -237,17 +238,27 @@ fn issues_for(refusal: &EngineRefusal, drawing: &DrawnDesign<'_>) -> Vec<Preflig
             }]
         }
         // A tone off the basis is shown on the source that plays it.
-        EngineRefusalKind::OffBasisTone { message, source } => vec![PreflightIssue {
-            check: TONE_CHECK.to_owned(),
-            headline: None,
-            observed: format!(
-                "{}. Refused by {refused_by}.",
-                message.trim_end_matches('.')
-            ),
-            required: "Add the tone to the harmonic balance, or remove it from the source"
-                .to_owned(),
-            remediation: drawing.element(source).1,
-        }],
+        EngineRefusalKind::OffBasisTone {
+            message,
+            source,
+            quasi_periodic,
+        } => {
+            let (check, analysis) = if *quasi_periodic {
+                (QUASI_PERIODIC_TONE_CHECK, "quasi-periodic steady state")
+            } else {
+                (TONE_CHECK, "harmonic balance")
+            };
+            vec![PreflightIssue {
+                check: check.to_owned(),
+                headline: None,
+                observed: format!(
+                    "{}. Refused by {refused_by}.",
+                    message.trim_end_matches('.')
+                ),
+                required: format!("Add the tone to the {analysis}, or remove it from the source"),
+                remediation: drawing.element(source).1,
+            }]
+        }
         EngineRefusalKind::Build { message, instance } => {
             let remediation = instance.as_deref().map_or(
                 PreflightRemediation::NetlistSource { line: None },

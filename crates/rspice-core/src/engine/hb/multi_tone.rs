@@ -96,6 +96,35 @@ impl MultiToneSources {
             }
         })
     }
+
+    /// The source a quasi-periodic steady-state run on `config` refuses
+    /// before it solves, because a tone of its multi-tone sine is not in the
+    /// run's tone lattice, and the run's sentence naming the source and the
+    /// tone. `None` when every tone lands, and when the run refuses `config`
+    /// for a reason of its own, a lattice larger than `limits` allow among
+    /// them.
+    pub fn quasi_periodic_refusal(
+        &self,
+        config: &QpssConfig,
+        limits: &crate::ResourceLimits,
+    ) -> Option<(&str, String)> {
+        if self.0.is_empty() {
+            return None;
+        }
+        config.validate_configuration().ok()?;
+        let grid = QuasiPeriodicGrid::new_with_abort(
+            config.grid.clone(),
+            limits,
+            &crate::abort_signal::NoAbort,
+        )
+        .ok()?;
+        self.0.iter().find_map(|(name, source)| {
+            Some((
+                name.as_str(),
+                quasi_periodic_off_basis(name, source, &grid)?,
+            ))
+        })
+    }
 }
 
 /// Every independent source of `circuit` that is a multi-tone sine, by name.
@@ -264,20 +293,27 @@ pub(super) fn check_quasi_periodic_tones(
     spec: &SourceSpec,
     grid: &QuasiPeriodicGrid,
 ) -> Result<(), SimulationError> {
-    let Some(source) = multi_tone_of(spec) else {
-        return Ok(());
-    };
-    for tone in source.sounding_tones() {
-        if grid.clock_tuple(tone.frequency).is_err() {
-            return Err(SimulationError::Circuit(off_basis_tone(
-                name,
-                tone.frequency,
-                "quasi-periodic steady state",
-                &grid.config().frequencies_hz,
-            )));
-        }
-    }
-    Ok(())
+    multi_tone_of(spec)
+        .and_then(|source| quasi_periodic_off_basis(name, source, grid))
+        .map_or(Ok(()), |sentence| Err(SimulationError::Circuit(sentence)))
+}
+
+/// The refusal for the first tone of `source` the tone lattice does not
+/// hold, if one is not held.
+fn quasi_periodic_off_basis(
+    name: &str,
+    source: &MultiTone,
+    grid: &QuasiPeriodicGrid,
+) -> Option<String> {
+    let tone = source
+        .sounding_tones()
+        .find(|tone| grid.clock_tuple(tone.frequency).is_err())?;
+    Some(off_basis_tone(
+        name,
+        tone.frequency,
+        "quasi-periodic steady state",
+        &grid.config().frequencies_hz,
+    ))
 }
 
 #[cfg(test)]

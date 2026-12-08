@@ -2395,3 +2395,77 @@ fn an_hb_test_refuses_a_multi_tone_with_a_tone_off_its_basis_before_it_runs() {
     };
     assert_eq!(cell_view, &root);
 }
+
+/// A quasi-periodic steady state refuses, before it runs, a multi-tone sine
+/// with an added tone its tone lattice does not hold, on the source, in the
+/// engine's words.
+#[test]
+fn a_qpss_test_refuses_a_multi_tone_with_a_tone_off_its_lattice_before_it_runs() {
+    use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind};
+    use rspice_app_state::state::{ComponentType, Point};
+
+    let (mut app, root) = app_with_an_open_root(
+        &[
+            (ComponentType::Ground, Point::new(0, 40)),
+            (ComponentType::VoltageSourceMultiTone, Point::new(0, 10)),
+            (ComponentType::Resistor, Point::new(100, -10)),
+        ],
+        &[
+            (Point::new(0, -10), Point::new(80, -10)),
+            (Point::new(120, -10), Point::new(120, 30)),
+            (Point::new(120, 30), Point::new(0, 30)),
+        ],
+        false,
+    );
+    let source = app
+        .state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .iter_mut()
+        .find(|component| component.kind == ComponentType::VoltageSourceMultiTone)
+        .expect("the multi-tone source is placed");
+    source.value = "0".to_owned();
+    source.params = "va=1 freq=1Meg tones=\"500m 1.2Meg 0; 250m 1.5Meg 0\"".to_owned();
+    let name = source.name.clone();
+    let plan = app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("a default state owns a stable plan");
+    let (qpss, _) = plan.insert(AnalysisKind::Qpss).expect("a QPSS inserts");
+    plan.edit(qpss, |draft| {
+        if let AnalysisDraft::Qpss(setup) = draft {
+            setup.tones = "1Meg, 1.2Meg".to_owned();
+            setup.harmonics = "2, 2".to_owned();
+        }
+    })
+    .expect("the QPSS takes the edit");
+
+    start(&mut app.state, &mut app.simulation_controller, false);
+    app.settle_preflight();
+
+    let blockers = preflight_blockers(&app);
+    let tones: Vec<&PreflightIssue> = blockers
+        .iter()
+        .filter(|issue| issue.check == "Quasi-periodic tones")
+        .collect();
+    assert_eq!(tones.len(), 1, "{blockers:?}");
+    let sentence = format!(
+        "{name}'s tone at 1.5 MHz is neither a fundamental of the quasi-periodic steady state"
+    );
+    assert!(
+        tones[0]
+            .observed
+            .to_ascii_lowercase()
+            .starts_with(&sentence.to_ascii_lowercase()),
+        "{:?}",
+        tones[0]
+    );
+    let PreflightRemediation::Drawing { cell_view, .. } = &tones[0].remediation else {
+        panic!("the refusal is located on the source: {:?}", tones[0]);
+    };
+    assert_eq!(cell_view, &root);
+}
