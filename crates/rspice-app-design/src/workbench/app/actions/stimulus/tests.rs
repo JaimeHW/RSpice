@@ -1,6 +1,7 @@
 //! What the library says uses a stimulus: the sources that follow it, and
 //! each test's choice of it for a source on its testbench.
 
+use super::{edit_family, library};
 use crate::state::stimulus_library::definition::StimulusDefinition;
 use crate::state::{Component, ComponentType};
 use crate::workbench::design::test_host::DesignTestHost;
