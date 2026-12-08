@@ -626,6 +626,10 @@ pub(crate) fn design_variable(value: &str) -> Option<String> {
     (!inner.is_empty()).then(|| inner.to_owned())
 }
 
+/// How many bits of a bit pattern a window shows: as many as the plot can
+/// draw as distinct bits, or the whole pattern when it is shorter.
+const LEGIBLE_BITS: u64 = 32;
+
 /// How much of this waveform you have to see before you have seen it.
 fn fit_span(spec: &SourceSpec, timing: PreviewTiming) -> f64 {
     let stop = timing.tstop;
@@ -741,6 +745,13 @@ fn fit_span(spec: &SourceSpec, timing: PreviewTiming) -> f64 {
             delay,
             ..
         } => (delay.max(0.0) + resolved_sample(*sample_interval, timing) * 40.0).min(stop),
+        // Enough bits to read them as bits: a fast pattern over the whole
+        // run is a solid block.
+        SourceSpec::Prbs(source) => {
+            let clock = source.timing();
+            let bits = source.sequence_period().min(LEGIBLE_BITS) as f64;
+            (clock.delay.max(0.0) + clock.bit_period * bits).min(stop)
+        }
         _ => stop,
     }
 }
@@ -2062,6 +2073,26 @@ mod tests {
         let table = spec_of(ComponentType::VoltageSourcePwl, "0 0 1m 5 6m 5", "");
         assert_eq!(markers(&table, "0 0 1m 5 6m 5").len(), 3);
         assert!(markers(&table, "0 0 {0.5m + 0.5m} 5 6m 5").is_empty());
+    }
+
+    /// A 10 Gbit/s pattern is drawn over a few dozen bits, not over the whole
+    /// run, where its ten million bits fill the plot as one solid block.
+    #[test]
+    fn a_fast_bit_pattern_is_drawn_over_a_legible_number_of_bits() {
+        let prbs = rspice_core::netlist::parse_source_spec_text(
+            "LFSR (0 1 0 10p 10p 10g 3 [7, 6])",
+            0,
+            &rspice_core::netlist::ParamContext::new(),
+        )
+        .expect("a PRBS7 the engine reads");
+        let window = legible_window(&[&prbs], timing(1e-3), 480);
+        let bits = (window.stop - window.start) / 100e-12;
+        assert!(
+            (LEGIBLE_BITS as f64..=LEGIBLE_BITS as f64 * 1.2).contains(&bits),
+            "{window:?}"
+        );
+        let trace = sample_trace(&prbs, window, timing(1e-3));
+        assert!(matches!(trace, WaveformTrace::Curve(_)), "{trace:?}");
     }
 
     /// A clock that keeps running beside one delayed by 100 µs is drawn at the
