@@ -349,6 +349,46 @@ fn a_pwl_point_dragged_past_a_neighbour_stops_at_its_time() {
     assert!(same(&found, [0.0, 1e-3, 1e-3]), "{found:?}");
 }
 
+/// A field reading a parameter that a SPICE directive note on the design
+/// defines is drawn at the value the run's deck gives it, not refused as a
+/// name the test does not define: the note's `.param` is a card of the deck.
+#[test]
+fn a_stimulus_reading_a_note_parameter_draws_with_the_decks_value() {
+    use rspice_app_state::state::{DesignNote, DesignNoteKind};
+
+    let mut app = seeded("bridge_cal_step");
+    app.state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .design_notes
+        .push(
+            DesignNote::new(
+                7_002,
+                rspice_app_state::state::Point::new(40, 300),
+                DesignNoteKind::SpiceDirective,
+                ".param amp=2m\n.param swing={amp*2}",
+            )
+            .expect("a directive note"),
+        );
+    app.state.sync_active_schematic_to_workspace();
+    commit(&mut app, "bridge_cal_step", "v2", "{swing}");
+
+    let stage = resolve(&mut app.design_cx()).expect("stage");
+    let realization = &stage.realization;
+    assert_eq!(realization.defect, None, "{:?}", realization.variables);
+    let swing = realization
+        .variables
+        .iter()
+        .find(|variable| variable.name.eq_ignore_ascii_case("swing"))
+        .map(|variable| variable.value);
+    assert!(
+        swing.is_some_and(|value| (value - 4e-3).abs() < 1e-12),
+        "{:?}",
+        realization.variables
+    );
+}
+
 /// A field holding a design variable is drawn at the active test's value, and
 /// the strip says which value it used.
 #[test]

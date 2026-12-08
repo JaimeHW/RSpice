@@ -59,6 +59,64 @@ impl PreviewVariables {
         Self::default()
     }
 
+    /// These variables with the `.param` `cards` the run's deck carries
+    /// beside them, from the directive notes on the design the test runs,
+    /// each valued by the engine's own reading of the deck's parameters.
+    ///
+    /// A run refuses a name a note defines that the test defines too, so a
+    /// name the test defines keeps the test's value here; a note's name the
+    /// deck cannot value is a name with no value, and says why.
+    #[must_use]
+    pub fn with_cards(mut self, cards: &[String]) -> Self {
+        let mut defined = Vec::<String>::new();
+        for card in cards {
+            for name in rspice_simulation::netlist_gen::defined_parameters(card) {
+                let held = self.values.iter().map(|(held, _)| held);
+                let held = held.chain(self.unresolved.iter().map(|(held, _)| held));
+                let known = held
+                    .chain(&defined)
+                    .any(|held| held.eq_ignore_ascii_case(&name));
+                if !known {
+                    defined.push(name);
+                }
+            }
+        }
+        if defined.is_empty() {
+            return self;
+        }
+        let mut deck = String::from("* the parameters a run's deck states\n");
+        for (name, value) in &self.values {
+            deck.push_str(&format!(".param {name}={value:e}\n"));
+        }
+        for card in cards {
+            deck.push_str(card);
+            deck.push('\n');
+        }
+        deck.push_str(".end\n");
+        match rspice_core::netlist::parse_netlist(&deck) {
+            Ok(netlist) => {
+                for name in defined {
+                    match netlist.params.get(&name) {
+                        Some(value) if value.is_finite() => self.values.push((name, value)),
+                        _ => self
+                            .unresolved
+                            .push((name, "its .param does not give a number".to_owned())),
+                    }
+                }
+            }
+            Err(error) => {
+                let reason = match error {
+                    rspice_core::netlist::ParseError::Syntax { message, .. } => message,
+                    other => other.to_string(),
+                };
+                for name in defined {
+                    self.unresolved.push((name, reason.clone()));
+                }
+            }
+        }
+        self
+    }
+
     /// The value the variable `name` takes, matched without regard to case
     /// as the deck matches it.
     #[must_use]

@@ -787,6 +787,7 @@ pub(crate) fn stimulus_preview_variables(
     model: &Model,
 ) -> crate::simulation::stimulus_realize::PreviewVariables {
     crate::simulation::stimulus_realize::PreviewVariables::of(&model.test_variables())
+        .with_cards(&model.deck_param_cards())
 }
 
 /// Open the canonical properties workflow for the one selected editable

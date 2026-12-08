@@ -18,6 +18,28 @@ impl Model {
         }
     }
 
+    /// The `.param` cards the directive notes on the design the open test
+    /// runs write into its deck, in the order the deck carries them. A block's
+    /// notes are written inside its own sub-circuit, so only the top cell's
+    /// reach the whole deck.
+    #[must_use]
+    pub fn deck_param_cards(&self) -> Vec<String> {
+        let Ok(projection) = self.plan_inspect_design_projection() else {
+            return Vec::new();
+        };
+        let Some(root) = projection.root_schematic() else {
+            return Vec::new();
+        };
+        root.document()
+            .design_notes
+            .iter()
+            .filter(|note| note.kind == crate::state::DesignNoteKind::SpiceDirective)
+            .flat_map(|note| rspice_simulation::netlist_gen::directive_cards(&note.text))
+            .filter(|(_, keyword, _)| matches!(keyword.as_str(), ".param" | ".params"))
+            .map(|(_, _, card)| card)
+            .collect()
+    }
+
     /// The variables of the test `plan` as its runs read them.
     #[must_use]
     pub fn variables_of_test(&self, plan: SimulationPlanId) -> EffectiveDesignVariables {
