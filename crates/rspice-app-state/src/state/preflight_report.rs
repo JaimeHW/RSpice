@@ -139,6 +139,12 @@ pub enum PreflightRemediation {
     /// Simulate's Stimuli page, where the open test chooses what drives each
     /// source on its testbench.
     TestStimuli,
+    /// Drop the open test's choice for a source that is no longer drawn on
+    /// its testbench, then show the Stimuli page: the one way out of that
+    /// choice, a step the test's Undo takes back.
+    DropTestStimulus {
+        source: rspice_design_model::stimulus::TestbenchSource,
+    },
 }
 
 /// An object on one sheet, named the way the sheet names it.
@@ -187,7 +193,7 @@ impl PreflightRemediation {
             Self::RunSet { mode, .. } => Some(SimulationPage::of_run_mode(*mode)),
             Self::PlanModels { .. } => Some(SimulationPage::Models),
             Self::ConnectRules => Some(SimulationPage::ConnectRules),
-            Self::TestStimuli => Some(SimulationPage::Excitations),
+            Self::TestStimuli | Self::DropTestStimulus { .. } => Some(SimulationPage::Excitations),
             _ => None,
         }
     }

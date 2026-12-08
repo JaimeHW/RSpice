@@ -6,6 +6,9 @@
 //! child but requires a hierarchy prefix in the parent. Until plans carry that
 //! authority, Create hierarchy rejects affected references without modifying
 //! plans, retained runs, or regression evidence.
+//!
+//! A test's stimulus choice is such a reference: it names a source on the
+//! testbench, and a source moved into the new cell is no longer there.
 
 use std::collections::BTreeMap;
 
@@ -32,11 +35,11 @@ pub(in crate::workbench) fn validate_hierarchy_reference_impact(
         .filter(|name| !name.trim().is_empty())
         .map(|name| (name.to_ascii_lowercase(), name.to_owned()))
         .collect::<BTreeMap<_, _>>();
-    if affected.is_empty() {
+    let mut findings = moved_choices(model, &extraction.source_component_ids);
+    if affected.is_empty() && findings.is_empty() {
         return Ok(());
     }
 
-    let mut findings = Vec::new();
     if let Some(plan) = model.sim_setup.analysis_plan.as_ref() {
         scan_plan(
             model.sim_setup.active_plan_name().as_str(),
@@ -312,6 +315,35 @@ const fn saved_output_kind_supports_analysis(
     }
 }
 
+/// A finding for each test's stimulus choice for a source among `moved`,
+/// the components leaving the drawing in front for the new cell.
+fn moved_choices(model: &Model, moved: &[u64]) -> Vec<String> {
+    let here = model.workspace.content.active_schematic_reference().key();
+    model
+        .workspace
+        .content
+        .simulation_plan_payloads
+        .iter()
+        .flat_map(|record| {
+            let label = plan_label(model, record.plan_id);
+            record
+                .payload
+                .stimulus_choices
+                .iter()
+                .filter(|choice| {
+                    moved.contains(&choice.source.component)
+                        && choice.source.cell_view.key().eq_ignore_ascii_case(&here)
+                })
+                .map(move |choice| {
+                    format!(
+                        "{label} drives '{}' with stimulus '{}'",
+                        choice.source_name, choice.stimulus_name
+                    )
+                })
+        })
+        .collect()
+}
+
 fn plan_label(model: &Model, id: SimulationPlanId) -> String {
     if model
         .sim_setup
@@ -337,6 +369,44 @@ mod tests {
     use super::*;
     use crate::product::{AnalysisInstanceId, ObjectRevision};
     use crate::simulation::plan::{AnalysisDraft, AnalysisInstance};
+
+    /// A source a test chooses a stimulus for is a reference Create
+    /// hierarchy counts: moving it into the new cell is refused, naming the
+    /// test and the source; moving another part is not.
+    #[test]
+    fn a_chosen_source_moved_into_a_new_cell_is_counted() {
+        use crate::state::stimulus_library::definition::StimulusDefinition;
+        use crate::state::{Component, ComponentType};
+
+        let mut host = crate::workbench::design::test_host::DesignTestHost::default();
+        let model = &mut host.model;
+        let mut vin = Component::new(
+            41,
+            ComponentType::VoltageSourcePulse,
+            rspice_design_model::Point::new(0, 0),
+        );
+        vin.name = "VIN".to_owned();
+        model.schematic.document_mut_for_test().components.push(vin);
+        let tone = StimulusDefinition::new("vin_tone", ComponentType::VoltageSourceSin, || 0)
+            .expect("a stimulus");
+        let id = tone.id();
+        model
+            .workspace
+            .content
+            .stimulus_library
+            .insert(tone)
+            .expect("the library takes it");
+        model.choose_test_stimulus(41, id).expect("a choice");
+        let test = model.sim_setup.active_plan_name().as_str().to_owned();
+
+        assert_eq!(
+            moved_choices(model, &[41]),
+            vec![format!(
+                "test '{test}' drives 'VIN' with stimulus 'vin_tone'"
+            )]
+        );
+        assert!(moved_choices(model, &[7]).is_empty());
+    }
 
     #[test]
     fn semantic_token_matching_does_not_use_substrings() {

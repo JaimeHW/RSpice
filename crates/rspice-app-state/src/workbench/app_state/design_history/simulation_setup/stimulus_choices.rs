@@ -18,6 +18,12 @@ use crate::product::ContentDigest;
 /// The page a choice is made on, which names its step of Undo.
 const STIMULI_PAGE: &str = "Stimuli";
 
+/// What moved a test's choices when a rename moved its testbench.
+const TESTBENCH_RENAMED: &str = "The testbench this test chooses stimuli on was renamed.";
+
+/// Why no choice changes while the project is open read-only.
+const READ_ONLY: &str = "The project is read-only, so this test's stimuli cannot be changed.";
+
 /// A test that chooses one stimulus for sources on its testbench.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestChoosing {
@@ -257,19 +263,173 @@ impl Model {
         Ok(detail)
     }
 
-    /// Make the open test drive the source `component` as it is drawn, as
-    /// one step of the test's setup history.
+    /// Make the open test drive the source `component` on its testbench as
+    /// it is drawn, as one step of the test's setup history.
     pub fn clear_test_stimulus(&mut self, component: u64) -> Result<String, String> {
-        let (test, source, source_name) = self.testbench_source(component)?;
-        let detail = format!("This test drives {source_name} as drawn.");
+        let testbench = self.plan_root_reference();
+        let held = self
+            .open_test_choices()
+            .iter()
+            .find(|choice| {
+                choice.source.component == component
+                    && choice
+                        .source
+                        .cell_view
+                        .key()
+                        .eq_ignore_ascii_case(&testbench.key())
+            })
+            .map(|choice| choice.source.clone());
+        match held {
+            Some(source) => self.clear_test_choice(&source),
+            None => {
+                let (_, _, source_name) = self.testbench_source(component)?;
+                Err(format!("This test already drives {source_name} as drawn."))
+            }
+        }
+    }
+
+    /// Drop the open test's choice for `source` as one step of the test's
+    /// setup history, whether or not the source is still drawn: the way out
+    /// the pre-run check gives for a choice whose source is gone.
+    pub fn clear_test_choice(&mut self, source: &TestbenchSource) -> Result<String, String> {
+        if self.safe_mode.project_read_only() {
+            return Err(READ_ONLY.to_owned());
+        }
+        let (test, _) = self
+            .active_plan_revision()
+            .ok_or_else(|| "Open a test first.".to_owned())?;
+        let held = self
+            .open_test_choices()
+            .iter()
+            .find(|choice| choice.source == *source)
+            .cloned()
+            .ok_or_else(|| "This test no longer chooses a stimulus for that source.".to_owned())?;
+        let drawn = self
+            .workspace
+            .schematic_of_root(
+                &source.cell_view,
+                &self.workspace.content.active_view,
+                &self.schematic,
+            )
+            .is_some_and(|drawn| {
+                drawn
+                    .design
+                    .document()
+                    .components
+                    .iter()
+                    .any(|placed| placed.id == source.component)
+            });
+        let detail = if drawn {
+            format!("This test drives {} as drawn.", held.source_name)
+        } else {
+            format!(
+                "This test no longer drives {} with {}.",
+                held.source_name, held.stimulus_name
+            )
+        };
         self.commit_plan_payload(test, &detail, STIMULI_PAGE, |workspace, test| {
             workspace
                 .content
-                .clear_stimulus_choice(test, &source)
+                .clear_stimulus_choice(test, source)
                 .map(|_| ())
-                .ok_or_else(|| format!("This test already drives {source_name} as drawn."))
+                .ok_or_else(|| "This test no longer chooses a stimulus for that source.".to_owned())
         })?;
         Ok(detail)
+    }
+
+    /// Make `choices` the stimulus choices of `test`, for a step outside
+    /// the test's own setup history: the library deleting a stimulus the
+    /// test chooses, a rename of its testbench, and their Undo and Redo.
+    /// The test's revision moves, so its runs are no longer current and the
+    /// steps of its own history from before, which hold its choices as they
+    /// were, no longer stand: its Undo cannot bring back what the step took.
+    pub(crate) fn rewrite_test_choices(
+        &mut self,
+        test: crate::product::SimulationPlanId,
+        choices: &[StimulusChoice],
+        detail: &str,
+    ) {
+        let Some(payload) = self.workspace.content.plan_data_mut(test) else {
+            return;
+        };
+        if payload.stimulus_choices == choices {
+            return;
+        }
+        payload.stimulus_choices = choices.to_vec();
+        if let Err(error) = self
+            .sim_setup
+            .commit_plan_configuration_change(test, detail)
+        {
+            log::warn!("a test's stimulus choices changed outside its catalog: {error}");
+        }
+    }
+
+    /// Rewrite the testbench every test's stimulus choices name, as a rename
+    /// of a library, a cell or a view, or a cell's move to another library,
+    /// rewrites the references it moves with `remap`: in the same step, so
+    /// no choice is left naming a cell view the project no longer has.
+    pub(crate) fn remap_test_choices(&mut self, remap: impl Fn(&mut crate::state::CellViewRef)) {
+        let moved = self
+            .workspace
+            .content
+            .simulation_plan_payloads
+            .iter()
+            .filter_map(|record| {
+                let mut choices = record.payload.stimulus_choices.clone();
+                for choice in &mut choices {
+                    remap(&mut choice.source.cell_view);
+                }
+                (choices != record.payload.stimulus_choices).then_some((record.plan_id, choices))
+            })
+            .collect::<Vec<_>>();
+        for (test, choices) in moved {
+            self.rewrite_test_choices(test, &choices, TESTBENCH_RENAMED);
+        }
+    }
+
+    /// Put `choices` back as the stimulus choices of `test`, as Undo or Redo
+    /// of a rename of its testbench does.
+    pub(crate) fn restore_renamed_test_choices(
+        &mut self,
+        test: crate::product::SimulationPlanId,
+        choices: &[StimulusChoice],
+    ) {
+        self.rewrite_test_choices(test, choices, TESTBENCH_RENAMED);
+    }
+
+    /// The source and the stimulus `choice` names, as the project names
+    /// them now: the source by its name on the testbench, the stimulus by
+    /// its name in the library; each by the name the choice was made under
+    /// when the project no longer has it.
+    #[must_use]
+    pub fn choice_names(&self, choice: &StimulusChoice) -> (String, String) {
+        let source = self
+            .workspace
+            .schematic_of_root(
+                &choice.source.cell_view,
+                &self.workspace.content.active_view,
+                &self.schematic,
+            )
+            .and_then(|drawn| {
+                drawn
+                    .design
+                    .document()
+                    .components
+                    .iter()
+                    .find(|placed| placed.id == choice.source.component)
+                    .map(|placed| placed.name.clone())
+            })
+            .unwrap_or_else(|| choice.source_name.clone());
+        let stimulus = self
+            .workspace
+            .content
+            .stimulus_library
+            .get(choice.stimulus)
+            .map_or_else(
+                || choice.stimulus_name.clone(),
+                |held| held.name().to_owned(),
+            );
+        (source, stimulus)
     }
 
     /// The open test, and the source `component` drawn on its testbench
@@ -279,9 +439,7 @@ impl Model {
         component: u64,
     ) -> Result<(crate::product::SimulationPlanId, TestbenchSource, String), String> {
         if self.safe_mode.project_read_only() {
-            return Err(
-                "The project is read-only, so this test's stimuli cannot be changed.".to_owned(),
-            );
+            return Err(READ_ONLY.to_owned());
         }
         let (test, _) = self
             .active_plan_revision()

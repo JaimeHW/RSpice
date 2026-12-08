@@ -369,6 +369,17 @@ pub(crate) fn apply_remediation(app: &mut RSpiceApp, remediation: PreflightRemed
         PreflightRemediation::TestStimuli => {
             app.execute_command_key(SimulateCommand::Page(SimulationPage::Excitations).key());
         }
+        // A choice whose source is gone has one way out, and the press takes
+        // it: the choice is dropped as a step of the test's own Undo, the
+        // reader is told so, and the page the choices are made on opens.
+        PreflightRemediation::DropTestStimulus { source } => {
+            let said = app.state.model.clear_test_choice(&source).map_or_else(
+                |refusal| refusal,
+                |done| format!("{done} Undo brings the choice back."),
+            );
+            app.state.prompt(said);
+            app.execute_command_key(SimulateCommand::Page(SimulationPage::Excitations).key());
+        }
         PreflightRemediation::ProjectTechnology => {
             app.execute_command_key(ProjectCommand::Page(ProjectPage::Dependencies).key());
         }

@@ -414,6 +414,7 @@ impl Model {
             &mut self.workspace.content.added_lines,
             &remap_ref,
         );
+        self.remap_test_choices(remap_ref);
 
         // Instance bindings follow — in every buffer and the live sheet.
         let mut remapped = 0usize;
@@ -551,6 +552,7 @@ impl Model {
             &mut self.workspace.content.added_lines,
             &remap_ref,
         );
+        self.remap_test_choices(remap_ref);
 
         let remapped = self.remap_instance_bindings(|schematic| {
             schematic.rename_view_bindings(library, cell, view, new_name)

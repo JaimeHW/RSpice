@@ -135,6 +135,7 @@ impl Model {
             &mut self.workspace.content.added_lines,
             &remap_ref,
         );
+        self.remap_test_choices(remap_ref);
 
         let remapped = self.remap_instance_bindings(|schematic| {
             schematic.rename_library_bindings(library, new_name)

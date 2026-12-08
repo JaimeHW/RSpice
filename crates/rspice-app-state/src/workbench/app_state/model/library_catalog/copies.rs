@@ -634,6 +634,7 @@ impl Model {
             &mut self.workspace.content.added_lines,
             &remap_ref,
         );
+        self.remap_test_choices(remap_ref);
         self.workspace.content.remap_occurrence_masters(remap_ref);
 
         let remapped =

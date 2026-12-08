@@ -353,6 +353,11 @@ fn remediation_key(remediation: &PreflightRemediation) -> String {
         }
         PreflightRemediation::ConnectRules => "connect-rules".to_owned(),
         PreflightRemediation::TestStimuli => "test-stimuli".to_owned(),
+        PreflightRemediation::DropTestStimulus { source } => format!(
+            "test-stimulus:{}#{}",
+            source.cell_view.key().to_ascii_lowercase(),
+            source.component
+        ),
         PreflightRemediation::ProjectTechnology => "project-technology".to_owned(),
         PreflightRemediation::Models {
             page,
@@ -469,6 +474,7 @@ const fn remediation_producer(remediation: &PreflightRemediation) -> (&'static s
         }
         PreflightRemediation::DesignChecks
         | PreflightRemediation::TestStimuli
+        | PreflightRemediation::DropTestStimulus { .. }
         | PreflightRemediation::SimulationPlan { .. }
         | PreflightRemediation::AnalysisField { .. }
         | PreflightRemediation::RuleSetup
@@ -486,7 +492,9 @@ fn remediation_subject(remediation: &PreflightRemediation) -> String {
         PreflightRemediation::SimulationPlan { .. }
         | PreflightRemediation::AnalysisField { .. } => "Analyses".to_owned(),
         PreflightRemediation::ConnectRules => "Connect rules".to_owned(),
-        PreflightRemediation::TestStimuli => "Stimuli".to_owned(),
+        PreflightRemediation::TestStimuli | PreflightRemediation::DropTestStimulus { .. } => {
+            "Stimuli".to_owned()
+        }
         PreflightRemediation::ProjectTechnology => "Project technology".to_owned(),
         PreflightRemediation::Models {
             library: Some(library),

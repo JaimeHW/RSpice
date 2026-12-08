@@ -4,7 +4,9 @@
 //! one step. The step holds, on each side of the operation, only what the
 //! operation changed: the catalog's libraries and cells, the drawings and
 //! the placements in them, the open tabs, the configuration roots, the
-//! Design Management ownership, the owned sources and the project top. Undo makes those what they were and Redo what they became.
+//! Design Management ownership, the owned sources, the project top and the
+//! testbench each test's stimulus choices name. Undo makes those what they
+//! were and Redo what they became.
 //!
 //! Each crossing is a library transaction of its own, as the operation was:
 //! the project's revision and the catalog's only move forward, and the
@@ -19,11 +21,13 @@
 //! the ones it closed, and leaves every other tab as the reader left it.
 
 use super::*;
+use crate::product::SimulationPlanId;
 use crate::state::{
     ConfigurationSetCatalog, ConfigurationSetDefinition, ConfigurationSetId, Library,
     PreparedProjectLibraryMutation, ProjectLibraryMutation, ProjectSourceRegistry,
 };
 use rspice_design::schematic::document::SchematicDocument;
+use rspice_design_model::stimulus::StimulusChoice;
 
 /// Everything a library operation can change, as it stood before the
 /// operation ran. Compared with the project once the operation is
@@ -43,6 +47,8 @@ pub struct LibraryOperationStart {
     configurations: BTreeMap<ConfigurationSetId, ConfigurationSetDefinition>,
     design_management: DesignManagementCatalog,
     sources: ProjectSourceRegistry,
+    /// Every test's stimulus choices, which name the testbench a rename moves.
+    choices: Vec<(SimulationPlanId, Vec<StimulusChoice>)>,
 }
 
 /// One library operation, as one step.
@@ -70,6 +76,8 @@ struct Side {
     design_management: Option<DesignManagementCatalog>,
     sources: Option<ProjectSourceRegistry>,
     top: Option<(String, String)>,
+    /// Each test whose stimulus choices the operation rewrote.
+    choices: Vec<(SimulationPlanId, Vec<StimulusChoice>)>,
 }
 
 /// One drawing on one side of a step.
@@ -149,6 +157,7 @@ impl Model {
             configurations: configuration_definitions(&content.configuration_sets),
             design_management: (*content.design_management).clone(),
             sources: content.project_sources.clone(),
+            choices: test_choices(self),
         })
     }
 
@@ -442,6 +451,9 @@ impl Crossing {
             project.root_library.clone_from(library);
             project.top_cell.clone_from(cell);
         }
+        for (test, choices) in &side.choices {
+            state.restore_renamed_test_choices(*test, choices);
+        }
         // The editor takes up the drawing in front only when the crossing
         // put back that drawing or brought another to the front; otherwise
         // what it shows, and how, is left as it is.
@@ -476,6 +488,7 @@ impl Side {
             && self.design_management.is_none()
             && self.sources.is_none()
             && self.top.is_none()
+            && self.choices.is_empty()
     }
 
     /// Whether everything this side holds exists in the project as it has
@@ -534,6 +547,13 @@ impl Side {
                 .top
                 .as_ref()
                 .is_none_or(|top| project_top(state) == *top)
+            && self.choices.iter().all(|(test, choices)| {
+                state
+                    .workspace
+                    .content
+                    .plan_data(*test)
+                    .is_some_and(|payload| payload.stimulus_choices == *choices)
+            })
     }
 }
 
@@ -724,7 +744,27 @@ fn sides(state: &Model, start: &LibraryOperationStart) -> (Side, Side) {
         before.top = Some(start.top.clone());
         after.top = Some(top);
     }
+    let choices = test_choices(state);
+    for (test, was) in &start.choices {
+        if let Some((_, is)) = choices.iter().find(|(held, _)| held == test)
+            && is != was
+        {
+            before.choices.push((*test, was.clone()));
+            after.choices.push((*test, is.clone()));
+        }
+    }
     (before, after)
+}
+
+/// Each test's stimulus choices, by test.
+fn test_choices(state: &Model) -> Vec<(SimulationPlanId, Vec<StimulusChoice>)> {
+    state
+        .workspace
+        .content
+        .simulation_plan_payloads
+        .iter()
+        .map(|record| (record.plan_id, record.payload.stimulus_choices.clone()))
+        .collect()
 }
 
 /// The cells a library operation names: by library, and by cell where it

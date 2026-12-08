@@ -427,11 +427,16 @@ impl StimulusLibraryRecord {
             let drive = if after { &change.after } else { &change.before };
             write_source(state, change, drive);
         }
+        // Each test's choices change as a change to the test: its runs are
+        // no longer current, and its own Undo cannot reach past this step to
+        // bring back a choice of a stimulus the library does not have.
         for change in &self.choices {
             let choices = if after { &change.after } else { &change.before };
-            if let Some(payload) = state.workspace.content.plan_data_mut(change.test) {
-                payload.stimulus_choices.clone_from(choices);
-            }
+            state.rewrite_test_choices(
+                change.test,
+                choices,
+                "A stimulus this test chooses changed in the library.",
+            );
         }
         for stimulus in retyped {
             state.retype_followers(stimulus);

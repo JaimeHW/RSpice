@@ -47,16 +47,23 @@ pub(super) fn stimulus_findings(model: &Model) -> Vec<PreflightIssue> {
             remediation: PreflightRemediation::TestStimuli,
         };
         match drive {
-            None | Some((_, SourceDrive::Drawn(_))) => blockers.push(blocked(
-                format!(
+            // Its way out is one press: following the finding drops the
+            // choice, which the test's Undo gives back.
+            None | Some((_, SourceDrive::Drawn(_))) => blockers.push(PreflightIssue {
+                check: CHECK.to_owned(),
+                headline: None,
+                observed: format!(
                     "Test '{test}' drives {} with {}, but {} is not drawn on {}.",
                     choice.source_name, choice.stimulus_name, choice.source_name, testbench.cell
                 ),
-                format!(
-                    "Remove the choice for {} on the Stimuli page",
-                    choice.source_name
+                required: format!(
+                    "Drop the test's choice for {}, so it drives no source with {}",
+                    choice.source_name, choice.stimulus_name
                 ),
-            )),
+                remediation: PreflightRemediation::DropTestStimulus {
+                    source: choice.source.clone(),
+                },
+            }),
             Some((source, SourceDrive::ChosenMissing(_))) => blockers.push(blocked(
                 format!(
                     "Test '{test}' drives {} with stimulus '{}', which the project no longer has.",
