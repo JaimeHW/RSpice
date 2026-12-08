@@ -279,19 +279,24 @@ fn add_menu(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<AddRow> {
     let sources = super::axis_sources(cx.model);
     ui.add_enabled_ui(!sources.is_empty(), |ui| {
         menu_button(ui, "Source/supply\u{2026}", |ui| {
-            let voltages = sources.iter().filter(|source| source.voltage);
-            ui.add_enabled_ui(addable.contains(&RunSetDimensionKind::Supply), |ui| {
+            let voltages = sources
+                .iter()
+                .filter(|source| source.voltage)
+                .collect::<Vec<_>>();
+            // Supply opens on the voltage sources a supply row may scale, and
+            // is offered only while one can be added: a test has one supply
+            // row, which the table already shows, and a submenu over no
+            // voltage source would open on nothing.
+            if addable.contains(&RunSetDimensionKind::Supply) && !voltages.is_empty() {
                 menu_button(ui, "Supply", |ui| {
                     for source in voltages {
                         if source_row(ui, source, source.supply_refusal.as_deref()) {
                             picked = Some(AddRow::Supply(source.reference.clone()));
                         }
                     }
-                })
-                .response
-                .menu_row_reason("There is a supply row already.");
-            });
-            ui.separator();
+                });
+                ui.separator();
+            }
             for source in &sources {
                 if source_row(ui, source, source.source_refusal.as_deref()) {
                     picked = Some(AddRow::Source(source.reference.clone()));
