@@ -135,8 +135,8 @@ fn stimulus_body(
                 ui,
                 Problem::Failure,
                 "This source follows a stimulus the project no longer has, so it drives \
-                 nothing. Use another stimulus on it, or choose Make local to give it its own \
-                 values.",
+                 nothing. Use another stimulus on it, or choose Make local copy to give it its \
+                 own values.",
             );
         }
         SourceFollows::Nothing => {}
@@ -167,7 +167,7 @@ fn stimulus_body(
         });
     } else if matches!(stimulus.follows, SourceFollows::Missing) {
         verbs.push(Verb {
-            label: "Make local",
+            label: "Make local copy",
             unavailable: unapplied,
             hover: "Stop following the deleted stimulus and give this source its type's default \
                     values as its own",

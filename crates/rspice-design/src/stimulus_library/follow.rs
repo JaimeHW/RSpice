@@ -47,7 +47,7 @@ impl<'a> Drive<'a> {
         match self {
             Self::Missing(_) => Some(format!(
                 "{} follows a stimulus this project no longer has. Use another stimulus on it, \
-                 or make it local.",
+                 or choose Make local copy.",
                 component.name
             )),
             Self::Local | Self::Follows(_) => None,
@@ -557,7 +557,7 @@ mod tests {
             .drive_of(&component)
             .defect(&component)
             .expect("a source following a deleted stimulus is a defect");
-        assert!(defect.ends_with("Use another stimulus on it, or make it local."));
+        assert!(defect.ends_with("Use another stimulus on it, or choose Make local copy."));
         assert!(library.make_local_copy(&mut component).is_err());
     }
 

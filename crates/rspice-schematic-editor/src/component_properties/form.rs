@@ -100,8 +100,8 @@ fn set_by_stimulus_reason(driven_by: DrivenBy<'_>) -> String {
              local copy to give this source values of its own."
         ),
         DrivenBy::DeletedStimulus => "Its stimulus was deleted, so this source drives nothing. \
-             Choose Use stimulus\u{2026} to follow another, or Make local to give it values of its \
-             own."
+             Choose Use stimulus\u{2026} to follow another, or Make local copy to give it values \
+             of its own."
             .to_owned(),
     }
 }

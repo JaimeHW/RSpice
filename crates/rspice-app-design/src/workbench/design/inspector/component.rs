@@ -1057,7 +1057,11 @@ pub(super) fn follows_row(
 ) {
     let (value, problem, action) = match follower {
         FollowerOf::Stimulus(name) => (name.as_str(), None, "Make local copy"),
-        FollowerOf::Deleted => ("deleted stimulus", Some(Problem::Failure), "Make local"),
+        FollowerOf::Deleted => (
+            "deleted stimulus",
+            Some(Problem::Failure),
+            "Make local copy",
+        ),
     };
     // The name gets the whole value column, and the action its own row
     // under it: beside it, a stimulus's name was cut to a few letters.
