@@ -189,6 +189,17 @@ impl Model {
             .last()
             .is_some_and(|record| matches!(record.body, ProjectDesignBody::StimulusLibrary(_)))
     }
+
+    /// Drop every change to the stimuli from the project's history, both
+    /// ways, as opening a project drops them all: a revert put the library
+    /// back as it was saved, so none of them stands on what it left, and
+    /// Undo would stop at the first instead of reaching the steps under it.
+    pub fn forget_stimulus_steps(&mut self) {
+        let history = &mut self.project_design_history;
+        for stack in [&mut history.undo, &mut history.redo] {
+            stack.retain(|record| !matches!(record.body, ProjectDesignBody::StimulusLibrary(_)));
+        }
+    }
 }
 
 /// The sentence a read-only project answers a library change with.

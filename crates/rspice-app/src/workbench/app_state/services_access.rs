@@ -231,7 +231,10 @@ fn revert_document_in_place(
         RevertFollowUp::CellView(baseline, reference) => {
             revert_cell_view(state, &baseline, &reference)?;
         }
-        RevertFollowUp::StimulusLibrary => state.design.on_project_changed(),
+        RevertFollowUp::StimulusLibrary => {
+            state.model.forget_stimulus_steps();
+            state.design.on_project_changed();
+        }
         RevertFollowUp::NetlistSource => {
             state.code.on_project_changed();
             *state.model.netlist_artifacts = Default::default();

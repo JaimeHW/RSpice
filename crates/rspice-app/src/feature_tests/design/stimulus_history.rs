@@ -528,3 +528,42 @@ fn a_project_step_older_than_a_dropped_drawing_step_is_dropped_with_it() {
         "the field edit is older than the placement the drawing dropped"
     );
 }
+
+/// Reverting the stimuli to the saved library drops their changes from the
+/// project's history: Undo in Design then takes the drawing's older step
+/// instead of stopping at a library step that no longer stands.
+#[test]
+fn reverting_the_stimuli_leaves_the_drawings_older_steps_to_undo() {
+    use crate::workbench::app_state::services_access::revert_document;
+    use rspice_app_design::workbench::app::actions::stimulus::edit_field;
+    use rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir;
+    use rspice_project::registry::ProjectDocumentId;
+
+    let folder = unique_temp_dir("stimulus-revert");
+    let mut app = seeded("bridge_cal_step");
+    assert!(
+        app.state
+            .save_project_to_path(&folder.join("bench.rspiceproj")),
+        "the project saves"
+    );
+    let parts = |app: &RSpiceApp| app.state.model.schematic.document().components.len();
+    let empty = parts(&app);
+    let schematic = &mut app.state.model.schematic;
+    schematic.begin_operation("place resistor");
+    schematic.add_component(ComponentType::Resistor, Point::new(40, 40));
+    assert!(schematic.end_operation());
+    let held = stimulus(&app, "load_step_50u").expect("fixture");
+    edit_field(
+        held,
+        &mut app.state.model,
+        &mut app.state.workbench,
+        "td",
+        "123n",
+    );
+
+    revert_document(&mut app.state, ProjectDocumentId::StimulusLibrary)
+        .expect("the stimuli revert");
+    assert!(app.state.model.project_undo_sequence().is_none());
+    step(&mut app, Workspace::Design, true);
+    assert_eq!(parts(&app), empty, "Undo took the placement");
+}
