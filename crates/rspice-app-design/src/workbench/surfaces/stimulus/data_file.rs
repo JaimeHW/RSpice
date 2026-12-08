@@ -11,9 +11,7 @@ use egui::Ui;
 
 use crate::simulation::table_route::{Recording, recording};
 use crate::state::PropertySheet;
-use crate::state::stimulus_library::definition::{
-    StimulusFamily, StimulusId, StoredDataFile, WAVE_CHANNEL,
-};
+use crate::state::stimulus_library::definition::{StimulusId, StoredDataFile, WAVE_CHANNEL};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::workbench::MessageId;
@@ -37,14 +35,7 @@ const INSET: f32 = 10.0;
 /// Air between a label and its value, the field grid's.
 const LABEL_AIR: f32 = 6.0;
 
-/// Where a picked file goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ImportInto {
-    /// Read as two columns into the point table.
-    Points,
-    /// Kept as the stimulus's data file.
-    File,
-}
+pub(crate) use crate::workbench::app::actions::stimulus::ImportInto;
 
 /// What a point-table file is offered as in the picker.
 const POINT_TABLE_FILE: FileKind = FileKind {
@@ -68,7 +59,7 @@ pub(super) fn open_import(ui: &Ui, stimulus: StimulusId, into: ImportInto) -> Re
         ImportInto::Points => POINT_TABLE_FILE,
         ImportInto::File => DATA_FILE,
     };
-    file_exchange::open_binary_file(
+    file_exchange::pick_binary_file(
         ui.ctx(),
         egui::Id::new(IMPORT_ID),
         kind,
@@ -78,16 +69,16 @@ pub(super) fn open_import(ui: &Ui, stimulus: StimulusId, into: ImportInto) -> Re
     Ok(())
 }
 
-/// The file the picker has read, once it has, for the stimulus it was opened
-/// for: an import for a stimulus no longer on screen is dropped, and one for
-/// a stimulus whose type has changed since is refused, saying so.
+/// The file the picker has picked, once it has, for the stimulus it was
+/// opened for: an import for a stimulus no longer on screen is dropped, and
+/// one for a stimulus whose type has changed since is refused, saying so.
 pub(super) fn collect_import(
     ui: &Ui,
     cx: &Cx<'_, DesignFeature>,
     stage: &Stage,
     actions: &mut Vec<StageAction>,
 ) {
-    let Some(outcome) = file_exchange::take_opened_binary(ui.ctx(), egui::Id::new(IMPORT_ID))
+    let Some(outcome) = file_exchange::take_picked_binary(ui.ctx(), egui::Id::new(IMPORT_ID))
     else {
         return;
     };
@@ -101,30 +92,17 @@ pub(super) fn collect_import(
         return;
     };
     match outcome {
-        Ok(Some(file)) if !takes(into, stage.held.family()) => {
+        // The browser's picker answers while the page goes on, so the type
+        // may have changed while the file was being chosen.
+        Ok(Some(file)) if !into.takes(stage.held.family()) => {
             actions.push(StageAction::Refused(cx.wb.messages().format(
                 MessageId::StimulusImportTypeChanged,
-                &[("name", &file.name)],
+                &[("name", file.name())],
             )));
         }
-        Ok(Some(file)) => actions.push(StageAction::Imported {
-            into,
-            name: file.name,
-            bytes: file.bytes,
-        }),
+        Ok(Some(file)) => actions.push(StageAction::Imported { into, file }),
         Ok(None) => {}
         Err(refusal) => actions.push(StageAction::Refused(refusal)),
-    }
-}
-
-/// Whether a stimulus of this type takes a file picked for `into`: a point
-/// table goes into a PWL shape, and a data file into a shape that reads one.
-/// The browser's picker answers while the page goes on, so the type may have
-/// changed while the file was being chosen.
-fn takes(into: ImportInto, family: StimulusFamily) -> bool {
-    match into {
-        ImportInto::Points => family == StimulusFamily::Pwl,
-        ImportInto::File => matches!(family, StimulusFamily::PwlFile | StimulusFamily::WaveFile),
     }
 }
 
@@ -380,22 +358,4 @@ pub(super) fn wave_height(
             &cx.wb.messages().text(MessageId::StimulusWaveNote),
             width,
         )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{ImportInto, StimulusFamily, takes};
-
-    /// A file picked for one type is not taken by a stimulus whose type was
-    /// changed while the picker was open.
-    #[test]
-    fn a_file_picked_for_one_type_is_not_taken_by_another() {
-        assert!(takes(ImportInto::Points, StimulusFamily::Pwl));
-        assert!(!takes(ImportInto::Points, StimulusFamily::Sin));
-        assert!(!takes(ImportInto::Points, StimulusFamily::PwlFile));
-        assert!(takes(ImportInto::File, StimulusFamily::PwlFile));
-        assert!(takes(ImportInto::File, StimulusFamily::WaveFile));
-        assert!(!takes(ImportInto::File, StimulusFamily::Pwl));
-        assert!(!takes(ImportInto::File, StimulusFamily::Sin));
-    }
 }

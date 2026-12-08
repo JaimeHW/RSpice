@@ -78,6 +78,7 @@ mod stimulus_browser;
 mod stimulus_browser_drawn;
 mod stimulus_exchange;
 mod stimulus_fields_drawn;
+mod stimulus_file_import;
 mod stimulus_frame_cost;
 mod stimulus_history;
 mod stimulus_link_drawn;

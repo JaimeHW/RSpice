@@ -64,7 +64,9 @@ use std::path::Path;
 use egui::{Context, Id};
 
 mod binary;
-pub use binary::{open_binary_file, take_opened_binary};
+pub use binary::{
+    PickedBinary, open_binary_file, pick_binary_file, take_opened_binary, take_picked_binary,
+};
 
 /// The largest file the browser page can hold to read: the whole of a wasm32 address space. A
 /// result dataset is read whatever its size; this is the page's own reach.
@@ -78,7 +80,7 @@ pub const BROWSER_PAGE_BYTES: u64 = u32::MAX as u64;
 pub const MAX_SYMBOL_DEFINITION_IMPORT_BYTES: u64 = 4 * 1024 * 1024;
 
 /// What a picker offers, and how its refusals name the file.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileKind {
     /// The filter's label in the picker, e.g. `"Design variable spec sheet"`.
     pub label: &'static str,
@@ -261,6 +263,7 @@ pub fn discard_exchange(ctx: &Context, id: Id) {
     ctx.data_mut(|data| {
         data.remove::<Mailbox<OpenedFile>>(id);
         data.remove::<Mailbox<binary::OpenedBinaryFile>>(id);
+        data.remove::<Mailbox<binary::PickedBinary>>(id);
         data.remove::<Mailbox<SavedFile>>(id);
     });
 }

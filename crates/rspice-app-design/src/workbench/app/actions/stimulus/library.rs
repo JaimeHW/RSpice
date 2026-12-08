@@ -7,11 +7,10 @@
 //! that follows a stimulus reads it, so an edit reaches them at once.
 
 use super::selected;
-use crate::diagnostics::{LogSeverity, LogSource};
 use crate::state::StimulusLibrary;
 use crate::state::stimulus_library::definition::{
     StimulusDefinition, StimulusDefinitionError, StimulusFamily, StimulusId, StimulusKind,
-    StoredDataFile, WAVE_CHANNEL,
+    StoredDataFile,
 };
 use crate::ui::accessibility::counted;
 use crate::workbench::MessageId;
@@ -19,8 +18,7 @@ use crate::workbench::app_state::Model;
 use crate::workbench::docks::StimulusBrowserState;
 use crate::workbench::localization::MessageCatalog;
 use crate::workbench::state::{
-    NAME_FIELD, StimulusEditorState, WorkbenchSession, point_slot, read_field, tone_slot,
-    write_field,
+    NAME_FIELD, StimulusEditorState, WorkbenchSession, point_slot, tone_slot, write_field,
 };
 
 /// The one answer that deletes a stimulus sources follow, saying what it
@@ -663,116 +661,6 @@ fn write_typed(
     Ok(())
 }
 
-/// Read a picked file into `stimulus`'s point table, replacing it: a time and
-/// a level a line, read as a paste of the whole table is.
-pub(crate) fn import_points(
-    stimulus: StimulusId,
-    model: &mut Model,
-    wb: &mut WorkbenchSession,
-    name: &str,
-    bytes: &[u8],
-) {
-    use rspice_design::properties::pwl_table::{PwlTable, pasted_points};
-    let points = std::str::from_utf8(bytes)
-        .map_err(|_| "it is not text; a point table is a time and a level a line".to_owned())
-        .and_then(pasted_points);
-    match points {
-        Ok(points) => edit_field(
-            stimulus,
-            model,
-            wb,
-            crate::workbench::state::POINTS_FIELD,
-            &PwlTable::of(points).text(),
-        ),
-        Err(reason) => {
-            let refusal = format!("'{name}' was not imported: {reason}");
-            model.record(LogSeverity::Warning, LogSource::Studio, refusal.clone());
-            wb.prompt(refusal);
-        }
-    }
-}
-
-/// Import a picked file into the selected stimulus, keeping its bytes.
-///
-/// What the file holds decides what the stimulus becomes: a WAV recording
-/// makes a wave file playing its first channel, and a text table a PWL FILE
-/// stimulus. The line names the file, kept in the project's data folder
-/// where the project has one, and the stimulus stores the bytes, which is
-/// what lets a project that has been zipped and mailed still describe the
-/// same run. A file the engine would not read is refused before anything is
-/// stored: a stimulus that kept bytes the engine refuses would preview as
-/// nothing and block every run that follows it.
-pub(crate) fn import_data_file(
-    selection: Option<&str>,
-    model: &mut Model,
-    wb: &mut WorkbenchSession,
-    name: &str,
-    bytes: Vec<u8>,
-) {
-    let refuse = |model: &mut Model, wb: &mut WorkbenchSession, reason: String| {
-        let refusal = format!("'{name}' was not imported: {reason}");
-        model.record(LogSeverity::Warning, LogSource::Studio, refusal.clone());
-        wb.prompt(refusal);
-    };
-    let stored = match stored_data_file(name, bytes) {
-        Ok(stored) => stored,
-        Err(reason) => return refuse(model, wb, reason),
-    };
-    let recording = stored.is_recording();
-    let mut channels = 0;
-    let unread = if recording {
-        match crate::simulation::table_route::recording(stored.bytes()) {
-            Ok(held) => {
-                channels = held.channels;
-                None
-            }
-            Err(reason) => Some(reason),
-        }
-    } else {
-        // The engine's own loader, reading the bytes a run would read.
-        crate::simulation::table_route::stored_table_refusal(&stored)
-    };
-    if let Some(reason) = unread {
-        return refuse(model, wb, reason);
-    }
-    let data_root = model
-        .workspace
-        .content
-        .project
-        .data_root()
-        .map(std::path::Path::to_path_buf);
-    let reference = match crate::properties::tabbed_dialog::keep_data_file(
-        data_root.as_deref(),
-        name,
-        stored.bytes(),
-    ) {
-        Ok(reference) => reference,
-        Err(reason) => return refuse(model, wb, reason),
-    };
-    let stored = StoredDataFile::new(&reference, stored.bytes().to_vec());
-    edit_selected(selection, model, wb, "import a data file into", |held| {
-        let family = if recording {
-            StimulusFamily::WaveFile
-        } else {
-            StimulusFamily::PwlFile
-        };
-        *held = held.with_family(family);
-        // A channel the new recording does not have falls back to its first.
-        let channel = read_field(held, WAVE_CHANNEL);
-        if recording
-            && channel
-                .trim()
-                .parse::<u16>()
-                .map_or(true, |channel| channel >= channels)
-        {
-            write_field(held, WAVE_CHANNEL, "0");
-        }
-        write_field(held, "file", &reference);
-        held.data_file = Some(stored);
-        Ok(())
-    });
-}
-
 /// One picked file as a stimulus's stored data, under the reference its line
 /// names, or why it is not one.
 ///
@@ -810,7 +698,7 @@ fn edit_selected(
 /// Change the stimulus `stimulus`, as one step described as `verb` it,
 /// saying why where the change is refused. Whether anything changed: an
 /// edit that leaves the stimulus as it was is no step at all.
-fn edit_stimulus(
+pub(super) fn edit_stimulus(
     model: &mut Model,
     wb: &mut WorkbenchSession,
     stimulus: StimulusId,

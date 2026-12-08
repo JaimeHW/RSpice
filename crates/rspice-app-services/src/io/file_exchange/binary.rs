@@ -79,3 +79,108 @@ async fn read_browser_file(
 pub fn take_opened_binary(ctx: &Context, id: Id) -> Option<Outcome<OpenedBinaryFile>> {
     take(ctx, id)
 }
+
+/// A file the reader picked to read as bytes, before it is read.
+///
+/// On the desktop it is the picked path, read by [`PickedBinary::read`]
+/// wherever the caller can wait for the disk, so a large file, or one on a
+/// slow share, is never read on a frame. The browser hands the page a file's
+/// bytes only by reading them, so there the pick holds the bytes already read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickedBinary {
+    name: String,
+    held: Held,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Held {
+    #[cfg(not(target_arch = "wasm32"))]
+    Path {
+        path: std::path::PathBuf,
+        kind: FileKind,
+        max_bytes: usize,
+    },
+    #[cfg(target_arch = "wasm32")]
+    Bytes(Vec<u8>),
+}
+
+impl PickedBinary {
+    /// The picked file's own name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The picked file's bytes, bounded at the ceiling the pick was made
+    /// with: on the desktop read from its path now, so never on a frame.
+    pub fn read(self) -> Result<OpenedBinaryFile, String> {
+        match self.held {
+            #[cfg(not(target_arch = "wasm32"))]
+            Held::Path {
+                path,
+                kind,
+                max_bytes,
+            } => read_bounded_bytes(&path, kind, max_bytes).map(|bytes| OpenedBinaryFile {
+                name: self.name,
+                bytes,
+            }),
+            #[cfg(target_arch = "wasm32")]
+            Held::Bytes(bytes) => Ok(OpenedBinaryFile {
+                name: self.name,
+                bytes,
+            }),
+        }
+    }
+}
+
+/// Ask the reader for a file to read as bytes, and leave the reading to the
+/// caller: collect the pick with [`take_picked_binary`] under the same `id`
+/// and read it with [`PickedBinary::read`] where the wait does not hold a
+/// frame. The browser's pick is read before it is delivered, as
+/// [`open_binary_file`] reads it.
+pub fn pick_binary_file(
+    ctx: &Context,
+    id: Id,
+    kind: FileKind,
+    max_bytes: usize,
+) -> Result<(), String> {
+    let mailbox = claim::<PickedBinary>(ctx, id, kind)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let picked = chosen_source(kind).map(|path| PickedBinary {
+            name: chosen_name(&path, kind),
+            held: Held::Path {
+                path,
+                kind,
+                max_bytes,
+            },
+        });
+        deliver(ctx, &mailbox, Ok(picked));
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let repaint = ctx.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let outcome = match crate::io::native_window::AsyncFileDialog::new()
+                .add_filter(kind.label, kind.extensions)
+                .pick_file()
+                .await
+            {
+                Some(file) => read_browser_file(&file, kind, max_bytes).await.map(|file| {
+                    Some(PickedBinary {
+                        name: file.name,
+                        held: Held::Bytes(file.bytes),
+                    })
+                }),
+                None => Ok(None),
+            };
+            deliver(&repaint, &mailbox, outcome);
+        });
+    }
+    Ok(())
+}
+
+/// Take the pick a [`pick_binary_file`] started under `id`, if one has
+/// arrived.
+pub fn take_picked_binary(ctx: &Context, id: Id) -> Option<Outcome<PickedBinary>> {
+    take(ctx, id)
+}

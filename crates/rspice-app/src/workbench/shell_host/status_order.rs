@@ -229,7 +229,23 @@ pub(super) static STATUS_ORDER: &[StatusCell<RSpiceApp>] = &[
         content: results_work_cell,
         activate: Some(|app, _| cancel_results_work(app)),
     },
+    StatusCell {
+        key: StatusKey::Importing,
+        zone: StatusZone::Trailing,
+        order: 5,
+        workspace: None,
+        content: stimulus_import_cell,
+        activate: None,
+    },
 ];
+
+/// A file being read into a stimulus beside the window, while it is.
+fn stimulus_import_cell<'a>(app: &RSpiceApp, _: &'a StatusReadings) -> Option<StatusText<'a>> {
+    rspice_app_design::workbench::app::actions::stimulus::importing(
+        &app.state.design.stimulus_imports,
+    )
+    .map(|name| StatusText::label(format!("Importing {name}")))
+}
 
 fn prompt_cell<'a>(_: &RSpiceApp, readings: &'a StatusReadings) -> Option<StatusText<'a>> {
     readings.prompt.as_deref().map(StatusText::label)

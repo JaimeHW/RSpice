@@ -227,6 +227,10 @@ pub struct DesignState {
     /// of it and shared by the list, the instrument and the Problems page.
     /// Runtime-only, as the browser is.
     pub stimulus_readings: crate::workbench::surfaces::stimulus::StimulusReadings,
+    /// Files being imported into stimuli beside the window, in the order
+    /// they were picked; each goes into its stimulus on the first frame
+    /// after it is read.
+    pub stimulus_imports: Vec<crate::workbench::app::actions::stimulus::StimulusImport>,
     /// What Copy in the library last took: the copied stimuli as a stimulus
     /// file's text. It belongs to the app, not to one project, so Paste
     /// brings them into another, as the schematic clipboard does. Never
@@ -453,6 +457,8 @@ impl DesignState {
         self.stimulus_editor.clear();
         self.stimulus_browser.clear();
         self.stimulus_readings.clear();
+        // A file read for a stimulus of the project that closed goes nowhere.
+        self.stimulus_imports.clear();
         // What the clash question asked was about the project that closed.
         self.stimulus_exchange.close();
     }

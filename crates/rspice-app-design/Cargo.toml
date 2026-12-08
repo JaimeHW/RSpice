@@ -16,6 +16,7 @@ doctest = false
 # crate's library fixtures.
 test-support = [
     "rspice-app-workbench/test-support",
+    "rspice-app-services/test-support",
     "dep:rspice-project",
     "rspice-project/library-test-fixtures",
 ]

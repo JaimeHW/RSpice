@@ -1,11 +1,12 @@
 //! The stimulus verbs.
 //!
-//! Three parts. [`library`] acts on the project's stimuli, each change one
+//! Four parts. [`library`] acts on the project's stimuli, each change one
 //! step of the project's Undo: New, Duplicate, Delete, Rename and field
-//! edits. [`on_source`] acts on the selected sources: Use, Make local copy,
-//! Save as stimulus and Open, and Place puts a new one down. [`exchange`]
-//! carries stimuli between projects: Import, Export, Copy from another
-//! project, and the stimuli a pasted source brings. All are
+//! edits; [`file_import`] reads a picked file into one beside the window.
+//! [`on_source`] acts on the selected sources: Use, Make local copy, Save as
+//! stimulus and Open, and Place puts a new one down. [`exchange`] carries
+//! stimuli between projects: Import, Export, Copy from another project, and
+//! the stimuli a pasted source brings. All are
 //! reached from the toolbar, the command palette, menus and
 //! keyboard chords, which is why they live here rather than inside a painted
 //! button: a verb that only existed inside a button would be a verb the
@@ -21,20 +22,22 @@ use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
 
 pub(crate) mod exchange;
+mod file_import;
 mod library;
 pub(crate) mod on_source;
 #[cfg(test)]
 mod tests;
 
 pub use exchange::{copied_in, followed_stimuli};
+pub(crate) use file_import::start_import;
+pub use file_import::{ImportInto, StimulusImport, importing, poll_imports};
 pub use library::{
     DELETE_CHOSEN, DELETE_IN_USE, DeleteQuestion, commit_field, commit_pending_field,
     delete_question, edit_family, edit_field, edit_name,
 };
 pub(crate) use library::{
     LibraryParts, chosen_stimuli, copy_stimuli, delete_definitions, duplicate_definitions,
-    edit_kind, import_data_file, import_points, new_definition, paste_stimuli, rename_stimulus,
-    request_delete, stored_data_file,
+    edit_kind, new_definition, paste_stimuli, rename_stimulus, request_delete, stored_data_file,
 };
 pub(crate) use on_source::make_local_copy;
 pub use on_source::place_selected_definition;

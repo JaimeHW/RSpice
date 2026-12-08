@@ -103,13 +103,12 @@ pub(super) enum StageAction {
     Undo,
     /// Put back the change Undo took back.
     Redo,
-    /// A file the reader picked has been read.
+    /// The reader picked a file to import.
     Imported {
         /// What the file is read into.
         into: data_file::ImportInto,
-        /// The file's own name.
-        name: String,
-        bytes: Vec<u8>,
+        /// The file, read beside the window.
+        file: rspice_app_services::io::file_exchange::PickedBinary,
     },
     /// Tell the reader why what they asked for was not done.
     Refused(String),
@@ -969,18 +968,13 @@ fn apply(cx: &mut Cx<'_, DesignFeature>, stage: &Stage, action: StageAction) {
         StageAction::ClearCursors => cx.state.stimulus_editor.cursors.clear(),
         StageAction::Undo => cx.execute(ids::UNDO),
         StageAction::Redo => cx.execute(ids::REDO),
-        StageAction::Imported { into, name, bytes } => match into {
-            data_file::ImportInto::Points => {
-                stimulus::import_points(stimulus_id, cx.model, cx.wb, &name, &bytes);
-            }
-            data_file::ImportInto::File => stimulus::import_data_file(
-                cx.state.selected_stimulus_definition.as_deref(),
-                cx.model,
-                cx.wb,
-                &name,
-                bytes,
-            ),
-        },
+        StageAction::Imported { into, file } => stimulus::start_import(
+            &mut cx.state.stimulus_imports,
+            cx.model,
+            stimulus_id,
+            into,
+            file,
+        ),
         StageAction::Refused(text) => {
             cx.model.record(
                 crate::diagnostics::LogSeverity::Warning,

@@ -169,6 +169,8 @@ pub enum StatusKey {
     /// How far the Results work run beside the window got: a pack being
     /// written or opened, or the checks of kept results.
     ResultsWork,
+    /// A file being imported beside the window.
+    Importing,
 }
 
 /// The mark in front of a status cell's text.

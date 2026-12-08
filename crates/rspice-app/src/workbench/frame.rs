@@ -93,6 +93,14 @@ pub fn show(root: &mut egui::Ui, app: &mut RSpiceApp) {
     // waits for a Verilog-A compile: it is carried out on the first frame after the
     // compile ends.
     poll_waiting_preparations(app);
+    // A file imported into a stimulus is read beside the window, and goes
+    // in on the first frame after, whatever that frame shows.
+    rspice_app_design::workbench::app::actions::stimulus::poll_imports(
+        &mut app.state.design.stimulus_imports,
+        &mut app.state.model,
+        &mut app.state.workbench,
+        ctx,
+    );
     app.state.drain_notices(ctx);
     announce_run_completion(ctx, app);
     app.state.workbench.coarse_pointer = pointer_is_coarse(ctx, app.state.workbench.coarse_pointer);

@@ -259,7 +259,8 @@ impl StatusVisibility {
             | StatusKey::Zoom
             | StatusKey::Engine
             | StatusKey::Saving
-            | StatusKey::ResultsWork => true,
+            | StatusKey::ResultsWork
+            | StatusKey::Importing => true,
         }
     }
 }
