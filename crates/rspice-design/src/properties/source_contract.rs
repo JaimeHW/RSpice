@@ -463,7 +463,7 @@ fn pwl_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContractFind
         )),
         Some(delay) if delay > 0.0 => findings.push(SourceContractFinding::advisory(
             "td",
-            "Output is exactly 0 before TD, then holds the first point's level until its time",
+            "Before TD the output holds the first point's level, not 0",
         )),
         _ => {}
     }
@@ -509,7 +509,7 @@ fn pwl_file_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContrac
         )),
         Some(delay) if delay > 0.0 => findings.push(SourceContractFinding::advisory(
             "td",
-            "Output is exactly 0 before TD, then holds the file's first value until its time",
+            "Before TD the output holds the file's first value, not 0",
         )),
         _ => {}
     }
@@ -1032,16 +1032,25 @@ mod tests {
         assert_eq!(refusals(&findings)[0].field, "td");
     }
 
+    /// QSPICE and ngspice hold a delayed PWL at its first level, operating
+    /// point included; every dialect a project can pick runs it that way.
     #[test]
-    fn a_delayed_pwl_states_that_it_is_zero_first() {
-        let findings = findings_for(ComponentType::CurrentSourcePwl, &[("td", "1u")]);
-        assert!(refusals(&findings).is_empty(), "{findings:?}");
-        assert!(
-            advisories(&findings)
-                .iter()
-                .any(|finding| finding.field == "td" && finding.message.contains("exactly 0")),
-            "{findings:?}"
-        );
+    fn a_delayed_pwl_states_that_it_holds_its_first_level() {
+        for (kind, field) in [
+            (ComponentType::CurrentSourcePwl, "first point's level"),
+            (ComponentType::VoltageSourcePwlFile, "file's first value"),
+        ] {
+            let findings = findings_for(kind, &[("td", "1u"), ("file", "wave.csv")]);
+            assert!(refusals(&findings).is_empty(), "{findings:?}");
+            assert!(
+                advisories(&findings)
+                    .iter()
+                    .any(|finding| finding.field == "td"
+                        && finding.message.contains(field)
+                        && finding.message.ends_with("not 0")),
+                "{findings:?}"
+            );
+        }
     }
 
     #[test]
