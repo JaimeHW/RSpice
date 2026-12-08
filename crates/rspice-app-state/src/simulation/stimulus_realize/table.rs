@@ -101,11 +101,6 @@ impl Table {
         self.delay + self.time_range().1
     }
 
-    /// Whether the table repeats after its last point.
-    pub(super) const fn repeats(&self) -> bool {
-        self.repeat.is_some()
-    }
-
     /// How long one repeated pass is, for a table that repeats.
     pub(super) fn repeated_pass(&self) -> Option<f64> {
         self.repeat.map(|(_, pass)| pass)
