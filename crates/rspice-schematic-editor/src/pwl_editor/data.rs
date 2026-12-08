@@ -1,8 +1,8 @@
 //! Piecewise-linear points.
 //!
-//! A PWL source is defined by its breakpoints; time must be strictly
-//! increasing, so the point list enforces ordering rather than leaving a
-//! non-monotonic source to be rejected by the engine.
+//! A PWL source is defined by its breakpoints; time never goes back, so the
+//! point list enforces ordering rather than leaving a descending source to
+//! be rejected by the engine. Two points at one time are a vertical step.
 
 use rspice_vocabulary::quantity::{EngineeringPrecision, parse_engineering_value};
 use serde::{Deserialize, Serialize};
@@ -60,10 +60,8 @@ pub enum PwlValidationError {
     InvalidTime(f64),
     /// Value is not finite (NaN or Inf).
     InvalidValue(f64),
-    /// Time values are not monotonically increasing.
+    /// A time comes before the one ahead of it.
     NonMonotonicTime { index: usize, prev: f64, curr: f64 },
-    /// Duplicate time value detected.
-    DuplicateTime { index: usize, time: f64 },
     /// Parse error for time string.
     TimeParseError { index: usize, text: String },
     /// Parse error for value string.
@@ -81,14 +79,11 @@ impl fmt::Display for PwlValidationError {
             Self::NonMonotonicTime { index, prev, curr } => {
                 write!(
                     f,
-                    "Time must be strictly increasing: point {} has t={} after t={}",
+                    "Time must not go back: point {} has t={} after t={}",
                     index + 1,
                     curr,
                     prev
                 )
-            }
-            Self::DuplicateTime { index, time } => {
-                write!(f, "Duplicate time at point {}: t={}", index + 1, time)
             }
             Self::TimeParseError { index, text } => {
                 write!(f, "Cannot parse time at point {}: '{}'", index + 1, text)
@@ -210,7 +205,7 @@ impl PwlData {
     /// Checks:
     /// - All times are non-negative and finite
     /// - All values are finite
-    /// - Times are strictly monotonically increasing
+    /// - Times never decrease; a repeated time is a step
     pub fn validate(&self) -> Result<(), PwlValidationError> {
         if self.points.is_empty() {
             return Err(PwlValidationError::EmptyData);
@@ -223,17 +218,12 @@ impl PwlData {
             let prev = self.points[i - 1].time;
             let curr = self.points[i].time;
 
+            // A repeated time is a vertical step, which the engine plays.
             if curr < prev {
                 return Err(PwlValidationError::NonMonotonicTime {
                     index: i,
                     prev,
                     curr,
-                });
-            }
-            if (curr - prev).abs() < 1e-18 {
-                return Err(PwlValidationError::DuplicateTime {
-                    index: i,
-                    time: curr,
                 });
             }
         }
@@ -375,6 +365,22 @@ mod tests {
                 "{value}"
             );
         }
+    }
+
+    /// Two points at one time are a vertical step, which the engine plays;
+    /// a time that goes back is still refused, at the point that does it.
+    #[test]
+    fn a_repeated_time_is_a_step_and_a_backward_one_is_refused() {
+        let step = PwlData::parse("0 0 1m 0 1m 1").expect("a step parses");
+        assert_eq!(step.len(), 3);
+        assert_eq!(
+            PwlData::parse("0 0 2m 1 1m 0"),
+            Err(PwlValidationError::NonMonotonicTime {
+                index: 2,
+                prev: 2e-3,
+                curr: 1e-3
+            })
+        );
     }
 
     /// PWL rows are times and values, and both are authored with units far

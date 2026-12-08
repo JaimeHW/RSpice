@@ -22,6 +22,7 @@ use crate::schematic::component_type::ComponentType;
 
 mod catalog;
 pub mod component;
+pub mod pwl_table;
 mod source_contract;
 pub mod value;
 

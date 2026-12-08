@@ -1247,6 +1247,18 @@ impl<'a> NetlistGenerator<'a> {
             return None;
         }
 
+        if component.kind.is_pwl_source()
+            && let Some(problem) = authored_pwl_table(component, &params)
+                .and_then(rspice_design::properties::pwl_table::refusal)
+        {
+            self.errors.push(format!(
+                "{} '{}': {}",
+                component.kind.display_name(),
+                component.name,
+                problem.message
+            ));
+            return None;
+        }
         if component.kind.is_pwl_file_source() {
             if let Some(message) = self.pwl_data_file_defect(component, &params) {
                 self.errors.push(message);
@@ -1485,6 +1497,23 @@ fn source_boolean_is_false(value: &str) -> bool {
         value.trim().to_ascii_lowercase().as_str(),
         "0" | "false" | "no" | "off"
     )
+}
+
+/// The point list an inline PWL source carries, as its line will write it:
+/// the table field, else the primary value. A whole `PWL(...)` literal from an
+/// older drawing is written as it stands, and is not read here.
+fn authored_pwl_table<'c>(
+    component: &'c Component,
+    params: &'c std::collections::HashMap<String, String>,
+) -> Option<&'c str> {
+    let table = params
+        .get("pwl_data")
+        .filter(|table| !table.is_empty())
+        .map_or(component.value.as_str(), String::as_str);
+    let literal = rspice_design::properties::pwl_table::tokens(table)
+        .first()
+        .is_some_and(|first| first.eq_ignore_ascii_case("pwl"));
+    (!literal && !table.trim().is_empty()).then_some(table)
 }
 
 /// The expression a lowered controlled source carries: its polynomial in the
@@ -2866,6 +2895,65 @@ mod independent_source_lowering_tests {
                 "{kind:?}: {main}"
             );
             assert_generated_cards_parse(&generator, &main);
+        }
+    }
+
+    /// A PWL table whose third time comes before its second is refused
+    /// before a run starts, naming the point and what to change it to. The
+    /// engine refuses the same table only once the run has been built, and
+    /// names no point.
+    #[test]
+    fn a_pwl_time_before_the_one_above_it_is_refused_naming_the_point() {
+        let schematic = Schematic::default();
+        let mut generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
+        let component = Component::new(1, ComponentType::VoltageSourcePwl, Point::origin())
+            .with_name_value("V1", "0 0 2m 1 1m 0");
+
+        assert_eq!(
+            generator.generate_independent_source(&component, &nodes(), "V1"),
+            None
+        );
+        assert_eq!(
+            generator.errors(),
+            ["V PWL 'V1': Point 3's time, 1m, is before point 2's, 2m; make it 2m or later"]
+        );
+    }
+
+    /// Two points at one time are written as they are and play as a vertical
+    /// step: 0 V up to 1 ms, 1 V after it.
+    #[test]
+    fn two_pwl_points_at_one_time_are_written_and_play_as_a_step() {
+        let schematic = Schematic::default();
+        let mut generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
+        let component = Component::new(1, ComponentType::VoltageSourcePwl, Point::origin())
+            .with_name_value("V1", "0 0 1m 0 1m 1 2m 1");
+        let line = generator
+            .generate_independent_source(&component, &["in".to_owned(), "0".to_owned()], "V1")
+            .expect("a step is a table the netlister writes");
+        assert_eq!(line, "V1 in 0 PWL(0 0 1m 0 1m 1 2m 1)");
+
+        let deck = rspice_core::netlist::parse_netlist(&format!(
+            "a vertical step\n{line}\nR1 in 0 1k\n.end\n"
+        ))
+        .expect("the deck parses");
+        let run = rspice_core::engine::Engine::default()
+            .run_tran(&deck, 2e-3, 10e-6)
+            .expect("the step plays");
+        let input = run.try_voltage_waveform_named("in").expect("V(in)");
+        for (time, value) in run.time.iter().zip(input.iter()) {
+            let expected = if *time < 1e-3 * (1.0 - 1e-9) {
+                0.0
+            } else if *time > 1e-3 * (1.0 + 1e-9) {
+                1.0
+            } else {
+                continue;
+            };
+            assert!(
+                (value - expected).abs() < 1e-12,
+                "V(in) at {time} s is {value}, the step says {expected}"
+            );
         }
     }
 
