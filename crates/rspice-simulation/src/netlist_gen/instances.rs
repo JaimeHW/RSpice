@@ -1251,12 +1251,13 @@ impl<'a> NetlistGenerator<'a> {
             && let Some(problem) = authored_pwl_table(component, &params)
                 .and_then(rspice_design::properties::pwl_table::refusal)
         {
-            self.errors.push(format!(
-                "{} '{}': {}",
-                component.kind.display_name(),
-                component.name,
-                problem.message
-            ));
+            // The source in plain words, then the table's own sentences: "V1:
+            // point 4's time, ...".
+            let mut message = problem.message;
+            if let Some(first) = message.get(..1).map(str::to_lowercase) {
+                message.replace_range(..1, &first);
+            }
+            self.errors.push(format!("{}: {message}", component.name));
             return None;
         }
         if component.kind.is_pwl_file_source() {
@@ -2916,7 +2917,7 @@ mod independent_source_lowering_tests {
         );
         assert_eq!(
             generator.errors(),
-            ["V PWL 'V1': Point 3's time, 1m, is before point 2's, 2m; make it 2m or later"]
+            ["V1: point 3's time, 1m, is before point 2's, 2m. Make it 2m or later."]
         );
     }
 

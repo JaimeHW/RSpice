@@ -142,12 +142,17 @@ impl StimulusEditorState {
         });
         if !reusable {
             self.evaluations = self.evaluations.saturating_add(1);
+            let mut realization =
+                StimulusRealization::of(record, span_seconds(span), timing, data_root);
+            realization.defect = realization
+                .defect
+                .map(|defect| stated_in_editor(record.name(), &defect));
             self.cache = Some(PreviewCache {
                 record: normalized,
                 span,
                 timing,
                 data_root: data_root.map(std::path::Path::to_path_buf),
-                realization: StimulusRealization::of(record, span_seconds(span), timing, data_root),
+                realization,
             });
         }
         // The branch above has just written it when it was not there.
@@ -335,6 +340,26 @@ pub fn write_field(record: &mut StimulusDefinition, field: &str, value: &str) {
         params.insert(field.to_owned(), value.to_owned());
     }
     record.params = crate::state::format_params_string(&params);
+}
+
+/// A generator refusal about `name` as the instrument states it: the line
+/// names the source first ("vdd_ramp: point 4's time, ..."), and a reader
+/// looking at that very stimulus is told only the sentences after it.
+#[must_use]
+pub fn stated_in_editor(name: &str, message: &str) -> String {
+    match message
+        .strip_prefix(name)
+        .and_then(|rest| rest.strip_prefix(": "))
+    {
+        Some(rest) => {
+            let mut characters = rest.chars();
+            characters
+                .next()
+                .map(|first| first.to_uppercase().chain(characters).collect())
+                .unwrap_or_default()
+        }
+        None => message.to_owned(),
+    }
 }
 
 /// What a record currently says for one field, in its own spelling.

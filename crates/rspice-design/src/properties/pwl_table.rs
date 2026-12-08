@@ -176,8 +176,8 @@ pub fn problems(tokens: &[String]) -> Vec<PointProblem> {
                         cell: PointCell::Time,
                         severity: Severity::Error,
                         message: format!(
-                            "Point {}'s time, {time}, is before point {}'s, {written}; \
-                             make it {written} or later",
+                            "Point {}'s time, {time}, is before point {}'s, {written}. \
+                             Make it {written} or later.",
                             point + 1,
                             before + 1
                         ),
@@ -199,7 +199,7 @@ pub fn problems(tokens: &[String]) -> Vec<PointProblem> {
                 cell: PointCell::Level,
                 severity: Severity::Error,
                 message: format!(
-                    "Point {} has a time and no level; give it a level or delete it",
+                    "Point {} has a time and no level. Give it a level or delete it.",
                     point + 1
                 ),
             }),
@@ -210,8 +210,8 @@ pub fn problems(tokens: &[String]) -> Vec<PointProblem> {
             point: 0,
             cell: PointCell::Time,
             severity: Severity::Warning,
-            message: "One point holds its level for the whole run; add a second point for a \
-                      ramp or a step"
+            message: "One point holds its level for the whole run. Add a second point for a \
+                      ramp or a step."
                 .to_owned(),
         });
     }
@@ -228,7 +228,7 @@ fn unreadable(point: usize, cell: PointCell, text: &str) -> PointProblem {
         cell,
         severity: Severity::Error,
         message: format!(
-            "Point {}'s {what}, '{text}', is not a number or a variable",
+            "Point {}'s {what}, '{text}', is not a number or a variable.",
             point + 1
         ),
     }
@@ -751,7 +751,7 @@ mod tests {
         assert_eq!(found[0].severity, Severity::Error);
         assert_eq!(
             found[0].message,
-            "Point 3's time, 1m, is before point 2's, 2m; make it 2m or later"
+            "Point 3's time, 1m, is before point 2's, 2m. Make it 2m or later."
         );
     }
 
@@ -777,7 +777,7 @@ mod tests {
         assert_eq!(found[0].cell, PointCell::Level);
         assert_eq!(
             found[0].message,
-            "Point 2's level, '1.2.3', is not a number or a variable"
+            "Point 2's level, '1.2.3', is not a number or a variable."
         );
     }
 

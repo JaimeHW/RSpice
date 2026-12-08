@@ -207,3 +207,20 @@ fn a_refused_entry_does_not_follow_its_cell_onto_another_point() {
         "every point shows its own time"
     );
 }
+
+/// A time that goes back is stated in the editor as the table's own two
+/// sentences, with no source in front of them: the reader is already looking
+/// at the stimulus they are about.
+#[test]
+fn a_time_that_goes_back_is_stated_in_plain_sentences() {
+    let mut replay = ramp();
+    replay.click("Edit Time: 6m", Role::Button);
+    replay.key(Key::A, PRIMARY);
+    replay.type_text("500u");
+    let blocked = replay.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(points(&replay), "0 0 1m 5 500u 5");
+    assert_eq!(
+        plot(&blocked),
+        "Point 3's time, 500u, is before point 2's, 1m. Make it 1m or later."
+    );
+}

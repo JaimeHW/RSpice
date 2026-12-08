@@ -44,6 +44,7 @@ use crate::workbench::MessageId;
 use crate::workbench::app::actions::stimulus::StimulusUser;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::framework::feature::Cx;
+use crate::workbench::state::stimulus_editor::stated_in_editor;
 use crate::workbench::state::{NAME_FIELD, POINTS_FIELD, PreviewSpan};
 
 use super::super::design_system::{WorkbenchIcon, empty_state_with_actions, labeled_icon_button};
@@ -359,7 +360,12 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
     let editing_field = editor.editing_field(held.id()).map(str::to_owned);
     let focus_name = editor.take_focus_name() && !read_only;
     let live = editor.live_record(&held);
-    let spec = StimulusRealization::spec(&live);
+    let spec = StimulusRealization::spec(&live).map_err(|errors| {
+        errors
+            .iter()
+            .map(|error| stated_in_editor(live.name(), error))
+            .collect()
+    });
     let users = stimulus::design_users(cx.model, &name);
     let project_users = cx.model.stimulus_users(held.id()).len();
     let findings = findings(cx, &live, &spec);
