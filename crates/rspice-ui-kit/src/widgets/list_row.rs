@@ -358,6 +358,12 @@ fn rename_field(
             .margin(egui::Margin::symmetric(RENAME_MARGIN, 0))
             .desired_width(field.width()),
     );
+    // A rename started by a press elsewhere in this frame, an entry of a
+    // menu, loses the keyboard in the field's own interaction, which gives
+    // it up to that press; it takes it back, so the name is up to type.
+    if rename.focus && !response.has_focus() {
+        ui.memory_mut(|memory| memory.request_focus(id));
+    }
     let closed = response
         .lost_focus()
         .then(|| EditOutcome::of_lost_focus(ui));

@@ -126,6 +126,16 @@ fn new_makes_the_type_picked_and_puts_its_name_up_to_type() {
         "the new stimulus's name is not up to type"
     );
 
+    // What is typed next is its name: the press on the menu's entry, made
+    // away from the row, does not take the keyboard from the field.
+    let made = made.id();
+    replay.frames(vec![egui::Event::Text("vin_drive".to_owned())]);
+    replay.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(
+        id_of(&replay, "vin_drive"),
+        Some(made),
+        "the name typed after New did not reach the new stimulus"
+    );
 }
 
 /// Escape on a name being typed into a row drops what was typed: the
