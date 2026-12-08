@@ -257,7 +257,9 @@ fn skipping_a_stimulus_in_a_paste_leaves_the_source_the_values_it_drove() {
     let mut replay = in_design(app);
 
     paste(&mut replay);
-    replay.click("Skip", Role::RadioButton);
+    // The row's Action select, opened, and its Skip picked.
+    replay.click("Edit Action: Add as bridge_cal_step_2", Role::Button);
+    replay.click("Skip, keep its values", Role::Button);
     press_button(&mut replay, "Paste");
     place(&mut replay);
 

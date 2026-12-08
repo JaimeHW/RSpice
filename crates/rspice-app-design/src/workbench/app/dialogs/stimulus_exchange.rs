@@ -4,10 +4,13 @@
 //! Import reads a stimulus file and brings every stimulus in it. Copy from
 //! another project reads that project's file and lists its stimuli to pick
 //! from. A source copied in another project and pasted here brings the
-//! stimuli it follows. Whichever the route, a stimulus whose name this
-//! project already uses for another stimulus is asked about, once, with the
-//! three answers the exchange offers: Rename, Replace or Skip. Everything
-//! that comes in is one step of Undo.
+//! stimuli it follows. Whichever the route, when a stimulus's name is one
+//! this project already uses for another stimulus, the exchange is asked
+//! about once, as one table of every stimulus that comes: what each is,
+//! what this project holds of its name, and what happens to it. A name in
+//! use offers the three answers the exchange has, as an Action select:
+//! bring it under a free name, Replace, or Skip. Everything that comes in is
+//! one step of Undo.
 //!
 //! Export writes the chosen stimuli to a stimulus file. Every file goes
 //! through the file exchange, so the browser build reads and writes the same
@@ -16,15 +19,19 @@
 use egui::Context;
 use rspice_app_services::io::file_exchange::{self, FileKind, OpenedFile};
 use rspice_design::stimulus_library::exchange::{Arrival, ClashChoice};
-use rspice_ui_kit::widgets::table::{Cell, Column, DataTable, RowKey, TableState, TextRun};
+use rspice_ui_kit::widgets::table::{
+    CELL_PAD, Cell, Column, DataTable, RowKey, TABLE_EDGE_INSET, TableState, TextRun,
+    fitted_standard_width, scroll_room,
+};
 
 use crate::state::Point;
 use crate::state::stimulus_library::definition::{
     StimulusDefinition, StimulusFamily, StimulusId, StimulusKind,
 };
-use crate::ui::widgets::{
-    CheckState, Dialog, DialogChoice, DialogSize, DialogTransactionTone, FormRows,
-};
+use crate::ui::icons::Icon;
+use crate::ui::theme::{self, FontWeight};
+use crate::ui::tokens;
+use crate::ui::widgets::{CheckState, Dialog, DialogChoice, DialogSize, DialogTransactionTone};
 use crate::workbench::app::actions::stimulus::exchange::{self as carry, EXCHANGE_EXTENSION};
 use crate::workbench::app_state::Model;
 use crate::workbench::localization::{MessageCatalog, MessageId};
@@ -96,7 +103,8 @@ pub enum Stage {
     /// Which of another project's stimuli to copy.
     #[default]
     Pick,
-    /// What each stimulus whose name is in use does.
+    /// What happens to each stimulus that comes, those whose names are in
+    /// use asked about.
     Clashes,
 }
 
@@ -118,6 +126,8 @@ pub struct StimulusExchangeState {
     pub table: TableState,
     /// Why the last answer was refused.
     pub refusal: Option<String>,
+    /// The arrival whose Action list is open, and where it hangs.
+    action: Option<(usize, egui::Pos2)>,
 }
 
 /// What a frame of the dialog asks of the feature around it.
@@ -233,6 +243,7 @@ impl StimulusExchangeState {
             arrivals,
             table: TableState::default(),
             refusal: None,
+            action: None,
         };
     }
 
@@ -254,6 +265,15 @@ impl StimulusExchangeState {
             .enumerate()
             .filter(|(index, arrival)| self.picked[*index] && arrival.asks())
             .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// The indices of the picked stimuli: the rows the clash question lists,
+    /// so its table is the whole exchange.
+    #[must_use]
+    pub fn listed(&self) -> Vec<usize> {
+        (0..self.arrivals.len())
+            .filter(|index| self.picked[*index])
             .collect()
     }
 
@@ -506,25 +526,10 @@ fn show_pick(
         )
         .unsortable(),
     ];
-    let library = &model.workspace.content.stimulus_library;
     let here: Vec<Cell> = state
         .arrivals
         .iter()
-        .map(
-            |arrival| match arrival.already_here.and_then(|held| library.get(held)) {
-                Some(held) if held.name().eq_ignore_ascii_case(arrival.stimulus.name()) => {
-                    Cell::faint(messages.text(MessageId::StimulusExchangeAlreadyHere))
-                }
-                Some(held) => Cell::faint(messages.format(
-                    MessageId::StimulusExchangeAlreadyHereAs,
-                    &[("name", held.name())],
-                )),
-                None if arrival.clashes_with.is_some() => {
-                    Cell::text(messages.text(MessageId::StimulusExchangeNameInUse))
-                }
-                None => Cell::empty(),
-            },
-        )
+        .map(|arrival| here_cell(messages, model, arrival))
         .collect();
     let keys: Vec<RowKey> = state
         .arrivals
@@ -563,8 +568,266 @@ fn show_pick(
     choice
 }
 
-/// What each stimulus whose name is in use does: one row each, its name and
-/// the three answers.
+/// What this project holds of an arriving stimulus's name, in a few words:
+/// nothing, the same stimulus ("identical", or "identical to" the copy an
+/// earlier exchange renamed), or another one ("a different Pulse", and how
+/// many sources use it, which a Replace changes).
+fn here_cell(messages: MessageCatalog, model: &Model, arrival: &Arrival) -> Cell {
+    let library = &model.workspace.content.stimulus_library;
+    let held = arrival.clashes_with.and_then(|held| library.get(held));
+    let copy = arrival.already_here.and_then(|copy| library.get(copy));
+    match (held, copy) {
+        (_, Some(copy)) if copy.name() == arrival.stimulus.name() => {
+            Cell::faint(messages.text(MessageId::StimulusExchangeIdentical))
+        }
+        (_, Some(copy)) => Cell::faint(messages.format(
+            MessageId::StimulusExchangeIdenticalTo,
+            &[("name", copy.name())],
+        )),
+        (Some(held), None) => {
+            let kind = held.family().plain_name();
+            Cell::text(match model.stimulus_uses(held.id()).count() {
+                0 => messages.format(MessageId::StimulusExchangeDifferent, &[("type", kind)]),
+                1 => messages.format(
+                    MessageId::StimulusExchangeDifferentUsedOnce,
+                    &[("type", kind)],
+                ),
+                uses => messages.format(
+                    MessageId::StimulusExchangeDifferentUsed,
+                    &[("type", kind), ("count", &uses.to_string())],
+                ),
+            })
+        }
+        (None, None) => Cell::absent(),
+    }
+}
+
+/// The verb a stimulus the exchange adds is brought in by, in the words of
+/// where it came from: imported from a file, copied from another project,
+/// added by a paste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Adding {
+    Import,
+    Copy,
+    Add,
+}
+
+impl Adding {
+    const fn of(source: &Source) -> Self {
+        match source {
+            Source::File(_) => Self::Import,
+            Source::Project(_) => Self::Copy,
+            Source::Paste(_) => Self::Add,
+        }
+    }
+
+    /// The action of a stimulus whose name is free: "Import".
+    const fn bare(self) -> MessageId {
+        match self {
+            Self::Import => MessageId::StimulusExchangeImport,
+            Self::Copy => MessageId::StimulusExchangeCopy,
+            Self::Add => MessageId::StimulusExchangeAdd,
+        }
+    }
+
+    /// The action that brings a stimulus under a free name: "Import as
+    /// {name}".
+    const fn under(self) -> MessageId {
+        match self {
+            Self::Import => MessageId::StimulusExchangeImportAs,
+            Self::Copy => MessageId::StimulusExchangeCopyAs,
+            Self::Add => MessageId::StimulusExchangeAddAs,
+        }
+    }
+
+    /// The footer's count of those it adds: "{count} to import".
+    const fn count(self) -> MessageId {
+        match self {
+            Self::Import => MessageId::StimulusExchangeToImport,
+            Self::Copy => MessageId::StimulusExchangeToCopy,
+            Self::Add => MessageId::StimulusExchangeToAdd,
+        }
+    }
+}
+
+/// One stimulus as the clash table lists it: what it is, what this project
+/// holds of its name, and the actions it may take, each with the choice it
+/// makes. A stimulus nothing is asked about has one action.
+struct ClashRow {
+    /// Its index among the arrivals.
+    index: usize,
+    stimulus: Cell,
+    here: Cell,
+    actions: Vec<(ClashChoice, String)>,
+}
+
+impl ClashRow {
+    fn of(
+        messages: MessageCatalog,
+        model: &Model,
+        source: &Source,
+        arrival: &Arrival,
+        index: usize,
+    ) -> Self {
+        let adding = Adding::of(source);
+        let family = arrival.stimulus.family();
+        let stimulus = Cell::text(arrival.stimulus.name())
+            .mark(move |painter, square, ink| {
+                crate::properties::source_preview::paint_family_mark(painter, square, family, ink);
+            })
+            .suffix(family.plain_name());
+        let skip_here = || messages.text(MessageId::StimulusExchangeSkipHere);
+        let actions = if arrival.asks() {
+            let held = arrival
+                .clashes_with
+                .and_then(|held| model.workspace.content.stimulus_library.get(held))
+                .map_or_else(|| arrival.stimulus.name(), |held| held.name());
+            // Skip follows a copy already here; a paste's skipped stimulus
+            // leaves its values on the sources pasted.
+            let skip = if arrival.already_here.is_some() {
+                skip_here()
+            } else if matches!(source, Source::Paste(_)) {
+                messages.text(MessageId::StimulusExchangeSkipKeep)
+            } else {
+                messages.text(MessageId::StimulusExchangeSkip)
+            };
+            ClashChoice::ALL
+                .into_iter()
+                .zip([
+                    messages.format(adding.under(), &[("name", &arrival.renamed)]),
+                    messages.format(MessageId::StimulusExchangeReplaceName, &[("name", held)]),
+                    skip,
+                ])
+                .collect()
+        } else if arrival.already_here.is_some() {
+            vec![(ClashChoice::Skip, skip_here())]
+        } else {
+            vec![(ClashChoice::Rename, messages.text(adding.bare()))]
+        };
+        Self {
+            index,
+            stimulus,
+            here: here_cell(messages, model, arrival),
+            actions,
+        }
+    }
+
+    /// The Action cell for `choice`: a select where there is a choice to
+    /// make, and the one action, as words, where there is none.
+    fn action(&self, choice: ClashChoice) -> Cell {
+        match self.actions.as_slice() {
+            [(ClashChoice::Skip, only)] => Cell::faint(only),
+            [(_, only)] => Cell::text(only),
+            actions => {
+                let chosen = actions
+                    .iter()
+                    .find(|(offered, _)| *offered == choice)
+                    .or_else(|| actions.first())
+                    .map_or("", |(_, words)| words.as_str());
+                Cell::text(chosen).trailing(Icon::ChevronDown).editable()
+            }
+        }
+    }
+}
+
+/// What each stimulus comes to, as the footer counts them.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Tally {
+    added: usize,
+    replaced: usize,
+    skipped: usize,
+}
+
+impl Tally {
+    fn of(state: &StimulusExchangeState, listed: &[usize]) -> Self {
+        let mut tally = Self::default();
+        for index in listed {
+            let (arrival, choice) = (&state.arrivals[*index], state.choices[*index]);
+            if !arrival.comes_in(choice) {
+                tally.skipped += 1;
+            } else if choice == ClashChoice::Replace && arrival.asks() {
+                tally.replaced += 1;
+            } else {
+                tally.added += 1;
+            }
+        }
+        tally
+    }
+
+    /// "3 to import, 1 to replace, 2 skipped": each count that is not
+    /// nothing.
+    fn words(self, messages: MessageCatalog, adding: Adding) -> String {
+        [
+            (self.added, adding.count()),
+            (self.replaced, MessageId::StimulusExchangeToReplace),
+            (self.skipped, MessageId::StimulusExchangeSkipped),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, id)| messages.format(id, &[("count", &count.to_string())]))
+        .collect::<Vec<_>>()
+        .join(", ")
+    }
+}
+
+/// The clash table's Action column, in its order.
+const ACTION: usize = 2;
+
+/// The clash table's columns, each as wide as its widest words: the Action
+/// column as its widest action, so a pick never widens it. The outer
+/// columns keep the table's edge inset. Returns them and the table's width,
+/// which holds the room the table gives its last column for the scroll bar
+/// that floats over it.
+fn clash_columns(messages: MessageCatalog, ui: &egui::Ui, rows: &[ClashRow]) -> (Vec<Column>, f32) {
+    let edge = TABLE_EDGE_INSET - CELL_PAD;
+    let stimulus_head = messages.text(MessageId::StimulusExchangeStimulus);
+    let here_head = messages.text(MessageId::StimulusExchangeInThisProject);
+    let action_head = messages.text(MessageId::StimulusExchangeAction);
+    let stimulus =
+        fitted_standard_width(ui, &stimulus_head, rows.iter().map(|row| &row.stimulus)) + edge;
+    let here = fitted_standard_width(ui, &here_head, rows.iter().map(|row| &row.here));
+    let offered: Vec<Cell> = rows
+        .iter()
+        .flat_map(|row| row.actions.iter().map(|(choice, _)| row.action(*choice)))
+        .collect();
+    let action = fitted_standard_width(ui, &action_head, &offered) + edge;
+    (
+        vec![
+            Column::name(stimulus_head, stimulus).unsortable(),
+            // The reading column takes what a title wider than the table
+            // leaves, so no width stands empty after the last column.
+            Column::reading(here_head, here).unsortable(),
+            Column::words(action_head, action).unsortable(),
+        ],
+        stimulus + here + action + scroll_room(ui),
+    )
+}
+
+/// The least width the clash dialog's header and footer hold `title` and
+/// `hint` beside their controls in.
+fn clash_frame_width(ui: &egui::Ui, title: &str, hint: &str, verbs: &[&str]) -> f32 {
+    let width = |words: &str, font: egui::FontId| {
+        ui.painter()
+            .layout_no_wrap(words.to_owned(), font, egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    };
+    // The header's side insets, the close target and the gap before it.
+    let header = width(title, theme::sans(tokens::FS_3, FontWeight::SemiBold)) + 2.0 * 12.0 + 38.0;
+    // The footer's side insets, the hint, and each button with its pads.
+    let buttons: f32 = verbs
+        .iter()
+        .map(|verb| width(verb, theme::sans(tokens::FS_1, FontWeight::Medium)) + 2.0 * 12.0 + 8.0)
+        .sum();
+    let footer =
+        2.0 * 12.0 + width(hint, theme::sans(tokens::FS_0, FontWeight::Regular)) + 16.0 + buttons;
+    header.max(footer)
+}
+
+/// What happens to each stimulus that comes: a table of every one, its
+/// type, what this project holds of its name, and its action, a select on
+/// each row whose name is in use. The footer counts what the actions come
+/// to.
 fn show_clashes(
     messages: MessageCatalog,
     state: &mut StimulusExchangeState,
@@ -572,29 +835,37 @@ fn show_clashes(
     source: &Source,
     ctx: &Context,
 ) -> DialogChoice {
-    let asked = state.asked();
+    let listed = state.listed();
+    let rows: Vec<ClashRow> = listed
+        .iter()
+        .map(|index| ClashRow::of(messages, model, source, &state.arrivals[*index], *index))
+        .collect();
     let description = messages.text(match source {
         Source::Paste(_) => MessageId::StimulusExchangeClashesPasted,
         _ => MessageId::StimulusExchangeClashes,
     });
-    // What the reader sees beside the buttons: why the rows are asked
-    // about, and, for a paste, what Skip leaves on the pasted sources.
-    let used = messages.text(if asked.len() == 1 {
-        MessageId::StimulusExchangeNameUsed
-    } else {
-        MessageId::StimulusExchangeNamesUsed
-    });
-    let hint = match source {
-        Source::Paste(_) => {
-            messages.format(MessageId::StimulusExchangeSkippedStay, &[("used", &used)])
-        }
-        _ => used,
-    };
-    let mut dialog = Dialog::new(title(messages, source), verb(messages, source))
+    let title = title(messages, source);
+    let verb = verb(messages, source);
+    let cancel = messages.text(MessageId::CommonCancel);
+    let hint = Tally::of(state, &listed).words(messages, Adding::of(source));
+    // Measured in a `Ui` of its own that draws nothing, so the surface is
+    // as wide as the table, and the table no wider than its words.
+    let probe = egui::Ui::new(
+        ctx.clone(),
+        egui::Id::new("design.stimulus-exchange.measure"),
+        egui::UiBuilder::new()
+            .max_rect(ctx.content_rect())
+            .invisible(),
+    );
+    let (columns, table_width) = clash_columns(messages, &probe, &rows);
+    let width = table_width.max(clash_frame_width(&probe, &title, &hint, &[&cancel, &verb]));
+    let mut dialog = Dialog::new(title, verb)
         .description(description)
         .size(DialogSize::Transaction)
+        .width_from_content(width + 2.0 * SURFACE_BORDER)
+        .flush_body()
         .overlay_scrollbar()
-        .ghost(messages.text(MessageId::CommonCancel))
+        .ghost(cancel)
         .hint(hint);
     if let Some(refusal) = state.refusal.as_deref() {
         dialog = dialog.transaction_state(
@@ -603,67 +874,74 @@ fn show_clashes(
             refusal,
         );
     }
-    let library = &model.workspace.content.stimulus_library;
-    let rows: Vec<(usize, String, [String; 3])> = asked
+    let keys: Vec<RowKey> = rows
         .iter()
-        .map(|index| {
-            let arrival = &state.arrivals[*index];
-            let uses = arrival
-                .clashes_with
-                .filter(|held| library.get(*held).is_some())
-                .map_or(0, |held| model.stimulus_uses(held).count());
-            let replace = match uses {
-                0 => messages.text(MessageId::StimulusExchangeReplace),
-                1 => messages.text(MessageId::StimulusExchangeReplaceOne),
-                count => messages.format(
-                    MessageId::StimulusExchangeReplaceSeveral,
-                    &[("count", &count.to_string())],
-                ),
-            };
-            // A copy an earlier exchange brought under another name is what
-            // leaving this one out follows.
-            let skip = arrival
-                .already_here
-                .and_then(|held| library.get(held))
-                .map_or_else(
-                    || messages.text(MessageId::StimulusExchangeSkip),
-                    |held| {
-                        messages.format(
-                            MessageId::StimulusExchangeAlreadyHereAs,
-                            &[("name", held.name())],
-                        )
-                    },
-                );
-            let rename = messages.format(
-                MessageId::StimulusExchangeRenameTo,
-                &[("name", &arrival.renamed)],
-            );
-            (
-                *index,
-                arrival.stimulus.name().to_owned(),
-                [rename, replace, skip],
-            )
-        })
+        .map(|row| RowKey::Text(state.arrivals[row.index].stimulus.name().to_owned()))
         .collect();
-    let choices = &mut state.choices;
-    dialog.show(ctx, |ui| {
-        // Each row's answers sit together, as wide as the widest answer,
-        // rather than spread across the dialog.
-        let options: Vec<&str> = rows
-            .iter()
-            .flat_map(|(_, _, options)| options.iter().map(String::as_str))
-            .collect();
-        ui.set_max_width(FormRows::choice_width(ui, ClashChoice::ALL.len(), &options));
-        let mut form = FormRows::in_ui(ui);
-        for (index, name, options) in &rows {
-            let options: Vec<&str> = options.iter().map(String::as_str).collect();
-            let mut selected = ClashChoice::ALL
-                .iter()
-                .position(|choice| *choice == choices[*index])
-                .unwrap_or(0);
-            if form.choice(name, &options, &mut selected) {
-                choices[*index] = ClashChoice::ALL[selected];
-            }
+    let list = egui::Id::new("design.stimulus-exchange.action");
+    let (choices, table, open) = (&mut state.choices, &mut state.table, &mut state.action);
+    let mut picked = None;
+    let choice = dialog.show(ctx, |ui| {
+        let response = DataTable::new("design.stimulus-exchange.clashes", &columns, rows.len())
+            .state(table)
+            .keys(&keys)
+            .standard_rows()
+            .max_height(ui.available_height())
+            .show(ui, |at| {
+                let row = &rows[at];
+                vec![
+                    row.stimulus.clone(),
+                    row.here.clone(),
+                    row.action(choices[row.index]),
+                ]
+            });
+        // The Action select opens its list under the cell, its left edge on
+        // the cell's, as the Stimuli page's Driven by select does.
+        if let Some((at, column)) = response.edit
+            && column == ACTION
+            && rows.get(at).is_some_and(|row| row.actions.len() > 1)
+        {
+            let under = response
+                .edit_rect
+                .map_or_else(|| ui.min_rect().left_top(), |cell| cell.left_bottom());
+            *open = Some((rows[at].index, under));
+            egui::Popup::open_id(ui.ctx(), list);
         }
-    })
+        let Some((index, under)) = *open else {
+            return;
+        };
+        let Some(row) = rows.iter().find(|row| row.index == index) else {
+            *open = None;
+            return;
+        };
+        if !egui::Popup::is_id_open(ui.ctx(), list) {
+            *open = None;
+            return;
+        }
+        let current = choices[index];
+        crate::ui::widgets::menu_popup_at(
+            list,
+            ui.ctx().clone(),
+            egui::PopupAnchor::Position(under),
+            ui.layer_id(),
+        )
+        .open_memory(None)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+        .show(|ui| {
+            for (offered, words) in &row.actions {
+                if ui.selectable_label(*offered == current, words).clicked() {
+                    picked = Some((index, *offered));
+                }
+            }
+        });
+    });
+    if let Some((index, chosen)) = picked {
+        state.choices[index] = chosen;
+        state.action = None;
+        state.refusal = None;
+    }
+    choice
 }
+
+/// The surface's own border, on each side of what the dialog holds.
+const SURFACE_BORDER: f32 = 1.0;

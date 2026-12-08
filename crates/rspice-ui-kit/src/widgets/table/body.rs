@@ -264,6 +264,9 @@ pub(super) fn whole_width(ui: &Ui, cell: &Cell, size: f32) -> f32 {
     if cell.glyph.is_some() {
         words += LEAD_ICON_SIDE + LEAD_ICON_GAP;
     }
+    if cell.mark.is_some() {
+        words += LEAD_ICON_SIDE + LEAD_ICON_GAP;
+    }
     if cell.check.is_some() {
         words += LEAD_ICON_SIDE + LEAD_ICON_GAP;
     }
@@ -1111,7 +1114,10 @@ impl DataTable<'_> {
         }
         let mut checked = None;
         if let Some(on) = cell.check {
-            let alone = cell.text.is_empty() && cell.icon.is_none() && cell.glyph.is_none();
+            let alone = cell.text.is_empty()
+                && cell.icon.is_none()
+                && cell.glyph.is_none()
+                && cell.mark.is_none();
             let left = if alone && align == Align::Right {
                 (span.max - LEAD_ICON_SIDE).max(span.min)
             } else {
@@ -1195,6 +1201,14 @@ impl DataTable<'_> {
         }
         if let Some(glyph) = cell.glyph {
             glyph.paint(
+                &ui.painter().with_clip_rect(clip),
+                lead_rect(span.min),
+                lead_ink,
+            );
+            span.min += LEAD_ICON_SIDE + LEAD_ICON_GAP;
+        }
+        if let Some(mark) = &cell.mark {
+            (mark.0)(
                 &ui.painter().with_clip_rect(clip),
                 lead_rect(span.min),
                 lead_ink,

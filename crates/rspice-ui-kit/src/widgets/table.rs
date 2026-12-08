@@ -626,6 +626,9 @@ pub struct Cell {
     /// A workbench glyph before the words, after any icon: what kind of
     /// thing the row names.
     glyph: Option<crate::panels::WorkbenchIcon>,
+    /// A mark the page paints where a glyph stands, for a kind no workbench
+    /// glyph draws.
+    mark: Option<CellMark>,
     /// Faint words after the cell's own: what the row is besides its name.
     suffix: Option<String>,
     /// Words at the cell's right end: a state the row is in, behind a
@@ -680,6 +683,20 @@ impl std::fmt::Debug for CellPainting {
     }
 }
 
+/// A mark a page paints before a cell's words, in a glyph's square: given a
+/// painter clipped to the cell, the square, and the ink a glyph takes there.
+#[derive(Clone)]
+struct CellMark(std::sync::Arc<PaintMark>);
+
+/// What a [`CellMark`] runs: the painter, the square and the ink.
+type PaintMark = dyn Fn(&egui::Painter, Rect, egui::Color32) + Send + Sync;
+
+impl std::fmt::Debug for CellMark {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("CellMark")
+    }
+}
+
 /// How far the work a progress cell names has gone, for [`Cell::progress`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Progress {
@@ -713,6 +730,7 @@ impl Cell {
             icon: None,
             trailing: None,
             glyph: None,
+            mark: None,
             suffix: None,
             state: None,
             says_hint: false,
@@ -887,6 +905,18 @@ impl Cell {
     /// family's: what kind of thing the row names, where a lead icon stands.
     pub fn glyph(mut self, glyph: crate::panels::WorkbenchIcon) -> Self {
         self.glyph = Some(glyph);
+        self
+    }
+
+    /// The same words behind a mark the page paints where a glyph stands:
+    /// what kind of thing the row names when no workbench glyph draws it,
+    /// such as a stimulus type's wave. `paint` is given a painter clipped to
+    /// the cell, the glyph's square, and the ink a glyph takes in the row.
+    pub fn mark(
+        mut self,
+        paint: impl Fn(&egui::Painter, Rect, egui::Color32) + Send + Sync + 'static,
+    ) -> Self {
+        self.mark = Some(CellMark(std::sync::Arc::new(paint)));
         self
     }
 

@@ -231,6 +231,101 @@ fn a_name_in_use_offers_rename_replace_or_skip_and_each_does_what_it_says() {
     }
 }
 
+/// An import that asks lists every stimulus the file holds, those whose
+/// names are free and those already here as well, with what this project
+/// holds of each name, and the footer counts what the actions come to. A
+/// row's Action select, opened and picked from, is what the import does.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn an_import_that_asks_lists_every_stimulus_and_counts_what_each_does() {
+    let mut app = rc_following("bridge_cal_step");
+    let ours = held(&app, "bridge_cal_step").expect("the project's stimulus");
+    app.state
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .insert(fixture("vdd_operate"))
+        .expect("a second stimulus");
+    let mut changed = fixture("bridge_cal_step").copy_as("bridge_cal_step");
+    write_field(&mut changed, "v2", "20m");
+    let file = stimulus_file(vec![changed, fixture("vdd_operate"), fixture("vref_mid")]);
+    let mut replay = Replay::of(app);
+    import(&mut replay, file);
+    assert!(replay.app.state.design.stimulus_exchange.open, "asked");
+
+    // A row names its cells; a label's words are its value.
+    let shown = |replay: &mut Replay| {
+        replay
+            .frames(Vec::new())
+            .into_iter()
+            .filter_map(|control| match control.role {
+                Role::Row => Some(control.label),
+                Role::Label => Some(control.value),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let rows = shown(&mut replay);
+    for (name, here, action) in [
+        (
+            "bridge_cal_step",
+            "a different Pulse, used by 1 source",
+            "Import as bridge_cal_step_2",
+        ),
+        ("vdd_operate", "identical", "Skip, already here"),
+        ("vref_mid", "\u{2014}", "Import"),
+    ] {
+        assert!(
+            rows.iter()
+                .any(|row| row.starts_with(&format!("Stimulus: {name},"))
+                    && row.contains(&format!("In this project: {here},"))
+                    && row.ends_with(&format!("Action: {action}"))),
+            "{name}'s row: {rows:?}"
+        );
+    }
+    assert!(
+        rows.iter().any(|label| label == "2 to import, 1 skipped"),
+        "{rows:?}"
+    );
+
+    replay.click("Edit Action: Import as bridge_cal_step_2", Role::Button);
+    replay.click("Replace bridge_cal_step", Role::Button);
+    let rows = shown(&mut replay);
+    assert!(
+        rows.iter()
+            .any(|label| label == "1 to import, 1 to replace, 1 skipped"),
+        "{rows:?}"
+    );
+    press_button(&mut replay, "Import");
+
+    assert!(!replay.app.state.design.stimulus_exchange.open);
+    let replaced = held(&replay.app, "bridge_cal_step").expect("the replaced stimulus");
+    assert_eq!(
+        replaced.id(),
+        ours.id(),
+        "a replacement keeps the id followed"
+    );
+    let after = drive_lines(&replay.app);
+    assert!(after.join("\n").contains("20m"), "{after:?}");
+    assert!(
+        held(&replay.app, "vref_mid").is_some(),
+        "a free name comes in"
+    );
+    assert_eq!(held(&replay.app, "bridge_cal_step_2"), None);
+    assert_eq!(
+        replay
+            .app
+            .state
+            .model
+            .workspace
+            .content
+            .stimulus_library
+            .len(),
+        3
+    );
+}
+
 /// The RC lowpass with `vin_chirp`, a 1 kHz sine, in the library and the
 /// open test driving VIN with it; with the chirp.
 fn rc_choosing_a_chirp() -> (RSpiceApp, StimulusDefinition) {
@@ -290,11 +385,10 @@ fn an_import_keeps_a_tests_choice_of_the_stimulus_it_meets() {
         let mut replay = Replay::of(app);
         import(&mut replay, stimulus_file(vec![incoming]));
         assert!(
-            replay
-                .frames(Vec::new())
-                .iter()
-                .any(|control| control.label == "Replace (1 source)"),
-            "the test's choice is a use Replace names"
+            replay.frames(Vec::new()).iter().any(|control| control
+                .label
+                .contains("a different Sinusoidal, used by 1 source")),
+            "the test's choice is a use the row names"
         );
         let app = &mut replay.app;
         let exchange = &mut app.state.design.stimulus_exchange;
