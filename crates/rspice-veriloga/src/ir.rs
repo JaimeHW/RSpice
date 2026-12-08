@@ -1092,6 +1092,14 @@ impl DeviceIR {
             .flat_map(|contribution| contribution.statements())
             .map(|member| member.site)
             .collect::<Vec<_>>();
+        let equation_of = module
+            .contributions
+            .iter()
+            .enumerate()
+            .flat_map(|(equation, contribution)| {
+                std::iter::repeat_n(equation, contribution.statements().len())
+            })
+            .collect::<Vec<_>>();
         ir.reaching_snapshots = crate::reaching_definition::insert_equation_snapshots(
             &mut ir.exprs,
             &mut items,
@@ -1100,6 +1108,7 @@ impl DeviceIR {
             &statement_sites,
             &mut converted_contribs,
             &equation_sites,
+            &equation_of,
         )?;
         span.finish(&format!(
             "module={} reaching_snapshots={}",

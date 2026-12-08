@@ -2371,6 +2371,44 @@ fn a_branch_written_in_both_arms_of_an_if_is_one_program_stamping_what_its_state
 }
 
 #[test]
+fn a_branch_written_twice_under_one_parameter_guard_is_one_program_and_a_redefined_read_is_two() {
+    // Two statements under one parameter guard: one equation, the guard its
+    // condition. Two statements reading a variable reassigned between them:
+    // two equations, each reading the definition that reaches it.
+    let source = "module guarded(p,n,q); inout p,n,q; electrical p,n,q;
+         parameter integer on = 1; real x;
+         analog begin
+           if (on) begin I(p,n) <+ 2.0*V(p,n); I(p,n) <+ 0.5*V(p,n)*V(p,n); end
+           x = V(q,n); I(q,n) <+ x; x = 3.0*V(q,n); I(q,n) <+ x;
+         end endmodule";
+    let merged = compile(source);
+    let separate = DeviceFixture::compile_with(
+        source,
+        rspice_veriloga::CompilerOptions {
+            equation_per_statement: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(merged.stamp_programs.len(), 3);
+    assert_eq!(separate.stamp_programs.len(), 4);
+    assert!(merged.stamp_programs[0].static_condition.is_some());
+    let mut merged_device = merged.device("X", &[1, 0, 2]);
+    let mut separate_device = separate.device("X", &[1, 0, 2]);
+    // V(p,n) = 1.5: 3 + 1.125 with G = 2 + 1.5; V(q,n) = 0.5: 0.5 then 1.5,
+    // with G = 1 + 3.
+    let bias = [1.5, 0.5];
+    merged_device.update_voltages(&bias);
+    separate_device.update_voltages(&bias);
+    assert_eq!(merged_device.try_evaluate().unwrap(), vec![4.125, 0.5, 1.5]);
+    let (matrix, rhs) = collect_stamps(&mut merged_device, &bias);
+    let (separate_matrix, separate_rhs) = collect_stamps(&mut separate_device, &bias);
+    assert_eq!(matrix[&(0, 0)], 3.5);
+    assert_eq!(matrix[&(1, 1)], 4.0);
+    assert_eq!(matrix, separate_matrix);
+    assert_eq!(rhs, separate_rhs);
+}
+
+#[test]
 fn a_routed_charge_its_model_scales_in_a_loop_integrates_as_the_weighted_charge_does() {
     // The charge above, scaled by a factor a loop sums to one, as EKV3's
     // stress factors are: the contribution integrates its whole charge

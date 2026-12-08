@@ -80,8 +80,12 @@ pub(crate) const SNAPSHOT_MARKER: &str = "@snap";
 /// Redirect every equation read of a later-reassigned variable to a snapshot.
 ///
 /// `assignments` and `statement_sites` are index-aligned over the module's
-/// top-level statements; `equations` and `equation_sites` likewise over its
-/// contributions. Both `assignments` and `equations` are rewritten in place.
+/// top-level statements; `equations`, `equation_sites` and `equation_of`
+/// likewise over its contribution statements, `equation_of` naming the
+/// equation (the stamp index) each is a statement of, consecutive statements
+/// of one equation together. Both `assignments` and `equations` are rewritten
+/// in place. The plan's reads are an equation's: its statements' together,
+/// which must read each variable at one definition.
 /// Returns the plan a route that replays statements needs to place the copies
 /// and resolve the redirected reads — empty for a module whose bytecode this
 /// pass leaves byte-identical.
@@ -101,15 +105,20 @@ pub(crate) fn insert_equation_snapshots(
     statement_sites: &[AnalogSiteId],
     equations: &mut [NodeId],
     equation_sites: &[AnalogSiteId],
+    equation_of: &[usize],
 ) -> CompileResult<ReachingSnapshotPlan> {
-    if assignments.len() != statement_sites.len() || equations.len() != equation_sites.len() {
+    if assignments.len() != statement_sites.len()
+        || equations.len() != equation_sites.len()
+        || equations.len() != equation_of.len()
+    {
         return Err(internal(format!(
             "analog site alignment lost: {} statements against {} sites, \
-             {} equations against {} sites",
+             {} equations against {} sites and {} owners",
             assignments.len(),
             statement_sites.len(),
             equations.len(),
-            equation_sites.len()
+            equation_sites.len(),
+            equation_of.len()
         )));
     }
     for pair in statement_sites.windows(2) {
@@ -151,6 +160,34 @@ pub(crate) fn insert_equation_snapshots(
     let mut snapshots: HashMap<(usize, Option<usize>), SmolStr> = HashMap::new();
     let mut splices: Vec<(usize, VarAssignment)> = Vec::new();
     let mut plan = ReachingSnapshotPlan::default();
+    // The definition each variable a statement of a several-statement
+    // equation reads reaches it at: its snapshot, or `None` for the last one.
+    let shared = |statement: usize| {
+        let owner = equation_of[statement];
+        (statement > 0 && equation_of[statement - 1] == owner)
+            || equation_of.get(statement + 1) == Some(&owner)
+    };
+    let mut definitions: HashMap<(usize, SmolStr), Option<SmolStr>> = HashMap::new();
+    let mut read_at = |statement: usize, name: &SmolStr, snapshot: Option<&SmolStr>| {
+        if !shared(statement) {
+            return Ok(());
+        }
+        let owner = equation_of[statement];
+        match definitions.entry((owner, name.clone())) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(snapshot.cloned());
+                Ok(())
+            }
+            std::collections::hash_map::Entry::Occupied(entry)
+                if entry.get().as_ref() == snapshot =>
+            {
+                Ok(())
+            }
+            std::collections::hash_map::Entry::Occupied(_) => Err(internal(format!(
+                "equation {owner} reads '{name}' at two definitions in two of its statements"
+            ))),
+        }
+    };
 
     for (equation, expr) in equations.iter_mut().enumerate() {
         // Statements before the contribution are exactly those minted earlier,
@@ -183,6 +220,7 @@ pub(crate) fn insert_equation_snapshots(
                 continue;
             };
             if !reassigned_after(&writes, slot, point) {
+                read_at(equation, &name, None)?;
                 continue;
             }
 
@@ -220,6 +258,7 @@ pub(crate) fn insert_equation_snapshots(
                     snapshot
                 })
                 .clone();
+            read_at(equation, &name, Some(&snapshot))?;
             renames.insert(name, snapshot);
         }
 
@@ -230,8 +269,18 @@ pub(crate) fn insert_equation_snapshots(
                 .collect::<Vec<_>>();
             // Ordered so the plan an equation carries is a function of the
             // module and not of a hash iteration.
-            reads.sort_unstable();
-            plan.reads.push(EquationSnapshotReads { equation, reads });
+            let equation = equation_of[equation];
+            match plan.reads.last_mut() {
+                Some(entry) if entry.equation == equation => {
+                    entry.reads.extend(reads);
+                    entry.reads.sort_unstable();
+                    entry.reads.dedup();
+                }
+                _ => {
+                    reads.sort_unstable();
+                    plan.reads.push(EquationSnapshotReads { equation, reads });
+                }
+            }
             *expr = rename_variable_reads(arena, *expr, &renames);
         }
     }
@@ -651,6 +700,7 @@ endmodule
             &[AnalogSiteId(4), AnalogSiteId(1)],
             &mut equations,
             &[AnalogSiteId(2)],
+            &[0],
         )
         .expect_err("descending statement sites are refused");
         assert!(error.to_string().contains("execution order"), "{error}");

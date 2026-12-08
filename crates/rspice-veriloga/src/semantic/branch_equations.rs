@@ -26,6 +26,9 @@
 //! a potential or indirect contribution anywhere (which is every switch
 //! branch), a branch whose flow the module reads, a branch on a state node,
 //! and a contribution inside a run-time loop or an initialization block.
+//! Two statements that read a variable a statement between them writes stay
+//! in separate equations, so each equation reads each variable at one
+//! definition.
 
 use super::flow_probes::{BranchResolver, authored_noise_branches, signed, visit_expression};
 use super::*;
@@ -111,6 +114,7 @@ fn groups(module: &AnalyzedModule) -> Vec<Vec<(usize, bool)>> {
     super::flow_probes::visit_statements(&module.statements, &mut inspect);
 
     let dynamic = bias_dependent_variables(&module.statements);
+    let writes = statement_writes(&module.statements);
     let mut grouped: BTreeMap<(BranchKey, Activation), Vec<(usize, f64)>> = BTreeMap::new();
     for (index, contribution) in module.contributions.iter().enumerate() {
         if !contribution.is_current
@@ -139,6 +143,8 @@ fn groups(module: &AnalyzedModule) -> Vec<Vec<(usize, bool)>> {
     let mut groups: Vec<Vec<(usize, bool)>> = grouped
         .into_values()
         .filter(|members| members.len() > 1)
+        .flat_map(|members| split_at_redefinitions(module, &writes, members))
+        .filter(|members| members.len() > 1)
         .map(|members| {
             let first = members[0].1;
             members
@@ -149,6 +155,95 @@ fn groups(module: &AnalyzedModule) -> Vec<Vec<(usize, bool)>> {
         .collect();
     groups.sort_by_key(|members| members[0].0);
     groups
+}
+
+/// Each top-level statement's site and the variables it writes, a loop's or an
+/// initialization block's at its own site, in execution order.
+fn statement_writes(statements: &[AnalyzedStatement]) -> Vec<(AnalogSiteId, BTreeSet<SmolStr>)> {
+    fn written(statements: &[AnalyzedStatement], out: &mut BTreeSet<SmolStr>) {
+        for statement in statements {
+            match statement {
+                AnalyzedStatement::Assignment(assignment) => {
+                    out.insert(assignment.target.clone());
+                }
+                AnalyzedStatement::Loop(loop_) => written(&loop_.body, out),
+                AnalyzedStatement::Initialization { body, .. } => written(body, out),
+                AnalyzedStatement::Task(_) => {}
+            }
+        }
+    }
+    statements
+        .iter()
+        .map(|statement| {
+            let site = match statement {
+                AnalyzedStatement::Assignment(assignment) => assignment.site,
+                AnalyzedStatement::Loop(loop_) => loop_.site,
+                AnalyzedStatement::Initialization { site, .. } => *site,
+                AnalyzedStatement::Task(task) => AnalogSiteId(task.site),
+            };
+            let mut out = BTreeSet::new();
+            written(std::slice::from_ref(statement), &mut out);
+            (site, out)
+        })
+        .collect()
+}
+
+/// Split a group where a statement between two of its members writes a
+/// variable both read. An equation reads each variable at one definition: the
+/// native routes resolve an equation's reads of a reassigned variable to one
+/// snapshot by name, so members reading it at different definitions stay in
+/// different equations.
+fn split_at_redefinitions(
+    module: &AnalyzedModule,
+    writes: &[(AnalogSiteId, BTreeSet<SmolStr>)],
+    members: Vec<(usize, f64)>,
+) -> Vec<Vec<(usize, f64)>> {
+    let reads = |index: usize| {
+        let mut out = BTreeSet::new();
+        visit_expression(
+            &module.contributions[index].expression,
+            &mut |expression| match expression {
+                Expression::Identifier(identifier) => {
+                    out.insert(identifier.name.clone());
+                }
+                Expression::ArrayAccess(access) => {
+                    out.insert(access.array.clone());
+                }
+                _ => {}
+            },
+        );
+        out
+    };
+    let mut runs = Vec::new();
+    let mut run: Vec<(usize, f64, BTreeSet<SmolStr>)> = Vec::new();
+    for (index, sign) in members {
+        let site = module.contributions[index].site;
+        let read = reads(index);
+        let redefined = run.iter().any(|(earlier, _, earlier_reads)| {
+            let from = module.contributions[*earlier].site;
+            let start = writes.partition_point(|(statement, _)| *statement < from);
+            let end = writes.partition_point(|(statement, _)| *statement < site);
+            writes[start..end.max(start)].iter().any(|(_, written)| {
+                written
+                    .iter()
+                    .any(|name| read.contains(name) && earlier_reads.contains(name))
+            })
+        });
+        if redefined {
+            runs.push(
+                run.drain(..)
+                    .map(|(index, sign, _)| (index, sign))
+                    .collect(),
+            );
+        }
+        run.push((index, sign, read));
+    }
+    runs.push(
+        run.into_iter()
+            .map(|(index, sign, _)| (index, sign))
+            .collect(),
+    );
+    runs
 }
 
 /// The activation the device IR's guard peel will find on a contribution's

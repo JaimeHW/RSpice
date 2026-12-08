@@ -2059,25 +2059,36 @@ fn canonical_static_condition_expr(
 /// condition: the one `guard ? value : 0` wrapper the analyzer folds around a
 /// guarded contribution. A conditional inside the value is the source's own
 /// expression and stays in the residual, exactly as the compiled model keeps it.
+///
+/// An equation that sums several statements (`semantic::branch_equations`) is
+/// their sum, left to right, and the compiled model peeled a condition from it
+/// only because every statement carries the same one: the first statement's
+/// guard is the equation's.
 fn extract_leading_static_condition(
     model: &CompiledModel,
     mir: &MirModel,
     stamp_index: usize,
     root: ExprId,
 ) -> JitResult<ExprId> {
-    match canonical_expression(model, mir, root)?.kind {
-        HirExprKind::Conditional {
-            condition: guard,
-            else_expr,
-            ..
-        } if is_canonical_zero(model, mir, else_expr)? => Ok(guard),
-        _ => Err(JitError::InvalidCanonicalIr {
-            model: model.name.clone(),
-            detail: format!(
-                "canonical equation {stamp_index} is missing leading static-condition guard"
-            )
-            .into(),
-        }),
+    let mut root = root;
+    loop {
+        match &canonical_expression(model, mir, root)?.kind {
+            HirExprKind::Conditional {
+                condition: guard,
+                else_expr,
+                ..
+            } if is_canonical_zero(model, mir, *else_expr)? => return Ok(*guard),
+            HirExprKind::Binary { op, left, .. } if op == "Add" => root = *left,
+            _ => {
+                return Err(JitError::InvalidCanonicalIr {
+                    model: model.name.clone(),
+                    detail: format!(
+                        "canonical equation {stamp_index} is missing leading static-condition guard"
+                    )
+                    .into(),
+                });
+            }
+        }
     }
 }
 
