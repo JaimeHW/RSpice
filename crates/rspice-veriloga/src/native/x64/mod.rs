@@ -3345,7 +3345,11 @@ module native_generated_plan_guard(p, n, ctrl);
   end
 endmodule
 "#;
-        let compiler = VerilogACompiler::new(CompilerOptions::default());
+        // One stamp entry point per contribution statement.
+        let compiler = VerilogACompiler::new(CompilerOptions {
+            equation_per_statement: true,
+            ..CompilerOptions::default()
+        });
         let model = compiler.compile(source).expect("compile generated model");
         let artifact = compiler
             .compile_canonical_ir(source)

@@ -7225,9 +7225,14 @@ fn generated_parts_selected(
     model: &str,
     selected: Option<&str>,
 ) -> (String, String, String) {
-    let artifact = VerilogACompiler::default()
-        .compile_canonical_ir_module(source, selected)
-        .unwrap_or_else(|error| panic!("{model}: front end failed: {error:?}"));
+    // As the built-in generator compiles: one equation per contribution
+    // statement.
+    let artifact = VerilogACompiler::new(rspice_veriloga::CompilerOptions {
+        equation_per_statement: true,
+        ..Default::default()
+    })
+    .compile_canonical_ir_module(source, selected)
+    .unwrap_or_else(|error| panic!("{model}: front end failed: {error:?}"));
     let device = canonical::generate_device(&artifact, &options())
         .unwrap_or_else(|error| panic!("{model}: generation failed: {error}"));
     let file = |name: &str| {

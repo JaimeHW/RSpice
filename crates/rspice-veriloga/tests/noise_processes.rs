@@ -6,6 +6,17 @@ fn compile(source: &str) -> rspice_veriloga::CompiledModel {
         .expect("noise process model compiles")
 }
 
+/// [`compile`] with each contribution statement its own equation, for a test
+/// counting the injections of statements written on one branch.
+fn compile_per_statement(source: &str) -> rspice_veriloga::CompiledModel {
+    VerilogACompiler::new(CompilerOptions {
+        equation_per_statement: true,
+        ..CompilerOptions::default()
+    })
+    .compile(source)
+    .expect("noise process model compiles")
+}
+
 #[test]
 fn metadata_only_integrators_do_not_create_noise_transfer_poles() {
     for (body, expected_gain) in [
@@ -353,7 +364,7 @@ fn runtime_array_metadata_dependencies_remain_explicit() {
 
 #[test]
 fn assigned_noise_reuse_is_one_process_with_two_coherent_injections() {
-    let model = compile(
+    let model = compile_per_statement(
         r#"
 module assigned_noise(p, n);
     inout p, n;

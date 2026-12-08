@@ -27,6 +27,19 @@ impl DeviceFixture {
         Self::compile_with(source, CompilerOptions::default())
     }
 
+    /// [`Self::compile`] with each contribution statement its own equation
+    /// ([`CompilerOptions::equation_per_statement`]), for a test that reads
+    /// the statements written on one branch apart.
+    pub fn compile_per_statement(source: &str) -> Self {
+        Self::compile_with(
+            source,
+            CompilerOptions {
+                equation_per_statement: true,
+                ..CompilerOptions::default()
+            },
+        )
+    }
+
     /// [`Self::compile`] with `options`.
     pub fn compile_with(source: &str, options: CompilerOptions) -> Self {
         let compiler = VerilogACompiler::new(options);

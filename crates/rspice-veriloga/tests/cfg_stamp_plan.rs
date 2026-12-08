@@ -64,7 +64,7 @@ module leak(a, c);
     parameter real bias = 5.0e-6;
     analog begin
         I(a, c) <+ g * V(a, c);
-        I(a, c) <+ bias;
+        I(a) <+ bias;
     end
 endmodule
 "#;

@@ -31,15 +31,23 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 fn compile(source: &str) -> rspice_veriloga::CompiledModel {
-    let model = VerilogACompiler::new(CompilerOptions::default())
+    compile_with(source, CompilerOptions::default())
+}
+
+/// [`compile`] with `options`; the canonical IR a device pairs with the model
+/// is compiled with the same.
+fn compile_with(source: &str, options: CompilerOptions) -> rspice_veriloga::CompiledModel {
+    let model = VerilogACompiler::new(options.clone())
         .compile(source)
         .expect("Verilog-A source must compile");
-    register_compiled_source(&model, source);
+    register_compiled_source(&model, source, options);
     model
 }
 
-fn source_registry() -> &'static Mutex<HashMap<String, String>> {
-    static SOURCES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+type RegisteredSources = HashMap<String, (String, CompilerOptions)>;
+
+fn source_registry() -> &'static Mutex<RegisteredSources> {
+    static SOURCES: OnceLock<Mutex<RegisteredSources>> = OnceLock::new();
     SOURCES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -51,21 +59,25 @@ fn source_key(model: &rspice_veriloga::CompiledModel) -> String {
     }
 }
 
-fn register_compiled_source(model: &rspice_veriloga::CompiledModel, source: &str) {
+fn register_compiled_source(
+    model: &rspice_veriloga::CompiledModel,
+    source: &str,
+    options: CompilerOptions,
+) {
     source_registry()
         .lock()
         .unwrap_or_else(|err| err.into_inner())
-        .insert(source_key(model), source.to_string());
+        .insert(source_key(model), (source.to_string(), options));
 }
 
 fn canonical_artifact_for_model(model: &rspice_veriloga::CompiledModel) -> CanonicalIrArtifact {
-    let source = source_registry()
+    let (source, options) = source_registry()
         .lock()
         .unwrap_or_else(|err| err.into_inner())
         .get(&source_key(model))
         .cloned()
         .unwrap_or_else(|| panic!("no registered source for compiled model '{}'", model.name));
-    VerilogACompiler::new(CompilerOptions::default())
+    VerilogACompiler::new(options)
         .compile_canonical_ir(&source)
         .expect("registered Verilog-A source must compile to canonical IR")
 }
@@ -259,7 +271,8 @@ endmodule
 }
 
 fn multi_stamp_model() -> rspice_veriloga::CompiledModel {
-    compile(
+    // Two statements on one branch, each its own equation and stamp program.
+    compile_with(
         r#"
 `include "disciplines.vams"
 module native_multi_stamp(p, n);
@@ -273,6 +286,10 @@ module native_multi_stamp(p, n);
     end
 endmodule
 "#,
+        CompilerOptions {
+            equation_per_statement: true,
+            ..CompilerOptions::default()
+        },
     )
 }
 

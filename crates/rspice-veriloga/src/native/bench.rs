@@ -63,6 +63,15 @@ module native_jit_dense_perf_guard(p, n, ctrl);
 endmodule
 "#;
 
+/// The dense model is compiled with each contribution statement its own
+/// equation: its workload is one stamp entry point per statement.
+fn dense_options() -> CompilerOptions {
+    CompilerOptions {
+        equation_per_statement: true,
+        ..CompilerOptions::default()
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct NativeBenchConfig {
     pub iterations: usize,
@@ -219,7 +228,7 @@ pub fn run_native_x64_benchmarks(config: NativeBenchConfig) -> Result<NativeBenc
 }
 
 fn run_dense_entrypoint_case(config: NativeBenchConfig) -> Result<NativeBenchCaseReport, String> {
-    let compiler = VerilogACompiler::new(CompilerOptions::default());
+    let compiler = VerilogACompiler::new(dense_options());
     let model = compiler
         .compile(DENSE_MODEL_SOURCE)
         .map_err(|error| format!("compile dense native benchmark model: {error}"))?;
@@ -321,7 +330,7 @@ fn run_dense_entrypoint_case(config: NativeBenchConfig) -> Result<NativeBenchCas
 }
 
 fn run_device_evaluate_case(config: NativeBenchConfig) -> Result<NativeBenchCaseReport, String> {
-    let compiler = VerilogACompiler::new(CompilerOptions::default());
+    let compiler = VerilogACompiler::new(dense_options());
     let model = compiler
         .compile(DENSE_MODEL_SOURCE)
         .map_err(|error| format!("compile device native benchmark model: {error}"))?;
@@ -426,7 +435,7 @@ fn run_device_evaluate_case(config: NativeBenchConfig) -> Result<NativeBenchCase
 }
 
 fn run_device_stamp_case(config: NativeBenchConfig) -> Result<NativeBenchCaseReport, String> {
-    let compiler = VerilogACompiler::new(CompilerOptions::default());
+    let compiler = VerilogACompiler::new(dense_options());
     let model = compiler
         .compile(DENSE_MODEL_SOURCE)
         .map_err(|error| format!("compile stamp native benchmark model: {error}"))?;

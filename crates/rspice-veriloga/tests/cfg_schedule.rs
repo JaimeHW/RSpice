@@ -281,8 +281,8 @@ module scoped(d, s);
     (* type = "instance" *) parameter real width = 1.0e-6;
     analog begin
         I(d, s) <+ model_gain * model_gain;
-        I(d, s) <+ width * width;
-        I(d, s) <+ model_gain * width * V(d, s);
+        I(d) <+ width * width;
+        I(s) <+ model_gain * width * V(d, s);
     end
 endmodule
 "#;

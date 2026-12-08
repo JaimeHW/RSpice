@@ -2334,13 +2334,7 @@ fn a_branch_written_in_both_arms_of_an_if_is_one_program_stamping_what_its_state
            I(p,n) <+ 0.5*V(p,n);
          end endmodule";
     let merged = compile(source);
-    let separate = DeviceFixture::compile_with(
-        source,
-        rspice_veriloga::CompilerOptions {
-            equation_per_statement: true,
-            ..Default::default()
-        },
-    );
+    let separate = DeviceFixture::compile_per_statement(source);
     assert_eq!(merged.stamp_programs.len(), 1);
     assert_eq!(separate.stamp_programs.len(), 3);
     let nonzero = |stamps: HashMap<(usize, usize), f64>| {
@@ -2382,13 +2376,7 @@ fn a_branch_written_twice_under_one_parameter_guard_is_one_program_and_a_redefin
            x = V(q,n); I(q,n) <+ x; x = 3.0*V(q,n); I(q,n) <+ x;
          end endmodule";
     let merged = compile(source);
-    let separate = DeviceFixture::compile_with(
-        source,
-        rspice_veriloga::CompilerOptions {
-            equation_per_statement: true,
-            ..Default::default()
-        },
-    );
+    let separate = DeviceFixture::compile_per_statement(source);
     assert_eq!(merged.stamp_programs.len(), 3);
     assert_eq!(separate.stamp_programs.len(), 4);
     assert!(merged.stamp_programs[0].static_condition.is_some());

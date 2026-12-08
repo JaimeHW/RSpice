@@ -344,7 +344,8 @@ fn integral_initial_conditions_retain_higher_order_derivatives() {
 
 #[test]
 fn analog_integrators_follow_solver_companion_coefficients() {
-    let model = DeviceFixture::compile(
+    // Each statement its own program, so each operator's value reads apart.
+    let model = DeviceFixture::compile_per_statement(
         r#"
 `include "disciplines.vams"
 module integration_contract(p, n);
@@ -438,7 +439,8 @@ endmodule
 
 #[test]
 fn rejected_first_integration_candidate_does_not_initialize_accepted_history() {
-    let model = DeviceFixture::compile(
+    // Each statement its own program, so each operator's value reads apart.
+    let model = DeviceFixture::compile_per_statement(
         r#"
 `include "disciplines.vams"
 module rejected_first_candidate(p, n);
@@ -483,7 +485,8 @@ endmodule
 
 #[test]
 fn direct_transient_seeds_nonzero_initial_history_before_gear2() {
-    let model = DeviceFixture::compile(
+    // Each statement its own program, so each operator's value reads apart.
+    let model = DeviceFixture::compile_per_statement(
         r#"
 `include "disciplines.vams"
 module direct_transient_history(p, n);
@@ -637,7 +640,8 @@ endmodule
 
 #[test]
 fn integrators_preserve_large_initial_conditions_and_local_wrapped_history() {
-    let model = DeviceFixture::compile(
+    // Each statement its own program, so each operator's value reads apart.
+    let model = DeviceFixture::compile_per_statement(
         r#"
 `include "disciplines.vams"
 module large_integral(p, n);
