@@ -11,11 +11,11 @@
 //! `SourceSpec` through the engine's own parser, and the curve is the transient
 //! evaluator stepped over the window; everything here is geometry and type.
 //!
-//! Ticks go through the product's engineering formatter
-//! ([`crate::ui::plot::si_tick_label`]), the same trimming and the same
-//! typographic minus every other axis in the instrument uses. They used to be
-//! `{:.2e}`, so a 3 mV sine was labelled `3.00e-3` on a surface whose whole job
-//! is to say what a source does.
+//! The axes read in the kit plot's one grammar: plain SI-prefixed numbers on
+//! the ticks, the time axis' unit in its gutter caption and a row's unit on its
+//! top label, as every results plot states them. They used to be `{:.2e}`, so
+//! a 3 mV sine was labelled `3.00e-3` on a surface whose whole job is to say
+//! what a source does, and later carried the unit on every tick.
 
 use std::sync::Arc;
 
@@ -28,7 +28,10 @@ use crate::simulation::stimulus_realize::{
 };
 use crate::state::Component;
 use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusFamily, StimulusId};
-use crate::ui::plot::si_tick_label;
+use crate::ui::plot::{
+    Axis, X_CAPTION_GAP, XAxisRow, XScale, paint_x_axis_row, si_tick_label, tick_with_unit,
+    x_axis_caption,
+};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use rspice_simulation::netlist_gen::NetlistSourceData;
@@ -487,8 +490,9 @@ const PLOT_PAD: f32 = 6.0;
 const MESSAGE_INSET: f32 = 12.0;
 /// Room under the frame for the shared time axis.
 const X_AXIS_HEIGHT: f32 = 18.0;
-/// Air between the frame and its time axis labels.
-const X_AXIS_GAP: f32 = 4.0;
+/// The least air the kit's time row keeps between its gutter caption and the
+/// stack's left edge.
+const TIME_CAPTION_EDGE: f32 = 2.0;
 /// Air between a value label and the plot it labels.
 const GUTTER_GAP: f32 = 6.0;
 /// Air between a caption row's words and the frame's sides.
@@ -551,12 +555,22 @@ pub(crate) fn paint_instrument(ui: &mut Ui, instrument: &Instrument<'_>) {
     let font = theme::mono(tokens::FS_0, FontWeight::Regular);
     let caption_font = theme::sans(tokens::FS_MICRO, FontWeight::Regular);
     let window_font = theme::mono(tokens::FS_MICRO, FontWeight::Regular);
+    let time_caption = x_axis_caption("", "s");
+    let caption_gutter = measured_text_width(ui, &time_caption, window_font.clone())
+        + X_CAPTION_GAP
+        + TIME_CAPTION_EDGE;
+    // Wide enough for every row's labels and for the time axis' caption on
+    // one line, so the gutter states the unit beside the values it is for.
     let gutter = plans
         .iter()
-        .flat_map(|plan| plan.labels.iter().map(|(_, label)| label))
-        .map(|label| measured_text_width(ui, label, font.clone()))
-        .fold(0.0_f32, f32::max)
-        + GUTTER_GAP;
+        .flat_map(|plan| {
+            plan.labels
+                .iter()
+                .map(|(_, label)| label)
+                .chain(plan.anchor.as_ref())
+        })
+        .map(|label| measured_text_width(ui, label, font.clone()) + GUTTER_GAP)
+        .fold(caption_gutter, f32::max);
 
     let height = instrument_height(strips.len(), instrument.row_height);
     let part = part_of_run(instrument);
@@ -646,6 +660,15 @@ pub(crate) fn paint_instrument(ui: &mut Ui, instrument: &Instrument<'_>) {
             galley,
             t.color.text,
         );
+        if let Some(anchor) = &plans[index].anchor {
+            ui.painter().text(
+                pos2(frame.left() - GUTTER_GAP, middle),
+                Align2::RIGHT_CENTER,
+                anchor,
+                font.clone(),
+                t.color.text,
+            );
+        }
         let window = (instrument.span.start, instrument.span.stop);
         paint_row(ui, &t, row.plot, window, strip, &plans[index], font.clone());
     }
@@ -656,7 +679,7 @@ pub(crate) fn paint_instrument(ui: &mut Ui, instrument: &Instrument<'_>) {
         Stroke::new(1.0, t.color.border),
         egui::StrokeKind::Inside,
     );
-    paint_time_axis(ui, frame, instrument.span);
+    paint_time_axis(ui, rect, frame, instrument.span, &time_caption);
 }
 
 /// What part of the run the rows show, where it is not the whole of it: the
@@ -686,10 +709,15 @@ struct RowPlan {
     readouts: Option<WaveformReadouts>,
     flat: bool,
     /// The value gridlines, each with its label: round values on the 1-2-5
-    /// ladder the stimulus editor's plot steps by, inside the curve's range.
-    /// A flat row prints only its level, because a band of nothing has no
-    /// top and no bottom.
+    /// ladder the stimulus editor's plot steps by, inside the curve's range,
+    /// in the kit plot's grammar: plain numbers, the top one carrying the
+    /// unit. A flat row prints only its level, because a band of nothing has
+    /// no top and no bottom.
     labels: Vec<(f64, String)>,
+    /// The value the labels are offsets from, with its unit, where the curve
+    /// moves too little for whole values to tell its ticks apart. Stated once
+    /// at the head of the column, as the kit plot states it.
+    anchor: Option<String>,
 }
 
 /// How many steps a row's value gridlines aim for: a row is a strip a few
@@ -704,33 +732,40 @@ impl RowPlan {
                 readouts: None,
                 flat: true,
                 labels: Vec::new(),
+                anchor: None,
             };
         };
         let flat = readouts.span() <= f64::EPSILON * readouts.maximum.abs().max(1.0);
-        let digits = tick_digits(if flat {
-            readouts.maximum.abs()
-        } else {
-            readouts.span()
-        });
-        let label = |value: f64| (value, axis_label(value, strip.unit, digits));
-        let labels = if flat {
-            vec![label(readouts.maximum)]
-        } else {
-            rspice_results::plot_axis::linear_ticks(
-                readouts.minimum,
-                readouts.maximum,
-                ROW_TICK_STEPS,
-            )
-            .ticks
-            .into_iter()
-            .rev()
-            .map(|(value, _)| label(value))
-            .collect()
-        };
+        if flat {
+            let level = readouts.maximum;
+            let label = axis_label(level, strip.unit, tick_digits(level.abs()));
+            return Self {
+                readouts: Some(readouts),
+                flat,
+                labels: vec![(level, label)],
+                anchor: None,
+            };
+        }
+        let axis = Axis::linear_with(
+            readouts.minimum,
+            readouts.maximum,
+            strip.unit,
+            ROW_TICK_STEPS,
+        );
+        let anchor = axis.offset_anchor().map(str::to_owned);
+        let mut labels: Vec<(f64, String)> = axis.ticks.into_iter().rev().collect();
+        // The unit rides on the top label, as it does on every framed plot's
+        // Y axis; an anchor at the column's head carries it instead.
+        if anchor.is_none()
+            && let Some((_, top)) = labels.first_mut()
+        {
+            *top = tick_with_unit(top, strip.unit);
+        }
         Self {
             readouts: Some(readouts),
             flat,
             labels,
+            anchor,
         }
     }
 
@@ -904,26 +939,23 @@ fn extent(trace: &WaveformTrace) -> (f64, f64) {
     ends.unwrap_or((0.0, 1.0))
 }
 
-/// The shared time axis, labelled once under the whole frame.
-fn paint_time_axis(ui: &Ui, frame: Rect, span: PreviewWindow) {
+/// The shared time axis under the whole frame, in the kit plot's own row:
+/// plain values under their ticks and `TIME · s` in the gutter beside them.
+fn paint_time_axis(ui: &Ui, rect: Rect, frame: Rect, span: PreviewWindow, caption: &str) {
     let t = Tokens::get(ui.ctx());
-    let (start, stop) = (span.start, span.stop);
-    let digits = tick_digits(stop - start);
-    for (fraction, value) in [(0.0_f32, start), (0.5, (start + stop) * 0.5), (1.0, stop)] {
-        let x = egui::lerp(frame.left()..=frame.right(), fraction);
-        let align = match fraction {
-            f if f <= 0.0 => Align2::LEFT_TOP,
-            f if f >= 1.0 => Align2::RIGHT_TOP,
-            _ => Align2::CENTER_TOP,
-        };
-        ui.painter().text(
-            pos2(x, frame.bottom() + X_AXIS_GAP),
-            align,
-            axis_label(value, "s", digits),
-            theme::mono(tokens::FS_0, FontWeight::Regular),
-            t.color.text_faint,
-        );
-    }
+    let axis = Axis::linear(span.start, span.stop, "s");
+    paint_x_axis_row(
+        ui.painter(),
+        Rect::from_min_max(pos2(rect.left(), frame.bottom()), rect.max),
+        XAxisRow {
+            axis: &axis,
+            scale: XScale::Linear,
+            plot: frame.x_range(),
+            caption,
+            keep_clear: &[],
+        },
+        &t,
+    );
 }
 
 /// The two levels a curve runs between, for a row that has no room for a plot

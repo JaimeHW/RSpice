@@ -871,9 +871,12 @@ fn a_fast_source_is_previewed_over_its_first_periods() {
         "the run's own window left the header: {runs:?}"
     );
     assert!(
-        runs.iter()
-            .any(|run| run.starts_with("4 ") && run.ends_with('s')),
+        microsecond_ticks(&runs).contains(&4.0),
         "the time axis does not end at the span's end: {runs:?}"
+    );
+    assert!(
+        runs.contains(&"TIME \u{b7} s"),
+        "the time axis does not state its unit once, in its gutter: {runs:?}"
     );
     assert!(
         !runs.iter().any(|run| run.contains("envelope")),
@@ -892,8 +895,9 @@ fn the_after_strip_shows_a_delayed_stimulus_first_edge() {
     let painted = painted(Scene::UseDelayed, egui::vec2(1024.0, 640.0), Mode::Dark);
     let runs = painted.text.lines().collect::<Vec<_>>();
     assert!(
-        runs.iter()
-            .any(|run| run.starts_with("104 ") && run.ends_with('s')),
+        microsecond_ticks(&runs)
+            .into_iter()
+            .any(|tick| tick >= 100.0),
         "the time axis does not reach past the delayed edge: {runs:?}"
     );
     assert!(
@@ -904,6 +908,15 @@ fn the_after_strip_shows_a_delayed_stimulus_first_edge() {
         !runs.iter().any(|run| run.contains("envelope")),
         "a row was drawn as a band: {runs:?}"
     );
+}
+
+/// The time axis' values in microseconds: plain numbers under the plot, as
+/// the kit plot spells them, `4µ`.
+#[cfg(not(target_arch = "wasm32"))]
+fn microsecond_ticks(runs: &[&str]) -> Vec<f64> {
+    runs.iter()
+        .filter_map(|run| run.strip_suffix('\u{b5}')?.parse().ok())
+        .collect()
 }
 
 /// Whether a painted run holds a number in exponent notation. Spelled out
