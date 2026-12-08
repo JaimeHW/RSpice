@@ -83,7 +83,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 use crate::simulation::plan::{AnalysisDraft, SimulationPlan};
-use crate::state::stimulus_library::definition::StimulusId;
+use crate::state::stimulus_library::definition::{StimulusFamily, StimulusId};
 use crate::state::stimulus_library::follow::Drive;
 use crate::state::workspace::DesignProjection;
 use crate::state::{
@@ -169,7 +169,8 @@ pub struct PlacedSource {
     /// The deck spelling, which is what a plan's source field holds.
     pub reference: String,
     pub is_voltage: bool,
-    /// The waveform family, which for these components is the kind itself.
+    /// The waveform family, which for these components is the kind itself,
+    /// by the plain name the Stimulus Library gives the type.
     pub family: &'static str,
     /// The one number that identifies this source at a glance.
     pub key_figure: KeyFigure,
@@ -286,13 +287,13 @@ impl PlacedSource {
         if self.is_voltage { "V" } else { "I" }
     }
 
-    /// `PULSE · PER 2us`, the row's one-line identity, its number spelled as
+    /// `Pulse · PER 2us`, the row's one-line identity, its number spelled as
     /// the deck spells it.
     pub fn summary(&self) -> String {
         self.summary_spelled(deck_spelling)
     }
 
-    /// [`Self::summary`], its number spelled by `spell`: `PULSE · PER 2 µs`
+    /// [`Self::summary`], its number spelled by `spell`: `Pulse · PER 2 µs`
     /// on a surface whose readouts beside it are spelled that way.
     #[must_use]
     pub fn summary_spelled(&self, spell: impl Fn(f64, &str) -> String) -> String {
@@ -1309,7 +1310,10 @@ fn ac_drive(component: &Component, params: &HashMap<String, String>) -> (String,
 }
 
 /// The waveform family label, or `None` for anything that is not an
-/// independent source.
+/// independent source: the plain name the Stimulus Library gives the type,
+/// as every surface that names a source's function names it, and `AC` for a
+/// source that drives an AC analysis alone, a type the library does not hold.
+/// The keyword the netlist line spells the type with is the line's own.
 ///
 /// Controlled sources, behavioural sources and RF ports are excluded: none of
 /// them is an excitation a plan can name as a source, and listing them would
@@ -1318,21 +1322,45 @@ fn ac_drive(component: &Component, params: &HashMap<String, String>) -> (String,
 /// [`placed_rf_ports`].
 const fn source_family(kind: ComponentType) -> Option<&'static str> {
     Some(match kind {
-        ComponentType::VoltageSource | ComponentType::CurrentSource => "DC",
+        ComponentType::VoltageSource | ComponentType::CurrentSource => {
+            StimulusFamily::Dc.plain_name()
+        }
         ComponentType::VoltageSourceAc | ComponentType::CurrentSourceAc => "AC",
-        ComponentType::VoltageSourcePulse | ComponentType::CurrentSourcePulse => "PULSE",
-        ComponentType::VoltageSourceSin | ComponentType::CurrentSourceSin => "SIN",
-        ComponentType::VoltageSourcePwl | ComponentType::CurrentSourcePwl => "PWL",
-        ComponentType::VoltageSourcePwlFile | ComponentType::CurrentSourcePwlFile => "PWL FILE",
-        ComponentType::VoltageSourceExp | ComponentType::CurrentSourceExp => "EXP",
-        ComponentType::VoltageSourceSffm | ComponentType::CurrentSourceSffm => "SFFM",
-        ComponentType::VoltageSourceAm | ComponentType::CurrentSourceAm => "AM",
-        ComponentType::VoltageSourcePat | ComponentType::CurrentSourcePat => "PAT",
-        ComponentType::VoltageSourceNoise | ComponentType::CurrentSourceNoise => "TRNOISE",
-        ComponentType::VoltageSourceRandom | ComponentType::CurrentSourceRandom => "TRRANDOM",
-        ComponentType::VoltageSourcePrbs | ComponentType::CurrentSourcePrbs => "LFSR",
+        ComponentType::VoltageSourcePulse | ComponentType::CurrentSourcePulse => {
+            StimulusFamily::Pulse.plain_name()
+        }
+        ComponentType::VoltageSourceSin | ComponentType::CurrentSourceSin => {
+            StimulusFamily::Sin.plain_name()
+        }
+        ComponentType::VoltageSourcePwl | ComponentType::CurrentSourcePwl => {
+            StimulusFamily::Pwl.plain_name()
+        }
+        ComponentType::VoltageSourcePwlFile | ComponentType::CurrentSourcePwlFile => {
+            StimulusFamily::PwlFile.plain_name()
+        }
+        ComponentType::VoltageSourceExp | ComponentType::CurrentSourceExp => {
+            StimulusFamily::Exp.plain_name()
+        }
+        ComponentType::VoltageSourceSffm | ComponentType::CurrentSourceSffm => {
+            StimulusFamily::Sffm.plain_name()
+        }
+        ComponentType::VoltageSourceAm | ComponentType::CurrentSourceAm => {
+            StimulusFamily::Am.plain_name()
+        }
+        ComponentType::VoltageSourcePat | ComponentType::CurrentSourcePat => {
+            StimulusFamily::Pat.plain_name()
+        }
+        ComponentType::VoltageSourceNoise | ComponentType::CurrentSourceNoise => {
+            StimulusFamily::Trnoise.plain_name()
+        }
+        ComponentType::VoltageSourceRandom | ComponentType::CurrentSourceRandom => {
+            StimulusFamily::Trrandom.plain_name()
+        }
+        ComponentType::VoltageSourcePrbs | ComponentType::CurrentSourcePrbs => {
+            StimulusFamily::Prbs.plain_name()
+        }
         ComponentType::VoltageSourceMultiTone | ComponentType::CurrentSourceMultiTone => {
-            "SIN … TONE"
+            StimulusFamily::MultiTone.plain_name()
         }
         _ => return None,
     })
@@ -1359,7 +1387,7 @@ const fn is_voltage_source(kind: ComponentType) -> bool {
 }
 
 /// What one source is, in the words a narrow column has room for:
-/// `V · SIN · 1 kHz` — the quantity, the waveform family, and the one number
+/// `V · Sinusoidal · 1 kHz` — the quantity, the waveform family, and the one number
 /// that tells two sources of that family apart.
 ///
 /// Derived from a component rather than from a definition, so the Component
@@ -1480,7 +1508,7 @@ impl std::fmt::Display for KeyFigure {
     }
 }
 
-/// `SIN · 1 kHz`: a family and its figure, or the family alone.
+/// `Sinusoidal · 1 kHz`: a family and its figure, or the family alone.
 fn identity_words(family: &str, figure: &KeyFigure, spell: impl Fn(f64, &str) -> String) -> String {
     if figure.is_empty() {
         family.to_owned()
@@ -1959,7 +1987,7 @@ mod tests {
             "freq=1000",
         )]);
         let listed = placed_sources(&schematic, &StimulusLibrary::default(), None, None);
-        assert_eq!(listed[0].summary(), "SIN · 1kHz");
+        assert_eq!(listed[0].summary(), "Sinusoidal · 1kHz");
         assert_eq!(listed[0].quantity(), "V");
     }
 
@@ -1976,7 +2004,7 @@ mod tests {
             None,
             None,
         );
-        assert_eq!(listed[0].summary(), "DC · 5V");
+        assert_eq!(listed[0].summary(), "DC / AC · 5V");
     }
 
     /// The ampere that made atto unaffordable: `1A` is one ampere on every
@@ -1991,7 +2019,7 @@ mod tests {
             None,
             None,
         );
-        assert_eq!(listed[0].summary(), "DC · 1A");
+        assert_eq!(listed[0].summary(), "DC / AC · 1A");
         assert_eq!(listed[0].quantity(), "I");
     }
 
@@ -2005,7 +2033,7 @@ mod tests {
         ]);
         let listed = placed_sources(&schematic, &StimulusLibrary::default(), None, None);
         let summaries: Vec<String> = listed.iter().map(PlacedSource::summary).collect();
-        assert_eq!(summaries, vec!["PULSE · PER 1ms", "SIN · 10kHz"]);
+        assert_eq!(summaries, vec!["Pulse · PER 1ms", "Sinusoidal · 10kHz"]);
     }
 
     /// The point list is the primary property, so it lives in `value` rather

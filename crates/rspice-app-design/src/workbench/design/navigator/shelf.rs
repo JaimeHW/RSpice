@@ -1489,7 +1489,7 @@ fn stimulus_library_section(ui: &mut Ui, model: &mut Model) -> Option<String> {
 /// One Stimulus library row, resolved through the definition's own realization.
 struct StimulusShelfRow {
     name: String,
-    /// `V · SIN · 1 kHz`, from the instance this definition would place.
+    /// `V · Sinusoidal · 1 kHz`, from the instance this definition would place.
     meta: String,
     hover: String,
     /// The stimulus's type, by name and keyword, and its purpose, which a

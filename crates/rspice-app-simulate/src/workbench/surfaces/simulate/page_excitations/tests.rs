@@ -221,15 +221,15 @@ fn the_drawn_and_ac_columns_read_as_readouts() {
     assert_eq!(
         words("V1"),
         (
-            "DC \u{b7} 3.3 V".to_owned(),
+            "DC / AC \u{b7} 3.3 V".to_owned(),
             Some(("1 V".to_owned(), "0".to_owned()))
         )
     );
-    assert_eq!(words("V2"), ("SIN \u{b7} 1 kHz".to_owned(), None));
+    assert_eq!(words("V2"), ("Sinusoidal \u{b7} 1 kHz".to_owned(), None));
     assert_eq!(
         words("I1"),
         (
-            "DC \u{b7} 1 mA".to_owned(),
+            "DC / AC \u{b7} 1 mA".to_owned(),
             Some(("2 mA".to_owned(), "90".to_owned()))
         )
     );

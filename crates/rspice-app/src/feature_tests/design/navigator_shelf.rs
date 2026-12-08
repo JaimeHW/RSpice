@@ -1357,14 +1357,14 @@ fn a_stimulus_definition_is_listed_as_a_part_and_arms_the_cursor() {
         "a query answers in one ranked list, not under the catalog's sections: {text}"
     );
     assert!(
-        paints_line(&text, "V \u{00b7} SIN \u{00b7} 1kHz"),
+        paints_line(&text, "V \u{00b7} Sinusoidal \u{00b7} 1kHz"),
         "the meta column reads the instance the definition would place: {text}"
     );
 
     // Aimed at the meta cell rather than the name: the query that reveals the
     // section is the definition's own name, so the search field paints that
     // string first and a press aimed at it lands in the text box.
-    let row = run_rect(&runs, "V \u{00b7} SIN \u{00b7} 1kHz")
+    let row = run_rect(&runs, "V \u{00b7} Sinusoidal \u{00b7} 1kHz")
         .expect("the definition is rendered as a row");
     let _ = shelf.frame(click_events(row.center()));
     assert_eq!(

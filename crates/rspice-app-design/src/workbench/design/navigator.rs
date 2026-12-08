@@ -172,7 +172,7 @@ fn occurrence_object_row(ui: &mut Ui, row: OccurrenceObjectRow<'_>) -> Response 
     // The row is named by its reference, so the reference reads whole and the
     // meta takes the room left beside it, elided. Sized the other way round, a
     // source's reading clipped its name to its first letter: `V1` read `V`
-    // beside `V · DC · 1V · transient drive`, with nothing to say so.
+    // beside `V · DC / AC · 1V · transient drive`, with nothing to say so.
     let label_width = ui
         .painter()
         .layout_no_wrap(announced.clone(), font.clone(), t.color.text)
