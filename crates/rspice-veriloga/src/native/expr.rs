@@ -1928,7 +1928,8 @@ impl NativeProgram {
                 Instruction::RowIntegratedDdt
                 | Instruction::RowIntegratedDdtDerivative
                 | Instruction::StoreLocal(_)
-                | Instruction::LoadLocal(_) => {
+                | Instruction::LoadLocal(_)
+                | Instruction::JumpBack(_) => {
                     return Err(JitError::unsupported_program_op(
                         model.clone(),
                         instruction_name(instruction).to_string(),
@@ -9521,6 +9522,7 @@ fn instruction_name(instruction: &Instruction) -> &'static str {
         Instruction::RowIntegratedDdtDerivative => "RowIntegratedDdtDerivative",
         Instruction::StoreLocal(_) => "StoreLocal",
         Instruction::LoadLocal(_) => "LoadLocal",
+        Instruction::JumpBack(_) => "JumpBack",
         Instruction::IdtJacobian => "IdtJacobian",
         Instruction::TableDerivativeApply(_) => "TableDerivativeApply",
         Instruction::LimitState(_) => "LimitState",

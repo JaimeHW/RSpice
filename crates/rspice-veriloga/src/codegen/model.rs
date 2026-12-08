@@ -1074,7 +1074,8 @@ pub enum Instruction {
     AbsDelayStateDerivativeMax(usize),
     /// Pop a condition; skip this many following instructions when it is zero.
     JumpIfFalse(usize),
-    /// Skip this many following instructions. Generated jumps are forward only.
+    /// Skip this many following instructions. Only [`Self::JumpBack`] goes
+    /// backward.
     Jump(usize),
     /// Type-resolved signed 32-bit arithmetic.
     IntegerArithmetic(crate::integer_runtime::IntegerArithmeticOperation),
@@ -1132,6 +1133,9 @@ pub enum Instruction {
     /// Push this program's local, which an earlier instruction stored.
     /// Stack: `[] -> [value]`
     LoadLocal(usize),
+    /// Resume this many instructions before the one after this jump: a
+    /// loop's back edge. Stack: `[] -> []`
+    JumpBack(usize),
 }
 
 impl CompiledModel {

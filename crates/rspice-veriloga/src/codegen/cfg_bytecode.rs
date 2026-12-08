@@ -13,8 +13,8 @@
 //! no other), so the lowering covers exactly those. Each value lives in a
 //! local of its own, so a value the slice reads twice is computed once, and
 //! each block runs only when the control flow that reached it was taken. The
-//! blocks are laid out in an order where every edge runs forward, which is
-//! the only way bytecode jumps.
+//! blocks are laid out in reverse postorder, so every edge runs forward but a
+//! loop's back edge, which [`Instruction::JumpBack`] takes.
 
 use super::Instruction;
 use crate::canonical_ir::cfg::is_leaf_kind;
@@ -25,13 +25,13 @@ use crate::canonical_ir::{
 use crate::expr_converter::GROUND_NODE;
 
 /// The code computing `outputs` of `function`, leaving them on the stack in
-/// order, or `None` for a function this cannot lower: a loop, or a value
-/// outside the slice's vocabulary.
+/// order, or `None` for a function with a value outside the slice's
+/// vocabulary.
 pub(crate) fn lower_pure_cfg(
     function: &CfgFunction,
     outputs: &[ValueId],
 ) -> Option<Vec<Instruction>> {
-    let order = forward_order(function)?;
+    let order = block_order(function);
     let mut lowering = Lowering {
         function,
         code: Vec::new(),
@@ -52,7 +52,7 @@ pub(crate) fn lower_pure_cfg(
             CfgTerminator::Jump { target, args } => {
                 lowering.pass(*target, args)?;
                 if Some(*target) != next {
-                    pending.push((lowering.jump(), Target::Block(*target)));
+                    lowering.jump(*target, &starts, &mut pending);
                 }
             }
             CfgTerminator::Branch {
@@ -66,16 +66,17 @@ pub(crate) fn lower_pure_cfg(
                 let to_else = lowering.code.len();
                 lowering.code.push(Instruction::JumpIfFalse(0));
                 lowering.pass(*then_target, then_args)?;
-                pending.push((lowering.jump(), Target::Block(*then_target)));
+                lowering.jump(*then_target, &starts, &mut pending);
                 pending.push((to_else, Target::Here(lowering.code.len())));
                 lowering.pass(*else_target, else_args)?;
                 if Some(*else_target) != next {
-                    pending.push((lowering.jump(), Target::Block(*else_target)));
+                    lowering.jump(*else_target, &starts, &mut pending);
                 }
             }
             CfgTerminator::Return => {
                 if next.is_some() {
-                    pending.push((lowering.jump(), Target::End));
+                    lowering.code.push(Instruction::Jump(0));
+                    pending.push((lowering.code.len() - 1, Target::End));
                 }
             }
             CfgTerminator::Wait { .. } | CfgTerminator::Unset => return None,
@@ -123,10 +124,22 @@ impl Lowering<'_> {
         })
     }
 
-    /// A jump whose distance is filled in once its target is placed.
-    fn jump(&mut self) -> usize {
-        self.code.push(Instruction::Jump(0));
-        self.code.len() - 1
+    /// A jump to `target`: back to a block already placed, or forward by a
+    /// distance filled in once it is.
+    fn jump(
+        &mut self,
+        target: BlockId,
+        starts: &[Option<usize>],
+        pending: &mut Vec<(usize, Target)>,
+    ) {
+        let at = self.code.len();
+        if let Some(start) = starts[usize::from(target)] {
+            // A jump at `at` back by `back` resumes at `at + 1 - back`.
+            self.code.push(Instruction::JumpBack(at + 1 - start));
+        } else {
+            self.code.push(Instruction::Jump(0));
+            pending.push((at, Target::Block(target)));
+        }
     }
 
     /// Bind `target`'s parameters to `args`, all read before any is written.
@@ -192,6 +205,10 @@ impl Lowering<'_> {
             return Some(());
         }
         match kind {
+            CfgValueKind::Unary {
+                op: CfgUnaryOp::LimitedExpDerivative,
+                input,
+            } => self.limited_exp_derivative(*input)?,
             CfgValueKind::Unary { op, input } => {
                 self.push(*input)?;
                 if let Some(instruction) = unary(*op)? {
@@ -249,6 +266,35 @@ impl Lowering<'_> {
         self.code.push(Instruction::StoreLocal(local));
         Some(())
     }
+
+    /// The clamped exponential's derivative, which the derivative pass
+    /// introduces and no instruction spells: the exponential between the
+    /// thresholds, zero below and `exp` of the threshold above, as the native
+    /// route spells it. Each arm runs only when taken, so an exponential that
+    /// overflows in the arm not taken cannot spoil a small-signal program.
+    fn limited_exp_derivative(&mut self, input: ValueId) -> Option<()> {
+        use rspice_veriloga_runtime::{LIMEXP_MAX, LIMITED_EXP_THRESHOLD};
+
+        self.push(input)?;
+        self.code.extend([
+            Instruction::PushConst(LIMITED_EXP_THRESHOLD),
+            Instruction::Gt,
+            Instruction::JumpIfFalse(2),
+            Instruction::PushConst(LIMEXP_MAX),
+            Instruction::Jump(8),
+        ]);
+        self.push(input)?;
+        self.code.extend([
+            Instruction::PushConst(-LIMITED_EXP_THRESHOLD),
+            Instruction::Lt,
+            Instruction::JumpIfFalse(2),
+            Instruction::PushConst(0.0),
+            Instruction::Jump(2),
+        ]);
+        self.push(input)?;
+        self.code.push(Instruction::Exp);
+        Some(())
+    }
 }
 
 /// The instruction applying `op`, `Some(None)` for one that keeps its
@@ -261,6 +307,7 @@ fn unary(op: CfgUnaryOp) -> Option<Option<Instruction>> {
         CfgUnaryOp::Exp => Instruction::Exp,
         CfgUnaryOp::LimExp => Instruction::Limexp,
         CfgUnaryOp::LimitedExp => Instruction::LimitedExp,
+        // Spelled out by `Lowering::limited_exp_derivative`.
         CfgUnaryOp::LimitedExpDerivative => return None,
         CfgUnaryOp::Ln => Instruction::Log,
         CfgUnaryOp::Log10 => Instruction::Log10,
@@ -308,9 +355,10 @@ fn binary(op: CfgBinaryOp) -> Instruction {
     }
 }
 
-/// The blocks reachable from the entry, each after every block with an edge
-/// into it, or `None` for a function with a loop.
-fn forward_order(function: &CfgFunction) -> Option<Vec<BlockId>> {
+/// The blocks reachable from the entry in reverse postorder: each after
+/// every block with an edge into it, except the block whose edge closes a
+/// loop.
+fn block_order(function: &CfgFunction) -> Vec<BlockId> {
     let successors = |block: BlockId| -> Vec<BlockId> {
         match &function.block(block).terminator {
             CfgTerminator::Jump { target, .. } => vec![*target],
@@ -322,30 +370,25 @@ fn forward_order(function: &CfgFunction) -> Option<Vec<BlockId>> {
             _ => Vec::new(),
         }
     };
-    // Depth-first, recording each block once all its successors are done;
-    // a successor still open is a back edge.
-    let mut state = vec![0_u8; function.blocks.len()];
+    // Depth-first, recording each block once all its successors are done; a
+    // successor already seen, still open or not, is not entered again.
+    let mut seen = vec![false; function.blocks.len()];
     let mut postorder = Vec::new();
     let mut stack = vec![(function.entry, successors(function.entry), 0_usize)];
-    state[usize::from(function.entry)] = 1;
+    seen[usize::from(function.entry)] = true;
     while let Some((block, next, at)) = stack.last_mut() {
         if let Some(&successor) = next.get(*at) {
             *at += 1;
-            match state[usize::from(successor)] {
-                0 => {
-                    state[usize::from(successor)] = 1;
-                    let following = successors(successor);
-                    stack.push((successor, following, 0));
-                }
-                1 => return None,
-                _ => {}
+            if !seen[usize::from(successor)] {
+                seen[usize::from(successor)] = true;
+                let following = successors(successor);
+                stack.push((successor, following, 0));
             }
         } else {
-            state[usize::from(*block)] = 2;
             postorder.push(*block);
             stack.pop();
         }
     }
     postorder.reverse();
-    Some(postorder)
+    postorder
 }

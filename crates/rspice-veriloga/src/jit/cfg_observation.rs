@@ -11,7 +11,7 @@ use super::plan_program::{BlockProgram, PlanProgram};
 use super::{JitError, JitResult};
 use crate::canonical_ir::cfg_lower::CfgModel;
 use crate::canonical_ir::{
-    CanonicalIrArtifact, CfgStateAllocation, differentiate, prune_cfg_to_outputs,
+    CanonicalIrArtifact, CfgStateAllocation, CfgValueKind, differentiate, prune_cfg_to_outputs,
 };
 use crate::codegen::CompiledModel;
 use crate::codegen::state_renumbering::StateSlotMapping;
@@ -24,8 +24,21 @@ pub(super) fn build(
         model: model.name.clone(),
         detail: detail.into(),
     };
-    let cfg = CfgModel::from_hir_for_executable_observation(&artifact.hir, &artifact.mir)
+    let mut cfg = CfgModel::from_hir_for_executable_observation(&artifact.hir, &artifact.mir)
         .map_err(|errors| refuse(format!("canonical observation lowering: {errors:?}")))?;
+    // A routed model's contributions integrate the charges of the `ddt`
+    // sites outside the held ones (see `crate::row_charge`), so such a site
+    // adds nothing where it is written and keeps no record, as its bytecode
+    // reads it.
+    if let Some(plan) = model.row_charges.as_ref() {
+        for value in &mut cfg.function.values {
+            if let CfgValueKind::Ddt { operator, .. } = value.kind
+                && !plan.held().contains(&operator)
+            {
+                value.kind = CfgValueKind::RealConstant(0.0);
+            }
+        }
+    }
     let variables: HashMap<_, _> = model
         .variable_names
         .iter()

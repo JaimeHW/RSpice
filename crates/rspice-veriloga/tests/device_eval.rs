@@ -2323,6 +2323,30 @@ fn a_weight_chosen_by_bias_integrates_the_weighted_charge_across_its_switch() {
 }
 
 #[test]
+fn a_routed_charge_its_model_scales_in_a_loop_integrates_as_the_weighted_charge_does() {
+    // The charge above, scaled by a factor a loop sums to one, as EKV3's
+    // stress factors are: the contribution integrates its whole charge
+    // through the loop, on every backend.
+    let fixture = compile(
+        "module looped_weight(p,n,c); inout p,n,c; electrical p,n,c; parameter integer N=4; real k; integer i;
+         analog begin k=0.0; i=0; while (i<N) begin k=k+0.25; i=i+1; end
+         I(p,n)<+((V(c,n)>0)?2.0:4.0)*ddt(k*V(p,n)); end endmodule",
+    );
+    let mut device = fixture.device("X", &[1, 0, 2]);
+    device.try_set_analysis_type(0).unwrap();
+    device.update_voltages(&[1.0, 4.0]);
+    assert_eq!(device.try_evaluate().unwrap(), vec![0.0]);
+    device.advance_state();
+    device.try_set_analysis_type(2).unwrap();
+    device.set_timestep(0.5);
+    device.update_voltages(&[3.0, -2.0]);
+    assert_eq!(device.try_evaluate().unwrap(), vec![20.0]);
+    let (matrix, rhs) = collect_stamps(&mut device, &[3.0, -2.0]);
+    assert_eq!(matrix[&(0, 0)], 8.0);
+    assert_eq!(rhs[&0], -(20.0 - 8.0 * 3.0));
+}
+
+#[test]
 fn analysis_continuation_retargets_only_matching_devices_without_initialization() {
     let fixture = compile(
         r#"module continued(p,n);

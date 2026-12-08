@@ -695,6 +695,7 @@ impl<'a, V: DynamicOperators> SmallSignalEngine<'a, V> {
     pub(super) fn execute_value(&mut self, program: &BytecodeProgram) -> Result<V, VmError> {
         self.stack.clear();
         let mut pc = 0;
+        let mut until_poll = rspice_veriloga_runtime::loop_abort::POLL_INTERVAL;
         while let Some(instruction) = program.instructions.get(pc) {
             pc += 1;
             let skip = match instruction {
@@ -707,6 +708,20 @@ impl<'a, V: DynamicOperators> SmallSignalEngine<'a, V> {
                     }
                 }
                 Instruction::Jump(skip) => *skip,
+                Instruction::JumpBack(back) => {
+                    // The same guard as a runtime loop's.
+                    until_poll -= 1;
+                    if until_poll == 0 {
+                        if rspice_veriloga_runtime::loop_abort::aborted() {
+                            return Err(VmError::Aborted);
+                        }
+                        until_poll = rspice_veriloga_runtime::loop_abort::POLL_INTERVAL;
+                    }
+                    pc = pc.checked_sub(*back).ok_or(VmError::InvalidInstruction(
+                        "backward jump is outside bytecode",
+                    ))?;
+                    continue;
+                }
                 _ => {
                     self.execute_instruction(instruction)?;
                     continue;
@@ -1179,7 +1194,7 @@ impl<V: FrequencyScalar> SmallSignalEngine<'_, V> {
 impl<V: DynamicOperators> SmallSignalEngine<'_, V> {
     fn execute_instruction(&mut self, instruction: &Instruction) -> Result<(), VmError> {
         match instruction {
-            Instruction::JumpIfFalse(_) | Instruction::Jump(_) => {
+            Instruction::JumpIfFalse(_) | Instruction::Jump(_) | Instruction::JumpBack(_) => {
                 return Err(VmError::InvalidInstruction(
                     "conditional jump requires a bytecode program",
                 ));
