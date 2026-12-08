@@ -65,6 +65,29 @@ pub struct ParametersPane<'a> {
     /// The instance parameters the bound model reads, when the host knows
     /// them; see [`property_form`].
     pub model_reads: Option<&'a [&'a str]>,
+    /// The stimulus a follower follows. Its function and every field the
+    /// stimulus sets are shown read-only, and the fields the source keeps
+    /// whatever drives it stay editable. `None` for a source that holds its
+    /// own values, which keeps the whole form.
+    pub driven_by: Option<&'a str>,
+}
+
+/// Whether a follower reads the property `name` from its stimulus rather
+/// than holding it, by the one ownership table the netlister reads. The
+/// instance's name and the symbol it is drawn with are its own.
+fn set_by_stimulus(name: &str) -> bool {
+    !matches!(name, "name" | "symbol")
+        && rspice_design::stimulus_library::ownership::owner(name)
+            == rspice_design::stimulus_library::ownership::Owner::Stimulus
+}
+
+/// Why a field the stimulus sets cannot be edited on its follower, and where
+/// it can.
+fn set_by_stimulus_reason(stimulus: &str) -> String {
+    format!(
+        "Set by the stimulus {stimulus}. Change it in the Stimulus Library, or choose Make local \
+         copy to give this source values of its own."
+    )
 }
 
 /// One headed group of the property form: a category and its rows, both in
@@ -413,7 +436,14 @@ fn parameters_contents(
             // The instance first and unheaded, as the dialog's title names
             // it; every group of parameters after it is headed, so a single
             // group is never left for the title alone to stand over.
-            identity_row(ui, draft, pane.identity, quantity_policy, number_locale);
+            identity_row(
+                ui,
+                draft,
+                pane.identity,
+                pane.driven_by,
+                quantity_policy,
+                number_locale,
+            );
             // What the instance is drawn as stands with what it is, before
             // any parameter.
             if !identity_rows.is_empty() {
@@ -425,6 +455,7 @@ fn parameters_contents(
                     advisories,
                     quantity_policy,
                     number_locale,
+                    pane.driven_by,
                     browse,
                 ));
             }
@@ -452,6 +483,7 @@ fn parameters_contents(
                     advisories,
                     quantity_policy,
                     number_locale,
+                    pane.driven_by,
                     browse,
                 ));
             }
@@ -461,12 +493,17 @@ fn parameters_contents(
                 // No heading here: the point table heads itself, and two
                 // stacked headings over one table read as two tables.
                 ui.add_space(GROUP_GAP);
-                let pwl_result = crate::pwl_editor::render_pwl_editor(
-                    ui,
-                    &mut draft.pwl_editor,
-                    quantity_policy,
-                    number_locale,
-                );
+                // A follower's points are its stimulus's.
+                let pwl_result = ui
+                    .add_enabled_ui(pane.driven_by.is_none(), |ui| {
+                        crate::pwl_editor::render_pwl_editor(
+                            ui,
+                            &mut draft.pwl_editor,
+                            quantity_policy,
+                            number_locale,
+                        )
+                    })
+                    .inner;
                 if pwl_result == crate::pwl_editor::PwlEditorResult::Modified {
                     draft.set_value(
                         "pwl_data",
@@ -503,6 +540,7 @@ fn parameters_contents(
                             advisories,
                             quantity_policy,
                             number_locale,
+                            pane.driven_by,
                             browse,
                         ));
                     }
@@ -573,6 +611,7 @@ fn identity_row(
     ui: &mut Ui,
     draft: &mut ComponentPropertyDraft,
     identity: InstanceIdentity<'_>,
+    driven_by: Option<&str>,
     quantity_policy: QuantityPresentationPolicy,
     number_locale: UiNumberLocale,
 ) {
@@ -614,9 +653,27 @@ fn identity_row(
         .and_then(source_functions);
     let kind_cell = |ui: &mut Ui, draft: &mut ComponentPropertyDraft| {
         if let Some(functions) = &functions {
-            ui.allocate_ui_with_layout(vec2(width, height), Layout::top_down(Align::Min), |ui| {
-                function_choice(ui, draft, functions, width, quantity_policy, number_locale);
+            // A follower's function is its stimulus's.
+            let cell = ui.add_enabled_ui(driven_by.is_none(), |ui| {
+                ui.allocate_ui_with_layout(
+                    vec2(width, height),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        function_choice(
+                            ui,
+                            draft,
+                            functions,
+                            width,
+                            quantity_policy,
+                            number_locale,
+                        );
+                    },
+                );
             });
+            if let Some(stimulus) = driven_by {
+                cell.response
+                    .on_disabled_hover_text(set_by_stimulus_reason(stimulus));
+            }
             return;
         }
         let (label, value, font) = if identity.master.is_empty() {
@@ -794,6 +851,14 @@ fn group_by_category(properties: &[PropertyDefinition]) -> Vec<PropertyGroup> {
 /// Rows are packed first, then measured, so every field block on a row shares
 /// one height and the columns below it stay aligned no matter how long an
 /// individual description or validation message runs.
+///
+/// On a follower of `driven_by`, a field the stimulus sets is drawn read-only
+/// with the reason in its hover, in its place on the grid: the reader sees
+/// what drives the source where they would edit it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the form's inputs, its two presentation policies, the follower's stimulus and the host's browse handler"
+)]
 fn property_grid(
     ui: &mut Ui,
     definitions: &[PropertyDefinition],
@@ -801,6 +866,7 @@ fn property_grid(
     advisories: &[SourceContractFinding],
     quantity_policy: QuantityPresentationPolicy,
     number_locale: UiNumberLocale,
+    driven_by: Option<&str>,
     browse: &mut impl FnMut(PropertyBrowseRequest<'_>, &mut ComponentPropertyDraft),
 ) -> Vec<(String, Id)> {
     let available = ui.available_width();
@@ -840,24 +906,32 @@ fn property_grid(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = CELL_GAP;
             for (definition, width) in row.iter().zip(&widths) {
+                let locked = driven_by.filter(|_| set_by_stimulus(&definition.name));
                 let control = ui
                     .push_id(("component-editor-property", &definition.name), |ui| {
-                        ui.allocate_ui_with_layout(
-                            vec2(*width, height),
-                            Layout::top_down(Align::Min),
-                            |ui| {
-                                render_property_field(
-                                    ui,
-                                    definition,
-                                    draft,
-                                    advisories,
-                                    quantity_policy,
-                                    number_locale,
-                                    browse,
-                                )
-                            },
-                        )
-                        .inner
+                        let cell = ui.add_enabled_ui(locked.is_none(), |ui| {
+                            ui.allocate_ui_with_layout(
+                                vec2(*width, height),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    render_property_field(
+                                        ui,
+                                        definition,
+                                        draft,
+                                        advisories,
+                                        quantity_policy,
+                                        number_locale,
+                                        browse,
+                                    )
+                                },
+                            )
+                            .inner
+                        });
+                        if let Some(stimulus) = locked {
+                            cell.response
+                                .on_disabled_hover_text(set_by_stimulus_reason(stimulus));
+                        }
+                        cell.inner
                     })
                     .inner;
                 controls.extend(control.map(|id| (definition.name.clone(), id)));
@@ -1579,6 +1653,7 @@ mod tests {
                         QuantityPresentationPolicy::default(),
                         UiNumberLocale::default(),
                         ParametersPane {
+                            driven_by: None,
                             identity: InstanceIdentity {
                                 name: Some("X1"),
                                 device: "Device",

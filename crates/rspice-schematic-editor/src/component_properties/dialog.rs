@@ -160,15 +160,24 @@ pub fn render_component_property_dialog(
         device: &context.subtitle,
         master: &context.library_cell,
     };
+    let driven_by = context
+        .stimulus
+        .as_ref()
+        .and_then(|stimulus| match &stimulus.follows {
+            super::SourceFollows::Stimulus(name) => Some(name.as_str()),
+            super::SourceFollows::Nothing | super::SourceFollows::Missing => None,
+        });
     let alone = ParametersPane {
         identity,
         beside_another: false,
         model_reads,
+        driven_by,
     };
     let beside = ParametersPane {
         identity,
         beside_another: true,
         model_reads,
+        driven_by,
     };
 
     let mut side_action = ComponentPropertyDialogResult::None;
