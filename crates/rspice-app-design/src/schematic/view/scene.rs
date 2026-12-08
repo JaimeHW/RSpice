@@ -244,6 +244,7 @@ pub(super) fn draw_scene(
             stale_instances: &stale_instances(painter.ctx(), state),
             off_sheet_references: &off_sheet_references(painter.ctx(), state.model),
             swept_values: &super::part_sweep::swept_texts(state.model),
+            drives: &follower_drives(state.model),
         },
         || state.model.sheet_text_variables(),
     );
@@ -336,6 +337,22 @@ fn plotted_trace_inks(state: &CanvasFacts<'_>) -> TraceInks {
 
 /// The values of the swept part whose value the pointer is on, named in a
 /// tooltip: `R1 resistance: 1k, 2k, 4k`.
+/// Each source of the open drawing that follows a stimulus, as the stimulus
+/// drives it, by part id: the canvas draws and letters it from there.
+fn follower_drives(
+    model: &Model,
+) -> std::collections::HashMap<u64, rspice_design::schematic::component::Component> {
+    let stimuli = &model.workspace.content.stimulus_library;
+    model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .filter(|part| part.follows.is_some())
+        .map(|part| (part.id, stimuli.driven(part).into_owned()))
+        .collect()
+}
+
 fn show_swept_values(
     painter: &Painter,
     available: Rect,

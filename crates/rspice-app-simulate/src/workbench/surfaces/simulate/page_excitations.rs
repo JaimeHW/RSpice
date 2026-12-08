@@ -3,10 +3,11 @@
 //! The design side of the plan: what this circuit is driven by. The plan's
 //! other registry pages own something the plan itself holds, so they can edit
 //! it in place. This one does not — a source is a placed instance, and the
-//! sheet that owns it is the schematic. So the page reads: a press selects a
-//! row where it stands, Simulate's bar offers the row's verbs, as does its
-//! right-click menu, and a double-click shows the instance on the schematic
-//! rather than pretending to edit it here.
+//! sheet that owns it is the schematic. A press selects a row where it
+//! stands; Simulate's bar and the row's right-click menu offer Show in
+//! schematic, Properties (the instance's own Component Properties, which
+//! edits it on its sheet) and, for a follower, its stimulus in the library;
+//! a double-click shows the instance on the schematic.
 //!
 //! Both this page and the Design navigator's rail render
 //! [`crate::simulation::placed_sources::design_sources`] and

@@ -434,7 +434,10 @@ fn a_refused_save_leaves_both_the_library_and_the_instance_as_they_were() {
     // A name the library already holds is refused before anything moves.
     app.state.design.stimulus_link.name = "sensor_drive".to_owned();
     let refusal = commit_save(&mut app.state, id).expect_err("the name is taken");
-    assert!(refusal.contains("already defines"), "{refusal}");
+    assert!(
+        refusal.contains("already has a stimulus named 'sensor_drive'"),
+        "{refusal}"
+    );
     assert_eq!(app.state.model.workspace.content.stimulus_library, held);
 
     // An instance transaction the schematic refuses takes the stimulus back
@@ -508,7 +511,7 @@ fn the_save_name_is_refused_in_the_models_own_words() {
     assert!(invalid.contains("is not a SPICE identifier"), "{invalid}");
     let duplicate = extract_refusal(&app.state.model, &component, "sensor_drive").expect("refused");
     assert!(
-        duplicate.contains("this project already defines 'sensor_drive'"),
+        duplicate.contains("This project already has a stimulus named 'sensor_drive'"),
         "{duplicate}"
     );
     assert!(extract_refusal(&app.state.model, &component, "v1_pulse").is_none());

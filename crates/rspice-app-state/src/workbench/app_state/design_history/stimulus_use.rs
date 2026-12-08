@@ -38,6 +38,31 @@ impl Model {
             .collect()
     }
 
+    /// Draw every source in the project that follows `stimulus` as the type
+    /// the stimulus has now, in every cell view the workspace holds, and
+    /// count them. A change of a stimulus's type calls this, so a follower's
+    /// symbol is never another type's.
+    pub fn retype_followers(&mut self, stimulus: StimulusId) -> usize {
+        let Some(kind) = self
+            .workspace
+            .content
+            .stimulus_library
+            .get(stimulus)
+            .map(|held| held.component_type())
+        else {
+            return 0;
+        };
+        let active_key = self.workspace.content.active_key();
+        let mut retyped = 0;
+        self.workspace.for_each_schematic_editor_mut(|key, buffer| {
+            let count = buffer.retype_followers(stimulus, kind);
+            if !key.eq_ignore_ascii_case(&active_key) {
+                retyped += count;
+            }
+        });
+        retyped + self.schematic.retype_followers(stimulus, kind)
+    }
+
     /// Make the source `component_id` follow `stimulus`, keeping every field
     /// the source owns, and say what happened.
     ///
@@ -104,6 +129,45 @@ impl Model {
             Some(name) => format!("{reference} has its own copy of {name}'s values."),
             None => format!("{reference} has its own values."),
         })
+    }
+
+    /// Commit an edit made to `shown`, a source as a surface shows it: what
+    /// it drives, for a follower. One component transaction.
+    ///
+    /// An edit of a follower's own fields keeps it following. An edit of what
+    /// it drives (its type, level or shape) makes it a local copy in the same
+    /// step, and the second value is the sentence that says so: the edit is
+    /// what the reader asked for, and silently dropping it, or writing it where
+    /// the line never reads it, would both lie.
+    pub fn edit_shown_component(
+        &mut self,
+        shown: &crate::state::Component,
+        mut candidate: crate::state::Component,
+        description: &str,
+    ) -> Result<(bool, Option<String>), String> {
+        let placed = self.placed_component(shown.id)?;
+        if placed.follows.is_none() {
+            return Ok((
+                self.edit_component_transaction(shown, candidate, description)?,
+                None,
+            ));
+        }
+        let library = &self.workspace.content.stimulus_library;
+        if *library.driven(&placed) != *shown {
+            return Err(
+                "The source changed while it was being edited. Edit it again as it is now."
+                    .to_owned(),
+            );
+        }
+        let stopped = library.settle_edit(&mut candidate);
+        let reference = candidate.spice_instance_name();
+        let committed = self.edit_component_transaction(&placed, candidate, description)?;
+        Ok((
+            committed,
+            stopped.filter(|_| committed).map(|stimulus| {
+                format!("{reference} no longer follows {stimulus}: it holds its own values now.")
+            }),
+        ))
     }
 
     fn placed_component(&self, component_id: u64) -> Result<crate::state::Component, String> {

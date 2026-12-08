@@ -396,7 +396,14 @@ pub fn begin_edit(
         .components
         .iter()
         .find(|component| component.id == component_id)
-        .cloned()
+        .map(|component| {
+            cx.model
+                .workspace
+                .content
+                .stimulus_library
+                .driven(component)
+                .into_owned()
+        })
     else {
         return false;
     };

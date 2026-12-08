@@ -129,7 +129,16 @@ pub(crate) fn open(state: &mut CanvasParts<'_>, id: u64, parameter: Option<&str>
         .components
         .iter()
         .find(|part| part.id == id)
-        .cloned()
+        // A follower's numbers are its stimulus's.
+        .map(|part| {
+            state
+                .model
+                .workspace
+                .content
+                .stimulus_library
+                .driven(part)
+                .into_owned()
+        })
     else {
         return;
     };
@@ -399,7 +408,8 @@ pub(crate) fn swept_texts(model: &Model) -> HashMap<u64, String> {
         let text = if parameter == PRINCIPAL_VALUE {
             summary
         } else {
-            format!("{} {parameter}={summary}", part.value.trim())
+            let driven = model.workspace.content.stimulus_library.driven(part);
+            format!("{} {parameter}={summary}", driven.value.trim())
         };
         texts.insert(part.id, text);
     }

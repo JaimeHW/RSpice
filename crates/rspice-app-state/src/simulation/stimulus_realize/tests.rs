@@ -568,6 +568,46 @@ fn a_stimulus_previews_its_project_relative_file_from_the_project_folder() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// The project's own file wins over the copy the stimulus stores: the
+/// library draws what a run of a follower reads, and the stored copy only
+/// where nothing locates the file.
+#[test]
+fn a_stimulus_previews_the_projects_file_rather_than_its_stored_copy() {
+    let folder = crate::fixture_root::canonical_temp_dir()
+        .join(format!("rspice-library-table-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(folder.join("data")).expect("a scratch folder");
+    std::fs::write(folder.join("data/ramp.csv"), "0 0\n1e-9 2.5\n2e-9 2.5\n").expect("a table");
+    let mut definition = StimulusDefinition::new(
+        "ramp",
+        ComponentType::VoltageSourcePwlFile,
+        crate::state::stimulus_library::now_unix_ms,
+    )
+    .expect("a definition");
+    definition.params = "file=data/ramp.csv".to_owned();
+    definition.data_file = Some(
+        rspice_design::stimulus_library::definition::StoredDataFile::new(
+            "data/ramp.csv",
+            b"0 0\n1e-9 9\n2e-9 9\n".to_vec(),
+        ),
+    );
+
+    let stored = StimulusRealization::of(&definition, SpanChoice::Transient, timing(2e-9), None);
+    assert_eq!(stored.defect, None, "the stored copy stands in");
+    let readouts = stored.readouts.expect("a drawn table has extremes");
+    assert!((readouts.maximum - 9.0).abs() < 1e-2, "{readouts:?}");
+
+    let project = StimulusRealization::of(
+        &definition,
+        SpanChoice::Transient,
+        timing(2e-9),
+        Some(&folder),
+    );
+    assert_eq!(project.defect, None);
+    let readouts = project.readouts.expect("a drawn table has extremes");
+    assert!((readouts.maximum - 2.5).abs() < 1e-2, "{readouts:?}");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 #[test]
 fn the_timing_caption_names_the_transient_and_whether_the_plan_holds_one() {
     assert_eq!(

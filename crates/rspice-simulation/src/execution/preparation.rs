@@ -482,6 +482,7 @@ where
                 root_schematic.document(),
                 &root_reference,
                 &hierarchy,
+                source_data.stimulus_library,
             )
             .map_err(|refusal| {
                 let named = inputs

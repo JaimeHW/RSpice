@@ -170,6 +170,13 @@ fn build_instance_replacement(
     validate_target_spec(target)?;
 
     let source = &authority.source_component;
+    // A follower draws its stimulus's type: another type here would be a
+    // drawing the line it writes does not match.
+    if source.follows.is_some() && target.kind() != source.kind {
+        return Err(SchematicReplacementError::FollowsStimulus {
+            reference: source.name.clone(),
+        });
+    }
     let source_terminals = terminal_placements(source, authority.source_spec.terminals())?;
 
     let mut replacement = source.clone();

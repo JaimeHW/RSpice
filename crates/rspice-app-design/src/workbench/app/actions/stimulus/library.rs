@@ -215,6 +215,9 @@ pub fn apply_draft(
         wb.prompt(error.to_string());
         return;
     }
+    if applied.component_type() != saved.component_type() {
+        model.retype_followers(saved.id());
+    }
     let renamed = applied.name().to_owned();
     if !renamed.eq_ignore_ascii_case(&name) {
         editor.rename_key(&name, &renamed);

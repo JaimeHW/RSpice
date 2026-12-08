@@ -95,7 +95,14 @@ pub fn commit_inline_session(model: &mut Model, wb: &mut WorkbenchSession) -> Re
     let result = if session.authority != inline_edit_authority(model) {
         Err("The document or hierarchy occurrence changed. Cancel this inspector draft and edit the current component.".to_owned())
     } else if let Some(candidate) = session.candidate {
-        model.edit_component_transaction(&session.expected, candidate, &session.description)
+        model
+            .edit_shown_component(&session.expected, candidate, &session.description)
+            .map(|(committed, stopped_following)| {
+                if let Some(line) = stopped_following {
+                    wb.prompt(line);
+                }
+                committed
+            })
     } else {
         Err(session
             .error

@@ -771,6 +771,7 @@ fn a_part_swept_in_one_copy_of_a_cell_leaves_the_other_copy_as_drawn() {
         top.document(),
         &root_view,
         &hierarchy,
+        rspice_design::stimulus_library::library::StimulusLibrary::empty(),
     )
     .expect("the part is in the design");
     let generated = crate::netlist_gen::generate_run_netlist(
@@ -823,6 +824,98 @@ fn a_part_swept_in_one_copy_of_a_cell_leaves_the_other_copy_as_drawn() {
     }
 }
 
+/// A source following a stimulus swept over three rise times is driven at
+/// each: the line is the stimulus's, with the deck parameter where its rise
+/// time stands, and a ramp to 1 V read 1 us in rises to 1 V, 0.5 V and
+/// 0.25 V. The stimulus keeps the rise time it holds.
+#[test]
+fn a_followers_rise_time_swept_over_three_values_drives_three_ramps() {
+    use rspice_design::stimulus_library::definition::StimulusDefinition;
+    use rspice_design::stimulus_library::library::StimulusLibrary;
+    use rspice_simulation_contract::run_set::PartSweep;
+    use rspice_vocabulary::hierarchy_path::InstancePath;
+
+    let mut ramp = StimulusDefinition::new("ramp", ComponentType::VoltageSourcePulse, || 42)
+        .expect("a stimulus");
+    ramp.value = "0".to_owned();
+    ramp.params = "v2=1 td=0 tr=1u tf=1u pw=10u per=20u".to_owned();
+    let mut bench = Bench::new();
+    let source = bench.place(ComponentType::VoltageSourcePulse, 0, 0, "V1", "", "");
+    let load = bench.place(ComponentType::Resistor, 200, 0, "R1", "1k", "");
+    bench.connect((source, 0), (load, 0));
+    bench.ground((source, 1));
+    bench.ground((load, 1));
+    bench.label((source, 0), "out");
+    ramp.use_on(&mut bench.state.document_mut_for_test().components[source])
+        .expect("the source uses the stimulus");
+    let mut stimuli = StimulusLibrary::default();
+    stimuli.insert(ramp).expect("the library takes it");
+
+    let buffers = std::collections::HashMap::<String, Schematic>::new();
+    let hierarchy = rspice_design::hierarchy::HierarchySource::from_buffers(&buffers);
+    let root_view = rspice_design_model::cell_view::CellViewRef::new("work", "top", "schematic");
+    let routes = crate::netlist_gen::PartSweepRoutes::resolve(
+        &[PartSweep {
+            dimension_id: "sweep-tr".to_owned(),
+            part: InstancePath::parse("/V1").expect("a path"),
+            parameter: "tr".to_owned(),
+            deck_name: "rspice_sweep_1".to_owned(),
+        }],
+        bench.state.document(),
+        &root_view,
+        &hierarchy,
+        &stimuli,
+    )
+    .expect("the follower holds its stimulus's rise time");
+    let source_data =
+        NetlistSourceData::project(&crate::netlist_gen::FixtureSourceFiles, None, &stimuli);
+    let generated = crate::netlist_gen::generate_run_netlist(
+        &bench.state,
+        &[],
+        &hierarchy,
+        &[],
+        &root_view,
+        &source_data,
+        Some(&routes),
+    );
+    assert!(
+        generated.errors.is_empty(),
+        "{:?}\n{}",
+        generated.errors,
+        generated.netlist
+    );
+    let line = generated
+        .netlist
+        .lines()
+        .find(|line| line.starts_with("V1 "))
+        .expect("the source's line");
+    assert!(
+        line.contains("PULSE(0 1 0 {rspice_sweep_1} 1u 10u 20u)"),
+        "{line}"
+    );
+    assert!(
+        generated.netlist.contains(".param rspice_sweep_1=1u"),
+        "the deck's own value is the stimulus's:\n{}",
+        generated.netlist
+    );
+    for (rise, level) in [("0.5u", 1.0), ("2u", 0.5), ("4u", 0.25)] {
+        let deck = crate::netlist_preparation::splice_before_terminal_end_card(
+            &generated.netlist,
+            &format!(".param rspice_sweep_1={rise}"),
+        );
+        let values = final_values(&deck, &["V(out)".to_owned()]);
+        assert!(
+            (values[0] - level).abs() < 1e-6,
+            "rise time {rise}: V(out) = {}\n{deck}",
+            values[0]
+        );
+    }
+    assert_eq!(
+        stimuli.by_name("ramp").expect("kept").params,
+        "v2=1 td=0 tr=1u tf=1u pw=10u per=20u"
+    );
+}
+
 /// A sweep of a part that is gone is refused naming the part.
 #[test]
 fn a_sweep_of_a_part_that_is_gone_is_refused_naming_it() {
@@ -841,6 +934,7 @@ fn a_sweep_of_a_part_that_is_gone_is_refused_naming_it() {
         top.document(),
         &rspice_design_model::cell_view::CellViewRef::new("work", "top", "schematic"),
         &hierarchy,
+        rspice_design::stimulus_library::library::StimulusLibrary::empty(),
     )
     .expect_err("R9 is not in the design");
     assert_eq!(refusal.dimension_id, "sweep-r9");

@@ -58,7 +58,7 @@ pub enum StimulusLinkMode {
 /// the dialog opens rather than resolved per frame: resolving the nets walks
 /// the sheet, and the dialog is modal, so nothing can move underneath it while
 /// it is up.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct StimulusLinkDialogState {
     pub open: bool,
     mode: StimulusLinkMode,
@@ -87,29 +87,6 @@ pub struct StimulusLinkDialogState {
     /// Every definition's list mini, evaluated once each while this dialog is
     /// open. See [`crate::properties::source_preview::ensure_minis`].
     minis: MiniCache,
-}
-
-impl Default for StimulusLinkDialogState {
-    fn default() -> Self {
-        Self {
-            open: false,
-            mode: StimulusLinkMode::default(),
-            component_id: 0,
-            reference: String::new(),
-            chip: String::new(),
-            missing: false,
-            card: String::new(),
-            nets: [String::new(), String::new()],
-            timing: PreviewTiming::default(),
-            pick: None,
-            filter: String::new(),
-            name: String::new(),
-            purpose: String::new(),
-            select_name: false,
-            error: None,
-            minis: MiniCache::new(),
-        }
-    }
 }
 
 impl StimulusLinkDialogState {

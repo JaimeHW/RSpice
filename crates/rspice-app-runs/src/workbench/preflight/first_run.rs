@@ -170,7 +170,13 @@ pub(crate) fn first_analysis_plan(model: &Model) -> Option<(SimulationPlan, Stri
         if components.is_empty() {
             return None;
         }
-        first_run(components)
+        // A source following a stimulus asks for what its stimulus drives.
+        let stimuli = &model.workspace.content.stimulus_library;
+        let driven = components
+            .iter()
+            .map(|component| stimuli.driven(component))
+            .collect::<Vec<_>>();
+        first_run(driven.iter().map(|component| &**component))
     };
     // Every step lands on a copy, and only a copy that took them all becomes
     // the plan: a refused step leaves the plan as it was.

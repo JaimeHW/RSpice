@@ -11,6 +11,7 @@ mod binding_ops;
 mod bus_ops;
 mod clipboard_ops;
 mod connection_ops;
+mod follower_ops;
 mod interface_repair_ops;
 mod junction_labels;
 mod layout_ops;

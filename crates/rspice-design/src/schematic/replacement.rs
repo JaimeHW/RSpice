@@ -370,29 +370,67 @@ pub enum SchematicReplacementError {
     ReadOnly,
     SelectExactlyOneInstance,
     StaleAuthority,
-    SourceInstanceMissing { component_id: u64 },
-    InvalidSourceContract { reason: String },
-    InvalidTargetContract { reason: String },
-    DuplicateTerminalName { name: String },
-    DuplicateParameterName { name: String },
-    AmbiguousTerminalAlias { name: String },
-    AmbiguousParameterAlias { name: String },
-    UnmappedConnectedTerminal { terminal: String },
-    MissingRequiredParameter { parameter: String },
-    MalformedParameterString { reason: String },
+    SourceInstanceMissing {
+        component_id: u64,
+    },
+    InvalidSourceContract {
+        reason: String,
+    },
+    InvalidTargetContract {
+        reason: String,
+    },
+    DuplicateTerminalName {
+        name: String,
+    },
+    DuplicateParameterName {
+        name: String,
+    },
+    AmbiguousTerminalAlias {
+        name: String,
+    },
+    AmbiguousParameterAlias {
+        name: String,
+    },
+    UnmappedConnectedTerminal {
+        terminal: String,
+    },
+    MissingRequiredParameter {
+        parameter: String,
+    },
+    MalformedParameterString {
+        reason: String,
+    },
     // Each wiring refusal names the pin whose wire stops it, and the part in
     // the way by the name the canvas shows: wire ids and points are nothing
     // the author can find.
-    StaleConnection { terminal: String },
-    UnsupportedInteriorConnection { terminal: String },
-    SharedWireAnchor { terminal: String },
-    FixedElectricalAnchor { terminal: String },
-    DegenerateWire { terminal: String },
-    OrthogonalRouteUnavailable { terminal: String },
+    StaleConnection {
+        terminal: String,
+    },
+    UnsupportedInteriorConnection {
+        terminal: String,
+    },
+    SharedWireAnchor {
+        terminal: String,
+    },
+    FixedElectricalAnchor {
+        terminal: String,
+    },
+    DegenerateWire {
+        terminal: String,
+    },
+    OrthogonalRouteUnavailable {
+        terminal: String,
+    },
     CoordinateOverflow,
-    GeometryCollision { other: String },
+    GeometryCollision {
+        other: String,
+    },
     NoChanges,
     CommitFailed,
+    /// The instance follows a stimulus, whose type is the one it draws.
+    FollowsStimulus {
+        reference: String,
+    },
 }
 
 impl fmt::Display for SchematicReplacementError {
@@ -494,6 +532,11 @@ impl fmt::Display for SchematicReplacementError {
                 .write_str("The selected instance already has the reviewed replacement contract."),
             Self::CommitFailed => formatter
                 .write_str("The validated instance replacement could not be committed atomically."),
+            Self::FollowsStimulus { reference } => write!(
+                formatter,
+                "{reference} follows a stimulus, so its type is the stimulus's. Make it a local \
+                 copy first, or use a stimulus of the type you want."
+            ),
         }
     }
 }

@@ -16,6 +16,8 @@ pub fn component_panel(
     id: u64,
     sheet: &SheetConnectivity,
 ) {
+    // A follower is shown as it drives: its stimulus's type, level and shape
+    // beside its own fields, which is the line it writes.
     let Some(component) = cx
         .model
         .schematic
@@ -23,7 +25,14 @@ pub fn component_panel(
         .components
         .iter()
         .find(|component| component.id == id)
-        .cloned()
+        .map(|component| {
+            cx.model
+                .workspace
+                .content
+                .stimulus_library
+                .driven(component)
+                .into_owned()
+        })
     else {
         cx.state.inspector_yields_to_sheet = true;
         return;

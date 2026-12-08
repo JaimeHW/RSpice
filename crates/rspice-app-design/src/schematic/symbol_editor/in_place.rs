@@ -262,6 +262,7 @@ fn draw_parent(
             stale_instances: &Default::default(),
             off_sheet_references: &Default::default(),
             swept_values: &Default::default(),
+            drives: &Default::default(),
         },
         // The parent's sheet is not the open one, so its notes letter
         // their field names.

@@ -19,6 +19,32 @@ impl Schematic {
         self.end_operation()
     }
 
+    /// Draw every source that follows `stimulus` as `kind`, the stimulus's
+    /// type, and count those that changed.
+    ///
+    /// Outside the drawing's history, as a cell rename rebinds placements:
+    /// the change belongs to the stimulus's edit, not to this drawing's, and
+    /// the line a follower writes already reads its type from the stimulus.
+    /// This keeps the symbol it is drawn with the stimulus's.
+    pub fn retype_followers(
+        &mut self,
+        stimulus: crate::stimulus_library::definition::StimulusId,
+        kind: crate::schematic::component_type::ComponentType,
+    ) -> usize {
+        let mut retyped = 0;
+        for component in &mut self.document.unstamped_mut().components {
+            if component.follows == Some(stimulus) && component.kind != kind {
+                component.kind = kind;
+                retyped += 1;
+            }
+        }
+        if retyped > 0 {
+            self.document.touch();
+            self.invalidate_topology();
+        }
+        retyped
+    }
+
     /// Make a just-placed source follow `stimulus`, inside the operation that
     /// placed it: the link is set and the source keeps only its own fields.
     pub fn set_placed_follows(

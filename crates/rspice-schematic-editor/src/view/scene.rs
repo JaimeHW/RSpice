@@ -98,6 +98,9 @@ pub struct SceneOverlays<'a> {
     /// What each part the run set sweeps letters in its value's place, such
     /// as `1k…10k (4)`, in the accent colour; absent for a part not swept.
     pub swept_values: &'a HashMap<u64, String>,
+    /// Each source that follows a stimulus, as the stimulus drives it: it is
+    /// drawn and lettered from there. Absent for every other part.
+    pub drives: &'a HashMap<u64, rspice_design::schematic::component::Component>,
 }
 
 pub struct SceneSymbols<'a> {
@@ -346,6 +349,7 @@ pub fn draw_content(
         } else {
             palette
         };
+        let component = overlays.drives.get(&component.id).unwrap_or(component);
         // A swept part letters its values where its value stands, in the
         // accent colour; the drawing keeps the value it holds.
         let swept;
@@ -774,6 +778,7 @@ mod band_tests {
                 stale_instances: &HashSet::new(),
                 off_sheet_references: &HashMap::new(),
                 swept_values: &HashMap::new(),
+                drives: &HashMap::new(),
             },
             SheetTextVariables::default,
         );
@@ -908,6 +913,7 @@ mod hover_tests {
                 stale_instances: &HashSet::new(),
                 off_sheet_references: &HashMap::new(),
                 swept_values: &HashMap::new(),
+                drives: &HashMap::new(),
             },
             SheetTextVariables::default,
         );

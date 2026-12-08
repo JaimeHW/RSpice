@@ -13,6 +13,7 @@ use rspice_design::parameters::{OWN_VALUE, numeric_parameters};
 use rspice_design::schematic::component::Component;
 use rspice_design::schematic::component_type::ComponentType;
 use rspice_design::schematic::document::SchematicDocument;
+use rspice_design::stimulus_library::library::StimulusLibrary;
 use rspice_design_model::cell_view::CellViewRef;
 use rspice_simulation_contract::run_set::PartSweep;
 use rspice_vocabulary::hierarchy_path::InstancePath;
@@ -53,11 +54,13 @@ impl PartSweepRoutes {
     /// `root_view`) and the cells `hierarchy` binds below it, or why one of
     /// them cannot run: its part is gone, holds no such number, sits in a
     /// cell that is not a drawing, or is swept in two copies of one cell.
+    /// A source following a stimulus holds the numbers of `stimuli`'s.
     pub fn resolve(
         sweeps: &[PartSweep],
         root: &SchematicDocument,
         root_view: &CellViewRef,
         hierarchy: &HierarchySource<'_>,
+        stimuli: &StimulusLibrary,
     ) -> Result<Self, PartSweepRefusal> {
         let mut routes = Self::default();
         for sweep in sweeps {
@@ -109,6 +112,7 @@ impl PartSweepRoutes {
                 .components
                 .iter()
                 .find(|component| component.name.eq_ignore_ascii_case(part_name))
+                .map(|component| stimuli.driven(component))
                 .ok_or_else(gone)?;
             let Some((_, authored)) = numeric_parameters(&part.value, &part.params)
                 .into_iter()

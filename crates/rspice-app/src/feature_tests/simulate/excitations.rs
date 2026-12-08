@@ -178,10 +178,10 @@ fn rendered_top_cell() -> String {
         .cell
 }
 
-/// A source no Stimulus Library definition overrides says where its card
-/// comes from, in words, and nothing in front of them.
+/// A source that follows no stimulus says its own fields drive it, in
+/// words, and nothing in front of them.
 #[test]
-fn a_source_no_definition_overrides_reads_from_schematic() {
+fn a_source_no_stimulus_drives_reads_as_drawn() {
     let rendered = render_with(
         SimulationPage::Excitations,
         1200.0,
@@ -189,11 +189,11 @@ fn a_source_no_definition_overrides_reads_from_schematic() {
     );
 
     assert!(
-        rendered.lines().any(|line| line.trim() == "From schematic"),
-        "the supply's Definition cell:\n{rendered}"
+        rendered.lines().any(|line| line.trim() == "As drawn"),
+        "the supply's Driven by cell:\n{rendered}"
     );
     assert!(
-        !rendered.contains("\u{2014} \u{b7} from schematic"),
+        !rendered.contains("\u{2014} \u{b7} As drawn"),
         "no dash stands in front of the words:\n{rendered}"
     );
 }
