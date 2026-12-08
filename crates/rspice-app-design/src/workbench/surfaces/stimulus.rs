@@ -26,7 +26,7 @@ mod data_file;
 mod footer;
 mod identity;
 pub(crate) mod new_menu;
-pub mod problems;
+pub(crate) mod problems;
 pub mod program;
 mod proof;
 mod pwl;
@@ -54,6 +54,8 @@ use crate::workbench::state::stimulus_editor::{LiveReading, read_field_from, sta
 use crate::workbench::state::{NAME_FIELD, POINTS_FIELD, PreviewSpan};
 
 use super::super::design_system::{WorkbenchIcon, empty_state_with_actions};
+
+pub use problems::refresh as refresh_problems;
 
 /// One thing the reader asked the instrument to do.
 ///
