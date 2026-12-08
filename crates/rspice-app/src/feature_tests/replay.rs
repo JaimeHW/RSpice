@@ -114,6 +114,8 @@ pub(super) struct Replay {
     frame: eframe::Frame,
     time: f64,
     screen: egui::Vec2,
+    /// The modifier keys held down while the frames run.
+    held: Modifiers,
 }
 
 impl Replay {
@@ -134,6 +136,7 @@ impl Replay {
             frame: eframe::Frame::_new_kittest(),
             time: 0.0,
             screen: vec2(1440.0, 1000.0),
+            held: Modifiers::NONE,
         }
     }
 
@@ -158,6 +161,7 @@ impl Replay {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.screen)),
                 time: Some(self.time),
                 focused: true,
+                modifiers: self.held,
                 events,
                 ..Default::default()
             },
@@ -186,14 +190,29 @@ impl Replay {
 
     /// A press and release at `at`, the pointer brought there first.
     pub(super) fn press_at(&mut self, at: egui::Pos2) -> Vec<Control> {
+        self.press_with(at, egui::PointerButton::Primary, Modifiers::NONE)
+    }
+
+    /// A press and release of `button` at `at` with `modifiers` held down,
+    /// the pointer brought there first: a Ctrl+click, or the press that
+    /// opens a context menu.
+    pub(super) fn press_with(
+        &mut self,
+        at: egui::Pos2,
+        button: egui::PointerButton,
+        modifiers: Modifiers,
+    ) -> Vec<Control> {
         let press = |pressed| egui::Event::PointerButton {
             pos: at,
-            button: egui::PointerButton::Primary,
+            button,
             pressed,
-            modifiers: Modifiers::NONE,
+            modifiers,
         };
+        self.held = modifiers;
         self.frames(vec![egui::Event::PointerMoved(at), press(true)]);
-        self.frames(vec![press(false)])
+        let released = self.frames(vec![press(false)]);
+        self.held = Modifiers::NONE;
+        released
     }
 
     pub(super) fn key(&mut self, key: Key, modifiers: Modifiers) -> Vec<Control> {
