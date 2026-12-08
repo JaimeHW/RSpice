@@ -75,12 +75,12 @@ fn followed<'a>(state: &CanvasFacts<'a>) -> Vec<&'a str> {
     names
 }
 
-/// The ids of the selected sources that follow a stimulus the library holds.
+/// The ids of the selected sources that follow a stimulus, whether or not
+/// the library still holds it: each can be given values of its own.
 fn followers(state: &CanvasFacts<'_>) -> Vec<u64> {
-    let library = &state.model.workspace.content.stimulus_library;
     selected_sources(state)
         .into_iter()
-        .filter(|source| library.drive_of(source).stimulus().is_some())
+        .filter(|source| source.follows.is_some())
         .map(|source| source.id)
         .collect()
 }
@@ -92,9 +92,8 @@ pub(super) fn shown(action: ContextAction, state: &CanvasFacts<'_>) -> bool {
         return false;
     }
     match action {
-        ContextAction::MakeLocalCopy | ContextAction::OpenStimulusDefinition => {
-            !followed(state).is_empty()
-        }
+        ContextAction::MakeLocalCopy => !followers(state).is_empty(),
+        ContextAction::OpenStimulusDefinition => !followed(state).is_empty(),
         ContextAction::SaveStimulus => sources.len() == 1,
         _ => true,
     }
@@ -144,6 +143,22 @@ pub(super) fn availability(action: ContextAction, state: &CanvasFacts<'_>) -> (b
                 );
             }
             writable
+        }
+        ContextAction::SaveStimulus => {
+            let library = &state.model.workspace.content.stimulus_library;
+            if selected_sources(state).into_iter().any(|source| {
+                matches!(
+                    library.drive_of(source),
+                    crate::state::stimulus_library::follow::Drive::Missing(_)
+                )
+            }) {
+                (
+                    false,
+                    crate::workbench::app::dialogs::stimulus_link::DELETED_STIMULUS_SAVE_REFUSAL,
+                )
+            } else {
+                writable
+            }
         }
         ContextAction::OpenStimulusDefinition => {
             if followed(state).len() > 1 {

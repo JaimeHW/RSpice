@@ -118,6 +118,12 @@ impl Model {
     /// stimulus's values as its own, as one undo step, and say what happened.
     /// The lines they write do not change.
     ///
+    /// A follower of a deleted stimulus has no stimulus values to copy: it
+    /// stops following with its type's default drive, as a newly placed
+    /// source of its type holds it (the type's default value, and every
+    /// driven field empty, so it reads the table the netlister and the
+    /// property sheets read), and keeps its own fields.
+    ///
     /// A local source reads its data file from disk, never from a stimulus's
     /// stored copy, so a file follower is made local only while the file it
     /// names is there to be read; otherwise the copy is refused with the
@@ -126,8 +132,22 @@ impl Model {
         let library = &self.workspace.content.stimulus_library;
         let mut edits = Vec::with_capacity(component_ids.len());
         let mut stimuli = Vec::new();
+        let mut deleted = Vec::new();
         for &component_id in component_ids {
             let expected = self.placed_component(component_id)?;
+            if matches!(
+                library.drive_of(&expected),
+                crate::state::stimulus_library::follow::Drive::Missing(_)
+            ) {
+                let mut candidate = expected.clone();
+                candidate.follows = None;
+                candidate.value = candidate.kind.default_value().to_owned();
+                candidate.params =
+                    crate::state::stimulus_library::ownership::split(&candidate.params).1;
+                deleted.push(expected.kind);
+                edits.push((expected, candidate));
+                continue;
+            }
             if let Some(name) = library
                 .drive_of(&expected)
                 .stimulus()
@@ -143,12 +163,20 @@ impl Model {
             library.make_local_copy(&mut candidate)?;
             edits.push((expected, candidate));
         }
-        let line = match (edits.len(), stimuli.as_slice()) {
-            (1, [name]) => format!(
+        let line = match (edits.len(), stimuli.as_slice(), deleted.as_slice()) {
+            (1, [], [kind]) => format!(
+                "{} now has its own {} values; its stimulus was deleted.",
+                references_of(&edits),
+                crate::state::stimulus_library::definition::StimulusFamily::of(*kind).map_or(
+                    "default",
+                    crate::state::stimulus_library::definition::StimulusFamily::label
+                )
+            ),
+            (1, [name], _) => format!(
                 "{} has its own copy of {name}'s values.",
                 references_of(&edits)
             ),
-            (1, _) => format!("{} has its own values.", references_of(&edits)),
+            (1, _, _) => format!("{} has its own values.", references_of(&edits)),
             _ => format!("{} hold their own values now.", references_of(&edits)),
         };
         self.edit_sources_transaction(&edits, "make local copy")?;

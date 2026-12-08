@@ -164,8 +164,9 @@ pub fn render_component_property_dialog(
         .stimulus
         .as_ref()
         .and_then(|stimulus| match &stimulus.follows {
-            super::SourceFollows::Stimulus(name) => Some(name.as_str()),
-            super::SourceFollows::Nothing | super::SourceFollows::Missing => None,
+            super::SourceFollows::Stimulus(name) => Some(super::DrivenBy::Stimulus(name.as_str())),
+            super::SourceFollows::Missing => Some(super::DrivenBy::DeletedStimulus),
+            super::SourceFollows::Nothing => None,
         });
     let alone = ParametersPane {
         identity,

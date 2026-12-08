@@ -238,6 +238,59 @@ fn a_local_copy_of_several_followers_writes_the_same_lines_in_one_step() {
     }
 }
 
+/// A follower whose stimulus was deleted is made local with its own type's
+/// default drive, in one undo step, and saying it as a stimulus is refused:
+/// it holds no waveform, so the stimulus saved would be empty.
+#[test]
+fn a_follower_of_a_deleted_stimulus_is_made_local_and_never_saved() {
+    let (mut app, id) = fixture();
+    let held = held(&app, "sensor_drive");
+    commit_use(&mut app.state.model, &[id], &held).expect("follows");
+    app.state
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .delete(held.id())
+        .expect("deleted");
+    let orphan = instance_of(&app, id);
+
+    let mut link = StimulusLinkDialogState::default();
+    let refusal = open_stimulus_link(&mut link, &app.state.model, id, StimulusLinkMode::Save)
+        .expect_err("nothing to save");
+    assert!(
+        refusal.contains("follows a deleted stimulus, so it has no waveform to save"),
+        "{refusal}"
+    );
+
+    let said = app.state.model.make_local_copy(id).expect("made local");
+    assert_eq!(
+        said,
+        "V1 now has its own SIN values; its stimulus was deleted."
+    );
+    let local = instance_of(&app, id);
+    assert_eq!(local.follows, None);
+    assert_eq!(local.kind, orphan.kind, "it keeps its type");
+    assert_eq!(
+        local.value,
+        local.kind.default_value(),
+        "it drives as a newly placed source of its type"
+    );
+    let line = rspice_app_state::simulation::stimulus_realize::stated_card_text(
+        &local,
+        ["drive", "0"],
+        &app.state.model.workspace.content.stimulus_library,
+    )
+    .expect("a local source writes its line");
+    assert!(line.contains("SIN"), "its type's default drive: {line}");
+
+    assert!(
+        app.state.model.schematic.undo(),
+        "making it local is undoable"
+    );
+    assert_eq!(instance_of(&app, id), orphan, "one undo takes it back");
+}
+
 /// Using a stimulus of the other quantity is refused with the model's own
 /// sentence, and the sheet is left exactly as it was.
 #[test]

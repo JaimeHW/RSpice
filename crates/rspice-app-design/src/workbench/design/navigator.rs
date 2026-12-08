@@ -1779,7 +1779,8 @@ fn source_tooltip(
         Following::Stimulus { name, .. } => lines.push(format!("Follows the stimulus {name}")),
         Following::Missing => lines.push(
             "Follows a stimulus this project no longer has, so it drives nothing. Use another \
-             stimulus on it, or make it a local copy."
+             stimulus on it, or choose Make local copy in its menu to give it its own default \
+             values."
                 .to_owned(),
         ),
         Following::Nothing => {}

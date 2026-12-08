@@ -65,11 +65,21 @@ pub struct ParametersPane<'a> {
     /// The instance parameters the bound model reads, when the host knows
     /// them; see [`property_form`].
     pub model_reads: Option<&'a [&'a str]>,
-    /// The stimulus a follower follows. Its function and every field the
-    /// stimulus sets are shown read-only, and the fields the source keeps
-    /// whatever drives it stay editable. `None` for a source that holds its
-    /// own values, which keeps the whole form.
-    pub driven_by: Option<&'a str>,
+    /// What a follower follows. Its function and every field the stimulus
+    /// sets are shown read-only, and the fields the source keeps whatever
+    /// drives it stay editable. `None` for a source that holds its own
+    /// values, which keeps the whole form.
+    pub driven_by: Option<DrivenBy<'a>>,
+}
+
+/// What a follower's driven fields are set by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrivenBy<'a> {
+    /// The stimulus of this name.
+    Stimulus(&'a str),
+    /// A stimulus the project no longer has: the fields stay locked, and
+    /// blank, until the source follows another or is made local.
+    DeletedStimulus,
 }
 
 /// Whether a follower reads the property `name` from its stimulus rather
@@ -83,11 +93,17 @@ fn set_by_stimulus(name: &str) -> bool {
 
 /// Why a field the stimulus sets cannot be edited on its follower, and where
 /// it can.
-fn set_by_stimulus_reason(stimulus: &str) -> String {
-    format!(
-        "Set by the stimulus {stimulus}. Change it in the Stimulus Library, or choose Make local \
-         copy to give this source values of its own."
-    )
+fn set_by_stimulus_reason(driven_by: DrivenBy<'_>) -> String {
+    match driven_by {
+        DrivenBy::Stimulus(stimulus) => format!(
+            "Set by the stimulus {stimulus}. Change it in the Stimulus Library, or choose Make \
+             local copy to give this source values of its own."
+        ),
+        DrivenBy::DeletedStimulus => "Its stimulus was deleted, so this source drives nothing. \
+             Choose Use stimulus\u{2026} to follow another, or Make local to give it values of its \
+             own."
+            .to_owned(),
+    }
 }
 
 /// One headed group of the property form: a category and its rows, both in
@@ -611,7 +627,7 @@ fn identity_row(
     ui: &mut Ui,
     draft: &mut ComponentPropertyDraft,
     identity: InstanceIdentity<'_>,
-    driven_by: Option<&str>,
+    driven_by: Option<DrivenBy<'_>>,
     quantity_policy: QuantityPresentationPolicy,
     number_locale: UiNumberLocale,
 ) {
@@ -866,7 +882,7 @@ fn property_grid(
     advisories: &[SourceContractFinding],
     quantity_policy: QuantityPresentationPolicy,
     number_locale: UiNumberLocale,
-    driven_by: Option<&str>,
+    driven_by: Option<DrivenBy<'_>>,
     browse: &mut impl FnMut(PropertyBrowseRequest<'_>, &mut ComponentPropertyDraft),
 ) -> Vec<(String, Id)> {
     let available = ui.available_width();

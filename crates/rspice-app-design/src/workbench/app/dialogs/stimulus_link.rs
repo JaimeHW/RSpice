@@ -140,6 +140,12 @@ fn stimulus_link_target(model: &Model, component_id: u64) -> Option<&Component> 
         .filter(|component| stimulus_realize::is_independent_source(component.kind))
 }
 
+/// Why a follower of a deleted stimulus cannot be saved as a stimulus: it
+/// holds no drive of its own, so the stimulus saved would be empty. The
+/// canvas menu shows it on its disabled row and the command says it.
+pub const DELETED_STIMULUS_SAVE_REFUSAL: &str = "This source follows a deleted stimulus, so it \
+     has no waveform to save; choose Make local copy or Use stimulus first";
+
 /// Open the dialog over one placed source.
 ///
 /// Returns the sentence to show the reader when it refuses, so the surface
@@ -161,6 +167,9 @@ pub fn open_stimulus_link(
     };
     let component = component.clone();
     let library = &model.workspace.content.stimulus_library;
+    if matches!(library.drive_of(&component), Drive::Missing(_)) {
+        return Err(format!("{DELETED_STIMULUS_SAVE_REFUSAL}."));
+    }
     let reference = component.spice_instance_name();
     // A name the library does not hold yet, so the dialog never opens on a
     // refusal of the name it suggested itself.
