@@ -269,6 +269,31 @@ fn grid_shape(
     }
 }
 
+/// The most columns whose cells hold every label spelled out, for a grid
+/// that never falls back to the card's words: one column holds any label the
+/// sheet declares.
+fn spelled_out_shape(
+    ui: &Ui,
+    fields: &[&PropertyDefinition],
+    width: f32,
+    most_columns: usize,
+    trail: f32,
+) -> GridShape {
+    let label_width = widest_label(ui, fields, false);
+    let widest = ((width / MINIMUM_CELL).floor() as usize).clamp(1, most_columns.max(1));
+    let columns = (1..=widest)
+        .rev()
+        .find(|&columns| {
+            property_row_width_for_label(label_width) + trail <= width / columns as f32
+        })
+        .unwrap_or(1);
+    GridShape {
+        columns,
+        compact: false,
+        label_width,
+    }
+}
+
 /// The width of the widest label among the fields that share a cell's width,
 /// in one spelling, with the air it keeps from its value.
 ///
@@ -399,6 +424,18 @@ impl GridLayout {
         let width = (width - END_INSET).max(0.0);
         let trail = trail_width(ui, stage, fields);
         let shape = grid_shape(ui, fields, width, most_columns, trail);
+        Self::shaped(ui, stage, fields, width, (shape, trail))
+    }
+
+    /// `fields` laid in `shape`, each cell keeping `trail`, in a `width`
+    /// already clear of the column's end.
+    fn shaped(
+        ui: &Ui,
+        stage: &Stage,
+        fields: &[&PropertyDefinition],
+        width: f32,
+        (shape, trail): (GridShape, f32),
+    ) -> Self {
         let (cells, rows) = grid_cells(fields, shape.columns);
         let cell_width = width / shape.columns as f32;
         let mut heights = vec![row_pitch(ui); rows];
@@ -470,6 +507,22 @@ fn field_grid_of(
     }
     let width = ui.available_width();
     let layout = GridLayout::of(ui, stage, fields, width, most_columns);
+    lay_grid(ui, cx, stage, fields, &layout, actions);
+}
+
+/// Draw `fields` in `layout`, measured for the column's whole width.
+fn lay_grid(
+    ui: &mut Ui,
+    cx: &Cx<'_, DesignFeature>,
+    stage: &Stage,
+    fields: &[&PropertyDefinition],
+    layout: &GridLayout,
+    actions: &mut Vec<StageAction>,
+) {
+    if fields.is_empty() {
+        return;
+    }
+    let width = ui.available_width();
     let pitch = row_pitch(ui);
     let row_height = property_row_height(ui);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, layout.height()), egui::Sense::hover());
@@ -818,8 +871,11 @@ fn shape_height(
                     + tones::tones_height(ui, stage, width)
             }
             StimulusFamily::Prbs => {
-                grid_height(ui, stage, &grid_fields(sheet, stage), width)
-                    + jitter_height(ui, stage, sheet, width)
+                let main = grid_fields(sheet, stage);
+                let jitter = jitter_fields(sheet);
+                let (main_layout, jitter_layout) =
+                    bit_sequence_layouts(ui, stage, &main, &jitter, width);
+                main_layout.height() + jitter_height(ui, stage, &jitter, &jitter_layout)
             }
             _ => grid_height(ui, stage, &grid_fields(sheet, stage), width),
         }
@@ -856,11 +912,36 @@ fn shape_column(
             tones::tones_editor(ui, cx, stage, actions);
         }
         StimulusFamily::Prbs => {
-            field_grid(ui, cx, stage, &grid_fields(sheet, stage), actions);
-            jitter_more(ui, cx, stage, sheet, actions);
+            let main = grid_fields(sheet, stage);
+            let jitter = jitter_fields(sheet);
+            let (main_layout, jitter_layout) =
+                bit_sequence_layouts(ui, stage, &main, &jitter, ui.available_width());
+            lay_grid(ui, cx, stage, &main, &main_layout, actions);
+            jitter_more(ui, cx, stage, (&jitter, &jitter_layout), actions);
         }
         _ => field_grid(ui, cx, stage, &grid_fields(sheet, stage), actions),
     }
+}
+
+/// A bit sequence's fields and its jitter fields, laid out as one grid cut in
+/// two: the same columns, label column, trail and spelling, so the jitter
+/// under More lines up with the fields above it, and every name spelled out
+/// at every width.
+fn bit_sequence_layouts(
+    ui: &Ui,
+    stage: &Stage,
+    main: &[&PropertyDefinition],
+    jitter: &[&PropertyDefinition],
+    width: f32,
+) -> (GridLayout, GridLayout) {
+    let all: Vec<&PropertyDefinition> = main.iter().chain(jitter).copied().collect();
+    let width = (width - END_INSET).max(0.0);
+    let trail = trail_width(ui, stage, &all);
+    let shape = spelled_out_shape(ui, &all, width, MAXIMUM_GRID_COLUMNS, trail);
+    (
+        GridLayout::shaped(ui, stage, main, width, (shape, trail)),
+        GridLayout::shaped(ui, stage, jitter, width, (shape, trail)),
+    )
 }
 
 /// A bit sequence's jitter fields, in the sheet's order.
@@ -893,15 +974,14 @@ fn jitter_more(
     ui: &mut Ui,
     cx: &Cx<'_, DesignFeature>,
     stage: &Stage,
-    sheet: &PropertySheet,
+    (fields, layout): (&[&PropertyDefinition], &GridLayout),
     actions: &mut Vec<StageAction>,
 ) {
-    let fields = jitter_fields(sheet);
     if fields.is_empty() {
         return;
     }
     let messages = cx.wb.messages();
-    let open = jitter_is_open(ui, stage, &fields);
+    let open = jitter_is_open(ui, stage, fields);
     let response = more_fold(
         ui,
         &messages.text(MessageId::StimulusMore),
@@ -913,17 +993,21 @@ fn jitter_more(
     }
     if open {
         ui.add_space(HEAD_GAP);
-        field_grid(ui, cx, stage, &fields, actions);
+        lay_grid(ui, cx, stage, fields, layout, actions);
     }
 }
 
 /// What [`jitter_more`] will take.
-fn jitter_height(ui: &Ui, stage: &Stage, sheet: &PropertySheet, width: f32) -> f32 {
-    let fields = jitter_fields(sheet);
+fn jitter_height(
+    ui: &Ui,
+    stage: &Stage,
+    fields: &[&PropertyDefinition],
+    layout: &GridLayout,
+) -> f32 {
     if fields.is_empty() {
         0.0
-    } else if jitter_is_open(ui, stage, &fields) {
-        PANEL_SECTION_H + HEAD_GAP + grid_height(ui, stage, &fields, width)
+    } else if jitter_is_open(ui, stage, fields) {
+        PANEL_SECTION_H + HEAD_GAP + layout.height()
     } else {
         PANEL_SECTION_H
     }
