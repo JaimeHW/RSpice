@@ -388,6 +388,9 @@ impl crate::circuit::CircuitData {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct PwlCacheKey {
     path: String,
+    /// Whether the table is one kept in memory under the path, whose
+    /// generation `modified_nanos` then holds, rather than the file there.
+    kept: bool,
     file_len: Option<u64>,
     modified_nanos: Option<u128>,
     time_scale_bits: u64,
@@ -406,14 +409,26 @@ impl PwlCacheKey {
         value_offset: Value,
         wav_channel: Option<u16>,
     ) -> Self {
-        let metadata = std::fs::metadata(path).ok();
-        let file_len = metadata.as_ref().map(std::fs::Metadata::len);
-        let modified_nanos = metadata
-            .and_then(|metadata| metadata.modified().ok())
-            .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|duration| duration.as_nanos());
+        let (kept, file_len, modified_nanos) = match crate::device::pwl_file::registered_table(path)
+        {
+            Some(table) => (
+                true,
+                Some(table.bytes().len() as u64),
+                Some(u128::from(table.generation())),
+            ),
+            None => {
+                let metadata = std::fs::metadata(path).ok();
+                let file_len = metadata.as_ref().map(std::fs::Metadata::len);
+                let modified_nanos = metadata
+                    .and_then(|metadata| metadata.modified().ok())
+                    .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|duration| duration.as_nanos());
+                (false, file_len, modified_nanos)
+            }
+        };
         Self {
             path: path.to_string(),
+            kept,
             file_len,
             modified_nanos,
             time_scale_bits: time_scale.to_bits(),

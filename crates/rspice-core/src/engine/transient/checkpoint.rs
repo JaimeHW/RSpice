@@ -725,7 +725,16 @@ fn hash_source_dependencies(
         | SourceSpec::DcAcTransient { transient, .. } => {
             hash_source_dependencies(hasher, transient, source_path);
         }
-        SourceSpec::PwlFile { path, .. } => hash_dependency(hasher, path, source_path, false),
+        // A table kept in memory under the path is what the source reads.
+        SourceSpec::PwlFile { path, .. } => match crate::device::pwl_file::registered_table(path) {
+            Some(table) => {
+                hash_field(hasher, "dependency_path", path);
+                hash_field(hasher, "dependency_kind", "kept");
+                hasher.update(&(table.bytes().len() as u64).to_le_bytes());
+                hasher.update(blake3::hash(table.bytes()).as_bytes());
+            }
+            None => hash_dependency(hasher, path, source_path, false),
+        },
         _ => {}
     }
 }

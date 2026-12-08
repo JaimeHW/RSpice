@@ -10,13 +10,22 @@
 //! V2 in 0 PWL FILE="audio.wav" TSCALE=1e-3 VSCALE=5
 //! ```
 //!
+//! # Tables kept in memory
+//! A line names a file, and a table can also be kept in memory under the path
+//! a line names ([`register_table`]): a run that carries its tables with it
+//! reads them so, with or without a file system, and a browser, which has
+//! none, reads every table that way. A kept table is read in place of any file
+//! at that path, by the same readers, so a table reads alike from either.
+//!
 //! # Performance
 //! Uses binary search for O(log n) interpolation on large datasets.
 
 use crate::Value;
+use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Seek};
 use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 //=============================================================================
 // Errors
@@ -551,7 +560,15 @@ pub fn load_csv_with_limits<P: AsRef<Path>>(
     let read_limit = u64::try_from(resource_limits.max_external_data_bytes)
         .unwrap_or(u64::MAX)
         .saturating_add(1);
-    let mut reader = BufReader::new(file.take(read_limit));
+    read_csv_points(BufReader::new(file.take(read_limit)), resource_limits)
+}
+
+/// The points of a CSV or whitespace table read from `reader`, as
+/// [`load_csv_with_limits`] reads a file's.
+fn read_csv_points(
+    mut reader: impl BufRead,
+    resource_limits: crate::resource::ResourceLimits,
+) -> Result<Vec<(Value, Value)>, PwlFileError> {
     let mut points = Vec::new();
     let mut line = String::new();
     let mut consumed_bytes = 0usize;
@@ -650,13 +667,21 @@ pub fn load_wav_with_limits<P: AsRef<Path>>(
     channel: u16,
     resource_limits: crate::resource::ResourceLimits,
 ) -> Result<Vec<(Value, Value)>, PwlFileError> {
-    let mut file = File::open(path.as_ref())?;
-    let wav =
-        crate::io::wav::read_wav(&mut file, resource_limits).map_err(|error| match error {
-            crate::io::wav::WavError::Io(error) => PwlFileError::IoError(error),
-            crate::io::wav::WavError::ResourceLimit(error) => PwlFileError::ResourceLimit(error),
-            crate::io::wav::WavError::Format(message) => PwlFileError::WavError(message),
-        })?;
+    read_wav_points(&mut File::open(path.as_ref())?, channel, resource_limits)
+}
+
+/// The points of `channel` of a PCM WAV recording read from `reader`, as
+/// [`load_wav_with_limits`] reads a file's.
+fn read_wav_points(
+    reader: &mut (impl Read + Seek),
+    channel: u16,
+    resource_limits: crate::resource::ResourceLimits,
+) -> Result<Vec<(Value, Value)>, PwlFileError> {
+    let wav = crate::io::wav::read_wav(reader, resource_limits).map_err(|error| match error {
+        crate::io::wav::WavError::Io(error) => PwlFileError::IoError(error),
+        crate::io::wav::WavError::ResourceLimit(error) => PwlFileError::ResourceLimit(error),
+        crate::io::wav::WavError::Format(message) => PwlFileError::WavError(message),
+    })?;
     let channels = wav.format().channels();
     if channel >= channels {
         return Err(PwlFileError::WavError(match channels {
@@ -702,25 +727,130 @@ pub fn load_pwl_file<P: AsRef<Path>>(path: P) -> Result<PwlWaveform, PwlFileErro
 
 /// Load a PWL file under an explicit resource policy: a WAV file's
 /// `wav_channel` when one is named, and otherwise what the extension says the
-/// file holds, a `.wav` file's first channel or a table.
+/// file holds, a `.wav` file's first channel or a table. A table kept in
+/// memory under `path` ([`register_table`]) is read in place of the file.
 pub fn load_pwl_file_with_limits<P: AsRef<Path>>(
     path: P,
     wav_channel: Option<u16>,
     resource_limits: crate::resource::ResourceLimits,
 ) -> Result<PwlWaveform, PwlFileError> {
     let path_ref = path.as_ref();
-    let extension = path_ref
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_lowercase());
-
-    let points = match (wav_channel, extension.as_deref()) {
-        (Some(channel), _) => load_wav_with_limits(path, channel, resource_limits)?,
-        (None, Some("wav")) => load_wav_with_limits(path, 0, resource_limits)?,
-        _ => load_csv_with_limits(path, resource_limits)?, // Default to CSV
+    if let Some(table) = path_ref.to_str().and_then(registered_table) {
+        return load_pwl_bytes_with_limits(path_ref, table.bytes(), wav_channel, resource_limits);
+    }
+    let points = match (wav_channel, reads_as_wav(path_ref)) {
+        (Some(channel), _) => load_wav_with_limits(path_ref, channel, resource_limits)?,
+        (None, true) => load_wav_with_limits(path_ref, 0, resource_limits)?,
+        (None, false) => load_csv_with_limits(path_ref, resource_limits)?,
     };
 
     PwlWaveform::new(points)
+}
+
+/// Load the table `bytes` hold, read as a file at `path` holding them is read
+/// ([`load_pwl_file_with_limits`]): its extension decides between a recording
+/// and a table when no `wav_channel` is named.
+pub fn load_pwl_bytes_with_limits(
+    path: impl AsRef<Path>,
+    bytes: &[u8],
+    wav_channel: Option<u16>,
+    resource_limits: crate::resource::ResourceLimits,
+) -> Result<PwlWaveform, PwlFileError> {
+    crate::resource::ResourceLimitError::ensure(
+        crate::resource::ResourceKind::ExternalDataBytes,
+        bytes.len(),
+        resource_limits.max_external_data_bytes,
+    )?;
+    let points = match (wav_channel, reads_as_wav(path.as_ref())) {
+        (Some(channel), _) => {
+            read_wav_points(&mut std::io::Cursor::new(bytes), channel, resource_limits)?
+        }
+        (None, true) => read_wav_points(&mut std::io::Cursor::new(bytes), 0, resource_limits)?,
+        (None, false) => read_csv_points(bytes, resource_limits)?,
+    };
+    PwlWaveform::new(points)
+}
+
+/// Whether a file at `path` with no channel named is read as a recording: a
+/// `.wav` extension, in any case.
+fn reads_as_wav(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("wav"))
+}
+
+//=============================================================================
+// Tables kept in memory
+//=============================================================================
+
+/// A table kept in memory under the path a line names.
+#[derive(Debug, Clone)]
+pub struct RegisteredTable {
+    bytes: Arc<[u8]>,
+    generation: u64,
+}
+
+impl RegisteredTable {
+    /// The table's bytes, as a file holding the table would hold them.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Which keeping of its path this is: other bytes kept under the same
+    /// path have another generation, and the same bytes kept again the same
+    /// one, so a reader that remembers what it read by path and generation
+    /// reads a table again exactly when it has changed.
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
+#[derive(Debug, Default)]
+struct RegisteredTables {
+    generations: u64,
+    tables: HashMap<String, RegisteredTable>,
+}
+
+fn registered_tables() -> MutexGuard<'static, RegisteredTables> {
+    static TABLES: OnceLock<Mutex<RegisteredTables>> = OnceLock::new();
+    TABLES
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Keep `bytes` as the table a line naming `path` reads, in place of any
+/// file at that path, until [`unregister_table`] releases it. Keeping other
+/// bytes under a path replaces the table kept there.
+pub fn register_table(path: impl Into<String>, bytes: Arc<[u8]>) {
+    let path = path.into();
+    let mut tables = registered_tables();
+    if tables
+        .tables
+        .get(&path)
+        .is_some_and(|kept| Arc::ptr_eq(&kept.bytes, &bytes) || kept.bytes == bytes)
+    {
+        return;
+    }
+    tables.generations = tables.generations.wrapping_add(1);
+    let generation = tables.generations;
+    tables
+        .tables
+        .insert(path, RegisteredTable { bytes, generation });
+}
+
+/// Release the table kept under `path`: a line naming it reads the file
+/// there again.
+pub fn unregister_table(path: &str) {
+    registered_tables().tables.remove(path);
+}
+
+/// The table kept in memory under `path`, when one is.
+#[must_use]
+pub fn registered_table(path: &str) -> Option<RegisteredTable> {
+    registered_tables().tables.get(path).cloned()
 }
 
 //=============================================================================
@@ -994,6 +1124,46 @@ mod tests {
         assert_wav_error_contains(pcm_wav_bytes(1, 0, 8, &[128]), "sample rate");
         assert_wav_error_contains(pcm_wav_bytes(1, 8_000, 33, &[128; 5]), "bits per sample");
         assert_wav_error_contains(pcm_wav_bytes(1, 8_000, 16, &[0]), "data chunk size");
+    }
+
+    /// A table kept in memory under a path is read in place of the file
+    /// there, by the same readers: a table and a recording read alike from
+    /// either, nothing is read from a path with no file, and keeping other
+    /// bytes under the path is a new generation while the same bytes are not.
+    #[test]
+    fn a_table_kept_in_memory_reads_as_the_file_holding_its_bytes_reads() {
+        let limits = crate::resource::ResourceLimits::default();
+        let text = "time,value\n0,0\n1e-6,2.5\n3e-6,-1\n";
+        let file = write_temp_csv("kept-table", text);
+        let kept = format!("kept-{}/step.csv", std::process::id());
+        assert!(!Path::new(&kept).exists(), "the kept path names no file");
+        assert!(load_pwl_file_with_limits(&kept, None, limits).is_err());
+
+        register_table(kept.clone(), Arc::from(text.as_bytes()));
+        let from_memory = load_pwl_file_with_limits(&kept, None, limits).expect("the kept table");
+        let from_file = load_pwl_file_with_limits(&file, None, limits).expect("the file");
+        let _ = fs::remove_file(&file);
+        for time in [0.0, 0.5e-6, 1e-6, 2e-6, 3e-6] {
+            assert_eq!(from_memory.value_at(time), from_file.value_at(time));
+        }
+        assert!((from_memory.value_at(2e-6) - 0.75).abs() < 1e-12);
+
+        let first = registered_table(&kept).expect("kept").generation();
+        register_table(kept.clone(), Arc::from(text.as_bytes()));
+        assert_eq!(registered_table(&kept).map(|t| t.generation()), Some(first));
+        register_table(kept.clone(), Arc::from(&b"0 1\n1 1\n"[..]));
+        assert_ne!(registered_table(&kept).map(|t| t.generation()), Some(first));
+        unregister_table(&kept);
+        assert!(registered_table(&kept).is_none());
+
+        let recording = format!("kept-{}/take.wav", std::process::id());
+        register_table(
+            recording.clone(),
+            Arc::from(pcm_wav_bytes(1, 1_000, 16, &[0, 0, 0, 64]).as_slice()),
+        );
+        let played = load_pwl_file_with_limits(&recording, None, limits).expect("the recording");
+        unregister_table(&recording);
+        assert_eq!(played.value_at(1e-3), 0.5);
     }
 
     #[test]
