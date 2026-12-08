@@ -932,7 +932,12 @@ mod tests {
             rf_port(2, "P1", "port=1"),
         ]);
         let transient = plan_with(AnalysisKind::Transient, true);
-        let sources = placed_sources(&schematic, &StimulusLibrary::default(), Some(&transient));
+        let sources = placed_sources(
+            &schematic,
+            &StimulusLibrary::default(),
+            None,
+            Some(&transient),
+        );
         let ports = placed_rf_ports(&schematic, Some(&transient));
         assert_eq!(
             source_verdict(&sources),
@@ -956,7 +961,12 @@ mod tests {
         ]);
         let ac_only = plan_with(AnalysisKind::Ac, true);
         let ac = ac_only.instances()[0].display_name().to_owned();
-        let sources = placed_sources(&schematic, &StimulusLibrary::default(), Some(&ac_only));
+        let sources = placed_sources(
+            &schematic,
+            &StimulusLibrary::default(),
+            None,
+            Some(&ac_only),
+        );
 
         assert_eq!(source_verdict(&sources), None);
         assert_eq!(
@@ -990,7 +1000,7 @@ mod tests {
     #[test]
     fn the_driven_by_cell_names_the_stimulus_the_source_follows() {
         let (schematic, mut library) = following_design();
-        let sources = placed_sources(&schematic, &library, None);
+        let sources = placed_sources(&schematic, &library, None, None);
         let source = sources.first().expect("the fixture places one source");
         assert!(
             matches!(&source.follows, Following::Stimulus { name, .. } if name == "sensor_drive")
@@ -1002,7 +1012,7 @@ mod tests {
 
         let id = source.follows.stimulus().expect("it follows a stimulus");
         library.delete(id).expect("the stimulus is in the library");
-        let sources = placed_sources(&schematic, &library, None);
+        let sources = placed_sources(&schematic, &library, None, None);
         let source = sources.first().expect("the fixture places one source");
         assert_eq!(source.follows, Following::Missing);
         assert_eq!(
@@ -1020,7 +1030,7 @@ mod tests {
             Component::new(1, ComponentType::VoltageSourcePulse, Point::origin())
                 .with_name_value("V1", "0"),
         ]);
-        let sources = placed_sources(&schematic, &StimulusLibrary::default(), None);
+        let sources = placed_sources(&schematic, &StimulusLibrary::default(), None, None);
         let source = sources.first().expect("the fixture places one source");
         assert_eq!(source.follows, Following::Nothing);
         assert_eq!(
@@ -1039,7 +1049,7 @@ mod tests {
     #[test]
     fn a_following_source_opens_its_stimulus_and_offers_nothing_to_copy_back() {
         let (schematic, library) = following_design();
-        let sources = placed_sources(&schematic, &library, None);
+        let sources = placed_sources(&schematic, &library, None, None);
         let source = sources.first().expect("one source");
         assert_eq!(
             source_verbs(source),
@@ -1057,7 +1067,7 @@ mod tests {
     #[test]
     fn the_chip_names_sources_whose_stimulus_is_missing() {
         let (schematic, mut library) = following_design();
-        let sources = placed_sources(&schematic, &library, None);
+        let sources = placed_sources(&schematic, &library, None, None);
         assert_eq!(
             source_verdict(&sources),
             Some(("sources with no reader".to_owned(), Tone::Warn)),
@@ -1068,7 +1078,7 @@ mod tests {
             .stimulus()
             .expect("it follows a stimulus");
         library.delete(id).expect("the stimulus is in the library");
-        let sources = placed_sources(&schematic, &library, None);
+        let sources = placed_sources(&schematic, &library, None, None);
         assert_eq!(
             source_verdict(&sources),
             Some(("sources with a missing stimulus".to_owned(), Tone::Warn))

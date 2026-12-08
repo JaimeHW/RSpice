@@ -1206,8 +1206,13 @@ fn port_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
 pub fn whole_design_sources(model: &Model) -> Vec<crate::simulation::placed_sources::PlacedSource> {
     let plan = model.sim_setup.analysis_plan.as_ref();
     let stimulus_library = &model.workspace.content.stimulus_library;
-    let mut rows =
-        crate::simulation::placed_sources::placed_sources(&model.schematic, stimulus_library, plan);
+    let data_root = model.workspace.content.project.data_root();
+    let mut rows = crate::simulation::placed_sources::placed_sources(
+        &model.schematic,
+        stimulus_library,
+        data_root,
+        plan,
+    );
     let Some(projection) = design_projection(model) else {
         return rows;
     };
@@ -1216,6 +1221,7 @@ pub fn whole_design_sources(model: &Model) -> Vec<crate::simulation::placed_sour
         crate::simulation::placed_sources::design_sources(
             &model.library_manager,
             stimulus_library,
+            data_root,
             &projection,
             plan,
         )
@@ -1237,6 +1243,7 @@ fn whole_design_rf_ports(model: &Model) -> Vec<crate::simulation::placed_sources
         crate::simulation::placed_sources::design_rf_ports(
             &model.library_manager,
             &model.workspace.content.stimulus_library,
+            model.workspace.content.project.data_root(),
             &projection,
             plan,
         )

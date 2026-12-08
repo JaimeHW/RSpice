@@ -232,6 +232,7 @@ fn instance_nets(model: &Model, component_id: u64) -> [String; 2] {
     let sources = crate::simulation::placed_sources::placed_sources(
         &model.schematic,
         &model.workspace.content.stimulus_library,
+        model.workspace.content.project.data_root(),
         None,
     );
     let Some(source) = sources

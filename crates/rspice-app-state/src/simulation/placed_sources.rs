@@ -79,6 +79,7 @@ use rspice_design::schematic::document::SchematicDocument;
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 use crate::simulation::plan::{AnalysisDraft, SimulationPlan};
@@ -348,9 +349,13 @@ pub fn placed_source_count(schematic: &impl AsRef<SchematicDocument>) -> usize {
 /// behind a cache that could serve a stale count. The one case it does not pay
 /// for is a design that places no source at all, which is every sheet still
 /// being drawn.
+///
+/// `data_root` is the project's data folder, against which a data file the
+/// run could not read is found missing here too.
 pub fn placed_sources(
     schematic: &impl AsRef<SchematicDocument>,
     stimulus_library: &StimulusLibrary,
+    data_root: Option<&Path>,
     plan: Option<&SimulationPlan>,
 ) -> Vec<PlacedSource> {
     #[cfg(any(test, feature = "test-support"))]
@@ -371,7 +376,7 @@ pub fn placed_sources(
         .components
         .iter()
         .filter_map(|component| {
-            let (source, drive) = placed_source(component, &nets, stimulus_library)?;
+            let (source, drive) = placed_source(component, &nets, stimulus_library, data_root)?;
             Some(with_source_consumers(source, drive, plan))
         })
         .collect();
@@ -394,10 +399,11 @@ pub fn placed_sources(
 pub fn design_sources(
     libraries: &LibraryManager,
     stimulus_library: &StimulusLibrary,
+    data_root: Option<&Path>,
     projection: &Arc<DesignProjection>,
     plan: Option<&SimulationPlan>,
 ) -> Vec<PlacedSource> {
-    design_excitations(libraries, stimulus_library, projection)
+    design_excitations(libraries, stimulus_library, data_root, projection)
         .sources
         .iter()
         .map(|(source, drive)| with_source_consumers(source.clone(), *drive, plan))
@@ -415,11 +421,12 @@ pub fn design_sources(
 pub fn design_rf_ports(
     libraries: &LibraryManager,
     stimulus_library: &StimulusLibrary,
+    data_root: Option<&Path>,
     projection: &Arc<DesignProjection>,
     plan: Option<&SimulationPlan>,
 ) -> Vec<PlacedRfPort> {
     let consumers = plan.map(port_consumers_for).unwrap_or_default();
-    design_excitations(libraries, stimulus_library, projection)
+    design_excitations(libraries, stimulus_library, data_root, projection)
         .ports
         .iter()
         .map(|port| PlacedRfPort {
@@ -450,13 +457,14 @@ pub fn whole_design_excitations(
     plan: Option<&SimulationPlan>,
 ) -> (Vec<PlacedSource>, Vec<PlacedRfPort>) {
     let stimulus_library = &workspace.content.stimulus_library;
+    let data_root = workspace.content.project.data_root();
     match workspace.design_projection(libraries, &workspace.content.active_view, active_schematic) {
         Ok(projection) => (
-            design_sources(libraries, stimulus_library, &projection, plan),
-            design_rf_ports(libraries, stimulus_library, &projection, plan),
+            design_sources(libraries, stimulus_library, data_root, &projection, plan),
+            design_rf_ports(libraries, stimulus_library, data_root, &projection, plan),
         ),
         Err(_) => (
-            placed_sources(active_schematic, stimulus_library, plan),
+            placed_sources(active_schematic, stimulus_library, data_root, plan),
             placed_rf_ports(active_schematic, plan),
         ),
     }
@@ -482,11 +490,14 @@ pub fn whole_design_source_count(
     active_schematic: &SchematicState,
 ) -> usize {
     match workspace.design_projection(libraries, &workspace.content.active_view, active_schematic) {
-        Ok(projection) => {
-            design_excitations(libraries, &workspace.content.stimulus_library, &projection)
-                .sources
-                .len()
-        }
+        Ok(projection) => design_excitations(
+            libraries,
+            &workspace.content.stimulus_library,
+            workspace.content.project.data_root(),
+            &projection,
+        )
+        .sources
+        .len(),
         Err(_) => placed_source_count(active_schematic),
     }
 }
@@ -549,6 +560,8 @@ thread_local! {
 struct RetainedExcitations {
     projection: Weak<DesignProjection>,
     library: LibraryStamp,
+    /// The data folder the rows' data files were found in, or not.
+    data_root: Option<PathBuf>,
     excitations: Arc<DesignExcitations>,
 }
 
@@ -615,6 +628,7 @@ impl LibraryStamp {
 fn design_excitations(
     libraries: &LibraryManager,
     stimulus_library: &StimulusLibrary,
+    data_root: Option<&Path>,
     projection: &Arc<DesignProjection>,
 ) -> Arc<DesignExcitations> {
     let key: *const DesignProjection = Arc::as_ptr(projection);
@@ -623,17 +637,24 @@ fn design_excitations(
             .filter(|retained| {
                 std::ptr::eq(retained.projection.as_ptr(), key)
                     && retained.library.still_describes(stimulus_library)
+                    && retained.data_root.as_deref() == data_root
             })
             .map(|retained| Arc::clone(&retained.excitations))
     });
     if let Some(excitations) = retained {
         return excitations;
     }
-    let excitations = Arc::new(walk_design(libraries, stimulus_library, projection));
+    let excitations = Arc::new(walk_design(
+        libraries,
+        stimulus_library,
+        data_root,
+        projection,
+    ));
     DESIGN_EXCITATIONS.with_borrow_mut(|slot| {
         *slot = Some(RetainedExcitations {
             projection: Arc::downgrade(projection),
             library: LibraryStamp::of(stimulus_library),
+            data_root: data_root.map(Path::to_path_buf),
             excitations: Arc::clone(&excitations),
         });
     });
@@ -653,6 +674,7 @@ fn design_excitations(
 fn walk_design(
     libraries: &LibraryManager,
     stimulus_library: &StimulusLibrary,
+    data_root: Option<&Path>,
     projection: &Arc<DesignProjection>,
 ) -> DesignExcitations {
     #[cfg(any(test, feature = "test-support"))]
@@ -686,7 +708,9 @@ fn walk_design(
         );
         let occurrence = binding.instance_path().clone();
         for component in &schematic.document().components {
-            if let Some((mut source, drive)) = placed_source(component, &nets, stimulus_library) {
+            if let Some((mut source, drive)) =
+                placed_source(component, &nets, stimulus_library, data_root)
+            {
                 source.occurrence = Some(occurrence.clone());
                 sources.push((source, drive));
             } else if component.kind == ComponentType::RfPort {
@@ -770,6 +794,7 @@ fn placed_source(
     component: &Component,
     nets: &HashMap<(u64, String), String>,
     stimulus_library: &StimulusLibrary,
+    data_root: Option<&Path>,
 ) -> Option<(PlacedSource, SourceDrive)> {
     // A follower's row states the drive its stimulus gives it, through the
     // one resolver every reader uses.
@@ -781,14 +806,27 @@ fn placed_source(
     let params = crate::state::parse_params_string(&component.params);
     let terminals = terminal_nets(component, nets);
     let (ac_magnitude, ac_phase) = ac_drive(component, &params);
-    let card = crate::simulation::stimulus_realize::stated_card_text(
+    let card_nets = [
+        terminals.first().map_or("unconnected", String::as_str),
+        terminals.get(1).map_or("unconnected", String::as_str),
+    ];
+    // The card is judged as the run judges it, so a data file the run could
+    // not read is refused here too; a file source that passes then states its
+    // file as the source names it, never where this machine found it.
+    let card = match crate::simulation::stimulus_realize::source_card_text(
         placed,
-        [
-            terminals.first().map_or("unconnected", String::as_str),
-            terminals.get(1).map_or("unconnected", String::as_str),
-        ],
-        stimulus_library,
-    )
+        card_nets,
+        crate::simulation::table_route::project_source_data(data_root, stimulus_library),
+    ) {
+        Ok(_) if component.kind.is_pwl_file_source() => {
+            crate::simulation::stimulus_realize::stated_card_text(
+                placed,
+                card_nets,
+                stimulus_library,
+            )
+        }
+        judged => judged,
+    }
     .map_err(|errors| errors.join("; "));
     Some((
         PlacedSource {
@@ -1384,6 +1422,50 @@ mod tests {
         component
     }
 
+    /// A local data-file source whose file is not there is refused on the
+    /// page as the run refuses it, and one whose file the project's data
+    /// folder holds states the file as the source names it, not where this
+    /// machine found it.
+    #[test]
+    fn a_data_file_the_run_cannot_read_is_refused_and_one_it_reads_is_named_as_written() {
+        let folder =
+            std::env::temp_dir().join(format!("rspice-placed-table-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a scratch folder");
+        std::fs::write(folder.join("present.csv"), "0 0\n1e-6 1\n").expect("the table");
+        let schematic = schematic_with(vec![
+            source(
+                1,
+                ComponentType::VoltageSourcePwlFile,
+                "V1",
+                "file=present.csv",
+            ),
+            source(
+                2,
+                ComponentType::VoltageSourcePwlFile,
+                "V2",
+                "file=absent.csv",
+            ),
+        ]);
+        let listed = placed_sources(&schematic, &StimulusLibrary::default(), Some(&folder), None);
+        let card = |reference: &str| {
+            listed
+                .iter()
+                .find(|source| source.reference == reference)
+                .unwrap_or_else(|| panic!("{reference} is listed"))
+                .card
+                .clone()
+        };
+        let present = card("V1").expect("a file the data folder holds is read");
+        assert!(present.contains("present.csv"), "{present}");
+        assert!(
+            !present.contains(&*folder.to_string_lossy()),
+            "the card names the file as the source does: {present}"
+        );
+        let absent = card("V2").expect_err("a missing file is refused");
+        assert!(absent.contains("absent.csv"), "{absent}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     fn sp_plan(enabled: bool) -> SimulationPlan {
         let mut plan = SimulationPlan::empty();
         let (sp, _) = plan
@@ -1403,7 +1485,7 @@ mod tests {
             source(4, ComponentType::CurrentSourcePulse, "I1", "per=1m"),
             port(5, "P1", "port=1"),
         ]);
-        let listed = placed_sources(&schematic, &StimulusLibrary::default(), None);
+        let listed = placed_sources(&schematic, &StimulusLibrary::default(), None, None);
         let references: Vec<&str> = listed
             .iter()
             .map(|source| source.reference.as_str())
@@ -1421,7 +1503,7 @@ mod tests {
                 .map(|(name, id)| source(id, ComponentType::VoltageSourceSin, name, "freq=1k"))
                 .collect(),
         );
-        let listed = placed_sources(&schematic, &StimulusLibrary::default(), None);
+        let listed = placed_sources(&schematic, &StimulusLibrary::default(), None, None);
         let references: Vec<&str> = listed
             .iter()
             .map(|source| source.reference.as_str())
@@ -1582,11 +1664,12 @@ mod tests {
                 && port.is_read()),
             "{listed:?}"
         );
-        let roles: Vec<_> = placed_sources(&schematic, &StimulusLibrary::default(), Some(&plan))[0]
-            .consumers
-            .iter()
-            .map(|consumer| consumer.role)
-            .collect();
+        let roles: Vec<_> =
+            placed_sources(&schematic, &StimulusLibrary::default(), None, Some(&plan))[0]
+                .consumers
+                .iter()
+                .map(|consumer| consumer.role)
+                .collect();
         assert_eq!(
             roles,
             vec!["DC bias"],
@@ -1637,7 +1720,7 @@ mod tests {
             "V1",
             "freq=1000",
         )]);
-        let listed = placed_sources(&schematic, &StimulusLibrary::default(), None);
+        let listed = placed_sources(&schematic, &StimulusLibrary::default(), None, None);
         assert_eq!(listed[0].summary(), "SIN · 1kHz");
         assert_eq!(listed[0].quantity(), "V");
     }
@@ -1653,6 +1736,7 @@ mod tests {
             &schematic_with(vec![component]),
             &StimulusLibrary::default(),
             None,
+            None,
         );
         assert_eq!(listed[0].summary(), "DC · 5V");
     }
@@ -1667,6 +1751,7 @@ mod tests {
             &schematic_with(vec![component]),
             &StimulusLibrary::default(),
             None,
+            None,
         );
         assert_eq!(listed[0].summary(), "DC · 1A");
         assert_eq!(listed[0].quantity(), "I");
@@ -1680,7 +1765,7 @@ mod tests {
             source(1, ComponentType::CurrentSourcePulse, "I1", "per=1ms"),
             source(2, ComponentType::VoltageSourceSin, "V1", "freq=10kHz"),
         ]);
-        let listed = placed_sources(&schematic, &StimulusLibrary::default(), None);
+        let listed = placed_sources(&schematic, &StimulusLibrary::default(), None, None);
         let summaries: Vec<String> = listed.iter().map(PlacedSource::summary).collect();
         assert_eq!(summaries, vec!["PULSE · PER 1ms", "SIN · 10kHz"]);
     }
@@ -1694,6 +1779,7 @@ mod tests {
         let listed = placed_sources(
             &schematic_with(vec![component]),
             &StimulusLibrary::default(),
+            None,
             None,
         );
         assert_eq!(listed[0].summary(), "PWL · 3 points");
@@ -1709,7 +1795,7 @@ mod tests {
             "V1",
             "freq=1k",
         )]);
-        let listed = placed_sources(&schematic, &StimulusLibrary::default(), None);
+        let listed = placed_sources(&schematic, &StimulusLibrary::default(), None, None);
         let pins = listed[0].nets.len();
         assert_eq!(
             pins,
@@ -1769,7 +1855,7 @@ mod tests {
             ac_source,
             source(5, ComponentType::VoltageSource, "VZ", "ac=0"),
         ]);
-        let listed = placed_sources(&schematic, &StimulusLibrary::default(), None);
+        let listed = placed_sources(&schematic, &StimulusLibrary::default(), None, None);
         let source = |reference: &str| {
             listed
                 .iter()
@@ -1833,7 +1919,7 @@ mod tests {
                 .collect()
         };
 
-        let listed = placed_sources(&schematic, &StimulusLibrary::default(), Some(&plan));
+        let listed = placed_sources(&schematic, &StimulusLibrary::default(), None, Some(&plan));
         assert_eq!(
             roles(&listed, 0),
             vec!["DC bias"],
@@ -1854,7 +1940,7 @@ mod tests {
             draft.f2_over_f1 = "0.9".to_owned();
         })
         .expect("Disto draft edits");
-        let listed = placed_sources(&schematic, &StimulusLibrary::default(), Some(&plan));
+        let listed = placed_sources(&schematic, &StimulusLibrary::default(), None, Some(&plan));
         assert_eq!(
             roles(&listed, 2),
             vec!["distortion drive"],
@@ -1889,7 +1975,7 @@ mod tests {
             source(1, ComponentType::VoltageSourceSin, "V1", "freq=1k"),
             source(2, ComponentType::VoltageSourceSin, "V2", "freq=1k"),
         ]);
-        let listed = placed_sources(&schematic, &StimulusLibrary::default(), Some(&plan));
+        let listed = placed_sources(&schematic, &StimulusLibrary::default(), None, Some(&plan));
         assert_eq!(
             listed[0]
                 .consumers
@@ -1922,7 +2008,7 @@ mod tests {
             source(1, ComponentType::VoltageSourceSin, "V1", "freq=1k"),
             source(2, ComponentType::VoltageSourceSin, "V2", "freq=1k"),
         ]);
-        let listed = placed_sources(&schematic, &StimulusLibrary::default(), Some(&plan));
+        let listed = placed_sources(&schematic, &StimulusLibrary::default(), None, Some(&plan));
         assert_eq!(
             listed[0].consumers[0].role, "envelope modulation source",
             "V1 is named in the modulation list"
@@ -1951,7 +2037,7 @@ mod tests {
             "V1",
             "per=1m pw=100u",
         )]);
-        let listed = placed_sources(&schematic, &StimulusLibrary::default(), Some(&plan));
+        let listed = placed_sources(&schematic, &StimulusLibrary::default(), None, Some(&plan));
         assert_eq!(
             listed[0]
                 .consumers
@@ -1974,7 +2060,7 @@ mod tests {
             source(1, ComponentType::VoltageSourcePulse, "V1", "per=1m"),
             source(2, ComponentType::CurrentSourceSin, "I1", "freq=1k"),
         ]);
-        let listed = placed_sources(&schematic, &StimulusLibrary::default(), Some(&plan));
+        let listed = placed_sources(&schematic, &StimulusLibrary::default(), None, Some(&plan));
         assert!(
             listed.iter().all(|source| source
                 .consumers
@@ -1996,7 +2082,7 @@ mod tests {
             source(1, ComponentType::VoltageSource, "VDD", ""),
             source(2, ComponentType::VoltageSourceSin, "VIN", "ac=1 freq=1k"),
         ]);
-        let listed = placed_sources(&schematic, &StimulusLibrary::default(), Some(&plan));
+        let listed = placed_sources(&schematic, &StimulusLibrary::default(), None, Some(&plan));
         let roles = |reference: &str| -> Vec<&'static str> {
             listed
                 .iter()
@@ -2022,7 +2108,7 @@ mod tests {
         for kind in AnalysisKind::ALL {
             let mut plan = SimulationPlan::empty();
             plan.insert(kind).expect("every kind inserts");
-            let listed = placed_sources(&schematic, &StimulusLibrary::default(), Some(&plan));
+            let listed = placed_sources(&schematic, &StimulusLibrary::default(), None, Some(&plan));
             assert!(listed[0].is_read(), "{kind:?} does not read VDD");
             assert_eq!(
                 listed[0].consumers.len(),
@@ -2046,6 +2132,7 @@ mod tests {
         let empty = placed_sources(
             &schematic,
             &StimulusLibrary::default(),
+            None,
             Some(&SimulationPlan::empty()),
         );
         assert!(empty[0].consumers.is_empty(), "{:?}", empty[0].consumers);
@@ -2054,7 +2141,7 @@ mod tests {
         let (ac, _) = plan.insert(AnalysisKind::Ac).expect("AC inserts");
         plan.set_enabled(ac, false)
             .expect("the fixture AC disables");
-        let listed = placed_sources(&schematic, &StimulusLibrary::default(), Some(&plan));
+        let listed = placed_sources(&schematic, &StimulusLibrary::default(), None, Some(&plan));
         assert!(!listed[0].is_read(), "{:?}", listed[0].consumers);
     }
 
@@ -2095,7 +2182,7 @@ mod tests {
             "per=1m",
         )]);
 
-        let listed = placed_sources(&schematic, &StimulusLibrary::default(), Some(&plan));
+        let listed = placed_sources(&schematic, &StimulusLibrary::default(), None, Some(&plan));
 
         assert_eq!(
             listed[0]
@@ -2118,7 +2205,7 @@ mod tests {
 
         plan.set_enabled(transient, true)
             .expect("the fixture transient re-enables");
-        let listed = placed_sources(&schematic, &StimulusLibrary::default(), Some(&plan));
+        let listed = placed_sources(&schematic, &StimulusLibrary::default(), None, Some(&plan));
         assert!(
             listed[0].is_read(),
             "re-enabling the instance is what makes the source read"
@@ -2137,14 +2224,15 @@ mod tests {
             port(2, "P1", "port=1"),
         ]);
         assert_eq!(
-            placed_sources(&schematic, &StimulusLibrary::default(), None)[0].occurrence,
+            placed_sources(&schematic, &StimulusLibrary::default(), None, None)[0].occurrence,
             None
         );
         assert_eq!(placed_rf_ports(&schematic, None)[0].occurrence, None);
         // The column still states something, because a sheet read on its own
         // is being read as its own root.
         assert_eq!(
-            placed_sources(&schematic, &StimulusLibrary::default(), None)[0].occurrence_label(),
+            placed_sources(&schematic, &StimulusLibrary::default(), None, None)[0]
+                .occurrence_label(),
             "/"
         );
         assert_eq!(placed_rf_ports(&schematic, None)[0].occurrence_label(), "/");
@@ -2217,6 +2305,7 @@ mod tests {
                 design_sources(
                     &self.libraries,
                     &StimulusLibrary::default(),
+                    None,
                     &self.projection(),
                     plan,
                 )
@@ -2226,6 +2315,7 @@ mod tests {
                 design_rf_ports(
                     &self.libraries,
                     &StimulusLibrary::default(),
+                    None,
                     &self.projection(),
                     plan,
                 )
@@ -2411,6 +2501,7 @@ mod tests {
             let first = design_sources(
                 &design.libraries,
                 &StimulusLibrary::default(),
+                None,
                 &projection,
                 None,
             );
@@ -2419,12 +2510,14 @@ mod tests {
             let again = design_sources(
                 &design.libraries,
                 &StimulusLibrary::default(),
+                None,
                 &projection,
                 None,
             );
             let ports = design_rf_ports(
                 &design.libraries,
                 &StimulusLibrary::default(),
+                None,
                 &projection,
                 None,
             );
@@ -2456,6 +2549,7 @@ mod tests {
                 placements(&design_sources(
                     &edited.libraries,
                     &StimulusLibrary::default(),
+                    None,
                     &moved,
                     None
                 )),
@@ -2502,9 +2596,9 @@ mod tests {
             library.insert(definition.clone()).expect("insert");
 
             reset();
-            let _ = design_sources(&design.libraries, &library, &projection, None);
+            let _ = design_sources(&design.libraries, &library, None, &projection, None);
             assert_eq!(count(Derivation::PlacedSources), 1, "the first call walks");
-            let _ = design_sources(&design.libraries, &library, &projection, None);
+            let _ = design_sources(&design.libraries, &library, None, &projection, None);
             assert_eq!(count(Derivation::PlacedSources), 1, "the second does not");
 
             // Neither of these is a fact any row states.
@@ -2514,7 +2608,7 @@ mod tests {
             edited.purpose = "bench clock".to_owned();
             edited.data_file = Some(StoredDataFile::new("step.csv", "0 0\n1e-9 1\n".as_bytes()));
             quiet.replace(edited).expect("replace");
-            let _ = design_sources(&design.libraries, &quiet, &projection, None);
+            let _ = design_sources(&design.libraries, &quiet, None, &projection, None);
             assert_eq!(
                 count(Derivation::PlacedSources),
                 1,
@@ -2526,7 +2620,7 @@ mod tests {
             let mut edited = held;
             edited.params = "freq=2k".to_owned();
             changed.replace(edited).expect("replace");
-            let _ = design_sources(&design.libraries, &changed, &projection, None);
+            let _ = design_sources(&design.libraries, &changed, None, &projection, None);
             assert_eq!(
                 count(Derivation::PlacedSources),
                 2,

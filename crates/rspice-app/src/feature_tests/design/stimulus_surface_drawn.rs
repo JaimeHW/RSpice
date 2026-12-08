@@ -136,7 +136,7 @@ fn renaming_a_stimulus_changes_nothing_in_the_sources_that_follow_it() {
         line_before,
         "the line it writes does not change"
     );
-    let sources = placed_sources(&app.state.model.schematic, library, None);
+    let sources = placed_sources(&app.state.model.schematic, library, None, None);
     let source = sources
         .iter()
         .find(|source| source.component_id == id)

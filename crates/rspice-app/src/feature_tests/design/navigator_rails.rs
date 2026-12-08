@@ -165,6 +165,7 @@ fn an_excitation_row_stands_for_the_instance_the_object_menu_acts_on() {
     let sources = rspice_app_state::simulation::placed_sources::placed_sources(
         &app.state.model.schematic,
         &app.state.model.workspace.content.stimulus_library,
+        None,
         app.state.model.sim_setup.analysis_plan.as_ref(),
     );
     let placed = sources

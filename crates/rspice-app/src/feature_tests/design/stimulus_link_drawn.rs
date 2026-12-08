@@ -88,6 +88,7 @@ fn nets_of(app: &RSpiceApp, id: u64) -> Vec<String> {
         &app.state.model.schematic,
         &app.state.model.workspace.content.stimulus_library,
         None,
+        None,
     )
     .into_iter()
     .find(|source| source.component_id == id)
