@@ -20,6 +20,7 @@ fn prepared_design_worker_fixture() -> (PreparedRetainedHardcopyResolution, Reso
         rspice_design_model::design_management::DrawingSheetProjectSettings::default();
     let expected = resolve_schematic_source(SchematicHardcopySource {
         parameter_labels: SchematicParameterLabelVisibility::ValuesOnly,
+        stimulus_marks: Default::default(),
         identity: identity.clone(),
         schematic: &schematic,
         selection: None,
@@ -36,6 +37,7 @@ fn prepared_design_worker_fixture() -> (PreparedRetainedHardcopyResolution, Reso
     let prepared =
         PreparedRetainedHardcopyResolution::try_capture(RetainedHardcopySourceInput::Schematic {
             parameter_labels: SchematicParameterLabelVisibility::ValuesOnly,
+            stimulus_marks: Default::default(),
             project_id,
             identity,
             schematic,

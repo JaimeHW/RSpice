@@ -96,6 +96,9 @@ pub struct SchematicHardcopySource<'a> {
     /// What the canvas letters on a part that inherits its labels, frozen
     /// into the page.
     pub parameter_labels: SchematicParameterLabelVisibility,
+    /// What a follower letters under its values, by instance id: the name
+    /// of the stimulus it follows, or that the stimulus was deleted.
+    pub stimulus_marks: std::collections::BTreeMap<u64, String>,
 }
 
 pub struct SchematicSheetSetHardcopySource<'a> {
@@ -111,6 +114,9 @@ pub struct SchematicSheetSetHardcopySource<'a> {
     /// What the canvas letters on a part that inherits its labels, frozen
     /// into every page.
     pub parameter_labels: SchematicParameterLabelVisibility,
+    /// What a follower letters under its values; see
+    /// [`SchematicHardcopySource::stimulus_marks`].
+    pub stimulus_marks: std::collections::BTreeMap<u64, String>,
 }
 
 /// Resolve every governed schematic sheet in exact catalog order. Each sheet
@@ -155,6 +161,7 @@ pub fn resolve_all_schematic_sheets(
             sheet_catalog: Some(source.sheet_catalog),
             sheet_id: Some(sheet.id()),
             parameter_labels: source.parameter_labels,
+            stimulus_marks: source.stimulus_marks.clone(),
             project_default_drawing_sheet: Some(source.project_default_drawing_sheet),
             project_title_block_field_values: Some(source.project_title_block_field_values),
             project_owner_logo: source.project_owner_logo,
@@ -396,6 +403,7 @@ pub fn resolve_schematic_source(
             component: component.clone(),
             resolved_symbol,
             symbol_source,
+            stimulus: source.stimulus_marks.get(&component.id).cloned(),
         });
     }
     let selected_wire_ids = selection.map(|selection| &selection.wires);

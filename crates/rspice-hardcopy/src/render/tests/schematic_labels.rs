@@ -69,6 +69,7 @@ fn a_placed_part_prints_its_model_where_its_symbol_shows_it() {
         let mut printed = sheet(Vec::new());
         printed.components.push(SemanticComponent {
             symbol_source: Some(SemanticSymbolSource::Authored),
+            stimulus: None,
             component,
             resolved_symbol: Some(symbol),
         });
@@ -110,6 +111,7 @@ fn a_placed_parts_labels_print_its_own_values() {
     let mut printed = sheet(Vec::new());
     printed.components.push(SemanticComponent {
         symbol_source: Some(SemanticSymbolSource::Authored),
+        stimulus: None,
         component,
         resolved_symbol: Some(symbol),
     });
@@ -205,11 +207,13 @@ fn a_print_letters_the_labels_the_canvas_shows() {
         printed.parameter_labels = labels;
         printed.components.push(SemanticComponent {
             symbol_source: Some(SemanticSymbolSource::Authored),
+            stimulus: None,
             component: part(1, ComponentType::CellInstance, (0, 0), "X1", "amp"),
             resolved_symbol: Some(symbol.clone()),
         });
         printed.components.push(SemanticComponent {
             symbol_source: None,
+            stimulus: None,
             component: part(2, ComponentType::Resistor, (200, 0), "R1", "1k"),
             resolved_symbol: None,
         });
@@ -268,6 +272,7 @@ fn a_placed_symbols_lettering_hangs_off_its_anchor_as_the_canvas_hangs_it() {
         let mut printed = sheet(Vec::new());
         printed.components.push(SemanticComponent {
             symbol_source: Some(SemanticSymbolSource::Authored),
+            stimulus: None,
             component,
             resolved_symbol: Some(symbol.clone()),
         });
@@ -310,6 +315,7 @@ fn a_placed_symbols_label_prints_in_its_values_ink() {
     let mut printed = sheet(Vec::new());
     printed.components.push(SemanticComponent {
         symbol_source: Some(SemanticSymbolSource::Authored),
+        stimulus: None,
         component: part(1, ComponentType::CellInstance, (0, 0), "X1", "amp"),
         resolved_symbol: Some(symbol),
     });
@@ -359,6 +365,7 @@ fn a_part_that_hides_its_value_prints_no_labels() {
         let mut printed = sheet(Vec::new());
         printed.components.push(SemanticComponent {
             symbol_source: Some(SemanticSymbolSource::Authored),
+            stimulus: None,
             component,
             resolved_symbol: Some(symbol.clone()),
         });
@@ -380,6 +387,7 @@ fn semantic(component: Component) -> SemanticComponent {
             .map(|_| SemanticSymbolSource::Authored),
         component,
         resolved_symbol,
+        stimulus: None,
     }
 }
 
@@ -687,6 +695,7 @@ fn a_placed_symbol_prints_its_pin_names_as_the_canvas_letters_them() {
     let mut carried = sheet(Vec::new());
     carried.components.push(SemanticComponent {
         symbol_source: Some(SemanticSymbolSource::Authored),
+        stimulus: None,
         component: part(2, ComponentType::CellInstance, (40, 40), "", ""),
         resolved_symbol: Some(symbol),
     });
@@ -747,6 +756,7 @@ fn a_placed_symbol_prints_each_pins_lead_and_the_mark_of_its_style() {
     let mut carried = sheet(Vec::new());
     carried.components.push(SemanticComponent {
         symbol_source: Some(SemanticSymbolSource::Authored),
+        stimulus: None,
         component: part(2, ComponentType::CellInstance, (40, 40), "", ""),
         resolved_symbol: Some(symbol),
     });
@@ -828,6 +838,7 @@ fn a_placed_part_prints_the_pin_marks_the_canvas_draws() {
     let mut printed = sheet(Vec::new());
     printed.components.push(SemanticComponent {
         symbol_source: Some(SemanticSymbolSource::Authored),
+        stimulus: None,
         component: part(2, ComponentType::CellInstance, (40, 40), "", ""),
         resolved_symbol: Some(symbol),
     });
@@ -928,6 +939,7 @@ fn a_symbol_that_keeps_its_name_or_value_off_its_parts_prints_without_them() {
         let mut printed = sheet(Vec::new());
         printed.components.push(SemanticComponent {
             symbol_source: Some(SemanticSymbolSource::Authored),
+            stimulus: None,
             component: part(1, ComponentType::CellInstance, (0, 0), "X1", "amp"),
             resolved_symbol: Some(symbol),
         });
@@ -962,6 +974,7 @@ fn a_layer_the_print_mapping_leaves_out_keeps_its_dots_and_fills() {
     let mut printed = sheet(Vec::new());
     printed.components.push(SemanticComponent {
         symbol_source: Some(SemanticSymbolSource::Authored),
+        stimulus: None,
         component: part(1, ComponentType::CellInstance, (0, 0), "X1", "amp"),
         resolved_symbol: Some(symbol),
     });
@@ -1009,6 +1022,7 @@ fn a_placed_symbols_arrow_prints_as_the_canvas_draws_it() {
         let mut printed = sheet(Vec::new());
         printed.components.push(SemanticComponent {
             symbol_source: Some(SemanticSymbolSource::Authored),
+            stimulus: None,
             component,
             resolved_symbol: Some(symbol.clone()),
         });
@@ -1076,6 +1090,7 @@ fn a_placed_part_prints_held_by_its_symbols_origin() {
     let mut carried = sheet(Vec::new());
     carried.components.push(SemanticComponent {
         symbol_source: Some(SemanticSymbolSource::Authored),
+        stimulus: None,
         component: part(2, ComponentType::CellInstance, (40, 40), "", ""),
         resolved_symbol: Some(symbol),
     });
@@ -1164,6 +1179,7 @@ fn a_printed_source_symbol_keeps_the_native_pen_and_prints_true_curves() {
     let mut carried = sheet(Vec::new());
     carried.components.push(SemanticComponent {
         symbol_source: Some(SemanticSymbolSource::Authored),
+        stimulus: None,
         component: part(2, ComponentType::Resistor, (40, 40), "R1", "1k"),
         resolved_symbol: Some(symbol),
     });
@@ -1634,6 +1650,7 @@ fn each_printed_page_letters_where_its_connectors_partners_stand() {
             project_owner_logo: None,
             scope: HardcopyScope::CurrentSheet,
             parameter_labels: Default::default(),
+            stimulus_marks: Default::default(),
         })
         .unwrap();
         super::title_lettering::title_block_scene(&source)

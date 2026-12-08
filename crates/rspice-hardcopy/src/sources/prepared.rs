@@ -60,6 +60,7 @@ pub enum RetainedHardcopySourceInput {
         all_sheets: bool,
         scope: HardcopyScope,
         parameter_labels: SchematicParameterLabelVisibility,
+        stimulus_marks: std::collections::BTreeMap<u64, String>,
     },
     Symbol {
         project_id: ProjectId,
@@ -249,6 +250,7 @@ enum PreparedRetainedHardcopyWorkerPayload {
         all_sheets: bool,
         scope: HardcopyScope,
         parameter_labels: SchematicParameterLabelVisibility,
+        stimulus_marks: std::collections::BTreeMap<u64, String>,
     },
     Symbol {
         project_id: ProjectId,
@@ -579,6 +581,7 @@ impl PreparedRetainedHardcopyWorkerPayload {
                 all_sheets,
                 scope,
                 parameter_labels,
+                stimulus_marks,
             } => {
                 let schematic = PreparedSchematicOwner::capture(schematic, selection);
                 let mut library_manager = library_manager;
@@ -616,6 +619,7 @@ impl PreparedRetainedHardcopyWorkerPayload {
                     all_sheets,
                     scope,
                     parameter_labels,
+                    stimulus_marks,
                 }
             }
             RetainedHardcopySourceInput::Symbol {
@@ -707,6 +711,7 @@ impl PreparedRetainedHardcopyWorkerPayload {
                 all_sheets,
                 scope,
                 parameter_labels,
+                stimulus_marks,
             } => {
                 let (schematic, selection) = schematic
                     .restore::<PreparedSchematicOwner>("prepared schematic")?
@@ -746,6 +751,7 @@ impl PreparedRetainedHardcopyWorkerPayload {
                     all_sheets,
                     scope,
                     parameter_labels,
+                    stimulus_marks,
                 }
             }
             Self::Symbol {
@@ -1249,6 +1255,7 @@ impl PreparedRetainedHardcopyResolution {
                 all_sheets,
                 scope,
                 parameter_labels,
+                stimulus_marks,
             } => {
                 let resolver = rspice_design::symbol_resolver::SymbolResolver::new(
                     library_manager.catalog(),
@@ -1270,6 +1277,7 @@ impl PreparedRetainedHardcopyResolution {
                         project_title_block_field_values: &project_title_block_field_values,
                         project_owner_logo: project_owner_logo.as_ref(),
                         parameter_labels,
+                        stimulus_marks,
                     });
                 }
                 resolve_schematic_source(SchematicHardcopySource {
@@ -1285,6 +1293,7 @@ impl PreparedRetainedHardcopyResolution {
                     project_owner_logo: project_owner_logo.as_ref(),
                     scope,
                     parameter_labels,
+                    stimulus_marks,
                 })
             }
             RetainedHardcopySourceInput::Symbol {

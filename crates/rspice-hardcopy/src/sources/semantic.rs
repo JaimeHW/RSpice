@@ -124,6 +124,11 @@ pub struct SemanticComponent {
     pub component: Component,
     pub resolved_symbol: Option<SymbolDocument>,
     pub symbol_source: Option<SemanticSymbolSource>,
+    /// For a source that follows a stimulus, the line lettered under its
+    /// values, as the canvas letters it: the stimulus's name, or "deleted
+    /// stimulus".
+    #[serde(default)]
+    pub stimulus: Option<String>,
 }
 
 /// Exact durable schematic content after scope filtering and cell-symbol

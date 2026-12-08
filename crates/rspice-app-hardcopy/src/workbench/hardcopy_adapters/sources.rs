@@ -726,7 +726,30 @@ fn prepare_schematic_resolution(
         all_sheets,
         scope,
         parameter_labels: reads.parameter_labels,
+        stimulus_marks: stimulus_marks(reads.model),
     })
+}
+
+/// What each follower on the drawing letters under its values, as the canvas
+/// letters it: the name of the stimulus it follows, or that the stimulus was
+/// deleted, so a page never shows a follower as a bare source.
+fn stimulus_marks(model: &Model) -> std::collections::BTreeMap<u64, String> {
+    use crate::state::stimulus_library::follow::Drive;
+    let library = &model.workspace.content.stimulus_library;
+    model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .filter_map(|component| {
+            let mark = match library.drive_of(component) {
+                Drive::Local => return None,
+                Drive::Follows(stimulus) => stimulus.name().to_owned(),
+                Drive::Missing(_) => "deleted stimulus".to_owned(),
+            };
+            Some((component.id, mark))
+        })
+        .collect()
 }
 
 /// The drawing on screen as a page letters it: each source that follows a

@@ -199,6 +199,36 @@ fn a_printed_schematic_letters_a_follower_with_its_stimulus_values() {
         .find(|printed| printed.component.id == id)
         .map(|printed| component_value_label(&printed.component).into_owned());
     assert_eq!(lettered.as_deref(), Some(expected.as_str()));
+    let mark = |schematic: &rspice_hardcopy::sources::SemanticSchematic| {
+        schematic
+            .components
+            .iter()
+            .find(|printed| printed.component.id == id)
+            .and_then(|printed| printed.stimulus.clone())
+    };
+    assert_eq!(
+        mark(schematic).as_deref(),
+        Some("sensor_drive"),
+        "the page letters what the follower follows under its values"
+    );
+
+    // With its stimulus deleted, the page marks the follower as the canvas
+    // does rather than printing a bare source.
+    let held = follower.follows.expect("a follower");
+    state
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .delete(held)
+        .expect("deleted");
+    let printed =
+        resolve_retained_hardcopy_source(&state, &source_key, HardcopyScope::ActiveDocument)
+            .expect("the drawing prints");
+    let HardcopySemanticDocument::Schematic(schematic) = printed.semantic_document() else {
+        panic!("expected schematic")
+    };
+    assert_eq!(mark(schematic).as_deref(), Some("deleted stimulus"));
 }
 
 #[test]

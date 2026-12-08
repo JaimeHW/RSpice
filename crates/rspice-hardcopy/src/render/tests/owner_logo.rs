@@ -66,6 +66,7 @@ fn resolved(
         project_owner_logo: logo,
         scope: HardcopyScope::ActiveDocument,
         parameter_labels: Default::default(),
+        stimulus_marks: Default::default(),
     })
     .unwrap()
 }

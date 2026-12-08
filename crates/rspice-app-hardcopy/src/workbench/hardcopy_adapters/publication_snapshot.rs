@@ -367,6 +367,8 @@ pub fn engineering_publication(
         .filter(|component| !component.kind.spice_prefix().is_empty())
         .collect::<Vec<_>>();
 
+    // A follower publishes the value it drives, read as the netlist reads it.
+    let stimuli = &reads.sources.model.workspace.content.stimulus_library;
     let components = published_components
         .iter()
         .map(|component| {
@@ -407,7 +409,7 @@ pub fn engineering_publication(
                 .collect();
             ComponentRecord {
                 reference: component.name.trim().to_owned(),
-                value: component.value.trim().to_owned(),
+                value: stimuli.driven(component).value.trim().to_owned(),
                 device: component.kind_name().into_owned(),
                 model: model_reference(component),
                 pins,

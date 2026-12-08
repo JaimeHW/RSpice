@@ -161,6 +161,12 @@ pub fn instance_texts(
         }
         return texts;
     }
+    // A follower letters what it follows on the line under its values.
+    let value_text = match &semantic.stimulus {
+        Some(mark) if value_text.trim().is_empty() => mark.clone(),
+        Some(mark) => format!("{value_text}\n{mark}"),
+        None => value_text,
+    };
     if show_value && !value_text.trim().is_empty() {
         texts.push(SchematicText {
             class: match label_layout::instance_value_class(component) {
