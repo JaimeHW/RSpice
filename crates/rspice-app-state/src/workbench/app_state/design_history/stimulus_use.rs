@@ -74,6 +74,17 @@ impl Model {
         component_id: u64,
         stimulus: StimulusId,
     ) -> Result<String, String> {
+        self.use_stimulus_on(&[component_id], stimulus)
+    }
+
+    /// Make every source of `component_ids` on the open sheet follow
+    /// `stimulus`, each keeping the fields it owns, as one undo step, and say
+    /// what happened. Nothing changes when any one of them cannot use it.
+    pub fn use_stimulus_on(
+        &mut self,
+        component_ids: &[u64],
+        stimulus: StimulusId,
+    ) -> Result<String, String> {
         let held = self
             .workspace
             .content
@@ -81,45 +92,96 @@ impl Model {
             .get(stimulus)
             .cloned()
             .ok_or_else(|| "This project no longer has that stimulus.".to_owned())?;
-        let expected = self.placed_component(component_id)?;
-        let mut candidate = expected.clone();
-        held.use_on(&mut candidate)?;
-        let reference = candidate.spice_instance_name();
-        self.edit_component_transaction(&expected, candidate, "use stimulus")?;
-        Ok(format!("{reference} follows {}.", held.name()))
+        let mut edits = Vec::with_capacity(component_ids.len());
+        for &component_id in component_ids {
+            let expected = self.placed_component(component_id)?;
+            let mut candidate = expected.clone();
+            held.use_on(&mut candidate)?;
+            edits.push((expected, candidate));
+        }
+        let references = references_of(&edits);
+        self.edit_sources_transaction(&edits, "use stimulus")?;
+        Ok(match edits.len() {
+            1 => format!("{references} follows {}.", held.name()),
+            _ => format!("{references} follow {}.", held.name()),
+        })
     }
 
     /// Give the follower `component_id` its stimulus's values as its own and
     /// stop it following, and say what happened. The line it writes does not
     /// change.
+    pub fn make_local_copy(&mut self, component_id: u64) -> Result<String, String> {
+        self.make_local_copies(&[component_id])
+    }
+
+    /// Give every follower of `component_ids` on the open sheet its
+    /// stimulus's values as its own, as one undo step, and say what happened.
+    /// The lines they write do not change.
     ///
     /// A local source reads its data file from disk, never from a stimulus's
     /// stored copy, so a file follower is made local only while the file it
     /// names is there to be read; otherwise the copy is refused with the
     /// reason, rather than leaving a source whose data has gone.
-    pub fn make_local_copy(&mut self, component_id: u64) -> Result<String, String> {
-        let expected = self.placed_component(component_id)?;
-        let name = self
-            .workspace
-            .content
-            .stimulus_library
-            .drive_of(&expected)
-            .stimulus()
-            .map(|stimulus| stimulus.name().to_owned());
-        if let Some(refusal) = self.local_copy_refusal(&expected) {
-            return Err(refusal);
+    pub fn make_local_copies(&mut self, component_ids: &[u64]) -> Result<String, String> {
+        let library = &self.workspace.content.stimulus_library;
+        let mut edits = Vec::with_capacity(component_ids.len());
+        let mut stimuli = Vec::new();
+        for &component_id in component_ids {
+            let expected = self.placed_component(component_id)?;
+            if let Some(name) = library
+                .drive_of(&expected)
+                .stimulus()
+                .map(|held| held.name())
+                && !stimuli.contains(&name)
+            {
+                stimuli.push(name);
+            }
+            if let Some(refusal) = self.local_copy_refusal(&expected) {
+                return Err(refusal);
+            }
+            let mut candidate = expected.clone();
+            library.make_local_copy(&mut candidate)?;
+            edits.push((expected, candidate));
         }
-        let mut candidate = expected.clone();
-        self.workspace
-            .content
-            .stimulus_library
-            .make_local_copy(&mut candidate)?;
-        let reference = candidate.spice_instance_name();
-        self.edit_component_transaction(&expected, candidate, "make local copy")?;
-        Ok(match name {
-            Some(name) => format!("{reference} has its own copy of {name}'s values."),
-            None => format!("{reference} has its own values."),
-        })
+        let line = match (edits.len(), stimuli.as_slice()) {
+            (1, [name]) => format!(
+                "{} has its own copy of {name}'s values.",
+                references_of(&edits)
+            ),
+            (1, _) => format!("{} has its own values.", references_of(&edits)),
+            _ => format!("{} hold their own values now.", references_of(&edits)),
+        };
+        self.edit_sources_transaction(&edits, "make local copy")?;
+        Ok(line)
+    }
+
+    /// Replace several sources of the open sheet, none renamed, as one undo
+    /// step, under the same rules one component edit keeps.
+    fn edit_sources_transaction(
+        &mut self,
+        edits: &[(crate::state::Component, crate::state::Component)],
+        description: &str,
+    ) -> Result<bool, String> {
+        let document = self.workspace.content.active_schematic_reference();
+        let writable = self.project_open.is_open() && !super::document_read_only(self, &document);
+        let prepared = self.schematic.prepare_components_transaction(edits)?;
+        if !prepared.changes_document() {
+            return Ok(false);
+        }
+        if !writable {
+            return Err(
+                "Component editing requires an open, writable project and document.".to_owned(),
+            );
+        }
+        if prepared.has_pending_operation() {
+            return Err(
+                "Finish or cancel the active schematic gesture before editing properties."
+                    .to_owned(),
+            );
+        }
+        prepared.commit_local(description);
+        self.schematic.session.is_dirty = true;
+        Ok(true)
     }
 
     /// Why the follower `expected` cannot have its own copy of what it
@@ -191,5 +253,19 @@ impl Model {
             .find(|component| component.id == component_id)
             .cloned()
             .ok_or_else(|| "That instance is no longer on this sheet.".to_owned())
+    }
+}
+
+/// The sources an edit names, as a sentence lists them: `V1`, `V1 and V2`,
+/// `V1, V2 and V3`.
+fn references_of(edits: &[(crate::state::Component, crate::state::Component)]) -> String {
+    let names: Vec<String> = edits
+        .iter()
+        .map(|(expected, _)| expected.spice_instance_name())
+        .collect();
+    match names.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
     }
 }

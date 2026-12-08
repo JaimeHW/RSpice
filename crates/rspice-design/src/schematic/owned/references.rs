@@ -59,6 +59,24 @@ impl Schematic {
             components,
         })
     }
+    /// Several instances replaced by their edited candidates as one
+    /// transaction, none of them renamed.
+    pub fn prepare_components_transaction(
+        &mut self,
+        edits: &[(Component, Component)],
+    ) -> Result<PreparedComponentTransaction<'_>, String> {
+        if edits
+            .iter()
+            .any(|(expected, candidate)| candidate.name != expected.name)
+        {
+            return Err("An edit of several instances cannot rename one.".to_owned());
+        }
+        let components = reference_edit::prepare_several_component_edits(&self.document, edits)?;
+        Ok(PreparedComponentTransaction {
+            schematic: self,
+            components,
+        })
+    }
     pub fn renamed_reference_candidate(
         &self,
         names: &BTreeMap<u64, String>,

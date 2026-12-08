@@ -40,6 +40,14 @@ impl SchematicState {
         self.design
             .prepare_component_transaction(expected, candidate)
     }
+
+    pub(crate) fn prepare_components_transaction(
+        &mut self,
+        edits: &[(Component, Component)],
+    ) -> Result<rspice_design::schematic::owned::references::PreparedComponentTransaction<'_>, String>
+    {
+        self.design.prepare_components_transaction(edits)
+    }
 }
 
 impl SchematicEditorRef<'_> {

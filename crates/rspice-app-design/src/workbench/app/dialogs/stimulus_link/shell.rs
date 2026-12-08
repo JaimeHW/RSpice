@@ -383,28 +383,13 @@ pub(super) fn facts(ui: &mut Ui, label_width: f32, rows: &[(&str, Fact<'_>)]) {
             theme::sans(tokens::FS_0, FontWeight::Regular),
             t.color.text_dim,
         );
-        let mut track = Rect::from_min_max(
+        let track = Rect::from_min_max(
             egui::pos2(rect.left() + label_width, rect.top()),
             rect.right_bottom(),
         );
         let mono = theme::mono(tokens::FS_0, FontWeight::Regular);
         let elided = match value {
             Fact::Plain(text) => painted_run(ui, track, false, text, mono, t.color.text),
-            Fact::Transition(from, to) => {
-                let before = painted_run(ui, track, false, from, mono.clone(), t.color.text_dim);
-                let width = measured_width(ui, from, mono.clone()).min(track.width());
-                track = Rect::from_min_max(
-                    egui::pos2(track.left() + width + 7.0, track.top()),
-                    track.max,
-                );
-                let arrow = Rect::from_center_size(
-                    egui::pos2(track.left() + 5.0, track.center().y),
-                    vec2(10.0, 8.0),
-                );
-                arrow_mark(ui, arrow, t.color.text_faint);
-                track = Rect::from_min_max(egui::pos2(arrow.right() + 7.0, track.top()), track.max);
-                before | painted_run(ui, track, false, to, mono, t.color.text)
-            }
         };
         if elided {
             response.on_hover_text(value.spoken());
@@ -412,12 +397,51 @@ pub(super) fn facts(ui: &mut Ui, label_width: f32, rows: &[(&str, Fact<'_>)]) {
     }
 }
 
-/// One fact's value: a state, or a change from one state to another.
+/// Labelled lists of short sentences on the fact pitch: each label stands at
+/// its list's first line, with the sentences in a column of their own beside
+/// it, so "what changes" and "what is kept" read as two lists rather than as
+/// one run of text.
+pub(super) fn notes(ui: &mut Ui, label_width: f32, rows: &[(&str, &[String])]) {
+    let t = Tokens::get(ui.ctx());
+    for (label, lines) in rows {
+        for (index, line) in lines.iter().enumerate() {
+            let (rect, response) =
+                ui.allocate_exact_size(vec2(ui.available_width(), FACT_PITCH), Sense::hover());
+            let announcement = format!("{label}: {line}");
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &announcement)
+            });
+            if index == 0 {
+                ui.painter().text(
+                    rect.left_center(),
+                    egui::Align2::LEFT_CENTER,
+                    *label,
+                    theme::sans(tokens::FS_0, FontWeight::Regular),
+                    t.color.text_dim,
+                );
+            }
+            let track = Rect::from_min_max(
+                egui::pos2(rect.left() + label_width, rect.top()),
+                rect.right_bottom(),
+            );
+            if painted_run(
+                ui,
+                track,
+                false,
+                line,
+                theme::sans(tokens::FS_0, FontWeight::Regular),
+                t.color.text,
+            ) {
+                response.on_hover_text(line);
+            }
+        }
+    }
+}
+
+/// One fact's value.
 pub(super) enum Fact<'a> {
     /// A value that simply is what it is.
     Plain(&'a str),
-    /// Before and after, with an arrow between them.
-    Transition(&'a str, &'a str),
 }
 
 impl Fact<'_> {
@@ -425,28 +449,7 @@ impl Fact<'_> {
     fn spoken(&self) -> String {
         match self {
             Self::Plain(text) => (*text).to_owned(),
-            Self::Transition(from, to) => format!("{from} becomes {to}"),
         }
-    }
-}
-
-/// The arrow between the two halves of a transition.
-///
-/// Painted rather than typeset: the bundled Plex faces carry no arrow, so a
-/// character here would rasterize as a tofu box on the one row whose whole
-/// meaning is the direction it points.
-fn arrow_mark(ui: &Ui, rect: Rect, ink: egui::Color32) {
-    let stroke = Stroke::new(1.0, ink);
-    let middle = rect.center().y;
-    ui.painter().hline(rect.x_range(), middle, stroke);
-    for dy in [-3.0_f32, 3.0] {
-        ui.painter().line_segment(
-            [
-                egui::pos2(rect.right(), middle),
-                egui::pos2(rect.right() - 3.5, middle + dy),
-            ],
-            stroke,
-        );
     }
 }
 

@@ -19,9 +19,10 @@ use crate::simulation::stimulus_realize::WaveformTrace;
 use crate::state::Component;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::{Dialog, DialogChoice, DialogInitialFocus, DialogSize};
+use crate::ui::widgets::{Dialog, DialogChoice, DialogHintTone, DialogInitialFocus, DialogSize};
 use crate::workbench::app::dialogs::review_primitives::{input_field, text_edit_field};
 use crate::workbench::app_state::Model;
+use crate::workbench::state::WorkbenchSession;
 
 use super::shell::{self, Fact};
 use super::{StimulusLinkDialogState, extract_refusal, family_line};
@@ -46,12 +47,33 @@ pub(super) fn render(
     link: &mut StimulusLinkDialogState,
     selected_definition: &mut Option<String>,
     model: &mut Model,
+    workbench: &mut WorkbenchSession,
     session: &StimulusLinkDialogState,
     component: &Component,
 ) {
     let refusal = extract_refusal(model, component, &session.name);
     let title = format!("Save {} as a stimulus", session.reference);
-    let curves = source_preview::source_curve(component, session.timing, model.source_data());
+    // What the source writes, which for a follower is its stimulus's drive:
+    // that is what the new stimulus saves, so it is what the pane shows.
+    let driven = model
+        .workspace
+        .content
+        .stimulus_library
+        .driven(component)
+        .into_owned();
+    let curves = source_preview::source_curve(&driven, session.timing, model.source_data());
+    // The refusal of the last attempt stays in the dialog, where the reader
+    // can change what it names, rather than in a log they are not reading.
+    let (hint, tone) = match &session.error {
+        Some(error) => (error.clone(), DialogHintTone::Error),
+        None => (
+            format!(
+                "{} writes the same line, now from the stimulus it follows.",
+                session.reference
+            ),
+            DialogHintTone::Neutral,
+        ),
+    };
     let dialog = Dialog::new(title.clone(), "Save stimulus")
         .description(PURPOSE)
         .size(DialogSize::Transaction)
@@ -60,10 +82,8 @@ pub(super) fn render(
         .manual_body_scroll()
         .ghost("Cancel")
         .primary_enabled(refusal.is_none())
-        .hint(format!(
-            "{} writes the same line, now from the stimulus it follows.",
-            session.reference
-        ))
+        .hint(hint)
+        .hint_tone(tone)
         .initial_focus(DialogInitialFocus::BodyControl);
 
     let mut name = session.name.clone();
@@ -90,18 +110,21 @@ pub(super) fn render(
                 focus = Some(form_pane(
                     ui,
                     session,
-                    component,
+                    &driven,
                     &mut name,
                     &mut purpose,
                     refusal.as_deref(),
                     select_name,
                 ));
             },
-            |ui| definition_pane(ui, session, component, &curves),
+            |ui| definition_pane(ui, session, &driven, &curves),
         );
         focus
     });
 
+    if name != session.name || purpose != session.purpose {
+        link.error = None;
+    }
     link.name = name;
     link.purpose = purpose;
     link.select_name = false;
@@ -113,11 +136,7 @@ pub(super) fn render(
         DialogChoice::Primary => {
             match super::commit_save(link, selected_definition, model, session.component_id) {
                 Ok(line) => {
-                    model.record(
-                        crate::diagnostics::LogSeverity::Info,
-                        crate::diagnostics::LogSource::Studio,
-                        line,
-                    );
+                    workbench.prompt(line);
                     link.close();
                 }
                 Err(refusal) => link.error = Some(refusal),
@@ -251,8 +270,8 @@ fn validation_line(ui: &mut Ui, refusal: Option<&str>) {
     }
 }
 
-/// The right pane: the published shape, the card, and what the samples say
-/// about it.
+/// The right pane: the saved shape, its line, and what the samples say about
+/// it.
 fn definition_pane(
     ui: &mut Ui,
     session: &StimulusLinkDialogState,
@@ -277,7 +296,7 @@ fn definition_pane(
                         curve,
                         unit,
                         accent: true,
-                        caption: "Published card",
+                        caption: "Saved waveform",
                         label: "the waveform this stimulus saves",
                     }],
                     row_height: STRIP_HEIGHT,

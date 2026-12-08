@@ -297,6 +297,53 @@ fn delimited_expressions(text: &str) -> Vec<&str> {
     found
 }
 
+/// The parameters one part's value and parameters read, as first spelled,
+/// each once: the names a run must find a value for to write it. A name the
+/// engine knows with nothing defined is not among them.
+#[must_use]
+pub fn names_read_by(component: &Component) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut take = |name: String| {
+        if !is_known_to_the_engine(&name.to_ascii_uppercase())
+            && !names.iter().any(|held| held.eq_ignore_ascii_case(&name))
+        {
+            names.push(name);
+        }
+    };
+    for name in names_in(component.value.trim(), reads_a_number(component)) {
+        take(name);
+    }
+    for entry in parameter_entries(&component.params).map_while(Result::ok) {
+        for name in entry
+            .value
+            .map(|text| names_in(text, true))
+            .unwrap_or_default()
+        {
+            take(name);
+        }
+    }
+    names
+}
+
+/// The names the `.param` cards of one drawing's notes define, folded to
+/// upper case.
+#[must_use]
+pub fn parameters_defined_in(
+    document: &rspice_design::schematic::document::SchematicDocument,
+) -> BTreeSet<String> {
+    document
+        .design_notes
+        .iter()
+        .filter(|note| note.kind == DesignNoteKind::SpiceDirective)
+        .flat_map(|note| directive_cards(&note.text))
+        .filter(|(_, keyword, _)| {
+            matches!(keyword.to_ascii_lowercase().as_str(), ".param" | ".params")
+        })
+        .flat_map(|(_, _, card)| defined_parameters(&card))
+        .map(|name| name.to_ascii_uppercase())
+        .collect()
+}
+
 /// The names a block declares as its own parameters, folded to upper case.
 fn block_parameters(libraries: &LibraryManager, master: &CellViewRef) -> BTreeSet<String> {
     let Some(cell) = libraries

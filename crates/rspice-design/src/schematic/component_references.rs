@@ -131,6 +131,21 @@ pub fn prepare_component_edit(
     prepare_component_edits(document, std::iter::once((expected, candidate)))
 }
 
+/// The components after several instances are each replaced by an edited
+/// candidate, checked as one edit is: every expected instance unchanged, and
+/// a type change only where it is a source's function.
+pub fn prepare_several_component_edits(
+    document: &SchematicDocument,
+    edits: &[(Component, Component)],
+) -> Result<Vec<Component>, String> {
+    prepare_component_edits(
+        document,
+        edits
+            .iter()
+            .map(|(expected, candidate)| (expected, candidate.clone())),
+    )
+}
+
 /// Whether a part of kind `from` becoming `to` changes only a source's
 /// function: both independent sources of one quantity, whose pins stand in
 /// the same places under the same names, so the part keeps its wires. A

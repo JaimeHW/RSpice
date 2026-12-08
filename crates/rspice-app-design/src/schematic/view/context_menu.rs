@@ -194,8 +194,9 @@ const CONTEXT_ENTRIES: &[ContextEntry] = &[
         super::simulation_exclusion::EXCLUDE_FROM_SIMULATION,
         None,
     ),
-    // The stimulus group, which exists only in a placed source's menu and
-    // states the verbs what the source follows calls for; see `stimulus`.
+    // The stimulus group, which exists only in the menu of a placed source or
+    // of a selection of them, and states the verbs what they follow calls
+    // for; see `stimulus`.
     ContextEntry::Separator,
     named_row(ContextAction::UseStimulus, "Use stimulus…", None),
     named_row(
@@ -645,10 +646,12 @@ fn row_belongs(action: ContextAction, subject: MenuSubject) -> bool {
         ContextAction::SnapToStandardValue | ContextAction::ResetLabelPosition => {
             part || subject == S::Selection
         }
+        // On a selection, only where every part of it is a source; see
+        // `stimulus::shown`.
         ContextAction::UseStimulus
         | ContextAction::MakeLocalCopy
         | ContextAction::SaveStimulus
-        | ContextAction::OpenStimulusDefinition => subject == S::Source,
+        | ContextAction::OpenStimulusDefinition => matches!(subject, S::Source | S::Selection),
         ContextAction::DrawWireFromHere | ContextAction::NameNet => {
             matches!(subject, S::Wire | S::Junction | S::Pin)
         }

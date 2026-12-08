@@ -108,7 +108,7 @@ fn using_a_stimulus_of_another_type_changes_the_type_and_keeps_both_nets() {
     let old = instance_of(&app, id);
 
     let held = held(&app, "sensor_drive");
-    let line = commit_use(&mut app.state.model, id, &held).expect("the use commits");
+    let line = commit_use(&mut app.state.model, &[id], &held).expect("the use commits");
     assert!(line.contains("follows sensor_drive"), "{line}");
 
     let component = instance_of(&app, id);
@@ -162,7 +162,7 @@ fn using_a_stimulus_of_the_same_type_keeps_the_sources_own_fields() {
         .insert(held.clone())
         .expect("insert");
 
-    let line = commit_use(&mut app.state.model, id, &held).expect("the use commits");
+    let line = commit_use(&mut app.state.model, &[id], &held).expect("the use commits");
     assert!(line.contains("follows clock"), "{line}");
     let component = instance_of(&app, id);
     assert_eq!(component.kind, ComponentType::VoltageSourcePulse);
@@ -185,6 +185,59 @@ fn using_a_stimulus_of_the_same_type_keeps_the_sources_own_fields() {
     );
 }
 
+/// Making two followers local copies is one undo step, and each writes the
+/// netlist line it wrote while it followed: the stimulus's values become its
+/// own, unchanged.
+#[test]
+fn a_local_copy_of_several_followers_writes_the_same_lines_in_one_step() {
+    let (mut app, first) = fixture();
+    let second = app
+        .state
+        .model
+        .schematic
+        .add_component(ComponentType::VoltageSourcePulse, Point::new(200, 40));
+    let held = held(&app, "sensor_drive");
+    commit_use(&mut app.state.model, &[first, second], &held).expect("both follow");
+    let line_of = |app: &RSpiceApp, id: u64| {
+        rspice_app_state::simulation::stimulus_realize::stated_card_text(
+            &instance_of(app, id),
+            ["drive", "0"],
+            &app.state.model.workspace.content.stimulus_library,
+        )
+    };
+    let before = [line_of(&app, first), line_of(&app, second)];
+    for line in &before {
+        assert!(
+            line.as_ref().is_ok_and(|line| line.contains("SIN")),
+            "{line:?}"
+        );
+    }
+
+    let said = app
+        .state
+        .model
+        .make_local_copies(&[first, second])
+        .expect("both become local");
+    assert_eq!(said, "V1 and V2 hold their own values now.");
+    for id in [first, second] {
+        assert_eq!(instance_of(&app, id).follows, None);
+    }
+    assert_eq!(
+        [line_of(&app, first), line_of(&app, second)],
+        before,
+        "each writes the line it wrote while it followed"
+    );
+
+    assert!(app.state.model.schematic.undo(), "the copy is undoable");
+    for id in [first, second] {
+        assert_eq!(
+            instance_of(&app, id).follows,
+            Some(held.id()),
+            "one undo takes both back to following"
+        );
+    }
+}
+
 /// Using a stimulus of the other quantity is refused with the model's own
 /// sentence, and the sheet is left exactly as it was.
 #[test]
@@ -193,14 +246,14 @@ fn a_stimulus_of_the_other_quantity_is_refused_rather_than_converted() {
     let before = instance_of(&app, id);
     let held = held(&app, "leak");
     let refusal =
-        commit_use(&mut app.state.model, id, &held).expect_err("quantities do not convert");
+        commit_use(&mut app.state.model, &[id], &held).expect_err("quantities do not convert");
     assert!(refusal.contains("own quantity"), "{refusal}");
     assert_eq!(instance_of(&app, id), before);
 }
 
 /// The list is grouped by what using a stimulus would do to this instance:
-/// the same type first, then the ones that change its type, then the ones of
-/// the other quantity that cannot drive it at all.
+/// the same type first, then the ones that change its type. A stimulus of the
+/// other quantity can never drive it, so it is not listed at all.
 #[test]
 fn the_list_groups_stimuli_by_what_using_them_would_do() {
     let (app, id) = wide_fixture();
@@ -213,44 +266,40 @@ fn the_list_groups_stimuli_by_what_using_them_would_do() {
             "Other types \u{00b7} changes V1's type",
             "bias_rail",
             "sensor_drive",
-            "Current stimuli \u{00b7} cannot drive V1",
-            "leak",
-            "probe_tone",
         ],
         "type order inside a group, then name"
     );
 }
 
-/// A group with nothing in it is absent rather than headed by nothing.
+/// A library holding only the other quantity's stimuli has nothing this
+/// source could follow, so Use refuses to open and says what to make first.
 #[test]
-fn a_library_of_the_other_quantity_shows_one_group() {
-    let (app, id) = kind_only_fixture();
-    let mut cache = MiniCache::new();
-    assert_eq!(
-        groups_of(&app, id, "", &mut cache),
-        [
-            "Current stimuli \u{00b7} cannot drive V1",
-            "leak",
-            "probe_tone",
-        ]
+fn a_library_of_the_other_quantity_refuses_to_open_use() {
+    let (mut app, id) = kind_only_fixture();
+    let refusal = open_stimulus_link(
+        &mut app.state.design.stimulus_link,
+        &app.state.model,
+        id,
+        StimulusLinkMode::Use,
+    )
+    .expect_err("nothing here can drive a voltage source");
+    assert!(
+        refusal.contains("no voltage stimulus yet. Save a voltage source as one first"),
+        "{refusal}"
     );
+    assert!(!app.state.design.stimulus_link.open);
 }
 
 /// The filter narrows the rows and keeps the labels of the groups that still
-/// have one, so a reader can always see which of the three a match belongs to.
+/// have one, so a reader can always see which of the two a match belongs to.
 #[test]
 fn the_filter_narrows_the_rows_and_keeps_the_group_labels() {
     let (app, id) = wide_fixture();
     let mut cache = MiniCache::new();
     assert_eq!(
         groups_of(&app, id, "sin", &mut cache),
-        [
-            "Other types \u{00b7} changes V1's type",
-            "sensor_drive",
-            "Current stimuli \u{00b7} cannot drive V1",
-            "probe_tone",
-        ],
-        "the type keyword matches, and both surviving groups keep their label"
+        ["Other types \u{00b7} changes V1's type", "sensor_drive"],
+        "the type keyword matches, and the surviving group keeps its label"
     );
     assert_eq!(
         groups_of(&app, id, "CLO", &mut cache),
@@ -266,9 +315,10 @@ fn the_filter_narrows_the_rows_and_keeps_the_group_labels() {
     );
 }
 
-/// A walk of the list never lands on a row the primary would refuse.
+/// A walk of the list crosses from one group into the next and stops at the
+/// last row.
 #[test]
-fn arrow_keys_step_over_the_rows_that_cannot_be_used() {
+fn arrow_keys_walk_across_the_groups_and_stop_at_the_ends() {
     let (app, id) = wide_fixture();
     let mut cache = MiniCache::new();
     ensure_minis(
@@ -297,7 +347,7 @@ fn arrow_keys_step_over_the_rows_that_cannot_be_used() {
             "sensor_drive",
             "sensor_drive"
         ],
-        "the walk crosses the group boundary and stops before the refused rows"
+        "the walk crosses the group boundary and stops at the last row"
     );
     assert_eq!(
         stepped(&groups, Some("sensor_drive"), -1).as_deref(),
@@ -535,8 +585,107 @@ fn use_refuses_to_open_over_an_empty_library() {
         StimulusLinkMode::Use,
     )
     .expect_err("there is nothing to use");
-    assert!(refusal.contains("no stimuli yet"), "{refusal}");
+    assert!(refusal.contains("no voltage stimulus yet"), "{refusal}");
     assert!(!app.state.design.stimulus_link.open);
+}
+
+/// A save the model refuses leaves the dialog open with the refusal stated in
+/// it, where the reader can change what it names; nothing is saved and the
+/// sheet is as it was.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_failed_save_shows_its_reason_in_the_dialog() {
+    let mut app = RSpiceApp::test_instance();
+    let id = app
+        .state
+        .model
+        .schematic
+        .add_component(ComponentType::VoltageSourcePwlFile, Point::new(40, 40));
+    let mut named = instance_of(&app, id);
+    named.value = "missing_drive.csv".to_owned();
+    named.params = String::new();
+    app.state
+        .model
+        .edit_component_transaction(&instance_of(&app, id), named, "fixture file")
+        .expect("the fixture edit commits");
+    let before = instance_of(&app, id);
+    open_stimulus_link(
+        &mut app.state.design.stimulus_link,
+        &app.state.model,
+        id,
+        StimulusLinkMode::Save,
+    )
+    .expect("opens");
+
+    let ctx = egui::Context::default();
+    themed(Mode::Dark).apply(&ctx);
+    let frame = |app: &mut RSpiceApp, events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            events,
+            ..egui::RawInput::default()
+        };
+        let output = ctx.run_ui(input, |ctx| {
+            render_stimulus_link_dialog(ctx, &mut app.state);
+        });
+        let mut text = String::new();
+        for clipped in &output.shapes {
+            text_runs(&clipped.shape, &mut text);
+        }
+        text
+    };
+    frame(&mut app, Vec::new());
+    frame(&mut app, Vec::new());
+    frame(
+        &mut app,
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    let shown = frame(&mut app, Vec::new());
+
+    assert!(
+        app.state.design.stimulus_link.open,
+        "a refused save leaves the dialog open"
+    );
+    assert!(
+        shown.contains("missing_drive.csv cannot be stored"),
+        "the refusal is not in the dialog: {shown}"
+    );
+    assert!(
+        app.state
+            .model
+            .workspace
+            .content
+            .stimulus_library
+            .is_empty(),
+        "nothing was saved"
+    );
+    assert_eq!(instance_of(&app, id), before, "the sheet is as it was");
+}
+
+/// Every text run a shape paints, one per line.
+#[cfg(not(target_arch = "wasm32"))]
+fn text_runs(shape: &egui::epaint::Shape, into: &mut String) {
+    match shape {
+        egui::epaint::Shape::Text(painted) => {
+            into.push_str(&painted.galley.job.text);
+            into.push('\n');
+        }
+        egui::epaint::Shape::Vec(shapes) => {
+            for shape in shapes {
+                text_runs(shape, into);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Opening Use lands on the stimulus the instance already follows.
@@ -544,7 +693,7 @@ fn use_refuses_to_open_over_an_empty_library() {
 fn use_opens_on_the_stimulus_the_instance_already_follows() {
     let (mut app, id) = fixture();
     let held = held(&app, "sensor_drive");
-    commit_use(&mut app.state.model, id, &held).expect("used");
+    commit_use(&mut app.state.model, &[id], &held).expect("used");
 
     open_stimulus_link(
         &mut app.state.design.stimulus_link,

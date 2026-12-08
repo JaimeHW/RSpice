@@ -668,7 +668,84 @@ fn a_stimulus_verb_goes_where_component_properties_sends_it() {
     empty.model.workspace.content.stimulus_library = crate::state::StimulusLibrary::default();
     let (enabled, reason) = action_availability(ContextAction::UseStimulus, &empty);
     assert!(!enabled);
-    assert!(reason.contains("save this source"), "{reason}");
+    assert!(
+        reason.contains("no voltage stimulus yet; save a voltage source as one"),
+        "{reason}"
+    );
+}
+
+/// Five sources selected together: the menu offers the stimulus group on
+/// all of them (Save as stimulus makes one stimulus from one source, so it is
+/// left out), and using a stimulus on them is one step that one undo takes
+/// back whole.
+#[test]
+fn using_a_stimulus_on_five_selected_sources_is_one_undo_step() {
+    let mut state = state_with_selected_source(false);
+    state.model.schematic.init_undo_history();
+    let template = state.model.schematic.document().components[0].clone();
+    for index in 1..5_u64 {
+        let mut source = template.clone();
+        source.id = 7 + index;
+        source.name = format!("V{}", index + 1);
+        source.pos = Point::new(0, 80 * index as i32);
+        source.params = format!("va={index} freq=2k rs=1");
+        state
+            .model
+            .schematic
+            .document_mut_for_test()
+            .components
+            .push(source);
+        state
+            .model
+            .schematic
+            .session
+            .editor
+            .selection
+            .select_component(7 + index);
+    }
+    let before = state.model.schematic.document().components.clone();
+    let labels: Vec<_> = labels_of(&menu_entries(&state, ContextTarget::Component(7)))
+        .into_iter()
+        .filter(|label| label.contains("timulus") || label.contains("library"))
+        .collect();
+    assert_eq!(labels, ["Use stimulus…"]);
+    assert!(action_availability(ContextAction::UseStimulus, &state).0);
+
+    stimulus::execute(ContextAction::UseStimulus, &mut canvas_parts(&mut state));
+    let link = state.design.stimulus_link.clone();
+    assert!(link.open, "the Use dialog opens over the whole selection");
+    let held = state
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .by_name("sensor_drive")
+        .cloned()
+        .expect("held");
+    assert_eq!(link.sources(), [7, 8, 9, 10, 11]);
+    let line = crate::workbench::app::dialogs::stimulus_link::commit_use(
+        &mut state.model,
+        &link.sources(),
+        &held,
+    )
+    .expect("the use commits");
+    assert_eq!(line, "V1, V2, V3, V4 and V5 follow sensor_drive.");
+    let after = &state.model.schematic.document().components;
+    assert!(
+        after.iter().all(|source| source.follows == Some(held.id())),
+        "{after:?}"
+    );
+    assert!(
+        after[1..].iter().all(|source| source.params == "rs=1"),
+        "each keeps only its own fields: {after:?}"
+    );
+
+    assert!(state.model.schematic.undo());
+    assert_eq!(
+        state.model.schematic.document().components,
+        before,
+        "one undo takes back the use on all five"
+    );
 }
 
 #[test]

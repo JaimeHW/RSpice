@@ -34,7 +34,7 @@ use egui::Context;
 use crate::simulation::stimulus_realize::{self, PreviewTiming};
 use crate::state::Component;
 use crate::state::stimulus_library::definition::{
-    StimulusDefinition, StimulusDefinitionError, StimulusFamily,
+    StimulusDefinition, StimulusDefinitionError, StimulusFamily, StimulusKind,
 };
 use crate::state::stimulus_library::follow::Drive;
 use crate::workbench::app_state::Model;
@@ -62,7 +62,14 @@ pub enum StimulusLinkMode {
 pub struct StimulusLinkDialogState {
     pub open: bool,
     mode: StimulusLinkMode,
+    /// The source the dialog shows: its line, nets and waveform.
     component_id: u64,
+    /// Use: the other selected sources the same stimulus goes on, in the
+    /// drawing's order. Empty for one source.
+    also: Vec<u64>,
+    /// Use: the deck spelling of every source the transaction is over, the
+    /// shown one first.
+    references: Vec<String>,
     reference: String,
     /// What the instance follows now, in the header's words.
     pub chip: String,
@@ -93,6 +100,30 @@ impl StimulusLinkDialogState {
     pub(crate) fn close(&mut self) {
         *self = Self::default();
     }
+
+    /// Every source the transaction is over, the shown one first.
+    #[must_use]
+    pub fn sources(&self) -> Vec<u64> {
+        std::iter::once(self.component_id)
+            .chain(self.also.iter().copied())
+            .collect()
+    }
+
+    /// The sources as a sentence names them: `V1`, `V1 and V2`, `V1, V2 and
+    /// V3`.
+    #[must_use]
+    pub fn named_sources(&self) -> String {
+        listed(&self.references)
+    }
+}
+
+/// Names as a sentence lists them: `a`, `a and b`, `a, b and c`.
+fn listed(names: &[String]) -> String {
+    match names.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 /// Whether one instance can be linked at all: an editable independent source.
@@ -119,65 +150,158 @@ pub fn open_stimulus_link(
     component_id: u64,
     mode: StimulusLinkMode,
 ) -> Result<(), String> {
+    if mode == StimulusLinkMode::Use {
+        return open_stimulus_use(link, model, &[component_id]);
+    }
     let Some(component) = stimulus_link_target(model, component_id) else {
         return Err(
-            "Select one independent source on an editable sheet to link it to the stimulus \
-             library."
+            "Select one independent source on an editable sheet to save it as a stimulus."
                 .to_owned(),
         );
     };
-    if mode == StimulusLinkMode::Use && model.workspace.content.stimulus_library.is_empty() {
+    let component = component.clone();
+    let library = &model.workspace.content.stimulus_library;
+    let reference = component.spice_instance_name();
+    // A name the library does not hold yet, so the dialog never opens on a
+    // refusal of the name it suggested itself.
+    let name = library.unique_name(&format!(
+        "{}_{}",
+        reference.to_lowercase(),
+        family_stem(&library.driven(&component)).unwrap_or("stimulus")
+    ));
+    *link = StimulusLinkDialogState {
+        mode,
+        name,
+        select_name: true,
+        ..shown_source(model, &component)
+    };
+    Ok(())
+}
+
+/// Open the Use dialog over one source or several, showing the first.
+///
+/// Every source must be an independent source on the editable sheet, all of
+/// one quantity, and the library must hold a stimulus of that quantity:
+/// otherwise the sentence to show the reader says which of those to change.
+pub fn open_stimulus_use(
+    link: &mut StimulusLinkDialogState,
+    model: &Model,
+    component_ids: &[u64],
+) -> Result<(), String> {
+    let sources: Option<Vec<&Component>> = component_ids
+        .iter()
+        .map(|&id| stimulus_link_target(model, id))
+        .collect();
+    let Some(sources) = sources.filter(|sources| !sources.is_empty()) else {
         return Err(
-            "This project has no stimuli yet. Save this source as one first, or author one in \
-             the Stimulus Library workspace."
+            "Select independent sources on an editable sheet to use a stimulus on them.".to_owned(),
+        );
+    };
+    let quantities: Vec<_> = sources
+        .iter()
+        .filter_map(|source| StimulusKind::of(source.kind))
+        .collect();
+    if quantities
+        .iter()
+        .any(|kind| Some(kind) != quantities.first())
+    {
+        return Err(
+            "The selection holds voltage and current sources. A stimulus drives one quantity: \
+             select only voltage sources or only current sources."
                 .to_owned(),
         );
     }
-    let component = component.clone();
     let library = &model.workspace.content.stimulus_library;
-    let nets = instance_nets(model, component_id);
+    if let Some(kind) = quantities.first()
+        && !library
+            .definitions()
+            .iter()
+            .any(|definition| definition.kind() == *kind)
+    {
+        return Err(format!(
+            "This project has no {} stimulus yet. Save a {} source as one first, or author one \
+             in the Stimulus Library.",
+            kind.word(),
+            kind.word()
+        ));
+    }
+    let lead = sources[0].clone();
+    // The stimulus the sources already follow, when they all follow one;
+    // otherwise the first one whose drive the shown local source already
+    // carries, which is what a reader saving and then using almost always
+    // means.
+    let followed: Vec<Option<&str>> = sources
+        .iter()
+        .map(|source| {
+            library
+                .drive_of(source)
+                .stimulus()
+                .map(StimulusDefinition::name)
+        })
+        .collect();
+    let pick = match followed.first() {
+        Some(Some(name)) if followed.iter().all(|other| *other == Some(*name)) => {
+            Some((*name).to_owned())
+        }
+        _ => first_equal_definition(model, &lead),
+    };
+    let shown = shown_source(model, &lead);
+    let chips: Vec<String> = sources
+        .iter()
+        .map(|source| drive_chip(library.drive_of(source)).0)
+        .collect();
+    let chip = if chips.iter().all(|chip| *chip == shown.chip) {
+        shown.chip.clone()
+    } else {
+        "mixed".to_owned()
+    };
+    *link = StimulusLinkDialogState {
+        mode: StimulusLinkMode::Use,
+        also: sources[1..].iter().map(|source| source.id).collect(),
+        references: sources
+            .iter()
+            .map(|source| source.spice_instance_name())
+            .collect(),
+        chip,
+        pick,
+        ..shown
+    };
+    Ok(())
+}
+
+/// The dialog open over `component`: its line, nets and standing.
+fn shown_source(model: &Model, component: &Component) -> StimulusLinkDialogState {
+    let library = &model.workspace.content.stimulus_library;
+    let nets = instance_nets(model, component.id);
     let card = stimulus_realize::stated_card_text(
-        &component,
+        component,
         [nets[0].as_str(), nets[1].as_str()],
         library,
     )
     .unwrap_or_else(|errors| errors.join("; "));
-    let reference = component.spice_instance_name();
-    let name = format!(
-        "{}_{}",
-        reference.to_lowercase(),
-        family_stem(&component).unwrap_or("stimulus")
-    );
-    // The stimulus the instance already follows; otherwise the first one
-    // whose drive this local source already carries, which is what a reader
-    // saving and then using almost always means.
-    let drive = library.drive_of(&component);
-    let pick = drive
-        .stimulus()
-        .map(|stimulus| stimulus.name().to_owned())
-        .or_else(|| first_equal_definition(model, &component));
-    let (chip, missing) = match drive {
-        Drive::Local => ("local".to_owned(), false),
-        Drive::Follows(stimulus) => (format!("follows {}", stimulus.name()), false),
-        Drive::Missing(_) => ("follows a deleted stimulus".to_owned(), true),
-    };
-
-    *link = StimulusLinkDialogState {
+    let (chip, missing) = drive_chip(library.drive_of(component));
+    StimulusLinkDialogState {
         open: true,
-        mode,
-        component_id,
+        component_id: component.id,
+        references: vec![component.spice_instance_name()],
+        reference: component.spice_instance_name(),
         chip,
         missing,
-        reference,
         card,
         nets,
         timing: crate::workbench::app::actions::property_edit::stimulus_preview_timing(model),
-        pick,
-        name,
-        select_name: true,
         ..StimulusLinkDialogState::default()
-    };
-    Ok(())
+    }
+}
+
+/// What a source's drive reads as in the header's chip, and whether it is
+/// the one standing the chip marks.
+fn drive_chip(drive: Drive<'_>) -> (String, bool) {
+    match drive {
+        Drive::Local => ("local".to_owned(), false),
+        Drive::Follows(stimulus) => (format!("follows {}", stimulus.name()), false),
+        Drive::Missing(_) => ("follows a deleted stimulus".to_owned(), true),
+    }
 }
 
 /// The stimulus a local source's own drive already equals, if the library
@@ -263,10 +387,21 @@ fn realized(component: &Component, definition: &StimulusDefinition) -> Option<Co
 /// A footer note sits beside two buttons: a sentence that has to elide to fit
 /// is a sentence a reader does not finish, so this one names the instance, the
 /// verb, and the way back.
-fn consequence(component: &Component, definition: &StimulusDefinition) -> String {
+fn consequence(
+    session: &StimulusLinkDialogState,
+    component: &Component,
+    definition: &StimulusDefinition,
+) -> String {
     let reference = component.spice_instance_name();
     if let Some(refusal) = definition.refusal_for(component) {
         return refusal;
+    }
+    if !session.also.is_empty() {
+        return format!(
+            "{} follow {}. One undo takes all of them back.",
+            session.named_sources(),
+            definition.name(),
+        );
     }
     if definition.component_type() == component.kind {
         return format!(
@@ -281,6 +416,197 @@ fn consequence(component: &Component, definition: &StimulusDefinition) -> String
          source.",
         rspice_schematic_editor::indefinite_article(to),
         definition.name(),
+    )
+}
+
+/// What using one stimulus does to the sources it goes on, as the dialog
+/// lists it before the reader commits.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UseChanges {
+    /// What changes, one short sentence a line.
+    pub changes: Vec<String>,
+    /// What every source keeps.
+    pub keeps: Vec<String>,
+}
+
+/// What using `definition` on the dialog's sources changes and what it
+/// keeps: each type change, what each source gives up or stops following,
+/// and the fields a source owns, which no stimulus replaces.
+#[must_use]
+pub fn use_changes(
+    model: &Model,
+    session: &StimulusLinkDialogState,
+    definition: &StimulusDefinition,
+) -> UseChanges {
+    let library = &model.workspace.content.stimulus_library;
+    let sources: Vec<Component> = session
+        .sources()
+        .into_iter()
+        .filter_map(|id| {
+            model
+                .schematic
+                .document()
+                .components
+                .iter()
+                .find(|component| component.id == id)
+                .cloned()
+        })
+        .collect();
+    let one = sources.len() == 1;
+    let to = definition.family().label();
+    let mut changes = Vec::new();
+    // Each type a change of type leaves, in the order the sources stand.
+    let mut retyped: Vec<(&'static str, Vec<String>)> = Vec::new();
+    for source in &sources {
+        if source.kind == definition.component_type() {
+            continue;
+        }
+        let from = StimulusFamily::of(source.kind).map_or("its", StimulusFamily::label);
+        let reference = source.spice_instance_name();
+        match retyped.iter_mut().find(|(family, _)| *family == from) {
+            Some((_, names)) => names.push(reference),
+            None => retyped.push((from, vec![reference])),
+        }
+    }
+    for (from, names) in retyped {
+        changes.push(if one {
+            format!("Type changes from {from} to {to}")
+        } else {
+            format!(
+                "{} {} type from {from} to {to}",
+                listed(&names),
+                if names.len() == 1 {
+                    "changes"
+                } else {
+                    "change"
+                }
+            )
+        });
+    }
+    // What each source drives now, and so what following the stimulus ends.
+    let mut own = Vec::new();
+    let mut already = Vec::new();
+    let mut stops: Vec<(String, Vec<String>)> = Vec::new();
+    for source in &sources {
+        let reference = source.spice_instance_name();
+        let followed = match library.drive_of(source) {
+            Drive::Local => {
+                own.push(reference);
+                continue;
+            }
+            Drive::Follows(held) if held.id() == definition.id() => {
+                already.push(reference);
+                continue;
+            }
+            Drive::Follows(held) => held.name().to_owned(),
+            Drive::Missing(_) => "a deleted stimulus".to_owned(),
+        };
+        match stops.iter_mut().find(|(name, _)| *name == followed) {
+            Some((_, names)) => names.push(reference),
+            None => stops.push((followed, vec![reference])),
+        }
+    }
+    if !own.is_empty() {
+        changes.push(if own.len() == 1 {
+            format!("{} gives up its own drive", own[0])
+        } else {
+            format!("{} give up their own drives", listed(&own))
+        });
+    }
+    for (followed, names) in stops {
+        changes.push(format!(
+            "{} {} following {followed}",
+            listed(&names),
+            if names.len() == 1 { "stops" } else { "stop" }
+        ));
+    }
+    if !already.is_empty() {
+        changes.push(format!(
+            "{} already {} {}",
+            listed(&already),
+            if already.len() == 1 {
+                "follows"
+            } else {
+                "follow"
+            },
+            definition.name()
+        ));
+    }
+    let keeps = if one {
+        let mut keeps = vec![format!(
+            "Its name and nets, {} and {}",
+            session.nets[0], session.nets[1]
+        )];
+        let fields = own_fields(&sources[0]);
+        keeps.push(if fields.is_empty() {
+            "No resistance, capacitance or model of its own is set".to_owned()
+        } else {
+            fields.join(", ")
+        });
+        keeps
+    } else {
+        vec!["Each one's name, nets, resistances, capacitance and model".to_owned()]
+    };
+    UseChanges { changes, keeps }
+}
+
+/// The fields `source` owns that are set, in words: `series resistance 2`.
+fn own_fields(source: &Component) -> Vec<String> {
+    let fields = crate::state::parse_params_string(&source.params);
+    [
+        ("rs", "series resistance"),
+        ("rp", "parallel resistance"),
+        ("cpar", "capacitance"),
+        ("isnoisy", "noise switch"),
+        ("model_library", "model"),
+        ("model_corner", "corner"),
+    ]
+    .into_iter()
+    .filter_map(|(key, word)| {
+        fields
+            .get(key)
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| format!("{word} {}", value.trim()))
+    })
+    .collect()
+}
+
+/// The design variables `definition` reads that neither the active test nor
+/// a `.param` card on the open drawing defines, as first spelled. A run
+/// refuses a source that reads one, so the Use dialog says so before the
+/// reader commits.
+#[must_use]
+pub fn undefined_variables(model: &Model, definition: &StimulusDefinition) -> Vec<String> {
+    use rspice_app_state::simulation::design_parameter_uses::{
+        names_read_by, parameters_defined_in,
+    };
+    let names = names_read_by(&definition.transient_component());
+    if names.is_empty() {
+        return names;
+    }
+    let variables = model.test_variables();
+    let drawn = parameters_defined_in(model.schematic.document());
+    names
+        .into_iter()
+        .filter(|name| {
+            variables.named(name).is_none() && !drawn.contains(&name.to_ascii_uppercase())
+        })
+        .collect()
+}
+
+/// The warning the Use dialog shows when the picked stimulus reads design
+/// variables the active test does not define.
+fn undefined_variable_warning(definition: &StimulusDefinition, names: &[String]) -> String {
+    let (noun, verb) = if names.len() == 1 {
+        ("variable", "it")
+    } else {
+        ("variables", "them")
+    };
+    format!(
+        "{} uses the design {noun} {}, which the active test does not define. Define {verb} \
+         in Simulate before running.",
+        definition.name(),
+        listed(names),
     )
 }
 
@@ -351,6 +677,7 @@ pub fn render_stimulus_link_dialog(
             dialog,
             selected_definition,
             model,
+            workbench,
             &session,
             &component,
         ),
@@ -360,14 +687,15 @@ pub fn render_stimulus_link_dialog(
     }
 }
 
-/// Make the instance follow one stimulus: [`Model::use_stimulus`], the one
-/// transaction every surface that offers Use commits through.
+/// Make the sources follow one stimulus: [`Model::use_stimulus_on`], the one
+/// transaction every surface that offers Use commits through, one undo step
+/// however many sources it is over.
 pub fn commit_use(
     model: &mut Model,
-    component_id: u64,
+    component_ids: &[u64],
     definition: &StimulusDefinition,
 ) -> Result<String, String> {
-    model.use_stimulus(component_id, definition.id())
+    model.use_stimulus_on(component_ids, definition.id())
 }
 
 /// Save the instance's waveform as a new stimulus and make the instance follow

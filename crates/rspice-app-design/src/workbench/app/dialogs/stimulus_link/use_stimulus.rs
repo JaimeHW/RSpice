@@ -1,16 +1,18 @@
-//! Making one placed source follow a stimulus.
+//! Making placed sources follow a stimulus: one source, or every source of a
+//! selection, as one undo step.
 //!
-//! The left pane is the whole library, grouped by what using each stimulus
-//! would *do* to this instance rather than by what it is: follow it as the
-//! type it is, follow it and change type, or a refusal. That grouping is the
-//! reason the list is worth reading — a name and a type alone leave the reader
-//! to work the consequence out twenty-four times — and the refusal is the
-//! model's own (`refusal_for`), not a second reading of it here.
+//! The left pane is the library's stimuli of the sources' quantity, grouped by
+//! what using each one would *do* to the shown source rather than by what it
+//! is: follow it as the type it is, or follow it and change type. That
+//! grouping is the reason the list is worth reading — a name and a type alone
+//! leave the reader to work the consequence out twenty-four times. A stimulus
+//! of the other quantity can never drive these sources, so it is not listed.
 //!
 //! The right pane answers the one question the left cannot: what the deck line
-//! becomes. It stacks the instance's current waveform over the waveform it
-//! would carry, on one shared time axis and each on its own y range. Overlaid,
-//! a 5 V pulse flattens a 3 mV sine into the axis.
+//! becomes. It stacks the shown source's current waveform over the waveform
+//! it would carry, on one shared time axis and each on its own y range, then
+//! lists in words what changes and what each source keeps. Overlaid, a 5 V
+//! pulse flattens a 3 mV sine into the axis.
 
 use egui::{Key, Modifiers, Rect, Sense, Ui, vec2};
 
@@ -27,8 +29,11 @@ use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
 use rspice_simulation::netlist_gen::NetlistSourceData;
 
-use super::shell::{self, Fact, MiniCache, MiniKey};
-use super::{StimulusLinkDialogState, consequence, realized};
+use super::shell::{self, MiniCache, MiniKey};
+use super::{
+    StimulusLinkDialogState, UseChanges, consequence, realized, undefined_variable_warning,
+    undefined_variables, use_changes,
+};
 
 /// The stimulus list's pane, and the width it falls back to when the dialog
 /// itself has been narrowed to the viewport.
@@ -63,8 +68,6 @@ pub struct UseRow<'a> {
     /// then the levels. Held apart rather than joined so a row too narrow for
     /// all three drops the last one whole instead of eliding a number.
     pub(super) meta: Vec<String>,
-    /// Why this stimulus cannot drive this instance at all.
-    pub(super) refusal: Option<String>,
     /// The saved waveform, held by the session rather than evaluated here.
     curve: &'a Result<WaveformTrace, String>,
 }
@@ -75,11 +78,11 @@ pub struct UseGroup<'a> {
     pub rows: Vec<UseRow<'a>>,
 }
 
-/// Every stimulus the library holds, grouped by what using it would do and
-/// narrowed by the filter.
+/// Every stimulus of the source's quantity the library holds, grouped by what
+/// using it would do and narrowed by the filter.
 ///
-/// An empty group is absent rather than headed by nothing: a project with no
-/// current sources should not be told twice that it has none.
+/// An empty group is absent rather than headed by nothing: a library of
+/// pulses only should not be told it has no other type.
 pub fn use_groups<'a>(
     model: &Model,
     component: &Component,
@@ -95,6 +98,7 @@ pub fn use_groups<'a>(
         .stimulus_library
         .definitions()
         .iter()
+        .filter(|definition| definition.refusal_for(component).is_none())
         .filter(|definition| matches(definition, &needle))
         .collect();
     ordered.sort_by_key(|definition| {
@@ -109,21 +113,16 @@ pub fn use_groups<'a>(
 
     let mut same = Vec::new();
     let mut retype = Vec::new();
-    let mut refused = Vec::new();
     for definition in ordered {
-        let refusal = definition.refusal_for(component);
-        let same_type = refusal.is_none() && definition.component_type() == component.kind;
+        let same_type = definition.component_type() == component.kind;
         let curve = cache.get(&MiniKey::of(definition));
         let row = UseRow {
             name: definition.name().to_owned(),
             gap: source_preview::MiniGap::of(definition),
             meta: meta_line(definition, same_type, unit, curve),
             curve: curve.unwrap_or(&source_preview::NO_MINI),
-            refusal: refusal.clone(),
         };
-        if refusal.is_some() {
-            refused.push(row);
-        } else if same_type {
+        if same_type {
             same.push(row);
         } else {
             retype.push(row);
@@ -131,11 +130,6 @@ pub fn use_groups<'a>(
     }
 
     let family = StimulusFamily::of(component.kind).map_or("this type", StimulusFamily::label);
-    let other_quantity = if unit == "V" {
-        "Current stimuli"
-    } else {
-        "Voltage stimuli"
-    };
     [
         (
             format!("Same type \u{00b7} {family} \u{00b7} keeps its own fields"),
@@ -144,10 +138,6 @@ pub fn use_groups<'a>(
         (
             format!("Other types \u{00b7} changes {reference}'s type"),
             retype,
-        ),
-        (
-            format!("{other_quantity} \u{00b7} cannot drive {reference}"),
-            refused,
         ),
     ]
     .into_iter()
@@ -245,19 +235,40 @@ pub(super) fn render(
         )
         .unwrap_or_else(|errors| errors.join("; "))
     });
-    let note = session.error.clone().unwrap_or_else(|| match &picked {
-        Some(definition) => consequence(component, definition),
-        None => format!("Pick a stimulus for {} to follow.", session.reference),
-    });
-    let tone = if session.error.is_some() {
-        DialogHintTone::Error
-    } else if retypes {
-        DialogHintTone::Warn
-    } else {
-        DialogHintTone::Neutral
+    let changes = picked
+        .as_ref()
+        .map(|definition| use_changes(model, session, definition));
+    // A stimulus that reads a design variable the test leaves undefined is
+    // usable, and the run refuses it until the test defines it: said here,
+    // before the reader commits, rather than at the run.
+    let undefined = picked
+        .as_ref()
+        .map(|definition| (definition, undefined_variables(model, definition)))
+        .filter(|(_, names)| !names.is_empty());
+    let (note, tone) = match (&session.error, &undefined, &picked) {
+        (Some(error), _, _) => (error.clone(), DialogHintTone::Error),
+        (None, Some((definition, names)), _) => (
+            undefined_variable_warning(definition, names),
+            DialogHintTone::Warn,
+        ),
+        (None, None, Some(definition)) => (
+            consequence(session, component, definition),
+            if retypes {
+                DialogHintTone::Warn
+            } else {
+                DialogHintTone::Neutral
+            },
+        ),
+        (None, None, None) => (
+            format!("Pick a stimulus for {} to follow.", session.named_sources()),
+            DialogHintTone::Neutral,
+        ),
     };
-    let title = format!("Use a stimulus on {}", session.reference);
-    let body_height = body_height(picked.is_some(), after_card.as_deref(), &session.card);
+    let title = match session.sources().len() {
+        1 => format!("Use a stimulus on {}", session.reference),
+        count => format!("Use a stimulus on {count} sources"),
+    };
+    let body_height = body_height(changes.as_ref(), after_card.as_deref(), &session.card);
 
     let dialog = Dialog::new(title.clone(), "Use")
         .description(PURPOSE)
@@ -305,6 +316,7 @@ pub(super) fn render(
                         definition: picked.as_ref(),
                         after: after.as_ref(),
                         after_card: after_card.as_deref(),
+                        changes: changes.as_ref(),
                     },
                 );
             },
@@ -312,6 +324,9 @@ pub(super) fn render(
         focus
     });
 
+    if pick != session.pick {
+        link.error = None;
+    }
     link.pick = pick;
     link.filter = filter;
     if closed {
@@ -321,7 +336,7 @@ pub(super) fn render(
     match choice {
         DialogChoice::Primary => {
             let Some(definition) = picked else { return };
-            match super::commit_use(model, session.component_id, &definition) {
+            match super::commit_use(model, &session.sources(), &definition) {
                 Ok(line) => {
                     workbench.prompt(line);
                     link.close();
@@ -336,7 +351,8 @@ pub(super) fn render(
 
 /// How tall the body is: exactly what the preview pane needs, held between the
 /// two bounds a modal list stays readable in.
-fn body_height(picked: bool, after_card: Option<&str>, card: &str) -> f32 {
+fn body_height(changes: Option<&UseChanges>, after_card: Option<&str>, card: &str) -> f32 {
+    let picked = changes.is_some();
     let identical = after_card == Some(card);
     // The instrument, then everything the pane hangs under it. Written as the
     // same sum the pane paints, in the same order, so a band added to one is
@@ -352,8 +368,8 @@ fn body_height(picked: bool, after_card: Option<&str>, card: &str) -> f32 {
     if identical {
         height += 4.0 + 16.0;
     }
-    if picked {
-        height += 12.0 + 3.0 * shell::FACT_PITCH;
+    if let Some(changes) = changes {
+        height += 12.0 + (changes.changes.len() + changes.keeps.len()) as f32 * shell::FACT_PITCH;
     }
     height += 16.0;
     height.clamp(MIN_BODY, MAX_BODY)
@@ -432,12 +448,7 @@ fn list_pane(
     filter_id
 }
 
-/// Move the pick with the arrow keys, across the group boundaries and over the
-/// rows whose stimulus cannot drive this instance.
-///
-/// A disabled row is skipped rather than selected and then refused: the primary
-/// reads its enablement from the pick, so landing on one would leave a reader
-/// pressing a button that does nothing with no sentence saying why.
+/// Move the pick with the arrow keys, across the group boundaries.
 fn step_selection(ui: &Ui, groups: &[UseGroup<'_>], pick: &mut Option<String>) {
     let step = ui.input_mut(|input| {
         i32::from(input.consume_key(Modifiers::NONE, Key::ArrowDown))
@@ -451,16 +462,13 @@ fn step_selection(ui: &Ui, groups: &[UseGroup<'_>], pick: &mut Option<String>) {
     }
 }
 
-/// Where `step` rows from `pick` lands, over the rows a reader can reach.
+/// Where `step` rows from `pick` lands, held at the list's two ends.
 ///
-/// Separated from the input read so the rule can be stated without a frame: the
-/// claim worth holding is that no walk of this list ever arrives on a row the
-/// primary would refuse.
+/// Separated from the input read so the rule can be stated without a frame.
 pub fn stepped(groups: &[UseGroup<'_>], pick: Option<&str>, step: i32) -> Option<String> {
     let reachable: Vec<&str> = groups
         .iter()
         .flat_map(|group| group.rows.iter())
-        .filter(|row| row.refusal.is_none())
         .map(|row| row.name.as_str())
         .collect();
     let first = *reachable.first()?;
@@ -497,24 +505,14 @@ fn group_label(ui: &mut Ui, label: &str) {
 /// rect swallows the press that was meant for the row.
 fn definition_row(ui: &mut Ui, row: &UseRow<'_>, selected: bool) -> egui::Response {
     let t = Tokens::get(ui.ctx());
-    let enabled = row.refusal.is_none();
-    let (rect, response) = ui.allocate_exact_size(
-        vec2(ui.available_width(), ROW_HEIGHT),
-        if enabled {
-            Sense::click()
-        } else {
-            Sense::hover()
-        },
-    );
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
     let meta = row.meta.join(" \u{00b7} ");
-    let announcement = match row.refusal.as_deref() {
-        Some(refusal) => format!("{} {meta}. {refusal}", row.name),
-        None => format!("{} {meta}", row.name),
-    };
+    let announcement = format!("{} {meta}", row.name);
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::WidgetType::SelectableLabel,
-            enabled,
+            true,
             selected,
             &announcement,
         )
@@ -529,7 +527,7 @@ fn definition_row(ui: &mut Ui, row: &UseRow<'_>, selected: bool) -> egui::Respon
             0.0,
             t.color.accent,
         );
-    } else if enabled && response.hovered() {
+    } else if response.hovered() {
         ui.painter().rect_filled(rect, 0.0, t.color.bg_hover);
     }
 
@@ -540,26 +538,18 @@ fn definition_row(ui: &mut Ui, row: &UseRow<'_>, selected: bool) -> egui::Respon
         ),
         source_preview::MINI_SIZE,
     );
-    source_preview::paint_mini(ui.painter(), &t, mini, row.curve, row.gap, enabled);
+    source_preview::paint_mini(ui.painter(), &t, mini, row.curve, row.gap, true);
 
     let text_left = mini.right() + 10.0;
     let text_width = (rect.right() - 10.0 - text_left).max(20.0);
-    let name_colour = if enabled {
-        t.color.text
-    } else {
-        t.color.text_faint
-    };
     elided(
         ui,
         egui::pos2(text_left, rect.top() + 11.0),
         text_width,
         &row.name,
         theme::mono(tokens::FS_0, FontWeight::Medium),
-        name_colour,
+        t.color.text,
     );
-    // The meta line says what the stimulus *is*, on a refused row as much as
-    // on a usable one: why it is refused is on the row's hover, where a
-    // whole sentence has room, and repeating it here only elides it.
     let meta_font = theme::mono(tokens::FS_MICRO, FontWeight::Regular);
     let fitted = fitted_meta(ui, &row.meta, text_width, meta_font.clone());
     elided(
@@ -571,10 +561,7 @@ fn definition_row(ui: &mut Ui, row: &UseRow<'_>, selected: bool) -> egui::Respon
         t.color.text_faint,
     );
     theme::paint_focus_ring(ui, &response, rect);
-    match row.refusal.as_deref() {
-        Some(refusal) => response.on_hover_text(refusal),
-        None => response,
-    }
+    response
 }
 
 /// As many of a row's meta segments as fit the track it has, longest prefix
@@ -612,15 +599,17 @@ fn elided(
     shell::painted_run(ui, rect, false, text, font, color);
 }
 
-/// The stimulus picked, and the instance and line it would leave.
+/// The stimulus picked, the instance and line it would leave, and what it
+/// changes and keeps.
 struct Picked<'a> {
     definition: Option<&'a StimulusDefinition>,
     after: Option<&'a Component>,
     after_card: Option<&'a str>,
+    changes: Option<&'a UseChanges>,
 }
 
-/// The right pane: the two strips, the line the transaction writes, and the
-/// three facts a reader checks before committing.
+/// The right pane: the two strips, the line the transaction writes, and what
+/// it changes and keeps, which a reader checks before committing.
 fn preview_pane(
     ui: &mut Ui,
     session: &StimulusLinkDialogState,
@@ -632,6 +621,7 @@ fn preview_pane(
         definition: picked,
         after,
         after_card,
+        changes,
     } = picked;
     let width = ui.available_width();
     let unit = placed_sources::source_unit(component);
@@ -712,29 +702,16 @@ fn preview_pane(
                     .color(Tokens::get(ui.ctx()).color.text_faint),
                 ));
             }
-            let Some(definition) = picked else {
+            let Some(changes) = changes else {
                 return;
             };
             ui.add_space(12.0);
-            let retyped = definition.component_type() != component.kind;
-            let from_family = format!("{family} source");
-            let to_family = format!("{} source", definition.family().label());
-            let terminals = format!("{}, {} kept", session.nets[0], session.nets[1]);
-            let follows = format!("follows {}", definition.name());
-            shell::facts(
+            shell::notes(
                 ui,
                 96.0,
                 &[
-                    (
-                        "Component",
-                        if retyped {
-                            Fact::Transition(&from_family, &to_family)
-                        } else {
-                            Fact::Plain(&from_family)
-                        },
-                    ),
-                    ("Terminals", Fact::Plain(&terminals)),
-                    ("Drive", Fact::Transition(&session.chip, &follows)),
+                    ("Changes", changes.changes.as_slice()),
+                    ("Keeps", changes.keeps.as_slice()),
                 ],
             );
         });
