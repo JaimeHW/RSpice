@@ -55,6 +55,32 @@ pub(super) fn describe(source: &SourceSpec) -> Value {
             } = train;
             numeric_record!("exp_train", [v1, v2, td1, tau1, td2, tau2, period])
         }
+        Prbs(prbs) => {
+            let timing = prbs.timing();
+            let (low, high) = (&prbs.low, &prbs.high);
+            let (delay, bit_period, rise, fall) = (
+                &timing.delay,
+                &timing.bit_period,
+                &timing.rise,
+                &timing.fall,
+            );
+            let (taps, seed) = (prbs.taps(), prbs.seed());
+            let jitter = prbs.jitter();
+            let tones = jitter
+                .tones
+                .iter()
+                .map(|tone| json!({"amplitude": tone.amplitude, "frequency": tone.frequency}))
+                .collect::<Vec<_>>();
+            let jitter = json!({"random_rms": jitter.random_rms,
+                "random_seed": jitter.random_seed, "tones": tones, "shape": jitter.shape.name()});
+            numeric_record!(
+                "prbs",
+                [low, high, delay, bit_period, rise, fall],
+                taps,
+                seed,
+                jitter
+            )
+        }
         Ac { magnitude, phase } => numeric_record!("ac", [magnitude, phase]),
         DcAc {
             dc_value,
