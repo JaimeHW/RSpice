@@ -123,10 +123,10 @@ pub fn apply_project_properties(
         candidate.description = description;
     }
     if let Some((library, cell)) = edit.top {
-        // A top cell is chosen with its schematic view.
+        // A top cell is chosen with the view of it runs start from.
+        candidate.top_view = model.project_top_view_or_schematic(&library, &cell);
         candidate.root_library = library;
         candidate.top_cell = cell;
-        crate::state::workspace::DEFAULT_SCHEMATIC_VIEW.clone_into(&mut candidate.top_view);
     }
     if let Some(paths) = edit.include_search_paths {
         candidate.include_search_paths = paths;
@@ -245,6 +245,7 @@ pub fn saved_at(_: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::{Cell, CellViewRef, SchematicState, View, ViewType};
     use crate::workbench::project::tests::harness;
 
     fn paths(model: &Model) -> Vec<PathBuf> {
@@ -292,6 +293,70 @@ mod tests {
             (after.root_library, after.top_cell),
             (before.root_library, before.top_cell)
         );
+    }
+
+    /// A top cell whose view was renamed is offered again once another cell
+    /// is the top, and chosen again with the view under its new name, by Set
+    /// as project top and by Properties alike.
+    #[test]
+    fn a_top_cell_is_chosen_again_with_its_renamed_view() {
+        let mut harness = harness();
+        harness.open_project_session();
+        let model = &mut harness.model;
+        let top = model.workspace.content.project.top_reference();
+        let mut keep = Cell::new("keep");
+        keep.add_view(View::new("schematic", ViewType::Schematic));
+        model
+            .library_manager
+            .get_library_mut(&top.library)
+            .expect("the project's library")
+            .add_cell(keep);
+        model.workspace.insert_schematic_editor(
+            CellViewRef::new(&top.library, "keep", "schematic").key(),
+            SchematicState::default(),
+        );
+        // What the rename leaves outside the model is the shell's to tidy.
+        let (_, _pruned) = model
+            .rename_view(&top.library, &top.cell, &top.view, "schematic2")
+            .expect("the top view is renamed");
+        let old_top = (top.library.clone(), top.cell.clone());
+
+        for by_properties in [false, true] {
+            let way = if by_properties {
+                "Properties"
+            } else {
+                "Set as project top"
+            };
+            model
+                .set_project_top(&top.library, "keep")
+                .expect("another cell becomes the top");
+            assert!(
+                model.project_top_candidates().contains(&old_top),
+                "{way}: the old top is offered"
+            );
+            assert_eq!(
+                model.project_top_refusal(&top.library, &top.cell),
+                None,
+                "{way}: the old top is not refused"
+            );
+            if by_properties {
+                apply_project_properties(
+                    model,
+                    ProjectPropertiesEdit {
+                        top: Some(old_top.clone()),
+                        ..ProjectPropertiesEdit::default()
+                    },
+                )
+            } else {
+                model.set_project_top(&top.library, &top.cell)
+            }
+            .unwrap_or_else(|why| panic!("{way}: the old top is chosen again: {why}"));
+            assert_eq!(
+                model.workspace.content.project.top_reference(),
+                CellViewRef::new(&top.library, &top.cell, "schematic2"),
+                "{way}: runs start from the renamed view"
+            );
+        }
     }
 
     /// A read-only project refuses an edit, and an include path added or

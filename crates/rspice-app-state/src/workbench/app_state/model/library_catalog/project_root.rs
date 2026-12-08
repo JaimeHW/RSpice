@@ -1,34 +1,82 @@
 //! The project's top cell: the schematic runs start from when no
 //! configuration is used for runs, and which cells can be it.
 //!
-//! The top cell is chosen, never guessed, with its schematic view. Outside
-//! a project's creation and a rename that follows the cell or that view, it
-//! changes only here, as one step of Undo.
+//! The top cell is chosen, never guessed, with the view of it runs start
+//! from (see [`Model::project_top_view`]). Outside a project's creation and
+//! a rename that follows the cell or that view, it changes only here, as one
+//! step of Undo.
 
 use super::Model;
 use crate::state::workspace::DEFAULT_SCHEMATIC_VIEW;
 use crate::state::{CellViewRef, ViewType};
 
 impl Model {
-    /// Make `library`/`cell` the project's top cell, run from its schematic
-    /// view, as one step of Undo.
+    /// Make `library`/`cell` the project's top cell, run from the view
+    /// [`Self::project_top_view`] names, as one step of Undo.
     pub fn set_project_top(&mut self, library: &str, cell: &str) -> Result<(), String> {
         let mut candidate = self.workspace.content.project.properties();
         if (candidate.root_library.as_str(), candidate.top_cell.as_str()) == (library, cell) {
             return Err(format!("{library}/{cell} is already the project top."));
         }
+        candidate.top_view = self.project_top_view_or_schematic(library, cell);
         candidate.root_library = library.to_owned();
         candidate.top_cell = cell.to_owned();
-        DEFAULT_SCHEMATIC_VIEW.clone_into(&mut candidate.top_view);
         self.publish_project_properties(candidate, format!("set project top to {library}/{cell}"))
     }
 
+    /// The view of `library`/`cell` runs start from once the cell is the
+    /// project's top: a view a run starts from, with a drawing the project
+    /// holds. The cell's top view when it is the top already, else its
+    /// schematic view, else the first such view by name, ignoring case;
+    /// `None` when the cell has none.
+    pub fn project_top_view(&self, library: &str, cell: &str) -> Option<String> {
+        let found = self.library_manager.get_library(library)?.get_cell(cell)?;
+        let runs = |view: &str| {
+            found
+                .get_view(view)
+                .is_some_and(|found| runs_from(found.view_type))
+                && self.holds_drawing(&CellViewRef::new(library, cell, view))
+        };
+        let project = &self.workspace.content.project;
+        let current = ((project.root_library.as_str(), project.top_cell.as_str())
+            == (library, cell))
+            .then_some(project.top_view.as_str());
+        if let Some(view) = current
+            .into_iter()
+            .chain([DEFAULT_SCHEMATIC_VIEW])
+            .find(|view| runs(view))
+        {
+            return Some(view.to_owned());
+        }
+        found
+            .views
+            .keys()
+            .filter(|view| runs(view))
+            .min_by(|a, b| {
+                a.to_lowercase()
+                    .cmp(&b.to_lowercase())
+                    .then_with(|| a.cmp(b))
+            })
+            .cloned()
+    }
+
+    /// The view [`Self::project_top_view`] names, or the schematic view when
+    /// it names none, which the project then refuses to run from.
+    pub fn project_top_view_or_schematic(&self, library: &str, cell: &str) -> String {
+        self.project_top_view(library, cell)
+            .unwrap_or_else(|| DEFAULT_SCHEMATIC_VIEW.to_owned())
+    }
+
     /// Why the project cannot take `library`/`cell` as its top cell, or
-    /// `None` when it can: the top cell is the schematic view runs start
-    /// from, so it has to be a cell of the catalog with a schematic view the
-    /// project holds a drawing for.
+    /// `None` when it can: runs start from the top cell, so it has to be a
+    /// cell of the catalog with a view a run starts from (see
+    /// [`Self::project_top_view`]).
     pub fn project_top_refusal(&self, library: &str, cell: &str) -> Option<String> {
-        self.project_top_view_refusal(&CellViewRef::new(library, cell, DEFAULT_SCHEMATIC_VIEW))
+        self.project_top_view_refusal(&CellViewRef::new(
+            library,
+            cell,
+            self.project_top_view_or_schematic(library, cell),
+        ))
     }
 
     /// Why runs cannot start from `top` as the project's top view, or `None`
@@ -59,16 +107,7 @@ impl Model {
         let mut candidates = Vec::new();
         for (_, library) in self.library_manager.libraries_by_key() {
             for found in library.cells.values() {
-                let runnable = found
-                    .get_view(DEFAULT_SCHEMATIC_VIEW)
-                    .is_some_and(|view| runs_from(view.view_type));
-                if runnable
-                    && self.holds_drawing(&CellViewRef::new(
-                        &library.name,
-                        &found.name,
-                        DEFAULT_SCHEMATIC_VIEW,
-                    ))
-                {
+                if self.project_top_view(&library.name, &found.name).is_some() {
                     candidates.push((library.name.clone(), found.name.clone()));
                 }
             }
