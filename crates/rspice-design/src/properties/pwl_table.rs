@@ -571,7 +571,11 @@ const fn slot(point: usize, cell: PointCell) -> usize {
 /// times alone, would otherwise pair one line's level with the next line's
 /// time. Such a paste is refused, naming the first line that is not a time
 /// and a level.
+///
+/// A spreadsheet's "CSV UTF-8" starts with a byte-order mark; it is no part
+/// of the first value.
 pub fn pasted_points(text: &str) -> Result<Vec<[String; 2]>, String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text
         .lines()
         .enumerate()
@@ -850,5 +854,19 @@ mod tests {
             "line 4 has one value; every line needs a time and a level"
         );
         assert_eq!(pasted_points("0 0 1m 5").map(|points| points.len()), Ok(2));
+    }
+
+    /// A spreadsheet's "CSV UTF-8" starts with a byte-order mark, which is
+    /// no part of the first value.
+    #[test]
+    fn a_byte_order_mark_is_no_part_of_the_first_value() {
+        assert_eq!(
+            pasted_points("\u{feff}0,0\r\n1m,5\r\n"),
+            pasted_points("0,0\r\n1m,5\r\n")
+        );
+        assert_eq!(
+            pasted_points("\u{feff}0,0\r\n1m,5\r\n").map(|points| points.len()),
+            Ok(2)
+        );
     }
 }
