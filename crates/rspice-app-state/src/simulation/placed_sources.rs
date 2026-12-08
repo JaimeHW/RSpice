@@ -401,40 +401,16 @@ fn occurrence_label(occurrence: Option<&InstancePath>) -> String {
     occurrence.map_or_else(|| InstancePath::root().to_string(), InstancePath::to_string)
 }
 
-/// How many independent sources this sheet places.
-///
-/// The same predicate [`placed_sources`] admits a component under, asked
-/// without resolving anything: resolving the list to read its length walks the
-/// design's nets, parses every source's parameters and sorts the result, for a
-/// count that only the set of placed components can change.
-///
-/// This is one sheet, so it is what [`whole_design_source_count`] falls back
-/// to when the configured hierarchy does not resolve — never what a surface
-/// states about the design, which is a different and larger number wherever a
-/// source is drawn below the open sheet.
-#[must_use]
-pub fn placed_source_count(schematic: &impl AsRef<SchematicDocument>) -> usize {
-    schematic
-        .as_ref()
-        .components
-        .iter()
-        .filter(|component| source_family(component.kind).is_some())
-        .count()
-}
-
 /// Every independent source on this sheet, with what the plan reads it as.
 ///
 /// Sources come back in reference order so the list is stable across edits
 /// that do not add or remove one.
 ///
-/// Not cached, and not free: the net map below walks the whole design. The
-/// studio's Excitations page and that page's heading share one resolution;
-/// nothing else on a frame needs the list rather than
-/// [`placed_source_count`]. There is no schematic revision to key a shared
-/// answer on, so what is left is paid where it is spent rather than hidden
-/// behind a cache that could serve a stale count. The one case it does not pay
-/// for is a design that places no source at all, which is every sheet still
-/// being drawn.
+/// Not cached, and not free: the net map below walks the whole design. There
+/// is no schematic revision to key a shared answer on, so what is left is paid
+/// where it is spent rather than hidden behind a cache that could serve a
+/// stale list. The one case it does not pay for is a design that places no
+/// source at all, which is every sheet still being drawn.
 ///
 /// `data_root` is the project's data folder, against which a data file the
 /// run could not read is found missing here too.
@@ -532,40 +508,6 @@ pub fn design_rf_ports(
         .collect()
 }
 
-/// The whole design's excitations, with the reading a surface falls back to
-/// when the configured hierarchy does not resolve.
-///
-/// [`design_sources`] and [`design_rf_ports`] need a projection, and a project
-/// can be in a state that has none — an unresolved binding, a missing root.
-/// Answering "nothing drives this circuit" because a binding elsewhere is
-/// unresolved is the wrong answer to a different question, so the editor's own
-/// buffer is read instead and the rows say so by carrying no occurrence.
-///
-/// One function rather than that choice spelled out per surface: the Studio's
-/// Excitations page lists what this returns and the navigator rail that opens
-/// it counts what [`whole_design_source_count`] returns, and a rail that
-/// resolved the design differently from the page behind it is a number the
-/// reader cannot act on.
-pub fn whole_design_excitations(
-    libraries: &LibraryManager,
-    workspace: &crate::state::ProjectWorkspace,
-    active_schematic: &SchematicState,
-    plan: Option<&SimulationPlan>,
-) -> (Vec<PlacedSource>, Vec<PlacedRfPort>) {
-    let stimulus_library = &workspace.content.stimulus_library;
-    let data_root = workspace.content.project.data_root();
-    match workspace.design_projection(libraries, &workspace.content.active_view, active_schematic) {
-        Ok(projection) => (
-            design_sources(libraries, stimulus_library, data_root, &projection, plan),
-            design_rf_ports(libraries, stimulus_library, data_root, &projection, plan),
-        ),
-        Err(_) => (
-            placed_sources(active_schematic, stimulus_library, data_root, plan),
-            placed_rf_ports(active_schematic, plan),
-        ),
-    }
-}
-
 /// Every excitation of the design one test runs, each source as that test
 /// drives it.
 ///
@@ -574,8 +516,11 @@ pub fn whole_design_excitations(
 /// a source the test chooses a stimulus for states that stimulus's waveform,
 /// key figure and AC drive, and is read by the analyses as that stimulus
 /// drives it. A projection that does not resolve falls back to the editor's
-/// buffer, as [`whole_design_excitations`] does, and the test's choices are
-/// in force there when that buffer is the testbench.
+/// buffer, and the test's choices are in force there when that buffer is the
+/// testbench: a project can be in a state that has no projection — an
+/// unresolved binding, a missing root — and answering "nothing drives this
+/// circuit" because a binding elsewhere is unresolved is the wrong answer to a
+/// different question, so the rows say so by carrying no occurrence instead.
 pub fn test_excitations<E>(
     libraries: &LibraryManager,
     workspace: &crate::state::ProjectWorkspace,
@@ -677,38 +622,6 @@ fn as_the_test_drives(
             });
             SourceDrive::of(driven.kind, &params)
         }
-    }
-}
-
-/// How many independent sources the whole design places.
-///
-/// The rail and the page it opens both state this number, and it is the length
-/// of exactly the list [`whole_design_excitations`] hands the page, so the
-/// count on the way in matches the rows on the way out.
-///
-/// Affordable on every frame because nothing here is recomputed while the
-/// design stands still: the projection is memoized on its own key — a digest
-/// over every cell view, the live editor buffer included — and the walk over
-/// the projection is memoized on the projection, so a frame that asks for both
-/// the count and the rows walks the design once and a frame that changes
-/// nothing walks it not at all. The plan is deliberately not consulted: a plan
-/// decides what *reads* a source, never whether one is placed.
-#[must_use]
-pub fn whole_design_source_count(
-    libraries: &LibraryManager,
-    workspace: &crate::state::ProjectWorkspace,
-    active_schematic: &SchematicState,
-) -> usize {
-    match workspace.design_projection(libraries, &workspace.content.active_view, active_schematic) {
-        Ok(projection) => design_excitations(
-            libraries,
-            &workspace.content.stimulus_library,
-            workspace.content.project.data_root(),
-            &projection,
-        )
-        .sources
-        .len(),
-        Err(_) => placed_source_count(active_schematic),
     }
 }
 
