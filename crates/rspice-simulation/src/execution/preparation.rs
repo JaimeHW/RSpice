@@ -288,6 +288,9 @@ where
              reopen the project",
         )
     })?;
+    // The sources the test chooses a stimulus for on its testbench are
+    // written with that stimulus; the drawing is left as it is.
+    let source_data = source_data.for_test(&root_reference, &plan_payload.stimulus_choices);
     // The test's variables as its run reads them: the shared variables
     // under its own. A shared one that uses a variable only this test sets
     // would mean something else in every test, so the run does not start.
@@ -482,7 +485,7 @@ where
                 root_schematic.document(),
                 &root_reference,
                 &hierarchy,
-                source_data.stimulus_library,
+                &source_data.stimuli(),
             )
             .map_err(|refusal| {
                 let named = inputs

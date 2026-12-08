@@ -170,11 +170,13 @@ pub(crate) fn first_analysis_plan(model: &Model) -> Option<(SimulationPlan, Stri
         if components.is_empty() {
             return None;
         }
-        // A source following a stimulus asks for what its stimulus drives.
-        let stimuli = &model.workspace.content.stimulus_library;
+        // A source following a stimulus, or one the test chooses a stimulus
+        // for, asks for what that stimulus drives.
+        let stimuli = model.test_stimuli();
+        let testbench = model.plan_root_reference();
         let driven = components
             .iter()
-            .map(|component| stimuli.driven(component))
+            .map(|component| stimuli.driven(Some(&testbench), component))
             .collect::<Vec<_>>();
         first_run(driven.iter().map(|component| &**component))
     };

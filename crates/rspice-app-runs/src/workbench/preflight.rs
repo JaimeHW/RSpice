@@ -19,6 +19,7 @@
 
 mod engine_refusals;
 pub(crate) mod first_run;
+mod test_stimuli;
 
 use crate::diagnostics::{LogSeverity, LogSource};
 use crate::simulation::controller::{
@@ -1076,6 +1077,13 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
             }
         }
     }
+
+    unless_stopped()?;
+    // The sources the test drives otherwise than drawn are said; a choice
+    // that cannot be in force stops the run.
+    let (stimulus_blockers, stimulus_notes) = test_stimuli::stimulus_findings(model);
+    blockers.extend(stimulus_blockers);
+    advisories.extend(stimulus_notes);
 
     unless_stopped()?;
     // A project need not have a technology; if it has one it must be valid,

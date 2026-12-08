@@ -83,17 +83,19 @@ impl Model {
             .setup
             .as_ref()?;
         let ran = kept.design?;
-        let configuration = TestSetup::read(kept).ok()?.document.design_configuration;
-        let now = self
+        let setup = TestSetup::read(kept).ok()?;
+        let projection = self
             .workspace
             .plan_inspect_design_projection(
-                configuration,
+                setup.document.design_configuration,
                 &self.library_manager,
                 &self.workspace.content.active_view,
                 &self.schematic,
             )
-            .ok()?
-            .design_digest()?;
+            .ok()?;
+        let now = self
+            .design_read(&projection, &setup.payload.stimulus_choices)
+            .0?;
         Some(now != ran)
     }
 
@@ -110,7 +112,14 @@ impl Model {
         let snapshot = SetupSnapshot::of_test_setup(&setup, &self.sim_setup.shared_variables);
         restore(self, test, &snapshot, &detail)?;
         self.record_setup_change(&format!("{name} setup"), before);
-        Ok(detail)
+        // A stimulus the run read that the project no longer has is kept as
+        // the run chose it, and said: the test's next run is refused until
+        // another is chosen.
+        let missing = self.choices_without_their_stimulus(&setup.payload.stimulus_choices);
+        Ok(std::iter::once(detail)
+            .chain(missing)
+            .collect::<Vec<_>>()
+            .join(" "))
     }
 
     /// Judge again, where the open test, the design or the kept runs have
@@ -149,10 +158,7 @@ impl Model {
             written.hash(&mut hasher);
             hasher.finish()
         });
-        let design = self
-            .plan_inspect_design_projection()
-            .ok()
-            .and_then(|projection| projection.design_digest());
+        let design = self.test_design_digest();
         let against = (setup, design, kept.iter().map(|(run, _)| *run).collect());
         if self.simulation.retained.kept_setups.made_against(&against) {
             return;

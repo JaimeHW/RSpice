@@ -257,6 +257,7 @@ fn a_runs_setup_survives_the_project_file_and_a_run_without_one_writes_none() {
     run.setup = Some(RunSetup {
         test: SimulationPlanId::new(),
         design: Some(ContentDigest::from_bytes([0x5a; 32])),
+        stimuli: Vec::new(),
         variables: vec![RunVariable {
             name: "rload".to_owned(),
             value: 0.1 + 0.2,

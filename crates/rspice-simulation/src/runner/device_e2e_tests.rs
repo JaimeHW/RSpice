@@ -771,7 +771,9 @@ fn a_part_swept_in_one_copy_of_a_cell_leaves_the_other_copy_as_drawn() {
         top.document(),
         &root_view,
         &hierarchy,
-        rspice_design::stimulus_library::library::StimulusLibrary::empty(),
+        &rspice_design::stimulus_library::test_choice::TestStimuli::drawn(
+            rspice_design::stimulus_library::library::StimulusLibrary::empty(),
+        ),
     )
     .expect("the part is in the design");
     let generated = crate::netlist_gen::generate_run_netlist(
@@ -864,7 +866,7 @@ fn a_followers_rise_time_swept_over_three_values_drives_three_ramps() {
         bench.state.document(),
         &root_view,
         &hierarchy,
-        &stimuli,
+        &rspice_design::stimulus_library::test_choice::TestStimuli::drawn(&stimuli),
     )
     .expect("the follower holds its stimulus's rise time");
     let source_data =
@@ -934,7 +936,9 @@ fn a_sweep_of_a_part_that_is_gone_is_refused_naming_it() {
         top.document(),
         &rspice_design_model::cell_view::CellViewRef::new("work", "top", "schematic"),
         &hierarchy,
-        rspice_design::stimulus_library::library::StimulusLibrary::empty(),
+        &rspice_design::stimulus_library::test_choice::TestStimuli::drawn(
+            rspice_design::stimulus_library::library::StimulusLibrary::empty(),
+        ),
     )
     .expect_err("R9 is not in the design");
     assert_eq!(refusal.dimension_id, "sweep-r9");

@@ -4,8 +4,9 @@
 //! their settings, variables, corners and sweeps, options, model bindings,
 //! outputs and specifications, written out whole as the test's own stored
 //! form writes them; the values its variables took, as its deck gave them to
-//! the engine; and which design it ran, by the digest of its content rather
-//! than a copy of it. A run's setup is written as the run starts and never
+//! the engine; which design it ran, by the digest of its content rather
+//! than a copy of it; and each stimulus its sources read, by name and by the
+//! fingerprint of what it drove. A run's setup is written as the run starts and never
 //! changes after, tasks run again in it included, so the run can always say
 //! what it ran and give it back to its test.
 //!
@@ -24,16 +25,39 @@ pub struct RunVariable {
     pub value: f64,
 }
 
+/// A source the run drove with a stimulus, and the stimulus as it read it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunStimulus {
+    /// The source's path in the design: `/VIN` on the testbench, `/XDUT/V1`
+    /// inside an instance.
+    pub source: String,
+    /// The stimulus's name when the run read it.
+    pub stimulus: String,
+    /// The stimulus's id.
+    pub id: uuid::Uuid,
+    /// The fingerprint of what the stimulus drove when the run read it.
+    pub fingerprint: ContentDigest,
+    /// Whether the test chose the stimulus for the source, rather than the
+    /// drawing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chosen: bool,
+}
+
 /// The setup a run ran.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunSetup {
     /// The test that ran.
     pub test: SimulationPlanId,
-    /// The design it ran, by the digest of its content. `None` where the
-    /// design could not be read whole as the run started.
+    /// The design it ran, by the digest of its content with every stimulus
+    /// and table file it read folded in. `None` where the design could not be read whole as
+    /// the run started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub design: Option<ContentDigest>,
+    /// Each source the run drove with a stimulus, testbench first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stimuli: Vec<RunStimulus>,
     /// Each variable the deck set at its top level and the number it came
     /// to, in the order the deck set them. A variable that came to no number
     /// is left out: the run refused to start with one.
@@ -75,6 +99,13 @@ mod tests {
                     value: 1.234_567_890_123e-12,
                 },
             ],
+            stimuli: vec![RunStimulus {
+                source: "/VIN".into(),
+                stimulus: "vin_chirp".into(),
+                id: uuid::Uuid::from_u128(7),
+                fingerprint: ContentDigest::from_bytes([3; 32]),
+                chosen: true,
+            }],
             setup: Arc::new(
                 serde_json::json!({ "name": "ota_tran", "options": { "reltol": "1e-4" } }),
             ),

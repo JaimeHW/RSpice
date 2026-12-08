@@ -256,6 +256,12 @@ impl PreparedRunSnapshot {
         self.setup = setup;
         self
     }
+
+    /// The setup its run keeps, `None` for a run no test made.
+    #[must_use]
+    pub fn setup(&self) -> Option<&rspice_results::run_setup::RunSetup> {
+        self.setup.as_ref()
+    }
 }
 
 #[cfg(test)]

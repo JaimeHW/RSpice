@@ -533,7 +533,7 @@ pub(super) fn studio_overlays() -> Vec<(String, RSpiceApp)> {
             .expect("the fixture holds a stable plan")
             .id(),
     )
-    .and_then(|setup| setup.kept(None, Vec::new()))
+    .and_then(|setup| setup.kept(None, Vec::new(), Vec::new()))
     .expect("the open test is kept");
     let run = model.simulation.start_run();
     run.setup = Some(kept);

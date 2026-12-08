@@ -38,6 +38,7 @@ mod specifications;
 mod startup;
 mod steady_state;
 mod stimulus_deck;
+mod test_stimuli;
 mod waivers;
 
 impl RSpiceApp {

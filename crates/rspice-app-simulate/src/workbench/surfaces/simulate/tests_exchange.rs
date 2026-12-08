@@ -175,6 +175,7 @@ pub(crate) fn read_test_setup(text: &str) -> Result<ReadSetup, String> {
             "regression tolerances",
             &mut unread,
         ),
+        stimulus_choices: items(pages, "stimulus_choices", "stimulus choices", &mut unread),
     };
     let shared = items(&value, "shared_variables", "shared variables", &mut unread);
     Ok(ReadSetup {
@@ -294,6 +295,9 @@ pub(crate) fn import_test_setup(
                 .to_owned(),
         );
     }
+    // A stimulus choice whose source or stimulus this project does not
+    // hold is left out: the new test drives that source as drawn.
+    unread.extend(cx.model.keep_choices_this_project_holds(&mut pages));
     let name = cx.model.sim_setup.unused_plan_name(stem);
     test.name = SimulationPlanName::new(name).map_err(|error| error.to_string())?;
     cx.model.import_test(test, &pages)?;

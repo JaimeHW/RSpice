@@ -1587,7 +1587,13 @@ fn add_as_corner_keeps_a_test_trial_once_and_never_a_deck_trial() {
         &harness.model.workspace.content.simulation_plan_payloads,
         test,
     )
-    .and_then(|setup| setup.kept(Some(ContentDigest::from_bytes([7; 32])), Vec::new()))
+    .and_then(|setup| {
+        setup.kept(
+            Some(ContentDigest::from_bytes([7; 32])),
+            Vec::new(),
+            Vec::new(),
+        )
+    })
     .expect("the test keeps its setup");
     let run = harness
         .model

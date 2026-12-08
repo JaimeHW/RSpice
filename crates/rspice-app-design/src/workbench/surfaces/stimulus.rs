@@ -283,12 +283,13 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     }
 }
 
-/// The question deleting a stimulus that sources follow asks, whichever
-/// route asked for the delete.
+/// The question deleting a stimulus that sources follow or tests choose
+/// asks, whichever route asked for the delete.
 ///
 /// It names every source that follows the stimulus, because each of them is
-/// about to be given the values it drives as its own, and the one answer that
-/// deletes says so. A stimulus nothing follows never reaches here.
+/// about to be given the values it drives as its own, and every test that
+/// chooses it, because each will drive those sources as drawn; the one
+/// answer that deletes says so. A stimulus nothing uses never reaches here.
 fn ask_before_deleting(ui: &Ui, cx: &mut Cx<'_, DesignFeature>) {
     use crate::ui::widgets::{Dialog, DialogChoice, DialogSize};
     use crate::workbench::app::actions::stimulus;
@@ -297,7 +298,7 @@ fn ask_before_deleting(ui: &Ui, cx: &mut Cx<'_, DesignFeature>) {
         return;
     };
     let Some(question) = stimulus::delete_question(cx.model, id) else {
-        // Nothing follows it any more, so there is nothing left to ask.
+        // Nothing uses it any more, so there is nothing left to ask.
         cx.state.stimulus_editor.take_pending_delete();
         stimulus::delete_definition(
             id,
@@ -309,7 +310,7 @@ fn ask_before_deleting(ui: &Ui, cx: &mut Cx<'_, DesignFeature>) {
     };
     let choice = Dialog::new(
         format!("Delete \u{201c}{}\u{201d}?", question.name),
-        stimulus::DELETE_IN_USE,
+        question.answer,
     )
     .description(question.consequence.clone())
     .size(DialogSize::Confirmation)
@@ -317,8 +318,8 @@ fn ask_before_deleting(ui: &Ui, cx: &mut Cx<'_, DesignFeature>) {
     .show(ui.ctx(), |ui| {
         ui.label(question.consequence.as_str());
         ui.add_space(4.0);
-        for user in &question.users {
-            ui.label(user.as_str());
+        for line in question.users.iter().chain(&question.tests) {
+            ui.label(line.as_str());
         }
     });
     match choice {

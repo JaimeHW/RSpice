@@ -197,7 +197,7 @@ pub(crate) fn app_with_prepared_run(origin: RunOrigin) -> RSpiceApp {
             &model.workspace.content.simulation_plan_payloads,
             test,
         )
-        .and_then(|setup| setup.kept(None, Vec::new()))
+        .and_then(|setup| setup.kept(None, Vec::new(), Vec::new()))
         .ok()
     });
     if let Some(run) = model.simulation.retained.runs.first_mut() {

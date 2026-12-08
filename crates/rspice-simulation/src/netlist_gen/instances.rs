@@ -85,13 +85,19 @@ impl<'a> NetlistGenerator<'a> {
                 continue;
             }
 
-            // A source following a stimulus is written as its stimulus
-            // drives it, so a sweep of one of its driven fields writes into
-            // that line. A swept part is written with its deck parameter in
-            // place of the value it is swept from, and an instance on the way
-            // down to one passes that parameter on.
-            let library = self.source_data.stimulus_library;
-            let driven = library.driven(component);
+            // A source following a stimulus, or one the test chooses a
+            // stimulus for, is written as that stimulus drives it, so a sweep
+            // of one of its driven fields writes into that line. A swept part
+            // is written with its deck parameter in place of the value it is
+            // swept from, and an instance on the way down to one passes that
+            // parameter on.
+            let stimuli = self.source_data.stimuli();
+            let drive = stimuli.drive_of(self.cell_view.as_ref(), component);
+            if let Some(defect) = drive.defect(component) {
+                self.errors.push(defect);
+                continue;
+            }
+            let driven = stimuli.driven(self.cell_view.as_ref(), component);
             let swept = self
                 .part_sweeps
                 .zip(self.cell_view.as_ref())
@@ -110,12 +116,20 @@ impl<'a> NetlistGenerator<'a> {
                 let nets = std::mem::take(&mut self.card_nets);
                 let origin = self.component_origin(component, nets);
                 self.lines.push_for(line, origin);
-                if let Some(stimulus) = library.drive_of(component).stimulus() {
-                    self.lines.push(format!(
-                        "* {} follows stimulus {}",
-                        self.instance_name(component),
-                        stimulus.name()
-                    ));
+                if let Some(stimulus) = drive.stimulus() {
+                    self.lines.push(if drive.is_chosen() {
+                        format!(
+                            "* {} is driven by stimulus {}, this test's choice",
+                            self.instance_name(component),
+                            stimulus.name()
+                        )
+                    } else {
+                        format!(
+                            "* {} follows stimulus {}",
+                            self.instance_name(component),
+                            stimulus.name()
+                        )
+                    });
                 }
             }
         }

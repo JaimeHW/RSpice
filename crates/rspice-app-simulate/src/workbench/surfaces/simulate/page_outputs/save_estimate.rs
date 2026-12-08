@@ -267,10 +267,7 @@ struct EstimateKey {
 /// the run whose store a kept value is weighed by.
 fn earlier_run(model: &Model) -> Option<u64> {
     let (test, _) = model.active_plan_revision()?;
-    let design = model
-        .plan_inspect_design_projection()
-        .ok()?
-        .design_digest()?;
+    let design = model.test_design_digest()?;
     model
         .simulation
         .retained

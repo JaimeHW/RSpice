@@ -22,8 +22,8 @@ mod library;
 mod on_source;
 
 pub use library::{
-    DELETE_IN_USE, DeleteQuestion, commit_field, commit_pending_field, delete_question,
-    edit_family, edit_field, edit_name,
+    DELETE_CHOSEN, DELETE_IN_USE, DeleteQuestion, commit_field, commit_pending_field,
+    delete_question, edit_family, edit_field, edit_name,
 };
 pub(crate) use library::{
     delete_definition, duplicate_definition, edit_kind, import_data_file, import_points,

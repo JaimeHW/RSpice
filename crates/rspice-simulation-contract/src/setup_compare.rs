@@ -26,9 +26,10 @@ use crate::run_set::{RunSetCompositionMode, RunSetDimensionKind};
 use crate::run_setup::TestSetup;
 
 /// The pages a setting is grouped under, in the order a test is set up.
-pub const GROUPS: [&str; 6] = [
+pub const GROUPS: [&str; 7] = [
     "Analyses",
     "Variables",
+    "Stimuli",
     "Outputs",
     "Corners & sweeps",
     "Models",
@@ -99,6 +100,7 @@ pub fn setting_rows(
         [
             analyses(setup, analysis_line),
             variables(&setup.variables(), side.value),
+            stimuli(&setup.payload),
             outputs(&setup.payload),
             sweeps(setup),
             models(setup),
@@ -458,6 +460,16 @@ fn variables(variables: &[DesignVariable], value: &dyn Fn(&str) -> Option<String
         }
     }
     records
+}
+
+/// The stimulus the test drives each source with, by the names they were
+/// chosen under.
+fn stimuli(payload: &SimulationPlanPayload) -> Vec<Record> {
+    payload
+        .stimulus_choices
+        .iter()
+        .map(|choice| Record::plain(&choice.source_name, &choice.stimulus_name))
+        .collect()
 }
 
 fn outputs(payload: &SimulationPlanPayload) -> Vec<Record> {

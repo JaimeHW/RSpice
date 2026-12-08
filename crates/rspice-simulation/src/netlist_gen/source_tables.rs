@@ -17,6 +17,8 @@
 use super::*;
 use rspice_design::stimulus_library::definition::StoredDataFile;
 use rspice_design::stimulus_library::library::StimulusLibrary;
+use rspice_design::stimulus_library::test_choice::TestStimuli;
+use rspice_design_model::stimulus::StimulusChoice;
 use std::path::Path;
 
 /// Host operations needed to resolve and validate file-backed source tables.
@@ -69,6 +71,9 @@ pub struct NetlistSourceData<'a> {
     pub(crate) data_root: Option<&'a Path>,
     /// The stimuli the project's sources follow.
     pub(crate) stimulus_library: &'a StimulusLibrary,
+    /// The test a run is of: its testbench, and the stimulus it chooses for
+    /// sources drawn there. `None` writes the drawing as drawn.
+    pub(crate) test: Option<(&'a CellViewRef, &'a [StimulusChoice])>,
 }
 
 impl<'a> NetlistSourceData<'a> {
@@ -84,6 +89,31 @@ impl<'a> NetlistSourceData<'a> {
             files,
             data_root,
             stimulus_library,
+            test: None,
+        }
+    }
+
+    /// The same project's data for a run of one test: the sources drawn on
+    /// `testbench` that the test chooses a stimulus for are written with it.
+    #[must_use]
+    pub const fn for_test(self, testbench: &'a CellViewRef, choices: &'a [StimulusChoice]) -> Self {
+        Self {
+            test: Some((testbench, choices)),
+            ..self
+        }
+    }
+
+    /// What drives each source: the drawing, with the test's choices in
+    /// force when the data is a test's.
+    #[must_use]
+    pub fn stimuli(&self) -> TestStimuli<'a> {
+        match self.test {
+            Some((testbench, choices)) => TestStimuli::of_test(
+                self.stimulus_library,
+                std::borrow::Cow::Borrowed(testbench),
+                choices,
+            ),
+            None => TestStimuli::drawn(self.stimulus_library),
         }
     }
 

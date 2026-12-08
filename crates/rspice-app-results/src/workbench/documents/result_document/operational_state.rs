@@ -750,7 +750,7 @@ mod tests {
                 &state.model.workspace.content.simulation_plan_payloads,
                 test,
             )
-            .and_then(|setup| setup.kept(design, Vec::new()))
+            .and_then(|setup| setup.kept(design, Vec::new(), Vec::new()))
             .expect("the test is kept"),
         );
         let run = kept.run_id;

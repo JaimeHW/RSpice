@@ -12,6 +12,7 @@ pub mod design_management;
 pub mod port;
 pub mod primitives;
 pub mod sheet_authoring;
+pub mod stimulus;
 pub mod symbol_geometry;
 pub mod symbol_pin;
 #[cfg(feature = "work-observation")]

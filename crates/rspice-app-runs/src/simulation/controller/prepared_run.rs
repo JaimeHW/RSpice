@@ -141,7 +141,17 @@ pub(crate) struct FrozenRunPreparation {
     inputs: FrozenRunInputs,
     /// The open test's setup at the press, which the run keeps.
     setup: Option<TestSetup>,
+    /// What the run reads beside the drawing at the press: the design's
+    /// digest with its stimuli folded in, and each source's stimulus.
+    read: DesignRead,
 }
+
+/// The design a run reads by its digest, with every stimulus it reads folded
+/// in, and the record of each source that reads a stimulus.
+type DesignRead = (
+    Option<crate::product::ContentDigest>,
+    Vec<rspice_results::run_setup::RunStimulus>,
+);
 
 struct FrozenRunInputs {
     sim_setup: SimulationSetup,
@@ -215,7 +225,9 @@ impl FrozenRunPreparation {
             .stable_analysis_plan()
             .ok()
             .and_then(|plan| test_setup(model, plan.id()));
+        let read = model.design_read(&projection, model.open_test_choices());
         Ok(Self {
+            read,
             projection,
             inputs: FrozenRunInputs::of(
                 model,
@@ -243,15 +255,15 @@ impl FrozenRunPreparation {
             projection,
             inputs,
             setup,
+            read,
         } = self;
-        let design = projection.design_digest();
         let snapshot = crate::simulation::execution::preparation::build_prepared_run_set_reporting(
             &inputs.view(),
             projection,
             abort,
             progress,
         )?;
-        let snapshot = with_kept_setup(snapshot, setup.as_ref(), design);
+        let snapshot = with_kept_setup(snapshot, setup.as_ref(), read);
         Ok((snapshot, inputs.source_files.into_answers()))
     }
 }
@@ -805,6 +817,7 @@ impl SimulationController {
                  and reopen the project",
             )
         })?;
+        let source_data = source_data.for_test(&root_reference, &payload.stimulus_choices);
         let variables = model.sim_setup.variables_of(&payload.design_variables);
         if let Some(reach) = variables.reach() {
             return Err(PreparationError::new(
@@ -1418,7 +1431,7 @@ impl SimulationController {
         let execution_projection = model.plan_execution_projection().map_err(|error| {
             PreparationError::new(PreparationStage::DesignChecks, error.to_string())
         })?;
-        let design = execution_projection.design_digest();
+        let read = model.design_read(&execution_projection, model.open_test_choices());
         let configuration_sets = plan_configuration_sets(model)?;
         crate::simulation::execution::preparation::build_prepared_run_set(
             &RunPreparationInputs {
@@ -1427,7 +1440,7 @@ impl SimulationController {
             },
             execution_projection,
         )
-        .map(|snapshot| with_run_setup(model, snapshot, design))
+        .map(|snapshot| with_run_setup(model, snapshot, read))
     }
 
     fn build_prepared_manual_deck(
@@ -1443,17 +1456,16 @@ impl SimulationController {
 }
 
 /// `snapshot` with the setup its run keeps, read from the test it was
-/// prepared from as `model` holds it, and the design it ran by `design`,
-/// its digest.
+/// prepared from as `model` holds it, and what it read beside the drawing.
 fn with_run_setup(
     model: &Model,
     snapshot: PreparedRunSnapshot,
-    design: Option<crate::product::ContentDigest>,
+    read: DesignRead,
 ) -> PreparedRunSnapshot {
     let setup = snapshot
         .simulation_plan_id()
         .and_then(|test| test_setup(model, test));
-    with_kept_setup(snapshot, setup.as_ref(), design)
+    with_kept_setup(snapshot, setup.as_ref(), read)
 }
 
 /// The test `test`'s setup as `model` holds it.
@@ -1468,11 +1480,11 @@ fn test_setup(model: &Model, test: crate::product::SimulationPlanId) -> Option<T
 
 /// `snapshot` with `setup` kept, when it is the setup of the test the
 /// snapshot was prepared from: with the numbers its deck's variables came
-/// to and the design it ran by `design`, its digest.
+/// to, the design it ran by its digest and the stimuli its sources read.
 fn with_kept_setup(
     snapshot: PreparedRunSnapshot,
     setup: Option<&TestSetup>,
-    design: Option<crate::product::ContentDigest>,
+    (design, stimuli): DesignRead,
 ) -> PreparedRunSnapshot {
     let Some(setup) = setup.filter(|setup| snapshot.simulation_plan_id() == Some(setup.test()))
     else {
@@ -1482,7 +1494,7 @@ fn with_kept_setup(
         .facts()
         .map(|facts| rspice_simulation_contract::run_setup::resolved_variables(&facts.variables))
         .unwrap_or_default();
-    let kept = setup.kept(design, variables).ok();
+    let kept = setup.kept(design, variables, stimuli).ok();
     snapshot.with_setup(kept)
 }
 
@@ -1660,6 +1672,8 @@ mod dispatch_parity_tests;
 mod part_sweep_tests;
 #[cfg(test)]
 mod recorded_fft_tests;
+#[cfg(test)]
+mod stimulus_tests;
 // Visible to the crate rather than private, because `runnable_state` is the
 // one fixture in this layer that produces a preparable project: the
 // projection ratchet prepares one on the run test host, and the shell's

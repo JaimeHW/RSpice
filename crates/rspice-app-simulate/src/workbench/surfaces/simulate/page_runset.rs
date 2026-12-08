@@ -267,9 +267,8 @@ fn trial_design_of(model: &Model) -> Option<crate::product::ContentDigest> {
                 .as_ref()
                 .is_some_and(|sample| sample.design.is_some())
         })
-        .then(|| model.plan_inspect_design_projection().ok())
+        .then(|| model.test_design_digest())
         .flatten()
-        .and_then(|projection| projection.design_digest())
 }
 
 /// Everything one frame of the page derives, derived once.

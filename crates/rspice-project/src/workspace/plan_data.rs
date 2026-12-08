@@ -1,4 +1,5 @@
-//! Per-plan payload data: specs, design variables, and saved outputs.
+//! Per-plan payload data: specs, design variables, saved outputs and the
+//! stimulus each test chooses for a source.
 //!
 //! Each simulation plan owns its own payload, and these operations keep that
 //! ownership exact — reading or editing one plan's data never reaches into
@@ -6,6 +7,7 @@
 //! drift into sharing state.
 
 use super::*;
+use rspice_design_model::stimulus::{StimulusChoice, StimulusId, TestbenchSource};
 
 impl ProjectWorkspace {
     /// Resolve the payload owned by one named plan, active or not.
@@ -617,6 +619,7 @@ impl ProjectWorkspace {
             specs,
             specification_definitions,
             specification_policy,
+            stimulus_choices,
         ) = if copy_variables_outputs_specs {
             let source = source.as_ref().expect("copy request resolves source above");
             let design_variables = source
@@ -662,6 +665,7 @@ impl ProjectWorkspace {
                 source.specs.clone(),
                 definitions,
                 source.specification_policy.clone(),
+                source.stimulus_choices.clone(),
             )
         } else {
             (
@@ -671,6 +675,7 @@ impl ProjectWorkspace {
                 Vec::new(),
                 Vec::new(),
                 SpecificationPolicy::default(),
+                Vec::new(),
             )
         };
         let (regression_baseline_run, regression_tolerances) = if copy_regression_baseline {
@@ -696,6 +701,7 @@ impl ProjectWorkspace {
             specification_policy,
             regression_baseline_run,
             regression_tolerances,
+            stimulus_choices,
         };
         self.simulation_plan_payloads
             .push(SimulationPlanPayloadRecord {
@@ -782,10 +788,53 @@ impl ProjectWorkspace {
                     specification_policy: source.specification_policy.clone(),
                     regression_baseline_run: None,
                     regression_tolerances,
+                    stimulus_choices: source.stimulus_choices.clone(),
                 },
             });
         self.sync_legacy_specs_projection(cloned_plan_id);
         Ok(())
+    }
+
+    /// Make `choice` the plan's choice for its source, in place of any the
+    /// plan held for that source.
+    pub fn choose_stimulus(&mut self, plan_id: SimulationPlanId, choice: StimulusChoice) {
+        let payload = self.ensure_active_plan_data(plan_id);
+        match payload
+            .stimulus_choices
+            .iter_mut()
+            .find(|held| held.source == choice.source)
+        {
+            Some(held) => *held = choice,
+            None => payload.stimulus_choices.push(choice),
+        }
+    }
+
+    /// Drop the plan's choice for `source`, so its runs drive the source as
+    /// drawn. Returns the choice dropped, if the plan held one.
+    pub fn clear_stimulus_choice(
+        &mut self,
+        plan_id: SimulationPlanId,
+        source: &TestbenchSource,
+    ) -> Option<StimulusChoice> {
+        let choices = &mut self.plan_data_mut(plan_id)?.stimulus_choices;
+        let index = choices.iter().position(|held| held.source == *source)?;
+        Some(choices.remove(index))
+    }
+
+    /// The plans that choose `stimulus` for a source, in the order they are
+    /// kept.
+    pub fn plans_choosing(&self, stimulus: StimulusId) -> Vec<SimulationPlanId> {
+        self.simulation_plan_payloads
+            .iter()
+            .filter(|record| {
+                record
+                    .payload
+                    .stimulus_choices
+                    .iter()
+                    .any(|choice| choice.stimulus == stimulus)
+            })
+            .map(|record| record.plan_id)
+            .collect()
     }
 }
 

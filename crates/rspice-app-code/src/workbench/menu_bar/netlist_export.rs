@@ -202,7 +202,9 @@ pub fn build_menu_netlist_in(
         &hierarchy,
         &model.sim_setup.variables_of(&plan_payload.design_variables),
         &root_reference,
-        &model.source_data(),
+        &model
+            .source_data()
+            .for_test(&root_reference, &plan_payload.stimulus_choices),
     );
 
     if !generation.errors.is_empty() {

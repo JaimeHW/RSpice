@@ -21,57 +21,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use uuid::Uuid;
 
 use crate::schematic::component_type::ComponentType;
 use rspice_vocabulary::product::ContentDigest;
 
-/// The stable identity of one stimulus.
-///
-/// Created once, when a stimulus comes into being (New, Duplicate, Save as
-/// stimulus, import, paste), and never reused. Everything that refers to a
-/// stimulus refers to it by this id; the name is display text and may change
-/// freely. Cloning a record keeps its id, so every operation that makes a new
-/// stimulus out of an old one mints a fresh id rather than cloning.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-#[serde(transparent)]
-pub struct StimulusId(Uuid);
-
-impl StimulusId {
-    /// A fresh id no other stimulus has.
-    #[must_use]
-    pub fn new() -> Self {
-        Self(Uuid::new_v4())
-    }
-
-    /// The id as a UUID, for keys that store one.
-    #[must_use]
-    pub const fn as_uuid(self) -> Uuid {
-        self.0
-    }
-}
-
-impl Default for StimulusId {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<'de> Deserialize<'de> for StimulusId {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Uuid::deserialize(deserializer)?;
-        if value.is_nil() {
-            return Err(D::Error::custom("a stimulus id is never nil"));
-        }
-        Ok(Self(value))
-    }
-}
-
-impl fmt::Display for StimulusId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
-    }
-}
+pub use rspice_design_model::stimulus::StimulusId;
 
 /// Why a stimulus could not be built or changed.
 #[derive(Debug, Clone, PartialEq, Eq)]

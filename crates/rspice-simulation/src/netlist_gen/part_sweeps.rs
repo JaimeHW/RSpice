@@ -13,7 +13,7 @@ use rspice_design::parameters::{OWN_VALUE, numeric_parameters};
 use rspice_design::schematic::component::Component;
 use rspice_design::schematic::component_type::ComponentType;
 use rspice_design::schematic::document::SchematicDocument;
-use rspice_design::stimulus_library::library::StimulusLibrary;
+use rspice_design::stimulus_library::test_choice::TestStimuli;
 use rspice_design_model::cell_view::CellViewRef;
 use rspice_simulation_contract::run_set::PartSweep;
 use rspice_vocabulary::hierarchy_path::InstancePath;
@@ -60,7 +60,7 @@ impl PartSweepRoutes {
         root: &SchematicDocument,
         root_view: &CellViewRef,
         hierarchy: &HierarchySource<'_>,
-        stimuli: &StimulusLibrary,
+        stimuli: &TestStimuli<'_>,
     ) -> Result<Self, PartSweepRefusal> {
         let mut routes = Self::default();
         for sweep in sweeps {
@@ -112,7 +112,7 @@ impl PartSweepRoutes {
                 .components
                 .iter()
                 .find(|component| component.name.eq_ignore_ascii_case(part_name))
-                .map(|component| stimuli.driven(component))
+                .map(|component| stimuli.driven(Some(&view), component))
                 .ok_or_else(gone)?;
             let Some((_, authored)) = numeric_parameters(&part.value, &part.params)
                 .into_iter()

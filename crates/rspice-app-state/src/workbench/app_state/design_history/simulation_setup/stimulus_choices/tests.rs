@@ -1,0 +1,190 @@
+//! A test's stimulus choices through the real store: each one a step Undo
+//! takes back, each one a change that makes the test's runs stale.
+
+use super::*;
+use crate::state::pdk_config::PdkConfig;
+use rspice_design::schematic::component::Component;
+use rspice_design::schematic::component_type::ComponentType;
+use rspice_design::stimulus_library::definition::StimulusDefinition;
+use rspice_simulation_contract::run_setup::TestSetup;
+use rspice_simulation_contract::setup_compare;
+
+/// A session whose testbench draws `VIN`, a pulse source, beside a library
+/// holding a step and a chirp; with VIN's component id and the two stimuli.
+fn bench() -> (Model, u64, StimulusId, StimulusId) {
+    let mut model = Model::session_start(
+        PdkConfig::default(),
+        None,
+        crate::workbench::workspace::restore_model_library_manager,
+    );
+    let mut vin = Component::new(
+        41,
+        ComponentType::VoltageSourcePulse,
+        rspice_design_model::Point::new(0, 0),
+    );
+    vin.name = "VIN".to_owned();
+    model.schematic.document_mut_for_test().components.push(vin);
+    let library = &mut model.workspace.content.stimulus_library;
+    let step = StimulusDefinition::new("vin_step", ComponentType::VoltageSourcePulse, || 0)
+        .expect("a stimulus");
+    let chirp = StimulusDefinition::new("vin_chirp", ComponentType::VoltageSourceSin, || 0)
+        .expect("a stimulus");
+    let ids = (step.id(), chirp.id());
+    library.insert(step).expect("a fresh name");
+    library.insert(chirp).expect("a fresh name");
+    (model, 41, ids.0, ids.1)
+}
+
+/// The stimulus the open test drives VIN with, if it chooses one.
+fn chosen(model: &Model) -> Option<StimulusId> {
+    model
+        .test_stimuli()
+        .choices()
+        .first()
+        .map(|choice| choice.stimulus)
+}
+
+fn setup(model: &Model) -> TestSetup {
+    let test = model.sim_setup.stable_analysis_plan().expect("a test").id();
+    TestSetup::of(
+        &model.sim_setup,
+        &model.workspace.content.simulation_plan_payloads,
+        test,
+    )
+    .expect("the test's setup")
+}
+
+/// Choosing, changing and dropping a choice are steps of the test's own
+/// history: Undo gives back the choice before, Redo the one after.
+#[test]
+fn undo_gives_back_the_choice_before() {
+    let (mut model, vin, step, chirp) = bench();
+    assert_eq!(
+        model.choose_test_stimulus(vin, step),
+        Ok("This test drives VIN with vin_step.".to_owned())
+    );
+    model
+        .choose_test_stimulus(vin, chirp)
+        .expect("another stimulus");
+    assert_eq!(chosen(&model), Some(chirp));
+    model.clear_test_stimulus(vin).expect("as drawn");
+    assert_eq!(chosen(&model), None);
+
+    let undo = |model: &mut Model| {
+        model
+            .undo_simulation_setup()
+            .expect("a step to undo")
+            .expect("the step is undone");
+    };
+    undo(&mut model);
+    assert_eq!(chosen(&model), Some(chirp), "as drawn undone");
+    undo(&mut model);
+    assert_eq!(chosen(&model), Some(step), "the change undone");
+    undo(&mut model);
+    assert_eq!(chosen(&model), None, "the first choice undone");
+    model
+        .redo_simulation_setup()
+        .expect("a step to redo")
+        .expect("the step is redone");
+    assert_eq!(chosen(&model), Some(step));
+}
+
+/// A run made before a choice no longer computes what the test would: it
+/// reads Stale, and the two setups differ on the Stimuli page.
+#[test]
+fn a_choice_makes_the_last_run_stale() {
+    let (mut model, vin, step, _) = bench();
+    let ran = setup(&model);
+    model.choose_test_stimulus(vin, step).expect("a choice");
+    let now = setup(&model);
+    assert!(!setup_compare::compute_alike(&ran, &now));
+    let silent = |_: &str| None;
+    let line = |_: &rspice_simulation_contract::plan_model::AnalysisInstance, _: f64| String::new();
+    let rows = setup_compare::setting_rows(
+        &setup_compare::SetupSide {
+            setup: &ran,
+            value: &silent,
+        },
+        &setup_compare::SetupSide {
+            setup: &now,
+            value: &silent,
+        },
+        &line,
+        false,
+    );
+    assert!(
+        rows.iter()
+            .any(|row| setup_compare::GROUPS[row.group] == "Stimuli"
+                && row.setting == "VIN"
+                && row.first.is_none()
+                && row.second.as_deref() == Some("vin_step")),
+        "{rows:?}"
+    );
+}
+
+/// A choice needs a source on the testbench and a stimulus of its quantity;
+/// a refused one changes nothing and records no step.
+#[test]
+fn a_choice_the_test_cannot_make_is_refused_in_words() {
+    let (mut model, vin, _, _) = bench();
+    let mut current =
+        StimulusDefinition::new("bias", ComponentType::CurrentSource, || 0).expect("a stimulus");
+    current.value = "1m".to_owned();
+    let bias = current.id();
+    model
+        .workspace
+        .content
+        .stimulus_library
+        .insert(current)
+        .expect("a fresh name");
+    let refused = model
+        .choose_test_stimulus(vin, bias)
+        .expect_err("a current stimulus for a voltage source");
+    assert!(
+        refused.contains("voltage") && refused.contains("bias"),
+        "{refused}"
+    );
+    let refused = model
+        .choose_test_stimulus(999, bias)
+        .expect_err("no such source");
+    assert!(refused.contains("not drawn on"), "{refused}");
+    assert_eq!(chosen(&model), None);
+    assert!(model.undo_simulation_setup().is_none());
+}
+
+/// A table file a source reads is part of the design a run keeps: the
+/// digest moves when the file is rewritten, so a run of the old table is no
+/// longer current.
+#[test]
+fn rewriting_a_table_a_source_reads_changes_the_design_a_run_keeps() {
+    let (mut model, _, _, _) = bench();
+    let file = std::env::temp_dir().join(format!(
+        "rspice-design-table-{}-{}.csv",
+        std::process::id(),
+        line!()
+    ));
+    std::fs::write(&file, "0 0\n1m 1\n").expect("the table is written");
+    let mut table = Component::new(
+        42,
+        ComponentType::VoltageSourcePwlFile,
+        rspice_design_model::Point::new(0, 80),
+    );
+    table.name = "VTAB".to_owned();
+    table.value = file.to_string_lossy().into_owned();
+    model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .push(table);
+    let first = model.test_design_digest().expect("the design projects");
+    assert_eq!(
+        model.test_design_digest(),
+        Some(first),
+        "a table read twice is one table"
+    );
+
+    std::fs::write(&file, "0 0\n1m 2.5\n").expect("the table is rewritten");
+    let rewritten = model.test_design_digest();
+    let _ = std::fs::remove_file(&file);
+    assert_ne!(rewritten, Some(first));
+}

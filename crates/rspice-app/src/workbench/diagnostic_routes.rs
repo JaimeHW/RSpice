@@ -366,6 +366,9 @@ pub(crate) fn apply_remediation(app: &mut RSpiceApp, remediation: PreflightRemed
         PreflightRemediation::ConnectRules => {
             app.execute_command_key(SimulateCommand::Page(SimulationPage::ConnectRules).key());
         }
+        PreflightRemediation::TestStimuli => {
+            app.execute_command_key(SimulateCommand::Page(SimulationPage::Excitations).key());
+        }
         PreflightRemediation::ProjectTechnology => {
             app.execute_command_key(ProjectCommand::Page(ProjectPage::Dependencies).key());
         }

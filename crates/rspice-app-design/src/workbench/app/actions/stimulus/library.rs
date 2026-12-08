@@ -25,6 +25,10 @@ use crate::workbench::state::{
 /// does to them.
 pub const DELETE_IN_USE: &str = "Make them local copies and delete";
 
+/// The one answer that deletes a stimulus no source follows but tests
+/// choose, saying what it does to them.
+pub const DELETE_CHOSEN: &str = "Clear their choices and delete";
+
 /// The type a new stimulus opens on.
 ///
 /// A pulse, because it is the shape with the most authored fields and the one
@@ -88,10 +92,11 @@ pub(crate) fn duplicate_definition(
 /// Delete the selected stimulus, the one way every route deletes one: the
 /// toolbar, the palette, the menu, the identity band and the Delete key.
 ///
-/// A stimulus nothing follows goes at once. One that sources follow asks
-/// first, naming them, because each of them is given the values it drives as
-/// its own; the question is [`delete_question`], answered by
-/// [`delete_definition`]. Either way it is one step Undo takes back.
+/// A stimulus nothing uses goes at once. One that sources follow or tests
+/// choose asks first, naming them, because each source is given the values
+/// it drives as its own and each test drives its sources as drawn; the
+/// question is [`delete_question`], answered by [`delete_definition`].
+/// Either way it is one step Undo takes back.
 pub(crate) fn request_delete(
     selection: &mut Option<String>,
     editor: &mut StimulusEditorState,
@@ -109,15 +114,16 @@ pub(crate) fn request_delete(
         wb.prompt(refusal);
         return;
     }
-    if model.stimulus_users(id).is_empty() {
+    if delete_question(model, id).is_none() {
         delete_definition(id, selection, model, wb);
     } else {
         editor.ask_before_deleting(id);
     }
 }
 
-/// What deleting a stimulus in use asks: its name, and one line per source
-/// that follows it, with the cell view it is drawn in.
+/// What deleting a stimulus in use asks: its name, one line per source that
+/// follows it, with the cell view it is drawn in, and one line per test that
+/// chooses it, with the sources the test drives with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeleteQuestion {
     /// The stimulus's name.
@@ -126,34 +132,77 @@ pub struct DeleteQuestion {
     pub consequence: String,
     /// Each user, `V1 in lib/cell/schematic`.
     pub users: Vec<String>,
+    /// Each test that chooses it, `Test 'Step' drives VIN with it.`
+    pub tests: Vec<String>,
+    /// The one answer that deletes it.
+    pub answer: &'static str,
 }
 
-/// The question deleting `stimulus` asks, or `None` when nothing follows it
-/// or the library no longer holds it.
+/// The question deleting `stimulus` asks, or `None` when nothing follows it,
+/// no test chooses it, or the library no longer holds it.
 #[must_use]
 pub fn delete_question(model: &Model, stimulus: StimulusId) -> Option<DeleteQuestion> {
     let held = model.workspace.content.stimulus_library.get(stimulus)?;
     let users = model.stimulus_users(stimulus);
-    if users.is_empty() {
+    let tests = model.tests_choosing(stimulus);
+    if users.is_empty() && tests.is_empty() {
         return None;
     }
-    let in_test = match super::design_users(model, held.name()).len() {
-        0 => "None of them is in this test.".to_owned(),
-        1 => "1 of them is in this test.".to_owned(),
-        count => format!("{count} of them are in this test."),
-    };
-    let consequence = format!(
-        "{} it. Each keeps the waveform it drives now as its own values. {in_test}",
-        counted(users.len(), "source follows", "sources follow")
-    );
+    let mut consequence = Vec::new();
+    if !users.is_empty() {
+        let in_test = match super::design_users(model, held.name()).len() {
+            0 => "None of them is in this test.".to_owned(),
+            1 => "1 of them is in this test.".to_owned(),
+            count => format!("{count} of them are in this test."),
+        };
+        consequence.push(format!(
+            "{} it. Each keeps the waveform it drives now as its own values. {in_test}",
+            counted(users.len(), "source follows", "sources follow")
+        ));
+    }
+    if !tests.is_empty() {
+        let each = if tests.len() == 1 {
+            "that test"
+        } else {
+            "each"
+        };
+        consequence.push(format!(
+            "{} it. After the delete, {each} drives its sources as drawn.",
+            counted(tests.len(), "test chooses", "tests choose")
+        ));
+    }
     Some(DeleteQuestion {
         name: held.name().to_owned(),
-        consequence,
+        consequence: consequence.join(" "),
         users: users
             .iter()
             .map(|user| format!("{} in {}", user.reference, user.cell_view.display_path()))
             .collect(),
+        tests: tests
+            .iter()
+            .map(|choosing| {
+                format!(
+                    "Test '{}' drives {} with it.",
+                    choosing.name,
+                    in_words(&choosing.sources)
+                )
+            })
+            .collect(),
+        answer: if users.is_empty() {
+            DELETE_CHOSEN
+        } else {
+            DELETE_IN_USE
+        },
     })
+}
+
+/// `items` as a sentence lists them: "a", "a and b", "a, b and c".
+fn in_words(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [only] => only.clone(),
+        [head @ .., last] => format!("{} and {last}", head.join(", ")),
+    }
 }
 
 /// Delete `stimulus`, giving every source that follows it its values as its

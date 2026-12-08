@@ -39,6 +39,9 @@ use rspice_simulation_contract::run_set::{ReferencePoint, RunSetSnapshot};
 use rspice_simulation_contract::soa_draft::SoaDialogState;
 
 mod run_setup;
+mod stimulus_choices;
+
+pub use stimulus_choices::TestChoosing;
 
 /// Which parts of the setup a step holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

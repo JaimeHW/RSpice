@@ -111,7 +111,7 @@ fn run_now(model: &mut Model) -> RunId {
         &model.workspace.content.simulation_plan_payloads,
         open(model),
     )
-    .and_then(|setup| setup.kept(None, Vec::new()))
+    .and_then(|setup| setup.kept(None, Vec::new(), Vec::new()))
     .expect("the open test is kept");
     let run = model.simulation.start_run();
     run.setup = Some(kept);

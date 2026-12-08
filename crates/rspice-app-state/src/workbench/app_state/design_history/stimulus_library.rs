@@ -18,10 +18,16 @@
 //! stimulus a source still follows, or when it would change the quantity of
 //! one in use: each would leave a design that does not run, and the step
 //! never overwrites the newer work to get there.
+//!
+//! A test's choice of a stimulus is a use as well. Deleting a stimulus that
+//! tests choose drops their choices in the same step, so those tests drive
+//! the sources as drawn and Undo gives the choices back with the stimulus.
 
 use super::*;
+use crate::product::SimulationPlanId;
 use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusId};
 use crate::state::{Component, StimulusLibrary};
+use rspice_design_model::stimulus::StimulusChoice;
 
 /// What a stimulus step writes on a source: its type, its line fields and
 /// the stimulus it follows. Everything else on the source is the drawing's.
@@ -53,6 +59,15 @@ struct SourceChange {
     after: SourceDrive,
 }
 
+/// One test whose stimulus choices a stimulus step rewrote, as they were
+/// and as they became.
+#[derive(Debug, Clone)]
+struct ChoiceChange {
+    test: SimulationPlanId,
+    before: Vec<StimulusChoice>,
+    after: Vec<StimulusChoice>,
+}
+
 /// One committed change to the project's stimuli.
 #[derive(Debug, Clone)]
 pub struct StimulusLibraryRecord {
@@ -60,6 +75,7 @@ pub struct StimulusLibraryRecord {
     before: StimulusLibrary,
     after: StimulusLibrary,
     sources: Vec<SourceChange>,
+    choices: Vec<ChoiceChange>,
 }
 
 impl Model {
@@ -71,12 +87,25 @@ impl Model {
     /// Refused, with the sentence to show, while the project is read-only,
     /// while a canvas gesture is still editing the drawing, when a stimulus
     /// would leave the library while a source not rewritten here still
-    /// follows it, and when a stimulus in use would change quantity.
+    /// follows it or a test still chooses it, and when a stimulus in use
+    /// would change quantity.
     pub fn publish_stimulus_library(
         &mut self,
         library: StimulusLibrary,
         sources: Vec<(CellViewRef, Component)>,
         description: impl Into<String>,
+    ) -> Result<bool, String> {
+        self.publish_stimulus_step(library, sources, Vec::new(), description.into())
+    }
+
+    /// [`Model::publish_stimulus_library`], dropping in the same step the
+    /// test choices in `choices`.
+    fn publish_stimulus_step(
+        &mut self,
+        library: StimulusLibrary,
+        sources: Vec<(CellViewRef, Component)>,
+        choices: Vec<ChoiceChange>,
+        description: String,
     ) -> Result<bool, String> {
         if self.safe_mode.project_read_only() {
             return Err(READ_ONLY.to_owned());
@@ -116,12 +145,13 @@ impl Model {
             }
         }
         let record = StimulusLibraryRecord {
-            description: description.into(),
+            description,
             before: self.workspace.content.stimulus_library.clone(),
             after: library,
             sources: changes,
+            choices,
         };
-        if record.before == record.after && record.sources.is_empty() {
+        if record.before == record.after && record.sources.is_empty() && record.choices.is_empty() {
             return Ok(false);
         }
         if let Some(refusal) = record.consequence_refusal(self, true) {
@@ -136,8 +166,9 @@ impl Model {
     }
 
     /// Delete `stimulus`, giving every source that follows it, in every cell
-    /// view the workspace holds, the stimulus's values as its own in the same
-    /// step, and count those sources.
+    /// view the workspace holds, the stimulus's values as its own and
+    /// dropping every test's choice of it in the same step, and count those
+    /// sources.
     ///
     /// Refused, naming the source, when a follower cannot have its own copy:
     /// a file follower whose file is not on disk would lose its data.
@@ -160,10 +191,33 @@ impl Model {
                 .make_local_copy(&mut source)?;
             sources.push((user.cell_view, source));
         }
+        let choices = self
+            .tests_choosing(stimulus)
+            .into_iter()
+            .filter_map(|choosing| {
+                let before = self
+                    .workspace
+                    .content
+                    .plan_data(choosing.test)?
+                    .stimulus_choices
+                    .clone();
+                let after = before
+                    .iter()
+                    .filter(|choice| choice.stimulus != stimulus)
+                    .cloned()
+                    .collect();
+                Some(ChoiceChange {
+                    test: choosing.test,
+                    before,
+                    after,
+                })
+            })
+            .collect();
         let count = sources.len();
-        self.publish_stimulus_library(
+        self.publish_stimulus_step(
             library,
             sources,
+            choices,
             format!("delete stimulus {}", deleted.name()),
         )?;
         Ok(count)
@@ -249,8 +303,8 @@ impl StimulusLibraryRecord {
         Ok(())
     }
 
-    /// Whether the library and every source this step rewrote are as the
-    /// step left them on its `after` side (or its `before` side).
+    /// Whether the library and every source and test this step rewrote are
+    /// as the step left them on its `after` side (or its `before` side).
     fn stands_on(&self, state: &Model, after: bool) -> bool {
         let library = if after { &self.after } else { &self.before };
         state.workspace.content.stimulus_library == *library
@@ -259,12 +313,20 @@ impl StimulusLibraryRecord {
                 placed_source(state, &change.document, change.component_id)
                     .is_some_and(|placed| SourceDrive::of(&placed) == *drive)
             })
+            && self.choices.iter().all(|change| {
+                let choices = if after { &change.after } else { &change.before };
+                state
+                    .workspace
+                    .content
+                    .plan_data(change.test)
+                    .is_some_and(|payload| payload.stimulus_choices == *choices)
+            })
     }
 
     /// Why moving to the `forward` side (or back) would leave a design that
-    /// does not run: a stimulus leaving the library that a source this step
-    /// does not rewrite still follows, or a stimulus in use changing
-    /// quantity.
+    /// does not run: a stimulus leaving the library that a source or a test
+    /// this step does not rewrite still follows or chooses, or a stimulus in
+    /// use changing quantity.
     fn consequence_refusal(&self, state: &Model, forward: bool) -> Option<String> {
         let (from, to) = if forward {
             (&self.before, &self.after)
@@ -282,19 +344,28 @@ impl StimulusLibraryRecord {
                 .filter(|user| !self.rewrites_away(user, held.id(), forward))
                 .map(|user| format!("{} in {}", user.reference, user.cell_view.display_path()))
                 .collect::<Vec<_>>();
-            if users.is_empty() {
+            let tests = state
+                .tests_choosing(held.id())
+                .into_iter()
+                .filter(|choosing| !self.clears_choice(choosing.test, held.id(), forward))
+                .map(|choosing| format!("test '{}'", choosing.name))
+                .collect::<Vec<_>>();
+            let (users, who) = if !users.is_empty() {
+                (users, "sources follow")
+            } else if !tests.is_empty() {
+                (tests, "tests choose")
+            } else {
                 continue;
-            }
+            };
             let users = users.join(", ");
             return Some(if changed_quantity == Some(true) {
                 format!(
-                    "'{}' cannot change between voltage and current while sources follow it \
-                     ({users}).",
+                    "'{}' cannot change between voltage and current while {who} it ({users}).",
                     held.name()
                 )
             } else {
                 format!(
-                    "'{}' cannot be deleted while sources follow it ({users}).",
+                    "'{}' cannot be deleted while {who} it ({users}).",
                     held.name()
                 )
             });
@@ -320,9 +391,22 @@ impl StimulusLibraryRecord {
         })
     }
 
+    /// Whether this step, moving `forward` (or back), leaves `test` without
+    /// its choice of `stimulus`.
+    fn clears_choice(&self, test: SimulationPlanId, stimulus: StimulusId, forward: bool) -> bool {
+        self.choices.iter().any(|change| {
+            let target = if forward {
+                &change.after
+            } else {
+                &change.before
+            };
+            change.test == test && target.iter().all(|choice| choice.stimulus != stimulus)
+        })
+    }
+
     /// Write this step's `after` side (or its `before` side): the library,
-    /// each source it rewrote, and every follower of a stimulus whose type
-    /// moved redrawn as that type.
+    /// each source and test it rewrote, and every follower of a stimulus
+    /// whose type moved redrawn as that type.
     fn write(&self, state: &mut Model, after: bool) {
         let (from, library) = if after {
             (&self.before, &self.after)
@@ -342,6 +426,12 @@ impl StimulusLibraryRecord {
         for change in &self.sources {
             let drive = if after { &change.after } else { &change.before };
             write_source(state, change, drive);
+        }
+        for change in &self.choices {
+            let choices = if after { &change.after } else { &change.before };
+            if let Some(payload) = state.workspace.content.plan_data_mut(change.test) {
+                payload.stimulus_choices.clone_from(choices);
+            }
         }
         for stimulus in retyped {
             state.retype_followers(stimulus);

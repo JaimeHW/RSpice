@@ -283,6 +283,54 @@ pub fn engine_refusal(path: &str, wav_channel: Option<u16>) -> Option<String> {
     answer
 }
 
+/// The table a file-backed source reads, by the file the run is pointed at,
+/// with the digest of the bytes it reads there: the file `stored` names when
+/// it is there, else the copy its stimulus stores in `table`. `None` when
+/// neither is there, which the run refuses on its own.
+///
+/// Remembered per file as it stands, as [`engine_refusal`] is, so a check
+/// asked every frame reads a file once and an edited file again.
+#[must_use]
+pub fn table_fingerprint(
+    stored: &str,
+    data_root: Option<&Path>,
+    table: Option<&StoredDataFile>,
+) -> Option<(String, ContentDigest)> {
+    /// More files than this at once is not a working set; start over.
+    const REMEMBERED: usize = 64;
+    static READ: OnceLock<Mutex<HashMap<TableStamp, ContentDigest>>> = OnceLock::new();
+
+    let named = resolved(stored, data_root);
+    let on_disk = std::fs::metadata(&named)
+        .ok()
+        .filter(std::fs::Metadata::is_file)
+        .and_then(|metadata| {
+            let stamp = (
+                PathBuf::from(&named),
+                metadata.len(),
+                metadata.modified().ok(),
+                None,
+            );
+            let mut read = READ
+                .get_or_init(Mutex::default)
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(digest) = read.get(&stamp) {
+                return Some(*digest);
+            }
+            let digest =
+                StoredDataFile::new(named.as_str(), std::fs::read(&named).ok()?).fingerprint();
+            if read.len() >= REMEMBERED {
+                read.clear();
+            }
+            read.insert(stamp, digest);
+            Some(digest)
+        });
+    on_disk
+        .or_else(|| table.map(StoredDataFile::fingerprint))
+        .map(|digest| (named, digest))
+}
+
 /// One file as it stood when it was checked, and the channel asked of it.
 type TableStamp = (PathBuf, u64, Option<std::time::SystemTime>, Option<u16>);
 

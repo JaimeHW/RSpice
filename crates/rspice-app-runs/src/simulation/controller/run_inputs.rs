@@ -79,7 +79,9 @@ pub(super) fn unaccounted_run() -> PreparationError {
 ///   overlaid, the configuration, design-management and connectivity
 ///   authorities, the cell library's revision and the project's. The
 ///   topology revisions ride beside it, because the snapshot records them and
-///   the key does not.
+///   the key does not. So do the stimuli the design's sources read, each by
+///   the fingerprint of what it drives: a stimulus no source of the run reads
+///   can change without expiring it.
 /// * A manual deck's text is the snapshot's own, and is compared with it.
 ///   Beside it are held the document it was taken from, the file that
 ///   anchors its includes as the host resolves it, and what it reads of the
@@ -134,7 +136,7 @@ struct RunSetReads {
     topology: Vec<(String, u64)>,
     design_management: rspice_design_model::design_management::DesignManagementCatalog,
     configuration_sets: rspice_design::configuration_set::ConfigurationSetCatalog,
-    stimulus_library: rspice_design::stimulus_library::library::StimulusLibrary,
+    stimuli: BTreeMap<String, ContentDigest>,
     imported_transient_checkpoints:
         rspice_results::transient_checkpoint::TransientCheckpointLibrary,
     operating_points: Vec<Result<AnalysisSpec, String>>,
@@ -170,7 +172,6 @@ struct LiveInputs<'a> {
     compilation: Option<&'a rspice_simulation::project_veriloga::receipt::ProjectCompileReceipt>,
     design_management: &'a rspice_design_model::design_management::DesignManagementCatalog,
     configuration_sets: &'a rspice_design::configuration_set::ConfigurationSetCatalog,
-    stimulus_library: &'a rspice_design::stimulus_library::library::StimulusLibrary,
     imported_transient_checkpoints:
         &'a rspice_results::transient_checkpoint::TransientCheckpointLibrary,
     design_checks: rspice_design::drc::DrcConfig,
@@ -194,7 +195,11 @@ impl<'a> LiveInputs<'a> {
             project_sources,
             design_management,
             configuration_sets,
-            source_data,
+            // The stimuli a run set reads are held through its design, as
+            // those its sources read; the data root is the project's, and
+            // the files are the host's, whose answers the preparation itself
+            // records.
+            source_data: _,
             schematic_file: _,
             schematic_topology_revision,
             imported_transient_checkpoints,
@@ -230,10 +235,6 @@ impl<'a> LiveInputs<'a> {
             resolutions,
             registry,
         } = technology;
-        // The data root is the project's; the files are the host's, and
-        // their answers are recorded by the preparation itself.
-        let stimulus_library = source_data.stimulus_library();
-
         Self {
             setup: debug_digest("rspice.run-input.setup/v1", sim_setup),
             plan_payloads,
@@ -247,7 +248,6 @@ impl<'a> LiveInputs<'a> {
             compilation,
             design_management,
             configuration_sets,
-            stimulus_library,
             imported_transient_checkpoints,
             design_checks,
             schematic,
@@ -268,7 +268,7 @@ impl RunInputIdentity {
             topology: topology_revisions(model, live.schematic_topology_revision),
             design_management: live.design_management.clone(),
             configuration_sets: live.configuration_sets.clone(),
-            stimulus_library: live.stimulus_library.clone(),
+            stimuli: stimuli_read(model),
             imported_transient_checkpoints: live.imported_transient_checkpoints.clone(),
             operating_points: operating_point_reads(model),
             checkpoint_resumes: checkpoint_resume_reads(model, &live),
@@ -372,7 +372,7 @@ impl RunInputIdentity {
             (captured.setup == live.setup, "the simulation setup"),
             (
                 captured.plan_payloads == live.plan_payloads,
-                "the test's variables, outputs or specifications",
+                "the test's variables, stimuli, outputs or specifications",
             ),
             (captured.project == live.project, "the project"),
             (
@@ -427,8 +427,8 @@ impl RunSetReads {
                 "the design configuration",
             ),
             (
-                self.stimulus_library == *live.stimulus_library,
-                "the stimulus library",
+                self.stimuli == stimuli_read(model),
+                "a stimulus the run reads",
             ),
             (
                 self.imported_transient_checkpoints == *live.imported_transient_checkpoints,
@@ -482,6 +482,20 @@ impl ManualDeckReads {
         ];
         (first, last)
     }
+}
+
+/// Each stimulus a run of the open test reads, by its id and the
+/// fingerprint of what it drives, each once.
+fn stimuli_read(model: &Model) -> BTreeMap<String, ContentDigest> {
+    let Ok(projection) = model.plan_inspect_design_projection() else {
+        return BTreeMap::new();
+    };
+    model
+        .design_read(&projection, model.open_test_choices())
+        .1
+        .into_iter()
+        .map(|read| (read.id.to_string(), read.fingerprint))
+        .collect()
 }
 
 /// The configured root's projection key; `None` when it cannot be taken.

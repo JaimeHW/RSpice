@@ -7,6 +7,7 @@ use crate::design_variable::DesignVariable;
 use crate::regression_policy::RegressionToleranceRule;
 use crate::save_blocks::SaveBlockRule;
 use crate::saved_output::SavedOutput;
+use rspice_design_model::stimulus::{StimulusChoice, choices_drive_alike};
 use rspice_results::specification::{SpecEntry, SpecificationDefinition, SpecificationPolicy};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -31,21 +32,26 @@ pub struct SimulationPlanPayload {
     pub regression_baseline_run: Option<RunId>,
     #[serde(default)]
     pub regression_tolerances: Vec<RegressionToleranceRule>,
+    /// The stimulus the test drives each of these sources on its testbench
+    /// with, in place of what is drawn. One choice per source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stimulus_choices: Vec<StimulusChoice>,
 }
 
 impl SimulationPlanPayload {
     /// Whether a run under `after` computes and keeps what one under this
-    /// payload would: the same design variables and block rules, and
-    /// the same Save tick on every output both hold. Everything else here is
-    /// read from a run once it has run (an output's name, expression,
-    /// analyses and plot tick, the limits, the regression baseline), so
-    /// adding, editing or removing it changes nothing a run computes or
-    /// keeps. A Save tick turned does, since a rerun would keep other
-    /// signals.
+    /// payload would: the same design variables, block rules and stimulus
+    /// choices, and the same Save tick on every output both hold. Everything
+    /// else here is read from a run once it has run (an output's name,
+    /// expression, analyses and plot tick, the limits, the regression
+    /// baseline), so adding, editing or removing it changes nothing a run
+    /// computes or keeps. A Save tick turned does, since a rerun would keep
+    /// other signals.
     #[must_use]
     pub fn runs_keep_the_same(&self, after: &Self) -> bool {
         self.design_variables == after.design_variables
             && self.save_blocks == after.save_blocks
+            && choices_drive_alike(&self.stimulus_choices, &after.stimulus_choices)
             && self.saved_outputs.iter().all(|output| {
                 after
                     .saved_outputs
@@ -115,5 +121,36 @@ mod tests {
         });
         assert!(!before.runs_keep_the_same(&skipped));
         assert!(skipped.runs_keep_the_same(&skipped.clone()));
+    }
+
+    /// Choosing a stimulus for a source, or another one, changes what a run
+    /// computes; the name a choice was made under does not.
+    #[test]
+    fn a_stimulus_choice_changes_what_a_run_keeps() {
+        use rspice_design_model::cell_view::CellViewRef;
+        use rspice_design_model::stimulus::{StimulusId, TestbenchSource};
+        let chosen = |stimulus: StimulusId, name: &str| StimulusChoice {
+            source: TestbenchSource {
+                cell_view: CellViewRef::default_top(),
+                component: 4,
+            },
+            stimulus,
+            source_name: "VIN".to_owned(),
+            stimulus_name: name.to_owned(),
+        };
+        let step = StimulusId::new();
+        let before = SimulationPlanPayload::default();
+        let mut choosing = before.clone();
+        choosing.stimulus_choices.push(chosen(step, "vin_step"));
+        assert!(!before.runs_keep_the_same(&choosing), "a choice made");
+        assert!(!choosing.runs_keep_the_same(&before), "a choice removed");
+        let mut other = before.clone();
+        other
+            .stimulus_choices
+            .push(chosen(StimulusId::new(), "vin_chirp"));
+        assert!(!choosing.runs_keep_the_same(&other), "another stimulus");
+        let mut renamed = before.clone();
+        renamed.stimulus_choices.push(chosen(step, "vin_step2"));
+        assert!(choosing.runs_keep_the_same(&renamed), "a name only");
     }
 }

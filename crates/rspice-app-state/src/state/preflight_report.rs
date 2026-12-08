@@ -136,6 +136,9 @@ pub enum PreflightRemediation {
     PlanModels {
         library: Option<String>,
     },
+    /// Simulate's Stimuli page, where the open test chooses what drives each
+    /// source on its testbench.
+    TestStimuli,
 }
 
 /// An object on one sheet, named the way the sheet names it.
@@ -184,6 +187,7 @@ impl PreflightRemediation {
             Self::RunSet { mode, .. } => Some(SimulationPage::of_run_mode(*mode)),
             Self::PlanModels { .. } => Some(SimulationPage::Models),
             Self::ConnectRules => Some(SimulationPage::ConnectRules),
+            Self::TestStimuli => Some(SimulationPage::Excitations),
             _ => None,
         }
     }

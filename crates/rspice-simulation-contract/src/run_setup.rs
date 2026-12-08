@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use rspice_results::run_facts::RunSetting;
-use rspice_results::run_setup::{RunSetup, RunVariable};
+use rspice_results::run_setup::{RunSetup, RunStimulus, RunVariable};
 use rspice_vocabulary::product::{ContentDigest, SimulationPlanId};
 use serde::{Deserialize, Serialize};
 
@@ -113,17 +113,19 @@ impl TestSetup {
         payload
     }
 
-    /// This setup as a run keeps it, beside the design the run ran and the
-    /// numbers its deck's variables came to.
+    /// This setup as a run keeps it, beside the design the run ran, the
+    /// numbers its deck's variables came to and the stimuli its sources read.
     pub fn kept(
         &self,
         design: Option<ContentDigest>,
         variables: Vec<RunVariable>,
+        stimuli: Vec<RunStimulus>,
     ) -> Result<RunSetup, String> {
         let setup = serde_json::to_value(self).map_err(|error| error.to_string())?;
         Ok(RunSetup {
             test: self.test(),
             design,
+            stimuli,
             variables,
             setup: Arc::new(setup),
         })
@@ -225,6 +227,7 @@ mod tests {
                     name: "rload".to_owned(),
                     value: 2e3,
                 }],
+                Vec::new(),
             )
             .expect("the setup writes");
         assert_eq!(kept.test, test);
