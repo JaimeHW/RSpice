@@ -1,16 +1,14 @@
 //! The Stimulus Library's list driven through the whole application: New ▸
 //! makes the type picked and puts its name up to type, several rows go with
 //! one question, a problem on the Problems page opens its field, Copy and
-//! Paste carry a stimulus to another project, and a stimulus opened from a
-//! source is shown however the list was narrowed.
+//! Paste carry a stimulus to another project, and a stimulus opened from
+//! another workspace is shown however the list was narrowed.
 
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, Pos2};
 
 use super::super::replay::{Control, PRIMARY, Replay, only};
 use super::stimulus_exchange::{drive_lines, fixture, follow, held, rc_following};
-use rspice_app_design::workbench::app::actions::stimulus::DELETE_SEVERAL;
-use rspice_app_design::workbench::design::commands::DesignCommand;
 use rspice_app_design::workbench::design::navigator::stimulus::folded_node;
 use rspice_app_design::workbench::docks::navigator::stimulus_browser_state::StimulusScope;
 use rspice_app_state::state::stimulus_library::definition::{
@@ -20,6 +18,7 @@ use rspice_app_state::state::stimulus_library::fixtures;
 use rspice_app_state::workbench::app_state::diagnostic_store::{DiagnosticInputs, DiagnosticRoute};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
+use rspice_app_workbench::workbench::framework::requests::OpenStimulusDefinition;
 
 /// The fixture library open in the Stimulus Library on `selection`.
 fn library_on(selection: &str) -> Replay {
@@ -178,9 +177,9 @@ fn delete_on_three_selected_rows_asks_once_and_opens_the_row_after_them() {
             "Delete deleted before asking"
         );
     }
-    only(&asked, DELETE_SEVERAL, Role::Button);
+    only(&asked, "Delete", Role::Button);
 
-    replay.click(DELETE_SEVERAL, Role::Button);
+    replay.click("Delete", Role::Button);
     let state = &replay.app.state;
     let library = &state.model.workspace.content.stimulus_library;
     assert!(doomed.iter().all(|id| library.get(*id).is_none()));
@@ -277,11 +276,11 @@ fn copy_and_paste_carry_a_stimulus_to_another_project() {
     assert_eq!(drive_lines(&app), before);
 }
 
-/// A stimulus opened from a source is listed and selected however the list
-/// was narrowed: the filter that hid it lets go, the scope that left it out
-/// widens, and its folded type opens.
+/// A stimulus opened from another workspace is listed and selected however
+/// the list was narrowed: the filter that hid it lets go, the scope that
+/// left it out widens, and its folded type opens.
 #[test]
-fn a_stimulus_opened_from_a_source_is_shown_and_selected_in_the_list() {
+fn a_stimulus_opened_from_another_workspace_is_shown_and_selected_in_the_list() {
     let mut app = rc_following("bridge_cal_step");
     app.state
         .model
@@ -307,28 +306,17 @@ fn a_stimulus_opened_from_a_source_is_shown_and_selected_in_the_list() {
             .navigator_trees
             .for_workspace(Workspace::Stimulus)
             .toggle(folded_node(StimulusFamily::Pulse));
-        state.workbench.activate(Workspace::Design);
-        let drive = state
-            .model
-            .schematic
-            .document()
-            .components
-            .iter()
-            .find(|component| component.name == "VIN")
-            .map(|component| component.id)
-            .expect("the drive");
-        state
-            .model
-            .schematic
-            .session
-            .editor
-            .selection
-            .select_only_component(drive);
+        state.workbench.activate(Workspace::Simulate);
     }
     replay.frames(Vec::new());
+    // What Simulate's Open on a source's stimulus raises, as the schematic's
+    // Open in library does.
     replay
         .app
-        .execute_command_key(DesignCommand::OpenSourceStimulus.key());
+        .state
+        .workbench
+        .outbox
+        .push(OpenStimulusDefinition("bridge_cal_step".to_owned()));
     replay.frames(Vec::new());
 
     let state = &replay.app.state;

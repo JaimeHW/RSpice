@@ -648,9 +648,39 @@ fn show_reaches_a_follower_drawn_two_levels_down() {
         editor.selection.has_component(731),
         "and selects the follower there"
     );
+    // Where a point is drawn on the canvas, in the canvas's own points.
+    let drawn = |replay: &Replay, at: rspice_app_state::state::Point| {
+        let editor = &replay.app.state.model.schematic.session.editor;
+        (
+            editor.pan.0 + f64::from(at.x) * editor.zoom,
+            editor.pan.1 + f64::from(at.y) * editor.zoom,
+        )
+    };
+    let follower = state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.id == 731)
+        .map(|component| component.pos)
+        .expect("the follower");
+    let shown = drawn(&replay, follower);
+    // The canvas's middle, found by centring it on another point.
+    let elsewhere = rspice_app_state::state::Point::new(follower.x + 200, follower.y - 120);
+    replay
+        .app
+        .state
+        .model
+        .schematic
+        .session
+        .editor
+        .center_request = Some(elsewhere);
+    replay.frames(Vec::new());
+    let middle = drawn(&replay, elsewhere);
     assert!(
-        editor.center_request.is_some(),
-        "and centres the view on it"
+        (shown.0 - middle.0).abs() < 0.5 && (shown.1 - middle.1).abs() < 0.5,
+        "and centres the view on it: drawn at {shown:?}, the middle is {middle:?}"
     );
 }
 

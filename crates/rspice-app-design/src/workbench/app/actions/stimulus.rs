@@ -28,8 +28,8 @@ mod tests;
 
 pub use exchange::{copied_in, followed_stimuli};
 pub use library::{
-    DELETE_CHOSEN, DELETE_IN_USE, DELETE_SEVERAL, DeleteQuestion, commit_field,
-    commit_pending_field, delete_question, edit_family, edit_field, edit_name,
+    DELETE_CHOSEN, DELETE_IN_USE, DeleteQuestion, commit_field, commit_pending_field,
+    delete_question, edit_family, edit_field, edit_name,
 };
 pub(crate) use library::{
     LibraryParts, chosen_stimuli, copy_stimuli, delete_definitions, duplicate_definitions,

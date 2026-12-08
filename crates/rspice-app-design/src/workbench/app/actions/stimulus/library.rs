@@ -14,8 +14,10 @@ use crate::state::stimulus_library::definition::{
     StoredDataFile, WAVE_CHANNEL,
 };
 use crate::ui::accessibility::counted;
+use crate::workbench::MessageId;
 use crate::workbench::app_state::Model;
 use crate::workbench::docks::StimulusBrowserState;
+use crate::workbench::localization::MessageCatalog;
 use crate::workbench::state::{
     NAME_FIELD, StimulusEditorState, WorkbenchSession, point_slot, read_field, tone_slot,
     write_field,
@@ -29,9 +31,6 @@ pub const DELETE_IN_USE: &str = "Make them local copies and delete";
 /// choose. The question's lines already say what the delete does to each
 /// test, so the answer is the act alone.
 pub const DELETE_CHOSEN: &str = "Delete";
-
-/// The answer that deletes several stimuli nothing uses.
-pub const DELETE_SEVERAL: &str = "Delete";
 
 /// What the library's verbs move: the open stimulus, the field being typed
 /// into it, and the list's selection.
@@ -164,7 +163,7 @@ pub(crate) fn request_delete(
         wb.prompt(refusal);
         return;
     }
-    if delete_question(model, &ids).is_none() {
+    if delete_question(model, wb.messages(), &ids).is_none() {
         delete_definitions(&ids, parts, model, wb);
     } else {
         parts.editor.ask_before_deleting(ids);
@@ -187,13 +186,17 @@ pub struct DeleteQuestion {
     /// `After the delete, it drives VIN as drawn.`
     pub lines: Vec<String>,
     /// The one answer that deletes them.
-    pub answer: &'static str,
+    pub answer: String,
 }
 
 /// The question deleting `stimuli` asks, or `None` when it asks nothing: one
 /// stimulus nothing uses, or none the library holds.
 #[must_use]
-pub fn delete_question(model: &Model, stimuli: &[StimulusId]) -> Option<DeleteQuestion> {
+pub fn delete_question(
+    model: &Model,
+    messages: MessageCatalog,
+    stimuli: &[StimulusId],
+) -> Option<DeleteQuestion> {
     let library = &model.workspace.content.stimulus_library;
     let held: Vec<&StimulusDefinition> = stimuli.iter().filter_map(|id| library.get(*id)).collect();
     let users: Vec<_> = held
@@ -213,15 +216,18 @@ pub fn delete_question(model: &Model, stimuli: &[StimulusId]) -> Option<DeleteQu
         [] => return None,
         [_] if users.is_empty() && tests.is_empty() => return None,
         [one] => format!("Delete \u{201c}{}\u{201d}?", one.name()),
-        several => format!("Delete {} stimuli?", several.len()),
+        several => messages.format(
+            MessageId::StimulusDeleteSeveralTitle,
+            &[("count", &several.len().to_string())],
+        ),
     };
     if users.is_empty() && tests.is_empty() {
-        let mut lines = vec!["No source follows them. Undo brings them back.".to_owned()];
+        let mut lines = vec![messages.text(MessageId::StimulusDeleteUnfollowed)];
         lines.extend(held.iter().map(|stimulus| stimulus.name().to_owned()));
         return Some(DeleteQuestion {
             title,
             lines,
-            answer: DELETE_SEVERAL,
+            answer: messages.text(MessageId::StimulusDeleteSeveral),
         });
     }
     let mut lines = Vec::new();
@@ -273,7 +279,8 @@ pub fn delete_question(model: &Model, stimuli: &[StimulusId]) -> Option<DeleteQu
             DELETE_CHOSEN
         } else {
             DELETE_IN_USE
-        },
+        }
+        .to_owned(),
     })
 }
 

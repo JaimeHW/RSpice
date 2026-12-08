@@ -295,13 +295,13 @@ fn ask_before_deleting(ui: &Ui, cx: &mut Cx<'_, DesignFeature>) {
     if ids.is_empty() {
         return;
     }
-    let Some(question) = stimulus::delete_question(cx.model, &ids) else {
+    let Some(question) = stimulus::delete_question(cx.model, cx.wb.messages(), &ids) else {
         // Nothing is left to ask about: what used them has gone.
         cx.state.stimulus_editor.take_pending_delete();
         stimulus::delete_definitions(&ids, cx.state.stimulus_parts(), cx.model, cx.wb);
         return;
     };
-    let choice = Dialog::new(question.title.clone(), question.answer)
+    let choice = Dialog::new(question.title.clone(), question.answer.clone())
         .description(question.lines.join(" "))
         .size(DialogSize::Confirmation)
         .ghost("Cancel")

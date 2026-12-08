@@ -240,7 +240,8 @@ fn deleting_a_chosen_stimulus_names_the_test_and_undo_gives_back_its_choice() {
         .active_plan_name()
         .as_str()
         .to_owned();
-    let question = delete_question(&app.state.model, &[chirp]).expect("the delete asks first");
+    let question = delete_question(&app.state.model, app.state.workbench.messages(), &[chirp])
+        .expect("the delete asks first");
     assert_eq!(
         question.lines,
         vec![

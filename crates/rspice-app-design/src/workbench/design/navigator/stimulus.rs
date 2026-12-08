@@ -534,7 +534,7 @@ fn groups<'a>(
                         .holds(Workspace::Stimulus, &folded_node(family)),
                 rows: members
                     .into_iter()
-                    .map(|(definition, held)| row(browser, definition, held))
+                    .map(|(definition, held)| row(browser, definition, held, cx.wb.messages()))
                     .collect(),
             })
         })
@@ -564,6 +564,7 @@ fn row<'a>(
     browser: &'a StimulusBrowserState,
     definition: &StimulusDefinition,
     tally: Option<&UseTally>,
+    messages: MessageCatalog,
 ) -> Row<'a> {
     let facts = browser.row_facts(definition);
     let figure = match facts {
@@ -584,7 +585,7 @@ fn row<'a>(
         // A problem is what a reader has to act on, so it takes the place of
         // what the row otherwise reports, as a test's does in Simulate.
         meta: if problems > 0 {
-            counted(problems, "problem", "problems")
+            problems_text(messages, problems)
         } else {
             meta_line(definition, &figure, tally)
         },
@@ -629,7 +630,7 @@ fn scope_band(
     let side = Tokens::get(ui.ctx()).metrics.ctl_h;
     let labels: Vec<String> = StimulusScope::ALL
         .iter()
-        .map(|option| format!("{} {}", option.label(), counts.of(*option)))
+        .map(|option| format!("{} {}", messages.text(option.label()), counts.of(*option)))
         .collect();
     let mut picked = None;
     ui.add_space((SCOPE_BAND - side) * 0.5);
@@ -637,7 +638,7 @@ fn scope_band(
         ui.spacing_mut().item_spacing.x = BAND_GAP;
         ui.add_space(INSET);
         let width = (ui.available_width() - INSET - side - BAND_GAP).max(60.0);
-        let current = format!("{} {}", scope.label(), counts.of(scope));
+        let current = format!("{} {}", messages.text(scope.label()), counts.of(scope));
         if let Some(index) = crate::ui::widgets::select(
             ui,
             "workbench.stimulus.scope",
@@ -653,48 +654,53 @@ fn scope_band(
     picked.filter(|picked| *picked != scope)
 }
 
-/// The view options: the order each type's stimuli are listed in.
+/// The view options: the order each type's stimuli are listed in. The
+/// button is marked while the list is in an order other than by name.
 fn view_options(ui: &mut Ui, messages: MessageCatalog, order: &mut StimulusOrder, side: f32) {
-    let label = messages.text(MessageId::StimulusViewOptions);
     let t = Tokens::get(ui.ctx());
-    let response = ui
-        .scope(|ui| {
-            ui.spacing_mut().button_padding = egui::Vec2::ZERO;
-            egui::containers::menu::MenuButton::from_button(
-                egui::Button::new("").min_size(egui::vec2(side, side)),
-            )
-            .ui(ui, |ui| {
-                ui.label(
-                    egui::RichText::new(messages.text(MessageId::StimulusSortBy))
-                        .font(theme::sans(tokens::FS_MICRO, FontWeight::Medium))
-                        .color(t.color.text_faint),
-                );
-                for candidate in StimulusOrder::ALL {
-                    if ui.radio(candidate == *order, candidate.label()).clicked() {
-                        *order = candidate;
-                        ui.close();
-                    }
-                }
-            })
-            .0
-        })
-        .inner;
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &label)
-    });
-    WorkbenchIcon::Sliders.paint(
-        ui.painter(),
-        egui::Rect::from_center_size(response.rect.center(), egui::vec2(16.0, 16.0)),
-        t.color.text_dim,
+    let response = crate::workbench::design_system::icon_button(
+        ui,
+        WorkbenchIcon::Sliders,
+        &messages.text(MessageId::StimulusViewOptions),
+        *order != StimulusOrder::default(),
+        egui::vec2(side, side),
     );
-    response.on_hover_text(order.stated());
+    crate::ui::widgets::menu_popup(&response).show(|ui| {
+        ui.label(
+            egui::RichText::new(messages.text(MessageId::StimulusSortBy))
+                .font(theme::sans(tokens::FS_MICRO, FontWeight::Medium))
+                .color(t.color.text_faint),
+        );
+        for candidate in StimulusOrder::ALL {
+            if ui
+                .radio(candidate == *order, messages.text(candidate.label()))
+                .clicked()
+            {
+                *order = candidate;
+                ui.close();
+            }
+        }
+    });
+    response.on_hover_text(messages.text(order.stated()));
+}
+
+/// `count` problems, in words.
+fn problems_text(messages: MessageCatalog, count: usize) -> String {
+    messages.format(
+        if count == 1 {
+            MessageId::StimulusProblemSingular
+        } else {
+            MessageId::StimulusProblems
+        },
+        &[("count", &count.to_string())],
+    )
 }
 
 /// The footer: how many problems the stimuli have, as a button that lists
 /// only the stimuli that have them. Returns whether it was pressed.
 fn footer(ui: &mut Ui, messages: MessageCatalog, problems: usize, failing: bool) -> bool {
     let t = Tokens::get(ui.ctx());
-    let text = counted(problems, "problem", "problems");
+    let text = problems_text(messages, problems);
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click());
     ui.painter().hline(
         rect.x_range(),
@@ -816,7 +822,7 @@ fn row_menu(
         };
         ui.set_min_width(180.0);
         ui.add_enabled_ui(writable, |ui| {
-            ui.menu_button(text(MessageId::StimulusNew), |ui| {
+            crate::ui::widgets::menu_button(ui, text(MessageId::StimulusNew), |ui| {
                 ui.set_min_width(180.0);
                 if let Some((family, kind)) = new_menu::type_menu(ui, drawn.messages) {
                     asked.push(Asked::New(family, kind));

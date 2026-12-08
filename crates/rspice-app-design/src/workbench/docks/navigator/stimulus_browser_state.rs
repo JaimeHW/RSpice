@@ -24,6 +24,7 @@ use crate::simulation::stimulus_realize::{PreviewTiming, WaveformTrace};
 use crate::state::StimulusLibrary;
 use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusId};
 use crate::ui::widgets::Problem;
+use crate::workbench::MessageId;
 use rspice_core::netlist::SourceRules;
 
 /// Which slice of the library the browser is showing.
@@ -49,14 +50,14 @@ impl StimulusScope {
     /// The scopes, in the order the strip offers them.
     pub const ALL: [Self; 4] = [Self::All, Self::InUse, Self::Unused, Self::HasProblems];
 
-    /// The word on the switch.
+    /// The words the picker offers it by.
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub const fn label(self) -> MessageId {
         match self {
-            Self::All => "All",
-            Self::InUse => "In use",
-            Self::Unused => "Unused",
-            Self::HasProblems => "Has problems",
+            Self::All => MessageId::StimulusScopeAll,
+            Self::InUse => MessageId::StimulusScopeInUse,
+            Self::Unused => MessageId::StimulusScopeUnused,
+            Self::HasProblems => MessageId::StimulusScopeHasProblems,
         }
     }
 
@@ -89,19 +90,19 @@ impl StimulusOrder {
 
     /// The word in the menu.
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub const fn label(self) -> MessageId {
         match self {
-            Self::Name => "Name",
-            Self::Uses => "Use count",
+            Self::Name => MessageId::StimulusSortName,
+            Self::Uses => MessageId::StimulusSortUses,
         }
     }
 
     /// The order said in full, for the menu button's hover.
     #[must_use]
-    pub const fn stated(self) -> &'static str {
+    pub const fn stated(self) -> MessageId {
         match self {
-            Self::Name => "Sorted by name",
-            Self::Uses => "Most used first, then by name",
+            Self::Name => MessageId::StimulusSortedByName,
+            Self::Uses => MessageId::StimulusSortedByUses,
         }
     }
 }

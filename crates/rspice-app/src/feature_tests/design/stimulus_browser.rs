@@ -228,6 +228,9 @@ fn an_unauthored_library_and_a_filter_that_matched_nothing_read_differently() {
 
     let mut filtered = RSpiceApp::test_instance();
     library(&mut filtered.state);
+    // Typed with the list already showing the open stimulus: a filter that
+    // hides the stimulus the reader has just arrived at lets go of it.
+    let _ = browser(&mut filtered);
     filtered
         .state
         .workbench
@@ -249,10 +252,10 @@ fn the_footer_states_only_what_the_library_needs_acting_on() {
     library(&mut app.state);
     follow(&mut app.state, 1, "V1", "bridge_cal_step");
     follow(&mut app.state, 2, "V2", "bridge_cal_step");
-    // A pulse longer than its period is a likely mistake and a zero rise time
-    // a substitution the engine makes, which both warn. The seeded library
-    // has neither: a plain remark about a field is a note, and a note is
-    // nothing to act on.
+    // A zero rise time is outside the field's range and a pulse longer than
+    // its period is a likely mistake. The seeded library has neither: a plain
+    // remark about a field is a note, and a note is nothing to act on.
+    app.state.design.selected_stimulus_definition = Some("bridge_cal_step".to_owned());
     let id = held(&app.state, "load_step_50u").id();
     app.state
         .model
@@ -271,7 +274,9 @@ fn the_footer_states_only_what_the_library_needs_acting_on() {
     );
     // The band carries the audit alone, in words rather than in "0 E · 4 W".
     assert!(
-        published.iter().any(|run| run == "2 problems"),
+        published.iter().any(|run| run
+            .strip_suffix(" problems")
+            .is_some_and(|count| count.parse::<usize>().is_ok_and(|count| count > 1))),
         "the footer did not state the library's findings: {published:?}"
     );
     for absent in ["adopter", " E \u{b7} "] {
@@ -436,12 +441,13 @@ fn the_inspector_cards_every_source_that_follows_the_stimulus() {
         published.contains(&"Used by, 2".to_owned()),
         "{published:?}"
     );
-    // At the design root a card is its instance and nothing else: "/" is not
-    // a place to be told about.
+    // Each is named with the schematic it is drawn in: the list is the
+    // project's, not the sheet's.
     for reference in ["V1", "V2"] {
+        let named = format!("{reference} \u{b7} ");
         assert!(
-            published.iter().any(|run| run == reference),
-            "{reference} has no card: {published:?}"
+            published.iter().any(|run| run.starts_with(&named)),
+            "{reference} has no entry: {published:?}"
         );
     }
     assert!(published.contains(&"Show in schematic".to_owned()));

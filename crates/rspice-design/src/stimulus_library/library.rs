@@ -174,9 +174,8 @@ impl StimulusLibrary {
         now_unix_ms: impl FnOnce() -> u64,
     ) -> Result<&StimulusDefinition, StimulusDefinitionError> {
         let name = self.unique_name(family.name_stem());
-        let definition =
-            StimulusDefinition::new(name, family.component_type(kind), now_unix_ms)?
-                .with_family(family);
+        let definition = StimulusDefinition::new(name, family.component_type(kind), now_unix_ms)?
+            .with_family(family);
         self.push(definition)
     }
 

@@ -30,13 +30,12 @@ pub(crate) fn type_menu(
     let mut chosen = None;
     for family in StimulusFamily::ALL {
         let entry = super::identity::type_entry(ui, family);
-        let response = ui
-            .menu_button(entry, |ui| {
-                if let Some(kind) = quantity_menu(ui, messages) {
-                    chosen = Some((family, kind));
-                }
-            })
-            .response;
+        let response = crate::ui::widgets::menu_button(ui, entry, |ui| {
+            if let Some(kind) = quantity_menu(ui, messages) {
+                chosen = Some((family, kind));
+            }
+        })
+        .response;
         // Announced by its name alone: the keyword beside it is the line's
         // spelling, which the eye reads as a second word.
         ui.ctx().accesskit_node_builder(response.id, |node| {
