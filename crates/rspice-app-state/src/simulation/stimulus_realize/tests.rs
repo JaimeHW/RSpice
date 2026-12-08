@@ -929,7 +929,6 @@ fn the_browser_previews_a_stored_table_from_its_bytes() {
     let mut stimulus = crate::state::stimulus_library::definition::StimulusDefinition::new(
         "bench_table",
         ComponentType::VoltageSourcePwlFile,
-        crate::state::stimulus_library::now_unix_ms,
     )
     .expect("a stimulus");
     stimulus.params = "file=data/bench.csv".to_owned();

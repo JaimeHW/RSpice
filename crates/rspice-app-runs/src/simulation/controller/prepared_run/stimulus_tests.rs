@@ -181,7 +181,7 @@ fn a_follower_of_a_file_stimulus_runs_from_the_table_it_stores() {
 
     let mut state = crate::simulation::controller::test_execution::parameterized_divider();
     let file = format!("stored-only-{}.csv", uuid::Uuid::new_v4());
-    let mut table = StimulusDefinition::new("vin_table", ComponentType::VoltageSourcePwlFile, || 1)
+    let mut table = StimulusDefinition::new("vin_table", ComponentType::VoltageSourcePwlFile)
         .expect("a stimulus");
     table.params = format!("file={file}");
     table.data_file = Some(StoredDataFile::new(
