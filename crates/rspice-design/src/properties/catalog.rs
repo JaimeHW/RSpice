@@ -18,6 +18,15 @@ impl PropertyCatalog {
         registry
     }
 
+    /// The sheets every project starts from, built once: what an empty field
+    /// of each type means, for code that compares a part's values rather than
+    /// edits them.
+    pub fn shared() -> &'static Self {
+        static SHARED: std::sync::LazyLock<PropertyCatalog> =
+            std::sync::LazyLock::new(PropertyCatalog::new);
+        &SHARED
+    }
+
     /// Get the property sheet for a component type
     pub fn get(&self, comp_type: ComponentType) -> Option<&PropertySheet> {
         if comp_type == ComponentType::CellInstance {

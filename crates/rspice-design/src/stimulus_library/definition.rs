@@ -543,11 +543,15 @@ impl StimulusDefinition {
     /// The same stimulus, with the same id, under a different type.
     ///
     /// Everything every type shares is kept: the DC level, the AC magnitude
-    /// and phase and the distortion tones. So is every field the new type
-    /// spells the same way and means the same thing by (a delay is `td` in
-    /// both, an offset `vo`, a first level `v1`). The DC / AC type keeps its
-    /// level in the primary value and every other type in `dc`, so the level
-    /// moves between the two. The rest resets to the new type's defaults.
+    /// and phase and the distortion tones. So is every field both types'
+    /// sheets show under the same name in the same unit, which is a field
+    /// both mean the same thing by (a delay is `td` in both, an offset `vo`,
+    /// a first level `v1`). A name only one sheet shows is not carried, even
+    /// where the other type's line reads it: a sine's `phase` is a pulse's
+    /// pulse count to the pulse writer, and the pulse sheet shows no `phase`.
+    /// The DC / AC type keeps its level in the primary value and every other
+    /// type in `dc`, so the level moves between the two. The rest resets to
+    /// the new type's defaults.
     #[must_use]
     pub fn with_family(&self, family: StimulusFamily) -> Self {
         let from = self.family();
@@ -556,10 +560,17 @@ impl StimulusDefinition {
             return self.clone();
         }
         let mut params = crate::parameters::parse_params_string(&self.params);
-        let keeps = super::ownership::family_fields(component_type);
-        params.retain(|key, _| {
-            super::ownership::is_shared_drive_field(key) || keeps.contains(&key.as_str())
-        });
+        let sheets = crate::properties::PropertyCatalog::shared();
+        let (old, new) = (sheets.get(self.component_type), sheets.get(component_type));
+        let shown_alike = |key: &str| {
+            let key = key.to_ascii_lowercase();
+            let (old, new) = (
+                old.and_then(|sheet| sheet.get(&key)),
+                new.and_then(|sheet| sheet.get(&key)),
+            );
+            matches!((old, new), (Some(old), Some(new)) if old.unit == new.unit)
+        };
+        params.retain(|key, _| super::ownership::is_shared_drive_field(key) || shown_alike(key));
         let mut value = String::new();
         match (from, family) {
             (StimulusFamily::Dc, _) => {
@@ -800,6 +811,25 @@ mod tests {
         let params = crate::parameters::parse_params_string(&sffm.params);
         assert_eq!(params.get("vo").map(String::as_str), Some("0.5"));
         assert_eq!(params.get("va").map(String::as_str), Some("1"));
+    }
+
+    /// A field is carried only where the new type's sheet shows it with the
+    /// same meaning. A sine's phase is not a pulse's: the pulse writer reads
+    /// `phase` as its pulse count, so a carried phase of 90 would stop the
+    /// pulse train after 90 pulses.
+    #[test]
+    fn a_type_change_never_carries_a_field_the_new_type_reads_as_something_else() {
+        for kind in [
+            ComponentType::VoltageSourceSin,
+            ComponentType::CurrentSourceSin,
+        ] {
+            let sin = stimulus(kind, "", "freq=1k td=5u phase=90");
+            let pulse = sin.with_family(StimulusFamily::Pulse);
+            let params = crate::parameters::parse_params_string(&pulse.params);
+            assert!(!params.contains_key("phase"), "{kind:?}: {params:?}");
+            assert!(!params.contains_key("np"), "{kind:?}: {params:?}");
+            assert_eq!(params.get("td").map(String::as_str), Some("5u"), "{kind:?}");
+        }
     }
 
     #[test]
