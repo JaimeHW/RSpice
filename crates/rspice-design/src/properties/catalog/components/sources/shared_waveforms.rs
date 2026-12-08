@@ -600,7 +600,7 @@ impl PropertyCatalog {
                     "Source time the waveform repeats from after its last point; 0 repeats the whole file, blank never repeats",
                 )
                 .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::string(""))
+                .with_default(PropertyValue::Expression(String::new()))
                 .with_unit("s")
                 .with_order(12)
                 .with_category("Data file"),

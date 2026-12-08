@@ -245,7 +245,7 @@ impl PropertyCatalog {
                     "Time in the point list the waveform repeats from after its last point; 0 repeats the whole list, blank never repeats",
                 )
                 .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::string(""))
+                .with_default(PropertyValue::Expression(String::new()))
                 .with_unit("s")
                 .with_order(12)
                 .with_category("PWL"),
