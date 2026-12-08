@@ -186,6 +186,16 @@ impl StimulusBrowserState {
         self.selected = ids;
     }
 
+    /// Select every row the list shows, `open` first: Edit ▸ Select all.
+    pub(crate) fn select_all(&mut self, library: &StimulusLibrary, open: Option<StimulusId>) {
+        let mut rows = self.listed(library);
+        if let Some(at) = open.and_then(|open| rows.iter().position(|row| *row == open)) {
+            let open = rows.remove(at);
+            rows.insert(0, open);
+        }
+        self.selected = rows;
+    }
+
     /// Pick `id`'s row as a click picks it, with `open` the stimulus on
     /// screen; whether `id` is to be opened. `toggle` (Ctrl) takes the row
     /// into the selection or out of it, `extend` (Shift) selects every row

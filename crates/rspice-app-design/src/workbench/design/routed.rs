@@ -121,7 +121,7 @@ pub(super) const ROUTED: &[RoutedCommand<DesignFeature>] = &[
     },
     RoutedCommand {
         key: ids::CUT,
-        takes: in_editor,
+        takes: |reads| in_editor(reads) || in_stimulus_library(reads),
         enabled: can_cut,
         execute: cut_selection,
     },
@@ -151,8 +151,17 @@ pub(super) const ROUTED: &[RoutedCommand<DesignFeature>] = &[
     },
     RoutedCommand {
         key: ids::SELECT_ALL,
-        takes: in_editor,
-        enabled: |_| true,
+        takes: |reads| in_editor(reads) || in_stimulus_library(reads),
+        enabled: |reads| {
+            !in_stimulus_library(reads)
+                || !reads
+                    .model
+                    .workspace
+                    .content
+                    .stimulus_library
+                    .definitions()
+                    .is_empty()
+        },
         execute: select_all,
     },
     RoutedCommand {
@@ -387,7 +396,9 @@ fn symbol_selection_copyable(reads: &Reads<'_, DesignFeature>) -> bool {
 }
 
 fn can_cut(reads: &Reads<'_, DesignFeature>) -> bool {
-    if symbol_editor(reads.wb.workspace, reads.model) {
+    if in_stimulus_library(reads) {
+        can_delete(reads)
+    } else if symbol_editor(reads.wb.workspace, reads.model) {
         symbol_selection_editable(reads) && symbol_selection_copyable(reads)
     } else {
         !reads.model.schematic_edit_read_only()
@@ -457,8 +468,20 @@ fn chosen_stimuli(cx: &Cx<'_, DesignFeature>) -> Vec<StimulusId> {
     )
 }
 
+/// Cut in the library is Copy, then Delete: the copy changes nothing in the
+/// project, so the delete, with its question and its refusals, is the one
+/// step Undo takes back. A refused delete copies nothing either.
 fn cut_selection(cx: &mut Cx<'_, DesignFeature>) {
-    if symbol_editor(cx.wb.workspace, cx.model) {
+    if cx.wb.workspace == Workspace::Stimulus {
+        if let Some(refusal) = cx.model.stimuli_refusal() {
+            cx.wb.prompt(refusal);
+            return;
+        }
+        let chosen = chosen_stimuli(cx);
+        if stimulus::copy_stimuli(&chosen, &mut cx.state.stimulus_clipboard, cx.model, cx.wb) {
+            stimulus::request_delete(chosen, cx.state.stimulus_parts(), cx.model, cx.wb);
+        }
+    } else if symbol_editor(cx.wb.workspace, cx.model) {
         if !cx.state.symbol.editor.effective_selection().holds_drawing() {
             return;
         }
@@ -548,7 +571,16 @@ fn delete_selection(cx: &mut Cx<'_, DesignFeature>) {
 }
 
 fn select_all(cx: &mut Cx<'_, DesignFeature>) {
-    if symbol_editor(cx.wb.workspace, cx.model) {
+    if cx.wb.workspace == Workspace::Stimulus {
+        let library = &cx.model.workspace.content.stimulus_library;
+        let open = cx
+            .state
+            .selected_stimulus_definition
+            .as_deref()
+            .and_then(|name| library.by_name(name))
+            .map(|held| held.id());
+        cx.state.stimulus_browser.select_all(library, open);
+    } else if symbol_editor(cx.wb.workspace, cx.model) {
         select_all_symbol_items(&mut cx.state.symbol, cx.model, cx.wb);
     } else {
         select_all_schematic_objects(cx.state.schematic_selection_filter, cx.model, cx.wb);

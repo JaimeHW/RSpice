@@ -276,6 +276,80 @@ fn copy_and_paste_carry_a_stimulus_to_another_project() {
     assert_eq!(drive_lines(&app), before);
 }
 
+/// Edit ▸ Cut on a stimulus is Copy, then Delete: a stimulus nothing uses
+/// goes at once, one Undo brings it back, and Paste brings the cut one in.
+/// One a source follows is asked about first, as Delete asks.
+#[test]
+fn cut_copies_a_stimulus_and_deletes_it_as_one_step() {
+    let mut app = crate::workbench::RSpiceApp::test_instance();
+    app.state.model.workspace.content.stimulus_library = fixtures::library();
+    app.state.workbench.activate(Workspace::Stimulus);
+    app.state.design.selected_stimulus_definition = Some("sensor_diff_1k".to_owned());
+    let count = |app: &crate::workbench::RSpiceApp| {
+        app.state
+            .model
+            .workspace
+            .content
+            .stimulus_library
+            .definitions()
+            .len()
+    };
+    let before = count(&app);
+
+    app.execute_command_key(ids::CUT);
+    assert!(held(&app, "sensor_diff_1k").is_none(), "Cut deleted it");
+    assert_eq!(count(&app), before - 1);
+    assert!(
+        app.state
+            .design
+            .stimulus_clipboard
+            .as_deref()
+            .is_some_and(|text| text.contains("sensor_diff_1k")),
+        "Cut copied it"
+    );
+    app.execute_command_key(ids::UNDO);
+    assert!(
+        held(&app, "sensor_diff_1k").is_some(),
+        "one Undo brought it back"
+    );
+    assert_eq!(count(&app), before);
+
+    let mut app = rc_following("bridge_cal_step");
+    app.state.workbench.activate(Workspace::Stimulus);
+    app.state.design.selected_stimulus_definition = Some("bridge_cal_step".to_owned());
+    app.execute_command_key(ids::CUT);
+    assert!(
+        held(&app, "bridge_cal_step").is_some(),
+        "a followed one is asked about"
+    );
+    assert_eq!(app.state.design.stimulus_editor.pending_delete().len(), 1);
+}
+
+/// Edit ▸ Select all in the library selects every row, the open stimulus
+/// first.
+#[test]
+fn select_all_selects_every_stimulus_in_the_list() {
+    let mut app = crate::workbench::RSpiceApp::test_instance();
+    app.state.model.workspace.content.stimulus_library = fixtures::library();
+    app.state.workbench.activate(Workspace::Stimulus);
+    app.state.design.selected_stimulus_definition = Some("sensor_diff_1k".to_owned());
+    let open = held(&app, "sensor_diff_1k").expect("fixture").id();
+
+    app.execute_command_key(ids::SELECT_ALL);
+    let selected = app.state.design.stimulus_browser.selection();
+    assert_eq!(
+        selected.len(),
+        app.state
+            .model
+            .workspace
+            .content
+            .stimulus_library
+            .definitions()
+            .len()
+    );
+    assert_eq!(selected.first(), Some(&open));
+}
+
 /// A stimulus opened from a source it drives is listed and selected however
 /// the list was narrowed: the filter that hid it lets go, the scope that
 /// left it out widens, and its folded type opens.

@@ -140,6 +140,29 @@ impl RSpiceApp {
         {
             return CommandAvailability::Disabled("nothing is selected");
         }
+        // The library's edit verbs act on the stimuli its list selects.
+        if self.state.workbench.workspace
+            == rspice_app_state::workbench::workspace::Workspace::Stimulus
+        {
+            let read_only = self.state.model.stimuli_refusal().is_some();
+            match command {
+                WorkbenchCommand::Cut | WorkbenchCommand::Duplicate | WorkbenchCommand::Delete
+                    if read_only =>
+                {
+                    return CommandAvailability::Disabled("the project is open read-only");
+                }
+                WorkbenchCommand::Cut
+                | WorkbenchCommand::Copy
+                | WorkbenchCommand::Duplicate
+                | WorkbenchCommand::Delete => {
+                    return CommandAvailability::Disabled("select a stimulus");
+                }
+                WorkbenchCommand::SelectAll => {
+                    return CommandAvailability::Disabled("the library has no stimuli");
+                }
+                _ => {}
+            }
+        }
         CommandAvailability::Disabled(match command {
             // A step taken mid-drag would be folded into the drag when it
             // lands, so the history waits for the edit to finish or cancel.

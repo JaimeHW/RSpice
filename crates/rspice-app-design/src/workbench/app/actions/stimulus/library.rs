@@ -385,20 +385,25 @@ pub(crate) fn rename_stimulus(
 /// Copy the stimuli `ids` name, as a stimulus file holds them, tables and
 /// all: to the app's own clipboard, which Paste in another project reads,
 /// and to the system's, which another program or another RSpice reads.
+/// Whether anything was copied.
 pub(crate) fn copy_stimuli(
     ids: &[StimulusId],
     clipboard: &mut Option<String>,
     model: &Model,
     wb: &mut WorkbenchSession,
-) {
+) -> bool {
     match super::exchange::stimulus_file_text(model, ids) {
         Ok(Some(text)) => {
             *clipboard = Some(text.clone());
             wb.outbox
                 .push(crate::workbench::framework::requests::ClipboardText(text));
+            true
         }
-        Ok(None) => {}
-        Err(refusal) => wb.prompt(refusal),
+        Ok(None) => false,
+        Err(refusal) => {
+            wb.prompt(refusal);
+            false
+        }
     }
 }
 
