@@ -62,7 +62,7 @@ pub(super) fn header(ui: &mut Ui, identity: &Identity<'_>) -> bool {
         c.text_faint
     };
     let chip_font = theme::mono(tokens::FS_0, FontWeight::Medium);
-    let chip_track = measured_width(ui, identity.chip, chip_font.clone()).clamp(80.0, 210.0);
+    let chip_track = measured_width(ui, identity.chip, chip_font.clone()).clamp(80.0, 300.0);
     // Placed against one allocated band rather than by nesting a right-aligned
     // row inside a left-aligned one: that nesting reads its track from the
     // parent's *remaining* rect, and a child that has already claimed its width

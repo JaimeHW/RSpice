@@ -89,7 +89,6 @@ pub fn use_groups<'a>(
     filter: &str,
     cache: &'a MiniCache,
 ) -> Vec<UseGroup<'a>> {
-    let reference = component.spice_instance_name();
     let unit = placed_sources::source_unit(component);
     let needle = filter.trim().to_ascii_lowercase();
     let mut ordered: Vec<&StimulusDefinition> = model
@@ -132,13 +131,10 @@ pub fn use_groups<'a>(
     let family = StimulusFamily::of(component.kind).map_or("this type", StimulusFamily::label);
     [
         (
-            format!("Same type \u{00b7} {family} \u{00b7} keeps its own fields"),
+            format!("Same type \u{00b7} {family} \u{00b7} keeps own fields"),
             same,
         ),
-        (
-            format!("Other types \u{00b7} changes {reference}'s type"),
-            retype,
-        ),
+        ("Other types \u{00b7} changes type".to_owned(), retype),
     ]
     .into_iter()
     .filter(|(_, rows)| !rows.is_empty())

@@ -246,14 +246,17 @@ pub fn open_stimulus_use(
         _ => first_equal_definition(model, &lead),
     };
     let shown = shown_source(model, &lead);
-    let chips: Vec<String> = sources
+    let drives: Vec<Drive<'_>> = sources
         .iter()
-        .map(|source| drive_chip(library.drive_of(source)).0)
+        .map(|source| library.drive_of(source))
         .collect();
-    let chip = if chips.iter().all(|chip| *chip == shown.chip) {
-        shown.chip.clone()
+    let (chip, missing) = if drives
+        .iter()
+        .all(|drive| drive_chip(*drive).0 == shown.chip)
+    {
+        (shown.chip.clone(), shown.missing)
     } else {
-        "mixed".to_owned()
+        mixed_chip(&drives)
     };
     *link = StimulusLinkDialogState {
         mode: StimulusLinkMode::Use,
@@ -263,10 +266,31 @@ pub fn open_stimulus_use(
             .map(|source| source.spice_instance_name())
             .collect(),
         chip,
+        missing,
         pick,
         ..shown
     };
     Ok(())
+}
+
+/// Sources that stand differently, counted by standing: "2 following,
+/// 1 local". Marked when any of them follows a deleted stimulus.
+fn mixed_chip(drives: &[Drive<'_>]) -> (String, bool) {
+    let count = |standing: fn(&Drive<'_>) -> bool| drives.iter().filter(|d| standing(d)).count();
+    let following = count(|drive| matches!(drive, Drive::Follows(_)));
+    let local = count(|drive| matches!(drive, Drive::Local));
+    let missing = count(|drive| matches!(drive, Drive::Missing(_)));
+    let chip = [
+        (following, "following"),
+        (local, "local"),
+        (missing, "deleted stimulus"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, standing)| format!("{count} {standing}"))
+    .collect::<Vec<_>>()
+    .join(", ");
+    (chip, missing > 0)
 }
 
 /// The dialog open over `component`: its line, nets and standing.
@@ -773,7 +797,15 @@ fn data_file_to_store(
         model.workspace.content.project.data_root(),
     );
     let bytes = std::fs::read(&path).map_err(|error| {
-        format!("{reference} cannot be stored with the stimulus: it cannot be read here ({error}).")
+        let why = if error.kind() == std::io::ErrorKind::NotFound {
+            "there is no such file".to_owned()
+        } else {
+            error.kind().to_string()
+        };
+        format!(
+            "{reference} cannot be stored with the stimulus: {why}. Put the file there, or \
+             choose one that exists in the source's properties."
+        )
     })?;
     crate::workbench::app::actions::stimulus::stored_data_file(&reference, bytes).map(Some)
 }

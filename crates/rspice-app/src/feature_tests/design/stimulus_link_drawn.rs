@@ -261,9 +261,9 @@ fn the_list_groups_stimuli_by_what_using_them_would_do() {
     assert_eq!(
         groups_of(&app, id, "", &mut cache),
         [
-            "Same type \u{00b7} PULSE \u{00b7} keeps its own fields",
+            "Same type \u{00b7} PULSE \u{00b7} keeps own fields",
             "clock",
-            "Other types \u{00b7} changes V1's type",
+            "Other types \u{00b7} changes type",
             "bias_rail",
             "sensor_drive",
         ],
@@ -298,13 +298,13 @@ fn the_filter_narrows_the_rows_and_keeps_the_group_labels() {
     let mut cache = MiniCache::new();
     assert_eq!(
         groups_of(&app, id, "sin", &mut cache),
-        ["Other types \u{00b7} changes V1's type", "sensor_drive"],
+        ["Other types \u{00b7} changes type", "sensor_drive"],
         "the type keyword matches, and the surviving group keeps its label"
     );
     assert_eq!(
         groups_of(&app, id, "CLO", &mut cache),
         [
-            "Same type \u{00b7} PULSE \u{00b7} keeps its own fields",
+            "Same type \u{00b7} PULSE \u{00b7} keeps own fields",
             "clock"
         ],
         "matching is case-insensitive and drops the groups that empty"
