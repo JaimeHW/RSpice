@@ -338,19 +338,28 @@ impl StimulusLibraryRecord {
     }
 }
 
-/// The source `component_id` as `document` holds it, the drawing in front
-/// read live.
+/// The source `component_id` as `document` holds it, read where
+/// [`Model::stimulus_users`] reads it: the drawing in front while it is that
+/// cell view's schematic, else the workspace's copy. A cell's symbol in front
+/// keeps its schematic loaded, but that copy is not the one saved or
+/// netlisted.
 fn placed_source(state: &Model, document: &CellViewRef, component_id: u64) -> Option<Component> {
-    schematic_for_reference(state, document)?
-        .document()
+    let key = document.key();
+    state
+        .schematic_documents()
+        .into_iter()
+        .find(|(held, _)| held.key().eq_ignore_ascii_case(&key))?
+        .1
         .components
         .iter()
         .find(|component| component.id == component_id)
         .cloned()
 }
 
-/// Write `drive` onto the source `change` names, in the drawing in front or
-/// in the workspace's buffer for its cell view, and mark that view unsaved.
+/// Write `drive` onto the source `change` names in the workspace's copy of
+/// its cell view, which the save and the netlist read, and in the loaded
+/// drawing too when it is that cell view's, as a follower's retype does; mark
+/// the view unsaved.
 fn write_source(state: &mut Model, change: &SourceChange, drive: &SourceDrive) {
     let SourceDrive {
         kind,
@@ -359,13 +368,14 @@ fn write_source(state: &mut Model, change: &SourceChange, drive: &SourceDrive) {
         follows,
     } = drive;
     let key = change.document.key();
+    if let Some(mut buffer) = state.workspace.schematic_editor_mut(&key) {
+        buffer
+            .editor
+            .set_source_drive(change.component_id, *kind, value, params, *follows);
+    }
     if state.workspace.content.active_schematic_reference() == change.document {
         state
             .schematic
-            .set_source_drive(change.component_id, *kind, value, params, *follows);
-    } else if let Some(mut buffer) = state.workspace.schematic_editor_mut(&key) {
-        buffer
-            .editor
             .set_source_drive(change.component_id, *kind, value, params, *follows);
     }
     for open in &mut state.workspace.content.open_views {

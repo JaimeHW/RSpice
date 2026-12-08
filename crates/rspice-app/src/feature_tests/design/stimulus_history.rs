@@ -372,3 +372,92 @@ fn a_new_project_keeps_nothing_of_the_last_ones_library() {
         ""
     );
 }
+
+/// With a cell's symbol in front, its schematic is the workspace's copy, the
+/// one the save and the deck read: deleting a stimulus a source there
+/// follows gives that source the stimulus's values in that copy, and the
+/// drawing shows them when it is in front again.
+#[test]
+fn deleting_a_stimulus_with_a_symbol_in_front_rewrites_the_saved_drawing() {
+    use crate::feature_tests::replay::Replay;
+    use crate::workbench::app::project_transactions::open_new_project_dialog;
+    use rspice_app_state::state::stimulus_library::fixtures;
+    use rspice_app_state::state::{CellViewRef, View, ViewType};
+
+    let mut app = RSpiceApp::test_instance();
+    open_new_project_dialog(&mut app.state);
+    app.state.project.new_project.name = "untitled".to_owned();
+    let params = app.state.project.new_project.params();
+    app.state
+        .create_new_project_with(&params)
+        .expect("the default identity creates a project");
+    app.state.project.new_project = Default::default();
+    app.state.model.workspace.content.stimulus_library = fixtures::library();
+    app.state.workbench.activate(Workspace::Design);
+    let cell = app.state.model.workspace.content.active_view.clone();
+    let id = follower(&mut app.state.model, "bridge_cal_step", "V1");
+    app.state.sync_active_schematic_to_workspace();
+    let held = stimulus(&app, "bridge_cal_step").expect("fixture");
+    app.state
+        .model
+        .library_manager
+        .get_library_mut(&cell.library)
+        .and_then(|library| library.get_cell_mut(&cell.cell))
+        .expect("the new project's cell")
+        .add_view(View::new("symbol", ViewType::Symbol));
+    let mut replay = Replay::of(app);
+    replay
+        .app
+        .state
+        .open_workspace_view(CellViewRef::new(&cell.library, &cell.cell, "symbol"));
+    replay.frames(Vec::new());
+    assert_eq!(
+        replay.app.state.model.workspace.content.active_view_type(),
+        Some(ViewType::Symbol)
+    );
+
+    assert_eq!(replay.app.state.model.delete_stimulus(held), Ok(1));
+    let saved = replay
+        .app
+        .state
+        .model
+        .workspace
+        .schematic_editor(&cell.key())
+        .and_then(|drawing| {
+            drawing
+                .document()
+                .components
+                .iter()
+                .find(|component| component.id == id)
+                .cloned()
+        })
+        .expect("V1 in the workspace's copy");
+    assert_eq!(saved.follows, None, "the saved V1 holds its own values");
+    let deck = rspice_app_code::workbench::menu_bar::netlist_export::build_menu_netlist_in(
+        &replay.app.state.model,
+        replay.app.state.workbench.messages(),
+    )
+    .map(|generated| generated.source)
+    .unwrap_or_else(|reasons| panic!("the deck is written: {}", reasons.join(" | ")));
+    let card = deck
+        .lines()
+        .find(|line| {
+            line.split_whitespace()
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case("V1"))
+        })
+        .unwrap_or_else(|| panic!("no V1 in\n{deck}"));
+    assert!(
+        card.ends_with("PULSE(-10m 10m 100u 1u 1u 500u 1m)"),
+        "{card}"
+    );
+    assert!(!deck.contains("follows stimulus"), "{deck}");
+
+    replay.app.state.open_workspace_view(cell.clone());
+    replay.frames(Vec::new());
+    assert_eq!(
+        placed(&replay.app, id).follows,
+        None,
+        "the drawing in front again shows its own values"
+    );
+}
