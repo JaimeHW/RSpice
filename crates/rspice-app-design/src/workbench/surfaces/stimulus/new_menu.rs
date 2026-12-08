@@ -8,10 +8,16 @@
 use egui::Ui;
 
 use crate::state::stimulus_library::definition::{StimulusFamily, StimulusKind};
+use crate::ui::icons::Icon;
 use crate::ui::tokens::Tokens;
+use crate::ui::widgets::Button;
 use crate::workbench::MessageId;
-use crate::workbench::design_system::{WorkbenchIcon, labeled_icon_button};
+use crate::workbench::design_system::WorkbenchIcon;
 use crate::workbench::localization::MessageCatalog;
+
+/// The room the toolbar's New keeps after its word for the chevron that
+/// says it opens a menu, as the Netlist toolbar's Compare keeps.
+pub(crate) const MENU_CHEVRON_WIDTH: f32 = 14.0;
 
 /// The words each quantity is offered by.
 pub(crate) fn quantity_label(messages: MessageCatalog, kind: StimulusKind) -> String {
@@ -73,7 +79,6 @@ pub(crate) fn new_button(
     button: impl FnOnce(&mut Ui) -> egui::Response,
 ) -> Option<(StimulusFamily, StimulusKind)> {
     let response = ui.add_enabled_ui(enabled, button).inner;
-    paint_menu_notch(ui, &response, enabled);
     let mut chosen = None;
     crate::ui::widgets::menu_popup(&response).id(id).show(|ui| {
         ui.set_min_width(180.0);
@@ -82,7 +87,8 @@ pub(crate) fn new_button(
     chosen
 }
 
-/// The New button the empty library offers in its centre.
+/// The New button the empty library offers in its centre: the kit's button
+/// with its menu chevron, as every page bar's menu is.
 pub(crate) fn empty_state_button(
     ui: &mut Ui,
     messages: MessageCatalog,
@@ -94,30 +100,33 @@ pub(crate) fn empty_state_button(
         egui::Id::new("workbench.stimulus.empty.new"),
         messages,
         enabled,
-        // As wide as its words, so the mark that says it opens a list
-        // stands beside them.
         |ui| {
-            let width = rspice_ui_kit::panels::labeled_icon_button_width(ui, &label, false);
-            labeled_icon_button(ui, WorkbenchIcon::Add, &label, false, width)
+            Button::new(&label)
+                .icon(Icon::Add)
+                .menu()
+                .enabled(enabled)
+                .show(ui)
         },
     )
 }
 
-/// The small corner mark that says a button opens a list.
-fn paint_menu_notch(ui: &Ui, response: &egui::Response, enabled: bool) {
+/// The chevron after a toolbar button's word that says it opens a menu, in
+/// the room [`MENU_CHEVRON_WIDTH`] keeps at its right end.
+pub(crate) fn paint_menu_chevron(ui: &Ui, response: &egui::Response) {
     let t = Tokens::get(ui.ctx());
-    let corner = response.rect.right_bottom() + egui::vec2(-4.0, -6.0);
-    ui.painter().add(egui::Shape::convex_polygon(
-        vec![
-            corner,
-            corner + egui::vec2(-4.0, 0.0),
-            corner + egui::vec2(0.0, -4.0),
-        ],
-        if enabled {
+    WorkbenchIcon::ChevronDown.paint(
+        ui.painter(),
+        egui::Rect::from_center_size(
+            egui::pos2(
+                response.rect.right() - MENU_CHEVRON_WIDTH / 2.0 - 4.0,
+                response.rect.center().y,
+            ),
+            egui::Vec2::splat(12.0),
+        ),
+        if ui.is_enabled() {
             t.color.text_dim
         } else {
             t.color.text_faint
         },
-        egui::Stroke::NONE,
-    ));
+    );
 }

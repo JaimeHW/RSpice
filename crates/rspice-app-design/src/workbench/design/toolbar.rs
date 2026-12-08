@@ -548,10 +548,11 @@ fn new_stimulus(cx: &mut Cx<'_, DesignFeature>, ui: &mut egui::Ui, layout: Layou
     let messages = cx.wb.messages();
     let new = messages.text(crate::workbench::MessageId::StimulusNew);
     let named = messages.text(crate::workbench::MessageId::StimulusNewStimulus);
-    let width = crate::workbench::chrome::toolbar::explicit_label_width(ui, &new, false);
+    let width = crate::workbench::chrome::toolbar::explicit_label_width(ui, &new, false)
+        + new_menu::MENU_CHEVRON_WIDTH;
     let id = ui.id().with("stimulus-new");
     let chosen = new_menu::new_button(ui, id, messages, writable, |ui| {
-        rspice_ui_kit::panels::labeled_icon_button_named(
+        let response = rspice_ui_kit::panels::labeled_icon_button_named(
             ui,
             WorkbenchIcon::Add,
             &new,
@@ -559,7 +560,9 @@ fn new_stimulus(cx: &mut Cx<'_, DesignFeature>, ui: &mut egui::Ui, layout: Layou
             false,
             width,
             layout.toolbar_control_height,
-        )
+        );
+        new_menu::paint_menu_chevron(ui, &response);
+        response
     });
     if let Some((family, kind)) = chosen {
         crate::workbench::app::actions::stimulus::new_definition(
