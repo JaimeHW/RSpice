@@ -58,7 +58,7 @@ pub fn stimuli_in_project(
     text: &str,
     folder: Option<&Path>,
 ) -> Result<Vec<StimulusDefinition>, String> {
-    crate::io::project_io::load_project_text(text, None)
+    rspice_app_services::io::project_io::load_project_text(text, None)
         .map(|project| {
             project
                 .file
