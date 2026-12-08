@@ -1,8 +1,9 @@
 //! The Stimulus Library's list driven through the whole application: New ▸
 //! makes the type picked and puts its name up to type, several rows go with
 //! one question, a problem on the Problems page opens its field, Copy and
-//! Paste carry a stimulus to another project, and a stimulus opened from a
-//! source is shown however the list was narrowed.
+//! Paste carry a stimulus to another project, a stimulus opened from a
+//! source is shown however the list was narrowed, and the details' Notes
+//! keeps a note of several lines.
 
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, Pos2};
@@ -345,5 +346,50 @@ fn a_stimulus_opened_from_a_source_is_shown_and_selected_in_the_list() {
         browser.shown().contains(&id),
         "the list does not show it: {:?}",
         browser.shown()
+    );
+}
+
+/// The note `name` holds.
+fn note(replay: &Replay, name: &str) -> String {
+    held(&replay.app, name)
+        .unwrap_or_else(|| panic!("the library holds no {name}"))
+        .purpose
+}
+
+/// Notes is one area, named by its section, that keeps a note of several
+/// lines whole and writes it into the stimulus when the area is left; in a
+/// project opened read-only it takes no typing.
+#[test]
+fn notes_keep_a_note_of_several_lines_and_a_read_only_project_takes_none() {
+    let mut replay = library_on("sensor_diff_1k");
+    let notes = only(
+        &replay.frames(Vec::new()),
+        "Notes",
+        Role::MultilineTextInput,
+    )
+    .center;
+    replay.press_at(notes);
+    replay.type_text("bench drive\nfrom the 1 kHz reference");
+    replay.key(Key::Tab, Modifiers::NONE);
+    assert_eq!(
+        note(&replay, "sensor_diff_1k"),
+        "bench drive\nfrom the 1 kHz reference"
+    );
+
+    replay
+        .app
+        .state
+        .model
+        .safe_mode
+        .applied
+        .open_project_read_only = true;
+    replay.frames(Vec::new());
+    replay.press_at(notes);
+    replay.type_text("more");
+    replay.key(Key::Tab, Modifiers::NONE);
+    assert_eq!(
+        note(&replay, "sensor_diff_1k"),
+        "bench drive\nfrom the 1 kHz reference",
+        "a read-only project's note takes no typing"
     );
 }

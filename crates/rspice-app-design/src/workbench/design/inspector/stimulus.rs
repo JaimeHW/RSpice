@@ -2,19 +2,21 @@
 //!
 //! The stage states what a stimulus *is*: its shape, its quantity, the
 //! fields its line carries. This dock states everything about it that is not
-//! in the stimulus, in this order: which sources in the project follow it,
-//! the variables of the active test its fields read and the values they take
-//! there, and the notes its author keeps with it. That is the split every
-//! other workspace's inspector keeps between the object and the world it
-//! sits in.
+//! in the stimulus, in this order: which sources in the project follow it
+//! and which tests choose it, the variables of the active test its fields
+//! read and the values they take there, and the note its author keeps with
+//! it. That is the split every other workspace's inspector keeps between the
+//! object and the world it sits in.
 //!
 //! Nothing here derives a fact. The users are [`Model::stimulus_users`],
-//! every source in every schematic of the project; the variables are the
-//! active test's, resolved as its run resolves them; and the purpose is
-//! committed as a waveform field is: as typed, one step of the project's
-//! Undo when it is let go, and never in a project opened read-only.
+//! every source in every schematic of the project, and
+//! [`Model::tests_choosing`]; the variables are the active test's, resolved
+//! as its run resolves them; and the note is committed as a waveform field
+//! is: as typed, one step of the project's Undo when it is let go, and never
+//! in a project opened read-only.
 //!
 //! [`Model::stimulus_users`]: crate::workbench::app_state::Model::stimulus_users
+//! [`Model::tests_choosing`]: crate::workbench::app_state::Model::tests_choosing
 
 use egui::{Sense, Ui};
 
@@ -30,9 +32,9 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::framework::requests::ShowOnSchematic;
 use crate::workbench::state::PURPOSE_FIELD;
 
-use super::super::super::design_system::{panel_bleed, property_row, property_row_input_with_hint};
+use super::super::super::design_system::{panel_bleed, property_row};
 use rspice_ui_kit::panels::inspector::muted_inspector_copy;
-use rspice_ui_kit::panels::section_header;
+use rspice_ui_kit::panels::{panel_inset, section_header};
 
 /// The line that names one user, and the air an entry keeps either side of
 /// the rule that separates it from the next.
@@ -268,12 +270,22 @@ fn variables_section(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, definition: &Stimu
     }
 }
 
-/// The notes the author keeps with the stimulus: what it is for.
+/// The tallest the note grows, in lines of its text, before it scrolls:
+/// room for a paragraph without pushing the sections above it off the panel.
+const NOTES_MOST_LINES: f32 = 8.0;
+/// The fewest lines the note stands, so an empty one reads as room to write.
+const NOTES_LEAST_LINES: usize = 2;
+/// The air between the note's frame and its words, a prose field's.
+const NOTES_MARGIN: egui::Margin = egui::Margin::symmetric(8, 4);
+
+/// The note its author keeps with the stimulus, what it is for: one area
+/// showing it whole, line breaks and all, as tall as its text up to
+/// [`NOTES_MOST_LINES`] and scrolling past that.
 ///
-/// What is typed is held as typed and written when the field lets go, or
+/// What is typed is held as typed and written when the area lets go, or
 /// when the reader moves to another stimulus, another workspace, Save or
-/// Close, as every field of the stimulus is. A project opened read-only
-/// shows the notes as the fact they are.
+/// Close, as every field of the stimulus is; Escape drops it. A project
+/// opened read-only shows the note and takes no typing.
 fn notes_section(
     ui: &mut Ui,
     cx: &Cx<'_, DesignFeature>,
@@ -281,28 +293,26 @@ fn notes_section(
     verbs: &mut Vec<Verb>,
 ) {
     let messages = cx.wb.messages();
-    section_header(ui, &messages.text(MessageId::StimulusNotesSection), None);
-    if cx.model.stimuli_refusal().is_some() {
-        property_row(
-            ui,
-            &messages.text(MessageId::StimulusFieldPurpose),
-            &definition.purpose,
-        );
-        return;
-    }
+    let title = messages.text(MessageId::StimulusNotesSection);
+    section_header(ui, &title, None);
+    let writable = cx.model.stimuli_refusal().is_none();
     let mut purpose = cx
         .state
         .stimulus_editor
         .field_text(definition.id(), PURPOSE_FIELD)
+        .filter(|_| writable)
         .map_or_else(|| definition.purpose.clone(), str::to_owned);
-    let response = property_row_input_with_hint(
+    let response = notes_area(
         ui,
-        &messages.text(MessageId::StimulusFieldPurpose),
+        &title,
         &mut purpose,
         &messages.text(MessageId::StimulusPurposeHint),
-        false,
+        writable,
     );
-    // Escape is the field's: it drops what was typed, and is no shortcut.
+    if !writable {
+        return;
+    }
+    // Escape is the area's: it drops what was typed, and is no shortcut.
     crate::workbench::app_state::report_escape_owner(&response);
     if response.lost_focus() {
         verbs.push(if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
@@ -313,6 +323,66 @@ fn notes_section(
     } else if response.changed() || response.gained_focus() {
         verbs.push(Verb::TypePurpose(purpose));
     }
+}
+
+/// The note's area across the panel, named `name` to a screen reader: the
+/// panel's field frame round a scrolling editor, so the frame stays whole
+/// however far the note is scrolled. Read-only, it is the note in a ruled
+/// box that takes no typing.
+fn notes_area(
+    ui: &mut Ui,
+    name: &str,
+    text: &mut String,
+    hint: &str,
+    writable: bool,
+) -> egui::Response {
+    let t = Tokens::get(ui.ctx());
+    let id = egui::Id::new("workbench.stimulus.notes");
+    let font = theme::field_sans();
+    let line = ui.fonts_mut(|fonts| fonts.row_height(&font));
+    let visuals = ui.visuals();
+    let stroke = if writable && ui.memory(|memory| memory.has_focus(id)) {
+        visuals.selection.stroke
+    } else {
+        visuals.widgets.inactive.bg_stroke
+    };
+    let fill = if writable {
+        visuals.text_edit_bg_color()
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    let inset = panel_inset(ui);
+    let response = egui::Frame::new()
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(t.radius)
+        .inner_margin(NOTES_MARGIN)
+        .outer_margin(egui::Margin::symmetric(inset as i8, 4))
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt(id.with("scroll"))
+                .max_height(NOTES_MOST_LINES * line)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(text)
+                            .id(id)
+                            .frame(egui::Frame::NONE)
+                            .margin(egui::Margin::ZERO)
+                            .font(font)
+                            .text_color(t.color.text)
+                            .hint_text(hint)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(NOTES_LEAST_LINES)
+                            .interactive(writable),
+                    )
+                })
+                .inner
+        })
+        .inner;
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_label(name));
+    response
 }
 
 /// One verb on a user, at the width of its own words.
