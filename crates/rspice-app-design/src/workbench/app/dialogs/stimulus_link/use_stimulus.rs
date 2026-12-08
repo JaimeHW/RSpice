@@ -278,6 +278,12 @@ pub(super) fn render(
         .hint_tone(tone)
         .initial_focus(DialogInitialFocus::BodyControl);
 
+    // One source is told by the line it writes; several by their names, as
+    // the line shown is only the first one's.
+    let subtitle = match session.sources().len() {
+        1 => session.card.clone(),
+        _ => session.named_sources(),
+    };
     let mut pick = session.pick.clone();
     let mut filter = session.filter.clone();
     let mut closed = false;
@@ -286,7 +292,7 @@ pub(super) fn render(
             ui,
             &shell::Identity {
                 title: &title,
-                card: &session.card,
+                card: &subtitle,
                 chip: &session.chip,
                 missing: session.missing,
             },
@@ -313,6 +319,9 @@ pub(super) fn render(
                         after: after.as_ref(),
                         after_card: after_card.as_deref(),
                         changes: changes.as_ref(),
+                        undefined: undefined
+                            .as_ref()
+                            .map_or(&[][..], |(_, names)| names.as_slice()),
                     },
                 );
             },
@@ -602,6 +611,9 @@ struct Picked<'a> {
     after: Option<&'a Component>,
     after_card: Option<&'a str>,
     changes: Option<&'a UseChanges>,
+    /// The design variables the picked stimulus reads that the active test
+    /// does not define.
+    undefined: &'a [String],
 }
 
 /// The right pane: the two strips, the line the transaction writes, and what
@@ -618,6 +630,7 @@ fn preview_pane(
         after,
         after_card,
         changes,
+        undefined,
     } = picked;
     let width = ui.available_width();
     let unit = placed_sources::source_unit(component);
@@ -633,9 +646,10 @@ fn preview_pane(
             // The candidate follows the picked stimulus, so both rows are read
             // through the project's source data as the run reads them.
             let mut specs = vec![source_preview::preview_spec(component, source_data)];
-            specs.extend(
-                after.map(|candidate| source_preview::preview_spec(candidate, source_data)),
-            );
+            specs.extend(after.map(|candidate| {
+                source_preview::preview_spec(candidate, source_data)
+                    .map_err(|reason| plain_problem(reason, undefined))
+            }));
             // Both rows over one part of the run, so an edge in one stands over
             // the same time in the other.
             let curves = source_preview::source_curves(&specs, session.timing);
@@ -711,4 +725,21 @@ fn preview_pane(
                 ],
             );
         });
+}
+
+/// The preview's refusal in the dialog's words: a stimulus that reads a
+/// design variable the active test leaves undefined says so by name, as the
+/// warning under the list does, rather than in the engine's terms.
+fn plain_problem(reason: String, undefined: &[String]) -> String {
+    undefined
+        .iter()
+        .find(|name| {
+            reason.to_ascii_lowercase().contains(&format!(
+                "undefined parameter: {}",
+                name.to_ascii_lowercase()
+            ))
+        })
+        .map_or(reason, |name| {
+            format!("{name} is not defined in the active test.")
+        })
 }
