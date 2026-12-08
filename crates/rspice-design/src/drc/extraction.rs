@@ -1416,6 +1416,8 @@ const fn is_voltage_source(kind: ComponentType) -> bool {
             | ComponentType::VoltageSourcePat
             | ComponentType::VoltageSourceNoise
             | ComponentType::VoltageSourceRandom
+            | ComponentType::VoltageSourcePrbs
+            | ComponentType::VoltageSourceMultiTone
             | ComponentType::VoltageSourcePwl
             | ComponentType::VoltageSourcePwlFile
     )

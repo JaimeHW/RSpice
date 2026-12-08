@@ -946,3 +946,39 @@ fn a_count_of_one_is_singular() {
         );
     }
 }
+
+/// A file stimulus's line names the file a run reads, not the name the
+/// stimulus gives it. With no project folder to find
+/// `meas/bridge_step_c07.csv` in, a run reads the stored copy, and the footer
+/// says so by naming that copy.
+#[test]
+fn a_file_stimulus_line_names_the_file_a_run_reads() {
+    let mut app = seeded("bridge_meas_step");
+    let stage = resolve(&mut app.design_cx()).expect("stage");
+    let line = stage
+        .run_line
+        .clone()
+        .expect("a file stimulus states the line a run writes");
+    let path = line
+        .strip_prefix("PWL FILE=")
+        .and_then(|rest| rest.split_whitespace().next())
+        .map(|path| path.trim_matches('"'))
+        .unwrap_or_else(|| panic!("not a file line: {line}"));
+    assert!(
+        std::path::Path::new(path).is_file() && !path.ends_with("meas/bridge_step_c07.csv"),
+        "the line names the copy a run reads: {line}"
+    );
+    let published = published(&mut app, vec2(1600.0, 700.0));
+    assert!(
+        published.iter().any(|text| text == &line),
+        "the footer states the run's line: {published:?}"
+    );
+    assert!(
+        stage
+            .spec
+            .as_deref()
+            .is_ok_and(|spec| spec.contains("bridge_step_c07.csv")),
+        "the stated line still names the file as the stimulus does: {:?}",
+        stage.spec
+    );
+}

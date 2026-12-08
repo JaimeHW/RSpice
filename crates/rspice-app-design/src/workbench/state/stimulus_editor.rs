@@ -109,6 +109,15 @@ pub struct LiveReading {
     pub engine_refusal: Arc<Option<String>>,
 }
 
+/// The line a run writes for a file-backed stimulus, kept until the record or
+/// the project's data folder changes: resolving the file asks the disk.
+#[derive(Debug, Clone)]
+struct RunLineCache {
+    record: StimulusDefinition,
+    data_root: Option<std::path::PathBuf>,
+    line: Option<String>,
+}
+
 /// The field a reader is typing into, before it becomes an edit, and the
 /// stimulus it belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,6 +151,7 @@ pub struct StimulusEditorState {
     /// The last reading of the record on screen, the field that was being
     /// typed into it, and the rules the contract was read by.
     reading: Option<(Option<FieldEdit>, SourceRules, LiveReading)>,
+    run_line: Option<RunLineCache>,
     field: Option<FieldEdit>,
     focus_name: bool,
     pending_delete: Option<StimulusId>,
@@ -288,6 +298,36 @@ impl StimulusEditorState {
         reading
     }
 
+    /// The specification a run's deck carries for a file-backed stimulus,
+    /// naming the file where the run reads it; `None` for every other type,
+    /// whose run line is the line the stimulus states.
+    pub fn run_line(
+        &mut self,
+        record: &StimulusDefinition,
+        data_root: Option<&std::path::Path>,
+    ) -> Option<String> {
+        use crate::state::stimulus_library::definition::StimulusFamily;
+        if !matches!(
+            record.family(),
+            StimulusFamily::PwlFile | StimulusFamily::WaveFile
+        ) {
+            return None;
+        }
+        let normalized = record.normalized();
+        let reusable = self.run_line.as_ref().is_some_and(|cache| {
+            cache.record == normalized && cache.data_root.as_deref() == data_root
+        });
+        if !reusable {
+            self.run_line = Some(RunLineCache {
+                record: normalized,
+                data_root: data_root.map(std::path::Path::to_path_buf),
+                line: crate::simulation::stimulus_realize::definition_run_spec(record, data_root)
+                    .ok(),
+            });
+        }
+        self.run_line.as_ref().and_then(|cache| cache.line.clone())
+    }
+
     /// How many times this editor has asked the engine for a waveform.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
@@ -404,6 +444,11 @@ pub const PURPOSE_FIELD: &str = "purpose";
 /// typed as `pwl_data.<slot>`, the slot counting times and levels alike.
 pub const POINTS_FIELD: &str = "pwl_data";
 
+/// The field a multi-tone sine's added tones are filed under. One cell of the
+/// tones table is typed as `tones.<slot>`, three slots to a tone: amplitude,
+/// frequency and phase.
+pub const TONES_FIELD: &str = "tones";
+
 /// A pulse's repetition rate, `1 / PER`, typed as a frequency.
 ///
 /// Not a field of the card, and never written into the record: typing it
@@ -457,12 +502,53 @@ pub fn field_definition(
     record: &StimulusDefinition,
     field: &str,
 ) -> Option<crate::state::PropertyDefinition> {
-    sheet.get(field).cloned().or_else(|| {
-        derived_fields(record.family())
-            .iter()
-            .find(|definition| definition.name == field)
-            .cloned()
-    })
+    sheet
+        .get(field)
+        .cloned()
+        .or_else(|| {
+            derived_fields(record.family())
+                .iter()
+                .find(|definition| definition.name == field)
+                .cloned()
+        })
+        .or_else(|| tone_slot(field).map(|slot| tone_cell(record, slot)))
+}
+
+/// The definitions of every cell of a multi-tone sine's tones table, one per
+/// word its added tones hold, a last tone short of a word included.
+#[must_use]
+pub fn tone_cells(record: &StimulusDefinition) -> Vec<crate::state::PropertyDefinition> {
+    let words = read_field(record, TONES_FIELD)
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|word| !word.is_empty())
+        .count();
+    (0..words.div_ceil(3) * 3)
+        .map(|slot| tone_cell(record, slot))
+        .collect()
+}
+
+/// The definition one cell of the tones table is checked by: the amplitude
+/// in the source's own unit, the frequency in hertz, the phase in degrees.
+fn tone_cell(record: &StimulusDefinition, slot: usize) -> crate::state::PropertyDefinition {
+    use crate::state::{PropertyDefinition, PropertyType};
+
+    let field = format!("{TONES_FIELD}.{slot}");
+
+    let (name, unit) = match slot % 3 {
+        0 => (
+            "Amplitude",
+            match record.kind() {
+                crate::state::stimulus_library::definition::StimulusKind::Voltage => "V",
+                crate::state::stimulus_library::definition::StimulusKind::Current => "A",
+            },
+        ),
+        1 => ("Frequency", "Hz"),
+        _ => ("Phase", "deg"),
+    };
+    PropertyDefinition::new(field)
+        .with_display_name(format!("{name} of added tone {}", slot / 3 + 1))
+        .with_type(PropertyType::Number)
+        .with_unit(unit)
 }
 
 /// A number typed into a field measured in `unit`, as the field reads it:
@@ -542,6 +628,16 @@ pub fn point_slot(field: &str) -> Option<usize> {
         .and_then(|slot| slot.parse::<usize>().ok())
 }
 
+/// The slot of the tones table cell `field` names, `tones.<slot>`, or `None`
+/// for any other field.
+#[must_use]
+pub fn tone_slot(field: &str) -> Option<usize> {
+    field
+        .strip_prefix(TONES_FIELD)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .and_then(|slot| slot.parse::<usize>().ok())
+}
+
 /// Write one field into a record, in the instance's own spelling.
 ///
 /// The primary field is what `Component::value` carries and everything else
@@ -581,6 +677,20 @@ pub fn write_field(record: &mut StimulusDefinition, field: &str, value: &str) {
         if table != held {
             write_field(record, POINTS_FIELD, &table.text());
         }
+        return;
+    }
+    if let Some(slot) = tone_slot(field) {
+        let mut words = read_field(record, TONES_FIELD)
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|word| !word.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        if slot < words.len().div_ceil(3) * 3 {
+            words.resize(words.len().div_ceil(3) * 3, "0".to_owned());
+            let typed = value.trim();
+            words[slot] = if typed.is_empty() { "0" } else { typed }.to_owned();
+        }
+        write_field(record, TONES_FIELD, &words.join(" "));
         return;
     }
     let primary =
@@ -652,6 +762,16 @@ fn own_field(record: &StimulusDefinition, field: &str) -> Option<String> {
     }
     if field == PULSE_FREQUENCY_FIELD || field == PULSE_DUTY_FIELD {
         return Some(read_pulse_rate(record, field));
+    }
+    if let Some(slot) = tone_slot(field) {
+        return Some(
+            read_field(record, TONES_FIELD)
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .filter(|word| !word.is_empty())
+                .nth(slot)
+                .unwrap_or_default()
+                .to_owned(),
+        );
     }
     let primary =
         crate::properties::property_bridge::get_primary_property_name(record.component_type());

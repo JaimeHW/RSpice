@@ -62,6 +62,19 @@ const PAT_REST: [(&str, &str); 7] = [
     ("repeat_count", "0"),
 ];
 
+/// The fields a bit sequence writes after its high level. Its taps and its
+/// jitter have no value of their own: empty taps take the standard taps of
+/// the register length, and empty jitter is none.
+const PRBS_REST: [(&str, &str); 7] = [
+    ("vlow", "0"),
+    ("td", "0"),
+    ("tr", "1n"),
+    ("tf", "1n"),
+    ("rate", "100Meg"),
+    ("seed", "1"),
+    ("length", "7"),
+];
+
 /// A noise train's fields.
 const TRNOISE: [(&str, &str); 7] = [
     ("na", "1n"),
@@ -129,6 +142,8 @@ pub fn field_default(kind: ComponentType, field: &str) -> Option<&'static str> {
             | K::CurrentSourcePat
             | K::CurrentSourceNoise
             | K::CurrentSourceRandom
+            | K::CurrentSourcePrbs
+            | K::CurrentSourceMultiTone
     );
     // A full-scale level: 1 V for a voltage source, 1 mA for a current one.
     let full_scale = if current { "1m" } else { "1" };
@@ -179,6 +194,17 @@ pub fn field_default(kind: ComponentType, field: &str) -> Option<&'static str> {
             .or_else(|| find(&PAT_REST)),
         K::VoltageSourceNoise | K::CurrentSourceNoise => find(&TRNOISE),
         K::VoltageSourceRandom | K::CurrentSourceRandom => find(&TRRANDOM),
+        K::VoltageSourcePrbs | K::CurrentSourcePrbs => (field == "vhigh")
+            .then_some(full_scale)
+            .or_else(|| find(&PRBS_REST)),
+        // One added tone at twice the sine's frequency and half its amplitude,
+        // so a new multi-tone source is two tones, as the type says.
+        K::VoltageSourceMultiTone => first(["vo", "va"], ["0", full_scale])
+            .or_else(|| find(&SIN_TIMING))
+            .or_else(|| (field == "tones").then_some("500m 2Meg 0")),
+        K::CurrentSourceMultiTone => first(["io", "ia"], ["0", full_scale])
+            .or_else(|| find(&SIN_TIMING))
+            .or_else(|| (field == "tones").then_some("500u 2Meg 0")),
         _ => None,
     }
 }

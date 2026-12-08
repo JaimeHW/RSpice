@@ -11,7 +11,10 @@
 //! nothing else in the product knows about. The one exception is a second way
 //! of typing the sheet's own fields, a pulse's frequency and duty cycle, which
 //! the editor state declares ([`crate::workbench::state::derived_fields`]) and
-//! which writes PER and PW and nothing else.
+//! which writes PER and PW and nothing else. A multi-tone sine's added tones
+//! are its sheet's one `tones` field, edited as a table of its words
+//! ([`super::tones`]), and a bit sequence's jitter is its sheet's "Jitter"
+//! group, under "More" as the distortion tones are.
 //!
 //! An empty field is not an unset field. It means "leave it to the engine",
 //! and what the engine does then is the sheet's `default_value` for the ones
@@ -42,7 +45,7 @@ use crate::ui::tokens::{self, Tokens};
 use crate::workbench::MessageId;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::framework::feature::Cx;
-use crate::workbench::state::{derived_fields, read_field};
+use crate::workbench::state::{TONES_FIELD, derived_fields, read_field, tone_cells};
 
 use super::super::super::design_system::{
     Fact, PANEL_SECTION_H, PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, StatusMark,
@@ -52,7 +55,11 @@ use super::super::super::design_system::{
     property_row_width_for_label, remember_fold, section_header,
 };
 use super::{Severity, Stage, StageAction};
-use super::{data_file, pwl};
+use super::{data_file, pwl, tones};
+
+/// The sheet group a bit sequence's jitter is in, which the shape column
+/// keeps under "More".
+const JITTER_CATEGORY: &str = "Jitter";
 
 /// The fields of the operating-point column, whichever family's sheet
 /// declares them.
@@ -789,6 +796,14 @@ fn shape_height(
             StimulusFamily::Pwl => pwl::points_height(ui, stage, sheet, width),
             StimulusFamily::PwlFile => data_file::file_height(ui, cx, stage, sheet, width),
             StimulusFamily::WaveFile => data_file::wave_height(ui, cx, stage, sheet, width),
+            StimulusFamily::MultiTone => {
+                grid_height(ui, stage, &grid_fields(sheet, stage), width)
+                    + tones::tones_height(ui, stage, width)
+            }
+            StimulusFamily::Prbs => {
+                grid_height(ui, stage, &grid_fields(sheet, stage), width)
+                    + jitter_height(ui, stage, sheet, width)
+            }
             _ => grid_height(ui, stage, &grid_fields(sheet, stage), width),
         }
 }
@@ -819,7 +834,83 @@ fn shape_column(
         StimulusFamily::Pwl => pwl::points_editor(ui, cx, stage, sheet, actions),
         StimulusFamily::PwlFile => data_file::file_editor(ui, cx, stage, sheet, actions),
         StimulusFamily::WaveFile => data_file::wave_editor(ui, cx, stage, sheet, actions),
+        StimulusFamily::MultiTone => {
+            field_grid(ui, cx, stage, &grid_fields(sheet, stage), actions);
+            tones::tones_editor(ui, cx, stage, actions);
+        }
+        StimulusFamily::Prbs => {
+            field_grid(ui, cx, stage, &grid_fields(sheet, stage), actions);
+            jitter_more(ui, cx, stage, sheet, actions);
+        }
         _ => field_grid(ui, cx, stage, &grid_fields(sheet, stage), actions),
+    }
+}
+
+/// A bit sequence's jitter fields, in the sheet's order.
+fn jitter_fields(sheet: &PropertySheet) -> Vec<&PropertyDefinition> {
+    sheet
+        .iter()
+        .filter(|definition| definition.category == JITTER_CATEGORY)
+        .collect()
+}
+
+/// The fold that keeps a bit sequence's jitter.
+fn jitter_id() -> egui::Id {
+    egui::Id::new("workbench.stimulus.program.more.jitter")
+}
+
+/// Whether the jitter fold is open: as the reader left it, and always while
+/// a jitter field has something to say.
+fn jitter_is_open(ui: &Ui, stage: &Stage, fields: &[&PropertyDefinition]) -> bool {
+    fold_is_open(ui, jitter_id(), false)
+        || fields.iter().any(|definition| {
+            stage
+                .field_findings(&definition.name)
+                .any(|finding| finding.severity != Severity::Note)
+        })
+}
+
+/// The jitter under "More": none unless the reader asks for it, which is
+/// what a bit sequence for a link test usually starts as.
+fn jitter_more(
+    ui: &mut Ui,
+    cx: &Cx<'_, DesignFeature>,
+    stage: &Stage,
+    sheet: &PropertySheet,
+    actions: &mut Vec<StageAction>,
+) {
+    let fields = jitter_fields(sheet);
+    if fields.is_empty() {
+        return;
+    }
+    let messages = cx.wb.messages();
+    let open = jitter_is_open(ui, stage, &fields);
+    let reach = ui.available_rect_before_wrap().x_range();
+    let response = group_fold_across(
+        ui,
+        &messages.text(MessageId::StimulusMore),
+        Some(&messages.text(MessageId::StimulusMoreJitter)),
+        open,
+        reach,
+    );
+    if fold_pressed(&response) {
+        remember_fold(ui, jitter_id(), !open);
+    }
+    if open {
+        ui.add_space(HEAD_GAP);
+        field_grid(ui, cx, stage, &fields, actions);
+    }
+}
+
+/// What [`jitter_more`] will take.
+fn jitter_height(ui: &Ui, stage: &Stage, sheet: &PropertySheet, width: f32) -> f32 {
+    let fields = jitter_fields(sheet);
+    if fields.is_empty() {
+        0.0
+    } else if jitter_is_open(ui, stage, &fields) {
+        PANEL_SECTION_H + HEAD_GAP + grid_height(ui, stage, &fields, width)
+    } else {
+        PANEL_SECTION_H
     }
 }
 
@@ -864,7 +955,7 @@ fn shape_fields_of<'a>(
         .iter()
         .filter(|definition| categories.contains(&definition.category))
         .filter(|definition| !is_bias_field(&definition.name))
-        .filter(|definition| definition.name != "name" && definition.name != "symbol")
+        .filter(|definition| !["name", "symbol", TONES_FIELD].contains(&definition.name.as_str()))
         .collect()
 }
 
@@ -884,7 +975,14 @@ pub(super) fn editable_fields(
     fields.extend(fields_of(sheet, &DISTORTION_FIELDS));
     fields.extend(shape_fields_of(sheet, record));
     fields.extend(derived_fields(record.family()));
-    fields.into_iter().cloned().collect()
+    if record.family() == StimulusFamily::Prbs {
+        fields.extend(jitter_fields(sheet));
+    }
+    let mut fields: Vec<PropertyDefinition> = fields.into_iter().cloned().collect();
+    if record.family() == StimulusFamily::MultiTone {
+        fields.extend(tone_cells(record));
+    }
+    fields
 }
 
 /// The field an engine sentence is about: the first of the sheet's fields

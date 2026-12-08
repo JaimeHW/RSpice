@@ -28,7 +28,8 @@ pub mod value;
 
 pub use source_contract::{
     ContractStrength, SourceContractFinding, SourceFields, TRRANDOM_DISTRIBUTIONS,
-    field_text_problem, source_contract_findings, trrandom_distribution_number,
+    field_text_problem, prbs_taps, source_contract_findings, tone_rows,
+    trrandom_distribution_number,
 };
 
 /// Registry of property sheets for all component types.

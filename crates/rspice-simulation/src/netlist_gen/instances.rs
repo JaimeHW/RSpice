@@ -204,6 +204,8 @@ impl<'a> NetlistGenerator<'a> {
             | ComponentType::VoltageSourcePat
             | ComponentType::VoltageSourceNoise
             | ComponentType::VoltageSourceRandom
+            | ComponentType::VoltageSourcePrbs
+            | ComponentType::VoltageSourceMultiTone
             | ComponentType::CurrentSource
             | ComponentType::CurrentSourceAc
             | ComponentType::CurrentSourcePulse
@@ -215,7 +217,9 @@ impl<'a> NetlistGenerator<'a> {
             | ComponentType::CurrentSourceAm
             | ComponentType::CurrentSourcePat
             | ComponentType::CurrentSourceNoise
-            | ComponentType::CurrentSourceRandom => {
+            | ComponentType::CurrentSourceRandom
+            | ComponentType::CurrentSourcePrbs
+            | ComponentType::CurrentSourceMultiTone => {
                 self.generate_independent_source(component, &node_names, &instance_name)
             }
 

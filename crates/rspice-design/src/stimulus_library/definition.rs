@@ -156,7 +156,9 @@ impl StimulusKind {
             | ComponentType::VoltageSourceAm
             | ComponentType::VoltageSourcePat
             | ComponentType::VoltageSourceNoise
-            | ComponentType::VoltageSourceRandom => Self::Voltage,
+            | ComponentType::VoltageSourceRandom
+            | ComponentType::VoltageSourcePrbs
+            | ComponentType::VoltageSourceMultiTone => Self::Voltage,
             _ => Self::Current,
         })
     }
@@ -221,14 +223,19 @@ pub enum StimulusFamily {
     Trnoise,
     /// `TRRANDOM(TYPE TS TD PARAM1 PARAM2)`.
     Trrandom,
+    /// `LFSR(VLOW VHIGH TDELAY TRISE TFALL RATE SEED [TAPS])`.
+    Prbs,
+    /// `SIN(VO VA FREQ TD THETA PHASE) TONE(VA FREQ PHASE) …`.
+    MultiTone,
 }
 
 impl StimulusFamily {
     /// Every stimulus type, in the order the library lists them.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::Dc,
         Self::Pulse,
         Self::Sin,
+        Self::MultiTone,
         Self::Pwl,
         Self::PwlFile,
         Self::WaveFile,
@@ -236,6 +243,7 @@ impl StimulusFamily {
         Self::Sffm,
         Self::Am,
         Self::Pat,
+        Self::Prbs,
         Self::Trnoise,
         Self::Trrandom,
     ];
@@ -262,6 +270,10 @@ impl StimulusFamily {
             ComponentType::VoltageSourceNoise | ComponentType::CurrentSourceNoise => Self::Trnoise,
             ComponentType::VoltageSourceRandom | ComponentType::CurrentSourceRandom => {
                 Self::Trrandom
+            }
+            ComponentType::VoltageSourcePrbs | ComponentType::CurrentSourcePrbs => Self::Prbs,
+            ComponentType::VoltageSourceMultiTone | ComponentType::CurrentSourceMultiTone => {
+                Self::MultiTone
             }
             _ => return None,
         })
@@ -297,6 +309,10 @@ impl StimulusFamily {
             (Self::Trnoise, StimulusKind::Current) => ComponentType::CurrentSourceNoise,
             (Self::Trrandom, StimulusKind::Voltage) => ComponentType::VoltageSourceRandom,
             (Self::Trrandom, StimulusKind::Current) => ComponentType::CurrentSourceRandom,
+            (Self::Prbs, StimulusKind::Voltage) => ComponentType::VoltageSourcePrbs,
+            (Self::Prbs, StimulusKind::Current) => ComponentType::CurrentSourcePrbs,
+            (Self::MultiTone, StimulusKind::Voltage) => ComponentType::VoltageSourceMultiTone,
+            (Self::MultiTone, StimulusKind::Current) => ComponentType::CurrentSourceMultiTone,
         }
     }
 
@@ -316,6 +332,8 @@ impl StimulusFamily {
             Self::Pat => "PAT",
             Self::Trnoise => "TRNOISE",
             Self::Trrandom => "TRRANDOM",
+            Self::Prbs => "LFSR",
+            Self::MultiTone => "SIN TONE",
         }
     }
 
@@ -336,6 +354,8 @@ impl StimulusFamily {
             Self::Pat => "Pattern",
             Self::Trnoise => "Noise",
             Self::Trrandom => "Random",
+            Self::Prbs => "PRBS",
+            Self::MultiTone => "Multi-tone",
         }
     }
 
@@ -357,6 +377,8 @@ impl StimulusFamily {
             Self::Pat => "PAT",
             Self::Trnoise => "TRNOISE",
             Self::Trrandom => "TRRANDOM",
+            Self::Prbs => "LFSR",
+            Self::MultiTone => "SIN … TONE",
         };
         (!self.plain_name().eq_ignore_ascii_case(keyword) && self != Self::Dc).then_some(keyword)
     }
@@ -377,6 +399,8 @@ impl StimulusFamily {
             Self::Pat => "pat",
             Self::Trnoise => "trnoise",
             Self::Trrandom => "trrandom",
+            Self::Prbs => "prbs",
+            Self::MultiTone => "tones",
         }
     }
 }
@@ -816,7 +840,7 @@ mod tests {
         }
         seen.sort_by_key(|kind| format!("{kind:?}"));
         seen.dedup();
-        assert_eq!(seen.len(), 22);
+        assert_eq!(seen.len(), 26);
     }
 
     #[test]

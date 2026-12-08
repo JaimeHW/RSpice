@@ -44,6 +44,8 @@ impl ComponentType {
                 | ComponentType::VoltageSourcePat
                 | ComponentType::VoltageSourceNoise
                 | ComponentType::VoltageSourceRandom
+                | ComponentType::VoltageSourcePrbs
+                | ComponentType::VoltageSourceMultiTone
                 | ComponentType::CurrentSourceAc
                 | ComponentType::CurrentSourcePulse
                 | ComponentType::CurrentSourceSin
@@ -55,6 +57,8 @@ impl ComponentType {
                 | ComponentType::CurrentSourcePat
                 | ComponentType::CurrentSourceNoise
                 | ComponentType::CurrentSourceRandom
+                | ComponentType::CurrentSourcePrbs
+                | ComponentType::CurrentSourceMultiTone
                 | ComponentType::Vcvs
                 | ComponentType::Vccs
                 | ComponentType::Ccvs

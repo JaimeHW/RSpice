@@ -280,6 +280,16 @@ const SOURCES: &[ComponentPaletteEntry] = &[
         &["vrandom", "trrandom"],
     ),
     entry(
+        T::VoltageSourcePrbs,
+        "PRBS Voltage Source",
+        &["vprbs", "prbs", "lfsr", "pseudo-random bit sequence"],
+    ),
+    entry(
+        T::VoltageSourceMultiTone,
+        "Multi-tone Voltage Source",
+        &["vtone", "multi-tone", "two-tone", "tone"],
+    ),
+    entry(
         T::CurrentSource,
         "Current Source",
         &["i", "idc", "dc current", "bias current"],
@@ -334,6 +344,16 @@ const SOURCES: &[ComponentPaletteEntry] = &[
         T::CurrentSourceRandom,
         "Random Current Source",
         &["irandom", "trrandom"],
+    ),
+    entry(
+        T::CurrentSourcePrbs,
+        "PRBS Current Source",
+        &["iprbs", "prbs", "lfsr"],
+    ),
+    entry(
+        T::CurrentSourceMultiTone,
+        "Multi-tone Current Source",
+        &["itone", "multi-tone", "two-tone"],
     ),
 ];
 

@@ -379,6 +379,8 @@ fn family_stem(component: &Component) -> Option<&'static str> {
         StimulusFamily::Pat => "pat",
         StimulusFamily::Trnoise => "trnoise",
         StimulusFamily::Trrandom => "trrandom",
+        StimulusFamily::Prbs => "prbs",
+        StimulusFamily::MultiTone => "tones",
     })
 }
 

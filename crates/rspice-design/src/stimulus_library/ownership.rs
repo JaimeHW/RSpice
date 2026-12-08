@@ -123,6 +123,10 @@ pub fn family_fields(kind: ComponentType) -> &'static [&'static str] {
         "dc", "na", "nt", "nalpha", "namp", "rtsam", "rtscapt", "rtsemt",
     ];
     const TRRANDOM: &[&str] = &["dc", "type", "ts", "td", "param1", "param2"];
+    const PRBS: &[&str] = &[
+        "dc", "vlow", "vhigh", "rate", "td", "tr", "tf", "length", "seed", "taps", "rjrms",
+        "rjseed", "pjamp", "pjfreq", "pjtype",
+    ];
     const PWL: &[&str] = &["dc", "pwl_data", "td", "r"];
     const PWL_FILE: &[&str] = &[
         "dc", "file", "td", "r", "tscale", "vscale", "toffset", "voffset", "chan",
@@ -159,6 +163,13 @@ pub fn family_fields(kind: ComponentType) -> &'static [&'static str] {
         ComponentType::VoltageSourcePat | ComponentType::CurrentSourcePat => PAT,
         ComponentType::VoltageSourceNoise | ComponentType::CurrentSourceNoise => TRNOISE,
         ComponentType::VoltageSourceRandom | ComponentType::CurrentSourceRandom => TRRANDOM,
+        ComponentType::VoltageSourcePrbs | ComponentType::CurrentSourcePrbs => PRBS,
+        ComponentType::VoltageSourceMultiTone => {
+            &["dc", "vo", "va", "freq", "td", "theta", "phase", "tones"]
+        }
+        ComponentType::CurrentSourceMultiTone => {
+            &["dc", "io", "ia", "freq", "td", "theta", "phase", "tones"]
+        }
         _ => &[],
     }
 }
@@ -172,7 +183,7 @@ pub const fn quantity_field_renames(
 ) -> &'static [(&'static str, &'static str)] {
     match family {
         StimulusFamily::Pulse | StimulusFamily::Exp => &[("v1", "i1"), ("v2", "i2")],
-        StimulusFamily::Sin => &[("vo", "io"), ("va", "ia")],
+        StimulusFamily::Sin | StimulusFamily::MultiTone => &[("vo", "io"), ("va", "ia")],
         _ => &[],
     }
 }

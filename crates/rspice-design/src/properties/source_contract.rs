@@ -321,9 +321,228 @@ pub fn source_contract_findings(
         ComponentType::VoltageSourceRandom | ComponentType::CurrentSourceRandom => {
             trrandom_findings(fields, &mut findings);
         }
+        ComponentType::VoltageSourcePrbs | ComponentType::CurrentSourcePrbs => {
+            prbs_findings(kind, fields, &mut findings);
+        }
+        ComponentType::VoltageSourceMultiTone | ComponentType::CurrentSourceMultiTone => {
+            multi_tone_findings(kind, fields, &mut findings);
+        }
         _ => {}
     }
     findings
+}
+
+/// `LFSR(VLOW VHIGH TDELAY TRISE TFALL RATE SEED [TAPS])` and its jitter.
+///
+/// The refusals are the parser's (`parser/source_specs/lfsr.rs`) and the
+/// source's own (`netlist/prbs.rs` `Prbs::new`, `prbs/lfsr.rs`
+/// `Register::new`): a bit rate or an edge time that is not positive, a seed
+/// or a tap that is not a whole number, taps whose largest is not a register
+/// of 2 to 32 stages, a seed that loads an all-zero register, and periodic
+/// jitter given half its pair.
+fn prbs_findings(
+    kind: ComponentType,
+    fields: &SourceFields<'_>,
+    findings: &mut Vec<SourceContractFinding>,
+) {
+    if fields.number("rate").is_some_and(|rate| rate <= 0.0) {
+        findings.push(SourceContractFinding::refusal(
+            "rate",
+            "RATE is the bit rate and must be greater than 0; the netlist parser refuses this \
+             card.",
+        ));
+    }
+    for (field, label) in [("tr", "TRISE"), ("tf", "TFALL")] {
+        if fields.number(field).is_some_and(|value| value <= 0.0) {
+            findings.push(SourceContractFinding::refusal(
+                field,
+                format!("{label} must be greater than 0; the netlist parser refuses this card."),
+            ));
+        }
+    }
+    let seed = fields.number("seed");
+    let whole_seed = seed.filter(|seed| *seed >= 0.0 && seed.fract() == 0.0);
+    if seed.is_some() && whole_seed.is_none() {
+        findings.push(SourceContractFinding::refusal(
+            "seed",
+            "SEED must be a whole number, 0 or more; the netlist parser refuses this card.",
+        ));
+    }
+    let explicit = fields.text("taps");
+    let taps = match explicit.as_deref() {
+        Some(text) => {
+            let taps = prbs_taps(text);
+            if taps.is_none() {
+                findings.push(SourceContractFinding::refusal(
+                    "taps",
+                    "Write the taps as whole numbers from 1 to 32, such as 7 6; the netlist \
+                     parser refuses this card.",
+                ));
+            }
+            taps
+        }
+        None => fields
+            .number("length")
+            .or_else(|| {
+                crate::stimulus_library::defaults::field_default(kind, "length")
+                    .and_then(|length| length.parse().ok())
+            })
+            .filter(|length| length.fract() == 0.0 && *length >= 0.0)
+            .and_then(|length| u32::try_from(length as u64).ok())
+            .and_then(rspice_core_netlist::netlist::prbs_standard_taps)
+            .map(<[u32]>::to_vec),
+    };
+    if let Some(taps) = taps {
+        let length = taps.iter().copied().max().unwrap_or(0);
+        let lengths = rspice_core_netlist::netlist::PRBS_MIN_LENGTH
+            ..=rspice_core_netlist::netlist::PRBS_MAX_LENGTH;
+        if !lengths.contains(&length) {
+            findings.push(SourceContractFinding::refusal(
+                "taps",
+                format!(
+                    "The largest tap is the register length, which must be from {} to {}; the \
+                     netlist parser refuses this card.",
+                    lengths.start(),
+                    lengths.end()
+                ),
+            ));
+        } else {
+            if let Some(seed) = whole_seed
+                && (seed as u64) & ((1_u64 << length) - 1) == 0
+            {
+                findings.push(SourceContractFinding::refusal(
+                    "seed",
+                    format!(
+                        "SEED loads an all-zero {length}-stage register, which never changes: \
+                         its low {length} bits must not all be 0. The netlist parser refuses \
+                         this card."
+                    ),
+                ));
+            }
+            if explicit.is_none() {
+                findings.push(SourceContractFinding::note(
+                    "length",
+                    format!("The sequence repeats every {} bits.", (1_u64 << length) - 1),
+                ));
+            }
+        }
+    }
+    match (fields.text("pjamp"), fields.text("pjfreq")) {
+        (Some(_), None) => findings.push(SourceContractFinding::refusal(
+            "pjfreq",
+            "Periodic jitter needs its frequency, PJFREQ, as well as PJAMP; the netlist parser \
+             refuses one without the other.",
+        )),
+        (None, Some(_)) => findings.push(SourceContractFinding::refusal(
+            "pjamp",
+            "Periodic jitter needs its size, PJAMP, as well as PJFREQ; the netlist parser \
+             refuses one without the other.",
+        )),
+        _ => {}
+    }
+    if fields.number("td").is_some_and(|delay| delay > 0.0) {
+        findings.push(SourceContractFinding::note(
+            "td",
+            "Before TDELAY the output holds the first bit's level.",
+        ));
+    }
+}
+
+/// Explicit feedback taps as the editor takes them, `7 6`, `7, 6` or
+/// `[7, 6]`: whole numbers from 1 to 32, each once. `None` when they are not.
+#[must_use]
+pub fn prbs_taps(text: &str) -> Option<Vec<u32>> {
+    let mut taps = Vec::new();
+    for word in text
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '[' | ']'))
+        .filter(|word| !word.is_empty())
+    {
+        let tap = word
+            .parse::<u32>()
+            .ok()
+            .filter(|tap| (1..=32).contains(tap))?;
+        if taps.contains(&tap) {
+            return None;
+        }
+        taps.push(tap);
+    }
+    (!taps.is_empty()).then_some(taps)
+}
+
+/// The added tones of a multi-tone sine, one row of up to three words per
+/// tone: amplitude, frequency and phase in degrees, as the field holds them.
+#[must_use]
+pub fn tone_rows(text: &str) -> Vec<Vec<&str>> {
+    let words = text
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>();
+    words.chunks(3).map(<[&str]>::to_vec).collect()
+}
+
+/// `SIN(VO VA FREQ TD THETA PHASE) TONE(VA FREQ PHASE) …`.
+///
+/// The parser refuses a tone it cannot play (`parser/source_specs/multi_tone.rs`
+/// and `netlist/multi_tone.rs` `MultiTone::new`): a frequency that is not
+/// positive, and an added tone without its amplitude and frequency.
+fn multi_tone_findings(
+    kind: ComponentType,
+    fields: &SourceFields<'_>,
+    findings: &mut Vec<SourceContractFinding>,
+) {
+    if fields
+        .number("freq")
+        .is_some_and(|frequency| frequency <= 0.0)
+    {
+        findings.push(SourceContractFinding::refusal(
+            "freq",
+            "The first tone's frequency must be greater than 0; the netlist parser refuses this \
+             card.",
+        ));
+    }
+    if let Some(text) = fields.text("tones") {
+        for (index, row) in tone_rows(&text).iter().enumerate() {
+            let number = index + 1;
+            if row.len() < 2 {
+                findings.push(SourceContractFinding::refusal(
+                    "tones",
+                    format!(
+                        "Added tone {number} needs an amplitude and a frequency; the netlist \
+                         parser refuses this card."
+                    ),
+                ));
+                continue;
+            }
+            if rspice_vocabulary::quantity::parse_engineering_value(row[1])
+                .is_ok_and(|frequency| frequency <= 0.0)
+            {
+                findings.push(SourceContractFinding::refusal(
+                    "tones",
+                    format!(
+                        "Added tone {number} has a frequency of {}; a tone's frequency must be \
+                         greater than 0, and the netlist parser refuses this card.",
+                        row[1]
+                    ),
+                ));
+            }
+        }
+    }
+    if fields.number("theta").is_some_and(|damping| damping != 0.0) {
+        findings.push(SourceContractFinding::note(
+            "theta",
+            "A damped multi-tone sine is not periodic, so harmonic balance refuses it.",
+        ));
+    }
+    if fields.number("td").is_some_and(|delay| delay > 0.0) {
+        let offset = if is_current(kind) { "IO" } else { "VO" };
+        findings.push(SourceContractFinding::note(
+            "td",
+            format!(
+                "Before TD the output holds its value at TD: {offset} plus each tone's amplitude \
+                 times the sine of its phase."
+            ),
+        ));
+    }
 }
 
 /// The four TRRANDOM distributions, in the order the engine numbers them.
@@ -371,6 +590,8 @@ fn is_current(kind: ComponentType) -> bool {
             | ComponentType::CurrentSourceAm
             | ComponentType::CurrentSourceNoise
             | ComponentType::CurrentSourceRandom
+            | ComponentType::CurrentSourcePrbs
+            | ComponentType::CurrentSourceMultiTone
     )
 }
 

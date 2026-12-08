@@ -470,6 +470,82 @@ impl<'a> NetlistGenerator<'a> {
                     )
                 )
             }
+            ComponentType::VoltageSourcePrbs | ComponentType::CurrentSourcePrbs => {
+                // LFSR(VLOW VHIGH TDELAY TRISE TFALL RATE SEED [TAPS] jitter):
+                // HSPICE's card, with Spectre's jitter names inside the
+                // parentheses, where the parser reads them. Explicit taps win;
+                // otherwise the register length's standard maximal taps are
+                // written, so the line always carries the register it plays.
+                let params = rspice_design::parameters::parse_params_string(&component.params);
+                let field = |name: &str, primary: &str| {
+                    Self::get_param_owned(&params, name, primary, default(name))
+                };
+                let head = [
+                    field("vlow", value),
+                    field("vhigh", ""),
+                    field("td", ""),
+                    field("tr", ""),
+                    field("tf", ""),
+                    field("rate", ""),
+                    field("seed", ""),
+                ];
+                let mut specification = format!("LFSR({}", head.join(" "));
+                if let Some(taps) = Self::prbs_taps(&params, default("length")) {
+                    specification.push_str(&format!(" [{taps}]"));
+                }
+                let given = |name: &str| {
+                    params
+                        .get(name)
+                        .map(|value| value.trim())
+                        .filter(|value| !value.is_empty())
+                };
+                for (name, card) in [
+                    ("rjrms", "RJRMS"),
+                    ("rjseed", "RJSEED"),
+                    ("pjamp", "PJAMP"),
+                    ("pjfreq", "PJFREQ"),
+                ] {
+                    if let Some(value) = given(name) {
+                        specification.push_str(&format!(" {card}={value}"));
+                    }
+                }
+                // The shape of a periodic jitter there is none of says nothing.
+                if given("pjamp").is_some()
+                    && let Some(shape) = given("pjtype")
+                {
+                    specification.push_str(&format!(" PJTYPE={shape}"));
+                }
+                specification.push(')');
+                specification
+            }
+            ComponentType::VoltageSourceMultiTone | ComponentType::CurrentSourceMultiTone => {
+                // SIN(VO VA FREQ TD THETA PHASE) TONE(VA FREQ PHASE) ...: the
+                // sine states all six, because the parser wants its FREQ when
+                // tones are added to it.
+                let params = rspice_design::parameters::parse_params_string(&component.params);
+                let (offset, amplitude) = if component.kind == ComponentType::VoltageSourceMultiTone
+                {
+                    ("vo", "va")
+                } else {
+                    ("io", "ia")
+                };
+                let field = |name: &str, primary: &str| {
+                    Self::get_param_owned(&params, name, primary, default(name))
+                };
+                let head = [
+                    field(offset, value),
+                    field(amplitude, ""),
+                    field("freq", ""),
+                    field("td", ""),
+                    field("theta", ""),
+                    field("phase", ""),
+                ];
+                let mut specification = format!("SIN({})", head.join(" "));
+                for tone in rspice_design::properties::tone_rows(&field("tones", "")) {
+                    specification.push_str(&format!(" TONE({})", tone.join(" ")));
+                }
+                specification
+            }
             ComponentType::VoltageSourcePat | ComponentType::CurrentSourcePat => {
                 // PAT(VHI VLO TD TR TF TSAMPLE DATA [R=n]). The engine rejects a
                 // non-positive TR/TF/TSAMPLE and a DATA string without its
@@ -586,6 +662,46 @@ impl<'a> NetlistGenerator<'a> {
             vec![(period, ""), (count, "")]
         };
         format!("EXP({})", Self::waveform_arguments(&head, &tail))
+    }
+
+    /// The feedback taps a PRBS line carries, as the card lists them: the
+    /// explicit taps when the field holds any, else the standard maximal taps
+    /// of the register length. `None` when neither can be read here, such as
+    /// a length given by a design variable; the line then carries none, and
+    /// the parser's refusal says what to write.
+    fn prbs_taps(params: &HashMap<String, String>, default_length: &str) -> Option<String> {
+        let explicit = params
+            .get("taps")
+            .map(|taps| taps.trim())
+            .filter(|taps| !taps.is_empty());
+        let taps = match explicit {
+            Some(text) => {
+                return Some(
+                    text.split(|c: char| c.is_whitespace() || matches!(c, ',' | '[' | ']'))
+                        .filter(|word| !word.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                );
+            }
+            None => {
+                let length = params
+                    .get("length")
+                    .map(|length| length.trim())
+                    .filter(|length| !length.is_empty())
+                    .unwrap_or(default_length);
+                let length = rspice_vocabulary::quantity::parse_engineering_value(length).ok()?;
+                if length.fract() != 0.0 || length < 0.0 {
+                    return None;
+                }
+                rspice_core::netlist::prbs_standard_taps(u32::try_from(length as u64).ok()?)?
+            }
+        };
+        Some(
+            taps.iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", "),
+        )
     }
 
     fn waveform_arguments(head: &[String], tail: &[(String, &str)]) -> String {

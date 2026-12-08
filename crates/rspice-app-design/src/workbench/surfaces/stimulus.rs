@@ -28,6 +28,7 @@ mod identity;
 pub mod program;
 mod proof;
 mod pwl;
+mod tones;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod tests;
@@ -191,6 +192,9 @@ pub struct Stage {
     pub selected_point: Option<usize>,
     /// The specification this definition emits, or the generator's refusals.
     pub spec: Arc<Result<String, Vec<String>>>,
+    /// For a file-backed stimulus, the specification a run's deck carries,
+    /// naming the file where the run reads it, which the footer states.
+    pub run_line: Option<String>,
     /// Every placed source the active test's design reaches that follows
     /// this stimulus.
     pub users: Vec<StimulusUser>,
@@ -450,6 +454,10 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
         &variables,
         data_root.as_deref(),
     );
+    let run_line = cx
+        .state
+        .stimulus_editor
+        .run_line(&reading.record, data_root.as_deref());
     Some(Stage {
         held: reading.held,
         working: reading.record,
@@ -463,6 +471,7 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
         cursors,
         selected_point,
         spec: reading.spec,
+        run_line,
         users,
         project_users,
         findings,

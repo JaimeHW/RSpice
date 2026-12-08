@@ -53,6 +53,8 @@ mod master_index;
 mod models;
 mod part_sweeps;
 mod passives;
+#[cfg(test)]
+mod placed_source_runs;
 mod sheet_geometry;
 mod source_tables;
 mod subcircuits;

@@ -605,6 +605,8 @@ pub(super) fn onset(spec: &SourceSpec, timing: PreviewTiming) -> f64 {
         | SourceSpec::Pwl { delay, .. }
         | SourceSpec::PwlFile { delay, .. }
         | SourceSpec::TrRandom { delay, .. } => *delay,
+        SourceSpec::MultiTone(source) => source.delay,
+        SourceSpec::Prbs(prbs) => prbs.timing().delay,
         _ => 0.0,
     };
     if delay.is_finite() {
@@ -751,6 +753,16 @@ fn fit_span(spec: &SourceSpec, timing: PreviewTiming) -> f64 {
             let clock = source.timing();
             let bits = source.sequence_period().min(LEGIBLE_BITS) as f64;
             (clock.delay.max(0.0) + clock.bit_period * bits).min(stop)
+        }
+        // Three cycles of the slowest tone, so every tone is seen to beat
+        // against the others.
+        SourceSpec::MultiTone(source) => {
+            let slowest = source
+                .tones()
+                .iter()
+                .map(|tone| tone.frequency)
+                .fold(f64::INFINITY, f64::min);
+            (source.delay.max(0.0) + 3.0 / slowest).min(stop)
         }
         _ => stop,
     }

@@ -183,6 +183,18 @@ impl ComponentType {
                 Some("v_src_random.svg"),
                 Native,
             ),
+            // A bit sequence's runs are of unequal length and its edges
+            // slope, which is what tells it from a pattern's square bits.
+            VoltageSourcePrbs => (
+                "rspice.native.voltage_source.prbs",
+                Some("v_src_prbs.svg"),
+                Native,
+            ),
+            VoltageSourceMultiTone => (
+                "rspice.native.voltage_source.multi_tone",
+                Some("v_src_multi_tone.svg"),
+                Native,
+            ),
             CurrentSourceAc => (
                 "rspice.native.current_source.ac",
                 Some("i_src_ac.svg"),
@@ -236,6 +248,16 @@ impl ComponentType {
             CurrentSourceRandom => (
                 "rspice.native.current_source.random",
                 Some("i_src_random.svg"),
+                Native,
+            ),
+            CurrentSourcePrbs => (
+                "rspice.native.current_source.prbs",
+                Some("i_src_prbs.svg"),
+                Native,
+            ),
+            CurrentSourceMultiTone => (
+                "rspice.native.current_source.multi_tone",
+                Some("i_src_multi_tone.svg"),
                 Native,
             ),
             Vcvs => ("rspice.native.vcvs", Some("vcvs.svg"), Native),

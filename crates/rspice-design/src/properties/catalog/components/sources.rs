@@ -62,6 +62,22 @@ impl PropertyCatalog {
             self.sheets
                 .insert(pwl_file, Self::create_pwl_file_sheet(driven));
         }
+        for (driven, prbs, multi_tone) in [
+            (
+                Driven::Voltage,
+                ComponentType::VoltageSourcePrbs,
+                ComponentType::VoltageSourceMultiTone,
+            ),
+            (
+                Driven::Current,
+                ComponentType::CurrentSourcePrbs,
+                ComponentType::CurrentSourceMultiTone,
+            ),
+        ] {
+            self.sheets.insert(prbs, Self::create_prbs_sheet(driven));
+            self.sheets
+                .insert(multi_tone, Self::create_multi_tone_sheet(driven));
+        }
 
         self.register_rf_port();
         self.register_loop_probe();

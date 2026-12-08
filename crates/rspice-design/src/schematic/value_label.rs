@@ -46,7 +46,11 @@ pub fn source_function_line(component: &Component) -> Option<String> {
         | Kind::VoltageSourceNoise
         | Kind::CurrentSourceNoise
         | Kind::VoltageSourceRandom
-        | Kind::CurrentSourceRandom => {
+        | Kind::VoltageSourcePrbs
+        | Kind::VoltageSourceMultiTone
+        | Kind::CurrentSourceRandom
+        | Kind::CurrentSourcePrbs
+        | Kind::CurrentSourceMultiTone => {
             let label = format_source_label(component);
             let mut lines = label.lines();
             let function = lines.next()?;
@@ -146,6 +150,10 @@ fn format_source_label(component: &Component) -> String {
         ComponentType::CurrentSourceNoise => format_noise_label(&params, primary, false),
         ComponentType::VoltageSourceRandom => format_random_label(&params, primary, true),
         ComponentType::CurrentSourceRandom => format_random_label(&params, primary, false),
+        ComponentType::VoltageSourcePrbs => format_prbs_label(&params, primary, true),
+        ComponentType::CurrentSourcePrbs => format_prbs_label(&params, primary, false),
+        ComponentType::VoltageSourceMultiTone => format_multi_tone_label(&params, primary, true),
+        ComponentType::CurrentSourceMultiTone => format_multi_tone_label(&params, primary, false),
         _ => primary_or_default(component.value.as_str(), "0").to_string(),
     }
 }
@@ -547,6 +555,62 @@ fn format_random_label(
         lines.push(format!("TD: {}", td));
     }
 
+    lines.join("\n")
+}
+
+/// `LFSR`: the bit rate, the two levels, and the register as it was stated,
+/// by its taps or by its length.
+fn format_prbs_label(params: &HashMap<String, String>, primary: &str, is_voltage: bool) -> String {
+    let unit = if is_voltage { "V" } else { "A" };
+    let low = get_param_with_aliases(params, &["vlow"], primary, "0");
+    let high = get_param_with_aliases(params, &["vhigh"], "", if is_voltage { "1" } else { "1m" });
+    let rate = get_param_with_aliases(params, &["rate"], "", "100Meg");
+    let mut lines = vec![
+        "LFSR".to_string(),
+        format!("Rate: {}", rate),
+        format!("High: {} {}", high, unit),
+        format!("Low: {} {}", low, unit),
+    ];
+    match get_param_optional(params, &["taps"]) {
+        Some(taps) => lines.push(format!("Taps: {}", taps)),
+        None => lines.push(format!(
+            "Length: {}",
+            get_param_with_aliases(params, &["length"], "", "7")
+        )),
+    }
+    if let Some(td) = get_param_optional(params, &["td"])
+        && !is_default_value(td, "0")
+    {
+        lines.push(format!("TD: {}", td));
+    }
+    lines.join("\n")
+}
+
+/// `SIN … TONE`: the first tone's frequency and how many tones are added.
+fn format_multi_tone_label(
+    params: &HashMap<String, String>,
+    primary: &str,
+    is_voltage: bool,
+) -> String {
+    let (offset_keys, amp_keys, unit) = if is_voltage {
+        (&["vo"][..], &["va"][..], "V")
+    } else {
+        (&["io"][..], &["ia"][..], "A")
+    };
+    let offset = get_param_with_aliases(params, offset_keys, primary, "0");
+    let amp = get_param_with_aliases(params, amp_keys, "", if is_voltage { "1" } else { "1m" });
+    let freq = get_param_with_aliases(params, &["freq"], "", "1Meg");
+    let added = get_param_optional(params, &["tones"])
+        .map_or(1, |tones| tones.split_whitespace().count().div_ceil(3));
+    let mut lines = vec![
+        "SIN TONE".to_string(),
+        format!("Amp: {} {}", amp, unit),
+        format!("Freq: {}", freq),
+        format!("Tones: {}", added + 1),
+    ];
+    if !is_default_value(offset, "0") {
+        lines.push(format!("Offset: {} {}", offset, unit));
+    }
     lines.join("\n")
 }
 

@@ -1135,6 +1135,37 @@ pub(crate) fn paint_family_mark(
                 pos2(x(1.0), y(0.6)),
             ]);
         }
+        // Runs of unequal length between sloped edges: a sequence, where a
+        // pattern's mark is square bits.
+        StimulusFamily::Prbs => {
+            line(vec![
+                pos2(x(0.0), y(0.15)),
+                pos2(x(0.1), y(0.15)),
+                pos2(x(0.16), y(0.85)),
+                pos2(x(0.28), y(0.85)),
+                pos2(x(0.34), y(0.15)),
+                pos2(x(0.58), y(0.15)),
+                pos2(x(0.64), y(0.85)),
+                pos2(x(0.76), y(0.85)),
+                pos2(x(0.82), y(0.15)),
+                pos2(x(1.0), y(0.15)),
+            ]);
+        }
+        // Two tones summed, which beat: more than one sine.
+        StimulusFamily::MultiTone => {
+            line(
+                (0..=32_u8)
+                    .map(|step| {
+                        let fraction = f32::from(step) / 32.0;
+                        let turn = fraction * std::f32::consts::TAU;
+                        pos2(
+                            x(fraction),
+                            y(0.5 + 0.24 * (2.0 * turn).sin() + 0.16 * (5.0 * turn).sin()),
+                        )
+                    })
+                    .collect(),
+            );
+        }
     }
 }
 

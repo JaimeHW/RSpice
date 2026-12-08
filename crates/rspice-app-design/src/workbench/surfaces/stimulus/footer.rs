@@ -20,6 +20,11 @@
 //! field it is about, which is where the reader who can act on it is looking.
 //! The identity band's error chip states how many findings the deck would
 //! refuse.
+//!
+//! A file-backed stimulus is the one exception to "as the stimulus states
+//! it": its line names the file where a run reads it, the project's data
+//! folder or the stored copy, because which file a run reads is the question
+//! a reader of that line is asking.
 
 use egui::{Sense, Ui, UiBuilder, Vec2};
 
@@ -62,9 +67,10 @@ pub(super) fn show(
     row.add_space(INSET);
 
     let refusals;
-    let spec = match stage.spec.as_ref() {
-        Ok(text) => Ok(text.as_str()),
-        Err(errors) => {
+    let spec = match (stage.spec.as_ref(), stage.run_line.as_deref()) {
+        (Ok(_), Some(run_line)) => Ok(run_line),
+        (Ok(text), None) => Ok(text.as_str()),
+        (Err(errors), _) => {
             refusals = errors.join("; ");
             Err(refusals.as_str())
         }

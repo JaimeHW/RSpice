@@ -53,6 +53,9 @@ pub fn get_primary_property_name(kind: ComponentType) -> &'static str {
         // canvas value carries. See `independent_source_parameter_names`, where
         // `ts` is likewise the one field the primary value falls back to.
         ComponentType::VoltageSourceRandom | ComponentType::CurrentSourceRandom => "ts",
+        ComponentType::VoltageSourcePrbs | ComponentType::CurrentSourcePrbs => "vlow",
+        ComponentType::VoltageSourceMultiTone => "vo",
+        ComponentType::CurrentSourceMultiTone => "io",
         ComponentType::Diode
         | ComponentType::Nmos
         | ComponentType::Pmos

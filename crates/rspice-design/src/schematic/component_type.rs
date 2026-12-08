@@ -90,6 +90,12 @@ pub enum ComponentType {
     /// Random Voltage Source — TRRANDOM's piecewise-constant draw
     /// (SPICE prefix: V)
     VoltageSourceRandom,
+    /// Pseudo-random bit sequence voltage source — HSPICE's `LFSR`
+    /// (SPICE prefix: V)
+    VoltageSourcePrbs,
+    /// Multi-tone sine voltage source — a `SIN` with added `TONE`s
+    /// (SPICE prefix: V)
+    VoltageSourceMultiTone,
     /// AC Current Source (SPICE prefix: I)
     CurrentSourceAc,
     /// Pulse Current Source (SPICE prefix: I)
@@ -113,6 +119,12 @@ pub enum ComponentType {
     /// Random Current Source — TRRANDOM's piecewise-constant draw
     /// (SPICE prefix: I)
     CurrentSourceRandom,
+    /// Pseudo-random bit sequence current source — HSPICE's `LFSR`
+    /// (SPICE prefix: I)
+    CurrentSourcePrbs,
+    /// Multi-tone sine current source — a `SIN` with added `TONE`s
+    /// (SPICE prefix: I)
+    CurrentSourceMultiTone,
     /// Voltage-Controlled Voltage Source (SPICE prefix: E)
     Vcvs,
     /// Voltage-Controlled Current Source (SPICE prefix: G)
@@ -211,7 +223,7 @@ impl ComponentType {
     /// Exhaustive component-family inventory used by schema, editor, and
     /// netlist contract tests. Adding a new enum variant must update this
     /// list, making missing commercial editor coverage visible immediately.
-    pub const ALL: [Self; 86] = [
+    pub const ALL: [Self; 90] = [
         Self::Resistor,
         Self::Capacitor,
         Self::Inductor,
@@ -249,6 +261,8 @@ impl ComponentType {
         Self::VoltageSourcePat,
         Self::VoltageSourceNoise,
         Self::VoltageSourceRandom,
+        Self::VoltageSourcePrbs,
+        Self::VoltageSourceMultiTone,
         Self::CurrentSourceAc,
         Self::CurrentSourcePulse,
         Self::CurrentSourceSin,
@@ -260,6 +274,8 @@ impl ComponentType {
         Self::CurrentSourcePat,
         Self::CurrentSourceNoise,
         Self::CurrentSourceRandom,
+        Self::CurrentSourcePrbs,
+        Self::CurrentSourceMultiTone,
         Self::Vcvs,
         Self::Vccs,
         Self::Ccvs,

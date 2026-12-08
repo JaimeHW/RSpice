@@ -17,7 +17,8 @@ use crate::state::stimulus_library::definition::{
 use crate::ui::accessibility::counted;
 use crate::workbench::app_state::Model;
 use crate::workbench::state::{
-    NAME_FIELD, StimulusEditorState, WorkbenchSession, point_slot, read_field, write_field,
+    NAME_FIELD, StimulusEditorState, WorkbenchSession, point_slot, read_field, tone_slot,
+    write_field,
 };
 
 /// The one answer that deletes a stimulus sources follow, saying what it
@@ -337,7 +338,7 @@ pub fn commit_field(
             );
             write_typed_or_keep(stimulus, selection, editor, model, wb, typed);
         }
-        None if point_slot(field).is_some() => {}
+        None if point_slot(field).is_some() || tone_slot(field).is_some() => {}
         _ => write_typed_or_keep(stimulus, selection, editor, model, wb, (field, value)),
     }
 }

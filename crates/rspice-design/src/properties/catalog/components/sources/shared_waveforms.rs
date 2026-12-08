@@ -652,6 +652,281 @@ impl PropertyCatalog {
         sheet
     }
 
+    /// `LFSR(VLOW VHIGH TDELAY TRISE TFALL RATE SEED [TAPS])`, HSPICE's
+    /// pseudo-random bit sequence, with Spectre's jitter names inside it.
+    ///
+    /// The register is stated by its length, whose standard maximal taps the
+    /// netlister writes, or by explicit taps, which win; ADS's PRBS source
+    /// offers the same two. The edge and delay fields share PULSE's names, so
+    /// a change of type keeps them. The jitter is a group of its own, which
+    /// the editor keeps under "More".
+    pub(super) fn create_prbs_sheet(driven: Driven) -> PropertySheet {
+        let unit = driven.unit();
+        let mut sheet = PropertySheet::new();
+        sheet.add(instance_name(driven));
+
+        sheet.add(
+            PropertyDefinition::new("vlow")
+                .with_display_name(driven.level("Low level (VLOW)", "Low level (ILOW)"))
+                .with_description("Output for a 0 bit")
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::number(0.0))
+                .with_unit(unit)
+                .with_order(10)
+                .with_category("PRBS")
+                .required(),
+        );
+        sheet.add(
+            PropertyDefinition::new("vhigh")
+                .with_display_name(driven.level("High level (VHIGH)", "High level (IHIGH)"))
+                .with_description("Output for a 1 bit")
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::number(driven.full_scale()))
+                .with_unit(unit)
+                .with_order(11)
+                .with_category("PRBS")
+                .required(),
+        );
+        sheet.add(
+            PropertyDefinition::new("rate")
+                .with_display_name("Bit rate (RATE)")
+                .with_description("Bits per second; each bit lasts 1 / RATE")
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::number(100e6))
+                .with_unit("bit/s")
+                .with_order(12)
+                .with_category("PRBS")
+                .required(),
+        );
+        sheet.add(
+            PropertyDefinition::new("td")
+                .with_display_name("Delay time (TDELAY)")
+                .with_description(
+                    "When the first bit starts; the output holds its level until then",
+                )
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::number(0.0))
+                .with_unit("s")
+                .with_order(13)
+                .with_category("PRBS"),
+        );
+        sheet.add(
+            PropertyDefinition::new("tr")
+                .with_display_name("Rise time (TRISE)")
+                .with_description("Low-to-high edge duration; must be greater than zero")
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::number(1e-9))
+                .with_unit("s")
+                .with_order(14)
+                .with_category("PRBS"),
+        );
+        sheet.add(
+            PropertyDefinition::new("tf")
+                .with_display_name("Fall time (TFALL)")
+                .with_description("High-to-low edge duration; must be greater than zero")
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::number(1e-9))
+                .with_unit("s")
+                .with_order(15)
+                .with_category("PRBS"),
+        );
+        sheet.add(
+            PropertyDefinition::new("length")
+                .with_display_name("Register length")
+                .with_description(
+                    "Stages of the shift register, 2 to 32; the netlist carries the standard \
+                     maximal taps for this length unless taps are given",
+                )
+                .with_type(PropertyType::Number)
+                .with_default(PropertyValue::number(7.0))
+                .with_range(2.0, 32.0)
+                .with_unit("stages")
+                .with_order(16)
+                .with_category("PRBS"),
+        );
+        sheet.add(
+            PropertyDefinition::new("seed")
+                .with_display_name("Seed (SEED)")
+                .with_description(
+                    "The register's starting content as a whole number; its low bits must not \
+                     all be zero",
+                )
+                .with_type(PropertyType::Number)
+                .with_default(PropertyValue::number(1.0))
+                .with_min(0.0, false)
+                .with_order(17)
+                .with_category("PRBS"),
+        );
+        sheet.add(
+            PropertyDefinition::new("taps")
+                .with_display_name("Feedback taps")
+                .with_description(
+                    "Explicit taps, such as 7 6; the largest is the register length. Leave it \
+                     empty for the standard taps of the register length",
+                )
+                .with_type(PropertyType::String)
+                .with_default(PropertyValue::string(""))
+                .with_order(18)
+                .with_category("PRBS"),
+        );
+
+        // Jitter moves the edges, never the bits: Spectre's names, which the
+        // HSPICE card accepts inside its parentheses.
+        sheet.add(
+            PropertyDefinition::new("rjrms")
+                .with_display_name("Random jitter (RJRMS)")
+                .with_description("RMS of a random shift of every edge")
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::string(""))
+                .with_unit("s")
+                .with_order(20)
+                .with_category("Jitter"),
+        );
+        sheet.add(
+            PropertyDefinition::new("rjseed")
+                .with_display_name("Jitter seed (RJSEED)")
+                .with_description("Seed of the random jitter, a whole number")
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::string(""))
+                .with_order(21)
+                .with_category("Jitter"),
+        );
+        sheet.add(
+            PropertyDefinition::new("pjamp")
+                .with_display_name("Periodic jitter (PJAMP)")
+                .with_description("Peak shift of every edge by the periodic jitter")
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::string(""))
+                .with_unit("s")
+                .with_order(22)
+                .with_category("Jitter"),
+        );
+        sheet.add(
+            PropertyDefinition::new("pjfreq")
+                .with_display_name("Jitter frequency (PJFREQ)")
+                .with_description("Frequency of the periodic jitter")
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::string(""))
+                .with_unit("Hz")
+                .with_order(23)
+                .with_category("Jitter"),
+        );
+        sheet.add(
+            PropertyDefinition::new("pjtype")
+                .with_display_name("Jitter shape (PJTYPE)")
+                .with_description("Shape of the periodic jitter")
+                .with_type(PropertyType::Enum)
+                .with_default(PropertyValue::enumeration(
+                    "sine",
+                    vec![
+                        "sine".to_owned(),
+                        "square".to_owned(),
+                        "sawtooth".to_owned(),
+                    ],
+                ))
+                .with_order(24)
+                .with_category("Jitter"),
+        );
+
+        Self::finish_source_sheet(&mut sheet, driven);
+        sheet
+    }
+
+    /// `SIN(VO VA FREQ TD THETA PHASE) TONE(VA FREQ PHASE) …`: one offset,
+    /// delay and damping shared by the sine and every tone added to it.
+    ///
+    /// The added tones are one field, an amplitude, a frequency and a phase in
+    /// degrees per tone, which the editor shows as a table. The sine's own
+    /// fields keep SIN's names on each quantity, so a change of type between
+    /// the two keeps them.
+    pub(super) fn create_multi_tone_sheet(driven: Driven) -> PropertySheet {
+        let unit = driven.unit();
+        let (offset, amplitude) = match driven {
+            Driven::Voltage => ("vo", "va"),
+            Driven::Current => ("io", "ia"),
+        };
+        let mut sheet = PropertySheet::new();
+        sheet.add(instance_name(driven));
+
+        sheet.add(
+            PropertyDefinition::new(offset)
+                .with_display_name(driven.level("Offset (VO)", "Offset (IO)"))
+                .with_description("The level every tone rides on")
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::number(0.0))
+                .with_unit(unit)
+                .with_order(10)
+                .with_category("Multi-tone")
+                .required(),
+        );
+        sheet.add(
+            PropertyDefinition::new(amplitude)
+                .with_display_name(driven.level("Amplitude (VA)", "Amplitude (IA)"))
+                .with_description("Peak amplitude of the first tone")
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::number(driven.full_scale()))
+                .with_unit(unit)
+                .with_order(11)
+                .with_category("Multi-tone")
+                .required(),
+        );
+        sheet.add(
+            PropertyDefinition::new("freq")
+                .with_display_name("Frequency (FREQ)")
+                .with_description("Frequency of the first tone")
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::number(1e6))
+                .with_unit("Hz")
+                .with_order(12)
+                .with_category("Multi-tone")
+                .required(),
+        );
+        sheet.add(
+            PropertyDefinition::new("td")
+                .with_display_name("Delay time (TD)")
+                .with_description(
+                    "When the tones start; the output holds its value at TD until then",
+                )
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::number(0.0))
+                .with_unit("s")
+                .with_order(13)
+                .with_category("Multi-tone"),
+        );
+        sheet.add(
+            PropertyDefinition::new("theta")
+                .with_display_name("Damping (THETA)")
+                .with_description("Damping factor every tone shares")
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::number(0.0))
+                .with_unit("1/s")
+                .with_order(14)
+                .with_category("Multi-tone"),
+        );
+        sheet.add(
+            PropertyDefinition::new("phase")
+                .with_display_name("Phase (PHASE)")
+                .with_description("Phase of the first tone at TD")
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::number(0.0))
+                .with_unit("deg")
+                .with_order(15)
+                .with_category("Multi-tone"),
+        );
+        sheet.add(
+            PropertyDefinition::new("tones")
+                .with_display_name("Added tones")
+                .with_description("An amplitude, a frequency and a phase in degrees per added tone")
+                .with_type(PropertyType::String)
+                .with_default(PropertyValue::string(""))
+                .with_order(16)
+                .with_category("Multi-tone"),
+        );
+
+        Self::finish_source_sheet(&mut sheet, driven);
+        sheet
+    }
+
     /// The DC level, AC, distortion, parasitic, and noise blocks every
     /// source carries.
     fn finish_source_sheet(sheet: &mut PropertySheet, driven: Driven) {

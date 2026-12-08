@@ -85,6 +85,8 @@ impl ComponentType {
             | ComponentType::VoltageSourcePat
             | ComponentType::VoltageSourceNoise
             | ComponentType::VoltageSourceRandom
+            | ComponentType::VoltageSourcePrbs
+            | ComponentType::VoltageSourceMultiTone
             | ComponentType::CurrentSource
             | ComponentType::CurrentSourceAc
             | ComponentType::CurrentSourcePulse
@@ -97,6 +99,8 @@ impl ComponentType {
             | ComponentType::CurrentSourcePat
             | ComponentType::CurrentSourceNoise
             | ComponentType::CurrentSourceRandom
+            | ComponentType::CurrentSourcePrbs
+            | ComponentType::CurrentSourceMultiTone
             | ComponentType::BehavioralSource => {
                 &[("+", Point { x: 0, y: -20 }), ("-", Point { x: 0, y: 20 })]
             }
@@ -347,6 +351,8 @@ impl ComponentType {
             | ComponentType::VoltageSourcePat
             | ComponentType::VoltageSourceNoise
             | ComponentType::VoltageSourceRandom
+            | ComponentType::VoltageSourcePrbs
+            | ComponentType::VoltageSourceMultiTone
             | ComponentType::CurrentSource
             | ComponentType::CurrentSourceAc
             | ComponentType::CurrentSourcePulse
@@ -359,6 +365,8 @@ impl ComponentType {
             | ComponentType::CurrentSourcePat
             | ComponentType::CurrentSourceNoise
             | ComponentType::CurrentSourceRandom
+            | ComponentType::CurrentSourcePrbs
+            | ComponentType::CurrentSourceMultiTone
             | ComponentType::BehavioralSource => (28, 40),
             ComponentType::Ground => (20, 20),
             ComponentType::Port => (20, 20),

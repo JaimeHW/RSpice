@@ -1189,6 +1189,8 @@ const fn source_family(kind: ComponentType) -> Option<&'static str> {
         ComponentType::VoltageSourcePat | ComponentType::CurrentSourcePat => "PAT",
         ComponentType::VoltageSourceNoise | ComponentType::CurrentSourceNoise => "TRNOISE",
         ComponentType::VoltageSourceRandom | ComponentType::CurrentSourceRandom => "TRRANDOM",
+        ComponentType::VoltageSourcePrbs | ComponentType::CurrentSourcePrbs => "LFSR",
+        ComponentType::VoltageSourceMultiTone | ComponentType::CurrentSourceMultiTone => "SIN TONE",
         _ => return None,
     })
 }
@@ -1208,6 +1210,8 @@ const fn is_voltage_source(kind: ComponentType) -> bool {
             | ComponentType::VoltageSourcePat
             | ComponentType::VoltageSourceNoise
             | ComponentType::VoltageSourceRandom
+            | ComponentType::VoltageSourcePrbs
+            | ComponentType::VoltageSourceMultiTone
     )
 }
 
@@ -1351,6 +1355,12 @@ fn key_figure(
         }
         ComponentType::VoltageSourceRandom | ComponentType::CurrentSourceRandom => {
             figure("ts", "TS", "s").unwrap_or_default()
+        }
+        ComponentType::VoltageSourcePrbs | ComponentType::CurrentSourcePrbs => {
+            figure("rate", "RATE", "bit/s").unwrap_or_default()
+        }
+        ComponentType::VoltageSourceMultiTone | ComponentType::CurrentSourceMultiTone => {
+            figure("freq", "", "Hz").unwrap_or_default()
         }
         ComponentType::VoltageSourcePwl | ComponentType::CurrentSourcePwl => {
             let data = params

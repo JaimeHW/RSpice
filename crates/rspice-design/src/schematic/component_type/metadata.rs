@@ -42,7 +42,9 @@ impl ComponentType {
             | ComponentType::VoltageSourceAm
             | ComponentType::VoltageSourcePat
             | ComponentType::VoltageSourceNoise
-            | ComponentType::VoltageSourceRandom => "V",
+            | ComponentType::VoltageSourceRandom
+            | ComponentType::VoltageSourcePrbs
+            | ComponentType::VoltageSourceMultiTone => "V",
             ComponentType::CurrentSource
             | ComponentType::CurrentSourceAc
             | ComponentType::CurrentSourcePulse
@@ -54,7 +56,9 @@ impl ComponentType {
             | ComponentType::CurrentSourceAm
             | ComponentType::CurrentSourcePat
             | ComponentType::CurrentSourceNoise
-            | ComponentType::CurrentSourceRandom => "I",
+            | ComponentType::CurrentSourceRandom
+            | ComponentType::CurrentSourcePrbs
+            | ComponentType::CurrentSourceMultiTone => "I",
             ComponentType::Vcvs | ComponentType::OpAmp => "E",
             ComponentType::Vccs => "G",
             ComponentType::Ccvs => "H",
@@ -185,6 +189,8 @@ impl ComponentType {
             ComponentType::VoltageSourcePat => "V Pattern",
             ComponentType::VoltageSourceNoise => "V Noise",
             ComponentType::VoltageSourceRandom => "V Random",
+            ComponentType::VoltageSourcePrbs => "V PRBS",
+            ComponentType::VoltageSourceMultiTone => "V Multi-tone",
             ComponentType::CurrentSourceAc => "I AC",
             ComponentType::CurrentSourcePulse => "I Pulse",
             ComponentType::CurrentSourceSin => "I Sin",
@@ -196,6 +202,8 @@ impl ComponentType {
             ComponentType::CurrentSourcePat => "I Pattern",
             ComponentType::CurrentSourceNoise => "I Noise",
             ComponentType::CurrentSourceRandom => "I Random",
+            ComponentType::CurrentSourcePrbs => "I PRBS",
+            ComponentType::CurrentSourceMultiTone => "I Multi-tone",
             ComponentType::Vcvs => "VCVS (E)",
             ComponentType::OpAmp => "Ideal Op-Amp",
             ComponentType::Vccs => "VCCS (G)",
