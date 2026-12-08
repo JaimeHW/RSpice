@@ -56,16 +56,6 @@ pub mod workbench {
         pub(crate) use rspice_app_services::workbench::browser::accessibility;
         pub(crate) use rspice_app_services::workbench::browser::background_alerts;
     }
-    // Showing a folder in the file manager, which only the desktop build does
-    // for real.
-    #[cfg(all(
-        not(any(test, feature = "test-support")),
-        not(target_arch = "wasm32"),
-        any(target_os = "windows", target_os = "macos", target_os = "linux")
-    ))]
-    pub(crate) mod lifecycle {
-        pub(crate) use rspice_app_services::workbench::lifecycle::recovery;
-    }
     pub mod settings;
     pub mod shortcuts;
     pub mod slots {
