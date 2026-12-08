@@ -151,7 +151,7 @@ fn every_band_publishes_its_own_strings() {
     for expected in [
         // Identity.
         "Name",
-        "Family",
+        "Type",
         "Quantity",
         "not used",
         "Undo",
@@ -161,8 +161,9 @@ fn every_band_publishes_its_own_strings() {
         "Transient",
         // Program. Section heads publish their title as written, which is
         // how a reader hears them in every other workspace.
-        "Bias & small-signal",
-        "Transient shape \u{b7} SIN",
+        "DC (operating point)",
+        "AC (small signal)",
+        "Transient shape \u{b7} Sinusoidal",
         "Frequency (FREQ) *",
         // Footer. The specification and nothing else: the head of a library
         // record's card is a placeholder instance between placeholder nets,
@@ -539,27 +540,210 @@ fn a_finding_lands_on_the_field_its_rule_named() {
     );
 }
 
-/// A name the library cannot hold is stated at the name while it is typed,
-/// and nowhere else.
+/// A name the library already holds is stated at the name while it is typed,
+/// in words under the field rather than only in a hover.
 #[test]
-fn a_name_collision_is_stated_at_the_name_field() {
+fn a_name_collision_is_stated_under_the_name_field() {
     let mut app = seeded("bridge_cal_step");
     type_into(&mut app, "bridge_cal_step", NAME_FIELD, "sensor_diff_1k");
     let stage = resolve(&mut app.design_cx()).expect("stage");
+    let reason = "This project already has a stimulus named 'sensor_diff_1k'. Choose another name.";
     assert!(
         stage
             .field_findings(NAME_FIELD)
-            .any(|finding| finding.blocking
-                && finding.message.contains("already defines 'sensor_diff_1k'")),
+            .any(|finding| finding.blocking() && finding.message == reason),
         "{:?}",
         stage.findings
     );
     let published = published(&mut app, vec2(1000.0, 470.0));
     assert!(
-        !published
+        published.iter().any(|text| text.contains(reason)),
+        "the reason is on screen: {published:?}"
+    );
+}
+
+/// A name with a space in it is not taken when the field is left: it stays
+/// in the field as typed, outlined, with the reason and the characters a name
+/// may hold under it, and the stimulus keeps the name it had.
+#[test]
+fn a_name_that_is_not_one_word_stays_in_the_name_field_with_its_reason() {
+    use rspice_app_design::workbench::app::actions::stimulus::commit_field;
+
+    let mut app = seeded("bridge_cal_step");
+    let id = held(&app, "bridge_cal_step");
+    type_into(&mut app, "bridge_cal_step", NAME_FIELD, "rail 3v3");
+    let state = &mut app.state;
+    commit_field(
+        id,
+        &mut state.design.selected_stimulus_definition,
+        &mut state.design.stimulus_editor,
+        &mut state.model,
+        &mut state.workbench,
+        (NAME_FIELD, "rail 3v3"),
+    );
+    assert_eq!(held(&app, "bridge_cal_step"), id, "the name is kept");
+    assert_eq!(
+        app.state.design.stimulus_editor.field_text(id, NAME_FIELD),
+        Some("rail 3v3"),
+        "what was typed stays in the field"
+    );
+    let stage = resolve(&mut app.design_cx()).expect("stage");
+    let reason = "'rail 3v3' cannot be a stimulus name. A name is one word that starts with a \
+                  letter or _ and holds only letters, digits and the characters _ . # : %.";
+    assert!(
+        stage
+            .field_findings(NAME_FIELD)
+            .any(|finding| finding.blocking() && finding.message == reason),
+        "{:?}",
+        stage.findings
+    );
+    let painted = painted(&mut app, vec2(1000.0, 600.0));
+    let name = painted
+        .iter()
+        .find(|(text, ..)| text == "rail 3v3")
+        .expect("the typed name is drawn");
+    let under = painted
+        .iter()
+        .find(|(text, ..)| text == reason)
+        .expect("the reason is drawn");
+    assert!(
+        under.1.top() >= name.1.bottom() && under.1.intersects(under.2),
+        "the reason stands under the name, on screen: {name:?} {under:?}"
+    );
+}
+
+/// Text a numeric field cannot read is not written: it stays in the field,
+/// the reason stands under the field, and the stimulus keeps its value.
+#[test]
+fn an_unreadable_rise_time_stays_in_its_field_with_the_reason_under_it() {
+    use rspice_app_design::workbench::app::actions::stimulus::commit_field;
+    use rspice_app_design::workbench::state::stimulus_editor::read_field;
+
+    let mut app = seeded("bridge_cal_step");
+    let id = held(&app, "bridge_cal_step");
+    type_into(&mut app, "bridge_cal_step", "tr", "1nn");
+    let state = &mut app.state;
+    commit_field(
+        id,
+        &mut state.design.selected_stimulus_definition,
+        &mut state.design.stimulus_editor,
+        &mut state.model,
+        &mut state.workbench,
+        ("tr", "1nn"),
+    );
+    let record = app
+        .state
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .get(id)
+        .expect("held");
+    assert_eq!(
+        read_field(record, "tr"),
+        "1u",
+        "the stimulus keeps its rise time"
+    );
+    assert_eq!(
+        app.state.design.stimulus_editor.field_text(id, "tr"),
+        Some("1nn"),
+        "what was typed stays in the field"
+    );
+    let stage = resolve(&mut app.design_cx()).expect("stage");
+    let reason = "'1nn' is not a number. Write digits with at most one scale letter after \
+                  them, such as 1.5, 2u or 2us.";
+    assert!(
+        stage
+            .field_findings("tr")
+            .any(|finding| finding.blocking() && finding.message == reason),
+        "{:?}",
+        stage.findings
+    );
+    let painted = painted(&mut app, vec2(1000.0, 700.0));
+    let label = painted
+        .iter()
+        .find(|(text, ..)| text.starts_with("TR") || text.starts_with("Rise time (TR)"))
+        .expect("the rise time's label is drawn");
+    let typed = painted
+        .iter()
+        .find(|(text, ..)| text == "1nn")
+        .expect("what was typed is drawn");
+    let under = painted
+        .iter()
+        .find(|(text, ..)| text == reason)
+        .expect("the reason is drawn");
+    assert!(
+        under.1.top() >= typed.1.bottom()
+            && under.1.top() >= label.1.bottom()
+            && (label.1.left()..=typed.1.left()).contains(&under.1.left())
+            && under.1.intersects(under.2),
+        "the reason stands under the rise time's field, on screen: {label:?} {typed:?} \
+         {under:?}"
+    );
+}
+
+/// A pulse whose only remark is its delay states it as a note, behind a mark,
+/// and nothing about it is a warning.
+#[test]
+fn a_pulse_with_only_a_delay_shows_a_note_and_no_warning() {
+    let mut app = seeded("bridge_cal_step");
+    let stage = resolve(&mut app.design_cx()).expect("stage");
+    assert!(
+        stage
+            .findings
             .iter()
-            .any(|text| text.contains("already defines")),
-        "the collision is the name field's state, not a line of its own: {published:?}"
+            .all(|finding| finding.severity == Severity::Note),
+        "{:?}",
+        stage.findings
+    );
+    assert!(
+        stage
+            .field_findings("td")
+            .any(|finding| finding.message == "Before TD the output holds V1."),
+        "{:?}",
+        stage.findings
+    );
+    let published = published(&mut app, vec2(1000.0, 600.0));
+    assert!(
+        published
+            .iter()
+            .any(|text| text == "Note: Before TD the output holds V1."),
+        "{published:?}"
+    );
+    assert!(
+        !published.iter().any(|text| text.starts_with("Warning:")),
+        "{published:?}"
+    );
+}
+
+/// A current stimulus names its levels in current words.
+#[test]
+fn a_current_fm_stimulus_reads_its_amplitude_as_a_current() {
+    use rspice_app_state::state::stimulus_library::definition::StimulusKind;
+
+    let mut app = seeded("fm_interferer_100k");
+    let id = held(&app, "fm_interferer_100k");
+    let library = &mut app.state.model.workspace.content.stimulus_library;
+    let current = library
+        .get(id)
+        .expect("held")
+        .with_kind(StimulusKind::Current);
+    *library.get_mut(id).expect("held") = current;
+    let published = published(&mut app, vec2(1600.0, 700.0));
+    for label in ["Offset (IO)", "Amplitude (IA)"] {
+        assert!(
+            published.iter().any(|text| text.starts_with(label)),
+            "{label}: {published:?}"
+        );
+    }
+    assert!(
+        !published.iter().any(|text| text.contains("(VA)")),
+        "{published:?}"
+    );
+    let painted = painted(&mut app, vec2(1600.0, 700.0));
+    assert!(
+        painted.iter().any(|(text, ..)| text == "Current"),
+        "the quantity reads as a word: {painted:?}"
     );
 }
 
@@ -666,8 +850,9 @@ fn value_axis(painted: &[(String, Rect, Rect)]) -> Vec<(f64, Rect)> {
             .or_default()
             .push((value, *rect));
     }
-    // An axis states different values at different heights; a column of
-    // one value repeated is a form's fields, not an axis.
+    // An axis states different values at different heights, the larger ones
+    // higher; a column of one value repeated, or of values that grow down
+    // the screen, is a form's fields, not an axis.
     columns
         .into_values()
         .filter(|ticks| {
@@ -676,6 +861,13 @@ fn value_axis(painted: &[(String, Rect, Rect)]) -> Vec<(f64, Rect)> {
                 .any(|(_, at)| (at.center().y - ticks[0].1.center().y).abs() > 1.0)
         })
         .filter(|ticks| ticks.iter().any(|(value, _)| *value != ticks[0].0))
+        .filter(|ticks| {
+            ticks.iter().all(|(value, at)| {
+                ticks
+                    .iter()
+                    .all(|(other, other_at)| other <= value || other_at.center().y < at.center().y)
+            })
+        })
         .max_by_key(Vec::len)
         .unwrap_or_default()
 }

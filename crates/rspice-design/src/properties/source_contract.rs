@@ -19,8 +19,10 @@
 //!   keeps both as authored and the EXP arm subtracts the second term
 //!   regardless, so the card runs.
 //!
-//! Only the ngspice arm of each resolver is described. Every netlist flavour the
-//! project offers maps to `SpiceDialect::BestAvailable` or `SpiceDialect::Ngspice`
+//! A rule the two dialects a project can run under read differently reads the
+//! dialect the fields were given ([`SourceFields::with_dialect`]): RSpice's own
+//! rules (`SpiceDialect::BestAvailable`, the default) or the ngspice dialect.
+//! Every netlist flavour the project offers maps to one of those two
 //! (`state/workspace.rs`, `spice_dialect`); nothing selects `SpiceDialect::Xyce`,
 //! so the Xyce timing branches cannot be reached from a project and stating
 //! their rules here would describe a run that cannot happen.
@@ -48,6 +50,8 @@
 
 use crate::properties::{PropertySheet, PropertyValue};
 use crate::schematic::component_type::ComponentType;
+use rspice_core_base::config::SpiceDialect;
+use rspice_core_netlist::netlist::{SourceRules, SourceSimulator};
 use std::collections::HashMap;
 
 /// How firmly the engine speaks about a field.
@@ -55,8 +59,13 @@ use std::collections::HashMap;
 pub enum ContractStrength {
     /// The card is refused, or the run aborts on it. Editing cannot commit.
     Refusal,
-    /// The card runs, and does something the field's label does not say.
+    /// The card runs, but the engine puts another value in place of the one
+    /// written, or the value is very likely a mistake. An editor shows it
+    /// under the field without being asked.
     Advisory,
+    /// The card runs as written; this only says what the field does that its
+    /// label does not. An editor keeps it behind an information mark.
+    Note,
 }
 
 /// One thing the engine will do with the fields as they currently stand.
@@ -84,6 +93,14 @@ impl SourceContractFinding {
             message: message.into(),
         }
     }
+
+    fn note(field: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            strength: ContractStrength::Note,
+            field,
+            message: message.into(),
+        }
+    }
 }
 
 /// The waveform fields of one source, resolved the way the editor resolves them.
@@ -99,6 +116,11 @@ pub struct SourceFields<'a> {
     /// The component's primary value, which is where the first positional
     /// argument of a waveform is stored rather than in the parameter string.
     primary: Option<(&'a str, &'a str)>,
+    /// The rules the run reads the card by.
+    dialect: SpiceDialect,
+    /// The project says its decks were written for LTspice, so a repeating
+    /// EXP is read as LTspice reads it (`.options rspice_exp_repeat=ltspice`).
+    ltspice_exp_repeat: bool,
 }
 
 impl<'a> SourceFields<'a> {
@@ -112,6 +134,8 @@ impl<'a> SourceFields<'a> {
             sheet,
             params,
             primary: None,
+            dialect: SpiceDialect::BestAvailable,
+            ltspice_exp_repeat: false,
         }
     }
 
@@ -119,6 +143,18 @@ impl<'a> SourceFields<'a> {
     pub fn with_primary(mut self, field: &'a str, value: &'a str) -> Self {
         self.primary = Some((field, value));
         self
+    }
+
+    /// Read the card by the rules a run of the project reads it by, rather
+    /// than by RSpice's own.
+    pub fn with_rules(mut self, rules: SourceRules) -> Self {
+        self.dialect = rules.dialect;
+        self.ltspice_exp_repeat = rules.defaults == Some(SourceSimulator::Ltspice);
+        self
+    }
+
+    fn ngspice(&self) -> bool {
+        self.dialect == SpiceDialect::Ngspice
     }
 
     /// The field as a number, or `None` when it is absent or not a literal.
@@ -164,23 +200,6 @@ impl<'a> SourceFields<'a> {
             })
             .filter(|value| !value.trim().is_empty())
     }
-
-    /// The field as a boolean, for the switch-shaped properties.
-    fn boolean(&self, name: &str) -> Option<bool> {
-        match self
-            .values
-            .get(name)
-            .or_else(|| self.sheet.get(name).map(|def| &def.default_value))
-        {
-            Some(PropertyValue::Boolean(flag)) => Some(*flag),
-            _ => self.params.get(name).map(|value| {
-                matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "on"
-                )
-            }),
-        }
-    }
 }
 
 /// Read a property as a number, seeing through a braced literal.
@@ -197,6 +216,70 @@ fn property_value_as_number(value: &PropertyValue) -> Option<f64> {
             .unwrap_or(&displayed);
         rspice_vocabulary::quantity::parse_engineering_value(literal).ok()
     })
+}
+
+/// Why `text`, typed into a numeric source field, cannot be that field's
+/// value, if it cannot.
+///
+/// Text that starts like a number (a sign, then a digit or a point) has to be
+/// one number whole, with at most one scale letter (`1n`, `2.5meg`, `1e-6`),
+/// or that number followed by the field's own unit (`1ns`, `10kHz`, `5V`).
+/// The engine reads `1nn` as `1n` and drops the rest; the editor refuses it,
+/// because a second scale letter is a slip of the finger, not a unit, and a
+/// run that silently read something else would be worse than one that asks.
+/// Text that starts with a letter or a brace is a name or an expression, which
+/// is resolved where the test's variables are known, not here.
+///
+/// A number the text does hold is then held to the sheet's own range.
+#[must_use]
+pub fn field_text_problem(
+    definition: &crate::properties::PropertyDefinition,
+    text: &str,
+) -> Option<String> {
+    use crate::properties::PropertyType;
+
+    if !matches!(
+        definition.prop_type,
+        PropertyType::Number | PropertyType::Expression
+    ) {
+        return None;
+    }
+    let text = text.trim();
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if !unsigned.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
+        return None;
+    }
+    let complete = rspice_core_netlist::netlist::lexer::parse_spice_value_complete;
+    let unit = definition
+        .unit
+        .as_deref()
+        .map(str::trim)
+        .filter(|unit| !unit.is_empty());
+    // A space would split the text into two of the card's arguments.
+    let one_word = !text.contains(char::is_whitespace);
+    let value = complete(text).ok().filter(|_| one_word).or_else(|| {
+        let unit = unit.filter(|_| one_word)?;
+        let split = text.len().checked_sub(unit.len())?;
+        let (number, written_unit) = (text.get(..split)?, text.get(split..)?);
+        written_unit
+            .eq_ignore_ascii_case(unit)
+            .then(|| complete(number).ok())
+            .flatten()
+    });
+    let Some(value) = value else {
+        let example = match unit {
+            Some(unit) => format!("1.5, 2u or 2u{unit}"),
+            None => "1.5, 2u or 1e-6".to_owned(),
+        };
+        return Some(format!(
+            "'{text}' is not a number. Write digits with at most one scale letter after \
+             them, such as {example}."
+        ));
+    };
+    definition
+        .validate(&PropertyValue::number(value))
+        .err()
+        .map(|reason| format!("{reason}."))
 }
 
 /// Everything the engine will do with this source that its labels do not say.
@@ -227,10 +310,10 @@ pub fn source_contract_findings(
             pat_findings(fields, &mut findings);
         }
         ComponentType::VoltageSourceSffm | ComponentType::CurrentSourceSffm => {
-            sffm_findings(fields, &mut findings);
+            sffm_findings(kind, fields, &mut findings);
         }
         ComponentType::VoltageSourceAm | ComponentType::CurrentSourceAm => {
-            am_findings(fields, &mut findings);
+            am_findings(kind, fields, &mut findings);
         }
         ComponentType::VoltageSourceNoise | ComponentType::CurrentSourceNoise => {
             trnoise_findings(fields, &mut findings);
@@ -282,9 +365,12 @@ fn is_current(kind: ComponentType) -> bool {
             | ComponentType::CurrentSourceSin
             | ComponentType::CurrentSourceExp
             | ComponentType::CurrentSourcePwl
+            | ComponentType::CurrentSourcePwlFile
+            | ComponentType::CurrentSourcePat
             | ComponentType::CurrentSourceSffm
             | ComponentType::CurrentSourceAm
             | ComponentType::CurrentSourceNoise
+            | ComponentType::CurrentSourceRandom
     )
 }
 
@@ -302,13 +388,14 @@ fn pulse_findings(
 ) {
     let initial = if is_current(kind) { "I1" } else { "V1" };
     // `rise`/`fall` keep an authored value only when it is finite and > 0;
-    // anything else takes the analysis step.
+    // anything else takes the analysis step, under either dialect.
     for (field, label) in [("tr", "TR"), ("tf", "TF")] {
         if fields.number(field).is_some_and(|edge| edge <= 0.0) {
             findings.push(SourceContractFinding::advisory(
                 field,
                 format!(
-                    "{label} of 0 is not an ideal edge: the engine substitutes the analysis TSTEP"
+                    "A {label} of 0 or less is not an ideal edge: the engine uses the \
+                     transient's time step (TSTEP) in its place."
                 ),
             ));
         }
@@ -317,7 +404,7 @@ fn pulse_findings(
     if fields.number("pw").is_some_and(|width| width < 0.0) {
         findings.push(SourceContractFinding::advisory(
             "pw",
-            "A negative PW is read as 0 — the pulse becomes a triangle with no flat top",
+            "A negative PW is read as 0, so the pulse is a triangle with no flat top.",
         ));
     }
     // A non-positive authored PER is replaced: by the edge-to-edge time under
@@ -326,7 +413,13 @@ fn pulse_findings(
     if fields.number("per").is_some_and(|period| period <= 0.0) {
         findings.push(SourceContractFinding::advisory(
             "per",
-            "PER of 0 is not a period: RSpice's own rules repeat on TR + PW + TF, the ngspice dialect fires once",
+            if fields.ngspice() {
+                "A PER of 0 or less is not a period: the ngspice dialect uses the transient's \
+                 stop time (TSTOP), so the pulse fires once."
+            } else {
+                "A PER of 0 or less is not a period: the engine repeats the pulse every \
+                 TR + PW + TF instead."
+            },
         ));
     }
     if let (Some(rise), Some(width), Some(fall), Some(period)) = (
@@ -339,25 +432,27 @@ fn pulse_findings(
     {
         findings.push(SourceContractFinding::advisory(
             "per",
-            "TR + PW + TF exceeds PER — the engine runs it and the pulse truncates inside its period",
+            "TR + PW + TF is longer than PER, so each pulse is cut short where the next \
+             period starts.",
         ));
     }
     if fields.number("td").is_some_and(|delay| delay < 0.0) {
         findings.push(SourceContractFinding::advisory(
             "td",
-            "A negative TD is preserved and advances the waveform rather than being clamped to 0",
+            "A negative TD is kept as written: at time 0 the pulse train is already that far \
+             into its cycle.",
         ));
     }
     if fields.number("td").is_some_and(|delay| delay > 0.0) {
-        findings.push(SourceContractFinding::advisory(
+        findings.push(SourceContractFinding::note(
             "td",
-            format!("Before TD the output holds {initial}, not 0"),
+            format!("Before TD the output holds {initial}."),
         ));
     }
     if fields.number("np").is_some_and(|count| count > 0.0) {
-        findings.push(SourceContractFinding::advisory(
+        findings.push(SourceContractFinding::note(
             "np",
-            format!("The train stops after NP periods and holds {initial} for the rest of the run"),
+            format!("After NP periods the pulse train stops and holds {initial} for the rest of the run."),
         ));
     }
 }
@@ -380,7 +475,16 @@ fn sin_findings(
     {
         findings.push(SourceContractFinding::advisory(
             "freq",
-            "A FREQ of 0 holds the source at VO under RSpice's own rules, as QSPICE, LTspice and Xyce run it; the ngspice dialect substitutes 1 / TSTOP",
+            if fields.ngspice() {
+                "A FREQ of 0 is read as omitted under the ngspice dialect: the engine uses \
+                 1 / TSTOP, one cycle over the run."
+                    .to_owned()
+            } else {
+                format!(
+                    "A FREQ of 0 is no sine: the output holds {offset} + {amplitude}·sin(PHASE) \
+                     for the whole run."
+                )
+            },
         ));
     }
     if fields
@@ -389,19 +493,27 @@ fn sin_findings(
     {
         findings.push(SourceContractFinding::advisory(
             "freq",
-            "A negative FREQ is kept as authored and mirrors the waveform — state the phase instead",
+            "A negative FREQ is kept as written and runs the sine backwards; give a positive \
+             FREQ and set PHASE instead.",
         ));
     }
     if fields.number("theta").is_some_and(|damping| damping < 0.0) {
         findings.push(SourceContractFinding::advisory(
             "theta",
-            "A negative THETA is a growing exponential, not a decaying one — the amplitude diverges",
+            "A negative THETA makes the amplitude grow without limit rather than decay.",
         ));
     }
     if fields.number("td").is_some_and(|delay| delay > 0.0) {
-        findings.push(SourceContractFinding::advisory(
+        findings.push(SourceContractFinding::note(
             "td",
-            format!("Before TD the output holds {offset} + {amplitude}·sin(PHASE), not 0 and not {offset}"),
+            format!("Before TD the output holds {offset} + {amplitude}·sin(PHASE)."),
+        ));
+    }
+    if fields.number("ncycles").is_some_and(|cycles| cycles > 0.0) {
+        findings.push(SourceContractFinding::note(
+            "ncycles",
+            "After this many cycles the sine stops where its last cycle ends and the output \
+             holds that level; a damped sine's envelope keeps decaying.",
         ));
     }
 }
@@ -415,27 +527,50 @@ fn sin_findings(
 /// is its default everywhere and stands. No refusals: an out-of-order pair
 /// runs.
 fn exp_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContractFinding>) {
+    // A repeat period makes the card the repeating EXP, which the parser
+    // settles by QSPICE's reading unless the project's decks are LTspice's
+    // (`netlist/exp_train.rs` `ExpTrain::settle_qspice`): both time constants
+    // positive, a period positive and no shorter than TD2, and TD2 counted
+    // from TD1. LTspice's reading refuses nothing and keeps TD2 absolute.
+    if let Some(period) = fields.number("period")
+        && !fields.ltspice_exp_repeat
+    {
+        exp_train_findings(fields, period, findings);
+        return;
+    }
     for (field, label) in [("tau1", "TAU1"), ("tau2", "TAU2")] {
         if fields.number(field).is_some_and(|value| value == 0.0) {
-            findings.push(SourceContractFinding::advisory(
-                field,
-                format!(
-                    "A {label} of 0 is an ideal step under RSpice's own rules, as QSPICE and LTspice run it; the ngspice dialect substitutes the analysis TSTEP"
-                ),
-            ));
+            findings.push(if fields.ngspice() {
+                SourceContractFinding::advisory(
+                    field,
+                    format!(
+                        "A {label} of 0 is read as omitted under the ngspice dialect: the \
+                         engine uses the transient's time step (TSTEP) in its place."
+                    ),
+                )
+            } else {
+                SourceContractFinding::note(field, format!("A {label} of 0 is an ideal step."))
+            });
         }
     }
     if fields.number("td2").is_some_and(|delay| delay == 0.0) {
         findings.push(SourceContractFinding::advisory(
             "td2",
-            "A TD2 of 0 starts the decay at TD1 under RSpice's own rules, as QSPICE and LTspice run it; the ngspice dialect substitutes TD1 + the analysis TSTEP",
+            if fields.ngspice() {
+                "A TD2 of 0 is read as omitted under the ngspice dialect: the fall starts at \
+                 TD1 plus the transient's time step (TSTEP)."
+            } else {
+                "A TD2 of 0 is read as TD1: the fall starts with the rise."
+            },
         ));
     }
     for (field, label) in [("tau1", "TAU1"), ("tau2", "TAU2")] {
         if fields.number(field).is_some_and(|tau| tau < 0.0) {
             findings.push(SourceContractFinding::advisory(
                 field,
-                format!("A negative {label} is kept as authored and the exponential diverges"),
+                format!(
+                    "A negative {label} is kept as written, so the exponential grows without limit."
+                ),
             ));
         }
     }
@@ -445,8 +580,54 @@ fn exp_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContractFind
     {
         findings.push(SourceContractFinding::advisory(
             "td2",
-            "TD2 precedes TD1 — the engine runs it, with the decay term starting before the rise",
+            "TD2 is earlier than TD1, so the fall starts before the rise; the engine runs it \
+             as written.",
         ));
+    }
+}
+
+/// `EXP(V1 V2 TD1 TAU1 TD2 TAU2 PERIOD [N])`, the repeating exponential.
+fn exp_train_findings(
+    fields: &SourceFields<'_>,
+    period: f64,
+    findings: &mut Vec<SourceContractFinding>,
+) {
+    for (field, label) in [("tau1", "TAU1"), ("tau2", "TAU2")] {
+        if fields.number(field).is_some_and(|tau| tau <= 0.0) {
+            findings.push(SourceContractFinding::refusal(
+                field,
+                format!(
+                    "A repeating exponential needs a {label} greater than 0; the netlist parser \
+                     refuses this card."
+                ),
+            ));
+        }
+    }
+    let fall_delay = fields.number("td2").unwrap_or(0.0);
+    if period <= 0.0 || period < fall_delay {
+        findings.push(SourceContractFinding::refusal(
+            "period",
+            "The repeat period must be greater than 0 and no shorter than TD2; the netlist \
+             parser refuses this card.",
+        ));
+    }
+    findings.push(SourceContractFinding::note(
+        "td2",
+        "With a repeat period, TD2 counts from TD1 rather than from time 0, as QSPICE reads a \
+         repeating exponential.",
+    ));
+    match fields.number("count") {
+        Some(count) if count >= 1.0 && count.fract() != 0.0 => {
+            findings.push(SourceContractFinding::advisory(
+                "count",
+                "The pulse count is a whole number: the engine drops the fraction.",
+            ));
+        }
+        Some(count) if count >= 1.0 => {}
+        _ => findings.push(SourceContractFinding::note(
+            "count",
+            "Without a pulse count of 1 or more, the pulses repeat for the rest of the run.",
+        )),
     }
 }
 
@@ -459,20 +640,48 @@ fn pwl_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContractFind
     match fields.number("td") {
         Some(delay) if delay < 0.0 => findings.push(SourceContractFinding::refusal(
             "td",
-            "PWL TD must be finite and non-negative — the netlist parser refuses a negative delay",
+            "TD cannot be negative; the netlist parser refuses this card.",
         )),
-        Some(delay) if delay > 0.0 => findings.push(SourceContractFinding::advisory(
+        Some(delay) if delay > 0.0 => findings.push(SourceContractFinding::note(
             "td",
-            "Before TD the output holds the first point's level, not 0",
+            "Before TD the output holds the first point's level.",
         )),
         _ => {}
     }
-    if fields.boolean("repeat").unwrap_or(false) {
-        findings.push(SourceContractFinding::advisory(
-            "repeat",
-            "Repeat emits R=0, which folds the whole list back to its first point",
-        ));
+    // `validate_pwl_repeat_from` and `validate_pwl_repeat_before_last`.
+    if let Some(repeat) = fields.number("r") {
+        let last = fields
+            .text("pwl_data")
+            .and_then(|points| last_point_time(&points));
+        if repeat < 0.0 || last.is_some_and(|last| repeat >= last) {
+            findings.push(SourceContractFinding::refusal(
+                "r",
+                "R must be at least 0 and earlier than the last point's time; the netlist \
+                 parser refuses this card.",
+            ));
+        } else {
+            findings.push(SourceContractFinding::note(
+                "r",
+                "After the last point the waveform goes back to time R and repeats from there \
+                 for the rest of the run.",
+            ));
+        }
     }
+}
+
+/// The time of the last point of a PWL point list (`t1 v1 t2 v2 ...`), when
+/// every time in it is a number.
+fn last_point_time(points: &str) -> Option<f64> {
+    let values: Vec<&str> = points
+        .split(|c: char| c.is_whitespace() || c == ',' || c == '(' || c == ')')
+        .filter(|token| !token.is_empty())
+        .collect();
+    if values.len() < 2 || !values.len().is_multiple_of(2) {
+        return None;
+    }
+    values
+        .get(values.len() - 2)
+        .and_then(|time| rspice_vocabulary::quantity::parse_engineering_value(time).ok())
 }
 
 /// `PWL FILE="path" [TD=] [R=] [TSCALE=] [VSCALE=] [TOFFSET=] [VOFFSET=]`.
@@ -488,28 +697,29 @@ fn pwl_file_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContrac
     if fields.text("file").is_none() {
         findings.push(SourceContractFinding::refusal(
             "file",
-            "A file-backed PWL source has no waveform until a data file is selected",
+            "A file-backed PWL source has no waveform until a data file is selected.",
         ));
     }
     match fields.number("tscale") {
         Some(scale) if scale <= 0.0 => findings.push(SourceContractFinding::refusal(
             "tscale",
-            "PWL FILE TSCALE must be finite and positive — the netlist parser refuses zero or a negative time scale",
+            "TSCALE must be greater than 0; the netlist parser refuses this card.",
         )),
-        Some(scale) if scale != 1.0 => findings.push(SourceContractFinding::advisory(
+        Some(scale) if scale != 1.0 => findings.push(SourceContractFinding::note(
             "tscale",
-            "Times in the file are divided by TSCALE, so a scale above 1 stretches the waveform and one below it compresses",
+            "Times in the file are multiplied by TSCALE, so a scale above 1 stretches the \
+             waveform and one below 1 compresses it.",
         )),
         _ => {}
     }
     match fields.number("td") {
         Some(delay) if delay < 0.0 => findings.push(SourceContractFinding::refusal(
             "td",
-            "PWL FILE TD must be finite and non-negative — the netlist parser refuses a negative delay",
+            "TD cannot be negative; the netlist parser refuses this card.",
         )),
-        Some(delay) if delay > 0.0 => findings.push(SourceContractFinding::advisory(
+        Some(delay) if delay > 0.0 => findings.push(SourceContractFinding::note(
             "td",
-            "Before TD the output holds the file's first value, not 0",
+            "Before TD the output holds the file's first value.",
         )),
         _ => {}
     }
@@ -520,12 +730,13 @@ fn pwl_file_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContrac
         if repeat < 0.0 {
             findings.push(SourceContractFinding::refusal(
                 "r",
-                "PWL FILE R must be finite and non-negative — the netlist parser refuses a negative repeat time",
+                "R cannot be negative; the netlist parser refuses this card.",
             ));
         } else {
-            findings.push(SourceContractFinding::advisory(
+            findings.push(SourceContractFinding::note(
                 "r",
-                "Past the file's last point the waveform folds back to R and repeats from there, indefinitely",
+                "After the file's last point the waveform goes back to time R and repeats from \
+                 there for the rest of the run.",
             ));
         }
     }
@@ -536,9 +747,10 @@ fn pwl_file_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContrac
             .number("voffset")
             .is_some_and(|offset| offset != 0.0 && offset.is_finite())
     {
-        findings.push(SourceContractFinding::advisory(
+        findings.push(SourceContractFinding::note(
             "vscale",
-            "Each value in the file is read as VALUE * VSCALE + VOFFSET — the scale is applied first, and the offset is not a DC level added to a scaled waveform",
+            "Each value in the file is read as VALUE × VSCALE + VOFFSET: the scale is applied \
+             first, then the offset is added.",
         ));
     }
 }
@@ -555,10 +767,7 @@ fn pat_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContractFind
         if fields.number(field).is_some_and(|value| value <= 0.0) {
             findings.push(SourceContractFinding::refusal(
                 field,
-                format!(
-                    "PAT {label} must be positive — the netlist parser refuses a zero or negative \
-                     edge or bit interval"
-                ),
+                format!("{label} must be greater than 0; the netlist parser refuses this card."),
             ));
         }
     }
@@ -572,53 +781,103 @@ fn pat_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContractFind
         if bits.is_empty() || !bits.chars().all(|bit| matches!(bit, '0' | '1')) {
             findings.push(SourceContractFinding::refusal(
                 "data",
-                "PAT DATA must be a bit string of 0s and 1s — the netlist parser refuses any \
-                 other character",
+                "The bit pattern may hold only 0s and 1s; the netlist parser refuses any other \
+                 character.",
             ));
         }
     }
     match fields.number("repeat_count") {
         Some(repeat) if repeat.fract() != 0.0 => findings.push(SourceContractFinding::refusal(
             "repeat_count",
-            "PAT R must be a whole repeat count — the netlist parser refuses a fractional one",
+            "The repeat count must be a whole number; the netlist parser refuses this card.",
         )),
         Some(repeat) if repeat < -1.0 => findings.push(SourceContractFinding::advisory(
             "repeat_count",
-            "A repeat count below -1 is read as 0: the pattern plays once and then holds its last bit",
+            "A repeat count below -1 is read as 0: the pattern plays once and then holds its \
+             last bit.",
         )),
         _ => {}
     }
     if fields.number("td").is_some_and(|delay| delay > 0.0) {
-        findings.push(SourceContractFinding::advisory(
+        findings.push(SourceContractFinding::note(
             "td",
-            "Output holds VLO before TD, then the first bit's level",
+            "Before TD the output holds the first bit's level.",
         ));
     }
 }
 
 /// `SFFM(VO VA FC MDI FM TD PHASEM PHASEC)`.
 ///
-/// No refusals: the engine reads the card as QSPICE does, so an FC or FM of 0
-/// is read as omitted and every other value, a negative frequency or an MDI
-/// above FC/FM included, stands as written.
-fn sffm_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContractFinding>) {
-    if fields.number("fc").is_some_and(|carrier| carrier == 0.0) {
+/// No refusals. RSpice's own rules read the card as QSPICE does
+/// (`sffm_parameters`, `sffm_reads_delay` in `circuit/storage/sources`): an FC
+/// or FM of 0 is one cycle over the run, every other value stands as written,
+/// and TD, PHASEM and PHASEC are not read at all. The ngspice dialect gives a
+/// zero FC (or a negative one) 500 / TSTOP and a zero FM 5 / TSTOP, limits
+/// MDI to FC / FM, and holds the output at exactly 0 before TD.
+fn sffm_findings(
+    kind: ComponentType,
+    fields: &SourceFields<'_>,
+    findings: &mut Vec<SourceContractFinding>,
+) {
+    let offset = if is_current(kind) { "IO" } else { "VO" };
+    let carrier = fields.number("fc");
+    let signal = fields.number("fm");
+    if fields.ngspice() {
+        if carrier.is_some_and(|carrier| carrier <= 0.0) {
+            findings.push(SourceContractFinding::advisory(
+                "fc",
+                "An FC of 0 or less is read as omitted under the ngspice dialect: the engine \
+                 uses 500 / TSTOP.",
+            ));
+        }
+        if signal.is_some_and(|signal| signal == 0.0) {
+            findings.push(SourceContractFinding::advisory(
+                "fm",
+                "An FM of 0 is read as omitted under the ngspice dialect: the engine uses \
+                 5 / TSTOP.",
+            ));
+        }
+        if let (Some(carrier), Some(signal), Some(index)) = (carrier, signal, fields.number("mdi"))
+            && carrier > 0.0
+            && signal != 0.0
+            && index > carrier / signal
+        {
+            findings.push(SourceContractFinding::advisory(
+                "mdi",
+                "The ngspice dialect limits MDI to FC / FM, so this index is lowered to that \
+                 ratio.",
+            ));
+        }
+        if fields.number("td").is_some_and(|delay| delay > 0.0) {
+            findings.push(SourceContractFinding::note(
+                "td",
+                format!("Before TD the output is exactly 0, not {offset}."),
+            ));
+        }
+        return;
+    }
+    if carrier.is_some_and(|carrier| carrier == 0.0) {
         findings.push(SourceContractFinding::advisory(
             "fc",
-            "An FC of 0 is read as omitted: the engine substitutes 1 / TSTOP",
+            "An FC of 0 is read as omitted: the engine uses 1 / TSTOP, one cycle over the run.",
         ));
     }
-    if fields.number("fm").is_some_and(|signal| signal == 0.0) {
+    if signal.is_some_and(|signal| signal == 0.0) {
         findings.push(SourceContractFinding::advisory(
             "fm",
-            "An FM of 0 is read as omitted: the engine substitutes 1 / TSTOP",
+            "An FM of 0 is read as omitted: the engine uses 1 / TSTOP, one cycle over the run.",
         ));
     }
-    if fields.number("td").is_some_and(|delay| delay > 0.0) {
-        findings.push(SourceContractFinding::advisory(
-            "td",
-            "Output is exactly 0 before TD, not the offset",
-        ));
+    for (field, label) in [("td", "TD"), ("phasem", "PHASEM"), ("phasec", "PHASEC")] {
+        if fields.number(field).is_some_and(|value| value != 0.0) {
+            findings.push(SourceContractFinding::advisory(
+                field,
+                format!(
+                    "RSpice's own rules do not read {label}, as QSPICE does not; it takes \
+                     effect only under the ngspice dialect."
+                ),
+            ));
+        }
     }
 }
 
@@ -626,20 +885,25 @@ fn sffm_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContractFin
 ///
 /// The sheet already exposes the engine's eight parameters under the engine's
 /// names. No refusals: both frequencies substitute when non-positive.
-fn am_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContractFinding>) {
+fn am_findings(
+    kind: ComponentType,
+    fields: &SourceFields<'_>,
+    findings: &mut Vec<SourceContractFinding>,
+) {
+    let offset = if is_current(kind) { "IO" } else { "VO" };
     if fields
         .number("fm")
         .is_some_and(|modulating| modulating <= 0.0)
     {
         findings.push(SourceContractFinding::advisory(
             "fm",
-            "An FM of 0 is read as omitted: the engine substitutes 5 / TSTOP",
+            "An FM of 0 or less is read as omitted: the engine uses 5 / TSTOP.",
         ));
     }
     if fields.number("fc").is_some_and(|carrier| carrier <= 0.0) {
         findings.push(SourceContractFinding::advisory(
             "fc",
-            "An FC of 0 is read as omitted: the engine substitutes 500 / TSTOP",
+            "An FC of 0 or less is read as omitted: the engine uses 500 / TSTOP.",
         ));
     }
     if let (Some(modulating), Some(carrier)) = (fields.number("fm"), fields.number("fc"))
@@ -649,13 +913,14 @@ fn am_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContractFindi
     {
         findings.push(SourceContractFinding::advisory(
             "fc",
-            "The carrier is slower than the envelope — the engine multiplies them anyway, and the result is not an AM envelope",
+            "The carrier is slower than the envelope: the engine multiplies them as written, \
+             and the result is not an AM envelope.",
         ));
     }
     if fields.number("td").is_some_and(|delay| delay > 0.0) {
-        findings.push(SourceContractFinding::advisory(
+        findings.push(SourceContractFinding::note(
             "td",
-            "Output is exactly 0 before TD, not the offset",
+            format!("Before TD the output is exactly 0, not {offset}."),
         ));
     }
 }
@@ -681,10 +946,16 @@ fn trnoise_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContract
     let telegraph = fields.number("rtsam").unwrap_or(0.0);
     let capture = fields.number("rtscapt").unwrap_or(0.0);
     let emission = fields.number("rtsemt").unwrap_or(0.0);
-    if (white != 0.0 || flicker != 0.0) && fields.number("nt").is_some_and(|step| step <= 0.0) {
+    let exponent = fields.number("nalpha").unwrap_or(0.0);
+    // `parse_trnoise_spec`: NT is needed by white noise, and by 1/f noise
+    // only when NALPHA switches it on.
+    if (white != 0.0 || flicker != 0.0 && exponent > 0.0)
+        && fields.number("nt").is_some_and(|step| step <= 0.0)
+    {
         findings.push(SourceContractFinding::refusal(
             "nt",
-            "TRNOISE requires a positive sample interval NT whenever NA or NAMP is set",
+            "NT must be greater than 0 when NA is set, or when NAMP and NALPHA are both set; \
+             the netlist parser refuses this card.",
         ));
     }
     if flicker != 0.0
@@ -694,7 +965,16 @@ fn trnoise_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContract
     {
         findings.push(SourceContractFinding::refusal(
             "nalpha",
-            "TRNOISE NALPHA must satisfy 0 <= NALPHA < 2 when NAMP is set",
+            "NALPHA must be at least 0 and less than 2 when NAMP is set; the netlist parser \
+             refuses this card.",
+        ));
+    }
+    // `generate_noise_points`: 1/f noise is on only for NAMP != 0 and
+    // NALPHA > 0.
+    if flicker != 0.0 && exponent == 0.0 {
+        findings.push(SourceContractFinding::advisory(
+            "nalpha",
+            "An NALPHA of 0 turns the 1/f noise off, so NAMP does nothing.",
         ));
     }
     // The engine's own all-quiet shortcut is the three amplitudes together
@@ -703,7 +983,7 @@ fn trnoise_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContract
     if white == 0.0 && flicker == 0.0 && telegraph == 0.0 {
         findings.push(SourceContractFinding::advisory(
             "na",
-            "Every noise amplitude is 0 — the source contributes exactly its DC level",
+            "Every noise amplitude is 0, so the source gives only its DC level.",
         ));
     }
     let telegraph_is_disabled_by_its_times = capture == 0.0 && emission == 0.0;
@@ -711,25 +991,28 @@ fn trnoise_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContract
         if telegraph_is_disabled_by_its_times {
             findings.push(SourceContractFinding::advisory(
                 "rtscapt",
-                "Both RTS mean times are 0, so the engine drops the telegraph entirely and this \
-                 amplitude does nothing",
+                "Both RTS mean times are 0, so the engine drops the telegraph and RTSAM does \
+                 nothing.",
             ));
         } else if !(capture > 0.0 && emission > 0.0) {
             findings.push(SourceContractFinding::refusal(
                 if capture > 0.0 { "rtsemt" } else { "rtscapt" },
-                "TRNOISE RTS requires positive capture and emission mean times once RTSAM is set; \
-                 leave both at 0 to disable the telegraph instead",
+                "Once RTSAM is set, both RTS mean times must be greater than 0 (or both 0 to \
+                 turn the telegraph off); the netlist parser refuses this card.",
             ));
         }
     } else if capture != 0.0 || emission != 0.0 {
         findings.push(SourceContractFinding::advisory(
             "rtsam",
-            "RTS amplitude is 0, so the capture and emission mean times are read and ignored",
+            "RTSAM is 0, so the RTS mean times do nothing.",
         ));
     }
-    findings.push(SourceContractFinding::advisory(
-        "nt",
-        "The operating point sees exactly 0 from this source: the noise train is zero-mean and transient-only",
+    // The card is written `DC <level> TRNOISE(...)`, and the engine's
+    // operating point reads that DC level (`engine/source_values.rs`).
+    findings.push(SourceContractFinding::note(
+        "dc",
+        "The operating point sees only the DC level: the noise is zero-mean and runs only in \
+         a transient.",
     ));
 }
 
@@ -756,62 +1039,63 @@ fn trrandom_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContrac
     if authored_type.is_some() && distribution.is_none() {
         findings.push(SourceContractFinding::refusal(
             "type",
-            "TRRANDOM TYPE must be one of uniform, gaussian, exponential or poisson — the netlist \
-             parser refuses anything but the integers 1 through 4",
+            "The distribution must be uniform, gaussian, exponential or poisson; the netlist \
+             parser refuses anything else.",
         ));
     }
     if fields.number("ts").is_some_and(|interval| interval <= 0.0) {
         findings.push(SourceContractFinding::refusal(
             "ts",
-            "TRRANDOM requires a positive sample interval TS",
+            "TS must be greater than 0; the netlist parser refuses this card.",
         ));
     }
     if fields.number("td").is_some_and(|delay| delay < 0.0) {
         findings.push(SourceContractFinding::refusal(
             "td",
-            "TRRANDOM refuses a negative TD: the draw starts at or after time zero",
+            "TD cannot be negative; the netlist parser refuses this card.",
         ));
     }
     if fields.number("param1").is_some_and(|spread| spread < 0.0) {
         findings.push(SourceContractFinding::refusal(
             "param1",
-            "TRRANDOM refuses a negative PARAM1 — use PARAM2 to move the level, not the spread",
+            "PARAM1 cannot be negative; the netlist parser refuses this card. PARAM2 moves the \
+             level.",
         ));
     }
     match distribution {
-        Some(1) => findings.push(SourceContractFinding::advisory(
+        Some(1) => findings.push(SourceContractFinding::note(
             "param1",
-            "PARAM1 is a half-range here: every sample lands between PARAM2 - PARAM1 and \
-             PARAM2 + PARAM1",
+            "For a uniform draw PARAM1 is a half-range: every sample lies between PARAM2 - \
+             PARAM1 and PARAM2 + PARAM1.",
         )),
-        Some(3) => findings.push(SourceContractFinding::advisory(
+        Some(3) => findings.push(SourceContractFinding::note(
             "param1",
-            "The exponential draw is one-sided: PARAM1 is its mean and no sample ever falls below \
-             PARAM2",
+            "The exponential draw is one-sided: PARAM1 is its mean, and no sample falls below \
+             PARAM2.",
         )),
-        Some(4) => findings.push(SourceContractFinding::advisory(
+        Some(4) => findings.push(SourceContractFinding::note(
             "param1",
-            "Poisson reads PARAM1 as a mean count rather than an amplitude, and adds the whole \
-             number it draws to PARAM2",
+            "A poisson draw reads PARAM1 as a mean count, not an amplitude, and adds the whole \
+             number it draws to PARAM2.",
         )),
         _ => {}
     }
     if fields.number("param1") == Some(0.0) {
         findings.push(SourceContractFinding::advisory(
             "param1",
-            "A PARAM1 of 0 leaves nothing to draw: every sample is exactly PARAM2",
+            "A PARAM1 of 0 leaves nothing to draw: every sample is exactly PARAM2.",
         ));
     }
     if fields.number("td").is_some_and(|delay| delay > 0.0) {
-        findings.push(SourceContractFinding::advisory(
+        findings.push(SourceContractFinding::note(
             "td",
-            "Before TD the output holds PARAM2, not 0",
+            "Before TD the output holds PARAM2.",
         ));
     }
-    findings.push(SourceContractFinding::advisory(
+    findings.push(SourceContractFinding::note(
         "ts",
-        "The operating point sees exactly PARAM2 from this source: the draw is expanded into a \
-         seeded sample train, one value every TS, only when a transient builds its circuit",
+        "The operating point sees PARAM2: the samples are drawn, one every TS, only when a \
+         transient runs.",
     ));
 }
 
@@ -859,6 +1143,26 @@ mod tests {
             .collect()
     }
 
+    fn notes(findings: &[SourceContractFinding]) -> Vec<&SourceContractFinding> {
+        findings
+            .iter()
+            .filter(|finding| finding.strength == ContractStrength::Note)
+            .collect()
+    }
+
+    fn ngspice_findings_for(
+        kind: ComponentType,
+        pairs: &[(&str, &str)],
+    ) -> Vec<SourceContractFinding> {
+        let values = HashMap::new();
+        let sheet = sheet();
+        let params = params(pairs);
+        source_contract_findings(
+            kind,
+            &fields(&values, &sheet, &params).with_rules(SpiceDialect::Ngspice.into()),
+        )
+    }
+
     /// The rule this replaced refused the card outright. The engine runs it, so
     /// a lane that "restores" the old strength has to delete this test first.
     #[test]
@@ -877,7 +1181,7 @@ mod tests {
         assert!(
             advisories(&findings)
                 .iter()
-                .any(|finding| finding.field == "per" && finding.message.contains("truncates")),
+                .any(|finding| finding.field == "per" && finding.message.contains("cut short")),
             "{findings:?}"
         );
     }
@@ -900,7 +1204,7 @@ mod tests {
     fn a_bounded_pulse_train_states_what_it_holds_afterwards() {
         let findings = findings_for(ComponentType::CurrentSourcePulse, &[("np", "8")]);
         assert!(
-            advisories(&findings)
+            notes(&findings)
                 .iter()
                 .any(|finding| finding.field == "np" && finding.message.contains("I1")),
             "{findings:?}"
@@ -918,7 +1222,8 @@ mod tests {
         assert!(
             advisories(&findings)
                 .iter()
-                .any(|finding| finding.field == "td2" && finding.message.contains("precedes")),
+                .any(|finding| finding.field == "td2"
+                    && finding.message.contains("earlier than TD1")),
             "{findings:?}"
         );
     }
@@ -939,9 +1244,21 @@ mod tests {
         );
     }
 
+    /// RSpice's own rules keep a zero FREQ, so the output holds its value at
+    /// time 0 (`resolve_sin_frequency`); the ngspice dialect reads it as
+    /// omitted and runs one cycle over the stop time.
     #[test]
-    fn a_zero_sin_frequency_is_advised_as_a_tstop_substitution() {
+    fn a_zero_sin_frequency_is_advised_by_the_dialect() {
         let findings = findings_for(ComponentType::VoltageSourceSin, &[("freq", "0")]);
+        assert!(refusals(&findings).is_empty(), "{findings:?}");
+        assert!(
+            advisories(&findings)
+                .iter()
+                .any(|finding| finding.field == "freq"
+                    && finding.message.contains("holds VO + VA·sin(PHASE)")),
+            "{findings:?}"
+        );
+        let findings = ngspice_findings_for(ComponentType::VoltageSourceSin, &[("freq", "0")]);
         assert!(refusals(&findings).is_empty(), "{findings:?}");
         assert!(
             advisories(&findings)
@@ -958,7 +1275,7 @@ mod tests {
             &[("freq", "1k"), ("td", "1m")],
         );
         assert!(
-            advisories(&findings)
+            notes(&findings)
                 .iter()
                 .any(|finding| finding.field == "td" && finding.message.contains("IO")),
             "{findings:?}"
@@ -1042,12 +1359,10 @@ mod tests {
         ] {
             let findings = findings_for(kind, &[("td", "1u"), ("file", "wave.csv")]);
             assert!(refusals(&findings).is_empty(), "{findings:?}");
+            assert!(advisories(&findings).is_empty(), "{findings:?}");
             assert!(
-                advisories(&findings)
-                    .iter()
-                    .any(|finding| finding.field == "td"
-                        && finding.message.contains(field)
-                        && finding.message.ends_with("not 0")),
+                notes(&findings).iter().any(|finding| finding.field == "td"
+                    && finding.message == format!("Before TD the output holds the {field}.")),
                 "{findings:?}"
             );
         }
@@ -1117,7 +1432,7 @@ mod tests {
         assert!(
             !advisories(&findings)
                 .iter()
-                .any(|finding| finding.message.contains("exactly its DC level")),
+                .any(|finding| finding.message.contains("Every noise amplitude is 0")),
             "{findings:?}"
         );
     }
@@ -1195,7 +1510,7 @@ mod tests {
         assert!(
             advisories(&findings)
                 .iter()
-                .any(|finding| finding.field == "rtsam" && finding.message.contains("ignored")),
+                .any(|finding| finding.field == "rtsam" && finding.message.contains("do nothing")),
             "{findings:?}"
         );
     }
@@ -1295,9 +1610,10 @@ mod tests {
         );
         assert!(refusals(&findings).is_empty(), "{findings:?}");
         assert!(
-            advisories(&findings)
+            notes(&findings)
                 .iter()
-                .any(|finding| finding.field == "tscale"),
+                .any(|finding| finding.field == "tscale"
+                    && finding.message.contains("multiplied by TSCALE")),
             "{findings:?}"
         );
     }
@@ -1326,10 +1642,10 @@ mod tests {
         );
         assert!(refusals(&findings).is_empty(), "{findings:?}");
         assert!(
-            advisories(&findings)
+            notes(&findings)
                 .iter()
                 .any(|finding| finding.field == "vscale"
-                    && finding.message.contains("VALUE * VSCALE + VOFFSET")),
+                    && finding.message.contains("VALUE × VSCALE + VOFFSET")),
             "{findings:?}"
         );
     }
@@ -1388,7 +1704,7 @@ mod tests {
                 &[("type", distribution), ("ts", "1u"), ("param1", "1")],
             );
             assert!(
-                advisories(&findings)
+                notes(&findings)
                     .iter()
                     .any(|finding| finding.field == "param1"
                         && finding.message.to_lowercase().contains(fragment)),
@@ -1401,9 +1717,7 @@ mod tests {
             &[("type", "gaussian"), ("ts", "1u"), ("param1", "1")],
         );
         assert!(
-            !advisories(&gaussian)
-                .iter()
-                .any(|finding| finding.field == "param1"),
+            !gaussian.iter().any(|finding| finding.field == "param1"),
             "{gaussian:?}"
         );
     }
@@ -1418,10 +1732,288 @@ mod tests {
             &[("type", "gaussian"), ("ts", "1u"), ("param1", "1")],
         );
         assert!(
-            advisories(&findings)
-                .iter()
-                .any(|finding| finding.field == "ts" && finding.message.contains("exactly PARAM2")),
+            notes(&findings).iter().any(|finding| finding.field == "ts"
+                && finding
+                    .message
+                    .starts_with("The operating point sees PARAM2")),
             "{findings:?}"
+        );
+    }
+
+    /// A delay is an ordinary thing to give a pulse: the engine runs it as
+    /// written, so it is a note behind the field, never a warning.
+    #[test]
+    fn a_pulse_with_only_a_delay_has_a_note_and_no_warning() {
+        let findings = findings_for(
+            ComponentType::VoltageSourcePulse,
+            &[
+                ("td", "100u"),
+                ("tr", "1u"),
+                ("tf", "1u"),
+                ("pw", "500u"),
+                ("per", "1m"),
+            ],
+        );
+        assert!(refusals(&findings).is_empty(), "{findings:?}");
+        assert!(advisories(&findings).is_empty(), "{findings:?}");
+        assert_eq!(
+            notes(&findings)
+                .iter()
+                .map(|finding| finding.message.as_str())
+                .collect::<Vec<_>>(),
+            ["Before TD the output holds V1."]
+        );
+    }
+
+    /// A PER of 0 is replaced by the edge-to-edge time under RSpice's own
+    /// rules and by TSTOP under the ngspice dialect.
+    #[test]
+    fn a_zero_pulse_period_is_advised_by_the_dialect() {
+        let own = findings_for(ComponentType::VoltageSourcePulse, &[("per", "0")]);
+        assert!(
+            advisories(&own)
+                .iter()
+                .any(|finding| finding.field == "per"
+                    && finding.message.contains("every TR + PW + TF")),
+            "{own:?}"
+        );
+        let ngspice = ngspice_findings_for(ComponentType::VoltageSourcePulse, &[("per", "0")]);
+        assert!(
+            advisories(&ngspice)
+                .iter()
+                .any(|finding| finding.field == "per" && finding.message.contains("fires once")),
+            "{ngspice:?}"
+        );
+    }
+
+    /// `evaluate_pat_source` holds the first bit through the delay, as a
+    /// Spectre `bit` source and an HSPICE `PAT` source do.
+    #[test]
+    fn a_delayed_bit_pattern_holds_its_first_bit() {
+        let findings = findings_for(
+            ComponentType::VoltageSourcePat,
+            &[("td", "1u"), ("data", "b0110")],
+        );
+        assert_eq!(
+            notes(&findings)
+                .iter()
+                .map(|finding| (finding.field, finding.message.as_str()))
+                .collect::<Vec<_>>(),
+            [("td", "Before TD the output holds the first bit's level.")]
+        );
+    }
+
+    /// QSPICE, and RSpice's own rules with it, do not read SFFM's TD or
+    /// phases; the ngspice dialect holds the output at exactly 0 before TD.
+    #[test]
+    fn an_fm_delay_and_phases_are_read_by_the_dialect() {
+        let pairs = [
+            ("fc", "1Meg"),
+            ("fm", "1k"),
+            ("mdi", "1"),
+            ("td", "1u"),
+            ("phasem", "90"),
+            ("phasec", "45"),
+        ];
+        let own = findings_for(ComponentType::CurrentSourceSffm, &pairs);
+        for field in ["td", "phasem", "phasec"] {
+            assert!(
+                advisories(&own).iter().any(|finding| finding.field == field
+                    && finding
+                        .message
+                        .starts_with("RSpice's own rules do not read")),
+                "{field}: {own:?}"
+            );
+        }
+        let ngspice = ngspice_findings_for(ComponentType::CurrentSourceSffm, &pairs);
+        assert!(advisories(&ngspice).is_empty(), "{ngspice:?}");
+        assert_eq!(
+            notes(&ngspice)
+                .iter()
+                .map(|finding| (finding.field, finding.message.as_str()))
+                .collect::<Vec<_>>(),
+            [("td", "Before TD the output is exactly 0, not IO.")]
+        );
+    }
+
+    /// ngspice gives a zero FC 500 / TSTOP and a zero FM 5 / TSTOP, and
+    /// lowers an MDI above FC / FM to that ratio.
+    #[test]
+    fn the_ngspice_dialect_reads_a_zero_fm_frequency_and_a_large_index_its_own_way() {
+        let zero = ngspice_findings_for(
+            ComponentType::VoltageSourceSffm,
+            &[("fc", "0"), ("fm", "0"), ("mdi", "1")],
+        );
+        for (field, fragment) in [("fc", "500 / TSTOP"), ("fm", "5 / TSTOP")] {
+            assert!(
+                advisories(&zero)
+                    .iter()
+                    .any(|finding| finding.field == field && finding.message.contains(fragment)),
+                "{field}: {zero:?}"
+            );
+        }
+        let large = ngspice_findings_for(
+            ComponentType::VoltageSourceSffm,
+            &[("fc", "1k"), ("fm", "1k"), ("mdi", "50")],
+        );
+        assert!(
+            advisories(&large)
+                .iter()
+                .any(|finding| finding.field == "mdi"),
+            "{large:?}"
+        );
+    }
+
+    /// `parse_trnoise_spec` needs NT for white noise, and for 1/f noise only
+    /// when NALPHA turns it on; an NAMP with NALPHA 0 runs, and does nothing.
+    #[test]
+    fn a_noise_sample_interval_is_needed_only_by_the_noise_that_runs() {
+        let quiet_flicker = findings_for(
+            ComponentType::VoltageSourceNoise,
+            &[("na", "0"), ("nt", "0"), ("namp", "1n"), ("nalpha", "0")],
+        );
+        assert!(refusals(&quiet_flicker).is_empty(), "{quiet_flicker:?}");
+        assert!(
+            advisories(&quiet_flicker)
+                .iter()
+                .any(|finding| finding.field == "nalpha"
+                    && finding.message.contains("NAMP does nothing")),
+            "{quiet_flicker:?}"
+        );
+        let flicker = findings_for(
+            ComponentType::VoltageSourceNoise,
+            &[("na", "0"), ("nt", "0"), ("namp", "1n"), ("nalpha", "1")],
+        );
+        assert_eq!(refusals(&flicker).len(), 1, "{flicker:?}");
+        assert_eq!(refusals(&flicker)[0].field, "nt");
+    }
+
+    /// The card is written `DC <level> TRNOISE(...)` and the operating point
+    /// reads that level (`engine/source_values.rs`), not 0.
+    #[test]
+    fn a_noise_source_states_that_the_operating_point_sees_its_dc_level() {
+        let findings = findings_for(
+            ComponentType::VoltageSourceNoise,
+            &[("dc", "2m"), ("na", "1n"), ("nt", "1u")],
+        );
+        assert!(
+            notes(&findings).iter().any(|finding| finding.field == "dc"
+                && finding
+                    .message
+                    .starts_with("The operating point sees only the DC level")),
+            "{findings:?}"
+        );
+    }
+
+    /// `validate_pwl_repeat_from` and `validate_pwl_repeat_before_last`: R
+    /// is at least 0 and earlier than the last point.
+    #[test]
+    fn a_pwl_repeat_time_must_lie_inside_the_point_list() {
+        let points = ("pwl_data", "0 0 1u 1 2u 0");
+        for repeat in ["-1u", "2u", "3u"] {
+            let findings = findings_for(ComponentType::VoltageSourcePwl, &[points, ("r", repeat)]);
+            assert_eq!(refusals(&findings).len(), 1, "{repeat}: {findings:?}");
+            assert_eq!(refusals(&findings)[0].field, "r");
+        }
+        let findings = findings_for(ComponentType::CurrentSourcePwl, &[points, ("r", "1u")]);
+        assert!(refusals(&findings).is_empty(), "{findings:?}");
+        assert!(
+            notes(&findings)
+                .iter()
+                .any(|finding| finding.field == "r" && finding.message.contains("time R")),
+            "{findings:?}"
+        );
+    }
+
+    /// A repeating EXP is settled by QSPICE's reading
+    /// (`ExpTrain::settle_qspice`), which refuses a time constant of 0 and a
+    /// period shorter than TD2; LTspice's reading refuses neither.
+    #[test]
+    fn a_repeating_exponential_is_refused_where_qspice_refuses_it() {
+        let base = [("td1", "0"), ("tau1", "1u"), ("td2", "5u"), ("tau2", "1u")];
+        let mut zero_tau = base.to_vec();
+        zero_tau[1] = ("tau1", "0");
+        zero_tau.push(("period", "20u"));
+        let findings = findings_for(ComponentType::VoltageSourceExp, &zero_tau);
+        assert_eq!(refusals(&findings).len(), 1, "{findings:?}");
+        assert_eq!(refusals(&findings)[0].field, "tau1");
+
+        let mut short = base.to_vec();
+        short.push(("period", "2u"));
+        let findings = findings_for(ComponentType::VoltageSourceExp, &short);
+        assert_eq!(refusals(&findings).len(), 1, "{findings:?}");
+        assert_eq!(refusals(&findings)[0].field, "period");
+
+        let values = HashMap::new();
+        let sheet = sheet();
+        let params = params(&short);
+        let ltspice = source_contract_findings(
+            ComponentType::VoltageSourceExp,
+            &fields(&values, &sheet, &params).with_rules(SourceRules::new(
+                SpiceDialect::BestAvailable,
+                Some(SourceSimulator::Ltspice),
+            )),
+        );
+        assert!(refusals(&ltspice).is_empty(), "{ltspice:?}");
+
+        let mut good = base.to_vec();
+        good.extend([("period", "20u"), ("count", "3")]);
+        let findings = findings_for(ComponentType::VoltageSourceExp, &good);
+        assert!(refusals(&findings).is_empty(), "{findings:?}");
+        assert!(
+            notes(&findings)
+                .iter()
+                .any(|finding| finding.field == "td2" && finding.message.contains("from TD1")),
+            "{findings:?}"
+        );
+    }
+
+    /// `sin_burst_end`: a positive NCYCLES stops the sine.
+    #[test]
+    fn a_sine_burst_states_where_it_stops() {
+        let findings = findings_for(
+            ComponentType::VoltageSourceSin,
+            &[("freq", "1k"), ("ncycles", "3")],
+        );
+        assert!(
+            notes(&findings)
+                .iter()
+                .any(|finding| finding.field == "ncycles"),
+            "{findings:?}"
+        );
+    }
+
+    /// `1nn` is read by the engine as 1n; the editor asks instead. A unit
+    /// after the number is the field's own and is allowed, and a name or an
+    /// expression is left to the test's variables.
+    #[test]
+    fn a_number_with_a_stray_letter_is_not_read_as_another_number() {
+        use crate::properties::{PropertyDefinition, PropertyType};
+
+        let rise = PropertyDefinition::new("tr")
+            .with_display_name("Rise time (TR)")
+            .with_type(PropertyType::Expression)
+            .with_unit("s");
+        for readable in [
+            "1n", "1ns", "1NS", "2.5u", "-1e-6", ".5", " 2u ", "rise", "{2*t}",
+        ] {
+            assert_eq!(field_text_problem(&rise, readable), None, "{readable}");
+        }
+        for unreadable in ["1nn", "1,5", "1us2", "2 volts", "1 ns"] {
+            let problem = field_text_problem(&rise, unreadable).expect(unreadable);
+            assert!(
+                problem.starts_with(&format!("'{unreadable}' is not a number.")),
+                "{problem}"
+            );
+        }
+
+        let count = PropertyDefinition::new("np")
+            .with_display_name("Pulse count (NP)")
+            .with_type(PropertyType::Number)
+            .with_range(0.0, 1e9);
+        assert_eq!(
+            field_text_problem(&count, "-2").as_deref(),
+            Some("Pulse count (NP) must be at least 0.")
         );
     }
 

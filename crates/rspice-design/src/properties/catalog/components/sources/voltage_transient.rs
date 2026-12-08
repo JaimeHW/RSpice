@@ -193,6 +193,18 @@ impl PropertyCatalog {
                 .with_order(15)
                 .with_category("Sinusoid"),
         );
+        sheet.add(
+            PropertyDefinition::new("ncycles")
+                .with_display_name("Burst cycles (NCYCLES)")
+                .with_description(
+                    "How many cycles the sine runs before it stops; blank runs for the whole analysis",
+                )
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::string(""))
+                .with_unit("cycles")
+                .with_order(16)
+                .with_category("Sinusoid"),
+        );
 
         // Spectre-parity categories: DC level, AC, Distortion, Parasitics, Noise
         Self::add_dc_level(&mut sheet, "V");
@@ -231,7 +243,7 @@ impl PropertyCatalog {
         );
         sheet.add(
             PropertyDefinition::new("td")
-                .with_display_name("Delay time")
+                .with_display_name("Delay time (TD)")
                 .with_description("Time delay before PWL starts")
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(0.0))
@@ -240,11 +252,14 @@ impl PropertyCatalog {
                 .with_category("PWL"),
         );
         sheet.add(
-            PropertyDefinition::new("repeat")
-                .with_display_name("Repeat")
-                .with_description("Repeat the waveform periodically")
-                .with_type(PropertyType::Boolean)
-                .with_default(PropertyValue::boolean(false))
+            PropertyDefinition::new("r")
+                .with_display_name("Repeat from (R)")
+                .with_description(
+                    "Time in the point list the waveform repeats from after its last point; 0 repeats the whole list, blank never repeats",
+                )
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::string(""))
+                .with_unit("s")
                 .with_order(12)
                 .with_category("PWL"),
         );
@@ -334,6 +349,30 @@ impl PropertyCatalog {
                 .with_default(PropertyValue::number(1e-6))
                 .with_unit("s")
                 .with_order(15)
+                .with_category("Exponential"),
+        );
+        sheet.add(
+            PropertyDefinition::new("period")
+                .with_display_name("Repeat period (PERIOD)")
+                .with_description(
+                    "Time from one pulse's start to the next; blank fires the pulse once",
+                )
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::string(""))
+                .with_unit("s")
+                .with_order(16)
+                .with_category("Exponential"),
+        );
+        sheet.add(
+            PropertyDefinition::new("count")
+                .with_display_name("Pulse count (N)")
+                .with_description(
+                    "How many pulses the repeat fires; blank repeats for the whole analysis",
+                )
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::string(""))
+                .with_unit("pulses")
+                .with_order(17)
                 .with_category("Exponential"),
         );
 

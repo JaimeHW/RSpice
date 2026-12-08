@@ -243,6 +243,19 @@ fn the_footer_states_only_what_the_library_needs_acting_on() {
     library(&mut app.state);
     follow(&mut app.state, 1, "V1", "bridge_cal_step");
     follow(&mut app.state, 2, "V2", "bridge_cal_step");
+    // A pulse longer than its period is a likely mistake and a zero rise time
+    // a substitution the engine makes, which both warn. The seeded library
+    // has neither: a plain remark about a field is a note, and a note is
+    // nothing to act on.
+    let id = held(&app.state, "load_step_50u").id();
+    app.state
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .get_mut(id)
+        .expect("held")
+        .params = "i2=50u td=1m tr=0 tf=100n pw=6m per=5m".to_owned();
 
     let published = browser(&mut app);
     assert!(

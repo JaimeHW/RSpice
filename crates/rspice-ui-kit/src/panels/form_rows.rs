@@ -385,7 +385,30 @@ pub fn property_row_switch_noted(
     enabled: bool,
     note: Option<&str>,
 ) -> Response {
-    let (slot, _) = field_slot(ui, None, Sense::hover());
+    switch_row_in(ui, label, on, enabled, note, None)
+}
+
+/// [`property_row_switch`] with its label column `label_width` wide, so a
+/// switch in a grid of fields keeps the grid's value column.
+pub fn property_row_switch_labelled(
+    ui: &mut Ui,
+    label: &str,
+    on: bool,
+    enabled: bool,
+    label_width: f32,
+) -> Response {
+    switch_row_in(ui, label, on, enabled, None, Some(label_width))
+}
+
+fn switch_row_in(
+    ui: &mut Ui,
+    label: &str,
+    on: bool,
+    enabled: bool,
+    note: Option<&str>,
+    label_width: Option<f32>,
+) -> Response {
+    let (slot, _) = field_slot(ui, label_width, Sense::hover());
     row_label(ui, slot.label, label);
     let field = slot.field();
     let target = Rect::from_min_size(

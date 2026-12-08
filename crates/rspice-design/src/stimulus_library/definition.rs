@@ -319,6 +319,48 @@ impl StimulusFamily {
         }
     }
 
+    /// The type's name in the palette's words, as the type menu and the
+    /// editor's heads show it.
+    #[must_use]
+    pub const fn plain_name(self) -> &'static str {
+        match self {
+            Self::Dc => "DC / AC",
+            Self::Pulse => "Pulse",
+            Self::Sin => "Sinusoidal",
+            Self::Pwl => "PWL",
+            Self::PwlFile => "PWL File",
+            Self::WaveFile => "Wave file",
+            Self::Exp => "Exponential",
+            Self::Sffm => "SFFM",
+            Self::Am => "AM",
+            Self::Pat => "Pattern",
+            Self::Trnoise => "Noise",
+            Self::Trrandom => "Random",
+        }
+    }
+
+    /// The SPICE keyword the type's netlist line is written with, where it is
+    /// not the plain name in other letters: shown beside the plain name, so a
+    /// reader who knows the card finds the type by it.
+    #[must_use]
+    pub fn keyword(self) -> Option<&'static str> {
+        let keyword = match self {
+            Self::Dc => "DC",
+            Self::Pulse => "PULSE",
+            Self::Sin => "SIN",
+            Self::Pwl => "PWL",
+            Self::PwlFile => "PWL FILE",
+            Self::WaveFile => "WAVEFILE",
+            Self::Exp => "EXP",
+            Self::Sffm => "SFFM",
+            Self::Am => "AM",
+            Self::Pat => "PAT",
+            Self::Trnoise => "TRNOISE",
+            Self::Trrandom => "TRRANDOM",
+        };
+        (!self.plain_name().eq_ignore_ascii_case(keyword) && self != Self::Dc).then_some(keyword)
+    }
+
     /// The label as a name fragment, for generating a fresh stimulus name.
     #[must_use]
     pub(super) const fn name_stem(self) -> &'static str {

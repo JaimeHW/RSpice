@@ -204,36 +204,39 @@ pub fn edit_name(
     else {
         return;
     };
-    rename(id, selection, model, wb, name);
+    if let Err(error) = rename(id, selection, model, wb, name) {
+        wb.prompt(error);
+    }
 }
 
 /// Rename `stimulus`, keeping the selection on it when it was the selected
-/// one. A name the library refuses is said why, and nothing changes.
+/// one. A name the library refuses changes nothing, and the reason is the
+/// answer.
 fn rename(
     stimulus: StimulusId,
     selection: &mut Option<String>,
     model: &mut Model,
     wb: &mut WorkbenchSession,
     name: &str,
-) {
+) -> Result<(), String> {
     let name = name.trim();
     let mut library = model.workspace.content.stimulus_library.clone();
     let Some(old) = library.get(stimulus).map(|held| held.name().to_owned()) else {
-        return;
+        return Ok(());
     };
     if old == name {
-        return;
+        return Ok(());
     }
-    if let Err(error) = library.rename(stimulus, name) {
-        wb.prompt(error.to_string());
-        return;
-    }
+    library
+        .rename(stimulus, name)
+        .map_err(|error| error.to_string())?;
     let was_selected = selection
         .as_deref()
         .is_some_and(|current| current.eq_ignore_ascii_case(&old));
     if publish(model, wb, library, format!("rename stimulus {old}")) && was_selected {
         *selection = Some(name.to_owned());
     }
+    Ok(())
 }
 
 /// Switch the selected stimulus's waveform type. The level, the
@@ -316,7 +319,7 @@ pub fn commit_field(
     let (field, value) = typed;
     match editor.take_field() {
         Some(edit) if edit.field == field && edit.stimulus != stimulus => {
-            write_typed(
+            write_typed_or_say(
                 edit.stimulus,
                 selection,
                 model,
@@ -325,17 +328,49 @@ pub fn commit_field(
             );
         }
         Some(edit) if edit.field != field => {
-            write_typed(
+            write_typed_or_say(
                 edit.stimulus,
                 selection,
                 model,
                 wb,
                 (&edit.field, &edit.text),
             );
-            write_typed(stimulus, selection, model, wb, typed);
+            write_typed_or_keep(stimulus, selection, editor, model, wb, typed);
         }
         None if point_slot(field).is_some() => {}
-        _ => write_typed(stimulus, selection, model, wb, (field, value)),
+        _ => write_typed_or_keep(stimulus, selection, editor, model, wb, (field, value)),
+    }
+}
+
+/// Write a field the reader has just left. Text the field cannot hold stays
+/// in it, as typed, with the reason under it, until it is corrected or Escape
+/// drops it: a name with a space in it, or `1nn` in a rise time, is a slip
+/// to fix where it was made, not one to lose.
+fn write_typed_or_keep(
+    stimulus: StimulusId,
+    selection: &mut Option<String>,
+    editor: &mut StimulusEditorState,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+    (field, value): (&str, &str),
+) {
+    if write_typed(stimulus, selection, model, wb, (field, value)).is_err() {
+        editor.set_field_text(stimulus, field, value.to_owned());
+    }
+}
+
+/// Write a field the reader has gone away from. Text the field cannot hold
+/// is not written, and the console says so: the reader is somewhere else now,
+/// and the field it was typed into is no longer on screen to say it.
+fn write_typed_or_say(
+    stimulus: StimulusId,
+    selection: &mut Option<String>,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+    typed: (&str, &str),
+) {
+    if let Err(reason) = write_typed(stimulus, selection, model, wb, typed) {
+        wb.prompt(reason);
     }
 }
 
@@ -351,7 +386,7 @@ pub fn commit_pending_field(
     wb: &mut WorkbenchSession,
 ) {
     if let Some(edit) = editor.take_field() {
-        write_typed(
+        write_typed_or_say(
             edit.stimulus,
             selection,
             model,
@@ -363,18 +398,36 @@ pub fn commit_pending_field(
 
 /// Write one typed field into `stimulus`: its name through the library's
 /// rename, which keeps the selection on it, and any other field as an edit.
+/// Text the field cannot hold writes nothing, and the reason is the answer:
+/// a name the library refuses, or text in a numeric field that is not a
+/// number or lies outside the sheet's range
+/// ([`crate::state::property_types::field_text_problem`]).
 fn write_typed(
     stimulus: StimulusId,
     selection: &mut Option<String>,
     model: &mut Model,
     wb: &mut WorkbenchSession,
     (field, value): (&str, &str),
-) {
+) -> Result<(), String> {
     if field == NAME_FIELD {
-        rename(stimulus, selection, model, wb, value);
-    } else {
-        edit_field(stimulus, model, wb, field, value);
+        return rename(stimulus, selection, model, wb, value);
     }
+    let unreadable = model
+        .workspace
+        .content
+        .stimulus_library
+        .get(stimulus)
+        .and_then(|held| {
+            let sheet = crate::state::property_types::PropertyCatalog::shared()
+                .get(held.component_type())?;
+            let definition = crate::workbench::state::field_definition(sheet, held, field)?;
+            crate::state::property_types::field_text_problem(&definition, value)
+        });
+    if let Some(reason) = unreadable {
+        return Err(reason);
+    }
+    edit_field(stimulus, model, wb, field, value);
+    Ok(())
 }
 
 /// Read a picked file into `stimulus`'s point table, replacing it: a time and
@@ -524,10 +577,10 @@ pub(crate) fn validate_library(registry: &PropertyEditorSchema, model: &mut Mode
             errors += 1;
         }
         for finding in super::contract_findings(registry, record) {
-            if finding.strength == crate::state::ContractStrength::Refusal {
-                errors += 1;
-            } else {
-                advisories += 1;
+            match finding.strength {
+                crate::state::ContractStrength::Refusal => errors += 1,
+                crate::state::ContractStrength::Advisory => advisories += 1,
+                crate::state::ContractStrength::Note => {}
             }
         }
     }

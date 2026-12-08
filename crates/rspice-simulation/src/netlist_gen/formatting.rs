@@ -203,11 +203,11 @@ impl<'a> NetlistGenerator<'a> {
                 )
             }
             ComponentType::VoltageSourceSin => {
-                // SIN(VO VA FREQ TD THETA PHASE)
+                // SIN(VO VA FREQ TD THETA PHASE [NCYCLES])
                 let params = rspice_design::parameters::parse_params_string(&component.params);
                 if !Self::has_any_source_parameter(
                     &params,
-                    &["vo", "va", "freq", "td", "theta", "phase"],
+                    &["vo", "va", "freq", "td", "theta", "phase", "ncycles"],
                 ) && let Some(literal) = Self::legacy_waveform_literal(value, "SIN")
                 {
                     return literal;
@@ -218,14 +218,18 @@ impl<'a> NetlistGenerator<'a> {
                 let td = Self::get_param_owned(&params, "td", "", default("td"));
                 let theta = Self::get_param_owned(&params, "theta", "", default("theta"));
                 let phase = Self::get_param_owned(&params, "phase", "", default("phase"));
-                format!("SIN({} {} {} {} {} {})", vo, va, freq, td, theta, phase)
+                let cycles = Self::get_param_owned(&params, "ncycles", "", default("ncycles"));
+                format!(
+                    "SIN({})",
+                    Self::waveform_arguments(&[vo, va, freq, td, theta, phase], &[(cycles, "")])
+                )
             }
             ComponentType::CurrentSourceSin => {
-                // SIN(IO IA FREQ TD THETA PHASE)
+                // SIN(IO IA FREQ TD THETA PHASE [NCYCLES])
                 let params = rspice_design::parameters::parse_params_string(&component.params);
                 if !Self::has_any_source_parameter(
                     &params,
-                    &["io", "ia", "freq", "td", "theta", "phase"],
+                    &["io", "ia", "freq", "td", "theta", "phase", "ncycles"],
                 ) && let Some(literal) = Self::legacy_waveform_literal(value, "SIN")
                 {
                     return literal;
@@ -236,12 +240,16 @@ impl<'a> NetlistGenerator<'a> {
                 let td = Self::get_param_owned(&params, "td", "", default("td"));
                 let theta = Self::get_param_owned(&params, "theta", "", default("theta"));
                 let phase = Self::get_param_owned(&params, "phase", "", default("phase"));
-                format!("SIN({} {} {} {} {} {})", io, ia, freq, td, theta, phase)
+                let cycles = Self::get_param_owned(&params, "ncycles", "", default("ncycles"));
+                format!(
+                    "SIN({})",
+                    Self::waveform_arguments(&[io, ia, freq, td, theta, phase], &[(cycles, "")])
+                )
             }
             ComponentType::VoltageSourcePwl | ComponentType::CurrentSourcePwl => {
                 // PWL(T1 V1 T2 V2 ...)
                 let params = rspice_design::parameters::parse_params_string(&component.params);
-                if !Self::has_any_source_parameter(&params, &["pwl_data", "td", "repeat"])
+                if !Self::has_any_source_parameter(&params, &["pwl_data", "td", "r"])
                     && let Some(literal) = Self::legacy_waveform_literal(value, "PWL")
                 {
                     return literal;
@@ -254,11 +262,8 @@ impl<'a> NetlistGenerator<'a> {
                 }) {
                     specification.push_str(&format!(" TD={delay}"));
                 }
-                if params
-                    .get("repeat")
-                    .is_some_and(|repeat| repeat.eq_ignore_ascii_case("true") || repeat == "1")
-                {
-                    specification.push_str(" R=0");
+                if let Some(repeat) = params.get("r").filter(|repeat| !repeat.trim().is_empty()) {
+                    specification.push_str(&format!(" R={}", repeat.trim()));
                 }
                 specification
             }
@@ -307,7 +312,7 @@ impl<'a> NetlistGenerator<'a> {
                 let params = rspice_design::parameters::parse_params_string(&component.params);
                 if !Self::has_any_source_parameter(
                     &params,
-                    &["v1", "v2", "td1", "tau1", "td2", "tau2"],
+                    &["v1", "v2", "td1", "tau1", "td2", "tau2", "period", "count"],
                 ) && let Some(literal) = Self::legacy_waveform_literal(value, "EXP")
                 {
                     return literal;
@@ -318,14 +323,14 @@ impl<'a> NetlistGenerator<'a> {
                 let tau1 = Self::get_param_owned(&params, "tau1", "", default("tau1"));
                 let td2 = Self::get_param_owned(&params, "td2", "", default("td2"));
                 let tau2 = Self::get_param_owned(&params, "tau2", "", default("tau2"));
-                format!("EXP({} {} {} {} {} {})", v1, v2, td1, tau1, td2, tau2)
+                Self::exp_specification([v1, v2, td1, tau1, td2, tau2], &params)
             }
             ComponentType::CurrentSourceExp => {
                 // EXP(I1 I2 TD1 TAU1 TD2 TAU2)
                 let params = rspice_design::parameters::parse_params_string(&component.params);
                 if !Self::has_any_source_parameter(
                     &params,
-                    &["i1", "i2", "td1", "tau1", "td2", "tau2"],
+                    &["i1", "i2", "td1", "tau1", "td2", "tau2", "period", "count"],
                 ) && let Some(literal) = Self::legacy_waveform_literal(value, "EXP")
                 {
                     return literal;
@@ -336,7 +341,7 @@ impl<'a> NetlistGenerator<'a> {
                 let tau1 = Self::get_param_owned(&params, "tau1", "", default("tau1"));
                 let td2 = Self::get_param_owned(&params, "td2", "", default("td2"));
                 let tau2 = Self::get_param_owned(&params, "tau2", "", default("tau2"));
-                format!("EXP({} {} {} {} {} {})", i1, i2, td1, tau1, td2, tau2)
+                Self::exp_specification([i1, i2, td1, tau1, td2, tau2], &params)
             }
             ComponentType::VoltageSourceNoise | ComponentType::CurrentSourceNoise => {
                 // DC <offset> TRNOISE(NA NT NALPHA NAMP RTSAM RTSCAPT RTSEMT):
@@ -569,6 +574,20 @@ impl<'a> NetlistGenerator<'a> {
     /// would also append ` 0 0 0` to every pulse and FM source in every deck
     /// RSpice generates, so the tail is trimmed back to the last field that
     /// carries information.
+    /// `EXP(V1 V2 TD1 TAU1 TD2 TAU2 [PERIOD [N]])`: the repeat period and
+    /// pulse count follow the six SPICE values only when a period is set, so
+    /// a count never lands in the period's place.
+    fn exp_specification(head: [String; 6], params: &HashMap<String, String>) -> String {
+        let period = Self::get_param_owned(params, "period", "", "");
+        let count = Self::get_param_owned(params, "count", "", "");
+        let tail = if period.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![(period, ""), (count, "")]
+        };
+        format!("EXP({})", Self::waveform_arguments(&head, &tail))
+    }
+
     fn waveform_arguments(head: &[String], tail: &[(String, &str)]) -> String {
         let mut arguments = head.to_vec();
         let last_meaningful = tail
@@ -710,11 +729,53 @@ mod tests {
             NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
         let mut source = Component::new(1, ComponentType::VoltageSourcePwl, Point::origin())
             .with_name_value("V1", "0 0 1u 1");
-        source.params = "td=2u repeat=true".to_owned();
+        source.params = "td=2u r=500n".to_owned();
 
         assert_eq!(
             generator.format_source_value(&source),
-            "PWL(0 0 1u 1) TD=2u R=0"
+            "PWL(0 0 1u 1) TD=2u R=500n"
+        );
+    }
+
+    /// The fields past SPICE's six follow them only when they are set, and a
+    /// pulse count never lands in the repeat period's place.
+    #[test]
+    fn a_sine_burst_and_a_repeating_exponential_write_their_extra_values() {
+        let schematic = Schematic::default();
+        let generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
+        let line = |kind, value: &str, params: &str| {
+            let mut source = Component::new(1, kind, Point::origin()).with_name_value("V1", value);
+            source.params = params.to_owned();
+            generator.format_source_value(&source)
+        };
+        assert_eq!(
+            line(
+                ComponentType::VoltageSourceSin,
+                "0",
+                "va=1 freq=1k ncycles=3"
+            ),
+            "SIN(0 1 1k 0 0 0 3)"
+        );
+        assert_eq!(
+            line(ComponentType::CurrentSourceSin, "0", "ia=1m freq=1k"),
+            "SIN(0 1m 1k 0 0 0)"
+        );
+        assert_eq!(
+            line(
+                ComponentType::VoltageSourceExp,
+                "0",
+                "v2=1 td1=0 tau1=1u td2=5u tau2=1u period=20u count=4"
+            ),
+            "EXP(0 1 0 1u 5u 1u 20u 4)"
+        );
+        assert_eq!(
+            line(
+                ComponentType::CurrentSourceExp,
+                "0",
+                "i2=1m td1=0 tau1=1u td2=5u tau2=1u count=4"
+            ),
+            "EXP(0 1m 0 1u 5u 1u)"
         );
     }
 

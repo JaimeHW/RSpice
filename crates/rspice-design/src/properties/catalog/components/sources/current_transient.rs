@@ -148,7 +148,7 @@ impl PropertyCatalog {
         );
         sheet.add(
             PropertyDefinition::new("freq")
-                .with_display_name("Frequency")
+                .with_display_name("Frequency (FREQ)")
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(1e6))
                 .with_unit("Hz")
@@ -158,7 +158,7 @@ impl PropertyCatalog {
         );
         sheet.add(
             PropertyDefinition::new("td")
-                .with_display_name("Delay time")
+                .with_display_name("Delay time (TD)")
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(0.0))
                 .with_unit("s")
@@ -167,7 +167,7 @@ impl PropertyCatalog {
         );
         sheet.add(
             PropertyDefinition::new("theta")
-                .with_display_name("Damping")
+                .with_display_name("Damping (THETA)")
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(0.0))
                 .with_unit("1/s")
@@ -176,11 +176,23 @@ impl PropertyCatalog {
         );
         sheet.add(
             PropertyDefinition::new("phase")
-                .with_display_name("Phase")
+                .with_display_name("Phase (PHASE)")
                 .with_type(PropertyType::Number)
                 .with_default(PropertyValue::number(0.0))
                 .with_unit("°")
                 .with_order(15)
+                .with_category("Sinusoid"),
+        );
+        sheet.add(
+            PropertyDefinition::new("ncycles")
+                .with_display_name("Burst cycles (NCYCLES)")
+                .with_description(
+                    "How many cycles the sine runs before it stops; blank runs for the whole analysis",
+                )
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::string(""))
+                .with_unit("cycles")
+                .with_order(16)
                 .with_category("Sinusoid"),
         );
 
@@ -219,7 +231,7 @@ impl PropertyCatalog {
         );
         sheet.add(
             PropertyDefinition::new("td")
-                .with_display_name("Delay time")
+                .with_display_name("Delay time (TD)")
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(0.0))
                 .with_unit("s")
@@ -227,10 +239,14 @@ impl PropertyCatalog {
                 .with_category("PWL"),
         );
         sheet.add(
-            PropertyDefinition::new("repeat")
-                .with_display_name("Repeat")
-                .with_type(PropertyType::Boolean)
-                .with_default(PropertyValue::boolean(false))
+            PropertyDefinition::new("r")
+                .with_display_name("Repeat from (R)")
+                .with_description(
+                    "Time in the point list the waveform repeats from after its last point; 0 repeats the whole list, blank never repeats",
+                )
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::string(""))
+                .with_unit("s")
                 .with_order(12)
                 .with_category("PWL"),
         );
@@ -282,7 +298,7 @@ impl PropertyCatalog {
         );
         sheet.add(
             PropertyDefinition::new("td1")
-                .with_display_name("Rise delay")
+                .with_display_name("Rise delay (TD1)")
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(0.0))
                 .with_unit("s")
@@ -291,7 +307,7 @@ impl PropertyCatalog {
         );
         sheet.add(
             PropertyDefinition::new("tau1")
-                .with_display_name("Rise time const")
+                .with_display_name("Rise time const (TAU1)")
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(1e-6))
                 .with_unit("s")
@@ -300,7 +316,7 @@ impl PropertyCatalog {
         );
         sheet.add(
             PropertyDefinition::new("td2")
-                .with_display_name("Fall delay")
+                .with_display_name("Fall delay (TD2)")
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(5e-6))
                 .with_unit("s")
@@ -309,11 +325,35 @@ impl PropertyCatalog {
         );
         sheet.add(
             PropertyDefinition::new("tau2")
-                .with_display_name("Fall time const")
+                .with_display_name("Fall time const (TAU2)")
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(1e-6))
                 .with_unit("s")
                 .with_order(15)
+                .with_category("Exponential"),
+        );
+        sheet.add(
+            PropertyDefinition::new("period")
+                .with_display_name("Repeat period (PERIOD)")
+                .with_description(
+                    "Time from one pulse's start to the next; blank fires the pulse once",
+                )
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::string(""))
+                .with_unit("s")
+                .with_order(16)
+                .with_category("Exponential"),
+        );
+        sheet.add(
+            PropertyDefinition::new("count")
+                .with_display_name("Pulse count (N)")
+                .with_description(
+                    "How many pulses the repeat fires; blank repeats for the whole analysis",
+                )
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::string(""))
+                .with_unit("pulses")
+                .with_order(17)
                 .with_category("Exponential"),
         );
 

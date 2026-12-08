@@ -10,7 +10,7 @@
 //! it is committed, and Undo here takes that change back. A project open
 //! read-only draws the name, the type and the quantity as the facts they are.
 
-use egui::{Pos2, Sense, Ui, Vec2};
+use egui::{Pos2, Rect, Sense, Ui, Vec2};
 
 use crate::state::stimulus_library::definition::{StimulusFamily, StimulusKind};
 use crate::ui::theme::{self, FontWeight};
@@ -21,15 +21,18 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::state::NAME_FIELD;
 
 use super::super::super::design_system::{Problem, WorkbenchIcon, icon_button, paint_problem_mark};
-use super::{Stage, StageAction};
+use super::program;
+use super::{Severity, Stage, StageAction};
 
 /// Width of the editable name field. Wide enough for the longest name the
 /// library's own generator produces plus a descriptive suffix, at the field
 /// size, and fixed so that the verbs on the right do not move when a name is
 /// typed.
 const NAME_WIDTH: f32 = 182.0;
-const COMBO_WIDTH: f32 = 96.0;
-const KIND_WIDTH: f32 = 56.0;
+/// Wide enough for the longest plain type name, "Exponential", and the arrow.
+const COMBO_WIDTH: f32 = 116.0;
+/// Wide enough for "Voltage" and "Current" and the arrow.
+const KIND_WIDTH: f32 = 84.0;
 const BUTTON: Vec2 = Vec2::new(28.0, 26.0);
 /// Side of the lifecycle chip's problem mark: the kit's own, so it matches
 /// every other marked line in the product.
@@ -50,10 +53,12 @@ pub(super) fn show(
 ) {
     let messages = cx.wb.messages();
     let tokens = Tokens::get(ui.ctx());
+    let band = ui.available_rect_before_wrap();
     let mut trailing = Vec::new();
+    let mut name_rect = None;
     super::split_row(
         ui,
-        ui.available_height(),
+        super::IDENTITY_HEIGHT,
         VERB_WIDTH,
         |ui| {
             ui.add_space(8.0);
@@ -68,20 +73,10 @@ pub(super) fn show(
             );
             ui.add_space(6.0);
 
-            name_field(ui, cx, stage, actions);
+            name_rect = name_field(ui, cx, stage, actions);
             ui.add_space(6.0);
-            family_combo(
-                ui,
-                &messages.text(MessageId::StimulusFieldFamily),
-                stage,
-                actions,
-            );
-            kind_combo(
-                ui,
-                &messages.text(MessageId::StimulusFieldQuantity),
-                stage,
-                actions,
-            );
+            family_combo(ui, cx, stage, actions);
+            kind_combo(ui, cx, stage, actions);
 
             ui.add_space(8.0);
             if error_chip(ui, cx, stage) {
@@ -143,6 +138,55 @@ pub(super) fn show(
         },
     );
     actions.append(&mut trailing);
+    // Why the typed name cannot be the stimulus's, under the name, where the
+    // reader is looking while they type it.
+    if let (Some(reason), Some(name)) = (name_reason(stage), name_rect) {
+        let left = name.left() - program::NOTE_INSET;
+        program::paint_problem(
+            ui,
+            Severity::Error,
+            &reason,
+            Rect::from_min_max(
+                egui::pos2(left, band.top() + super::IDENTITY_HEIGHT),
+                egui::pos2(left + reason_width(band.width()), band.bottom()),
+            ),
+        );
+    }
+}
+
+/// Where the name field starts in the band: the family mark and the air
+/// around it.
+const NAME_LEFT: f32 = 40.0;
+/// Air under the name's reason, so it does not sit on the seam.
+const REASON_FOOT: f32 = 6.0;
+
+/// How tall the band is: one row, and under it why the typed name cannot be
+/// the stimulus's, when it cannot.
+pub(super) fn height(ui: &Ui, stage: &Stage, width: f32) -> f32 {
+    super::IDENTITY_HEIGHT
+        + name_reason(stage).map_or(0.0, |reason| {
+            program::problem_text_height(ui, &reason, reason_width(width)) + REASON_FOOT
+        })
+}
+
+/// The width the name's reason wraps in: from the name to the band's end.
+/// Measured from where the name starts rather than from the field's drawn
+/// rectangle, so [`height`] and [`show`] wrap the words alike.
+fn reason_width(band_width: f32) -> f32 {
+    (band_width - NAME_LEFT + program::NOTE_INSET).max(0.0)
+}
+
+/// Every reason the typed name is refused, one to a line.
+fn name_reason(stage: &Stage) -> Option<String> {
+    if stage.read_only {
+        return None;
+    }
+    let reasons = stage
+        .field_findings(NAME_FIELD)
+        .filter(|finding| finding.blocking())
+        .map(|finding| finding.message.as_str())
+        .collect::<Vec<_>>();
+    (!reasons.is_empty()).then(|| reasons.join("\n"))
 }
 
 /// A verb of the band, drawn off while it has nothing it may do: Undo or Redo
@@ -154,25 +198,25 @@ fn verb_button(ui: &mut Ui, icon: WorkbenchIcon, label: &str, available: bool) -
         .clicked()
 }
 
-/// The name, as an editable identifier.
+/// The name, as an editable identifier. Where the field was drawn.
 ///
 /// Renaming is an edit like any other: committed when the field is left, as
 /// one step Undo takes back. Every source that follows the stimulus follows
 /// its id, so it follows the new name. A name the library already holds, or
-/// one that is not an identifier, is refused when it is committed and the
-/// console says why; while it is typed the field outlines it, because a name
-/// is typed through states that are not yet valid.
+/// one that is not an identifier, is not taken: it stays in the field,
+/// outlined, with the reason under it, until it is corrected or Escape drops
+/// it.
 fn name_field(
     ui: &mut Ui,
     cx: &Cx<'_, DesignFeature>,
     stage: &Stage,
     actions: &mut Vec<StageAction>,
-) {
+) -> Option<Rect> {
     let messages = cx.wb.messages();
     let label = messages.text(MessageId::StimulusFieldName);
     if stage.read_only {
         fact(ui, &label, stage.held.name(), NAME_WIDTH);
-        return;
+        return None;
     }
     let editing = stage.editing_field.as_deref() == Some(NAME_FIELD);
     let mut text = if editing {
@@ -185,23 +229,21 @@ fn name_field(
         stage.working.name().to_owned()
     };
     // The field the rule named, not a sentence that happens to quote the name:
-    // a definition called `td` would otherwise take every advisory about TD.
-    let objection = stage
-        .field_findings(NAME_FIELD)
-        .map(|finding| finding.message.as_str())
-        .collect::<Vec<_>>();
+    // a stimulus called `td` would otherwise take every warning about TD.
+    let refused = name_reason(stage).is_some();
     let response = ui.add(
         egui::TextEdit::singleline(&mut text)
             .font(theme::field_mono())
             .desired_width(NAME_WIDTH)
             .margin(egui::Margin::symmetric(6, 3)),
     );
+    let rect = response.rect;
     // Escape is the field's: it drops what was typed, and is no shortcut.
     crate::workbench::app_state::report_escape_owner(&response);
     // A refused field outlines, exactly as every other field on the stage
     // does. The typed name stays in the ordinary ink: what the reader entered
     // is not itself the error.
-    if !objection.is_empty() {
+    if refused {
         let tokens = Tokens::get(ui.ctx());
         ui.painter().rect_stroke(
             response.rect,
@@ -213,13 +255,6 @@ fn name_field(
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_label(label.as_str());
     });
-    // An outlined name says that it cannot be this definition's; the hover
-    // says why, and it is the only place that does.
-    let response = if objection.is_empty() {
-        response
-    } else {
-        response.on_hover_text(objection.join("\n"))
-    };
     if stage.focus_name {
         response.request_focus();
     }
@@ -238,48 +273,99 @@ fn name_field(
             value: text,
         });
     }
+    Some(rect)
 }
 
-fn family_combo(ui: &mut Ui, label: &str, stage: &Stage, actions: &mut Vec<StageAction>) {
+/// The type, by its plain name; the menu sets each name's SPICE keyword
+/// beside it, so a reader who knows the card finds the type by either.
+fn family_combo(
+    ui: &mut Ui,
+    cx: &Cx<'_, DesignFeature>,
+    stage: &Stage,
+    actions: &mut Vec<StageAction>,
+) {
+    let messages = cx.wb.messages();
+    let label = messages.text(MessageId::StimulusFieldFamily);
     let current = stage.working.family();
     if stage.read_only {
-        fact(ui, label, current.label(), COMBO_WIDTH);
+        fact(ui, &label, current.plain_name(), COMBO_WIDTH);
         return;
     }
+    let periodic = messages.text(MessageId::StimulusTypeReadByPeriodic);
     let response = crate::ui::widgets::Combo::from_id_salt("workbench.stimulus.identity.family")
         .width(COMBO_WIDTH)
-        .selected_text(current.label())
+        .selected_text(current.plain_name())
         .show_ui(ui, |ui| {
             for family in StimulusFamily::ALL {
                 if ui
-                    .selectable_label(family == current, family.label())
+                    .selectable_label(family == current, type_entry(ui, family))
                     .clicked()
                     && family != current
                 {
                     actions.push(StageAction::SetFamily(family));
                 }
             }
+            ui.separator();
+            ui.label(
+                egui::RichText::new(periodic.as_str())
+                    .font(theme::sans(tokens::FS_0, FontWeight::Regular))
+                    .color(Tokens::get(ui.ctx()).color.text_dim),
+            );
         });
     ui.ctx()
-        .accesskit_node_builder(response.response.id, |node| node.set_label(label));
+        .accesskit_node_builder(response.response.id, |node| {
+            node.set_label(label.as_str());
+        });
+    response.response.on_hover_text(periodic);
 }
 
-fn kind_combo(ui: &mut Ui, label: &str, stage: &Stage, actions: &mut Vec<StageAction>) {
+/// One entry of the type menu: the plain name, and the keyword after it in
+/// the secondary tone.
+fn type_entry(ui: &Ui, family: StimulusFamily) -> egui::text::LayoutJob {
+    let tokens = Tokens::get(ui.ctx());
+    let font = theme::sans(tokens::FS_0, FontWeight::Regular);
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        family.plain_name(),
+        0.0,
+        egui::TextFormat::simple(font.clone(), tokens.color.text),
+    );
+    if let Some(keyword) = family.keyword() {
+        job.append(
+            keyword,
+            8.0,
+            egui::TextFormat::simple(font, tokens.color.text_dim),
+        );
+    }
+    job
+}
+
+/// Voltage or current, in words.
+fn kind_combo(
+    ui: &mut Ui,
+    cx: &Cx<'_, DesignFeature>,
+    stage: &Stage,
+    actions: &mut Vec<StageAction>,
+) {
+    let messages = cx.wb.messages();
+    let label = messages.text(MessageId::StimulusFieldQuantity);
+    let word = |kind: StimulusKind| {
+        messages.text(match kind {
+            StimulusKind::Voltage => MessageId::StimulusQuantityVoltage,
+            StimulusKind::Current => MessageId::StimulusQuantityCurrent,
+        })
+    };
     let current = stage.working.kind();
     if stage.read_only {
-        fact(ui, label, current.letter(), KIND_WIDTH);
+        fact(ui, &label, &word(current), KIND_WIDTH);
         return;
     }
     let response = crate::ui::widgets::Combo::from_id_salt("workbench.stimulus.identity.kind")
         .width(KIND_WIDTH)
-        .selected_text(current.letter())
+        .selected_text(word(current))
         .show_ui(ui, |ui| {
             for kind in [StimulusKind::Voltage, StimulusKind::Current] {
-                if ui
-                    .selectable_label(kind == current, kind.letter())
-                    .clicked()
-                    && kind != current
-                {
+                if ui.selectable_label(kind == current, word(kind)).clicked() && kind != current {
                     actions.push(StageAction::SetKind(kind));
                 }
             }
@@ -314,7 +400,7 @@ fn error_chip(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, stage: &Stage) -> bool {
     let reasons = stage
         .findings
         .iter()
-        .filter(|finding| finding.blocking)
+        .filter(|finding| finding.blocking())
         .map(|finding| finding.message.as_str())
         .collect::<Vec<_>>()
         .join("\n");

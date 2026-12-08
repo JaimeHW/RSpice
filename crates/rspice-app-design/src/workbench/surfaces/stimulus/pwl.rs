@@ -186,7 +186,10 @@ pub(super) fn points_editor(
 /// What [`points_editor`] will take in a column `width` wide.
 pub(super) fn points_height(ui: &Ui, stage: &Stage, sheet: &PropertySheet, width: f32) -> f32 {
     let rows = parsed(ui.ctx(), stage).table.len();
-    ROW_HEIGHT + table_height(ui, rows) + TABLE_FOOT + grid_height(ui, &scalar_fields(sheet), width)
+    ROW_HEIGHT
+        + table_height(ui, rows)
+        + TABLE_FOOT
+        + grid_height(ui, stage, &scalar_fields(sheet), width)
 }
 
 /// The table's height with `rows` points: its head and the rows it shows

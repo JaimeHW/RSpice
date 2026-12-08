@@ -39,7 +39,6 @@ use egui::{Rect, Sense, Ui, UiBuilder, Vec2};
 
 use crate::simulation::stimulus_realize::{PreviewTiming, StimulusRealization};
 use crate::state::ContractStrength;
-use crate::state::SourceContractFinding;
 use crate::state::stimulus_library::definition::{
     StimulusDefinition, StimulusFamily, StimulusKind,
 };
@@ -48,7 +47,7 @@ use crate::workbench::MessageId;
 use crate::workbench::app::actions::stimulus::StimulusUser;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::framework::feature::Cx;
-use crate::workbench::state::stimulus_editor::{read_field_from, stated_in_editor};
+use crate::workbench::state::stimulus_editor::{LiveReading, read_field_from, stated_in_editor};
 use crate::workbench::state::{NAME_FIELD, POINTS_FIELD, PreviewSpan};
 
 use super::super::design_system::{WorkbenchIcon, empty_state_with_actions, labeled_icon_button};
@@ -122,12 +121,27 @@ pub(super) enum StageAction {
     Place,
 }
 
+/// How firmly a finding speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    /// The stimulus cannot run as it stands: the deck would refuse it, the
+    /// editor cannot read the text, or the name cannot be the stimulus's.
+    /// Red, under the field.
+    Error,
+    /// It runs, but the engine puts another value in the field's place, or
+    /// the value is very likely a mistake. Amber, under the field.
+    Warning,
+    /// It runs as written; this says what the field does that its label does
+    /// not. Behind an information mark beside the field.
+    Note,
+}
+
 /// One thing the engine contract says about this record.
 ///
 /// A finding is shown at the field it is about, not in a list of its own: the
-/// reader who can act on "TD2 precedes TD1" is the one looking at TD2, and a
-/// strip that restated it somewhere else would be a second place to keep in
-/// step with the first.
+/// reader who can act on "TD2 is earlier than TD1" is the one looking at TD2,
+/// and a strip that restated it somewhere else would be a second place to
+/// keep in step with the first.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finding {
     /// The sheet field this is about, which is where it is shown.
@@ -135,11 +149,18 @@ pub struct Finding {
     /// `None` for the generator's own refusals, which are about the whole
     /// specification rather than any one field, and which the footer states in
     /// the specification's place.
-    pub field: Option<&'static str>,
-    /// Whether the deck would refuse it.
-    pub blocking: bool,
+    pub field: Option<String>,
+    pub severity: Severity,
     /// What it says.
     pub message: String,
+}
+
+impl Finding {
+    /// Whether the stimulus cannot run while this stands.
+    #[must_use]
+    pub fn blocking(&self) -> bool {
+        self.severity == Severity::Error
+    }
 }
 
 /// Everything the five bands read, resolved once per frame.
@@ -196,26 +217,27 @@ impl Stage {
     pub fn errors(&self) -> usize {
         self.findings
             .iter()
-            .filter(|finding| finding.blocking)
+            .filter(|finding| finding.blocking())
             .count()
     }
 
     /// What the contract says about one field, in the order it said it.
     ///
     /// Matched on the field the rule named rather than on whether its sentence
-    /// happens to contain the field's label: `Before TD the output holds V1,
-    /// not 0` names two fields and is about one of them, and a label spelled
-    /// `Delay` would have matched neither.
+    /// happens to contain the field's label: `Before TD the output holds V1.`
+    /// names two fields and is about one of them, and a label spelled `Delay`
+    /// would have matched neither.
     pub fn field_findings<'s>(&'s self, field: &'s str) -> impl Iterator<Item = &'s Finding> {
         self.findings
             .iter()
-            .filter(move |finding| finding.field.is_some_and(|named| named == field))
+            .filter(move |finding| finding.field.as_deref() == Some(field))
     }
 }
 
 /// Band heights, in the order the instrument stacks them.
 ///
-/// The identity row and the footer are fixed, and the program band is as tall
+/// The footer is fixed, the identity band is one row tall (and a line more
+/// while it states why a typed name cannot be taken), and the program band is as tall
 /// as the sheet it holds and says so before it is painted
 /// (`program::content_height`): a grid of fields does not become more legible
 /// with more room, and it becomes unusable with less — a fixed slot for the
@@ -378,15 +400,24 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
     let reading = {
         let held = cx.model.workspace.content.stimulus_library.by_name(&name)?;
         let registry = &cx.state.property_registry;
-        cx.state.stimulus_editor.live_reading(held, |record| {
-            let spec = StimulusRealization::spec(record).map_err(|errors| {
-                errors
-                    .iter()
-                    .map(|error| stated_in_editor(record.name(), error))
-                    .collect()
-            });
-            (spec, stimulus::contract_findings(registry, record))
-        })
+        // The contract is read by the rules the active test's run reads the
+        // card by, so they key the reading too.
+        let rules = timing.rules;
+        cx.state
+            .stimulus_editor
+            .live_reading(held, rules, |record| {
+                let spec = StimulusRealization::spec(record).map_err(|errors| {
+                    errors
+                        .iter()
+                        .map(|error| stated_in_editor(record.name(), error))
+                        .collect()
+                });
+                (
+                    spec,
+                    stimulus::contract_findings_under(registry, record, rules),
+                    parser_refusal(record),
+                )
+            })
     };
     let editor = &mut cx.state.stimulus_editor;
     let span = editor.span_for(reading.held.id());
@@ -396,7 +427,15 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
     let focus_name = editor.take_focus_name() && !read_only;
     let users = stimulus::design_users(cx.model, &name);
     let project_users = cx.model.stimulus_users(reading.held.id()).len();
-    let findings = findings(cx, &reading.record, &reading.spec, &reading.contract);
+    let typed_name = (editing_field.as_deref() == Some(NAME_FIELD))
+        .then(|| {
+            cx.state
+                .stimulus_editor
+                .field_text(reading.held.id(), NAME_FIELD)
+                .map(str::to_owned)
+        })
+        .flatten();
+    let findings = findings(cx, &reading, typed_name.as_deref());
     let data_root = cx
         .model
         .workspace
@@ -466,11 +505,12 @@ fn select_first_if_unresolved(cx: &mut Cx<'_, DesignFeature>) {
 
 /// Everything known to be wrong or worth saying about this record.
 ///
-/// Errors are the two things that stop a definition from becoming a card: the
-/// generator refusing to write one, and a name the library cannot hold. The
-/// rest is `source_contract`, at the strength that module assigns — a refusal
-/// is an error because the deck would refuse it, and an advisory is not
-/// because the card runs.
+/// Errors are what stop a definition from becoming a card the reader meant:
+/// the generator refusing to write one, a name the library cannot hold, text
+/// in a field that is not a number, a value outside its sheet's range, and a
+/// card the engine's own parser refuses. The rest is `source_contract`, at the
+/// strength that module assigns: a refusal is an error because the deck would
+/// refuse it, an advisory a warning, and a note a note.
 ///
 /// Each one carries the field it is about, which `source_contract` has always
 /// stated and this surface used to drop. Dropping it left the two bands that
@@ -478,15 +518,16 @@ fn select_first_if_unresolved(cx: &mut Cx<'_, DesignFeature>) {
 /// sentence, which attached one rule's advisory to every field it mentioned.
 fn findings(
     cx: &Cx<'_, DesignFeature>,
-    record: &StimulusDefinition,
-    spec: &Result<String, Vec<String>>,
-    contract: &[SourceContractFinding],
+    reading: &LiveReading,
+    typed_name: Option<&str>,
 ) -> Vec<Finding> {
+    let record = &*reading.record;
+    let spec = &*reading.spec;
     let mut findings = Vec::new();
-    for message in name_findings(cx, record) {
+    if let Some(message) = name_problem(cx, typed_name.unwrap_or(record.name())) {
         findings.push(Finding {
-            field: Some(NAME_FIELD),
-            blocking: true,
+            field: Some(NAME_FIELD.to_owned()),
+            severity: Severity::Error,
             message,
         });
     }
@@ -494,31 +535,107 @@ fn findings(
         for message in errors {
             findings.push(Finding {
                 field: None,
-                blocking: true,
+                severity: Severity::Error,
                 message: message.clone(),
             });
         }
     }
-    for finding in contract {
+    if let Some(sheet) = cx.state.property_registry.get(record.component_type()) {
+        for definition in program::editable_fields(sheet, record) {
+            let text = read_field_from(record, &reading.params, &definition.name);
+            if let Some(message) =
+                crate::state::property_types::field_text_problem(&definition, &text)
+            {
+                findings.push(Finding {
+                    field: Some(definition.name.clone()),
+                    severity: Severity::Error,
+                    message,
+                });
+            }
+        }
+    }
+    for finding in reading.contract.iter() {
         findings.push(Finding {
-            field: Some(finding.field),
-            blocking: finding.strength == ContractStrength::Refusal,
+            field: Some(finding.field.to_owned()),
+            severity: match finding.strength {
+                ContractStrength::Refusal => Severity::Error,
+                ContractStrength::Advisory => Severity::Warning,
+                ContractStrength::Note => Severity::Note,
+            },
             message: finding.message.clone(),
         });
     }
-    findings.sort_by_key(|finding| !finding.blocking);
+    // The engine's own parser has the last word on a card. What it refuses
+    // that nothing above already said is stated at the field its sentence
+    // names; a field the editor could not read is said once, by the editor.
+    if spec.is_ok()
+        && !findings.iter().any(Finding::blocking)
+        && let Some(finding) = engine_refusal(cx, record, reading.engine_refusal.as_deref())
+    {
+        findings.push(finding);
+    }
+    findings.sort_by_key(|finding| finding.severity);
     findings
 }
 
-/// Why this name cannot be the definition's, if it cannot.
-fn name_findings(cx: &Cx<'_, DesignFeature>, record: &StimulusDefinition) -> Vec<String> {
+/// The engine parser's refusal of `record`'s card, read once per change.
+///
+/// A file stimulus is left to its preview, which reads the file; a field
+/// holding a name the card cannot resolve is the test variables' to state,
+/// so the card is read with none.
+fn parser_refusal(record: &StimulusDefinition) -> Option<String> {
+    if matches!(
+        record.family(),
+        StimulusFamily::PwlFile | StimulusFamily::WaveFile
+    ) {
+        return None;
+    }
+    crate::simulation::stimulus_realize::definition_spec(
+        record,
+        None,
+        &crate::simulation::stimulus_realize::PreviewVariables::none(),
+    )
+    .err()
+}
+
+/// What the engine's parser says of this stimulus's card, when it refuses
+/// it, at the field its sentence names.
+fn engine_refusal(
+    cx: &Cx<'_, DesignFeature>,
+    record: &StimulusDefinition,
+    reason: Option<&str>,
+) -> Option<Finding> {
+    let reason = reason?;
+    let reason = reason
+        .split_once(": ")
+        .filter(|(head, _)| head.starts_with("Syntax error at line"))
+        .map_or(reason, |(_, tail)| tail)
+        .trim()
+        .trim_end_matches('.');
+    if reason.contains("expected numeric value") || reason.contains("undefined") {
+        return None;
+    }
+    let sheet = cx.state.property_registry.get(record.component_type())?;
+    Some(Finding {
+        field: program::field_named_in(sheet, reason),
+        severity: Severity::Error,
+        message: format!("The engine refuses this stimulus: {reason}."),
+    })
+}
+
+/// Why `name` cannot be this definition's, if it cannot.
+fn name_problem(cx: &Cx<'_, DesignFeature>, name: &str) -> Option<String> {
     use crate::state::stimulus_library::definition::is_spice_identifier;
 
-    let mut findings = Vec::new();
-    let name = record.name();
+    let name = name.trim();
     if !is_spice_identifier(name) {
-        findings.push(format!(
-            "'{name}' is not a SPICE identifier, so no placed source could carry it"
+        return Some(cx.wb.messages().format(
+            if name.is_empty() {
+                MessageId::StimulusNameEmpty
+            } else {
+                MessageId::StimulusNameNotIdentifier
+            },
+            &[("name", name)],
         ));
     }
     let selected = cx.state.selected_stimulus_definition.as_deref();
@@ -533,10 +650,11 @@ fn name_findings(cx: &Cx<'_, DesignFeature>, record: &StimulusDefinition) -> Vec
             other.name().eq_ignore_ascii_case(name)
                 && !selected.is_some_and(|current| other.name().eq_ignore_ascii_case(current))
         });
-    if collides {
-        findings.push(format!("This project already defines '{name}'"));
-    }
-    findings
+    collides.then(|| {
+        cx.wb
+            .messages()
+            .format(MessageId::StimulusNameTaken, &[("name", name)])
+    })
 }
 
 /// Lay the four bands into the stage and paint them.
@@ -544,7 +662,8 @@ fn paint(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, stage: &Stage, actions: &mut V
     let frame = ui.available_rect_before_wrap();
     let (rect, _) = ui.allocate_exact_size(frame.size(), Sense::hover());
     let seam_color = Tokens::get(ui.ctx()).color.border_strong;
-    let fixed = IDENTITY_HEIGHT + footer::HEIGHT + 3.0 * SEAM;
+    let identity = identity::height(ui, stage, rect.width());
+    let fixed = identity + footer::HEIGHT + 3.0 * SEAM;
     let proof_and_program = (rect.height() - fixed).max(PROOF_MINIMUM_HEIGHT);
     let proof_floor = (proof_and_program * PROOF_MINIMUM_SHARE).max(PROOF_MINIMUM_HEIGHT);
     let program = program::content_height(ui, cx, stage, rect.width())
@@ -560,7 +679,7 @@ fn paint(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, stage: &Stage, actions: &mut V
         top += height + SEAM;
         band
     };
-    let identity_rect = band(IDENTITY_HEIGHT);
+    let identity_rect = band(identity);
     let proof_rect = band(proof);
     let program_rect = band(program);
     let footer_rect = band(footer::HEIGHT);

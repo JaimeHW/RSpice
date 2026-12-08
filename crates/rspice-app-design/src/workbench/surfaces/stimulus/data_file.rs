@@ -237,7 +237,7 @@ pub(super) fn file_height(
     width: f32,
 ) -> f32 {
     ROW_HEIGHT
-        + grid_height(ui, &shape_fields(sheet, stage), width)
+        + grid_height(ui, stage, &shape_fields(sheet, stage), width)
         + note_height(
             ui,
             &cx.wb.messages().text(MessageId::StimulusStoredNote),
@@ -385,12 +385,13 @@ pub(super) fn wave_editor(
 pub(super) fn wave_height(
     ui: &Ui,
     cx: &Cx<'_, DesignFeature>,
+    stage: &Stage,
     sheet: &PropertySheet,
     width: f32,
 ) -> f32 {
     let file = sheet.get("file").into_iter().collect::<Vec<_>>();
     ROW_HEIGHT
-        + grid_height(ui, &file, width)
+        + grid_height(ui, stage, &file, width)
         + 2.0 * row_pitch(ui)
         + note_height(
             ui,

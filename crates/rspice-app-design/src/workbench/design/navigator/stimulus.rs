@@ -249,10 +249,10 @@ fn row_facts(cx: &Cx<'_, DesignFeature>, definition: &StimulusDefinition) -> Row
         facts.errors += 1;
     }
     for finding in stimulus_actions::contract_findings(&cx.state.property_registry, definition) {
-        if finding.strength == ContractStrength::Refusal {
-            facts.errors += 1;
-        } else {
-            facts.advisories += 1;
+        match finding.strength {
+            ContractStrength::Refusal => facts.errors += 1,
+            ContractStrength::Advisory => facts.advisories += 1,
+            ContractStrength::Note => {}
         }
     }
     facts

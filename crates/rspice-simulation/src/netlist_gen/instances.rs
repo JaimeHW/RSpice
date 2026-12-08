@@ -2784,7 +2784,7 @@ mod independent_source_lowering_tests {
             (
                 ComponentType::CurrentSourcePwl,
                 "0 0 1u 1m",
-                "td=1u repeat=true",
+                "td=1u r=0",
                 "V1 source_p source_n PWL(0 0 1u 1m) TD=1u R=0",
             ),
             (

@@ -44,13 +44,35 @@ pub(crate) fn contract_findings(
     registry: &PropertyEditorSchema,
     record: &StimulusDefinition,
 ) -> Vec<crate::state::SourceContractFinding> {
+    contract_findings_under(
+        registry,
+        record,
+        rspice_core::netlist::SourceRules::default(),
+    )
+}
+
+/// [`contract_findings`] read by the rules a run of the project reads the
+/// card by: the dialect, and which simulator the project's decks were
+/// written for.
+pub(crate) fn contract_findings_under(
+    registry: &PropertyEditorSchema,
+    record: &StimulusDefinition,
+    rules: rspice_core::netlist::SourceRules,
+) -> Vec<crate::state::SourceContractFinding> {
+    use crate::state::property_types::{SourceFields, source_contract_findings};
+
     let component = record.transient_component();
     let Some(sheet) = registry.get(component.kind) else {
         return Vec::new();
     };
     let values =
         crate::properties::property_bridge::collect_properties_from_component(&component, registry);
-    crate::properties::property_bridge::component_source_contract(&component, &values, sheet)
+    let params = crate::state::parse_params_string(&component.params);
+    let primary = crate::properties::property_bridge::get_primary_property_name(component.kind);
+    let fields = SourceFields::new(&values, sheet, &params)
+        .with_primary(primary, &component.value)
+        .with_rules(rules);
+    source_contract_findings(component.kind, &fields)
 }
 
 /// Every placed source the active plan's design reaches that follows one

@@ -123,7 +123,7 @@ pub fn family_fields(kind: ComponentType) -> &'static [&'static str] {
         "dc", "na", "nt", "nalpha", "namp", "rtsam", "rtscapt", "rtsemt",
     ];
     const TRRANDOM: &[&str] = &["dc", "type", "ts", "td", "param1", "param2"];
-    const PWL: &[&str] = &["dc", "pwl_data", "td", "repeat"];
+    const PWL: &[&str] = &["dc", "pwl_data", "td", "r"];
     const PWL_FILE: &[&str] = &[
         "dc", "file", "td", "r", "tscale", "vscale", "toffset", "voffset", "chan",
     ];
@@ -140,12 +140,20 @@ pub fn family_fields(kind: ComponentType) -> &'static [&'static str] {
         ComponentType::VoltageSourceAc | ComponentType::CurrentSourceAc => BIAS_AC,
         ComponentType::VoltageSourcePulse => VOLTAGE_PULSE,
         ComponentType::CurrentSourcePulse => CURRENT_PULSE,
-        ComponentType::VoltageSourceSin => &["dc", "vo", "va", "freq", "td", "theta", "phase"],
-        ComponentType::CurrentSourceSin => &["dc", "io", "ia", "freq", "td", "theta", "phase"],
+        ComponentType::VoltageSourceSin => {
+            &["dc", "vo", "va", "freq", "td", "theta", "phase", "ncycles"]
+        }
+        ComponentType::CurrentSourceSin => {
+            &["dc", "io", "ia", "freq", "td", "theta", "phase", "ncycles"]
+        }
         ComponentType::VoltageSourcePwl | ComponentType::CurrentSourcePwl => PWL,
         ComponentType::VoltageSourcePwlFile | ComponentType::CurrentSourcePwlFile => PWL_FILE,
-        ComponentType::VoltageSourceExp => &["dc", "v1", "v2", "td1", "tau1", "td2", "tau2"],
-        ComponentType::CurrentSourceExp => &["dc", "i1", "i2", "td1", "tau1", "td2", "tau2"],
+        ComponentType::VoltageSourceExp => &[
+            "dc", "v1", "v2", "td1", "tau1", "td2", "tau2", "period", "count",
+        ],
+        ComponentType::CurrentSourceExp => &[
+            "dc", "i1", "i2", "td1", "tau1", "td2", "tau2", "period", "count",
+        ],
         ComponentType::VoltageSourceSffm | ComponentType::CurrentSourceSffm => SFFM,
         ComponentType::VoltageSourceAm | ComponentType::CurrentSourceAm => AM,
         ComponentType::VoltageSourcePat | ComponentType::CurrentSourcePat => PAT,

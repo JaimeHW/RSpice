@@ -2020,7 +2020,7 @@ mod tests {
         let repeating = spec_of(
             ComponentType::VoltageSourcePwl,
             "0 0 0.5u 1 1u 0",
-            "td=100u repeat=true",
+            "td=100u r=0",
         );
         let window = legible_window(&[&repeating], timing(1e-3), 96);
         assert!(close(spans(window), (99.75e-6, 102.5e-6)), "{window:?}");
@@ -2040,7 +2040,7 @@ mod tests {
         let table = spec_of(
             ComponentType::VoltageSourcePwl,
             "0 0 1m 5 3m 0",
-            "td=2m repeat=true",
+            "td=2m r=0",
         );
         let marked = markers(&table, "0 0 1m 5 3m 0");
         let near =

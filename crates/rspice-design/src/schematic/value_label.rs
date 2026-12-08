@@ -310,10 +310,10 @@ fn format_pwl_label(params: &HashMap<String, String>, primary: &str) -> String {
     {
         lines.push(format!("TD: {}", td));
     }
-    if let Some(repeat) = get_param_optional(params, &["repeat"])
-        && is_truthy(repeat)
+    if let Some(repeat) = get_param_optional(params, &["r"])
+        && !repeat.trim().is_empty()
     {
-        lines.push("Repeat: on".to_string());
+        lines.push(format!("R: {}", repeat));
     }
 
     lines.join("\n")
@@ -645,13 +645,6 @@ fn parse_numeric(value: &str) -> Option<f64> {
     rspice_vocabulary::quantity::parse_engineering_value(value)
         .ok()
         .or_else(|| value.parse::<f64>().ok())
-}
-
-fn is_truthy(value: &str) -> bool {
-    matches!(
-        value.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "yes" | "on"
-    )
 }
 
 fn looks_like_placeholder(value: &str) -> bool {

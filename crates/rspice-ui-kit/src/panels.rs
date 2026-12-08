@@ -21,8 +21,8 @@ pub use captioned::{
 };
 pub use form_rows::{
     field_refusal, fold_band_fill, fold_is_open, fold_pressed, group_fold, group_fold_across,
-    inspector_title, property_row_actions, property_row_switch, property_row_switch_noted,
-    remember_fold, title_menu, title_menu_button,
+    inspector_title, property_row_actions, property_row_switch, property_row_switch_labelled,
+    property_row_switch_noted, remember_fold, title_menu, title_menu_button,
 };
 pub use section::{
     code_inspector_section, section_band_fill, section_header, section_header_action,

@@ -38,6 +38,7 @@ use std::sync::Arc;
 use crate::simulation::stimulus_realize::{PreviewTiming, PreviewVariables, StimulusRealization};
 use crate::state::SourceContractFinding;
 use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusId};
+use rspice_core::netlist::SourceRules;
 
 /// Which window the proof surface looks through.
 ///
@@ -104,6 +105,8 @@ pub struct LiveReading {
     pub spec: Arc<Result<String, Vec<String>>>,
     /// What the source contract says about the record.
     pub contract: Arc<Vec<SourceContractFinding>>,
+    /// What the engine's parser says when it refuses the record's card.
+    pub engine_refusal: Arc<Option<String>>,
 }
 
 /// The field a reader is typing into, before it becomes an edit, and the
@@ -136,9 +139,9 @@ pub struct StimulusEditorState {
     /// changes, as a waveform viewer's do.
     pub cursors: rspice_ui_kit::plot::CursorPair,
     cache: Option<PreviewCache>,
-    /// The last reading of the record on screen, and the field that was
-    /// being typed into it.
-    reading: Option<(Option<FieldEdit>, LiveReading)>,
+    /// The last reading of the record on screen, the field that was being
+    /// typed into it, and the rules the contract was read by.
+    reading: Option<(Option<FieldEdit>, SourceRules, LiveReading)>,
     field: Option<FieldEdit>,
     focus_name: bool,
     pending_delete: Option<StimulusId>,
@@ -249,32 +252,39 @@ impl StimulusEditorState {
     pub fn live_reading(
         &mut self,
         held: &StimulusDefinition,
+        rules: SourceRules,
         read: impl FnOnce(
             &StimulusDefinition,
-        ) -> (Result<String, Vec<String>>, Vec<SourceContractFinding>),
+        ) -> (
+            Result<String, Vec<String>>,
+            Vec<SourceContractFinding>,
+            Option<String>,
+        ),
     ) -> LiveReading {
         let field = self
             .field
             .as_ref()
             .filter(|edit| edit.stimulus == held.id())
             .cloned();
-        if let Some((typed, reading)) = &self.reading
+        if let Some((typed, read_by, reading)) = &self.reading
             && *typed == field
+            && *read_by == rules
             && *reading.held == *held
         {
             return reading.clone();
         }
         let record = self.live_record(held);
         let params = crate::state::parse_params_string(&record.params);
-        let (spec, contract) = read(&record);
+        let (spec, contract, engine_refusal) = read(&record);
         let reading = LiveReading {
             held: Arc::new(held.clone()),
             record: Arc::new(record),
             params: Arc::new(params),
             spec: Arc::new(spec),
             contract: Arc::new(contract),
+            engine_refusal: Arc::new(engine_refusal),
         };
-        self.reading = Some((field, reading.clone()));
+        self.reading = Some((field, rules, reading.clone()));
         reading
     }
 
@@ -394,6 +404,134 @@ pub const PURPOSE_FIELD: &str = "purpose";
 /// typed as `pwl_data.<slot>`, the slot counting times and levels alike.
 pub const POINTS_FIELD: &str = "pwl_data";
 
+/// A pulse's repetition rate, `1 / PER`, typed as a frequency.
+///
+/// Not a field of the card, and never written into the record: typing it
+/// writes PER, and PW with it so the duty cycle holds. The line the netlister
+/// writes is the line a period typed directly would have written.
+pub const PULSE_FREQUENCY_FIELD: &str = "pulse_frequency";
+
+/// A pulse's duty cycle, `PW / PER` as a percentage. Typing it writes PW.
+pub const PULSE_DUTY_FIELD: &str = "pulse_duty";
+
+/// The fields an editor offers beside a family's sheet that are another way
+/// of typing the sheet's own: a pulse's frequency and duty cycle.
+#[must_use]
+pub fn derived_fields(
+    family: crate::state::stimulus_library::definition::StimulusFamily,
+) -> &'static [crate::state::PropertyDefinition] {
+    use crate::state::stimulus_library::definition::StimulusFamily;
+    use crate::state::{PropertyDefinition, PropertyType, PropertyValue};
+
+    static PULSE: std::sync::LazyLock<[PropertyDefinition; 2]> = std::sync::LazyLock::new(|| {
+        [
+            PropertyDefinition::new(PULSE_FREQUENCY_FIELD)
+                .with_display_name("Frequency (1/PER)")
+                .with_description(
+                    "How often the pulse repeats; typing it sets PER, and PW with it so the duty cycle holds",
+                )
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::string(""))
+                .with_unit("Hz")
+                .with_min(0.0, true),
+            PropertyDefinition::new(PULSE_DUTY_FIELD)
+                .with_display_name("Duty cycle (PW/PER)")
+                .with_description("The share of each period the pulse holds its pulsed value; typing it sets PW")
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::string(""))
+                .with_unit("%")
+                .with_range(0.0, 100.0),
+        ]
+    });
+    match family {
+        StimulusFamily::Pulse => PULSE.as_slice(),
+        _ => &[],
+    }
+}
+
+/// The definition `field` is edited by: the sheet's own, or one of the
+/// family's [`derived_fields`].
+#[must_use]
+pub fn field_definition(
+    sheet: &crate::state::PropertySheet,
+    record: &StimulusDefinition,
+    field: &str,
+) -> Option<crate::state::PropertyDefinition> {
+    sheet.get(field).cloned().or_else(|| {
+        derived_fields(record.family())
+            .iter()
+            .find(|definition| definition.name == field)
+            .cloned()
+    })
+}
+
+/// A number typed into a field measured in `unit`, as the field reads it:
+/// one SPICE number, optionally followed by the unit.
+fn typed_number(text: &str, unit: &str) -> Option<f64> {
+    let complete = rspice_core::netlist::lexer::parse_spice_value_complete;
+    let text = text.trim();
+    complete(text)
+        .ok()
+        .or_else(|| {
+            let split = text.len().checked_sub(unit.len())?;
+            text.get(split..)?
+                .eq_ignore_ascii_case(unit)
+                .then(|| complete(text.get(..split)?).ok())
+                .flatten()
+        })
+        .filter(|value| value.is_finite())
+}
+
+/// What a pulse's field reads as, typed or else the netlister's default.
+fn pulse_timing(record: &StimulusDefinition, field: &str) -> Option<f64> {
+    let typed = read_field(record, field);
+    let text = if typed.trim().is_empty() {
+        rspice_design::stimulus_library::defaults::field_default_or_empty(
+            record.component_type(),
+            field,
+        )
+        .to_owned()
+    } else {
+        typed
+    };
+    typed_number(&text, "s")
+}
+
+/// Write a pulse's frequency or duty cycle as the PER and PW it stands for.
+/// Text that is not such a number writes nothing.
+fn write_pulse_rate(record: &mut StimulusDefinition, field: &str, value: &str) {
+    let period = pulse_timing(record, "per").filter(|period| *period > 0.0);
+    let width = pulse_timing(record, "pw");
+    let format = crate::state::format_engineering;
+    if field == PULSE_FREQUENCY_FIELD {
+        let Some(frequency) = typed_number(value, "Hz").filter(|frequency| *frequency > 0.0) else {
+            return;
+        };
+        let new_period = 1.0 / frequency;
+        write_field(record, "per", &format(new_period));
+        if let (Some(period), Some(width)) = (period, width) {
+            write_field(record, "pw", &format(width / period * new_period));
+        }
+    } else if let (Some(percent), Some(period)) = (
+        typed_number(value, "%").filter(|percent| (0.0..=100.0).contains(percent)),
+        period,
+    ) {
+        write_field(record, "pw", &format(percent / 100.0 * period));
+    }
+}
+
+/// What a pulse's frequency or duty cycle reads as, from its PER and PW.
+fn read_pulse_rate(record: &StimulusDefinition, field: &str) -> String {
+    let format = crate::state::format_engineering;
+    let Some(period) = pulse_timing(record, "per").filter(|period| *period > 0.0) else {
+        return String::new();
+    };
+    if field == PULSE_FREQUENCY_FIELD {
+        return format(1.0 / period);
+    }
+    pulse_timing(record, "pw").map_or_else(String::new, |width| format(width / period * 100.0))
+}
+
 /// The slot of the PWL table cell `field` names, `pwl_data.<slot>`, or
 /// `None` for any other field.
 #[must_use]
@@ -421,6 +559,10 @@ pub fn write_field(record: &mut StimulusDefinition, field: &str, value: &str) {
     }
     if field == PURPOSE_FIELD {
         record.purpose = value.trim().to_owned();
+        return;
+    }
+    if field == PULSE_FREQUENCY_FIELD || field == PULSE_DUTY_FIELD {
+        write_pulse_rate(record, field, value);
         return;
     }
     if let Some(slot) = point_slot(field) {
@@ -507,6 +649,9 @@ fn own_field(record: &StimulusDefinition, field: &str) -> Option<String> {
     }
     if field == PURPOSE_FIELD {
         return Some(record.purpose.clone());
+    }
+    if field == PULSE_FREQUENCY_FIELD || field == PULSE_DUTY_FIELD {
+        return Some(read_pulse_rate(record, field));
     }
     let primary =
         crate::properties::property_bridge::get_primary_property_name(record.component_type());

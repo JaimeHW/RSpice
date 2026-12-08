@@ -44,6 +44,16 @@ impl Driven {
     fn has_series_resistance(self) -> bool {
         self == Driven::Voltage
     }
+
+    /// A level's label in this quantity's words: "Offset (VO)" on a voltage
+    /// source, "Offset (IO)" on a current one. The card keeps ngspice's
+    /// V-spelled argument either way; only the label follows the quantity.
+    fn level(self, voltage: &'static str, current: &'static str) -> &'static str {
+        match self {
+            Driven::Voltage => voltage,
+            Driven::Current => current,
+        }
+    }
 }
 
 fn instance_name(driven: Driven) -> PropertyDefinition {
@@ -75,7 +85,7 @@ impl PropertyCatalog {
 
         sheet.add(
             PropertyDefinition::new("vo")
-                .with_display_name("Offset (VO)")
+                .with_display_name(driven.level("Offset (VO)", "Offset (IO)"))
                 .with_description("Output offset")
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(0.0))
@@ -86,7 +96,7 @@ impl PropertyCatalog {
         );
         sheet.add(
             PropertyDefinition::new("va")
-                .with_display_name("Amplitude (VA)")
+                .with_display_name(driven.level("Amplitude (VA)", "Amplitude (IA)"))
                 .with_description("Carrier amplitude")
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(driven.full_scale()))
@@ -174,7 +184,7 @@ impl PropertyCatalog {
 
         sheet.add(
             PropertyDefinition::new("vo")
-                .with_display_name("Offset (VO)")
+                .with_display_name(driven.level("Offset (VO)", "Offset (IO)"))
                 .with_description("Overall output offset")
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(0.0))
@@ -185,7 +195,7 @@ impl PropertyCatalog {
         );
         sheet.add(
             PropertyDefinition::new("vmo")
-                .with_display_name("Mod offset (VMO)")
+                .with_display_name(driven.level("Mod offset (VMO)", "Mod offset (IMO)"))
                 .with_description("Envelope offset; 0 gives full-depth modulation")
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(0.0))
@@ -195,7 +205,7 @@ impl PropertyCatalog {
         );
         sheet.add(
             PropertyDefinition::new("vma")
-                .with_display_name("Mod amplitude (VMA)")
+                .with_display_name(driven.level("Mod amplitude (VMA)", "Mod amplitude (IMA)"))
                 .with_description("Envelope swing about the modulation offset")
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(driven.full_scale()))
@@ -275,7 +285,7 @@ impl PropertyCatalog {
 
         sheet.add(
             PropertyDefinition::new("vhi")
-                .with_display_name("High level (VHI)")
+                .with_display_name(driven.level("High level (VHI)", "High level (IHI)"))
                 .with_description("Output for a 1 bit")
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(driven.full_scale()))
@@ -286,7 +296,7 @@ impl PropertyCatalog {
         );
         sheet.add(
             PropertyDefinition::new("vlo")
-                .with_display_name("Low level (VLO)")
+                .with_display_name(driven.level("Low level (VLO)", "Low level (ILO)"))
                 .with_description("Output for a 0 bit")
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(0.0))
@@ -408,7 +418,9 @@ impl PropertyCatalog {
         sheet.add(
             PropertyDefinition::new("nalpha")
                 .with_display_name("1/f exponent")
-                .with_description("Flicker-noise exponent (0 < NALPHA < 2 when 1/f is enabled)")
+                .with_description(
+                    "Flicker-noise exponent, at least 0 and less than 2; 0 turns the 1/f noise off",
+                )
                 .with_type(PropertyType::Number)
                 .with_default(PropertyValue::number(0.0))
                 .with_order(12)
@@ -573,7 +585,7 @@ impl PropertyCatalog {
             PropertyDefinition::new("td")
                 .with_display_name("Delay time")
                 .with_description(
-                    "Time delay before the waveform starts; the source is zero until then",
+                    "Time delay before the waveform starts; the source holds the file's first value until then",
                 )
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(0.0))
