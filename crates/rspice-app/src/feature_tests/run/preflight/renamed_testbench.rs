@@ -40,8 +40,8 @@ fn rc_with_chosen_chirp() -> (RSpiceApp, CellViewRef, String) {
             .is_none(),
         "no configuration is used for runs"
     );
-    let mut chirp = StimulusDefinition::new("vin_chirp", ComponentType::VoltageSourceSin)
-        .expect("a stimulus");
+    let mut chirp =
+        StimulusDefinition::new("vin_chirp", ComponentType::VoltageSourceSin).expect("a stimulus");
     chirp.params = "vo=0 va=1 freq=1k".to_owned();
     let id = chirp.id();
     app.state
