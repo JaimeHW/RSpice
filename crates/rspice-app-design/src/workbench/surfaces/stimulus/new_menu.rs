@@ -45,11 +45,17 @@ pub(crate) fn type_menu(
     chosen
 }
 
-/// Voltage and Current, for a type already chosen. Returns the one taken.
+/// Voltage and Current, for a type already chosen, in the type entries'
+/// letter. Returns the one taken.
 pub(crate) fn quantity_menu(ui: &mut Ui, messages: MessageCatalog) -> Option<StimulusKind> {
+    let font = crate::ui::theme::sans(
+        crate::ui::tokens::FS_0,
+        crate::ui::theme::FontWeight::Regular,
+    );
     let mut chosen = None;
     for kind in [StimulusKind::Voltage, StimulusKind::Current] {
-        if ui.button(quantity_label(messages, kind)).clicked() {
+        let words = egui::RichText::new(quantity_label(messages, kind)).font(font.clone());
+        if ui.button(words).clicked() {
             chosen = Some(kind);
             ui.close();
         }
@@ -88,7 +94,12 @@ pub(crate) fn empty_state_button(
         egui::Id::new("workbench.stimulus.empty.new"),
         messages,
         enabled,
-        |ui| labeled_icon_button(ui, WorkbenchIcon::Add, &label, false, 150.0),
+        // As wide as its words, so the mark that says it opens a list
+        // stands beside them.
+        |ui| {
+            let width = rspice_ui_kit::panels::labeled_icon_button_width(ui, &label, false);
+            labeled_icon_button(ui, WorkbenchIcon::Add, &label, false, width)
+        },
     )
 }
 

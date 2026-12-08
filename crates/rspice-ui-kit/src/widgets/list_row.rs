@@ -8,7 +8,9 @@
 //! only the pointer's hover. What leads the name, a check box for whether
 //! the thing takes part or a glyph for its kind, stands on the inset; what
 //! the row reports, a count or a short state, stands at the right end in
-//! faint mono, behind a problem's mark when it is one. A row being renamed
+//! faint mono, behind a problem's mark when it is one. It gives way to the
+//! name: a row too narrow for both draws the name whole, and still speaks
+//! the report with it. A row being renamed
 //! holds a field in place of its name. A thing best known by its picture,
 //! such as a stimulus by its waveform, leads with a thumbnail instead.
 
@@ -225,13 +227,37 @@ impl<'a> ListRow<'a> {
                 }
                 left = slot.right() + LEAD_GAP;
             }
+            let weight = if self.open {
+                FontWeight::SemiBold
+            } else {
+                FontWeight::Regular
+            };
+            let font = theme::sans(tokens::FS_1, weight);
             let mut right = rect.right() - inset;
-            if let Some(meta) = self.meta {
-                let galley = ui.painter().layout_no_wrap(
+            let meta = self.meta.map(|meta| {
+                ui.painter().layout_no_wrap(
                     meta.to_owned(),
                     theme::mono(tokens::FS_0, FontWeight::Regular),
                     t.color.text_faint,
-                );
+                )
+            });
+            let meta = meta.filter(|galley| {
+                let named = if self.rename.is_some() {
+                    0.0
+                } else {
+                    ui.painter()
+                        .layout_no_wrap(self.label.to_owned(), font.clone(), ink)
+                        .size()
+                        .x
+                };
+                let mark = if self.problem.is_some() {
+                    PROBLEM_MARK_ADVANCE
+                } else {
+                    0.0
+                };
+                left + named + LEAD_GAP + mark + galley.size().x <= right
+            });
+            if let Some(galley) = meta.clone() {
                 right -= galley.size().x;
                 ui.painter().galley(
                     pos2(right, rect.center().y - galley.size().y * 0.5),
@@ -240,7 +266,7 @@ impl<'a> ListRow<'a> {
                 );
             }
             if let Some(problem) = self.problem {
-                let gap = if self.meta.is_some() {
+                let gap = if meta.is_some() {
                     PROBLEM_MARK_ADVANCE - PROBLEM_MARK_SIDE
                 } else {
                     0.0
@@ -255,15 +281,9 @@ impl<'a> ListRow<'a> {
                     problem,
                 );
             }
-            if self.meta.is_some() || self.problem.is_some() {
+            if meta.is_some() || self.problem.is_some() {
                 right -= LEAD_GAP;
             }
-            let weight = if self.open {
-                FontWeight::SemiBold
-            } else {
-                FontWeight::Regular
-            };
-            let font = theme::sans(tokens::FS_1, weight);
             if let Some(rename) = self.rename {
                 let field = Rect::from_x_y_ranges(
                     (left - f32::from(RENAME_MARGIN))..=right.max(left),
