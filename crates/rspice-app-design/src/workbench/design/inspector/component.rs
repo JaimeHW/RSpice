@@ -896,10 +896,20 @@ fn parameters_section_with(
     }
     source_function_row(ui, cx, component, editable && follows.is_none());
     let parameter_contract = if follows.is_some() {
+        // A follower of a deleted stimulus drives nothing, so its driven
+        // fields are blank, as Component Properties shows them, never a
+        // default the source does not write.
+        let deleted = follows == Some(FollowerOf::Deleted);
         parameter_contract
             .into_iter()
             .map(|mut row| {
-                row.editable &= !set_by_stimulus(&row.key);
+                if set_by_stimulus(&row.key) {
+                    row.editable = false;
+                    if deleted {
+                        row.hint.clear();
+                        row.unit = None;
+                    }
+                }
                 row
             })
             .collect()
@@ -1043,22 +1053,21 @@ pub(super) fn follows_row(
     follower: &FollowerOf,
     editable: bool,
 ) {
-    let (value, note, problem, action) = match follower {
-        FollowerOf::Stimulus(name) => (name.as_str(), "", None, "Make local copy"),
-        FollowerOf::Deleted => (
-            "deleted stimulus",
-            "drives nothing",
-            Some(Problem::Failure),
-            "Make local",
-        ),
+    let (value, problem, action) = match follower {
+        FollowerOf::Stimulus(name) => (name.as_str(), None, "Make local copy"),
+        FollowerOf::Deleted => ("deleted stimulus", Some(Problem::Failure), "Make local"),
     };
+    // The name gets the whole value column, and the action its own row
+    // under it: beside it, a stimulus's name was cut to a few letters.
+    property_row_problem(ui, "Follows", value, problem);
     if !editable {
-        property_row(ui, "Follows", value);
         return;
     }
-    if property_row_flagged(ui, "Follows", value, note, problem, action)
-        && commit_pending_inspector_edit(cx.model, cx.wb)
-    {
+    let pressed =
+        rspice_ui_kit::panels::property_row_actions(ui, "", "", vec![Button::new(action)])
+            .first()
+            .is_some_and(egui::Response::clicked);
+    if pressed && commit_pending_inspector_edit(cx.model, cx.wb) {
         match cx.model.make_local_copies(ids) {
             Ok(line) => {
                 rspice_app_runs::workbench::preflight::invalidate(
