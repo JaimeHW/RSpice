@@ -277,29 +277,6 @@ impl StimulusFamily {
         }
     }
 
-    /// The keyword a source's netlist line spells the type with, every type
-    /// named, the DC level as `DC / AC`. The product names a type by
-    /// [`Self::plain_name`], with [`Self::keyword`] beside it.
-    #[must_use]
-    pub const fn function_name(self) -> &'static str {
-        match self {
-            Self::Dc => "DC / AC",
-            Self::Pulse => "PULSE",
-            Self::Sin => "SIN",
-            Self::Pwl => "PWL",
-            Self::PwlFile => "PWL FILE",
-            Self::WaveFile => "Wave file",
-            Self::Exp => "EXP",
-            Self::Sffm => "SFFM",
-            Self::Am => "AM",
-            Self::Pat => "PAT",
-            Self::Trnoise => "TRNOISE",
-            Self::Trrandom => "TRRANDOM",
-            Self::Prbs => "LFSR",
-            Self::MultiTone => "SIN … TONE",
-        }
-    }
-
     /// The type's name in the palette's words, as the type menu and the
     /// editor's heads show it.
     #[must_use]
