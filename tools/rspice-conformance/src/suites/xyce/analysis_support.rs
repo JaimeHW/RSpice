@@ -1618,6 +1618,11 @@ MN1 OUT IN GND GND GND CMOSN w=4u  l=0.15u  AS=6p AD=6p PS=7u PD=7u ic=20000,100
             rspice_core::netlist::SourceSpec::Sin { frequency, .. } => {
                 Self::positive_frequency_step(Self::resolved_sin_frequency(*frequency, tran.stop))
             }
+            rspice_core::netlist::SourceSpec::MultiTone(source) => source
+                .tones()
+                .iter()
+                .filter_map(|tone| Self::positive_frequency_step(tone.frequency))
+                .reduce(Value::min),
             rspice_core::netlist::SourceSpec::Sffm {
                 carrier_freq,
                 signal_freq,
