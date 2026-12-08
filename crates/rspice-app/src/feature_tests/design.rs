@@ -700,6 +700,77 @@ fn a_local_copy_reopens_the_editor_in_the_frame_it_is_chosen() {
     );
 }
 
+/// A source that follows a stimulus the project no longer has is given its
+/// own values from its row in the navigator's Stimuli rail, as the row's
+/// tooltip says: the row's menu offers the stimulus verbs the drawing's menu
+/// offers for it.
+#[test]
+fn a_source_rows_menu_in_the_navigator_makes_a_local_copy() {
+    use rspice_app_state::state::stimulus_library::definition::StimulusDefinition;
+
+    let mut replay = Replay::of(RSpiceApp::test_instance());
+    replay.app.state.workbench.activate(Workspace::Design);
+    let definition =
+        StimulusDefinition::new("gone_drive", ComponentType::VoltageSourceSin).expect("a stimulus");
+    let mut source = Component::new(7, ComponentType::VoltageSourceSin, Point::origin());
+    source.name = "V1".to_owned();
+    definition.use_on(&mut source).expect("use");
+    // The library never holds the stimulus: V1 follows a deleted one.
+    replay
+        .app
+        .state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .push(source);
+
+    let controls = replay.frames(Vec::new());
+    let row = controls
+        .iter()
+        .filter(|control| control.label.starts_with("V1"))
+        .min_by(|a, b| a.center.x.total_cmp(&b.center.x))
+        .unwrap_or_else(|| {
+            panic!(
+                "no navigator row for V1: {:?}",
+                controls
+                    .iter()
+                    .map(|control| &control.label)
+                    .collect::<Vec<_>>()
+            )
+        })
+        .center;
+    let menu = replay.press_with(row, egui::PointerButton::Secondary, egui::Modifiers::NONE);
+    for verb in ["Use stimulus\u{2026}", "Make local copy"] {
+        assert!(
+            menu.iter().any(|control| control.label == verb),
+            "the row's menu has no {verb}"
+        );
+    }
+    let copy = menu
+        .iter()
+        .filter(|control| control.label == "Make local copy" && control.role == Role::Button)
+        .min_by(|a, b| a.center.distance(row).total_cmp(&b.center.distance(row)))
+        .expect("Make local copy")
+        .center;
+    replay.press_at(copy);
+
+    let source = replay
+        .app
+        .state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.id == 7)
+        .expect("the source");
+    assert_eq!(
+        source.follows, None,
+        "V1 still follows the deleted stimulus"
+    );
+}
+
 /// Three resistors in a chain with the first two selected; the ids of the
 /// selected two.
 fn two_of_three_resistors_selected(app: &mut RSpiceApp) -> (u64, u64) {

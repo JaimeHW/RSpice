@@ -2254,6 +2254,7 @@ fn navigator_object_context_menu(
                 cx.execute(ids::SHOW_IN_NETLIST);
                 ui.close();
             }
+            source_verbs(ui, cx);
         }
         ui.separator();
         if ui.button(format!("Filter by {}", object.name())).clicked() {
@@ -2261,6 +2262,44 @@ fn navigator_object_context_menu(
             ui.close();
         }
     });
+}
+
+/// The stimulus verbs of a placed source's row, as the drawing's menu offers
+/// them for the same selection: a verb that could never apply is left out,
+/// and one that cannot act now is drawn off and says why.
+fn source_verbs(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
+    use crate::workbench::app::actions::stimulus::on_source::{self, SourceVerb};
+    let verbs = [
+        (SourceVerb::Use, DesignCommand::UseStimulusOnSource),
+        (SourceVerb::Open, DesignCommand::OpenSourceStimulus),
+        (
+            SourceVerb::MakeLocalCopy,
+            DesignCommand::MakeSourceLocalCopy,
+        ),
+        (SourceVerb::Save, DesignCommand::SaveSourceAsStimulus),
+    ];
+    let offered: Vec<_> = verbs
+        .into_iter()
+        .filter(|(verb, _)| on_source::offered(*verb, cx.model))
+        .collect();
+    if offered.is_empty() {
+        return;
+    }
+    ui.separator();
+    for (verb, command) in offered {
+        let row = ui.add_enabled(
+            own_command_available(cx, command),
+            egui::Button::new(command.declared_spec().label),
+        );
+        let row = match on_source::refusal(verb, cx.model) {
+            Some(refusal) => row.on_disabled_hover_text(refusal.sentence()),
+            None => row,
+        };
+        if row.clicked() {
+            cx.execute(command.key());
+            ui.close();
+        }
+    }
 }
 
 /// Raise the navigator's search over the object the row names, already
