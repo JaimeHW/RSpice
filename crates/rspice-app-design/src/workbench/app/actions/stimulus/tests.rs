@@ -20,8 +20,8 @@ fn a_stimulus_a_test_chooses_is_in_use() {
     );
     vin.name = "VIN".to_owned();
     model.schematic.document_mut_for_test().components.push(vin);
-    let tone = StimulusDefinition::new("vin_tone", ComponentType::VoltageSourceSin, || 0)
-        .expect("a stimulus");
+    let tone =
+        StimulusDefinition::new("vin_tone", ComponentType::VoltageSourceSin).expect("a stimulus");
     let id = tone.id();
     model
         .workspace

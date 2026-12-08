@@ -1598,9 +1598,7 @@ mod tests {
     use crate::state::ComponentType;
 
     fn definition(kind: ComponentType, value: &str, params: &str) -> StimulusDefinition {
-        let mut definition =
-            StimulusDefinition::new("probe", kind, crate::state::stimulus_library::now_unix_ms)
-                .expect("placeable");
+        let mut definition = StimulusDefinition::new("probe", kind).expect("placeable");
         definition.value = value.to_owned();
         definition.params = params.to_owned();
         definition

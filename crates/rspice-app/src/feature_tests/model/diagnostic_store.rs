@@ -192,7 +192,7 @@ fn an_input_change_stales_a_published_batch_for_every_owner() {
                     .workspace
                     .content
                     .stimulus_library
-                    .new_definition(StimulusFamily::Sin, StimulusKind::Voltage, || 0)
+                    .new_definition(StimulusFamily::Sin, StimulusKind::Voltage)
                     .expect("a fresh sine");
             }
         }

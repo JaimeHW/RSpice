@@ -14,11 +14,11 @@ use rspice_results::run_setup::RunStimulus;
 /// `vin_chirp`, a sine no source reads; with both ids and V1's component id.
 fn divider_with_stimuli() -> (RunTestHost, StimulusId, StimulusId, u64) {
     let mut state = runnable_state();
-    let mut step = StimulusDefinition::new("vin_step", ComponentType::VoltageSourcePulse, || 1)
-        .expect("a stimulus");
+    let mut step =
+        StimulusDefinition::new("vin_step", ComponentType::VoltageSourcePulse).expect("a stimulus");
     step.params = "v1=0 v2=1 td=0 tr=1n tf=1n pw=1u per=2u".to_owned();
-    let mut chirp = StimulusDefinition::new("vin_chirp", ComponentType::VoltageSourceSin, || 1)
-        .expect("a stimulus");
+    let mut chirp =
+        StimulusDefinition::new("vin_chirp", ComponentType::VoltageSourceSin).expect("a stimulus");
     chirp.params = "vo=0 va=1 freq=1k".to_owned();
     let ids = (step.id(), chirp.id());
     let drive = state

@@ -150,12 +150,8 @@ fn a_plan_with_only_ac_reads_the_supply_and_warns_about_nothing() {
 
 /// A design whose one source follows `sensor_drive`, and its library.
 fn following_design() -> (SchematicState, StimulusLibrary) {
-    let mut definition = StimulusDefinition::new(
-        "sensor_drive",
-        ComponentType::VoltageSourceSin,
-        crate::state::stimulus_library::now_unix_ms,
-    )
-    .expect("definition");
+    let mut definition = StimulusDefinition::new("sensor_drive", ComponentType::VoltageSourceSin)
+        .expect("definition");
     definition.value = "0".to_owned();
     definition.params = "va=3m freq=1k".to_owned();
     let mut component = Component::new(1, ComponentType::VoltageSourceSin, Point::origin())
@@ -275,12 +271,8 @@ fn open_is_offered_while_the_selection_is_driven_by_one_stimulus() {
             .with_name_value(reference, "0");
         component.params = "va=1 freq=1k".to_owned();
         if let Some(name) = stimulus {
-            let mut definition = StimulusDefinition::new(
-                name,
-                ComponentType::VoltageSourceSin,
-                crate::state::stimulus_library::now_unix_ms,
-            )
-            .expect("definition");
+            let mut definition =
+                StimulusDefinition::new(name, ComponentType::VoltageSourceSin).expect("definition");
             definition.params = "va=1 freq=1k".to_owned();
             definition
                 .use_on(&mut component)

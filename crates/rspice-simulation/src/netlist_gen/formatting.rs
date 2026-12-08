@@ -1126,7 +1126,7 @@ mod tests {
                 "EXP(0 1 0 1u 5u 1u)",
             ),
         ] {
-            let mut voltage = StimulusDefinition::new("drive", kind, || 42).expect("a stimulus");
+            let mut voltage = StimulusDefinition::new("drive", kind).expect("a stimulus");
             voltage.params = params.to_owned();
             let current = voltage.with_kind(StimulusKind::Current);
             assert_eq!(

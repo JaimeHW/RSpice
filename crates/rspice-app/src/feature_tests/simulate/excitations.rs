@@ -227,8 +227,8 @@ fn rc_with_chirp() -> (RSpiceApp, u64, StimulusId) {
     drive.params.clear();
     let vin = drive.id;
     app.state.sync_active_schematic_to_workspace();
-    let mut chirp = StimulusDefinition::new("vin_chirp", ComponentType::VoltageSourceSin, || 42)
-        .expect("a stimulus");
+    let mut chirp =
+        StimulusDefinition::new("vin_chirp", ComponentType::VoltageSourceSin).expect("a stimulus");
     chirp.params = "vo=0 va=1 freq=1k".to_owned();
     let id = chirp.id();
     app.state
@@ -334,7 +334,7 @@ fn a_stimulus_assigned_to_three_selected_rows_is_one_step_of_undo() {
             .push(seeded(id, ComponentType::VoltageSource, name, "dc=1"));
     }
     app.state.sync_active_schematic_to_workspace();
-    let ramp = StimulusDefinition::new("rail_ramp", ComponentType::VoltageSourcePulse, || 43)
+    let ramp = StimulusDefinition::new("rail_ramp", ComponentType::VoltageSourcePulse)
         .expect("a stimulus");
     app.state
         .model

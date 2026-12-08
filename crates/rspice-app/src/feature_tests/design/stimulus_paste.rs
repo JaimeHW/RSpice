@@ -359,7 +359,7 @@ fn a_refused_paste_keeps_no_table() {
     // The copy: the drive following a table, and a current source following
     // a current pulse named as the target's voltage stimulus is.
     let mut app = rc_following("bridge_meas_step");
-    let current = StimulusDefinition::new("bias", ComponentType::CurrentSourcePulse, || 1)
+    let current = StimulusDefinition::new("bias", ComponentType::CurrentSourcePulse)
         .expect("a current stimulus");
     let source = app
         .state
@@ -398,8 +398,8 @@ fn a_refused_paste_keeps_no_table() {
     let folder = new_saved_project(&mut app, "stimulus-paste-refused");
     let mut table = fixture("bridge_meas_step");
     table = differing(&table);
-    let bias = StimulusDefinition::new("bias", ComponentType::VoltageSource, || 1)
-        .expect("a voltage stimulus");
+    let bias =
+        StimulusDefinition::new("bias", ComponentType::VoltageSource).expect("a voltage stimulus");
     let follower = app
         .state
         .model

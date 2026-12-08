@@ -150,15 +150,11 @@ impl StimulusLibrary {
     pub fn duplicate(
         &mut self,
         id: StimulusId,
-        now_unix_ms: impl FnOnce() -> u64,
     ) -> Result<&StimulusDefinition, StimulusDefinitionError> {
         let source = self
             .get(id)
             .ok_or_else(|| StimulusDefinitionError::Unknown(id.to_string()))?;
-        let copy = source.copy_as(
-            self.unique_name(&format!("{}_copy", source.name())),
-            now_unix_ms,
-        );
+        let copy = source.copy_as(self.unique_name(&format!("{}_copy", source.name())));
         self.push(copy)
     }
 
@@ -171,11 +167,10 @@ impl StimulusLibrary {
         &mut self,
         family: StimulusFamily,
         kind: StimulusKind,
-        now_unix_ms: impl FnOnce() -> u64,
     ) -> Result<&StimulusDefinition, StimulusDefinitionError> {
         let name = self.unique_name(family.name_stem());
-        let definition = StimulusDefinition::new(name, family.component_type(kind), now_unix_ms)?
-            .with_family(family);
+        let definition =
+            StimulusDefinition::new(name, family.component_type(kind))?.with_family(family);
         self.push(definition)
     }
 
@@ -212,8 +207,7 @@ mod tests {
         for name in names {
             library
                 .insert(
-                    StimulusDefinition::new(*name, ComponentType::VoltageSource, || 42)
-                        .expect("stimulus"),
+                    StimulusDefinition::new(*name, ComponentType::VoltageSource).expect("stimulus"),
                 )
                 .expect("insert");
         }
@@ -225,10 +219,7 @@ mod tests {
         let mut library = library(&["vdd"]);
         assert!(
             library
-                .insert(
-                    StimulusDefinition::new("VDD", ComponentType::VoltageSource, || 42)
-                        .expect("ok")
-                )
+                .insert(StimulusDefinition::new("VDD", ComponentType::VoltageSource).expect("ok"))
                 .is_err()
         );
         assert!(library.by_name("VdD").is_some());
@@ -244,10 +235,7 @@ mod tests {
             (StimulusFamily::Dc, StimulusKind::Voltage, "dc"),
         ] {
             assert_eq!(
-                library
-                    .new_definition(family, kind, || 42)
-                    .expect("new")
-                    .name(),
+                library.new_definition(family, kind).expect("new").name(),
                 expected
             );
         }
@@ -261,7 +249,7 @@ mod tests {
         let mut library = StimulusLibrary::default();
         for family in StimulusFamily::ALL {
             for kind in [StimulusKind::Voltage, StimulusKind::Current] {
-                let made = library.new_definition(family, kind, || 42).expect("new");
+                let made = library.new_definition(family, kind).expect("new");
                 assert_eq!((made.family(), made.kind()), (family, kind));
             }
         }
@@ -273,17 +261,14 @@ mod tests {
     fn a_duplicate_has_its_own_id_under_a_free_name() {
         let mut library = library(&["vdd_operate"]);
         let original = library.by_name("vdd_operate").expect("held").id();
-        let copy = library.duplicate(original, || 42).expect("duplicate");
+        let copy = library.duplicate(original).expect("duplicate");
         assert_eq!(copy.name(), "vdd_operate_copy");
         assert_ne!(copy.id(), original);
         assert_eq!(
-            library
-                .duplicate(original, || 42)
-                .expect("duplicate")
-                .name(),
+            library.duplicate(original).expect("duplicate").name(),
             "vdd_operate_copy_2"
         );
-        assert!(library.duplicate(StimulusId::new(), || 42).is_err());
+        assert!(library.duplicate(StimulusId::new()).is_err());
     }
 
     #[test]
@@ -328,7 +313,7 @@ mod tests {
         assert!(library.delete(a).is_none());
         assert_eq!(library.len(), 1);
         library
-            .insert(StimulusDefinition::new("a", ComponentType::VoltageSource, || 42).expect("ok"))
+            .insert(StimulusDefinition::new("a", ComponentType::VoltageSource).expect("ok"))
             .expect("the name is free");
         assert_ne!(library.by_name("a").map(StimulusDefinition::id), Some(a));
         assert!(library.get(a).is_none());

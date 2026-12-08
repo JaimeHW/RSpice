@@ -516,8 +516,6 @@ pub struct StimulusDefinition {
     /// What this stimulus is for, in the author's own words.
     #[serde(default)]
     pub purpose: String,
-    #[serde(default)]
-    modified_unix_ms: u64,
     /// The stored bytes of the file a `PWL FILE=` stimulus reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_file: Option<StoredDataFile>,
@@ -533,7 +531,6 @@ impl StimulusDefinition {
     pub fn new(
         name: impl Into<String>,
         component_type: ComponentType,
-        now_unix_ms: impl FnOnce() -> u64,
     ) -> Result<Self, StimulusDefinitionError> {
         let name = name.into();
         if !is_spice_identifier(&name) {
@@ -553,7 +550,6 @@ impl StimulusDefinition {
             value: String::new(),
             params: super::defaults::created_params_text(component_type),
             purpose: String::new(),
-            modified_unix_ms: now_unix_ms(),
             data_file: None,
         })
     }
@@ -601,17 +597,6 @@ impl StimulusDefinition {
     #[must_use]
     pub fn kind(&self) -> StimulusKind {
         StimulusKind::of(self.component_type).unwrap_or(StimulusKind::Voltage)
-    }
-
-    /// When this stimulus last changed, in unix milliseconds.
-    #[must_use]
-    pub const fn modified_unix_ms(&self) -> u64 {
-        self.modified_unix_ms
-    }
-
-    /// Stamp the moment this stimulus changed.
-    pub fn touch(&mut self, now_unix_ms: impl FnOnce() -> u64) {
-        self.modified_unix_ms = now_unix_ms();
     }
 
     /// The same stimulus, with the same id, under a different type.
@@ -677,7 +662,6 @@ impl StimulusDefinition {
             value,
             params: crate::parameters::format_params_string(&params),
             purpose: self.purpose.clone(),
-            modified_unix_ms: self.modified_unix_ms,
             data_file: match family {
                 StimulusFamily::PwlFile | StimulusFamily::WaveFile => self.data_file.clone(),
                 _ => None,
@@ -737,11 +721,10 @@ impl StimulusDefinition {
     /// id, and two records with one id would make every follower of the
     /// original answer to the copy as well.
     #[must_use]
-    pub fn copy_as(&self, name: impl Into<String>, now_unix_ms: impl FnOnce() -> u64) -> Self {
+    pub fn copy_as(&self, name: impl Into<String>) -> Self {
         Self {
             id: StimulusId::new(),
             name: name.into(),
-            modified_unix_ms: now_unix_ms(),
             ..self.clone()
         }
     }
@@ -752,27 +735,21 @@ impl StimulusDefinition {
     /// The held id stays, so every source that follows `held` follows the
     /// replacement; the id this record came with is never kept.
     #[must_use]
-    pub fn in_place_of(
-        &self,
-        held: &StimulusDefinition,
-        now_unix_ms: impl FnOnce() -> u64,
-    ) -> Self {
+    pub fn in_place_of(&self, held: &StimulusDefinition) -> Self {
         Self {
             id: held.id,
-            modified_unix_ms: now_unix_ms(),
             ..self.clone()
         }
     }
 
-    /// This stimulus with its parameter text canonicalized and its time stamp
-    /// dropped, so two records compare on what they say rather than on when
-    /// they were written or in which order their keys happen to sit.
+    /// This stimulus with its parameter text canonicalized, so two records
+    /// compare on what they say rather than on the order their keys happen
+    /// to sit in.
     #[must_use]
     pub fn normalized(&self) -> Self {
         Self {
             value: self.value.trim().to_owned(),
             params: normalize_params(&self.params),
-            modified_unix_ms: 0,
             ..self.clone()
         }
     }
@@ -810,7 +787,7 @@ mod tests {
     use super::*;
 
     fn stimulus(kind: ComponentType, value: &str, params: &str) -> StimulusDefinition {
-        let mut stimulus = StimulusDefinition::new("s", kind, || 42).expect("stimulus");
+        let mut stimulus = StimulusDefinition::new("s", kind).expect("stimulus");
         stimulus.value = value.to_owned();
         stimulus.params = params.to_owned();
         stimulus
@@ -839,8 +816,8 @@ mod tests {
 
     #[test]
     fn a_placed_ac_source_type_makes_a_dc_ac_stimulus() {
-        let stimulus = StimulusDefinition::new("vin", ComponentType::VoltageSourceAc, || 42)
-            .expect("stimulus");
+        let stimulus =
+            StimulusDefinition::new("vin", ComponentType::VoltageSourceAc).expect("stimulus");
         assert_eq!(stimulus.component_type(), ComponentType::VoltageSource);
         assert_eq!(stimulus.family(), StimulusFamily::Dc);
         assert_eq!(stimulus.family().label(), "DC / AC");
@@ -849,7 +826,7 @@ mod tests {
     #[test]
     fn a_stimulus_refuses_a_type_that_is_not_an_independent_source() {
         assert_eq!(
-            StimulusDefinition::new("vin", ComponentType::Resistor, || 42),
+            StimulusDefinition::new("vin", ComponentType::Resistor),
             Err(StimulusDefinitionError::NotASource(ComponentType::Resistor))
         );
     }
@@ -858,13 +835,13 @@ mod tests {
     fn a_stimulus_refuses_a_name_the_netlist_reader_would_not_accept() {
         for name in ["", " ", "two words", "va=1", "\"quoted\""] {
             assert!(
-                StimulusDefinition::new(name, ComponentType::VoltageSourceSin, || 42).is_err(),
+                StimulusDefinition::new(name, ComponentType::VoltageSourceSin).is_err(),
                 "'{name}' should not be a stimulus name"
             );
         }
         for name in ["vin", "sensor_diff_1k", "VDD_OPERATE", "step2"] {
             assert!(
-                StimulusDefinition::new(name, ComponentType::VoltageSourceSin, || 42).is_ok(),
+                StimulusDefinition::new(name, ComponentType::VoltageSourceSin).is_ok(),
                 "'{name}' should be a stimulus name"
             );
         }
@@ -875,7 +852,7 @@ mod tests {
         let first = stimulus(ComponentType::VoltageSourceSin, "0", "va=1");
         let second = stimulus(ComponentType::VoltageSourceSin, "0", "va=1");
         assert_ne!(first.id(), second.id());
-        let copy = first.copy_as("s_copy", || 43);
+        let copy = first.copy_as("s_copy");
         assert_ne!(copy.id(), first.id());
         assert_eq!(copy.params, first.params);
         assert_eq!(copy.name(), "s_copy");
@@ -1031,11 +1008,10 @@ mod tests {
     }
 
     #[test]
-    fn normalization_ignores_parameter_order_and_the_time_stamp() {
+    fn normalization_ignores_parameter_order() {
         let first = stimulus(ComponentType::VoltageSourceSin, "", "va=1 vo=0 freq=1k");
         let mut second = first.clone();
         second.params = "freq=1k  vo=0  va=1".to_owned();
-        second.touch(|| 99);
 
         assert_ne!(first, second);
         assert_eq!(first.normalized(), second.normalized());

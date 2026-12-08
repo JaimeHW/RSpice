@@ -382,7 +382,7 @@ mod tests {
     fn library_with(names: &[(&str, ComponentType, &str)]) -> StimulusLibrary {
         let mut library = StimulusLibrary::default();
         for (name, kind, params) in names {
-            let mut stimulus = StimulusDefinition::new(*name, *kind, || 0).expect("a stimulus");
+            let mut stimulus = StimulusDefinition::new(*name, *kind).expect("a stimulus");
             stimulus.params = (*params).to_owned();
             library.insert(stimulus).expect("a fresh name");
         }

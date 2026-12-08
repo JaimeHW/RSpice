@@ -25,10 +25,10 @@ fn bench() -> (Model, u64, StimulusId, StimulusId) {
     vin.name = "VIN".to_owned();
     model.schematic.document_mut_for_test().components.push(vin);
     let library = &mut model.workspace.content.stimulus_library;
-    let step = StimulusDefinition::new("vin_step", ComponentType::VoltageSourcePulse, || 0)
-        .expect("a stimulus");
-    let chirp = StimulusDefinition::new("vin_chirp", ComponentType::VoltageSourceSin, || 0)
-        .expect("a stimulus");
+    let step =
+        StimulusDefinition::new("vin_step", ComponentType::VoltageSourcePulse).expect("a stimulus");
+    let chirp =
+        StimulusDefinition::new("vin_chirp", ComponentType::VoltageSourceSin).expect("a stimulus");
     let ids = (step.id(), chirp.id());
     library.insert(step).expect("a fresh name");
     library.insert(chirp).expect("a fresh name");
@@ -130,7 +130,7 @@ fn a_choice_makes_the_last_run_stale() {
 fn a_choice_the_test_cannot_make_is_refused_in_words() {
     let (mut model, vin, _, _) = bench();
     let mut current =
-        StimulusDefinition::new("bias", ComponentType::CurrentSource, || 0).expect("a stimulus");
+        StimulusDefinition::new("bias", ComponentType::CurrentSource).expect("a stimulus");
     current.value = "1m".to_owned();
     let bias = current.id();
     model

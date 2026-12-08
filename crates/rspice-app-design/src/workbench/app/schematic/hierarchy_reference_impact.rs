@@ -387,7 +387,7 @@ mod tests {
         );
         vin.name = "VIN".to_owned();
         model.schematic.document_mut_for_test().components.push(vin);
-        let tone = StimulusDefinition::new("vin_tone", ComponentType::VoltageSourceSin, || 0)
+        let tone = StimulusDefinition::new("vin_tone", ComponentType::VoltageSourceSin)
             .expect("a stimulus");
         let id = tone.id();
         model

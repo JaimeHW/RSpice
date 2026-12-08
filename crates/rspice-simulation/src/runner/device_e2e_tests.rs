@@ -837,8 +837,8 @@ fn a_followers_rise_time_swept_over_three_values_drives_three_ramps() {
     use rspice_simulation_contract::run_set::PartSweep;
     use rspice_vocabulary::hierarchy_path::InstancePath;
 
-    let mut ramp = StimulusDefinition::new("ramp", ComponentType::VoltageSourcePulse, || 42)
-        .expect("a stimulus");
+    let mut ramp =
+        StimulusDefinition::new("ramp", ComponentType::VoltageSourcePulse).expect("a stimulus");
     ramp.value = "0".to_owned();
     ramp.params = "v2=1 td=0 tr=1u tf=1u pw=10u per=20u".to_owned();
     let mut bench = Bench::new();

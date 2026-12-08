@@ -84,14 +84,13 @@ pub(crate) fn new_definition(
 ) {
     commit_pending_field(parts.selection, parts.editor, model, wb);
     let mut library = model.workspace.content.stimulus_library.clone();
-    let (name, id) =
-        match library.new_definition(family, kind, crate::state::stimulus_library::now_unix_ms) {
-            Ok(definition) => (definition.name().to_owned(), definition.id()),
-            Err(error) => {
-                wb.prompt(error.to_string());
-                return;
-            }
-        };
+    let (name, id) = match library.new_definition(family, kind) {
+        Ok(definition) => (definition.name().to_owned(), definition.id()),
+        Err(error) => {
+            wb.prompt(error.to_string());
+            return;
+        }
+    };
     if publish(model, wb, library, format!("new stimulus {name}")) {
         parts.browser.start_rename(id, &name);
         parts.open(name, id);
@@ -114,7 +113,7 @@ pub(crate) fn duplicate_definitions(
     let mut library = model.workspace.content.stimulus_library.clone();
     let mut copies = Vec::new();
     for &id in ids {
-        match library.duplicate(id, crate::state::stimulus_library::now_unix_ms) {
+        match library.duplicate(id) {
             Ok(copy) => copies.push((copy.name().to_owned(), copy.id())),
             Err(error) => {
                 wb.prompt(error.to_string());
@@ -833,7 +832,6 @@ fn edit_stimulus(
     if candidate.normalized() == held.normalized() {
         return false;
     }
-    candidate.touch(crate::state::stimulus_library::now_unix_ms);
     if let Err(error) = library.replace(candidate) {
         wb.prompt(error.to_string());
         return false;

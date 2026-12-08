@@ -8,12 +8,8 @@ use rspice_app_state::state::{ComponentType, Point};
 
 fn app_with_definition() -> RSpiceApp {
     let mut app = RSpiceApp::test_instance();
-    let mut definition = StimulusDefinition::new(
-        "sensor_drive",
-        ComponentType::VoltageSourceSin,
-        rspice_app_state::state::stimulus_library::now_unix_ms,
-    )
-    .expect("definition");
+    let mut definition = StimulusDefinition::new("sensor_drive", ComponentType::VoltageSourceSin)
+        .expect("definition");
     definition.value = "0".to_owned();
     definition.params = "va=3m freq=1k".to_owned();
     app.state

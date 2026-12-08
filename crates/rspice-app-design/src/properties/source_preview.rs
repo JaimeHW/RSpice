@@ -1262,12 +1262,9 @@ mod tests {
     /// variable and is refused for any other reason draws the warning.
     #[test]
     fn only_a_variable_without_a_value_draws_the_calm_type_mark() {
-        let mut braced = StimulusDefinition::new(
-            "braced",
-            crate::state::ComponentType::VoltageSourceSin,
-            crate::state::stimulus_library::now_unix_ms,
-        )
-        .expect("a sine source is placeable");
+        let mut braced =
+            StimulusDefinition::new("braced", crate::state::ComponentType::VoltageSourceSin)
+                .expect("a sine source is placeable");
         braced.value = "0".to_owned();
         braced.params = "va={amp} freq=0".to_owned();
         let gap = MiniGap::of(&braced);

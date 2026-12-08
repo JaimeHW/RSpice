@@ -92,12 +92,8 @@ fn state_with_selected_source(follows: bool) -> DesignTestHost {
         .document_mut_for_test()
         .components
         .clear();
-    let mut definition = StimulusDefinition::new(
-        "sensor_drive",
-        ComponentType::VoltageSourceSin,
-        crate::state::stimulus_library::now_unix_ms,
-    )
-    .expect("a definition");
+    let mut definition = StimulusDefinition::new("sensor_drive", ComponentType::VoltageSourceSin)
+        .expect("a definition");
     definition.value = "0".to_owned();
     definition.params = "va=1 freq=1k".to_owned();
     let mut source = Component::new(7, ComponentType::VoltageSourceSin, Point::origin());

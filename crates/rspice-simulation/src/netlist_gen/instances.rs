@@ -3056,8 +3056,8 @@ mod independent_source_lowering_tests {
         use rspice_design::stimulus_library::definition::{StimulusDefinition, StimulusFamily};
         use rspice_design::stimulus_library::library::StimulusLibrary;
 
-        let mut sine = StimulusDefinition::new("drive", ComponentType::VoltageSourceSin, || 1)
-            .expect("a stimulus");
+        let mut sine =
+            StimulusDefinition::new("drive", ComponentType::VoltageSourceSin).expect("a stimulus");
         sine.params = "va=1 freq=1k phase=90".to_owned();
         let pulse = sine.with_family(StimulusFamily::Pulse);
         let mut library = StimulusLibrary::default();

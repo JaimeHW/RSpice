@@ -14,8 +14,8 @@ use rspice_app_state::state::{ComponentType, SimulationRunIntent};
 /// chirp's id.
 fn rc_with_chirp() -> (RSpiceApp, u64, StimulusId) {
     let mut app = rc();
-    let mut chirp = StimulusDefinition::new("vin_chirp", ComponentType::VoltageSourceSin, || 42)
-        .expect("a stimulus");
+    let mut chirp =
+        StimulusDefinition::new("vin_chirp", ComponentType::VoltageSourceSin).expect("a stimulus");
     chirp.params = "vo=0 va=1 freq=1k".to_owned();
     let id = chirp.id();
     app.state
@@ -360,7 +360,7 @@ fn a_periodic_steady_state_reads_the_chosen_stimulus_and_says_why_it_cannot_run(
     );
 
     let (mut app, vin) = rc_in_periodic_steady_state();
-    let mut clock = StimulusDefinition::new("vin_clock", ComponentType::VoltageSourcePulse, || 43)
+    let mut clock = StimulusDefinition::new("vin_clock", ComponentType::VoltageSourcePulse)
         .expect("a stimulus");
     clock.params = "v1=0 v2=1 td=0 tr=1u tf=1u pw=100u per=300u".to_owned();
     let id = clock.id();

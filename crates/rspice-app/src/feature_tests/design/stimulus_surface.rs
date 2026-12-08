@@ -691,7 +691,7 @@ fn a_refused_field_is_the_one_reason_the_plot_gives() {
     use rspice_app_state::state::stimulus_library::definition::StimulusDefinition;
 
     let mut app = seeded("link_prbs7");
-    let mut prbs = StimulusDefinition::new("link_prbs7", ComponentType::VoltageSourcePrbs, || 42)
+    let mut prbs = StimulusDefinition::new("link_prbs7", ComponentType::VoltageSourcePrbs)
         .expect("a PRBS source is placeable");
     prbs.value = "0".to_owned();
     prbs.params = "vhigh=800m rate=10G seed=1 length=7".to_owned();
@@ -1025,12 +1025,8 @@ fn a_file_stimulus_line_names_the_stored_reference() {
     };
 
     let mut app = seeded("bridge_meas_step");
-    let mut wave = StimulusDefinition::new(
-        "mic_take",
-        ComponentType::VoltageSourcePwlFile,
-        rspice_app_state::state::stimulus_library::now_unix_ms,
-    )
-    .expect("a stimulus");
+    let mut wave = StimulusDefinition::new("mic_take", ComponentType::VoltageSourcePwlFile)
+        .expect("a stimulus");
     wave.value = "data/mic_take.wav".to_owned();
     wave.params = "chan=0".to_owned();
     wave.data_file = Some(StoredDataFile::new("data/mic_take.wav", short_take()));

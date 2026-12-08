@@ -1035,12 +1035,8 @@ mod tests {
     use crate::state::ComponentType;
 
     fn sine(name: &str) -> StimulusDefinition {
-        let mut definition = StimulusDefinition::new(
-            name,
-            ComponentType::VoltageSourceSin,
-            crate::state::stimulus_library::now_unix_ms,
-        )
-        .expect("a sine source is placeable");
+        let mut definition = StimulusDefinition::new(name, ComponentType::VoltageSourceSin)
+            .expect("a sine source is placeable");
         definition.value = "0".to_owned();
         definition.params = "va=3m freq=1k".to_owned();
         definition
@@ -1070,12 +1066,8 @@ mod tests {
     /// of its own name, and an emptied cell is not a silent 0.
     #[test]
     fn a_pwl_cell_writes_its_token_of_the_table() {
-        let mut ramp = StimulusDefinition::new(
-            "ramp",
-            ComponentType::VoltageSourcePwl,
-            crate::state::stimulus_library::now_unix_ms,
-        )
-        .expect("a PWL source is placeable");
+        let mut ramp = StimulusDefinition::new("ramp", ComponentType::VoltageSourcePwl)
+            .expect("a PWL source is placeable");
         write_field(&mut ramp, POINTS_FIELD, "0 0 1u 1 2u 0");
         write_field(&mut ramp, "pwl_data.3", "3.3");
         write_field(&mut ramp, "pwl_data.4", "");
@@ -1104,12 +1096,8 @@ mod tests {
     }
 
     fn clock() -> StimulusDefinition {
-        let mut clock = StimulusDefinition::new(
-            "clock",
-            ComponentType::VoltageSourcePulse,
-            crate::state::stimulus_library::now_unix_ms,
-        )
-        .expect("a pulse source is placeable");
+        let mut clock = StimulusDefinition::new("clock", ComponentType::VoltageSourcePulse)
+            .expect("a pulse source is placeable");
         write_field(&mut clock, "per", "1u");
         write_field(&mut clock, "pw", "500n");
         clock
@@ -1185,12 +1173,8 @@ mod tests {
     /// tone with no phase does not take the next tone's amplitude.
     #[test]
     fn added_tones_stay_whole_through_the_table() {
-        let mut tones = StimulusDefinition::new(
-            "tones",
-            ComponentType::VoltageSourceMultiTone,
-            crate::state::stimulus_library::now_unix_ms,
-        )
-        .expect("a multi-tone source is placeable");
+        let mut tones = StimulusDefinition::new("tones", ComponentType::VoltageSourceMultiTone)
+            .expect("a multi-tone source is placeable");
         write_field(&mut tones, "tones", "{a, b} 2Meg; 250m {3 * f0} 90");
         assert_eq!(tone_cells(&tones).len(), 6);
         assert_eq!(read_field(&tones, "tones.0"), "{a, b}");

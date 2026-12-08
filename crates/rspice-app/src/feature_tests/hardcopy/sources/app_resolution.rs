@@ -131,12 +131,8 @@ fn a_printed_schematic_letters_a_follower_with_its_stimulus_values() {
     use rspice_design::schematic::value_label::component_value_label;
 
     let mut state = AppState::default();
-    let mut stimulus = StimulusDefinition::new(
-        "sensor_drive",
-        ComponentType::VoltageSourceSin,
-        rspice_app_state::state::stimulus_library::now_unix_ms,
-    )
-    .expect("stimulus");
+    let mut stimulus =
+        StimulusDefinition::new("sensor_drive", ComponentType::VoltageSourceSin).expect("stimulus");
     stimulus.value = "0".to_owned();
     stimulus.params = "va=3m freq=1k".to_owned();
     let id = state

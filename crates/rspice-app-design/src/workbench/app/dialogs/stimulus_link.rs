@@ -656,11 +656,7 @@ fn undefined_variable_warning(definition: &StimulusDefinition, names: &[String])
 
 /// Why this name cannot be saved, in the model's own words.
 pub fn extract_refusal(model: &Model, component: &Component, name: &str) -> Option<String> {
-    if let Err(error) = StimulusDefinition::new(
-        name,
-        component.kind,
-        crate::state::stimulus_library::now_unix_ms,
-    ) {
+    if let Err(error) = StimulusDefinition::new(name, component.kind) {
         return Some(error.to_string());
     }
     model
@@ -779,7 +775,6 @@ pub fn commit_save(
         &session.name,
         &session.purpose,
         data_file,
-        crate::state::stimulus_library::now_unix_ms,
     )
     .map_err(|error| error.to_string())?;
     let name = definition.name().to_owned();

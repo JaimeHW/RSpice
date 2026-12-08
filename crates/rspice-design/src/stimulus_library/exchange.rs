@@ -112,7 +112,7 @@ impl StimulusExchange {
     fn check(&self) -> Result<(), String> {
         let mut names = HashSet::new();
         for stimulus in &self.stimuli {
-            let checked = StimulusDefinition::new(stimulus.name(), stimulus.component_type(), || 0);
+            let checked = StimulusDefinition::new(stimulus.name(), stimulus.component_type());
             if let Err(error) = checked {
                 return Err(format!(
                     "The stimulus file holds a stimulus RSpice cannot use: {error}"
@@ -317,7 +317,6 @@ pub fn admit(
     library: &StimulusLibrary,
     arrivals: &[(Arrival, ClashChoice)],
     in_use: impl Fn(StimulusId) -> usize,
-    now_unix_ms: impl Fn() -> u64,
 ) -> Result<Admitted, String> {
     let mut admitted = Admitted {
         library: library.clone(),
@@ -349,7 +348,7 @@ pub fn admit(
                         quantity_word(arrival.stimulus.kind()),
                     ));
                 }
-                let replacement = arrival.stimulus.in_place_of(held, &now_unix_ms);
+                let replacement = arrival.stimulus.in_place_of(held);
                 admitted
                     .library
                     .replace(replacement)
@@ -358,9 +357,7 @@ pub fn admit(
                 held.id()
             }
             (ClashChoice::Rename | ClashChoice::Replace, ..) => {
-                let copy = arrival
-                    .stimulus
-                    .copy_as(arrival.renamed.clone(), &now_unix_ms);
+                let copy = arrival.stimulus.copy_as(arrival.renamed.clone());
                 let id = copy.id();
                 admitted
                     .library
@@ -389,7 +386,7 @@ mod tests {
     use crate::schematic::component_type::ComponentType;
 
     fn stimulus(name: &str, kind: ComponentType, params: &str) -> StimulusDefinition {
-        let mut stimulus = StimulusDefinition::new(name, kind, || 42).expect("stimulus");
+        let mut stimulus = StimulusDefinition::new(name, kind).expect("stimulus");
         stimulus.params = params.to_owned();
         stimulus
     }
@@ -450,7 +447,7 @@ mod tests {
             .into_iter()
             .map(|arrival| (arrival, ClashChoice::Rename))
             .collect();
-        let admitted = admit(&empty, &choices, unused, || 7).expect("admitted");
+        let admitted = admit(&empty, &choices, unused).expect("admitted");
         assert_eq!(admitted.added, 2);
         for (held, brought) in source
             .definitions()
@@ -487,7 +484,7 @@ mod tests {
             (arrivals[1].clone(), ClashChoice::Replace),
             (arrivals[2].clone(), ClashChoice::Skip),
         ];
-        let admitted = admit(&here, &choices, unused, || 7).expect("admitted");
+        let admitted = admit(&here, &choices, unused).expect("admitted");
         let library = &admitted.library;
         assert_eq!((admitted.added, admitted.replaced), (1, 1));
         // Rename: a new stimulus beside the held one.
@@ -516,7 +513,7 @@ mod tests {
         assert_eq!(arrivals[0].already_here, Some(held.id()));
         assert!(!arrivals[0].asks());
         let choices = vec![(arrivals[0].clone(), ClashChoice::Skip)];
-        let admitted = admit(&here, &choices, unused, || 7).expect("admitted");
+        let admitted = admit(&here, &choices, unused).expect("admitted");
         assert_eq!(admitted.library, here);
         assert_eq!(admitted.ids.get(&brought.id()), Some(&held.id()));
     }
@@ -552,7 +549,7 @@ mod tests {
     fn a_copy_an_earlier_rename_made_is_already_here() {
         let own = stimulus("clk", ComponentType::VoltageSourcePulse, "per=10n");
         let brought = stimulus("clk", ComponentType::VoltageSourcePulse, "per=5n");
-        let copy = brought.copy_as("clk_2".to_owned(), || 7);
+        let copy = brought.copy_as("clk_2".to_owned());
         let here = library(&[own.clone(), copy.clone()]);
         let arrivals = arrivals(&here, std::slice::from_ref(&brought));
         assert_eq!(arrivals[0].clashes_with, Some(own.id()));
@@ -560,12 +557,12 @@ mod tests {
         assert!(arrivals[0].asks());
 
         let skipped = vec![(arrivals[0].clone(), ClashChoice::Skip)];
-        let admitted = admit(&here, &skipped, unused, || 7).expect("admitted");
+        let admitted = admit(&here, &skipped, unused).expect("admitted");
         assert_eq!(admitted.library, here, "nothing is added");
         assert_eq!(admitted.ids.get(&brought.id()), Some(&copy.id()));
 
         let renamed = vec![(arrivals[0].clone(), ClashChoice::Rename)];
-        let admitted = admit(&here, &renamed, unused, || 7).expect("admitted");
+        let admitted = admit(&here, &renamed, unused).expect("admitted");
         assert_eq!(admitted.added, 1);
         assert!(admitted.library.by_name("clk_3").is_some());
     }
@@ -584,7 +581,7 @@ mod tests {
             .into_iter()
             .map(|arrival| (arrival, ClashChoice::Rename))
             .collect();
-        let admitted = admit(&here, &choices, unused, || 7).expect("admitted");
+        let admitted = admit(&here, &choices, unused).expect("admitted");
         assert_eq!(admitted.library.len(), 3);
     }
 
@@ -596,10 +593,10 @@ mod tests {
         let arrivals = arrivals(&here, &[brought]);
         assert!(arrivals[0].replacement_changes_quantity(&here));
         let choices = vec![(arrivals[0].clone(), ClashChoice::Replace)];
-        let refusal = admit(&here, &choices, |_| 2, || 7).expect_err("in use");
+        let refusal = admit(&here, &choices, |_| 2).expect_err("in use");
         assert!(refusal.contains("2 sources use it"), "{refusal}");
         // Nothing uses it: the quantity may change with the rest.
-        let admitted = admit(&here, &choices, unused, || 7).expect("unused");
+        let admitted = admit(&here, &choices, unused).expect("unused");
         assert_eq!(
             admitted
                 .library

@@ -200,7 +200,6 @@ fn admit(model: &Model, chosen: &[(Arrival, ClashChoice)]) -> Result<Admitted, S
         &model.workspace.content.stimulus_library,
         chosen,
         |stimulus| model.stimulus_uses(stimulus).count(),
-        crate::state::stimulus_library::now_unix_ms,
     )
 }
 
@@ -312,12 +311,8 @@ pub fn stimulus_from_trace(
     } else {
         crate::state::ComponentType::VoltageSourcePwlFile
     };
-    let mut stimulus = StimulusDefinition::new(
-        name.clone(),
-        kind,
-        crate::state::stimulus_library::now_unix_ms,
-    )
-    .map_err(|error| error.to_string())?;
+    let mut stimulus =
+        StimulusDefinition::new(name.clone(), kind).map_err(|error| error.to_string())?;
     let stored = StoredDataFile::new(format!("{name}.txt"), table);
     // The engine's own loader, reading the copy a run would read. The
     // browser keeps no copy to read; its run is refused there instead.

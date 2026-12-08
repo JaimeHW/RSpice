@@ -830,14 +830,12 @@ fn advanced_option_sections_open_on_a_press_and_stay_open() {
 #[test]
 fn a_following_row_opens_its_stimulus_from_the_bar() {
     use rspice_app_state::state::stimulus_library::definition::StimulusDefinition;
-    use rspice_app_state::state::stimulus_library::now_unix_ms;
     use rspice_app_state::state::{ComponentType, Point};
 
     let mut app = RSpiceApp::test_instance();
     let model = &mut app.state.model;
-    let mut definition =
-        StimulusDefinition::new("sensor_drive", ComponentType::VoltageSourceSin, now_unix_ms)
-            .expect("a stimulus");
+    let mut definition = StimulusDefinition::new("sensor_drive", ComponentType::VoltageSourceSin)
+        .expect("a stimulus");
     definition.value = "0".to_owned();
     definition.params = "va=1 freq=1k".to_owned();
     let id = model

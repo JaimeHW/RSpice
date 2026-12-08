@@ -14,8 +14,8 @@ use rspice_design::stimulus_library::test_choice::SourceDrive;
 /// open test driving VIN with it; with VIN's component id and the chirp's id.
 fn chirping() -> (RSpiceApp, u64, StimulusId) {
     let mut app = rc();
-    let mut chirp = StimulusDefinition::new("vin_chirp", ComponentType::VoltageSourceSin, || 42)
-        .expect("a stimulus");
+    let mut chirp =
+        StimulusDefinition::new("vin_chirp", ComponentType::VoltageSourceSin).expect("a stimulus");
     chirp.params = "vo=0 va=1 freq=1k".to_owned();
     let id = chirp.id();
     app.state

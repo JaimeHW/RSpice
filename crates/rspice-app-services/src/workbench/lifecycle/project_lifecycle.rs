@@ -1442,7 +1442,8 @@ fn changed_cell_views(view: &LifecycleView<'_>, scope: SaveScope) -> Option<Vec<
 /// no part of any document's content, so it makes nothing dirty.
 fn record_saved_view_times(state: &mut dyn LifecycleSourceMut, scope: SaveScope) {
     let saved = changed_cell_views(&state.lifecycle_view(), scope);
-    let now = rspice_app_state::state::stimulus_library::now_unix_ms();
+    let now =
+        u64::try_from(rspice_app_state::time_compat::unix_epoch().as_millis()).unwrap_or(u64::MAX);
     let libraries = &mut state.lifecycle_parts().model.library_manager;
     match saved {
         None => libraries.record_writable_views_saved_runtime(now),

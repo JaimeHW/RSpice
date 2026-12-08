@@ -581,8 +581,8 @@ mod tests {
         vin.name = "VIN".to_owned();
         vin.value = "1".to_owned();
         model.schematic.document_mut_for_test().components.push(vin);
-        let mut bias = StimulusDefinition::new("vin_bias", ComponentType::VoltageSource, || 0)
-            .expect("a stimulus");
+        let mut bias =
+            StimulusDefinition::new("vin_bias", ComponentType::VoltageSource).expect("a stimulus");
         bias.value = "2.5".to_owned();
         let id = bias.id();
         model

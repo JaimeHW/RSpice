@@ -1245,8 +1245,8 @@ pub(crate) mod tests {
         use crate::state::stimulus_library::definition::StimulusDefinition;
 
         let mut state = placed_source("");
-        let mut stimulus = StimulusDefinition::new("tone", ComponentType::VoltageSourceSin, || 1)
-            .expect("a stimulus");
+        let mut stimulus =
+            StimulusDefinition::new("tone", ComponentType::VoltageSourceSin).expect("a stimulus");
         stimulus.params = "va=1 freq=1k".to_owned();
         state
             .model

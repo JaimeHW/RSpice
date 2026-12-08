@@ -11,12 +11,9 @@ mod tests {
     /// A library holding one `PWL FILE` stimulus that stores `contents` for
     /// the file it names, and a placed source that follows it.
     fn followed_pwl_file(file: &std::path::Path, contents: &str) -> (StimulusLibrary, Component) {
-        let mut definition = StimulusDefinition::new(
-            "bridge_step",
-            ComponentType::VoltageSourcePwlFile,
-            crate::state::stimulus_library::now_unix_ms,
-        )
-        .expect("a definition");
+        let mut definition =
+            StimulusDefinition::new("bridge_step", ComponentType::VoltageSourcePwlFile)
+                .expect("a definition");
         let reference = file.display().to_string();
         definition.params = format!("file={reference}");
         definition.data_file = Some(StoredDataFile::new(reference, contents.as_bytes()));

@@ -2823,12 +2823,9 @@ mod tests {
             let design = Design::new(root, &[]);
             let projection = design.projection();
 
-            let mut definition = StimulusDefinition::new(
-                "sensor_drive",
-                ComponentType::VoltageSourceSin,
-                crate::state::stimulus_library::now_unix_ms,
-            )
-            .expect("definition");
+            let mut definition =
+                StimulusDefinition::new("sensor_drive", ComponentType::VoltageSourceSin)
+                    .expect("definition");
             definition.params = "freq=1k".to_owned();
             let mut library = StimulusLibrary::default();
             library.insert(definition.clone()).expect("insert");

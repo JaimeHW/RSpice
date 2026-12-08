@@ -12,9 +12,8 @@ use rspice_app_state::state::stimulus_library::definition::StimulusDefinition;
 /// stimulus reading `file`.
 fn rc_following(file: &std::path::Path) -> RSpiceApp {
     let mut app = rc();
-    let mut table =
-        StimulusDefinition::new("bench_table", ComponentType::VoltageSourcePwlFile, || 42)
-            .expect("a stimulus");
+    let mut table = StimulusDefinition::new("bench_table", ComponentType::VoltageSourcePwlFile)
+        .expect("a stimulus");
     table.value = file.to_string_lossy().into_owned();
     let drive = app
         .state
@@ -157,7 +156,7 @@ fn an_imported_recording_plays_the_channel_chosen() {
     std::fs::write(&take, recording()).expect("the recording");
 
     let mut app = rc();
-    let wave = StimulusDefinition::new("bench_wave", ComponentType::VoltageSourcePwlFile, || 42)
+    let wave = StimulusDefinition::new("bench_wave", ComponentType::VoltageSourcePwlFile)
         .expect("a stimulus");
     let drive = app
         .state

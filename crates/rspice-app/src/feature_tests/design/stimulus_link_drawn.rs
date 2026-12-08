@@ -967,12 +967,7 @@ pub(crate) fn definition(
     value: &str,
     params: &str,
 ) -> StimulusDefinition {
-    let mut definition = StimulusDefinition::new(
-        name,
-        kind,
-        rspice_app_state::state::stimulus_library::now_unix_ms,
-    )
-    .expect("definition");
+    let mut definition = StimulusDefinition::new(name, kind).expect("definition");
     definition.value = value.to_owned();
     definition.params = params.to_owned();
     definition

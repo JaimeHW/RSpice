@@ -163,7 +163,7 @@ fn a_stimulus_exported_and_imported_into_an_empty_project_netlists_the_same_line
 /// takes back; Skip brings nothing.
 #[test]
 fn a_name_in_use_offers_rename_replace_or_skip_and_each_does_what_it_says() {
-    let mut incoming = fixture("bridge_cal_step").copy_as("bridge_cal_step", || 7);
+    let mut incoming = fixture("bridge_cal_step").copy_as("bridge_cal_step");
     write_field(&mut incoming, "v2", "20m");
     for choice in ClashChoice::ALL {
         let mut app = rc_following("bridge_cal_step");
@@ -235,8 +235,8 @@ fn a_name_in_use_offers_rename_replace_or_skip_and_each_does_what_it_says() {
 /// open test driving VIN with it; with the chirp.
 fn rc_choosing_a_chirp() -> (RSpiceApp, StimulusDefinition) {
     let mut app = rc();
-    let mut chirp = StimulusDefinition::new("vin_chirp", ComponentType::VoltageSourceSin, || 42)
-        .expect("a stimulus");
+    let mut chirp =
+        StimulusDefinition::new("vin_chirp", ComponentType::VoltageSourceSin).expect("a stimulus");
     chirp.params = "vo=0 va=1 freq=1k".to_owned();
     app.state
         .model
@@ -285,7 +285,7 @@ fn an_import_keeps_a_tests_choice_of_the_stimulus_it_meets() {
         let (app, ours) = rc_choosing_a_chirp();
         let before = drive_lines(&app);
         assert!(before.join("\n").contains("1k"), "{before:?}");
-        let mut incoming = ours.copy_as("vin_chirp", || 7);
+        let mut incoming = ours.copy_as("vin_chirp");
         incoming.params = "vo=0 va=1 freq=2k".to_owned();
         let mut replay = Replay::of(app);
         import(&mut replay, stimulus_file(vec![incoming]));
@@ -324,8 +324,8 @@ fn an_import_keeps_a_tests_choice_of_the_stimulus_it_meets() {
     }
 
     let (mut app, ours) = rc_choosing_a_chirp();
-    let mut current = StimulusDefinition::new("vin_chirp", ComponentType::CurrentSourceSin, || 7)
-        .expect("a stimulus");
+    let mut current =
+        StimulusDefinition::new("vin_chirp", ComponentType::CurrentSourceSin).expect("a stimulus");
     current.params = "io=0 ia=1m freq=2k".to_owned();
     let exchange = &mut app.state.design.stimulus_exchange;
     exchange
@@ -651,7 +651,7 @@ pub(super) fn table_stimulus(
     in_field: bool,
     stored: Option<(&str, &[u8])>,
 ) -> StimulusDefinition {
-    let mut stimulus = StimulusDefinition::new(name, ComponentType::VoltageSourcePwlFile, || 1)
+    let mut stimulus = StimulusDefinition::new(name, ComponentType::VoltageSourcePwlFile)
         .expect("a file stimulus");
     if in_field {
         stimulus.params = format!("file={reference}");

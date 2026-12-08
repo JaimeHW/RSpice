@@ -1252,7 +1252,7 @@ fn a_properties_edit_of_a_followers_own_fields_keeps_it_following() {
         let ctx = egui::Context::default();
         rspice_app_workbench::ui::Theme::default().apply(&ctx);
         let mut state = AppState::default();
-        let mut stimulus = StimulusDefinition::new("drive", kind, || 1).expect("a stimulus");
+        let mut stimulus = StimulusDefinition::new("drive", kind).expect("a stimulus");
         stimulus.params = params.to_owned();
         let followed = stimulus.id();
         state

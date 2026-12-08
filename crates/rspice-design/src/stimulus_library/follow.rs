@@ -297,9 +297,8 @@ impl StimulusDefinition {
         name: impl Into<String>,
         purpose: impl Into<String>,
         data_file: Option<StoredDataFile>,
-        now_unix_ms: impl FnOnce() -> u64,
     ) -> Result<Self, StimulusDefinitionError> {
-        let mut stimulus = Self::new(name, component.kind, now_unix_ms)?;
+        let mut stimulus = Self::new(name, component.kind)?;
         let (driven, _) = ownership::split(&component.params);
         if matches!(
             component.kind,
@@ -421,7 +420,7 @@ mod tests {
     }
 
     fn stimulus(name: &str, kind: ComponentType, value: &str, params: &str) -> StimulusDefinition {
-        let mut stimulus = StimulusDefinition::new(name, kind, || 42).expect("stimulus");
+        let mut stimulus = StimulusDefinition::new(name, kind).expect("stimulus");
         stimulus.value = value.to_owned();
         stimulus.params = params.to_owned();
         stimulus
@@ -568,10 +567,7 @@ mod tests {
         let original = stimulus("drive", ComponentType::VoltageSourceSin, "0", "va=1");
         original.use_on(&mut component).expect("use");
         let mut library = library(vec![original.clone()]);
-        let copy = library
-            .duplicate(original.id(), || 43)
-            .expect("duplicate")
-            .id();
+        let copy = library.duplicate(original.id()).expect("duplicate").id();
         library.delete(original.id());
 
         assert_eq!(library.drive_of(&component).stimulus(), None);
@@ -649,14 +645,9 @@ mod tests {
             "0",
             "i2=1m tau1=1u ac=1 rp=1Meg cpar=1p",
         );
-        let stimulus = StimulusDefinition::extract_from(
-            &mut component,
-            "ramp_1u",
-            "startup ramp",
-            None,
-            || 42,
-        )
-        .expect("extract");
+        let stimulus =
+            StimulusDefinition::extract_from(&mut component, "ramp_1u", "startup ramp", None)
+                .expect("extract");
 
         assert_eq!(stimulus.component_type(), ComponentType::CurrentSourceExp);
         assert_eq!(stimulus.value, "0");
@@ -674,8 +665,8 @@ mod tests {
     #[test]
     fn saving_an_ac_source_makes_a_dc_ac_stimulus() {
         let mut component = source(ComponentType::VoltageSourceAc, "2", "dc=0.9 phase=45 rs=50");
-        let stimulus = StimulusDefinition::extract_from(&mut component, "vin_ac", "", None, || 42)
-            .expect("extract");
+        let stimulus =
+            StimulusDefinition::extract_from(&mut component, "vin_ac", "", None).expect("extract");
         assert_eq!(stimulus.component_type(), ComponentType::VoltageSource);
         assert_eq!(stimulus.value, "0.9");
         assert_eq!(stimulus.params, "ac=2 acphase=45");
@@ -696,7 +687,6 @@ mod tests {
             "bridge_step",
             "",
             Some(stored.clone()),
-            || 42,
         )
         .expect("extract");
         assert_eq!(stimulus.data_file.as_ref(), Some(&stored));
@@ -706,9 +696,8 @@ mod tests {
             "",
             "file=data/other.csv",
         );
-        let stimulus =
-            StimulusDefinition::extract_from(&mut other, "other", "", Some(stored), || 42)
-                .expect("extract");
+        let stimulus = StimulusDefinition::extract_from(&mut other, "other", "", Some(stored))
+            .expect("extract");
         assert!(stimulus.data_file.is_none());
     }
 

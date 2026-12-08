@@ -135,7 +135,6 @@ fn a_follower_writes_the_card_a_local_source_with_its_drive_writes() {
     let mut definition = crate::state::stimulus_library::definition::StimulusDefinition::new(
         "sensor_diff_1k",
         ComponentType::VoltageSourceSin,
-        crate::state::stimulus_library::now_unix_ms,
     )
     .expect("definition");
     definition.params = "va=3m freq=1k".to_owned();
@@ -163,7 +162,6 @@ fn a_definition_realizes_through_a_source_that_follows_it() {
     let mut definition = crate::state::stimulus_library::definition::StimulusDefinition::new(
         "sensor_diff_1k",
         ComponentType::VoltageSourceSin,
-        crate::state::stimulus_library::now_unix_ms,
     )
     .expect("definition");
     definition.value = "0".to_owned();
@@ -196,7 +194,6 @@ fn a_follower_reads_its_stimulus_variables_at_the_test_value() {
     let mut definition = crate::state::stimulus_library::definition::StimulusDefinition::new(
         "vdd_step",
         ComponentType::VoltageSourcePulse,
-        crate::state::stimulus_library::now_unix_ms,
     )
     .expect("definition");
     definition.value = "0".to_owned();
@@ -574,12 +571,9 @@ fn an_absolute_data_file_that_is_not_there_is_refused_at_the_card() {
 /// file, as the stimulus does.
 #[test]
 fn a_definition_previews_the_table_it_stores_when_the_named_file_is_gone() {
-    let mut definition = StimulusDefinition::new(
-        "bridge_step",
-        ComponentType::VoltageSourcePwlFile,
-        crate::state::stimulus_library::now_unix_ms,
-    )
-    .expect("a definition");
+    let mut definition =
+        StimulusDefinition::new("bridge_step", ComponentType::VoltageSourcePwlFile)
+            .expect("a definition");
     definition.params = "file=bridge_step_not_here.csv".to_owned();
     let without = StimulusRealization::of(
         &definition,
@@ -644,12 +638,8 @@ fn a_hundred_thousand_row_table_draws_a_spike_one_row_wide() {
         table.push_str(&format!("{:e} {level}\n", f64::from(row) * 1e-6));
     }
     std::fs::write(folder.join("data/spike.csv"), table).expect("a table");
-    let mut definition = StimulusDefinition::new(
-        "spike",
-        ComponentType::VoltageSourcePwlFile,
-        crate::state::stimulus_library::now_unix_ms,
-    )
-    .expect("a stimulus");
+    let mut definition =
+        StimulusDefinition::new("spike", ComponentType::VoltageSourcePwlFile).expect("a stimulus");
     definition.params = "file=data/spike.csv".to_owned();
 
     let realization = StimulusRealization::of(
@@ -708,12 +698,8 @@ fn a_recording_is_fitted_over_its_length_and_names_its_channel() {
         wav.extend_from_slice(&sample.to_le_bytes());
     }
     std::fs::write(folder.join("data/ramp.wav"), wav).expect("a recording");
-    let mut definition = StimulusDefinition::new(
-        "ramp",
-        ComponentType::VoltageSourcePwlFile,
-        crate::state::stimulus_library::now_unix_ms,
-    )
-    .expect("a stimulus");
+    let mut definition =
+        StimulusDefinition::new("ramp", ComponentType::VoltageSourcePwlFile).expect("a stimulus");
     definition.params = "file=data/ramp.wav".to_owned();
 
     let realization = StimulusRealization::of(
@@ -777,12 +763,8 @@ fn a_placed_source_previews_the_file_a_run_would_read() {
         None,
     );
 
-    let mut stimulus = StimulusDefinition::new(
-        "gone_step",
-        ComponentType::VoltageSourcePwlFile,
-        crate::state::stimulus_library::now_unix_ms,
-    )
-    .expect("a stimulus");
+    let mut stimulus = StimulusDefinition::new("gone_step", ComponentType::VoltageSourcePwlFile)
+        .expect("a stimulus");
     stimulus.params = "file=data/gone.csv".to_owned();
     stimulus.data_file = Some(StoredDataFile::new(
         "data/gone.csv",
@@ -813,12 +795,8 @@ fn a_stimulus_previews_its_project_relative_file_from_the_project_folder() {
         .join(format!("rspice-library-table-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(folder.join("data")).expect("a scratch folder");
     std::fs::write(folder.join("data/ramp.csv"), "0 0\n1e-9 2.5\n2e-9 2.5\n").expect("a table");
-    let mut definition = StimulusDefinition::new(
-        "ramp",
-        ComponentType::VoltageSourcePwlFile,
-        crate::state::stimulus_library::now_unix_ms,
-    )
-    .expect("a definition");
+    let mut definition =
+        StimulusDefinition::new("ramp", ComponentType::VoltageSourcePwlFile).expect("a definition");
     definition.params = "file=data/ramp.csv".to_owned();
 
     let unbound = StimulusRealization::of(
@@ -854,12 +832,8 @@ fn a_stimulus_previews_the_projects_file_rather_than_its_stored_copy() {
         .join(format!("rspice-library-table-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(folder.join("data")).expect("a scratch folder");
     std::fs::write(folder.join("data/ramp.csv"), "0 0\n1e-9 2.5\n2e-9 2.5\n").expect("a table");
-    let mut definition = StimulusDefinition::new(
-        "ramp",
-        ComponentType::VoltageSourcePwlFile,
-        crate::state::stimulus_library::now_unix_ms,
-    )
-    .expect("a definition");
+    let mut definition =
+        StimulusDefinition::new("ramp", ComponentType::VoltageSourcePwlFile).expect("a definition");
     definition.params = "file=data/ramp.csv".to_owned();
     definition.data_file = Some(
         rspice_design::stimulus_library::definition::StoredDataFile::new(

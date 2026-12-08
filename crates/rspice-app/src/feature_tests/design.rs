@@ -651,14 +651,12 @@ fn the_component_editor_opens_and_draws_in_the_frame() {
 #[test]
 fn a_local_copy_reopens_the_editor_in_the_frame_it_is_chosen() {
     use rspice_app_state::state::stimulus_library::definition::StimulusDefinition;
-    use rspice_app_state::state::stimulus_library::now_unix_ms;
 
     let mut replay = Replay::of(RSpiceApp::test_instance());
     replay.app.state.workbench.activate(Workspace::Design);
     let model = &mut replay.app.state.model;
-    let mut definition =
-        StimulusDefinition::new("sensor_drive", ComponentType::VoltageSourceSin, now_unix_ms)
-            .expect("a stimulus");
+    let mut definition = StimulusDefinition::new("sensor_drive", ComponentType::VoltageSourceSin)
+        .expect("a stimulus");
     definition.value = "0".to_owned();
     definition.params = "va=1 freq=2k".to_owned();
     let mut source = Component::new(7, ComponentType::VoltageSourceSin, Point::origin());
