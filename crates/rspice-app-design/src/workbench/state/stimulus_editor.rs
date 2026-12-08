@@ -306,14 +306,19 @@ pub fn write_field(record: &mut StimulusDefinition, field: &str, value: &str) {
     if let Some(slot) = point_slot(field) {
         use rspice_design::properties::pwl_table::{PointCell, PwlTable};
 
-        let mut table = PwlTable::parse(&read_field(record, POINTS_FIELD));
+        let held = PwlTable::parse(&read_field(record, POINTS_FIELD));
+        let mut table = held.clone();
         let cell = if slot.is_multiple_of(2) {
             PointCell::Time
         } else {
             PointCell::Level
         };
         table.set(slot / 2, cell, value);
-        write_field(record, POINTS_FIELD, &table.text());
+        // A cell the table does not take leaves the text as it was spelled:
+        // respelled, it would read as a change to every row.
+        if table != held {
+            write_field(record, POINTS_FIELD, &table.text());
+        }
         return;
     }
     let primary =

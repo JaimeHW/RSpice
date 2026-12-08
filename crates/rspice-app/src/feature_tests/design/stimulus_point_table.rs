@@ -168,3 +168,42 @@ fn delete_waits_for_a_selection() {
     replay.frames(vec![press(false)]);
     assert_eq!(points(&replay), "0 0 1m 5 6m 5", "nothing was selected");
 }
+
+/// A cell whose entry was refused shows what was typed only while the rows
+/// stay as they were: once a row above it is deleted, the point that moved
+/// into its place shows its own time.
+#[test]
+fn a_refused_entry_does_not_follow_its_cell_onto_another_point() {
+    let mut replay = ramp();
+    replay.click("Edit Time: 0", Role::Button);
+    replay.key(Key::Escape, Modifiers::NONE);
+    replay.key(Key::A, PRIMARY);
+    paste(&mut replay, "0\t0\n1m\t1\n2m\t2\n3m\t3");
+    assert_eq!(points(&replay), "0 0 1m 1 2m 2 3m 3");
+
+    replay.click("Edit Time: 2m", Role::Button);
+    replay.key(Key::A, PRIMARY);
+    replay.key(Key::Backspace, Modifiers::NONE);
+    let refused = replay.key(Key::Enter, Modifiers::NONE);
+    assert!(
+        !refused
+            .iter()
+            .any(|control| control.label == "Edit Time: 2m"),
+        "the refused cell shows what was typed"
+    );
+
+    replay.key(Key::ArrowUp, Modifiers::NONE);
+    replay.key(Key::ArrowUp, Modifiers::NONE);
+    let deleted = replay.key(Key::Delete, Modifiers::NONE);
+    assert_eq!(points(&replay), "1m 1 2m 2 3m 3");
+    let times = deleted
+        .iter()
+        .filter(|control| control.role == Role::Button && control.label.starts_with("Edit Time"))
+        .map(|control| control.label.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        times,
+        ["Edit Time: 1m", "Edit Time: 2m", "Edit Time: 3m"],
+        "every point shows its own time"
+    );
+}

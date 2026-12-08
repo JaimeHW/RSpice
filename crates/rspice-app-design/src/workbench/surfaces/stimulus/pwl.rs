@@ -87,6 +87,9 @@ enum Op {
 /// The authored text read into rows: made when the text changes and shared by
 /// the bar, the table and the height the band is given.
 struct Parsed {
+    /// Which reading this is: each reading of a changed text gets a new
+    /// number, whatever changed the text.
+    revision: u64,
     text: String,
     unit: &'static str,
     table: PwlTable,
@@ -96,12 +99,16 @@ struct Parsed {
 }
 
 /// A cell whose entry was refused: the table keeps the point as it was, and
-/// the cell shows what was typed and why until it is edited again.
+/// the cell shows what was typed and why until it is edited again, or until
+/// anything else rewrites the rows.
 #[derive(Debug, Clone)]
 struct Refused {
     slot: usize,
     text: String,
     reason: String,
+    /// The reading of the rows it was typed into. A row deleted, added,
+    /// moved, sorted or pasted, or an undo, puts another point in its slot.
+    revision: u64,
 }
 
 /// What the table keeps between frames, beside the stimulus's own state.
@@ -204,7 +211,9 @@ fn parsed(ctx: &egui::Context, stage: &Stage) -> Arc<Parsed> {
         .map(|point| slope(&table, point, unit))
         .collect();
     let keys = (0..table.len() as u64).map(RowKey::Number).collect();
+    static READINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let parsed = Arc::new(Parsed {
+        revision: READINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         text,
         unit,
         table,
@@ -448,7 +457,7 @@ fn table(
     if view
         .refused
         .as_ref()
-        .is_some_and(|refused| refused.slot / 2 >= rows)
+        .is_some_and(|refused| refused.revision != parsed.revision)
     {
         view.refused = None;
     }
@@ -562,7 +571,12 @@ fn table(
             let text = open_text.unwrap_or_default();
             match entry_refusal(cx, slot, &text) {
                 Some(reason) => {
-                    view.refused = Some(Refused { slot, text, reason });
+                    view.refused = Some(Refused {
+                        slot,
+                        text,
+                        reason,
+                        revision: parsed.revision,
+                    });
                     actions.push(StageAction::CancelField);
                 }
                 None => {
