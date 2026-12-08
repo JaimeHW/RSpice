@@ -323,11 +323,16 @@ fn definition_section(
         &messages.text(MessageId::StimulusDefinitionSection),
         None,
     );
-    property_row(
-        ui,
-        &messages.text(MessageId::StimulusFieldModified),
-        &crate::time_compat::utc_stamp(definition.modified_unix_ms()),
-    );
+    // A record stamped while the clock could not be read, or read from a file
+    // that did not say when it was written, holds no time: it shows no
+    // Modified row rather than the clock's origin in 1970.
+    if definition.modified_unix_ms() > 0 {
+        property_row(
+            ui,
+            &messages.text(MessageId::StimulusFieldModified),
+            &crate::time_compat::utc_stamp(definition.modified_unix_ms()),
+        );
+    }
     if cx.model.safe_mode.project_read_only() {
         property_row(
             ui,
