@@ -565,14 +565,20 @@ const fn slot(point: usize, cell: PointCell) -> usize {
 
 /// The points in text a reader pasted or a file holds: two columns from a
 /// spreadsheet (tab, comma or space between them, a header line allowed), or
-/// a list of times and levels in turn, grouped in parentheses or not.
+/// one line of times and levels in turn, grouped in parentheses or not.
+///
+/// Lines are never run together: a line short of its level, or a column of
+/// times alone, would otherwise pair one line's level with the next line's
+/// time. Such a paste is refused, naming the first line that is not a time
+/// and a level.
 pub fn pasted_points(text: &str) -> Result<Vec<[String; 2]>, String> {
     let mut lines = text
         .lines()
-        .map(tokens)
-        .filter(|line| !line.is_empty())
+        .enumerate()
+        .map(|(index, line)| (index + 1, tokens(line)))
+        .filter(|(_, line)| !line.is_empty())
         .collect::<Vec<_>>();
-    let header = lines.first().is_some_and(|first| {
+    let header = lines.first().is_some_and(|(_, first)| {
         first
             .iter()
             .all(|token| !matches!(reading(token), Reading::Number(_)) && !token.starts_with('{'))
@@ -583,43 +589,48 @@ pub fn pasted_points(text: &str) -> Result<Vec<[String; 2]>, String> {
     if lines.is_empty() {
         return Err("there are no points in it".to_owned());
     }
-    for (number, line) in lines.iter().enumerate() {
+    for (number, line) in &lines {
         if let Some(token) = line
             .iter()
             .find(|token| reading(token) == Reading::Unreadable)
         {
             return Err(format!(
-                "'{token}' on line {} is not a number or a variable",
-                number + 1 + usize::from(header)
+                "'{token}' on line {number} is not a number or a variable"
             ));
         }
     }
-    let width = lines[0].len();
-    if lines.len() > 1 && lines.iter().all(|line| line.len() == width) {
-        if width == 2 {
-            return Ok(lines
-                .into_iter()
-                .map(|line| [line[0].clone(), line[1].clone()])
-                .collect());
-        }
-        if width > 2 {
+    if lines.len() > 1 {
+        if let Some((number, line)) = lines.iter().find(|(_, line)| line.len() != 2) {
             return Err(format!(
-                "each line holds {width} values; a point is a time and a level, so paste \
-                 two columns"
+                "line {number} has {}; every line needs a time and a level",
+                values(line.len())
             ));
         }
+        return Ok(lines
+            .into_iter()
+            .map(|(_, line)| [line[0].clone(), line[1].clone()])
+            .collect());
     }
-    let values = lines.into_iter().flatten().collect::<Vec<_>>();
-    if !values.len().is_multiple_of(2) {
+    let (_, line) = lines.remove(0);
+    if !line.len().is_multiple_of(2) {
         return Err(format!(
-            "it holds {} values, and a point is a time and a level",
-            values.len()
+            "it holds {}, and a point is a time and a level",
+            values(line.len())
         ));
     }
-    Ok(values
+    Ok(line
         .chunks(2)
         .map(|pair| [pair[0].clone(), pair[1].clone()])
         .collect())
+}
+
+/// A count of values in words: "one value", "3 values".
+fn values(count: usize) -> String {
+    if count == 1 {
+        "one value".to_owned()
+    } else {
+        format!("{count} values")
+    }
 }
 
 /// `value` in engineering notation, with as few digits as read back as the
@@ -733,10 +744,7 @@ mod tests {
         }
         assert_eq!(
             pasted_points("0\t0\t1\n1m\t3.3\t2"),
-            Err(
-                "each line holds 3 values; a point is a time and a level, so paste two columns"
-                    .to_owned()
-            )
+            Err("line 1 has 3 values; every line needs a time and a level".to_owned())
         );
         assert_eq!(
             pasted_points("0 0 1m"),
@@ -817,5 +825,30 @@ mod tests {
             ["0", "0", "1u", "{max(a, b)}"]
         );
         assert_eq!(tokens("0 0\n1ms\t5V"), ["0", "0", "1ms", "5V"]);
+    }
+
+    /// Lines that are not each a time and a level are not run together and
+    /// paired across: a line short of its level, a line of three values and a
+    /// paste of one column are refused, naming the first line that is wrong.
+    #[test]
+    fn a_paste_whose_lines_are_not_each_a_point_is_refused_naming_the_line() {
+        let refused = |text: &str| pasted_points(text).expect_err(text);
+        assert_eq!(
+            refused("0,0\n1m,\n2m,1\n3m,"),
+            "line 2 has one value; every line needs a time and a level"
+        );
+        assert_eq!(
+            refused("0\n1m\n2m\n3m"),
+            "line 1 has one value; every line needs a time and a level"
+        );
+        assert_eq!(
+            refused("0 0\n1 ms 5"),
+            "line 2 has 3 values; every line needs a time and a level"
+        );
+        assert_eq!(
+            refused("time\tvoltage\n0\t0\n\n1m\n"),
+            "line 4 has one value; every line needs a time and a level"
+        );
+        assert_eq!(pasted_points("0 0 1m 5").map(|points| points.len()), Ok(2));
     }
 }
