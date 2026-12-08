@@ -44,7 +44,7 @@ use crate::ui::accessibility::counted;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::table::EditOutcome;
-use crate::ui::widgets::{ListRename, ListRow, context_menu_popup};
+use crate::ui::widgets::{ListRename, ListRow, row_menu_popup};
 use crate::workbench::MessageId;
 use crate::workbench::app::actions::stimulus::{self as stimulus_actions, UseTally};
 use crate::workbench::design::DesignFeature;
@@ -769,7 +769,7 @@ fn group_menu(
     asked: &mut Vec<Asked>,
 ) {
     let writable = drawn.writable;
-    context_menu_popup(heading).show(|ui| {
+    row_menu_popup(heading).show(|ui| {
         ui.set_min_width(180.0);
         for kind in [StimulusKind::Voltage, StimulusKind::Current] {
             let label = drawn.messages.format(
@@ -813,7 +813,7 @@ fn row_menu(
 ) {
     let writable = drawn.writable;
     let text = |id| drawn.messages.text(id);
-    context_menu_popup(response).show(|ui| {
+    row_menu_popup(response).show(|ui| {
         let chosen = drawn.browser.targets(pressed);
         let one = match chosen.as_slice() {
             [one] => Some(*one),

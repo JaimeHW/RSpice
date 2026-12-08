@@ -162,6 +162,34 @@ pub fn context_menu_popup<'a>(response: &Response) -> MenuPopup<'a> {
     if response.secondary_clicked() {
         response.ctx.data_mut(|data| data.remove_temp::<Pos2>(id));
     }
+    raised_or_at_pointer(response, id)
+}
+
+/// A list row's context menu: after a right-click it opens at the
+/// pointer's left-right place but under the row, so the row it acts on
+/// stays whole above it, its name included; where the keyboard raised it if
+/// a key did.
+pub fn row_menu_popup<'a>(response: &Response) -> MenuPopup<'a> {
+    let id = raised_at_id(Popup::default_response_id(response));
+    if response.secondary_clicked() {
+        let under = response
+            .interact_pointer_pos()
+            .map(|pointer| Pos2::new(pointer.x, response.rect.bottom()));
+        response.ctx.data_mut(|data| match under {
+            Some(at) => {
+                data.insert_temp(id, at);
+            }
+            None => {
+                data.remove_temp::<Pos2>(id);
+            }
+        });
+    }
+    raised_or_at_pointer(response, id)
+}
+
+/// `response`'s context menu at the place kept under `id`, or at the
+/// pointer where none is kept.
+fn raised_or_at_pointer<'a>(response: &Response, id: Id) -> MenuPopup<'a> {
     let popup = Popup::context_menu(response).style(menu_style);
     MenuPopup::new(match response.ctx.data(|data| data.get_temp::<Pos2>(id)) {
         Some(position) => popup.at_position(position),
