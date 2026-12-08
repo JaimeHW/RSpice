@@ -31,7 +31,7 @@ use crate::ui::widgets::{ViewOption, view_switch};
 use crate::workbench::MessageId;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::framework::feature::Cx;
-use crate::workbench::state::{POINTS_FIELD, PreviewSpan, read_field};
+use crate::workbench::state::{NAME_FIELD, POINTS_FIELD, PreviewSpan, read_field};
 use rspice_results::number_format::fmt_reading;
 
 use super::{Stage, StageAction};
@@ -503,6 +503,35 @@ fn being_drawn(realization: &StimulusRealization) -> bool {
         .is_some_and(crate::simulation::stimulus_realize::is_being_drawn)
 }
 
+/// Why there is no curve, as the plot says it: the sentence under the first
+/// refused field of the stimulus when one is, and the engine's refusal only
+/// when none is.
+///
+/// A refused field is the cause; what the engine then says about the card
+/// is its knock-on (a register length of 7.5 leaves the card with no taps,
+/// and the engine asks for taps), and a second sentence naming the same
+/// cause in other words sends the reader to look for a second fault. The
+/// name shapes no waveform, so a refused name is not the reason for one.
+fn shown_defect(stage: &Stage) -> Option<&str> {
+    let defect = stage.realization.defect.as_deref()?;
+    if crate::simulation::stimulus_realize::is_being_drawn(defect) {
+        return Some(defect);
+    }
+    Some(
+        stage
+            .findings
+            .iter()
+            .find(|finding| {
+                finding.blocking()
+                    && finding
+                        .field
+                        .as_deref()
+                        .is_some_and(|field| field != NAME_FIELD)
+            })
+            .map_or(defect, |finding| finding.message.as_str()),
+    )
+}
+
 /// The plot, or the statement standing where a curve would have been.
 fn plot_body(
     ui: &mut Ui,
@@ -949,7 +978,7 @@ fn paint_guides(painter: &egui::Painter, mapper: &PlotMapper, guides: &[Guide], 
 /// What a reader who cannot see the plot is told about it.
 fn accessible_label(cx: &Cx<'_, DesignFeature>, stage: &Stage, digits: usize) -> String {
     let realization = &stage.realization;
-    if let Some(defect) = realization.defect.as_deref() {
+    if let Some(defect) = shown_defect(stage) {
         return defect.to_owned();
     }
     let window = realization.window;
@@ -987,7 +1016,7 @@ fn statement(
         Sense::hover(),
     );
     ui.painter().rect_filled(rect, 0.0, tokens.color.canvas_bg);
-    let lines: Vec<(String, egui::FontId, Color32)> = match realization.defect.as_deref() {
+    let lines: Vec<(String, egui::FontId, Color32)> = match shown_defect(stage) {
         Some(defect) => vec![(
             defect.to_owned(),
             theme::sans(tokens::FS_0, FontWeight::Regular),

@@ -682,6 +682,49 @@ fn an_unreadable_rise_time_stays_in_its_field_with_the_reason_under_it() {
     );
 }
 
+/// A refused field is the one reason the plot gives: a register length of
+/// 7.5 is stated under its field and in the curve's place, and what the
+/// engine then says of the card it leaves is not said beside it.
+#[test]
+fn a_refused_field_is_the_one_reason_the_plot_gives() {
+    use rspice_app_state::state::ComponentType;
+    use rspice_app_state::state::stimulus_library::definition::StimulusDefinition;
+
+    let mut app = seeded("link_prbs7");
+    let mut prbs = StimulusDefinition::new("link_prbs7", ComponentType::VoltageSourcePrbs, || 42)
+        .expect("a PRBS source is placeable");
+    prbs.value = "0".to_owned();
+    prbs.params = "vhigh=800m rate=10G seed=1 length=7".to_owned();
+    app.state
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .insert(prbs)
+        .expect("a unique name");
+    commit(&mut app, "link_prbs7", "length", "7.5");
+    let stage = resolve(&mut app.design_cx()).expect("stage");
+    let refusal = stage
+        .realization
+        .defect
+        .clone()
+        .expect("the engine refuses the card");
+    let reason = stage
+        .field_findings("length")
+        .find(|finding| finding.blocking())
+        .map(|finding| finding.message.clone())
+        .expect("the length is refused under its field");
+    assert_ne!(refusal, reason, "the engine's refusal is a knock-on");
+    let painted = painted(&mut app, vec2(1600.0, 900.0));
+    let said = |text: &str| painted.iter().filter(|(line, ..)| line == text).count();
+    assert_eq!(
+        said(&reason),
+        2,
+        "under the field and in the curve's place: {painted:?}"
+    );
+    assert_eq!(said(&refusal), 0, "{painted:?}");
+}
+
 /// A pulse whose only remark is its delay states it as a note, behind a mark,
 /// and nothing about it is a warning.
 #[test]
