@@ -29,6 +29,11 @@ pub struct TabbedPropertyDialogState {
     /// erasing the user's draft (read-only, stale target, or document swap).
     pub session_error: Option<String>,
 
+    /// Why Browse could not attach a data file. It leaves the draft
+    /// publishable, so it is kept apart from `session_error`, which the host
+    /// recomputes every frame, and lasts until the next Browse or close.
+    pub browse_error: Option<String>,
+
     /// Complete durable baseline and document authority captured at open.
     pub component_baseline: Option<Component>,
     pub source: Option<EditorRequestSource>,
@@ -202,6 +207,7 @@ impl TabbedPropertyDialogState {
         self.component_name = Some(component_name.into());
         self.draft.reset(component_type, sheet, current_values);
         self.session_error = None;
+        self.browse_error = None;
         self.component_baseline = Some(component_baseline);
         self.source = source;
         self.view_path = view_path;
@@ -215,6 +221,7 @@ impl TabbedPropertyDialogState {
         self.component_name = None;
         self.draft.clear();
         self.session_error = None;
+        self.browse_error = None;
         self.component_baseline = None;
         self.source = None;
         self.view_path.clear();

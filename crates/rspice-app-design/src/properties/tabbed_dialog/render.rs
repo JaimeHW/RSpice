@@ -40,6 +40,7 @@ pub fn render_tabbed_property_dialog(
         sheet,
         advisories: &state.source_advisories,
         session_error: state.session_error.clone(),
+        notice: state.browse_error.clone(),
         model_browser_open: state.model_browser.open,
         show_source_preview: crate::simulation::stimulus_realize::is_independent_source(kind),
         quantity_policy,
@@ -50,7 +51,7 @@ pub fn render_tabbed_property_dialog(
     let mut services = ComponentDialogServices {
         reference: state.component_name.as_deref(),
         model_browser: &mut state.model_browser,
-        session_error: &mut state.session_error,
+        browse_error: &mut state.browse_error,
         preview: ComponentPreview {
             baseline: state.component_baseline.as_ref(),
             component_id: state.component_id,
@@ -154,7 +155,7 @@ struct ComponentDialogServices<'a> {
     /// The instance's designator when the editor was opened.
     reference: Option<&'a str>,
     model_browser: &'a mut ModelBrowserState,
-    session_error: &'a mut Option<String>,
+    browse_error: &'a mut Option<String>,
     preview: ComponentPreview<'a>,
 }
 
@@ -165,10 +166,10 @@ impl ComponentPropertyServices for ComponentDialogServices<'_> {
                 match attach_data_file(self.preview.data_root) {
                     Ok(Some(reference)) => {
                         draft.set_value(property, PropertyValue::String(reference));
-                        *self.session_error = None;
+                        *self.browse_error = None;
                     }
                     Ok(None) => {}
-                    Err(error) => *self.session_error = Some(error),
+                    Err(error) => *self.browse_error = Some(error),
                 }
             }
             PropertyBrowseRequest::Model => {

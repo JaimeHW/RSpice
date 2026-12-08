@@ -21,6 +21,9 @@ pub struct ComponentPropertyDialogView<'a> {
     pub sheet: &'a PropertySheet,
     pub advisories: &'a [SourceContractFinding],
     pub session_error: Option<String>,
+    /// A failure that leaves the draft publishable, such as a data file that
+    /// could not be attached: said in the footer, never disabling OK.
+    pub notice: Option<String>,
     pub model_browser_open: bool,
     pub show_source_preview: bool,
     pub quantity_policy: QuantityPresentationPolicy,
@@ -84,6 +87,7 @@ pub fn render_component_property_dialog(
         sheet,
         advisories,
         session_error,
+        notice,
         model_browser_open,
         show_source_preview,
         quantity_policy,
@@ -101,10 +105,13 @@ pub fn render_component_property_dialog(
             DialogHintTone::Neutral,
         ),
         Some(error) => (Some(error), DialogHintTone::Error),
-        None => (
-            dirty.then(|| "Unapplied changes".to_owned()),
-            DialogHintTone::Neutral,
-        ),
+        None => match notice {
+            Some(notice) => (Some(notice), DialogHintTone::Error),
+            None => (
+                dirty.then(|| "Unapplied changes".to_owned()),
+                DialogHintTone::Neutral,
+            ),
+        },
     };
 
     let described = accessible_description(
@@ -439,6 +446,7 @@ mod tests {
                             sheet: &sheet,
                             advisories: &[],
                             session_error: None,
+                            notice: None,
                             model_browser_open: false,
                             show_source_preview: true,
                             quantity_policy: QuantityPresentationPolicy::default(),
