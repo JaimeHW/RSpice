@@ -314,6 +314,8 @@ const DIVIDER_PAD: f32 = 8.0;
 /// Air inside a plot, above its top tick and below its bottom tick, so a trace
 /// at either extreme never touches the divider or a caption row.
 const PLOT_PAD: f32 = 6.0;
+/// How far a row's message keeps from the plot's sides.
+const MESSAGE_INSET: f32 = 12.0;
 /// Room under the frame for the shared time axis.
 const X_AXIS_HEIGHT: f32 = 18.0;
 /// Air between the frame and its time axis labels.
@@ -579,13 +581,18 @@ fn paint_row(
             Err(reason) => reason.as_str(),
             Ok(_) => "No curve over this window",
         };
-        ui.painter().text(
-            plot.center(),
-            Align2::CENTER_CENTER,
-            message,
+        // Wrapped inside the plot, clear of its border: a refusal naming a
+        // file's path runs wider than a dialog's preview.
+        let mut job = egui::text::LayoutJob::simple(
+            message.to_owned(),
             theme::sans(tokens::FS_0, FontWeight::Regular),
             t.color.text_dim,
+            (plot.width() - 2.0 * MESSAGE_INSET).max(1.0),
         );
+        job.halign = egui::Align::Center;
+        let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+        let at = pos2(plot.center().x, plot.center().y - galley.size().y / 2.0);
+        ui.painter().galley(at, galley, t.color.text_dim);
         return;
     };
     // The value range maps to the padded band, never to the whole plot: a
