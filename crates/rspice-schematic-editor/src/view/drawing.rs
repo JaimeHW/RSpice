@@ -1512,10 +1512,10 @@ fn draw_component_labels(
 }
 
 /// The stimulus a follower follows, lettered on the line after its value's
-/// last line and in the colour the canvas letters a swept value in: both say the
-/// source's drive is set somewhere other than on the part. A source whose
-/// stimulus the project no longer has says so in the warning colour, because
-/// it drives nothing.
+/// last line and in the value's own colour: the name is one more fact about
+/// the part, not a mark on it, and the canvas's accent is its selection. A
+/// source whose stimulus the project no longer has says so in the warning
+/// colour, because it drives nothing.
 ///
 /// The value's own anchor and alignment place it, so the name keeps to the
 /// side of the value away from the symbol however the part is turned, and it
@@ -1544,7 +1544,7 @@ pub(crate) fn draw_stimulus_name(
         return;
     };
     let (text, color) = match stimulus {
-        Some(name) => (name, palette.accent),
+        Some(name) => (name, palette.text_dim),
         None => ("deleted stimulus", palette.warn),
     };
     let font = rspice_ui_kit::theme::sans(size, rspice_ui_kit::theme::FontWeight::Regular);
