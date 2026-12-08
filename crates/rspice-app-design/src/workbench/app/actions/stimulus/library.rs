@@ -8,7 +8,6 @@
 
 use super::selected;
 use crate::diagnostics::{LogSeverity, LogSource};
-use crate::properties::PropertyEditorSchema;
 use crate::state::StimulusLibrary;
 use crate::state::stimulus_library::definition::{
     StimulusDefinition, StimulusDefinitionError, StimulusFamily, StimulusId, StimulusKind,
@@ -16,6 +15,7 @@ use crate::state::stimulus_library::definition::{
 };
 use crate::ui::accessibility::counted;
 use crate::workbench::app_state::Model;
+use crate::workbench::docks::StimulusBrowserState;
 use crate::workbench::state::{
     NAME_FIELD, StimulusEditorState, WorkbenchSession, point_slot, read_field, tone_slot,
     write_field,
@@ -30,135 +30,214 @@ pub const DELETE_IN_USE: &str = "Make them local copies and delete";
 /// test, so the answer is the act alone.
 pub const DELETE_CHOSEN: &str = "Delete";
 
-/// The type a new stimulus opens on.
-///
-/// A pulse, because it is the shape with the most authored fields and the one
-/// whose defaults produce a visible waveform immediately; the identity band
-/// retargets type and quantity in one click.
-const NEW_DEFINITION_FAMILY: crate::state::ComponentType =
-    crate::state::ComponentType::VoltageSourcePulse;
+/// The answer that deletes several stimuli nothing uses.
+pub const DELETE_SEVERAL: &str = "Delete";
 
-/// Create a stimulus, select it, and leave the reader in its name field.
+/// What the library's verbs move: the open stimulus, the field being typed
+/// into it, and the list's selection.
+pub(crate) struct LibraryParts<'a> {
+    pub selection: &'a mut Option<String>,
+    pub editor: &'a mut StimulusEditorState,
+    pub browser: &'a mut StimulusBrowserState,
+}
+
+impl LibraryParts<'_> {
+    /// Open `name` alone: the selection is it, and the list brings its row
+    /// into view.
+    fn open(&mut self, name: String, id: StimulusId) {
+        *self.selection = Some(name);
+        self.browser.select(vec![id]);
+    }
+}
+
+/// The stimuli a library verb acts on: the list's selection, or the open
+/// stimulus where the list has selected none the library holds.
+#[must_use]
+pub(crate) fn chosen_stimuli(
+    selection: Option<&str>,
+    browser: &StimulusBrowserState,
+    model: &Model,
+) -> Vec<StimulusId> {
+    let library = &model.workspace.content.stimulus_library;
+    let chosen: Vec<StimulusId> = browser
+        .selection()
+        .iter()
+        .copied()
+        .filter(|id| library.get(*id).is_some())
+        .collect();
+    if !chosen.is_empty() {
+        return chosen;
+    }
+    selected(selection, model)
+        .and_then(|name| super::stimulus_named(model, &name))
+        .into_iter()
+        .collect()
+}
+
+/// Make a stimulus of `family` driving `kind`, named after its type, open it
+/// alone and put its name in its row ready to type.
 pub(crate) fn new_definition(
-    selection: &mut Option<String>,
-    editor: &mut StimulusEditorState,
+    family: StimulusFamily,
+    kind: StimulusKind,
+    mut parts: LibraryParts<'_>,
     model: &mut Model,
     wb: &mut WorkbenchSession,
 ) {
+    commit_pending_field(parts.selection, parts.editor, model, wb);
     let mut library = model.workspace.content.stimulus_library.clone();
-    let name = match library.new_definition(
-        NEW_DEFINITION_FAMILY,
-        crate::state::stimulus_library::now_unix_ms,
-    ) {
-        Ok(definition) => definition.name().to_owned(),
-        Err(error) => {
-            wb.prompt(error.to_string());
-            return;
-        }
-    };
+    let (name, id) =
+        match library.new_definition(family, kind, crate::state::stimulus_library::now_unix_ms) {
+            Ok(definition) => (definition.name().to_owned(), definition.id()),
+            Err(error) => {
+                wb.prompt(error.to_string());
+                return;
+            }
+        };
     if publish(model, wb, library, format!("new stimulus {name}")) {
-        *selection = Some(name);
-        editor.focus_name();
+        parts.browser.start_rename(id, &name);
+        parts.open(name, id);
     }
 }
 
-/// Copy the selected stimulus into a new one of its own.
+/// Copy the stimuli `ids` name into new ones of their own, as they stand on
+/// screen: a field being typed is committed first. The copies are selected,
+/// the first of them open.
 ///
-/// The copy is a new stimulus with its own id: nothing that follows the
+/// A copy is a new stimulus with its own id: nothing that follows the
 /// original follows the copy.
-pub(crate) fn duplicate_definition(
-    selection: &mut Option<String>,
+pub(crate) fn duplicate_definitions(
+    ids: &[StimulusId],
+    mut parts: LibraryParts<'_>,
     model: &mut Model,
     wb: &mut WorkbenchSession,
 ) {
-    let Some(name) = selected(selection.as_deref(), model) else {
-        return;
-    };
-    let Some(id) = super::stimulus_named(model, &name) else {
-        return;
-    };
+    commit_pending_field(parts.selection, parts.editor, model, wb);
     let mut library = model.workspace.content.stimulus_library.clone();
-    let copy = match library.duplicate(id, crate::state::stimulus_library::now_unix_ms) {
-        Ok(copy) => copy.name().to_owned(),
-        Err(error) => {
-            wb.prompt(error.to_string());
-            return;
+    let mut copies = Vec::new();
+    for &id in ids {
+        match library.duplicate(id, crate::state::stimulus_library::now_unix_ms) {
+            Ok(copy) => copies.push((copy.name().to_owned(), copy.id())),
+            Err(error) => {
+                wb.prompt(error.to_string());
+                return;
+            }
         }
-    };
-    if publish(model, wb, library, format!("duplicate stimulus {name}")) {
-        *selection = Some(copy);
     }
+    let description = match (ids, copies.as_slice()) {
+        ([id], _) => format!(
+            "duplicate stimulus {}",
+            library.get(*id).map_or("", StimulusDefinition::name)
+        ),
+        (_, copied) => format!("duplicate {} stimuli", copied.len()),
+    };
+    if copies.is_empty() || !publish(model, wb, library, description) {
+        return;
+    }
+    let (first, first_id) = copies[0].clone();
+    parts.open(first, first_id);
+    parts
+        .browser
+        .select(copies.into_iter().map(|(_, id)| id).collect());
 }
 
-/// Delete the selected stimulus, the one way every route deletes one: the
-/// toolbar, the palette, the menu, the identity band and the Delete key.
+/// Delete the stimuli `ids` name, the one way every route deletes: the
+/// toolbar, the palette, the Edit menu, the row menu and the Delete key.
 ///
-/// A stimulus nothing uses goes at once. One that sources follow or tests
-/// choose asks first, naming them, because each source is given the values
-/// it drives as its own and each test drives its sources as drawn; the
-/// question is [`delete_question`], answered by [`delete_definition`].
-/// Either way it is one step Undo takes back.
+/// One stimulus nothing uses goes at once. Several, or any that sources
+/// follow or tests choose, ask once first, naming every source and test,
+/// because each source is given the values it drives as its own and each
+/// test drives its sources as drawn; the question is [`delete_question`],
+/// answered by [`delete_definitions`]. Either way it is one step Undo takes
+/// back.
 pub(crate) fn request_delete(
-    selection: &mut Option<String>,
-    editor: &mut StimulusEditorState,
+    ids: Vec<StimulusId>,
+    parts: LibraryParts<'_>,
     model: &mut Model,
     wb: &mut WorkbenchSession,
 ) {
-    let Some(id) =
-        selected(selection.as_deref(), model).and_then(|name| super::stimulus_named(model, &name))
-    else {
+    if ids.is_empty() {
         return;
-    };
+    }
     // Refused before anything is asked: a question whose answer is then
     // refused would have asked for nothing.
     if let Some(refusal) = model.stimuli_refusal() {
         wb.prompt(refusal);
         return;
     }
-    if delete_question(model, id).is_none() {
-        delete_definition(id, selection, model, wb);
+    if delete_question(model, &ids).is_none() {
+        delete_definitions(&ids, parts, model, wb);
     } else {
-        editor.ask_before_deleting(id);
+        parts.editor.ask_before_deleting(ids);
     }
 }
 
-/// What deleting a stimulus in use asks: its name, and a line for each
-/// thing the delete changes. Sources that follow it come first: what the
-/// delete does to them, then each by the cell view it is drawn in. Tests
-/// that choose it come after: each test with the sources it drives with it,
-/// then what the delete does to those tests.
+/// What deleting stimuli asks: its title, a line for each thing the delete
+/// changes, and the answer that deletes. Sources that follow them come
+/// first: what the delete does to them, then each by the cell view it is
+/// drawn in. Tests that choose them come after: each test with the sources
+/// it drives with them, then what the delete does to those tests. Several
+/// stimuli nothing uses are named, each on its line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeleteQuestion {
-    /// The stimulus's name.
-    pub name: String,
+    /// `Delete “sine_1”?` or `Delete 3 stimuli?`.
+    pub title: String,
     /// What the question says, a line each, in the order it is read:
     /// `2 sources follow it. …`, `V1 in lib/cell/schematic`,
     /// `Test 'Step' drives VIN with this stimulus.`,
     /// `After the delete, it drives VIN as drawn.`
     pub lines: Vec<String>,
-    /// The one answer that deletes it.
+    /// The one answer that deletes them.
     pub answer: &'static str,
 }
 
-/// The question deleting `stimulus` asks, or `None` when nothing follows it,
-/// no test chooses it, or the library no longer holds it.
+/// The question deleting `stimuli` asks, or `None` when it asks nothing: one
+/// stimulus nothing uses, or none the library holds.
 #[must_use]
-pub fn delete_question(model: &Model, stimulus: StimulusId) -> Option<DeleteQuestion> {
-    let held = model.workspace.content.stimulus_library.get(stimulus)?;
-    let users = model.stimulus_users(stimulus);
-    let tests = model.tests_choosing(stimulus);
+pub fn delete_question(model: &Model, stimuli: &[StimulusId]) -> Option<DeleteQuestion> {
+    let library = &model.workspace.content.stimulus_library;
+    let held: Vec<&StimulusDefinition> = stimuli.iter().filter_map(|id| library.get(*id)).collect();
+    let users: Vec<_> = held
+        .iter()
+        .flat_map(|stimulus| model.stimulus_users(stimulus.id()))
+        .collect();
+    let tests: Vec<_> = held
+        .iter()
+        .flat_map(|stimulus| {
+            model
+                .tests_choosing(stimulus.id())
+                .into_iter()
+                .map(move |choosing| (stimulus.name(), choosing))
+        })
+        .collect();
+    let title = match held.as_slice() {
+        [] => return None,
+        [_] if users.is_empty() && tests.is_empty() => return None,
+        [one] => format!("Delete \u{201c}{}\u{201d}?", one.name()),
+        several => format!("Delete {} stimuli?", several.len()),
+    };
     if users.is_empty() && tests.is_empty() {
-        return None;
+        let mut lines = vec!["No source follows them. Undo brings them back.".to_owned()];
+        lines.extend(held.iter().map(|stimulus| stimulus.name().to_owned()));
+        return Some(DeleteQuestion {
+            title,
+            lines,
+            answer: DELETE_SEVERAL,
+        });
     }
     let mut lines = Vec::new();
     if !users.is_empty() {
-        let in_test = match super::design_users(model, held.name()).len() {
+        let in_test = held
+            .iter()
+            .map(|stimulus| super::design_users(model, stimulus.name()).len())
+            .sum::<usize>();
+        let in_test = match in_test {
             0 => "None of them is in this test.".to_owned(),
             1 => "1 of them is in this test.".to_owned(),
             count => format!("{count} of them are in this test."),
         };
+        let whom = if held.len() == 1 { "it" } else { "them" };
         lines.push(format!(
-            "{} it. Each keeps the waveform it drives now as its own values. {in_test}",
+            "{} {whom}. Each keeps the waveform it drives now as its own values. {in_test}",
             counted(users.len(), "source follows", "sources follow")
         ));
         lines.extend(
@@ -167,17 +246,28 @@ pub fn delete_question(model: &Model, stimulus: StimulusId) -> Option<DeleteQues
                 .map(|user| format!("{} in {}", user.reference, user.cell_view.display_path())),
         );
     }
-    lines.extend(tests.iter().map(choosing_sentence));
+    let several = held.len() > 1;
+    lines.extend(tests.iter().map(|(stimulus, choosing)| {
+        if several {
+            format!(
+                "Test '{}' drives {} with stimulus '{stimulus}'.",
+                choosing.name,
+                in_words(&choosing.sources)
+            )
+        } else {
+            choosing_sentence(choosing)
+        }
+    }));
     match tests.as_slice() {
         [] => {}
-        [only] => lines.push(format!(
+        [(_, only)] => lines.push(format!(
             "After the delete, it drives {} as drawn.",
             in_words(&only.sources)
         )),
         _ => lines.push("After the delete, each drives those sources as drawn.".to_owned()),
     }
     Some(DeleteQuestion {
-        name: held.name().to_owned(),
+        title,
         lines,
         answer: if users.is_empty() {
             DELETE_CHOSEN
@@ -208,38 +298,126 @@ fn in_words(items: &[String]) -> String {
     }
 }
 
-/// Delete `stimulus`, giving every source that follows it its values as its
-/// own in the same step, and select the first stimulus left.
-pub(crate) fn delete_definition(
-    stimulus: StimulusId,
-    selection: &mut Option<String>,
+/// Delete `stimuli` as one step, giving every source that follows one its
+/// values as its own and taking every test's choice of one away in the same
+/// step, and open the stimulus the list shows next to them.
+pub(crate) fn delete_definitions(
+    stimuli: &[StimulusId],
+    mut parts: LibraryParts<'_>,
     model: &mut Model,
     wb: &mut WorkbenchSession,
 ) {
-    let Some(name) = model
-        .workspace
-        .content
-        .stimulus_library
-        .get(stimulus)
-        .map(|held| held.name().to_owned())
-    else {
+    let library = &model.workspace.content.stimulus_library;
+    let names: Vec<String> = stimuli
+        .iter()
+        .filter_map(|id| library.get(*id).map(|held| held.name().to_owned()))
+        .collect();
+    let stimuli: Vec<StimulusId> = stimuli
+        .iter()
+        .copied()
+        .filter(|id| library.get(*id).is_some())
+        .collect();
+    if stimuli.is_empty() {
+        return;
+    }
+    let neighbour = parts.browser.neighbour(library, &stimuli);
+    // A field typed into a stimulus about to go goes with it.
+    if parts
+        .editor
+        .pending_field()
+        .is_some_and(|edit| stimuli.contains(&edit.stimulus))
+    {
+        parts.editor.clear_field();
+    }
+    match model.delete_stimuli(&stimuli) {
+        Ok(_) => {
+            let library = &model.workspace.content.stimulus_library;
+            let next = neighbour
+                .and_then(|id| library.get(id))
+                .or_else(|| library.definitions().first())
+                .map(|held| (held.name().to_owned(), held.id()));
+            match next {
+                Some((name, id)) => parts.open(name, id),
+                None => {
+                    *parts.selection = None;
+                    parts.browser.select(Vec::new());
+                }
+            }
+            let said = match names.as_slice() {
+                [one] => format!("Stimulus '{one}' deleted."),
+                several => format!("{} stimuli deleted.", several.len()),
+            };
+            model.record(LogSeverity::Info, LogSource::Studio, said);
+        }
+        Err(refusal) => wb.prompt(refusal),
+    }
+}
+
+/// Name `stimulus` what was typed into its row. A name the library refuses
+/// changes nothing, and the reason is the answer.
+pub(crate) fn rename_stimulus(
+    stimulus: StimulusId,
+    name: &str,
+    parts: LibraryParts<'_>,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+) {
+    if let Err(error) = rename(stimulus, parts.selection, model, wb, name) {
+        wb.prompt(error);
+    }
+}
+
+/// Copy the stimuli `ids` name, as a stimulus file holds them, tables and
+/// all: to the app's own clipboard, which Paste in another project reads,
+/// and to the system's, which another program or another RSpice reads.
+pub(crate) fn copy_stimuli(
+    ids: &[StimulusId],
+    clipboard: &mut Option<String>,
+    model: &Model,
+    wb: &mut WorkbenchSession,
+) {
+    match super::exchange::stimulus_file_text(model, ids) {
+        Ok(Some(text)) => {
+            *clipboard = Some(text.clone());
+            wb.outbox
+                .push(crate::workbench::framework::requests::ClipboardText(text));
+        }
+        Ok(None) => {}
+        Err(refusal) => wb.prompt(refusal),
+    }
+}
+
+/// What the clipboard is called where a paste of stimuli says where they
+/// came from.
+const CLIPBOARD: &str = "the clipboard";
+
+/// Bring in the stimuli Copy took, as Import brings a file's: names already
+/// in use are asked about first. What came in at once is opened.
+pub(crate) fn paste_stimuli(
+    clipboard: Option<&str>,
+    exchange: &mut crate::workbench::app::dialogs::stimulus_exchange::StimulusExchangeState,
+    mut parts: LibraryParts<'_>,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+) {
+    let Some(text) = clipboard else {
         return;
     };
-    match model.delete_stimulus(stimulus) {
-        Ok(_) => {
-            *selection = model
-                .workspace
-                .content
-                .stimulus_library
-                .definitions()
-                .first()
-                .map(|definition| definition.name().to_owned());
-            model.record(
-                LogSeverity::Info,
-                LogSource::Studio,
-                format!("Stimulus '{name}' deleted."),
-            );
+    commit_pending_field(parts.selection, parts.editor, model, wb);
+    let brought = super::exchange::stimuli_in_file(text).and_then(|incoming| {
+        exchange.receive(
+            model,
+            crate::workbench::app::dialogs::stimulus_exchange::Source::File(CLIPBOARD.to_owned()),
+            &incoming,
+        )
+    });
+    match brought {
+        Ok(Some(name)) => {
+            if let Some(id) = super::stimulus_named(model, &name) {
+                parts.open(name, id);
+            }
         }
+        Ok(None) => {}
         Err(refusal) => wb.prompt(refusal),
     }
 }
@@ -608,40 +786,6 @@ pub(crate) fn stored_data_file(reference: &str, bytes: Vec<u8>) -> Result<Stored
         );
     }
     Ok(StoredDataFile::new(reference, bytes))
-}
-
-/// Audit every stimulus in the library and report the totals.
-pub(crate) fn validate_library(registry: &PropertyEditorSchema, model: &mut Model) {
-    let definitions = model
-        .workspace
-        .content
-        .stimulus_library
-        .definitions()
-        .to_vec();
-    let mut errors = 0_usize;
-    let mut advisories = 0_usize;
-    for record in &definitions {
-        if crate::simulation::stimulus_realize::definition_card_text(record, ["p", "n"]).is_err() {
-            errors += 1;
-        }
-        for finding in super::contract_findings(registry, record) {
-            match finding.strength {
-                crate::state::ContractStrength::Refusal => errors += 1,
-                crate::state::ContractStrength::Advisory => advisories += 1,
-                crate::state::ContractStrength::Note => {}
-            }
-        }
-    }
-    model.record(
-        LogSeverity::Info,
-        LogSource::Studio,
-        format!(
-            "Stimulus library checked: {}, {}, {}.",
-            counted(definitions.len(), "stimulus", "stimuli"),
-            counted(errors, "error", "errors"),
-            counted(advisories, "advisory", "advisories")
-        ),
-    );
 }
 
 /// Change the selected stimulus, as one step described as `verb` it. Whether

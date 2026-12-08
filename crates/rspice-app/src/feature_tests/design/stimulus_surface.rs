@@ -126,7 +126,7 @@ fn an_empty_library_offers_the_one_verb_that_resolves_it() {
     let mut app = RSpiceApp::test_instance();
     let published = published(&mut app, vec2(900.0, 470.0));
     assert!(published.contains(&"No stimulus definitions".to_owned()));
-    assert!(published.contains(&"New definition".to_owned()));
+    assert!(published.contains(&"New stimulus".to_owned()));
 }
 
 /// A library with definitions and no selection reads the first one rather

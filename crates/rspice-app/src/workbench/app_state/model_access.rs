@@ -242,6 +242,11 @@ impl AppState {
         let facts = self.slot_facts();
         self.model.refresh_lettering(facts);
         self.model.refresh_sheet_overflow(facts);
+        rspice_app_design::workbench::surfaces::stimulus::problems::refresh(
+            &mut self.model,
+            &self.design.property_registry,
+            facts,
+        );
         let published = self.model.diagnostics.generation();
         let wait = self.model.refresh_live_checks(now, facts);
         // A schematic checked as it settles has the symbol drawn by hand

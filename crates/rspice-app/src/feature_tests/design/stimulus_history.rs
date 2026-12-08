@@ -319,7 +319,7 @@ fn deleting_an_unused_stimulus_asks_nothing_and_undo_brings_it_back() {
     let mut app = seeded("bridge_cal_step");
     let held = stimulus(&app, "bridge_cal_step").expect("fixture");
     app.execute_command_key(DesignCommand::DeleteStimulusDefinition.key());
-    assert_eq!(app.state.design.stimulus_editor.pending_delete(), None);
+    assert!(app.state.design.stimulus_editor.pending_delete().is_empty());
     assert_eq!(stimulus(&app, "bridge_cal_step"), None, "deleted at once");
 
     step(&mut app, Workspace::Stimulus, true);

@@ -193,6 +193,22 @@ fn every_producer_puts_its_failures_on_the_page_as_canonical_records() {
                 .expect("the drawing imports");
                 std::fs::remove_dir_all(&folder).ok();
             }
+            DiagnosticOwner::Stimuli => {
+                // A stimulus holding a rise time no deck can read, as a file
+                // written by hand would; the frame's refresh reads the
+                // library.
+                let library = &mut app.state.model.workspace.content.stimulus_library;
+                *library = rspice_app_state::state::stimulus_library::fixtures::library();
+                let id = library
+                    .by_name("bridge_cal_step")
+                    .expect("a fixture stimulus")
+                    .id();
+                library.get_mut(id).expect("held").params =
+                    "v2=10m td=100u tr=1nn tf=1u pw=500u per=1m".to_owned();
+                let _ = app
+                    .state
+                    .refresh_live_checks(rspice_app_state::time_compat::Instant::now());
+            }
             DiagnosticOwner::DrawingSheet => {
                 // A wire on the paper but outside the filing border; the
                 // frame's refresh reads the drawing against its sheet.

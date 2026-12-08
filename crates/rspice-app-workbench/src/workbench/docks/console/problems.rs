@@ -923,7 +923,8 @@ fn route_refusal(state: &impl ConsoleHost, route: &DiagnosticRoute) -> Option<St
         | DiagnosticRoute::SheetOverflow { .. }
         | DiagnosticRoute::PartsNeedingModel { .. }
         | DiagnosticRoute::MarkNoConnect { .. }
-        | DiagnosticRoute::UpdateSymbolPins { .. } => None,
+        | DiagnosticRoute::UpdateSymbolPins { .. }
+        | DiagnosticRoute::Stimulus { .. } => None,
     }
 }
 

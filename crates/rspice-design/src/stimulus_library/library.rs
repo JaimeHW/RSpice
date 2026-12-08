@@ -10,8 +10,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::definition::{StimulusDefinition, StimulusDefinitionError, StimulusFamily, StimulusId};
-use crate::schematic::component_type::ComponentType;
+use super::definition::{
+    StimulusDefinition, StimulusDefinitionError, StimulusFamily, StimulusId, StimulusKind,
+};
 
 /// Every stimulus this project owns, in the order they are listed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,17 +162,21 @@ impl StimulusLibrary {
         self.push(copy)
     }
 
-    /// A fresh stimulus of one type, under a generated free name.
+    /// A fresh stimulus of one type and quantity, named after its type under
+    /// a free name.
+    ///
+    /// Every type the type menu lists is made here, a wave file included,
+    /// whose line is a file source's that names a channel.
     pub fn new_definition(
         &mut self,
-        component_type: ComponentType,
+        family: StimulusFamily,
+        kind: StimulusKind,
         now_unix_ms: impl FnOnce() -> u64,
     ) -> Result<&StimulusDefinition, StimulusDefinitionError> {
-        let stem = StimulusFamily::of(component_type)
-            .ok_or(StimulusDefinitionError::NotASource(component_type))?
-            .name_stem();
+        let name = self.unique_name(family.name_stem());
         let definition =
-            StimulusDefinition::new(self.unique_name(stem), component_type, now_unix_ms)?;
+            StimulusDefinition::new(name, family.component_type(kind), now_unix_ms)?
+                .with_family(family);
         self.push(definition)
     }
 
@@ -201,6 +206,7 @@ impl StimulusLibrary {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schematic::component_type::ComponentType;
 
     fn library(names: &[&str]) -> StimulusLibrary {
         let mut library = StimulusLibrary::default();
@@ -232,22 +238,34 @@ mod tests {
     #[test]
     fn a_new_stimulus_is_named_after_its_type_and_never_collides() {
         let mut library = StimulusLibrary::default();
-        for (kind, expected) in [
-            (ComponentType::VoltageSourcePulse, "pulse"),
-            (ComponentType::CurrentSourcePulse, "pulse_2"),
-            (ComponentType::VoltageSourcePwlFile, "pwl_file"),
-            (ComponentType::VoltageSourceAc, "dc"),
+        for (family, kind, expected) in [
+            (StimulusFamily::Pulse, StimulusKind::Voltage, "pulse"),
+            (StimulusFamily::Pulse, StimulusKind::Current, "pulse_2"),
+            (StimulusFamily::PwlFile, StimulusKind::Voltage, "pwl_file"),
+            (StimulusFamily::Dc, StimulusKind::Voltage, "dc"),
         ] {
             assert_eq!(
-                library.new_definition(kind, || 42).expect("new").name(),
+                library
+                    .new_definition(family, kind, || 42)
+                    .expect("new")
+                    .name(),
                 expected
             );
         }
-        assert!(
-            library
-                .new_definition(ComponentType::Resistor, || 42)
-                .is_err()
-        );
+    }
+
+    /// Every type the type menu lists is made as the type and quantity asked
+    /// for, a wave file as one, not as the file source its line is written
+    /// with.
+    #[test]
+    fn every_type_is_made_as_itself_on_either_quantity() {
+        let mut library = StimulusLibrary::default();
+        for family in StimulusFamily::ALL {
+            for kind in [StimulusKind::Voltage, StimulusKind::Current] {
+                let made = library.new_definition(family, kind, || 42).expect("new");
+                assert_eq!((made.family(), made.kind()), (family, kind));
+            }
+        }
     }
 
     /// A duplicate is a new stimulus: its own id under a free name, so

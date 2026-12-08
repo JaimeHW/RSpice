@@ -1,6 +1,6 @@
 //! The stimulus browser and its inspector drawn through the design context a
-//! whole application lends: the rows, the scope strip, the footer and the
-//! cards of the sources that follow a stimulus.
+//! whole application lends: the rows, the scope, the footer and the sources
+//! that follow a stimulus.
 
 use crate::workbench::{AppState, RSpiceApp};
 use rspice_app_design::workbench::design::inspector::stimulus as inspector_dock;
@@ -152,20 +152,25 @@ fn a_row_announces_its_meta_beside_its_name() {
     );
 }
 
-/// The scope strip counts the library rather than the listing, and narrowing
-/// to In use leaves exactly the stimuli something follows.
+/// The scope counts the library rather than the listing, and narrowing to
+/// In use leaves exactly the stimuli something follows.
 #[test]
-fn the_scope_strip_counts_the_library_and_narrows_the_tree() {
+fn the_scope_counts_the_library_and_narrows_the_tree() {
     let mut app = RSpiceApp::test_instance();
     library(&mut app.state);
     follow(&mut app.state, 1, "V1", "bridge_cal_step");
     follow(&mut app.state, 2, "V2", "vdd_operate");
 
-    let published = browser(&mut app);
-    for option in ["All 14", "In use 2", "Unused 12"] {
+    for (scope, stated) in [
+        (StimulusScope::All, "All 14"),
+        (StimulusScope::InUse, "In use 2"),
+        (StimulusScope::Unused, "Unused 12"),
+    ] {
+        app.state.design.stimulus_browser.scope = scope;
+        let published = browser(&mut app);
         assert!(
-            published.iter().any(|run| run == option),
-            "{option} is not on the scope strip: {published:?}"
+            published.iter().any(|run| run == stated),
+            "the scope does not say {stated:?}: {published:?}"
         );
     }
 
@@ -180,9 +185,6 @@ fn the_scope_strip_counts_the_library_and_narrows_the_tree() {
         !published.iter().any(|run| run.starts_with("emi_am_150k")),
         "an unused stimulus survived the In use scope: {published:?}"
     );
-    // The counts are the library's either way, so the strip still says how
-    // much of it the reader is not looking at.
-    assert!(published.iter().any(|run| run == "Unused 12"));
 }
 
 /// A filter opens every group it leaves standing: a reader who typed a name
@@ -211,14 +213,18 @@ fn a_filter_shows_its_matches_expanded_even_where_the_group_was_folded() {
     );
 }
 
-/// An empty library and a filter that matched nothing are different facts, and
-/// each offers the press that resolves it.
+/// An empty library and a filter that matched nothing are different facts.
+/// The filter's offers the press that undoes it; the empty library's New is
+/// the centre's, so the list says only that it is empty.
 #[test]
 fn an_unauthored_library_and_a_filter_that_matched_nothing_read_differently() {
     let mut empty = RSpiceApp::test_instance();
     let published = browser(&mut empty);
     assert!(published.contains(&"This project has no stimulus definitions".to_owned()));
-    assert!(published.contains(&"New definition".to_owned()));
+    assert!(
+        !published.iter().any(|run| run.starts_with("New")),
+        "the list offered a second New: {published:?}"
+    );
 
     let mut filtered = RSpiceApp::test_instance();
     library(&mut filtered.state);
@@ -257,16 +263,15 @@ fn the_footer_states_only_what_the_library_needs_acting_on() {
         .expect("held")
         .params = "i2=50u td=1m tr=0 tf=100n pw=6m per=5m".to_owned();
 
+    app.state.design.stimulus_browser.scope = StimulusScope::InUse;
     let published = browser(&mut app);
     assert!(
         published.iter().any(|run| run == "In use 1"),
-        "the scope strip counts stimuli: {published:?}"
+        "the scope counts stimuli: {published:?}"
     );
     // The band carries the audit alone, in words rather than in "0 E · 4 W".
     assert!(
-        published
-            .iter()
-            .any(|run| run.ends_with(" warnings") && !run.contains("revision")),
+        published.iter().any(|run| run == "2 problems"),
         "the footer did not state the library's findings: {published:?}"
     );
     for absent in ["adopter", " E \u{b7} "] {
@@ -416,8 +421,8 @@ fn a_row_holds_a_curve_for_every_shape_the_test_can_draw_and_a_refusal_otherwise
     );
 }
 
-/// The inspector lists every source that follows the stimulus, states where
-/// the run reaches it, and offers the verbs its occurrence can carry.
+/// The inspector lists every source that follows the stimulus and offers
+/// the verbs each can carry.
 #[test]
 fn the_inspector_cards_every_source_that_follows_the_stimulus() {
     let mut app = RSpiceApp::test_instance();
@@ -456,15 +461,7 @@ fn the_inspector_says_the_stimulus_is_unused_when_nothing_follows_it() {
         "{published:?}"
     );
     assert!(
-        published.contains(&"Not used in this design".to_owned()),
-        "{published:?}"
-    );
-    // With no user there is no reader, so the consumers section is absent
-    // rather than headed over nothing.
-    assert!(
-        !published
-            .iter()
-            .any(|run| run.starts_with("Analysis consumers")),
+        published.contains(&"No source in this project follows it".to_owned()),
         "{published:?}"
     );
 }
@@ -496,8 +493,8 @@ fn the_inspector_drops_the_family_reference_and_the_edit_impact_block() {
             "{absent:?} is still on the panel: {published:?}"
         );
     }
-    // What is left is the definition's own bookkeeping.
-    for present in ["Used by, 0", "Definition"] {
+    // What is left is who uses it and what it is for.
+    for present in ["Used by, 0", "Notes"] {
         assert!(
             published.iter().any(|run| run.starts_with(present)),
             "{present:?} left with it: {published:?}"
@@ -505,12 +502,20 @@ fn the_inspector_drops_the_family_reference_and_the_edit_impact_block() {
     }
 }
 
-/// Nothing selected is not a subject: the dock used to head a section to say
-/// so, over a count the browser's own band prints.
+/// With nothing selected the inspector says so, and heads no section over
+/// nothing.
 #[test]
-fn the_inspector_paints_nothing_with_no_definition_selected() {
+fn the_inspector_says_when_no_stimulus_is_selected() {
     let mut app = RSpiceApp::test_instance();
     library(&mut app.state);
     app.state.design.selected_stimulus_definition = None;
-    assert!(inspector(&mut app).is_empty());
+    let published = inspector(&mut app);
+    assert!(
+        published.contains(&"No stimulus is selected".to_owned()),
+        "{published:?}"
+    );
+    assert!(
+        !published.iter().any(|run| run.starts_with("Used by")),
+        "a section was headed over nothing: {published:?}"
+    );
 }

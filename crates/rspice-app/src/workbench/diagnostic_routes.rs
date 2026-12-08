@@ -114,7 +114,39 @@ pub(crate) fn apply_pending(ctx: &Context, app: &mut RSpiceApp) {
             pin,
         } => mark_pin_no_connect(app, &cell_view, component_id, &pin),
         DiagnosticRoute::UpdateSymbolPins { symbol } => update_symbol_pins(app, &symbol),
+        DiagnosticRoute::Stimulus { stimulus, field } => open_stimulus_field(app, stimulus, field),
     }
+}
+
+/// Open `stimulus` in the Stimulus Library with `field` ready to type, or
+/// its name where the finding names no field. A stimulus the project no
+/// longer holds opens nothing.
+fn open_stimulus_field(
+    app: &mut RSpiceApp,
+    stimulus: rspice_app_state::state::stimulus_library::definition::StimulusId,
+    field: Option<String>,
+) {
+    let state = &mut app.state;
+    let Some(name) = state
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .get(stimulus)
+        .map(|held| held.name().to_owned())
+    else {
+        return;
+    };
+    state.commit_pending_stimulus_field();
+    state.design.stimulus_browser.select(vec![stimulus]);
+    state.design.selected_stimulus_definition = Some(name);
+    state
+        .design
+        .stimulus_editor
+        .focus_field(field.unwrap_or_else(|| {
+            rspice_app_design::workbench::state::stimulus_editor::NAME_FIELD.to_owned()
+        }));
+    state.workbench.activate(Workspace::Stimulus);
 }
 
 /// Open `symbol` and bring its pins in step with its cell's interface, as

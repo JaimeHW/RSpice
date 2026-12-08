@@ -73,6 +73,7 @@ fn an_input_change_stales_a_published_batch_for_every_owner() {
                 subject: state.model.workspace.content.active_schematic_reference(),
                 sheet: None,
             },
+            DiagnosticOwner::Stimuli => DiagnosticInputs::Stimuli,
         };
         state
             .publish_diagnostics(inputs.clone(), Vec::new())
@@ -181,6 +182,19 @@ fn an_input_change_stales_a_published_batch_for_every_owner() {
                     .update_drawing_sheet_settings(revision, settings)
                     .expect("the portrait default publishes");
             }
+            DiagnosticOwner::Stimuli => {
+                // A stimulus the project did not hold.
+                use rspice_app_state::state::stimulus_library::definition::{
+                    StimulusFamily, StimulusKind,
+                };
+                state
+                    .model
+                    .workspace
+                    .content
+                    .stimulus_library
+                    .new_definition(StimulusFamily::Sin, StimulusKind::Voltage, || 0)
+                    .expect("a fresh sine");
+            }
         }
 
         assert_eq!(
@@ -239,7 +253,8 @@ fn run_batches(state: &AppState) -> Vec<u64> {
             | DiagnosticInputs::RuleDeck
             | DiagnosticInputs::Lettering
             | DiagnosticInputs::Import { .. }
-            | DiagnosticInputs::SheetOverflow { .. } => None,
+            | DiagnosticInputs::SheetOverflow { .. }
+            | DiagnosticInputs::Stimuli => None,
         })
         .collect()
 }

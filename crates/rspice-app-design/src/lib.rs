@@ -31,7 +31,7 @@
 
 #[cfg(any(not(target_arch = "wasm32"), test))]
 use rspice_app_services::io;
-use rspice_app_state::{diagnostics, product, quantity, state, time_compat};
+use rspice_app_state::{diagnostics, product, quantity, state};
 use rspice_app_workbench::ui;
 
 pub mod properties;

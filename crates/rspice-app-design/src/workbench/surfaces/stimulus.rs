@@ -25,6 +25,8 @@
 mod data_file;
 mod footer;
 mod identity;
+pub(crate) mod new_menu;
+pub mod problems;
 pub mod program;
 mod proof;
 mod pwl;
@@ -51,7 +53,7 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::state::stimulus_editor::{LiveReading, read_field_from, stated_in_editor};
 use crate::workbench::state::{NAME_FIELD, POINTS_FIELD, PreviewSpan};
 
-use super::super::design_system::{WorkbenchIcon, empty_state_with_actions, labeled_icon_button};
+use super::super::design_system::{WorkbenchIcon, empty_state_with_actions};
 
 /// One thing the reader asked the instrument to do.
 ///
@@ -97,10 +99,6 @@ pub(super) enum StageAction {
     Undo,
     /// Put back the change Undo took back.
     Redo,
-    /// Copy the definition into an editable copy.
-    Duplicate,
-    /// Remove the stimulus, asking first when sources follow it.
-    Delete,
     /// A file the reader picked has been read.
     Imported {
         /// What the file is read into.
@@ -113,13 +111,6 @@ pub(super) enum StageAction {
     Refused(String),
     /// Copy text to the clipboard.
     Copy(String),
-    /// Arm the placement cursor with a source that follows the stimulus.
-    ///
-    /// Making a placed follower a local copy, and opening Component
-    /// Properties on one, are the inspector's — it is where the users are
-    /// listed, and it addresses an instance by a component id that means
-    /// something only inside the buffer on screen.
-    Place,
 }
 
 /// How firmly a finding speaks.
@@ -211,6 +202,9 @@ pub struct Stage {
     pub editing_field: Option<String>,
     /// Whether this frame should put the caret in the name field.
     pub focus_name: bool,
+    /// The field that takes the keyboard this frame: the one a finding
+    /// followed from the Problems page is about.
+    pub focus_field: Option<String>,
 }
 
 impl Stage {
@@ -286,52 +280,40 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     }
 }
 
-/// The question deleting a stimulus that sources follow or tests choose
-/// asks, whichever route asked for the delete.
+/// The question deleting stimuli that sources follow or tests choose, or
+/// several at once, asks, whichever route asked for the delete.
 ///
-/// It names every source that follows the stimulus, because each of them is
-/// about to be given the values it drives as its own, and every test that
-/// chooses it, because each will drive those sources as drawn; the one
-/// answer that deletes says so. A stimulus nothing uses never reaches here.
+/// It names every source that follows them, because each of them is about to
+/// be given the values it drives as its own, and every test that chooses
+/// them, because each will drive those sources as drawn. One stimulus nothing
+/// uses never reaches here.
 fn ask_before_deleting(ui: &Ui, cx: &mut Cx<'_, DesignFeature>) {
     use crate::ui::widgets::{Dialog, DialogChoice, DialogSize};
     use crate::workbench::app::actions::stimulus;
 
-    let Some(id) = cx.state.stimulus_editor.pending_delete() else {
+    let ids = cx.state.stimulus_editor.pending_delete().to_vec();
+    if ids.is_empty() {
         return;
-    };
-    let Some(question) = stimulus::delete_question(cx.model, id) else {
-        // Nothing uses it any more, so there is nothing left to ask.
+    }
+    let Some(question) = stimulus::delete_question(cx.model, &ids) else {
+        // Nothing is left to ask about: what used them has gone.
         cx.state.stimulus_editor.take_pending_delete();
-        stimulus::delete_definition(
-            id,
-            &mut cx.state.selected_stimulus_definition,
-            cx.model,
-            cx.wb,
-        );
+        stimulus::delete_definitions(&ids, cx.state.stimulus_parts(), cx.model, cx.wb);
         return;
     };
-    let choice = Dialog::new(
-        format!("Delete \u{201c}{}\u{201d}?", question.name),
-        question.answer,
-    )
-    .description(question.lines.join(" "))
-    .size(DialogSize::Confirmation)
-    .ghost("Cancel")
-    .show(ui.ctx(), |ui| {
-        for line in &question.lines {
-            ui.label(line.as_str());
-        }
-    });
+    let choice = Dialog::new(question.title.clone(), question.answer)
+        .description(question.lines.join(" "))
+        .size(DialogSize::Confirmation)
+        .ghost("Cancel")
+        .show(ui.ctx(), |ui| {
+            for line in &question.lines {
+                ui.label(line.as_str());
+            }
+        });
     match choice {
         DialogChoice::Primary => {
             cx.state.stimulus_editor.take_pending_delete();
-            stimulus::delete_definition(
-                id,
-                &mut cx.state.selected_stimulus_definition,
-                cx.model,
-                cx.wb,
-            );
+            stimulus::delete_definitions(&ids, cx.state.stimulus_parts(), cx.model, cx.wb);
         }
         DialogChoice::Ghost | DialogChoice::Cancelled => {
             cx.state.stimulus_editor.take_pending_delete();
@@ -340,20 +322,22 @@ fn ask_before_deleting(ui: &Ui, cx: &mut Cx<'_, DesignFeature>) {
     }
 }
 
-/// The empty state, which offers the one verb that resolves it.
+/// The empty state, which offers the one verb that resolves it: New ▸, the
+/// same type menu the toolbar's New opens.
 fn show_empty(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     let messages = cx.wb.messages();
     let title = messages.text(MessageId::StimulusLibraryEmpty);
     let detail = messages.text(MessageId::StimulusLibraryEmptyDetail);
-    let label = messages.text(MessageId::StimulusNewDefinition);
-    let mut create = false;
+    let writable = cx.model.stimuli_refusal().is_none();
+    let mut chosen = None;
     empty_state_with_actions(ui, WorkbenchIcon::Source, &title, &detail, |ui| {
-        create |= labeled_icon_button(ui, WorkbenchIcon::Add, &label, false, 150.0).clicked();
+        chosen = new_menu::empty_state_button(ui, messages, writable);
     });
-    if create {
+    if let Some((family, kind)) = chosen {
         crate::workbench::app::actions::stimulus::new_definition(
-            &mut cx.state.selected_stimulus_definition,
-            &mut cx.state.stimulus_editor,
+            family,
+            kind,
+            cx.state.stimulus_parts(),
             cx.model,
             cx.wb,
         );
@@ -431,7 +415,8 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
     let cursors = editor.cursors;
     let selected_point = editor.selected_point(reading.held.id());
     let editing_field = editor.editing_field(reading.held.id()).map(str::to_owned);
-    let focus_name = editor.take_focus_name() && !read_only;
+    let focus_field = editor.take_focus_field();
+    let focus_name = focus_field.as_deref() == Some(NAME_FIELD) && !read_only;
     let users = stimulus::design_users(cx.model, &name);
     let chosen = stimulus::chosen_in_this_test(cx.model, reading.held.id());
     let project_users = cx.model.stimulus_uses(reading.held.id()).count();
@@ -477,6 +462,7 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
         findings,
         editing_field,
         focus_name,
+        focus_field,
     })
 }
 
@@ -531,7 +517,6 @@ fn findings(
     typed_name: Option<&str>,
 ) -> Vec<Finding> {
     let record = &*reading.record;
-    let spec = &*reading.spec;
     let mut findings = Vec::new();
     if let Some(message) = name_problem(cx, typed_name.unwrap_or(record.name())) {
         findings.push(Finding {
@@ -540,6 +525,71 @@ fn findings(
             message,
         });
     }
+    findings.extend(record_findings(
+        &cx.state.property_registry,
+        RecordReading {
+            record,
+            params: &reading.params,
+            spec: &reading.spec,
+            contract: &reading.contract,
+            engine_refusal: reading.engine_refusal.as_deref(),
+        },
+    ));
+    findings.sort_by_key(|finding| finding.severity);
+    findings
+}
+
+/// What [`record_findings`] reads off one record.
+struct RecordReading<'a> {
+    record: &'a StimulusDefinition,
+    params: &'a HashMap<String, String>,
+    spec: &'a Result<String, Vec<String>>,
+    contract: &'a [crate::state::SourceContractFinding],
+    engine_refusal: Option<&'a str>,
+}
+
+/// Everything wrong or worth saying about a stimulus as the project holds
+/// it, read by `rules`, errors first: what the Problems page lists and the
+/// library's rows mark. The instrument reads the same findings off the
+/// record with the field being typed laid over it.
+pub(crate) fn stored_findings(
+    registry: &crate::properties::PropertyEditorSchema,
+    record: &StimulusDefinition,
+    rules: rspice_core::netlist::SourceRules,
+) -> Vec<Finding> {
+    let params = crate::state::parse_params_string(&record.params);
+    let spec = StimulusRealization::spec(record).map_err(|errors| {
+        errors
+            .iter()
+            .map(|error| stated_in_editor(record.name(), error))
+            .collect()
+    });
+    let contract =
+        crate::workbench::app::actions::stimulus::contract_findings_under(registry, record, rules);
+    let engine_refusal = parser_refusal(record);
+    let mut findings = record_findings(
+        registry,
+        RecordReading {
+            record,
+            params: &params,
+            spec: &spec,
+            contract: &contract,
+            engine_refusal: engine_refusal.as_deref(),
+        },
+    );
+    findings.sort_by_key(|finding| finding.severity);
+    findings
+}
+
+/// What the generator, the field sheet, the contract and the engine's
+/// parser say about one record, in that order.
+fn record_findings(
+    registry: &crate::properties::PropertyEditorSchema,
+    reading: RecordReading<'_>,
+) -> Vec<Finding> {
+    let record = reading.record;
+    let spec = reading.spec;
+    let mut findings = Vec::new();
     if let Err(errors) = spec {
         for message in errors {
             findings.push(Finding {
@@ -549,9 +599,9 @@ fn findings(
             });
         }
     }
-    if let Some(sheet) = cx.state.property_registry.get(record.component_type()) {
+    if let Some(sheet) = registry.get(record.component_type()) {
         for definition in program::editable_fields(sheet, record) {
-            let text = read_field_from(record, &reading.params, &definition.name);
+            let text = read_field_from(record, reading.params, &definition.name);
             if let Some(message) =
                 crate::state::property_types::field_text_problem(&definition, &text)
             {
@@ -563,7 +613,7 @@ fn findings(
             }
         }
     }
-    for finding in reading.contract.iter() {
+    for finding in reading.contract {
         findings.push(Finding {
             field: Some(finding.field.to_owned()),
             severity: match finding.strength {
@@ -579,11 +629,10 @@ fn findings(
     // names; a field the editor could not read is said once, by the editor.
     if spec.is_ok()
         && !findings.iter().any(Finding::blocking)
-        && let Some(finding) = engine_refusal(cx, record, reading.engine_refusal.as_deref())
+        && let Some(finding) = engine_refusal(registry, record, reading.engine_refusal)
     {
         findings.push(finding);
     }
-    findings.sort_by_key(|finding| finding.severity);
     findings
 }
 
@@ -610,7 +659,7 @@ fn parser_refusal(record: &StimulusDefinition) -> Option<String> {
 /// What the engine's parser says of this stimulus's card, when it refuses
 /// it, at the field its sentence names.
 fn engine_refusal(
-    cx: &Cx<'_, DesignFeature>,
+    registry: &crate::properties::PropertyEditorSchema,
     record: &StimulusDefinition,
     reason: Option<&str>,
 ) -> Option<Finding> {
@@ -625,7 +674,7 @@ fn engine_refusal(
     if reason.contains("expected numeric value") {
         return None;
     }
-    let sheet = cx.state.property_registry.get(record.component_type())?;
+    let sheet = registry.get(record.component_type())?;
     Some(Finding {
         field: program::field_named_in(sheet, reason),
         severity: Severity::Error,
@@ -873,17 +922,6 @@ fn apply(cx: &mut Cx<'_, DesignFeature>, stage: &Stage, action: StageAction) {
         StageAction::ClearCursors => cx.state.stimulus_editor.cursors.clear(),
         StageAction::Undo => cx.execute(ids::UNDO),
         StageAction::Redo => cx.execute(ids::REDO),
-        StageAction::Duplicate => stimulus::duplicate_definition(
-            &mut cx.state.selected_stimulus_definition,
-            cx.model,
-            cx.wb,
-        ),
-        StageAction::Delete => stimulus::request_delete(
-            &mut cx.state.selected_stimulus_definition,
-            &mut cx.state.stimulus_editor,
-            cx.model,
-            cx.wb,
-        ),
         StageAction::Imported { into, name, bytes } => match into {
             data_file::ImportInto::Points => {
                 stimulus::import_points(stimulus_id, cx.model, cx.wb, &name, &bytes);
@@ -908,10 +946,5 @@ fn apply(cx: &mut Cx<'_, DesignFeature>, stage: &Stage, action: StageAction) {
             .wb
             .outbox
             .push(crate::workbench::framework::requests::ClipboardText(text)),
-        StageAction::Place => stimulus::place_selected_definition(
-            cx.state.selected_stimulus_definition.as_deref(),
-            cx.model,
-            cx.wb,
-        ),
     }
 }

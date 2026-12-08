@@ -33,13 +33,8 @@ pub enum DesignCommand {
     DuplicateStimulusDefinition,
     /// Remove the selected definition, asking first when sources follow it.
     DeleteStimulusDefinition,
-    /// Audit every definition in the library.
-    ValidateStimulusLibrary,
     /// Arm a placement whose source follows the selected stimulus.
     PlaceSourceFromDefinition,
-    /// Show the first source that follows the selected stimulus on the
-    /// drawing.
-    ShowUserOnSchematic,
     /// Open the Use half of the stimulus link dialog over the selected source.
     UseStimulusOnSource,
     /// Show the stimulus the selected source follows in the Stimulus Library.
@@ -460,13 +455,11 @@ const EXIT_SYMBOL_IN_PLACE: &[ShortcutBinding] = &[primary(
 
 impl DesignCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 127] = [
+    pub const ALL: [Self; 125] = [
         Self::NewStimulusDefinition,
         Self::DuplicateStimulusDefinition,
         Self::DeleteStimulusDefinition,
-        Self::ValidateStimulusLibrary,
         Self::PlaceSourceFromDefinition,
-        Self::ShowUserOnSchematic,
         Self::UseStimulusOnSource,
         Self::OpenSourceStimulus,
         Self::MakeSourceLocalCopy,
@@ -596,9 +589,7 @@ impl DesignCommand {
             Self::NewStimulusDefinition => CommandKey::new("stimulus-new"),
             Self::DuplicateStimulusDefinition => CommandKey::new("stimulus-duplicate"),
             Self::DeleteStimulusDefinition => CommandKey::new("stimulus-delete"),
-            Self::ValidateStimulusLibrary => CommandKey::new("stimulus-validate"),
             Self::PlaceSourceFromDefinition => CommandKey::new("stimulus-place"),
-            Self::ShowUserOnSchematic => CommandKey::new("stimulus-show-user"),
             Self::UseStimulusOnSource => CommandKey::new("stimulus-use"),
             Self::OpenSourceStimulus => CommandKey::new("stimulus-open-in-library"),
             Self::MakeSourceLocalCopy => CommandKey::new("stimulus-make-local-copy"),
@@ -869,19 +860,9 @@ impl DesignCommand {
             Self::DeleteStimulusDefinition => {
                 ("Delete stimulus definition", STIMULUS, open, global, NONE)
             }
-            Self::ValidateStimulusLibrary => {
-                ("Validate stimulus library", STIMULUS, open, global, NONE)
-            }
             Self::PlaceSourceFromDefinition => {
                 ("Place source from definition", STIMULUS, open, global, NONE)
             }
-            Self::ShowUserOnSchematic => (
-                "Show a source that follows it on the schematic",
-                STIMULUS,
-                open,
-                global,
-                NONE,
-            ),
             Self::UseStimulusOnSource => ("Use stimulus\u{2026}", STIMULUS, edits, design, NONE),
             Self::OpenSourceStimulus => ("Open in library", STIMULUS, open, design, NONE),
             Self::MakeSourceLocalCopy => ("Make local copy", STIMULUS, edits, design, NONE),

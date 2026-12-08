@@ -158,6 +158,9 @@ impl DigestKey {
                 design: design()?,
                 project,
             }),
+            // The library keeps no stamp. Its digest reads each stimulus's
+            // line and a table's fingerprint, never a table itself.
+            DiagnosticInputs::Stimuli => None,
         }
     }
 }

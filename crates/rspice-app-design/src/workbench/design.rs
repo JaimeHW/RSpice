@@ -32,6 +32,7 @@ use crate::schematic::view::sheet_visibility::{
 };
 use crate::schematic::view::standard_value_snap::{run_snap_to_standard_value, snap_block_reason};
 use crate::schematic::view::{highlight_selected_net, selected_net, transient_annotation_status};
+use crate::state::stimulus_library::definition::{StimulusFamily, StimulusId, StimulusKind};
 use crate::state::{
     CellViewRef, ComponentType, GridStyle, LibraryCellInstance, SchematicAnnotationVisibility,
     SymbolInterface, Tool,
@@ -274,6 +275,13 @@ impl CommandSet for DesignCommand {
             }
             Self::SelectionBulkEdit => (!schematic).then_some("open a schematic project"),
             Self::RuleSetup | Self::CheckDesign => None,
+            Self::RenameSelection if reads.wb.workspace == Workspace::Stimulus => {
+                if reads.model.stimuli_refusal().is_some() {
+                    Some("the project is open read-only")
+                } else {
+                    (!selected).then_some("select a stimulus")
+                }
+            }
             Self::RenameSelection
                 if schematic && rename::rename_selection_available(reads.model) =>
             {
@@ -678,7 +686,6 @@ impl CommandSet for DesignCommand {
             | Self::PlaceVoltageSource
             | Self::PlaceCurrentSource => None,
             _ if reads.wb.workspace != Workspace::Stimulus => Some("open the Stimulus Library"),
-            Self::ValidateStimulusLibrary => None,
             Self::NewStimulusDefinition
             | Self::DuplicateStimulusDefinition
             | Self::DeleteStimulusDefinition
@@ -692,19 +699,14 @@ impl CommandSet for DesignCommand {
                 None
             }
             // Writing a file reads the project, so a read-only one exports.
-            Self::ExportStimuli => (!selected).then_some("select a stimulus definition"),
+            Self::ExportStimuli => (!selected).then_some("select a stimulus"),
             Self::DuplicateStimulusDefinition | Self::DeleteStimulusDefinition => {
-                (!selected).then_some("select a stimulus definition")
+                (!selected).then_some("select a stimulus")
             }
             Self::PlaceSourceFromDefinition => {
                 crate::workbench::app::actions::stimulus_placement::placement_refusal(reads.model)
-                    .or_else(|| (!selected).then_some("select a stimulus definition"))
+                    .or_else(|| (!selected).then_some("select a stimulus"))
             }
-            Self::ShowUserOnSchematic => (!stimulus::selected_definition_has_user(
-                reads.state.selected_stimulus_definition.as_deref(),
-                reads.model,
-            ))
-            .then_some("no source in this test's design follows this stimulus"),
             Self::UseStimulusOnSource
                 if reads.model.workspace.content.stimulus_library.is_empty() =>
             {
@@ -760,27 +762,28 @@ impl CommandSet for DesignCommand {
 
     fn execute(self, cx: &mut Cx<'_, DesignFeature>) {
         match self {
+            // The palette and the menus name no type: a pulse is the
+            // stimulus a new test most often starts from. The toolbar's New
+            // and the list's menus ask for the type.
             Self::NewStimulusDefinition => stimulus::new_definition(
-                &mut cx.state.selected_stimulus_definition,
-                &mut cx.state.stimulus_editor,
+                StimulusFamily::Pulse,
+                StimulusKind::Voltage,
+                cx.state.stimulus_parts(),
                 cx.model,
                 cx.wb,
             ),
             Self::DuplicateStimulusDefinition => {
-                stimulus::duplicate_definition(
-                    &mut cx.state.selected_stimulus_definition,
+                let chosen = chosen_stimuli(cx);
+                stimulus::duplicate_definitions(
+                    &chosen,
+                    cx.state.stimulus_parts(),
                     cx.model,
                     cx.wb,
                 );
             }
-            Self::DeleteStimulusDefinition => stimulus::request_delete(
-                &mut cx.state.selected_stimulus_definition,
-                &mut cx.state.stimulus_editor,
-                cx.model,
-                cx.wb,
-            ),
-            Self::ValidateStimulusLibrary => {
-                stimulus::validate_library(&cx.state.property_registry, cx.model);
+            Self::DeleteStimulusDefinition => {
+                let chosen = chosen_stimuli(cx);
+                stimulus::request_delete(chosen, cx.state.stimulus_parts(), cx.model, cx.wb);
             }
             Self::PlaceSourceFromDefinition => {
                 stimulus::place_selected_definition(
@@ -792,15 +795,7 @@ impl CommandSet for DesignCommand {
             Self::ImportStimuli => cx.state.stimulus_exchange.request_import(),
             Self::CopyStimuliFromProject => cx.state.stimulus_exchange.request_copy_from_project(),
             Self::ExportStimuli => {
-                let library = &cx.model.workspace.content.stimulus_library;
-                let chosen: Vec<_> = cx
-                    .state
-                    .selected_stimulus_definition
-                    .as_deref()
-                    .and_then(|name| library.by_name(name))
-                    .map(|held| held.id())
-                    .into_iter()
-                    .collect();
+                let chosen = chosen_stimuli(cx);
                 if let Err(refusal) = cx.state.stimulus_exchange.request_export(cx.model, &chosen) {
                     cx.wb.prompt(refusal);
                 }
@@ -829,6 +824,19 @@ impl CommandSet for DesignCommand {
                 rule_setup::open_rule_setup(&mut cx.state.rule_setup, cx.model, cx.wb, cx.platform)
             }
             Self::RenumberParts => renumber::open_renumber_dialog(&mut cx.state.renumber_parts),
+            // In the library, the open stimulus's name opens in its row.
+            Self::RenameSelection if cx.wb.workspace == Workspace::Stimulus => {
+                let library = &cx.model.workspace.content.stimulus_library;
+                if let Some(open) = cx
+                    .state
+                    .selected_stimulus_definition
+                    .as_deref()
+                    .and_then(|name| library.by_name(name))
+                {
+                    let (id, name) = (open.id(), open.name().to_owned());
+                    cx.state.stimulus_browser.start_rename(id, &name);
+                }
+            }
             Self::RenameSelection => {
                 rename::open_selected_object_rename(
                     &mut cx.state.rename_selection,
@@ -948,14 +956,6 @@ impl CommandSet for DesignCommand {
             Self::GridDots => cx.state.set_grid_style(GridStyle::Dots),
             Self::GridLines => cx.state.set_grid_style(GridStyle::Lines),
             Self::GridOff => cx.state.set_grid_style(GridStyle::Off),
-            Self::ShowUserOnSchematic => {
-                stimulus::show_user_on_schematic(
-                    cx.state.selected_stimulus_definition.as_deref(),
-                    cx.model,
-                    cx.wb,
-                );
-                cx.wb.activate(Workspace::Design);
-            }
             Self::UseStimulusOnSource => stimulus::link_selected_source(
                 &mut cx.state.stimulus_link,
                 cx.model,
@@ -1296,6 +1296,16 @@ fn descend_direct(cx: &mut Cx<'_, DesignFeature>) {
 /// lent from the feature's context.
 fn navigation<'a>(cx: &'a mut Cx<'_, DesignFeature>) -> NavigationParts<'a> {
     cx.state.navigation_parts(cx.model, cx.wb, cx.runs)
+}
+
+/// The stimuli a library command acts on: those the list selects, else the
+/// open one.
+fn chosen_stimuli(cx: &Cx<'_, DesignFeature>) -> Vec<StimulusId> {
+    stimulus::chosen_stimuli(
+        cx.state.selected_stimulus_definition.as_deref(),
+        &cx.state.stimulus_browser,
+        cx.model,
+    )
 }
 
 /// The slots' facts a check reads and publishes against: the runs', as the

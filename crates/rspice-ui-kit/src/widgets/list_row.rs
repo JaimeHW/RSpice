@@ -9,7 +9,8 @@
 //! the thing takes part or a glyph for its kind, stands on the inset; what
 //! the row reports, a count or a short state, stands at the right end in
 //! faint mono, behind a problem's mark when it is one. A row being renamed
-//! holds a field in place of its name.
+//! holds a field in place of its name. A thing best known by its picture,
+//! such as a stimulus by its waveform, leads with a thumbnail instead.
 
 use egui::{Rect, Response, Sense, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
 
@@ -28,13 +29,31 @@ const LEAD_SIDE: f32 = 15.0;
 const LEAD_GAP: f32 = 8.0;
 
 /// What stands before a row's name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ListLead {
+#[derive(Clone, Copy)]
+pub enum ListLead<'a> {
     /// A check box, ticked while true: whether the thing takes part. It is a
     /// target of its own.
     Check(bool),
     /// A glyph for the thing's kind.
     Glyph(WorkbenchIcon),
+    /// A small picture of the thing itself, `size` points, which `paint`
+    /// draws into the slot the row gives it: a waveform for a stimulus.
+    Thumbnail {
+        size: Vec2,
+        paint: &'a dyn Fn(&egui::Painter, Rect),
+    },
+}
+
+impl std::fmt::Debug for ListLead<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Check(on) => f.debug_tuple("Check").field(on).finish(),
+            Self::Glyph(glyph) => f.debug_tuple("Glyph").field(glyph).finish(),
+            Self::Thumbnail { size, .. } => {
+                f.debug_struct("Thumbnail").field("size", size).finish()
+            }
+        }
+    }
 }
 
 /// What a [`ListRow`] reported this frame.
@@ -64,7 +83,7 @@ pub struct ListRename<'t> {
 #[derive(Debug)]
 pub struct ListRow<'a> {
     label: &'a str,
-    lead: Option<ListLead>,
+    lead: Option<ListLead<'a>>,
     meta: Option<&'a str>,
     problem: Option<Problem>,
     open: bool,
@@ -98,6 +117,14 @@ impl<'a> ListRow<'a> {
     #[must_use]
     pub const fn glyph(mut self, glyph: WorkbenchIcon) -> Self {
         self.lead = Some(ListLead::Glyph(glyph));
+        self
+    }
+
+    /// A picture of the thing before the name, `size` points, drawn by
+    /// `paint` into the slot the row centres it in.
+    #[must_use]
+    pub const fn thumbnail(mut self, size: Vec2, paint: &'a dyn Fn(&egui::Painter, Rect)) -> Self {
+        self.lead = Some(ListLead::Thumbnail { size, paint });
         self
     }
 
@@ -184,15 +211,17 @@ impl<'a> ListRow<'a> {
             };
             let mut left = rect.left() + inset;
             if let Some(lead) = self.lead {
-                let slot = Rect::from_min_size(
-                    pos2(left, rect.center().y - LEAD_SIDE * 0.5),
-                    Vec2::splat(LEAD_SIDE),
-                );
+                let side = match lead {
+                    ListLead::Thumbnail { size, .. } => size,
+                    ListLead::Check(_) | ListLead::Glyph(_) => Vec2::splat(LEAD_SIDE),
+                };
+                let slot = Rect::from_min_size(pos2(left, rect.center().y - side.y * 0.5), side);
                 match lead {
                     ListLead::Check(on) => {
                         checked = lead_check(ui, response.id, (rect, slot), on, self.label);
                     }
                     ListLead::Glyph(glyph) => glyph.paint(ui.painter(), slot, ink),
+                    ListLead::Thumbnail { paint, .. } => paint(ui.painter(), slot),
                 }
                 left = slot.right() + LEAD_GAP;
             }

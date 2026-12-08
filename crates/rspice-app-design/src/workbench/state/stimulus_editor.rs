@@ -147,8 +147,9 @@ pub struct StimulusEditorState {
     /// typed into it, and the rules the contract was read by.
     reading: Option<(Option<FieldEdit>, SourceRules, LiveReading)>,
     field: Option<FieldEdit>,
-    focus_name: bool,
-    pending_delete: Option<StimulusId>,
+    /// The field a followed finding asked to take the keyboard.
+    focus_field: Option<String>,
+    pending_delete: Vec<StimulusId>,
     /// How many times the engine has been asked to evaluate a waveform for
     /// this instrument. The cache is a claim about per-frame cost, and this
     /// is what lets a test hold it to that claim.
@@ -315,19 +316,6 @@ impl StimulusEditorState {
         self.evaluations
     }
 
-    /// Ask the identity band to put the caret in the name field.
-    ///
-    /// A stimulus created from a verb opens under a generated name, and the
-    /// first thing anyone does with it is give it a real one.
-    pub fn focus_name(&mut self) {
-        self.focus_name = true;
-    }
-
-    /// Whether this frame is the one that should take the caret.
-    pub fn take_focus_name(&mut self) -> bool {
-        std::mem::take(&mut self.focus_name)
-    }
-
     /// Which field of this stimulus is being typed into, if any.
     #[must_use]
     pub fn editing_field(&self, stimulus: StimulusId) -> Option<&str> {
@@ -372,20 +360,35 @@ impl StimulusEditorState {
         self.field = None;
     }
 
-    /// Which stimulus a delete is waiting on an answer about.
+    /// Which stimuli a delete is waiting on an answer about, none while no
+    /// question is asked.
     #[must_use]
-    pub const fn pending_delete(&self) -> Option<StimulusId> {
-        self.pending_delete
+    pub fn pending_delete(&self) -> &[StimulusId] {
+        &self.pending_delete
     }
 
-    /// Ask before deleting this stimulus.
-    pub fn ask_before_deleting(&mut self, stimulus: StimulusId) {
-        self.pending_delete = Some(stimulus);
+    /// Ask once before deleting these stimuli.
+    pub fn ask_before_deleting(&mut self, stimuli: Vec<StimulusId>) {
+        self.pending_delete = stimuli;
     }
 
-    /// Take the stimulus a delete was waiting on, answered either way.
-    pub fn take_pending_delete(&mut self) -> Option<StimulusId> {
-        self.pending_delete.take()
+    /// Take the stimuli a delete was waiting on, answered either way.
+    pub fn take_pending_delete(&mut self) -> Vec<StimulusId> {
+        std::mem::take(&mut self.pending_delete)
+    }
+
+    /// Ask the field `field` of the stimulus on screen to take the keyboard
+    /// on the next frame: a finding followed from the Problems page lands
+    /// on the field it is about.
+    pub fn focus_field(&mut self, field: impl Into<String>) {
+        self.focus_field = Some(field.into());
+    }
+
+    /// The field asked to take the keyboard, taken for the frame that gives
+    /// it: a request that finds no such field is not left to land on another
+    /// stimulus's field later.
+    pub fn take_focus_field(&mut self) -> Option<String> {
+        self.focus_field.take()
     }
 
     /// The record with the in-progress field laid over it.
@@ -1207,12 +1210,12 @@ mod tests {
         editor.span = PreviewSpan::Transient;
         editor.select_point(one.id(), Some(2));
         editor.set_field_text(one.id(), "va", "1".to_owned());
-        editor.ask_before_deleting(one.id());
+        editor.ask_before_deleting(vec![one.id()]);
         editor.clear();
 
         assert_eq!(editor.selected_point(one.id()), None);
         assert_eq!(editor.pending_field(), None);
-        assert_eq!(editor.pending_delete(), None);
+        assert!(editor.pending_delete().is_empty());
         assert_eq!(editor.span, PreviewSpan::Fit);
     }
 

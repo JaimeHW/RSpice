@@ -7,7 +7,7 @@
 //! comes through here, so one action is one undo step and one sentence
 //! wherever it is asked for.
 
-use super::{design_users, selected};
+use super::selected;
 use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
 
@@ -124,25 +124,4 @@ pub fn place_selected_definition(
     if let Err(refusal) = crate::workbench::app::arm_placement_from_definition(model, wb, &name) {
         wb.prompt(refusal);
     }
-}
-
-/// Show the first source the active plan reaches that follows the selected
-/// stimulus, on the drawing.
-pub(crate) fn show_user_on_schematic(
-    selection: Option<&str>,
-    model: &mut Model,
-    wb: &mut WorkbenchSession,
-) {
-    let Some(name) = selected(selection, model) else {
-        return;
-    };
-    let Some(first) = design_users(model, &name).first().cloned() else {
-        return;
-    };
-    crate::workbench::app::actions::reveal::placed_instance_in(
-        model,
-        wb,
-        first.source.occurrence.as_ref(),
-        first.source.component_id,
-    );
 }

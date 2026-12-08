@@ -1,35 +1,36 @@
 //! What the inspector says about the stimulus the browser is on.
 //!
-//! The stage states what a stimulus *is* — its shape, its quantity, the
+//! The stage states what a stimulus *is*: its shape, its quantity, the
 //! fields its line carries. This dock states everything about it that is not
-//! in the stimulus: which sources in the design follow it, which analyses read
-//! them, and the record's own bookkeeping. That is the split every other
-//! workspace's inspector keeps between the object and the world it sits in.
+//! in the stimulus, in this order: which sources in the project follow it,
+//! the variables of the active test its fields read and the values they take
+//! there, and the notes its author keeps with it. That is the split every
+//! other workspace's inspector keeps between the object and the world it
+//! sits in.
 //!
-//! Nothing here derives a fact. The users are
-//! [`crate::workbench::app::actions::stimulus::design_users`], the consumers
-//! are the ones the plan resolved onto those users, the cards come from the
-//! netlister through the same walk the Studio's Excitations ledger lists, the
-//! engine contract is `source_contract` asked about an empty card of this
-//! family, and the purpose is committed as a waveform field is: one step of
-//! the project's Undo.
+//! Nothing here derives a fact. The users are [`Model::stimulus_users`],
+//! every source in every schematic of the project; the variables are the
+//! active test's, resolved as its run resolves them; and the purpose is
+//! committed as a waveform field is: as typed, one step of the project's
+//! Undo when it is let go, and never in a project opened read-only.
+//!
+//! [`Model::stimulus_users`]: crate::workbench::app_state::Model::stimulus_users
 
 use egui::{Sense, Ui};
 
-use crate::simulation::placed_sources::SourceConsumer;
 use crate::state::stimulus_library::definition::StimulusDefinition;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::workbench::MessageId;
-use crate::workbench::app::actions::stimulus::{self as stimulus_actions, StimulusUser};
+use crate::workbench::app::actions::stimulus as stimulus_actions;
+use crate::workbench::app_state::design_history::StimulusUser;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::feature::Cx;
+use crate::workbench::framework::requests::ShowOnSchematic;
 use crate::workbench::state::PURPOSE_FIELD;
 
-use super::super::super::design_system::{
-    card_well, panel_bleed, property_row, property_row_input_with_hint, property_row_wrapped,
-};
+use super::super::super::design_system::{panel_bleed, property_row, property_row_input_with_hint};
 use rspice_ui_kit::panels::inspector::muted_inspector_copy;
 use rspice_ui_kit::panels::section_header;
 
@@ -37,16 +38,8 @@ use rspice_ui_kit::panels::section_header;
 /// the rule that separates it from the next.
 const NAME_ROW_HEIGHT: f32 = 20.0;
 const ENTRY_FOOT: f32 = 7.0;
-/// Air between the name line and the card under it.
-const CARD_GAP: f32 = 3.0;
-/// The verb row under a user's card: how tall one verb is, the air between
+/// The verb row under a user's name: how tall one verb is, the air between
 /// two of them, and the air above the row.
-///
-/// egui gives the row the theme's interact height rather than its content's,
-/// so the region is four points taller than the verbs in it and the air under
-/// the row measures four more than [`ENTRY_FOOT`] says. Measured at the dock's
-/// 312 pt width: name line 67..87, card 90..108, verbs 116..136, rule at 147,
-/// next entry at 155.
 const ACTION_HEIGHT: f32 = 20.0;
 const ACTION_GAP: f32 = 4.0;
 const ACTION_GAP_Y: f32 = 4.0;
@@ -63,8 +56,6 @@ enum Verb {
     Properties(usize),
     /// Give one user the stimulus's values as its own.
     MakeLocalCopy(usize),
-    /// Open the plan page that lists which analyses read which excitation.
-    OpenPlanReaders,
     /// Open a test that chooses the stimulus on its Stimuli page, saying
     /// what it drives with it.
     ShowTest(crate::product::SimulationPlanId, String),
@@ -85,28 +76,27 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         .and_then(|name| library.by_name(name))
         .cloned()
     else {
-        // Nothing selected is not a subject. A section headed to say so,
-        // over a count the browser's own band prints, is a panel of two rows
-        // about the absence of one.
+        muted_inspector_copy(
+            ui,
+            &cx.wb.messages().text(MessageId::StimulusNothingSelected),
+        );
         return;
     };
 
-    let users = stimulus_actions::design_users(cx.model, definition.name());
+    let users = cx.model.stimulus_users(definition.id());
     let chosen = stimulus_actions::tests_choosing(cx.model, definition.id());
     let mut verbs = Vec::new();
     users_section(ui, cx, &users, &chosen, &mut verbs);
-    if consumers_section(ui, cx, &users) {
-        verbs.push(Verb::OpenPlanReaders);
-    }
-    definition_section(ui, cx, &definition, &mut verbs);
+    variables_section(ui, cx, &definition);
+    notes_section(ui, cx, &definition, &mut verbs);
     for verb in verbs {
         apply(cx, &definition, &users, verb);
     }
 }
 
-/// Which sources the active test's design reaches follow this stimulus, with
-/// the verbs on each of them, and which tests drive sources with it by their
-/// own choice, `chosen`, each with Show.
+/// Which sources in the project follow this stimulus, wherever they are
+/// drawn, with the verbs on each of them, and which tests drive sources with
+/// it by their own choice, `chosen`, each with Show.
 fn users_section(
     ui: &mut Ui,
     cx: &Cx<'_, DesignFeature>,
@@ -124,11 +114,12 @@ fn users_section(
         muted_inspector_copy(ui, &messages.text(MessageId::StimulusUsersNone));
         return;
     }
+    let on_screen = cx.model.workspace.content.active_schematic_reference();
     for (index, user) in users.iter().enumerate() {
         if index > 0 {
             user_rule(ui);
         }
-        user_entry(ui, cx, user, index, verbs);
+        user_entry(ui, cx, user, user.cell_view == on_screen, index, verbs);
     }
     for (index, (test, sentence)) in chosen.iter().enumerate() {
         if index > 0 || !users.is_empty() {
@@ -148,8 +139,8 @@ fn users_section(
 ///
 /// A rule across the panel, not a box around each instance: the section is one
 /// list of one kind of thing, so one edge between two entries says what four
-/// edges around each of them said — and says it in the register the panel's
-/// own section headers are ruled in, rather than in a second one.
+/// edges around each of them said, in the register the panel's own section
+/// headers are ruled in.
 fn user_rule(ui: &mut Ui) {
     let palette = Tokens::get(ui.ctx()).color;
     ui.add_space(ENTRY_FOOT);
@@ -162,40 +153,30 @@ fn user_rule(ui: &mut Ui) {
     ui.add_space(ENTRY_FOOT);
 }
 
-/// One user: which instance it is, where the run reaches it, the line it
-/// really writes, and what can be done to it from here.
-///
-/// Three lines on the panel's own inset, with no container. A box around each
-/// instance drew four edges to say what the rule between two of them says, and
-/// charged every entry two insets, a corner radius and a second surface tone
-/// for it — which is what made a list of two instances read as a feed of two
-/// cards rather than as a section of the inspector.
+/// One user: which source it is, the schematic it is drawn in, and what can
+/// be done to it from here.
 fn user_entry(
     ui: &mut Ui,
     cx: &Cx<'_, DesignFeature>,
     user: &StimulusUser,
+    on_screen: bool,
     index: usize,
     verbs: &mut Vec<Verb>,
 ) {
     let messages = cx.wb.messages();
     let palette = Tokens::get(ui.ctx()).color;
-    // The occurrence is where the run reaches this instance; at the design
-    // root "/" is not a place the reader has to be told about.
-    let occurrence = (user.occurrence != "/").then_some(user.occurrence.as_str());
-    // The instance and where the run reaches it share one line: two
-    // registers of one fact, and a reader comparing two entries reads down
-    // one column for each of them.
+    let place = user.cell_view.display_path();
+    // The source and where it is drawn share one line: two registers of one
+    // fact, and a reader comparing two entries reads down one column for
+    // each of them.
     let (row, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), NAME_ROW_HEIGHT),
         Sense::hover(),
     );
-    let spoken = std::iter::once(user.source.reference.as_str())
-        .chain(occurrence)
-        .collect::<Vec<_>>()
-        .join(" \u{b7} ");
+    let spoken = format!("{} \u{b7} {place}", user.reference);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &spoken));
     let reference = ui.painter().layout_no_wrap(
-        user.source.reference.clone(),
+        user.reference.clone(),
         theme::mono(tokens::FS_1, FontWeight::Medium),
         palette.text,
     );
@@ -205,49 +186,43 @@ fn user_entry(
         reference,
         palette.text,
     );
-    let micro = theme::mono(tokens::FS_MICRO, FontWeight::Regular);
-    if let Some(occurrence) = occurrence {
-        let galley =
-            ui.painter()
-                .layout_no_wrap(occurrence.to_owned(), micro.clone(), palette.text_faint);
-        ui.painter().galley(
-            egui::pos2(
-                row.left() + reference_width + 8.0,
-                row.center().y - galley.size().y * 0.5,
-            ),
-            galley,
-            palette.text_faint,
-        );
-    }
-    // A user drawn in another occurrence carries one of its three verbs and
-    // says why on the line's hover, rather than spending two wrapped lines of
-    // the panel on it for every such instance.
-    if !user.on_this_sheet {
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        place,
+        theme::mono(tokens::FS_MICRO, FontWeight::Regular),
+        palette.text_faint,
+    );
+    job.wrap.max_width = (row.width() - reference_width - 8.0).max(1.0);
+    job.wrap.max_rows = 1;
+    job.wrap.overflow_character = Some('\u{2026}');
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    ui.painter().galley(
+        egui::pos2(
+            row.left() + reference_width + 8.0,
+            row.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        palette.text_faint,
+    );
+    // A user drawn in another schematic carries one of its three verbs and
+    // says why on the line's hover.
+    if !on_screen {
         response.on_hover_text(messages.text(MessageId::StimulusUserElsewhere));
     }
-
-    ui.add_space(CARD_GAP);
-    card_well(ui, user.source.card.as_deref().map_err(String::as_str), 0.0);
-    user_verbs(ui, cx, user, index, verbs);
+    user_verbs(ui, cx, on_screen, index, verbs);
 }
 
 /// The verbs on one user, under the line they act on.
 ///
 /// Each is as wide as its own words and they run from the panel's inset, so
-/// the first verb is at one x on every entry. Stretched across the panel in
-/// equal thirds — which is what the boxed card did — the same verb was a
-/// different width and a different place on every entry, and a two-verb
-/// user's buttons came out half as wide again as a three-verb one's.
+/// the first verb is at one x on every entry.
 ///
-/// Every verb but the first addresses the instance by a component id, which
-/// means something only inside the buffer on screen. A user drawn in
-/// another occurrence is therefore offered the one verb that reaches it, and
-/// carries no control that would edit whichever instance of the open sheet
-/// happened to share that id.
+/// Every verb but the first addresses the source by a component id, which
+/// means something only inside the schematic on screen. A user drawn in
+/// another schematic is therefore offered the one verb that reaches it.
 fn user_verbs(
     ui: &mut Ui,
     cx: &Cx<'_, DesignFeature>,
-    user: &StimulusUser,
+    on_screen: bool,
     index: usize,
     verbs: &mut Vec<Verb>,
 ) {
@@ -258,7 +233,7 @@ fn user_verbs(
         if action(ui, &messages.text(MessageId::StimulusShowInSchematic)) {
             verbs.push(Verb::Reveal(index));
         }
-        if !user.on_this_sheet {
+        if !on_screen {
             return;
         }
         if action(ui, &messages.text(MessageId::StimulusOpenPropertiesShort)) {
@@ -270,88 +245,44 @@ fn user_verbs(
     });
 }
 
-/// Which analyses read the users, and as what.
-///
-/// Absent when no user is read at all: a heading over nothing is a section
-/// the reader has to rule out, and the section above already states how many
-/// placed sources follow the stimulus.
-///
-/// A row opens the plan page that lists these readings, which is the route the
-/// Studio's own Excitations rail takes — this dock states which analyses read a
-/// definition, and the plan is where one is changed.
-fn consumers_section(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, users: &[StimulusUser]) -> bool {
-    let messages = cx.wb.messages();
-    let rows: Vec<(&str, &SourceConsumer)> = users
-        .iter()
-        .flat_map(|user| {
-            user.source
-                .consumers
-                .iter()
-                .map(move |consumer| (user.source.reference.as_str(), consumer))
-        })
-        .collect();
-    if rows.is_empty() {
-        return false;
+/// The variables of the active test the stimulus's fields read, each with
+/// the value the test gives it: what a field that reads `{freq}` drives in
+/// this test. Absent when its fields read none.
+fn variables_section(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, definition: &StimulusDefinition) {
+    let used = crate::workbench::app::actions::property_edit::stimulus_preview_variables(cx.model)
+        .used_by(&definition.transient_component());
+    if used.is_empty() {
+        return;
     }
     section_header(
         ui,
-        &messages.text(MessageId::StimulusConsumersSection),
-        Some(&rows.len().to_string()),
+        &cx.wb.messages().text(MessageId::StimulusVariablesSection),
+        Some(&used.len().to_string()),
     );
-    let mut opened = false;
-    for (reference, consumer) in rows {
-        let text = messages.format(
-            if consumer.reads() {
-                MessageId::StimulusConsumerRow
-            } else {
-                MessageId::StimulusConsumerDisabled
-            },
-            &[
-                ("analysis", consumer.analysis.as_str()),
-                ("role", consumer.role),
-            ],
+    for variable in used {
+        property_row(
+            ui,
+            &variable.name,
+            &rspice_results::number_format::fmt_reading(variable.value, "", 6),
         );
-        let response = property_row_wrapped(ui, reference, &text).interact(Sense::click());
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(
-                egui::WidgetType::Button,
-                ui.is_enabled(),
-                format!("{reference}: {text}"),
-            )
-        });
-        theme::paint_focus_ring(ui, &response, response.rect);
-        opened |= response.clicked();
     }
-    opened
 }
 
-/// The record's own bookkeeping, and the one field of it a reader edits here.
-fn definition_section(
+/// The notes the author keeps with the stimulus: what it is for.
+///
+/// What is typed is held as typed and written when the field lets go, or
+/// when the reader moves to another stimulus, another workspace, Save or
+/// Close, as every field of the stimulus is. A project opened read-only
+/// shows the notes as the fact they are.
+fn notes_section(
     ui: &mut Ui,
     cx: &Cx<'_, DesignFeature>,
     definition: &StimulusDefinition,
     verbs: &mut Vec<Verb>,
 ) {
     let messages = cx.wb.messages();
-    let editor = &cx.state.stimulus_editor;
-    // No name in the header's metadata: the browser's selected row and the
-    // stage's own title both name the stimulus this panel is about.
-    section_header(
-        ui,
-        &messages.text(MessageId::StimulusDefinitionSection),
-        None,
-    );
-    // A record stamped while the clock could not be read, or read from a file
-    // that did not say when it was written, holds no time: it shows no
-    // Modified row rather than the clock's origin in 1970.
-    if definition.modified_unix_ms() > 0 {
-        property_row(
-            ui,
-            &messages.text(MessageId::StimulusFieldModified),
-            &crate::time_compat::utc_stamp(definition.modified_unix_ms()),
-        );
-    }
-    if cx.model.safe_mode.project_read_only() {
+    section_header(ui, &messages.text(MessageId::StimulusNotesSection), None);
+    if cx.model.stimuli_refusal().is_some() {
         property_row(
             ui,
             &messages.text(MessageId::StimulusFieldPurpose),
@@ -359,7 +290,9 @@ fn definition_section(
         );
         return;
     }
-    let mut purpose = editor
+    let mut purpose = cx
+        .state
+        .stimulus_editor
         .field_text(definition.id(), PURPOSE_FIELD)
         .map_or_else(|| definition.purpose.clone(), str::to_owned);
     let response = property_row_input_with_hint(
@@ -380,17 +313,12 @@ fn definition_section(
     } else if response.changed() || response.gained_focus() {
         verbs.push(Verb::TypePurpose(purpose));
     }
-    // Owner and Stored were two rows that never varied: every definition is
-    // the project's, and every one of them is in the project document.
 }
 
 /// One verb on a user, at the width of its own words.
 ///
 /// Quiet until it is under the pointer, which is how every other verb the kit
-/// hangs off a panel row behaves: three outlined boxes under each entry are
-/// three more containers in a section whose whole fault was containers, and a
-/// verb that is permanently drawn as a box competes with the card above it for
-/// the entry's one piece of emphasis.
+/// hangs off a panel row behaves.
 fn action(ui: &mut Ui, label: &str) -> bool {
     let t = Tokens::get(ui.ctx());
     let font = theme::sans(tokens::FS_0, FontWeight::Regular);
@@ -429,6 +357,45 @@ fn action(ui: &mut Ui, label: &str) -> bool {
     response.clicked()
 }
 
+/// Show `user` selected in the middle of the view: in the occurrence the
+/// active test reaches it through, where it does, else in the schematic it
+/// is drawn in, on its sheet.
+fn reveal(cx: &mut Cx<'_, DesignFeature>, name: &str, user: &StimulusUser) {
+    let reached = stimulus_actions::design_users(cx.model, name)
+        .into_iter()
+        .find(|reached| {
+            reached.source.component_id == user.component_id
+                && reached.source.reference == user.reference
+        });
+    if let Some(reached) = reached {
+        crate::workbench::app::actions::reveal::placed_instance_in(
+            cx.model,
+            cx.wb,
+            reached.source.occurrence.as_ref(),
+            user.component_id,
+        );
+        return;
+    }
+    let sheet = cx
+        .model
+        .workspace
+        .content
+        .design_management
+        .sheet_catalog(&user.cell_view.key())
+        .filter(|catalog| catalog.sheets().len() > 1)
+        .and_then(|catalog| catalog.sheet_for_object(user.component_id));
+    let mut selection = rspice_design::schematic::selection::Selection::default();
+    selection.select_component(user.component_id);
+    cx.state
+        .navigation_parts(cx.model, cx.wb, cx.runs)
+        .show_on_schematic(ShowOnSchematic {
+            cell_view: user.cell_view.clone(),
+            sheet,
+            point: user.position,
+            selection,
+        });
+}
+
 /// Carry out one thing the reader asked for.
 fn apply(
     cx: &mut Cx<'_, DesignFeature>,
@@ -439,12 +406,7 @@ fn apply(
     match verb {
         Verb::Reveal(index) => {
             if let Some(user) = users.get(index) {
-                crate::workbench::app::actions::reveal::placed_instance_in(
-                    cx.model,
-                    cx.wb,
-                    user.source.occurrence.as_ref(),
-                    user.source.component_id,
-                );
+                reveal(cx, definition.name(), user);
             }
         }
         Verb::Properties(index) => {
@@ -453,18 +415,15 @@ fn apply(
                     &mut cx.state.property_form_parts(),
                     cx.model,
                     cx.wb,
-                    user.source.component_id,
+                    user.component_id,
                 );
             }
         }
         Verb::MakeLocalCopy(index) => {
             if let Some(user) = users.get(index) {
-                stimulus_actions::make_local_copy(cx.model, cx.wb, user.source.component_id);
+                stimulus_actions::make_local_copy(cx.model, cx.wb, user.component_id);
             }
         }
-        // The Excitations page command sets the page and opens the Simulate
-        // workspace, once the inspector has drawn.
-        Verb::OpenPlanReaders => cx.execute(ids::SIMULATION_EXCITATIONS),
         Verb::ShowTest(test, note) => {
             cx.wb
                 .outbox

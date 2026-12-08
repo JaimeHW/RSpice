@@ -985,6 +985,7 @@ pub(crate) fn cycle_active_symbol_pin_finding(nav: &mut NavigationParts<'_>, ste
             | Some(DiagnosticRoute::PartsNeedingModel { .. })
             | Some(DiagnosticRoute::MarkNoConnect { .. })
             | Some(DiagnosticRoute::UpdateSymbolPins { .. })
+            | Some(DiagnosticRoute::Stimulus { .. })
             | None => None,
         })
         .collect();

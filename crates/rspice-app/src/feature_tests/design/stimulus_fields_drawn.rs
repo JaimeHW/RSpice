@@ -221,8 +221,8 @@ fn a_typed_name_is_in_the_stimulus_when_save_close_or_exit_runs() {
 }
 
 /// The Delete key, the command (the toolbar's, the palette's and the
-/// menu's) and the band's Delete button all ask before deleting a stimulus a
-/// source follows, naming the source. The answer that deletes gives the
+/// menu's) and the row's menu all ask before deleting a stimulus a source
+/// follows, naming the source. The answer that deletes gives the
 /// source the stimulus's values, and one Undo brings back both.
 #[test]
 fn every_route_to_delete_a_stimulus_in_use_asks_first() {
@@ -236,8 +236,14 @@ fn every_route_to_delete_a_stimulus_in_use_asks_first() {
                 .app
                 .execute_command_key(DesignCommand::DeleteStimulusDefinition.key());
         }),
-        ("the band's button", |replay| {
-            replay.click("Delete definition", Role::Button);
+        ("the row's menu", |replay| {
+            let row = replay
+                .frames(Vec::new())
+                .into_iter()
+                .find(|control| control.label.starts_with("bridge_cal_step,"))
+                .expect("the stimulus's row");
+            replay.press_with(row.center, egui::PointerButton::Secondary, Modifiers::NONE);
+            replay.click("Delete", Role::Button);
         }),
     ];
     for (route, take) in routes {

@@ -1218,6 +1218,11 @@ fn text_row(
         refused,
         label.column,
     );
+    // A finding followed from the Problems page lands here, ready to type.
+    if stage.focus_field.as_deref() == Some(field) {
+        response.request_focus();
+        response.scroll_to_me(None);
+    }
     // Escape is the field's: it drops what was typed, and is no shortcut.
     crate::workbench::app_state::report_escape_owner(&response);
     warning_outline(ui, stage, field, &response, refused);

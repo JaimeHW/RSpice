@@ -283,54 +283,64 @@ impl Model {
     /// Refused, naming the source, when a follower cannot have its own copy:
     /// a file follower whose file is not on disk would lose its data.
     pub fn delete_stimulus(&mut self, stimulus: StimulusId) -> Result<usize, String> {
+        self.delete_stimuli(&[stimulus])
+    }
+
+    /// Delete every stimulus `stimuli` names as one step, as
+    /// [`Self::delete_stimulus`] deletes one, and count the sources given
+    /// their values as their own.
+    pub fn delete_stimuli(&mut self, stimuli: &[StimulusId]) -> Result<usize, String> {
         let mut library = self.workspace.content.stimulus_library.clone();
-        let deleted = library
-            .delete(stimulus)
-            .ok_or_else(|| "This project no longer has that stimulus.".to_owned())?;
+        let mut names = Vec::new();
         let mut sources = Vec::new();
-        for user in self.stimulus_users(stimulus) {
-            let Some(mut source) = placed_source(self, &user.cell_view, user.component_id) else {
-                continue;
-            };
-            if let Some(refusal) = self.local_copy_refusal(&source) {
-                return Err(refusal);
-            }
-            self.workspace
-                .content
-                .stimulus_library
-                .make_local_copy(&mut source)?;
-            sources.push((user.cell_view, source));
-        }
-        let choices = self
-            .tests_choosing(stimulus)
-            .into_iter()
-            .filter_map(|choosing| {
-                let before = self
-                    .workspace
+        for &stimulus in stimuli {
+            let deleted = library
+                .delete(stimulus)
+                .ok_or_else(|| "This project no longer has that stimulus.".to_owned())?;
+            names.push(deleted.name().to_owned());
+            for user in self.stimulus_users(stimulus) {
+                let Some(mut source) = placed_source(self, &user.cell_view, user.component_id)
+                else {
+                    continue;
+                };
+                if let Some(refusal) = self.local_copy_refusal(&source) {
+                    return Err(refusal);
+                }
+                self.workspace
                     .content
-                    .plan_data(choosing.test)?
-                    .stimulus_choices
-                    .clone();
+                    .stimulus_library
+                    .make_local_copy(&mut source)?;
+                sources.push((user.cell_view, source));
+            }
+        }
+        let mut choices: Vec<ChoiceChange> = Vec::new();
+        for &stimulus in stimuli {
+            for test in self.workspace.content.plans_choosing(stimulus) {
+                if choices.iter().any(|change| change.test == test) {
+                    continue;
+                }
+                let Some(plan) = self.workspace.content.plan_data(test) else {
+                    continue;
+                };
+                let before = plan.stimulus_choices.clone();
                 let after = before
                     .iter()
-                    .filter(|choice| choice.stimulus != stimulus)
+                    .filter(|choice| !stimuli.contains(&choice.stimulus))
                     .cloned()
                     .collect();
-                Some(ChoiceChange {
-                    test: choosing.test,
+                choices.push(ChoiceChange {
+                    test,
                     before,
                     after,
-                })
-            })
-            .collect();
+                });
+            }
+        }
         let count = sources.len();
-        self.publish_stimulus_step(
-            library,
-            sources,
-            choices,
-            Vec::new(),
-            format!("delete stimulus {}", deleted.name()),
-        )?;
+        let description = match names.as_slice() {
+            [one] => format!("delete stimulus {one}"),
+            several => format!("delete {} stimuli", several.len()),
+        };
+        self.publish_stimulus_step(library, sources, choices, Vec::new(), description)?;
         Ok(count)
     }
 

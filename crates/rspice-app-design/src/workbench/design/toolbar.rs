@@ -500,20 +500,23 @@ fn symbol_in_place(reads: &Reads<'_, DesignFeature>) -> bool {
 /// The Stimulus Library's own verbs.
 ///
 /// New leads because an empty library is the state this workspace opens in
-/// most often. The first two verbs make and use a definition, the next two
-/// act on the one the browser is reading, and the separator before the last
-/// two divides those from the verbs that act on the library and the design
-/// around it.
+/// most often; it opens the type menu, each type on either quantity. Place
+/// uses the open stimulus; Duplicate and Delete act on the stimuli the list
+/// selects; Import and Export carry stimuli in and out of the project.
 const STIMULUS: &[ToolbarEntry<DesignFeature>] = &[
-    labelled(
-        DesignCommand::NewStimulusDefinition.key(),
-        WorkbenchIcon::Add,
-        "New definition",
-    ),
+    ToolbarEntry::Control(ToolbarControl {
+        show: new_stimulus,
+        overflow: Some(ToolbarIcon {
+            key: DesignCommand::NewStimulusDefinition.key(),
+            icon: WorkbenchIcon::Add,
+            label: None,
+            pressed: None,
+        }),
+    }),
     labelled(
         DesignCommand::PlaceSourceFromDefinition.key(),
         WorkbenchIcon::Source,
-        "Place source from definition",
+        "Place",
     ),
     ToolbarEntry::Separator,
     icon(
@@ -526,12 +529,45 @@ const STIMULUS: &[ToolbarEntry<DesignFeature>] = &[
     ),
     ToolbarEntry::Separator,
     labelled(
-        DesignCommand::ValidateStimulusLibrary.key(),
-        WorkbenchIcon::Check,
-        "Validate library",
+        DesignCommand::ImportStimuli.key(),
+        WorkbenchIcon::Folder,
+        "Import",
     ),
-    icon(
-        DesignCommand::ShowUserOnSchematic.key(),
-        WorkbenchIcon::Target,
+    labelled(
+        DesignCommand::ExportStimuli.key(),
+        WorkbenchIcon::Export,
+        "Export",
     ),
 ];
+
+/// New ▸: a labelled button that opens the type menu, each type on either
+/// quantity, and makes the stimulus picked.
+fn new_stimulus(cx: &mut Cx<'_, DesignFeature>, ui: &mut egui::Ui, layout: LayoutSpec) {
+    use crate::workbench::surfaces::stimulus::new_menu;
+    let writable = cx.model.stimuli_refusal().is_none();
+    let messages = cx.wb.messages();
+    let new = messages.text(crate::workbench::MessageId::StimulusNew);
+    let named = messages.text(crate::workbench::MessageId::StimulusNewStimulus);
+    let width = crate::workbench::chrome::toolbar::explicit_label_width(ui, &new, false);
+    let id = ui.id().with("stimulus-new");
+    let chosen = new_menu::new_button(ui, id, messages, writable, |ui| {
+        rspice_ui_kit::panels::labeled_icon_button_named(
+            ui,
+            WorkbenchIcon::Add,
+            &new,
+            &named,
+            false,
+            width,
+            layout.toolbar_control_height,
+        )
+    });
+    if let Some((family, kind)) = chosen {
+        crate::workbench::app::actions::stimulus::new_definition(
+            family,
+            kind,
+            cx.state.stimulus_parts(),
+            cx.model,
+            cx.wb,
+        );
+    }
+}

@@ -80,6 +80,7 @@ mod stimulus_exchange;
 mod stimulus_fields_drawn;
 mod stimulus_history;
 mod stimulus_link_drawn;
+mod stimulus_list;
 mod stimulus_paste;
 mod stimulus_placement;
 mod stimulus_point_table;

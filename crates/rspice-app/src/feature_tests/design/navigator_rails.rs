@@ -582,14 +582,17 @@ fn an_excitation_of_another_occurrence_opens_it_rather_than_selecting_here() {
     );
 }
 
-/// Show on a stimulus reaches a follower drawn two levels down: it opens the
-/// occurrence the source is drawn in, selects the source there and centres
-/// the view on it. It used to bring Design forward on the root and stop.
+/// Show on a stimulus's user reaches a follower drawn two levels down: it
+/// opens the occurrence the source is drawn in, selects the source there and
+/// centres the view on it. It used to bring Design forward on the root and
+/// stop.
 #[test]
 fn show_reaches_a_follower_drawn_two_levels_down() {
-    use rspice_app_design::workbench::design::commands::DesignCommand;
+    use crate::feature_tests::replay::Replay;
+    use egui::accesskit::Role;
 
-    let mut app = RSpiceApp::test_instance();
+    let mut replay = Replay::new();
+    let app = &mut replay.app;
     app.state
         .model
         .schematic
@@ -625,10 +628,9 @@ fn show_reaches_a_follower_drawn_two_levels_down() {
     app.state.design.selected_stimulus_definition = Some("sensor_drive".to_owned());
     app.state.workbench.activate(Workspace::Stimulus);
 
-    app.execute_command_key(DesignCommand::ShowUserOnSchematic.key());
-    app.after_contribution();
+    replay.click("Show in schematic", Role::Button);
 
-    let state = &app.state;
+    let state = &replay.app.state;
     assert_eq!(
         state.model.workspace.content.occurrence_path(),
         InstancePath::root()

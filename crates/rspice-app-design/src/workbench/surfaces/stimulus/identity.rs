@@ -2,7 +2,7 @@
 //!
 //! One row: the family's own mark, the name, the two things that decide which
 //! card the netlister writes, whether the deck would refuse it, who follows
-//! it, its verbs, and Undo and Redo. It is the band a reader looks at to
+//! it, and Undo and Redo. It is the band a reader looks at to
 //! answer "which stimulus am I editing", so nothing that cannot be read at a
 //! glance belongs in it.
 //!
@@ -41,9 +41,9 @@ use crate::ui::widgets::PROBLEM_MARK_SIDE as CHIP_MARK_SIDE;
 /// inside its own padding, and 5 pt is what keeps the mark off the chip edge
 /// without the words drifting out of the chip.
 const CHIP_MARK_GAP: f32 = 5.0;
-/// Room the five verbs keep at the right of the identity row: five icon
-/// buttons and the spacing between them.
-const VERB_WIDTH: f32 = 176.0;
+/// Room Undo and Redo keep at the right of the identity row. Place,
+/// Duplicate and Delete are the toolbar's, the row menu's and their keys'.
+const VERB_WIDTH: f32 = 72.0;
 
 pub(super) fn show(
     ui: &mut Ui,
@@ -101,39 +101,6 @@ pub(super) fn show(
                 stage.can_undo,
             ) {
                 trailing.push(StageAction::Undo);
-            }
-            ui.add_space(6.0);
-            // A read-only project's stimuli cannot change, so the two verbs
-            // that change them are drawn off, as Undo is with nothing to take.
-            if verb_button(
-                ui,
-                WorkbenchIcon::Trash,
-                &messages.text(MessageId::StimulusDelete),
-                !stage.read_only,
-            ) {
-                trailing.push(StageAction::Delete);
-            }
-            if verb_button(
-                ui,
-                WorkbenchIcon::Copy,
-                &messages.text(MessageId::StimulusDuplicate),
-                !stage.read_only,
-            ) {
-                trailing.push(StageAction::Duplicate);
-            }
-            ui.add_space(6.0);
-            // Leftmost of the group, clear of the two verbs that change the
-            // record: placing is the one verb here that acts on the design.
-            if icon_button(
-                ui,
-                WorkbenchIcon::Source,
-                &messages.text(MessageId::StimulusPlaceHint),
-                false,
-                BUTTON,
-            )
-            .clicked()
-            {
-                trailing.push(StageAction::Place);
             }
         },
     );
@@ -376,8 +343,8 @@ fn periodic_reading(family: StimulusFamily) -> MessageId {
 }
 
 /// One entry of the type menu: the plain name, and the keyword after it in
-/// the secondary tone.
-fn type_entry(ui: &Ui, family: StimulusFamily) -> egui::text::LayoutJob {
+/// the secondary tone. New ▸ lists the types by the same words.
+pub(super) fn type_entry(ui: &Ui, family: StimulusFamily) -> egui::text::LayoutJob {
     let tokens = Tokens::get(ui.ctx());
     let font = theme::sans(tokens::FS_0, FontWeight::Regular);
     let mut job = egui::text::LayoutJob::default();

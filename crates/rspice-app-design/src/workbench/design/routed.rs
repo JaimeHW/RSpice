@@ -9,8 +9,11 @@
 //! The edit commands (Cut, Copy, Paste, Duplicate, Delete, Select all and
 //! Deselect all) act on the selection in a schematic or symbol editor;
 //! Results takes Copy first where it is in front. In the Stimulus Library,
-//! Delete deletes the selected stimulus, asking first when sources follow it. Find in design opens the
-//! Navigator's search from anywhere but a Verilog-A cell view.
+//! Copy, Paste, Duplicate and Delete act on the stimuli the list selects:
+//! Copy takes them as a stimulus file holds them, Paste brings them in as
+//! Import does, and Delete asks first where it must. Find opens the
+//! Navigator's search from anywhere but a Verilog-A cell view; a workspace
+//! whose navigator has its own search box finds in that one.
 //!
 //! Undo and Redo step the design's histories everywhere the shell lets the
 //! key through: the shell steps the netlist page's own history first. While
@@ -25,6 +28,8 @@ use rspice_schematic_editor::symbol_editor::commands::finish_cancel;
 use rspice_schematic_editor::view::navigation::ZoomRequest;
 
 use crate::state::ViewType;
+use crate::state::stimulus_library::definition::StimulusId;
+use crate::workbench::app::actions::stimulus;
 use crate::workbench::app::actions::workspace::symbol_in_place::{
     SymbolInPlaceExit, in_place_bounds, in_place_placement, in_place_session, in_place_session_mut,
     symbol_in_place_canvas_idle,
@@ -122,19 +127,19 @@ pub(super) const ROUTED: &[RoutedCommand<DesignFeature>] = &[
     },
     RoutedCommand {
         key: ids::COPY,
-        takes: in_editor,
+        takes: |reads| in_editor(reads) || in_stimulus_library(reads),
         enabled: can_copy,
         execute: copy_selection,
     },
     RoutedCommand {
         key: ids::PASTE,
-        takes: in_editor,
+        takes: |reads| in_editor(reads) || in_stimulus_library(reads),
         enabled: can_paste,
         execute: paste_clipboard,
     },
     RoutedCommand {
         key: ids::DUPLICATE,
-        takes: in_editor,
+        takes: |reads| in_editor(reads) || in_stimulus_library(reads),
         enabled: can_duplicate,
         execute: duplicate_selection,
     },
@@ -391,7 +396,9 @@ fn can_cut(reads: &Reads<'_, DesignFeature>) -> bool {
 }
 
 fn can_copy(reads: &Reads<'_, DesignFeature>) -> bool {
-    if symbol_editor(reads.wb.workspace, reads.model) {
+    if in_stimulus_library(reads) {
+        has_chosen_stimulus(reads)
+    } else if symbol_editor(reads.wb.workspace, reads.model) {
         symbol_selection_copyable(reads)
     } else {
         schematic_selection_has_live_object(&reads.model.schematic)
@@ -399,7 +406,9 @@ fn can_copy(reads: &Reads<'_, DesignFeature>) -> bool {
 }
 
 fn can_paste(reads: &Reads<'_, DesignFeature>) -> bool {
-    if symbol_editor(reads.wb.workspace, reads.model) {
+    if in_stimulus_library(reads) {
+        reads.model.stimuli_refusal().is_none() && reads.state.stimulus_clipboard.is_some()
+    } else if symbol_editor(reads.wb.workspace, reads.model) {
         !reads.model.active_view_read_only() && !reads.state.symbol.editor.clipboard.is_empty()
     } else {
         !reads.model.schematic_edit_read_only() && !reads.state.schematic_clipboard.is_empty()
@@ -407,7 +416,9 @@ fn can_paste(reads: &Reads<'_, DesignFeature>) -> bool {
 }
 
 fn can_duplicate(reads: &Reads<'_, DesignFeature>) -> bool {
-    if symbol_editor(reads.wb.workspace, reads.model) {
+    if in_stimulus_library(reads) {
+        reads.model.stimuli_refusal().is_none() && has_chosen_stimulus(reads)
+    } else if symbol_editor(reads.wb.workspace, reads.model) {
         symbol_selection_editable(reads) && symbol_selection_copyable(reads)
     } else {
         !reads.model.schematic_edit_read_only()
@@ -417,20 +428,7 @@ fn can_duplicate(reads: &Reads<'_, DesignFeature>) -> bool {
 
 fn can_delete(reads: &Reads<'_, DesignFeature>) -> bool {
     if in_stimulus_library(reads) {
-        !reads.model.safe_mode.project_read_only()
-            && reads
-                .state
-                .selected_stimulus_definition
-                .as_deref()
-                .is_some_and(|name| {
-                    reads
-                        .model
-                        .workspace
-                        .content
-                        .stimulus_library
-                        .by_name(name)
-                        .is_some()
-                })
+        reads.model.stimuli_refusal().is_none() && has_chosen_stimulus(reads)
     } else if symbol_editor(reads.wb.workspace, reads.model) {
         symbol_selection_editable(reads)
     } else {
@@ -438,6 +436,25 @@ fn can_delete(reads: &Reads<'_, DesignFeature>) -> bool {
             && (schematic_selection_has_deletable_object(&reads.model.schematic)
                 || super::hover_fallback(reads.state, reads.model).is_some())
     }
+}
+
+/// Whether the library has a stimulus selected for a command to act on.
+fn has_chosen_stimulus(reads: &Reads<'_, DesignFeature>) -> bool {
+    !stimulus::chosen_stimuli(
+        reads.state.selected_stimulus_definition.as_deref(),
+        &reads.state.stimulus_browser,
+        reads.model,
+    )
+    .is_empty()
+}
+
+/// The stimuli the library's selection names.
+fn chosen_stimuli(cx: &Cx<'_, DesignFeature>) -> Vec<StimulusId> {
+    stimulus::chosen_stimuli(
+        cx.state.selected_stimulus_definition.as_deref(),
+        &cx.state.stimulus_browser,
+        cx.model,
+    )
 }
 
 fn cut_selection(cx: &mut Cx<'_, DesignFeature>) {
@@ -455,7 +472,10 @@ fn cut_selection(cx: &mut Cx<'_, DesignFeature>) {
 /// Copy keeps only what the active sheet shows of the schematic's
 /// selection, then copies it.
 fn copy_selection(cx: &mut Cx<'_, DesignFeature>) {
-    if symbol_editor(cx.wb.workspace, cx.model) {
+    if cx.wb.workspace == Workspace::Stimulus {
+        let chosen = chosen_stimuli(cx);
+        stimulus::copy_stimuli(&chosen, &mut cx.state.stimulus_clipboard, cx.model, cx.wb);
+    } else if symbol_editor(cx.wb.workspace, cx.model) {
         if cx.state.symbol.editor.effective_selection().holds_drawing() {
             copy_selected_symbol_shape(&mut cx.state.symbol, cx.model, cx.wb);
         }
@@ -466,7 +486,21 @@ fn copy_selection(cx: &mut Cx<'_, DesignFeature>) {
 }
 
 fn paste_clipboard(cx: &mut Cx<'_, DesignFeature>) {
-    if symbol_editor(cx.wb.workspace, cx.model) {
+    if cx.wb.workspace == Workspace::Stimulus {
+        let state = &mut *cx.state;
+        let clipboard = state.stimulus_clipboard.clone();
+        stimulus::paste_stimuli(
+            clipboard.as_deref(),
+            &mut state.stimulus_exchange,
+            crate::workbench::app::actions::stimulus::LibraryParts {
+                selection: &mut state.selected_stimulus_definition,
+                editor: &mut state.stimulus_editor,
+                browser: &mut state.stimulus_browser,
+            },
+            cx.model,
+            cx.wb,
+        );
+    } else if symbol_editor(cx.wb.workspace, cx.model) {
         let modal_open = cx.application_modal_open();
         paste_symbol_shape(
             &mut cx.state.symbol,
@@ -482,7 +516,10 @@ fn paste_clipboard(cx: &mut Cx<'_, DesignFeature>) {
 }
 
 fn duplicate_selection(cx: &mut Cx<'_, DesignFeature>) {
-    if symbol_editor(cx.wb.workspace, cx.model) {
+    if cx.wb.workspace == Workspace::Stimulus {
+        let chosen = chosen_stimuli(cx);
+        stimulus::duplicate_definitions(&chosen, cx.state.stimulus_parts(), cx.model, cx.wb);
+    } else if symbol_editor(cx.wb.workspace, cx.model) {
         let modal_open = cx.application_modal_open();
         duplicate_selected_symbol_shape(
             &mut cx.state.symbol,
@@ -499,12 +536,8 @@ fn duplicate_selection(cx: &mut Cx<'_, DesignFeature>) {
 
 fn delete_selection(cx: &mut Cx<'_, DesignFeature>) {
     if cx.wb.workspace == Workspace::Stimulus {
-        crate::workbench::app::actions::stimulus::request_delete(
-            &mut cx.state.selected_stimulus_definition,
-            &mut cx.state.stimulus_editor,
-            cx.model,
-            cx.wb,
-        );
+        let chosen = chosen_stimuli(cx);
+        stimulus::request_delete(chosen, cx.state.stimulus_parts(), cx.model, cx.wb);
     } else if symbol_editor(cx.wb.workspace, cx.model) {
         let modal_open = cx.application_modal_open();
         delete_selected_symbol_item(&mut cx.state.symbol, cx.model, cx.wb, modal_open, false);
@@ -560,12 +593,22 @@ fn finds_in_design(reads: &Reads<'_, DesignFeature>) -> bool {
 /// box, which is Find's field, with the Replace row folded. The box is the
 /// Navigator tab's; the Component shelf that Place instance brings forward
 /// has none.
+///
+/// A workspace whose navigator draws a search box of its own (the Stimulus
+/// Library's, the Models browser's and the Verify views') finds in that box
+/// and stays where it is: Find there means find here.
 fn find_in_design(cx: &mut Cx<'_, DesignFeature>) {
     cx.state.find_replace.replacing = false;
-    cx.wb.activate(Workspace::Design);
+    let searches_its_own = matches!(
+        cx.wb.workspace,
+        Workspace::Stimulus | Workspace::Models | Workspace::Verify
+    );
+    if !searches_its_own {
+        cx.wb.activate(Workspace::Design);
+        cx.state.show_navigator();
+    }
     cx.wb.navigator_visible = true;
     cx.wb.drawer = Some(Drawer::Navigator);
-    cx.state.show_navigator();
     cx.wb.outbox.push(FocusNavigatorSearch);
 }
 

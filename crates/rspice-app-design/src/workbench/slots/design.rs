@@ -223,6 +223,11 @@ pub struct DesignState {
     /// slice, and the waveform each row draws. Runtime-only, because both are
     /// readings of the project rather than part of it.
     pub stimulus_browser: crate::workbench::docks::StimulusBrowserState,
+    /// What Copy in the library last took: the copied stimuli as a stimulus
+    /// file's text. It belongs to the app, not to one project, so Paste
+    /// brings them into another, as the schematic clipboard does. Never
+    /// persisted.
+    pub stimulus_clipboard: Option<String>,
     /// The net each hierarchy occurrence lights under "Selected net across
     /// hierarchy", keyed by root cell view and instance path. One master
     /// placed twice has one editor session, so the session cannot hold it.
@@ -340,6 +345,18 @@ impl DesignState {
             wb,
             runs,
             subcircuit_source: &mut self.subcircuit_source,
+        }
+    }
+
+    /// What the library's verbs move: the open stimulus, the field being
+    /// typed into it, and the list's selection.
+    pub(crate) fn stimulus_parts(
+        &mut self,
+    ) -> crate::workbench::app::actions::stimulus::LibraryParts<'_> {
+        crate::workbench::app::actions::stimulus::LibraryParts {
+            selection: &mut self.selected_stimulus_definition,
+            editor: &mut self.stimulus_editor,
+            browser: &mut self.stimulus_browser,
         }
     }
 

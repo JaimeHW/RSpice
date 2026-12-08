@@ -28,38 +28,26 @@ mod tests;
 
 pub use exchange::{copied_in, followed_stimuli};
 pub use library::{
-    DELETE_CHOSEN, DELETE_IN_USE, DeleteQuestion, commit_field, commit_pending_field,
-    delete_question, edit_family, edit_field, edit_name,
+    DELETE_CHOSEN, DELETE_IN_USE, DELETE_SEVERAL, DeleteQuestion, commit_field,
+    commit_pending_field, delete_question, edit_family, edit_field, edit_name,
 };
 pub(crate) use library::{
-    delete_definition, duplicate_definition, edit_kind, import_data_file, import_points,
-    new_definition, request_delete, stored_data_file, validate_library,
+    LibraryParts, chosen_stimuli, copy_stimuli, delete_definitions, duplicate_definitions,
+    edit_kind, import_data_file, import_points, new_definition, paste_stimuli, rename_stimulus,
+    request_delete, stored_data_file,
 };
 pub use on_source::place_selected_definition;
 pub(crate) use on_source::{
     link_selected_source, make_local_copy, make_selected_source_local,
-    open_selected_source_stimulus, show_user_on_schematic, source_verb_refusal,
+    open_selected_source_stimulus, source_verb_refusal,
 };
 
-/// What the engine contract says about one record.
+/// What the engine contract says about one record, read by the rules a run
+/// of the project reads the card by: the dialect, and which simulator the
+/// project's decks were written for.
 ///
-/// The audit strip and the library-wide check read the same function, so the
-/// tally a console line reports cannot disagree with the verdict the
-/// instrument is showing.
-pub(crate) fn contract_findings(
-    registry: &PropertyEditorSchema,
-    record: &StimulusDefinition,
-) -> Vec<crate::state::SourceContractFinding> {
-    contract_findings_under(
-        registry,
-        record,
-        rspice_core::netlist::SourceRules::default(),
-    )
-}
-
-/// [`contract_findings`] read by the rules a run of the project reads the
-/// card by: the dialect, and which simulator the project's decks were
-/// written for.
+/// The instrument, the list's marks and the Problems page read the same
+/// function, so none of them can disagree with another about a stimulus.
 pub(crate) fn contract_findings_under(
     registry: &PropertyEditorSchema,
     record: &StimulusDefinition,
@@ -194,12 +182,6 @@ pub(crate) struct UseTally {
     /// The name of each source using it, so a browser can answer a filter
     /// naming an instance without reading the project once per row.
     pub references: Vec<String>,
-}
-
-/// Whether anything the active plan reaches follows the selected stimulus.
-#[must_use]
-pub(crate) fn selected_definition_has_user(selection: Option<&str>, model: &Model) -> bool {
-    selection.is_some_and(|name| !design_users(model, name).is_empty())
 }
 
 /// The stimulus the library browser is on, by the name the library spells.

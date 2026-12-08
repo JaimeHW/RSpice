@@ -16,6 +16,8 @@ pub struct StimulusUser {
     pub component_id: u64,
     /// The source's deck spelling.
     pub reference: String,
+    /// Where it is drawn, which Show centres the drawing on.
+    pub position: crate::state::Point,
 }
 
 /// Everything in the project that uses one stimulus: each source that
@@ -73,6 +75,7 @@ impl Model {
                         cell_view: cell_view.clone(),
                         component_id: component.id,
                         reference: component.spice_instance_name(),
+                        position: component.pos,
                     })
             })
             .collect()

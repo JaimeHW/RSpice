@@ -321,7 +321,8 @@ fn related_route(
             | DiagnosticRoute::SheetOverflow { .. }
             | DiagnosticRoute::PartsNeedingModel { .. }
             | DiagnosticRoute::MarkNoConnect { .. }
-            | DiagnosticRoute::UpdateSymbolPins { .. },
+            | DiagnosticRoute::UpdateSymbolPins { .. }
+            | DiagnosticRoute::Stimulus { .. },
         )
         | None => None,
     }

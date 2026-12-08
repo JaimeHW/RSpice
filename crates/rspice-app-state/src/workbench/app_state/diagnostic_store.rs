@@ -245,6 +245,13 @@ pub enum DiagnosticRoute {
     /// A symbol opened with its pins brought in step with its cell's
     /// interface, as Update pins does.
     UpdateSymbolPins { symbol: CellViewRef },
+    /// One stimulus of the project's library, opened in the Stimulus Library
+    /// with the field the finding is about holding the keyboard, or its name
+    /// where the finding is about the whole stimulus.
+    Stimulus {
+        stimulus: crate::state::stimulus_library::definition::StimulusId,
+        field: Option<String>,
+    },
 }
 
 /// What following a sheet's overflow shows of it.
@@ -594,6 +601,9 @@ pub enum DiagnosticOwner {
     /// What stands outside a sheet's drawing area, per sheet: one finding
     /// for the sheet, however many objects it counts.
     DrawingSheet,
+    /// What the deck would refuse, or most likely not mean, in the project's
+    /// stimuli: one finding per field of a stimulus.
+    Stimuli,
 }
 
 impl DiagnosticOwner {
@@ -604,7 +614,7 @@ impl DiagnosticOwner {
     /// the assertion below holds this list to one owner per place. The tests
     /// that must drive every owner walk this list rather than naming the
     /// owners they happen to know about.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::DesignRules,
         Self::SymbolPins,
         Self::Dispatch,
@@ -613,6 +623,7 @@ impl DiagnosticOwner {
         Self::Lettering,
         Self::Import,
         Self::DrawingSheet,
+        Self::Stimuli,
     ];
 
     /// This owner's place in [`Self::ALL`].
@@ -626,6 +637,7 @@ impl DiagnosticOwner {
             Self::Lettering => 5,
             Self::Import => 6,
             Self::DrawingSheet => 7,
+            Self::Stimuli => 8,
         }
     }
 
@@ -639,6 +651,7 @@ impl DiagnosticOwner {
             Self::Lettering => "lettering",
             Self::Import => "import",
             Self::DrawingSheet => "drawing-sheet",
+            Self::Stimuli => "stimuli",
         }
     }
 }
@@ -700,6 +713,9 @@ pub enum DiagnosticInputs {
         subject: CellViewRef,
         sheet: Option<crate::state::SheetId>,
     },
+    /// The project's stimuli, and the rules the active test's run reads
+    /// their lines by.
+    Stimuli,
 }
 
 impl DiagnosticInputs {
@@ -713,6 +729,7 @@ impl DiagnosticInputs {
             Self::Lettering => DiagnosticOwner::Lettering,
             Self::Import { .. } => DiagnosticOwner::Import,
             Self::SheetOverflow { .. } => DiagnosticOwner::DrawingSheet,
+            Self::Stimuli => DiagnosticOwner::Stimuli,
         }
     }
 
@@ -763,6 +780,9 @@ impl DiagnosticInputs {
                 "the drawing {}, or the format of its sheet, has changed since this was reported",
                 subject.display_path()
             ),
+            Self::Stimuli => "the project's stimuli, or the simulator the test writes its deck \
+                              for, have changed since this was reported"
+                .to_owned(),
         }
     }
 
@@ -806,7 +826,7 @@ impl DiagnosticInputs {
                 let sheet = sheet.map_or_else(String::new, |sheet| sheet.to_string());
                 format!("{owner}\u{1f}{subject}\u{1f}{sheet}")
             }
-            Self::Dispatch | Self::RuleDeck | Self::Lettering => owner.to_owned(),
+            Self::Dispatch | Self::RuleDeck | Self::Lettering | Self::Stimuli => owner.to_owned(),
             Self::Run { run_sequence } => format!("{owner}\u{1f}{run_sequence:020}"),
             // After every run, and in the order the campaign dispatched them.
             Self::CampaignMember {
@@ -860,6 +880,7 @@ impl DiagnosticInputs {
             Self::SheetOverflow { subject, sheet } => {
                 super::model::sheet_overflow_digest(model, subject, *sheet)
             }
+            Self::Stimuli => stimuli_digest(model),
         }
     }
 
@@ -991,6 +1012,43 @@ impl<'a> DigestScope<'a> {
             .as_deref()
             .map_err(Clone::clone)
     }
+}
+
+/// The digest of what the stimulus findings read: every stimulus as its line
+/// is written from it, a stored table by its fingerprint rather than its
+/// bytes, and the rules the active test's run reads the lines by.
+///
+/// Over the records rather than over their stored form: a table of a million
+/// samples would otherwise be encoded again on every frame the batch is
+/// asked whether it stands.
+fn stimuli_digest(model: &Model) -> Result<ContentDigest, String> {
+    let stimuli = model
+        .workspace
+        .content
+        .stimulus_library
+        .definitions()
+        .iter()
+        .map(|stimulus| {
+            (
+                stimulus.id().to_string(),
+                stimulus.name(),
+                format!("{:?}", stimulus.component_type()),
+                &stimulus.value,
+                &stimulus.params,
+                stimulus
+                    .data_file
+                    .as_ref()
+                    .map(|file| (file.reference(), file.fingerprint().to_string())),
+            )
+        })
+        .collect::<Vec<_>>();
+    let options = &model.sim_setup.options;
+    digest_of(&(
+        model.workspace.content.project.id(),
+        stimuli,
+        format!("{:?}", options.compatibility),
+        format!("{:?}", options.source_simulator),
+    ))
 }
 
 pub(super) fn digest_of(material: &impl serde::Serialize) -> Result<ContentDigest, String> {
@@ -1588,7 +1646,8 @@ impl Model {
                 | DiagnosticInputs::RuleDeck
                 | DiagnosticInputs::Lettering
                 | DiagnosticInputs::Import { .. }
-                | DiagnosticInputs::SheetOverflow { .. } => false,
+                | DiagnosticInputs::SheetOverflow { .. }
+                | DiagnosticInputs::Stimuli => false,
             })
             .map(|batch| batch.inputs.clone())
             .collect();
@@ -1625,7 +1684,8 @@ impl Model {
                 | DiagnosticInputs::RuleDeck
                 | DiagnosticInputs::Lettering
                 | DiagnosticInputs::Import { .. }
-                | DiagnosticInputs::SheetOverflow { .. } => false,
+                | DiagnosticInputs::SheetOverflow { .. }
+                | DiagnosticInputs::Stimuli => false,
             })
             .map(|batch| batch.inputs.clone())
             .collect();
