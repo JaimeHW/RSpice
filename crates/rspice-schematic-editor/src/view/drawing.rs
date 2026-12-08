@@ -1511,6 +1511,77 @@ fn draw_component_labels(
     }
 }
 
+/// The stimulus a follower follows, lettered on the line after its value
+/// and in the colour the canvas letters a swept value in: both say the
+/// source's drive is set somewhere other than on the part. A source whose
+/// stimulus the project no longer has says so in the warning colour, because
+/// it drives nothing.
+///
+/// The value's own anchor and alignment place it, so the name keeps to the
+/// side of the value away from the symbol however the part is turned, and it
+/// is hidden wherever the value is.
+pub(crate) fn draw_stimulus_name(
+    painter: &Painter,
+    viewport: &Viewport,
+    component: &Component,
+    stimulus: Option<&str>,
+    visibility: SchematicParameterLabelVisibility,
+    palette: &Palette,
+) {
+    if !component.display_mode.show_value(visibility)
+        || label_layout::instance_value_class(component) != label_layout::ValueClass::Value
+    {
+        return;
+    }
+    let pos = viewport.schematic_to_screen(component.pos);
+    let scale = viewport.zoom;
+    let Some(size) = lod::companion_size(
+        component.value_label_pos.size_world(INSTANCE_VALUE_WORLD),
+        component.name_label_pos.size_world(INSTANCE_NAME_WORLD),
+        scale,
+        painter.pixels_per_point(),
+    ) else {
+        return;
+    };
+    let (text, color) = match stimulus {
+        Some(name) => (name, palette.accent),
+        None => ("deleted stimulus", palette.warn),
+    };
+    let font = rspice_ui_kit::theme::sans(size, rspice_ui_kit::theme::FontWeight::Regular);
+    let line = painter
+        .fonts_mut(|fonts| rspice_ui_kit::text::layout_no_wrap(fonts, text, font.clone(), color))
+        .size()
+        .y;
+    let layout = compute_label_layout(pos, scale, component);
+    // A value that stands on its anchor grows away from the symbol upward;
+    // one hung from it or centred on it grows downward.
+    let step = if layout.value_align.y() == egui::Align::Max {
+        -line
+    } else {
+        line
+    };
+    if layout.value_upward {
+        // Turned a quarter counter-clockwise, the next line is to the right.
+        paint_upward_text(
+            painter,
+            layout.value_pos + Vec2::new(step, 0.0),
+            layout.value_align,
+            text,
+            font,
+            color,
+        );
+    } else {
+        rspice_ui_kit::text::paint_text(
+            painter,
+            layout.value_pos + Vec2::new(0.0, step),
+            layout.value_align,
+            text,
+            font,
+            color,
+        );
+    }
+}
+
 /// A value a drawing lettered in several texts, each where and as large as
 /// the drawing set it.
 pub(super) fn draw_value_pieces(

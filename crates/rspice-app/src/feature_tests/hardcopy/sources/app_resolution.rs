@@ -121,6 +121,86 @@ fn global_app_resolver_uses_exact_active_design_registry_identity() {
     );
 }
 
+/// A printed schematic letters a source that follows a stimulus with the
+/// stimulus's values, as the canvas does. The source's own fields hold no
+/// drive, and printed from them it read as a source with no waveform.
+#[test]
+fn a_printed_schematic_letters_a_follower_with_its_stimulus_values() {
+    use rspice_app_state::state::ComponentType;
+    use rspice_app_state::state::stimulus_library::definition::StimulusDefinition;
+    use rspice_design::schematic::value_label::component_value_label;
+
+    let mut state = AppState::default();
+    let mut stimulus = StimulusDefinition::new(
+        "sensor_drive",
+        ComponentType::VoltageSourceSin,
+        rspice_app_state::state::stimulus_library::now_unix_ms,
+    )
+    .expect("stimulus");
+    stimulus.value = "0".to_owned();
+    stimulus.params = "va=3m freq=1k".to_owned();
+    let id = state
+        .model
+        .schematic
+        .add_component(ComponentType::VoltageSourceSin, Point::new(40, 40));
+    let placed = state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .iter_mut()
+        .find(|component| component.id == id)
+        .expect("placed");
+    stimulus
+        .use_on(placed)
+        .expect("the source follows the stimulus");
+    let follower = placed.clone();
+    state
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .insert(stimulus)
+        .expect("insert");
+    let driven = state
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .driven(&follower)
+        .into_owned();
+    let expected = component_value_label(&driven).into_owned();
+    assert!(expected.contains("3m"), "{expected}");
+    assert_ne!(
+        component_value_label(&follower),
+        expected,
+        "the follower's own fields letter something else"
+    );
+
+    let reference = state.model.workspace.content.active_view.clone();
+    state
+        .workbench
+        .documents
+        .activate(WorkspaceDocumentId::CellView(reference));
+    let source_key = format!(
+        "project:{}:cell-view:{}",
+        state.model.workspace.content.project.id().as_uuid(),
+        state.model.workspace.content.active_key()
+    );
+    let printed =
+        resolve_retained_hardcopy_source(&state, &source_key, HardcopyScope::ActiveDocument)
+            .expect("the drawing prints");
+    let HardcopySemanticDocument::Schematic(schematic) = printed.semantic_document() else {
+        panic!("expected schematic")
+    };
+    let lettered = schematic
+        .components
+        .iter()
+        .find(|printed| printed.component.id == id)
+        .map(|printed| component_value_label(&printed.component).into_owned());
+    assert_eq!(lettered.as_deref(), Some(expected.as_str()));
+}
+
 #[test]
 fn ungoverned_current_sheet_and_worker_use_the_canvas_project_default() {
     let mut state = AppState::default();

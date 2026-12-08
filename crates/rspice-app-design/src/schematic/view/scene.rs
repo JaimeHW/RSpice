@@ -335,13 +335,10 @@ fn plotted_trace_inks(state: &CanvasFacts<'_>) -> TraceInks {
     (wires, colours)
 }
 
-/// The values of the swept part whose value the pointer is on, named in a
-/// tooltip: `R1 resistance: 1k, 2k, 4k`.
-/// Each source of the open drawing that follows a stimulus, as the stimulus
-/// drives it, by part id: the canvas draws and letters it from there.
-fn follower_drives(
-    model: &Model,
-) -> std::collections::HashMap<u64, rspice_design::schematic::component::Component> {
+/// Each source of the open drawing that follows a stimulus, by part id, as
+/// the stimulus drives it and with the stimulus's name: the canvas draws and
+/// letters it from there.
+fn follower_drives(model: &Model) -> HashMap<u64, scene::FollowerDrive> {
     let stimuli = &model.workspace.content.stimulus_library;
     model
         .schematic
@@ -349,10 +346,23 @@ fn follower_drives(
         .components
         .iter()
         .filter(|part| part.follows.is_some())
-        .map(|part| (part.id, stimuli.driven(part).into_owned()))
+        .map(|part| {
+            (
+                part.id,
+                scene::FollowerDrive {
+                    driven: stimuli.driven(part).into_owned(),
+                    stimulus: stimuli
+                        .drive_of(part)
+                        .stimulus()
+                        .map(|held| held.name().to_owned()),
+                },
+            )
+        })
         .collect()
 }
 
+/// The values of the swept part whose value the pointer is on, named in a
+/// tooltip: `R1 resistance: 1k, 2k, 4k`.
 fn show_swept_values(
     painter: &Painter,
     available: Rect,

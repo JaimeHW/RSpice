@@ -11,7 +11,7 @@ use super::{
         ConductorInk, JunctionPaint, ProbeEmphasis, ProbeVisualStatus, bus_band_width_pt,
         bus_tap_width_pt, chain_conductors, draw_bus, draw_bus_tap, draw_component, draw_conductor,
         draw_hover_halo, draw_hover_outline, draw_junction, draw_no_connect_marks,
-        draw_open_pin_marks, draw_probe, draw_wire_bridge, probe_world_bounds,
+        draw_open_pin_marks, draw_probe, draw_stimulus_name, draw_wire_bridge, probe_world_bounds,
         stale_instance_palette,
     },
     net_labels::{NetLabelPaint, draw_net_label_attached, world_bounds as net_label_world_bounds},
@@ -98,9 +98,21 @@ pub struct SceneOverlays<'a> {
     /// What each part the run set sweeps letters in its value's place, such
     /// as `1k…10k (4)`, in the accent colour; absent for a part not swept.
     pub swept_values: &'a HashMap<u64, String>,
-    /// Each source that follows a stimulus, as the stimulus drives it: it is
-    /// drawn and lettered from there. Absent for every other part.
-    pub drives: &'a HashMap<u64, rspice_design::schematic::component::Component>,
+    /// Each source that follows a stimulus, by part id: it is drawn and
+    /// lettered as the stimulus drives it, with the stimulus's name beside it.
+    /// Absent for every other part.
+    pub drives: &'a HashMap<u64, FollowerDrive>,
+}
+
+/// One source that follows a stimulus, as the canvas draws it.
+#[derive(Debug, Clone)]
+pub struct FollowerDrive {
+    /// The source as its stimulus drives it: what its symbol and value are
+    /// drawn from.
+    pub driven: rspice_design::schematic::component::Component,
+    /// The stimulus's name, or `None` when the project no longer has the
+    /// stimulus the source follows.
+    pub stimulus: Option<String>,
 }
 
 pub struct SceneSymbols<'a> {
@@ -349,7 +361,8 @@ pub fn draw_content(
         } else {
             palette
         };
-        let component = overlays.drives.get(&component.id).unwrap_or(component);
+        let follower = overlays.drives.get(&component.id);
+        let component = follower.map_or(component, |follower| &follower.driven);
         // A swept part letters its values where its value stands, in the
         // accent colour; the drawing keeps the value it holds.
         let swept;
@@ -380,6 +393,16 @@ pub fn draw_content(
             view.parameter_labels,
             palette,
         );
+        if let Some(follower) = follower {
+            draw_stimulus_name(
+                painter,
+                viewport,
+                component,
+                follower.stimulus.as_deref(),
+                view.parameter_labels,
+                palette,
+            );
+        }
         if let Some(open) = overlays.open_pins.get(&component.id) {
             draw_open_pin_marks(
                 painter,

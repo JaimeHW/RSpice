@@ -693,7 +693,7 @@ fn prepare_schematic_resolution(
     PreparedRetainedHardcopyResolution::try_capture(RetainedHardcopySourceInput::Schematic {
         project_id: reads.model.workspace.content.project.id(),
         identity,
-        schematic: reads.model.schematic.editor_ref().design.clone(),
+        schematic: printed_schematic(reads.model),
         selection: reads.model.schematic.session.editor.selection.clone(),
         library_manager: reads.model.library_manager.clone(),
         schematic_buffers: reads.model.workspace.content.schematic_buffers.clone(),
@@ -727,6 +727,30 @@ fn prepare_schematic_resolution(
         scope,
         parameter_labels: reads.parameter_labels,
     })
+}
+
+/// The drawing on screen as a page letters it: each source that follows a
+/// stimulus is lettered as the stimulus drives it, through the same resolver
+/// the canvas and the netlist read. A follower's own fields hold no drive, so
+/// printed from them it read as a source with no waveform.
+fn printed_schematic(model: &Model) -> rspice_design::schematic::owned::Schematic {
+    let design = model.schematic.editor_ref().design;
+    if !design
+        .document()
+        .components
+        .iter()
+        .any(|component| component.follows.is_some())
+    {
+        return design.clone();
+    }
+    let stimuli = &model.workspace.content.stimulus_library;
+    let mut document = design.clone().into_document();
+    for component in &mut document.components {
+        if component.follows.is_some() {
+            *component = stimuli.driven(component).into_owned();
+        }
+    }
+    rspice_design::schematic::owned::Schematic::from_document(document)
 }
 
 fn capture_hardcopy_run(run: SimulationRun) -> HardcopyRun {
