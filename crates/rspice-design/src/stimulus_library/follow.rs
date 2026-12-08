@@ -46,7 +46,8 @@ impl<'a> Drive<'a> {
     pub fn defect(&self, component: &Component) -> Option<String> {
         match self {
             Self::Missing(_) => Some(format!(
-                "{} follows a stimulus this project no longer has. Use another stimulus on it.",
+                "{} follows a stimulus this project no longer has. Use another stimulus on it, \
+                 or make it local.",
                 component.name
             )),
             Self::Local | Self::Follows(_) => None,
@@ -510,7 +511,11 @@ mod tests {
             .expect("the name is free");
 
         assert_eq!(library.drive_of(&component), Drive::Missing(old.id()));
-        assert!(library.drive_of(&component).defect(&component).is_some());
+        let defect = library
+            .drive_of(&component)
+            .defect(&component)
+            .expect("a source following a deleted stimulus is a defect");
+        assert!(defect.ends_with("Use another stimulus on it, or make it local."));
         assert!(library.make_local_copy(&mut component).is_err());
     }
 
