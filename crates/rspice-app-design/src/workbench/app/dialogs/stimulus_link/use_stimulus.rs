@@ -639,13 +639,13 @@ fn preview_pane(
             ui.spacing_mut().item_spacing.y = 0.0;
             // The candidate follows the picked stimulus, so both rows are read
             // through the project's source data as the run reads them.
-            let mut specs = vec![source_preview::preview_spec(
-                component,
-                source_data,
-                &session.variables,
-            )];
+            let mut specs = vec![
+                source_preview::preview_spec(component, source_data, &session.variables)
+                    .map(|source| source.under(&session.occurrence)),
+            ];
             specs.extend(after.map(|candidate| {
                 source_preview::preview_spec(candidate, source_data, &session.variables)
+                    .map(|source| source.under(&session.occurrence))
             }));
             // Both rows over one window that holds both shapes, so an edge in
             // one stands over the same time in the other, and a stimulus whose

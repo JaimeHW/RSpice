@@ -58,6 +58,7 @@ pub fn render_tabbed_property_dialog(
             data_root: state.data_root.as_deref(),
             timing: state.preview_timing,
             variables: &state.preview_variables,
+            occurrence: &state.preview_occurrence,
             stimulus_library,
             registry,
         },
@@ -143,6 +144,9 @@ struct ComponentPreview<'a> {
     variables: &'a crate::simulation::stimulus_realize::PreviewVariables,
     /// The project's stimuli, which a follower's draft is read against.
     stimulus_library: &'a crate::state::StimulusLibrary,
+    /// The occurrence of the cell being edited, which names the instance the
+    /// run draws a noise train for.
+    occurrence: &'a crate::state::InstancePath,
     registry: &'a PropertyEditorSchema,
 }
 
@@ -280,6 +284,7 @@ fn source_preview_card(
                 ),
                 preview.variables,
             )
+            .map(|source| source.under(preview.occurrence))
         });
     let curves = crate::properties::source_preview::source_curves(&[spec], timing);
     crate::properties::source_preview::paint_preview_card(ui, &curves, timing, unit);
@@ -571,6 +576,7 @@ mod tests {
             data_root: state.data_root.as_deref(),
             timing: state.preview_timing,
             variables: &state.preview_variables,
+            occurrence: &state.preview_occurrence,
             stimulus_library: &NO_STIMULI,
             registry,
         }

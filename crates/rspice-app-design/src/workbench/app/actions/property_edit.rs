@@ -726,6 +726,7 @@ pub fn open_property_editor_in(
             )
             .with_preview_timing(stimulus_preview_timing(model))
             .with_preview_variables(stimulus_preview_variables(model))
+            .with_preview_occurrence(model.workspace.content.occurrence_path())
             .with_model_reads(model_reads),
         );
         parts.tabbed_property_dialog.draft.empty_readings = empty_readings;

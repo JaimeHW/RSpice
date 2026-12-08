@@ -235,8 +235,22 @@ impl SourceCurves {
 /// draws a noise train for, and the variables it reads.
 pub(crate) struct PreviewSource {
     spec: SourceSpec,
+    /// The name a run draws the source's noise under, which seeds it.
     name: String,
     used: Vec<VariableUsed>,
+}
+
+impl PreviewSource {
+    /// This source as a run of the design reaches it at `occurrence`: below
+    /// the top cell the run flattens its element name under the instance
+    /// path, and draws its noise under that name.
+    #[must_use]
+    pub(crate) fn under(mut self, occurrence: &crate::state::InstancePath) -> Self {
+        if let Ok(name) = occurrence.engine_name_for(&self.name) {
+            self.name = name;
+        }
+        self
+    }
 }
 
 /// This source's specification as the engine reads it, or why it cannot.
@@ -256,9 +270,11 @@ pub(crate) fn preview_spec(
     let read = stimulus_realize::read_source(component, source_data, variables)?;
     match stimulus_realize::preview_defect(&read.spec) {
         Some(defect) => Err(defect),
+        // The element the deck writes, which is what the run seeds a noise
+        // train by: a source drawn `src` is written `Vsrc`.
         None => Ok(PreviewSource {
             spec: read.spec,
-            name: component.spice_instance_name(),
+            name: component.engine_element_name(),
             used: read.used,
         }),
     }
@@ -1155,6 +1171,29 @@ pub(crate) fn paint_preview_card(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A preview draws a source's noise under the name the run seeds it by:
+    /// the element the deck writes, under the instance path of the
+    /// occurrence being edited, not the name as drawn.
+    #[test]
+    fn a_preview_seeds_noise_by_the_name_the_run_writes() {
+        let mut component = Component::new(
+            1,
+            crate::state::ComponentType::VoltageSource,
+            crate::state::Point::origin(),
+        );
+        component.name = "src".to_owned();
+        component.value = "0".to_owned();
+        let source = preview_spec(
+            &component,
+            crate::simulation::table_route::fixture_source_data(),
+            &PreviewVariables::none(),
+        )
+        .expect("a level the engine reads");
+        assert_eq!(source.name, "Vsrc");
+        let below = crate::state::InstancePath::parse("/X1").expect("a path");
+        assert_eq!(source.under(&below).name.to_ascii_uppercase(), "X1.VSRC");
+    }
 
     /// A definition refused because the active test leaves a variable it
     /// reads without a value draws its type's calm mark; one that reads a

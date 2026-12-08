@@ -56,6 +56,10 @@ pub struct TabbedPropertyDialogState {
     /// design variable with, as the test's run does.
     pub(super) preview_variables: crate::simulation::stimulus_realize::PreviewVariables,
 
+    /// The occurrence of the cell being edited, which the preview names a
+    /// noise source's instance under, as the run does.
+    pub(super) preview_occurrence: crate::state::InstancePath,
+
     /// The instance parameters the bound model reads, when that is known:
     /// the form offers only those, as the inspector does.
     pub(super) model_reads: Option<&'static [&'static str]>,
@@ -71,6 +75,7 @@ pub struct ComponentPropertySession {
     data_root: Option<std::path::PathBuf>,
     preview_timing: crate::simulation::stimulus_realize::PreviewTiming,
     preview_variables: crate::simulation::stimulus_realize::PreviewVariables,
+    preview_occurrence: crate::state::InstancePath,
     model_reads: Option<&'static [&'static str]>,
 }
 
@@ -87,6 +92,7 @@ impl ComponentPropertySession {
             data_root: None,
             preview_timing: crate::simulation::stimulus_realize::PreviewTiming::default(),
             preview_variables: crate::simulation::stimulus_realize::PreviewVariables::none(),
+            preview_occurrence: crate::state::InstancePath::root(),
             model_reads: None,
         }
     }
@@ -101,6 +107,7 @@ impl ComponentPropertySession {
             data_root: None,
             preview_timing: crate::simulation::stimulus_realize::PreviewTiming::default(),
             preview_variables: crate::simulation::stimulus_realize::PreviewVariables::none(),
+            preview_occurrence: crate::state::InstancePath::root(),
             model_reads: None,
         }
     }
@@ -146,6 +153,14 @@ impl ComponentPropertySession {
         self.preview_variables = preview_variables;
         self
     }
+
+    /// Bind the occurrence of the cell being edited, under which the run
+    /// names the instance a noise preview is drawn for.
+    #[must_use]
+    pub fn with_preview_occurrence(mut self, occurrence: crate::state::InstancePath) -> Self {
+        self.preview_occurrence = occurrence;
+        self
+    }
 }
 
 /// Live display projection.
@@ -174,11 +189,13 @@ impl TabbedPropertyDialogState {
             data_root,
             preview_timing,
             preview_variables,
+            preview_occurrence,
             model_reads,
         } = session;
         self.data_root = data_root;
         self.preview_timing = preview_timing;
         self.preview_variables = preview_variables;
+        self.preview_occurrence = preview_occurrence;
         self.model_reads = model_reads;
         self.open = true;
         self.component_id = Some(component_id);

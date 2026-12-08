@@ -82,6 +82,9 @@ pub struct StimulusLinkDialogState {
     /// The active test's variables, which every preview here reads a field
     /// holding one with.
     variables: crate::simulation::stimulus_realize::PreviewVariables,
+    /// The occurrence of the cell the source is drawn in, which names the
+    /// instance a run draws its noise for.
+    occurrence: crate::state::InstancePath,
     /// Use: the stimulus the reader has picked.
     pub pick: Option<String>,
     /// Use: what the reader has typed into the list filter.
@@ -327,6 +330,7 @@ fn shown_source(model: &Model, component: &Component) -> StimulusLinkDialogState
         nets,
         timing: crate::workbench::app::actions::property_edit::stimulus_preview_timing(model),
         variables: crate::workbench::app::actions::property_edit::stimulus_preview_variables(model),
+        occurrence: model.workspace.content.occurrence_path(),
         ..StimulusLinkDialogState::default()
     }
 }
