@@ -691,7 +691,7 @@ fn driven_cell(model: &Model, source: &PlacedSource) -> Cell {
     if !source.on_testbench() {
         let cell = drawn_in(model, source);
         return Cell::text(format!("drawn in {cell}")).hint(format!(
-            "{} is drawn inside {cell}, and every instance of {cell} drives it as drawn, so a \
+            "{} is drawn inside {cell}, and every copy of {cell} drives it as drawn, so a \
              test chooses no stimulus for it. Show in schematic opens {cell} with it selected.",
             source.reference
         ));

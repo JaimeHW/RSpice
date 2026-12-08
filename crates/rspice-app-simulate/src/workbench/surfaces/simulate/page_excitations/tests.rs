@@ -1,3 +1,7 @@
+//! The Stimuli page's own readings, without a frame: the verdict a row
+//! states, the cell that names what drives it, what the bar offers for a
+//! selection, and the line counting what the test drives otherwise.
+
 use super::verbs::Offer;
 use super::{
     Tone, component_of, drawn_words, duplicate_port_note, port_verdict, readers_cell, row_key,

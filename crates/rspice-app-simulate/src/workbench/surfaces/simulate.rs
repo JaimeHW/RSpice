@@ -13,7 +13,7 @@ pub mod lifecycle;
 pub(crate) mod name_field;
 mod output_evidence;
 mod page_connect_rules;
-pub mod page_excitations;
+pub(crate) mod page_excitations;
 pub mod page_kit;
 pub mod page_models;
 pub mod page_outputs;
