@@ -10,10 +10,12 @@
 //! a column's extremes are exactly its points' extremes and the level at its
 //! two edges, and nothing is missed.
 //!
-//! A file is read by the engine's own loader with the card's scaling, as the
-//! run reads it, and remembered as the table stands (a file's length and
-//! modified time, or the generation of a table kept in the engine's memory),
-//! so a preview asking every frame reads it once.
+//! A file is read by the engine's own loader and scaled as the card scales
+//! it, as the run reads it, and remembered as the table stands (a file's
+//! length and modified time, or the generation of a table kept in the
+//! engine's memory), so a preview asking every frame reads it once. The parse
+//! is the one every reader of the table shares, so a card that scales it
+//! differently scales that parse rather than parsing the table again.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -216,9 +218,10 @@ fn read_file(
     const REMEMBERED: usize = 16;
     static READ: OnceLock<Mutex<HashMap<FileKey, ReadTable>>> = OnceLock::new();
 
+    let standing = crate::simulation::table_route::table_standing(path)?;
     let key = (
         PathBuf::from(path),
-        crate::simulation::table_route::table_standing(path)?,
+        standing,
         scaling.map(f64::to_bits),
         channel,
         repeat_from.map(f64::to_bits),
@@ -231,23 +234,23 @@ fn read_file(
         return table.clone();
     }
     let [time_scale, value_scale, time_offset, value_offset] = scaling;
-    let table = rspice_core::device::pwl_file::load_pwl_file_with_limits(
-        path,
-        channel,
-        rspice_core::engine::ResourceLimits::default(),
-    )
-    .map_err(|error| error.to_string())
-    .map(|waveform| {
-        let waveform = waveform.with_scaling(time_scale, value_scale, time_offset, value_offset);
-        let points = waveform
-            .scaled_knot_times()
-            .map(|time| (time, waveform.value_at(time)))
-            .collect::<Vec<_>>();
-        (
-            Arc::new(points),
-            waveform.physical_repeat_geometry(repeat_from),
-        )
-    });
+    let table =
+        crate::simulation::table_route::parsed_table(path, standing, channel).map(|parsed| {
+            let waveform = rspice_core::device::pwl_file::PwlWaveform::clone(&parsed).with_scaling(
+                time_scale,
+                value_scale,
+                time_offset,
+                value_offset,
+            );
+            let points = waveform
+                .scaled_knot_times()
+                .map(|time| (time, waveform.value_at(time)))
+                .collect::<Vec<_>>();
+            (
+                Arc::new(points),
+                waveform.physical_repeat_geometry(repeat_from),
+            )
+        });
     if read.len() >= REMEMBERED {
         read.clear();
     }

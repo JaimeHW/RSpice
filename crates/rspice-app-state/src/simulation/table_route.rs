@@ -26,10 +26,10 @@ use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::product::ContentDigest;
-use rspice_core::device::pwl_file::{register_table, registered_table};
+use rspice_core::device::pwl_file::{PwlWaveform, register_table, registered_table};
 use rspice_design::stimulus_library::definition::StoredDataFile;
 use rspice_design::stimulus_library::library::StimulusLibrary;
 use rspice_simulation::netlist_gen::{NetlistSourceData, NetlistSourceHost, TableRoute};
@@ -386,30 +386,51 @@ fn refusal_as_it_stands(
     standing: TableStanding,
     wav_channel: Option<u16>,
 ) -> Option<String> {
+    parsed_table(path, standing, wav_channel).err()
+}
+
+/// The table at `path` as it stands, read through `wav_channel`, as the
+/// engine's loader reads it before any card scales, delays or repeats it; or
+/// why the loader cannot read it.
+///
+/// Parsed once per table as it stands and shared: every card reading the
+/// table reads this one parse, whatever it scales, delays or repeats it by,
+/// so an edit of those parses nothing, and a table that changed is another
+/// standing and is parsed again.
+pub(crate) fn parsed_table(
+    path: &str,
+    standing: TableStanding,
+    wav_channel: Option<u16>,
+) -> Result<Arc<PwlWaveform>, String> {
     /// More tables than this at once is not a working set; start over.
     const REMEMBERED: usize = 64;
-    static CHECKED: OnceLock<Mutex<HashMap<TableStamp, Option<String>>>> = OnceLock::new();
+    static PARSED: OnceLock<Mutex<HashMap<TableStamp, Result<Arc<PwlWaveform>, String>>>> =
+        OnceLock::new();
 
     let stamp = (PathBuf::from(path), standing, wav_channel);
-    let mut checked = CHECKED
+    let mut parsed = PARSED
         .get_or_init(Mutex::default)
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(answer) = checked.get(&stamp) {
-        return answer.clone();
+    if let Some(table) = parsed.get(&stamp) {
+        return table.clone();
     }
-    let answer = rspice_core::device::pwl_file::load_pwl_file_with_limits(
+    #[cfg(any(test, feature = "test-support"))]
+    rspice_simulation_contract::cost_probe::record(
+        rspice_simulation_contract::cost_probe::Derivation::TableParse,
+    );
+    let table = rspice_core::device::pwl_file::load_pwl_file_with_limits(
         path,
         wav_channel,
         rspice_core::ResourceLimits::default(),
     )
-    .err()
-    .map(|error| error.to_string());
-    if checked.len() >= REMEMBERED {
-        checked.clear();
+    .map(Arc::new)
+    .map_err(|error| error.to_string());
+    if parsed.len() >= REMEMBERED {
+        parsed.clear();
     }
-    checked.insert(stamp, answer.clone());
-    answer
+    parsed.insert(stamp, table.clone());
+    table
 }
 
 /// The table a file-backed source reads, by the reference the source

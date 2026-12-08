@@ -2,9 +2,10 @@
 //!
 //! A frame that reads a stimulus again paints exactly what a frame that kept
 //! its reading paints, so these count instead of reading: the probe counts
-//! every netlist line written and every walk of the project's uses or of
-//! the design, and a frame in which nothing changed may write none and walk
-//! none, as an edit may walk only what it changed. Kept
+//! every netlist line written, every walk of the project's uses or of the
+//! design and every table parsed, and a frame in which nothing changed may
+//! write none and walk none, as an edit may walk or parse only what it
+//! changed. Kept
 //! readings are only safe if a change reaches them, so the same frames are
 //! read after an edit, an undo and a rename.
 
@@ -241,6 +242,59 @@ fn a_field_edit_walks_no_follower_of_a_large_design() {
         app.state.model.stimulus_use_index().count(id),
         users,
         "and every follower is still counted"
+    );
+}
+
+/// A File stimulus's table is parsed once however its card scales it: after
+/// an edit of its Value scale the instrument and the list draw it again, and
+/// both read the table already parsed.
+#[test]
+fn a_value_scale_edit_parses_no_table() {
+    use rspice_app_design::workbench::state::stimulus_editor::write_field;
+    const FILE: &str = "scaled_once.csv";
+    let mut app = RSpiceApp::test_instance();
+    let library = &mut app.state.model.workspace.content.stimulus_library;
+    let mut file = library
+        .new_definition(StimulusFamily::PwlFile, StimulusKind::Voltage)
+        .expect("a file")
+        .clone();
+    write_field(&mut file, "file", FILE);
+    let rows: String = (0..400_u32)
+        .map(|row| format!("{row}e-9 {}\n", 1.25 * f64::from(row % 2)))
+        .collect();
+    file.data_file = Some(StoredDataFile::new(FILE, rows.into_bytes()));
+    library.replace(file.clone()).expect("stored");
+    app.state.design.selected_stimulus_definition = Some(file.name().to_owned());
+    app.state.open_project_session();
+    app.state.workbench.activate(Workspace::Stimulus);
+    let mut frames = Frames::new();
+    for _ in 0..3 {
+        frames.draw(&mut app);
+    }
+    let drawn = (
+        app.state.design.stimulus_editor.evaluations(),
+        app.state.design.stimulus_browser.evaluations(),
+    );
+
+    reset();
+    edit_field(
+        file.id(),
+        &mut app.state.model,
+        &mut app.state.workbench,
+        "vscale",
+        "2",
+    );
+    frames.draw(&mut app);
+    frames.draw(&mut app);
+    assert!(
+        app.state.design.stimulus_editor.evaluations() > drawn.0
+            && app.state.design.stimulus_browser.evaluations() > drawn.1,
+        "the instrument and the list drew the scaled table"
+    );
+    assert_eq!(
+        count(Derivation::TableParse),
+        0,
+        "a Value scale edit parsed the table again"
     );
 }
 

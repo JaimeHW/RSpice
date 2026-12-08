@@ -37,10 +37,15 @@ pub enum Derivation {
     /// Reading who uses each stimulus: a walk of every placed source in
     /// every cell view and of every test's choices.
     StimulusUses,
+    /// Parsing a data file's table: its every row read into points.
+    TableParse,
 }
 
+/// How many derivations are counted.
+const SLOTS: usize = 7;
+
 thread_local! {
-    static COUNTS: Cell<[usize; 6]> = const { Cell::new([0; 6]) };
+    static COUNTS: Cell<[usize; SLOTS]> = const { Cell::new([0; SLOTS]) };
 }
 
 const fn slot(derivation: Derivation) -> usize {
@@ -51,6 +56,7 @@ const fn slot(derivation: Derivation) -> usize {
         Derivation::PlanValidation => 3,
         Derivation::SourceLine => 4,
         Derivation::StimulusUses => 5,
+        Derivation::TableParse => 6,
     }
 }
 
@@ -71,7 +77,7 @@ pub fn count(derivation: Derivation) -> usize {
 
 /// Forget everything counted so far on this thread.
 pub fn reset() {
-    COUNTS.with(|counts| counts.set([0; 6]));
+    COUNTS.with(|counts| counts.set([0; SLOTS]));
 }
 
 #[cfg(test)]
