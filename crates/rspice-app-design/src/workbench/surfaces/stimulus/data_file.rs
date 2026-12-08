@@ -1,9 +1,9 @@
 //! The two shapes read from a file: a `PWL FILE` table and a wave file.
 //!
-//! Both keep the file's bytes in the stimulus. The form says which file is
-//! stored and how large it is, takes another through Import, and holds what
-//! the line takes beside the file: the loader's delay, repeat and scaling
-//! for a table, the channel for a recording. Import reads the picked bytes,
+//! Both keep the file's bytes in the stimulus. The form names the file
+//! stored, takes another through Import, and holds what the line takes
+//! beside the file: the loader's delay, repeat and scaling for a table, the
+//! channel for a recording. Import reads the picked bytes,
 //! so it works the same on the desktop and in the browser, and what the bytes
 //! are decides the type: a WAV recording makes a wave file, text a table.
 
@@ -128,18 +128,6 @@ fn takes(into: ImportInto, family: StimulusFamily) -> bool {
     }
 }
 
-/// A file's size as a reader reads one: bytes, kilobytes or megabytes.
-fn size_text(bytes: usize) -> String {
-    let bytes = bytes as f64;
-    if bytes < 1e3 {
-        format!("{bytes} B")
-    } else if bytes < 1e6 {
-        format!("{:.1} kB", bytes / 1e3)
-    } else {
-        format!("{:.1} MB", bytes / 1e6)
-    }
-}
-
 /// The stored file the line reads, if the stimulus stores the one it names.
 fn stored(stage: &Stage) -> Option<&StoredDataFile> {
     let reference = stage.working.file_reference();
@@ -150,7 +138,7 @@ fn stored(stage: &Stage) -> Option<&StoredDataFile> {
         .filter(|file| file.is_for(&reference))
 }
 
-/// The bar over a file form: what is stored, and Import.
+/// The bar over a file form: the name of the file stored, and Import.
 fn file_bar(
     ui: &mut Ui,
     cx: &Cx<'_, DesignFeature>,
@@ -163,13 +151,7 @@ fn file_bar(
     // names another file never reads them, and the bar says so rather than
     // offering them as this file's data.
     let shown = match (stored(stage), stage.working.data_file.as_ref()) {
-        (Some(file), _) => messages.format(
-            MessageId::StimulusStoredFileDetail,
-            &[
-                ("name", file.file_name()),
-                ("size", &size_text(file.bytes().len())),
-            ],
-        ),
+        (Some(file), _) => file.file_name().to_owned(),
         (None, Some(file)) => messages.format(
             MessageId::StimulusStoredForAnotherFile,
             &[("name", file.file_name())],
@@ -402,7 +384,7 @@ pub(super) fn wave_height(
 
 #[cfg(test)]
 mod tests {
-    use super::{ImportInto, StimulusFamily, size_text, takes};
+    use super::{ImportInto, StimulusFamily, takes};
 
     /// A file picked for one type is not taken by a stimulus whose type was
     /// changed while the picker was open.
@@ -415,12 +397,5 @@ mod tests {
         assert!(takes(ImportInto::File, StimulusFamily::WaveFile));
         assert!(!takes(ImportInto::File, StimulusFamily::Pwl));
         assert!(!takes(ImportInto::File, StimulusFamily::Sin));
-    }
-
-    #[test]
-    fn a_size_is_read_in_kilobytes_and_megabytes() {
-        assert_eq!(size_text(23), "23 B");
-        assert_eq!(size_text(12_400), "12.4 kB");
-        assert_eq!(size_text(3_260_000), "3.3 MB");
     }
 }

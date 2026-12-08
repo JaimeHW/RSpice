@@ -1158,7 +1158,6 @@ define_messages! {
     StimulusImportFile => "Import file…",
     StimulusImportTypeChanged => "'{name}' was not imported: this stimulus changed type while the file was being chosen",
     StimulusNoFileStored => "no file stored",
-    StimulusStoredFileDetail => "{name} · {size} stored",
     StimulusRecording => "Recording",
     StimulusRecordingFacts => "{rate} · {bits}-bit · {channels} · {length}",
     StimulusOneChannel => "1 channel",
