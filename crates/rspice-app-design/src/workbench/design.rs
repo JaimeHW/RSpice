@@ -2042,8 +2042,8 @@ impl DesignFeature {
     }
 
     /// The schematic component editor, over its draft, the property sheets
-    /// and the stimulus link it hands an instance to. A re-adopted stimulus
-    /// asks for the editor to reopen on the instance's new card.
+    /// and the stimulus link it hands an instance to. Make local copy asks
+    /// for the editor to reopen on the values the instance now holds.
     fn render_property_dialog(cx: &mut Cx<'_, Self>, ctx: &Context) {
         PropertyDialog {
             dialog: &mut cx.state.tabbed_property_dialog,

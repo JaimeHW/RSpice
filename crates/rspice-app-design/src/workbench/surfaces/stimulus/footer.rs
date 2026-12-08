@@ -1,18 +1,17 @@
-//! The specification this definition emits.
+//! The netlist line this stimulus writes.
 //!
 //! One line, and the verb that copies it. It is the only thing in the
 //! instrument that is neither a field nor a picture: the exact text the
-//! netlister wrote, including the positional slots it filled for the fields
-//! that were left empty, which is the one place "what I typed" meets "what
-//! gets simulated".
+//! netlister wrote, with the value a field left blank stands for, or with the
+//! field left off where SPICE's own omission is what a blank means. It is the
+//! one place "what I typed" meets "what gets simulated".
 //!
-//! The specification rather than a whole card. A library record's card head —
-//! `name p n` — is scaffolding: the nets are placeholders because a definition
-//! has no sheet to resolve them against, and the instance name is the
-//! library's key rather than a placed source's reference, so the line reads as
-//! a card and would not parse as one. The specification is true, exact, and
-//! what every adopter's card carries verbatim. Real cards, between real nets,
-//! are what the inspector lists against the adopters that hold them.
+//! The waveform rather than a whole card. A stimulus has no nets and no
+//! reference of its own: those belong to each placed source that follows it,
+//! so a card head here would hold placeholders and would not parse as a card.
+//! The waveform is true, exact, and what every following source's line carries
+//! verbatim. The sources themselves, each between its own nets, are what the
+//! inspector lists under Used by.
 //!
 //! Nothing is said here about whether the definition is sound. A refusal is
 //! shown in the specification's place, because a generator that refused wrote

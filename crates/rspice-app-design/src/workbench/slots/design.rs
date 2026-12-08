@@ -89,10 +89,11 @@ pub struct DesignState {
     pub replace_instance:
         Box<crate::workbench::app::dialogs::replace_instance::ReplaceInstanceDialogState>,
 
-    /// Adopting a stimulus definition onto a placed source, or saving one from
-    /// it. Both directions are one transaction over one instance, so they are
-    /// one session with two modes rather than two dialogs that would each have
-    /// to state the same instance and the same card.
+    /// Making a placed source follow a stimulus, or saving its waveform as a
+    /// new stimulus it then follows. Both directions are one transaction over
+    /// one instance, so they are one session with two modes rather than two
+    /// dialogs that would each have to state the same instance and the same
+    /// line.
     pub stimulus_link:
         crate::workbench::app::dialogs::stimulus_link::StimulusLinkDialogState,
 

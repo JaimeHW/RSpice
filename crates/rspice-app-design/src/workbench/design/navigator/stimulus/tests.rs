@@ -1,9 +1,8 @@
-//! What the library browser and the definition inspector are held to.
+//! What the Stimulus Library's browser is held to in tests.
 //!
-//! Both docks are gated here because they are read together: a count in the
-//! browser's footer and a count in the inspector's Adopters heading are the
-//! same walk of the same design, and a test that only ever opened one of them
-//! would not notice the two disagreeing.
+//! The uses a browser row counts and the inspector's Used by list are the
+//! same walk of the same design, so a test of either opens the browser at the
+//! size the workspace gives it.
 
 /// The dock's own minimum, at the fit the workspace is held to.
 pub const NAVIGATOR: egui::Vec2 = egui::vec2(228.0, 640.0);
