@@ -601,9 +601,9 @@ fn format_multi_tone_label(
     let amp = get_param_with_aliases(params, amp_keys, "", if is_voltage { "1" } else { "1m" });
     let freq = get_param_with_aliases(params, &["freq"], "", "1Meg");
     let added = get_param_optional(params, &["tones"])
-        .map_or(1, |tones| tones.split_whitespace().count().div_ceil(3));
+        .map_or(0, |tones| crate::properties::tone_rows(tones).len());
     let mut lines = vec![
-        "SIN TONE".to_string(),
+        "SIN … TONE".to_string(),
         format!("Amp: {} {}", amp, unit),
         format!("Freq: {}", freq),
         format!("Tones: {}", added + 1),

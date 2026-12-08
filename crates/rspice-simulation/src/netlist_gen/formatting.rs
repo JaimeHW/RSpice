@@ -689,11 +689,9 @@ impl<'a> NetlistGenerator<'a> {
                     .map(|length| length.trim())
                     .filter(|length| !length.is_empty())
                     .unwrap_or(default_length);
-                let length = rspice_vocabulary::quantity::parse_engineering_value(length).ok()?;
-                if length.fract() != 0.0 || length < 0.0 {
-                    return None;
-                }
-                rspice_core::netlist::prbs_standard_taps(u32::try_from(length as u64).ok()?)?
+                rspice_core::netlist::prbs_standard_taps(rspice_design::properties::prbs_length(
+                    length,
+                )?)?
             }
         };
         Some(

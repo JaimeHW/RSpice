@@ -1190,7 +1190,9 @@ const fn source_family(kind: ComponentType) -> Option<&'static str> {
         ComponentType::VoltageSourceNoise | ComponentType::CurrentSourceNoise => "TRNOISE",
         ComponentType::VoltageSourceRandom | ComponentType::CurrentSourceRandom => "TRRANDOM",
         ComponentType::VoltageSourcePrbs | ComponentType::CurrentSourcePrbs => "LFSR",
-        ComponentType::VoltageSourceMultiTone | ComponentType::CurrentSourceMultiTone => "SIN TONE",
+        ComponentType::VoltageSourceMultiTone | ComponentType::CurrentSourceMultiTone => {
+            "SIN … TONE"
+        }
         _ => return None,
     })
 }

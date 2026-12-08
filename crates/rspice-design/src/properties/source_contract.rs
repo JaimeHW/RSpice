@@ -247,7 +247,15 @@ pub fn field_text_problem(
     let text = text.trim();
     let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
     if !unsigned.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
-        return None;
+        // An expression is one value only inside braces: a space or a comma
+        // outside them would split it into two of the card's values, and
+        // every value after it would move along by one.
+        return (super::tones::tone_words(text).len() > 1).then(|| {
+            format!(
+                "'{text}' would be read as more than one value. Put an expression in braces, \
+                 such as {{a * 2}}."
+            )
+        });
     }
     let complete = rspice_core_netlist::netlist::lexer::parse_spice_value_complete;
     let unit = definition
@@ -348,15 +356,14 @@ fn prbs_findings(
     if fields.number("rate").is_some_and(|rate| rate <= 0.0) {
         findings.push(SourceContractFinding::refusal(
             "rate",
-            "RATE is the bit rate and must be greater than 0; the netlist parser refuses this \
-             card.",
+            "RATE is the bit rate and must be greater than 0.",
         ));
     }
     for (field, label) in [("tr", "TRISE"), ("tf", "TFALL")] {
         if fields.number(field).is_some_and(|value| value <= 0.0) {
             findings.push(SourceContractFinding::refusal(
                 field,
-                format!("{label} must be greater than 0; the netlist parser refuses this card."),
+                format!("{label} must be greater than 0."),
             ));
         }
     }
@@ -365,7 +372,7 @@ fn prbs_findings(
     if seed.is_some() && whole_seed.is_none() {
         findings.push(SourceContractFinding::refusal(
             "seed",
-            "SEED must be a whole number, 0 or more; the netlist parser refuses this card.",
+            "SEED must be a whole number, 0 or more.",
         ));
     }
     let explicit = fields.text("taps");
@@ -375,22 +382,34 @@ fn prbs_findings(
             if taps.is_none() {
                 findings.push(SourceContractFinding::refusal(
                     "taps",
-                    "Write the taps as whole numbers from 1 to 32, such as 7 6; the netlist \
-                     parser refuses this card.",
+                    "Write the taps as whole numbers from 1 to 32, such as 7 6.",
                 ));
             }
             taps
         }
-        None => fields
-            .number("length")
-            .or_else(|| {
-                crate::stimulus_library::defaults::field_default(kind, "length")
-                    .and_then(|length| length.parse().ok())
-            })
-            .filter(|length| length.fract() == 0.0 && *length >= 0.0)
-            .and_then(|length| u32::try_from(length as u64).ok())
-            .and_then(rspice_core_netlist::netlist::prbs_standard_taps)
-            .map(<[u32]>::to_vec),
+        None => {
+            let text = fields
+                .text("length")
+                .or_else(|| {
+                    crate::stimulus_library::defaults::field_default(kind, "length")
+                        .map(str::to_owned)
+                })
+                .unwrap_or_default();
+            if let Some(length) = prbs_length(&text) {
+                rspice_core_netlist::netlist::prbs_standard_taps(length).map(<[u32]>::to_vec)
+            } else {
+                findings.push(SourceContractFinding::refusal(
+                    "length",
+                    format!(
+                        "The register length must be a whole number of stages from {} to {}, \
+                         unless the feedback taps are given.",
+                        rspice_core_netlist::netlist::PRBS_MIN_LENGTH,
+                        rspice_core_netlist::netlist::PRBS_MAX_LENGTH
+                    ),
+                ));
+                None
+            }
+        }
     };
     if let Some(taps) = taps {
         let length = taps.iter().copied().max().unwrap_or(0);
@@ -400,8 +419,7 @@ fn prbs_findings(
             findings.push(SourceContractFinding::refusal(
                 "taps",
                 format!(
-                    "The largest tap is the register length, which must be from {} to {}; the \
-                     netlist parser refuses this card.",
+                    "The largest tap is the register length, which must be from {} to {}.",
                     lengths.start(),
                     lengths.end()
                 ),
@@ -414,8 +432,7 @@ fn prbs_findings(
                     "seed",
                     format!(
                         "SEED loads an all-zero {length}-stage register, which never changes: \
-                         its low {length} bits must not all be 0. The netlist parser refuses \
-                         this card."
+                         its low {length} bits must not all be 0."
                     ),
                 ));
             }
@@ -430,13 +447,11 @@ fn prbs_findings(
     match (fields.text("pjamp"), fields.text("pjfreq")) {
         (Some(_), None) => findings.push(SourceContractFinding::refusal(
             "pjfreq",
-            "Periodic jitter needs its frequency, PJFREQ, as well as PJAMP; the netlist parser \
-             refuses one without the other.",
+            "Periodic jitter needs its frequency, PJFREQ, as well as its size, PJAMP.",
         )),
         (None, Some(_)) => findings.push(SourceContractFinding::refusal(
             "pjamp",
-            "Periodic jitter needs its size, PJAMP, as well as PJFREQ; the netlist parser \
-             refuses one without the other.",
+            "Periodic jitter needs its size, PJAMP, as well as its frequency, PJFREQ.",
         )),
         _ => {}
     }
@@ -469,15 +484,27 @@ pub fn prbs_taps(text: &str) -> Option<Vec<u32>> {
     (!taps.is_empty()).then_some(taps)
 }
 
-/// The added tones of a multi-tone sine, one row of up to three words per
-/// tone: amplitude, frequency and phase in degrees, as the field holds them.
+/// The register length `text` states: a whole number of stages from 2 to 32,
+/// optionally followed by the field's unit. `None` for anything else, such as
+/// `7.5` or a design variable, from which no standard taps can be chosen.
 #[must_use]
-pub fn tone_rows(text: &str) -> Vec<Vec<&str>> {
-    let words = text
-        .split(|c: char| c.is_whitespace() || c == ',')
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>();
-    words.chunks(3).map(<[&str]>::to_vec).collect()
+pub fn prbs_length(text: &str) -> Option<u32> {
+    const UNIT: &str = "stages";
+    let text = text.trim();
+    let number = text
+        .len()
+        .checked_sub(UNIT.len())
+        .filter(|split| {
+            text.get(*split..)
+                .is_some_and(|unit| unit.eq_ignore_ascii_case(UNIT))
+        })
+        .and_then(|split| text.get(..split))
+        .unwrap_or(text)
+        .trim();
+    let length = rspice_vocabulary::quantity::parse_engineering_value(number).ok()?;
+    let lengths = f64::from(rspice_core_netlist::netlist::PRBS_MIN_LENGTH)
+        ..=f64::from(rspice_core_netlist::netlist::PRBS_MAX_LENGTH);
+    (length.fract() == 0.0 && lengths.contains(&length)).then_some(length as u32)
 }
 
 /// Whether the parser refuses `word` as an added tone's frequency: a number
@@ -506,19 +533,26 @@ fn multi_tone_findings(
     {
         findings.push(SourceContractFinding::refusal(
             "freq",
-            "The first tone's frequency must be greater than 0; the netlist parser refuses this \
-             card.",
+            "The first tone's frequency must be greater than 0.",
         ));
     }
     if let Some(text) = fields.text("tones") {
-        for (index, row) in tone_rows(&text).iter().enumerate() {
+        for (index, row) in super::tones::tone_rows(&text).iter().enumerate() {
             let number = index + 1;
             if row.len() < 2 {
                 findings.push(SourceContractFinding::refusal(
                     "tones",
+                    format!("Added tone {number} needs an amplitude and a frequency."),
+                ));
+                continue;
+            }
+            if row.len() > 3 {
+                findings.push(SourceContractFinding::refusal(
+                    "tones",
                     format!(
-                        "Added tone {number} needs an amplitude and a frequency; the netlist \
-                         parser refuses this card."
+                        "Added tone {number} has {} values; a tone has an amplitude, a frequency \
+                         and a phase.",
+                        row.len()
                     ),
                 ));
                 continue;
@@ -528,7 +562,7 @@ fn multi_tone_findings(
                     "tones",
                     format!(
                         "Added tone {number} has a frequency of {}; a tone's frequency must be \
-                         greater than 0, and the netlist parser refuses this card.",
+                         greater than 0.",
                         row[1]
                     ),
                 ));
@@ -767,6 +801,14 @@ fn exp_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContractFind
         exp_train_findings(fields, period, findings);
         return;
     }
+    // The count is the eighth argument, after the period: without a period
+    // there is nowhere to write it.
+    if fields.text("period").is_none() && fields.text("count").is_some() {
+        findings.push(SourceContractFinding::refusal(
+            "count",
+            "A pulse count needs a repeat period. Set the period, or clear the count.",
+        ));
+    }
     for (field, label) in [("tau1", "TAU1"), ("tau2", "TAU2")] {
         if fields.number(field).is_some_and(|value| value == 0.0) {
             findings.push(if fields.ngspice() {
@@ -825,10 +867,7 @@ fn exp_train_findings(
         if fields.number(field).is_some_and(|tau| tau <= 0.0) {
             findings.push(SourceContractFinding::refusal(
                 field,
-                format!(
-                    "A repeating exponential needs a {label} greater than 0; the netlist parser \
-                     refuses this card."
-                ),
+                format!("A repeating exponential needs a {label} greater than 0."),
             ));
         }
     }
@@ -836,8 +875,7 @@ fn exp_train_findings(
     if period <= 0.0 || period < fall_delay {
         findings.push(SourceContractFinding::refusal(
             "period",
-            "The repeat period must be greater than 0 and no shorter than TD2; the netlist \
-             parser refuses this card.",
+            "The repeat period must be greater than 0 and no shorter than TD2.",
         ));
     }
     findings.push(SourceContractFinding::note(
@@ -869,7 +907,7 @@ fn pwl_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContractFind
     match fields.number("td") {
         Some(delay) if delay < 0.0 => findings.push(SourceContractFinding::refusal(
             "td",
-            "TD cannot be negative; the netlist parser refuses this card.",
+            "TD cannot be negative.",
         )),
         Some(delay) if delay > 0.0 => findings.push(SourceContractFinding::note(
             "td",
@@ -885,8 +923,7 @@ fn pwl_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContractFind
         if repeat < 0.0 || last.is_some_and(|last| repeat >= last) {
             findings.push(SourceContractFinding::refusal(
                 "r",
-                "R must be at least 0 and earlier than the last point's time; the netlist \
-                 parser refuses this card.",
+                "R must be at least 0 and earlier than the last point's time.",
             ));
         } else {
             findings.push(SourceContractFinding::note(
@@ -932,7 +969,7 @@ fn pwl_file_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContrac
     match fields.number("tscale") {
         Some(scale) if scale <= 0.0 => findings.push(SourceContractFinding::refusal(
             "tscale",
-            "TSCALE must be greater than 0; the netlist parser refuses this card.",
+            "TSCALE must be greater than 0.",
         )),
         Some(scale) if scale != 1.0 => findings.push(SourceContractFinding::note(
             "tscale",
@@ -944,7 +981,7 @@ fn pwl_file_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContrac
     match fields.number("td") {
         Some(delay) if delay < 0.0 => findings.push(SourceContractFinding::refusal(
             "td",
-            "TD cannot be negative; the netlist parser refuses this card.",
+            "TD cannot be negative.",
         )),
         Some(delay) if delay > 0.0 => findings.push(SourceContractFinding::note(
             "td",
@@ -957,10 +994,7 @@ fn pwl_file_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContrac
         .and_then(|value| rspice_vocabulary::quantity::parse_engineering_value(&value).ok())
     {
         if repeat < 0.0 {
-            findings.push(SourceContractFinding::refusal(
-                "r",
-                "R cannot be negative; the netlist parser refuses this card.",
-            ));
+            findings.push(SourceContractFinding::refusal("r", "R cannot be negative."));
         } else {
             findings.push(SourceContractFinding::note(
                 "r",
@@ -996,7 +1030,7 @@ fn pat_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContractFind
         if fields.number(field).is_some_and(|value| value <= 0.0) {
             findings.push(SourceContractFinding::refusal(
                 field,
-                format!("{label} must be greater than 0; the netlist parser refuses this card."),
+                format!("{label} must be greater than 0."),
             ));
         }
     }
@@ -1010,15 +1044,14 @@ fn pat_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContractFind
         if bits.is_empty() || !bits.chars().all(|bit| matches!(bit, '0' | '1')) {
             findings.push(SourceContractFinding::refusal(
                 "data",
-                "The bit pattern may hold only 0s and 1s; the netlist parser refuses any other \
-                 character.",
+                "The bit pattern may hold only 0s and 1s.",
             ));
         }
     }
     match fields.number("repeat_count") {
         Some(repeat) if repeat.fract() != 0.0 => findings.push(SourceContractFinding::refusal(
             "repeat_count",
-            "The repeat count must be a whole number; the netlist parser refuses this card.",
+            "The repeat count must be a whole number.",
         )),
         Some(repeat) if repeat < -1.0 => findings.push(SourceContractFinding::advisory(
             "repeat_count",
@@ -1183,8 +1216,7 @@ fn trnoise_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContract
     {
         findings.push(SourceContractFinding::refusal(
             "nt",
-            "NT must be greater than 0 when NA is set, or when NAMP and NALPHA are both set; \
-             the netlist parser refuses this card.",
+            "NT must be greater than 0 when NA is set, or when NAMP and NALPHA are both set.",
         ));
     }
     if flicker != 0.0
@@ -1194,8 +1226,7 @@ fn trnoise_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContract
     {
         findings.push(SourceContractFinding::refusal(
             "nalpha",
-            "NALPHA must be at least 0 and less than 2 when NAMP is set; the netlist parser \
-             refuses this card.",
+            "NALPHA must be at least 0 and less than 2 when NAMP is set.",
         ));
     }
     // `generate_noise_points`: 1/f noise is on only for NAMP != 0 and
@@ -1227,7 +1258,7 @@ fn trnoise_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContract
             findings.push(SourceContractFinding::refusal(
                 if capture > 0.0 { "rtsemt" } else { "rtscapt" },
                 "Once RTSAM is set, both RTS mean times must be greater than 0 (or both 0 to \
-                 turn the telegraph off); the netlist parser refuses this card.",
+                 turn the telegraph off).",
             ));
         }
     } else if capture != 0.0 || emission != 0.0 {
@@ -1268,26 +1299,25 @@ fn trrandom_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContrac
     if authored_type.is_some() && distribution.is_none() {
         findings.push(SourceContractFinding::refusal(
             "type",
-            "The distribution must be uniform, gaussian, exponential or poisson; the netlist \
-             parser refuses anything else.",
+            "The distribution must be uniform, gaussian, exponential or poisson.",
         ));
     }
     if fields.number("ts").is_some_and(|interval| interval <= 0.0) {
         findings.push(SourceContractFinding::refusal(
             "ts",
-            "TS must be greater than 0; the netlist parser refuses this card.",
+            "TS must be greater than 0.",
         ));
     }
     if fields.number("td").is_some_and(|delay| delay < 0.0) {
         findings.push(SourceContractFinding::refusal(
             "td",
-            "TD cannot be negative; the netlist parser refuses this card.",
+            "TD cannot be negative.",
         ));
     }
     if fields.number("param1").is_some_and(|spread| spread < 0.0) {
         findings.push(SourceContractFinding::refusal(
             "param1",
-            "PARAM1 cannot be negative; the netlist parser refuses this card. PARAM2 moves the \
+            "PARAM1 cannot be negative. PARAM2 moves the \
              level.",
         ));
     }
@@ -2258,5 +2288,79 @@ mod tests {
     fn a_deferred_expression_produces_no_finding() {
         let findings = findings_for(ComponentType::VoltageSourceSffm, &[("fm", "{fsig}")]);
         assert!(findings.is_empty(), "{findings:?}");
+    }
+
+    /// A register length is a whole number of stages from 2 to 32, its unit
+    /// allowed. Anything else is refused on the length, since no standard
+    /// taps can be chosen for it, unless the feedback taps are given.
+    #[test]
+    fn a_register_length_is_a_whole_number_of_stages_unless_taps_are_given() {
+        let length_refused = |findings: &[SourceContractFinding]| {
+            refusals(findings)
+                .iter()
+                .any(|finding| finding.field == "length")
+        };
+        for length in ["7", "7stages", "32"] {
+            let findings = findings_for(ComponentType::VoltageSourcePrbs, &[("length", length)]);
+            assert!(!length_refused(&findings), "{length}: {findings:?}");
+        }
+        for length in ["7.5", "{n}", "1", "33"] {
+            let findings = findings_for(ComponentType::VoltageSourcePrbs, &[("length", length)]);
+            assert!(length_refused(&findings), "{length}: {findings:?}");
+            let tapped = findings_for(
+                ComponentType::VoltageSourcePrbs,
+                &[("length", length), ("taps", "7 6")],
+            );
+            assert!(!length_refused(&tapped), "{length} with taps: {tapped:?}");
+        }
+    }
+
+    /// Added tones are separated by semicolons and a braced value is one
+    /// value, so a tone with no phase keeps the next tone whole; a tone with
+    /// more values than a tone has is refused, and no field is no tone.
+    #[test]
+    fn added_tones_are_read_tone_by_tone() {
+        let tone_refusals = |tones: &str| {
+            let findings = findings_for(ComponentType::VoltageSourceMultiTone, &[("tones", tones)]);
+            refusals(&findings)
+                .into_iter()
+                .filter(|finding| finding.field == "tones")
+                .count()
+        };
+        assert_eq!(tone_refusals("500m 2Meg; 250m 3Meg 90"), 0);
+        assert_eq!(tone_refusals("{a * 2} {max(f0, 1Meg)} 0"), 0);
+        assert_eq!(tone_refusals("500m 2Meg 0 250m 3Meg 90"), 1);
+        assert_eq!(tone_refusals("500m -2Meg"), 1);
+        let none = findings_for(ComponentType::VoltageSourceMultiTone, &[]);
+        assert!(
+            none.iter().all(|finding| finding.field != "tones"),
+            "{none:?}"
+        );
+    }
+
+    /// A pulse count says how many times the pulse repeats, so it needs a
+    /// period to repeat at; with none the count is refused, not dropped.
+    #[test]
+    fn an_exponential_pulse_count_needs_a_period() {
+        let count_refused = |pairs: &[(&str, &str)]| {
+            refusals(&findings_for(ComponentType::VoltageSourceExp, pairs))
+                .iter()
+                .any(|finding| finding.field == "count")
+        };
+        assert!(count_refused(&[("count", "3")]));
+        assert!(!count_refused(&[("count", "3"), ("period", "10u")]));
+        assert!(!count_refused(&[]));
+    }
+
+    /// Text in a numeric field that would be read as more than one value is
+    /// refused, unless it is in braces.
+    #[test]
+    fn text_that_reads_as_two_values_is_refused_unless_braced() {
+        let definition = crate::properties::PropertyDefinition::new("tones.0")
+            .with_type(crate::properties::PropertyType::Number);
+        assert!(field_text_problem(&definition, "a b").is_some());
+        assert!(field_text_problem(&definition, "a, b").is_some());
+        assert_eq!(field_text_problem(&definition, "{a, b}"), None);
+        assert_eq!(field_text_problem(&definition, "fclk"), None);
     }
 }

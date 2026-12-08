@@ -1167,17 +1167,26 @@ pub fn source_function_target(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let carried_value = if source_primary != target_primary
+    // What a new source of the target type is made with (a multi-tone sine's
+    // added tone) unless the part already states it, and the old primary
+    // value where the target declares it as a parameter.
+    let mut carried = rspice_design::stimulus_library::defaults::created_params(target);
+    carried.retain(|name, _| {
+        declared
+            .get(name)
+            .is_none_or(|value| value.trim().is_empty())
+    });
+    if source_primary != target_primary
         && declares(source_primary)
         && !component.value.trim().is_empty()
         && !declared.contains_key(source_primary)
     {
-        rspice_design::schematic::replacement::format_replacement_parameters(&HashMap::from([(
-            source_primary.to_owned(),
-            component.value.trim().to_owned(),
-        )]))
-    } else {
+        carried.insert(source_primary.to_owned(), component.value.trim().to_owned());
+    }
+    let carried_value = if carried.is_empty() {
         String::new()
+    } else {
+        rspice_design::schematic::replacement::format_replacement_parameters(&carried)
     };
     let symbol = component.symbol_variant.clone().filter(|variant| {
         sheet

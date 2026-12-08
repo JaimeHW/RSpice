@@ -24,12 +24,17 @@ mod catalog;
 pub mod component;
 pub mod pwl_table;
 mod source_contract;
+mod tones;
 pub mod value;
 
 pub use source_contract::{
     ContractStrength, SourceContractFinding, SourceFields, TRRANDOM_DISTRIBUTIONS,
-    field_text_problem, prbs_taps, source_contract_findings, tone_frequency_refused, tone_rows,
+    field_text_problem, prbs_length, prbs_taps, source_contract_findings, tone_frequency_refused,
     trrandom_distribution_number,
+};
+pub use tones::{
+    TONE_SEPARATOR, format_tones, tone_cell_definition, tone_rows, tone_words, tones_table,
+    tones_text,
 };
 
 /// Registry of property sheets for all component types.

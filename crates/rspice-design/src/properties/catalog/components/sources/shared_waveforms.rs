@@ -384,10 +384,7 @@ impl PropertyCatalog {
 
         sheet.add(
             PropertyDefinition::new("dc")
-                .with_display_name(match driven {
-                    Driven::Voltage => "DC Voltage",
-                    Driven::Current => "DC Current",
-                })
+                .with_display_name("DC level")
                 .with_description("Operating-point value; the noise itself is zero-mean")
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(0.0))
@@ -734,12 +731,11 @@ impl PropertyCatalog {
             PropertyDefinition::new("length")
                 .with_display_name("Register length")
                 .with_description(
-                    "Stages of the shift register, 2 to 32; the netlist carries the standard \
-                     maximal taps for this length unless taps are given",
+                    "Stages of the shift register, a whole number from 2 to 32; the source \
+                     uses the standard maximal-length taps for it unless feedback taps are given",
                 )
                 .with_type(PropertyType::Number)
                 .with_default(PropertyValue::number(7.0))
-                .with_range(2.0, 32.0)
                 .with_unit("stages")
                 .with_order(16)
                 .with_category("PRBS"),
@@ -916,7 +912,10 @@ impl PropertyCatalog {
         sheet.add(
             PropertyDefinition::new("tones")
                 .with_display_name("Added tones")
-                .with_description("An amplitude, a frequency and a phase in degrees per added tone")
+                .with_description(
+                    "Each added tone's amplitude, frequency and phase in degrees, the tones \
+                     separated by semicolons; empty for a sine with no added tones",
+                )
                 .with_type(PropertyType::String)
                 .with_default(PropertyValue::string(""))
                 .with_order(16)

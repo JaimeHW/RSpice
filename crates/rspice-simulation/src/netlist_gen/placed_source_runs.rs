@@ -132,12 +132,32 @@ fn a_placed_multi_tone_source_netlists_sin_tone_tone_and_its_run_is_the_closed_f
         ComponentType::VoltageSourceMultiTone,
         "VTONES",
         "0.1",
-        "va=1 freq=1Meg td=0 theta=0 phase=0 tones=\"500m 2Meg 0 250m 3Meg 90\"",
+        "va=1 freq=1Meg td=0 theta=0 phase=0 tones=\"500m 2Meg 0; 250m 3Meg 90\"",
     );
     assert_eq!(
         line_of(&deck, "VTONES"),
         "VTONES out 0 SIN(0.1 1 1Meg 0 0 0) TONE(500m 2Meg 0) TONE(250m 3Meg 90)"
     );
+
+    // An absent or empty field is a sine with no added tones, and a braced
+    // value is one value whatever it holds.
+    for params in ["va=1 freq=1Meg", "va=1 freq=1Meg tones=\"\""] {
+        let deck = netlisted(ComponentType::VoltageSourceMultiTone, "VONE", "0", params);
+        let line = line_of(&deck, "VONE");
+        assert!(
+            line.starts_with("VONE out 0 SIN(") && !line.contains("TONE"),
+            "{params}: {line}"
+        );
+    }
+    let deck_braced = netlisted(
+        ComponentType::VoltageSourceMultiTone,
+        "VBRACED",
+        "0",
+        "va=1 freq=1Meg tones=\"{0.5 * 1} 2Meg; 250m 3Meg 90\"",
+    );
+    let line = line_of(&deck_braced, "VBRACED");
+    assert_eq!(line.matches("TONE(").count(), 2, "{line}");
+    assert!(line.contains("TONE({0.5 * 1} 2Meg)"), "{line}");
 
     let tones = [(1.0, 1e6, 0.0), (0.5, 2e6, 0.0), (0.25, 3e6, 90.0_f64)];
     let samples = run(&deck, 2e-6, 5e-9);

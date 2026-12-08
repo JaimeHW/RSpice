@@ -340,7 +340,7 @@ impl StimulusFamily {
             Self::Trnoise => "TRNOISE",
             Self::Trrandom => "TRRANDOM",
             Self::Prbs => "LFSR",
-            Self::MultiTone => "SIN TONE",
+            Self::MultiTone => "SIN … TONE",
         }
     }
 
@@ -581,12 +581,13 @@ impl StimulusDefinition {
         ) else {
             return Err(StimulusDefinitionError::NotASource(component_type));
         };
+        let component_type = family.component_type(kind);
         Ok(Self {
             id: StimulusId::new(),
             name,
-            component_type: family.component_type(kind),
+            component_type,
             value: String::new(),
-            params: String::new(),
+            params: super::defaults::created_params_text(component_type),
             purpose: String::new(),
             modified_unix_ms: now_unix_ms(),
             data_file: None,
@@ -660,7 +661,8 @@ impl StimulusDefinition {
     /// pulse count to the pulse writer, and the pulse sheet shows no `phase`.
     /// The DC / AC type keeps its level in the primary value and every other
     /// type in `dc`, so the level moves between the two. The rest resets to
-    /// the new type's defaults.
+    /// the new type's defaults, and what a new stimulus of the type is made
+    /// with is added (a multi-tone sine's added tone).
     #[must_use]
     pub fn with_family(&self, family: StimulusFamily) -> Self {
         let from = self.family();
@@ -685,6 +687,9 @@ impl StimulusDefinition {
             // else: the loader's scaling and delay are not WAVEFILE's.
             params.retain(|key, _| super::ownership::is_shared_drive_field(key) || key == "file");
             params.insert(WAVE_CHANNEL.to_owned(), "0".to_owned());
+        }
+        for (key, value) in super::defaults::created_params(component_type) {
+            params.entry(key).or_insert(value);
         }
         let mut value = String::new();
         match (from, family) {

@@ -197,16 +197,47 @@ pub fn field_default(kind: ComponentType, field: &str) -> Option<&'static str> {
         K::VoltageSourcePrbs | K::CurrentSourcePrbs => (field == "vhigh")
             .then_some(full_scale)
             .or_else(|| find(&PRBS_REST)),
-        // One added tone at twice the sine's frequency and half its amplitude,
-        // so a new multi-tone source is two tones, as the type says.
-        K::VoltageSourceMultiTone => first(["vo", "va"], ["0", full_scale])
-            .or_else(|| find(&SIN_TIMING))
-            .or_else(|| (field == "tones").then_some("500m 2Meg 0")),
-        K::CurrentSourceMultiTone => first(["io", "ia"], ["0", full_scale])
-            .or_else(|| find(&SIN_TIMING))
-            .or_else(|| (field == "tones").then_some("500u 2Meg 0")),
+        // The added tones are not a default the line falls back on: an absent
+        // field is a sine with no added tones. A new source is given its
+        // tone when it is made ([`created_params`]).
+        K::VoltageSourceMultiTone => {
+            first(["vo", "va"], ["0", full_scale]).or_else(|| find(&SIN_TIMING))
+        }
+        K::CurrentSourceMultiTone => {
+            first(["io", "ia"], ["0", full_scale]).or_else(|| find(&SIN_TIMING))
+        }
         _ => None,
     }
+}
+
+/// The tone a multi-tone source of `kind` adds when it is made, and when Add
+/// adds one: twice the sine's default frequency at half its full-scale
+/// amplitude, in phase. `None` for every other type.
+#[must_use]
+pub fn new_tone(kind: ComponentType) -> Option<[&'static str; 3]> {
+    match kind {
+        ComponentType::VoltageSourceMultiTone => Some(["500m", "2Meg", "0"]),
+        ComponentType::CurrentSourceMultiTone => Some(["500u", "2Meg", "0"]),
+        _ => None,
+    }
+}
+
+/// The parameters a new source or stimulus of `kind` is made with, beyond
+/// the defaults its line falls back on: a multi-tone sine's one added tone,
+/// so a new multi-tone is two tones, as the type says, and the table shows
+/// the tone the line plays. Empty for every other type.
+#[must_use]
+pub fn created_params(kind: ComponentType) -> std::collections::HashMap<String, String> {
+    new_tone(kind)
+        .map(|tone| ("tones".to_owned(), tone.join(" ")))
+        .into_iter()
+        .collect()
+}
+
+/// [`created_params`] as a parameter string.
+#[must_use]
+pub fn created_params_text(kind: ComponentType) -> String {
+    crate::parameters::format_params_string(&created_params(kind))
 }
 
 /// [`field_default`], or the empty text for a field the table does not hold.
@@ -263,6 +294,28 @@ mod tests {
         ] {
             assert_eq!(field_default(kind, "dc"), Some("0"), "{kind:?}");
         }
+    }
+
+    /// A new multi-tone sine is made with its one added tone stored, so every
+    /// tone that plays is one the table shows; a current source's tone is in
+    /// amperes. The field has no default to fall back on: an absent field is
+    /// no added tone.
+    #[test]
+    fn a_new_multi_tone_sine_stores_the_tone_it_plays() {
+        let tones = |kind| created_params(kind).get("tones").cloned();
+        assert_eq!(
+            tones(ComponentType::VoltageSourceMultiTone).as_deref(),
+            Some("500m 2Meg 0")
+        );
+        assert_eq!(
+            tones(ComponentType::CurrentSourceMultiTone).as_deref(),
+            Some("500u 2Meg 0")
+        );
+        assert!(created_params(ComponentType::VoltageSourceSin).is_empty());
+        assert_eq!(
+            field_default(ComponentType::VoltageSourceMultiTone, "tones"),
+            None
+        );
     }
 
     /// A part that is not an independent source has no entry, whatever its

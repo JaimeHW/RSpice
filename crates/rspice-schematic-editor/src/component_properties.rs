@@ -374,6 +374,16 @@ impl ComponentPropertyDraft {
             }
             self.set_value(name, value.clone());
         }
+        // What a new source of the type is made with: a multi-tone sine's
+        // added tone, so the table shows the tone the line will play.
+        for (name, value) in rspice_design::stimulus_library::defaults::created_params(kind) {
+            if self
+                .get_value(&name)
+                .is_none_or(|held| held.display_string().trim().is_empty())
+            {
+                self.set_value(&name, PropertyValue::String(value));
+            }
+        }
     }
 
     /// Mirror the PWL editor's live validity into the parent transaction.

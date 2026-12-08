@@ -721,6 +721,10 @@ impl From<PersistedComponent> for Component {
 impl Component {
     /// Create a new component with default values
     ///
+    /// A new source is made with the parameters its type is created with
+    /// ([`crate::stimulus_library::defaults::created_params`]): a multi-tone
+    /// sine's added tone.
+    ///
     /// # Arguments
     /// * `id` - Unique identifier
     /// * `kind` - Component type
@@ -733,7 +737,7 @@ impl Component {
             rotation: Rotation::default(),
             name: String::new(),
             value: String::new(),
-            params: String::new(),
+            params: crate::stimulus_library::defaults::created_params_text(kind),
             symbol_variant: None,
             ground_glyph: GroundGlyph::Native,
             source_symbol: None,
