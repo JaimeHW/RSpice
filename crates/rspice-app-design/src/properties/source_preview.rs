@@ -317,7 +317,7 @@ pub(crate) fn source_curve(
     source_curves(&[preview_spec(component, source_data, variables)], timing)
 }
 
-/// The values a preview was drawn with, as one line: `VDD = 3.3, VCM = 1.65`.
+/// The values a preview was drawn with, as one line: `VDD = 3.3, IBIAS = 0.0001`.
 pub(crate) fn values_used(used: &[VariableUsed]) -> Option<String> {
     (!used.is_empty()).then(|| {
         used.iter()
