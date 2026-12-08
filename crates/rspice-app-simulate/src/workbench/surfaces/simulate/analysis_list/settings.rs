@@ -267,16 +267,21 @@ pub(in crate::workbench::surfaces::simulate) fn settings_runs(
             runs.next().value(sens.output_expr.trim());
             runs.labelled("at", &sens.ac_freq, "Hz");
         }
+        // A driven PSS leads with its fundamental, as a harmonic balance
+        // does; an oscillator's fundamental is only where the search starts,
+        // and its node is what it is found at.
         AnalysisDraft::Pss(pss) => {
-            let tones = pss.tone_sources.trim();
-            if !tones.is_empty() {
-                runs.named("tones from", tones);
+            if pss.osc_mode {
+                runs.named("oscillator", &pss.osc_node);
+                runs.labelled("near", &pss.fund_freq, "Hz");
+            } else {
+                runs.next().quantity(&pss.fund_freq, "Hz");
+                runs.named("tones from", &pss.tone_sources);
             }
             runs.next()
                 .value(pss.num_harmonics.trim())
                 .muted(" harmonics");
             runs.labelled("settle", &pss.tstab, "s");
-            runs.named("oscillator", &pss.osc_node);
         }
         AnalysisDraft::Stb(stb) | AnalysisDraft::Hbstb(stb) => {
             runs.named("probe", &stb.probe_source);
@@ -607,6 +612,36 @@ mod tests {
             text(&settings_runs(&noise, 27.0)),
             "out from VIN \u{b7} temperature -40 \u{00b0}C \u{2013} 125 \u{00b0}C \u{b7} 12 points \
              \u{b7} at 1 kHz"
+        );
+    }
+
+    /// A driven PSS states the fundamental it runs at; an oscillator states
+    /// its node and where the search for its frequency starts, and a node
+    /// left over from oscillator mode is not stated on a driven run.
+    #[test]
+    fn a_pss_states_its_fundamental_and_names_a_node_only_when_it_oscillates() {
+        let mut draft = AnalysisDraft::for_kind(AnalysisKind::Pss);
+        let AnalysisDraft::Pss(pss) = &mut draft else {
+            unreachable!("a PSS draft");
+        };
+        pss.fund_freq = "1Meg".to_owned();
+        pss.tone_sources = "V1".to_owned();
+        pss.num_harmonics = "10".to_owned();
+        pss.tstab = String::new();
+        pss.osc_node = "out".to_owned();
+        assert_eq!(
+            text(&settings_runs(&draft, 27.0)),
+            "1 MHz \u{b7} tones from V1 \u{b7} 10 harmonics"
+        );
+        let AnalysisDraft::Pss(pss) = &mut draft else {
+            unreachable!("a PSS draft");
+        };
+        pss.osc_mode = true;
+        pss.tone_sources = String::new();
+        pss.fund_freq = "10Meg".to_owned();
+        assert_eq!(
+            text(&settings_runs(&draft, 27.0)),
+            "oscillator out \u{b7} near 10 MHz \u{b7} 10 harmonics"
         );
     }
 
