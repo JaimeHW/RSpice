@@ -117,25 +117,31 @@ fn window_row(
     row.set_clip_rect(ui.clip_rect().intersect(leading));
     row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.add_space(8.0);
-        let options = PreviewSpan::ALL.map(|span| ViewOption {
-            label: if span == PreviewSpan::Transient && !stage.timing.from_analysis {
-                "Default transient"
-            } else {
-                span.label()
-            },
-            unavailable: None,
-        });
-        // A window the reader chose is neither of the named two.
-        let selected = PreviewSpan::ALL
-            .iter()
-            .position(|span| *span == stage.span)
-            .unwrap_or(PreviewSpan::ALL.len());
-        if let Some(index) = view_switch(ui, "workbench.stimulus.proof.span", &options, selected) {
-            actions.push(StageAction::SetSpan(PreviewSpan::ALL[index]));
+        // The windows are ways of looking at a curve: a level, or a stimulus
+        // the plot cannot draw, has none to look at.
+        if draws_a_curve(realization) {
+            let options = PreviewSpan::ALL.map(|span| ViewOption {
+                label: if span == PreviewSpan::Transient && !stage.timing.from_analysis {
+                    "Default transient"
+                } else {
+                    span.label()
+                },
+                unavailable: None,
+            });
+            // A window the reader chose is neither of the named two.
+            let selected = PreviewSpan::ALL
+                .iter()
+                .position(|span| *span == stage.span)
+                .unwrap_or(PreviewSpan::ALL.len());
+            if let Some(index) =
+                view_switch(ui, "workbench.stimulus.proof.span", &options, selected)
+            {
+                actions.push(StageAction::SetSpan(PreviewSpan::ALL[index]));
+            }
+            ui.add_space(10.0);
+            window_fields(ui, realization.window, digits, actions);
+            ui.add_space(10.0);
         }
-        ui.add_space(10.0);
-        window_fields(ui, realization.window, digits, actions);
-        ui.add_space(10.0);
         let mut notes = Vec::new();
         if let Some(caption) = realization.trace.caption() {
             notes.push(caption);
@@ -478,6 +484,12 @@ fn cursor_readout(
     (!parts.is_empty()).then(|| parts.join(" \u{b7} "))
 }
 
+/// Whether the plot draws a curve, rather than a statement where one would
+/// have been: a level, or a stimulus the engine refused, draws none.
+fn draws_a_curve(realization: &StimulusRealization) -> bool {
+    realization.readouts.is_some() && realization.defect.is_none() && !realization.level_only
+}
+
 /// The plot, or the statement standing where a curve would have been.
 fn plot_body(
     ui: &mut Ui,
@@ -492,10 +504,7 @@ fn plot_body(
         return;
     }
     let label = accessible_label(cx, stage, digits);
-    let readouts = realization
-        .readouts
-        .filter(|_| realization.defect.is_none());
-    let Some(readouts) = readouts.filter(|_| !realization.level_only) else {
+    let Some(readouts) = realization.readouts.filter(|_| draws_a_curve(realization)) else {
         statement(ui, cx, stage, rect, &label, digits);
         return;
     };
