@@ -1728,7 +1728,11 @@ mod tests {
     /// step under RSpice's own rules; the strip states whichever ran.
     #[test]
     fn an_exponential_reads_the_time_constants_the_engine_substitutes() {
-        let record = definition(ComponentType::VoltageSourceExp, "0", "v2=1 tau1=0 tau2=0");
+        let record = definition(
+            ComponentType::VoltageSourceExp,
+            "0",
+            "v2=1 tau1=0 td2=5u tau2=0",
+        );
         let ngspice = StimulusRealization::of(
             &record,
             SpanChoice::Fit,

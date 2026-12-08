@@ -7,7 +7,8 @@
 //! as flat lines. The drawing already says what it wants: a source with only
 //! an AC magnitude asks for an AC sweep; a pulse, sine or piecewise-linear
 //! source asks for a transient long enough to see it repeat, five periods of
-//! the slowest; anything else settles to an operating point.
+//! the slowest, and a pulse that fires once for five times its length;
+//! anything else settles to an operating point.
 //!
 //! The plan stays Run's to choose until someone edits it, so each Run
 //! chooses again from the drawing as it stands: a DC source switched to a
@@ -18,10 +19,12 @@ use rspice_app_state::state::{Component, ComponentType};
 use rspice_app_state::workbench::app_state::design_history::SetupParts;
 use rspice_app_state::workbench::app_state::model::Model;
 use rspice_design::parameters::{carries_source_value, parse_params_string};
+use rspice_design::stimulus_library::defaults::field_default;
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::analysis_kind::AnalysisKind;
 use rspice_simulation_contract::plan_model::SimulationPlan;
 use rspice_vocabulary::quantity::{format_engineering_value, parse_engineering_value};
+use std::collections::HashMap;
 
 /// How many periods of the slowest source the first transient shows.
 const PERIODS: f64 = 5.0;
@@ -35,8 +38,14 @@ pub(crate) enum FirstRun {
     /// `source` carries an AC magnitude and no waveform in time.
     Ac { source: String },
     /// Five periods of `source`, the slowest pulse, sine or piecewise-linear
-    /// source: `stop` seconds.
-    Transient { stop: f64, source: String },
+    /// source, or five lengths of a pulse that fires once: `stop` seconds.
+    Transient {
+        stop: f64,
+        source: String,
+        /// Whether `source` repeats, so `stop` is five of its periods rather
+        /// than five lengths of its one pulse.
+        repeats: bool,
+    },
     /// Nothing on the drawing changes with time or frequency.
     OperatingPoint,
 }
@@ -44,11 +53,15 @@ pub(crate) enum FirstRun {
 /// The first run `components` ask for.
 pub(crate) fn first_run<'a>(components: impl IntoIterator<Item = &'a Component>) -> FirstRun {
     let mut ac = None;
-    let mut slowest: Option<(f64, &str)> = None;
+    let mut slowest: Option<(f64, &str, bool)> = None;
     for component in components {
-        if let Some(period) = period(component) {
-            if slowest.is_none_or(|(longest, _)| period > longest) {
-                slowest = Some((period, component.name.as_str()));
+        // A pulse that fires once is shown over five times its length.
+        let span = period(component)
+            .map(|period| (period, true))
+            .or_else(|| one_pulse(component).map(|length| (length, false)));
+        if let Some((span, repeats)) = span {
+            if slowest.is_none_or(|(longest, _, _)| span > longest) {
+                slowest = Some((span, component.name.as_str(), repeats));
             }
         } else if ac.is_none() && carries_only_an_ac_magnitude(component) {
             ac = Some(component.name.as_str());
@@ -59,10 +72,11 @@ pub(crate) fn first_run<'a>(components: impl IntoIterator<Item = &'a Component>)
             source: source.to_owned(),
         };
     }
-    slowest.map_or(FirstRun::OperatingPoint, |(period, source)| {
+    slowest.map_or(FirstRun::OperatingPoint, |(span, source, repeats)| {
         FirstRun::Transient {
-            stop: PERIODS * period,
+            stop: PERIODS * span,
             source: source.to_owned(),
+            repeats,
         }
     })
 }
@@ -82,10 +96,13 @@ fn carries_only_an_ac_magnitude(component: &Component) -> bool {
     }
 }
 
+/// A pulse's fields, any one of which set means its value is not read.
+const PULSE: &[&str] = &["v1", "v2", "i1", "i2", "td", "tr", "tf", "pw", "per"];
+
 /// How long one repeat of a pulse, sine or piecewise-linear source lasts, in
 /// seconds, read as the netlist generator writes the source: a pulse train's
-/// period (2 µs when none is set), a sine's 1/f (1 MHz when none is set), and
-/// the span of a piecewise-linear table.
+/// period (none for a pulse with no period, which fires once), a sine's 1/f
+/// (1 MHz when none is set), and the span of a piecewise-linear table.
 pub(super) fn period(component: &Component) -> Option<f64> {
     let params = parse_params_string(&component.params);
     let number = |keys: &[&str]| {
@@ -94,30 +111,12 @@ pub(super) fn period(component: &Component) -> Option<f64> {
             .find(|raw| !raw.trim().is_empty())
             .and_then(|raw| parse_engineering_value(raw).ok())
     };
-    // A source placed before its fields were parameters keeps its whole
-    // waveform in the value, `SIN(0 1 1k)`, and the generator writes that
-    // text as it stands when no field is set.
     let positional = |family: &str, index: usize, keys: &[&str]| {
-        if keys.iter().any(|key| params.contains_key(*key)) {
-            return None;
-        }
-        let value = component.value.trim();
-        let (head, rest) = value.split_once('(')?;
-        if !head.trim().eq_ignore_ascii_case(family) {
-            return None;
-        }
-        rest.trim_end_matches(')')
-            .split(|character: char| character.is_whitespace() || character == ',')
-            .filter(|field| !field.is_empty())
-            .nth(index)
-            .and_then(|field| parse_engineering_value(field).ok())
+        kept_in_value(component, &params, family, index, keys)
     };
     let seconds = match component.kind {
         ComponentType::VoltageSourcePulse | ComponentType::CurrentSourcePulse => {
-            const PULSE: &[&str] = &["v1", "v2", "i1", "i2", "td", "tr", "tf", "pw", "per"];
-            positional("PULSE", 6, PULSE)
-                .or_else(|| number(&["per", "period"]))
-                .or(Some(2e-6))
+            positional("PULSE", 6, PULSE).or_else(|| number(&["per", "period"]))
         }
         ComponentType::VoltageSourceSin | ComponentType::CurrentSourceSin => {
             const SIN: &[&str] = &["vo", "va", "io", "ia", "freq", "td", "theta", "phase"];
@@ -149,6 +148,62 @@ pub(super) fn period(component: &Component) -> Option<f64> {
         _ => None,
     };
     seconds.filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+}
+
+/// How long a pulse that fires once takes to end, in seconds: its delay,
+/// rise, width and fall, a blank one read as the netlist generator writes
+/// it. `None` for any other source.
+fn one_pulse(component: &Component) -> Option<f64> {
+    if !matches!(
+        component.kind,
+        ComponentType::VoltageSourcePulse | ComponentType::CurrentSourcePulse
+    ) {
+        return None;
+    }
+    let params = parse_params_string(&component.params);
+    // PULSE(V1 V2 TD TR TF PW PER)
+    let span: f64 = [("td", 2), ("tr", 3), ("tf", 4), ("pw", 5)]
+        .into_iter()
+        .map(|(key, index)| {
+            kept_in_value(component, &params, "PULSE", index, PULSE)
+                .or_else(|| {
+                    params
+                        .get(key)
+                        .map(String::as_str)
+                        .filter(|raw| !raw.trim().is_empty())
+                        .or_else(|| field_default(component.kind, key))
+                        .and_then(|raw| parse_engineering_value(raw).ok())
+                })
+                .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+                .unwrap_or(0.0)
+        })
+        .sum();
+    (span > 0.0).then_some(span)
+}
+
+/// Field `index` of a waveform kept whole in the value, `SIN(0 1 1k)`, as a
+/// source placed before its fields were parameters keeps it: the generator
+/// writes that text as it stands when none of `keys` is set.
+fn kept_in_value(
+    component: &Component,
+    params: &HashMap<String, String>,
+    family: &str,
+    index: usize,
+    keys: &[&str],
+) -> Option<f64> {
+    if keys.iter().any(|key| params.contains_key(*key)) {
+        return None;
+    }
+    let value = component.value.trim();
+    let (head, rest) = value.split_once('(')?;
+    if !head.trim().eq_ignore_ascii_case(family) {
+        return None;
+    }
+    rest.trim_end_matches(')')
+        .split(|character: char| character.is_whitespace() || character == ',')
+        .filter(|field| !field.is_empty())
+        .nth(index)
+        .and_then(|field| parse_engineering_value(field).ok())
 }
 
 /// The plan a Run of an untouched plan runs, chosen from the design's
@@ -184,7 +239,11 @@ pub(crate) fn first_analysis_plan(model: &Model) -> Option<(SimulationPlan, Stri
     // the plan: a refused step leaves the plan as it was.
     let mut candidate = plan.clone();
     let words = match &choice {
-        FirstRun::Transient { stop, source } => {
+        FirstRun::Transient {
+            stop,
+            source,
+            repeats,
+        } => {
             let stop_text = format_engineering_value(*stop);
             let step_text = format_engineering_value(stop / STEPS);
             let transient = only(&mut candidate, AnalysisKind::Transient, model)?;
@@ -202,8 +261,13 @@ pub(crate) fn first_analysis_plan(model: &Model) -> Option<(SimulationPlan, Stri
                     })
                     .ok()?;
             }
+            let shown = if *repeats {
+                format!("five periods of {source}")
+            } else {
+                format!("five times the length of {source}'s one pulse")
+            };
             format!(
-                "Run chose Transient, {}: five periods of {source}. The Setup tab changes it.",
+                "Run chose Transient, {}: {shown}. The Setup tab changes it.",
                 rspice_results::verification::format_bound(*stop, "s")
             )
         }
@@ -307,23 +371,30 @@ mod tests {
     fn the_slowest_periodic_source_sets_five_periods() {
         let fast = source(ComponentType::VoltageSourceSin, "V1", "freq=10k");
         let slow = source(ComponentType::VoltageSourcePulse, "V2", "per=1m pw=500u");
-        let FirstRun::Transient { stop, source } = first_run([&fast, &slow]) else {
+        let FirstRun::Transient {
+            stop,
+            source,
+            repeats,
+        } = first_run([&fast, &slow])
+        else {
             panic!("a periodic source asks for a transient");
         };
         assert_eq!(source, "V2");
+        assert!(repeats, "a pulse train repeats");
         assert!((stop - 5e-3).abs() < 1e-12, "{stop}");
     }
 
     #[test]
     fn a_source_reads_its_period_as_the_netlist_writes_it() {
         // A fresh sine runs at the generator's 1 MHz, a pulse with no period
-        // repeats every 2 µs, a table lasts its last time, and a waveform kept
-        // in the value is read from the value.
+        // fires once and lasts its delay, edges and width (1n + 1u + 1n here),
+        // a table lasts its last time, and a waveform kept in the value is
+        // read from the value.
         let cases = [
             (source(ComponentType::VoltageSourceSin, "V1", ""), 5e-6),
             (
                 source(ComponentType::CurrentSourcePulse, "I1", "pw=1u"),
-                10e-6,
+                5.01e-6,
             ),
             (
                 source(
@@ -352,6 +423,20 @@ mod tests {
             panic!("a sine kept in the value asks for a transient");
         };
         assert!((stop - 0.1).abs() < 1e-12, "{stop}");
+        // A pulse that fires once has no period, so a periodic analysis is
+        // never told it repeats.
+        assert_eq!(
+            period(&source(ComponentType::CurrentSourcePulse, "I1", "pw=1u")),
+            None
+        );
+        let mut once = source(ComponentType::VoltageSourcePulse, "V5", "");
+        "PULSE(0 1 1u 1n 1n 2u)".clone_into(&mut once.value);
+        assert_eq!(period(&once), None);
+        let FirstRun::Transient { stop, repeats, .. } = first_run([&once]) else {
+            panic!("a pulse kept in the value asks for a transient");
+        };
+        assert!((stop - 5.0 * 3.002e-6).abs() < 1e-15, "{stop}");
+        assert!(!repeats, "a pulse with no period fires once");
     }
 
     #[test]

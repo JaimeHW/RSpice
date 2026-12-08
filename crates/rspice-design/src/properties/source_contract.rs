@@ -712,11 +712,23 @@ fn pulse_findings(
             format!("Before TD the output holds {initial}."),
         ));
     }
+    // A blank PER leaves the period off the card, and the count, which is
+    // written after it, with it.
     if fields.number("np").is_some_and(|count| count > 0.0) {
-        findings.push(SourceContractFinding::note(
-            "np",
-            format!("After NP periods the pulse train stops and holds {initial} for the rest of the run."),
-        ));
+        findings.push(if fields.text("per").is_none() {
+            SourceContractFinding::refusal(
+                "np",
+                "A pulse count needs a period. Set PER, or clear the count.",
+            )
+        } else {
+            SourceContractFinding::note(
+                "np",
+                format!(
+                    "After NP periods the pulse train stops and holds {initial} for the rest \
+                     of the run."
+                ),
+            )
+        });
     }
 }
 
@@ -790,6 +802,14 @@ fn sin_findings(
 /// is its default everywhere and stands. No refusals: an out-of-order pair
 /// runs.
 fn exp_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContractFinding>) {
+    // A blank TD2 leaves the fall off the card, and the repeat period, which
+    // is written after it, with it.
+    if fields.text("period").is_some() && fields.text("td2").is_none() {
+        findings.push(SourceContractFinding::refusal(
+            "td2",
+            "A repeating exponential needs a fall. Set TD2, or clear the repeat period.",
+        ));
+    }
     // A repeat period makes the card the repeating EXP, which the parser
     // settles by QSPICE's reading unless the project's decks are LTspice's
     // (`netlist/exp_train.rs` `ExpTrain::settle_qspice`): both time constants
@@ -1461,13 +1481,43 @@ mod tests {
 
     #[test]
     fn a_bounded_pulse_train_states_what_it_holds_afterwards() {
-        let findings = findings_for(ComponentType::CurrentSourcePulse, &[("np", "8")]);
+        let findings = findings_for(
+            ComponentType::CurrentSourcePulse,
+            &[("per", "2u"), ("np", "8")],
+        );
         assert!(
             notes(&findings)
                 .iter()
                 .any(|finding| finding.field == "np" && finding.message.contains("I1")),
             "{findings:?}"
         );
+    }
+
+    /// A blank PER leaves the period and the count off the card, so a count
+    /// with no period is refused rather than dropped; so is a repeat period
+    /// with no fall to repeat.
+    #[test]
+    fn a_count_needs_a_period_and_a_repeat_needs_a_fall() {
+        let refused = |kind, pairs: &[(&str, &str)], field: &str| {
+            refusals(&findings_for(kind, pairs))
+                .iter()
+                .any(|finding| finding.field == field)
+        };
+        assert!(refused(
+            ComponentType::VoltageSourcePulse,
+            &[("np", "8")],
+            "np"
+        ));
+        assert!(!refused(
+            ComponentType::VoltageSourcePulse,
+            &[("per", "2u"), ("np", "8")],
+            "np"
+        ));
+        let repeat = [("tau1", "1u"), ("tau2", "1u"), ("period", "20u")];
+        assert!(refused(ComponentType::VoltageSourceExp, &repeat, "td2"));
+        let mut falling = repeat.to_vec();
+        falling.push(("td2", "5u"));
+        assert!(!refused(ComponentType::VoltageSourceExp, &falling, "td2"));
     }
 
     /// The old rule refused this pair. `resolve_exp_timing` keeps both.

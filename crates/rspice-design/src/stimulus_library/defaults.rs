@@ -10,13 +10,15 @@
 
 use crate::schematic::component_type::ComponentType;
 
-/// The fields a pulse writes after its two levels, with their values.
+/// The fields a pulse writes after its two levels, with their values. An
+/// empty period is left off the line, as SPICE reads a card that omits it:
+/// one pulse.
 const PULSE_TIMING: [(&str, &str); 6] = [
     ("td", "0"),
     ("tr", "1n"),
     ("tf", "1n"),
     ("pw", "1u"),
-    ("per", "2u"),
+    ("per", ""),
     ("np", "0"),
 ];
 
@@ -28,8 +30,10 @@ const SIN_TIMING: [(&str, &str); 4] = [
     ("phase", "0"),
 ];
 
-/// The fields an exponential writes after its two levels.
-const EXP_TIMING: [(&str, &str); 4] = [("td1", "0"), ("tau1", "1u"), ("td2", "5u"), ("tau2", "1u")];
+/// The fields an exponential writes after its two levels. An empty fall
+/// delay leaves the fall off the line, as SPICE reads a card that omits it:
+/// the source only rises.
+const EXP_TIMING: [(&str, &str); 4] = [("td1", "0"), ("tau1", "1u"), ("td2", ""), ("tau2", "1u")];
 
 /// The fields an FM source writes after its offset and amplitude.
 const SFFM_REST: [(&str, &str); 6] = [

@@ -1079,6 +1079,14 @@ impl Scene {
     /// One app with this scene's dialog already open on it.
     fn open(self) -> RSpiceApp {
         let (mut app, id) = wide_fixture();
+        // The placed pulse is a clock of its own: with its period left blank
+        // it would fire once over the whole run.
+        let mut clock = instance_of(&app, id);
+        clock.params = format!("{} per=2u", clock.params).trim().to_owned();
+        app.state
+            .model
+            .edit_component_transaction(&instance_of(&app, id), clock, "fixture period")
+            .expect("the fixture edit commits");
         if matches!(self, Self::UseDelayed) {
             app.state
                 .model

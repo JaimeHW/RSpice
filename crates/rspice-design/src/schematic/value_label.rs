@@ -234,15 +234,17 @@ impl Levels<'_> {
 fn format_pulse_label(params: &HashMap<String, String>, primary: &str, is_voltage: bool) -> String {
     let [initial, pulsed] = levels(params, primary, is_voltage).lines(["Initial", "Pulsed"]);
     let width = get_param_with_aliases(params, &["pw"], "", "1u");
-    let period = get_param_with_aliases(params, &["per", "period"], "", "2u");
 
     let mut lines = vec![
         "PULSE".to_string(),
         initial,
         pulsed,
         format!("PW: {}", width),
-        format!("PER: {}", period),
     ];
+    // A pulse with no period fires once, and says no period.
+    if let Some(period) = get_param_optional(params, &["per", "period"]) {
+        lines.push(format!("PER: {}", period));
+    }
 
     if let Some(td) = get_param_optional(params, &["td"])
         && !is_default_value(td, "0")
@@ -375,19 +377,20 @@ fn format_exp_label(params: &HashMap<String, String>, primary: &str, is_voltage:
     let [initial, peak] = levels(params, primary, is_voltage).lines(["Initial", "Peak"]);
     let td1 = get_param_with_aliases(params, &["td1"], "", "0");
     let tau1 = get_param_with_aliases(params, &["tau1"], "", "1u");
-    let td2 = get_param_with_aliases(params, &["td2"], "", "5u");
-    let tau2 = get_param_with_aliases(params, &["tau2"], "", "1u");
-
-    [
+    let mut lines = vec![
         "EXP".to_string(),
         initial,
         peak,
         format!("TD1: {}", td1),
         format!("TAU1: {}", tau1),
-        format!("TD2: {}", td2),
-        format!("TAU2: {}", tau2),
-    ]
-    .join("\n")
+    ];
+    // An exponential with no fall delay only rises, and names no fall.
+    if let Some(td2) = get_param_optional(params, &["td2"]) {
+        let tau2 = get_param_with_aliases(params, &["tau2"], "", "1u");
+        lines.push(format!("TD2: {}", td2));
+        lines.push(format!("TAU2: {}", tau2));
+    }
+    lines.join("\n")
 }
 
 fn format_sffm_label(params: &HashMap<String, String>, primary: &str, is_voltage: bool) -> String {

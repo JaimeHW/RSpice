@@ -81,8 +81,9 @@ impl PropertyCatalog {
         sheet.add(
             PropertyDefinition::new("per")
                 .with_display_name("Period (PER)")
+                .with_description("Period of the pulse train; blank fires one pulse")
                 .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::number(2e-6))
+                .with_default(PropertyValue::string(""))
                 .with_unit("s")
                 .with_order(16)
                 .with_category("Pulse"),
@@ -317,8 +318,9 @@ impl PropertyCatalog {
         sheet.add(
             PropertyDefinition::new("td2")
                 .with_display_name("Fall delay (TD2)")
+                .with_description("Blank has no fall, so the source only rises")
                 .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::number(5e-6))
+                .with_default(PropertyValue::string(""))
                 .with_unit("s")
                 .with_order(14)
                 .with_category("Exponential"),

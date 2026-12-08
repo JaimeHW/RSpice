@@ -653,7 +653,12 @@ impl<'a> NetlistGenerator<'a> {
     /// `EXP(V1 V2 TD1 TAU1 TD2 TAU2 [PERIOD [N]])`: the repeat period and
     /// pulse count follow the six SPICE values only when a period is set, so
     /// a count never lands in the period's place.
-    fn exp_specification(head: [String; 6], params: &HashMap<String, String>) -> String {
+    fn exp_specification(mut head: [String; 6], params: &HashMap<String, String>) -> String {
+        // A blank TD2 is no fall, so the fall's time constant has nothing to
+        // shape and goes with it.
+        if head[4].trim().is_empty() {
+            head[5].clear();
+        }
         let period = Self::get_param_owned(params, "period", "", "");
         let count = Self::get_param_owned(params, "count", "", "");
         let tail = if period.trim().is_empty() {
@@ -703,11 +708,21 @@ impl<'a> NetlistGenerator<'a> {
     }
 
     fn waveform_arguments(head: &[String], tail: &[(String, &str)]) -> String {
-        let mut arguments = head.to_vec();
+        // A blank field at the end of the head is left off the card, which
+        // then means what SPICE makes of the omitted argument (a pulse with
+        // no period fires once); nothing after it has a position to be
+        // written in.
+        let written = head
+            .iter()
+            .rposition(|value| !value.trim().is_empty())
+            .map_or(0, |last| last + 1);
+        let mut arguments = head[..written].to_vec();
         let last_meaningful = tail
             .iter()
             .rposition(|(value, default)| value.trim() != *default);
-        if let Some(last) = last_meaningful {
+        if let Some(last) = last_meaningful
+            && written == head.len()
+        {
             arguments.extend(tail[..=last].iter().map(|(value, _)| value.clone()));
         }
         arguments.join(" ")
@@ -848,6 +863,52 @@ mod tests {
         assert_eq!(
             generator.format_source_value(&source),
             "PWL(0 0 1u 1) TD=2u R=500n"
+        );
+    }
+
+    /// A blank period leaves PER off the card, and a blank fall delay leaves
+    /// the fall off: what SPICE makes of the omitted arguments is one pulse,
+    /// and an exponential that only rises, as QSPICE runs
+    /// `PULSE(0 1 1u 10n 10n 1u)` and `EXP(0 1 1u 1u)`. A count has no period
+    /// to count, and a fall time no fall to shape, so they go too.
+    #[test]
+    fn a_blank_period_or_fall_delay_is_left_off_the_card() {
+        let schematic = Schematic::default();
+        let generator =
+            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
+        let line = |kind, params: &str| {
+            let mut source = Component::new(1, kind, Point::origin()).with_name_value("V1", "0");
+            source.params = params.to_owned();
+            generator.format_source_value(&source)
+        };
+        assert_eq!(
+            line(
+                ComponentType::VoltageSourcePulse,
+                "v2=1 td=1u tr=10n tf=10n pw=1u np=4"
+            ),
+            "PULSE(0 1 1u 10n 10n 1u)"
+        );
+        assert_eq!(
+            line(ComponentType::CurrentSourcePulse, "i2=1m pw=1u"),
+            "PULSE(0 1m 0 1n 1n 1u)"
+        );
+        assert_eq!(
+            line(
+                ComponentType::VoltageSourceExp,
+                "v2=1 td1=1u tau1=1u tau2=2u"
+            ),
+            "EXP(0 1 1u 1u)"
+        );
+        assert_eq!(
+            line(ComponentType::CurrentSourceExp, "i2=1m td1=1u tau1=1u"),
+            "EXP(0 1m 1u 1u)"
+        );
+        assert_eq!(
+            line(
+                ComponentType::VoltageSourceExp,
+                "v2=1 td1=1u tau1=1u td2=5u"
+            ),
+            "EXP(0 1 1u 1u 5u 1u)"
         );
     }
 
@@ -1112,7 +1173,7 @@ mod tests {
         for (kind, params, line) in [
             (
                 ComponentType::VoltageSourcePulse,
-                "v1=0 v2=3.3 pw=1u",
+                "v1=0 v2=3.3 pw=1u per=2u",
                 "PULSE(0 3.3 0 1n 1n 1u 2u)",
             ),
             (
@@ -1122,7 +1183,7 @@ mod tests {
             ),
             (
                 ComponentType::VoltageSourceExp,
-                "v1=0 v2=1 tau1=1u",
+                "v1=0 v2=1 tau1=1u td2=5u",
                 "EXP(0 1 0 1u 5u 1u)",
             ),
         ] {

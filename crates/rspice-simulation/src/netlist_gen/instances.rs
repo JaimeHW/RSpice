@@ -2822,7 +2822,7 @@ mod independent_source_lowering_tests {
                 ComponentType::CurrentSourceExp,
                 "0",
                 "i2=2m tau1=1u",
-                "V1 source_p source_n EXP(0 2m 0 1u 5u 1u)",
+                "V1 source_p source_n EXP(0 2m 0 1u)",
             ),
             (
                 ComponentType::VoltageSourcePwl,
@@ -3048,11 +3048,11 @@ mod independent_source_lowering_tests {
         assert!(empty.starts_with("V1 source_p source_n PULSE("), "{empty}");
     }
 
-    /// A sine stimulus retyped to a pulse drives its followers with a pulse
-    /// train that never stops: the sine's phase is not carried, so the pulse
-    /// writer finds no pulse count in it.
+    /// A sine stimulus retyped to a pulse drives its followers with no pulse
+    /// count: the sine's phase is not carried, so the pulse writer finds none
+    /// in it, and the period it leaves blank is left off the card.
     #[test]
-    fn a_sine_retyped_to_a_pulse_drives_its_followers_with_an_endless_train() {
+    fn a_sine_retyped_to_a_pulse_drives_its_followers_with_no_pulse_count() {
         use rspice_design::stimulus_library::definition::{StimulusDefinition, StimulusFamily};
         use rspice_design::stimulus_library::library::StimulusLibrary;
 
@@ -3082,10 +3082,7 @@ mod independent_source_lowering_tests {
             .lines()
             .find(|line| line.starts_with("V1 "))
             .unwrap_or_else(|| panic!("no drive line: {main}"));
-        assert_eq!(
-            line, "V1 source_p source_n PULSE(0 1 0 1n 1n 1u 2u)",
-            "{main}"
-        );
+        assert_eq!(line, "V1 source_p source_n PULSE(0 1 0 1n 1n 1u)", "{main}");
         assert_generated_cards_parse(&generator, &main);
     }
 }
