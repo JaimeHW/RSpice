@@ -18,7 +18,13 @@ pub(super) fn instance_table(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, select
     use rspice_ui_kit::widgets::table::{
         CELL_PAD, Cell, Column, DataTable, TableState, fitted_standard_width, spare_width,
     };
-    let rows = selected
+    // Each follower as it drives, as its own panel and the canvas show it.
+    let library = &cx.model.workspace.content.stimulus_library;
+    let driven = selected
+        .iter()
+        .map(|component| library.driven(component).into_owned())
+        .collect::<Vec<_>>();
+    let rows = driven
         .iter()
         .map(|component| {
             vec![
@@ -165,6 +171,28 @@ pub(super) fn shared_form(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             .then_some("shared")
             .or((!editable).then_some("read-only")),
     );
+    // The followers among the parts, and what they follow: one stimulus by
+    // name, else how many follow. The fields a stimulus sets are facts for
+    // the whole selection while any part follows one.
+    let followers = ids
+        .iter()
+        .filter_map(|id| Some((*id, super::component::follower_of(cx.model, *id)?)))
+        .collect::<Vec<_>>();
+    if let Some((_, first_follower)) = followers.first() {
+        let mut follower = if followers.iter().all(|(_, other)| other == first_follower) {
+            first_follower.clone()
+        } else {
+            super::component::FollowerOf::Stimulus("several stimuli".to_owned())
+        };
+        if followers.len() < ids.len()
+            && let super::component::FollowerOf::Stimulus(name) = &mut follower
+        {
+            *name = format!("{name} ({} of {} parts)", followers.len(), ids.len());
+        }
+        let follower_ids = followers.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        super::component::follows_row(ui, cx, &follower_ids, &follower, editable);
+    }
+    let following = !followers.is_empty();
     let field_of = |key: &str| fields.iter().find(|field| field.key == key);
     let fold_id = |category: &str| {
         if same_kind {
@@ -196,6 +224,8 @@ pub(super) fn shared_form(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         }
         for row in rows {
             if let Some(field) = field_of(&row.name) {
+                let editable =
+                    editable && !(following && super::component::set_by_stimulus(&row.name));
                 shared_row(ui, cx, &ids, field, row, editable, &mut caret);
             }
         }
@@ -228,6 +258,8 @@ pub(super) fn shared_form(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
                 }
                 for row in &group.rows {
                     if let Some(field) = field_of(&row.name) {
+                        let editable = editable
+                            && !(following && super::component::set_by_stimulus(&row.name));
                         shared_row(ui, cx, &ids, field, row, editable, &mut caret);
                     }
                 }

@@ -102,7 +102,14 @@ pub(crate) fn shared_fields(
     model: &Model,
     ids: &[u64],
 ) -> Vec<SharedField> {
-    let components = instances(model, ids);
+    // A follower's values are its stimulus's, read as the canvas and the
+    // netlist read them.
+    let library = &model.workspace.content.stimulus_library;
+    let driven = instances(model, ids)
+        .into_iter()
+        .map(|component| library.driven(component).into_owned())
+        .collect::<Vec<_>>();
+    let components = driven.iter().collect::<Vec<_>>();
     let Some(sheet) = components
         .first()
         .and_then(|first| registry.get(first.kind))

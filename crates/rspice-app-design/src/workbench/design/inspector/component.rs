@@ -185,14 +185,20 @@ fn identity_section_with(
         && takes_a_value(cx.model, component)
         && !value_is_a_parameter(cx.state, cx.model, component)
     {
-        let value_rejection = edit_row(ui, cx, component, InlineEditField::Value, "Value");
-        field_rejection_slot(
-            ui,
-            cx.wb,
-            component.id,
-            &InlineEditField::Value,
-            value_rejection.as_deref(),
-        );
+        // A follower's value is its stimulus's, a fact here like every
+        // field the stimulus sets.
+        if follower_of(cx.model, component.id).is_some() {
+            property_row(ui, "Value", &component.value);
+        } else {
+            let value_rejection = edit_row(ui, cx, component, InlineEditField::Value, "Value");
+            field_rejection_slot(
+                ui,
+                cx.wb,
+                component.id,
+                &InlineEditField::Value,
+                value_rejection.as_deref(),
+            );
+        }
     }
     if let Some(binding) = component.library_cell.as_ref() {
         property_row(
@@ -882,7 +888,24 @@ fn parameters_section_with(
         return;
     }
     section_header_words(ui, "Parameters", (!editable).then_some("read-only"));
-    source_function_row(ui, cx, component, editable);
+    // A follower's drive is its stimulus's: the row that says so leads, and
+    // the function and every field the stimulus sets read as facts.
+    let follows = follower_of(cx.model, component.id);
+    if let Some(follower) = &follows {
+        follows_row(ui, cx, &[component.id], follower, editable);
+    }
+    source_function_row(ui, cx, component, editable && follows.is_none());
+    let parameter_contract = if follows.is_some() {
+        parameter_contract
+            .into_iter()
+            .map(|mut row| {
+                row.editable &= !set_by_stimulus(&row.key);
+                row
+            })
+            .collect()
+    } else {
+        parameter_contract
+    };
     // Where the sheet has a model row, it binds the model in its group, with
     // Browse beside it as in the component editor; otherwise the binding is
     // stated above the rows.
@@ -974,6 +997,77 @@ fn parameters_section_with(
                 "{key} was not removed from {}: {error}",
                 component.name
             )),
+        }
+    }
+}
+
+/// What a placed source's drive is set by, read from the sheet's own
+/// record: `None` for a source that holds its own drive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum FollowerOf {
+    /// The stimulus of this name.
+    Stimulus(String),
+    /// A stimulus the project no longer has.
+    Deleted,
+}
+
+pub(super) fn follower_of(model: &Model, id: u64) -> Option<FollowerOf> {
+    use crate::state::stimulus_library::follow::Drive;
+    let placed = model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.id == id)?;
+    match model.workspace.content.stimulus_library.drive_of(placed) {
+        Drive::Local => None,
+        Drive::Follows(stimulus) => Some(FollowerOf::Stimulus(stimulus.name().to_owned())),
+        Drive::Missing(_) => Some(FollowerOf::Deleted),
+    }
+}
+
+/// Whether a follower reads `key` from its stimulus rather than holding it,
+/// by the one ownership table the netlister reads.
+pub(super) fn set_by_stimulus(key: &str) -> bool {
+    use crate::state::stimulus_library::ownership::{Owner, owner};
+    owner(key) == Owner::Stimulus
+}
+
+/// The row saying what the followers among `ids` follow, with the action
+/// that gives them values of their own: the stimulus's for a live one, their
+/// type's defaults for one whose stimulus was deleted. One undo step for all.
+pub(super) fn follows_row(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, DesignFeature>,
+    ids: &[u64],
+    follower: &FollowerOf,
+    editable: bool,
+) {
+    let (value, note, problem, action) = match follower {
+        FollowerOf::Stimulus(name) => (name.as_str(), "", None, "Make local copy"),
+        FollowerOf::Deleted => (
+            "deleted stimulus",
+            "drives nothing",
+            Some(Problem::Failure),
+            "Make local",
+        ),
+    };
+    if !editable {
+        property_row(ui, "Follows", value);
+        return;
+    }
+    if property_row_flagged(ui, "Follows", value, note, problem, action)
+        && commit_pending_inspector_edit(cx.model, cx.wb)
+    {
+        match cx.model.make_local_copies(ids) {
+            Ok(line) => {
+                rspice_app_runs::workbench::preflight::invalidate(
+                    &mut cx.runs.preflight,
+                    &mut *cx.handles.run_controller,
+                );
+                cx.wb.prompt(line);
+            }
+            Err(refusal) => cx.wb.prompt(refusal),
         }
     }
 }
