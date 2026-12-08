@@ -205,6 +205,48 @@ fn pressing_another_tests_row_opens_it() {
     );
 }
 
+/// Escape on a test's name being typed into its row drops what was typed,
+/// and Enter keeps it: no shortcut takes the Escape first.
+#[test]
+fn escape_on_a_tests_name_typed_into_its_row_keeps_the_name() {
+    fn stroke(user: &mut User, key: egui::Key) {
+        user.frame(
+            [true, false]
+                .map(|pressed| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .to_vec(),
+        );
+    }
+    fn rename(user: &mut User, name: &str, typed: &str, closing: egui::Key) -> String {
+        user.focus_on(name);
+        stroke(user, egui::Key::F2);
+        user.frame(vec![egui::Event::Text(typed.to_owned())]);
+        stroke(user, closing);
+        user.settle();
+        user.app
+            .state
+            .model
+            .sim_setup
+            .active_plan_name()
+            .to_string()
+    }
+
+    let app = simulate_app();
+    let name = app.state.model.sim_setup.active_plan_name().to_string();
+    let mut user = User::new(app);
+    assert_eq!(
+        rename(&mut user, &name, "qq", egui::Key::Escape),
+        name,
+        "Escape kept the name typed into the row"
+    );
+    assert_eq!(rename(&mut user, &name, "qq", egui::Key::Enter), "qq");
+}
+
 /// The rail draws from what the state holds: it validates no run set and
 /// walks no design to draw a row.
 #[test]

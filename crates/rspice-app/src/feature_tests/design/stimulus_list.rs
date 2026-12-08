@@ -125,6 +125,39 @@ fn new_makes_the_type_picked_and_puts_its_name_up_to_type() {
         Some(made.id()),
         "the new stimulus's name is not up to type"
     );
+
+}
+
+/// Escape on a name being typed into a row drops what was typed: the
+/// stimulus keeps the name it had.
+#[test]
+fn escape_on_a_name_typed_into_a_row_keeps_the_name() {
+    let mut replay = library_on("bridge_cal_step");
+    let rows = replay.frames(Vec::new());
+    let id = id_of(&replay, "bridge_cal_step").expect("the fixture's stimulus");
+    replay.press_at(row(&rows, "bridge_cal_step"));
+    replay.key(Key::F2, Modifiers::NONE);
+    assert_eq!(
+        replay
+            .app
+            .state
+            .design
+            .stimulus_browser
+            .rename
+            .as_ref()
+            .map(|rename| rename.id),
+        Some(id),
+        "F2 did not put the row's name up to type"
+    );
+    replay.frames(vec![egui::Event::Text("zz".to_owned())]);
+    replay.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(
+        id_of(&replay, "bridge_cal_step"),
+        Some(id),
+        "Escape kept the name typed into the row"
+    );
+    assert_eq!(id_of(&replay, "zz"), None);
+    assert!(replay.app.state.design.stimulus_browser.rename.is_none());
 }
 
 /// Delete on three selected rows asks once, deletes the three on the

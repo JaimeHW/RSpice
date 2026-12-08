@@ -278,6 +278,11 @@ pub(crate) fn tests_list(
             shown = shown.meta(&meta);
         }
         let shown = shown.show(ui);
+        // Escape in the name being typed is the field's: it drops what was
+        // typed, and no shortcut takes the key first.
+        if let Some(field) = &shown.rename_field {
+            crate::workbench::app_state::session::shortcuts::report_escape_owner(field);
+        }
         let response = &shown.response;
         row_ids.push(response.id);
         if response.has_focus() {

@@ -69,6 +69,9 @@ pub struct ListRowResponse {
     /// field letting go of the keyboard keeps what was typed, Escape does
     /// not.
     pub renamed: Option<EditOutcome>,
+    /// The rename field, while the row's name is being typed: the page
+    /// reports it as the owner of its Escape, which no shortcut then takes.
+    pub rename_field: Option<Response>,
 }
 
 /// A name being typed into a row in place of its label.
@@ -198,6 +201,7 @@ impl<'a> ListRow<'a> {
         });
         let mut checked = None;
         let mut renamed = None;
+        let mut rename_response = None;
         if ui.is_rect_visible(rect) || self.rename.is_some() {
             if self.open || self.selected {
                 ui.painter()
@@ -290,7 +294,9 @@ impl<'a> ListRow<'a> {
                     rect.y_range(),
                 )
                 .shrink2(vec2(0.0, 1.0));
-                renamed = rename_field(ui, response.id, field, rename, font);
+                let (field, closed) = rename_field(ui, response.id, field, rename, font);
+                renamed = closed;
+                rename_response = Some(field);
             } else {
                 let shown = elide_text(ui, self.label, &font, (right - left).max(0.0));
                 ui.painter().text(
@@ -311,6 +317,7 @@ impl<'a> ListRow<'a> {
             response,
             checked,
             renamed,
+            rename_field: rename_response,
         }
     }
 }
@@ -321,14 +328,14 @@ impl<'a> ListRow<'a> {
 const RENAME_MARGIN: i8 = 4;
 
 /// The field a row's name is typed into, over `field`, in the label's own
-/// font; how it was closed this frame, if it was.
+/// font, and how it was closed this frame, if it was.
 fn rename_field(
     ui: &mut Ui,
     row_id: egui::Id,
     field: Rect,
     rename: ListRename<'_>,
     font: egui::FontId,
-) -> Option<EditOutcome> {
+) -> (Response, Option<EditOutcome>) {
     let id = row_id.with("rename");
     if rename.focus {
         ui.memory_mut(|memory| memory.request_focus(id));
@@ -351,9 +358,10 @@ fn rename_field(
             .margin(egui::Margin::symmetric(RENAME_MARGIN, 0))
             .desired_width(field.width()),
     );
-    response
+    let closed = response
         .lost_focus()
-        .then(|| EditOutcome::of_lost_focus(ui))
+        .then(|| EditOutcome::of_lost_focus(ui));
+    (response, closed)
 }
 
 /// The lead's check box in `slot`: its target the box and the row's inset

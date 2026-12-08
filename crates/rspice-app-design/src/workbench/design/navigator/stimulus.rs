@@ -448,6 +448,11 @@ fn tree(
                 listed = listed.meta(&row.meta);
             }
             let listed = listed.show(ui);
+            // Escape in the name being typed is the field's: it drops what
+            // was typed, and no shortcut takes the key first.
+            if let Some(field) = &listed.rename_field {
+                crate::workbench::app_state::report_escape_owner(field);
+            }
             let response = listed.response;
             if drawn.arrived && drawn.open == Some(id) {
                 response.scroll_to_me(None);
