@@ -1637,6 +1637,7 @@ pub fn stimulus_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
                 &[
                     source.reference.as_str(),
                     source.family,
+                    source.keyword.unwrap_or_default(),
                     figure.as_str(),
                     follows,
                     "stimulus",

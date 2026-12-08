@@ -1262,3 +1262,42 @@ fn a_named_signal_row_reveals_a_probe_inside_a_block() {
         "the row selects the part the engine calls RC4"
     );
 }
+
+/// Find answers to a source's type by the plain name the Stimulus Library
+/// gives it and by the keyword its netlist line spells it with, so a PRBS
+/// source is found by "prbs" and by "lfsr", and not by another type's word.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn find_matches_a_source_by_its_type_name_and_its_netlist_keyword() {
+    let mut app = RSpiceApp::test_instance();
+    app.state.workbench.activate(Workspace::Design);
+    let mut source = rspice_app_state::state::Component::new(
+        501,
+        ComponentType::VoltageSourcePrbs,
+        rspice_app_state::state::Point::new(40, 40),
+    );
+    source.name = "VDATA".to_owned();
+    app.state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .push(source);
+    app.state.sync_active_schematic_to_workspace();
+    let ctx = egui::Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    let mut listed = |query: &str| {
+        app.state.workbench.set_navigator_filter(query);
+        painted_panel(&ctx, |ui| {
+            stimulus_section(ui, &mut app.design_cx());
+        })
+        .contains("VDATA")
+    };
+
+    assert!(listed("prbs"), "the type's plain name finds the source");
+    assert!(
+        listed("lfsr"),
+        "and so does the keyword its line is written with"
+    );
+    assert!(!listed("trnoise"), "another type's keyword does not");
+}

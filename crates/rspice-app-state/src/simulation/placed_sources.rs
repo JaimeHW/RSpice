@@ -172,6 +172,10 @@ pub struct PlacedSource {
     /// The waveform family, which for these components is the kind itself,
     /// by the plain name the Stimulus Library gives the type.
     pub family: &'static str,
+    /// The keyword the source's netlist line spells its type with, where it
+    /// differs from [`Self::family`] by more than letter case: `LFSR` for a
+    /// PRBS source. A reader who knows the line finds the source by it.
+    pub keyword: Option<&'static str>,
     /// The one number that identifies this source at a glance.
     pub key_figure: KeyFigure,
     /// The small-signal magnitude an AC analysis drives this source at, as
@@ -979,6 +983,7 @@ fn placed_source(
             reference: component.spice_instance_name(),
             is_voltage: is_voltage_source(component.kind),
             family,
+            keyword: StimulusFamily::of(component.kind).and_then(StimulusFamily::keyword),
             key_figure: key_figure(component, &params),
             ac_magnitude,
             ac_phase,
