@@ -16,7 +16,9 @@ use crate::state::stimulus_library::definition::{
 };
 use crate::ui::accessibility::counted;
 use crate::workbench::app_state::Model;
-use crate::workbench::state::{NAME_FIELD, StimulusEditorState, WorkbenchSession, write_field};
+use crate::workbench::state::{
+    NAME_FIELD, StimulusEditorState, WorkbenchSession, point_slot, write_field,
+};
 
 /// The one answer that deletes a stimulus sources follow, saying what it
 /// does to them.
@@ -301,6 +303,10 @@ pub fn edit_field(
 /// stimulus's value. What was typed into the stimulus before belongs to that
 /// one, and is what is committed; the widget's text is the new stimulus's own
 /// and commits nothing.
+///
+/// A cell of a PWL table commits only what is pending in it. With nothing
+/// pending, a verb has committed it already, and Add or Delete may have
+/// moved another point into its slot.
 pub fn commit_field(
     stimulus: StimulusId,
     selection: &mut Option<String>,
@@ -330,6 +336,7 @@ pub fn commit_field(
             );
             write_typed(stimulus, selection, model, wb, typed);
         }
+        None if point_slot(field).is_some() => {}
         _ => write_typed(stimulus, selection, model, wb, (field, value)),
     }
 }

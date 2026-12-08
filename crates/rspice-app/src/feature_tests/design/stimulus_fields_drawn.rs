@@ -318,3 +318,45 @@ fn a_read_only_project_draws_the_name_as_a_fact() {
         "the name is not stated"
     );
 }
+
+/// A tap presses and releases in one frame. A tap on Delete while a point's
+/// cell holds what was typed commits the cell into the table it was typed
+/// into, then deletes the point: the point that moves into its slot keeps
+/// its own value.
+#[test]
+fn a_tap_on_delete_commits_the_cell_first_and_overwrites_no_other_point() {
+    use rspice_app_design::workbench::state::stimulus_editor::read_field;
+
+    let mut replay = library_on("vdd_ramp_1ms");
+    replay.click("Point 2 level", Role::TextInput);
+    replay.key(Key::End, Modifiers::NONE);
+    replay.key(Key::Backspace, Modifiers::NONE);
+    replay.type_text("3.3");
+    let at = only(&replay.frames(Vec::new()), "Delete", Role::Button).center;
+    let press = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    replay.frames(vec![
+        egui::Event::PointerMoved(at),
+        press(true),
+        press(false),
+    ]);
+
+    let held = replay
+        .app
+        .state
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .by_name("vdd_ramp_1ms")
+        .expect("fixture");
+    assert_eq!(
+        read_field(held, "pwl_data"),
+        "0 0 6m 5",
+        "point 2 went, and point 3 kept its level"
+    );
+}

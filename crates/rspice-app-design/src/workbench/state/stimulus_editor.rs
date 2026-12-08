@@ -274,6 +274,16 @@ pub const PURPOSE_FIELD: &str = "purpose";
 /// typed as `pwl_data.<slot>`, the slot counting times and levels alike.
 pub const POINTS_FIELD: &str = "pwl_data";
 
+/// The slot of the PWL table cell `field` names, `pwl_data.<slot>`, or
+/// `None` for any other field.
+#[must_use]
+pub fn point_slot(field: &str) -> Option<usize> {
+    field
+        .strip_prefix(POINTS_FIELD)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .and_then(|slot| slot.parse::<usize>().ok())
+}
+
 /// Write one field into a record, in the instance's own spelling.
 ///
 /// The primary field is what `Component::value` carries and everything else
@@ -291,11 +301,7 @@ pub fn write_field(record: &mut StimulusDefinition, field: &str, value: &str) {
         record.purpose = value.trim().to_owned();
         return;
     }
-    if let Some(slot) = field
-        .strip_prefix(POINTS_FIELD)
-        .and_then(|rest| rest.strip_prefix('.'))
-        .and_then(|slot| slot.parse::<usize>().ok())
-    {
+    if let Some(slot) = point_slot(field) {
         let mut tokens = read_field(record, POINTS_FIELD)
             .split_whitespace()
             .map(str::to_owned)

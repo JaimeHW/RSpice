@@ -137,7 +137,6 @@ pub(super) fn points_editor(
             }
         },
     );
-    actions.append(&mut trailing);
 
     if is_table(&cells) {
         table_header(ui, cx, stage);
@@ -154,6 +153,11 @@ pub(super) fn points_editor(
     }
     ui.add_space(TABLE_FOOT);
     field_grid(ui, cx, stage, &scalar_fields(sheet), actions);
+    // Add and Delete rewrite the table, so they go after every field: a
+    // cell left by the same press (a tap presses and releases in one frame)
+    // is committed into the table it was typed into, not into whichever
+    // point holds its slot once the rows have moved.
+    actions.append(&mut trailing);
 }
 
 /// What [`points_editor`] will take in a column `width` wide.
