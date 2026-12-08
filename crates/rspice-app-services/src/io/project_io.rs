@@ -11,8 +11,9 @@ use std::{fs::File, path::Path};
 
 pub const PROJECT_FILTER: (&str, &[&str]) = ("RSpice Project", &["rspiceproj", "json"]);
 
-/// Ask the reader which project to open.
-#[cfg(all(not(target_arch = "wasm32"), not(any(test, feature = "test-support"))))]
+/// Ask the reader which project to open. A test that gets here opens a
+/// project by its path instead, as the native window module says.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn show_open_project_dialog() -> Result<PathBuf, ProjectIoError> {
     crate::io::native_window::FileDialog::new()
         .add_filter(PROJECT_FILTER.0, PROJECT_FILTER.1)
@@ -26,8 +27,10 @@ pub fn show_open_project_dialog() -> Result<PathBuf, ProjectIoError> {
         .ok_or(ProjectIoError::Cancelled)
 }
 
-/// Ask the reader where to save the project, opening on `default_name`.
-#[cfg(all(not(target_arch = "wasm32"), not(any(test, feature = "test-support"))))]
+/// Ask the reader where to save the project, opening on `default_name`. A
+/// test that gets here saved a project that has no file: it saves it to a
+/// folder of its own first (`save_project_to_path` into `unique_temp_dir`).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn show_save_project_dialog(default_name: Option<&str>) -> Result<PathBuf, ProjectIoError> {
     let mut dialog = crate::io::native_window::FileDialog::new()
         .add_filter(PROJECT_FILTER.0, PROJECT_FILTER.1)
@@ -44,26 +47,6 @@ pub fn show_save_project_dialog(default_name: Option<&str>) -> Result<PathBuf, P
         path.set_extension("rspiceproj");
     }
     Ok(path)
-}
-
-/// A test build never opens the desktop's picker: it would appear on the
-/// screen of whoever runs the tests, and wait there for them. A test that
-/// gets here pressed Open on no path it gave; give the project a file in a
-/// folder of the test's own instead.
-#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
-pub fn show_open_project_dialog() -> Result<PathBuf, ProjectIoError> {
-    panic!("a test reached the native file dialog: Open RSpice Project");
-}
-
-/// A test build never opens the desktop's picker, as
-/// [`show_open_project_dialog`] says: a test that gets here saved a project
-/// that has no file. Save it to a folder of the test's own first.
-#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
-pub fn show_save_project_dialog(default_name: Option<&str>) -> Result<PathBuf, ProjectIoError> {
-    panic!(
-        "a test reached the native file dialog: Save RSpice Project as {}",
-        default_name.unwrap_or("untitled.rspiceproj")
-    );
 }
 
 pub fn serialize_project_file(project: &ProjectSnapshot) -> Result<String, ProjectIoError> {

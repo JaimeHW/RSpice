@@ -1048,6 +1048,7 @@ pub fn show_native_printer_properties(
     printer_id: &str,
     owner: Option<NativeWindowHandle>,
 ) -> Result<PrinterDriverPropertiesOutcome, HardcopyPrintError> {
+    crate::io::native_window::never_in_a_test("printer properties", || printer_id.to_owned());
     windows_backend::show_native_printer_properties(printer_id, owner)
 }
 
@@ -1109,6 +1110,8 @@ pub fn spool_native_hardcopy(
     capabilities: &PrinterCapabilitySnapshot,
     cancellation: &HardcopyCancellationToken,
 ) -> HardcopySpoolResult {
+    // A PDF or XPS printer asks where to save in a dialog of its own.
+    crate::io::native_window::never_in_a_test("printer", || capabilities.display_name().to_owned());
     windows_backend::spool_native_hardcopy(plan, pages, capabilities, cancellation)
 }
 
@@ -1119,6 +1122,7 @@ pub fn spool_native_hardcopy(
     capabilities: &PrinterCapabilitySnapshot,
     cancellation: &HardcopyCancellationToken,
 ) -> HardcopySpoolResult {
+    crate::io::native_window::never_in_a_test("printer", || capabilities.display_name().to_owned());
     cups::spool_native_hardcopy(plan, pages, capabilities, cancellation)
 }
 

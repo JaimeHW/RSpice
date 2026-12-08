@@ -19,5 +19,9 @@ rspice-schematic-editor.workspace = true
 egui = { version = "0.35.0", default-features = false }
 egui_extras = { version = "0.35.0", default-features = false }
 
+[dev-dependencies]
+# A test build never opens a native window: see the services' native_window.
+rspice-app-services = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true
