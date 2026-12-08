@@ -613,6 +613,38 @@ pub(super) fn lower_spectre_port(
             written: dbm.written,
         });
     }
+    // The second tone and the listed tones take their powers the same way.
+    for (power, amplitude, listed) in [("dbm2", "ampl2", false), ("dbmvec", "amplvec", true)] {
+        let Some(dbm) = take_assignment(&mut parameters, power) else {
+            continue;
+        };
+        if parameters
+            .iter()
+            .any(|assignment| assignment.name.eq_ignore_ascii_case(amplitude))
+        {
+            return Err(error(
+                line,
+                format!(
+                    "{port} gives both {amplitude}= and {power}=, which state one amplitude; give \
+                     one"
+                ),
+            ));
+        }
+        let value = if listed {
+            let amplitudes: Vec<String> = super::periodic::spectre_array(&dbm.value)
+                .iter()
+                .map(|dbm| amplitude_for_power(&r, dbm))
+                .collect();
+            format!("[{}]", amplitudes.join(" "))
+        } else {
+            amplitude_for_power(&r, &dbm.value)
+        };
+        parameters.push(SpectreModelAssignment {
+            name: amplitude.to_owned(),
+            value,
+            written: dbm.written,
+        });
+    }
 
     let dc_type = parameters
         .iter()

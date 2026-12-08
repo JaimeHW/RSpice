@@ -110,11 +110,16 @@ struct PeriodicDrive {
     subcircuit: Option<String>,
 }
 
-/// A source naming its harmonic-balance fundamental with `fundname=`.
+/// A source naming its harmonic-balance fundamental with `fundname=`, or a
+/// two-tone sine naming its second tone's with `fundname2=`.
 #[derive(Debug)]
 struct FundamentalSource {
     name: String,
     canonical: String,
+    /// The parameter that names the fundamental: `fundname` or `fundname2`.
+    naming: &'static str,
+    /// The parameter giving the tone's frequency: `freq` or `freq2`.
+    frequency_parameter: &'static str,
     frequency: Option<SpectreModelAssignment>,
     subcircuit: Option<String>,
 }
@@ -202,16 +207,20 @@ impl PeriodicSymbols {
                 subcircuit: subcircuit.map(str::to_owned),
             });
         }
-        if let Some(fundamental) = parameter("fundname") {
-            self.fundamentals
-                .entry(unquoted(&fundamental).to_owned())
-                .or_default()
-                .push(FundamentalSource {
-                    name: instance.name.clone(),
-                    canonical: canonical.to_owned(),
-                    frequency: assignment("freq"),
-                    subcircuit: subcircuit.map(str::to_owned),
-                });
+        for (naming, frequency_parameter) in [("fundname", "freq"), ("fundname2", "freq2")] {
+            if let Some(fundamental) = parameter(naming) {
+                self.fundamentals
+                    .entry(unquoted(&fundamental).to_owned())
+                    .or_default()
+                    .push(FundamentalSource {
+                        name: instance.name.clone(),
+                        canonical: canonical.to_owned(),
+                        naming,
+                        frequency_parameter,
+                        frequency: assignment(frequency_parameter),
+                        subcircuit: subcircuit.map(str::to_owned),
+                    });
+            }
         }
     }
 
@@ -636,7 +645,7 @@ fn widest<'a>(counts: impl Iterator<Item = &'a str>) -> String {
 /// the analysis that reads them refuses what it cannot honour; a deck with
 /// no such analysis never reads them, in Spectre or here.
 pub(super) fn take_source_parameters(parameters: &mut Vec<SpectreModelAssignment>) {
-    for name in ["pacmag", "pacphase", "fundname"] {
+    for name in ["pacmag", "pacphase", "fundname", "fundname2"] {
         let _ = take_assignment(parameters, name);
     }
 }
@@ -852,9 +861,9 @@ fn hb_tones(
         return Err(error(
             line,
             format!(
-                "source '{}' declares fundname=\"{fundamental}\", which {analysis} leaves out of \
+                "source '{}' declares {}=\"{fundamental}\", which {analysis} leaves out of \
                  funds=; list every fundamental the sources declare",
-                sources[0].name
+                sources[0].name, sources[0].naming
             ),
         ));
     }
@@ -910,9 +919,9 @@ fn fundamental_frequency(
             error(
                 line,
                 format!(
-                    "source '{}' declares fundamental '{fundamental}' but gives no freq=; RSpice \
-                     reads a fundamental's frequency from its sources' freq=",
-                    source.name
+                    "source '{}' declares fundamental '{fundamental}' but gives no {}=; RSpice \
+                     reads a fundamental's frequency from its sources' {}=",
+                    source.name, source.frequency_parameter, source.frequency_parameter
                 ),
             )
         })
@@ -931,10 +940,20 @@ fn fundamental_frequency(
             return Err(error(
                 line,
                 format!(
-                    "sources '{}' and '{}' declare fundamental '{fundamental}' at freq={} and \
-                     freq={}; RSpice reads one frequency for each fundamental, so give them the \
-                     same freq=, or give the frequency in fundfreqs=",
-                    first.name, source.name, expected.written, other.written
+                    "sources '{}' and '{}' declare fundamental '{fundamental}' at {}={} and \
+                     {}={}; RSpice reads one frequency for each fundamental, so give them the \
+                     same {}, or give the frequency in fundfreqs=",
+                    first.name,
+                    source.name,
+                    first.frequency_parameter,
+                    expected.written,
+                    source.frequency_parameter,
+                    other.written,
+                    if first.frequency_parameter == source.frequency_parameter {
+                        format!("{}=", first.frequency_parameter)
+                    } else {
+                        "frequency".to_owned()
+                    }
                 ),
             ));
         }
@@ -2061,7 +2080,7 @@ fn sweep_is_relative(
 }
 
 /// `count` and the noun that agrees with it: "1 fundamental", "2 fundamentals".
-fn counted(count: usize, one: &str, many: &str) -> String {
+pub(super) fn counted(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 

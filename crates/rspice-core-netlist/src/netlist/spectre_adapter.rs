@@ -21,6 +21,7 @@ mod names;
 mod periodic;
 mod ports;
 mod prbs;
+mod sine;
 mod values;
 
 use names::SpectreNames;
@@ -2744,22 +2745,7 @@ fn source_waveform(
     let dc = take_assignment(parameters, "dc").map(|value| value.value);
     Ok(match source_type.as_str() {
         "dc" => level(dc.as_deref().unwrap_or("0")),
-        "sine" | "sin" => {
-            let offset = take_assignment(parameters, "sinedc")
-                .map(|value| value.value)
-                .or(dc)
-                .unwrap_or_else(|| "0".to_owned());
-            let amplitude = required_assignment(parameters, "ampl", line, instance)?;
-            let frequency = required_assignment(parameters, "freq", line, instance)?;
-            let delay = optional_assignment(parameters, "delay", "0");
-            let damping = optional_assignment(parameters, "damp", "0");
-            let phase = optional_assignment(parameters, "sinephase", "0");
-            format!(
-                "SIN({} {} {frequency} {delay} {damping} {phase})",
-                level(&offset),
-                level(&amplitude)
-            )
-        }
+        "sine" | "sin" => sine::sine_waveform(instance, parameters, line, level, dc)?,
         "pulse" => {
             let initial = required_assignment(parameters, "val0", line, instance)?;
             let pulsed = required_assignment(parameters, "val1", line, instance)?;
