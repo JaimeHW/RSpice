@@ -481,7 +481,7 @@ pub(crate) fn paint_instrument(ui: &mut Ui, instrument: &Instrument<'_>) {
     let window_font = theme::mono(tokens::FS_MICRO, FontWeight::Regular);
     let gutter = plans
         .iter()
-        .flat_map(|plan| plan.labels.iter().flatten())
+        .flat_map(|plan| plan.labels.iter().map(|(_, label)| label))
         .map(|label| measured_text_width(ui, label, font.clone()))
         .fold(0.0_f32, f32::max)
         + GUTTER_GAP;
@@ -613,10 +613,16 @@ fn part_of_run(instrument: &Instrument<'_>) -> Option<String> {
 struct RowPlan {
     readouts: Option<WaveformReadouts>,
     flat: bool,
-    /// The three value labels, top to bottom. A flat row prints only its
-    /// middle one, because a band of nothing has no top and no bottom.
-    labels: [Option<String>; 3],
+    /// The value gridlines, each with its label: round values on the 1-2-5
+    /// ladder the stimulus editor's plot steps by, inside the curve's range.
+    /// A flat row prints only its level, because a band of nothing has no
+    /// top and no bottom.
+    labels: Vec<(f64, String)>,
 }
+
+/// How many steps a row's value gridlines aim for: a row is a strip a few
+/// lines of text tall, with room for about three labels.
+const ROW_TICK_STEPS: usize = 3;
 
 impl RowPlan {
     fn of(strip: &Strip<'_>) -> Self {
@@ -625,7 +631,7 @@ impl RowPlan {
             return Self {
                 readouts: None,
                 flat: true,
-                labels: [None, None, None],
+                labels: Vec::new(),
             };
         };
         let flat = readouts.span() <= f64::EPSILON * readouts.maximum.abs().max(1.0);
@@ -634,19 +640,25 @@ impl RowPlan {
         } else {
             readouts.span()
         });
-        let label = |value: f64| Some(axis_label(value, strip.unit, digits));
+        let label = |value: f64| (value, axis_label(value, strip.unit, digits));
+        let labels = if flat {
+            vec![label(readouts.maximum)]
+        } else {
+            rspice_results::plot_axis::linear_ticks(
+                readouts.minimum,
+                readouts.maximum,
+                ROW_TICK_STEPS,
+            )
+            .ticks
+            .into_iter()
+            .rev()
+            .map(|(value, _)| label(value))
+            .collect()
+        };
         Self {
             readouts: Some(readouts),
             flat,
-            labels: if flat {
-                [None, label(readouts.maximum), None]
-            } else {
-                [
-                    label(readouts.maximum),
-                    label(readouts.midpoint),
-                    label(readouts.minimum),
-                ]
-            },
+            labels,
         }
     }
 
@@ -699,11 +711,14 @@ fn paint_row(
         pos2(plot.left(), plot.top() + PLOT_PAD),
         pos2(plot.right(), plot.bottom() - PLOT_PAD),
     );
-    for (index, fraction) in [1.0_f32, 0.5, 0.0].into_iter().enumerate() {
-        let Some(label) = plan.labels[index].as_deref() else {
-            continue;
-        };
-        let y = egui::lerp(band.bottom()..=band.top(), fraction);
+    let placement = Placement {
+        band,
+        window,
+        readouts,
+        flat: plan.flat,
+    };
+    for (value, label) in &plan.labels {
+        let y = placement.point(window.0, *value).y;
         ui.painter()
             .hline(band.x_range(), y, Stroke::new(0.5, t.color.canvas_grid));
         ui.painter().text(
@@ -719,12 +734,6 @@ fn paint_row(
         t.color.traces[0]
     } else {
         t.color.text_dim
-    };
-    let placement = Placement {
-        band,
-        window,
-        readouts,
-        flat: plan.flat,
     };
     paint_trace(ui.painter(), trace, &placement, ink, 1.5);
 }
