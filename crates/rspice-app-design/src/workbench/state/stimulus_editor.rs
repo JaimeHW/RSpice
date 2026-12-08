@@ -65,13 +65,13 @@ impl PreviewSpan {
     /// The named windows, in the order the strip offers them.
     pub const ALL: [Self; 2] = [Self::Fit, Self::Transient];
 
-    /// The word on the button.
+    /// The word on the button, from the catalogue.
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub const fn message(self) -> crate::workbench::MessageId {
         match self {
-            Self::Fit => "Fit",
-            Self::Transient => "Transient",
-            Self::Window { .. } => "Window",
+            Self::Fit => crate::workbench::MessageId::StimulusSpanFit,
+            Self::Transient => crate::workbench::MessageId::StimulusSpanTransient,
+            Self::Window { .. } => crate::workbench::MessageId::StimulusSpanWindow,
         }
     }
 }

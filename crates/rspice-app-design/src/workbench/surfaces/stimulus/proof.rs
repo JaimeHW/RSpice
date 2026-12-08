@@ -31,6 +31,7 @@ use crate::ui::widgets::{ViewOption, view_switch};
 use crate::workbench::MessageId;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::framework::feature::Cx;
+use crate::workbench::localization::MessageCatalog;
 use crate::workbench::state::{NAME_FIELD, POINTS_FIELD, PreviewSpan, read_field};
 use rspice_results::number_format::fmt_reading;
 
@@ -73,7 +74,7 @@ pub(super) fn show(
     let digits = significant_digits(cx);
     plot_body(ui, cx, stage, plot, digits, actions);
     if has_strip {
-        strip_rows(ui, stage, strip, digits, actions);
+        strip_rows(ui, cx.wb.messages(), stage, strip, digits, actions);
     }
 }
 
@@ -93,6 +94,7 @@ fn significant_digits(cx: &Cx<'_, DesignFeature>) -> usize {
 /// verb; then the figures and the cursors' readings.
 fn strip_rows(
     ui: &mut Ui,
+    messages: MessageCatalog,
     stage: &Stage,
     rect: Rect,
     digits: usize,
@@ -100,13 +102,14 @@ fn strip_rows(
 ) {
     let top = Rect::from_min_size(rect.min, Vec2::new(rect.width(), STRIP_ROW));
     let bottom = Rect::from_min_max(Pos2::new(rect.left(), top.bottom()), rect.max);
-    window_row(ui, stage, top, digits, actions);
+    window_row(ui, messages, stage, top, digits, actions);
     figures_row(ui, stage, bottom, digits);
 }
 
 /// The named windows, the typed one, and what the curve is.
 fn window_row(
     ui: &mut Ui,
+    messages: MessageCatalog,
     stage: &Stage,
     rect: Rect,
     digits: usize,
@@ -123,12 +126,17 @@ fn window_row(
     row.set_clip_rect(ui.clip_rect().intersect(leading));
     row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.add_space(8.0);
-        let options = PreviewSpan::ALL.map(|span| ViewOption {
-            label: if span == PreviewSpan::Transient && !stage.timing.from_analysis {
-                "Default transient"
-            } else {
-                span.label()
-            },
+        let words = PreviewSpan::ALL.map(|span| {
+            messages.text(
+                if span == PreviewSpan::Transient && !stage.timing.from_analysis {
+                    MessageId::StimulusSpanDefaultTransient
+                } else {
+                    span.message()
+                },
+            )
+        });
+        let options = words.each_ref().map(|label| ViewOption {
+            label: label.as_str(),
             unavailable: None,
         });
         // A window the reader chose is neither of the named two.
@@ -147,13 +155,15 @@ fn window_row(
             notes.push(caption);
         }
         if let Some(realisation) = &realization.realisation {
-            let seed = realisation
-                .seed
-                .map_or_else(|| "default seed".to_owned(), |seed| format!("seed {seed}"));
-            notes.push(match realisation.band {
-                Some(_) => format!("One random draw \u{b7} {seed} \u{b7} band \u{b1}3\u{3c3}"),
-                None => format!("One random draw \u{b7} {seed}"),
-            });
+            let seed = realisation.seed.map_or_else(
+                || messages.text(MessageId::StimulusSeedDefault),
+                |seed| messages.format(MessageId::StimulusSeed, &[("seed", &seed.to_string())]),
+            );
+            let draw = match realisation.band {
+                Some(_) => MessageId::StimulusDrawBand,
+                None => MessageId::StimulusDraw,
+            };
+            notes.push(messages.format(draw, &[("seed", &seed)]));
         }
         notes.extend(values_used(realization, digits));
         for note in notes {
@@ -173,7 +183,7 @@ fn window_row(
         let mut right = ui.new_child(egui::UiBuilder::new().max_rect(trailing));
         right.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(8.0);
-            if rspice_ui_kit::widgets::Button::new("Clear cursors")
+            if rspice_ui_kit::widgets::Button::new(&messages.text(MessageId::StimulusClearCursors))
                 .compact()
                 .show(ui)
                 .clicked()
@@ -609,7 +619,8 @@ fn plot_body(
         }
         paint_guides(painter, mapper, guides, faint);
         if let Some(end) = run_end {
-            paint_rule(painter, mapper, end, "end of run", faint);
+            let end_of_run = cx.wb.messages().text(MessageId::StimulusEndOfRun);
+            paint_rule(painter, mapper, end, &end_of_run, faint);
         }
         if let WaveformTrace::Envelope { columns, .. } = trace {
             let projected = columns
@@ -1024,26 +1035,28 @@ fn statement(
         )],
         // With no strip above it, a level states the values it was drawn
         // with itself.
-        None if realization.level_only => level_lines(&realization.derived, digits)
-            .into_iter()
-            .chain(values_used(realization, digits))
-            .enumerate()
-            .map(|(index, line)| {
-                if index == 0 {
-                    (
-                        line,
-                        theme::mono(tokens::FS_1, FontWeight::Medium),
-                        tokens.color.text,
-                    )
-                } else {
-                    (
-                        line,
-                        theme::mono(tokens::FS_0, FontWeight::Regular),
-                        tokens.color.text_dim,
-                    )
-                }
-            })
-            .collect(),
+        None if realization.level_only => {
+            level_lines(cx.wb.messages(), &realization.derived, digits)
+                .into_iter()
+                .chain(values_used(realization, digits))
+                .enumerate()
+                .map(|(index, line)| {
+                    if index == 0 {
+                        (
+                            line,
+                            theme::mono(tokens::FS_1, FontWeight::Medium),
+                            tokens.color.text,
+                        )
+                    } else {
+                        (
+                            line,
+                            theme::mono(tokens::FS_0, FontWeight::Regular),
+                            tokens.color.text_dim,
+                        )
+                    }
+                })
+                .collect()
+        }
         None => vec![(
             cx.wb.messages().text(MessageId::StimulusNoCurve),
             theme::sans(tokens::FS_0, FontWeight::Regular),
@@ -1084,22 +1097,28 @@ fn statement(
 
 /// What a level-only stimulus states: its operating point, then its small
 /// signal where it has one.
-fn level_lines(derived: &[Readout], digits: usize) -> Vec<String> {
+fn level_lines(messages: MessageCatalog, derived: &[Readout], digits: usize) -> Vec<String> {
     let find = |label: &str| derived.iter().find(|readout| readout.label == label);
     let mut lines = Vec::new();
     if let Some(level) = find("OP") {
-        lines.push(format!("DC level {}", level.reading.text(digits)));
+        lines.push(messages.format(
+            MessageId::StimulusDcLevel,
+            &[("level", &level.reading.text(digits))],
+        ));
     }
     match (find("AC"), find("AC level")) {
-        (Some(ac), Some(level)) => lines.push(format!(
-            "AC {} ({})",
-            ac.reading.text(digits),
-            level.reading.text(digits)
+        (Some(ac), Some(level)) => lines.push(messages.format(
+            MessageId::StimulusAcLevelOf,
+            &[
+                ("ac", &ac.reading.text(digits)),
+                ("level", &level.reading.text(digits)),
+            ],
         )),
-        (Some(ac), None) => lines.push(format!("AC {}", ac.reading.text(digits))),
-        _ => lines.push("No AC small signal".to_owned()),
+        (Some(ac), None) => lines
+            .push(messages.format(MessageId::StimulusAcOf, &[("ac", &ac.reading.text(digits))])),
+        _ => lines.push(messages.text(MessageId::StimulusNoAc)),
     }
-    lines.push("A level with no shape over time: a run holds it from the start".to_owned());
+    lines.push(messages.text(MessageId::StimulusLevelOnly));
     lines
 }
 

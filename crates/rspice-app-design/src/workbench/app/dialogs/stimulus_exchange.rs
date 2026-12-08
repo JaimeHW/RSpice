@@ -27,6 +27,7 @@ use crate::ui::widgets::{
 };
 use crate::workbench::app::actions::stimulus::exchange::{self as carry, EXCHANGE_EXTENSION};
 use crate::workbench::app_state::Model;
+use crate::workbench::localization::{MessageCatalog, MessageId};
 use crate::workbench::state::WorkbenchSession;
 
 /// What the picker offers a stimulus file as.
@@ -359,7 +360,13 @@ fn collect(
         match received {
             Ok(Some(name)) => outcome = Outcome::Brought(name),
             Ok(None) => {}
-            Err(refusal) => wb.prompt(format!("Nothing was brought in. {refusal}")),
+            Err(refusal) => {
+                let said = wb.messages().format(
+                    MessageId::StimulusExchangeNothingBrought,
+                    &[("refusal", &refusal)],
+                );
+                wb.prompt(said);
+            }
         }
     };
     take(
@@ -402,9 +409,10 @@ pub fn render(
         state.close();
         return collected;
     };
+    let messages = wb.messages();
     let choice = match state.stage {
-        Stage::Pick => show_pick(state, model, &source, ctx),
-        Stage::Clashes => show_clashes(state, model, &source, ctx),
+        Stage::Pick => show_pick(messages, state, model, &source, ctx),
+        Stage::Clashes => show_clashes(messages, state, model, &source, ctx),
     };
     match choice {
         DialogChoice::Primary => match state.confirm(model) {
@@ -433,58 +441,70 @@ fn type_cell(family: StimulusFamily) -> Cell {
 }
 
 /// The word a stimulus's quantity is listed by.
-fn quantity(kind: StimulusKind) -> &'static str {
-    match kind {
-        StimulusKind::Voltage => "Voltage",
-        StimulusKind::Current => "Current",
-    }
+fn quantity(messages: MessageCatalog, kind: StimulusKind) -> String {
+    messages.text(match kind {
+        StimulusKind::Voltage => MessageId::StimulusQuantityVoltage,
+        StimulusKind::Current => MessageId::StimulusQuantityCurrent,
+    })
 }
 
 /// The verb the primary button and the title use for `source`.
-fn verb(source: &Source) -> &'static str {
-    match source {
-        Source::File(_) => "Import",
-        Source::Project(_) => "Copy",
-        Source::Paste(_) => "Paste",
-    }
+fn verb(messages: MessageCatalog, source: &Source) -> String {
+    messages.text(match source {
+        Source::File(_) => MessageId::StimulusExchangeImport,
+        Source::Project(_) => MessageId::StimulusExchangeCopy,
+        Source::Paste(_) => MessageId::StimulusExchangePaste,
+    })
 }
 
-fn title(source: &Source) -> String {
+fn title(messages: MessageCatalog, source: &Source) -> String {
     match source {
-        Source::File(name) => format!("Import stimuli from {name}"),
-        Source::Project(name) => format!("Copy stimuli from {name}"),
-        Source::Paste(_) => "Paste the stimuli the sources follow".to_owned(),
+        Source::File(name) => {
+            messages.format(MessageId::StimulusExchangeImportTitle, &[("name", name)])
+        }
+        Source::Project(name) => {
+            messages.format(MessageId::StimulusExchangeCopyTitle, &[("name", name)])
+        }
+        Source::Paste(_) => messages.text(MessageId::StimulusExchangePasteTitle),
     }
 }
 
 /// Which of another project's stimuli to copy: a table with a box per
 /// stimulus, its type and quantity, and whether this project has it.
 fn show_pick(
+    messages: MessageCatalog,
     state: &mut StimulusExchangeState,
     model: &Model,
     source: &Source,
     ctx: &Context,
 ) -> DialogChoice {
     let count = state.picked.iter().filter(|picked| **picked).count();
-    let mut dialog = Dialog::new(title(source), verb(source))
-        .description("Tick the stimuli to copy into this project.")
+    let mut dialog = Dialog::new(title(messages, source), verb(messages, source))
+        .description(messages.text(MessageId::StimulusExchangeTick))
         .size(DialogSize::Manager)
         .flush_body()
         .overlay_scrollbar()
-        .ghost("Cancel")
+        .ghost(messages.text(MessageId::CommonCancel))
         .primary_enabled(count > 0);
     if let Some(refusal) = state.refusal.as_deref() {
-        dialog =
-            dialog.transaction_state(DialogTransactionTone::Error, "Nothing was copied", refusal);
+        dialog = dialog.transaction_state(
+            DialogTransactionTone::Error,
+            messages.text(MessageId::StimulusExchangeNothingCopied),
+            refusal,
+        );
     }
     let columns = [
-        Column::words("Copy", 64.0)
+        Column::words(messages.text(MessageId::StimulusExchangeCopy), 64.0)
             .checks(CheckState::of(count, state.arrivals.len()))
             .unsortable(),
-        Column::name("Name", 140.0).unsortable(),
-        Column::name("Type", 130.0).unsortable(),
-        Column::name("Quantity", 80.0).unsortable(),
-        Column::name("In this project", 170.0).unsortable(),
+        Column::name(messages.text(MessageId::StimulusFieldName), 140.0).unsortable(),
+        Column::name(messages.text(MessageId::StimulusFieldFamily), 130.0).unsortable(),
+        Column::name(messages.text(MessageId::StimulusFieldQuantity), 80.0).unsortable(),
+        Column::name(
+            messages.text(MessageId::StimulusExchangeInThisProject),
+            170.0,
+        )
+        .unsortable(),
     ];
     let library = &model.workspace.content.stimulus_library;
     let here: Vec<Cell> = state
@@ -493,10 +513,15 @@ fn show_pick(
         .map(
             |arrival| match arrival.already_here.and_then(|held| library.get(held)) {
                 Some(held) if held.name().eq_ignore_ascii_case(arrival.stimulus.name()) => {
-                    Cell::faint("Already here")
+                    Cell::faint(messages.text(MessageId::StimulusExchangeAlreadyHere))
                 }
-                Some(held) => Cell::faint(format!("Already here as {}", held.name())),
-                None if arrival.clashes_with.is_some() => Cell::text("Name in use"),
+                Some(held) => Cell::faint(messages.format(
+                    MessageId::StimulusExchangeAlreadyHereAs,
+                    &[("name", held.name())],
+                )),
+                None if arrival.clashes_with.is_some() => {
+                    Cell::text(messages.text(MessageId::StimulusExchangeNameInUse))
+                }
                 None => Cell::empty(),
             },
         )
@@ -520,7 +545,7 @@ fn show_pick(
                     Cell::text("").check(picked[index]),
                     Cell::text(arrival.stimulus.name()),
                     type_cell(arrival.stimulus.family()),
-                    Cell::text(quantity(arrival.stimulus.kind())),
+                    Cell::text(quantity(messages, arrival.stimulus.kind())),
                     here[index].clone(),
                 ]
             });
@@ -541,48 +566,40 @@ fn show_pick(
 /// What each stimulus whose name is in use does: one row each, its name and
 /// the three answers.
 fn show_clashes(
+    messages: MessageCatalog,
     state: &mut StimulusExchangeState,
     model: &Model,
     source: &Source,
     ctx: &Context,
 ) -> DialogChoice {
     let asked = state.asked();
-    let description = match source {
-        Source::Paste(_) => {
-            "The pasted sources follow stimuli whose names this project uses for other \
-             stimuli. Rename brings each under a new name; Replace puts it in place of this \
-             project's, for every source that follows that one; Skip leaves it out, and the \
-             pasted sources keep its values as their own."
-        }
-        _ => {
-            "This project uses these names for other stimuli. Rename brings each under a new \
-             name; Replace puts it in place of this project's, for every source that follows \
-             that one; Skip leaves it out."
-        }
-    };
+    let description = messages.text(match source {
+        Source::Paste(_) => MessageId::StimulusExchangeClashesPasted,
+        _ => MessageId::StimulusExchangeClashes,
+    });
     // What the reader sees beside the buttons: why the rows are asked
     // about, and, for a paste, what Skip leaves on the pasted sources.
-    let used = if asked.len() == 1 {
-        "This project already uses this name for another stimulus."
+    let used = messages.text(if asked.len() == 1 {
+        MessageId::StimulusExchangeNameUsed
     } else {
-        "This project already uses these names for other stimuli."
-    };
+        MessageId::StimulusExchangeNamesUsed
+    });
     let hint = match source {
         Source::Paste(_) => {
-            format!("{used} A skipped stimulus's values stay on the pasted sources.")
+            messages.format(MessageId::StimulusExchangeSkippedStay, &[("used", &used)])
         }
-        _ => used.to_owned(),
+        _ => used,
     };
-    let mut dialog = Dialog::new(title(source), verb(source))
+    let mut dialog = Dialog::new(title(messages, source), verb(messages, source))
         .description(description)
         .size(DialogSize::Transaction)
         .overlay_scrollbar()
-        .ghost("Cancel")
+        .ghost(messages.text(MessageId::CommonCancel))
         .hint(hint);
     if let Some(refusal) = state.refusal.as_deref() {
         dialog = dialog.transaction_state(
             DialogTransactionTone::Error,
-            "Nothing was brought in",
+            messages.text(MessageId::StimulusExchangeNothingBroughtTitle),
             refusal,
         );
     }
@@ -596,9 +613,12 @@ fn show_clashes(
                 .filter(|held| library.get(*held).is_some())
                 .map_or(0, |held| model.stimulus_uses(held).count());
             let replace = match uses {
-                0 => "Replace".to_owned(),
-                1 => "Replace (1 source)".to_owned(),
-                count => format!("Replace ({count} sources)"),
+                0 => messages.text(MessageId::StimulusExchangeReplace),
+                1 => messages.text(MessageId::StimulusExchangeReplaceOne),
+                count => messages.format(
+                    MessageId::StimulusExchangeReplaceSeveral,
+                    &[("count", &count.to_string())],
+                ),
             };
             // A copy an earlier exchange brought under another name is what
             // leaving this one out follows.
@@ -606,13 +626,22 @@ fn show_clashes(
                 .already_here
                 .and_then(|held| library.get(held))
                 .map_or_else(
-                    || "Skip".to_owned(),
-                    |held| format!("Already here as {}", held.name()),
+                    || messages.text(MessageId::StimulusExchangeSkip),
+                    |held| {
+                        messages.format(
+                            MessageId::StimulusExchangeAlreadyHereAs,
+                            &[("name", held.name())],
+                        )
+                    },
                 );
+            let rename = messages.format(
+                MessageId::StimulusExchangeRenameTo,
+                &[("name", &arrival.renamed)],
+            );
             (
                 *index,
                 arrival.stimulus.name().to_owned(),
-                [format!("Rename to {}", arrival.renamed), replace, skip],
+                [rename, replace, skip],
             )
         })
         .collect();

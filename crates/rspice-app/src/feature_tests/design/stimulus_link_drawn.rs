@@ -76,12 +76,18 @@ fn groups_of(app: &RSpiceApp, id: u64, filter: &str, cache: &mut MiniCache) -> V
         &rspice_app_state::simulation::stimulus_realize::PreviewVariables::none(),
     );
     let component = instance_of(app, id);
-    use_groups(&app.state.model, &component, filter, cache)
-        .into_iter()
-        .flat_map(|group| {
-            std::iter::once(group.label).chain(group.rows.into_iter().map(|row| row.name))
-        })
-        .collect()
+    use_groups(
+        app.state.workbench.messages(),
+        &app.state.model,
+        &component,
+        filter,
+        cache,
+    )
+    .into_iter()
+    .flat_map(|group| {
+        std::iter::once(group.label).chain(group.rows.into_iter().map(|row| row.name))
+    })
+    .collect()
 }
 
 fn nets_of(app: &RSpiceApp, id: u64) -> Vec<String> {
@@ -383,7 +389,13 @@ fn arrow_keys_walk_across_the_groups_and_stop_at_the_ends() {
         &rspice_app_state::simulation::stimulus_realize::PreviewVariables::none(),
     );
     let component = instance_of(&app, id);
-    let groups = use_groups(&app.state.model, &component, "", &cache);
+    let groups = use_groups(
+        app.state.workbench.messages(),
+        &app.state.model,
+        &component,
+        "",
+        &cache,
+    );
 
     let mut pick = stepped(&groups, None, 1).expect("the first reachable row");
     let mut walk = vec![pick.clone()];
@@ -412,7 +424,13 @@ fn arrow_keys_walk_across_the_groups_and_stop_at_the_ends() {
 
     let (app, id) = kind_only_fixture();
     let component = instance_of(&app, id);
-    let groups = use_groups(&app.state.model, &component, "", &cache);
+    let groups = use_groups(
+        app.state.workbench.messages(),
+        &app.state.model,
+        &component,
+        "",
+        &cache,
+    );
     assert!(
         stepped(&groups, None, 1).is_none(),
         "a library of nothing usable has nowhere to step to"

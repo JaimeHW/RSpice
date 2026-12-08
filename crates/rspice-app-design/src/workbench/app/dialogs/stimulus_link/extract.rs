@@ -22,6 +22,7 @@ use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{Dialog, DialogChoice, DialogHintTone, DialogInitialFocus, DialogSize};
 use crate::workbench::app::dialogs::review_primitives::{input_field, text_edit_field};
 use crate::workbench::app_state::Model;
+use crate::workbench::localization::{MessageCatalog, MessageId};
 use crate::workbench::state::WorkbenchSession;
 
 use super::shell::{self, Fact};
@@ -36,11 +37,6 @@ const STRIP_HEIGHT: f32 = 84.0;
 /// Below this the two panes stop being panes.
 const MIN_BODY: f32 = 268.0;
 
-/// What the modal is for, for a reader who arrives through the accessibility
-/// tree rather than through the schematic.
-const PURPOSE: &str =
-    "Save this instance's waveform as a project stimulus, and make the instance follow it";
-
 /// Render the save transaction.
 pub(super) fn render(
     ctx: &egui::Context,
@@ -51,8 +47,10 @@ pub(super) fn render(
     session: &StimulusLinkDialogState,
     component: &Component,
 ) {
+    let messages = workbench.messages();
     let refusal = extract_refusal(model, component, &session.name);
-    let title = format!("Save {} as a stimulus", session.reference);
+    let reference = [("reference", session.reference.as_str())];
+    let title = messages.format(MessageId::StimulusSaveTitle, &reference);
     // What the source writes, which for a follower is its stimulus's drive:
     // that is what the new stimulus saves, so it is what the pane shows.
     let driven = model
@@ -72,20 +70,19 @@ pub(super) fn render(
     let (hint, tone) = match &session.error {
         Some(error) => (error.clone(), DialogHintTone::Error),
         None => (
-            format!(
-                "{} writes the same line, now from the stimulus it follows.",
-                session.reference
-            ),
+            messages.format(MessageId::StimulusSaveHint, &reference),
             DialogHintTone::Neutral,
         ),
     };
-    let dialog = Dialog::new(title.clone(), "Save stimulus")
-        .description(PURPOSE)
+    // What the modal is for, for a reader who arrives through the
+    // accessibility tree rather than through the schematic.
+    let dialog = Dialog::new(title.clone(), messages.text(MessageId::StimulusSavePrimary))
+        .description(messages.text(MessageId::StimulusSavePurpose))
         .size(DialogSize::Transaction)
         .without_header()
         .flush_body()
         .manual_body_scroll()
-        .ghost("Cancel")
+        .ghost(messages.text(MessageId::CommonCancel))
         .primary_enabled(refusal.is_none())
         .hint(hint)
         .hint_tone(tone)
@@ -114,6 +111,7 @@ pub(super) fn render(
             |ui| {
                 focus = Some(form_pane(
                     ui,
+                    messages,
                     session,
                     &driven,
                     &mut name,
@@ -122,7 +120,7 @@ pub(super) fn render(
                     select_name,
                 ));
             },
-            |ui| definition_pane(ui, session, &driven, &curves),
+            |ui| definition_pane(ui, messages, session, &driven, &curves),
         );
         focus
     });
@@ -175,6 +173,7 @@ fn body_height(ui: &Ui) -> f32 {
 /// The left pane: the two authored fields, then what saving records.
 fn form_pane(
     ui: &mut Ui,
+    messages: MessageCatalog,
     session: &StimulusLinkDialogState,
     component: &Component,
     name: &mut String,
@@ -196,10 +195,10 @@ fn form_pane(
             ui.spacing_mut().item_spacing.y = 0.0;
             text_edit_field(
                 ui,
-                "Name",
+                &messages.text(MessageId::StimulusFieldName),
                 egui::TextEdit::singleline(name).id(name_id),
                 refusal,
-                "The name this stimulus is listed and placed under",
+                &messages.text(MessageId::StimulusSaveNameHelp),
             );
             if select_name {
                 select_whole_name(ui, name_id, name);
@@ -209,21 +208,27 @@ fn form_pane(
             ui.add_space(14.0);
             input_field(
                 ui,
-                "Purpose",
+                &messages.text(MessageId::StimulusFieldPurpose),
                 purpose,
-                "Gate drive for the buck stage",
+                &messages.text(MessageId::StimulusSavePurposeExample),
                 None,
-                "Shown beside the stimulus wherever it is offered",
+                &messages.text(MessageId::StimulusSavePurposeHelp),
             );
             ui.add_space(16.0);
-            let becomes = format!("{} becomes", session.reference);
-            let follows = format!("follows {}", name.trim());
+            let becomes = messages.format(
+                MessageId::StimulusSaveBecomes,
+                &[("reference", session.reference.as_str())],
+            );
+            let follows = messages.format(MessageId::StimulusSaveFollows, &[("name", name.trim())]);
+            let type_word = messages.text(MessageId::StimulusFieldFamily);
+            let stored_in_word = messages.text(MessageId::StimulusFactStoredIn);
+            let stored_in = messages.text(MessageId::StimulusFactProjectDocument);
             shell::facts(
                 ui,
                 84.0,
                 &[
-                    ("Type", Fact::Plain(&family_line(component))),
-                    ("Stored in", Fact::Plain("Project document")),
+                    (type_word.as_str(), Fact::Plain(&family_line(component))),
+                    (stored_in_word.as_str(), Fact::Plain(&stored_in)),
                     // Where the instance stands now is in the header, two lines
                     // above this row; saying it again here only costs the
                     // narrowest column in the dialog the words it needs for
@@ -279,6 +284,7 @@ fn validation_line(ui: &mut Ui, refusal: Option<&str>) {
 /// it.
 fn definition_pane(
     ui: &mut Ui,
+    messages: MessageCatalog,
     session: &StimulusLinkDialogState,
     component: &Component,
     curves: &SourceCurves,
@@ -289,6 +295,10 @@ fn definition_pane(
     let Some(curve) = curves.curves.first() else {
         return;
     };
+    let caption = messages.text(MessageId::StimulusSaveCurveCaption);
+    let label = messages.text(MessageId::StimulusSaveCurveLabel);
+    let identified_by = messages.text(MessageId::StimulusFactIdentifiedBy);
+    let levels_word = messages.text(MessageId::StimulusFactLevels);
     egui::Frame::NONE
         .inner_margin(egui::Margin::same(shell::PANE_INSET))
         .show(ui, |ui| {
@@ -301,8 +311,8 @@ fn definition_pane(
                         curve,
                         unit,
                         accent: true,
-                        caption: "Saved waveform",
-                        label: "the waveform this stimulus saves",
+                        caption: &caption,
+                        label: &label,
                     }],
                     row_height: STRIP_HEIGHT,
                     span: curves.span,
@@ -321,10 +331,10 @@ fn definition_pane(
                 .map(|readouts| source_preview::level_span_label(readouts, unit));
             let mut rows: Vec<(&str, Fact<'_>)> = Vec::new();
             if !figure.is_empty() {
-                rows.push(("Identified by", Fact::Plain(&figure)));
+                rows.push((identified_by.as_str(), Fact::Plain(&figure)));
             }
             if let Some(levels) = levels.as_deref() {
-                rows.push(("Levels", Fact::Plain(levels)));
+                rows.push((levels_word.as_str(), Fact::Plain(levels)));
             }
             shell::facts(ui, 84.0, &rows);
         });

@@ -26,6 +26,7 @@ use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{Dialog, DialogChoice, DialogHintTone, DialogInitialFocus, DialogSize};
 use crate::workbench::app_state::Model;
+use crate::workbench::localization::{MessageCatalog, MessageId};
 use crate::workbench::state::WorkbenchSession;
 use rspice_simulation::netlist_gen::NetlistSourceData;
 
@@ -53,11 +54,6 @@ const GROUP_LABEL_HEIGHT: f32 = 24.0;
 const MIN_BODY: f32 = 300.0;
 const MAX_BODY: f32 = 460.0;
 
-/// What the modal is for, for a reader who arrives at it through the
-/// accessibility tree rather than through the schematic.
-const PURPOSE: &str = "Make this instance follow a stimulus, keeping its own resistances, \
-     capacitance and model";
-
 /// One stimulus as the list states it.
 pub struct UseRow<'a> {
     pub name: String,
@@ -84,6 +80,7 @@ pub struct UseGroup<'a> {
 /// An empty group is absent rather than headed by nothing: a library of
 /// pulses only should not be told it has no other type.
 pub fn use_groups<'a>(
+    messages: MessageCatalog,
     model: &Model,
     component: &Component,
     filter: &str,
@@ -128,13 +125,16 @@ pub fn use_groups<'a>(
         }
     }
 
-    let family = StimulusFamily::of(component.kind).map_or("this type", StimulusFamily::plain_name);
+    let family = StimulusFamily::of(component.kind).map_or_else(
+        || messages.text(MessageId::StimulusUseThisType),
+        |family| family.plain_name().to_owned(),
+    );
     [
         (
-            format!("Same type \u{00b7} {family} \u{00b7} keeps own fields"),
+            messages.format(MessageId::StimulusUseSameType, &[("type", &family)]),
             same,
         ),
-        ("Other types \u{00b7} changes type".to_owned(), retype),
+        (messages.text(MessageId::StimulusUseOtherTypes), retype),
     ]
     .into_iter()
     .filter(|(_, rows)| !rows.is_empty())
@@ -206,7 +206,8 @@ pub(super) fn render(
         session.timing,
         &session.variables,
     );
-    let groups = use_groups(model, component, &session.filter, cache);
+    let messages = workbench.messages();
+    let groups = use_groups(messages, model, component, &session.filter, cache);
     let library = &model.workspace.content.stimulus_library;
     let picked = session.pick.as_ref().and_then(|name| {
         library
@@ -253,23 +254,34 @@ pub(super) fn render(
             },
         ),
         (None, None, None) => (
-            format!("Pick a stimulus for {} to follow.", session.named_sources()),
+            messages.format(
+                MessageId::StimulusUsePick,
+                &[("sources", &session.named_sources())],
+            ),
             DialogHintTone::Neutral,
         ),
     };
     let title = match session.sources().len() {
-        1 => format!("Use a stimulus on {}", session.reference),
-        count => format!("Use a stimulus on {count} sources"),
+        1 => messages.format(
+            MessageId::StimulusUseTitleOne,
+            &[("reference", &session.reference)],
+        ),
+        count => messages.format(
+            MessageId::StimulusUseTitleSeveral,
+            &[("count", &count.to_string())],
+        ),
     };
     let body_height = body_height(changes.as_ref(), after_card.as_deref(), &session.card);
 
-    let dialog = Dialog::new(title.clone(), "Use")
-        .description(PURPOSE)
+    // What the modal is for, for a reader who arrives at it through the
+    // accessibility tree rather than through the schematic.
+    let dialog = Dialog::new(title.clone(), messages.text(MessageId::StimulusUsePrimary))
+        .description(messages.text(MessageId::StimulusUsePurpose))
         .size(DialogSize::StimulusLink)
         .without_header()
         .flush_body()
         .manual_body_scroll()
-        .ghost("Cancel")
+        .ghost(messages.text(MessageId::CommonCancel))
         .primary_enabled(picked.is_some())
         .hint(note)
         .hint_tone(tone)
@@ -304,10 +316,11 @@ pub(super) fn render(
             ui,
             list_width,
             body_height,
-            |ui| focus = Some(list_pane(ui, &groups, &mut filter, &mut pick)),
+            |ui| focus = Some(list_pane(ui, messages, &groups, &mut filter, &mut pick)),
             |ui| {
                 preview_pane(
                     ui,
+                    messages,
                     session,
                     component,
                     model.source_data(),
@@ -378,6 +391,7 @@ fn body_height(changes: Option<&UseChanges>, after_card: Option<&str>, card: &st
 /// which is where the dialog opens its focus.
 fn list_pane(
     ui: &mut Ui,
+    messages: MessageCatalog,
     groups: &[UseGroup<'_>],
     filter: &mut String,
     pick: &mut Option<String>,
@@ -394,17 +408,18 @@ fn list_pane(
         })
         .show(ui, |ui| {
             ui.set_width(width - 2.0 * f32::from(shell::PANE_INSET));
+            let filter_word = messages.text(MessageId::StimulusUseFilter);
             let response = ui.add_sized(
                 [ui.available_width(), t.metrics.ctl_h],
                 egui::TextEdit::singleline(filter)
                     .id(filter_id)
-                    .hint_text("Filter stimuli")
+                    .hint_text(filter_word.as_str())
                     .font(theme::field_mono())
                     .margin(egui::Margin::symmetric(8, 4)),
             );
             ui.ctx().accesskit_node_builder(response.id, |node| {
-                node.set_label("Filter stimuli");
-                node.set_description("Matches a stimulus's name, type or purpose");
+                node.set_label(filter_word.as_str());
+                node.set_description(messages.text(MessageId::StimulusUseFilterHelp));
             });
             // Escape belongs to the filter while the filter holds something and
             // to the dialog otherwise. Consumed here, before the kit reads it,
@@ -437,7 +452,7 @@ fn list_pane(
                     if groups.is_empty() {
                         ui.add_space(10.0);
                         ui.label(
-                            egui::RichText::new("No stimulus matches this filter")
+                            egui::RichText::new(messages.text(MessageId::StimulusBrowserNoMatch))
                                 .font(theme::sans(tokens::FS_0, FontWeight::Regular))
                                 .color(t.color.text_faint),
                         );
@@ -611,6 +626,7 @@ struct Picked<'a> {
 /// it changes and keeps, which a reader checks before committing.
 fn preview_pane(
     ui: &mut Ui,
+    messages: MessageCatalog,
     session: &StimulusLinkDialogState,
     component: &Component,
     source_data: NetlistSourceData<'_>,
@@ -653,20 +669,27 @@ fn preview_pane(
             let after_caption = picked.map(|definition| {
                 curves.caption(
                     1,
-                    &format!(
-                        "Following \u{00b7} {} \u{00b7} {}",
-                        definition.name(),
-                        definition.family().plain_name()
+                    &messages.format(
+                        MessageId::StimulusUseFollowingCaption,
+                        &[
+                            ("name", definition.name()),
+                            ("type", definition.family().plain_name()),
+                        ],
                     ),
                 )
             });
-            let now_caption = curves.caption(0, &format!("Now \u{00b7} {family}"));
+            let now_caption = curves.caption(
+                0,
+                &messages.format(MessageId::StimulusUseNowCaption, &[("type", &family)]),
+            );
+            let now_label = messages.text(MessageId::StimulusUseNowLabel);
+            let next_label = messages.text(MessageId::StimulusUseNextLabel);
             let mut strips = vec![source_preview::Strip {
                 curve: now,
                 unit,
                 accent: false,
                 caption: &now_caption,
-                label: "the waveform this instance carries now",
+                label: &now_label,
             }];
             if let (Some(next), Some(caption)) = (next, after_caption.as_deref()) {
                 strips.push(source_preview::Strip {
@@ -674,7 +697,7 @@ fn preview_pane(
                     unit,
                     accent: true,
                     caption,
-                    label: "the waveform this instance would carry",
+                    label: &next_label,
                 });
             }
             source_preview::paint_instrument(
@@ -688,15 +711,19 @@ fn preview_pane(
             );
             if let Some(values) = source_preview::values_used(&curves.used) {
                 ui.add_space(4.0);
-                shell::caption_row(ui, &format!("Drawn with {values}"), None);
+                shell::caption_row(
+                    ui,
+                    &messages.format(MessageId::StimulusUseDrawnWith, &[("values", &values)]),
+                    None,
+                );
             }
             if picked.is_none() {
                 ui.add_space(6.0);
                 shell::caption_row(
                     ui,
-                    &format!(
-                        "Pick a stimulus to see the line {} would write",
-                        session.reference
+                    &messages.format(
+                        MessageId::StimulusUsePickToSee,
+                        &[("reference", &session.reference)],
                     ),
                     None,
                 );
@@ -706,9 +733,9 @@ fn preview_pane(
             if after_card == Some(session.card.as_str()) {
                 ui.add_space(4.0);
                 ui.add(egui::Label::new(
-                    egui::RichText::new(format!(
-                        "{} already writes this line; using the stimulus keeps it",
-                        session.reference
+                    egui::RichText::new(messages.format(
+                        MessageId::StimulusUseSameLine,
+                        &[("reference", &session.reference)],
                     ))
                     .font(theme::sans(tokens::FS_0, FontWeight::Regular))
                     .color(Tokens::get(ui.ctx()).color.text_faint),
@@ -718,12 +745,14 @@ fn preview_pane(
                 return;
             };
             ui.add_space(12.0);
+            let changes_word = messages.text(MessageId::StimulusUseChanges);
+            let keeps_word = messages.text(MessageId::StimulusUseKeeps);
             shell::notes(
                 ui,
                 96.0,
                 &[
-                    ("Changes", changes.changes.as_slice()),
-                    ("Keeps", changes.keeps.as_slice()),
+                    (changes_word.as_str(), changes.changes.as_slice()),
+                    (keeps_word.as_str(), changes.keeps.as_slice()),
                 ],
             );
         });

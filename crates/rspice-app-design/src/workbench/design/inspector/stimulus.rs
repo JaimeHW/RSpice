@@ -130,7 +130,7 @@ fn users_section(
         muted_inspector_copy(ui, sentence);
         ui.add_space(ACTION_GAP_Y);
         ui.push_id(("chosen by test", index), |ui| {
-            if action(ui, "Show") {
+            if action(ui, &messages.text(MessageId::StimulusShowTest)) {
                 verbs.push(Verb::ShowTest(*test, sentence.clone()));
             }
         });
