@@ -283,10 +283,12 @@ pub fn engine_refusal(path: &str, wav_channel: Option<u16>) -> Option<String> {
     answer
 }
 
-/// The table a file-backed source reads, by the file the run is pointed at,
-/// with the digest of the bytes it reads there: the file `stored` names when
-/// it is there, else the copy its stimulus stores in `table`. `None` when
-/// neither is there, which the run refuses on its own.
+/// The table a file-backed source reads, by the reference the source
+/// stores, with the digest of the bytes it reads: the file `stored` names
+/// when it is there, else the copy its stimulus stores in `table`. `None`
+/// when neither is there, which the run refuses on its own. Keyed on the
+/// stored reference, not the file it resolves to, so a project moved or
+/// opened from another folder reads the same table alike.
 ///
 /// Remembered per file as it stands, as [`engine_refusal`] is, so a check
 /// asked every frame reads a file once and an edited file again.
@@ -328,7 +330,7 @@ pub fn table_fingerprint(
         });
     on_disk
         .or_else(|| table.map(StoredDataFile::fingerprint))
-        .map(|digest| (named, digest))
+        .map(|digest| (stored.trim().to_owned(), digest))
 }
 
 /// One file as it stood when it was checked, and the channel asked of it.
@@ -524,6 +526,29 @@ mod tests {
             TableRoute::Named(folder.join("absent.csv").to_string_lossy().into_owned())
         );
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A table is fingerprinted under the reference the design stores, not
+    /// the folder it is read from: the same bytes read through a project
+    /// moved to another folder fingerprint alike, other bytes do not.
+    #[test]
+    fn a_table_read_through_a_moved_project_keeps_its_fingerprint() {
+        let folder = |name: &str| {
+            let folder = crate::fixture_root::canonical_temp_dir()
+                .join(format!("rspice-table-{name}-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(folder.join("data")).expect("a scratch folder");
+            folder
+        };
+        let (here, moved) = (folder("here"), folder("moved"));
+        std::fs::write(here.join("data/in.csv"), "0 0\n1 1\n").expect("a table");
+        std::fs::write(moved.join("data/in.csv"), "0 0\n1 1\n").expect("a table");
+        let read = |root: &Path| table_fingerprint("data/in.csv", Some(root), None);
+        assert!(read(&here).is_some());
+        assert_eq!(read(&here), read(&moved));
+        std::fs::write(moved.join("data/in.csv"), "0 0\n1 20\n").expect("a rewrite");
+        assert_ne!(read(&here), read(&moved));
+        let _ = std::fs::remove_dir_all(&here);
+        let _ = std::fs::remove_dir_all(&moved);
     }
 
     /// A file that is there and is not a table is refused in the loader's own
