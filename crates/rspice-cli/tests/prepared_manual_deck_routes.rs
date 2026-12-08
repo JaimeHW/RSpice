@@ -69,6 +69,9 @@ impl NetlistSourceHost for NoSchematicFiles {
     ) -> Option<bool> {
         panic!("a manual deck asked for a retained-file comparison")
     }
+    fn reads_named_files(&self) -> bool {
+        true
+    }
 }
 
 /// The deck at `origin` prepared as the Netlist & Script page prepares a

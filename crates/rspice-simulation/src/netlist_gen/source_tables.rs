@@ -36,10 +36,10 @@ pub trait NetlistSourceHost {
     fn named_file_matches(&self, path: &str, table: &StoredDataFile) -> Option<bool>;
     /// Whether this host reads the files lines name. One that reads only the
     /// tables stimuli store (the browser's) has no other route to a table,
-    /// so its runs are not told they took the stored copy.
-    fn reads_named_files(&self) -> bool {
-        true
-    }
+    /// so its runs are not told they took the stored copy. Every host
+    /// answers: a wrapper that took a default here would tell the browser's
+    /// runs they read a copy.
+    fn reads_named_files(&self) -> bool;
 }
 
 /// The file a line's table is read from, and whose it is.

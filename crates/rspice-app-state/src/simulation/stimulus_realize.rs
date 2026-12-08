@@ -182,6 +182,9 @@ impl NetlistSourceHost for StatedFiles {
     fn named_file_matches(&self, _: &str, _: &StoredDataFile) -> Option<bool> {
         None
     }
+    fn reads_named_files(&self) -> bool {
+        true
+    }
 }
 
 /// The data file a file-backed source's card names, as stored.

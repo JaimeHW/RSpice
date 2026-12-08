@@ -1091,6 +1091,9 @@ mod tests {
         ) -> Option<bool> {
             Some(true)
         }
+        fn reads_named_files(&self) -> bool {
+            true
+        }
     }
 
     /// What an empty source field shows as its hint is what the line carries

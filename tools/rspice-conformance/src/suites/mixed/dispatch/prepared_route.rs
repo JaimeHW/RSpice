@@ -49,6 +49,9 @@ impl NetlistSourceHost for NoSchematicFiles {
     ) -> Option<bool> {
         panic!("a manual deck asked for a retained-file comparison")
     }
+    fn reads_named_files(&self) -> bool {
+        true
+    }
 }
 
 fn corpus_design(slug: &str) -> Design {

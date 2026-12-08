@@ -769,6 +769,10 @@ impl NetlistSourceHost for RecordingSourceFiles {
         answer
     }
 
+    fn reads_named_files(&self) -> bool {
+        crate::simulation::table_route::SourceFiles.reads_named_files()
+    }
+
     fn named_file_matches(&self, path: &str, table: &StoredDataFile) -> Option<bool> {
         let answer = crate::simulation::table_route::SourceFiles.named_file_matches(path, table);
         self.record(SourceFileAnswer::NamedFileMatches {

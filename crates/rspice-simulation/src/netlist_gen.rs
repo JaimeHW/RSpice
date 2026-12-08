@@ -709,6 +709,9 @@ impl NetlistSourceHost for FixtureSourceFiles {
     ) -> Option<bool> {
         panic!("unexpected stored-file comparison")
     }
+    fn reads_named_files(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]

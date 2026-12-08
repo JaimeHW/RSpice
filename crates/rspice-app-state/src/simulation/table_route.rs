@@ -62,6 +62,9 @@ impl NetlistSourceHost for SourceFiles {
     fn named_file_matches(&self, path: &str, table: &StoredDataFile) -> Option<bool> {
         named_file_matches(path, table)
     }
+    fn reads_named_files(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
