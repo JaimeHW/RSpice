@@ -291,7 +291,9 @@ pub fn point_slot(field: &str) -> Option<usize> {
 /// the property bridge's answer and not this module's. A name that is not an
 /// identifier is left unwritten: the audit strip is where a reader learns
 /// that, and a record that refused the name still previews the waveform. A
-/// PWL cell writes its one token of the table, an emptied one as `0`.
+/// PWL cell writes its one cell of the table; an emptied cell leaves the
+/// point as it was, since a point list has no spelling for an empty cell and
+/// a `0` in its place would be a value nobody typed.
 pub fn write_field(record: &mut StimulusDefinition, field: &str, value: &str) {
     if field == NAME_FIELD {
         let _ = record.rename(value.trim());
@@ -302,15 +304,16 @@ pub fn write_field(record: &mut StimulusDefinition, field: &str, value: &str) {
         return;
     }
     if let Some(slot) = point_slot(field) {
-        let mut tokens = read_field(record, POINTS_FIELD)
-            .split_whitespace()
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        if let Some(token) = tokens.get_mut(slot) {
-            let typed = value.trim();
-            *token = if typed.is_empty() { "0" } else { typed }.to_owned();
-        }
-        write_field(record, POINTS_FIELD, &tokens.join(" "));
+        use rspice_design::properties::pwl_table::{PointCell, PwlTable};
+
+        let mut table = PwlTable::parse(&read_field(record, POINTS_FIELD));
+        let cell = if slot.is_multiple_of(2) {
+            PointCell::Time
+        } else {
+            PointCell::Level
+        };
+        table.set(slot / 2, cell, value);
+        write_field(record, POINTS_FIELD, &table.text());
         return;
     }
     let primary =
@@ -401,8 +404,8 @@ mod tests {
         assert_eq!(editor.pending_field(), None);
     }
 
-    /// A PWL cell writes its one token of the table rather than a parameter
-    /// of its own name.
+    /// A PWL cell writes its one cell of the table rather than a parameter
+    /// of its own name, and an emptied cell is not a silent 0.
     #[test]
     fn a_pwl_cell_writes_its_token_of_the_table() {
         let mut ramp = StimulusDefinition::new(
@@ -414,7 +417,7 @@ mod tests {
         write_field(&mut ramp, POINTS_FIELD, "0 0 1u 1 2u 0");
         write_field(&mut ramp, "pwl_data.3", "3.3");
         write_field(&mut ramp, "pwl_data.4", "");
-        assert_eq!(read_field(&ramp, POINTS_FIELD), "0 0 1u 3.3 0 0");
+        assert_eq!(read_field(&ramp, POINTS_FIELD), "0 0 1u 3.3 2u 0");
         assert!(!ramp.params.contains("pwl_data."));
     }
 

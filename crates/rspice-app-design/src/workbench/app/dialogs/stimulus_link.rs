@@ -364,6 +364,7 @@ fn family_stem(component: &Component) -> Option<&'static str> {
         StimulusFamily::Sin => "sin",
         StimulusFamily::Pwl => "pwl",
         StimulusFamily::PwlFile => "pwl_file",
+        StimulusFamily::WaveFile => "wave_file",
         StimulusFamily::Exp => "exp",
         StimulusFamily::Sffm => "sffm",
         StimulusFamily::Am => "am",

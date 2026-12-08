@@ -1,20 +1,32 @@
 //! The two shapes whose parameters are a table rather than a row of fields.
 //!
-//! An authored `PWL` is a list of breakpoints, and a list is not eight text
-//! boxes: it is a table you add to, delete from and select a row of, with the
-//! plot above it marking the row you are on. A `PWL FILE=` is the same shape
-//! read from a measurement, so its editor is the retained file, the import
-//! transform the engine's loader applies, and the statement that the project
-//! keeps the bytes.
+//! An authored `PWL` is a list of points, and a list of points is a table:
+//! the kit's table, each cell edited where it stands, with the plot above
+//! marking the row the reader is on. The keys are a spreadsheet's: Enter goes
+//! down and Tab across, Delete removes the selected rows, Alt+Up and Alt+Down
+//! move them, and Ctrl+C and Ctrl+V copy and paste them as two columns. The
+//! rows are [`PwlTable`]'s, the model the netlister checks a table with, so a
+//! cell this table marks is the cell a run refuses, for the same reason.
 //!
 //! The authored text is edited token by token rather than reformatted. A time
 //! someone wrote as `1m` stays `1m`: the table is a view of the text, and a
-//! view that rewrote `1m` as `0.001` on every keystroke would be editing the
-//! card behind the reader's back. [`PwlData`] stays the parser and the
-//! validator — the slope column and the row count are read through it, and its
-//! refusals are what the audit strip states.
+//! view that rewrote `1m` as `0.001` would be editing the card behind the
+//! reader's back. The text is read into rows once each time it changes, not
+//! once a frame, and only the rows in view are drawn.
+//!
+//! A file the reader picks with Import CSV… replaces the table, read as a
+//! paste of the whole table is.
 
-use egui::{Rect, Ui};
+use std::sync::Arc;
+
+use egui::{Key, Modifiers, Ui, Vec2};
+use rspice_design::properties::pwl_table::{
+    self, Affine, Move, PointCell, PointProblem, PwlTable, Reading, Severity,
+};
+use rspice_ui_kit::widgets::table::{
+    Cell, CellEditor, Column, DataTable, EditOutcome, LineHeights, RowKey, Selection, TableState,
+};
+use rspice_ui_kit::widgets::{AnchoredPanel, Button, Problem};
 
 use crate::state::stimulus_library::definition::StimulusKind;
 use crate::state::{PropertySheet, format_engineering_display};
@@ -23,35 +35,94 @@ use crate::ui::tokens::{self, Tokens};
 use crate::workbench::MessageId;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::framework::feature::Cx;
-use crate::workbench::state::read_field;
-use rspice_schematic_editor::pwl_editor::PwlData;
+use crate::workbench::state::{point_slot, read_field};
 
 use super::super::super::design_system::{
-    WorkbenchIcon, labeled_icon_button_sized, property_row, property_row_height,
-    property_row_input_with_hint,
+    WorkbenchIcon, icon_button, labeled_icon_button_sized, property_row_input_with_hint,
 };
-use super::program::{
-    field_grid, grid_height, left_field, note, note_height, quantity_unit, shape_fields,
-};
+use super::data_file::{ImportInto, open_import};
+use super::program::{field_grid, grid_height, quantity_unit};
 use super::{Stage, StageAction};
 
 /// The field an authored PWL table is stored in.
 const POINTS_FIELD: &str = "pwl_data";
-/// Height of one editable table row, and of the toolbar above the table.
+/// The kit table's id, and the root of what the table keeps between frames.
+const TABLE_ID: &str = "workbench.stimulus.pwl.points";
+/// The panel that shifts and scales every point.
+const SHIFT_PANEL_ID: &str = "workbench.stimulus.pwl.shift";
+const SHIFT_PANEL_WIDTH: f32 = 300.0;
+/// Height of the bar over the table.
 const ROW_HEIGHT: f32 = 24.0;
-/// Height of the column heads.
-const HEADER_HEIGHT: f32 = 20.0;
-/// How many points the table shows before it scrolls. The plot above marks the
-/// selected one, so the table is for editing a neighbourhood, not for reading
-/// a hundred rows at once.
-const VISIBLE_ROWS: usize = 6;
+/// How many points the table shows before it scrolls. The plot above marks
+/// the selected one, so the table is for editing a neighbourhood, not for
+/// reading a hundred rows at once.
+const VISIBLE_ROWS: usize = 8;
 /// Air between the table and the scalar fields under it.
 const TABLE_FOOT: f32 = 4.0;
-/// Inset of the table from its column, matching a property row's label.
+/// Inset of the bar's words from the column's edge, a property row's label's.
 const INSET: f32 = 10.0;
-const INDEX_WIDTH: f32 = 26.0;
+/// The table's columns, in order: the point's number, its time, its level,
+/// and the slope into it.
+const TIME_COLUMN: usize = 1;
+const LEVEL_COLUMN: usize = 2;
+const INDEX_WIDTH: f32 = 40.0;
+const VALUE_WIDTH: f32 = 96.0;
 const SLOPE_WIDTH: f32 = 96.0;
-const CELL_GAP: f32 = 6.0;
+
+/// One change to the rows, asked for by the bar, the row menu or a key.
+#[derive(Debug, Clone, PartialEq)]
+enum Op {
+    Add,
+    Delete,
+    Move(Move),
+    Sort,
+    Shift(Affine, Affine),
+    OpenShift,
+    Copy,
+    AskPaste,
+    Paste(String),
+    Import,
+}
+
+/// The authored text read into rows: made when the text changes and shared by
+/// the bar, the table and the height the band is given.
+struct Parsed {
+    text: String,
+    unit: &'static str,
+    table: PwlTable,
+    problems: Vec<PointProblem>,
+    slopes: Vec<String>,
+    keys: Vec<RowKey>,
+}
+
+/// A cell whose entry was refused: the table keeps the point as it was, and
+/// the cell shows what was typed and why until it is edited again.
+#[derive(Debug, Clone)]
+struct Refused {
+    slot: usize,
+    text: String,
+    reason: String,
+}
+
+/// What the table keeps between frames, beside the stimulus's own state.
+#[derive(Debug, Clone, Default)]
+struct View {
+    table: TableState,
+    refused: Option<Refused>,
+    /// The cell to take the keyboard on the frame it opens.
+    focus: Option<usize>,
+    /// The table held the keyboard last frame: Ctrl+C, Alt+Up and Alt+Down
+    /// are read before the table takes the arrows and the copy.
+    focused: bool,
+    /// The frame the row menu's Paste asked for the clipboard in.
+    paste_asked: Option<u64>,
+    /// The row menu, while it is raised: the row it was raised on, and where.
+    menu: Option<(usize, egui::Pos2)>,
+    reveal: bool,
+    /// The shift-and-scale panel's fields: time scale, time shift, level
+    /// scale, level shift.
+    shift: [String; 4],
+}
 
 /// The authored point table.
 pub(super) fn points_editor(
@@ -61,30 +132,167 @@ pub(super) fn points_editor(
     sheet: &PropertySheet,
     actions: &mut Vec<StageAction>,
 ) {
-    let messages = cx.wb.messages();
-    let text = read_field(&stage.working, POINTS_FIELD);
-    let cells = text
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    let rows = cells.len() / 2;
+    let stimulus = stage.held.id();
+    let parsed = parsed(ui.ctx(), stage);
+    let view_id = egui::Id::new((TABLE_ID, stimulus));
+    let mut view = ui
+        .data(|data| data.get_temp::<View>(view_id))
+        .unwrap_or_default();
+    let rows = parsed.table.len();
+    view.table.selection = view.table.selection.take().filter(|lead| lead.row < rows);
+    view.table.others.retain(|other| other.row < rows);
+    if view.table.selected_row() != stage.selected_point {
+        // The plot's marker chose a point: the table follows it.
+        match stage.selected_point.filter(|point| *point < rows) {
+            Some(point) => view.table.select(point, None),
+            None => view.table.selection = None,
+        }
+        view.table.others.clear();
+        view.reveal = true;
+    }
+
+    let mut ops = Vec::new();
+    let anchor = bar(ui, cx, stage, &parsed, &view, &mut ops);
+    if let Some(anchor) = &anchor {
+        shift_panel(ui, cx, stage, anchor, &mut view, &mut ops);
+    }
+    let mut cells = Vec::new();
+    table(ui, cx, stage, &parsed, &mut view, &mut cells, &mut ops);
+    row_menu(ui, cx, stage, &parsed, &mut view, &mut ops);
     let mut trailing = Vec::new();
+    for op in ops {
+        run(ui, cx, stage, &parsed, &mut view, op, &mut trailing);
+    }
+    ui.data_mut(|data| data.insert_temp(view_id, view));
+    actions.append(&mut cells);
+    ui.add_space(TABLE_FOOT);
+    field_grid(ui, cx, stage, &scalar_fields(sheet), actions);
+    // A change to the rows goes after every field: a cell left by the same
+    // press (a tap presses and releases in one frame) is committed into the
+    // table it was typed into, not into whichever point holds its slot once
+    // the rows have moved.
+    actions.append(&mut trailing);
+}
+
+/// What [`points_editor`] will take in a column `width` wide.
+pub(super) fn points_height(ui: &Ui, stage: &Stage, sheet: &PropertySheet, width: f32) -> f32 {
+    let rows = parsed(ui.ctx(), stage).table.len();
+    ROW_HEIGHT + table_height(ui, rows) + TABLE_FOOT + grid_height(ui, &scalar_fields(sheet), width)
+}
+
+/// The table's height with `rows` points: its head and the rows it shows
+/// before it scrolls.
+fn table_height(ui: &Ui, rows: usize) -> f32 {
+    let lines = LineHeights::standard(&Tokens::get(ui.ctx()));
+    lines.head + rows.clamp(1, VISIBLE_ROWS) as f32 * lines.row + 1.0
+}
+
+/// The stimulus's points as rows, read again only when the text has changed.
+fn parsed(ctx: &egui::Context, stage: &Stage) -> Arc<Parsed> {
+    let id = egui::Id::new((TABLE_ID, "parsed", stage.held.id()));
+    let text = read_field(&stage.working, POINTS_FIELD);
+    let unit = quantity_unit(stage.working.kind());
+    if let Some(held) = ctx
+        .data(|data| data.get_temp::<Arc<Parsed>>(id))
+        .filter(|held| held.text == text && held.unit == unit)
+    {
+        return held;
+    }
+    let table = PwlTable::parse(&text);
+    let problems = table.problems();
+    let slopes = (0..table.len())
+        .map(|point| slope(&table, point, unit))
+        .collect();
+    let keys = (0..table.len() as u64).map(RowKey::Number).collect();
+    let parsed = Arc::new(Parsed {
+        text,
+        unit,
+        table,
+        problems,
+        slopes,
+        keys,
+    });
+    ctx.data_mut(|data| data.insert_temp(id, Arc::clone(&parsed)));
+    parsed
+}
+
+/// The fields a PWL card carries beside its table, in the sheet's order.
+fn scalar_fields(sheet: &PropertySheet) -> Vec<&crate::state::PropertyDefinition> {
+    ["td", "repeat", "r"]
+        .iter()
+        .filter_map(|name| sheet.get(name))
+        .collect()
+}
+
+/// The selected points, in order.
+fn selected_points(table: &TableState, rows: usize) -> Vec<usize> {
+    let mut points = table
+        .selected_rows()
+        .into_iter()
+        .filter(|point| *point < rows)
+        .collect::<Vec<_>>();
+    points.sort_unstable();
+    points.dedup();
+    points
+}
+
+/// Select `points`, the first of them the lead.
+fn select_points(view: &mut View, points: impl IntoIterator<Item = usize>) {
+    let mut points = points.into_iter().map(|row| Selection {
+        row,
+        key: Some(RowKey::Number(row as u64)),
+        column: None,
+    });
+    view.table.selection = points.next();
+    view.table.others = points.collect();
+    view.table.anchor = view.table.selection.clone();
+    view.reveal = true;
+}
+
+/// Why Delete cannot remove the selected points, if it cannot.
+fn delete_refusal(cx: &Cx<'_, DesignFeature>, selected: &[usize], rows: usize) -> Option<String> {
+    let messages = cx.wb.messages();
+    if selected.is_empty() {
+        Some(messages.text(MessageId::StimulusPwlSelectToDelete))
+    } else if selected.len() >= rows {
+        Some(messages.text(MessageId::StimulusPwlKeepOnePoint))
+    } else {
+        None
+    }
+}
+
+/// The bar over the table: how many points, then Add, Delete and the rest.
+/// Returns the count's words, which the shift panel hangs from.
+fn bar(
+    ui: &mut Ui,
+    cx: &Cx<'_, DesignFeature>,
+    stage: &Stage,
+    parsed: &Parsed,
+    view: &View,
+    ops: &mut Vec<Op>,
+) -> Option<egui::Response> {
+    let messages = cx.wb.messages();
+    let rows = parsed.table.len();
+    let selected = selected_points(&view.table, rows);
+    let mut anchor = None;
     super::split_row(
         ui,
         ROW_HEIGHT,
-        186.0,
+        if stage.read_only { 0.0 } else { 204.0 },
         |ui| {
             ui.add_space(INSET);
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(messages.format(
-                        MessageId::StimulusPwlPoints,
-                        &[("count", &rows.to_string())],
-                    ))
-                    .font(theme::sans(tokens::FS_0, FontWeight::Medium))
-                    .color(Tokens::get(ui.ctx()).color.text_dim),
-                )
-                .truncate(),
+            anchor = Some(
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(messages.format(
+                            MessageId::StimulusPwlPoints,
+                            &[("count", &rows.to_string())],
+                        ))
+                        .font(theme::sans(tokens::FS_0, FontWeight::Medium))
+                        .color(Tokens::get(ui.ctx()).color.text_dim),
+                    )
+                    .truncate(),
+                ),
             );
         },
         |ui| {
@@ -92,9 +300,22 @@ pub(super) fn points_editor(
                 return;
             }
             ui.add_space(INSET);
-            let deletable = rows > 1;
+            let more = icon_button(
+                ui,
+                WorkbenchIcon::More,
+                &messages.text(MessageId::StimulusPwlMore),
+                false,
+                Vec2::splat(22.0),
+            );
+            crate::ui::widgets::menu_popup(&more).show(|ui| {
+                if let Some(op) = menu_rows(ui, cx, rows, &selected, true) {
+                    ops.push(op);
+                    ui.close();
+                }
+            });
+            let refusal = delete_refusal(cx, &selected, rows);
             let delete = ui
-                .add_enabled_ui(deletable, |ui| {
+                .add_enabled_ui(refusal.is_none(), |ui| {
                     labeled_icon_button_sized(
                         ui,
                         WorkbenchIcon::Trash,
@@ -105,17 +326,12 @@ pub(super) fn points_editor(
                     )
                 })
                 .inner;
-            if deletable {
-                if delete.clicked()
-                    && let Some(index) = stage.selected_point.filter(|index| *index < rows)
-                {
-                    let mut next = cells.clone();
-                    next.drain(index * 2..index * 2 + 2);
-                    trailing.push(StageAction::SetPoints(next.join(" ")));
-                    trailing.push(StageAction::SelectPoint(Some(index.saturating_sub(1))));
+            match refusal {
+                Some(refusal) => {
+                    delete.on_disabled_hover_text(refusal);
                 }
-            } else {
-                delete.on_disabled_hover_text(messages.text(MessageId::StimulusPwlKeepOnePoint));
+                None if delete.clicked() => ops.push(Op::Delete),
+                None => {}
             }
             if labeled_icon_button_sized(
                 ui,
@@ -127,338 +343,692 @@ pub(super) fn points_editor(
             )
             .clicked()
             {
-                let after = stage.selected_point.unwrap_or(rows.saturating_sub(1));
-                let mut next = cells.clone();
-                let at = ((after + 1) * 2).min(next.len());
-                let seed = inserted_point(&cells, after);
-                next.splice(at..at, seed);
-                trailing.push(StageAction::SetPoints(next.join(" ")));
-                trailing.push(StageAction::SelectPoint(Some(after + 1)));
+                ops.push(Op::Add);
             }
         },
     );
-
-    if is_table(&cells) {
-        table_header(ui, cx, stage);
-        egui::ScrollArea::vertical()
-            .id_salt("workbench.stimulus.pwl.points")
-            .auto_shrink([false, false])
-            .max_height(visible_rows(rows) as f32 * ROW_HEIGHT)
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                point_rows(ui, cx, stage, &cells, actions);
-            });
-    } else {
-        raw_table(ui, cx, stage, &text, actions);
-    }
-    ui.add_space(TABLE_FOOT);
-    field_grid(ui, cx, stage, &scalar_fields(sheet), actions);
-    // Add and Delete rewrite the table, so they go after every field: a
-    // cell left by the same press (a tap presses and releases in one frame)
-    // is committed into the table it was typed into, not into whichever
-    // point holds its slot once the rows have moved.
-    actions.append(&mut trailing);
+    anchor
 }
 
-/// What [`points_editor`] will take in a column `width` wide.
-pub(super) fn points_height(ui: &Ui, stage: &Stage, sheet: &PropertySheet, width: f32) -> f32 {
-    let text = read_field(&stage.working, POINTS_FIELD);
-    let cells = text.split_whitespace().collect::<Vec<_>>();
-    let table = if cells.is_empty() || !cells.len().is_multiple_of(2) {
-        property_row_height(ui)
-    } else {
-        HEADER_HEIGHT + visible_rows(cells.len() / 2) as f32 * ROW_HEIGHT
+/// The rows the bar's More menu and the row menu share. Returns the one the
+/// reader chose.
+fn menu_rows(
+    ui: &mut Ui,
+    cx: &Cx<'_, DesignFeature>,
+    rows: usize,
+    selected: &[usize],
+    import: bool,
+) -> Option<Op> {
+    let messages = cx.wb.messages();
+    let mut chosen = None;
+    let mut row = |ui: &mut Ui, id: MessageId, keys: &str, refusal: Option<String>, op: Op| {
+        let response = ui.add_enabled(
+            refusal.is_none(),
+            egui::Button::new(messages.text(id)).shortcut_text(keys),
+        );
+        match refusal {
+            Some(refusal) => {
+                response.on_disabled_hover_text(refusal);
+            }
+            None if response.clicked() => chosen = Some(op),
+            None => {}
+        }
     };
-    ROW_HEIGHT + table + TABLE_FOOT + grid_height(ui, &scalar_fields(sheet), width)
+    let nothing = selected
+        .is_empty()
+        .then(|| messages.text(MessageId::StimulusPwlSelectFirst));
+    row(ui, MessageId::StimulusPwlAddAfter, "", None, Op::Add);
+    row(
+        ui,
+        MessageId::StimulusPwlDelete,
+        "Del",
+        delete_refusal(cx, selected, rows),
+        Op::Delete,
+    );
+    ui.separator();
+    let top = (selected.first() == Some(&0)).then(|| messages.text(MessageId::StimulusPwlAtTop));
+    let bottom = (selected.last().is_some_and(|last| last + 1 >= rows))
+        .then(|| messages.text(MessageId::StimulusPwlAtBottom));
+    row(
+        ui,
+        MessageId::StimulusPwlMoveUp,
+        "Alt+Up",
+        nothing.clone().or(top),
+        Op::Move(Move::Up),
+    );
+    row(
+        ui,
+        MessageId::StimulusPwlMoveDown,
+        "Alt+Down",
+        nothing.or(bottom),
+        Op::Move(Move::Down),
+    );
+    row(ui, MessageId::StimulusPwlSort, "", None, Op::Sort);
+    row(
+        ui,
+        MessageId::StimulusPwlShiftScale,
+        "",
+        None,
+        Op::OpenShift,
+    );
+    ui.separator();
+    row(ui, MessageId::StimulusPwlCopy, "Ctrl+C", None, Op::Copy);
+    row(
+        ui,
+        MessageId::StimulusPwlPaste,
+        "Ctrl+V",
+        None,
+        Op::AskPaste,
+    );
+    if import {
+        ui.separator();
+        row(ui, MessageId::StimulusPwlImport, "", None, Op::Import);
+    }
+    chosen
 }
 
-/// Whether the authored text reads as whole `(time, level)` pairs.
-fn is_table(cells: &[String]) -> bool {
-    !cells.is_empty() && cells.len().is_multiple_of(2)
-}
-
-/// How many rows the table shows before it scrolls.
-fn visible_rows(rows: usize) -> usize {
-    rows.min(VISIBLE_ROWS)
-}
-
-/// The fields a PWL card carries beside its table, in the sheet's order.
-fn scalar_fields(sheet: &PropertySheet) -> Vec<&crate::state::PropertyDefinition> {
-    ["td", "repeat", "r"]
-        .iter()
-        .filter_map(|name| sheet.get(name))
-        .collect()
-}
-
-/// The table as text, for a list the parser cannot read.
-///
-/// An odd token count or an unparsable number is authored input, not a bug:
-/// the reader is mid-edit. Showing the raw text keeps every character they
-/// typed reachable, and the audit strip says what is wrong with it.
-fn raw_table(
+/// The table, and what its keys and cells asked for.
+fn table(
     ui: &mut Ui,
     cx: &Cx<'_, DesignFeature>,
     stage: &Stage,
-    text: &str,
+    parsed: &Parsed,
+    view: &mut View,
     actions: &mut Vec<StageAction>,
+    ops: &mut Vec<Op>,
 ) {
     let messages = cx.wb.messages();
-    if stage.read_only {
-        property_row(ui, &messages.text(MessageId::StimulusPwlTable), text);
-        return;
+    let stimulus = stage.held.id();
+    let rows = parsed.table.len();
+    let open_slot = stage
+        .editing_field
+        .as_deref()
+        .and_then(point_slot)
+        .filter(|slot| *slot / 2 < rows.max(1));
+    if view
+        .refused
+        .as_ref()
+        .is_some_and(|refused| refused.slot / 2 >= rows)
+    {
+        view.refused = None;
     }
-    let editing = stage.editing_field.as_deref() == Some(POINTS_FIELD);
-    let mut buffer = if editing {
+
+    // Keys the table would take as something else: read first, while the
+    // table held the keyboard last frame and no cell is open.
+    if view.focused && open_slot.is_none() {
+        let (up, down, copy) = ui.input_mut(|input| {
+            let up = input.consume_key(Modifiers::ALT, Key::ArrowUp);
+            let down = input.consume_key(Modifiers::ALT, Key::ArrowDown);
+            let copy_event = input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::Copy));
+            input
+                .events
+                .retain(|event| !matches!(event, egui::Event::Copy));
+            let copy_key = input.consume_key(Modifiers::COMMAND, Key::C);
+            (up, down, copy_event || copy_key)
+        });
+        if !stage.read_only && up {
+            ops.push(Op::Move(Move::Up));
+        }
+        if !stage.read_only && down {
+            ops.push(Op::Move(Move::Down));
+        }
+        if copy {
+            ops.push(Op::Copy);
+        }
+    }
+
+    let level_head = match stage.working.kind() {
+        StimulusKind::Voltage => messages.text(MessageId::StimulusPwlLevel),
+        StimulusKind::Current => messages.text(MessageId::StimulusPwlCurrent),
+    };
+    let columns = [
+        Column::number("#", INDEX_WIDTH).unsortable(),
+        Column::name(messages.text(MessageId::StimulusPwlTime), VALUE_WIDTH)
+            .note("s")
+            .align(rspice_ui_kit::widgets::table::Align::Right)
+            .unsortable(),
+        Column::name(level_head, VALUE_WIDTH)
+            .note(parsed.unit)
+            .align(rspice_ui_kit::widgets::table::Align::Right)
+            .unsortable(),
+        Column::name(messages.text(MessageId::StimulusPwlSlope), SLOPE_WIDTH)
+            .align(rspice_ui_kit::widgets::table::Align::Right)
+            .unsortable(),
+    ];
+
+    let mut open_text = open_slot.map(|slot| {
         cx.state
             .stimulus_editor
-            .field_text(stage.held.id(), POINTS_FIELD)
+            .field_text(stimulus, &slot_field(slot))
             .unwrap_or_default()
             .to_owned()
-    } else {
-        text.to_owned()
-    };
-    let response = property_row_input_with_hint(
-        ui,
-        &messages.text(MessageId::StimulusPwlTable),
-        &mut buffer,
-        "0 0 1u 1 2u 0",
-        true,
-    );
-    crate::workbench::app_state::report_escape_owner(&response);
-    if response.lost_focus() {
-        actions.push(left_field(ui, POINTS_FIELD, buffer));
-    } else if response.changed() || response.gained_focus() {
-        actions.push(StageAction::TypeField {
-            field: POINTS_FIELD.to_owned(),
-            value: buffer,
+    });
+    let typed_before = open_text.clone();
+    let focus = open_slot.is_some() && view.focus.is_some() && view.focus == open_slot;
+    if focus {
+        view.focus = None;
+    }
+    let editor = open_slot
+        .zip(open_text.as_mut())
+        .map(|(slot, text)| CellEditor {
+            row: slot / 2,
+            column: column_of(slot),
+            text,
+            focus,
         });
+    let marks = problem_marks(parsed);
+    let refused = view.refused.clone();
+    let read_only = stage.read_only;
+    let height = ui.available_height().min(table_height(ui, rows));
+    let response = DataTable::new(TABLE_ID, &columns, rows)
+        .state(&mut view.table)
+        .keys(&parsed.keys)
+        .standard_rows()
+        .cell_selection()
+        .multi_select()
+        .max_height(height)
+        .reveal_selection(std::mem::take(&mut view.reveal))
+        .editing(editor)
+        .show(ui, |point| {
+            point_cells(parsed, point, &marks, refused.as_ref(), read_only)
+        });
+    view.focused = response.focused;
+    // Escape in an open cell is the cell's: it drops what was typed and hands
+    // the keyboard back to the table, and is no shortcut.
+    if open_slot.is_some()
+        && let Some(cell) = ui.memory(|memory| memory.focused())
+        && let Some(cell) = ui.ctx().read_response(cell)
+    {
+        crate::workbench::app_state::report_escape_owner(&cell);
+    }
+
+    // The open cell: what was typed goes to the plot as it is typed, and is
+    // committed when the cell closes.
+    if let (Some(slot), Some(text)) = (open_slot, open_text.as_ref())
+        && response.edited.is_none()
+        && Some(text) != typed_before.as_ref()
+    {
+        actions.push(StageAction::TypeField {
+            field: slot_field(slot),
+            value: text.clone(),
+        });
+    }
+    let mut next = None;
+    match (response.edited, open_slot) {
+        (Some(EditOutcome::Commit | EditOutcome::Left), Some(slot)) => {
+            let text = open_text.unwrap_or_default();
+            match entry_refusal(cx, slot, &text) {
+                Some(reason) => {
+                    view.refused = Some(Refused { slot, text, reason });
+                    actions.push(StageAction::CancelField);
+                }
+                None => {
+                    if view
+                        .refused
+                        .as_ref()
+                        .is_some_and(|refused| refused.slot == slot)
+                    {
+                        view.refused = None;
+                    }
+                    actions.push(StageAction::CommitField {
+                        field: slot_field(slot),
+                        value: text,
+                    });
+                    if response.edited == Some(EditOutcome::Commit) {
+                        next = onward(slot, rows, &response);
+                    }
+                }
+            }
+        }
+        (Some(EditOutcome::Cancel), _) => {
+            view.refused = None;
+            actions.push(StageAction::CancelField);
+        }
+        _ => {}
+    }
+    // A cell opened by a press, Enter, F2 or Tab, or the next one Enter and
+    // Tab move on to.
+    let opened = response
+        .edit
+        .filter(|(_, column)| matches!(*column, TIME_COLUMN | LEVEL_COLUMN))
+        .map(|(row, column)| row * 2 + column - TIME_COLUMN);
+    if !read_only && let Some(slot) = next.or(opened).filter(|slot| *slot / 2 < rows) {
+        let text = view
+            .refused
+            .as_ref()
+            .filter(|refused| refused.slot == slot)
+            .map(|refused| refused.text.clone())
+            .or_else(|| {
+                parsed
+                    .table
+                    .cell(slot / 2, cell_of(slot))
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default();
+        actions.push(StageAction::TypeField {
+            field: slot_field(slot),
+            value: text,
+        });
+        view.focus = Some(slot);
+        view.table.selection = Some(Selection {
+            row: slot / 2,
+            key: Some(RowKey::Number((slot / 2) as u64)),
+            column: Some(column_of(slot)),
+        });
+        view.table.others.clear();
+        view.reveal = true;
+    }
+    if let Some(point) = view.table.selected_row()
+        && stage.selected_point != Some(point)
+    {
+        actions.push(StageAction::SelectPoint(Some(point)));
+    } else if view.table.selection.is_none() && stage.selected_point.is_some() {
+        actions.push(StageAction::SelectPoint(None));
+    }
+
+    if !read_only && response.delete && open_slot.is_none() {
+        ops.push(Op::Delete);
+    }
+    if let Some(request) = response.context_menu
+        && request.cell.row < rows
+    {
+        if !view.table.is_selected(request.cell.row) {
+            select_points(view, [request.cell.row]);
+        }
+        view.menu = Some((request.cell.row, request.position));
+        ui.ctx().request_repaint();
+    }
+    // A paste goes to an open cell's own field; else to the table when it
+    // has the keyboard, or when the row menu's Paste asked for the clipboard.
+    let frame = ui.ctx().cumulative_frame_nr();
+    let asked = view.paste_asked.is_some_and(|asked| frame <= asked + 2);
+    if !asked {
+        view.paste_asked = None;
+    }
+    if !read_only && open_slot.is_none() && (response.focused || asked) {
+        let pasted = ui.input_mut(|input| {
+            let text = input.events.iter().find_map(|event| match event {
+                egui::Event::Paste(text) => Some(text.clone()),
+                _ => None,
+            });
+            if text.is_some() {
+                input
+                    .events
+                    .retain(|event| !matches!(event, egui::Event::Paste(_)));
+            }
+            text
+        });
+        if let Some(text) = pasted {
+            view.paste_asked = None;
+            ops.push(Op::Paste(text));
+        }
     }
 }
 
-/// One editable row per breakpoint, plus the slope into it.
-fn point_rows(
-    ui: &mut Ui,
+/// The cell Enter or Tab moves on to from `slot`: Tab across the row and on
+/// to the next row's time, Shift+Tab back, Enter down the same column.
+fn onward(
+    slot: usize,
+    rows: usize,
+    response: &rspice_ui_kit::widgets::table::TableResponse,
+) -> Option<usize> {
+    if let Some((row, column)) = response.edit {
+        return Some(row * 2 + column.checked_sub(TIME_COLUMN)?);
+    }
+    match response.tabbed_past {
+        Some((row, 1)) => (row + 1 < rows).then_some((row + 1) * 2),
+        Some((row, _)) => row.checked_sub(1).map(|row| row * 2 + 1),
+        None => (slot / 2 + 1 < rows).then_some(slot + 2),
+    }
+}
+
+/// The stimulus field one cell is typed into.
+fn slot_field(slot: usize) -> String {
+    format!("{POINTS_FIELD}.{slot}")
+}
+
+/// The table column a token's cell stands in.
+const fn column_of(slot: usize) -> usize {
+    TIME_COLUMN + slot % 2
+}
+
+/// Which of a point's cells a token is.
+const fn cell_of(slot: usize) -> PointCell {
+    if slot.is_multiple_of(2) {
+        PointCell::Time
+    } else {
+        PointCell::Level
+    }
+}
+
+/// Why what was typed into a cell cannot be its value, if it cannot. The
+/// table keeps the point as it was: a point list has no spelling for an
+/// empty cell, and writing `0` in its place would be a value nobody typed.
+fn entry_refusal(cx: &Cx<'_, DesignFeature>, slot: usize, text: &str) -> Option<String> {
+    let messages = cx.wb.messages();
+    let cell = match cell_of(slot) {
+        PointCell::Time => messages.text(MessageId::StimulusPwlTimeWord),
+        PointCell::Level => messages.text(MessageId::StimulusPwlLevelWord),
+    };
+    let count = pwl_table::tokens(text).len();
+    if count == 0 {
+        Some(messages.format(MessageId::StimulusPwlEmptyCell, &[("cell", &cell)]))
+    } else if count > 1 {
+        Some(messages.text(MessageId::StimulusPwlOneValue))
+    } else {
+        None
+    }
+}
+
+/// The mark on each cell a problem is about, by its token's slot.
+fn problem_marks(parsed: &Parsed) -> std::collections::HashMap<usize, (Problem, &str)> {
+    let mut marks = std::collections::HashMap::new();
+    for problem in &parsed.problems {
+        let slot = problem.point * 2 + usize::from(problem.cell == PointCell::Level);
+        let mark = match problem.severity {
+            Severity::Error => Problem::Failure,
+            Severity::Warning => Problem::Warning,
+        };
+        marks
+            .entry(slot)
+            .or_insert((mark, problem.message.as_str()));
+    }
+    marks
+}
+
+/// One row's cells.
+fn point_cells(
+    parsed: &Parsed,
+    point: usize,
+    marks: &std::collections::HashMap<usize, (Problem, &str)>,
+    refused: Option<&Refused>,
+    read_only: bool,
+) -> Vec<Cell> {
+    let value = |cell: PointCell| {
+        let slot = point * 2 + usize::from(cell == PointCell::Level);
+        let mut shown = match refused.filter(|refused| refused.slot == slot) {
+            Some(refused) => Cell::number(refused.text.clone())
+                .marked(Problem::Failure)
+                .hint(refused.reason.clone()),
+            None => {
+                let shown = Cell::number(parsed.table.cell(point, cell).unwrap_or_default());
+                match marks.get(&slot) {
+                    Some((mark, message)) => shown.marked(*mark).hint(*message),
+                    None => shown,
+                }
+            }
+        };
+        if !read_only {
+            shown = shown.editable();
+        }
+        shown
+    };
+    vec![
+        Cell::faint((point + 1).to_string()),
+        value(PointCell::Time),
+        value(PointCell::Level),
+        match parsed.slopes.get(point) {
+            Some(slope) if slope != "\u{2014}" => Cell::number(slope.clone()).dimmed(),
+            _ => Cell::faint("\u{2014}"),
+        },
+    ]
+}
+
+/// The row menu, while it is raised.
+fn row_menu(
+    ui: &Ui,
     cx: &Cx<'_, DesignFeature>,
     stage: &Stage,
-    cells: &[String],
-    actions: &mut Vec<StageAction>,
+    parsed: &Parsed,
+    view: &mut View,
+    ops: &mut Vec<Op>,
 ) {
-    let palette = Tokens::get(ui.ctx()).color;
-    let unit = quantity_unit(stage.working.kind());
-    let parsed = PwlData::parse(&cells.join(" ")).ok();
-    let font = theme::mono(tokens::FS_0, FontWeight::Regular);
-
-    for index in 0..cells.len() / 2 {
-        let selected = stage.selected_point == Some(index);
-        // The row is allocated first and the cells are put on top of it, so a
-        // press on a cell edits the cell and a press anywhere else on the row
-        // selects it; the other order gives the row every press.
-        let (row, response) = ui.allocate_exact_size(
-            egui::Vec2::new(ui.available_width(), ROW_HEIGHT),
-            egui::Sense::click(),
-        );
-        let columns = TableColumns::of(row);
-        if selected {
-            // The product's list selection: the active fill, and the accent
-            // bar at the row's leading edge.
-            ui.painter().rect_filled(row, 0.0, palette.bg_active);
-            ui.painter().rect_filled(
-                Rect::from_min_max(row.min, egui::pos2(row.left() + 2.0, row.bottom())),
-                0.0,
-                palette.accent,
-            );
-        } else if response.hovered() {
-            ui.painter().rect_filled(row, 0.0, palette.bg_hover);
-        }
-        ui.painter().text(
-            egui::pos2(columns.index.right(), row.center().y),
-            egui::Align2::RIGHT_CENTER,
-            (index + 1).to_string(),
-            font.clone(),
-            palette.text_faint,
-        );
-        let mut focused = false;
-        for (slot, cell) in [(index * 2, columns.time), (index * 2 + 1, columns.level)] {
-            focused |= cell_edit(ui, cx, stage, cells, slot, cell, actions);
-        }
-        ui.painter().text(
-            egui::pos2(columns.slope.right(), row.center().y),
-            egui::Align2::RIGHT_CENTER,
-            slope(parsed.as_ref(), index, unit),
-            font.clone(),
-            palette.text_dim,
-        );
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(
-                egui::WidgetType::Button,
-                ui.is_enabled(),
-                format!(
-                    "PWL breakpoint {}: time {}, level {}",
-                    index + 1,
-                    cells[index * 2],
-                    cells[index * 2 + 1]
-                ),
-            )
-        });
-        theme::paint_focus_ring(ui, &response, row);
-        if (response.clicked() || focused) && !selected {
-            actions.push(StageAction::SelectPoint(Some(index)));
-        }
+    let Some((_, position)) = view.menu else {
+        return;
+    };
+    if stage.read_only {
+        view.menu = None;
+        return;
     }
-}
-
-/// Where the four columns of the point table sit inside one row.
-///
-/// One owner for the head and every row under it, so a column head is over
-/// its column by construction rather than by two sums agreeing.
-struct TableColumns {
-    index: Rect,
-    time: Rect,
-    level: Rect,
-    slope: Rect,
-}
-
-impl TableColumns {
-    fn of(row: Rect) -> Self {
-        let left = row.left() + INSET;
-        let right = row.right() - INSET;
-        let cell = ((right - left - INDEX_WIDTH - SLOPE_WIDTH - 3.0 * CELL_GAP) * 0.5).max(48.0);
-        let span = |from: f32, width: f32| {
-            Rect::from_min_max(
-                egui::pos2(from, row.top() + 1.0),
-                egui::pos2(from + width, row.bottom() - 1.0),
-            )
-        };
-        let index = span(left, INDEX_WIDTH);
-        let time = span(index.right() + CELL_GAP, cell);
-        let level = span(time.right() + CELL_GAP, cell);
-        let slope = span(level.right() + CELL_GAP, SLOPE_WIDTH);
-        Self {
-            index,
-            time,
-            level,
-            slope,
-        }
+    let rows = parsed.table.len();
+    let selected = selected_points(&view.table, rows);
+    let menu_id = egui::Id::new((TABLE_ID, "menu"));
+    let mut open = true;
+    let mut chosen = None;
+    crate::ui::widgets::menu_popup_at(
+        menu_id,
+        ui.ctx().clone(),
+        egui::PopupAnchor::Position(position),
+        egui::LayerId::new(egui::Order::Foreground, menu_id),
+    )
+    .open_bool(&mut open)
+    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+    .show(|ui| {
+        chosen = menu_rows(ui, cx, rows, &selected, false);
+    });
+    if !open || chosen.is_some() {
+        view.menu = None;
     }
+    ops.extend(chosen);
 }
 
-/// The column heads, over the columns [`TableColumns`] gives every row.
-fn table_header(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, stage: &Stage) {
+/// The panel that shifts and scales every point, while it is open.
+fn shift_panel(
+    ui: &Ui,
+    cx: &Cx<'_, DesignFeature>,
+    stage: &Stage,
+    anchor: &egui::Response,
+    view: &mut View,
+    ops: &mut Vec<Op>,
+) {
     let messages = cx.wb.messages();
-    let palette = Tokens::get(ui.ctx()).color;
-    let font = theme::sans(tokens::FS_MICRO, FontWeight::Medium);
-    let (row, _) = ui.allocate_exact_size(
-        egui::Vec2::new(ui.available_width(), HEADER_HEIGHT),
-        egui::Sense::hover(),
-    );
-    let columns = TableColumns::of(row);
+    let panel = AnchoredPanel::new(SHIFT_PANEL_ID, SHIFT_PANEL_WIDTH);
     let level = match stage.working.kind() {
         StimulusKind::Voltage => messages.text(MessageId::StimulusPwlLevel),
         StimulusKind::Current => messages.text(MessageId::StimulusPwlCurrent),
     };
-    for (rect, align, text) in [
-        (columns.index, egui::Align2::RIGHT_CENTER, "#".to_owned()),
-        (
-            columns.time,
-            egui::Align2::LEFT_CENTER,
-            messages.text(MessageId::StimulusPwlTime),
+    let unit = quantity_unit(stage.working.kind());
+    let labels = [
+        messages.text(MessageId::StimulusPwlTimeScale),
+        messages.format(MessageId::StimulusPwlTimeShift, &[("unit", "s")]),
+        messages.format(MessageId::StimulusPwlLevelScale, &[("level", &level)]),
+        messages.format(
+            MessageId::StimulusPwlLevelShift,
+            &[("level", &level), ("unit", unit)],
         ),
-        (columns.level, egui::Align2::LEFT_CENTER, level),
-        (
-            columns.slope,
-            egui::Align2::RIGHT_CENTER,
-            messages.text(MessageId::StimulusPwlSlope),
-        ),
-    ] {
-        let x = if align == egui::Align2::RIGHT_CENTER {
-            rect.right()
-        } else {
-            // Over the text inside the cell, not over the cell's frame.
-            rect.left() + 6.0
-        };
-        ui.painter().text(
-            egui::pos2(x, row.center().y),
-            align,
-            text,
-            font.clone(),
-            palette.text_faint,
-        );
-    }
-    ui.painter().hline(
-        (row.left() + INSET)..=(row.right() - INSET),
-        row.bottom() - 0.5,
-        egui::Stroke::new(1.0, palette.border),
+    ];
+    let read = |text: &str, unset: f64| match text.trim() {
+        "" => Some(unset),
+        text => match pwl_table::reading(text) {
+            Reading::Number(value) if value.is_finite() => Some(value),
+            _ => None,
+        },
+    };
+    // The fields are typed into in the body and read by Apply in the footer.
+    let fields = std::cell::RefCell::new(&mut view.shift);
+    let shown = panel.show(
+        ui,
+        anchor,
+        |ui| {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.add_space(INSET);
+                // The rule is the title's hover: under the fields it took the
+                // room the window leaves below the bar, and the fields scrolled.
+                ui.label(
+                    egui::RichText::new(messages.text(MessageId::StimulusPwlShiftTitle))
+                        .font(theme::sans(tokens::FS_0, FontWeight::Medium)),
+                )
+                .on_hover_text(messages.text(MessageId::StimulusPwlShiftNote));
+            });
+            ui.add_space(4.0);
+        },
+        |ui| {
+            let mut fields = fields.borrow_mut();
+            for (index, label) in labels.iter().enumerate() {
+                let unset = if index.is_multiple_of(2) { "1" } else { "0" };
+                let invalid = read(&fields[index], 0.0).is_none();
+                property_row_input_with_hint(ui, label, &mut fields[index], unset, invalid);
+            }
+        },
+        |ui| {
+            let fields = fields.borrow();
+            let values = [
+                read(&fields[0], 1.0),
+                read(&fields[1], 0.0),
+                read(&fields[2], 1.0),
+                read(&fields[3], 0.0),
+            ];
+            let mut chosen = None;
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add_space(INSET);
+                let apply = Button::new(&messages.text(MessageId::StimulusPwlApply))
+                    .enabled(values.iter().all(Option::is_some))
+                    .show(ui);
+                if apply.clicked()
+                    && let [
+                        Some(time_scale),
+                        Some(time_shift),
+                        Some(level_scale),
+                        Some(level_shift),
+                    ] = values
+                {
+                    chosen = Some(Some(Op::Shift(
+                        Affine {
+                            scale: time_scale,
+                            offset: time_shift,
+                        },
+                        Affine {
+                            scale: level_scale,
+                            offset: level_shift,
+                        },
+                    )));
+                }
+                if Button::new(&messages.text(MessageId::StimulusPwlCancel))
+                    .show(ui)
+                    .clicked()
+                {
+                    chosen = Some(None);
+                }
+            });
+            ui.add_space(6.0);
+            chosen
+        },
     );
+    if let Some((_, _, Some(chosen))) = shown {
+        egui::Popup::close_id(ui.ctx(), egui::Id::new(SHIFT_PANEL_ID));
+        ops.extend(chosen);
+    }
 }
 
-/// One cell of the table, editing the token at `slot` inside `cell`: one
-/// field of its own, `pwl_data.<slot>`, so that what is typed into it is
-/// committed to its one token. A project open read-only draws the token as
-/// the fact it is.
-///
-/// Reports whether the caret has just arrived, which selects the row: a reader
-/// who tabs into a point is on that point, and the marker above should say so.
-fn cell_edit(
-    ui: &mut Ui,
+/// Carry out one change to the rows.
+fn run(
+    ui: &Ui,
     cx: &Cx<'_, DesignFeature>,
     stage: &Stage,
-    tokens: &[String],
-    slot: usize,
-    cell: Rect,
-    actions: &mut Vec<StageAction>,
-) -> bool {
-    let field = format!("{POINTS_FIELD}.{slot}");
-    if stage.read_only {
-        let token = tokens.get(slot).map_or("", String::as_str);
-        let font = theme::mono(tokens::FS_0, FontWeight::Regular);
-        let ink = Tokens::get(ui.ctx()).color.text;
-        ui.painter().with_clip_rect(cell).text(
-            egui::pos2(cell.left() + 6.0, cell.center().y),
-            egui::Align2::LEFT_CENTER,
-            token,
-            font,
-            ink,
-        );
-        return false;
-    }
-    let editing = stage.editing_field.as_deref() == Some(field.as_str());
-    let mut text = if editing {
-        cx.state
-            .stimulus_editor
-            .field_text(stage.held.id(), &field)
-            .unwrap_or_default()
-            .to_owned()
-    } else {
-        tokens.get(slot).cloned().unwrap_or_default()
-    };
+    parsed: &Parsed,
+    view: &mut View,
+    op: Op,
+    trailing: &mut Vec<StageAction>,
+) {
     let messages = cx.wb.messages();
-    let label = messages.format(
-        if slot.is_multiple_of(2) {
-            MessageId::StimulusPwlTimeOf
-        } else {
-            MessageId::StimulusPwlLevelOf
+    let rows = parsed.table.len();
+    let selected = selected_points(&view.table, rows);
+    let mut table = parsed.table.clone();
+    match op {
+        Op::Add => {
+            let after = selected.last().copied().or(rows.checked_sub(1));
+            let at = table.insert_after(after);
+            set_rows(trailing, view, &table, vec![at]);
+        }
+        Op::Delete => {
+            if selected.is_empty() {
+                return;
+            }
+            if selected.len() >= rows {
+                trailing.push(StageAction::Refused(
+                    messages.text(MessageId::StimulusPwlKeepOnePoint),
+                ));
+                return;
+            }
+            table.remove(&selected);
+            let at = selected[0].min(table.len().saturating_sub(1));
+            set_rows(trailing, view, &table, vec![at]);
+        }
+        Op::Move(to) => {
+            let moved = table.move_points(&selected, to);
+            if table != parsed.table {
+                set_rows(trailing, view, &table, moved);
+            }
+        }
+        Op::Sort => match table.sort_by_time() {
+            Ok(()) if table != parsed.table => set_rows(trailing, view, &table, Vec::new()),
+            Ok(()) => {}
+            Err(refusal) => trailing.push(StageAction::Refused(refusal)),
         },
-        &[("index", &(slot / 2 + 1).to_string())],
-    );
-    let response = ui.put(
-        cell,
-        egui::TextEdit::singleline(&mut text)
-            .font(theme::mono(tokens::FS_0, FontWeight::Regular))
-            .desired_width(cell.width())
-            .margin(egui::Margin::symmetric(6, 3))
-            .id_salt(("workbench.stimulus.pwl.cell", slot)),
-    );
-    crate::workbench::app_state::report_escape_owner(&response);
-    let arrived = response.gained_focus();
-    ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_label(label.as_str());
-    });
-    if response.lost_focus() {
-        actions.push(left_field(ui, &field, text));
-    } else if response.changed() || response.gained_focus() {
-        actions.push(StageAction::TypeField { field, value: text });
+        Op::Shift(time, level) => {
+            table.transform(time, level);
+            if table != parsed.table {
+                set_rows(trailing, view, &table, selected);
+            }
+        }
+        Op::OpenShift => {
+            view.shift = ["1", "0", "1", "0"].map(str::to_owned);
+            AnchoredPanel::new(SHIFT_PANEL_ID, SHIFT_PANEL_WIDTH).open(ui.ctx());
+        }
+        Op::Copy => {
+            let points = if selected.is_empty() {
+                (0..rows).collect()
+            } else {
+                selected
+            };
+            trailing.push(StageAction::Copy(table.copied(&points)));
+        }
+        Op::AskPaste => {
+            view.paste_asked = Some(ui.ctx().cumulative_frame_nr());
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        }
+        Op::Paste(text) => match pwl_table::pasted_points(&text) {
+            Ok(points) => {
+                // Every row selected is the whole table replaced; else the
+                // points go over the rows from the first selected down, or
+                // after the last row when none is.
+                let range = if !selected.is_empty() && selected.len() == rows {
+                    let count = points.len();
+                    table = PwlTable::of(points);
+                    0..count
+                } else {
+                    table.paste(selected.first().copied().unwrap_or(rows), points)
+                };
+                set_rows(trailing, view, &table, range.collect());
+            }
+            Err(reason) => trailing.push(StageAction::Refused(
+                messages.format(MessageId::StimulusPwlNotPasted, &[("reason", &reason)]),
+            )),
+        },
+        Op::Import => {
+            if let Err(refusal) = open_import(ui, stage.held.id(), ImportInto::Points) {
+                trailing.push(StageAction::Refused(refusal));
+            }
+        }
     }
-    arrived
+}
+
+/// Write `table` as the stimulus's points and select `points` in it.
+fn set_rows(
+    trailing: &mut Vec<StageAction>,
+    view: &mut View,
+    table: &PwlTable,
+    points: Vec<usize>,
+) {
+    trailing.push(StageAction::SetPoints(table.text()));
+    trailing.push(StageAction::SelectPoint(points.first().copied()));
+    select_points(view, points);
 }
 
 /// The slope into one point, as the engine's own ramp between two samples.
@@ -466,141 +1036,29 @@ fn cell_edit(
 /// Spelled the way the strip above this table spells the steepest of them
 /// (`5 kV/s`): the two numbers are on one screen, and the same quantity
 /// written two ways there reads as two quantities.
-fn slope(parsed: Option<&PwlData>, index: usize, unit: &str) -> String {
-    let Some(points) = parsed.map(PwlData::points) else {
+fn slope(table: &PwlTable, point: usize, unit: &str) -> String {
+    let Some(before) = point.checked_sub(1) else {
         return "\u{2014}".to_owned();
     };
-    if index == 0 {
-        return "\u{2014}".to_owned();
-    }
-    let (Some(previous), Some(point)) = (points.get(index - 1), points.get(index)) else {
+    let (Some(t0), Some(v0), Some(t1), Some(v1)) = (
+        table.number(before, PointCell::Time),
+        table.number(before, PointCell::Level),
+        table.number(point, PointCell::Time),
+        table.number(point, PointCell::Level),
+    ) else {
         return "\u{2014}".to_owned();
     };
-    let step = point.time - previous.time;
-    if step <= 0.0 {
+    // Two points at one time are a step; a time that goes back has no
+    // slope, and its cell already says why.
+    let step = t1 - t0;
+    if step == 0.0 {
         return "step".to_owned();
     }
+    if step < 0.0 {
+        return "\u{2014}".to_owned();
+    }
     crate::ui::plot::tick_with_unit(
-        &format_engineering_display((point.value - previous.value) / step),
+        &format_engineering_display((v1 - v0) / step),
         &format!("{unit}/s"),
     )
-}
-
-/// The point an Add inserts: halfway past the selected row, at its level.
-///
-/// Halfway rather than at the same time, because two points at one time is a
-/// vertical step and a reader who pressed Add wanted a breakpoint, not an
-/// edge. The level is copied so the inserted point changes nothing until it
-/// is given one.
-fn inserted_point(tokens: &[String], after: usize) -> Vec<String> {
-    let parse = |slot: usize| {
-        tokens
-            .get(slot)
-            .and_then(|text| crate::quantity::parse_engineering_value(text).ok())
-    };
-    let time = parse(after * 2).unwrap_or(0.0);
-    let next = parse((after + 1) * 2);
-    let level = tokens
-        .get(after * 2 + 1)
-        .cloned()
-        .unwrap_or_else(|| "0".to_owned());
-    let inserted = match next {
-        Some(next) if next > time => (time + next) * 0.5,
-        _ => {
-            if time > 0.0 {
-                time * 2.0
-            } else {
-                1e-6
-            }
-        }
-    };
-    // Shortest round-trip decimal rather than engineering notation: the
-    // inserted time is a number this editor made up, and writing it the way
-    // the value actually is keeps it exactly what a reparse will read.
-    vec![format!("{inserted}"), level]
-}
-
-/// The measured-file shape.
-pub(super) fn file_editor(
-    ui: &mut Ui,
-    cx: &Cx<'_, DesignFeature>,
-    stage: &Stage,
-    sheet: &PropertySheet,
-    actions: &mut Vec<StageAction>,
-) {
-    let messages = cx.wb.messages();
-    let palette = Tokens::get(ui.ctx()).color;
-    // The stored bytes are for the file they were imported as: a line that
-    // names another file never reads them, and the band says so rather than
-    // offering them as this file's data.
-    let reference = stage.working.file_reference();
-    let retained = match stage.working.data_file.as_ref() {
-        Some(file) if file.is_for(&reference) => messages.format(
-            MessageId::StimulusStoredFileDetail,
-            &[
-                ("name", file.file_name()),
-                ("bytes", &file.bytes().len().to_string()),
-            ],
-        ),
-        Some(file) => messages.format(
-            MessageId::StimulusStoredForAnotherFile,
-            &[("name", file.file_name())],
-        ),
-        None => messages.text(MessageId::StimulusNoFileStored),
-    };
-    let mut trailing = Vec::new();
-    super::split_row(
-        ui,
-        ROW_HEIGHT,
-        134.0,
-        |ui| {
-            ui.add_space(INSET);
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(retained)
-                        .font(theme::mono(tokens::FS_0, FontWeight::Regular))
-                        .color(palette.text_dim),
-                )
-                .truncate(),
-            );
-        },
-        |ui| {
-            if stage.read_only {
-                return;
-            }
-            ui.add_space(INSET);
-            if labeled_icon_button_sized(
-                ui,
-                WorkbenchIcon::Folder,
-                &messages.text(MessageId::StimulusImportFile),
-                false,
-                112.0,
-                22.0,
-            )
-            .clicked()
-            {
-                trailing.push(StageAction::ImportDataFile);
-            }
-        },
-    );
-    actions.append(&mut trailing);
-    field_grid(ui, cx, stage, &shape_fields(sheet, stage), actions);
-    note(ui, &messages.text(MessageId::StimulusStoredNote));
-}
-
-/// What [`file_editor`] will take in a column `width` wide.
-pub(super) fn file_height(
-    ui: &Ui,
-    cx: &Cx<'_, DesignFeature>,
-    stage: &Stage,
-    sheet: &PropertySheet,
-    width: f32,
-) -> f32 {
-    ROW_HEIGHT
-        + grid_height(ui, &shape_fields(sheet, stage), width)
-        + note_height(
-            ui,
-            &cx.wb.messages().text(MessageId::StimulusStoredNote),
-            width,
-        )
 }

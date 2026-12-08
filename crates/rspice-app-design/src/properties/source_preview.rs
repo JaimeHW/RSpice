@@ -892,7 +892,10 @@ impl MiniGap {
 const fn boundary_family(family: StimulusFamily) -> bool {
     matches!(
         family,
-        StimulusFamily::Trnoise | StimulusFamily::Trrandom | StimulusFamily::PwlFile
+        StimulusFamily::Trnoise
+            | StimulusFamily::Trrandom
+            | StimulusFamily::PwlFile
+            | StimulusFamily::WaveFile
     )
 }
 
@@ -934,7 +937,7 @@ pub(crate) fn paint_family_mark(
                 pos2(x(1.0), y(0.15)),
             ]);
         }
-        StimulusFamily::Pwl | StimulusFamily::PwlFile => {
+        StimulusFamily::Pwl | StimulusFamily::PwlFile | StimulusFamily::WaveFile => {
             line(vec![
                 pos2(x(0.0), y(0.2)),
                 pos2(x(0.3), y(0.85)),

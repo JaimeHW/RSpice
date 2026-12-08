@@ -581,7 +581,7 @@ pub fn pasted_points(text: &str) -> Result<Vec<[String; 2]>, String> {
         lines.remove(0);
     }
     if lines.is_empty() {
-        return Err("There are no points in it".to_owned());
+        return Err("there are no points in it".to_owned());
     }
     for (number, line) in lines.iter().enumerate() {
         if let Some(token) = line
@@ -604,7 +604,7 @@ pub fn pasted_points(text: &str) -> Result<Vec<[String; 2]>, String> {
         }
         if width > 2 {
             return Err(format!(
-                "Each line holds {width} values; a point is a time and a level, so paste \
+                "each line holds {width} values; a point is a time and a level, so paste \
                  two columns"
             ));
         }
@@ -612,7 +612,7 @@ pub fn pasted_points(text: &str) -> Result<Vec<[String; 2]>, String> {
     let values = lines.into_iter().flatten().collect::<Vec<_>>();
     if !values.len().is_multiple_of(2) {
         return Err(format!(
-            "It holds {} values, and a point is a time and a level",
+            "it holds {} values, and a point is a time and a level",
             values.len()
         ));
     }
@@ -734,13 +734,13 @@ mod tests {
         assert_eq!(
             pasted_points("0\t0\t1\n1m\t3.3\t2"),
             Err(
-                "Each line holds 3 values; a point is a time and a level, so paste two columns"
+                "each line holds 3 values; a point is a time and a level, so paste two columns"
                     .to_owned()
             )
         );
         assert_eq!(
             pasted_points("0 0 1m"),
-            Err("It holds 3 values, and a point is a time and a level".to_owned())
+            Err("it holds 3 values, and a point is a time and a level".to_owned())
         );
     }
 

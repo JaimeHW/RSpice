@@ -12,12 +12,12 @@ use crate::properties::PropertyEditorSchema;
 use crate::state::StimulusLibrary;
 use crate::state::stimulus_library::definition::{
     StimulusDefinition, StimulusDefinitionError, StimulusFamily, StimulusId, StimulusKind,
-    StoredDataFile,
+    StoredDataFile, WAVE_CHANNEL,
 };
 use crate::ui::accessibility::counted;
 use crate::workbench::app_state::Model;
 use crate::workbench::state::{
-    NAME_FIELD, StimulusEditorState, WorkbenchSession, point_slot, write_field,
+    NAME_FIELD, StimulusEditorState, WorkbenchSession, point_slot, read_field, write_field,
 };
 
 /// The one answer that deletes a stimulus sources follow, saying what it
@@ -377,110 +377,134 @@ fn write_typed(
     }
 }
 
-/// Import a data file and store its bytes in the selected stimulus.
+/// Read a picked file into `stimulus`'s point table, replacing it: a time and
+/// a level a line, read as a paste of the whole table is.
+pub(crate) fn import_points(
+    stimulus: StimulusId,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+    name: &str,
+    bytes: &[u8],
+) {
+    use rspice_design::properties::pwl_table::{PwlTable, pasted_points};
+    let points = std::str::from_utf8(bytes)
+        .map_err(|_| "it is not text; a point table is a time and a level a line".to_owned())
+        .and_then(pasted_points);
+    match points {
+        Ok(points) => edit_field(
+            stimulus,
+            model,
+            wb,
+            crate::workbench::state::POINTS_FIELD,
+            &PwlTable::of(points).text(),
+        ),
+        Err(reason) => {
+            let refusal = format!("'{name}' was not imported: {reason}");
+            model.record(LogSeverity::Warning, LogSource::Studio, refusal.clone());
+            wb.prompt(refusal);
+        }
+    }
+}
+
+/// Import a picked file into the selected stimulus, keeping its bytes.
 ///
-/// The line names the file and the project keeps a copy of it, which is what
-/// lets a project that has been zipped and mailed still describe the same run.
+/// What the file holds decides what the stimulus becomes: a WAV recording
+/// makes a wave file playing its first channel, and a text table a PWL FILE
+/// stimulus. The line names the file, kept in the project's data folder
+/// where the project has one, and the stimulus stores the bytes, which is
+/// what lets a project that has been zipped and mailed still describe the
+/// same run. A file the engine would not read is refused before anything is
+/// stored: a stimulus that kept bytes the engine refuses would preview as
+/// nothing and block every run that follows it.
 pub(crate) fn import_data_file(
     selection: Option<&str>,
     model: &mut Model,
     wb: &mut WorkbenchSession,
+    name: &str,
+    bytes: Vec<u8>,
 ) {
+    let refuse = |model: &mut Model, wb: &mut WorkbenchSession, reason: String| {
+        let refusal = format!("'{name}' was not imported: {reason}");
+        model.record(LogSeverity::Warning, LogSource::Studio, refusal.clone());
+        wb.prompt(refusal);
+    };
+    let stored = match stored_data_file(name, bytes) {
+        Ok(stored) => stored,
+        Err(reason) => return refuse(model, wb, reason),
+    };
+    let recording = stored.is_recording();
+    let mut channels = 0;
+    let unread = if recording {
+        match crate::simulation::table_route::recording(stored.bytes()) {
+            Ok(held) => {
+                channels = held.channels;
+                None
+            }
+            Err(reason) => Some(reason),
+        }
+    } else {
+        // The engine's own loader, reading the copy a run would read.
+        crate::simulation::table_route::materialized(&stored)
+            .ok()
+            .and_then(|copy| {
+                crate::simulation::table_route::engine_refusal(&copy.to_string_lossy(), None)
+            })
+    };
+    if let Some(reason) = unread {
+        return refuse(model, wb, reason);
+    }
     let data_root = model
         .workspace
         .content
         .project
         .data_root()
         .map(std::path::Path::to_path_buf);
-    let picked = crate::properties::tabbed_dialog::attach_data_file(data_root.as_deref());
-    let reference = match picked {
-        Ok(Some(reference)) => reference,
-        Ok(None) => return,
-        Err(error) => {
-            model.record(
-                LogSeverity::Error,
-                LogSource::Studio,
-                format!("Data file import failed: {error}"),
-            );
-            return;
+    let reference = match crate::properties::tabbed_dialog::keep_data_file(
+        data_root.as_deref(),
+        name,
+        stored.bytes(),
+    ) {
+        Ok(reference) => reference,
+        Err(reason) => return refuse(model, wb, reason),
+    };
+    let stored = StoredDataFile::new(&reference, stored.bytes().to_vec());
+    edit_selected(selection, model, wb, "import a data file into", |held| {
+        let family = if recording {
+            StimulusFamily::WaveFile
+        } else {
+            StimulusFamily::PwlFile
+        };
+        *held = held.with_family(family);
+        // A channel the new recording does not have falls back to its first.
+        let channel = read_field(held, WAVE_CHANNEL);
+        if recording
+            && channel
+                .trim()
+                .parse::<u16>()
+                .map_or(true, |channel| channel >= channels)
+        {
+            write_field(held, WAVE_CHANNEL, "0");
         }
-    };
-    let absolute = match data_root.as_deref() {
-        Some(root) if !std::path::Path::new(&reference).is_absolute() => root.join(&reference),
-        _ => std::path::PathBuf::from(&reference),
-    };
-    let bytes = match std::fs::read(&absolute) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            model.record(
-                LogSeverity::Error,
-                LogSource::Studio,
-                format!(
-                    "Data file import failed: cannot read '{}': {error}",
-                    absolute.display()
-                ),
-            );
-            return;
-        }
-    };
-    let name = absolute
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| reference.clone());
-    // Asked of the engine's own loader, before anything is stored: a
-    // stimulus that kept bytes the engine refuses would preview as nothing
-    // and block every run that follows it.
-    if let Some(refusal) =
-        crate::simulation::table_route::engine_refusal(&absolute.to_string_lossy())
-    {
-        model.record(
-            LogSeverity::Error,
-            LogSource::Studio,
-            format!("Data file import failed: '{name}' is not a table the engine reads: {refusal}"),
-        );
-        return;
-    }
-    let stored = match stored_data_file(&reference, bytes) {
-        Ok(stored) => stored,
-        Err(refusal) => {
-            model.record(
-                LogSeverity::Error,
-                LogSource::Studio,
-                format!("Data file import failed: {refusal}"),
-            );
-            return;
-        }
-    };
-    let stored_bytes = stored.bytes().len();
-    let imported = edit_selected(selection, model, wb, "import a data file into", |held| {
         write_field(held, "file", &reference);
         held.data_file = Some(stored);
         Ok(())
     });
-    if imported {
-        model.record(
-            LogSeverity::Info,
-            LogSource::Studio,
-            format!("Stored '{name}' ({stored_bytes} B) in the stimulus."),
-        );
-    }
 }
 
-/// One picked file as a stimulus's stored table, under the reference its
-/// line names, or why it is not one.
+/// One picked file as a stimulus's stored data, under the reference its line
+/// names, or why it is not one.
 ///
-/// The picker offers CSV and WAV, because the engine's `PWL FILE` loader reads
-/// both — but a PWL file stimulus stores the *text* of a table, and a WAV is
-/// samples in a binary container. Reading one as text surfaces as an
-/// operating-system decoding error naming a byte offset, which tells the
-/// reader nothing about what they picked, so the refusal is stated here in the
-/// product's own terms and the stimulus is left exactly as it was.
+/// A stimulus stores a WAV recording or the text of a table. Anything else
+/// read as text would surface as an operating-system decoding error naming a
+/// byte offset, which tells the reader nothing about what they picked, so it
+/// is refused here in the product's own terms and the stimulus is left as it
+/// was.
 pub(crate) fn stored_data_file(reference: &str, bytes: Vec<u8>) -> Result<StoredDataFile, String> {
-    let file_name = reference.rsplit(['/', '\\']).next().unwrap_or(reference);
-    if std::str::from_utf8(&bytes).is_err() {
-        return Err(format!(
-            "'{file_name}' is not a text PWL table; a PWL FILE stimulus stores time/value text"
-        ));
+    let recording = crate::state::stimulus_library::definition::is_recording(&bytes);
+    if !recording && std::str::from_utf8(&bytes).is_err() {
+        return Err(
+            "it is neither a WAV recording nor a text table of times and values".to_owned(),
+        );
     }
     Ok(StoredDataFile::new(reference, bytes))
 }
@@ -591,18 +615,21 @@ fn publish(
 mod tests {
     use super::*;
 
-    /// The shared picker offers WAV as well as CSV, so a binary pick is a
-    /// thing a reader can do. It is refused by what it is rather than by the
-    /// byte offset a decoder happened to stop at.
+    /// A pick that is neither a recording nor text is refused by what it is
+    /// rather than by the byte offset a decoder happened to stop at; a WAV
+    /// recording is stored as it is.
     #[test]
-    fn a_binary_pick_is_refused_as_not_a_text_table() {
-        let refusal = stored_data_file("captures/bridge_capture.wav", vec![0x52, 0x49, 0xff, 0xfe])
-            .expect_err("a WAV is not a PWL table");
+    fn a_binary_pick_is_refused_unless_it_is_a_recording() {
+        let refusal = stored_data_file("captures/bridge_capture.bin", vec![0x52, 0x49, 0xff, 0xfe])
+            .expect_err("neither a recording nor text");
         assert_eq!(
             refusal,
-            "'bridge_capture.wav' is not a text PWL table; a PWL FILE stimulus stores time/value \
-             text"
+            "it is neither a WAV recording nor a text table of times and values"
         );
+        let mut riff = b"RIFF\0\0\0\0WAVE".to_vec();
+        riff.extend([0xff, 0xfe]);
+        let stored = stored_data_file("captures/bridge_capture.wav", riff).expect("a recording");
+        assert!(stored.is_recording());
     }
 
     #[test]

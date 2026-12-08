@@ -44,8 +44,8 @@ impl NetlistSourceHost for SourceFiles {
     fn is_file(&self, path: &str) -> std::io::Result<bool> {
         std::fs::metadata(path).map(|metadata| metadata.is_file())
     }
-    fn engine_refusal(&self, path: &str) -> Option<String> {
-        engine_refusal(path)
+    fn engine_refusal(&self, path: &str, wav_channel: Option<u16>) -> Option<String> {
+        engine_refusal(path, wav_channel)
     }
     fn named_file_matches(&self, path: &str, table: &StoredDataFile) -> Option<bool> {
         named_file_matches(path, table)
@@ -149,6 +149,50 @@ pub(crate) fn route_retaining(
     }
 }
 
+/// The most bytes of a data file the engine reads, and so the most an import
+/// stores in a stimulus.
+#[must_use]
+pub fn data_file_limit() -> usize {
+    rspice_core::ResourceLimits::default().max_external_data_bytes
+}
+
+/// What a WAV recording holds, as the engine's WAV reader reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Recording {
+    pub channels: u16,
+    pub sample_rate: u32,
+    pub bits: u16,
+    pub frames: usize,
+}
+
+impl Recording {
+    /// How long the recording plays, in seconds.
+    #[must_use]
+    pub fn seconds(self) -> f64 {
+        self.frames as f64 / f64::from(self.sample_rate.max(1))
+    }
+}
+
+/// The recording `bytes` hold, read by the engine's own WAV reader, or why
+/// they are not one it plays.
+pub fn recording(bytes: &[u8]) -> Result<Recording, String> {
+    let wav = rspice_core::io::wav::read_wav(
+        &mut std::io::Cursor::new(bytes),
+        rspice_core::ResourceLimits::default(),
+    )
+    .map_err(|error| error.to_string())?;
+    if wav.frames() == 0 {
+        return Err("the recording holds no samples".to_owned());
+    }
+    let format = wav.format();
+    Ok(Recording {
+        channels: format.channels(),
+        sample_rate: format.sample_rate(),
+        bits: format.bits(),
+        frames: wav.frames(),
+    })
+}
+
 /// The retained copy as a file the engine can open.
 ///
 /// The file is named by the digest of the bytes in it, so the same table always
@@ -163,7 +207,7 @@ pub fn materialized(table: &StoredDataFile) -> Result<PathBuf, String> {
     let fingerprint = table.fingerprint();
     let path = cache_directory()
         .join(short_digest(&fingerprint))
-        .join(file_name(table.file_name()));
+        .join(file_name(table.file_name(), table.is_recording()));
     let mut verified = verified_digests()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -206,7 +250,7 @@ pub(crate) fn named_file_matches(named: &str, table: &StoredDataFile) -> Option<
 /// preview asking every frame reads the file once and an edited file is read
 /// again.
 #[must_use]
-pub fn engine_refusal(path: &str) -> Option<String> {
+pub fn engine_refusal(path: &str, wav_channel: Option<u16>) -> Option<String> {
     /// More files than this at once is not a working set; start over.
     const REMEMBERED: usize = 64;
     static CHECKED: OnceLock<Mutex<HashMap<TableStamp, Option<String>>>> = OnceLock::new();
@@ -216,6 +260,7 @@ pub fn engine_refusal(path: &str) -> Option<String> {
         PathBuf::from(path),
         metadata.len(),
         metadata.modified().ok(),
+        wav_channel,
     );
     let mut checked = CHECKED
         .get_or_init(Mutex::default)
@@ -224,9 +269,13 @@ pub fn engine_refusal(path: &str) -> Option<String> {
     if let Some(answer) = checked.get(&stamp) {
         return answer.clone();
     }
-    let answer = rspice_core::device::pwl_file::load_pwl_file(path)
-        .err()
-        .map(|error| error.to_string());
+    let answer = rspice_core::device::pwl_file::load_pwl_file_with_limits(
+        path,
+        wav_channel,
+        rspice_core::ResourceLimits::default(),
+    )
+    .err()
+    .map(|error| error.to_string());
     if checked.len() >= REMEMBERED {
         checked.clear();
     }
@@ -234,8 +283,8 @@ pub fn engine_refusal(path: &str) -> Option<String> {
     answer
 }
 
-/// One file as it stood when it was checked.
-type TableStamp = (PathBuf, u64, Option<std::time::SystemTime>);
+/// One file as it stood when it was checked, and the channel asked of it.
+type TableStamp = (PathBuf, u64, Option<std::time::SystemTime>, Option<u16>);
 
 fn verified_digests() -> &'static Mutex<HashSet<ContentDigest>> {
     static VERIFIED: OnceLock<Mutex<HashSet<ContentDigest>>> = OnceLock::new();
@@ -262,10 +311,9 @@ fn short_digest(digest: &ContentDigest) -> String {
 /// The retained file's own name, reduced to what is safe as one path component.
 ///
 /// The name comes out of a project document, so it is not trusted to be a bare
-/// file name. A retained table is always text, and the engine picks its loader
-/// by extension, so a name that would select the WAV loader is given the CSV
-/// one instead.
-fn file_name(retained: &str) -> String {
+/// file name. The engine picks its loader by extension, so a recording is
+/// given a name that selects the WAV loader and a table a name that does not.
+fn file_name(retained: &str, recording: bool) -> String {
     let base = retained
         .rsplit(['/', '\\'])
         .next()
@@ -282,13 +330,19 @@ fn file_name(retained: &str) -> String {
         })
         .collect();
     if name.is_empty() {
-        name.push_str("table.csv");
+        name.push_str(if recording {
+            "recording.wav"
+        } else {
+            "table.csv"
+        });
     }
     let selects_wav_loader = Path::new(&name)
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("wav"));
-    if selects_wav_loader {
-        name.push_str(".csv");
+    match (recording, selects_wav_loader) {
+        (true, false) => name.push_str(".wav"),
+        (false, true) => name.push_str(".csv"),
+        _ => {}
     }
     name
 }
@@ -377,13 +431,18 @@ mod tests {
 
     #[test]
     fn a_name_from_a_document_is_reduced_to_one_safe_component() {
-        assert_eq!(file_name("step.csv"), "step.csv");
-        assert_eq!(file_name("..\\..\\windows\\step 1.csv"), "step_1.csv");
-        assert_eq!(file_name("/etc/passwd"), "passwd");
-        assert_eq!(file_name(".."), "table.csv");
-        assert_eq!(file_name(""), "table.csv");
+        assert_eq!(file_name("step.csv", false), "step.csv");
+        assert_eq!(
+            file_name("..\\..\\windows\\step 1.csv", false),
+            "step_1.csv"
+        );
+        assert_eq!(file_name("/etc/passwd", false), "passwd");
+        assert_eq!(file_name("..", false), "table.csv");
+        assert_eq!(file_name("", false), "table.csv");
         // Text is never handed to the WAV loader.
-        assert_eq!(file_name("capture.WAV"), "capture.WAV.csv");
+        assert_eq!(file_name("capture.WAV", false), "capture.WAV.csv");
+        assert_eq!(file_name("capture.WAV", true), "capture.WAV");
+        assert_eq!(file_name("capture.dat", true), "capture.dat.wav");
     }
 
     #[test]
@@ -430,14 +489,14 @@ mod tests {
         let text = path.to_string_lossy().into_owned();
 
         std::fs::write(&path, "0 0\n200u 1\n").expect("a table with a SPICE suffix");
-        let refusal = engine_refusal(&text).expect("the loader reads decimal text only");
+        let refusal = engine_refusal(&text, None).expect("the loader reads decimal text only");
         assert!(refusal.contains("line 2"), "{refusal}");
-        assert_eq!(engine_refusal(&text), Some(refusal), "remembered");
+        assert_eq!(engine_refusal(&text, None), Some(refusal), "remembered");
 
         std::fs::write(&path, "0 0\n200e-6 1\n2e-3 1\n").expect("a plain table");
-        assert_eq!(engine_refusal(&text), None);
+        assert_eq!(engine_refusal(&text, None), None);
         assert_eq!(
-            engine_refusal(&folder.join("absent.csv").to_string_lossy()),
+            engine_refusal(&folder.join("absent.csv").to_string_lossy(), None),
             None,
             "a missing file is the route's to report"
         );

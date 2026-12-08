@@ -328,7 +328,22 @@ fn a_tap_on_delete_commits_the_cell_first_and_overwrites_no_other_point() {
     use rspice_app_design::workbench::state::stimulus_editor::read_field;
 
     let mut replay = library_on("vdd_ramp_1ms");
-    replay.click("Point 2 level", Role::TextInput);
+    // Point 2's level: the first of the two cells that read 5.
+    let cell = replay
+        .frames(Vec::new())
+        .into_iter()
+        .filter(|control| control.label == "Edit Level: 5" && control.role == Role::Button)
+        .map(|control| control.center)
+        .min_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("point 2's level");
+    let press = |pressed| egui::Event::PointerButton {
+        pos: cell,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    replay.frames(vec![egui::Event::PointerMoved(cell), press(true)]);
+    replay.frames(vec![press(false)]);
     replay.key(Key::End, Modifiers::NONE);
     replay.key(Key::Backspace, Modifiers::NONE);
     replay.type_text("3.3");

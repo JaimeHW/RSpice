@@ -269,6 +269,18 @@ impl<'a> NetlistGenerator<'a> {
                 // The path is always quoted: the reader refuses a bare path
                 // containing '=', and a directory name may hold spaces.
                 let (route, _) = self.source_table_route(component, &path);
+                // A wave file plays one channel of a WAV: its file and its
+                // channel are the whole of its line.
+                if let Some(channel) = params
+                    .get("chan")
+                    .map(|channel| channel.trim())
+                    .filter(|channel| !channel.is_empty())
+                {
+                    return format!(
+                        "WAVEFILE={} CHAN={channel}",
+                        Self::quote_path_for_netlist(route.path())
+                    );
+                }
                 let mut specification =
                     format!("PWL FILE={}", Self::quote_path_for_netlist(route.path()));
 
@@ -735,6 +747,39 @@ mod tests {
         assert!(!generator.format_params(&source.params).contains("model_"));
     }
 
+    /// A data-file source given a channel plays that channel of a WAV
+    /// recording: its line is the file and the channel, and nothing else.
+    #[test]
+    fn a_channel_makes_a_data_file_line_a_wave_file() {
+        let schematic = Schematic::default();
+        let generator = NetlistGenerator::new(
+            &schematic,
+            NetlistSourceData::project(
+                &EveryFileThere,
+                None,
+                rspice_design::stimulus_library::library::StimulusLibrary::empty(),
+            ),
+        );
+        let mut source = Component::new(1, ComponentType::VoltageSourcePwlFile, Point::origin())
+            .with_name_value("V1", "take.wav");
+        source.params = "chan=1".to_owned();
+        let line = generator.format_source_value(&source);
+        assert!(
+            line.starts_with("WAVEFILE=\"")
+                && line.contains("take.wav")
+                && line.ends_with("\" CHAN=1"),
+            "{line}"
+        );
+
+        source.params.clear();
+        assert!(
+            generator
+                .format_source_value(&source)
+                .starts_with("PWL FILE=\""),
+            "a table file is read as a table"
+        );
+    }
+
     /// Every independent source type, on both quantities.
     const SOURCE_KINDS: [ComponentType; 24] = [
         ComponentType::VoltageSource,
@@ -800,7 +845,7 @@ mod tests {
         fn is_file(&self, _: &str) -> std::io::Result<bool> {
             Ok(true)
         }
-        fn engine_refusal(&self, _: &str) -> Option<String> {
+        fn engine_refusal(&self, _: &str, _: Option<u16>) -> Option<String> {
             None
         }
         fn named_file_matches(

@@ -26,8 +26,8 @@ pub use library::{
     edit_family, edit_field, edit_name,
 };
 pub(crate) use library::{
-    delete_definition, duplicate_definition, edit_kind, import_data_file, new_definition,
-    request_delete, stored_data_file, validate_library,
+    delete_definition, duplicate_definition, edit_kind, import_data_file, import_points,
+    new_definition, request_delete, stored_data_file, validate_library,
 };
 pub use on_source::place_selected_definition;
 pub(crate) use on_source::{

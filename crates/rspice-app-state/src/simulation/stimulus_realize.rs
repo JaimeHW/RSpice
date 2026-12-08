@@ -165,7 +165,7 @@ impl NetlistSourceHost for StatedFiles {
     fn is_file(&self, _: &str) -> std::io::Result<bool> {
         Ok(true)
     }
-    fn engine_refusal(&self, _: &str) -> Option<String> {
+    fn engine_refusal(&self, _: &str, _: Option<u16>) -> Option<String> {
         None
     }
     fn named_file_matches(&self, _: &str, _: &StoredDataFile) -> Option<bool> {
@@ -428,7 +428,9 @@ pub fn preview_defect(spec: &SourceSpec) -> Option<String> {
         )),
         // There, and not a table: the evaluator would log the load failure and
         // return the offset, which is the same flat line a missing file draws.
-        SourceSpec::PwlFile { path, .. } => crate::simulation::table_route::engine_refusal(path)
+        SourceSpec::PwlFile {
+            path, wav_channel, ..
+        } => crate::simulation::table_route::engine_refusal(path, *wav_channel)
             .map(|refusal| format!("The engine cannot read the table in '{path}': {refusal}.")),
         SourceSpec::TrNoise { .. } => Some(
             "A noise source has no waveform until a run builds it: the engine expands TRNOISE \

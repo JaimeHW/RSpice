@@ -744,6 +744,9 @@ pub fn source_functions(kind: ComponentType) -> Option<Vec<(ComponentType, &'sta
     Some(
         StimulusFamily::ALL
             .iter()
+            // A wave file is a PWL FILE source that names its channel: one
+            // function, not a second entry for the same type.
+            .filter(|family| **family != StimulusFamily::WaveFile)
             .map(|family| (family.component_type(quantity), family.label()))
             .collect(),
     )

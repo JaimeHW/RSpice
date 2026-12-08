@@ -646,6 +646,7 @@ enum SourceFileAnswer {
     },
     EngineRefusal {
         path: String,
+        wav_channel: Option<u16>,
         answer: Option<String>,
     },
     NamedFileMatches {
@@ -675,9 +676,12 @@ impl SourceFileAnswer {
                 path: path.clone(),
                 answer: host.is_file(path).map_err(|error| error.kind()),
             },
-            Self::EngineRefusal { path, .. } => Self::EngineRefusal {
+            Self::EngineRefusal {
+                path, wav_channel, ..
+            } => Self::EngineRefusal {
                 path: path.clone(),
-                answer: host.engine_refusal(path),
+                wav_channel: *wav_channel,
+                answer: host.engine_refusal(path, *wav_channel),
             },
             Self::NamedFileMatches { path, table, .. } => Self::NamedFileMatches {
                 path: path.clone(),
@@ -741,10 +745,11 @@ impl NetlistSourceHost for RecordingSourceFiles {
         answer
     }
 
-    fn engine_refusal(&self, path: &str) -> Option<String> {
-        let answer = crate::simulation::table_route::SourceFiles.engine_refusal(path);
+    fn engine_refusal(&self, path: &str, wav_channel: Option<u16>) -> Option<String> {
+        let answer = crate::simulation::table_route::SourceFiles.engine_refusal(path, wav_channel);
         self.record(SourceFileAnswer::EngineRefusal {
             path: path.to_owned(),
+            wav_channel,
             answer: answer.clone(),
         });
         answer

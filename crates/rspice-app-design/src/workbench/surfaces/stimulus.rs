@@ -22,6 +22,7 @@
 //! stage that scrolled would put the footer below the fold, which is the one
 //! place a reader must never have to go looking for.
 
+mod data_file;
 mod footer;
 mod identity;
 pub mod program;
@@ -89,8 +90,16 @@ pub(super) enum StageAction {
     Duplicate,
     /// Remove the stimulus, asking first when sources follow it.
     Delete,
-    /// Import a data file and retain its bytes in the definition.
-    ImportDataFile,
+    /// A file the reader picked has been read.
+    Imported {
+        /// What the file is read into.
+        into: data_file::ImportInto,
+        /// The file's own name.
+        name: String,
+        bytes: Vec<u8>,
+    },
+    /// Tell the reader why what they asked for was not done.
+    Refused(String),
     /// Copy text to the clipboard.
     Copy(String),
     /// Arm the placement cursor with a source that follows the stimulus.
@@ -539,6 +548,7 @@ fn paint(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, stage: &Stage, actions: &mut V
     in_band(ui, footer_rect, |ui| {
         footer::show(ui, cx, stage, actions);
     });
+    data_file::collect_import(ui, stage, actions);
 }
 
 /// Lay one row out from both ends at once.
@@ -626,6 +636,7 @@ fn apply(cx: &mut Cx<'_, DesignFeature>, stage: &Stage, action: StageAction) {
             | StageAction::SelectPoint(_)
             | StageAction::SetSpan(_)
             | StageAction::Copy(_)
+            | StageAction::Refused(_)
     );
     if leaves_the_field {
         stimulus::commit_pending_field(
@@ -697,11 +708,26 @@ fn apply(cx: &mut Cx<'_, DesignFeature>, stage: &Stage, action: StageAction) {
             cx.model,
             cx.wb,
         ),
-        StageAction::ImportDataFile => stimulus::import_data_file(
-            cx.state.selected_stimulus_definition.as_deref(),
-            cx.model,
-            cx.wb,
-        ),
+        StageAction::Imported { into, name, bytes } => match into {
+            data_file::ImportInto::Points => {
+                stimulus::import_points(stimulus_id, cx.model, cx.wb, &name, &bytes);
+            }
+            data_file::ImportInto::File => stimulus::import_data_file(
+                cx.state.selected_stimulus_definition.as_deref(),
+                cx.model,
+                cx.wb,
+                &name,
+                bytes,
+            ),
+        },
+        StageAction::Refused(text) => {
+            cx.model.record(
+                crate::diagnostics::LogSeverity::Warning,
+                crate::diagnostics::LogSource::Studio,
+                text.clone(),
+            );
+            cx.wb.prompt(text);
+        }
         StageAction::Copy(text) => cx
             .wb
             .outbox

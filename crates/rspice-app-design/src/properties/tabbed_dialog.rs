@@ -5,9 +5,9 @@
 mod render;
 mod state;
 
-/// The one route that attaches a waveform data file to a project. The
-/// component editor and the Stimulus Library both import through it, so a file
-/// lands in the same place whichever surface asked for it.
-pub(crate) use render::attach_data_file;
+/// Keeps an imported waveform file in the project's data folder by the same
+/// rule the component editor uses for a picked file, so a file lands in the
+/// same place whichever surface asked for it.
+pub(crate) use render::keep_data_file;
 pub use render::render_tabbed_property_dialog;
 pub use state::{ComponentPropertyContext, ComponentPropertySession, TabbedPropertyDialogState};

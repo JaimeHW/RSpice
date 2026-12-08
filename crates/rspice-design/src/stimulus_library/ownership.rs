@@ -125,7 +125,7 @@ pub fn family_fields(kind: ComponentType) -> &'static [&'static str] {
     const TRRANDOM: &[&str] = &["dc", "type", "ts", "td", "param1", "param2"];
     const PWL: &[&str] = &["dc", "pwl_data", "td", "repeat"];
     const PWL_FILE: &[&str] = &[
-        "dc", "file", "td", "r", "tscale", "vscale", "toffset", "voffset",
+        "dc", "file", "td", "r", "tscale", "vscale", "toffset", "voffset", "chan",
     ];
     const BIAS_AC: &[&str] = &["dc", "phase"];
     const VOLTAGE_PULSE: &[&str] = &[

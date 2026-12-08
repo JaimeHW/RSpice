@@ -39,8 +39,8 @@ use super::super::super::design_system::{
     Fact, PANEL_SECTION_H, fact_rows_on, property_row_combo_labelled, property_row_height,
     property_row_input_with_hint_labelled, property_row_width_for_label, section_header,
 };
-use super::pwl;
 use super::{Stage, StageAction};
+use super::{data_file, pwl};
 
 /// Fields the bias column owns, whichever family's sheet declares them.
 const BIAS_FIELDS: [&str; 3] = ["dc", "ac", "acphase"];
@@ -434,7 +434,8 @@ fn shape_height(
                 width,
             ),
             StimulusFamily::Pwl => pwl::points_height(ui, stage, sheet, width),
-            StimulusFamily::PwlFile => pwl::file_height(ui, cx, stage, sheet, width),
+            StimulusFamily::PwlFile => data_file::file_height(ui, cx, stage, sheet, width),
+            StimulusFamily::WaveFile => data_file::wave_height(ui, cx, sheet, width),
             _ => grid_height(ui, &shape_fields(sheet, stage), width),
         }
 }
@@ -463,7 +464,8 @@ fn shape_column(
             note(ui, &messages.text(MessageId::StimulusDcShapeNote));
         }
         StimulusFamily::Pwl => pwl::points_editor(ui, cx, stage, sheet, actions),
-        StimulusFamily::PwlFile => pwl::file_editor(ui, cx, stage, sheet, actions),
+        StimulusFamily::PwlFile => data_file::file_editor(ui, cx, stage, sheet, actions),
+        StimulusFamily::WaveFile => data_file::wave_editor(ui, cx, stage, sheet, actions),
         _ => field_grid(ui, cx, stage, &shape_fields(sheet, stage), actions),
     }
 }

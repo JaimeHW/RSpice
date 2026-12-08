@@ -28,7 +28,9 @@ pub trait NetlistSourceHost {
         table: Option<&StoredDataFile>,
     ) -> (TableRoute, Option<String>);
     fn is_file(&self, path: &str) -> std::io::Result<bool>;
-    fn engine_refusal(&self, path: &str) -> Option<String>;
+    /// Why the engine cannot load the table at `path`, read as the
+    /// channel `wav_channel` of a WAV when a wave file names one.
+    fn engine_refusal(&self, path: &str, wav_channel: Option<u16>) -> Option<String>;
     fn named_file_matches(&self, path: &str, table: &StoredDataFile) -> Option<bool>;
 }
 
@@ -168,16 +170,22 @@ impl<'a> NetlistGenerator<'a> {
         }
 
         let (route, retained_failure) = self.source_table_route(component, &stored);
+        let wav_channel = params
+            .get("chan")
+            .and_then(|channel| channel.trim().parse::<u16>().ok());
         let unloadable = |path: &str| {
-            self.source_data.files.engine_refusal(path).map(|refusal| {
-                format!(
-                    "{} '{}' data file '{}' is not a table the engine reads: {}",
-                    component.kind.display_name(),
-                    component.name,
-                    stored,
-                    refusal
-                )
-            })
+            self.source_data
+                .files
+                .engine_refusal(path, wav_channel)
+                .map(|refusal| {
+                    format!(
+                        "{} '{}' data file '{}' is not a table the engine reads: {}",
+                        component.kind.display_name(),
+                        component.name,
+                        stored,
+                        refusal
+                    )
+                })
         };
         // A stimulus's stored copy standing in for the file is a run that can
         // happen, and `pwl_table_notice` says that it did.

@@ -80,6 +80,7 @@ mod stimulus_fields_drawn;
 mod stimulus_history;
 mod stimulus_link_drawn;
 mod stimulus_placement;
+mod stimulus_point_table;
 mod stimulus_surface;
 mod stimulus_surface_drawn;
 mod subcircuit_symbol;

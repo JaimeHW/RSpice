@@ -697,7 +697,7 @@ impl NetlistSourceHost for FixtureSourceFiles {
     fn is_file(&self, _: &str) -> std::io::Result<bool> {
         panic!("unexpected file metadata request")
     }
-    fn engine_refusal(&self, _: &str) -> Option<String> {
+    fn engine_refusal(&self, _: &str, _: Option<u16>) -> Option<String> {
         panic!("unexpected source-file load")
     }
     fn named_file_matches(

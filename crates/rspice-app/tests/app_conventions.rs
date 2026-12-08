@@ -2971,7 +2971,6 @@ const UNPUBLISHED_PAINTED_ROWS: &[&str] = &[
     "rspice-app/src/workbench/app/dialogs/help.rs::render_shortcuts_help_dialog",
     "rspice-app-design/src/workbench/design/navigator.rs::tabs",
     "rspice-app-project/src/workbench/surfaces/project/landing.rs::compact_section_header",
-    "rspice-app-design/src/workbench/surfaces/stimulus/pwl.rs::table_header",
     "rspice-results-ui/src/waves/expression_editor.rs::show",
     "rspice-schematic-editor/src/property_values.rs::render_value_editor",
     "rspice-ui-kit/src/panels.rs::card_with_body_margin",

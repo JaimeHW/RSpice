@@ -59,7 +59,7 @@ impl NetlistSourceHost for NoSchematicFiles {
     fn is_file(&self, _: &str) -> std::io::Result<bool> {
         panic!("a manual deck asked for schematic file metadata")
     }
-    fn engine_refusal(&self, _: &str) -> Option<String> {
+    fn engine_refusal(&self, _: &str, _: Option<u16>) -> Option<String> {
         panic!("a manual deck asked for a schematic source file")
     }
     fn named_file_matches(

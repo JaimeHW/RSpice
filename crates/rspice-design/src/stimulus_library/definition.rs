@@ -180,6 +180,15 @@ impl StimulusKind {
     }
 }
 
+/// The parameter a wave file names its channel in, counted from 0.
+pub const WAVE_CHANNEL: &str = "chan";
+
+/// Whether `bytes` open as a WAV recording does: a RIFF container of WAVE.
+#[must_use]
+pub fn is_recording(bytes: &[u8]) -> bool {
+    bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WAVE"
+}
+
 /// Which waveform shape a stimulus has.
 ///
 /// One variant per stimulus type. DC and AC are one type: the level and the
@@ -197,6 +206,9 @@ pub enum StimulusFamily {
     Pwl,
     /// `PWL FILE="…" [TD=] [R=] [TSCALE=] [VSCALE=] [TOFFSET=] [VOFFSET=]`.
     PwlFile,
+    /// `WAVEFILE="…" CHAN=n`: one channel of a WAV recording, a sample every
+    /// 1/rate. Stored as a `PWL FILE` source that names its channel.
+    WaveFile,
     /// `EXP(V1 V2 TD1 TAU1 TD2 TAU2)`.
     Exp,
     /// `SFFM(VO VA FC MDI FM TD PHASEM PHASEC)`.
@@ -213,12 +225,13 @@ pub enum StimulusFamily {
 
 impl StimulusFamily {
     /// Every stimulus type, in the order the library lists them.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Dc,
         Self::Pulse,
         Self::Sin,
         Self::Pwl,
         Self::PwlFile,
+        Self::WaveFile,
         Self::Exp,
         Self::Sffm,
         Self::Am,
@@ -266,8 +279,12 @@ impl StimulusFamily {
             (Self::Sin, StimulusKind::Current) => ComponentType::CurrentSourceSin,
             (Self::Pwl, StimulusKind::Voltage) => ComponentType::VoltageSourcePwl,
             (Self::Pwl, StimulusKind::Current) => ComponentType::CurrentSourcePwl,
-            (Self::PwlFile, StimulusKind::Voltage) => ComponentType::VoltageSourcePwlFile,
-            (Self::PwlFile, StimulusKind::Current) => ComponentType::CurrentSourcePwlFile,
+            (Self::PwlFile | Self::WaveFile, StimulusKind::Voltage) => {
+                ComponentType::VoltageSourcePwlFile
+            }
+            (Self::PwlFile | Self::WaveFile, StimulusKind::Current) => {
+                ComponentType::CurrentSourcePwlFile
+            }
             (Self::Exp, StimulusKind::Voltage) => ComponentType::VoltageSourceExp,
             (Self::Exp, StimulusKind::Current) => ComponentType::CurrentSourceExp,
             (Self::Sffm, StimulusKind::Voltage) => ComponentType::VoltageSourceSffm,
@@ -292,6 +309,7 @@ impl StimulusFamily {
             Self::Sin => "SIN",
             Self::Pwl => "PWL",
             Self::PwlFile => "PWL FILE",
+            Self::WaveFile => "Wave file",
             Self::Exp => "EXP",
             Self::Sffm => "SFFM",
             Self::Am => "AM",
@@ -310,6 +328,7 @@ impl StimulusFamily {
             Self::Sin => "sin",
             Self::Pwl => "pwl",
             Self::PwlFile => "pwl_file",
+            Self::WaveFile => "wave_file",
             Self::Exp => "exp",
             Self::Sffm => "sffm",
             Self::Am => "am",
@@ -381,6 +400,12 @@ impl StoredDataFile {
     #[must_use]
     pub fn text(&self) -> Option<&str> {
         std::str::from_utf8(&self.bytes).ok()
+    }
+
+    /// Whether the bytes are a WAV recording rather than a table.
+    #[must_use]
+    pub fn is_recording(&self) -> bool {
+        is_recording(&self.bytes)
     }
 
     /// The bytes' fingerprint. An internal key: never product text.
@@ -516,9 +541,20 @@ impl StimulusDefinition {
     /// The waveform type.
     ///
     /// Total, because the constructor already refused every type that has none.
+    /// A `PWL FILE` source that names a channel is a wave file.
     #[must_use]
     pub fn family(&self) -> StimulusFamily {
-        StimulusFamily::of(self.component_type).unwrap_or(StimulusFamily::Dc)
+        match StimulusFamily::of(self.component_type).unwrap_or(StimulusFamily::Dc) {
+            StimulusFamily::PwlFile if self.plays_a_channel() => StimulusFamily::WaveFile,
+            family => family,
+        }
+    }
+
+    /// Whether the line plays one channel of a WAV file.
+    fn plays_a_channel(&self) -> bool {
+        crate::parameters::parse_params_string(&self.params)
+            .get(WAVE_CHANNEL)
+            .is_some_and(|channel| !channel.trim().is_empty())
     }
 
     /// The quantity driven.
@@ -571,6 +607,12 @@ impl StimulusDefinition {
             matches!((old, new), (Some(old), Some(new)) if old.unit == new.unit)
         };
         params.retain(|key, _| super::ownership::is_shared_drive_field(key) || shown_alike(key));
+        if family == StimulusFamily::WaveFile {
+            // A wave file's line takes its file and its channel and nothing
+            // else: the loader's scaling and delay are not WAVEFILE's.
+            params.retain(|key, _| super::ownership::is_shared_drive_field(key) || key == "file");
+            params.insert(WAVE_CHANNEL.to_owned(), "0".to_owned());
+        }
         let mut value = String::new();
         match (from, family) {
             (StimulusFamily::Dc, _) => {
@@ -595,7 +637,7 @@ impl StimulusDefinition {
             purpose: self.purpose.clone(),
             modified_unix_ms: self.modified_unix_ms,
             data_file: match family {
-                StimulusFamily::PwlFile => self.data_file.clone(),
+                StimulusFamily::PwlFile | StimulusFamily::WaveFile => self.data_file.clone(),
                 _ => None,
             },
         }
@@ -720,7 +762,12 @@ mod tests {
         for family in StimulusFamily::ALL {
             for kind in [StimulusKind::Voltage, StimulusKind::Current] {
                 let component_type = family.component_type(kind);
-                assert_eq!(StimulusFamily::of(component_type), Some(family));
+                // A wave file is a PWL FILE source that names its channel.
+                let typed = match family {
+                    StimulusFamily::WaveFile => StimulusFamily::PwlFile,
+                    family => family,
+                };
+                assert_eq!(StimulusFamily::of(component_type), Some(typed));
                 assert_eq!(StimulusKind::of(component_type), Some(kind));
                 seen.push(component_type);
             }

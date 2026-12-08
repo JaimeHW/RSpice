@@ -323,14 +323,10 @@ const PROJECT_DATA_DIR: &str = "data";
 ///
 /// `Ok(None)` means the picker was dismissed.
 ///
-/// It takes the project's data root rather than an editor, because the
-/// Stimulus Library imports the same kind of file for the same reason and
-/// there must be exactly one route that decides where an attached waveform
-/// lands.
+/// The Stimulus Library's imports land by the same rule through
+/// [`keep_data_file`].
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn attach_data_file(
-    data_root: Option<&std::path::Path>,
-) -> Result<Option<String>, String> {
+fn attach_data_file(data_root: Option<&std::path::Path>) -> Result<Option<String>, String> {
     let Some(source) = crate::io::native_window::FileDialog::new()
         .add_filter("Waveform data", &["csv", "wav"])
         .add_filter("All files", &["*"])
@@ -418,10 +414,75 @@ fn files_have_equal_contents(left: &std::path::Path, right: &std::path::Path) ->
     }
 }
 
+/// Keep an imported file's bytes in the project, and return the reference a
+/// line names them by.
+///
+/// They go into the project's data folder under the file's own name, or the
+/// first free numbered variant of it, or onto a file there already holding
+/// the same bytes, as [`attach_data_file`] places a picked file. An unsaved
+/// project has no folder, so the reference is the file's name alone and the
+/// stimulus's stored copy is what previews and runs read.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn keep_data_file(
+    data_root: Option<&std::path::Path>,
+    name: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
+    let name = name
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.trim_matches('.').is_empty())
+        .unwrap_or("data");
+    let Some(root) = data_root else {
+        return Ok(name.to_owned());
+    };
+    let directory = root.join(PROJECT_DATA_DIR);
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| format!("cannot create '{}': {error}", directory.display()))?;
+    let path = std::path::Path::new(name);
+    let stem = path
+        .file_stem()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy();
+    let extension = path
+        .extension()
+        .map(|extension| extension.to_string_lossy());
+    for attempt in 1.. {
+        let file = match (attempt, &extension) {
+            (1, Some(extension)) => format!("{stem}.{extension}"),
+            (1, None) => stem.to_string(),
+            (_, Some(extension)) => format!("{stem}-{attempt}.{extension}"),
+            (_, None) => format!("{stem}-{attempt}"),
+        };
+        let destination = directory.join(&file);
+        match std::fs::read(&destination) {
+            Ok(held) if held == bytes => return Ok(format!("{PROJECT_DATA_DIR}/{file}")),
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::write(&destination, bytes).map_err(|error| {
+                    format!("cannot write '{}': {error}", destination.display())
+                })?;
+                return Ok(format!("{PROJECT_DATA_DIR}/{file}"));
+            }
+            Err(error) => return Err(format!("cannot read '{}': {error}", destination.display())),
+        }
+    }
+    unreachable!("the numbered names never run out")
+}
+
+/// The browser keeps no project folder: the file is named alone, and the
+/// stimulus's stored copy is what is read.
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn attach_data_file(
+pub(crate) fn keep_data_file(
     _data_root: Option<&std::path::Path>,
-) -> Result<Option<String>, String> {
+    name: &str,
+    _bytes: &[u8],
+) -> Result<String, String> {
+    Ok(name.rsplit(['/', '\\']).next().unwrap_or(name).to_owned())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn attach_data_file(_data_root: Option<&std::path::Path>) -> Result<Option<String>, String> {
     Err("Waveform data files are only available in the desktop application".to_owned())
 }
 
