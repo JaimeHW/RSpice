@@ -9,6 +9,31 @@ use crate::state::stimulus_library::definition::{StimulusFamily, StimulusKind, S
 use crate::state::stimulus_library::library::StimulusLibrary;
 use crate::state::{Point, SchematicState, Wire};
 
+/// A refused added tone is named as the editor's tone table names it, in a
+/// sentence without the parser's line number: the parser counts the sine's
+/// own tone as tone 1, so its tone 3 is the second tone added.
+#[test]
+fn a_refused_tone_is_named_as_the_editor_numbers_it() {
+    let refusal = |card: &str| {
+        plain_refusal(
+            rspice_core::netlist::parse_source_spec_text(
+                card,
+                0,
+                &rspice_core::netlist::ParamContext::new(),
+            )
+            .expect_err("a card the engine refuses"),
+        )
+    };
+    assert_eq!(
+        refusal("SIN(0 1 1k) TONE(1m 2k) TONE(1m 0)"),
+        "Added tone 2's frequency must be positive, not 0."
+    );
+    assert!(
+        !refusal("SIN(0 1 1k) TONE(1m 0)").contains("Syntax error"),
+        "the parser's line number reached the reader"
+    );
+}
+
 /// The samples of a trace the window can carry, or a failure naming the band
 /// it produced instead.
 fn curve_of(trace: &WaveformTrace) -> &[(f64, f64)] {

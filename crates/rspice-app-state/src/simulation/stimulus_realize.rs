@@ -251,12 +251,62 @@ pub fn read_source(
         .map_err(|error| {
             variables
                 .refusal_in(specification)
-                .unwrap_or_else(|| error.to_string())
+                .unwrap_or_else(|| plain_refusal(error))
         })?;
     Ok(ReadSource {
         spec,
         used: variables.used_in(specification),
     })
+}
+
+/// The parser's refusal of a card, as a sentence for the reader.
+///
+/// The preview parses one card on its own, so the parser's `Syntax error at
+/// line 0:` points at nothing and is dropped. The parser counts a multi-tone
+/// sine's own tone as tone 1, while the editor lists the tones added to it
+/// from 1, so a tone is named the way the editor names it.
+fn plain_refusal(error: rspice_core::netlist::ParseError) -> String {
+    let rspice_core::netlist::ParseError::Syntax { message, .. } = error else {
+        return error.to_string();
+    };
+    let mut words = String::with_capacity(message.len());
+    let mut rest = message.as_str();
+    while let Some(at) = rest.find("tone ") {
+        let (before, after) = rest.split_at(at);
+        let digits = after["tone ".len()..]
+            .bytes()
+            .take_while(u8::is_ascii_digit)
+            .count();
+        let number = after["tone ".len()..][..digits].parse::<usize>().ok();
+        let tail = &after["tone ".len() + digits..];
+        let starts_word = !before.ends_with(|character: char| character.is_alphanumeric());
+        match number {
+            Some(number) if starts_word && tail.starts_with("'s ") => {
+                words.push_str(before);
+                if number <= 1 {
+                    words.push_str("the sine's");
+                } else {
+                    words.push_str(&format!("added tone {}'s", number - 1));
+                }
+                rest = &tail["'s".len()..];
+            }
+            _ => {
+                words.push_str(before);
+                words.push_str("tone ");
+                rest = &after["tone ".len()..];
+            }
+        }
+    }
+    words.push_str(rest);
+    let mut characters = words.trim().chars();
+    let mut sentence = characters
+        .next()
+        .map(|first| first.to_uppercase().chain(characters).collect::<String>())
+        .unwrap_or_default();
+    if !sentence.ends_with(['.', '!', '?']) {
+        sentence.push('.');
+    }
+    sentence
 }
 
 /// The specification part of a card: everything after the instance name and its
