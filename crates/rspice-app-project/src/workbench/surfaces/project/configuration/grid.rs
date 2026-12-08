@@ -251,8 +251,7 @@ fn value(ui: &mut Ui, text: &str, mono: bool, muted: bool) {
 
 /// The built-in Default, stated fact for fact in the same band.
 fn default_facts(ui: &Ui, cx: &Cx<'_, ProjectFeature>) -> Vec<Fact<'static>> {
-    let project = &cx.model.workspace.content.project;
-    let top = format!("{}/{}/schematic", project.root_library, project.top_cell);
+    let top = cx.model.workspace.content.project.top_reference().key();
     // The built-in order tries the view the instance names, then these.
     let views = default_view_search_order("schematic", false)
         .into_iter()

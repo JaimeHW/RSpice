@@ -38,12 +38,7 @@ pub fn veriloga_placement_target(
             .iter()
             .any(|open| &open.reference == reference)
     };
-    let project = &model.workspace.content.project;
-    let top = CellViewRef::new(
-        &project.root_library,
-        &project.top_cell,
-        crate::state::workspace::DEFAULT_SCHEMATIC_VIEW,
-    );
+    let top = model.workspace.content.project.top_reference();
     handoff
         .schematic
         .clone()

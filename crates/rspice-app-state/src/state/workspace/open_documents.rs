@@ -376,14 +376,9 @@ impl super::WorkspaceSession {
             Some(view_type) => view_type,
             // A view neither the tabs nor the library record is not made up
             // under its own name: the session falls back to the project's
-            // top schematic, which is the view a new project is seeded with
-            // below.
+            // top view, which is the view a new project is seeded with below.
             None => {
-                content.active_view = CellViewRef::new(
-                    &content.project.root_library,
-                    &content.project.top_cell,
-                    DEFAULT_SCHEMATIC_VIEW,
-                );
+                content.active_view = content.project.top_reference();
                 library_view_type(libraries, &content.active_view).unwrap_or(ViewType::Schematic)
             }
         };

@@ -371,6 +371,7 @@ pub(crate) fn restore_checkpoint_in_place(
     let restored = &checkpoint.file.workspace.project;
     project.root_library = restored.root_library.clone();
     project.top_cell = restored.top_cell.clone();
+    project.top_view = restored.top_view.clone();
     project.description = restored.description.clone();
     project
         .set_include_search_paths(restored.include_search_paths().to_vec())

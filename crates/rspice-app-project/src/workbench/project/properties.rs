@@ -123,8 +123,10 @@ pub fn apply_project_properties(
         candidate.description = description;
     }
     if let Some((library, cell)) = edit.top {
+        // A top cell is chosen with its schematic view.
         candidate.root_library = library;
         candidate.top_cell = cell;
+        crate::state::workspace::DEFAULT_SCHEMATIC_VIEW.clone_into(&mut candidate.top_view);
     }
     if let Some(paths) = edit.include_search_paths {
         candidate.include_search_paths = paths;

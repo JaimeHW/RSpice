@@ -8,7 +8,7 @@ impl ProjectWorkspace {
     /// Exact testbench root selected for simulation: the active
     /// configuration's root or, with none active (a project without
     /// configuration sets, or one returned to the built-in default), the
-    /// project descriptor's top cell.
+    /// project descriptor's top cell view.
     pub fn simulation_root_reference(&self) -> CellViewRef {
         self.simulation_root_under(&self.configuration_sets)
     }
@@ -20,13 +20,7 @@ impl ProjectWorkspace {
         configuration_sets: &rspice_design::configuration_set::ConfigurationSetCatalog,
     ) -> CellViewRef {
         configuration_sets.active().map_or_else(
-            || {
-                CellViewRef::new(
-                    &self.project.root_library,
-                    &self.project.top_cell,
-                    DEFAULT_SCHEMATIC_VIEW,
-                )
-            },
+            || self.project.top_reference(),
             |configuration| configuration.root().clone(),
         )
     }

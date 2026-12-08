@@ -853,6 +853,10 @@ impl ProjectFile {
             "workspace.project.top_cell",
             &self.workspace.project.top_cell,
         )?;
+        validate_lcv_name(
+            "workspace.project.top_view",
+            &self.workspace.project.top_view,
+        )?;
         // A top cell in a library read from a folder of its own stands while
         // that folder is not there to read, as every reference into it does.
         let root_is_referenced = self

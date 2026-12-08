@@ -25,8 +25,8 @@ pub struct ProjectPropertiesEditRecord {
 impl Model {
     /// Replace the project's properties with `candidate` as one project
     /// transaction, and record it as one step of Undo described by
-    /// `description`. A new top cell must be one the project can run from:
-    /// see [`Model::project_top_refusal`].
+    /// `description`. A new top view must be one the project can run from:
+    /// see [`Model::project_top_view_refusal`].
     pub fn publish_project_properties(
         &mut self,
         candidate: ProjectProperties,
@@ -41,10 +41,8 @@ impl Model {
         if candidate == before {
             return Err("The project properties are unchanged.".to_owned());
         }
-        if (&candidate.root_library, &candidate.top_cell)
-            != (&before.root_library, &before.top_cell)
-            && let Some(refusal) =
-                self.project_top_refusal(&candidate.root_library, &candidate.top_cell)
+        if top_of(&candidate) != top_of(&before)
+            && let Some(refusal) = self.project_top_view_refusal(&top_of(&candidate))
         {
             return Err(refusal);
         }
@@ -113,21 +111,19 @@ impl ProjectPropertiesEditRecord {
     }
 }
 
-/// Refuse a step that would move the top to a cell the project can no
-/// longer run from: one deleted, or whose schematic went, since.
+/// Refuse a step that would move the top to a view the project can no
+/// longer run from: one deleted, or whose drawing went, since.
 fn runnable_top(
     state: &Model,
     current: &ProjectProperties,
     properties: &ProjectProperties,
     operation: &str,
 ) -> Result<(), String> {
-    if (&current.root_library, &current.top_cell)
-        == (&properties.root_library, &properties.top_cell)
-    {
+    if top_of(current) == top_of(properties) {
         return Ok(());
     }
     state
-        .project_top_refusal(&properties.root_library, &properties.top_cell)
+        .project_top_view_refusal(&top_of(properties))
         .map_or(Ok(()), |refusal| {
             Err(format!(
                 "The project properties change cannot be {operation}: {refusal}"
@@ -152,8 +148,7 @@ fn replace(
         .replace_properties(properties.clone())
         .map_err(|error| sentence(&error.to_string()))?;
     state.workspace.content.project_metadata_dirty = true;
-    let top_moved = (&current.root_library, &current.top_cell)
-        != (&properties.root_library, &properties.top_cell);
+    let top_moved = top_of(current) != top_of(properties);
     let chain_moved = current.include_search_paths != properties.include_search_paths;
     if top_moved || chain_moved {
         state.netlist_artifacts.current_generation_input_digest = None;
@@ -162,6 +157,16 @@ fn replace(
         state.invalidate_source_evidence();
     }
     Ok(())
+}
+
+/// The top view `properties` name, which runs start from when no
+/// configuration is used for runs.
+fn top_of(properties: &ProjectProperties) -> CellViewRef {
+    CellViewRef::new(
+        &properties.root_library,
+        &properties.top_cell,
+        &properties.top_view,
+    )
 }
 
 /// A refusal of the descriptor's, as the status bar states it.

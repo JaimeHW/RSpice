@@ -1154,6 +1154,7 @@ fn adopt_as_top_cell(state: &mut AppState, reference: &CellViewRef) -> bool {
         let project = &mut state.model.workspace.content.project;
         project.root_library.clone_from(&reference.library);
         project.top_cell.clone_from(&reference.cell);
+        project.top_view.clone_from(&reference.view);
         true
     } else {
         false

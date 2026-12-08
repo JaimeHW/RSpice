@@ -43,7 +43,7 @@ pub struct LibraryOperationStart {
     /// operation brought in.
     held: BTreeSet<String>,
     tabs: Tabs,
-    top: (String, String),
+    top: CellViewRef,
     configurations: BTreeMap<ConfigurationSetId, ConfigurationSetDefinition>,
     design_management: DesignManagementCatalog,
     sources: ProjectSourceRegistry,
@@ -75,7 +75,7 @@ struct Side {
     configurations: BTreeMap<ConfigurationSetId, ConfigurationSetDefinition>,
     design_management: Option<DesignManagementCatalog>,
     sources: Option<ProjectSourceRegistry>,
-    top: Option<(String, String)>,
+    top: Option<CellViewRef>,
     /// Each test whose stimulus choices the operation rewrote.
     choices: Vec<(SimulationPlanId, Vec<StimulusChoice>)>,
 }
@@ -446,10 +446,11 @@ impl Crossing {
             state.workspace.content.project_sources_dirty = true;
             effects.void_veriloga_evidence = true;
         }
-        if let Some((library, cell)) = &side.top {
+        if let Some(top) = &side.top {
             let project = &mut state.workspace.content.project;
-            project.root_library.clone_from(library);
-            project.top_cell.clone_from(cell);
+            project.root_library.clone_from(&top.library);
+            project.top_cell.clone_from(&top.cell);
+            project.top_view.clone_from(&top.view);
         }
         for (test, choices) in &side.choices {
             state.restore_renamed_test_choices(*test, choices);
@@ -909,9 +910,8 @@ fn live_document<'a>(state: &'a Model, key: &str) -> Option<&'a SchematicDocumen
     }
 }
 
-fn project_top(state: &Model) -> (String, String) {
-    let project = &state.workspace.content.project;
-    (project.root_library.clone(), project.top_cell.clone())
+fn project_top(state: &Model) -> CellViewRef {
+    state.workspace.content.project.top_reference()
 }
 
 fn selection(libraries: &LibraryManager) -> [Option<String>; 3] {

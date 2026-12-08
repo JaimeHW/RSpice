@@ -30,6 +30,7 @@ mod missing_models;
 mod model_files;
 mod name_fields;
 mod pipeline;
+mod renamed_testbench;
 mod rule_deck;
 mod saved_currents;
 mod setup_history;

@@ -5,7 +5,9 @@
 //! receipts remain a provider concern and are never inferred from local state.
 
 use rspice_design::library::ProjectLibraryMutation;
-use rspice_design_model::cell_view::{DEFAULT_PROJECT_LIBRARY, DEFAULT_TOP_CELL};
+use rspice_design_model::cell_view::{
+    CellViewRef, DEFAULT_PROJECT_LIBRARY, DEFAULT_SCHEMATIC_VIEW, DEFAULT_TOP_CELL,
+};
 pub use rspice_model_library::{
     PROJECT_PDK_PACKAGE_PIN_SCHEMA_VERSION, PROJECT_TECHNOLOGY_BINDING_SCHEMA_VERSION,
     ProjectPdkPackagePin, ProjectTechnologyBinding, TechnologyBindingError,
@@ -108,6 +110,9 @@ pub struct ProjectProperties {
     pub description: String,
     pub root_library: String,
     pub top_cell: String,
+    /// The top cell's view runs start from: the one it was chosen with, or
+    /// the name a rename of that view gave it.
+    pub top_view: String,
     pub include_search_paths: Vec<PathBuf>,
 }
 
@@ -126,6 +131,9 @@ pub struct ProjectDescriptor {
     pub path: Option<PathBuf>,
     pub root_library: String,
     pub top_cell: String,
+    /// The top cell's view runs start from when no configuration is used
+    /// for runs.
+    pub top_view: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) technology_binding: Option<ProjectTechnologyBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -158,6 +166,7 @@ impl<'de> Deserialize<'de> for ProjectDescriptor {
             path: Option<PathBuf>,
             root_library: String,
             top_cell: String,
+            top_view: String,
             #[serde(default)]
             technology_binding: Option<ProjectTechnologyBinding>,
             #[serde(default)]
@@ -183,6 +192,7 @@ impl<'de> Deserialize<'de> for ProjectDescriptor {
             path: descriptor.path,
             root_library: descriptor.root_library,
             top_cell: descriptor.top_cell,
+            top_view: descriptor.top_view,
             technology_binding: descriptor.technology_binding,
             cloud_publication: descriptor.cloud_publication,
             include_search_paths: descriptor.include_search_paths,
@@ -201,6 +211,7 @@ impl Default for ProjectDescriptor {
             path: None,
             root_library: DEFAULT_PROJECT_LIBRARY.to_string(),
             top_cell: DEFAULT_TOP_CELL.to_string(),
+            top_view: DEFAULT_SCHEMATIC_VIEW.to_string(),
             technology_binding: None,
             cloud_publication: None,
             include_search_paths: Vec::new(),
@@ -225,6 +236,13 @@ impl ProjectDescriptor {
     #[must_use]
     pub const fn id(&self) -> ProjectId {
         self.id
+    }
+
+    /// The cell view runs start from when no configuration is used for
+    /// runs: the top cell's view.
+    #[must_use]
+    pub fn top_reference(&self) -> CellViewRef {
+        CellViewRef::new(&self.root_library, &self.top_cell, &self.top_view)
     }
 
     /// Folder that project-relative file references resolve against.
@@ -295,6 +313,9 @@ impl ProjectDescriptor {
         }
         if self.top_cell.trim().is_empty() {
             return Err(ProjectDescriptorError::RequiredField("top_cell"));
+        }
+        if self.top_view.trim().is_empty() {
+            return Err(ProjectDescriptorError::RequiredField("top_view"));
         }
         if let Some(binding) = &self.technology_binding {
             binding.validate()?;
@@ -508,6 +529,7 @@ impl ProjectDescriptor {
             description: self.description.clone(),
             root_library: self.root_library.clone(),
             top_cell: self.top_cell.clone(),
+            top_view: self.top_view.clone(),
             include_search_paths: self.include_search_paths.clone(),
         }
     }
@@ -521,6 +543,7 @@ impl ProjectDescriptor {
             && self.description == properties.description
             && self.root_library == properties.root_library
             && self.top_cell == properties.top_cell
+            && self.top_view == properties.top_view
             && self.include_search_paths == properties.include_search_paths
     }
 
@@ -542,6 +565,9 @@ impl ProjectDescriptor {
         if properties.top_cell.trim().is_empty() {
             return Err(ProjectDescriptorError::RequiredField("top_cell"));
         }
+        if properties.top_view.trim().is_empty() {
+            return Err(ProjectDescriptorError::RequiredField("top_view"));
+        }
         Self::validate_include_search_paths(&properties.include_search_paths)?;
         if properties == self.properties() {
             return Err(ProjectDescriptorError::NoOpPropertiesChange);
@@ -552,12 +578,14 @@ impl ProjectDescriptor {
             description,
             root_library,
             top_cell,
+            top_view,
             include_search_paths,
         } = properties;
         self.name = name;
         self.description = description;
         self.root_library = root_library;
         self.top_cell = top_cell;
+        self.top_view = top_view;
         self.include_search_paths = include_search_paths;
         self.revision = next_revision;
         Ok(next_revision)

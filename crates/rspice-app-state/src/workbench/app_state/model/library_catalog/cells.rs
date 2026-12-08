@@ -157,12 +157,7 @@ impl Model {
                         .map(|open| open.reference.clone())
                 })
                 .or_else(|| {
-                    let project = &self.workspace.content.project;
-                    let top = CellViewRef::new(
-                        &project.root_library,
-                        &project.top_cell,
-                        crate::state::workspace::DEFAULT_SCHEMATIC_VIEW,
-                    );
+                    let top = self.workspace.content.project.top_reference();
                     reference_exists_in(&self.library_manager, &top).then_some(top)
                 })
                 .or_else(|| first_schematic_reference_in(&self.library_manager))
@@ -565,6 +560,12 @@ impl Model {
         }
         if design_management_receipt.affected_sheet_catalogs > 0 {
             self.workspace.content.design_management = candidate_design_management;
+        }
+        // Runs start from the project's top view when no configuration is
+        // used for runs; it follows the rename as a configuration's root does.
+        let project = &mut self.workspace.content.project;
+        if project.top_reference() == old_reference {
+            new_name.clone_into(&mut project.top_view);
         }
         self.publish_project_library_mutation(project_mutation);
 

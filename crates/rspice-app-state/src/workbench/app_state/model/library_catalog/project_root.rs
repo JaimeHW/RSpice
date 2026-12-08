@@ -1,15 +1,17 @@
 //! The project's top cell: the schematic runs start from when no
 //! configuration is used for runs, and which cells can be it.
 //!
-//! The top cell is chosen, never guessed. Outside a project's creation and a
-//! rename that follows the cell, it changes only here, as one step of Undo.
+//! The top cell is chosen, never guessed, with its schematic view. Outside
+//! a project's creation and a rename that follows the cell or that view, it
+//! changes only here, as one step of Undo.
 
 use super::Model;
 use crate::state::workspace::DEFAULT_SCHEMATIC_VIEW;
 use crate::state::{CellViewRef, ViewType};
 
 impl Model {
-    /// Make `library`/`cell` the project's top cell, as one step of Undo.
+    /// Make `library`/`cell` the project's top cell, run from its schematic
+    /// view, as one step of Undo.
     pub fn set_project_top(&mut self, library: &str, cell: &str) -> Result<(), String> {
         let mut candidate = self.workspace.content.project.properties();
         if (candidate.root_library.as_str(), candidate.top_cell.as_str()) == (library, cell) {
@@ -17,6 +19,7 @@ impl Model {
         }
         candidate.root_library = library.to_owned();
         candidate.top_cell = cell.to_owned();
+        DEFAULT_SCHEMATIC_VIEW.clone_into(&mut candidate.top_view);
         self.publish_project_properties(candidate, format!("set project top to {library}/{cell}"))
     }
 
@@ -25,6 +28,14 @@ impl Model {
     /// from, so it has to be a cell of the catalog with a schematic view the
     /// project holds a drawing for.
     pub fn project_top_refusal(&self, library: &str, cell: &str) -> Option<String> {
+        self.project_top_view_refusal(&CellViewRef::new(library, cell, DEFAULT_SCHEMATIC_VIEW))
+    }
+
+    /// Why runs cannot start from `top` as the project's top view, or `None`
+    /// when they can: a view of a cell of the catalog that a run starts
+    /// from, with a drawing the project holds.
+    pub fn project_top_view_refusal(&self, top: &CellViewRef) -> Option<String> {
+        let (library, cell, view) = (&top.library, &top.cell, &top.view);
         let Some(found) = self
             .library_manager
             .get_library(library)
@@ -33,15 +44,12 @@ impl Model {
             return Some(format!("{library}/{cell} is not a cell of this project."));
         };
         if !found
-            .get_view(DEFAULT_SCHEMATIC_VIEW)
-            .is_some_and(|view| runs_from(view.view_type))
+            .get_view(view)
+            .is_some_and(|found| runs_from(found.view_type))
         {
-            return Some(format!(
-                "{library}/{cell} has no {DEFAULT_SCHEMATIC_VIEW} view to run from."
-            ));
+            return Some(format!("{library}/{cell} has no {view} view to run from."));
         }
-        let reference = CellViewRef::new(library, cell, DEFAULT_SCHEMATIC_VIEW);
-        (!self.holds_drawing(&reference))
+        (!self.holds_drawing(top))
             .then(|| format!("{library}/{cell} has no drawing in this project to run from."))
     }
 

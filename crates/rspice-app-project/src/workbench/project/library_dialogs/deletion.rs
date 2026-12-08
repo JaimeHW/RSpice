@@ -763,11 +763,10 @@ pub fn library_deletion_impact(
         .configuration_sets
         .roots_in_scope(target.library(), target.cell(), target.view())
         .len();
-    let project_root = model.workspace.content.project.root_library == target.library()
-        && model.workspace.content.project.top_cell == target.cell()
-        && target
-            .view()
-            .is_none_or(|view| view == crate::state::workspace::DEFAULT_SCHEMATIC_VIEW);
+    let project = &model.workspace.content.project;
+    let project_root = project.root_library == target.library()
+        && project.top_cell == target.cell()
+        && target.view().is_none_or(|view| view == project.top_view);
 
     // The count Where used gives, by the one comparison placements are
     // matched by.

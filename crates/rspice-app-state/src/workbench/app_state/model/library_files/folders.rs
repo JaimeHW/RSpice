@@ -15,7 +15,6 @@ use super::{
     FileSession, LibraryFileSession, LibraryReference, LibraryRoots, Model, OnDisk, ReferenceLoad,
     ReferenceSession,
 };
-use crate::state::workspace::DEFAULT_SCHEMATIC_VIEW;
 use crate::state::{CellViewRef, OpenCellView, ViewType};
 
 /// What reading one folder came to: the session's record of it and, when it
@@ -233,11 +232,7 @@ pub fn close_views_of_unread_libraries(
     }
     workspace.retain_valid_occurrences(|reference| !unread.contains(&reference.library));
     if workspace.open_views.is_empty() {
-        let top = CellViewRef::new(
-            &workspace.project.root_library,
-            &workspace.project.top_cell,
-            DEFAULT_SCHEMATIC_VIEW,
-        );
+        let top = workspace.project.top_reference();
         let fallback = reference_exists_in(&file.libraries, &top)
             .then_some(top)
             .or_else(|| first_schematic_reference_in(&file.libraries));

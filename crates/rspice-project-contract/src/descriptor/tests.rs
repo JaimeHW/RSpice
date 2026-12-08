@@ -463,6 +463,12 @@ fn properties_are_replaced_whole_with_one_revision() {
         project.replace_properties(no_top),
         Err(ProjectDescriptorError::RequiredField("top_cell"))
     ));
+    let mut no_top_view = edited.clone();
+    no_top_view.top_view = " ".to_owned();
+    assert!(matches!(
+        project.replace_properties(no_top_view),
+        Err(ProjectDescriptorError::RequiredField("top_view"))
+    ));
     assert_eq!(project.properties(), edited, "a refusal writes nothing");
     assert_eq!(project.revision(), published);
     let mut moved = edited;
