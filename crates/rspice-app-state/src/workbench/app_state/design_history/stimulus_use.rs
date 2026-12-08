@@ -5,6 +5,8 @@ use crate::state::CellViewRef;
 use crate::state::stimulus_library::definition::StimulusId;
 use crate::workbench::app_state::model::Model;
 
+use super::TestChoosing;
+
 /// One source that follows a stimulus, wherever in the project it is drawn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StimulusUser {
@@ -16,7 +18,45 @@ pub struct StimulusUser {
     pub reference: String,
 }
 
+/// Everything in the project that uses one stimulus: each source that
+/// follows it, and each test that chooses it for sources on its testbench.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StimulusUses {
+    pub followers: Vec<StimulusUser>,
+    pub tests: Vec<TestChoosing>,
+}
+
+impl StimulusUses {
+    /// How many uses: each source that follows the stimulus, and each
+    /// source a test drives with it.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.followers.len()
+            + self
+                .tests
+                .iter()
+                .map(|choosing| choosing.sources.len())
+                .sum::<usize>()
+    }
+
+    /// Whether nothing uses the stimulus.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.count() == 0
+    }
+}
+
 impl Model {
+    /// What uses `stimulus` across the project: the library's one answer to
+    /// "is this stimulus used", which a test's choice of it is part of.
+    #[must_use]
+    pub fn stimulus_uses(&self, stimulus: StimulusId) -> StimulusUses {
+        StimulusUses {
+            followers: self.stimulus_users(stimulus),
+            tests: self.tests_choosing(stimulus),
+        }
+    }
+
     /// Every source in every schematic of the project that follows
     /// `stimulus`, whether the active plan reaches it or not: the answer for
     /// what a change to the stimulus, or its deletion, reaches.

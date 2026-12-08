@@ -89,8 +89,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     };
 
     let users = stimulus_actions::design_users(cx.model, definition.name());
+    let chosen = stimulus_actions::chosen_in_this_test(cx.model, definition.id());
     let mut verbs = Vec::new();
-    users_section(ui, cx, &users, &mut verbs);
+    users_section(ui, cx, &users, &chosen, &mut verbs);
     if consumers_section(ui, cx, &users) {
         verbs.push(Verb::OpenPlanReaders);
     }
@@ -100,21 +101,23 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     }
 }
 
-/// Which sources the active test's design reaches follow this stimulus, and
-/// the verbs on each of them.
+/// Which sources the active test's design reaches follow this stimulus, with
+/// the verbs on each of them, and which the test drives with it by its own
+/// choice, `chosen`.
 fn users_section(
     ui: &mut Ui,
     cx: &Cx<'_, DesignFeature>,
     users: &[StimulusUser],
+    chosen: &[String],
     verbs: &mut Vec<Verb>,
 ) {
     let messages = cx.wb.messages();
     section_header(
         ui,
         &messages.text(MessageId::StimulusUsersSection),
-        Some(&users.len().to_string()),
+        Some(&(users.len() + chosen.len()).to_string()),
     );
-    if users.is_empty() {
+    if users.is_empty() && chosen.is_empty() {
         muted_inspector_copy(ui, &messages.text(MessageId::StimulusUsersNone));
         return;
     }
@@ -123,6 +126,15 @@ fn users_section(
             user_rule(ui);
         }
         user_entry(ui, cx, user, index, verbs);
+    }
+    for (index, source) in chosen.iter().enumerate() {
+        if index > 0 || !users.is_empty() {
+            user_rule(ui);
+        }
+        muted_inspector_copy(
+            ui,
+            &format!("This test drives {source} with this stimulus."),
+        );
     }
 }
 

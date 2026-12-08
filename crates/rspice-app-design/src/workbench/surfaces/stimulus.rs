@@ -199,8 +199,11 @@ pub struct Stage {
     /// Every placed source the active test's design reaches that follows
     /// this stimulus.
     pub users: Vec<StimulusUser>,
-    /// How many placed sources in the whole project follow it, in every cell
-    /// view whether the test reaches it or not.
+    /// The sources the active test drives with it by its own choice, by name.
+    pub chosen: Vec<String>,
+    /// How many uses it has in the whole project: the placed sources that
+    /// follow it, in every cell view whether the test reaches it or not, and
+    /// the sources every test drives with it.
     pub project_users: usize,
     /// Everything the contract says about this record, errors first.
     pub findings: Vec<Finding>,
@@ -432,7 +435,8 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
     let editing_field = editor.editing_field(reading.held.id()).map(str::to_owned);
     let focus_name = editor.take_focus_name() && !read_only;
     let users = stimulus::design_users(cx.model, &name);
-    let project_users = cx.model.stimulus_users(reading.held.id()).len();
+    let chosen = stimulus::chosen_in_this_test(cx.model, reading.held.id());
+    let project_users = cx.model.stimulus_uses(reading.held.id()).count();
     let typed_name = (editing_field.as_deref() == Some(NAME_FIELD))
         .then(|| {
             cx.state
@@ -470,6 +474,7 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
         selected_point,
         spec: reading.spec,
         users,
+        chosen,
         project_users,
         findings,
         editing_field,

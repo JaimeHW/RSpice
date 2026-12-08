@@ -20,6 +20,8 @@ use crate::workbench::app_state::Model;
 
 mod library;
 mod on_source;
+#[cfg(test)]
+mod tests;
 
 pub use library::{
     DELETE_CHOSEN, DELETE_IN_USE, DeleteQuestion, commit_field, commit_pending_field,
@@ -111,6 +113,18 @@ pub(crate) fn design_users(model: &Model, name: &str) -> Vec<StimulusUser> {
         .collect()
 }
 
+/// The sources the open test drives with `stimulus` by its own choice, by
+/// their names now: uses of the stimulus beside the sources that follow it.
+#[must_use]
+pub(crate) fn chosen_in_this_test(model: &Model, stimulus: StimulusId) -> Vec<String> {
+    model
+        .open_test_choices()
+        .iter()
+        .filter(|choice| choice.stimulus == stimulus)
+        .map(|choice| model.choice_names(choice).0)
+        .collect()
+}
+
 /// One placed source that follows the stimulus a surface is showing.
 ///
 /// It carries the walk's own row rather than a copy of its fields, so a surface
@@ -127,24 +141,31 @@ pub struct StimulusUser {
     pub occurrence: String,
 }
 
-/// How many sources in the project follow each stimulus.
+/// How many uses each stimulus has in the project: the sources that follow
+/// it, and the sources tests drive with it.
 ///
 /// One pass for the whole library rather than a search per row: a browser
 /// listing fourteen stimuli would otherwise read the project fourteen times
-/// for one number per row. Every cell view counts, whether the active plan
-/// reaches it or not, because that is what a change to the stimulus reaches.
+/// for one number per row. Every cell view and every test counts, whether
+/// the active plan reaches it or not, because that is what a change to the
+/// stimulus reaches.
 #[must_use]
 pub(crate) fn project_use_tally(model: &Model) -> HashMap<String, UseTally> {
     let library = &model.workspace.content.stimulus_library;
     let mut tally: HashMap<String, UseTally> = HashMap::new();
     for definition in library.definitions() {
-        let users = model.stimulus_users(definition.id());
-        if users.is_empty() {
+        let uses = model.stimulus_uses(definition.id());
+        if uses.is_empty() {
             continue;
         }
         let entry = tally.entry(definition.name().to_owned()).or_default();
-        entry.users = users.len();
-        entry.references = users.into_iter().map(|user| user.reference).collect();
+        entry.users = uses.count();
+        entry.references = uses
+            .followers
+            .into_iter()
+            .map(|user| user.reference)
+            .chain(uses.tests.into_iter().flat_map(|choosing| choosing.sources))
+            .collect();
     }
     tally
 }
@@ -153,9 +174,10 @@ pub(crate) fn project_use_tally(model: &Model) -> HashMap<String, UseTally> {
 /// number and a filter that searches for a second thing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct UseTally {
-    /// How many placed sources follow this stimulus.
+    /// How many uses: placed sources that follow this stimulus, and sources
+    /// a test drives with it.
     pub users: usize,
-    /// The deck spelling of each user, so a browser can answer a filter
+    /// The name of each source using it, so a browser can answer a filter
     /// naming an instance without reading the project once per row.
     pub references: Vec<String>,
 }

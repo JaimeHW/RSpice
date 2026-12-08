@@ -483,8 +483,9 @@ fn fact(ui: &mut Ui, label: &str, value: &str, width: f32) {
     });
 }
 
-/// Which sources follow this stimulus: those the active test's design
-/// reaches, by name, and how many follow it across the whole project.
+/// Which sources use this stimulus: those the active test's design reaches
+/// that follow it and those the test drives with it by its own choice, by
+/// name, and how many uses it has across the whole project.
 ///
 /// Two answers, because they are two questions: what this test's run reads,
 /// and what an edit of the stimulus reaches, which is every cell view of the
@@ -510,6 +511,7 @@ fn user_summary(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, stage: &Stage) {
             .users
             .iter()
             .map(|user| user.source.reference.as_str())
+            .chain(stage.chosen.iter().map(String::as_str))
             .collect::<Vec<_>>()
             .join(" \u{b7} ");
         spellings.push(if names.is_empty() {
@@ -523,7 +525,10 @@ fn user_summary(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, stage: &Stage) {
         spellings.push(messages.format(
             MessageId::StimulusUseCounts,
             &[
-                ("test", &stage.users.len().to_string()),
+                (
+                    "test",
+                    &(stage.users.len() + stage.chosen.len()).to_string(),
+                ),
                 ("project", &stage.project_users.to_string()),
             ],
         ));
