@@ -9826,6 +9826,7 @@ mod tests {
             expression_guard: crate::semantic::AnalogSiteGuard::None,
             expr_type: ValueType::Real,
             span,
+            members: Vec::new(),
         };
         let analyzed = AnalyzedModule {
             elaboration_warnings: Vec::new(),

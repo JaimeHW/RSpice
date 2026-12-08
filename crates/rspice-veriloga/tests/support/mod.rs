@@ -24,7 +24,12 @@ pub struct DeviceFixture {
 
 impl DeviceFixture {
     pub fn compile(source: &str) -> Self {
-        let compiler = VerilogACompiler::new(CompilerOptions::default());
+        Self::compile_with(source, CompilerOptions::default())
+    }
+
+    /// [`Self::compile`] with `options`.
+    pub fn compile_with(source: &str, options: CompilerOptions) -> Self {
+        let compiler = VerilogACompiler::new(options);
         // Runtime compilation pairs both artifacts and renumbers state per
         // source site. Separately compiled legacy bytecode retains independent
         // derivative histories and cannot be paired with a canonical artifact.

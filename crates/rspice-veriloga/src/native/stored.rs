@@ -22,8 +22,9 @@ use std::sync::OnceLock;
 ///
 /// 3 added a row-charge entry to the entry offsets; 4 drops it again, since a
 /// routed model's contributions integrate their own charges in its value and
-/// Jacobian entries, and a 3 would carry an entry nothing reads.
-const STORED_IMAGE_FORMAT: u32 = 4;
+/// Jacobian entries, and a 3 would carry an entry nothing reads. 5 holds one
+/// equation per branch, where a 4 holds one per contribution statement.
+const STORED_IMAGE_FORMAT: u32 = 5;
 
 /// A compiled native image another process can install.
 ///

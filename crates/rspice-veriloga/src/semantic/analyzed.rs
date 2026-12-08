@@ -569,6 +569,24 @@ pub struct AnalyzedContribution {
     pub expression_guard: AnalogSiteGuard,
     pub expr_type: ValueType,
     pub span: Span,
+    /// The statements this contribution sums, in source order, when it is
+    /// the one equation of several current contributions to its branch (see
+    /// `semantic::branch_equations`); empty for a contribution that
+    /// is one statement. `expression` is then their sum, and each member
+    /// keeps the site, guard and span of the statement it was, so a lowering
+    /// that reads values where they were written reads each member there.
+    pub members: Vec<AnalyzedContribution>,
+}
+
+impl AnalyzedContribution {
+    /// The statements this contribution is made of: its members, or itself.
+    pub fn statements(&self) -> &[AnalyzedContribution] {
+        if self.members.is_empty() {
+            std::slice::from_ref(self)
+        } else {
+            &self.members
+        }
+    }
 }
 
 /// Analyzed variable assignment

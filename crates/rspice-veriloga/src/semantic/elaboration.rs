@@ -2020,6 +2020,7 @@ fn rewrite_contribution(
         expression_guard: contribution.expression_guard,
         expr_type: contribution.expr_type,
         span: contribution.span,
+        members: Vec::new(),
     };
     if let Some((branch, sign)) = scoped_branch {
         rewritten.branch = format!("{},{}", branch.pos_node, branch.neg_node).into();

@@ -968,6 +968,8 @@ struct ExecutedSite {
     value_guard: AnalogSiteGuard,
     index: Option<ExprId>,
     equation_abstol: Option<ExprId>,
+    /// The contribution a contribution statement is part of.
+    contribution: Option<ContributionId>,
 }
 
 impl ExecutedSite {
@@ -1375,20 +1377,34 @@ impl HirModel {
             .iter()
             .enumerate()
             .map(|(index, contribution)| {
-                let expression = lowerer.lower_expr(&contribution.expression);
+                // A contribution that sums several statements lowers each, as
+                // its executed copy, and then their sum.
+                let mut expression = None;
+                for member in contribution.statements() {
+                    let value = lowerer.lower_expr(&member.expression);
+                    executed_sites.insert(
+                        member.site,
+                        ExecutedSite {
+                            value: value.id,
+                            value_guard: member.expression_guard,
+                            index: None,
+                            equation_abstol: None,
+                            contribution: Some(ContributionId::from(index)),
+                        },
+                    );
+                    expression = Some(match expression {
+                        None => value,
+                        Some(sum) => lowerer.push_sum(sum, value),
+                    });
+                }
+                let expression = expression.expect("a contribution has a statement");
                 let equation_abstol = contribution
                     .equation_abstol
                     .as_ref()
                     .map(|expr| lowerer.lower_expr(expr));
-                executed_sites.insert(
-                    contribution.site,
-                    ExecutedSite {
-                        value: expression.id,
-                        value_guard: contribution.expression_guard,
-                        index: None,
-                        equation_abstol: equation_abstol.as_ref().map(|expr| expr.id),
-                    },
-                );
+                if let Some(site) = executed_sites.get_mut(&contribution.site) {
+                    site.equation_abstol = equation_abstol.as_ref().map(|expr| expr.id);
+                }
                 HirContribution {
                     id: ContributionId::from(index),
                     branch: contribution.branch.clone(),
@@ -3021,8 +3037,16 @@ impl HirModel {
                         &contribution.expression,
                     );
 
+                    // An equation's statements share its id: a repeated id
+                    // names a current equation met earlier in the walk.
                     let index = usize::from(contribution.id);
-                    if index != *next_contribution {
+                    let repeated = index < *next_contribution
+                        && contribution.kind == HirContributionKind::Current
+                        && self
+                            .contributions
+                            .get(index)
+                            .is_some_and(|flat| flat.kind == HirContributionKind::Current);
+                    if index != *next_contribution && !repeated {
                         diagnostics.push(IrDiagnostic::error(
                             CompilerPhase::HirValidation,
                             format!(
@@ -3057,7 +3081,9 @@ impl HirModel {
                         ));
                     }
 
-                    *next_contribution += 1;
+                    if !repeated {
+                        *next_contribution += 1;
+                    }
                 }
                 HirRegion::Conditional {
                     condition,
@@ -3509,6 +3535,7 @@ fn lower_statement(
                     value_guard: assignment.expression_guard,
                     index: index.as_ref().map(|index| index.id),
                     equation_abstol: None,
+                    contribution: None,
                 },
             );
             HirStatement::Assignment(HirAssignment {
@@ -3531,6 +3558,7 @@ fn lower_statement(
                     value_guard: loop_statement.condition_guard,
                     index: None,
                     equation_abstol: None,
+                    contribution: None,
                 },
             );
             HirStatement::Loop(HirLoop {
@@ -3617,9 +3645,13 @@ fn lower_region(
             })
         }
         AnalyzedRegion::Contribution(contribution) => {
-            let id = ContributionId::from(*next_contribution);
-            *next_contribution += 1;
+            // The statements of one equation share its id; the first to be
+            // met in the walk is the next one.
             let executed = executed_sites.get(&contribution.site).copied();
+            let id = executed
+                .and_then(|site| site.contribution)
+                .unwrap_or_else(|| ContributionId::from(*next_contribution));
+            *next_contribution = (*next_contribution).max(usize::from(id) + 1);
             let start = lowerer.expressions.len();
             let expression = lowerer.lower_expr(&contribution.expression);
             pair_authored(lowerer, correspondence, executed, start, expression.id);
@@ -3752,6 +3784,26 @@ impl HirLowerer {
             task_arguments: HashMap::new(),
             declared_branches,
             replication_work: 0,
+        }
+    }
+
+    /// `left + right`, of two expressions already lowered.
+    fn push_sum(&mut self, left: HirExprRef, right: HirExprRef) -> HirExprRef {
+        let id = ExprId::from(self.expressions.len());
+        let span = left.span;
+        self.expressions.push(HirExpression {
+            id,
+            kind: HirExprKind::Binary {
+                op: format!("{:?}", BinaryOp::Add).into(),
+                left: left.id,
+                right: right.id,
+            },
+            span,
+        });
+        HirExprRef {
+            id,
+            kind: "binary".into(),
+            span,
         }
     }
 

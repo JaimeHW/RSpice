@@ -170,7 +170,9 @@ pub const WASM_JIT_ABI_VERSION: u32 = 20;
 /// Version 63 exported a routed model's lane charges as an entry of their own.
 /// Version 64 drops it: a routed model's contributions integrate their own
 /// charges in its value and Jacobian entries.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 64;
+/// Version 65 emits one equation per branch: the current contributions to one
+/// branch under one activation sum into one.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 65;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),

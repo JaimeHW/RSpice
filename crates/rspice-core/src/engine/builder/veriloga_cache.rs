@@ -579,7 +579,13 @@ use super::*;
 // integrate their own charges in lanes numbered after the model's records,
 // and the sites whose charge moved add nothing. An earlier record's programs
 // keep every site's own history, which its plan would then integrate twice.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 187;
+//
+// Version 188 compiles the current contributions to one branch under one
+// activation as one equation, so a model's programs, its Jacobian entries
+// and its integrating lanes are those of its branches. An earlier record
+// holds one program per statement, which the merged canonical IR no longer
+// pairs with.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 188;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_RECORD_EXTENSION: &str = "record";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

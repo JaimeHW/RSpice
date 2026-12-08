@@ -389,6 +389,7 @@ mod analyzed;
 pub use analog_events::AnalogEventBinding;
 mod array_coordinates;
 mod bounded_loop;
+mod branch_equations;
 mod builtin_limiters;
 mod interconnect;
 use builtin_limiters::{BUILTIN_LIMITER_NAMES, BuiltinLimiter};
@@ -433,6 +434,7 @@ mod system_calls;
 mod unreached_nodes;
 
 pub use analyzed::*;
+pub(crate) use branch_equations::merge_branch_contributions;
 pub use digital::*;
 pub use digital_routines::AnalyzedDigitalRoutine;
 pub(crate) use elaboration::elaborate_executable_module;
@@ -5498,6 +5500,7 @@ impl SemanticAnalyzer {
             expression_guard,
             expr_type,
             span: contrib.span,
+            members: Vec::new(),
         }));
         // A guarded contribution contributes zero when inactive
         let expression = self.apply_guard(expression, Self::number_expr(0.0, contrib.span));
@@ -5513,6 +5516,7 @@ impl SemanticAnalyzer {
             expression_guard,
             expr_type,
             span: contrib.span,
+            members: Vec::new(),
         });
 
         Ok(())
@@ -5769,6 +5773,7 @@ impl SemanticAnalyzer {
             expression_guard,
             expr_type: ValueType::Real,
             span: stmt.span,
+            members: Vec::new(),
         }));
         // The ordinary static-guard pass must see a zero fallback so it can
         // deactivate this source. Structural stamping then pins the unused
@@ -5787,6 +5792,7 @@ impl SemanticAnalyzer {
             expression_guard,
             expr_type: ValueType::Real,
             span: stmt.span,
+            members: Vec::new(),
         });
 
         Ok(())

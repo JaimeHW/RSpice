@@ -343,6 +343,7 @@ pub(crate) fn lower(mut module: Cow<'_, AnalyzedModule>) -> CompileResult<Cow<'_
                 expression_guard,
                 expr_type: ValueType::Real,
                 span,
+                members: Vec::new(),
             };
         match condition {
             None => {

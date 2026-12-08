@@ -366,6 +366,14 @@ pub struct CompilerOptions {
     /// values the design elaborates with. RSpice's `.options
     /// hdl_delay_select` and `--hdl-delay-select` name it.
     pub delay_select: canonical_ir::digital::DigitalDelaySelect,
+    /// Compile each contribution statement as an equation of its own.
+    ///
+    /// Off by default: the current contributions to one branch under one
+    /// instance-static activation compile to one equation, their sum, so a
+    /// branch written in both arms of an `if` stamps each Jacobian entry once
+    /// and integrates one charge. The built-in generator sets it, so the
+    /// generated models keep the equations they were generated with.
+    pub equation_per_statement: bool,
 }
 
 /// Read every plain `wreal` declaration as the resolution `resolution`
@@ -1928,6 +1936,7 @@ impl VerilogACompiler {
                     &promoted, selected,
                 )?)?,
             )?)
+            .map(|module| self.branch_equations(module))
             .map(|module| std::borrow::Cow::Owned(module.into_owned()));
         }
         let selected = self.select_analyzed_module(analyzed, module_name)?;
@@ -1936,6 +1945,22 @@ impl VerilogACompiler {
                 analyzed, selected,
             )?)?,
         )?)
+        .map(|module| self.branch_equations(module))
+    }
+
+    /// The executable module with each branch's current contributions summed
+    /// into one equation, unless [`CompilerOptions::equation_per_statement`]
+    /// keeps one per statement. Last, so every rewrite before it sees the
+    /// statements as written and both lowerings read the merged list.
+    fn branch_equations<'a>(
+        &self,
+        module: std::borrow::Cow<'a, semantic::AnalyzedModule>,
+    ) -> std::borrow::Cow<'a, semantic::AnalyzedModule> {
+        if self.options.equation_per_statement {
+            module
+        } else {
+            semantic::merge_branch_contributions(module)
+        }
     }
 
     /// Report what the discrete-domain lowering refused.

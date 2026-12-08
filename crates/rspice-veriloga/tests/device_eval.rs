@@ -2323,6 +2323,54 @@ fn a_weight_chosen_by_bias_integrates_the_weighted_charge_across_its_switch() {
 }
 
 #[test]
+fn a_branch_written_in_both_arms_of_an_if_is_one_program_stamping_what_its_statements_do() {
+    // One branch contributed in each arm of an `if`, the else arm written the
+    // other way round, and once more after it: one equation, whose current
+    // and conductance are those of the three statements compiled apart.
+    let source = "module both_arms(p,n,c); inout p,n,c; electrical p,n,c;
+         analog begin
+           if (V(c,n) > 0) I(p,n) <+ 2.0*V(p,n)*V(p,n);
+           else I(n,p) <+ 3.0*V(p,n);
+           I(p,n) <+ 0.5*V(p,n);
+         end endmodule";
+    let merged = compile(source);
+    let separate = DeviceFixture::compile_with(
+        source,
+        rspice_veriloga::CompilerOptions {
+            equation_per_statement: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(merged.stamp_programs.len(), 1);
+    assert_eq!(separate.stamp_programs.len(), 3);
+    let nonzero = |stamps: HashMap<(usize, usize), f64>| {
+        let mut stamps: Vec<_> = stamps
+            .into_iter()
+            .filter(|(_, value)| *value != 0.0)
+            .collect();
+        stamps.sort_by_key(|(entry, _)| *entry);
+        stamps
+    };
+    let mut merged_device = merged.device("X", &[1, 0, 2]);
+    let mut separate_device = separate.device("X", &[1, 0, 2]);
+    // V(p,n) = 1.5 in each arm: 2*1.5^2 + 0.75 = 5.25 with G = 6 + 0.5, and
+    // -3*1.5 + 0.75 = -3.75 with G = -3 + 0.5.
+    for (bias, current, conductance) in [([1.5, 1.0], 5.25, 6.5), ([1.5, -1.0], -3.75, -2.5)] {
+        merged_device.update_voltages(&bias);
+        separate_device.update_voltages(&bias);
+        assert_eq!(merged_device.try_evaluate().unwrap(), vec![current]);
+        // Apart, the else arm's current is written from n to p.
+        let apart = separate_device.try_evaluate().unwrap();
+        assert_eq!(apart[0] - apart[1] + apart[2], current);
+        let (matrix, rhs) = collect_stamps(&mut merged_device, &bias);
+        let (separate_matrix, separate_rhs) = collect_stamps(&mut separate_device, &bias);
+        assert_eq!(matrix[&(0, 0)], conductance, "{bias:?}");
+        assert_eq!(nonzero(matrix), nonzero(separate_matrix), "{bias:?}");
+        assert_eq!(rhs, separate_rhs, "{bias:?}");
+    }
+}
+
+#[test]
 fn a_routed_charge_its_model_scales_in_a_loop_integrates_as_the_weighted_charge_does() {
     // The charge above, scaled by a factor a loop sums to one, as EKV3's
     // stress factors are: the contribution integrates its whole charge

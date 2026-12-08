@@ -1032,12 +1032,18 @@ impl DeviceIR {
         // Convert contribution expressions exactly once.  Besides avoiding
         // duplicate stateful-operator identities, this makes the preorder
         // noise process ids assigned below identical for metadata,
-        // assignment shadows, and final equation gains.
+        // assignment shadows, and final equation gains. A contribution that
+        // sums several statements converts each, as written at its own site;
+        // the equations below sum them.
         let span = crate::metrics::FineSpan::new("ir.contributions");
         let mut converted_contribs: Vec<NodeId> = Vec::with_capacity(module.contributions.len());
-        for contrib in &module.contributions {
+        for member in module
+            .contributions
+            .iter()
+            .flat_map(|contrib| contrib.statements())
+        {
             let arena = &mut ir.exprs;
-            let mut expr = converter.convert_contribution(arena, &contrib.expression)?;
+            let mut expr = converter.convert_contribution(arena, &member.expression)?;
             expr = autodiff::assign_zi_site_ordinals(arena, expr, &mut zi_site_ordinal);
             expr = autodiff::assign_laplace_site_ordinals(arena, expr, &mut laplace_site_ordinal);
             expr = autodiff::assign_slew_site_ordinals(arena, expr, &mut slew_site_ordinal);
@@ -1083,7 +1089,8 @@ impl DeviceIR {
         let equation_sites = module
             .contributions
             .iter()
-            .map(|contribution| contribution.site)
+            .flat_map(|contribution| contribution.statements())
+            .map(|member| member.site)
             .collect::<Vec<_>>();
         ir.reaching_snapshots = crate::reaching_definition::insert_equation_snapshots(
             &mut ir.exprs,
@@ -1249,18 +1256,16 @@ impl DeviceIR {
             branch_unknowns,
             ..
         } = &mut ir;
-        for ((contrib, branch_ref), expr) in module
-            .contributions
-            .iter()
-            .zip(parsed_contribs)
-            .zip(converted_contribs)
-        {
+        let mut converted_members = converted_contribs.into_iter();
+        for (contrib, branch_ref) in module.contributions.iter().zip(parsed_contribs) {
             // Peel instance-static guards (parameter expressions or
             // variables derived purely from parameters): a potential
             // contribution that is mode-disabled must leave the branch
             // open, not short it to zero volts.
+            let members = contrib.statements();
+            let terms: Vec<NodeId> = converted_members.by_ref().take(members.len()).collect();
             let (static_condition, expr) =
-                Self::peel_static_condition(exprs, expr, contrib.expression_guard, &static_vars);
+                Self::peel_static_conditions(exprs, members, &terms, &static_vars);
 
             let (branch_ref, expr, branch_ordinal) = if contrib.indirect {
                 // Constraint equations are orientation-free (f == g holds
@@ -1763,6 +1768,67 @@ impl DeviceIR {
                 }
                 None
             }
+        }
+    }
+
+    /// The instance-static condition of a contribution's statements, and the
+    /// value they contribute under it: their sum.
+    ///
+    /// The statements of one equation share their activation (see
+    /// `semantic::branch_equations`), so each peels to the same condition and
+    /// the equation keeps it. Should they not, none is peeled: the sum of the
+    /// guarded values is the same current, only stamped on every evaluation.
+    fn peel_static_conditions(
+        arena: &mut ExprArena,
+        members: &[crate::semantic::AnalyzedContribution],
+        terms: &[NodeId],
+        static_vars: &HashSet<SmolStr>,
+    ) -> (Option<NodeId>, NodeId) {
+        debug_assert_eq!(members.len(), terms.len());
+        let peeled: Vec<(Option<NodeId>, NodeId)> = members
+            .iter()
+            .zip(terms)
+            .map(|(member, &term)| {
+                Self::peel_static_condition(arena, term, member.expression_guard, static_vars)
+            })
+            .collect();
+        let condition = peeled[0].0;
+        let shared = peeled.iter().all(|(other, _)| match (condition, *other) {
+            (None, None) => true,
+            (Some(condition), Some(other)) => Self::same_condition(arena, condition, other),
+            _ => false,
+        });
+        let sum = |arena: &mut ExprArena, values: &mut dyn Iterator<Item = NodeId>| {
+            let first = values.next().expect("a contribution has a statement");
+            values.fold(first, |sum, value| {
+                arena.push(Node::Binary(BinaryOp::Add, sum, value))
+            })
+        };
+        if shared {
+            let value = sum(arena, &mut peeled.iter().map(|(_, value)| *value));
+            (condition, value)
+        } else {
+            (None, sum(arena, &mut terms.iter().copied()))
+        }
+    }
+
+    /// Whether two guard conditions are the same expression, for the shapes a
+    /// guard takes: variables, parameters, literals and their logic.
+    fn same_condition(arena: &ExprArena, left: NodeId, right: NodeId) -> bool {
+        match (*arena.node(left), *arena.node(right)) {
+            (Node::Const(left), Node::Const(right)) => left.to_bits() == right.to_bits(),
+            (Node::Var(left), Node::Var(right)) | (Node::Param(left), Node::Param(right)) => {
+                arena.name(left) == arena.name(right)
+            }
+            (Node::Unary(left_op, left), Node::Unary(right_op, right)) => {
+                left_op == right_op && Self::same_condition(arena, left, right)
+            }
+            (Node::Binary(left_op, a, b), Node::Binary(right_op, c, d)) => {
+                left_op == right_op
+                    && Self::same_condition(arena, a, c)
+                    && Self::same_condition(arena, b, d)
+            }
+            _ => false,
         }
     }
 

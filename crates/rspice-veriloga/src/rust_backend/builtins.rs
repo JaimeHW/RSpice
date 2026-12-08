@@ -1799,6 +1799,9 @@ fn generate_device_work_item(
         // The shipped models' `$strobe`-family calls stay warned no-ops:
         // printing from them changes their generated code.
         discard_output_tasks: true,
+        // The generated models keep one equation per contribution statement,
+        // the equations they were generated with.
+        equation_per_statement: true,
         ..CompilerOptions::default()
     };
     let compiler = VerilogACompiler::new(options);

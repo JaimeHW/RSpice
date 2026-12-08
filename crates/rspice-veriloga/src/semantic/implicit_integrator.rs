@@ -133,6 +133,7 @@ impl SemanticAnalyzer {
                 expression_guard: AnalogSiteGuard::None,
                 expr_type: ValueType::Real,
                 span,
+                members: Vec::new(),
             };
             self.record_region(AnalyzedRegion::Contribution(contribution.clone()));
             module.contributions.push(contribution);

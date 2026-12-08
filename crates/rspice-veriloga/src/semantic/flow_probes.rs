@@ -12,9 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type BranchKey = BranchIdentity<SmolStr>;
 
-struct BranchResolver<'a> {
-    declared: &'a [AnalyzedBranch],
-    grounds: &'a [SmolStr],
+pub(super) struct BranchResolver<'a> {
+    pub(super) declared: &'a [AnalyzedBranch],
+    pub(super) grounds: &'a [SmolStr],
 }
 
 impl BranchResolver<'_> {
@@ -53,7 +53,10 @@ impl BranchResolver<'_> {
             })
     }
 
-    fn access(&self, access: &BranchAccess) -> Option<(BranchKey, SmolStr, SmolStr, f64)> {
+    pub(super) fn access(
+        &self,
+        access: &BranchAccess,
+    ) -> Option<(BranchKey, SmolStr, SmolStr, f64)> {
         if access.kind() != Some(AccessKind::Flow) {
             return None;
         }
@@ -74,7 +77,7 @@ impl BranchResolver<'_> {
         }
     }
 
-    fn contribution(
+    pub(super) fn contribution(
         &self,
         contribution: &AnalyzedContribution,
     ) -> (BranchKey, SmolStr, SmolStr, f64) {
@@ -700,6 +703,7 @@ pub(crate) fn lower<'a>(
                 expression_guard: AnalogSiteGuard::None,
                 expr_type: ValueType::Real,
                 span: branch.span,
+                members: Vec::new(),
             };
             target
                 .body
@@ -811,7 +815,7 @@ pub(super) fn signed(expression: Expression, sign: f64) -> Expression {
 /// unknown or reverses them. A source keeps the name of the branch the model
 /// writes it on, as Xyce's ADMS names it, even when another source on the
 /// same branch is written the other way round.
-fn authored_noise_branches(
+pub(super) fn authored_noise_branches(
     module: &AnalyzedModule,
     resolver: &BranchResolver<'_>,
     moved: impl Fn(AnalogSiteId) -> bool,
