@@ -52,6 +52,7 @@ mod state;
 mod stb;
 
 pub use envelope_result::EnvelopeResult;
+pub use multi_tone::MultiToneSources;
 pub use noise_figure::{
     HbNoiseFigureRequest, PeriodicNoiseFigureResult, PeriodicNoiseFigureSpectrum,
 };

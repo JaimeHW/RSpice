@@ -1935,7 +1935,7 @@ fn run_spectral_from_trajectory(
     }
 }
 
-fn hb_run_config(
+pub(crate) fn hb_run_config(
     spec: AnalysisSpec,
     abort: &dyn AbortSignal,
 ) -> Result<svc_runner::HbRunConfig, SimulationError> {

@@ -2318,3 +2318,80 @@ fn the_design_rule_blocker_opens_the_findings_without_re_running_them() {
         "following a finding does not run the checks"
     );
 }
+
+/// A multi-tone sine with an added tone that is no harmonic of the harmonic
+/// balance's fundamental is refused before the run, on the source, in the
+/// engine's words: the source, the tone and the fundamental, and what to do.
+#[test]
+fn an_hb_test_refuses_a_multi_tone_with_a_tone_off_its_basis_before_it_runs() {
+    use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind};
+    use rspice_app_state::state::{ComponentType, Point};
+
+    let (mut app, root) = app_with_an_open_root(
+        &[
+            (ComponentType::Ground, Point::new(0, 40)),
+            (ComponentType::VoltageSourceMultiTone, Point::new(0, 10)),
+            (ComponentType::Resistor, Point::new(100, -10)),
+        ],
+        &[
+            (Point::new(0, -10), Point::new(80, -10)),
+            (Point::new(120, -10), Point::new(120, 30)),
+            (Point::new(120, 30), Point::new(0, 30)),
+        ],
+        false,
+    );
+    let source = app
+        .state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .iter_mut()
+        .find(|component| component.kind == ComponentType::VoltageSourceMultiTone)
+        .expect("the multi-tone source is placed");
+    source.value = "0".to_owned();
+    source.params = "va=1 freq=1Meg tones=\"500m 1.5Meg 0\"".to_owned();
+    let name = source.name.clone();
+    let plan = app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("a default state owns a stable plan");
+    let (hb, _) = plan
+        .insert(AnalysisKind::HarmonicBalance)
+        .expect("a harmonic balance inserts");
+    plan.edit(hb, |draft| {
+        if let AnalysisDraft::HarmonicBalance(setup) = draft {
+            setup.fundamental = "1Meg".to_owned();
+            setup.harmonics = "4".to_owned();
+        }
+    })
+    .expect("the harmonic balance takes the edit");
+
+    start(&mut app.state, &mut app.simulation_controller, false);
+    app.settle_preflight();
+
+    let blockers = preflight_blockers(&app);
+    let tones: Vec<&PreflightIssue> = blockers
+        .iter()
+        .filter(|issue| issue.check == "Harmonic-balance tones")
+        .collect();
+    assert_eq!(tones.len(), 1, "{blockers:?}");
+    let sentence = format!(
+        "{name}'s tone at 1.5 MHz is neither a fundamental of the harmonic balance (1 MHz) nor \
+         a mixing product it keeps; add the tone to the analysis or remove it from {name}"
+    );
+    assert!(
+        tones[0]
+            .observed
+            .to_ascii_lowercase()
+            .starts_with(&sentence.to_ascii_lowercase()),
+        "{:?}",
+        tones[0]
+    );
+    let PreflightRemediation::Drawing { cell_view, .. } = &tones[0].remediation else {
+        panic!("the refusal is located on the source: {:?}", tones[0]);
+    };
+    assert_eq!(cell_view, &root);
+}

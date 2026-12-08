@@ -13,7 +13,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 use rspice_core::circuit::{ConverterInsertion, DcBranchVoltageLoop};
-use rspice_core::engine::ModelBinCoverageGap;
+use rspice_core::engine::{ModelBinCoverageGap, MultiToneSources};
 use rspice_simulation_contract::config::OpNodeInitialization;
 
 use super::*;
@@ -43,6 +43,13 @@ pub enum EngineRefusalKind {
         /// The instance whose port the boundary is. `None` for a refusal
         /// about the rules themselves, which no instance owns.
         instance: Option<String>,
+    },
+    /// A multi-tone sine with a tone a harmonic-balance analysis does not
+    /// keep, which the engine refuses before it solves, in its words.
+    OffBasisTone {
+        message: String,
+        /// The deck instance of the source.
+        source: String,
     },
     /// Any other refusal the build raised, in the engine's words.
     Build {
@@ -140,6 +147,7 @@ enum DeckVerdict {
         fatal_no_dc_path_nodes: Vec<String>,
         loops: Vec<DcBranchVoltageLoop>,
         converters: Vec<ConverterInsertion>,
+        multi_tones: MultiToneSources,
     },
     Refused(Vec<EngineRefusalKind>),
 }
@@ -341,6 +349,7 @@ impl PreparedRunSnapshot {
                 fatal_no_dc_path_nodes: circuit.fatal_no_dc_path_nodes().to_vec(),
                 loops: circuit.dc_branch_voltage_loops(),
                 converters: circuit.converter_insertions().to_vec(),
+                multi_tones: MultiToneSources::of(&circuit),
             }),
             Err(
                 rspice_core::SimulationError::Aborted
@@ -402,6 +411,7 @@ fn task_refusals(task: &PreparedTask, verdict: &DeckVerdict) -> Vec<EngineRefusa
             fatal_no_dc_path_nodes,
             loops,
             converters: _,
+            multi_tones,
         } => {
             let checks_dc_bias = checks_dc_bias_before_solving(task);
             let mut refused = Vec::new();
@@ -422,9 +432,31 @@ fn task_refusals(task: &PreparedTask, verdict: &DeckVerdict) -> Vec<EngineRefusa
                         .map(EngineRefusalKind::BranchVoltageLoop),
                 );
             }
+            refused.extend(off_basis_tone(task, multi_tones));
             refused
         }
     }
+}
+
+/// A harmonic-balance task's refusal of a multi-tone sine with a tone off its
+/// basis, which the engine makes before it solves, on the configuration the
+/// runner gives it. A configuration the run refuses for its own reason is left
+/// to the run.
+fn off_basis_tone(
+    task: &PreparedTask,
+    multi_tones: &MultiToneSources,
+) -> Option<EngineRefusalKind> {
+    if multi_tones.is_empty() || !matches!(task.task.spec, AnalysisSpec::HarmonicBalance { .. }) {
+        return None;
+    }
+    let abort = rspice_core::abort_signal::NoAbort;
+    let run = crate::runner::hb_run_config(task.task.spec.clone(), &abort).ok()?;
+    let config = crate::periodic::build_core_hb_config(&run, &abort).ok()?;
+    let (source, message) = multi_tones.harmonic_balance_refusal(&config)?;
+    Some(EngineRefusalKind::OffBasisTone {
+        message,
+        source: source.to_owned(),
+    })
 }
 
 /// Whether the task's engine call solves its own deck's DC bias through the

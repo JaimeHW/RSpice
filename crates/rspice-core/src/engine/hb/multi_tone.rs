@@ -60,6 +60,44 @@ fn basis_harmonic(frequency: Value, fundamental: Value, num_harmonics: usize) ->
         .filter(|&harmonic| harmonic <= num_harmonics)
 }
 
+/// The multi-tone sines of a built circuit, by source name, held apart from
+/// the circuit, so a pass that builds a deck before the run can ask what a
+/// harmonic-balance run of it would refuse.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MultiToneSources(Vec<(String, MultiTone)>);
+
+impl MultiToneSources {
+    /// Every multi-tone sine of `circuit`.
+    pub fn of(circuit: &CircuitData) -> Self {
+        Self(
+            multi_tone_sources(circuit)
+                .map(|(name, source)| (name.clone(), source.clone()))
+                .collect(),
+        )
+    }
+
+    /// Whether the circuit has none.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The source a harmonic-balance run on `config` refuses before it
+    /// solves, because a tone of its multi-tone sine is off the analysis's
+    /// basis, and the run's sentence naming the source and the tone. `None`
+    /// when every tone lands, and when the run refuses `config` for a reason
+    /// of its own.
+    pub fn harmonic_balance_refusal(&self, config: &HbConfig) -> Option<(&str, String)> {
+        let drive_tones = Engine::hb_collect_drive_tones(config).ok()?;
+        self.0.iter().find_map(|(name, source)| {
+            match Engine::hb_check_multi_tone(name, source, config, &drive_tones) {
+                Ok(()) => None,
+                Err(SimulationError::Circuit(sentence)) => Some((name.as_str(), sentence)),
+                Err(other) => Some((name.as_str(), other.to_string())),
+            }
+        })
+    }
+}
+
 /// Every independent source of `circuit` that is a multi-tone sine, by name.
 fn multi_tone_sources(circuit: &CircuitData) -> impl Iterator<Item = (&String, &MultiTone)> {
     circuit
@@ -107,30 +145,42 @@ impl Engine {
         config: &HbConfig,
         drive_tones: &[HbDriveTone],
     ) -> Result<(), SimulationError> {
-        let fundamentals: Vec<Value> = if config.tones.is_empty() {
-            vec![config.fundamental_freq]
-        } else {
-            config.tones.iter().map(|tone| tone.frequency).collect()
-        };
         for (name, source) in multi_tone_sources(circuit) {
-            if Self::hb_drive_harmonics_for_source(drive_tones, name).is_empty() {
-                continue;
-            }
-            for tone in source.sounding_tones() {
-                if basis_harmonic(
+            Self::hb_check_multi_tone(name, source, config, drive_tones)?;
+        }
+        Ok(())
+    }
+
+    /// Refuse a harmonic-balance run in which the multi-tone sine `name`,
+    /// when a tone drives it, has a tone off the analysis's basis.
+    fn hb_check_multi_tone(
+        name: &str,
+        source: &MultiTone,
+        config: &HbConfig,
+        drive_tones: &[HbDriveTone],
+    ) -> Result<(), SimulationError> {
+        if Self::hb_drive_harmonics_for_source(drive_tones, name).is_empty() {
+            return Ok(());
+        }
+        for tone in source.sounding_tones() {
+            if basis_harmonic(
+                tone.frequency,
+                config.fundamental_freq,
+                config.num_harmonics,
+            )
+            .is_none()
+            {
+                let fundamentals: Vec<Value> = if config.tones.is_empty() {
+                    vec![config.fundamental_freq]
+                } else {
+                    config.tones.iter().map(|tone| tone.frequency).collect()
+                };
+                return Err(SimulationError::Circuit(off_basis_tone(
+                    name,
                     tone.frequency,
-                    config.fundamental_freq,
-                    config.num_harmonics,
-                )
-                .is_none()
-                {
-                    return Err(SimulationError::Circuit(off_basis_tone(
-                        name,
-                        tone.frequency,
-                        "harmonic balance",
-                        &fundamentals,
-                    )));
-                }
+                    "harmonic balance",
+                    &fundamentals,
+                )));
             }
         }
         Ok(())

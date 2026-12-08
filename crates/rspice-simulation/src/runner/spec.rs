@@ -24,6 +24,7 @@ mod config;
 mod device;
 mod frequency;
 mod periodic;
+pub(crate) use periodic::hb_run_config;
 mod recorded_fft;
 mod sweeps;
 
