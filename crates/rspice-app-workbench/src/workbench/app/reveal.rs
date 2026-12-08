@@ -7,18 +7,20 @@
 //! instance is the one outcome that reads as a broken link, and a second
 //! spelling of this is how one surface came to select without centring.
 //!
-//! An instance drawn inside another occurrence is shown but not selected.
-//! Selection is a transaction against the buffer on screen and a component id
-//! is unique only inside one, so selecting there would point at whichever
-//! instance of the open sheet happened to carry that id. The caller states
-//! which occurrence to descend to instead.
+//! An instance drawn inside another occurrence, at any depth, is shown by
+//! descending to that occurrence first. Selection is a transaction against
+//! the buffer on screen and a component id is unique only inside one, so the
+//! instance is selected only once the session stands on its occurrence; the
+//! descent itself is the hierarchy's own, which this tier cannot reach, so it
+//! is asked for and taken straight after the call.
 
 use crate::state::InstancePath;
 use crate::workbench::app_state::Model;
+use crate::workbench::framework::requests::ShowPlacedInstance;
 use crate::workbench::state::{WorkbenchSession, Workspace};
 
 /// Show the design with this instance selected and centred, over the parts
-/// it reads and writes.
+/// it reads and writes, in whatever occurrence it is drawn.
 pub fn placed_instance_in(
     model: &mut Model,
     wb: &mut WorkbenchSession,
@@ -26,7 +28,11 @@ pub fn placed_instance_in(
     component_id: u64,
 ) {
     wb.activate(Workspace::Design);
-    if !reaches_in(model, occurrence) {
+    if let Some(occurrence) = occurrence.filter(|_| !reaches_in(model, occurrence)) {
+        wb.outbox.push(ShowPlacedInstance {
+            occurrence: occurrence.clone(),
+            component_id,
+        });
         return;
     }
     let position = model

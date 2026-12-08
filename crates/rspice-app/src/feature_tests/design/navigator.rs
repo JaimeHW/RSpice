@@ -420,7 +420,7 @@ impl NavigatorPanel {
 /// The object rails answer about the sheet on screen when the reader asks
 /// them to, and about the whole cell view until then.
 ///
-/// Asked of the excitation rail, which is where a source is listed: named
+/// Asked of the Stimuli rail, which is where a source is listed: named
 /// signals is the plan's saved probes, and a probe has no sheet of its own.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
@@ -431,7 +431,7 @@ fn the_sheet_scope_narrows_the_object_rails_to_the_active_sheet() {
 
     sheet_visibility::set_sheet_scope(&ctx, SheetScope::AllSheets);
     let every_sheet = painted_panel(&ctx, |ui| {
-        excitation_section(ui, &mut app.design_cx());
+        stimulus_section(ui, &mut app.design_cx());
     });
     assert!(
         every_sheet.contains("VIN") && every_sheet.contains("VBIAS"),
@@ -440,7 +440,7 @@ fn the_sheet_scope_narrows_the_object_rails_to_the_active_sheet() {
 
     sheet_visibility::set_sheet_scope(&ctx, SheetScope::ActiveSheet);
     let this_sheet = painted_panel(&ctx, |ui| {
-        excitation_section(ui, &mut app.design_cx());
+        stimulus_section(ui, &mut app.design_cx());
     });
     assert!(
         this_sheet.contains("VIN"),

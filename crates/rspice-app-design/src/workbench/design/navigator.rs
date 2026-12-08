@@ -38,6 +38,7 @@ use rspice_design::schematic::bus::BusNotation;
 use rspice_design::schematic::selection::Selection;
 use rspice_vocabulary::natural_order::natural_cmp;
 
+use crate::simulation::placed_sources::Following;
 use crate::workbench::design::commands::DesignCommand;
 use crate::workbench::design_system::{PANEL_SECTION_H, WorkbenchIcon, elide_text};
 use crate::workbench::docks::navigator::rail::{self, RailDisclosure, RailFold};
@@ -250,7 +251,7 @@ pub enum DesignNavigatorSection {
     /// Drawn only by a design that places one; see [`rf_port_section`].
     RfPorts,
     Nets,
-    Excitations,
+    Stimuli,
     NamedSignals,
 }
 
@@ -270,7 +271,7 @@ impl DesignNavigatorSection {
             Self::Ports => "Ports",
             Self::RfPorts => "RF ports",
             Self::Nets => "Nets",
-            Self::Excitations => "Excitations",
+            Self::Stimuli => "Stimuli",
             Self::NamedSignals => "Named signals",
         }
     }
@@ -283,7 +284,7 @@ pub const DESIGN_NAVIGATOR_SECTION_ORDER: [DesignNavigatorSection; 8] = [
     DesignNavigatorSection::Ports,
     DesignNavigatorSection::RfPorts,
     DesignNavigatorSection::Nets,
-    DesignNavigatorSection::Excitations,
+    DesignNavigatorSection::Stimuli,
     DesignNavigatorSection::NamedSignals,
 ];
 
@@ -481,7 +482,7 @@ pub fn navigator(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
                     DesignNavigatorSection::Ports => port_section(ui, cx),
                     DesignNavigatorSection::RfPorts => rf_port_section(ui, cx),
                     DesignNavigatorSection::Nets => net_section(ui, cx),
-                    DesignNavigatorSection::Excitations => excitation_section(ui, cx),
+                    DesignNavigatorSection::Stimuli => stimulus_section(ui, cx),
                     DesignNavigatorSection::NamedSignals => named_signal_section(ui, cx),
                 };
             }
@@ -1187,7 +1188,7 @@ fn port_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
 
 // ------------------------------------------------- whole-design object rails
 
-/// Every excitation the design places, joined from the two readings a rail owes
+/// Every source the design places, joined from the two readings a rail owes
 /// its reader.
 ///
 /// - The occurrence in front of the reader is listed from the live editor
@@ -1301,6 +1302,17 @@ pub fn row_is_elsewhere<'a>(
     occurrence: Option<&'a crate::state::InstancePath>,
 ) -> Option<&'a crate::state::InstancePath> {
     occurrence.filter(|occurrence| **occurrence != model.workspace.content.occurrence_path())
+}
+
+/// Show placed instance `component_id` of `occurrence`, however deep it is
+/// drawn: the descent a row of this rail makes, for every other list that
+/// names an instance below the sheet on screen.
+pub fn show_placed_in_occurrence(
+    cx: &mut Cx<'_, DesignFeature>,
+    occurrence: &crate::state::InstancePath,
+    component_id: u64,
+) {
+    descend_to_placed(cx.state, cx.model, cx.wb, cx.runs, occurrence, component_id);
 }
 
 /// Land the session on the occurrence a row names, then select and centre the
@@ -1501,7 +1513,7 @@ fn rf_port_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
 /// already carries into the studio's Excitations page, so the two surfaces name
 /// the quantity the same way.
 pub fn rf_port_meta(port: &crate::simulation::placed_sources::PlacedRfPort) -> String {
-    // Run-scoped, exactly as the excitations rail counts it: a disabled
+    // Run-scoped, exactly as the Stimuli rail counts it: a disabled
     // instance is not in the run this plan would dispatch.
     let reading: Vec<_> = port
         .consumers
@@ -1511,7 +1523,7 @@ pub fn rf_port_meta(port: &crate::simulation::placed_sources::PlacedRfPort) -> S
     let readers = match reading.len() {
         // Stated rather than flagged, and in the studio page's own words. A
         // port no `.sp` run indexes is still terminating the design, which is
-        // not the case the excitation rail's `no reader` was written for —
+        // not the case the Stimuli rail's `no reader` was written for —
         // calling every termination in a time-domain testbench a finding is how
         // a rail stops being read.
         0 => "unused".to_owned(),
@@ -1573,7 +1585,14 @@ pub fn rf_port_tooltip(
     lines.join("\n")
 }
 
-/// Every excitation the design places, and what the plan reads each one as.
+/// Every independent source the design places, the stimulus each one follows,
+/// and what the plan reads each one as.
+///
+/// A follower's row names its stimulus where a local source states its
+/// waveform: the name is what the reader recognizes and what the Stimulus
+/// Library lists, and the waveform it stands for is in the hover. A follower
+/// of a stimulus the project no longer has is marked, because it drives
+/// nothing.
 ///
 /// The row worth finding is the one with no reader: a source that is drawn,
 /// will be netlisted, that no analysis in the plan names, and that none of the
@@ -1593,7 +1612,7 @@ pub fn rf_port_tooltip(
 /// or find it was the one rail whose rows answered to the pointer alone. The
 /// menu is offered only on the rows of the occurrence being edited, exactly as
 /// the hierarchy tree offers it only where its commands can act.
-pub fn excitation_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
+pub fn stimulus_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
     let scope = sheet_visibility::sheet_scope(ui.ctx());
     let query = normalized(cx.wb.navigator_filter());
     let sources = whole_design_sources(cx.model)
@@ -1608,13 +1627,18 @@ pub fn excitation_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
         })
         .filter(|source| {
             let occurrence = source.occurrence_label();
+            let follows = match &source.follows {
+                Following::Stimulus { name, .. } => name.as_str(),
+                Following::Nothing | Following::Missing => "",
+            };
             matches_query(
                 &query,
                 &[
                     source.reference.as_str(),
                     source.family,
                     source.key_figure.as_str(),
-                    "excitation",
+                    follows,
+                    "stimulus",
                     occurrence.as_str(),
                 ],
             )
@@ -1628,7 +1652,7 @@ pub fn excitation_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
     }
     if !navigator_section_header(
         ui,
-        DesignNavigatorSection::Excitations,
+        DesignNavigatorSection::Stimuli,
         &sources.len().to_string(),
     ) {
         return true;
@@ -1646,11 +1670,12 @@ pub fn excitation_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
             1 => reading[0].role.to_owned(),
             count => format!("{count} analyses"),
         };
-        let meta = format!(
-            "{} \u{00b7} {} \u{00b7} {readers}",
-            source.quantity(),
-            source.summary()
-        );
+        let drive = match &source.follows {
+            Following::Stimulus { name, .. } => name.clone(),
+            Following::Missing => "deleted stimulus".to_owned(),
+            Following::Nothing => source.summary(),
+        };
+        let meta = format!("{} \u{00b7} {drive} \u{00b7} {readers}", source.quantity());
         let elsewhere = row_is_elsewhere(cx.model, source.occurrence.as_ref());
         let response = occurrence_object_row(
             ui,
@@ -1659,7 +1684,7 @@ pub fn excitation_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
                 occurrence: elsewhere,
                 reference: source.reference.as_str(),
                 meta: meta.as_str(),
-                alert: false,
+                alert: source.follows == Following::Missing,
                 selected: elsewhere.is_none()
                     && cx
                         .model
@@ -1670,7 +1695,7 @@ pub fn excitation_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
                         .has_component(source.component_id),
             },
         )
-        .on_hover_text(excitation_tooltip(&source, elsewhere));
+        .on_hover_text(source_tooltip(&source, elsewhere));
         if let Some(occurrence) = elsewhere {
             if response.clicked() {
                 descend = Some((occurrence.clone(), source.component_id));
@@ -1739,9 +1764,9 @@ pub fn placed_object(model: &Model, component_id: u64, reference: &str) -> Optio
     })
 }
 
-/// The full reading of one excitation: where it is drawn, its terminals, and
-/// every analysis that names it with the part it plays there.
-fn excitation_tooltip(
+/// The full reading of one source: what drives it, where it is drawn, its
+/// terminals, and every analysis that names it with the part it plays there.
+fn source_tooltip(
     source: &crate::simulation::placed_sources::PlacedSource,
     elsewhere: Option<&crate::state::InstancePath>,
 ) -> String {
@@ -1750,6 +1775,15 @@ fn excitation_tooltip(
         source.reference,
         source.summary()
     )];
+    match &source.follows {
+        Following::Stimulus { name, .. } => lines.push(format!("Follows the stimulus {name}")),
+        Following::Missing => lines.push(
+            "Follows a stimulus this project no longer has, so it drives nothing. Use another \
+             stimulus on it, or make it a local copy."
+                .to_owned(),
+        ),
+        Following::Nothing => {}
+    }
     if let Some(occurrence) = elsewhere {
         lines.push(format!("Drawn in {occurrence} \u{00b7} click to open it"));
     }
@@ -1778,10 +1812,10 @@ fn excitation_tooltip(
 }
 
 /// The saved probes this plan reads, which is what "named signal" means once
-/// the Excitations section above owns every placed source.
+/// the Stimuli section above owns every placed source.
 ///
 /// This section used to list the sources too, so a drawing with eight sources
-/// carried each of them twice in one rail -- once under Excitations with its
+/// carried each of them twice in one rail -- once under Stimuli with its
 /// reader count, and once here saying only "source". The second listing said
 /// strictly less than the first.
 fn named_signal_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {

@@ -384,6 +384,20 @@ impl Request for OpenPropertyEditor {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
+/// Show placed instance `component_id` of `occurrence`, which is not the
+/// occurrence on screen: descend the hierarchy to it, then select and centre
+/// the instance there. Raised by the reveal every list that names an
+/// instance comes through, and taken straight after the call that raised it.
+#[derive(Clone, Debug)]
+pub struct ShowPlacedInstance {
+    pub occurrence: crate::state::InstancePath,
+    pub component_id: u64,
+}
+
+impl Request for ShowPlacedInstance {
+    const DRAIN: Drain = Drain::AfterContribution;
+}
+
 /// Show the named definition in the Stimulus Library workspace. Raised by the
 /// Simulation Studio's Excitations rows, and taken straight after the page
 /// that raised it has drawn.

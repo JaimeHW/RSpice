@@ -536,13 +536,7 @@ fn folding_one_navigator_section_leaves_the_others_open() {
     panel.click("Ports");
 
     assert_eq!(panel.expanded("Ports"), Some(false));
-    for title in [
-        "Masters",
-        "Occurrences",
-        "Nets",
-        "Excitations",
-        "Named signals",
-    ] {
+    for title in ["Masters", "Occurrences", "Nets", "Stimuli", "Named signals"] {
         assert_eq!(
             panel.expanded(title),
             Some(true),
@@ -581,13 +575,7 @@ fn down_from_the_filter_steps_into_the_rail_and_the_vertical_keys_walk_it() {
         "and Down steps out of the query onto the rail's first row"
     );
 
-    for title in [
-        "Occurrences",
-        "Ports",
-        "Nets",
-        "Excitations",
-        "Named signals",
-    ] {
+    for title in ["Occurrences", "Ports", "Nets", "Stimuli", "Named signals"] {
         panel.press(egui::Key::ArrowDown);
         assert_eq!(
             panel.focused(),
@@ -604,7 +592,7 @@ fn down_from_the_filter_steps_into_the_rail_and_the_vertical_keys_walk_it() {
     );
 
     panel.press(egui::Key::ArrowUp);
-    assert_eq!(panel.focused(), Some("Excitations"), "and Up walks back");
+    assert_eq!(panel.focused(), Some("Stimuli"), "and Up walks back");
 
     panel.press(egui::Key::Home);
     assert_eq!(panel.focused(), Some("Masters"), "Home reaches the top");
@@ -733,25 +721,21 @@ fn the_horizontal_keys_disclose_a_hierarchy_row_and_climb_out_of_it() {
 #[test]
 fn right_on_an_open_rail_that_holds_nothing_is_not_a_step_down() {
     let mut panel = NavigatorPanel::open(interface_design());
-    assert_eq!(
-        panel.expanded("Excitations"),
-        Some(true),
-        "the rail is open"
-    );
+    assert_eq!(panel.expanded("Stimuli"), Some(true), "the rail is open");
     assert!(
         panel
-            .rows_under("Excitations")
+            .rows_under("Stimuli")
             .iter()
             .all(|run| run.to_lowercase().contains("no sources placed")),
         "and this design placed nothing in it: {:?}",
-        panel.rows_under("Excitations")
+        panel.rows_under("Stimuli")
     );
 
     panel.focus_filter();
     let mut landed = false;
     for _ in 0..40 {
         panel.press(egui::Key::ArrowDown);
-        if panel.focused() == Some("Excitations") {
+        if panel.focused() == Some("Stimuli") {
             landed = true;
             break;
         }
@@ -761,7 +745,7 @@ fn right_on_an_open_rail_that_holds_nothing_is_not_a_step_down() {
     panel.press(egui::Key::ArrowRight);
     assert_eq!(
         panel.focused(),
-        Some("Excitations"),
+        Some("Stimuli"),
         "and Right leaves the keyboard on it rather than walking past it"
     );
 }

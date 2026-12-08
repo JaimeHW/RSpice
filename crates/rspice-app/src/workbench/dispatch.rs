@@ -74,8 +74,9 @@ use rspice_app_workbench::workbench::framework::requests::{
     ExportDataset, FollowSchematicGrid, MarkFailureSites, OpenInDesign, OpenInVerify,
     OpenPropertyEditor, OpenRunSetup, OpenStimulusDefinition, OpenSymbolAuthoring, OpenTestAt,
     PrintActiveView, ProjectFileAction, PromptAfterCommands, RevealExecutedDeck, RevealModel,
-    RunPlanAnyway, SetFamilyFilter, SheetRequest, ShowOnSchematic, ShowProjectDeck,
-    ShowSchematicAnnotations, ShowSweepOutput, ShowWaveforms, StateFile, VoidVerilogAEvidence,
+    RunPlanAnyway, SetFamilyFilter, SheetRequest, ShowOnSchematic, ShowPlacedInstance,
+    ShowProjectDeck, ShowSchematicAnnotations, ShowSweepOutput, ShowWaveforms, StateFile,
+    VoidVerilogAEvidence,
 };
 
 /// The run Sweep value asked for, started in the next frame's preparation:
@@ -594,12 +595,22 @@ impl RSpiceApp {
                  component_id,
                  occurrence,
              }| {
-                crate::workbench::app::actions::reveal::placed_instance(
-                    &mut app.state,
-                    occurrence.as_ref(),
-                    component_id,
-                );
-                app.state.open_property_editor(component_id);
+                // Properties open only once the session stands on the
+                // instance: its id names another part on any other sheet.
+                if show_placed_instance(app, occurrence.as_ref(), component_id) {
+                    app.state.open_property_editor(component_id);
+                }
+            },
+        );
+        requests::drain(
+            self,
+            |app| &mut app.state.workbench.outbox,
+            |app,
+             ShowPlacedInstance {
+                 occurrence,
+                 component_id,
+             }| {
+                show_placed_instance(app, Some(&occurrence), component_id);
             },
         );
         requests::drain(
@@ -807,6 +818,37 @@ pub(crate) fn open_task_deck(
     );
     state.prompt(text);
     false
+}
+
+/// Show the design with placed instance `component_id` selected and
+/// centred, in whatever occurrence it is drawn, and whether the session now
+/// stands on it. An instance below the sheet on screen is reached by the
+/// design navigator's own descent; one that cannot be reached is left
+/// unselected, because its id names another part on the sheet in front.
+fn show_placed_instance(
+    app: &mut RSpiceApp,
+    occurrence: Option<&rspice_app_state::state::InstancePath>,
+    component_id: u64,
+) -> bool {
+    use rspice_app_workbench::workbench::app::reveal::reaches_in;
+    match occurrence.filter(|occurrence| !reaches_in(&app.state.model, Some(occurrence))) {
+        Some(occurrence) => {
+            app.state.workbench.activate(Workspace::Design);
+            rspice_app_design::workbench::design::navigator::show_placed_in_occurrence(
+                &mut features::cx::<DesignFeature>(app),
+                occurrence,
+                component_id,
+            );
+        }
+        None => {
+            crate::workbench::app::actions::reveal::placed_instance(
+                &mut app.state,
+                None,
+                component_id,
+            );
+        }
+    }
+    reaches_in(&app.state.model, occurrence)
 }
 
 /// Have the source feature carry out what the netlist page's editor raised,

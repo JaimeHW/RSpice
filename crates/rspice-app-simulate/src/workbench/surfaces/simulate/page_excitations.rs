@@ -700,7 +700,7 @@ fn verb_unavailable(verb: &SourceVerb, unreachable: Option<&'static str>) -> Opt
 fn unreachable(model: &Model, occurrence: Option<&InstancePath>) -> Option<&'static str> {
     elsewhere(model, occurrence).is_some().then_some(
         "It is drawn inside another sheet. Open that sheet from the design navigator's \
-         Excitations rail first.",
+         Stimuli rail first.",
     )
 }
 
@@ -797,7 +797,7 @@ fn row_tooltip(identity: &str, elsewhere: Option<&InstancePath>) -> String {
         |occurrence| {
             format!(
                 "It is drawn inside {occurrence}. Open that occurrence from the design \
-                 navigator's Excitations rail to select it."
+                 navigator's Stimuli rail to select it."
             )
         },
     );

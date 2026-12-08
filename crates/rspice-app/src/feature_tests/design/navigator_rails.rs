@@ -511,7 +511,7 @@ fn the_excitation_rail_lists_every_occurrence_the_run_reaches_a_source_through()
          where the run reaches its source"
     );
     assert_eq!(
-        panel.stated_count("Excitations").as_deref(),
+        panel.stated_count("Stimuli").as_deref(),
         Some("3"),
         "the band counts what the run drives, not what the sheet holds"
     );
@@ -579,6 +579,76 @@ fn an_excitation_of_another_occurrence_opens_it_rather_than_selecting_here() {
             .selection
             .has_component(711),
         "and selects the instance there, once the session is standing on it"
+    );
+}
+
+/// Show on a stimulus reaches a follower drawn two levels down: it opens the
+/// occurrence the source is drawn in, selects the source there and centres
+/// the view on it. It used to bring Design forward on the root and stop.
+#[test]
+fn show_reaches_a_follower_drawn_two_levels_down() {
+    use rspice_app_design::workbench::design::commands::DesignCommand;
+
+    let mut app = RSpiceApp::test_instance();
+    app.state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .push(placed(721, "XA", "work", "mid"));
+    app.state.sync_active_schematic_to_workspace();
+    let mut mid = SchematicState::default();
+    mid.document_mut_for_test()
+        .components
+        .push(placed(722, "XB", "work", "leaf"));
+    add_master(&mut app.state.model, "work", "mid", mid);
+    let stimulus = super::stimulus_link_drawn::definition(
+        "sensor_drive",
+        ComponentType::VoltageSourceSin,
+        "0",
+        "va=3m freq=1k",
+    );
+    let mut follower = source(731, ComponentType::VoltageSourceSin, "V1", "");
+    stimulus
+        .use_on(&mut follower)
+        .expect("the source follows the stimulus");
+    let mut leaf = SchematicState::default();
+    leaf.document_mut_for_test().components.push(follower);
+    add_master(&mut app.state.model, "work", "leaf", leaf);
+    app.state
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .insert(stimulus)
+        .expect("insert");
+    app.state.design.selected_stimulus_definition = Some("sensor_drive".to_owned());
+    app.state.workbench.activate(Workspace::Stimulus);
+
+    app.execute_command_key(DesignCommand::ShowUserOnSchematic.key());
+    app.after_contribution();
+
+    let state = &app.state;
+    assert_eq!(
+        state.model.workspace.content.occurrence_path(),
+        InstancePath::root()
+            .child("XA")
+            .and_then(|path| path.child("XB"))
+            .expect("the fixture path is nameable"),
+        "Show lands on the occurrence the follower is drawn in"
+    );
+    assert_eq!(
+        state.model.workspace.content.active_view,
+        CellViewRef::new("work", "leaf", "schematic")
+    );
+    let editor = &state.model.schematic.session.editor;
+    assert!(
+        editor.selection.has_component(731),
+        "and selects the follower there"
+    );
+    assert!(
+        editor.center_request.is_some(),
+        "and centres the view on it"
     );
 }
 
