@@ -86,7 +86,7 @@ fn carries_only_an_ac_magnitude(component: &Component) -> bool {
 /// seconds, read as the netlist generator writes the source: a pulse train's
 /// period (2 µs when none is set), a sine's 1/f (1 MHz when none is set), and
 /// the span of a piecewise-linear table.
-fn period(component: &Component) -> Option<f64> {
+pub(super) fn period(component: &Component) -> Option<f64> {
     let params = parse_params_string(&component.params);
     let number = |keys: &[&str]| {
         keys.iter()

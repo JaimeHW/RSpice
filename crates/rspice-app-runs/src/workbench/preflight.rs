@@ -19,6 +19,7 @@
 
 mod engine_refusals;
 pub(crate) mod first_run;
+mod periodic_refusal;
 mod test_stimuli;
 
 use crate::diagnostics::{LogSeverity, LogSource};
@@ -332,10 +333,15 @@ pub(crate) fn preparation_issue(state: &impl RunHost, error: &PreparationError) 
     PreflightIssue {
         check: check.to_owned(),
         headline: None,
-        observed: error.catalogued_limit().map_or_else(
-            || error.message().to_owned(),
-            |refusal| state.resource_refusal(refusal, None),
-        ),
+        observed: match (error.catalogued_limit(), error.unrepeated_source()) {
+            (Some(refusal), _) => state.resource_refusal(refusal, None),
+            // A source that does not repeat over a periodic analysis's
+            // period is said in the project's words, not the engine's.
+            (None, Some(unrepeated)) => {
+                periodic_refusal::unrepeated_source_sentence(state.model(), unrepeated)
+            }
+            (None, None) => error.message().to_owned(),
+        },
         required: required.to_owned(),
         remediation: match (error.directive_note(), error.subject()) {
             // A card a SPICE directive note wrote is repaired on the note.

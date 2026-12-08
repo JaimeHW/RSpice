@@ -253,3 +253,100 @@ fn deleting_a_chosen_stimulus_names_the_test_and_undo_gives_back_its_choice() {
         "and so is the test's choice"
     );
 }
+
+/// The RC lowpass with its drive drawn as a 1 kHz sine and a periodic
+/// steady state at 1 kHz taking its tone from the drive.
+fn rc_in_periodic_steady_state() -> (RSpiceApp, u64) {
+    use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind};
+
+    let (mut app, vin, _) = rc_with_chirp();
+    let drive = app
+        .state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .iter_mut()
+        .find(|component| component.id == vin)
+        .expect("the drive");
+    drive.kind = ComponentType::VoltageSourceSin;
+    drive.value.clear();
+    drive.params = "vo=0 va=1 freq=1k".to_owned();
+    app.state.sync_active_schematic_to_workspace();
+    let mut pss = AnalysisDraft::for_kind(AnalysisKind::Pss);
+    if let AnalysisDraft::Pss(setup) = &mut pss {
+        "1k".clone_into(&mut setup.fund_freq);
+        "VIN".clone_into(&mut setup.tone_sources);
+    }
+    let plan = app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("the test plan resolves");
+    let position = plan.instances().len();
+    plan.insert_draft_with_id(
+        rspice_app_state::product::AnalysisInstanceId::new(),
+        pss,
+        true,
+        position,
+    )
+    .expect("a periodic steady state has no prerequisites");
+    (app, vin)
+}
+
+/// What the check says stops the run over the analyses.
+fn analyses_stopped(app: &mut RSpiceApp) -> Vec<String> {
+    start(&mut app.state, &mut app.simulation_controller, false);
+    app.settle_preflight();
+    app.state
+        .runs
+        .preflight
+        .report
+        .clone()
+        .expect("the check reports")
+        .blockers
+        .into_iter()
+        .filter(|issue| issue.check == "Analyses")
+        .map(|issue| issue.observed)
+        .collect()
+}
+
+/// A periodic steady state takes its tone from what drives the source in
+/// this test: the drawn 1 kHz sine repeats over its 1 ms period, and a chosen
+/// 300 µs clock does not, which the check says in the project's words.
+#[test]
+fn a_periodic_steady_state_reads_the_chosen_stimulus_and_says_why_it_cannot_run() {
+    let (mut drawn, _) = rc_in_periodic_steady_state();
+    assert_eq!(
+        analyses_stopped(&mut drawn),
+        Vec::<String>::new(),
+        "the drawn sine repeats every 1 ms"
+    );
+
+    let (mut app, vin) = rc_in_periodic_steady_state();
+    let mut clock = StimulusDefinition::new("vin_clock", ComponentType::VoltageSourcePulse, || 43)
+        .expect("a stimulus");
+    clock.params = "v1=0 v2=1 td=0 tr=1u tf=1u pw=100u per=300u".to_owned();
+    let id = clock.id();
+    app.state
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .insert(clock)
+        .expect("the library takes it");
+    app.state
+        .model
+        .choose_test_stimulus(vin, id)
+        .expect("the test chooses the clock");
+    assert_eq!(
+        analyses_stopped(&mut app),
+        vec![
+            "Periodic steady state cannot run: VIN is driven by 'vin_clock', which repeats \
+             every 300 \u{b5}s, and the analysis's period of 1 ms is not a whole number of \
+             those."
+                .to_owned()
+        ]
+    );
+}

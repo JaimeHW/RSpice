@@ -576,6 +576,12 @@ impl PreparedTask {
         &self.task
     }
 
+    /// What the task is called where the reader sees it: its analysis's
+    /// name, as the analyses table shows it.
+    pub(crate) fn label(&self) -> &str {
+        &self.label
+    }
+
     /// Generated AC and noise tables belong to their analysis, even when
     /// instances share a name.
     pub fn authored_ac_data_cards(&self) -> Option<&str> {

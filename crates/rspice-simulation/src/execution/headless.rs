@@ -323,7 +323,7 @@ pub fn prepare_headless_run(
     crate::preparation::validate_prepared_periodic_sources(
         tasks
             .iter()
-            .map(|task| (task.instance_id(), &task.queued_analysis().spec)),
+            .map(|task| (task.label(), &task.queued_analysis().spec)),
         &expanded,
         &input.veriloga_runtimes,
         &data_files,

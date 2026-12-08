@@ -64,6 +64,40 @@ struct PreparationAsides {
     /// The part of the test the failure is about, when the stage alone does
     /// not say: the corners and sweeps, or the outputs.
     subject: Option<PreparationSubject>,
+    /// The source a periodic analysis refused for not repeating over its
+    /// period.
+    unrepeated: Option<UnrepeatedSource>,
+}
+
+/// A source a periodic analysis cannot solve over, because it does not
+/// repeat over the analysis's period: what a reader is told in the project's
+/// words rather than the engine's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnrepeatedSource {
+    /// What the analyses table calls the analysis.
+    pub analysis: String,
+    /// The source, as the deck names it.
+    pub source: String,
+    /// The analysis's period in seconds, held as its bits so a failure stays
+    /// comparable.
+    period: u64,
+}
+
+impl UnrepeatedSource {
+    #[must_use]
+    pub fn new(analysis: impl Into<String>, source: impl Into<String>, period: f64) -> Self {
+        Self {
+            analysis: analysis.into(),
+            source: source.into(),
+            period: period.to_bits(),
+        }
+    }
+
+    /// The analysis's period, in seconds.
+    #[must_use]
+    pub fn period(&self) -> f64 {
+        f64::from_bits(self.period)
+    }
 }
 
 /// The part of a test a failure is about, where the reader changes it.
@@ -141,6 +175,22 @@ impl PreparationError {
         self.asides
             .as_ref()
             .and_then(|asides| asides.subject.as_ref())
+    }
+
+    /// The same failure, as a periodic analysis refusing `source` for not
+    /// repeating over its period.
+    #[must_use]
+    pub fn unrepeated(mut self, source: UnrepeatedSource) -> Self {
+        self.asides.get_or_insert_with(Box::default).unrepeated = Some(source);
+        self
+    }
+
+    /// The source a periodic analysis refused for not repeating over its
+    /// period, when that is the failure.
+    pub fn unrepeated_source(&self) -> Option<&UnrepeatedSource> {
+        self.asides
+            .as_ref()
+            .and_then(|asides| asides.unrepeated.as_ref())
     }
 
     /// The SPICE directive note line the failure is on, if a note wrote the

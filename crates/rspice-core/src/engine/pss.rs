@@ -1768,21 +1768,27 @@ impl Engine {
             if index & 0x1f == 0 && abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
+            // Each refusal names the source it refuses, typed, so a frontend
+            // can say which source in its own words.
             if !periodic {
                 if autonomous {
-                    return Err(SimulationError::unsupported_capability(
+                    return Err(UnsupportedCapabilityError::new(
                         "analysis.pss.autonomous_source_waveform",
                         format!(
                             "autonomous PSS source '{name}' must be constant throughout the free-running orbit [0, {period:e}] s, including its outgoing endpoint; place startup kicks outside that window or use driven PSS"
                         ),
-                    ));
+                    )
+                    .for_instance(name)
+                    .into());
                 }
-                return Err(SimulationError::unsupported_capability(
+                return Err(UnsupportedCapabilityError::new(
                     "analysis.pss.driven_source_waveform",
                     format!(
                         "PSS source '{name}' is not certified periodic with period {period:e} s from the source time origin; its frequencies must be integer multiples of the carrier and its startup prefix must repeat"
                     ),
-                ));
+                )
+                .for_instance(name)
+                .into());
             }
             if interval == Some(0.0) {
                 return Err(PssError::InvalidConfig(format!(
@@ -1842,7 +1848,7 @@ impl Engine {
                 return Err(SimulationError::Aborted);
             }
             if !periodic {
-                return Err(SimulationError::unsupported_capability(
+                return Err(UnsupportedCapabilityError::new(
                     if autonomous {
                         "analysis.pss.autonomous_source_waveform"
                     } else {
@@ -1856,7 +1862,9 @@ impl Engine {
                             "time periodicity"
                         }
                     ),
-                ));
+                )
+                .for_instance(name)
+                .into());
             }
             integral_rates.map_err(SimulationError::Circuit)?;
             ensure_sampling(name, cycles, interval)?;
