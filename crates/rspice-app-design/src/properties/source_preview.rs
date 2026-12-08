@@ -404,15 +404,16 @@ pub(crate) fn source_curve(
     source_curves(&[preview_spec(component, source_data, variables)], timing)
 }
 
-/// The values a preview was drawn with, as one line: `VDD = 3.3, IBIAS = 0.0001`.
-pub(crate) fn values_used(used: &[VariableUsed]) -> Option<String> {
+/// The values a preview was drawn with, as one line in the reader's
+/// significant digits: `VDD = 3.3, IBIAS = 0.0001`.
+pub(crate) fn values_used(used: &[VariableUsed], digits: usize) -> Option<String> {
     (!used.is_empty()).then(|| {
         used.iter()
             .map(|variable| {
                 format!(
                     "{} = {}",
                     variable.name,
-                    rspice_results::number_format::fmt_reading(variable.value, "", 6)
+                    rspice_results::number_format::fmt_reading(variable.value, "", digits)
                 )
             })
             .collect::<Vec<_>>()
@@ -1268,13 +1269,14 @@ pub(crate) fn paint_preview_card(
     curves: &SourceCurves,
     timing: PreviewTiming,
     unit: &str,
+    digits: usize,
 ) {
     let Some(curve) = curves.curves.first() else {
         return;
     };
     // The values a variable-held field was drawn with, said where the curve
     // is, so a reader knows which test's numbers they are looking at.
-    let caption = match values_used(&curves.used) {
+    let caption = match values_used(&curves.used, digits) {
         Some(values) => curves.caption(0, &format!("Waveform with {values}")),
         None => curves.caption(0, "Waveform"),
     };

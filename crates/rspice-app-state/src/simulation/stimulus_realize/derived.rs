@@ -114,6 +114,8 @@ pub enum Reading {
         /// The magnitude's unit.
         unit: String,
     },
+    /// The time something starts again from: `from 2 µs`.
+    From(f64),
     /// Words.
     Words(String),
 }
@@ -135,6 +137,7 @@ impl Reading {
                 quantity(*magnitude, unit, digits),
                 quantity(*degrees, "\u{b0}", digits)
             ),
+            Self::From(time) => format!("from {}", quantity(*time, "s", digits)),
             Self::Words(words) => words.clone(),
         }
     }
@@ -1408,7 +1411,7 @@ fn table_readouts(shape: &SourceSpec, unit: &str) -> Vec<Readout> {
 /// What a table's repeat does.
 fn repeat_reading(repeat_from: Option<f64>) -> Reading {
     match repeat_from {
-        Some(knot) => Reading::Words(format!("from {}", fmt_reading(knot, "s", 4))),
+        Some(knot) => Reading::From(knot),
         None => Reading::Words("never".to_owned()),
     }
 }
@@ -1771,6 +1774,14 @@ mod tests {
         assert_eq!(readout(&realization, "repeats"), "never");
         assert_eq!(realization.markers.len(), 3);
         assert_eq!(realization.markers[1].index, 1);
+    }
+
+    #[test]
+    fn a_repeat_reads_its_time_in_the_readers_digits() {
+        let repeat = repeat_reading(Some(1.234_567e-3));
+        assert_eq!(repeat.text(3), "from 1.23 ms");
+        assert_eq!(repeat.text(6), "from 1.23457 ms");
+        assert_eq!(repeat_reading(Some(2e-6)).text(6), "from 2 µs");
     }
 
     #[test]

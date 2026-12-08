@@ -867,7 +867,7 @@ fn a_fast_source_is_previewed_over_its_first_periods() {
         "the caption never said what part of the run it shows: {runs:?}"
     );
     assert!(
-        runs.iter().any(|run| run.starts_with("TRAN 1ms")),
+        runs.iter().any(|run| run.starts_with("TRAN 1 ms")),
         "the run's own window left the header: {runs:?}"
     );
     assert!(

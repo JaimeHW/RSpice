@@ -876,7 +876,17 @@ fn the_timing_caption_names_the_transient_and_whether_the_test_holds_one() {
             ..PreviewTiming::default()
         }
         .caption(),
-        "TRAN 1ms · TSTEP 10ns"
+        "TRAN 1 ms · TSTEP 10 ns"
+    );
+    assert_eq!(
+        PreviewTiming {
+            tstep: 2.5e-9,
+            tstop: 1.5e-6,
+            from_analysis: true,
+            ..PreviewTiming::default()
+        }
+        .short_caption(),
+        "TRAN 1.5 µs"
     );
     assert!(
         PreviewTiming {
@@ -886,7 +896,7 @@ fn the_timing_caption_names_the_transient_and_whether_the_test_holds_one() {
             ..PreviewTiming::default()
         }
         .caption()
-        .starts_with("Default TRAN 1ms")
+        .starts_with("Default TRAN 1 ms")
     );
 }
 

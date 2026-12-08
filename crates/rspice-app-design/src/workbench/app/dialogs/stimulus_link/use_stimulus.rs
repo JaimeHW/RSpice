@@ -208,6 +208,13 @@ pub(super) fn render(
         &session.variables,
     );
     let messages = workbench.messages();
+    let digits = usize::from(
+        model
+            .preferences
+            .result_presentation_policy()
+            .displayed_significant_digits()
+            .get(),
+    );
     let groups = use_groups(messages, model, component, &session.filter, cache);
     let library = &model.workspace.content.stimulus_library;
     let picked = session.pick.as_ref().and_then(|name| {
@@ -325,6 +332,7 @@ pub(super) fn render(
                     session,
                     component,
                     model.source_data(),
+                    digits,
                     Picked {
                         definition: picked.as_ref(),
                         after: after.as_ref(),
@@ -631,6 +639,7 @@ fn preview_pane(
     session: &StimulusLinkDialogState,
     component: &Component,
     source_data: NetlistSourceData<'_>,
+    digits: usize,
     picked: Picked<'_>,
 ) {
     let Picked {
@@ -710,7 +719,7 @@ fn preview_pane(
                     window: Some(session.timing),
                 },
             );
-            if let Some(values) = source_preview::values_used(&curves.used) {
+            if let Some(values) = source_preview::values_used(&curves.used, digits) {
                 ui.add_space(4.0);
                 shell::caption_row(
                     ui,

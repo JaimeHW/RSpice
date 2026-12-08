@@ -21,6 +21,7 @@ pub fn render_tabbed_property_dialog(
     model_library_manager: &crate::state::ModelLibraryManager,
     quantity_policy: QuantityPresentationPolicy,
     number_locale: UiNumberLocale,
+    significant_digits: usize,
     read_only: bool,
 ) -> ComponentPropertyDialogResult {
     if !state.open {
@@ -62,6 +63,7 @@ pub fn render_tabbed_property_dialog(
             occurrence: &state.preview_occurrence,
             stimulus_library,
             registry,
+            significant_digits,
         },
     };
     let result = render_component_property_dialog(ctx, &mut state.draft, view, &mut services);
@@ -149,6 +151,9 @@ struct ComponentPreview<'a> {
     /// run draws a noise train for.
     occurrence: &'a crate::state::InstancePath,
     registry: &'a PropertyEditorSchema,
+    /// The reader's significant digits, which the values a preview was drawn
+    /// with are spelled in.
+    significant_digits: usize,
 }
 
 struct ComponentDialogServices<'a> {
@@ -288,7 +293,13 @@ fn source_preview_card(
             .map(|source| source.under(preview.occurrence))
         });
     let curves = crate::properties::source_preview::source_curves(&[spec], timing);
-    crate::properties::source_preview::paint_preview_card(ui, &curves, timing, unit);
+    crate::properties::source_preview::paint_preview_card(
+        ui,
+        &curves,
+        timing,
+        unit,
+        preview.significant_digits,
+    );
 }
 
 /// The instance as the draft currently describes it.
@@ -587,6 +598,7 @@ mod tests {
             occurrence: &state.preview_occurrence,
             stimulus_library: &NO_STIMULI,
             registry,
+            significant_digits: 4,
         }
     }
 

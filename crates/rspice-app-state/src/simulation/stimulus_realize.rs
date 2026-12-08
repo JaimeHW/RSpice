@@ -404,25 +404,30 @@ impl PreviewTiming {
     /// the test's.
     #[must_use]
     pub fn caption(&self) -> String {
-        let stop = crate::state::format_engineering(self.tstop);
-        let step = crate::state::format_engineering(self.tstep);
+        let (stop, step) = (spelled_time(self.tstop), spelled_time(self.tstep));
         if self.from_analysis {
-            format!("TRAN {stop}s · TSTEP {step}s")
+            format!("TRAN {stop} · TSTEP {step}")
         } else {
-            format!("Default TRAN {stop}s · TSTEP {step}s: the active test has no transient")
+            format!("Default TRAN {stop} · TSTEP {step}: the active test has no transient")
         }
     }
 
     /// [`Self::caption`] without the step, for a title with no room for it.
     #[must_use]
     pub fn short_caption(&self) -> String {
-        let stop = crate::state::format_engineering(self.tstop);
+        let stop = spelled_time(self.tstop);
         if self.from_analysis {
-            format!("TRAN {stop}s")
+            format!("TRAN {stop}")
         } else {
-            format!("Default TRAN {stop}s")
+            format!("Default TRAN {stop}")
         }
     }
+}
+
+/// A transient time the way the plot under it spells time: `1 ms`, `10 ns`,
+/// with the space before the unit and the digits the field was given.
+fn spelled_time(seconds: f64) -> String {
+    rspice_results::number_format::fmt_reading(seconds, "s", 6)
 }
 
 /// This spec's value at one instant, as the engine steps it.

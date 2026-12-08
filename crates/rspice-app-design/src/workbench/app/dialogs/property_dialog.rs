@@ -44,6 +44,13 @@ impl PropertyDialog<'_> {
         }
         let quantity_policy = self.model.preferences.quantity_presentation_policy();
         let number_locale = self.workbench.number_locale;
+        let significant_digits = usize::from(
+            self.model
+                .preferences
+                .result_presentation_policy()
+                .displayed_significant_digits()
+                .get(),
+        );
         self.dialog.draft.standard_series = self.model.workspace.content.standard_value_series;
         let editor_context = component_editor_context(self.dialog, self.model);
         let result = render_tabbed_property_dialog(
@@ -55,6 +62,7 @@ impl PropertyDialog<'_> {
             &self.model.model_library_manager,
             quantity_policy,
             number_locale,
+            significant_digits,
             // Opened on a read-only view, the editor shows the part's values
             // read-only. A draft made before the view became read-only stays
             // as it was typed, with the reason it cannot be applied.
