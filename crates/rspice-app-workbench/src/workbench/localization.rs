@@ -1065,7 +1065,6 @@ define_messages! {
     StimulusQuantityVoltage => "Voltage",
     StimulusQuantityCurrent => "Current",
     StimulusFieldPurpose => "Purpose",
-    StimulusBrowserEmpty => "This project has no stimulus definitions",
     StimulusBrowserNoMatch => "No definition matches this filter",
     StimulusBrowserClearFilters => "Clear filters",
     StimulusUsersSection => "Used by",

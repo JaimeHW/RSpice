@@ -214,16 +214,15 @@ fn a_filter_shows_its_matches_expanded_even_where_the_group_was_folded() {
 }
 
 /// An empty library and a filter that matched nothing are different facts.
-/// The filter's offers the press that undoes it; the empty library's New is
-/// the centre's, so the list says only that it is empty.
+/// The filter's offers the press that undoes it; the empty library is said
+/// once, by the centre with its New, so the list shows nothing.
 #[test]
 fn an_unauthored_library_and_a_filter_that_matched_nothing_read_differently() {
     let mut empty = RSpiceApp::test_instance();
     let published = browser(&mut empty);
-    assert!(published.contains(&"This project has no stimulus definitions".to_owned()));
     assert!(
-        !published.iter().any(|run| run.starts_with("New")),
-        "the list offered a second New: {published:?}"
+        published.is_empty(),
+        "the list said something of an empty library: {published:?}"
     );
 
     let mut filtered = RSpiceApp::test_instance();
@@ -238,7 +237,6 @@ fn an_unauthored_library_and_a_filter_that_matched_nothing_read_differently() {
     let published = browser(&mut filtered);
     assert!(published.contains(&"No definition matches this filter".to_owned()));
     assert!(published.contains(&"Clear filters".to_owned()));
-    assert!(!published.contains(&"This project has no stimulus definitions".to_owned()));
 }
 
 /// The footer band states what the reader has to act on: what the audit found.

@@ -126,9 +126,8 @@ enum Asked {
 pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     let messages = cx.wb.messages();
     if cx.model.workspace.content.stimulus_library.is_empty() {
-        // The centre offers New on an empty library; the list says only
-        // that it is empty.
-        empty_navigator_row(ui, &messages.text(MessageId::StimulusBrowserEmpty));
+        // The centre says the library is empty and offers New; the list
+        // shows nothing below its search, so the empty state is said once.
         return;
     }
     // The minis are lifted out of the workbench for the length of the frame so
