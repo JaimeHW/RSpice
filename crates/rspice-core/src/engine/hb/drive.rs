@@ -32,6 +32,9 @@ impl Engine {
             SourceSpec::Sin { amplitude, frequency, .. } if *amplitude != 0.0 => {
                 harmonic(*frequency, "SIN")
             }
+            SourceSpec::MultiTone(source) => {
+                Self::hb_multi_tone_required_harmonic(source, fundamental)
+            }
             SourceSpec::Pulse { v1, v2, period, .. } if v1 != v2 => {
                 harmonic(period.recip(), "PULSE")
             }
@@ -64,6 +67,7 @@ impl Engine {
         retained_capacity: Option<usize>,
         abort: &dyn AbortSignal,
     ) -> Result<HbConfig, SimulationError> {
+        Self::hb_validate_multi_tone_harmonics(circuit, config.fundamental_freq)?;
         let sources = circuit
             .voltage_sources
             .source_specs
@@ -305,6 +309,9 @@ impl Engine {
                     harmonics: vec![(harmonic, *amplitude, phase)],
                 })
             }
+            SourceSpec::MultiTone(source) => {
+                Self::hb_multi_tone_spectrum(source, config, !drive_harmonics.is_empty())
+            }
             SourceSpec::Pulse {
                 v1,
                 v2,
@@ -380,7 +387,9 @@ impl Engine {
         }
     }
 
-    fn hb_merge_source_harmonics(harmonics: &mut Vec<(usize, Value, Value)>) {
+    pub(in crate::engine::hb) fn hb_merge_source_harmonics(
+        harmonics: &mut Vec<(usize, Value, Value)>,
+    ) {
         let mut merged = std::collections::BTreeMap::<usize, Complex64>::new();
         for (harmonic, amplitude, phase) in harmonics.drain(..) {
             *merged.entry(harmonic).or_default() += Complex64::from_polar(amplitude, phase);
@@ -1224,7 +1233,7 @@ impl Engine {
 }
 
 /// `value` hertz with an SI prefix, as a refusal states a frequency: `1 MHz`.
-fn hertz(value: Value) -> String {
+pub(super) fn hertz(value: Value) -> String {
     const PREFIXES: [(Value, &str); 5] =
         [(1e12, "T"), (1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, "")];
     let (scale, prefix) = PREFIXES

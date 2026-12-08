@@ -1373,6 +1373,12 @@ impl VoltageSources {
                 let frequency = Self::resolve_sin_frequency(*frequency, context);
                 Some(0.1 / frequency)
             }
+            SourceSpec::MultiTone(source) => source
+                .tones()
+                .iter()
+                .map(|tone| tone.frequency)
+                .reduce(Value::max)
+                .map(|frequency| 0.1 / frequency),
             _ => None,
         }
     }
@@ -1418,6 +1424,13 @@ impl VoltageSources {
                 let frequency = Self::resolve_sin_frequency(*frequency, context);
                 Self::chord_step(*amplitude, frequency, time >= *delay)
             }
+            SourceSpec::MultiTone(source) => source
+                .tones()
+                .iter()
+                .filter_map(|tone| {
+                    Self::chord_step(tone.amplitude, tone.frequency, time >= source.delay)
+                })
+                .reduce(Value::min),
             SourceSpec::Sffm {
                 amplitude,
                 carrier_freq,

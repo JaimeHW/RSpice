@@ -2342,6 +2342,10 @@ pub enum SourceSpec {
         cycles: Option<Value>,
     },
 
+    /// Sine source of several tones:
+    /// `SIN(VO VA FREQ TD THETA PHASE) TONE(VA2 FREQ2 PHASE2) ...`.
+    MultiTone(super::MultiTone),
+
     /// Piecewise linear source: PWL(t1 v1 t2 v2 ...) [TD=delay] [R=repeat_time]
     Pwl {
         points: Vec<(Value, Value)>,

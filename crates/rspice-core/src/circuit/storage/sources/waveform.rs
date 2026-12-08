@@ -164,6 +164,27 @@ impl VoltageSources {
                     1,
                 )
             }
+            SourceSpec::MultiTone(source) => {
+                if time == source.delay && side == SourceTimeSide::LeftLimit {
+                    return Some(0.0);
+                }
+                let terms = source
+                    .tones()
+                    .iter()
+                    .map(|tone_of| {
+                        tone(
+                            tone_of.amplitude,
+                            std::f64::consts::TAU * tone_of.frequency,
+                            tone_of.phase,
+                            source.damping,
+                            time - source.delay,
+                            1,
+                        )
+                        .map(|value| (value, 1.0))
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                rspice_veriloga_runtime::arithmetic::sum_products(terms.into_iter()).ok()
+            }
             SourceSpec::RfPort { inner, port } => {
                 let base =
                     Self::higher_time_derivative_on_side(inner, time, order, context, pwl, side)?;
@@ -249,7 +270,7 @@ impl VoltageSources {
                     .map(|context| Self::resolve_exp_timing(*td1, *tau1, *td2, *tau2, context));
                 resolved[0] != resolved[1]
             }
-            SourceSpec::ExpTrain(_) | SourceSpec::Prbs(_) => false,
+            SourceSpec::ExpTrain(_) | SourceSpec::Prbs(_) | SourceSpec::MultiTone(_) => false,
             SourceSpec::Sffm {
                 carrier_freq,
                 modulation_index,
@@ -652,6 +673,13 @@ impl VoltageSources {
                                 * (-damping * t).exp()
                                 * (2.0 * PI * frequency * t + phase).sin()
                     }
+                }
+            }
+            SourceSpec::MultiTone(source) => {
+                if DERIVATIVE {
+                    source.slope_at(time, side == SourceTimeSide::LeftLimit)
+                } else {
+                    source.value_at(time)
                 }
             }
             SourceSpec::Pwl {

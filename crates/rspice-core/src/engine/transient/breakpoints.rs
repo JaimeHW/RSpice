@@ -639,6 +639,12 @@ impl Engine {
                     );
                 }
             }
+            // The tones start together at the delay, where a SIN does.
+            SourceSpec::MultiTone(source) => {
+                if exact || rules.dialect != crate::engine::SpiceDialect::Xyce {
+                    Self::add_source_clock_if_in_range(breakpoints, source.delay, tstop);
+                }
+            }
             SourceSpec::Pwl {
                 points,
                 delay,

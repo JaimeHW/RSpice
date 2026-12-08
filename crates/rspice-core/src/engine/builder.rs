@@ -1989,6 +1989,7 @@ impl Engine {
             | crate::netlist::SourceSpec::RfPort { .. }
             | crate::netlist::SourceSpec::Pulse { .. }
             | crate::netlist::SourceSpec::Sin { .. }
+            | crate::netlist::SourceSpec::MultiTone(_)
             | crate::netlist::SourceSpec::Pwl { .. }
             | crate::netlist::SourceSpec::PwlFile { .. }
             | crate::netlist::SourceSpec::Pat { .. }

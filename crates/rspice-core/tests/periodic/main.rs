@@ -31,6 +31,7 @@ mod hb_integrals;
 mod hb_jacobian;
 mod hb_krylov;
 mod hb_mos_caps;
+mod hb_multi_tone;
 mod hb_mutual_inductance;
 mod hb_nonlinear_mna;
 mod hb_periodic_state;

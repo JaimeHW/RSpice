@@ -2038,6 +2038,27 @@ impl Engine {
                 }
                 Ok(())
             }
+            // The shared fields belong to the whole source; the amplitude,
+            // frequency and phase are the SIN's own, its first tone's.
+            SourceSpec::MultiTone(source) => {
+                match param_name {
+                    "V0" | "VO" | "OFFSET" => source.offset = value,
+                    "TD" => source.delay = value,
+                    "THETA" | "DAMPING" => source.damping = value,
+                    "VA" | "AMPLITUDE" => source.tones_mut()[0].amplitude = value,
+                    "F" | "FREQ" | "FREQUENCY" if value > 0.0 => {
+                        source.tones_mut()[0].frequency = value
+                    }
+                    "F" | "FREQ" | "FREQUENCY" => {
+                        return Err(SimulationError::Circuit(format!(
+                            "a stepped tone frequency must be positive, got {value}"
+                        )));
+                    }
+                    "PHASE" => source.tones_mut()[0].phase = value.to_radians(),
+                    _ => unreachable!("validated SIN parameter"),
+                }
+                Ok(())
+            }
             _ => Err(SimulationError::Circuit(format!(
                 "Source step parameter '{param_name}' requires a SIN source"
             ))),

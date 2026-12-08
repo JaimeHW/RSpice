@@ -652,6 +652,7 @@ fn independent_current_is_zero_at_dc(spec: &super::SourceSpec) -> bool {
             phase,
             ..
         } => *offset + *amplitude * phase.sin() == 0.0,
+        super::SourceSpec::MultiTone(source) => source.initial_value() == 0.0,
         super::SourceSpec::Pwl { points, .. } => {
             points.first().map_or(0.0, |(_, value)| *value) == 0.0
         }

@@ -164,7 +164,8 @@ fn continuous(
         SourceSpec::Dc(_)
         | SourceSpec::Ac { .. }
         | SourceSpec::DcAc { .. }
-        | SourceSpec::Sin { .. } => true,
+        | SourceSpec::Sin { .. }
+        | SourceSpec::MultiTone(_) => true,
         // Every ramp takes a positive time, and ramps that overlap add and
         // clamp, which keeps the level continuous.
         SourceSpec::Prbs(_) => true,

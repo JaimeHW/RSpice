@@ -143,6 +143,23 @@ pub(super) fn describe(source: &SourceSpec) -> Value {
             [offset, amplitude, frequency, delay, damping, phase],
             cycles
         ),
+        MultiTone(source) => {
+            let rspice_core::netlist::MultiTone {
+                offset,
+                delay,
+                damping,
+                ..
+            } = source;
+            let tones: Vec<Value> = source
+                .tones()
+                .iter()
+                .map(|tone| {
+                    json!({"amplitude": tone.amplitude, "frequency": tone.frequency,
+                        "phase": tone.phase})
+                })
+                .collect();
+            numeric_record!("multi_tone", [offset, delay, damping], tones)
+        }
         Pwl {
             points,
             delay,

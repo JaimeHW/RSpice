@@ -139,6 +139,22 @@ impl Projector<'_> {
                 }
                 spectrum
             }
+            SourceSpec::MultiTone(source) => {
+                let mut spectrum = self.constant(source.offset)?;
+                if source.sounding_tones().next().is_some() && source.damping != 0.0 {
+                    return Err(invalid(
+                        "a damped SIN has no stationary quasiperiodic drive",
+                    ));
+                }
+                for tone in source.sounding_tones() {
+                    let phase = tone.phase
+                        - std::f64::consts::FRAC_PI_2
+                        - std::f64::consts::TAU * tone.frequency * source.delay;
+                    let tuple = self.tuple(tone.frequency)?;
+                    self.add_cosine(&mut spectrum, &tuple, tone.amplitude, phase)?;
+                }
+                spectrum
+            }
             SourceSpec::Pulse { .. } => self.pulse(spec)?,
             SourceSpec::Pwl {
                 points,
@@ -316,6 +332,7 @@ pub(super) fn build_with_excluded_sources(
                 .get(index)
                 .and_then(Option::as_ref)
                 .unwrap_or(&fallback);
+            crate::engine::hb::multi_tone::check_quasi_periodic_tones(name, spec, &projector.grid)?;
             let spectrum = projector
                 .project(spec, tones)
                 .map_err(|error| match error {

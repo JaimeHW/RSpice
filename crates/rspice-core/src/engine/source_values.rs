@@ -43,6 +43,8 @@ pub(crate) fn extract_dc_value_with_limits(
             phase,
             ..
         } => offset + amplitude * phase.sin(),
+        // The same rule for every tone: VO plus each tone's VA*sin(PHASE).
+        SourceSpec::MultiTone(source) => source.initial_value(),
         SourceSpec::Pwl { points, .. } => points.first().map(|(_, v)| *v).unwrap_or(0.0),
         SourceSpec::Pat {
             vhi,
@@ -127,6 +129,7 @@ pub(crate) fn has_dc_value(spec: &SourceSpec) -> bool {
         | SourceSpec::AcTransient { .. }
         | SourceSpec::Pulse { .. }
         | SourceSpec::Sin { .. }
+        | SourceSpec::MultiTone(_)
         | SourceSpec::Pwl { .. }
         | SourceSpec::PwlFile { .. }
         | SourceSpec::Pat { .. }

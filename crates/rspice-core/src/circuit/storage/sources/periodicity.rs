@@ -169,6 +169,21 @@ impl VoltageSources {
                     SteadyDrive::periodic([1.0 / frequency], delay)
                 }
             }
+            SourceSpec::MultiTone(source) => {
+                let periods: Vec<Value> = source
+                    .sounding_tones()
+                    .map(|tone| 1.0 / tone.frequency)
+                    .collect();
+                if periods.is_empty() {
+                    SteadyDrive::Settles { at: source.delay }
+                } else if source.damping > 0.0 {
+                    SteadyDrive::Decays { from: source.delay }
+                } else if source.damping < 0.0 {
+                    SteadyDrive::Aperiodic
+                } else {
+                    SteadyDrive::periodic(periods, source.delay)
+                }
+            }
             SourceSpec::Pulse {
                 v1,
                 v2,
@@ -460,6 +475,9 @@ impl VoltageSources {
                     Self::resolve_sin_frequency(*frequency, context).abs() * period
                 }
             }
+            SourceSpec::MultiTone(source) => {
+                source.highest_frequency().unwrap_or_default() * period
+            }
             SourceSpec::Sffm {
                 amplitude,
                 carrier_freq,
@@ -557,6 +575,9 @@ impl VoltageSources {
                 *amplitude == 0.0
                     || *delay > period
                     || (*damping == 0.0 && Self::resolve_sin_frequency(*frequency, context) == 0.0)
+            }
+            SourceSpec::MultiTone(source) => {
+                source.sounding_tones().next().is_none() || source.delay > period
             }
             SourceSpec::Pulse { v1, v2, delay, .. } => v1 == v2 || *delay > period,
             SourceSpec::Exp {
@@ -664,6 +685,14 @@ impl VoltageSources {
                         && cycles.is_none()
                         && (frequency == 0.0
                             || (*delay <= 0.0 && integral_cycles(frequency.abs() * period))))
+            }
+            SourceSpec::MultiTone(source) => {
+                source.sounding_tones().next().is_none()
+                    || (source.damping == 0.0
+                        && source.delay <= 0.0
+                        && source
+                            .sounding_tones()
+                            .all(|tone| integral_cycles(tone.frequency * period)))
             }
             SourceSpec::Pulse {
                 v1,

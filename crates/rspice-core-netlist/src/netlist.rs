@@ -46,6 +46,8 @@ pub mod measure;
 pub mod model_bin;
 mod model_resolution;
 pub mod multi_run;
+mod multi_tone;
+pub use multi_tone::{MultiTone, SineTone};
 mod mutual_inductor;
 mod output_symbols;
 mod output_wildcards;

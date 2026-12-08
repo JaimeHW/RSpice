@@ -35,6 +35,7 @@ mod drive;
 mod envelope_result;
 mod hbxf;
 mod integral_seed;
+mod multi_tone;
 mod noise_figure;
 #[cfg(test)]
 mod op_seed_tests;
@@ -2274,6 +2275,7 @@ impl Engine {
             self.hb_dc_seed_policy(netlist)?
         };
         let drive_tones = Self::hb_collect_drive_tones(&config)?;
+        Self::hb_validate_multi_tone_sources(&circuit, &config, &drive_tones)?;
         Self::hb_validate_drive_tone_sources(
             &circuit,
             &config,

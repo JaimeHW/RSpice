@@ -5898,6 +5898,7 @@ pub(super) fn scale_source_amplitudes(spec: &mut SourceSpec, m: Value) {
             *offset *= m;
             *amplitude *= m;
         }
+        SourceSpec::MultiTone(source) => source.scale_levels(m),
         SourceSpec::Pwl { points, .. } => {
             for (_, value) in points {
                 *value *= m;

@@ -4,6 +4,7 @@ use super::*;
 use crate::netlist::SourceDistortionTone;
 
 mod lfsr;
+mod multi_tone;
 //=============================================================================
 // Source Specification Parsing
 //=============================================================================
@@ -315,6 +316,11 @@ fn parse_source_spec_impl(
                         stream, line_num, params, "M", "value",
                     )?);
                 }
+            }
+            _ if (dc_value.is_some() || ac_terms.is_some() || transient.is_some())
+                && multi_tone::at_added_tone(stream) =>
+            {
+                return Err(multi_tone::misplaced_tone(line_num));
             }
             _ if transient.is_none() => {
                 match parse_transient_source_spec_keyword(stream, line_num, params)? {
@@ -1270,7 +1276,7 @@ fn parse_sin_spec(
 
     close_source_args(stream, line_num, "SIN", has_paren)?;
 
-    Ok(SourceSpec::Sin {
+    let sin = SourceSpec::Sin {
         offset,
         amplitude,
         frequency,
@@ -1278,7 +1284,12 @@ fn parse_sin_spec(
         damping,
         phase,
         cycles,
-    })
+    };
+    if has_paren {
+        multi_tone::with_added_tones(stream, line_num, params, sin)
+    } else {
+        Ok(sin)
+    }
 }
 
 fn parse_pwl_spec(
