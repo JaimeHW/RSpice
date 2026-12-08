@@ -1273,6 +1273,7 @@ mod tests {
         }
         for page in SimulationPage::NAVIGATION {
             let name = LinkedPage::Simulate(page).name();
+            let name = name.as_ref();
             assert_eq!(
                 LinkedPage::named(SurfaceId::Simulate, name),
                 Some(LinkedPage::Simulate(page))
@@ -1283,6 +1284,25 @@ mod tests {
             error.to_string().contains("has no page `run-set`"),
             "{error}"
         );
+    }
+
+    /// A Stimulus Library link names a stimulus by its id, the name it goes
+    /// by in a link, so a rename leaves the link good; a name is no id.
+    #[test]
+    fn a_stimulus_library_link_names_a_stimulus_by_its_id() {
+        use crate::state::stimulus_library::definition::StimulusId;
+        use crate::workbench::routing::surface_catalog::LinkedPage;
+
+        let id = StimulusId::new();
+        let page = LinkedPage::Stimulus(id);
+        let parsed = LocationSearch::parse(&format!("?view=stimulus&page={}", page.name()))
+            .expect("a stimulus id parses");
+        assert_eq!(
+            parsed.route(),
+            Some(SurfaceRoute::surface(SurfaceId::Stimulus))
+        );
+        assert_eq!(parsed.page(), Some(page));
+        assert!(LocationSearch::parse("?view=stimulus&page=sensor_drive").is_err());
     }
 
     #[test]

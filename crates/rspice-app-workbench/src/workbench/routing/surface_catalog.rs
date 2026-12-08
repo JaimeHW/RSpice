@@ -5,6 +5,7 @@ use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use rspice_app_state::state::stimulus_library::definition::StimulusId;
 use rspice_app_state::state::{SimulationPage, VerificationPage};
 use rspice_app_state::workbench::workspace::Workspace;
 
@@ -201,7 +202,9 @@ impl SurfaceId {
 }
 
 /// A page of a workspace a link may open on, named after the workspace's
-/// own selector: `?view=verify&page=corners`, `?view=simulate&page=outputs`.
+/// own selector: `?view=verify&page=corners`, `?view=simulate&page=outputs`;
+/// in the Stimulus Library, a stimulus by its id, which no rename changes:
+/// `?view=stimulus&page=<id>`.
 /// It says where a link lands, not which surface is open, so it is no part
 /// of a route's identity and the address the workbench writes back names
 /// none.
@@ -209,6 +212,7 @@ impl SurfaceId {
 pub enum LinkedPage {
     Verify(VerificationPage),
     Simulate(SimulationPage),
+    Stimulus(StimulusId),
 }
 
 impl LinkedPage {
@@ -224,14 +228,15 @@ impl LinkedPage {
                 .into_iter()
                 .map(Self::Simulate)
                 .find(|page| page.name() == name),
+            SurfaceId::Stimulus => name.parse().ok().map(Self::Stimulus),
             _ => None,
         }
     }
 
     /// What a link calls this page.
     #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
+    pub fn name(self) -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed(match self {
             Self::Verify(VerificationPage::Specifications) => "specifications",
             Self::Verify(VerificationPage::Corners) => "corners",
             Self::Verify(VerificationPage::MonteCarlo) => "monte-carlo",
@@ -247,7 +252,8 @@ impl LinkedPage {
             Self::Simulate(SimulationPage::Models) => "models",
             Self::Simulate(SimulationPage::ConnectRules) => "connect-rules",
             Self::Simulate(SimulationPage::Solver) => "options",
-        }
+            Self::Stimulus(id) => return std::borrow::Cow::Owned(id.to_string()),
+        })
     }
 }
 

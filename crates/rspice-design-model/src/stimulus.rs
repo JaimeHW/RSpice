@@ -59,6 +59,20 @@ impl fmt::Display for StimulusId {
     }
 }
 
+/// An id as text names it, the way it is written: a link to a stimulus names
+/// it so. Refuses the nil id, as reading a stored one does.
+impl std::str::FromStr for StimulusId {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let value = Uuid::parse_str(text).map_err(|_| format!("'{text}' is no stimulus id"))?;
+        if value.is_nil() {
+            return Err("a stimulus id is never nil".to_owned());
+        }
+        Ok(Self(value))
+    }
+}
+
 /// One source drawn on a test's testbench, by where it is drawn and its
 /// component id there, never by its name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -141,5 +155,14 @@ mod tests {
     fn a_nil_stimulus_id_is_refused() {
         let nil = format!("\"{}\"", Uuid::nil());
         assert!(serde_json::from_str::<StimulusId>(&nil).is_err());
+        assert!(Uuid::nil().to_string().parse::<StimulusId>().is_err());
+    }
+
+    /// An id reads back from the text it writes, and nothing else reads as one.
+    #[test]
+    fn an_id_reads_back_from_its_text() {
+        let id = StimulusId::new();
+        assert_eq!(id.to_string().parse::<StimulusId>(), Ok(id));
+        assert!("sensor_drive".parse::<StimulusId>().is_err());
     }
 }

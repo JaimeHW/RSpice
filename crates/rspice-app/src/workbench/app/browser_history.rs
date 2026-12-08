@@ -23,12 +23,10 @@ fn record_browser_history_warning(state: &mut AppState, text: String) {
 }
 
 pub(super) fn initialize_browser_surface_navigation(state: &mut AppState, ctx: &Context) {
-    use rspice_app_state::workbench::workspace::Workspace;
     use rspice_app_workbench::workbench::browser::navigation::{
         current_location, install_popstate_listener, restart_history_session,
     };
     use rspice_app_workbench::workbench::routing::navigation::RouteTransitionSource;
-    use rspice_app_workbench::workbench::routing::surface_catalog::LinkedPage;
 
     match current_location() {
         Ok(location) => {
@@ -38,18 +36,8 @@ pub(super) fn initialize_browser_surface_navigation(state: &mut AppState, ctx: &
                     .navigate(route, RouteTransitionSource::BrowserPop);
             }
             // The page a link names inside the workspace it opened.
-            match location.page() {
-                Some(LinkedPage::Verify(page))
-                    if state.workbench.workspace == Workspace::Verify =>
-                {
-                    state.simulate.verification_page = page;
-                }
-                Some(LinkedPage::Simulate(page))
-                    if state.workbench.workspace == Workspace::Simulate =>
-                {
-                    state.simulate.simulation_page = page;
-                }
-                _ => {}
+            if let Some(page) = location.page() {
+                super::actions::linked_page::show(state, page);
             }
         }
         Err(error) => record_browser_history_warning(
