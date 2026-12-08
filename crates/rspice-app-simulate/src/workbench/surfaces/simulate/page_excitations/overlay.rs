@@ -21,7 +21,8 @@ use crate::workbench::app_state::Model;
 
 /// Columns a waveform is sampled over.
 const COLUMNS: usize = 480;
-/// One strip's height, its time labels included.
+/// The least height of a strip, its time labels included. When the table
+/// leaves more room below it, the strips share that room.
 const STRIP_HEIGHT: f32 = 168.0;
 /// The row the legend stands in, above the strips.
 const LEGEND_HEIGHT: f32 = 24.0;
@@ -32,6 +33,8 @@ const TOP_GAP: f32 = 4.0;
 const GUTTER: f32 = 64.0;
 /// The swatch beside each name in the legend.
 const SWATCH: f32 = 14.0;
+/// Air between a swatch and its name.
+const SWATCH_GAP: f32 = 4.0;
 
 /// One drawn source: its name, its quantity and its samples.
 struct Line {
@@ -134,7 +137,7 @@ impl Overlay {
             .collect()
     }
 
-    /// The height the overlay takes under the table.
+    /// The least height the overlay takes under the table.
     pub(super) fn height(&self) -> f32 {
         if self.is_empty() {
             return 0.0;
@@ -166,6 +169,14 @@ impl Overlay {
         let digits = super::super::page_variables::significant_digits(model);
         let strips = self.strips();
         let width = ui.available_width();
+        // What the table left below it is the plot's: a tall window draws
+        // taller strips rather than an empty page under short ones.
+        let spare = ui.available_height();
+        let strip_height = if spare.is_finite() {
+            (spare / strips.len().max(1) as f32).max(STRIP_HEIGHT)
+        } else {
+            STRIP_HEIGHT
+        };
         for (index, voltage) in strips.iter().enumerate() {
             let last = index + 1 == strips.len();
             let lines = self
@@ -194,6 +205,9 @@ impl Overlay {
             .accessible_detail(&detail)
             .with_significant_digits(digits);
             spec.left_margin = GUTTER;
+            // The plot ends where the table's words do, so its last time
+            // stands inside the page rather than on the window's edge.
+            spec.right_margin = Some(TABLE_EDGE_INSET);
             if !last {
                 spec = spec.without_x_axis_chrome();
             }
@@ -219,10 +233,10 @@ impl Overlay {
             };
             ui.push_id(("stimuli overlay", index), |ui| {
                 ui.allocate_ui_with_layout(
-                    vec2(width, STRIP_HEIGHT),
+                    vec2(width, strip_height),
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
-                        ui.set_min_size(vec2(width, STRIP_HEIGHT));
+                        ui.set_min_size(vec2(width, strip_height));
                         let _ = plot::show(
                             ui,
                             &spec,
@@ -250,6 +264,7 @@ impl Overlay {
                     [rect.left_center(), rect.right_center()],
                     egui::Stroke::new(2.0, trace_color(&t, line.slot)),
                 );
+                ui.add_space(SWATCH_GAP);
                 ui.label(
                     egui::RichText::new(&line.name)
                         .font(font.clone())

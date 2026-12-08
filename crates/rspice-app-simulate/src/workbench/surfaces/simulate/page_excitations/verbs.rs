@@ -11,7 +11,7 @@ use egui::Ui;
 use crate::simulation::placed_sources::{Following, PlacedRfPort, PlacedSource, TestDrive};
 use crate::state::InstancePath;
 use crate::state::stimulus_library::definition::{StimulusId, StimulusKind};
-use crate::ui::widgets::Button;
+use crate::ui::widgets::{bar_actions, bar_button};
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::framework::requests::OpenStimulusDefinition;
@@ -162,26 +162,21 @@ fn testbench(model: &Model) -> String {
 
 /// The page's verbs on Simulate's bar, acting on the selected rows, in the
 /// order the row menu lists them: each greyed, with why, while the
-/// selection does not offer it. Returns the verb pressed, and where under
-/// its button a list it opens hangs.
+/// selection does not offer it. A window too narrow for all of them folds
+/// the last into the bar's More menu rather than cutting one. Returns the
+/// verb pressed, and where under it a list it opens hangs.
 pub(in super::super) fn bar(
     ui: &mut Ui,
     cx: &Cx<'_, SimulateFeature>,
 ) -> Option<(Verb, egui::Pos2)> {
     let (offer, _) = selection_offer(cx);
     let mut taken = None;
-    for verb in Verb::ALL {
-        let response = ui
-            .push_id(("stimuli verb", verb.row_label()), |ui| {
-                Button::new(verb.row_label())
-                    .unavailable(offer.refusal(verb))
-                    .show(ui)
-            })
-            .inner;
+    bar_actions(ui, "stimuli verbs", &Verb::ALL, |ui, verb, place| {
+        let response = bar_button(ui, place, verb.row_label(), offer.refusal(verb));
         if response.clicked() {
             taken = Some((verb, response.rect.left_bottom()));
         }
-    }
+    });
     taken
 }
 
