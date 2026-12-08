@@ -119,7 +119,7 @@ fn window_row(
         ui.add_space(8.0);
         // The windows are ways of looking at a curve: a level, or a stimulus
         // the plot cannot draw, has none to look at.
-        if draws_a_curve(realization) {
+        if draws_a_curve(realization) || being_drawn(realization) {
             let options = PreviewSpan::ALL.map(|span| ViewOption {
                 label: if span == PreviewSpan::Transient && !stage.timing.from_analysis {
                     "Default transient"
@@ -490,6 +490,15 @@ fn draws_a_curve(realization: &StimulusRealization) -> bool {
     realization.readouts.is_some() && realization.defect.is_none() && !realization.level_only
 }
 
+/// Whether the curve is a noise train still being drawn, which is a curve
+/// to come rather than none.
+fn being_drawn(realization: &StimulusRealization) -> bool {
+    realization
+        .defect
+        .as_deref()
+        .is_some_and(crate::simulation::stimulus_realize::is_being_drawn)
+}
+
 /// The plot, or the statement standing where a curve would have been.
 fn plot_body(
     ui: &mut Ui,
@@ -505,6 +514,9 @@ fn plot_body(
     }
     let label = accessible_label(cx, stage, digits);
     let Some(readouts) = realization.readouts.filter(|_| draws_a_curve(realization)) else {
+        if let Some(defect) = realization.defect.as_deref() {
+            crate::properties::source_preview::redraw_while_being_drawn(ui.ctx(), defect);
+        }
         statement(ui, cx, stage, rect, &label, digits);
         return;
     };

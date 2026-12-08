@@ -195,8 +195,15 @@ impl StimulusEditorState {
         variables: &PreviewVariables,
         data_root: Option<&std::path::Path>,
     ) -> Arc<StimulusRealization> {
+        // A realization whose noise train was still being drawn is asked
+        // again until the train is ready.
         let window = |cache: &PreviewCache| {
-            cache.span == span
+            !cache
+                .realization
+                .defect
+                .as_deref()
+                .is_some_and(crate::simulation::stimulus_realize::is_being_drawn)
+                && cache.span == span
                 && cache.timing == timing
                 && &cache.variables == variables
                 && cache.data_root.as_deref() == data_root

@@ -564,7 +564,7 @@ pub use derived::{
     Guide, PwlMarker, Reading, Readout, SpanChoice, StimulusRealization, definition_trace,
     draw_trace, legible_window, shape_trace,
 };
-pub use drawn::{Realisation, draws_a_train};
+pub use drawn::{BEING_DRAWN, Realisation, draws_a_train, is_being_drawn};
 pub use trace::{EnvelopeColumn, TraceReading, WaveformTrace, sample_trace};
 pub use variables::{PreviewVariables, VariableUsed};
 

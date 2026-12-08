@@ -241,7 +241,7 @@ impl StimulusRealization {
             None => drawn(&spec, &name, timing, window.stop),
         };
         let (trace, defect) = match &played {
-            Ok(drawn) => (sample_trace(drawn, window, timing), None),
+            Ok(drawn) => (sample_trace(&**drawn, window, timing), None),
             Err(reason) => (WaveformTrace::Curve(Vec::new()), Some(reason.clone())),
         };
         let readouts = trace.readouts();
@@ -264,7 +264,7 @@ impl StimulusRealization {
             trace,
             guides,
             markers,
-            derived: readouts_of(record, &spec, played.as_ref().ok(), window, timing),
+            derived: readouts_of(record, &spec, played.as_deref().ok(), window, timing),
             readouts,
             defect,
             variables: used,
@@ -472,7 +472,7 @@ pub fn draw_trace(
         return Err(defect);
     }
     let drawn = drawn(spec, drawn_for, timing, window.stop)?;
-    Ok(sample_trace(&drawn, window, timing))
+    Ok(sample_trace(&*drawn, window, timing))
 }
 
 /// What share of a window a delay may take before the window starts at the

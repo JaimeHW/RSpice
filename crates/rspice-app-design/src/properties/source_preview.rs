@@ -171,7 +171,13 @@ pub fn ensure_minis(
     let mut evaluated = 0;
     for definition in library.definitions() {
         let key = MiniKey::of(definition);
-        if cache.minis.contains_key(&key) {
+        // A mini whose noise train is still being drawn is asked again
+        // until it is ready.
+        if cache.minis.get(&key).is_some_and(|mini| {
+            !mini
+                .as_ref()
+                .is_err_and(|reason| stimulus_realize::is_being_drawn(reason))
+        }) {
             continue;
         }
         // In the shape's own window, which is the window the instrument
@@ -690,6 +696,7 @@ fn paint_row(
             Err(reason) => reason.as_str(),
             Ok(_) => "No curve over this window",
         };
+        redraw_while_being_drawn(ui.ctx(), message);
         // Wrapped inside the plot, clear of its border: a refusal naming a
         // file's path runs wider than a dialog's preview.
         let mut job = egui::text::LayoutJob::simple(
@@ -947,7 +954,9 @@ pub(crate) fn paint_mini(
             };
             paint_trace(painter, trace, &placement, ink, 1.0);
         }
-        _ => match gap.stand_in(curve.as_ref().err()) {
+        _ => match gap.stand_in(curve.as_ref().err().inspect(|reason| {
+            redraw_while_being_drawn(painter.ctx(), reason);
+        })) {
             StandIn::FamilyMark => {
                 paint_family_mark(painter, plot, gap.family, t.color.text_faint);
             }
@@ -959,6 +968,14 @@ pub(crate) fn paint_mini(
             ),
             StandIn::Unread => paint_unread_table(painter, plot, t.color.text_faint),
         },
+    }
+}
+
+/// Ask for another frame shortly while `message` says a noise train is
+/// being drawn, so the curve appears once it is ready.
+pub(crate) fn redraw_while_being_drawn(ctx: &egui::Context, message: &str) {
+    if stimulus_realize::is_being_drawn(message) {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 }
 
@@ -1003,7 +1020,12 @@ impl MiniGap {
     /// still refused.
     fn stand_in(self, refusal: Option<&String>) -> StandIn {
         match refusal {
-            Some(message) if PreviewVariables::is_refusal(message) => StandIn::FamilyMark,
+            Some(message)
+                if PreviewVariables::is_refusal(message)
+                    || stimulus_realize::is_being_drawn(message) =>
+            {
+                StandIn::FamilyMark
+            }
             Some(_) if !self.ordinary => StandIn::Warning,
             _ => StandIn::Unread,
         }
