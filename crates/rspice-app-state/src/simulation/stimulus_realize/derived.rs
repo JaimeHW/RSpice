@@ -1167,7 +1167,7 @@ fn readouts_of(
             pulse_count,
             ..
         } => {
-            let Some((delay, rise, fall, width, period)) = pulse_timing(shape, timing) else {
+            let Some((delay, _, _, width, period)) = pulse_timing(shape, timing) else {
                 return rows;
             };
             rows.push(readout("Δ", amount(v2 - v1, unit)));
@@ -1178,13 +1178,10 @@ fn readouts_of(
                 if is_one_triangle(width, period, timing) {
                     Reading::Words("one triangle".to_owned())
                 } else if period > 0.0 {
-                    // The engine cuts a pulse whose edges and width outlast
-                    // its period at the period, so it is never high for more
-                    // than all of it.
-                    amount(
-                        ((width + (rise + fall) * 0.5) / period).clamp(0.0, 1.0) * 100.0,
-                        "%",
-                    )
+                    // PW / PER, the duty cycle the editor's field reads and
+                    // writes, so the two never disagree; the engine cuts a
+                    // pulse that outlasts its period at the period.
+                    amount((width / period).clamp(0.0, 1.0) * 100.0, "%")
                 } else {
                     Reading::Words("held".to_owned())
                 },
@@ -1648,7 +1645,9 @@ mod tests {
         );
 
         assert_eq!(readout(&realization, "PER"), "1 ms");
-        assert_eq!(readout(&realization, "duty"), "50.1 %");
+        // PW / PER, as the duty cycle field states it: the edges are not
+        // counted into the width.
+        assert_eq!(readout(&realization, "duty"), "50 %");
         assert_eq!(readout(&realization, "Δ"), "5 V");
         assert_eq!(guide(&realization, "PER"), Some(1e-3));
     }
