@@ -38,7 +38,8 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::state::{point_slot, read_field};
 
 use super::super::super::design_system::{
-    WorkbenchIcon, icon_button, labeled_icon_button_sized, property_row_input_with_hint,
+    WorkbenchIcon, icon_button, labeled_icon_button_sized, problem_line,
+    property_row_input_with_hint,
 };
 use super::data_file::{ImportInto, open_import};
 use super::program::{field_grid, grid_height, quantity_unit};
@@ -894,10 +895,15 @@ fn shift_panel(
         },
         |ui| {
             let mut fields = fields.borrow_mut();
+            let scale = read(&fields[0], 1.0).and_then(pwl_table::time_scale_refusal);
             for (index, label) in labels.iter().enumerate() {
                 let unset = if index.is_multiple_of(2) { "1" } else { "0" };
-                let invalid = read(&fields[index], 0.0).is_none();
+                let invalid =
+                    read(&fields[index], 0.0).is_none() || (index == 0 && scale.is_some());
                 property_row_input_with_hint(ui, label, &mut fields[index], unset, invalid);
+            }
+            if let Some(refusal) = &scale {
+                problem_line(ui, Problem::Failure, refusal);
             }
         },
         |ui| {
@@ -912,8 +918,10 @@ fn shift_panel(
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.add_space(INSET);
+                let takes = values.iter().all(Option::is_some)
+                    && values[0].and_then(pwl_table::time_scale_refusal).is_none();
                 let apply = Button::new(&messages.text(MessageId::StimulusPwlApply))
-                    .enabled(values.iter().all(Option::is_some))
+                    .enabled(takes)
                     .show(ui);
                 if apply.clicked()
                     && let [
@@ -996,12 +1004,11 @@ fn run(
             Ok(()) => {}
             Err(refusal) => trailing.push(StageAction::Refused(refusal)),
         },
-        Op::Shift(time, level) => {
-            table.transform(time, level);
-            if table != parsed.table {
-                set_rows(trailing, view, &table, selected);
-            }
-        }
+        Op::Shift(time, level) => match table.transform(time, level) {
+            Ok(()) if table != parsed.table => set_rows(trailing, view, &table, selected),
+            Ok(()) => {}
+            Err(refusal) => trailing.push(StageAction::Refused(refusal)),
+        },
         Op::OpenShift => {
             view.shift = ["1", "0", "1", "0"].map(str::to_owned);
             AnchoredPanel::new(SHIFT_PANEL_ID, SHIFT_PANEL_WIDTH).open(ui.ctx());

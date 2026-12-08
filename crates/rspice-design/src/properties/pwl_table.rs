@@ -514,8 +514,12 @@ impl PwlTable {
 
     /// Scale and shift every time and every level. A number is written as
     /// the number it becomes; a variable is written as the expression it
-    /// becomes, `{(tr)*2+1u}`.
-    pub fn transform(&mut self, time: Affine, level: Affine) {
+    /// becomes, `{(tr)*2+1u}`. A time scale [`time_scale_refusal`] refuses
+    /// changes nothing.
+    pub fn transform(&mut self, time: Affine, level: Affine) -> Result<(), String> {
+        if let Some(refusal) = time_scale_refusal(time.scale) {
+            return Err(refusal);
+        }
         for (index, cell) in self.cells.iter_mut().enumerate() {
             let change = if index.is_multiple_of(2) { time } else { level };
             if change.is_identity() {
@@ -542,6 +546,7 @@ impl PwlTable {
                 Reading::Unreadable => continue,
             };
         }
+        Ok(())
     }
 
     /// Write `points` over the rows from `from` down, adding rows past the
@@ -604,6 +609,13 @@ impl PwlTable {
             self.cells.push(level);
         }
     }
+}
+
+/// Why `scale` cannot scale a table's times, if it cannot: zero puts every
+/// point at one time, and less than zero turns the table backwards.
+#[must_use]
+pub fn time_scale_refusal(scale: f64) -> Option<String> {
+    (scale.is_nan() || scale <= 0.0).then(|| "Time scale must be greater than 0.".to_owned())
 }
 
 /// Where one cell sits in the list of times and levels.
@@ -830,25 +842,29 @@ mod tests {
         let mut table = PwlTable::parse("0 0 2m 2 1m 1 1m 5");
         table.sort_by_time().expect("every time is a number");
         assert_eq!(table.text(), "0 0 1m 1 1m 5 2m 2");
-        table.transform(
-            Affine {
-                scale: 2.0,
-                offset: 1e-3,
-            },
-            Affine {
-                scale: 1.0,
-                offset: 0.5,
-            },
-        );
+        table
+            .transform(
+                Affine {
+                    scale: 2.0,
+                    offset: 1e-3,
+                },
+                Affine {
+                    scale: 1.0,
+                    offset: 0.5,
+                },
+            )
+            .expect("a time scale above zero");
         assert_eq!(table.text(), "1m 500m 3m 1.5 3m 5.5 5m 2.5");
         let mut table = PwlTable::parse("0 0 {tr} 1");
-        table.transform(
-            Affine {
-                scale: 2.0,
-                offset: 0.0,
-            },
-            Affine::IDENTITY,
-        );
+        table
+            .transform(
+                Affine {
+                    scale: 2.0,
+                    offset: 0.0,
+                },
+                Affine::IDENTITY,
+            )
+            .expect("a time scale above zero");
         assert_eq!(table.text(), "0 0 {(tr)*2} 1");
         assert!(table.sort_by_time().is_err());
         assert_eq!(table.copied(&[1, 0]), "0\t0\n{(tr)*2}\t1");
@@ -941,5 +957,20 @@ mod tests {
         assert_eq!(cell_refusal("  "), Some(CellRefusal::Empty));
         assert_eq!(cell_refusal("1m 2m"), Some(CellRefusal::Several));
         assert_eq!(cell_refusal("{(tr)*2}"), None);
+    }
+
+    /// A time scale of zero would put every point at one time, and a
+    /// negative one would turn the table backwards; neither changes it.
+    #[test]
+    fn a_time_scale_of_zero_or_less_leaves_the_table_as_it_was() {
+        for scale in [0.0, -2.0] {
+            let mut table = PwlTable::parse("0 0 1m 5");
+            assert_eq!(
+                table.transform(Affine { scale, offset: 0.0 }, Affine::IDENTITY),
+                Err("Time scale must be greater than 0.".to_owned()),
+                "{scale}"
+            );
+            assert_eq!(table.text(), "0 0 1m 5", "{scale}");
+        }
     }
 }
