@@ -259,6 +259,97 @@ fn only_a_source_driven_by_a_stimulus_opens_one() {
     assert_eq!(offer.open, Ok("sensor_drive".to_owned()));
 }
 
+/// Open in Stimulus Library follows one rule whichever row leads: the
+/// selected sources driven by exactly one stimulus open it, a source driven
+/// as drawn among them included, and two stimuli are refused by name.
+#[test]
+fn open_is_offered_while_the_selection_is_driven_by_one_stimulus() {
+    let mut library = StimulusLibrary::default();
+    let mut components = Vec::new();
+    for (id, reference, stimulus) in [
+        (1, "V1", Some("sensor_drive")),
+        (2, "V2", Some("ramp")),
+        (3, "V3", None),
+    ] {
+        let mut component = Component::new(id, ComponentType::VoltageSourceSin, Point::origin())
+            .with_name_value(reference, "0");
+        component.params = "va=1 freq=1k".to_owned();
+        if let Some(name) = stimulus {
+            let mut definition = StimulusDefinition::new(
+                name,
+                ComponentType::VoltageSourceSin,
+                crate::state::stimulus_library::now_unix_ms,
+            )
+            .expect("definition");
+            definition.params = "va=1 freq=1k".to_owned();
+            definition
+                .use_on(&mut component)
+                .expect("the fixture instance is of the stimulus's own type");
+            library.insert(definition).expect("insert");
+        }
+        components.push(component);
+    }
+    let sources = placed_sources(&schematic_with(components), &library, None, None);
+    let open = |rows: &[usize]| Offer::of("tb", &sources, &[], rows).open;
+
+    assert_eq!(open(&[0, 2]), Ok("sensor_drive".to_owned()));
+    assert_eq!(open(&[2, 0]), Ok("sensor_drive".to_owned()));
+    assert_eq!(
+        open(&[0, 1]),
+        Err(
+            "The selected sources are driven by 2 stimuli, sensor_drive and ramp. Select the \
+             sources of one."
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        open(&[2]),
+        Err("V3 is driven as drawn, by no stimulus.".to_owned())
+    );
+}
+
+/// Assign reaches the selected sources a test can choose for, and says on
+/// the status line which of the rest it left as drawn and why.
+#[test]
+fn assign_leaves_a_source_drawn_in_a_cell_and_says_so() {
+    let schematic = schematic_with(vec![
+        Component::new(1, ComponentType::VoltageSourcePulse, Point::origin())
+            .with_name_value("V1", "0"),
+        Component::new(2, ComponentType::VoltageSourcePulse, Point::origin())
+            .with_name_value("V2", "0"),
+        Component::new(3, ComponentType::VoltageSourcePulse, Point::origin())
+            .with_name_value("V3", "0"),
+    ]);
+    let mut sources = placed_sources(&schematic, &StimulusLibrary::default(), None, None);
+    for (row, instance) in [(1, "XA"), (2, "XB")] {
+        sources[row].occurrence = Some(
+            crate::state::InstancePath::root()
+                .child(instance)
+                .expect("an instance name"),
+        );
+    }
+
+    let both = Offer::of("tb", &sources, &[], &[0, 1]);
+    assert_eq!(both.assign, Ok((vec![1], StimulusKind::Voltage)));
+    assert_eq!(
+        both.left_as_drawn.as_deref(),
+        Some("/XA/V2 was left as drawn: a test chooses stimuli only for the sources drawn on tb.")
+    );
+    let all = Offer::of("tb", &sources, &[], &[0, 1, 2]);
+    assert_eq!(
+        all.left_as_drawn.as_deref(),
+        Some(
+            "2 sources were left as drawn, /XA/V2 and /XB/V3: a test chooses stimuli only for \
+             the sources drawn on tb."
+        )
+    );
+
+    let on_testbench = Offer::of("tb", &sources, &[], &[0]);
+    assert_eq!(on_testbench.left_as_drawn, None);
+    let in_cell = Offer::of("tb", &sources, &[], &[1]);
+    assert!(in_cell.assign.is_err() && in_cell.left_as_drawn.is_none());
+}
+
 /// Nothing selected offers nothing, a port is only shown, and one stimulus
 /// is never offered to a voltage source and a current source at once.
 #[test]

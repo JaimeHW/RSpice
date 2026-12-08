@@ -4,7 +4,10 @@
 //!
 //! Every verb reaches its instance at any depth: Show in schematic opens the
 //! sheet it is drawn in first. Assign stimulus… acts on the selected sources
-//! drawn on the testbench, all of them as one step of the test's Undo.
+//! drawn on the testbench, all of them as one step of the test's Undo, and
+//! the status line names the selected sources drawn inside a cell, which it
+//! leaves as drawn. Open in Stimulus Library is offered while the selected
+//! sources are driven by exactly one stimulus.
 
 use egui::Ui;
 
@@ -26,9 +29,10 @@ pub(in super::super) enum Verb {
     /// as a double-click on the row does.
     Show,
     /// Offer the stimuli the selected sources can take, and make the test
-    /// drive them all with the one chosen.
+    /// drive each of them that it can choose for with the one chosen.
     Assign,
-    /// Show the stimulus the lead row is driven by in the Stimulus Library.
+    /// Show the one stimulus the selected sources are driven by in the
+    /// Stimulus Library.
     Open,
 }
 
@@ -59,7 +63,11 @@ pub(super) struct Offer {
     /// The selected sources a test can drive, by component, and the quantity
     /// they share.
     pub assign: Result<(Vec<u64>, StimulusKind), String>,
-    /// The stimulus that drives the lead row, by name.
+    /// What the status line says Assign left as drawn: the selected sources
+    /// drawn inside a cell, which a test chooses nothing for. `None` when
+    /// every selected source takes the stimulus.
+    pub left_as_drawn: Option<String>,
+    /// The one stimulus the selected sources are driven by, by name.
     pub open: Result<String, String>,
 }
 
@@ -77,30 +85,17 @@ impl Offer {
             .and_then(|row| instance_at(sources, ports, row))
             .map(|(occurrence, id)| (occurrence.cloned(), id))
             .ok_or_else(|| "Select a source first.".to_owned());
-        let lead_source = lead.and_then(|row| sources.get(row));
-        let open = match lead_source {
-            None if lead.is_some() => Err("An RF port follows no stimulus.".to_owned()),
-            None => Err("Select a source first.".to_owned()),
-            Some(source) => match (&source.test, &source.follows) {
-                (TestDrive::Chosen(chosen), _) => Ok(chosen.name.clone()),
-                (TestDrive::Missing(name), _) => Err(format!(
-                    "This test chose {name}, which the project no longer has."
-                )),
-                (
-                    TestDrive::AsDrawn | TestDrive::OtherQuantity(_),
-                    Following::Stimulus { name, .. },
-                ) => Ok(name.clone()),
-                _ => Err(format!(
-                    "{} is driven as drawn, by no stimulus.",
-                    source.reference
-                )),
-            },
-        };
-        let assignable = rows
+        let selected = rows
             .iter()
             .filter_map(|row| sources.get(*row))
-            .filter(|source| source.on_testbench())
             .collect::<Vec<_>>();
+        let open = one_stimulus(&selected, lead.is_some());
+        let (assignable, in_cells): (Vec<_>, Vec<_>) = selected
+            .iter()
+            .copied()
+            .partition(|source| source.on_testbench());
+        let left_as_drawn = (!assignable.is_empty() && !in_cells.is_empty())
+            .then(|| left_as_drawn(&in_cells, testbench));
         let assign = if assignable.is_empty() {
             Err(if lead.is_none() {
                 "Select a source first.".to_owned()
@@ -128,7 +123,12 @@ impl Offer {
                 },
             ))
         };
-        Self { show, assign, open }
+        Self {
+            show,
+            assign,
+            left_as_drawn,
+            open,
+        }
     }
 
     /// Why `verb` is not offered, `None` when it is.
@@ -139,6 +139,83 @@ impl Offer {
             Verb::Open => self.open.as_ref().err(),
         }
         .map(String::as_str)
+    }
+}
+
+/// The stimulus a source is driven by in the open test: the one the test
+/// chose, or, where the test drives it as drawn, the one its drawing follows.
+fn driven_by(source: &PlacedSource) -> Option<(StimulusId, &str)> {
+    match (&source.test, &source.follows) {
+        (TestDrive::Chosen(chosen), _) => Some((chosen.id, chosen.name.as_str())),
+        (TestDrive::AsDrawn | TestDrive::OtherQuantity(_), Following::Stimulus { id, name }) => {
+            Some((*id, name.as_str()))
+        }
+        _ => None,
+    }
+}
+
+/// The one stimulus the `selected` sources are driven by, by name, or why
+/// there is not exactly one. `any_row` says whether anything is selected, so
+/// a selection of ports alone is told apart from none.
+///
+/// One rule, whichever row leads: a selection whose sources are all driven by
+/// one stimulus opens it, the sources driven as drawn among them included.
+fn one_stimulus(selected: &[&PlacedSource], any_row: bool) -> Result<String, String> {
+    let mut driving: Vec<(StimulusId, &str)> = Vec::new();
+    for stimulus in selected.iter().filter_map(|source| driven_by(source)) {
+        if !driving.iter().any(|(id, _)| *id == stimulus.0) {
+            driving.push(stimulus);
+        }
+    }
+    match driving.as_slice() {
+        [(_, name)] => Ok((*name).to_owned()),
+        [] => Err(match selected {
+            [] if any_row => "An RF port follows no stimulus.".to_owned(),
+            [] => "Select a source first.".to_owned(),
+            [source] => match &source.test {
+                TestDrive::Missing(name) => {
+                    format!("This test chose {name}, which the project no longer has.")
+                }
+                _ => format!("{} is driven as drawn, by no stimulus.", source.reference),
+            },
+            _ => "None of the selected sources is driven by a stimulus.".to_owned(),
+        }),
+        several => Err(format!(
+            "The selected sources are driven by {} stimuli, {}. Select the sources of one.",
+            several.len(),
+            listed(&several.iter().map(|(_, name)| *name).collect::<Vec<_>>())
+        )),
+    }
+}
+
+/// What Assign says it left as drawn, `in_cells` being the selected sources
+/// drawn inside a cell.
+///
+/// The paths and the reason lead, so a status line too narrow for the whole
+/// sentence still says which sources and why.
+fn left_as_drawn(in_cells: &[&PlacedSource], testbench: &str) -> String {
+    let paths = in_cells
+        .iter()
+        .map(|source| format!("{}/{}", source.occurrence_label(), source.reference))
+        .collect::<Vec<_>>();
+    let paths = paths.iter().map(String::as_str).collect::<Vec<_>>();
+    let why = format!("a test chooses stimuli only for the sources drawn on {testbench}");
+    match paths.as_slice() {
+        [path] => format!("{path} was left as drawn: {why}."),
+        _ => format!(
+            "{} sources were left as drawn, {}: {why}.",
+            paths.len(),
+            listed(&paths)
+        ),
+    }
+}
+
+/// `a, b and c`.
+fn listed(names: &[&str]) -> String {
+    match names.split_last() {
+        None => String::new(),
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
     }
 }
 
@@ -321,8 +398,8 @@ pub(super) fn assign_menu(
         .state
         .stimuli
         .selected_rows(open_test(cx.model), sources.len() + ports.len());
-    let Ok((components, quantity)) = Offer::of(&testbench(cx.model), sources, ports, &rows).assign
-    else {
+    let offer = Offer::of(&testbench(cx.model), sources, ports, &rows);
+    let Ok((components, quantity)) = offer.assign else {
         cx.state.stimuli.assign = None;
         return;
     };
@@ -346,10 +423,16 @@ pub(super) fn assign_menu(
     if !open || chosen.is_some() {
         cx.state.stimuli.assign = None;
     }
+    // A source drawn inside a cell among the selection keeps its drawing, and
+    // the status line says which and why rather than leaving the reader to
+    // find the rows the stimulus did not reach.
     if let Some(choice) = chosen
         && Some(choice) != shared
+        && assign(cx, &components, choice)
+        && choice.is_some()
+        && let Some(left) = offer.left_as_drawn
     {
-        assign(cx, &components, choice);
+        cx.wb.prompt(left);
     }
 }
 
@@ -408,10 +491,21 @@ fn stimulus_list(
 
 /// Make the open test drive `components` with `choice`, or as drawn, as one
 /// step of its Undo; a refusal says what to change on the status line.
-fn assign(cx: &mut Cx<'_, SimulateFeature>, components: &[u64], choice: Option<StimulusId>) {
+/// Returns whether the test took it.
+fn assign(
+    cx: &mut Cx<'_, SimulateFeature>,
+    components: &[u64],
+    choice: Option<StimulusId>,
+) -> bool {
     match cx.model.assign_test_stimulus(components, choice) {
-        Ok(_) => crate::workbench::simulate::invalidate_preflight(cx),
-        Err(refusal) => cx.wb.prompt(refusal),
+        Ok(_) => {
+            crate::workbench::simulate::invalidate_preflight(cx);
+            true
+        }
+        Err(refusal) => {
+            cx.wb.prompt(refusal);
+            false
+        }
     }
 }
 
