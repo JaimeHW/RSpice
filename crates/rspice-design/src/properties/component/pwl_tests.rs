@@ -38,13 +38,13 @@ fn authored_pwl_source_uses_the_schema_string_type() {
 
 /// A number-typed field authored with its unit is a number, not an
 /// expression. `1ms` used to reach the sheet as `Expression("1ms")` —
-/// the notation parser refused the `s` — so a period typed in the form
+/// the notation parser refused the `s` — so a width typed in the form
 /// every deck uses stopped being a quantity the moment it was written.
 #[test]
 fn a_number_field_authored_with_its_unit_stays_a_number() {
     let registry = PropertyCatalog::new();
     let parsed = property_value_from_schema(
-        "per",
+        "pw",
         "1ms".to_owned(),
         registry.get(ComponentType::VoltageSourcePulse),
     );
