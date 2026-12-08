@@ -26,8 +26,9 @@ use crate::workbench::state::{
 pub const DELETE_IN_USE: &str = "Make them local copies and delete";
 
 /// The one answer that deletes a stimulus no source follows but tests
-/// choose, saying what it does to them.
-pub const DELETE_CHOSEN: &str = "Clear their choices and delete";
+/// choose. The question's lines already say what the delete does to each
+/// test, so the answer is the act alone.
+pub const DELETE_CHOSEN: &str = "Delete";
 
 /// The type a new stimulus opens on.
 ///
@@ -121,19 +122,20 @@ pub(crate) fn request_delete(
     }
 }
 
-/// What deleting a stimulus in use asks: its name, one line per source that
-/// follows it, with the cell view it is drawn in, and one line per test that
-/// chooses it, with the sources the test drives with it.
+/// What deleting a stimulus in use asks: its name, and a line for each
+/// thing the delete changes. Sources that follow it come first: what the
+/// delete does to them, then each by the cell view it is drawn in. Tests
+/// that choose it come after: each test with the sources it drives with it,
+/// then what the delete does to those tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeleteQuestion {
     /// The stimulus's name.
     pub name: String,
-    /// What deleting it does to its users.
-    pub consequence: String,
-    /// Each user, `V1 in lib/cell/schematic`.
-    pub users: Vec<String>,
-    /// Each test that chooses it, `Test 'Step' drives VIN with it.`
-    pub tests: Vec<String>,
+    /// What the question says, a line each, in the order it is read:
+    /// `2 sources follow it. …`, `V1 in lib/cell/schematic`,
+    /// `Test 'Step' drives VIN with this stimulus.`,
+    /// `After the delete, it drives VIN as drawn.`
+    pub lines: Vec<String>,
     /// The one answer that deletes it.
     pub answer: &'static str,
 }
@@ -148,46 +150,41 @@ pub fn delete_question(model: &Model, stimulus: StimulusId) -> Option<DeleteQues
     if users.is_empty() && tests.is_empty() {
         return None;
     }
-    let mut consequence = Vec::new();
+    let mut lines = Vec::new();
     if !users.is_empty() {
         let in_test = match super::design_users(model, held.name()).len() {
             0 => "None of them is in this test.".to_owned(),
             1 => "1 of them is in this test.".to_owned(),
             count => format!("{count} of them are in this test."),
         };
-        consequence.push(format!(
+        lines.push(format!(
             "{} it. Each keeps the waveform it drives now as its own values. {in_test}",
             counted(users.len(), "source follows", "sources follow")
         ));
+        lines.extend(
+            users
+                .iter()
+                .map(|user| format!("{} in {}", user.reference, user.cell_view.display_path())),
+        );
     }
-    if !tests.is_empty() {
-        let each = if tests.len() == 1 {
-            "that test"
-        } else {
-            "each"
-        };
-        consequence.push(format!(
-            "{} it. After the delete, {each} drives its sources as drawn.",
-            counted(tests.len(), "test chooses", "tests choose")
-        ));
+    lines.extend(tests.iter().map(|choosing| {
+        format!(
+            "Test '{}' drives {} with this stimulus.",
+            choosing.name,
+            in_words(&choosing.sources)
+        )
+    }));
+    match tests.as_slice() {
+        [] => {}
+        [only] => lines.push(format!(
+            "After the delete, it drives {} as drawn.",
+            in_words(&only.sources)
+        )),
+        _ => lines.push("After the delete, each drives those sources as drawn.".to_owned()),
     }
     Some(DeleteQuestion {
         name: held.name().to_owned(),
-        consequence: consequence.join(" "),
-        users: users
-            .iter()
-            .map(|user| format!("{} in {}", user.reference, user.cell_view.display_path()))
-            .collect(),
-        tests: tests
-            .iter()
-            .map(|choosing| {
-                format!(
-                    "Test '{}' drives {} with it.",
-                    choosing.name,
-                    in_words(&choosing.sources)
-                )
-            })
-            .collect(),
+        lines,
         answer: if users.is_empty() {
             DELETE_CHOSEN
         } else {

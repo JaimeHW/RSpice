@@ -242,14 +242,17 @@ fn deleting_a_chosen_stimulus_names_the_test_and_undo_gives_back_its_choice() {
         .to_owned();
     let question = delete_question(&app.state.model, chirp).expect("the delete asks first");
     assert_eq!(
-        question.tests,
-        vec![format!("Test '{test}' drives VIN with it.")]
-    );
-    assert_eq!(
-        question.consequence,
-        "1 test chooses it. After the delete, that test drives its sources as drawn."
+        question.lines,
+        vec![
+            format!("Test '{test}' drives VIN with this stimulus."),
+            "After the delete, it drives VIN as drawn.".to_owned(),
+        ]
     );
     assert_eq!(question.answer, DELETE_CHOSEN);
+    assert_eq!(
+        question.answer, "Delete",
+        "the lines say what the delete does"
+    );
 
     assert_eq!(app.state.model.delete_stimulus(chirp), Ok(0));
     assert!(app.state.model.open_test_choices().is_empty());

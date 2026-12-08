@@ -315,13 +315,11 @@ fn ask_before_deleting(ui: &Ui, cx: &mut Cx<'_, DesignFeature>) {
         format!("Delete \u{201c}{}\u{201d}?", question.name),
         question.answer,
     )
-    .description(question.consequence.clone())
+    .description(question.lines.join(" "))
     .size(DialogSize::Confirmation)
     .ghost("Cancel")
     .show(ui.ctx(), |ui| {
-        ui.label(question.consequence.as_str());
-        ui.add_space(4.0);
-        for line in question.users.iter().chain(&question.tests) {
+        for line in &question.lines {
             ui.label(line.as_str());
         }
     });
