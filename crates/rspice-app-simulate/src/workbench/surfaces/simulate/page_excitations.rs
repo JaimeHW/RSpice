@@ -212,13 +212,9 @@ pub(super) fn show(
     } else if let Some(row) = response.activate
         && let Some((occurrence, component_id)) = instance_at(sources, ports, row)
     {
-        // A double-click shows the instance; one on a row this page cannot
-        // reach says why on the status line.
+        // A double-click shows the instance, in whichever sheet it is drawn.
         let occurrence = occurrence.cloned();
-        match unreachable(cx.model, occurrence.as_ref()) {
-            Some(reason) => cx.wb.prompt(reason.to_owned()),
-            None => show_in_schematic(cx, occurrence.as_ref(), component_id),
-        }
+        show_in_schematic(cx, occurrence.as_ref(), component_id);
     }
     verbs_menu(ui, cx, sources, ports);
 }
@@ -544,9 +540,8 @@ fn source_verbs(source: &PlacedSource) -> Vec<SourceVerb> {
 /// The menu a right-click opened on a row, where it pressed, and the verb
 /// taken from it acted on. A port's row offers only to show the port.
 ///
-/// The verbs that act on the instance need it on the sheet in front of the
-/// reader, so they are greyed, with why, on a row drawn inside another sheet;
-/// the library's definition opens from anywhere.
+/// Every verb reaches its instance at any depth: Show and Properties open the
+/// sheet it is drawn in first.
 fn verbs_menu(
     ui: &Ui,
     cx: &mut Cx<'_, SimulateFeature>,
@@ -565,7 +560,6 @@ fn verbs_menu(
     let verbs = sources
         .get(row)
         .map_or_else(|| vec![SourceVerb::Show], source_verbs);
-    let unreachable = unreachable(cx.model, occurrence.as_ref());
     let mut open = true;
     let mut taken = None;
     crate::ui::widgets::menu_popup_at(
@@ -578,14 +572,7 @@ fn verbs_menu(
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {
         for verb in &verbs {
-            let unavailable = verb_unavailable(verb, unreachable);
-            let response =
-                ui.add_enabled(unavailable.is_none(), egui::Button::new(verb.row_label()));
-            let response = match unavailable {
-                Some(reason) => response.on_disabled_hover_text(reason),
-                None => response,
-            };
-            if response.clicked() {
+            if ui.button(verb.row_label()).clicked() {
                 taken = Some(verb.clone());
             }
         }
@@ -638,9 +625,6 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<SourceVer
         (Some(_), None) => vec![SourceVerb::Show],
         (None, _) => Vec::new(),
     };
-    let unreachable = row
-        .and_then(|row| instance_at(&sources, &ports, row))
-        .and_then(|(occurrence, _)| unreachable(cx.model, occurrence));
     let followed = match source.map(|source| &source.follows) {
         Some(Following::Stimulus { name, .. }) => name.clone(),
         _ => String::new(),
@@ -660,7 +644,7 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<SourceVer
                 Some(_) => "The source follows no stimulus.",
             })
         } else {
-            verb_unavailable(&verb, unreachable)
+            None
         };
         let label = verb.row_label();
         let pressed = ui
@@ -682,26 +666,6 @@ pub(super) fn hold_presses(cx: &mut Cx<'_, SimulateFeature>, verb: Option<Source
     {
         take(cx, occurrence, component_id, verb);
     }
-}
-
-/// Why `verb` cannot act on a row whose instance is drawn inside another
-/// sheet, which `unreachable` says: the verbs that act on the instance need
-/// it on the sheet in front of the reader, and the library's definition does
-/// not.
-fn verb_unavailable(verb: &SourceVerb, unreachable: Option<&'static str>) -> Option<&'static str> {
-    match verb {
-        SourceVerb::Show | SourceVerb::Properties => unreachable,
-        SourceVerb::OpenDefinition(_) => None,
-    }
-}
-
-/// Why the instance of a row reached through `occurrence` cannot be selected
-/// from here: it is drawn inside a sheet other than the one on screen.
-fn unreachable(model: &Model, occurrence: Option<&InstancePath>) -> Option<&'static str> {
-    elsewhere(model, occurrence).is_some().then_some(
-        "It is drawn inside another sheet. Open that sheet from the design navigator's \
-         Stimuli rail first.",
-    )
 }
 
 /// The occurrence a row is drawn in when that is not the one on screen.

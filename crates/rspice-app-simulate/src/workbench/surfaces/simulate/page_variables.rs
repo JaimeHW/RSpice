@@ -2661,7 +2661,7 @@ fn find_in_design(cx: &mut Cx<'_, SimulateFeature>, name: &str) {
     } else if let Some(&(occurrence, id)) = elsewhere.first() {
         reveal::placed_instance_in(cx.model, cx.wb, Some(occurrence), id);
         cx.wb.prompt(format!(
-            "{name} is read inside {inside}; open one of them to see where."
+            "{name} is read only inside {inside}; the first part that reads it is selected there."
         ));
     } else if !places.is_empty() {
         cx.wb
