@@ -248,6 +248,21 @@ impl StimulusBrowserState {
         &self.shown
     }
 
+    /// The rows in the order the list shows them, or the library's own order
+    /// where the list has drawn none.
+    #[must_use]
+    pub(crate) fn listed(&self, library: &StimulusLibrary) -> Vec<StimulusId> {
+        if self.shown.is_empty() {
+            library
+                .definitions()
+                .iter()
+                .map(StimulusDefinition::id)
+                .collect()
+        } else {
+            self.shown.clone()
+        }
+    }
+
     /// The row the list shows after the last of `deleted`, else the one
     /// before the first of them: what is open once they are gone. A list
     /// that has not drawn them reads the library's own order.

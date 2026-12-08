@@ -222,6 +222,9 @@ fn revert_document_in_place(
     state: &mut AppState,
     id: ProjectDocumentId,
 ) -> Result<(), ProjectLifecycleError> {
+    // Where the open stimulus stands, read before the revert replaces the
+    // library it is in.
+    let stimulus_place = state.design.stimulus_place(&state.model);
     let follow_up = project_lifecycle::revert_document_model(&mut state.lifecycle_parts(), id)?;
     match follow_up {
         RevertFollowUp::None => {}
@@ -233,7 +236,12 @@ fn revert_document_in_place(
         }
         RevertFollowUp::StimulusLibrary => {
             state.model.forget_stimulus_steps();
-            state.design.on_project_changed();
+            if let Some(said) = state
+                .design
+                .on_stimuli_reverted(stimulus_place, &state.model)
+            {
+                state.workbench.prompt(said);
+            }
         }
         RevertFollowUp::NetlistSource => {
             state.code.on_project_changed();

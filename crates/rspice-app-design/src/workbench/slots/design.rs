@@ -462,6 +462,65 @@ impl DesignState {
         // What the clash question asked was about the project that closed.
         self.stimulus_exchange.close();
     }
+
+    /// The open stimulus and the rows the list shows around it, read before
+    /// the stimuli are reverted: what [`Self::on_stimuli_reverted`] keeps
+    /// open.
+    #[must_use]
+    pub fn stimulus_place(&self, model: &Model) -> StimulusPlace {
+        let library = &model.workspace.content.stimulus_library;
+        let open = self
+            .selected_stimulus_definition
+            .as_deref()
+            .and_then(|name| library.by_name(name))
+            .map(|held| (held.id(), held.name().to_owned()));
+        StimulusPlace {
+            rows: self.stimulus_browser.listed(library),
+            open,
+        }
+    }
+
+    /// The stimuli were reverted to the saved ones. The stimulus that was
+    /// open stays open, under its saved name, when the saved project has it;
+    /// otherwise the nearest row the list showed that is still there opens,
+    /// and the answer is the sentence that says so.
+    pub fn on_stimuli_reverted(&mut self, place: StimulusPlace, model: &Model) -> Option<String> {
+        self.on_project_changed();
+        let library = &model.workspace.content.stimulus_library;
+        let (open, name) = place.open?;
+        let nearest = place.rows.iter().position(|row| *row == open).map_or_else(
+            || library.definitions().first(),
+            |at| {
+                place.rows[at + 1..]
+                    .iter()
+                    .chain(place.rows[..at].iter().rev())
+                    .find_map(|row| library.get(*row))
+                    .or_else(|| library.definitions().first())
+            },
+        );
+        let reopened = library.get(open).or(nearest)?;
+        self.selected_stimulus_definition = Some(reopened.name().to_owned());
+        self.stimulus_browser.select(vec![reopened.id()]);
+        (reopened.id() != open).then(|| {
+            format!(
+                "The saved project has no stimulus '{name}', so '{}' is open.",
+                reopened.name()
+            )
+        })
+    }
+}
+
+/// Where the open stimulus stood in the list before the stimuli were
+/// reverted.
+#[derive(Debug, Clone, Default)]
+pub struct StimulusPlace {
+    /// The rows in the order the list showed them.
+    rows: Vec<crate::state::stimulus_library::definition::StimulusId>,
+    /// The open stimulus, and its name then.
+    open: Option<(
+        crate::state::stimulus_library::definition::StimulusId,
+        String,
+    )>,
 }
 
 /// Grid, snap and wire routing: what the canvas snaps to and how wires route.

@@ -569,3 +569,64 @@ fn reverting_the_stimuli_leaves_the_drawings_older_steps_to_undo() {
     step(&mut app, Workspace::Design, true);
     assert_eq!(parts(&app), empty, "Undo took the placement");
 }
+
+/// Revert keeps the open stimulus open, under the name it was saved with.
+/// A stimulus made since the save is not in the saved project, so the
+/// nearest row opens instead and the status line names it.
+#[test]
+fn reverting_the_stimuli_keeps_the_open_one_open_or_says_which_is() {
+    use crate::workbench::app_state::services_access::revert_document;
+    use rspice_app_design::workbench::app::actions::stimulus::edit_name;
+    use rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir;
+    use rspice_app_state::state::stimulus_library::definition::StimulusDefinition;
+    use rspice_project::registry::ProjectDocumentId;
+
+    let folder = unique_temp_dir("stimulus-revert-open");
+    let mut app = seeded("load_step_50u");
+    assert!(
+        app.state
+            .save_project_to_path(&folder.join("bench.rspiceproj")),
+        "the project saves"
+    );
+    let open = |app: &RSpiceApp| app.state.design.selected_stimulus_definition.clone();
+
+    edit_name(
+        &mut app.state.design.selected_stimulus_definition,
+        &mut app.state.model,
+        &mut app.state.workbench,
+        "load_step_renamed",
+    );
+    assert_eq!(open(&app).as_deref(), Some("load_step_renamed"));
+    revert_document(&mut app.state, ProjectDocumentId::StimulusLibrary)
+        .expect("the stimuli revert");
+    assert_eq!(open(&app).as_deref(), Some("load_step_50u"));
+
+    let mut library = app.state.model.workspace.content.stimulus_library.clone();
+    library
+        .insert(
+            StimulusDefinition::new("vin_new", ComponentType::VoltageSourcePulse)
+                .expect("a stimulus"),
+        )
+        .expect("the library takes it");
+    app.state
+        .model
+        .publish_stimulus_library(library, Vec::new(), "new stimulus".to_owned())
+        .expect("published");
+    app.state.design.selected_stimulus_definition = Some("vin_new".to_owned());
+    app.state.workbench.prompt = None;
+    revert_document(&mut app.state, ProjectDocumentId::StimulusLibrary)
+        .expect("the stimuli revert");
+    let now = open(&app).expect("a saved stimulus is open");
+    assert!(
+        stimulus(&app, &now).is_some(),
+        "{now} is in the saved project"
+    );
+    assert_eq!(
+        app.state
+            .workbench
+            .prompt
+            .as_ref()
+            .map(|prompt| prompt.text.as_str()),
+        Some(format!("The saved project has no stimulus 'vin_new', so '{now}' is open.").as_str())
+    );
+}
