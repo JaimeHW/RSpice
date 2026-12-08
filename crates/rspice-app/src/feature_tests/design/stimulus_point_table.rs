@@ -224,3 +224,44 @@ fn a_time_that_goes_back_is_stated_in_plain_sentences() {
         "Point 3's time, 500u, is before point 2's, 1m. Make it 1m or later."
     );
 }
+
+/// A long table is read once per change rather than once per frame: a frame
+/// that changes nothing reads none of its points again, nor the parameter
+/// text they are filed in, whether or not a cell is open.
+#[test]
+fn a_frame_that_changes_nothing_reads_no_point_of_a_long_table() {
+    use rspice_app_design::workbench::state::stimulus_editor::write_field;
+    use rspice_design_model::work_tally;
+
+    let mut replay = ramp();
+    let long = (0..100_000)
+        .map(|index| format!("{index}u {}", index % 2))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let library = &mut replay.app.state.model.workspace.content.stimulus_library;
+    let mut held = library.by_name("vdd_ramp_1ms").cloned().expect("fixture");
+    write_field(&mut held, "pwl_data", &long);
+    library
+        .replace(held)
+        .expect("the library takes the long table");
+
+    let idle = |replay: &mut Replay| {
+        replay.frames(Vec::new());
+        let _ = work_tally::take();
+        replay.frame(Vec::new());
+        work_tally::take()
+    };
+    let work = idle(&mut replay);
+    assert!(
+        work.pwl_bytes_read < long.len() && work.parameter_bytes_read < long.len(),
+        "an idle frame read the table again: {work:?}"
+    );
+
+    replay.click("Edit Time: 1u", Role::Button);
+    replay.type_text("5");
+    let work = idle(&mut replay);
+    assert!(
+        work.pwl_bytes_read < long.len() && work.parameter_bytes_read < long.len(),
+        "a frame with a cell open read the table again: {work:?}"
+    );
+}

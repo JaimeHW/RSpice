@@ -59,6 +59,8 @@ pub enum Reading {
 /// `PWL(...)` list.
 #[must_use]
 pub fn tokens(text: &str) -> Vec<String> {
+    #[cfg(feature = "work-observation")]
+    rspice_design_model::work_tally::record(|work| work.pwl_bytes_read += text.len());
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut braces = 0usize;

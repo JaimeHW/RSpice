@@ -19,7 +19,6 @@ use crate::ui::tokens::{self, Tokens};
 use crate::workbench::MessageId;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::framework::feature::Cx;
-use crate::workbench::state::read_field;
 use rspice_app_services::io::file_exchange::{self, FileKind};
 use rspice_ui_kit::widgets::Problem;
 
@@ -344,7 +343,7 @@ pub(super) fn wave_editor(
         }],
         label_width,
     );
-    let current = read_field(&stage.working, WAVE_CHANNEL).trim().to_owned();
+    let current = stage.field(WAVE_CHANNEL).trim().to_owned();
     let channels = match &recording {
         Some(Ok(recording)) if !stage.read_only => recording.channels,
         _ => 0,

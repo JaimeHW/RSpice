@@ -32,10 +32,14 @@ mod pwl;
 #[cfg(any(test, feature = "test-support"))]
 pub mod tests;
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use egui::{Rect, Sense, Ui, UiBuilder, Vec2};
 
 use crate::simulation::stimulus_realize::{PreviewTiming, StimulusRealization};
 use crate::state::ContractStrength;
+use crate::state::SourceContractFinding;
 use crate::state::stimulus_library::definition::{
     StimulusDefinition, StimulusFamily, StimulusKind,
 };
@@ -44,7 +48,7 @@ use crate::workbench::MessageId;
 use crate::workbench::app::actions::stimulus::StimulusUser;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::framework::feature::Cx;
-use crate::workbench::state::stimulus_editor::stated_in_editor;
+use crate::workbench::state::stimulus_editor::{read_field_from, stated_in_editor};
 use crate::workbench::state::{NAME_FIELD, POINTS_FIELD, PreviewSpan};
 
 use super::super::design_system::{WorkbenchIcon, empty_state_with_actions, labeled_icon_button};
@@ -135,9 +139,12 @@ pub struct Finding {
 /// Everything the five bands read, resolved once per frame.
 pub struct Stage {
     /// The definition as the project holds it.
-    pub held: StimulusDefinition,
+    pub held: Arc<StimulusDefinition>,
     /// The definition with the field being typed laid over it.
-    pub working: StimulusDefinition,
+    pub working: Arc<StimulusDefinition>,
+    /// The working definition's parameters, read out of their text once per
+    /// change: [`Stage::field`] looks a field up here.
+    fields: Arc<HashMap<String, String>>,
     /// Whether Undo here would take back a change to the stimuli.
     pub can_undo: bool,
     /// Whether Redo here would put one back.
@@ -146,7 +153,7 @@ pub struct Stage {
     /// the fact it is.
     pub read_only: bool,
     /// The engine's reading of the working record over the chosen span.
-    pub realization: StimulusRealization,
+    pub realization: Arc<StimulusRealization>,
     /// The transient the preview resolved omitted fields against.
     pub timing: PreviewTiming,
     /// Which span the surface is looking through.
@@ -154,7 +161,7 @@ pub struct Stage {
     /// Which PWL row is selected.
     pub selected_point: Option<usize>,
     /// The specification this definition emits, or the generator's refusals.
-    pub spec: Result<String, Vec<String>>,
+    pub spec: Arc<Result<String, Vec<String>>>,
     /// Every placed source the active test's design reaches that follows
     /// this stimulus.
     pub users: Vec<StimulusUser>,
@@ -170,6 +177,13 @@ pub struct Stage {
 }
 
 impl Stage {
+    /// What the working definition says for one field, as
+    /// [`read_field`](crate::workbench::state::read_field) reads it.
+    #[must_use]
+    pub fn field(&self, field: &str) -> String {
+        read_field_from(&self.working, &self.fields, field)
+    }
+
     /// How many findings the deck would refuse.
     pub fn errors(&self) -> usize {
         self.findings
@@ -341,34 +355,33 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
         );
     }
     let name = cx.state.selected_stimulus_definition.clone()?;
-    let held = cx
-        .model
-        .workspace
-        .content
-        .stimulus_library
-        .by_name(&name)?
-        .clone();
     let timing = crate::workbench::app::actions::property_edit::stimulus_preview_timing(cx.model);
     let read_only = cx.model.safe_mode.project_read_only();
     let can_undo =
         !read_only && stimulus_step_available(cx.model, &cx.state.symbol, HistoryDirection::Undo);
     let can_redo =
         !read_only && stimulus_step_available(cx.model, &cx.state.symbol, HistoryDirection::Redo);
+    let reading = {
+        let held = cx.model.workspace.content.stimulus_library.by_name(&name)?;
+        let registry = &cx.state.property_registry;
+        cx.state.stimulus_editor.live_reading(held, |record| {
+            let spec = StimulusRealization::spec(record).map_err(|errors| {
+                errors
+                    .iter()
+                    .map(|error| stated_in_editor(record.name(), error))
+                    .collect()
+            });
+            (spec, stimulus::contract_findings(registry, record))
+        })
+    };
     let editor = &mut cx.state.stimulus_editor;
     let span = editor.span;
-    let selected_point = editor.selected_point(held.id());
-    let editing_field = editor.editing_field(held.id()).map(str::to_owned);
+    let selected_point = editor.selected_point(reading.held.id());
+    let editing_field = editor.editing_field(reading.held.id()).map(str::to_owned);
     let focus_name = editor.take_focus_name() && !read_only;
-    let live = editor.live_record(&held);
-    let spec = StimulusRealization::spec(&live).map_err(|errors| {
-        errors
-            .iter()
-            .map(|error| stated_in_editor(live.name(), error))
-            .collect()
-    });
     let users = stimulus::design_users(cx.model, &name);
-    let project_users = cx.model.stimulus_users(held.id()).len();
-    let findings = findings(cx, &live, &spec);
+    let project_users = cx.model.stimulus_users(reading.held.id()).len();
+    let findings = findings(cx, &reading.record, &reading.spec, &reading.contract);
     let data_root = cx
         .model
         .workspace
@@ -376,14 +389,14 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
         .project
         .data_root()
         .map(std::path::Path::to_path_buf);
-    let realization = cx
-        .state
-        .stimulus_editor
-        .realization(&live, span, timing, data_root.as_deref())
-        .clone();
+    let realization =
+        cx.state
+            .stimulus_editor
+            .realization(&reading.record, span, timing, data_root.as_deref());
     Some(Stage {
-        held,
-        working: live,
+        held: reading.held,
+        working: reading.record,
+        fields: reading.params,
         can_undo,
         can_redo,
         read_only,
@@ -391,7 +404,7 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
         timing,
         span,
         selected_point,
-        spec,
+        spec: reading.spec,
         users,
         project_users,
         findings,
@@ -448,6 +461,7 @@ fn findings(
     cx: &Cx<'_, DesignFeature>,
     record: &StimulusDefinition,
     spec: &Result<String, Vec<String>>,
+    contract: &[SourceContractFinding],
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
     for message in name_findings(cx, record) {
@@ -466,14 +480,11 @@ fn findings(
             });
         }
     }
-    for finding in crate::workbench::app::actions::stimulus::contract_findings(
-        &cx.state.property_registry,
-        record,
-    ) {
+    for finding in contract {
         findings.push(Finding {
             field: Some(finding.field),
             blocking: finding.strength == ContractStrength::Refusal,
-            message: finding.message,
+            message: finding.message.clone(),
         });
     }
     findings.sort_by_key(|finding| !finding.blocking);

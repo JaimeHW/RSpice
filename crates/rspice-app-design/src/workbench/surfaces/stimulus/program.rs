@@ -600,7 +600,7 @@ fn text_row(
             .unwrap_or_default()
             .to_owned()
     } else {
-        read_field(&stage.working, field)
+        stage.field(field)
     };
     let unparsed = !text.trim().is_empty()
         && crate::quantity::parse_engineering_value(&text).is_err()
@@ -682,7 +682,7 @@ fn enum_row(
         read_only_row(ui, stage, definition, label);
         return;
     }
-    let current = read_field(&stage.working, field);
+    let current = stage.field(field);
     let mut selected = if current.trim().is_empty() {
         options.first().cloned().unwrap_or_default()
     } else {
@@ -723,7 +723,7 @@ fn boolean_row(
         read_only_row(ui, stage, definition, label);
         return;
     }
-    let authored = read_field(&stage.working, field);
+    let authored = stage.field(field);
     let default_on = matches!(definition.default_value, PropertyValue::Boolean(true));
     let on = if authored.trim().is_empty() {
         default_on

@@ -61,12 +61,19 @@ pub(super) fn show(
     row.set_clip_rect(ui.clip_rect().intersect(band));
     row.add_space(INSET);
 
-    let spec = stage.spec.clone().map_err(|errors| errors.join("; "));
+    let refusals;
+    let spec = match stage.spec.as_ref() {
+        Ok(text) => Ok(text.as_str()),
+        Err(errors) => {
+            refusals = errors.join("; ");
+            Err(refusals.as_str())
+        }
+    };
     // The room kept at the row's right edge, so a long specification is elided
     // against the track it really has rather than running under the verb.
     let trailing = GAP + BUTTON.x + INSET;
-    card_well(&mut row, spec.as_deref().map_err(String::as_str), trailing);
-    if let Ok(text) = &spec {
+    card_well(&mut row, spec, trailing);
+    if let Ok(text) = spec {
         row.add_space(GAP);
         if icon_button(
             &mut row,
@@ -77,7 +84,7 @@ pub(super) fn show(
         )
         .clicked()
         {
-            actions.push(StageAction::Copy(text.clone()));
+            actions.push(StageAction::Copy(text.to_owned()));
         }
     }
 }

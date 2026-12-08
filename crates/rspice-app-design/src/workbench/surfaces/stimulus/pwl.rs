@@ -28,14 +28,14 @@ use rspice_ui_kit::widgets::table::{
 };
 use rspice_ui_kit::widgets::{AnchoredPanel, Button, Problem};
 
-use crate::state::stimulus_library::definition::StimulusKind;
+use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusKind};
 use crate::state::{PropertySheet, format_engineering_display};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::workbench::MessageId;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::framework::feature::Cx;
-use crate::workbench::state::{point_slot, read_field};
+use crate::workbench::state::point_slot;
 
 use super::super::super::design_system::{
     WorkbenchIcon, icon_button, labeled_icon_button_sized, problem_line,
@@ -94,7 +94,8 @@ struct Parsed {
     text: String,
     unit: &'static str,
     table: PwlTable,
-    problems: Vec<PointProblem>,
+    /// The mark on each cell a problem is about, by its token's slot.
+    marks: std::collections::HashMap<usize, (Problem, String)>,
     slopes: Vec<String>,
     keys: Vec<RowKey>,
 }
@@ -195,19 +196,44 @@ fn table_height(ui: &Ui, rows: usize) -> f32 {
     lines.head + rows.clamp(1, VISIBLE_ROWS) as f32 * lines.row + 1.0
 }
 
+/// The rows last read, and the working record they were read from.
+#[derive(Clone)]
+struct HeldRows {
+    record: Arc<StimulusDefinition>,
+    rows: Arc<Parsed>,
+}
+
 /// The stimulus's points as rows, read again only when the text has changed.
+///
+/// A frame handed the record the rows were read from shares them without
+/// looking at the text; a new record with the same points shares them too,
+/// after one comparison.
 fn parsed(ctx: &egui::Context, stage: &Stage) -> Arc<Parsed> {
     let id = egui::Id::new((TABLE_ID, "parsed", stage.held.id()));
-    let text = read_field(&stage.working, POINTS_FIELD);
     let unit = quantity_unit(stage.working.kind());
-    if let Some(held) = ctx
-        .data(|data| data.get_temp::<Arc<Parsed>>(id))
-        .filter(|held| held.text == text && held.unit == unit)
+    let held = ctx
+        .data(|data| data.get_temp::<HeldRows>(id))
+        .filter(|held| held.rows.unit == unit);
+    if let Some(held) = &held
+        && Arc::ptr_eq(&held.record, &stage.working)
     {
-        return held;
+        return Arc::clone(&held.rows);
+    }
+    let text = stage.field(POINTS_FIELD);
+    if let Some(held) = held.filter(|held| held.rows.text == text) {
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                id,
+                HeldRows {
+                    record: Arc::clone(&stage.working),
+                    rows: Arc::clone(&held.rows),
+                },
+            );
+        });
+        return held.rows;
     }
     let table = PwlTable::parse(&text);
-    let problems = table.problems();
+    let marks = problem_marks(&table.problems());
     let slopes = (0..table.len())
         .map(|point| slope(&table, point, unit))
         .collect();
@@ -218,11 +244,19 @@ fn parsed(ctx: &egui::Context, stage: &Stage) -> Arc<Parsed> {
         text,
         unit,
         table,
-        problems,
+        marks,
         slopes,
         keys,
     });
-    ctx.data_mut(|data| data.insert_temp(id, Arc::clone(&parsed)));
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            id,
+            HeldRows {
+                record: Arc::clone(&stage.working),
+                rows: Arc::clone(&parsed),
+            },
+        );
+    });
     parsed
 }
 
@@ -529,7 +563,6 @@ fn table(
             text,
             focus,
         });
-    let marks = problem_marks(parsed);
     let refused = view.refused.clone();
     let read_only = stage.read_only;
     let height = ui.available_height().min(table_height(ui, rows));
@@ -543,7 +576,7 @@ fn table(
         .reveal_selection(std::mem::take(&mut view.reveal))
         .editing(editor)
         .show(ui, |point| {
-            point_cells(parsed, point, &marks, refused.as_ref(), read_only)
+            point_cells(parsed, point, refused.as_ref(), read_only)
         });
     view.focused = response.focused;
     // Escape in an open cell is the cell's: it drops what was typed and hands
@@ -751,9 +784,9 @@ fn entry_refusal(cx: &Cx<'_, DesignFeature>, slot: usize, text: &str) -> Option<
 }
 
 /// The mark on each cell a problem is about, by its token's slot.
-fn problem_marks(parsed: &Parsed) -> std::collections::HashMap<usize, (Problem, &str)> {
+fn problem_marks(problems: &[PointProblem]) -> std::collections::HashMap<usize, (Problem, String)> {
     let mut marks = std::collections::HashMap::new();
-    for problem in &parsed.problems {
+    for problem in problems {
         let slot = problem.point * 2 + usize::from(problem.cell == PointCell::Level);
         let mark = match problem.severity {
             Severity::Error => Problem::Failure,
@@ -761,7 +794,7 @@ fn problem_marks(parsed: &Parsed) -> std::collections::HashMap<usize, (Problem, 
         };
         marks
             .entry(slot)
-            .or_insert((mark, problem.message.as_str()));
+            .or_insert_with(|| (mark, problem.message.clone()));
     }
     marks
 }
@@ -770,7 +803,6 @@ fn problem_marks(parsed: &Parsed) -> std::collections::HashMap<usize, (Problem, 
 fn point_cells(
     parsed: &Parsed,
     point: usize,
-    marks: &std::collections::HashMap<usize, (Problem, &str)>,
     refused: Option<&Refused>,
     read_only: bool,
 ) -> Vec<Cell> {
@@ -782,8 +814,8 @@ fn point_cells(
                 .hint(refused.reason.clone()),
             None => {
                 let shown = Cell::number(parsed.table.cell(point, cell).unwrap_or_default());
-                match marks.get(&slot) {
-                    Some((mark, message)) => shown.marked(*mark).hint(*message),
+                match parsed.marks.get(&slot) {
+                    Some((mark, message)) => shown.marked(*mark).hint(message.as_str()),
                     None => shown,
                 }
             }

@@ -34,6 +34,10 @@ pub struct WorkTally {
     /// Sorts of a whole library catalog, or of every cell of a library, by
     /// name.
     pub catalog_sorts: usize,
+    /// Text read as a PWL point list, in bytes.
+    pub pwl_bytes_read: usize,
+    /// Parameter text read into its entries, in bytes.
+    pub parameter_bytes_read: usize,
 }
 
 impl WorkTally {
@@ -48,6 +52,8 @@ impl WorkTally {
         sheet_catalog_lookups: 0,
         sheet_reconciliations: 0,
         catalog_sorts: 0,
+        pwl_bytes_read: 0,
+        parameter_bytes_read: 0,
     };
 }
 

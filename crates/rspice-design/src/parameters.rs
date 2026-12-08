@@ -21,6 +21,8 @@ pub struct ParameterEntries<'a> {
 /// Iterate complete entries, stopping after a lexical error. Mutating callers
 /// must handle that error before publishing any changes.
 pub fn parameter_entries(input: &str) -> ParameterEntries<'_> {
+    #[cfg(feature = "work-observation")]
+    rspice_design_model::work_tally::record(|work| work.parameter_bytes_read += input.len());
     ParameterEntries { input, offset: 0 }
 }
 

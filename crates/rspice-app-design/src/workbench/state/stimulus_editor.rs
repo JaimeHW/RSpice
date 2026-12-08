@@ -23,10 +23,19 @@
 //! the engine would answer — the record, the span the surface is looking
 //! through, and the transient the plan resolves omitted fields against — so a
 //! frame that changed none of them repaints the trace it already had.
+//!
+//! The record itself is read the same way. A PWL table can hold a hundred
+//! thousand points, and the generator's line, the contract's findings and
+//! the table's rows each read every one of them; read every frame, a frame
+//! that changed nothing would do a keystroke's work. So the record on
+//! screen, with the field being typed laid over it, is read once for each
+//! record the project holds and each text typed into it.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::simulation::stimulus_realize::{PreviewTiming, StimulusRealization};
+use crate::state::SourceContractFinding;
 use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusId};
 
 /// Which span the proof surface looks through.
@@ -62,12 +71,31 @@ impl PreviewSpan {
 /// What the preview was last asked, and what the engine answered.
 #[derive(Debug, Clone)]
 struct PreviewCache {
+    /// The record as it was last handed in: a frame handed the same record
+    /// compares it as it stands, without normalizing it again.
+    handed: Arc<StimulusDefinition>,
     record: StimulusDefinition,
     span: PreviewSpan,
     timing: PreviewTiming,
     /// The project's data folder the record's file was read from.
     data_root: Option<std::path::PathBuf>,
-    realization: StimulusRealization,
+    realization: Arc<StimulusRealization>,
+}
+
+/// What the instrument reads off the record on screen, once per change.
+#[derive(Debug, Clone)]
+pub struct LiveReading {
+    /// The record as the project holds it.
+    pub held: Arc<StimulusDefinition>,
+    /// The record with the field being typed laid over it.
+    pub record: Arc<StimulusDefinition>,
+    /// The record's parameters by name, read out of their text once.
+    pub params: Arc<HashMap<String, String>>,
+    /// The specification the generator writes for the record, or its
+    /// refusals.
+    pub spec: Arc<Result<String, Vec<String>>>,
+    /// What the source contract says about the record.
+    pub contract: Arc<Vec<SourceContractFinding>>,
 }
 
 /// The field a reader is typing into, before it becomes an edit, and the
@@ -95,6 +123,9 @@ pub struct StimulusEditorState {
     /// a reader who chose "Transient" means it for the next stimulus too.
     pub span: PreviewSpan,
     cache: Option<PreviewCache>,
+    /// The last reading of the record on screen, and the field that was
+    /// being typed into it.
+    reading: Option<(Option<FieldEdit>, LiveReading)>,
     field: Option<FieldEdit>,
     focus_name: bool,
     pending_delete: Option<StimulusId>,
@@ -126,41 +157,87 @@ impl StimulusEditorState {
 
     /// The engine's reading of this record over this span, evaluated only when
     /// one of the three things it depends on has changed.
+    ///
+    /// The record handed in on the frame before is compared as it stands; only
+    /// a record that differs from it is normalized, so a record whose keys
+    /// merely sit in another order is not evaluated again.
     pub fn realization(
         &mut self,
-        record: &StimulusDefinition,
+        record: &Arc<StimulusDefinition>,
         span: PreviewSpan,
         timing: PreviewTiming,
         data_root: Option<&std::path::Path>,
-    ) -> &StimulusRealization {
-        let normalized = record.normalized();
-        let reusable = self.cache.as_ref().is_some_and(|cache| {
-            cache.span == span
-                && cache.timing == timing
-                && cache.record == normalized
-                && cache.data_root.as_deref() == data_root
-        });
-        if !reusable {
-            self.evaluations = self.evaluations.saturating_add(1);
-            let mut realization =
-                StimulusRealization::of(record, span_seconds(span), timing, data_root);
-            realization.defect = realization
-                .defect
-                .map(|defect| stated_in_editor(record.name(), &defect));
-            self.cache = Some(PreviewCache {
-                record: normalized,
-                span,
-                timing,
-                data_root: data_root.map(std::path::Path::to_path_buf),
-                realization,
-            });
+    ) -> Arc<StimulusRealization> {
+        let window = |cache: &PreviewCache| {
+            cache.span == span && cache.timing == timing && cache.data_root.as_deref() == data_root
+        };
+        if let Some(cache) = &self.cache
+            && window(cache)
+            && (Arc::ptr_eq(&cache.handed, record) || *cache.handed == **record)
+        {
+            return Arc::clone(&cache.realization);
         }
-        // The branch above has just written it when it was not there.
-        &self
-            .cache
+        let normalized = record.normalized();
+        if let Some(cache) = &mut self.cache
+            && window(cache)
+            && cache.record == normalized
+        {
+            cache.handed = Arc::clone(record);
+            return Arc::clone(&cache.realization);
+        }
+        self.evaluations = self.evaluations.saturating_add(1);
+        let mut realization =
+            StimulusRealization::of(record, span_seconds(span), timing, data_root);
+        realization.defect = realization
+            .defect
+            .map(|defect| stated_in_editor(record.name(), &defect));
+        let realization = Arc::new(realization);
+        self.cache = Some(PreviewCache {
+            handed: Arc::clone(record),
+            record: normalized,
+            span,
+            timing,
+            data_root: data_root.map(std::path::Path::to_path_buf),
+            realization: Arc::clone(&realization),
+        });
+        realization
+    }
+
+    /// The record on screen and what is read off it, read again only when
+    /// the record the project holds or the text typed into it has changed.
+    ///
+    /// `read` is asked once per change for the generator's line and the
+    /// contract's findings; every frame in between shares what it said.
+    pub fn live_reading(
+        &mut self,
+        held: &StimulusDefinition,
+        read: impl FnOnce(
+            &StimulusDefinition,
+        ) -> (Result<String, Vec<String>>, Vec<SourceContractFinding>),
+    ) -> LiveReading {
+        let field = self
+            .field
             .as_ref()
-            .expect("the preview cache was filled above")
-            .realization
+            .filter(|edit| edit.stimulus == held.id())
+            .cloned();
+        if let Some((typed, reading)) = &self.reading
+            && *typed == field
+            && *reading.held == *held
+        {
+            return reading.clone();
+        }
+        let record = self.live_record(held);
+        let params = crate::state::parse_params_string(&record.params);
+        let (spec, contract) = read(&record);
+        let reading = LiveReading {
+            held: Arc::new(held.clone()),
+            record: Arc::new(record),
+            params: Arc::new(params),
+            spec: Arc::new(spec),
+            contract: Arc::new(contract),
+        };
+        self.reading = Some((field, reading.clone()));
+        reading
     }
 
     /// How many times this editor has asked the engine for a waveform.
@@ -365,21 +442,37 @@ pub fn stated_in_editor(name: &str, message: &str) -> String {
 /// What a record currently says for one field, in its own spelling.
 #[must_use]
 pub fn read_field(record: &StimulusDefinition, field: &str) -> String {
+    own_field(record, field).unwrap_or_else(|| {
+        crate::state::parse_params_string(&record.params)
+            .get(field)
+            .cloned()
+            .unwrap_or_default()
+    })
+}
+
+/// What a record says for one field, as [`read_field`] reads it, from its
+/// parameters already read out of their text.
+#[must_use]
+pub fn read_field_from(
+    record: &StimulusDefinition,
+    params: &HashMap<String, String>,
+    field: &str,
+) -> String {
+    own_field(record, field).unwrap_or_else(|| params.get(field).cloned().unwrap_or_default())
+}
+
+/// The fields a record holds outside its parameter text: its name, its
+/// purpose and its primary value.
+fn own_field(record: &StimulusDefinition, field: &str) -> Option<String> {
     if field == NAME_FIELD {
-        return record.name().to_owned();
+        return Some(record.name().to_owned());
     }
     if field == PURPOSE_FIELD {
-        return record.purpose.clone();
+        return Some(record.purpose.clone());
     }
     let primary =
         crate::properties::property_bridge::get_primary_property_name(record.component_type());
-    if field == primary {
-        return record.value.clone();
-    }
-    crate::state::parse_params_string(&record.params)
-        .get(field)
-        .cloned()
-        .unwrap_or_default()
+    (field == primary).then(|| record.value.clone())
 }
 
 /// Which span the realization is asked for.
@@ -470,7 +563,7 @@ mod tests {
     #[test]
     fn the_engine_is_asked_once_for_a_frame_that_changed_nothing() {
         let mut editor = StimulusEditorState::default();
-        let definition = sine("sensor_diff_1k");
+        let definition = Arc::new(sine("sensor_diff_1k"));
         let timing = PreviewTiming::default();
 
         editor.realization(&definition, PreviewSpan::Fit, timing, None);
@@ -482,9 +575,9 @@ mod tests {
         editor.realization(&definition, PreviewSpan::Transient, timing, None);
         assert_eq!(editor.evaluations(), after_first + 1, "the span changed");
 
-        let mut edited = definition.clone();
+        let mut edited = (*definition).clone();
         edited.params = "va=6m freq=1k".to_owned();
-        editor.realization(&edited, PreviewSpan::Transient, timing, None);
+        editor.realization(&Arc::new(edited), PreviewSpan::Transient, timing, None);
         assert_eq!(editor.evaluations(), after_first + 2, "the record changed");
     }
 }

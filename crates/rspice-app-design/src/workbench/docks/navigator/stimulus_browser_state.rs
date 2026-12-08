@@ -16,10 +16,12 @@
 //! browser's row and the dialog's row are one evaluation of one picture at two
 //! sizes.
 
-use crate::properties::source_preview::{self, MiniCache, MiniKey};
+use std::collections::HashMap;
+
+use crate::properties::source_preview::{self, MiniCache, MiniGap, MiniKey};
 use crate::simulation::stimulus_realize::{PreviewTiming, WaveformTrace};
 use crate::state::StimulusLibrary;
-use crate::state::stimulus_library::definition::StimulusDefinition;
+use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusId};
 
 /// Which slice of the library the browser is showing.
 ///
@@ -63,12 +65,31 @@ impl StimulusScope {
     }
 }
 
+/// What a row and the strip's counts read off one definition.
+#[derive(Debug, Clone)]
+pub(crate) struct RowFacts {
+    /// What stops it becoming a card: the generator refusing its line, and
+    /// each contract refusal.
+    pub errors: usize,
+    /// The contract's advisories.
+    pub advisories: usize,
+    /// The one number that tells it apart from others of its type.
+    pub figure: String,
+    /// What its mini shows where it has no curve.
+    pub gap: MiniGap,
+}
+
 /// What the library browser is showing, and the waveforms it has evaluated.
 #[derive(Debug, Clone, Default)]
 pub struct StimulusBrowserState {
     /// Which slice of the library the scope strip is on.
     pub scope: StimulusScope,
     minis: MiniCache,
+    /// Each definition's row facts, beside the version of it they were read
+    /// from. The generator's line, the contract and the key figure each read
+    /// the whole record, a PWL table point by point; a frame that changed
+    /// nothing compares the record and reads none of it.
+    facts: HashMap<StimulusId, (StimulusDefinition, RowFacts)>,
     /// How many minis have been evaluated since this browser was opened. The
     /// cache is a claim about per-frame cost, and this is what lets a test hold
     /// the browser to it.
@@ -93,6 +114,35 @@ impl StimulusBrowserState {
         &self.minis
     }
 
+    /// Read the row facts of every definition that changed since they were
+    /// last read, and drop those of definitions the library no longer holds.
+    pub(crate) fn facts(
+        &mut self,
+        library: &StimulusLibrary,
+        read: impl Fn(&StimulusDefinition) -> RowFacts,
+    ) {
+        self.facts.retain(|id, _| library.get(*id).is_some());
+        for definition in library.definitions() {
+            let fresh = self
+                .facts
+                .get(&definition.id())
+                .is_some_and(|(held, _)| held == definition);
+            if !fresh {
+                self.facts
+                    .insert(definition.id(), (definition.clone(), read(definition)));
+            }
+        }
+    }
+
+    /// One definition's row facts, as last read.
+    #[must_use]
+    pub(crate) fn row_facts(&self, definition: &StimulusDefinition) -> Option<&RowFacts> {
+        self.facts
+            .get(&definition.id())
+            .filter(|(held, _)| held == definition)
+            .map(|(_, facts)| facts)
+    }
+
     /// The mini for one stimulus as the project holds it, if it has been
     /// evaluated.
     #[must_use]
@@ -111,5 +161,6 @@ impl StimulusBrowserState {
     pub fn clear(&mut self) {
         self.scope = StimulusScope::default();
         self.minis.clear();
+        self.facts.clear();
     }
 }

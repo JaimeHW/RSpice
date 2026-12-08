@@ -40,7 +40,7 @@ use crate::workbench::MessageId;
 use crate::workbench::app::actions::stimulus::{self as stimulus_actions, UseTally};
 use crate::workbench::design::DesignFeature;
 use crate::workbench::docks::navigator::stimulus_browser_state::{
-    StimulusBrowserState, StimulusScope,
+    RowFacts, StimulusBrowserState, StimulusScope,
 };
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::state::{NavigatorTreeNode, Workspace};
@@ -93,8 +93,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         cx.model.workspace.content.project.data_root(),
         timing,
     );
+    browser.facts(&cx.model.workspace.content.stimulus_library, |definition| {
+        row_facts(cx, definition)
+    });
     let tally = stimulus_actions::project_use_tally(cx.model);
-    let counts = scope_counts(cx, &tally);
+    let counts = scope_counts(cx, &browser, &tally);
     let mut scope = browser.scope;
     let mut chosen = None;
     let mut folded = None;
@@ -192,7 +195,11 @@ struct ScopeCounts {
     advisories: usize,
 }
 
-fn scope_counts(cx: &Cx<'_, DesignFeature>, tally: &Tally) -> ScopeCounts {
+fn scope_counts(
+    cx: &Cx<'_, DesignFeature>,
+    browser: &StimulusBrowserState,
+    tally: &Tally,
+) -> ScopeCounts {
     let mut counts = ScopeCounts {
         all: cx.model.workspace.content.stimulus_library.len(),
         in_use: 0,
@@ -207,21 +214,45 @@ fn scope_counts(cx: &Cx<'_, DesignFeature>, tally: &Tally) -> ScopeCounts {
         } else {
             counts.unused += 1;
         }
-        if crate::simulation::stimulus_realize::definition_card_text(definition, DETACHED_NETS)
-            .is_err()
-        {
-            counts.errors += 1;
-        }
-        for finding in stimulus_actions::contract_findings(&cx.state.property_registry, definition)
-        {
-            if finding.strength == ContractStrength::Refusal {
-                counts.errors += 1;
-            } else {
-                counts.advisories += 1;
+        let read;
+        let facts = match browser.row_facts(definition) {
+            Some(facts) => facts,
+            None => {
+                read = row_facts(cx, definition);
+                &read
             }
-        }
+        };
+        counts.errors += facts.errors;
+        counts.advisories += facts.advisories;
     }
     counts
+}
+
+/// What a row and the strip's counts read off one definition: whether the
+/// generator refuses its line, what the contract says, its key figure and
+/// what its mini shows without a curve.
+fn row_facts(cx: &Cx<'_, DesignFeature>, definition: &StimulusDefinition) -> RowFacts {
+    let mut facts = RowFacts {
+        errors: 0,
+        advisories: 0,
+        figure: placed_sources::source_key_figure_spelled(
+            &definition.transient_component(),
+            source_preview::display_spelling,
+        ),
+        gap: source_preview::MiniGap::of(definition),
+    };
+    if crate::simulation::stimulus_realize::definition_card_text(definition, DETACHED_NETS).is_err()
+    {
+        facts.errors += 1;
+    }
+    for finding in stimulus_actions::contract_findings(&cx.state.property_registry, definition) {
+        if finding.strength == ContractStrength::Refusal {
+            facts.errors += 1;
+        } else {
+            facts.advisories += 1;
+        }
+    }
+    facts
 }
 
 /// The filtered library, in family order, with every group's fold state.
@@ -301,10 +332,21 @@ fn row<'a>(
     definition: &StimulusDefinition,
     tally: Option<&UseTally>,
 ) -> Row<'a> {
+    let facts = browser.row_facts(definition);
+    let figure = match facts {
+        Some(facts) => facts.figure.clone(),
+        None => placed_sources::source_key_figure_spelled(
+            &definition.transient_component(),
+            source_preview::display_spelling,
+        ),
+    };
     Row {
         name: definition.name().to_owned(),
-        gap: crate::properties::source_preview::MiniGap::of(definition),
-        meta: meta_line(definition, tally),
+        gap: facts.map_or_else(
+            || source_preview::MiniGap::of(definition),
+            |facts| facts.gap,
+        ),
+        meta: meta_line(definition, &figure, tally),
         curve: browser.mini(definition).unwrap_or(&source_preview::NO_MINI),
     }
 }
@@ -318,17 +360,13 @@ fn row<'a>(
 /// distinguishes them. The figure is
 /// [`placed_sources::source_key_figure_spelled`], spelled the way the link
 /// dialog spells it so one definition reads the same on both surfaces.
-fn meta_line(definition: &StimulusDefinition, tally: Option<&UseTally>) -> String {
+fn meta_line(definition: &StimulusDefinition, figure: &str, tally: Option<&UseTally>) -> String {
     let mut parts = Vec::new();
     if definition.kind() == StimulusKind::Current {
         parts.push(StimulusKind::Current.letter().to_owned());
     }
-    let figure = placed_sources::source_key_figure_spelled(
-        &definition.transient_component(),
-        source_preview::display_spelling,
-    );
     if !figure.is_empty() {
-        parts.push(figure);
+        parts.push(figure.to_owned());
     }
     // In words: an arrow and a bare number needed the tooltip to decode.
     if let Some(tally) = tally.filter(|tally| tally.users > 0) {
