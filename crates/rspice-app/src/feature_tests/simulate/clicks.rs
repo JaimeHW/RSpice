@@ -29,10 +29,10 @@ use rspice_app_state::workbench::workspace::Workspace;
 
 /// A control as its accessibility tree published it: what it announces, and
 /// where it is.
-type Control = (String, egui::Rect);
+pub(super) type Control = (String, egui::Rect);
 
 /// A press and a release at one point, which is what egui reads as a click.
-fn click_events(at: egui::Pos2) -> Vec<egui::Event> {
+pub(super) fn click_events(at: egui::Pos2) -> Vec<egui::Event> {
     vec![
         egui::Event::PointerMoved(at),
         egui::Event::PointerButton {
@@ -57,10 +57,10 @@ fn click_events(at: egui::Pos2) -> Vec<egui::Event> {
 /// dispatches it are the same session, and a handle that took `&mut RSpiceApp`
 /// at every step would be four more places able to mutate every subsystem for
 /// the sake of a helper.
-struct Studio {
+pub(super) struct Studio {
     ctx: egui::Context,
-    app: RSpiceApp,
-    controls: Vec<Control>,
+    pub(super) app: RSpiceApp,
+    pub(super) controls: Vec<Control>,
     size: (f32, f32),
     shell: bool,
     /// Whether the last pass asked for the next one straight away.
@@ -69,7 +69,7 @@ struct Studio {
 
 impl Studio {
     /// Open `page` and settle its layout.
-    fn open(app: RSpiceApp, page: SimulationPage, size: (f32, f32)) -> Self {
+    pub(super) fn open(app: RSpiceApp, page: SimulationPage, size: (f32, f32)) -> Self {
         Self::opened(app, page, size, false)
     }
 
@@ -116,7 +116,7 @@ impl Studio {
     }
 
     /// One rendered pass, and the controls it published.
-    fn pass(&mut self, events: Vec<egui::Event>) {
+    pub(super) fn pass(&mut self, events: Vec<egui::Event>) {
         use rspice_app_workbench::workbench::layout::LayoutSpec;
 
         let app = &mut self.app;
@@ -188,7 +188,7 @@ impl Studio {
     /// An ambiguous match is refused rather than resolved by taking the first:
     /// two controls answering one description means the test is not saying
     /// which of them it pressed.
-    fn click(&mut self, matches: impl Fn(&str) -> bool) {
+    pub(super) fn click(&mut self, matches: impl Fn(&str) -> bool) {
         let hits = self
             .controls
             .iter()
@@ -216,7 +216,7 @@ impl Studio {
 
     /// Press and release `key` with `modifiers` on whatever holds the
     /// keyboard, then settle the frame it produced.
-    fn press(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+    pub(super) fn press(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
         let event = |pressed| egui::Event::Key {
             key,
             physical_key: None,
@@ -229,14 +229,14 @@ impl Studio {
     }
 
     /// Send `events` as one frame's input, then settle the frame after.
-    fn send(&mut self, events: Vec<egui::Event>) {
+    pub(super) fn send(&mut self, events: Vec<egui::Event>) {
         self.pass(events);
         self.pass(Vec::new());
     }
 }
 
 /// The desktop size these routes are laid out at.
-const DESKTOP: (f32, f32) = (1280.0, 1400.0);
+pub(super) const DESKTOP: (f32, f32) = (1280.0, 1400.0);
 
 /// Wide enough that the navigator dock and the surface beside it both lay out
 /// at their desktop widths rather than at their stacked breakpoints.
@@ -990,14 +990,13 @@ fn a_pressed_source_row_is_selected_in_place_and_its_menu_and_a_double_click_sho
         .left_center()
         + vec2(24.0, 0.0);
     let selected_here = |studio: &Studio| {
-        studio
+        let test = studio
             .app
             .state
-            .simulate
-            .selected_stimulus
-            .as_ref()
-            .map(|(_, selected)| *selected)
-            == Some(id)
+            .model
+            .active_plan_revision()
+            .map(|(test, _)| test);
+        studio.app.state.simulate.stimuli.selected(test) == vec![id]
     };
     let selected_on_sheet = |studio: &Studio| {
         studio
@@ -1041,7 +1040,7 @@ fn a_pressed_source_row_is_selected_in_place_and_its_menu_and_a_double_click_sho
             .map(|(_, rect)| rect.center())
     };
     assert!(
-        in_menu(&studio, "Properties").is_some(),
+        in_menu(&studio, "Assign stimulus\u{2026}").is_some(),
         "the right-click opened the row's menu"
     );
     let show = in_menu(&studio, "Show in schematic").expect("the menu shows the source");

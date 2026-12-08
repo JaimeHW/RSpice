@@ -1,88 +1,186 @@
-//! Excitations, and the analyses that read them.
+//! Stimuli: what drives the design the open test runs, and what reads it.
 //!
-//! The design side of the plan: what this circuit is driven by. The plan's
-//! other registry pages own something the plan itself holds, so they can edit
-//! it in place. This one does not — a source is a placed instance, and the
-//! sheet that owns it is the schematic. A press selects a row where it
-//! stands; Simulate's bar and the row's right-click menu offer Show in
-//! schematic, Properties (the instance's own Component Properties, which
-//! edits it on its sheet) and, for a follower, its stimulus in the library;
-//! a double-click shows the instance on the schematic.
+//! The rows are the open test's own: the design its configuration reaches,
+//! every excitation it places at every occurrence, each source as this test
+//! drives it. Two tests that run two configurations list two sets of rows.
 //!
-//! Both this page and the Design navigator's rail render
-//! [`crate::simulation::placed_sources::design_sources`] and
-//! [`crate::simulation::placed_sources::design_rf_ports`] and nothing else, so
-//! the two can never disagree about which analysis reads which excitation.
+//! Beside what the drawing drives a source with, the Driven by cell says what
+//! this test drives it with, and is the select that changes it: As drawn, or
+//! a stimulus of the same quantity from the Stimulus Library. A choice
+//! changes this test only, as one step of its Undo; the drawing is never
+//! changed. A source drawn inside a cell is shared by every instance of that
+//! cell, so its cell says which cell it is drawn in instead.
+//!
+//! A row has no control of its own beside that cell. Simulate's bar acts on
+//! the selected rows, and so does a row's right-click menu: Show in schematic,
+//! Assign stimulus… and Open in Stimulus Library. The selection is kept per
+//! test, and the selected sources' waveforms are drawn under the table on one
+//! time axis, to check the right stimulus is on the right input.
 //!
 //! The two lists are one table, a band each. A reader asking what drives this
-//! circuit is asking one question, and a port is an answer to it: the
-//! Stimulus column states what each row applies, a waveform for a source and
-//! a termination for a port, and each band says what its rows amount to.
-//!
-//! Both are whole-design lists. A run flattens the hierarchy, so a source drawn
-//! inside a child master drives this circuit exactly as one drawn at the root
-//! does, and the Occurrence column is what tells the two apart — including the
-//! two rows one drawn source becomes when two instances reach its master.
+//! circuit is asking one question, and a port is an answer to it: the Drawn
+//! column states what each row applies, a waveform for a source and a
+//! termination for a port, and each band says what its rows amount to.
+
+use std::collections::HashMap;
 
 use egui::Ui;
 
+use crate::product::SimulationPlanId;
 use crate::simulation::placed_sources::{
-    Following, PlacedRfPort, PlacedSource, SourceConsumer, duplicate_port_numbers,
+    Following, PlacedRfPort, PlacedSource, SourceConsumer, TestDrive, duplicate_port_numbers,
 };
 use crate::state::InstancePath;
+use crate::ui::icons::Icon;
+use crate::ui::widgets::Problem;
 use crate::ui::widgets::table::{
     CELL_PAD, Cell, Column, DataTable, Group, RowKey, TABLE_EDGE_INSET, TableState, TextRun,
     Tone as Ink, fitted_standard_width,
 };
-use crate::ui::widgets::{Button, Problem};
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::Cx;
-use crate::workbench::framework::requests::{OpenPropertyEditor, OpenStimulusDefinition};
 use crate::workbench::simulate::SimulateFeature;
+use rspice_simulation_contract::run_set::{AxisTarget, PRINCIPAL_VALUE, RunSetDimension};
 
 use super::page_kit::Tone;
 
-/// The table's name, under which it keeps its state and its menu.
+mod overlay;
+#[cfg(test)]
+mod tests;
+mod verbs;
+
+pub(super) use verbs::{bar, hold_presses};
+
+/// The table's name, under which it keeps its menu.
 const TABLE_ID: &str = "simulation.stimuli";
 
-/// The heads, in the page's order: reference, kind, the occurrence it is
-/// reached through, what it applies, terminals, what reads it, and which
-/// stimulus drives it.
+/// What the Driven by cell reads for a source this test drives as drawn.
+const AS_DRAWN: &str = "As drawn";
+
+/// The table's columns, in the page's order.
 ///
 /// The occurrence sits beside the reference because it qualifies it: `V1` is
 /// not a name in a hierarchical design until the path in front of it is read,
-/// and two rows can carry one reference. The kind is the card's own letter,
-/// V, I or P, under a head that says what the letter is.
-///
-/// A row has no control of its own: its verbs stand on Simulate's bar, acting
-/// on the selected row, and on its right-click menu, so no column of controls
-/// stands apart from the facts it acts on.
-const HEADS: [&str; 7] = [
-    "Reference",
-    "Kind",
-    "Occurrence",
-    "Stimulus",
-    "Terminals",
-    "Read by",
-    "Driven by",
-];
+/// and two rows can carry one reference. What the drawing drives stands
+/// beside what the test drives, so the two are read across one line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Col {
+    Reference,
+    Kind,
+    Occurrence,
+    Drawn,
+    DrivenBy,
+    Ac,
+    Terminals,
+    ReadBy,
+}
 
-/// The last column, which takes the spare width.
-const LAST: usize = 6;
+impl Col {
+    const ALL: [Self; 8] = [
+        Self::Reference,
+        Self::Kind,
+        Self::Occurrence,
+        Self::Drawn,
+        Self::DrivenBy,
+        Self::Ac,
+        Self::Terminals,
+        Self::ReadBy,
+    ];
 
-/// What each head stands for, on its hover.
-const HEAD_HOVERS: [&str; 7] = [
-    "Its reference on the schematic, such as V1 or P1.",
-    "V for a voltage source, I for a current source, P for an RF port.",
-    "The sheet the run reaches it through: the top cell, by name, or the path down \
-     from it.",
-    "A source's waveform and its key figure; a port's termination and its reference \
-     impedance.",
-    "The nets it connects, in pin order.",
-    "The analyses that are switched on and read it, and the part it plays in each.",
-    "The Stimulus Library stimulus the source follows, or As drawn when its own fields \
-     drive it.",
-];
+    const fn index(self) -> usize {
+        self as usize
+    }
+
+    const fn head(self) -> &'static str {
+        match self {
+            Self::Reference => "Reference",
+            Self::Kind => "Kind",
+            Self::Occurrence => "Occurrence",
+            Self::Drawn => "Drawn",
+            Self::DrivenBy => "Driven by",
+            Self::Ac => "AC",
+            Self::Terminals => "Terminals",
+            Self::ReadBy => "Read by",
+        }
+    }
+
+    /// What the head stands for, on its hover.
+    const fn hover(self) -> &'static str {
+        match self {
+            Self::Reference => "Its reference on the schematic, such as V1 or P1.",
+            Self::Kind => "V for a voltage source, I for a current source, P for an RF port.",
+            Self::Occurrence => {
+                "The sheet the run reaches it through: the top cell, by name, or the path down \
+                 from it."
+            }
+            Self::Drawn => {
+                "What the drawing drives it with: its own waveform and key figure, or the \
+                 Stimulus Library stimulus it follows; a port's termination and its reference \
+                 impedance."
+            }
+            Self::DrivenBy => {
+                "What this test drives it with: As drawn, or a stimulus of the same quantity \
+                 this test chooses. A choice changes this test only, and the drawing stays as \
+                 it is."
+            }
+            Self::Ac => {
+                "The small-signal drive an AC analysis applies, as magnitude \u{2220} phase."
+            }
+            Self::Terminals => "The nets it connects, in pin order.",
+            Self::ReadBy => {
+                "The analyses that are switched on and read it, and the part it plays in each; \
+                 then the Corners & sweeps rows that set it."
+            }
+        }
+    }
+}
+
+/// What the page keeps between frames. Runtime-only: the test holds its
+/// choices, this holds how the reader is looking at them.
+#[derive(Debug, Clone, Default)]
+pub struct StimuliPage {
+    /// Each test's table, by test: a test opened again finds the rows it
+    /// left selected.
+    tables: HashMap<Option<SimulationPlanId>, TableState>,
+    /// The row whose menu is up, and where.
+    menu: Option<(usize, egui::Pos2)>,
+    /// The row whose Driven by select is open, and where.
+    select: Option<(usize, egui::Pos2)>,
+    /// Where the stimuli Assign stimulus… offers for the selection are up.
+    assign: Option<egui::Pos2>,
+}
+
+impl StimuliPage {
+    /// The components the selected rows of `test`'s table name, the lead
+    /// first.
+    #[must_use]
+    pub fn selected(&self, test: Option<SimulationPlanId>) -> Vec<u64> {
+        self.tables.get(&test).map_or_else(Vec::new, |table| {
+            table
+                .selected_keys()
+                .into_iter()
+                .filter_map(component_of)
+                .collect()
+        })
+    }
+
+    /// The selected rows of `test`'s table that are rows of `count`, in the
+    /// page's order with the lead first.
+    fn selected_rows(&self, test: Option<SimulationPlanId>, count: usize) -> Vec<usize> {
+        self.tables.get(&test).map_or_else(Vec::new, |table| {
+            table
+                .selected_rows()
+                .into_iter()
+                .filter(|row| *row < count)
+                .collect()
+        })
+    }
+}
+
+/// The test the page shows, by which its selection is kept.
+fn open_test(model: &Model) -> Option<SimulationPlanId> {
+    model.active_plan_revision().map(|(test, _)| test)
+}
 
 /// The page renders the lists its own heading counted.
 ///
@@ -125,35 +223,7 @@ pub(super) fn show(
                 .map(|port| row_key(port.occurrence.as_ref(), port.component_id)),
         )
         .collect::<Vec<_>>();
-    let columns = HEADS
-        .iter()
-        .zip(HEAD_HOVERS)
-        .enumerate()
-        .map(|(index, (head, hover))| {
-            // The table's outer columns keep its edge inset, not a cell's
-            // pad, between their words and the edge.
-            let edge = if index == 0 || index == LAST {
-                TABLE_EDGE_INSET - CELL_PAD
-            } else {
-                0.0
-            };
-            let width =
-                fitted_standard_width(ui, head, cells.iter().filter_map(|row| row.get(index)))
-                    + edge;
-            // The definition is a name column: as wide as its longest
-            // name, and the one that narrows where the table is short of room.
-            let column = if index == LAST {
-                Column::name(*head, width)
-            } else {
-                Column::words(*head, width)
-            };
-            if hover.is_empty() {
-                column
-            } else {
-                column.tooltip(hover)
-            }
-        })
-        .collect::<Vec<_>>();
+    let columns = columns(ui, &cells);
     let mut groups = Vec::new();
     if !sources.is_empty() {
         groups.push(banded(Group::new("Sources", 0), source_verdict(sources)));
@@ -167,56 +237,104 @@ pub(super) fn show(
         ));
     }
 
-    let state_id = egui::Id::new((TABLE_ID, "state"));
-    let mut state = ui
-        .data(|data| data.get_temp::<TableState>(state_id))
-        .unwrap_or_default();
-    // The table selects the row the page has selected, which the row's menu
-    // and a double-click set too.
-    let wanted = cx
-        .state
-        .selected_stimulus
-        .as_ref()
-        .map(|(occurrence, id)| row_key(occurrence.as_ref(), *id))
-        .and_then(|key| keys.iter().position(|held| *held == key));
-    if let Some(row) = wanted
-        && state.selected_row() != Some(row)
-    {
-        state.select(row, keys.get(row).cloned());
-    }
+    let test = open_test(cx.model);
+    let selected = cx.state.stimuli.selected_rows(test, cells.len());
+    let drawn = overlay::Overlay::of(cx.model, sources, &selected);
+    let status = (!sources.is_empty()).then(|| status_line(sources));
+    let below = drawn.height() + if status.is_some() { STATUS_HEIGHT } else { 0.0 };
+    let table = cx.state.stimuli.tables.entry(test).or_default();
     let response = DataTable::new(TABLE_ID, &columns, cells.len())
-        .state(&mut state)
+        .state(table)
         .keys(&keys)
         .groups(&groups)
         .standard_rows()
-        .max_height(ui.available_height())
+        .multi_select()
+        .max_height((ui.available_height() - below).max(MIN_TABLE_HEIGHT))
         .show(ui, |index| cells.get(index).cloned().unwrap_or_default());
-    // A right-click selects the row whose menu it opens.
+    // A right-click on a row outside the selection selects the row whose
+    // menu it opens.
     if let Some(request) = &response.context_menu
-        && state.selected_row() != Some(request.cell.row)
+        && !table.is_selected(request.cell.row)
     {
-        state.select(request.cell.row, keys.get(request.cell.row).cloned());
-    }
-    let selected = state.selected_row();
-    ui.data_mut(|data| data.insert_temp(state_id, state));
-    if response.selection_changed || response.context_menu.is_some() {
-        cx.state.selected_stimulus = selected.and_then(|row| {
-            instance_at(sources, ports, row).map(|(occurrence, id)| (occurrence.cloned(), id))
-        });
+        table.select(request.cell.row, keys.get(request.cell.row).cloned());
     }
 
-    let menu_id = egui::Id::new((TABLE_ID, "menu"));
+    let page = &mut cx.state.stimuli;
     if let Some(request) = &response.context_menu {
-        ui.data_mut(|data| data.insert_temp(menu_id, (request.cell.row, request.position)));
+        page.menu = Some((request.cell.row, request.position));
+        ui.ctx().request_repaint();
+    } else if let Some((row, column)) = response.edit
+        && column == Col::DrivenBy.index()
+        && sources.get(row).is_some_and(PlacedSource::on_testbench)
+    {
+        // Under the cell, its left edge on the cell's; a row the table did
+        // not draw this frame hangs it from the table's top left.
+        let at = response
+            .edit_rect
+            .map_or_else(|| ui.min_rect().left_top(), |cell| cell.left_bottom());
+        page.select = Some((row, at));
         ui.ctx().request_repaint();
     } else if let Some(row) = response.activate
         && let Some((occurrence, component_id)) = instance_at(sources, ports, row)
     {
         // A double-click shows the instance, in whichever sheet it is drawn.
         let occurrence = occurrence.cloned();
-        show_in_schematic(cx, occurrence.as_ref(), component_id);
+        verbs::show_in_schematic(cx, occurrence.as_ref(), component_id);
     }
-    verbs_menu(ui, cx, sources, ports);
+
+    if let Some(status) = status {
+        ui.add_space(STATUS_GAP);
+        ui.horizontal(|ui| {
+            ui.add_space(TABLE_EDGE_INSET);
+            let _ = super::page_kit::note_line(ui, &status, Tone::Neutral);
+        });
+    }
+    drawn.show(ui, cx.model);
+    verbs::row_menu(ui, cx, sources, ports);
+    verbs::driven_select(ui, cx, sources);
+    verbs::assign_menu(ui, cx, sources, ports);
+}
+
+/// The least height the table keeps when the plot under it is tall.
+const MIN_TABLE_HEIGHT: f32 = 120.0;
+/// Air between the table and the status line.
+const STATUS_GAP: f32 = 6.0;
+/// The status line's height, its gap above it included.
+const STATUS_HEIGHT: f32 = 26.0;
+
+/// Every column as wide as its widest words. Read by takes the width the
+/// others leave and is never narrower than its words; where the table is
+/// short of room, Occurrence, Drawn and Terminals narrow instead.
+fn columns(ui: &Ui, cells: &[Vec<Cell>]) -> Vec<Column> {
+    Col::ALL
+        .into_iter()
+        .map(|col| {
+            let index = col.index();
+            // The table's outer columns keep its edge inset, not a cell's
+            // pad, between their words and the edge.
+            let edge = if col == Col::Reference || col == Col::ReadBy {
+                TABLE_EDGE_INSET - CELL_PAD
+            } else {
+                0.0
+            };
+            let fitted = fitted_standard_width(
+                ui,
+                col.head(),
+                cells.iter().filter_map(|row| row.get(index)),
+            ) + edge;
+            let column = match col {
+                Col::Occurrence | Col::Drawn | Col::Terminals => Column::name(
+                    col.head(),
+                    fitted_standard_width(ui, col.head(), std::iter::empty()) + edge,
+                ),
+                Col::ReadBy => Column::reading(col.head(), fitted),
+                Col::Reference | Col::Kind | Col::DrivenBy | Col::Ac => {
+                    Column::words(col.head(), fitted)
+                }
+            };
+            column.tooltip(col.hover())
+        })
+        .collect()
 }
 
 /// The instance the row at `row` names, sources first and the ports after
@@ -243,6 +361,14 @@ fn row_key(occurrence: Option<&InstancePath>, component_id: u64) -> RowKey {
     ))
 }
 
+/// The component a [`row_key`] names.
+fn component_of(key: &RowKey) -> Option<u64> {
+    match key {
+        RowKey::Text(key) => key.rsplit_once('#')?.1.parse().ok(),
+        RowKey::Number(_) => None,
+    }
+}
+
 /// A band with its verdict at the right end, in the warning's ink when it
 /// is a finding.
 fn banded(group: Group, verdict: Option<(String, Tone)>) -> Group {
@@ -259,6 +385,37 @@ fn banded(group: Group, verdict: Option<(String, Tone)>) -> Group {
     }
 }
 
+/// How many sources this test drives differently from the drawing, and
+/// which.
+fn status_line(sources: &[PlacedSource]) -> String {
+    let chosen = sources
+        .iter()
+        .filter(|source| source.test.is_chosen())
+        .map(|source| source.reference.as_str())
+        .collect::<Vec<_>>();
+    let Some((last, rest)) = chosen.split_last() else {
+        return "This test drives every source as drawn.".to_owned();
+    };
+    let named = if rest.is_empty() {
+        (*last).to_owned()
+    } else {
+        format!("{} and {last}", rest.join(", "))
+    };
+    match (chosen.len(), sources.len()) {
+        (_, 1) => {
+            format!("This test drives its one source, {named}, differently from the drawing.")
+        }
+        (count, total) if count == total => {
+            format!(
+                "This test drives all {total} of its sources differently from the drawing: {named}."
+            )
+        }
+        (count, total) => format!(
+            "This test drives {count} of its {total} sources differently from the drawing: {named}."
+        ),
+    }
+}
+
 /// What the Sources band says its rows amount to.
 ///
 /// A source following a stimulus the project no longer has outranks a source
@@ -267,9 +424,9 @@ fn banded(group: Group, verdict: Option<(String, Tone)>) -> Group {
 /// sources are all read says nothing: success is the absence of a status.
 fn source_verdict(sources: &[PlacedSource]) -> Option<(String, Tone)> {
     let unread = sources.iter().filter(|source| !source.is_read()).count();
-    let missing = sources
-        .iter()
-        .any(|source| source.follows == Following::Missing);
+    let missing = sources.iter().any(|source| {
+        source.follows == Following::Missing || matches!(source.test, TestDrive::Missing(_))
+    });
     if missing {
         Some(("sources with a missing stimulus".to_owned(), Tone::Warn))
     } else if unread > 0 {
@@ -358,7 +515,7 @@ fn duplicate_port_note(collisions: &[u32]) -> String {
 }
 
 /// What the Occurrence column states for a row reached through `occurrence`:
-/// the top cell's name for an instance the top cell places, and the path
+/// the testbench's name for an instance the testbench places, and the path
 /// down from it for one placed below.
 ///
 /// The root's own spelling, a lone `/`, read as a glitch in a column of
@@ -367,25 +524,30 @@ fn duplicate_port_note(collisions: &[u32]) -> String {
 fn occurrence_words(model: &Model, occurrence: Option<&InstancePath>) -> String {
     match occurrence {
         Some(path) if !path.is_root() => path.to_string(),
-        Some(_) => model.workspace.content.simulation_root_reference().cell,
+        Some(_) => model.plan_root_reference().cell,
         // Read from the open sheet alone, which is then its own top.
         None => model.workspace.content.active_schematic_reference().cell,
     }
 }
 
+/// The cell a source is drawn in, by name.
+fn drawn_in(model: &Model, source: &PlacedSource) -> String {
+    source.cell_view.as_ref().map_or_else(
+        || occurrence_words(model, source.occurrence.as_ref()),
+        |cell_view| cell_view.cell.clone(),
+    )
+}
+
 /// One source's cells. The reader column carries the finding, so it is the
-/// only cell besides the driving stimulus that takes a mark.
+/// only cell besides the two drives that takes a mark.
 fn source_cells(model: &Model, source: &PlacedSource) -> Vec<Cell> {
     let (readers, tone) = readers_cell(&source.consumers, ("no reader", Tone::Warn));
-    let summary = source.summary();
+    let setters = run_set_rows(model, source);
     let occurrence = occurrence_words(model, source.occurrence.as_ref());
-    let (driver, driver_tone) = driven_by(&source.follows);
-    let identity = row_tooltip(
-        &format!(
-            "{occurrence} \u{00b7} {} \u{00b7} {summary} \u{00b7} {driver}",
-            source.reference
-        ),
-        elsewhere(model, source.occurrence.as_ref()),
+    let identity = format!(
+        "{occurrence} \u{00b7} {} \u{00b7} {}\nDouble-click to show it on the schematic.",
+        source.reference,
+        source.driven_summary()
     );
     let mut reading = reader_lines(
         &source.consumers,
@@ -395,14 +557,33 @@ fn source_cells(model: &Model, source: &PlacedSource) -> Vec<Cell> {
         reading.push('\n');
         reading.push_str(unread_source_note());
     }
+    let readers = if setters.is_empty() {
+        readers
+    } else {
+        for dimension in &setters {
+            reading.push('\n');
+            reading.push_str(&setter_line(dimension));
+        }
+        let named = setters
+            .iter()
+            .filter(|dimension| dimension.enabled)
+            .map(|dimension| dimension.name.as_str())
+            .collect::<Vec<_>>();
+        if named.is_empty() {
+            readers
+        } else {
+            format!("{readers} \u{00b7} set by {}", named.join(", "))
+        }
+    };
     vec![
         Cell::text(source.reference.clone()).hint(identity),
         Cell::text(source.quantity()),
         Cell::code(occurrence),
-        Cell::text(summary),
+        drawn_cell(source),
+        driven_cell(model, source),
+        ac_cell(source),
         Cell::code(source.nets.join(" \u{2192} ")),
         marked(Cell::text(readers), tone).hint(reading),
-        marked(Cell::text(driver), driver_tone).hint(driven_by_note(&source.follows)),
     ]
 }
 
@@ -422,12 +603,10 @@ fn port_cells(
     let (readers, tone) = readers_cell(&port.consumers, ("no S-parameter run", Tone::Neutral));
     let summary = port.summary();
     let occurrence = occurrence_words(model, port.occurrence.as_ref());
-    let mut identity = row_tooltip(
-        &format!(
-            "{occurrence} \u{00b7} {} \u{00b7} port {} \u{00b7} {summary}",
-            port.reference, port.port_number
-        ),
-        elsewhere(model, port.occurrence.as_ref()),
+    let mut identity = format!(
+        "{occurrence} \u{00b7} {} \u{00b7} port {} \u{00b7} {summary}\nDouble-click to show it \
+         on the schematic.",
+        port.reference, port.port_number
     );
     let shared = collisions.contains(&port.port_number);
     if shared {
@@ -453,9 +632,10 @@ fn port_cells(
         Cell::text(port.quantity()),
         Cell::code(occurrence),
         Cell::text(summary),
+        Cell::empty(),
+        Cell::empty(),
         Cell::code(port.nets.join(" \u{2192} ")),
         marked(Cell::text(readers), tone).hint(reading),
-        Cell::empty(),
     ]
 }
 
@@ -469,211 +649,156 @@ fn marked(cell: Cell, tone: Tone) -> Cell {
     }
 }
 
-/// What the Driven by cell says, and its mark.
+/// What the drawing drives the source with: its own waveform, or the stimulus
+/// it follows, and whether that is a finding.
 ///
 /// Only a state a reader has to act on takes a mark: a source whose stimulus
-/// the project no longer has drives nothing. Following a stimulus and driving
-/// itself are both ordinary, and stay in the metadata register with the cells
-/// beside them.
-fn driven_by(follows: &Following) -> (String, Tone) {
-    match follows {
-        Following::Nothing => ("As drawn".to_owned(), Tone::Neutral),
+/// the project no longer has drives nothing.
+fn drawn_words(source: &PlacedSource) -> (String, Tone) {
+    match &source.follows {
+        Following::Nothing => (source.summary(), Tone::Neutral),
         Following::Stimulus { name, .. } => (name.clone(), Tone::Neutral),
         Following::Missing => ("missing stimulus".to_owned(), Tone::Warn),
     }
 }
 
-/// The Driven by cell's hover: what the words mean for this source.
-fn driven_by_note(follows: &Following) -> String {
-    match follows {
-        Following::Nothing => "Its own fields drive this source.".to_owned(),
-        Following::Stimulus { name, .. } => format!(
-            "This source follows {name}: editing {name} in the Stimulus Library changes it."
+/// The Drawn cell, with what its words mean for this source on its hover.
+fn drawn_cell(source: &PlacedSource) -> Cell {
+    let (words, tone) = drawn_words(source);
+    let note = match &source.follows {
+        Following::Nothing => format!(
+            "The drawing drives {} with its own fields.",
+            source.reference
         ),
-        Following::Missing => "The stimulus this source followed is no longer in the project, \
-                               so the source drives nothing and a run refuses it."
+        Following::Stimulus { name, .. } => format!(
+            "The drawing follows {name}, {}: editing {name} in the Stimulus Library changes it.",
+            source.summary()
+        ),
+        Following::Missing => "The stimulus the drawing followed is no longer in the project, so \
+                               the source drives nothing and a run refuses it."
             .to_owned(),
+    };
+    let cell = match &source.follows {
+        Following::Stimulus { .. } => Cell::text(words).suffix(source.summary()),
+        Following::Nothing | Following::Missing => Cell::text(words),
+    };
+    marked(cell, tone).hint(note)
+}
+
+/// The Driven by cell: the select of what this test drives the source with,
+/// or, for a source drawn inside a cell, which cell.
+fn driven_cell(model: &Model, source: &PlacedSource) -> Cell {
+    if !source.on_testbench() {
+        let cell = drawn_in(model, source);
+        return Cell::text(format!("drawn in {cell}")).hint(format!(
+            "{} is drawn inside {cell}, and every instance of {cell} drives it as drawn, so a \
+             test chooses no stimulus for it. Show in schematic opens {cell} with it selected.",
+            source.reference
+        ));
     }
-}
-
-/// One verb a source row offers.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum SourceVerb {
-    /// Show the drawing with the instance selected and centred, as a
-    /// double-click on the row does.
-    Show,
-    /// Select the instance and open Component Properties on it.
-    Properties,
-    /// Show the named stimulus in the Stimulus Library workspace.
-    OpenDefinition(String),
-}
-
-impl SourceVerb {
-    /// The row a reader picks, in the words the menu shows.
-    ///
-    /// Named `row_label` rather than `label` because the studio's font guard
-    /// scans this tree for `.label(` with an argument and flags every hit that
-    /// names no font: a getter that hands back a word is not a call that paints
-    /// one, and the guard is worth more than the shorter name.
-    const fn row_label(&self) -> &'static str {
-        match self {
-            Self::Show => "Show in schematic",
-            Self::Properties => "Properties",
-            Self::OpenDefinition(_) => "Open in Stimulus Library",
+    let select = |words: &str| Cell::text(words).trailing(Icon::ChevronDown).editable();
+    match &source.test {
+        TestDrive::AsDrawn => select(AS_DRAWN).hint(format!(
+            "This test drives {} as drawn. Choose a stimulus here to drive it otherwise in this \
+             test only.",
+            source.reference
+        )),
+        TestDrive::Chosen(chosen) => select(&chosen.name).hint(format!(
+            "This test drives {} with {}, {}. The drawing is unchanged.",
+            source.reference,
+            chosen.name,
+            source.driven_summary()
+        )),
+        TestDrive::Missing(name) => select(name).marked(Problem::Warning).hint(format!(
+            "This test chose {name}, which the project no longer has, so a run is refused. \
+             Choose another stimulus for {}, or As drawn.",
+            source.reference
+        )),
+        TestDrive::OtherQuantity(name) => {
+            let quantity = if source.is_voltage {
+                "voltage"
+            } else {
+                "current"
+            };
+            select(name).marked(Problem::Warning).hint(format!(
+                "{} is a {quantity} source, and {name} is not a {quantity} stimulus. Choose a \
+                 {quantity} stimulus, or As drawn.",
+                source.reference
+            ))
         }
     }
 }
 
-/// The verbs this row offers, in the order they are listed.
-///
-/// Every source row offers to show its instance on the schematic and
-/// Properties, because every source is drawn and has an editor; a source that
-/// follows a stimulus the project holds also opens it.
-fn source_verbs(source: &PlacedSource) -> Vec<SourceVerb> {
-    let mut verbs = vec![SourceVerb::Show, SourceVerb::Properties];
-    if let Following::Stimulus { name, .. } = &source.follows {
-        verbs.push(SourceVerb::OpenDefinition(name.clone()));
+/// The AC cell: the small-signal drive the source applies in this test, as
+/// magnitude ∠ phase; empty for a source that carries none.
+fn ac_cell(source: &PlacedSource) -> Cell {
+    let (magnitude, phase) = source.driven_ac();
+    if magnitude.is_empty() {
+        return Cell::empty().hint(format!(
+            "{} carries no AC drive: an AC analysis reads it at its operating point only.",
+            source.reference
+        ));
     }
-    verbs
+    let phase = if phase.is_empty() { "0" } else { phase };
+    Cell::text(format!("{magnitude} \u{2220} {phase}\u{b0}")).hint(format!(
+        "An AC analysis drives {} at magnitude {magnitude}, phase {phase}\u{b0}.",
+        source.reference
+    ))
 }
 
-/// The menu a right-click opened on a row, where it pressed, and the verb
-/// taken from it acted on. A port's row offers only to show the port.
-///
-/// Every verb reaches its instance at any depth: Show and Properties open the
-/// sheet it is drawn in first.
-fn verbs_menu(
-    ui: &Ui,
-    cx: &mut Cx<'_, SimulateFeature>,
-    sources: &[PlacedSource],
-    ports: &[PlacedRfPort],
-) {
-    let menu_id = egui::Id::new((TABLE_ID, "menu"));
-    let Some((row, at)) = ui.data(|data| data.get_temp::<(usize, egui::Pos2)>(menu_id)) else {
-        return;
+/// The Corners & sweeps rows that set `source`: a Source row naming it, a
+/// Supply row scaling it, or a part row setting one of its parameters.
+fn run_set_rows<'a>(model: &'a Model, source: &PlacedSource) -> Vec<&'a RunSetDimension> {
+    let reference = source.reference.as_str();
+    let part = match source.occurrence.as_ref().filter(|path| !path.is_root()) {
+        Some(occurrence) => format!("{occurrence}/{reference}"),
+        None => format!("/{reference}"),
     };
-    let Some((occurrence, component_id)) = instance_at(sources, ports, row) else {
-        ui.data_mut(|data| data.remove::<(usize, egui::Pos2)>(menu_id));
-        return;
-    };
-    let occurrence = occurrence.cloned();
-    let verbs = sources
-        .get(row)
-        .map_or_else(|| vec![SourceVerb::Show], source_verbs);
-    let mut open = true;
-    let mut taken = None;
-    crate::ui::widgets::menu_popup_at(
-        menu_id,
-        ui.ctx().clone(),
-        egui::PopupAnchor::Position(at),
-        egui::LayerId::new(egui::Order::Foreground, menu_id),
-    )
-    .open_bool(&mut open)
-    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-    .show(|ui| {
-        for verb in &verbs {
-            if ui.button(verb.row_label()).clicked() {
-                taken = Some(verb.clone());
+    model
+        .sim_setup
+        .run_set
+        .dimensions
+        .iter()
+        .filter(|dimension| match &dimension.target {
+            AxisTarget::Source { name: Some(name) } => {
+                source.on_testbench() && name.eq_ignore_ascii_case(reference)
             }
-        }
-    });
-    if !open || taken.is_some() {
-        ui.data_mut(|data| data.remove::<(usize, egui::Pos2)>(menu_id));
-    }
-    if let Some(verb) = taken {
-        take(cx, occurrence, component_id, verb);
-    }
+            AxisTarget::Supply { sources } => {
+                source.on_testbench()
+                    && sources
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case(reference))
+            }
+            AxisTarget::InstanceParameter {
+                part: Some(path), ..
+            } => path.to_string().eq_ignore_ascii_case(&part),
+            _ => false,
+        })
+        .collect()
 }
 
-/// Act on the instance `component_id` reached through `occurrence`.
-fn take(
-    cx: &mut Cx<'_, SimulateFeature>,
-    occurrence: Option<InstancePath>,
-    component_id: u64,
-    verb: SourceVerb,
-) {
-    match verb {
-        SourceVerb::Show => show_in_schematic(cx, occurrence.as_ref(), component_id),
-        SourceVerb::Properties => cx.wb.outbox.push(OpenPropertyEditor {
-            component_id,
-            occurrence,
-        }),
-        SourceVerb::OpenDefinition(definition) => {
-            cx.wb.outbox.push(OpenStimulusDefinition(definition));
+/// One Corners & sweeps row's line on the Read by hover: what it sets, over
+/// how many values.
+fn setter_line(dimension: &RunSetDimension) -> String {
+    let sets = match &dimension.target {
+        AxisTarget::Supply { .. } => "scales it as a supply".to_owned(),
+        AxisTarget::InstanceParameter { parameter, .. } if parameter != PRINCIPAL_VALUE => {
+            format!("sets its {parameter}")
         }
-    }
-}
-
-/// The page's verbs on Simulate's bar, acting on the selected row, in the
-/// order its menu lists them: each greyed, with why, while the row does not
-/// offer it.
-pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<SourceVerb> {
-    let (sources, ports) = super::pages::design_excitations(cx.model);
-    let row = cx
-        .state
-        .selected_stimulus
-        .as_ref()
-        .and_then(|(occurrence, id)| {
-            (0..sources.len() + ports.len()).find(|row| {
-                instance_at(&sources, &ports, *row)
-                    .is_some_and(|(held, held_id)| held == occurrence.as_ref() && held_id == *id)
-            })
-        });
-    let source = row.and_then(|row| sources.get(row));
-    let offered = match (row, source) {
-        (Some(_), Some(source)) => source_verbs(source),
-        (Some(_), None) => vec![SourceVerb::Show],
-        (None, _) => Vec::new(),
+        AxisTarget::InstanceParameter { .. } => "sets its value".to_owned(),
+        _ => "sets its DC level".to_owned(),
     };
-    let followed = match source.map(|source| &source.follows) {
-        Some(Following::Stimulus { name, .. }) => name.clone(),
-        _ => String::new(),
-    };
-    let verbs = [
-        SourceVerb::Show,
-        SourceVerb::Properties,
-        SourceVerb::OpenDefinition(followed),
-    ];
-    let mut taken = None;
-    for (index, verb) in verbs.into_iter().enumerate() {
-        let why = if row.is_none() {
-            Some("Select a source first.")
-        } else if !offered.contains(&verb) {
-            Some(match source {
-                None => "An RF port is only shown on the schematic.",
-                Some(_) => "The source follows no stimulus.",
-            })
+    let count = dimension.values().len();
+    let values = if count == 1 { "value" } else { "values" };
+    format!(
+        "Corners & sweeps \u{00b7} {} {sets} over {count} {values}{}",
+        dimension.name,
+        if dimension.enabled {
+            ""
         } else {
-            None
-        };
-        let label = verb.row_label();
-        let pressed = ui
-            .push_id(("stimuli verb", index), |ui| {
-                Button::new(label).unavailable(why).show(ui).clicked()
-            })
-            .inner;
-        if pressed {
-            taken = Some(verb);
+            " \u{00b7} switched off"
         }
-    }
-    taken
-}
-
-/// Act on the selected row with the verb its bar pressed.
-pub(super) fn hold_presses(cx: &mut Cx<'_, SimulateFeature>, verb: Option<SourceVerb>) {
-    if let (Some(verb), Some((occurrence, component_id))) =
-        (verb, cx.state.selected_stimulus.clone())
-    {
-        take(cx, occurrence, component_id, verb);
-    }
-}
-
-/// The occurrence a row is drawn in when that is not the one on screen.
-///
-/// `None` means the row's instance is in the buffer in front of the reader, so
-/// the page's own select-and-centre transaction reaches it.
-fn elsewhere<'a>(model: &Model, occurrence: Option<&'a InstancePath>) -> Option<&'a InstancePath> {
-    occurrence.filter(|occurrence| **occurrence != model.workspace.content.occurrence_path())
+    )
 }
 
 /// The `Read by` cell: who reads this row, and whether that is a finding.
@@ -745,307 +870,4 @@ fn reader_lines(consumers: &[SourceConsumer], nothing_reads: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-/// The Reference cell's hover: the row's whole identity, and what a
-/// double-click does.
-///
-/// The closing line follows the occurrence. A row on the sheet in front of the
-/// reader is shown on the schematic by a double-click; a row inside a child
-/// master is reached by descending to that occurrence first, which the Design
-/// navigator's excitation rail does — so the line names the occurrence rather
-/// than promising a selection this page cannot make.
-fn row_tooltip(identity: &str, elsewhere: Option<&InstancePath>) -> String {
-    let click = elsewhere.map_or_else(
-        || "Double-click to show it on the schematic.".to_owned(),
-        |occurrence| {
-            format!(
-                "It is drawn inside {occurrence}. Open that occurrence from the design \
-                 navigator's Stimuli rail to select it."
-            )
-        },
-    );
-    format!("{identity}\n{click}")
-}
-
-/// Select the row, select the instance and centre the drawing on it, then
-/// show the drawing.
-///
-/// The transaction itself is
-/// [`rspice_app_workbench::workbench::app::reveal::placed_instance_in`], which every
-/// list that names an instance elsewhere comes through; the hover on this
-/// page is what says which occurrence to descend to when the row's instance is
-/// not in the buffer on screen.
-fn show_in_schematic(
-    cx: &mut Cx<'_, SimulateFeature>,
-    occurrence: Option<&InstancePath>,
-    component_id: u64,
-) {
-    cx.state.selected_stimulus = Some((occurrence.cloned(), component_id));
-    rspice_app_workbench::workbench::app::reveal::placed_instance_in(
-        cx.model,
-        cx.wb,
-        occurrence,
-        component_id,
-    );
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        SourceVerb, Tone, driven_by, duplicate_port_note, port_verdict, readers_cell, source_verbs,
-        source_verdict,
-    };
-    use crate::simulation::placed_sources::{Following, placed_rf_ports, placed_sources};
-    use crate::simulation::plan::{AnalysisKind, SimulationPlan};
-    use crate::state::stimulus_library::definition::StimulusDefinition;
-    use crate::state::{Component, ComponentType, Point, SchematicState, StimulusLibrary};
-
-    fn schematic_with(components: Vec<Component>) -> SchematicState {
-        let mut schematic = SchematicState::default();
-        schematic.document_mut_for_test().components = components;
-        schematic
-    }
-
-    fn rf_port(id: u64, name: &str, params: &str) -> Component {
-        let mut component =
-            Component::new(id, ComponentType::RfPort, Point::origin()).with_name_value(name, "");
-        component.params = params.to_owned();
-        component
-    }
-
-    fn plan_with(kind: AnalysisKind, enabled: bool) -> SimulationPlan {
-        let mut plan = SimulationPlan::empty();
-        let (instance, _) = plan.insert(kind).expect("the fixture analysis inserts");
-        plan.set_enabled(instance, enabled)
-            .expect("the fixture analysis takes its enabled flag");
-        plan
-    }
-
-    /// An S-parameter testbench places its excitations as RF ports, and this
-    /// page told the reader the design places no sources at all — a warning, on
-    /// the correct setup of the flow the product is sharpest at. Driven is the
-    /// normal state, so the card says nothing.
-    #[test]
-    fn an_s_parameter_bench_driven_by_ports_states_nothing() {
-        let schematic =
-            schematic_with(vec![rf_port(1, "P1", "port=1"), rf_port(2, "P2", "port=2")]);
-        let ports = placed_rf_ports(&schematic, Some(&plan_with(AnalysisKind::SParameter, true)));
-        assert_eq!(port_verdict(&[], &ports), None);
-    }
-
-    /// The note names the numbers, because they are what the reader opens next.
-    #[test]
-    fn the_duplicate_port_note_names_the_numbers_it_found() {
-        let one = duplicate_port_note(&[2]);
-        assert!(one.starts_with("Port number 2 is claimed"), "{one}");
-
-        let many = duplicate_port_note(&[1, 3]);
-        assert!(many.starts_with("Port numbers 1, 3 are claimed"), "{many}");
-    }
-
-    /// A collision is a finding once something indexes the ports, and a bench
-    /// still being drawn is not.
-    #[test]
-    fn colliding_port_numbers_are_a_finding_only_once_a_run_reads_them() {
-        let schematic =
-            schematic_with(vec![rf_port(1, "P1", "port=1"), rf_port(2, "P2", "port=1")]);
-
-        let read = placed_rf_ports(&schematic, Some(&plan_with(AnalysisKind::SParameter, true)));
-        assert_eq!(
-            port_verdict(&[], &read),
-            Some(("ports share a number".to_owned(), Tone::Warn))
-        );
-
-        let unread = placed_rf_ports(&schematic, None);
-        assert_eq!(
-            port_verdict(&[], &unread),
-            Some(("ports with no S-parameter run".to_owned(), Tone::Warn)),
-            "with nothing indexing them the bench is unfinished, not miswired"
-        );
-    }
-
-    /// Ports and no run that reads them is the one finding a ports-only bench
-    /// can carry, and a disabled `.sp` is the same finding: the run this plan
-    /// would dispatch does not contain it.
-    #[test]
-    fn ports_are_a_finding_when_nothing_reads_them_and_they_are_all_there_is() {
-        let schematic = schematic_with(vec![rf_port(1, "P1", "port=1")]);
-        for plan in [
-            None,
-            Some(plan_with(AnalysisKind::SParameter, false)),
-            Some(plan_with(AnalysisKind::Transient, true)),
-        ] {
-            let ports = placed_rf_ports(&schematic, plan.as_ref());
-            assert_eq!(
-                port_verdict(&[], &ports),
-                Some(("ports with no S-parameter run".to_owned(), Tone::Warn)),
-                "{plan:?}"
-            );
-        }
-    }
-
-    /// The source verdicts are unchanged by any of this, including beside a
-    /// port that nothing reads: a termination in a transient testbench is the
-    /// ordinary state, not a finding.
-    #[test]
-    fn the_source_verdicts_are_what_they_were() {
-        let schematic = schematic_with(vec![
-            Component::new(1, ComponentType::VoltageSourcePulse, Point::origin())
-                .with_name_value("V1", "0"),
-            rf_port(2, "P1", "port=1"),
-        ]);
-        let transient = plan_with(AnalysisKind::Transient, true);
-        let sources = placed_sources(
-            &schematic,
-            &StimulusLibrary::default(),
-            None,
-            Some(&transient),
-        );
-        let ports = placed_rf_ports(&schematic, Some(&transient));
-        assert_eq!(
-            source_verdict(&sources),
-            None,
-            "every source read is the normal state, and states nothing"
-        );
-        assert_eq!(
-            port_verdict(&sources, &ports),
-            None,
-            "a termination beside driving sources is the ordinary state"
-        );
-    }
-
-    /// An AC analysis solves an operating point, which reads the supply's DC
-    /// value: a plan with only AC reads VDD, and the page warns about nothing.
-    #[test]
-    fn a_plan_with_only_ac_reads_the_supply_and_warns_about_nothing() {
-        let schematic = schematic_with(vec![
-            Component::new(1, ComponentType::VoltageSource, Point::origin())
-                .with_name_value("VDD", "1.8"),
-        ]);
-        let ac_only = plan_with(AnalysisKind::Ac, true);
-        let ac = ac_only.instances()[0].display_name().to_owned();
-        let sources = placed_sources(
-            &schematic,
-            &StimulusLibrary::default(),
-            None,
-            Some(&ac_only),
-        );
-
-        assert_eq!(source_verdict(&sources), None);
-        assert_eq!(
-            readers_cell(&sources[0].consumers, ("no reader", Tone::Warn)),
-            (format!("{ac} \u{00b7} DC bias"), Tone::Neutral)
-        );
-    }
-
-    /// A design whose one source follows `sensor_drive`, and its library.
-    fn following_design() -> (SchematicState, StimulusLibrary) {
-        let mut definition = StimulusDefinition::new(
-            "sensor_drive",
-            ComponentType::VoltageSourceSin,
-            crate::state::stimulus_library::now_unix_ms,
-        )
-        .expect("definition");
-        definition.value = "0".to_owned();
-        definition.params = "va=3m freq=1k".to_owned();
-        let mut component = Component::new(1, ComponentType::VoltageSourceSin, Point::origin())
-            .with_name_value("V1", "0");
-        definition
-            .use_on(&mut component)
-            .expect("the fixture instance is of the stimulus's own type");
-        let mut library = StimulusLibrary::default();
-        library.insert(definition).expect("insert");
-        (schematic_with(vec![component]), library)
-    }
-
-    /// The Driven by column names the stimulus a source follows, by the name
-    /// the library holds now, and marks only a stimulus that is gone.
-    #[test]
-    fn the_driven_by_cell_names_the_stimulus_the_source_follows() {
-        let (schematic, mut library) = following_design();
-        let sources = placed_sources(&schematic, &library, None, None);
-        let source = sources.first().expect("the fixture places one source");
-        assert!(
-            matches!(&source.follows, Following::Stimulus { name, .. } if name == "sensor_drive")
-        );
-        assert_eq!(
-            driven_by(&source.follows),
-            ("sensor_drive".to_owned(), Tone::Neutral)
-        );
-
-        let id = source.follows.stimulus().expect("it follows a stimulus");
-        library.delete(id).expect("the stimulus is in the library");
-        let sources = placed_sources(&schematic, &library, None, None);
-        let source = sources.first().expect("the fixture places one source");
-        assert_eq!(source.follows, Following::Missing);
-        assert_eq!(
-            driven_by(&source.follows),
-            ("missing stimulus".to_owned(), Tone::Warn)
-        );
-    }
-
-    /// A source drawn on the sheet follows nothing, so its cell says so and
-    /// its verbs are the ones every source has: its place on the schematic
-    /// and its editor.
-    #[test]
-    fn a_source_that_follows_nothing_offers_only_its_place_and_its_editor() {
-        let schematic = schematic_with(vec![
-            Component::new(1, ComponentType::VoltageSourcePulse, Point::origin())
-                .with_name_value("V1", "0"),
-        ]);
-        let sources = placed_sources(&schematic, &StimulusLibrary::default(), None, None);
-        let source = sources.first().expect("the fixture places one source");
-        assert_eq!(source.follows, Following::Nothing);
-        assert_eq!(
-            driven_by(&source.follows),
-            ("As drawn".to_owned(), Tone::Neutral)
-        );
-        assert_eq!(
-            source_verbs(source),
-            vec![SourceVerb::Show, SourceVerb::Properties]
-        );
-        assert_eq!(SourceVerb::Show.row_label(), "Show in schematic");
-    }
-
-    /// A following source also opens its stimulus, and nothing offers to copy
-    /// the library back onto it: it already drives with what the library holds.
-    #[test]
-    fn a_following_source_opens_its_stimulus_and_offers_nothing_to_copy_back() {
-        let (schematic, library) = following_design();
-        let sources = placed_sources(&schematic, &library, None, None);
-        let source = sources.first().expect("one source");
-        assert_eq!(
-            source_verbs(source),
-            vec![
-                SourceVerb::Show,
-                SourceVerb::Properties,
-                SourceVerb::OpenDefinition("sensor_drive".to_owned())
-            ]
-        );
-    }
-
-    /// The chip names a source whose stimulus is gone, because that source
-    /// drives nothing; with every stimulus present the page states the
-    /// finding it always stated.
-    #[test]
-    fn the_chip_names_sources_whose_stimulus_is_missing() {
-        let (schematic, mut library) = following_design();
-        let sources = placed_sources(&schematic, &library, None, None);
-        assert_eq!(
-            source_verdict(&sources),
-            Some(("sources with no reader".to_owned(), Tone::Warn)),
-        );
-
-        let id = sources[0]
-            .follows
-            .stimulus()
-            .expect("it follows a stimulus");
-        library.delete(id).expect("the stimulus is in the library");
-        let sources = placed_sources(&schematic, &library, None, None);
-        assert_eq!(
-            source_verdict(&sources),
-            Some(("sources with a missing stimulus".to_owned(), Tone::Warn))
-        );
-    }
 }

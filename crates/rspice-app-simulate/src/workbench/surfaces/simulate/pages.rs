@@ -52,14 +52,15 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simulati
     });
 }
 
-/// What the run is driven by: every excitation the configured design places,
-/// at every occurrence the run reaches one through.
+/// What the open test's run is driven by: every excitation the design its
+/// configuration reaches places, at every occurrence, as the test drives it.
 ///
-/// The whole design rather than the open sheet, because that is the question
+/// The test's design rather than the open sheet, because that is the question
 /// this page asks. A source drawn inside a child master is netlisted, biases
 /// the circuit and is read by the analyses exactly as one drawn at the root is,
 /// and the editor's own buffer would tell the root of every hierarchical design
-/// it places no sources at all.
+/// it places no sources at all. Two tests that read the design through two
+/// configurations list two sets of rows.
 ///
 /// A design whose configuration does not resolve falls back to that buffer.
 /// The alternative is a page that answers "nothing" to "what drives this
@@ -67,22 +68,15 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simulati
 /// answer to a different question; the rows say which reading they came from
 /// by carrying no occurrence.
 ///
-/// The reading itself is
-/// [`whole_design_excitations`](crate::simulation::placed_sources::whole_design_excitations),
-/// beside the count the navigator rail states for this page, so the number on
-/// the way in and the rows on the way out cannot come from different designs.
+/// The bar's verbs read the same list as the table, so a verb never acts
+/// on a row the table does not show.
 pub(super) fn design_excitations(
     model: &Model,
 ) -> (
     Vec<crate::simulation::placed_sources::PlacedSource>,
     Vec<crate::simulation::placed_sources::PlacedRfPort>,
 ) {
-    crate::simulation::placed_sources::whole_design_excitations(
-        &model.library_manager,
-        &model.workspace,
-        &model.schematic,
-        model.sim_setup.analysis_plan.as_ref(),
-    )
+    model.test_excitations()
 }
 
 /// Where this session's check report stands.

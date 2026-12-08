@@ -116,7 +116,7 @@ fn page_action(page: SimulationPage) -> Option<(&'static str, PageAction)> {
 /// the control that makes it this page's.
 pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: SimulationPage) {
     let test = cx.model.sim_setup.active_plan_name().as_str().to_owned();
-    let root = cx.model.workspace.content.simulation_root_reference();
+    let root = cx.model.plan_root_reference();
     let design = format!("{} \u{b7} {}", root.cell, root.view);
     let choices = plan_configuration::ConfigurationChoices::of(cx.model);
     let prior = prior_plan_run(cx.model);

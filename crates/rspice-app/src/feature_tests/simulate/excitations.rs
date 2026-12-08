@@ -1,11 +1,16 @@
-//! The Excitations page over the whole design, not one sheet.
-//!
-//! Split out of `page_tests.rs` when that file crossed its line budget: the
-//! family arrived as one self-contained block and reads as one.
+//! The Stimuli page over the open test's whole design, not one sheet: the
+//! sources its configuration reaches, what the test drives each with, and
+//! the library's account of which tests choose a stimulus.
 
+use super::clicks::{DESKTOP, Studio, click_events};
 use super::page_contracts::render_with;
 use crate::workbench::RSpiceApp;
-use rspice_app_state::state::SimulationPage;
+use egui::vec2;
+use rspice_app_state::product::SimulationPlanId;
+use rspice_app_state::state::stimulus_library::definition::{StimulusDefinition, StimulusId};
+use rspice_app_state::state::{ComponentType, SimulationPage};
+use rspice_app_state::workbench::workspace::Workspace;
+use rspice_simulation_contract::design_configuration::DesignConfiguration;
 
 /// Give the fixture project one more schematic master: the library cell view,
 /// and the content the projection will materialize for it.
@@ -195,5 +200,263 @@ fn a_source_no_stimulus_drives_reads_as_drawn() {
     assert!(
         !rendered.contains("\u{2014} \u{b7} As drawn"),
         "no dash stands in front of the words:\n{rendered}"
+    );
+}
+
+/// The RC lowpass in a project, its drive drawn as a 1 V DC source, with
+/// `vin_chirp`, a 1 kHz sine, in the library; with the drive's component id
+/// and the chirp's id.
+fn rc_with_chirp() -> (RSpiceApp, u64, StimulusId) {
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    rspice_app_state::workbench::examples::load_example(
+        "RC Lowpass Filter",
+        &mut app.state.model.schematic,
+    );
+    let drive = app
+        .state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .iter_mut()
+        .find(|component| component.name == "VIN")
+        .expect("the drive");
+    drive.kind = ComponentType::VoltageSource;
+    drive.value = "1".to_owned();
+    drive.params.clear();
+    let vin = drive.id;
+    app.state.sync_active_schematic_to_workspace();
+    let mut chirp = StimulusDefinition::new("vin_chirp", ComponentType::VoltageSourceSin, || 42)
+        .expect("a stimulus");
+    chirp.params = "vo=0 va=1 freq=1k".to_owned();
+    let id = chirp.id();
+    app.state
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .insert(chirp)
+        .expect("the library takes it");
+    (app, vin, id)
+}
+
+/// The deck File ▸ Export ▸ Netlist writes for the open test.
+fn exported_deck(app: &RSpiceApp) -> String {
+    rspice_app_code::workbench::menu_bar::netlist_export::build_menu_netlist_in(
+        &app.state.model,
+        app.state.workbench.messages(),
+    )
+    .expect("the deck exports")
+    .source
+}
+
+/// The drive's line, and the comment saying what drives it.
+fn drive_lines(deck: &str) -> Vec<String> {
+    deck.lines()
+        .filter(|line| {
+            let upper = line.to_ascii_uppercase();
+            upper.starts_with("VIN ") || upper.starts_with("* VIN ")
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The open test.
+fn open_test(app: &RSpiceApp) -> Option<SimulationPlanId> {
+    app.state.model.active_plan_revision().map(|(test, _)| test)
+}
+
+/// Picked in a row's Driven by cell, a stimulus drives that source in this
+/// test's deck and in no other test's, and the drawing is left as drawn.
+#[test]
+fn a_stimulus_picked_in_a_rows_driven_by_cell_drives_that_test_only() {
+    let (mut app, vin, _) = rc_with_chirp();
+    let drawn = drive_lines(&exported_deck(&app));
+    let chooser = open_test(&app).expect("a test is open");
+    let other = app
+        .state
+        .model
+        .duplicate_test(chooser, "Drawn")
+        .expect("the test duplicates");
+    app.state
+        .model
+        .open_test(chooser)
+        .expect("the first test opens");
+
+    let mut studio = Studio::open(app, SimulationPage::Excitations, DESKTOP);
+    studio.app.state.workbench.activate(Workspace::Simulate);
+    studio.pass(Vec::new());
+    studio.click(|label| label.starts_with("Edit Driven by"));
+    studio.click(|label| label == "vin_chirp");
+
+    let chosen = drive_lines(&exported_deck(&studio.app));
+    assert!(
+        chosen
+            .iter()
+            .any(|line| line.starts_with("VIN ") && line.to_ascii_uppercase().contains("SIN(")),
+        "{chosen:?}"
+    );
+    assert_eq!(
+        studio
+            .app
+            .state
+            .model
+            .schematic
+            .document()
+            .components
+            .iter()
+            .find(|component| component.id == vin)
+            .map(|component| (component.kind, component.follows)),
+        Some((ComponentType::VoltageSource, None)),
+        "the drawing is left as drawn"
+    );
+    studio
+        .app
+        .state
+        .model
+        .open_test(other)
+        .expect("the other test opens");
+    assert_eq!(drive_lines(&exported_deck(&studio.app)), drawn);
+}
+
+/// Three rows selected together take one stimulus in one step of Undo.
+#[test]
+fn a_stimulus_assigned_to_three_selected_rows_is_one_step_of_undo() {
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    for (id, name) in [(901, "VA"), (902, "VB"), (903, "VC")] {
+        app.state
+            .model
+            .schematic
+            .document_mut_for_test()
+            .components
+            .push(seeded(id, ComponentType::VoltageSource, name, "dc=1"));
+    }
+    app.state.sync_active_schematic_to_workspace();
+    let ramp = StimulusDefinition::new("rail_ramp", ComponentType::VoltageSourcePulse, || 43)
+        .expect("a stimulus");
+    app.state
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .insert(ramp)
+        .expect("the library takes it");
+
+    let mut studio = Studio::open(app, SimulationPage::Excitations, DESKTOP);
+    studio.app.state.workbench.activate(Workspace::Simulate);
+    studio.pass(Vec::new());
+    // The row is the widest control that announces the reference.
+    let row = studio
+        .controls
+        .iter()
+        .filter(|(label, _)| label.contains("VA"))
+        .map(|(_, rect)| *rect)
+        .max_by(|a, b| a.width().total_cmp(&b.width()))
+        .expect("the first source's row")
+        .left_center()
+        + vec2(24.0, 0.0);
+    studio.send(click_events(row));
+    studio.press(egui::Key::ArrowDown, egui::Modifiers::SHIFT);
+    studio.press(egui::Key::ArrowDown, egui::Modifiers::SHIFT);
+    let test = open_test(&studio.app);
+    assert_eq!(studio.app.state.simulate.stimuli.selected(test).len(), 3);
+
+    studio.click(|label| label == "Assign stimulus\u{2026}");
+    studio.click(|label| label == "rail_ramp");
+    assert_eq!(studio.app.state.model.open_test_choices().len(), 3);
+
+    assert!(matches!(
+        studio.app.state.model.undo_simulation_setup(),
+        Some(Ok(_))
+    ));
+    assert!(
+        studio.app.state.model.open_test_choices().is_empty(),
+        "one Undo takes back all three"
+    );
+}
+
+/// A test that runs another configuration lists that configuration's
+/// sources, not the drawing open in the editor.
+#[test]
+fn a_test_running_another_configuration_lists_that_configurations_sources() {
+    fn with_bench(app: &mut RSpiceApp) -> rspice_app_state::state::ConfigurationSetId {
+        use rspice_app_state::state::{
+            CellViewRef, ConfigurationBlackBoxPolicy, ConfigurationModelProfile,
+            ConfigurationSetDefinition, SchematicState, UnresolvedBindingPolicy,
+        };
+
+        hierarchical_excitations(app);
+        let mut bench = SchematicState::default();
+        bench.document_mut_for_test().components.push(seeded(
+            821,
+            ComponentType::VoltageSource,
+            "VREF",
+            "dc=1.2",
+        ));
+        add_master(app, "bench", bench);
+        let mut catalog = (*app.state.model.workspace.content.configuration_sets).clone();
+        let id = catalog
+            .create(ConfigurationSetDefinition {
+                name: "Bench".to_owned(),
+                root: CellViewRef::new("work", "bench", "schematic"),
+                dut_path: "/".to_owned(),
+                executable_view_policy: vec!["schematic".to_owned()],
+                stop_views: Vec::new(),
+                unresolved_policy: UnresolvedBindingPolicy::BlockNetlist,
+                black_box_policy: ConfigurationBlackBoxPolicy::MaterializedSourceBoundariesOnly,
+                overrides: Vec::new(),
+                cell_bindings: Vec::new(),
+                model_profile: ConfigurationModelProfile::ProjectRunSetSections,
+                owner: "Stimuli test".to_owned(),
+            })
+            .expect("the configuration holds");
+        catalog.deactivate().expect("runs keep the default");
+        app.state
+            .model
+            .workspace
+            .content
+            .replace_configuration_sets(catalog)
+            .expect("the catalog publishes");
+        id
+    }
+
+    let drawn = render_with(SimulationPage::Excitations, 1200.0, |app| {
+        with_bench(app);
+    });
+    let benched = render_with(SimulationPage::Excitations, 1200.0, |app| {
+        let id = with_bench(app);
+        let mut setup = app.state.model.sim_setup.clone();
+        setup.design_configuration = DesignConfiguration::Named(id);
+        setup
+            .commit_active_plan_configuration_change("The test runs Bench.".to_owned())
+            .expect("the test takes the configuration");
+        app.state.model.sim_setup = setup;
+    });
+
+    let lists =
+        |rendered: &str, reference: &str| rendered.lines().any(|line| line.trim() == reference);
+    assert!(lists(&drawn, "VDD") && !lists(&drawn, "VREF"), "{drawn}");
+    assert!(
+        lists(&benched, "VREF") && !lists(&benched, "VDD"),
+        "{benched}"
+    );
+}
+
+/// A source drawn inside a cell the testbench places is driven as that cell
+/// draws it, and its row says which cell that is.
+#[test]
+fn a_source_drawn_in_a_placed_cell_reads_drawn_in_that_cell() {
+    let rendered = render_with(
+        SimulationPage::Excitations,
+        1200.0,
+        hierarchical_excitations,
+    );
+
+    assert_eq!(
+        rendered.matches("drawn in afe").count(),
+        2,
+        "V1 under XA and under XB:\n{rendered}"
     );
 }

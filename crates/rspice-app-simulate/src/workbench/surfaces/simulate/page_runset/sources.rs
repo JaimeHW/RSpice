@@ -32,12 +32,7 @@ pub struct AxisSource {
 /// own first, each with why a row cannot set it, as the test drives it.
 #[must_use]
 pub fn axis_sources(model: &Model) -> Vec<AxisSource> {
-    let (sources, _) = crate::simulation::placed_sources::whole_design_excitations(
-        &model.library_manager,
-        &model.workspace,
-        &model.schematic,
-        model.sim_setup.analysis_plan.as_ref(),
-    );
+    let (sources, _) = model.test_excitations();
     let stimuli = model.test_stimuli();
     let testbench = model.plan_root_reference();
     let drawn = model.workspace.schematic_of_root(
