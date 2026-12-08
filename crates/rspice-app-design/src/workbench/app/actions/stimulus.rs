@@ -3,8 +3,9 @@
 //! Three parts. [`library`] acts on the project's stimuli, each change one
 //! step of the project's Undo: New, Duplicate, Delete, Rename and field
 //! edits. [`on_source`] acts on the selected sources: Use, Make local copy,
-//! Save as stimulus and Open, and Place puts a new one down. [`exchange`] carries stimuli between projects: Import, Export, Copy
-//! from another project, and the stimuli a pasted source brings. All are
+//! Save as stimulus and Open, and Place puts a new one down. [`exchange`]
+//! carries stimuli between projects: Import, Export, Copy from another
+//! project, and the stimuli a pasted source brings. All are
 //! reached from the toolbar, the command palette, menus and
 //! keyboard chords, which is why they live here rather than inside a painted
 //! button: a verb that only existed inside a button would be a verb the
@@ -15,9 +16,11 @@
 
 use std::collections::HashMap;
 
+use crate::diagnostics::{LogSeverity, LogSource};
 use crate::properties::PropertyEditorSchema;
 use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusId};
 use crate::workbench::app_state::Model;
+use crate::workbench::state::WorkbenchSession;
 
 pub(crate) mod exchange;
 mod library;
@@ -37,6 +40,13 @@ pub(crate) use library::{
 };
 pub(crate) use on_source::make_local_copy;
 pub use on_source::place_selected_definition;
+
+/// Say what a stimulus verb did: on the status line, the one place a result
+/// is read, and as a line of the console's history.
+pub(crate) fn report(model: &mut Model, wb: &mut WorkbenchSession, line: String) {
+    model.record(LogSeverity::Info, LogSource::Studio, line.clone());
+    wb.prompt(line);
+}
 
 /// What the engine contract says about one record, read by the rules a run
 /// of the project reads the card by: the dialect, and which simulator the

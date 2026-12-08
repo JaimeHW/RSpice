@@ -17,6 +17,7 @@
 
 use super::{CanvasFacts, CanvasParts, ContextAction};
 use crate::workbench::app::actions::stimulus::on_source::{self, SourceVerb};
+use crate::workbench::app::actions::stimulus::report;
 
 /// Whether `action` is one of this group's.
 pub(super) const fn owns(action: ContextAction) -> bool {
@@ -61,7 +62,8 @@ pub(super) fn execute(action: ContextAction, state: &mut CanvasParts<'_>) {
         state.workbench,
     );
     match outcome {
-        Ok(Some(line)) | Err(line) => state.prompt(line),
+        Ok(Some(line)) => report(state.model, state.workbench, line),
+        Err(refusal) => state.prompt(refusal),
         Ok(None) => {}
     }
 }

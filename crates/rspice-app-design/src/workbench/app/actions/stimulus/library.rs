@@ -353,7 +353,7 @@ pub(crate) fn delete_definitions(
                 [one] => format!("Stimulus '{one}' deleted."),
                 several => format!("{} stimuli deleted.", several.len()),
             };
-            model.record(LogSeverity::Info, LogSource::Studio, said);
+            super::report(model, wb, said);
         }
         Err(refusal) => wb.prompt(refusal),
     }

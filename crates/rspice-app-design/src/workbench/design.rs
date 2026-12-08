@@ -1351,7 +1351,8 @@ fn take_source_verb(cx: &mut Cx<'_, DesignFeature>, verb: SourceVerb) {
         cx.wb,
     );
     match outcome {
-        Ok(Some(line)) | Err(line) => cx.wb.prompt(line),
+        Ok(Some(line)) => stimulus::report(cx.model, cx.wb, line),
+        Err(refusal) => cx.wb.prompt(refusal),
         Ok(None) => {}
     }
 }

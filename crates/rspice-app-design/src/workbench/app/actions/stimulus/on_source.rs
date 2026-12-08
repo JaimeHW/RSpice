@@ -301,7 +301,8 @@ pub(crate) fn take(
 /// happened where the reader is looking.
 pub(crate) fn make_local_copy(model: &mut Model, wb: &mut WorkbenchSession, component_id: u64) {
     match model.make_local_copy(component_id) {
-        Ok(line) | Err(line) => wb.prompt(line),
+        Ok(line) => super::report(model, wb, line),
+        Err(refusal) => wb.prompt(refusal),
     }
 }
 

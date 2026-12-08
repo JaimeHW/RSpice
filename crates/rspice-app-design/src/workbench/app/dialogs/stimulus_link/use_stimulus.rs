@@ -341,7 +341,7 @@ pub(super) fn render(
             let Some(definition) = picked else { return };
             match super::commit_use(model, &session.sources(), &definition) {
                 Ok(line) => {
-                    workbench.prompt(line);
+                    crate::workbench::app::actions::stimulus::report(model, workbench, line);
                     link.close();
                 }
                 Err(refusal) => link.error = Some(refusal),

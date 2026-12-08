@@ -141,7 +141,7 @@ pub(super) fn render(
         DialogChoice::Primary => {
             match super::commit_save(link, selected_definition, model, session.component_id) {
                 Ok(line) => {
-                    workbench.prompt(line);
+                    crate::workbench::app::actions::stimulus::report(model, workbench, line);
                     link.close();
                 }
                 Err(refusal) => link.error = Some(refusal),
