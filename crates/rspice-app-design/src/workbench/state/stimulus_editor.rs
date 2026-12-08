@@ -625,12 +625,38 @@ fn engineering_reading(
 }
 
 /// The shortest engineering spelling of `value` that reads back as exactly
-/// `value`: what a field derived from another writes, so that 900k typed as
-/// a frequency writes the period of 900 kHz and not of 900.09 kHz.
+/// `value`: how a typed number is carried into an expression.
 fn exact_engineering(value: f64) -> String {
     engineering_reading(value, 17, |read| read.to_bits() == value.to_bits())
         // Rust's own spelling is the shortest that round-trips.
         .unwrap_or_else(|| format!("{value:e}"))
+}
+
+/// The significant figures a period or width derived from a frequency or a
+/// duty cycle is written to.
+const WRITTEN_FIGURES: usize = 12;
+
+/// `value` at [`WRITTEN_FIGURES`] significant figures.
+fn at_written_figures(value: f64) -> String {
+    format!("{value:.precision$e}", precision = WRITTEN_FIGURES - 1)
+}
+
+/// How a period or width derived from a frequency or a duty cycle is written:
+/// twelve significant figures, trailing zeros trimmed, so that 900k typed as
+/// a frequency writes `1.11111111111u` and not the binary fraction's
+/// `1.111111111111111u`, and a width of exactly 370 ns is written `370n`
+/// and not `369.99999999999994n`. Twelve figures keep the written time
+/// within five parts in 10^12 of the one typed.
+fn written_timing(value: f64) -> String {
+    if value == 0.0 {
+        return "0".to_owned();
+    }
+    let figures = at_written_figures(value);
+    let rounded = figures.parse::<f64>().unwrap_or(value);
+    engineering_reading(rounded, WRITTEN_FIGURES - 1, |read| {
+        at_written_figures(read) == figures
+    })
+    .unwrap_or_else(|| format!("{rounded:e}"))
 }
 
 /// How a derived field shows a number: the shortest spelling, at up to nine
@@ -674,6 +700,40 @@ fn expression_body(text: &str, unit: &str) -> String {
     )
 }
 
+/// A pulse's frequency, from its PER: its reading and the number it stands
+/// for when PER is a number, else the expression it stands for (without
+/// braces). None when the pulse has no period.
+///
+/// The reading is the shortest that writes the period PER holds, so 900k
+/// typed reads back as 900k. The number is that reading's whenever it does,
+/// so a duty cycle is taken of the frequency that was typed and not of the
+/// period's rounding; else it is the period's own reciprocal.
+fn pulse_frequency(record: &StimulusDefinition) -> Option<Result<(String, f64), String>> {
+    let period_text = pulse_text(record, "per");
+    if period_text.is_empty() {
+        return None;
+    }
+    let Some(period) = typed_number(&period_text, "s") else {
+        let body = expression_body(&period_text, "s");
+        let frequency = body
+            .strip_prefix("1/(")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .filter(|inner| balanced(inner))
+            .map_or_else(|| format!("1/({body})"), str::to_owned);
+        return Some(Err(frequency));
+    };
+    if period <= 0.0 {
+        return None;
+    }
+    let held = written_timing(period);
+    let writes_the_period = |frequency: f64| written_timing(1.0 / frequency) == held;
+    let reading = derived_reading(1.0 / period, writes_the_period);
+    let frequency = typed_number(&reading, "Hz")
+        .filter(|frequency| writes_the_period(*frequency))
+        .unwrap_or(1.0 / period);
+    Some(Ok((reading, frequency)))
+}
+
 /// A pulse's duty cycle in percent, from its PER and PW: a number when both
 /// are numbers, else the expression it stands for (without braces), read
 /// back out of the `(D)/100*(P)` a typed duty cycle writes. None when the
@@ -683,18 +743,14 @@ fn pulse_duty(record: &StimulusDefinition) -> Option<Result<f64, String>> {
     if period_text.is_empty() || width_text.is_empty() {
         return None;
     }
-    match (
-        typed_number(&period_text, "s"),
-        typed_number(&width_text, "s"),
-    ) {
-        (Some(period), _) if period <= 0.0 => None,
-        (Some(period), Some(width)) => {
-            let reading = derived_reading(width / period * 100.0, |duty| {
-                (duty / 100.0 * period).to_bits() == width.to_bits()
+    match (pulse_frequency(record)?, typed_number(&width_text, "s")) {
+        (Ok((_, frequency)), Some(width)) => {
+            let held = written_timing(width);
+            let estimate = width * frequency * 100.0;
+            let reading = derived_reading(estimate, |duty| {
+                written_timing(duty / 100.0 / frequency) == held
             });
-            Some(Ok(
-                typed_number(&reading, "%").unwrap_or(width / period * 100.0)
-            ))
+            Some(Ok(typed_number(&reading, "%").unwrap_or(estimate)))
         }
         _ => {
             let (width, period) = (
@@ -733,10 +789,13 @@ pub fn pulse_rate_problem(record: &StimulusDefinition, field: &str, value: &str)
 
 /// Write a pulse's frequency or duty cycle as the PER and PW it stands for.
 ///
-/// Plain numbers are written as numbers, at full precision. A frequency or a
-/// duty cycle that is an expression, or one taken of a period that is one,
-/// is written as the expression it stands for: `{fclk}` as a frequency
-/// writes `PER={1/(fclk)}`, and a duty cycle `D` of a period `P` writes
+/// Plain numbers are written as numbers, at [`written_timing`]'s twelve
+/// significant figures, and the width is taken of the frequency and duty
+/// cycle as typed, never of the period's rounding: 900k at 33.3 % writes
+/// `PER=1.11111111111u PW=370n`. A frequency or a duty cycle that is an
+/// expression, or one taken of a period that is one, is written as the
+/// expression it stands for: `{fclk}` as a frequency writes
+/// `PER={1/(fclk)}`, and a duty cycle `D` of a period `P` writes
 /// `PW={(D)/100*(P)}`. A new frequency keeps the duty cycle. Emptying the
 /// field empties the field it stands for.
 fn write_pulse_rate(record: &mut StimulusDefinition, field: &str, value: &str) {
@@ -750,28 +809,32 @@ fn write_pulse_rate(record: &mut StimulusDefinition, field: &str, value: &str) {
         write_field(record, target, "");
         return;
     }
-    let (period, duty) = if field == PULSE_FREQUENCY_FIELD {
-        let period = typed_number(value, "Hz").map_or_else(
-            || format!("{{1/({})}}", expression_body(value, "Hz")),
-            |frequency| exact_engineering(1.0 / frequency),
+    let (frequency, duty) = if field == PULSE_FREQUENCY_FIELD {
+        let frequency = typed_number(value, "Hz").ok_or_else(|| expression_body(value, "Hz"));
+        let period = frequency.as_ref().map_or_else(
+            |expression| format!("{{1/({expression})}}"),
+            |frequency| written_timing(1.0 / frequency),
         );
-        let Some(duty) = pulse_duty(record) else {
-            write_field(record, "per", &period);
+        // The duty cycle the pulse has, read before its period changes.
+        let duty = pulse_duty(record);
+        write_field(record, "per", &period);
+        let Some(duty) = duty else {
             return;
         };
-        write_field(record, "per", &period);
-        (period, duty)
+        (frequency, duty)
     } else {
+        let Some(frequency) = pulse_frequency(record) else {
+            return;
+        };
         let duty = typed_number(value, "%").ok_or_else(|| expression_body(value, "%"));
-        (pulse_text(record, "per"), duty)
+        (frequency.map(|(_, frequency)| frequency), duty)
     };
-    let width = match (duty, typed_number(&period, "s")) {
-        (Ok(duty), Some(period)) => exact_engineering(duty / 100.0 * period),
-        (_, _) if period.is_empty() => return,
+    let width = match (duty, frequency) {
+        (Ok(duty), Ok(frequency)) => written_timing(duty / 100.0 / frequency),
         (duty, _) => format!(
             "{{({})/100*({})}}",
             duty.map_or_else(|expression| expression, exact_engineering),
-            expression_body(&period, "s")
+            expression_body(&pulse_text(record, "per"), "s")
         ),
     };
     write_field(record, "pw", &width);
@@ -788,22 +851,10 @@ fn read_pulse_rate(record: &StimulusDefinition, field: &str) -> String {
             Some(Err(expression)) => format!("{{{expression}}}"),
         };
     }
-    let period_text = pulse_text(record, "per");
-    match typed_number(&period_text, "s") {
-        Some(period) if period > 0.0 => derived_reading(1.0 / period, |frequency| {
-            (1.0 / frequency).to_bits() == period.to_bits()
-        }),
-        Some(_) => String::new(),
-        None if period_text.is_empty() => String::new(),
-        None => {
-            let body = expression_body(&period_text, "s");
-            let frequency = body
-                .strip_prefix("1/(")
-                .and_then(|rest| rest.strip_suffix(')'))
-                .filter(|inner| balanced(inner))
-                .map_or_else(|| format!("1/({body})"), str::to_owned);
-            format!("{{{frequency}}}")
-        }
+    match pulse_frequency(record) {
+        None => String::new(),
+        Some(Ok((reading, _))) => reading,
+        Some(Err(expression)) => format!("{{{expression}}}"),
     }
 }
 
@@ -1064,8 +1115,8 @@ mod tests {
         clock
     }
 
-    /// A frequency or duty cycle reads back what was typed: the period and
-    /// width it writes are exact, not rounded for display.
+    /// A frequency or duty cycle reads back what was typed, through the
+    /// period and width it writes, and a new frequency keeps the duty cycle.
     #[test]
     fn a_typed_frequency_and_duty_cycle_read_back_as_typed() {
         let mut clock = clock();
@@ -1077,6 +1128,20 @@ mod tests {
         assert_eq!(read_field(&clock, PULSE_FREQUENCY_FIELD), "900k");
         write_field(&mut clock, PULSE_FREQUENCY_FIELD, "2Meg");
         assert_eq!(read_field(&clock, "per"), "500n");
+        assert_eq!(read_field(&clock, PULSE_DUTY_FIELD), "33.3");
+    }
+
+    /// The period and width a frequency and duty cycle write are twelve
+    /// significant figures with no binary-fraction noise, and the width is
+    /// taken of what was typed, not of the period's rounding.
+    #[test]
+    fn a_typed_rate_writes_its_period_and_width_to_twelve_figures() {
+        let mut clock = clock();
+        write_field(&mut clock, PULSE_FREQUENCY_FIELD, "900k");
+        write_field(&mut clock, PULSE_DUTY_FIELD, "33.3");
+        assert_eq!(read_field(&clock, "per"), "1.11111111111u");
+        assert_eq!(read_field(&clock, "pw"), "370n");
+        assert_eq!(read_field(&clock, PULSE_FREQUENCY_FIELD), "900k");
         assert_eq!(read_field(&clock, PULSE_DUTY_FIELD), "33.3");
     }
 
