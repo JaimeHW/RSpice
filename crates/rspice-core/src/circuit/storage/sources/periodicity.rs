@@ -263,6 +263,13 @@ impl VoltageSources {
                     SteadyDrive::Aperiodic
                 }
             }
+            // The sequence repeats, as does periodic jitter; random jitter
+            // never does.
+            SourceSpec::Prbs(prbs) if prbs.is_constant() => SteadyDrive::Constant,
+            SourceSpec::Prbs(prbs) => match prbs.repeats() {
+                Some((periods, from)) => SteadyDrive::periodic(periods, from),
+                None => SteadyDrive::Aperiodic,
+            },
             SourceSpec::Sffm {
                 amplitude,
                 carrier_freq,
@@ -498,6 +505,7 @@ impl VoltageSources {
             | SourceSpec::Pulse { .. }
             | SourceSpec::Exp { .. }
             | SourceSpec::ExpTrain(_)
+            | SourceSpec::Prbs(_)
             | SourceSpec::Pwl { .. }
             | SourceSpec::PwlFile { .. }
             | SourceSpec::Pat { .. }
@@ -563,6 +571,7 @@ impl VoltageSources {
                 v1 == v2 || (td1 > period && td2 > period)
             }
             SourceSpec::ExpTrain(train) => train.v1 == train.v2 || train.first_edge() > period,
+            SourceSpec::Prbs(prbs) => prbs.first_ramp().is_none_or(|first| first > period),
             SourceSpec::Pwl {
                 points,
                 delay,
@@ -755,6 +764,8 @@ impl VoltageSources {
             }
             SourceSpec::Exp { v1, v2, .. } => v1 == v2,
             SourceSpec::ExpTrain(train) => train.v1 == train.v2,
+            // Periodic analyses refuse a changing bit sequence by name.
+            SourceSpec::Prbs(prbs) => prbs.is_constant(),
             SourceSpec::Sffm {
                 amplitude,
                 carrier_freq,

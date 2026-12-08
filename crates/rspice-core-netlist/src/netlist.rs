@@ -51,6 +51,7 @@ mod output_symbols;
 mod output_wildcards;
 pub mod param_scope;
 mod parser;
+mod prbs;
 pub use parser::simulation_options_with_overrides;
 mod pnoise_sampling;
 mod polynomial;
@@ -150,6 +151,11 @@ pub(crate) use output_symbols::{
 pub use param_scope::ParamResolver;
 pub(crate) use parser::strip_semicolon_comment;
 pub use parser::*;
+pub use prbs::{
+    Jitter as PrbsJitter, JitterShape as PrbsJitterShape, JitterTone as PrbsJitterTone,
+    MAX_LENGTH as PRBS_MAX_LENGTH, MIN_LENGTH as PRBS_MIN_LENGTH, Prbs, PrbsTiming,
+    standard_taps as prbs_standard_taps,
+};
 pub use source_defaults::{
     DefaultRule, OmittedField, SourceRules, SourceSimulator, omitted_field_note, omitted_fields,
 };

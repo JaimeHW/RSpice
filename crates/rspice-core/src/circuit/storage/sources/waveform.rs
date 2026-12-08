@@ -16,6 +16,7 @@ impl VoltageSources {
             | SourceSpec::Ac { .. }
             | SourceSpec::DcAc { .. }
             | SourceSpec::Pulse { .. }
+            | SourceSpec::Prbs(_)
             | SourceSpec::Pwl { .. } => Some(0.0),
             SourceSpec::PwlFile { .. } => pwl.file.map(|_| 0.0),
             SourceSpec::Distortion { inner, .. } => Self::affine_side_higher_derivative(inner, pwl),
@@ -248,7 +249,7 @@ impl VoltageSources {
                     .map(|context| Self::resolve_exp_timing(*td1, *tau1, *td2, *tau2, context));
                 resolved[0] != resolved[1]
             }
-            SourceSpec::ExpTrain(_) => false,
+            SourceSpec::ExpTrain(_) | SourceSpec::Prbs(_) => false,
             SourceSpec::Sffm {
                 carrier_freq,
                 modulation_index,
@@ -836,6 +837,10 @@ impl VoltageSources {
             }
             SourceSpec::ExpTrain(train) => {
                 let (value, slope) = train.value_and_slope(time, side == SourceTimeSide::LeftLimit);
+                if DERIVATIVE { slope } else { value }
+            }
+            SourceSpec::Prbs(prbs) => {
+                let (value, slope) = prbs.value_and_slope(time, side == SourceTimeSide::LeftLimit);
                 if DERIVATIVE { slope } else { value }
             }
             SourceSpec::Sffm {

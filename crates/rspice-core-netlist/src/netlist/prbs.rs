@@ -1,0 +1,391 @@
+//! The pseudo-random bit sequence source: HSPICE's `LFSR(...)` and Spectre's
+//! `type=prbs`.
+//!
+//! Bit `k` of the register's sequence (see [`lfsr`]) occupies the bit period
+//! that starts at `delay + k * T`. Before the first edge the source holds bit
+//! 0's level, as a Spectre `bit` source and an HSPICE `PAT` source hold their
+//! first state through the delay. Where bit `k` differs from bit `k - 1` the
+//! level ramps linearly, starting at edge `k`'s time: over the rise time
+//! when a 0 becomes a 1, over the fall time when a 1 becomes a 0. Jitter
+//! moves edge times ([`jitter`]). Ramps that overlap because jitter brought
+//! two edges closer than a ramp add, and the sum is held between the two
+//! levels.
+//!
+//! The sequence is never stored. Bits are read from a few cached words,
+//! stepped forward as time moves on, and any other bit is reached by a jump
+//! that costs a few hundred operations, so a 31-stage register runs in the
+//! same memory as a 2-stage one.
+
+mod jitter;
+mod lfsr;
+#[cfg(test)]
+mod tests;
+
+pub use jitter::{Jitter, JitterShape, JitterTone};
+pub use lfsr::{MAX_LENGTH, MIN_LENGTH, standard_taps};
+
+use crate::Value;
+
+/// When a source's bits change and how its edges are shaped.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PrbsTiming {
+    /// When bit 0 starts. Before that the source holds bit 0's level.
+    pub delay: Value,
+    /// Seconds per bit: the reciprocal of HSPICE's rate, Spectre's `period`.
+    pub bit_period: Value,
+    /// Seconds a 0-to-1 edge takes.
+    pub rise: Value,
+    /// Seconds a 1-to-0 edge takes.
+    pub fall: Value,
+}
+
+/// A pseudo-random bit sequence source. [`Prbs::new`] settles what it means.
+#[derive(Debug, Clone)]
+pub struct Prbs {
+    /// The level of a 0 bit (HSPICE's `vlow`, Spectre's `val0`).
+    pub low: Value,
+    /// The level of a 1 bit (HSPICE's `vhigh`, Spectre's `val1`).
+    pub high: Value,
+    timing: PrbsTiming,
+    register: lfsr::Register,
+    jitter: Jitter,
+    /// Every edge time is exact: there is no jitter.
+    ideal: bool,
+    /// How far random jitter may move an edge: as far as keeps every edge
+    /// after the one before it, however periodic jitter has moved both.
+    random_limit: Value,
+    /// The farthest any edge moves from its ideal time.
+    reach: Value,
+    memo: lfsr::Memo,
+}
+
+impl Prbs {
+    /// A source with these levels, timing, register taps (any order; the
+    /// largest is the register length) and seed (its low `length` bits are
+    /// loaded), and jitter. A refusal is the end of a sentence that starts
+    /// by naming the source: "has a tap of 0; taps count stages from 1".
+    pub fn new(
+        [low, high]: [Value; 2],
+        timing: PrbsTiming,
+        taps: &[u32],
+        seed: u64,
+        jitter: Jitter,
+    ) -> Result<Self, String> {
+        let PrbsTiming {
+            delay,
+            bit_period,
+            rise,
+            fall,
+        } = timing;
+        for (name, value) in [("low level", low), ("high level", high), ("delay", delay)] {
+            if !value.is_finite() {
+                return Err(format!("has a {name} of {value}, which must be finite"));
+            }
+        }
+        if !(bit_period.is_finite() && bit_period > 0.0) {
+            return Err(format!(
+                "has a bit period of {bit_period} s; the bit rate must be positive and finite"
+            ));
+        }
+        for (name, value) in [("rise", rise), ("fall", fall)] {
+            if !(value.is_finite() && value > 0.0) {
+                return Err(format!(
+                    "has a {name} time of {value} s, which must be positive"
+                ));
+            }
+        }
+        let register = lfsr::Register::new(taps, seed)?;
+        jitter.validate()?;
+        let fall_per_bit = jitter.periodic_fall_per_bit(bit_period);
+        if fall_per_bit >= bit_period {
+            return Err(format!(
+                "has periodic jitter that can move an edge {fall_per_bit:e} s back from one \
+                 bit to the next, past the edge before it; keep that under the bit period \
+                 {bit_period:e} s with a smaller PJAMP or a lower PJFREQ"
+            ));
+        }
+        // Consecutive edges stay apart by at least
+        // T - fall_per_bit - 2 * random_limit, which this keeps positive.
+        let random_limit = 0.5 * (bit_period - fall_per_bit) * (1.0 - 1.0e-9);
+        let random_reach = if jitter.is_random() {
+            random_limit
+        } else {
+            0.0
+        };
+        Ok(Self {
+            low,
+            high,
+            timing,
+            register,
+            ideal: jitter.is_none(),
+            reach: jitter.periodic_peak() + random_reach,
+            jitter,
+            random_limit,
+            memo: lfsr::Memo::default(),
+        })
+    }
+
+    /// When the bits change and how the edges are shaped.
+    #[must_use]
+    pub const fn timing(&self) -> PrbsTiming {
+        self.timing
+    }
+
+    /// How many stages the register has.
+    #[must_use]
+    pub const fn register_length(&self) -> u32 {
+        self.register.length()
+    }
+
+    /// The register's taps, largest first.
+    #[must_use]
+    pub fn taps(&self) -> Vec<u32> {
+        self.register.taps()
+    }
+
+    /// The register's initial content as an integer, its least significant
+    /// bit the first bit out.
+    #[must_use]
+    pub const fn seed(&self) -> u64 {
+        self.register.seed()
+    }
+
+    /// How the edges are moved.
+    #[must_use]
+    pub const fn jitter(&self) -> &Jitter {
+        &self.jitter
+    }
+
+    /// Scale the levels, as a source multiplier does.
+    pub(crate) fn scale_levels(&mut self, factor: Value) {
+        self.low *= factor;
+        self.high *= factor;
+    }
+
+    /// The level of a bit.
+    #[must_use]
+    pub const fn level(&self, bit: bool) -> Value {
+        if bit { self.high } else { self.low }
+    }
+
+    /// Bit `index` of the sequence.
+    #[must_use]
+    pub fn bit(&self, index: u64) -> bool {
+        self.register.bits_from(&self.memo, index) & 1 == 1
+    }
+
+    /// The first `count` bits, for a preview or a test: never the run's path.
+    #[must_use]
+    pub fn first_bits(&self, count: usize) -> Vec<bool> {
+        self.register.bits().take(count).collect()
+    }
+
+    /// When edge `index` (between bits `index - 1` and `index`, `index >= 1`)
+    /// would start with no jitter.
+    #[must_use]
+    pub fn ideal_edge_time(&self, index: u64) -> Value {
+        self.timing
+            .bit_period
+            .mul_add(index as Value, self.timing.delay)
+    }
+
+    /// When edge `index` starts, its jitter included.
+    #[must_use]
+    pub fn edge_time(&self, index: u64) -> Value {
+        let ideal = self.ideal_edge_time(index);
+        if self.ideal {
+            return ideal;
+        }
+        ideal + self.jitter.periodic_at(ideal) + self.jitter.random_at(index, self.random_limit)
+    }
+
+    /// The last edge reached at `time` (`0` before the first), where `left`
+    /// leaves out an edge at exactly `time`.
+    fn latest_edge(&self, time: Value, left: bool) -> u64 {
+        let reached = |index: u64| {
+            index == 0 || {
+                let edge = self.edge_time(index);
+                edge < time || (edge == time && !left)
+            }
+        };
+        let warped = if self.ideal {
+            time
+        } else {
+            time - self.jitter.periodic_at(time)
+        };
+        let estimate = ((warped - self.timing.delay) / self.timing.bit_period).floor();
+        let mut index = if estimate >= 1.0 {
+            // Past 2^63 bits the time has no meaning left to resolve.
+            estimate.min(9.0e18) as u64
+        } else {
+            0
+        };
+        while index > 0 && !reached(index) {
+            index -= 1;
+        }
+        while reached(index + 1) {
+            index += 1;
+        }
+        index
+    }
+
+    /// Value and slope at `time`; `left` asks for the limit from the left.
+    #[must_use]
+    pub fn value_and_slope(&self, time: Value, left: bool) -> (Value, Value) {
+        let latest = self.latest_edge(time, left);
+        if latest == 0 {
+            return (self.level(self.bit(0)), 0.0);
+        }
+        let longest = self.timing.rise.max(self.timing.fall);
+        let mut start = latest.saturating_sub(63);
+        let mut bits = self.register.bits_from(&self.memo, start);
+        let mut bit = |index: u64| {
+            if index < start {
+                start = index.saturating_sub(63);
+                bits = self.register.bits_from(&self.memo, start);
+            }
+            bits >> (index - start) & 1 == 1
+        };
+        let mut value = self.level(bit(latest));
+        let mut slope = 0.0;
+        let mut ramps = 0usize;
+        let mut index = latest;
+        while index >= 1 {
+            let edge = self.edge_time(index);
+            let (now, before) = (bit(index), bit(index - 1));
+            if now != before {
+                let duration = if now {
+                    self.timing.rise
+                } else {
+                    self.timing.fall
+                };
+                // The end is the time the breakpoint list holds, so the
+                // limits on either side of it are those of the ramp and of
+                // the level after it.
+                let end = edge + duration;
+                if time < end || (left && time == end) {
+                    let progress = ((time - edge) / duration).min(1.0);
+                    let step = self.level(now) - self.level(before);
+                    value -= step * (1.0 - progress);
+                    slope += step / duration;
+                    ramps += 1;
+                }
+            }
+            // Earlier edges are earlier still, so their ramps have ended.
+            if edge + longest < time {
+                break;
+            }
+            index -= 1;
+        }
+        let (bottom, top) = (self.low.min(self.high), self.low.max(self.high));
+        if value < bottom || value > top {
+            value = value.clamp(bottom, top);
+            // Overlapping ramps that run past a level hold at it.
+            if ramps > 1 {
+                slope = 0.0;
+            }
+        }
+        (value, slope)
+    }
+
+    /// Every ramp start and end up to `stop`, in edge order. Edges where the
+    /// bit repeats are not listed: nothing happens there.
+    pub fn edges_until(&self, stop: Value) -> impl Iterator<Item = Value> + '_ {
+        let mut bits = self.register.bits();
+        let mut before = bits.next().unwrap_or(false);
+        let mut index = 0u64;
+        std::iter::from_fn(move || {
+            loop {
+                index += 1;
+                if self.ideal_edge_time(index) - self.reach > stop {
+                    return None;
+                }
+                let now = bits.next().unwrap_or(false);
+                if now == before {
+                    continue;
+                }
+                before = now;
+                let edge = self.edge_time(index);
+                let duration = if now {
+                    self.timing.rise
+                } else {
+                    self.timing.fall
+                };
+                return Some([edge, edge + duration]);
+            }
+        })
+        .flatten()
+    }
+
+    /// Whether the source never leaves its first level.
+    #[must_use]
+    pub fn is_constant(&self) -> bool {
+        self.low == self.high || self.first_change().is_none()
+    }
+
+    /// The index of the first edge whose bit differs from the one before.
+    /// A sequence that has not changed within twice the register length
+    /// holds an all-ones register that feeds back a one, and never will.
+    fn first_change(&self) -> Option<u64> {
+        let mut bits = self.register.bits();
+        let first = bits.next()?;
+        let horizon = 2 * u64::from(self.register.length()) + 1;
+        (1..=horizon)
+            .zip(bits)
+            .find(|&(_, bit)| bit != first)
+            .map(|(index, _)| index)
+    }
+
+    /// When the source first leaves its starting level, or `None` if it
+    /// never does.
+    #[must_use]
+    pub fn first_ramp(&self) -> Option<Value> {
+        if self.low == self.high {
+            return None;
+        }
+        self.first_change().map(|index| self.edge_time(index))
+    }
+
+    /// How many bits the sequence takes to repeat.
+    #[must_use]
+    pub fn sequence_period(&self) -> u64 {
+        *self.memo.period.get_or_init(|| self.register.period())
+    }
+
+    /// The periods the source repeats with, and when it starts repeating,
+    /// or `None` if random jitter means it never repeats.
+    #[must_use]
+    pub fn repeats(&self) -> Option<(Vec<Value>, Value)> {
+        if self.jitter.is_random() {
+            return None;
+        }
+        let mut periods = vec![self.sequence_period() as Value * self.timing.bit_period];
+        periods.extend(self.jitter.tone_periods());
+        let longest = self.timing.rise.max(self.timing.fall);
+        // Bit 0 has no edge before it; a repeat of it does.
+        let from = self.timing.delay + self.timing.bit_period + longest + self.reach;
+        Some((periods, from))
+    }
+}
+
+impl super::SourceSpec {
+    /// The pseudo-random bit sequence this source plays, if it plays one.
+    #[must_use]
+    pub fn prbs(&self) -> Option<&Prbs> {
+        match self {
+            Self::Prbs(prbs) => Some(prbs),
+            Self::Distortion { inner, .. }
+            | Self::RfPort { inner, .. }
+            | Self::DcTransient {
+                transient: inner, ..
+            }
+            | Self::AcTransient {
+                transient: inner, ..
+            }
+            | Self::DcAcTransient {
+                transient: inner, ..
+            } => inner.prbs(),
+            _ => None,
+        }
+    }
+}

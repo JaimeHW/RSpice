@@ -2411,6 +2411,11 @@ pub enum SourceSpec {
     /// `EXP` with a seventh value, which repeats it.
     ExpTrain(super::ExpTrain),
 
+    /// Pseudo-random bit sequence: HSPICE's
+    /// `LFSR(vlow vhigh tdelay trise tfall rate seed [taps])`, Spectre's
+    /// `type=prbs`.
+    Prbs(super::Prbs),
+
     /// Single-frequency FM source: SFFM(VO VA FC MDI FM TD PHASEM PHASEC)
     ///
     /// `v(t) = VO + VA*sin(2*pi*FC*t + MDI*sin(2*pi*FM*t))` from `t = 0`, as

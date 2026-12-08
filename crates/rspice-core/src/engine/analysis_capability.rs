@@ -1526,6 +1526,52 @@ fn non_rational_transfer_refusal(
     })
 }
 
+/// The token of [`bit_sequence_refusal`].
+const PERIODIC_BIT_SEQUENCE: &str = "analysis.periodic.bit_sequence";
+
+/// A periodic analysis refuses an independent source that plays a changing
+/// pseudo-random bit sequence, naming it. The sequence has no tone to lock a
+/// period to: it repeats only after `2^n - 1` bits, a period no harmonic
+/// basis or shooting interval is built to take.
+fn bit_sequence_refusal(
+    circuit: &CircuitData,
+    analysis: CapabilityAnalysis,
+) -> Option<UnsupportedCapabilityError> {
+    use CapabilityAnalysis as A;
+    if !matches!(
+        analysis,
+        A::Pss | A::Hb | A::Pac | A::Pnoise | A::Pxf | A::Pstb | A::QuasiPeriodic
+    ) {
+        return None;
+    }
+    let voltage = &circuit.voltage_sources;
+    let current = &circuit.current_sources;
+    voltage
+        .names
+        .iter()
+        .zip(&voltage.source_specs)
+        .chain(current.names.iter().zip(&current.source_specs))
+        .find_map(|(name, spec)| {
+            let prbs = spec.as_ref()?.prbs()?;
+            if prbs.is_constant() {
+                return None;
+            }
+            Some(
+                UnsupportedCapabilityError::new(
+                    PERIODIC_BIT_SEQUENCE,
+                    format!(
+                        "Source '{name}' plays a pseudo-random bit sequence, which has no \
+                         tone for a {} to lock to; simulate it with a transient analysis \
+                         instead",
+                        analysis.label()
+                    ),
+                )
+                .for_analysis_kind(analysis.kind())
+                .for_instance(name.clone()),
+            )
+        })
+}
+
 /// The order the gate checks families in: the author's own constructs before
 /// what elaboration inserted for them. A mixed module's built-in converters
 /// are XSPICE event models the deck never names, so a refusal that reached
@@ -1547,7 +1593,9 @@ impl Engine {
     /// A Verilog-A variable retained between accepted points refuses every
     /// periodic analysis first; see [`retained_state_refusal`]. A LAPLACE
     /// source known only at `s = jω` refuses every analysis that needs more;
-    /// see [`non_rational_transfer_refusal`]. Then families
+    /// see [`non_rational_transfer_refusal`]. A source playing a changing bit
+    /// sequence refuses every periodic analysis; see
+    /// [`bit_sequence_refusal`]. Then families
     /// are checked in [`REFUSAL_ORDER`], and the first failing cell decides the
     /// refusal. A refusal always records the analysis kind, and the instance
     /// and module it declined.
@@ -1579,6 +1627,7 @@ impl Engine {
     ) -> Result<(), SimulationError> {
         if let Some(refusal) = retained_state_refusal(circuit, analysis)
             .or_else(|| non_rational_transfer_refusal(circuit, analysis))
+            .or_else(|| bit_sequence_refusal(circuit, analysis))
         {
             return Err(refusal.into());
         }

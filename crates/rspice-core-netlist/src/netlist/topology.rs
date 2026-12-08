@@ -645,6 +645,7 @@ fn independent_current_is_zero_at_dc(spec: &super::SourceSpec) -> bool {
         } => *value == 0.0,
         super::SourceSpec::Pulse { v1, .. } | super::SourceSpec::Exp { v1, .. } => *v1 == 0.0,
         super::SourceSpec::ExpTrain(train) => train.v1 == 0.0,
+        super::SourceSpec::Prbs(prbs) => prbs.value_and_slope(0.0, false).0 == 0.0,
         super::SourceSpec::Sin {
             offset,
             amplitude,

@@ -154,6 +154,7 @@ impl Projector<'_> {
             }
             SourceSpec::Exp { .. }
             | SourceSpec::ExpTrain(_)
+            | SourceSpec::Prbs(_)
             | SourceSpec::TrNoise { .. }
             | SourceSpec::TrRandom { .. } => {
                 return Err(invalid(

@@ -1997,6 +1997,7 @@ impl Engine {
             | crate::netlist::SourceSpec::DcAcTransient { .. }
             | crate::netlist::SourceSpec::Exp { .. }
             | crate::netlist::SourceSpec::ExpTrain(_)
+            | crate::netlist::SourceSpec::Prbs(_)
             | crate::netlist::SourceSpec::Sffm { .. }
             | crate::netlist::SourceSpec::Am { .. }
             | crate::netlist::SourceSpec::TrNoise { .. }

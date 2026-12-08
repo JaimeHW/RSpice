@@ -1,0 +1,374 @@
+use super::*;
+
+const NS: Value = 1e-9;
+
+fn timing(delay: Value, bit_period: Value, rise: Value, fall: Value) -> PrbsTiming {
+    PrbsTiming {
+        delay,
+        bit_period,
+        rise,
+        fall,
+    }
+}
+
+fn source(taps: &[u32], seed: u64, jitter: Jitter) -> Prbs {
+    Prbs::new(
+        [0.0, 1.0],
+        timing(0.0, NS, 0.1 * NS, 0.1 * NS),
+        taps,
+        seed,
+        jitter,
+    )
+    .expect("a valid source")
+}
+
+fn text(bits: &[bool]) -> String {
+    bits.iter()
+        .map(|&bit| if bit { '1' } else { '0' })
+        .collect()
+}
+
+/// A second register, written as the textbook generator of the polynomial
+/// `x^n + x^k + 1` (the PRBS7 program of Wikipedia's "Pseudorandom binary
+/// sequence" article, generalised): the state shifts left, its newest bit is
+/// the XOR of the bits `n` and `k` back, and from an all-ones state the
+/// sequence is `n` ones followed by the bits shifted in.
+fn textbook(n: u32, k: u32, count: usize) -> Vec<bool> {
+    let mask = (1u64 << n) - 1;
+    let mut state = mask;
+    let mut bits = vec![true; n as usize];
+    while bits.len() < count {
+        let new = ((state >> (n - 1)) ^ (state >> (k - 1))) & 1;
+        state = ((state << 1) | new) & mask;
+        bits.push(new == 1);
+    }
+    bits.truncate(count);
+    bits
+}
+
+/// The HSPICE User Guide's own example: `LFSR (0 1 0 1n 1n 10meg 3 [2, 5])`,
+/// "output is 1100011111001101". The taps are sorted, the seed's least
+/// significant bit leaves first, and stage 1 takes the XOR of the taps.
+#[test]
+fn the_hspice_guides_example_sequence() {
+    let prbs = source(&[2, 5], 3, Jitter::default());
+    assert_eq!(text(&prbs.first_bits(16)), "1100011111001101");
+    assert_eq!(prbs.taps(), vec![5, 2]);
+    assert_eq!(prbs.register_length(), 5);
+}
+
+/// The standard sequences match the textbook generator of their ITU-T O.150
+/// polynomial for 200 bits, read in order and read at random.
+#[test]
+fn standard_sequences_match_their_polynomials() {
+    for (n, k) in [(7, 6), (9, 5), (15, 14), (23, 18), (31, 28)] {
+        let taps = standard_taps(n).expect("standard taps");
+        assert_eq!(taps, [n, k], "PRBS{n} taps");
+        let prbs = source(taps, (1u64 << n) - 1, Jitter::default());
+        let expected = textbook(n, k, 200);
+        assert_eq!(prbs.first_bits(200), expected, "PRBS{n} in order");
+        for index in [199u64, 0, 150, 63, 64, 65, 3, 128, 127, 31] {
+            assert_eq!(
+                prbs.bit(index),
+                expected[index as usize],
+                "PRBS{n} bit {index} read at random"
+            );
+        }
+    }
+}
+
+/// PRBS7, PRBS9 and PRBS15 repeat after 2^n - 1 bits, counted, and each
+/// period has the run structure every maximal-length sequence has: 2^(n-1)
+/// ones, one run of n ones, and no run of zeros longer than n - 1.
+#[test]
+fn maximal_sequences_repeat_after_every_non_zero_state() {
+    for n in [7u32, 9, 15] {
+        let taps = standard_taps(n).expect("standard taps");
+        let prbs = source(taps, (1u64 << n) - 1, Jitter::default());
+        let states = (1usize << n) - 1;
+        let bits = prbs.first_bits(2 * states + n as usize);
+        let window = |start: usize| &bits[start..start + n as usize];
+        let repeat = (1..=states + 1)
+            .find(|&start| window(start) == window(0))
+            .expect("the sequence repeats");
+        assert_eq!(repeat, states, "PRBS{n} period");
+        assert_eq!(prbs.sequence_period(), states as u64);
+
+        let period = &bits[..states];
+        assert_eq!(period.iter().filter(|&&bit| bit).count(), 1 << (n - 1));
+        let longest = |value: bool| {
+            period
+                .split(|&bit| bit != value)
+                .map(<[bool]>::len)
+                .max()
+                .unwrap_or(0)
+        };
+        assert_eq!(longest(true), n as usize, "PRBS{n} longest run of ones");
+        assert!(longest(false) < n as usize, "PRBS{n} longest run of zeros");
+    }
+}
+
+#[test]
+fn the_waveform_holds_bit_zero_then_ramps_at_each_change() {
+    // Bits 1 1 0 0 0 1 1 1 1 1 0 ...; levels 2 and 4; rise 0.2 ns, fall 0.4 ns.
+    let delay = 3.0 * NS;
+    let prbs = Prbs::new(
+        [2.0, 4.0],
+        timing(delay, NS, 0.2 * NS, 0.4 * NS),
+        &[5, 2],
+        3,
+        Jitter::default(),
+    )
+    .expect("a valid source");
+    let value = |time: Value| prbs.value_and_slope(time, false).0;
+    let slope = |time: Value| prbs.value_and_slope(time, false).1;
+    // Bit 0 is a one, held from time zero through the delay and its own bit.
+    for time in [0.0, delay, delay + 1.5 * NS] {
+        assert_eq!(value(time), 4.0, "at {time}");
+        assert_eq!(slope(time), 0.0);
+    }
+    // Edge 2 (bit 1 to bit 2, a one to a zero) falls over 0.4 ns.
+    let edge = delay + 2.0 * NS;
+    assert_eq!(prbs.edge_time(2), edge);
+    assert_eq!(prbs.value_and_slope(edge, true), (4.0, 0.0));
+    assert_eq!(prbs.value_and_slope(edge, false), (4.0, -2.0 / (0.4 * NS)));
+    assert!((value(edge + 0.1 * NS) - 3.5).abs() < 1e-12);
+    let end = edge + 0.4 * NS;
+    assert!((prbs.value_and_slope(end, true).1 + 2.0 / (0.4 * NS)).abs() < 1.0);
+    assert_eq!(prbs.value_and_slope(end + 1e-15, false), (2.0, 0.0));
+    // Edge 5 (zero to one) rises over 0.2 ns.
+    let edge = delay + 5.0 * NS;
+    assert!((value(edge + 0.05 * NS) - 2.5).abs() < 1e-12);
+    assert!((slope(edge + 0.05 * NS) - 2.0 / (0.2 * NS)).abs() < 1.0);
+    assert_eq!(value(edge + 0.5 * NS), 4.0);
+    // A repeated bit is no edge: bits 2 to 4 are all zero.
+    assert_eq!(value(delay + 3.0 * NS), 2.0);
+    assert_eq!(slope(delay + 3.0 * NS), 0.0);
+}
+
+#[test]
+fn the_breakpoints_are_every_ramp_start_and_end() {
+    let prbs = source(&[7, 6], 0x7f, Jitter::default());
+    let bits = prbs.first_bits(400);
+    let mut expected = Vec::new();
+    for index in 1..400usize {
+        if bits[index] != bits[index - 1] {
+            let edge = prbs.ideal_edge_time(index as u64);
+            expected.extend([edge, edge + 0.1 * NS]);
+        }
+    }
+    let stop = prbs.ideal_edge_time(399);
+    let listed: Vec<Value> = prbs.edges_until(stop).collect();
+    assert_eq!(listed, expected);
+}
+
+#[test]
+fn random_access_in_any_order_matches_a_walk_forward() {
+    let prbs = source(&[15, 14], 0x7fff, Jitter::default());
+    let times: Vec<Value> = (0..4000).map(|step| step as Value * 0.37 * NS).collect();
+    let forward: Vec<(Value, Value)> = times
+        .iter()
+        .map(|&time| prbs.value_and_slope(time, false))
+        .collect();
+    let fresh = prbs.clone();
+    for (position, &time) in times.iter().enumerate().rev().step_by(7) {
+        assert_eq!(fresh.value_and_slope(time, false), forward[position]);
+    }
+    let far = 1.0e6 * NS + 0.05 * NS;
+    let walked = {
+        let walker = prbs.clone();
+        let mut last = (0.0, 0.0);
+        let mut time = 0.0;
+        while time < far {
+            last = walker.value_and_slope(time, false);
+            time += 50.0 * NS;
+        }
+        let _ = last;
+        walker.value_and_slope(far, false)
+    };
+    assert_eq!(prbs.value_and_slope(far, false), walked);
+}
+
+#[test]
+fn no_jitter_leaves_every_edge_on_its_ideal_time() {
+    let prbs = source(&[7, 6], 0x7f, Jitter::default());
+    for index in 1..2000u64 {
+        assert_eq!(
+            prbs.edge_time(index),
+            NS.mul_add(index as Value, 0.0),
+            "edge {index}"
+        );
+    }
+}
+
+/// Random jitter has the requested standard deviation over 10 000 edges,
+/// within 3 %, with zero mean, and the same seed gives the same edges.
+#[test]
+fn random_jitter_has_its_rms_and_its_seed_repeats_it() {
+    let rms = 0.02 * NS;
+    let jitter = Jitter {
+        random_rms: rms,
+        random_seed: 7,
+        ..Jitter::default()
+    };
+    let prbs = source(&[7, 6], 0x7f, jitter.clone());
+    let deviations: Vec<Value> = (1..=10_000u64)
+        .map(|index| prbs.edge_time(index) - prbs.ideal_edge_time(index))
+        .collect();
+    let count = deviations.len() as Value;
+    let mean = deviations.iter().sum::<Value>() / count;
+    let measured = (deviations.iter().map(|d| d * d).sum::<Value>() / count).sqrt();
+    assert!(
+        (measured / rms - 1.0).abs() < 0.03,
+        "rms {measured:e} for {rms:e}"
+    );
+    assert!(mean.abs() < 4.0 * rms / count.sqrt(), "mean {mean:e}");
+
+    let again = source(&[7, 6], 0x7f, jitter);
+    for index in [1u64, 2, 500, 9_999] {
+        assert_eq!(again.edge_time(index), prbs.edge_time(index));
+    }
+    let other = source(
+        &[7, 6],
+        0x7f,
+        Jitter {
+            random_rms: rms,
+            random_seed: 8,
+            ..Jitter::default()
+        },
+    );
+    assert_ne!(other.edge_time(1), prbs.edge_time(1));
+}
+
+/// Periodic jitter moves each edge by `pjamp * cos(2 pi pjfreq t)` at its
+/// ideal time, Spectre's stated formula, and tones add.
+#[test]
+fn periodic_jitter_is_a_function_of_the_ideal_edge_time() {
+    let tones = vec![
+        JitterTone {
+            amplitude: 0.05 * NS,
+            frequency: 13.0e6,
+        },
+        JitterTone {
+            amplitude: 0.02 * NS,
+            frequency: 170.0e6,
+        },
+    ];
+    let jitter = Jitter {
+        tones: tones.clone(),
+        ..Jitter::default()
+    };
+    let prbs = Prbs::new(
+        [0.0, 1.0],
+        timing(2.5 * NS, NS, 0.1 * NS, 0.1 * NS),
+        &[7, 6],
+        0x7f,
+        jitter,
+    )
+    .expect("a valid source");
+    for index in 1..3000u64 {
+        let ideal = prbs.ideal_edge_time(index);
+        let expected: Value = tones
+            .iter()
+            .map(|tone| tone.amplitude * (std::f64::consts::TAU * tone.frequency * ideal).cos())
+            .sum();
+        let deviation = prbs.edge_time(index) - ideal;
+        assert!(
+            (deviation - expected).abs() < 1e-12 * NS,
+            "edge {index}: {deviation:e} for {expected:e}"
+        );
+    }
+}
+
+/// Large random jitter is held where it keeps every edge after the one
+/// before, so the waveform stays a function of time.
+#[test]
+fn jittered_edges_stay_in_order() {
+    let prbs = source(
+        &[7, 6],
+        0x7f,
+        Jitter {
+            random_rms: 0.4 * NS,
+            tones: vec![JitterTone {
+                amplitude: 0.1 * NS,
+                frequency: 50.0e6,
+            }],
+            ..Jitter::default()
+        },
+    );
+    let mut last = Value::NEG_INFINITY;
+    for index in 1..20_000u64 {
+        let edge = prbs.edge_time(index);
+        assert!(edge > last, "edge {index} at {edge:e} after {last:e}");
+        last = edge;
+    }
+    for step in 0..20_000 {
+        let time = step as Value * 0.13 * NS;
+        let (value, _) = prbs.value_and_slope(time, false);
+        assert!((0.0..=1.0).contains(&value), "{value} at {time:e}");
+    }
+}
+
+#[test]
+fn what_a_source_refuses() {
+    let fine = timing(0.0, NS, 0.1 * NS, 0.1 * NS);
+    let refusal = |levels: [Value; 2], timing: PrbsTiming, taps: &[u32], seed: u64, jitter| {
+        Prbs::new(levels, timing, taps, seed, jitter).expect_err("refused")
+    };
+    let none = Jitter::default;
+    assert!(refusal([0.0, 1.0], fine, &[], 1, none()).contains("needs its feedback taps"));
+    assert!(refusal([0.0, 1.0], fine, &[33, 2], 1, none()).contains("from 2 to 32"));
+    assert!(refusal([0.0, 1.0], fine, &[7, 0], 1, none()).contains("tap of 0"));
+    assert!(refusal([0.0, 1.0], fine, &[7, 6, 6], 1, none()).contains("tap 6 twice"));
+    assert!(refusal([0.0, 1.0], fine, &[7, 6], 128, none()).contains("all-zero 7-stage"));
+    assert!(
+        refusal([0.0, 1.0], timing(0.0, 0.0, NS, NS), &[7, 6], 1, none())
+            .contains("bit rate must be positive")
+    );
+    assert!(
+        refusal([0.0, 1.0], timing(0.0, NS, 0.0, NS), &[7, 6], 1, none())
+            .contains("rise time of 0 s")
+    );
+    let fast = Jitter {
+        tones: vec![JitterTone {
+            amplitude: 0.6 * NS,
+            frequency: 1.0e9,
+        }],
+        ..Jitter::default()
+    };
+    assert!(refusal([0.0, 1.0], fine, &[7, 6], 1, fast).contains("past the edge before it"));
+    let negative = Jitter {
+        random_rms: -1.0,
+        ..Jitter::default()
+    };
+    assert!(refusal([0.0, 1.0], fine, &[7, 6], 1, negative).contains("RJRMS"));
+}
+
+#[test]
+fn a_seed_loads_only_the_register_length() {
+    // HSPICE's own noise example seeds a 10-stage register with 10001.
+    let prbs = source(&[10, 9, 6, 3, 1], 10_001, Jitter::default());
+    assert_eq!(prbs.seed(), 10_001 & 0x3ff);
+}
+
+#[test]
+fn constant_and_repeating_sources_are_recognised() {
+    // An odd tap count feeds an all-ones register a one for ever.
+    let stuck = source(&[3, 2, 1], 0b111, Jitter::default());
+    assert!(stuck.is_constant());
+    assert_eq!(stuck.first_ramp(), None);
+    let prbs = source(&[7, 6], 0x7f, Jitter::default());
+    assert!(!prbs.is_constant());
+    assert_eq!(prbs.first_ramp(), Some(7.0 * NS));
+    let (periods, _) = prbs.repeats().expect("no random jitter repeats");
+    assert_eq!(periods, vec![127.0 * NS]);
+    let random = source(
+        &[7, 6],
+        0x7f,
+        Jitter {
+            random_rms: 0.01 * NS,
+            ..Jitter::default()
+        },
+    );
+    assert_eq!(random.repeats(), None);
+}

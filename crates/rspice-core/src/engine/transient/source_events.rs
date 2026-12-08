@@ -131,6 +131,7 @@ fn activation(spec: &SourceSpec, basis: SourceTimeBasis, rules: SourceRules) -> 
         .0
         .max(0.0),
         SourceSpec::ExpTrain(train) => train.first_edge().max(0.0),
+        SourceSpec::Prbs(prbs) => prbs.timing().delay.max(0.0),
         _ => 0.0,
     }
 }
@@ -164,6 +165,9 @@ fn continuous(
         | SourceSpec::Ac { .. }
         | SourceSpec::DcAc { .. }
         | SourceSpec::Sin { .. } => true,
+        // Every ramp takes a positive time, and ramps that overlap add and
+        // clamp, which keeps the level continuous.
+        SourceSpec::Prbs(_) => true,
         SourceSpec::Pulse {
             delay,
             rise,

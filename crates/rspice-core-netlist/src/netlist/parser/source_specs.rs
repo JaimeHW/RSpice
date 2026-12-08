@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::netlist::SourceDistortionTone;
+
+mod lfsr;
 //=============================================================================
 // Source Specification Parsing
 //=============================================================================
@@ -903,6 +905,7 @@ fn transient_source_parser(keyword: &str) -> Option<TransientSourceParser> {
         "AM" => parse_am_spec,
         "TRNOISE" => parse_trnoise_spec,
         "TRRANDOM" => parse_trrandom_spec,
+        "LFSR" => lfsr::parse_lfsr_spec,
         _ => return None,
     })
 }

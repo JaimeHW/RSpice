@@ -46,6 +46,7 @@ impl Engine {
             | SourceSpec::Pat { .. }
             | SourceSpec::Exp { .. }
             | SourceSpec::ExpTrain(_)
+            | SourceSpec::Prbs(_)
             | SourceSpec::Sffm { .. }
             | SourceSpec::Am { .. }
             | SourceSpec::TrNoise { .. }
@@ -364,6 +365,16 @@ impl Engine {
             .into()),
             SourceSpec::TrRandom { .. } => Err(HbError::InvalidConfig(
                 "HB requires deterministic periodic sources; TRRANDOM is stochastic".to_string(),
+            )
+            .into()),
+            // The capability gate refuses a changing sequence by name.
+            SourceSpec::Prbs(prbs) if prbs.is_constant() => Ok(HbSourceSpectrum {
+                dc: prbs.value_and_slope(0.0, false).0,
+                harmonics: Vec::new(),
+            }),
+            SourceSpec::Prbs(_) => Err(HbError::InvalidConfig(
+                "HB requires periodic sources; a pseudo-random bit sequence has no tone"
+                    .to_string(),
             )
             .into()),
         }

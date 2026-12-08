@@ -10787,6 +10787,7 @@ fn source_ident_could_be_later_parameter(name: &str, params: &ParamContext) -> b
                 | "SINE"
                 | "PWL"
                 | "PAT"
+                | "LFSR"
                 | "EXP"
                 | "SFFM"
                 | "AM"

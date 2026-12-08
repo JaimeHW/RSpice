@@ -5920,6 +5920,7 @@ pub(super) fn scale_source_amplitudes(spec: &mut SourceSpec, m: Value) {
             *v2 *= m;
         }
         SourceSpec::ExpTrain(train) => train.scale_levels(m),
+        SourceSpec::Prbs(prbs) => prbs.scale_levels(m),
         SourceSpec::Sffm {
             offset, amplitude, ..
         } => {
