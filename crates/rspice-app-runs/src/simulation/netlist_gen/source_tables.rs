@@ -125,7 +125,7 @@ mod tests {
     fn a_pwl_data_file_the_engine_cannot_load_blocks_the_run() {
         let folder = scratch_folder("unloadable");
         let named = folder.join("step.csv");
-        std::fs::write(&named, "0 0\n200u 1\n").expect("a table with a SPICE suffix");
+        std::fs::write(&named, "0 0\n1 one\n").expect("a table with a word for a value");
         let mut state = SchematicState::default();
         let mut source = Component::new(1, ComponentType::VoltageSourcePwlFile, Point::origin())
             .with_name_value("V1", "");

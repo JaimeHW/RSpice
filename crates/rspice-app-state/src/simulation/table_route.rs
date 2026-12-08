@@ -767,12 +767,12 @@ mod tests {
         let path = folder.join("step.csv");
         let text = path.to_string_lossy().into_owned();
 
-        std::fs::write(&path, "0 0\n200u 1\n").expect("a table with a SPICE suffix");
-        let refusal = engine_refusal(&text, None).expect("the loader reads decimal text only");
+        std::fs::write(&path, "0 0\n1 one\n").expect("a table with a word for a value");
+        let refusal = engine_refusal(&text, None).expect("the loader reads numbers only");
         assert!(refusal.contains("line 2"), "{refusal}");
         assert_eq!(engine_refusal(&text, None), Some(refusal), "remembered");
 
-        std::fs::write(&path, "0 0\n200e-6 1\n2e-3 1\n").expect("a plain table");
+        std::fs::write(&path, "0 0\n200u 1\n2m 1\n").expect("a table with SPICE suffixes");
         assert_eq!(engine_refusal(&text, None), None);
         assert_eq!(
             engine_refusal(&folder.join("absent.csv").to_string_lossy(), None),
@@ -866,7 +866,7 @@ mod tests {
         assert_eq!(KeptTables.named_file_matches(&named, &stored), None);
 
         // A stored table the engine would not read is refused from its bytes.
-        let bad = StoredDataFile::new("bad.csv", b"0 0\n200u 1\n".to_vec());
+        let bad = StoredDataFile::new("bad.csv", b"0 0\n1 one\n".to_vec());
         let (TableRoute::Retained(bad_path), _) =
             KeptTables.route_retaining("bad.csv", None, Some(&bad))
         else {
@@ -874,7 +874,7 @@ mod tests {
         };
         let refusal = KeptTables
             .engine_refusal(&bad_path, None)
-            .expect("the loader refuses the suffix");
+            .expect("the loader refuses the word");
         assert!(refusal.contains("line 2"), "{refusal}");
         assert_eq!(stored_table_refusal(&bad), Some(refusal));
         assert_eq!(stored_table_refusal(&stored), None);

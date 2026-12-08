@@ -612,8 +612,8 @@ fn read_csv_points(
             )));
         };
 
-        match (first.parse::<f64>(), second.parse::<f64>()) {
-            (Ok(time), Ok(value)) => {
+        match (table_number(first), table_number(second)) {
+            (Some(time), Some(value)) => {
                 if !time.is_finite() || !value.is_finite() {
                     return Err(PwlFileError::NonFiniteData);
                 }
@@ -655,6 +655,13 @@ fn read_csv_points(
     }
 
     Ok(points)
+}
+
+/// A number of a table spelled as a deck spells one: an engineering suffix
+/// and unit letters are read as in the deck (`1m`, `1ms`, `2V`, `3MEG`), as
+/// LTspice and QSPICE read their PWL files.
+fn table_number(text: &str) -> Option<Value> {
+    rspice_core_netlist::netlist::lexer::parse_spice_value_complete(text).ok()
 }
 
 /// Load a PCM WAV waveform under an explicit resource policy: its `channel`,
@@ -1183,5 +1190,32 @@ mod tests {
             }
             other => panic!("expected CSV parse error, got {other:?}"),
         }
+    }
+
+    /// A table's numbers carry engineering suffixes and unit letters as a
+    /// deck's do. LTspice 26.1.1 and QSPICE read this table, comma or space
+    /// separated, as 2 V at 2 ms and -1 V at 4 ms.
+    #[test]
+    fn csv_loader_reads_engineering_suffixes_and_units() {
+        let limits = crate::resource::ResourceLimits::default();
+        for table in [
+            "time,value\n0,0\n1m,0\n1.001m,2\n3m,2\n3.001m,-1\n5m,-1\n",
+            "0 0\n1ms 0V\n1.001ms 2V\n3MS 2\n3.001m -1\n5m -1\n",
+        ] {
+            let points = read_csv_points(table.as_bytes(), limits).expect(table);
+            assert_eq!(points.len(), 6, "{table}");
+            assert!(
+                (points[2].0 - 1.001e-3).abs() < 1e-15,
+                "{table}: {points:?}"
+            );
+            let waveform = PwlWaveform::new(points).expect(table);
+            assert!((waveform.value_at(2e-3) - 2.0).abs() < 1e-12, "{table}");
+            assert!((waveform.value_at(4e-3) + 1.0).abs() < 1e-12, "{table}");
+        }
+        // A row a deck could not read as two numbers is still refused once
+        // the data has started.
+        let err = read_csv_points("0 0\n1m 0\n2bogus 1\n".as_bytes(), limits)
+            .expect_err("a word in the data");
+        assert!(matches!(err, PwlFileError::ParseError(_)), "{err:?}");
     }
 }
