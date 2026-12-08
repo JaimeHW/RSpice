@@ -71,8 +71,47 @@ pub(crate) fn display_spelling(value: f64, unit: &str) -> String {
 ///
 /// The key is the stimulus and everything its waveform is drawn from, so a
 /// stimulus edited in another surface while the list is up redraws rather
-/// than showing the picture it had.
-pub type MiniCache = std::collections::HashMap<MiniKey, Result<WaveformTrace, String>>;
+/// than showing the picture it had. The plot timing the minis were drawn at
+/// is held beside them: a field a stimulus leaves out resolves against the
+/// plan's transient, so a changed transient redraws every mini. A stimulus
+/// the library no longer holds has its mini dropped, so a list held for a
+/// whole session keeps only the pictures it can still show.
+#[derive(Debug, Clone, Default)]
+pub struct MiniCache {
+    timing: Option<PreviewTiming>,
+    minis: std::collections::HashMap<MiniKey, Result<WaveformTrace, String>>,
+}
+
+impl MiniCache {
+    /// A cache holding nothing.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The mini held under `key`, if it has been evaluated.
+    #[must_use]
+    pub fn get(&self, key: &MiniKey) -> Option<&Result<WaveformTrace, String>> {
+        self.minis.get(key)
+    }
+
+    /// How many minis are held.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.minis.len()
+    }
+
+    /// Whether no mini is held.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.minis.is_empty()
+    }
+
+    /// Forget every mini.
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
 
 /// What one stimulus's mini is drawn from: the stimulus, its type, its line
 /// and its stored data.
@@ -102,8 +141,9 @@ impl MiniKey {
     }
 }
 
-/// Evaluate every definition's mini that is not already held, and report how
-/// many were evaluated.
+/// Evaluate every definition's mini that is not already held at `timing`,
+/// drop the minis of stimuli `library` no longer holds as it stands, and
+/// report how many were evaluated.
 ///
 /// The count is what the tests read: a claim about per-frame cost is only worth
 /// making if something can hold the surface to it.
@@ -113,17 +153,27 @@ pub fn ensure_minis(
     data_root: Option<&std::path::Path>,
     timing: PreviewTiming,
 ) -> usize {
+    if cache.timing != Some(timing) {
+        cache.minis.clear();
+        cache.timing = Some(timing);
+    }
+    let held = library
+        .definitions()
+        .iter()
+        .map(MiniKey::of)
+        .collect::<std::collections::HashSet<_>>();
+    cache.minis.retain(|key, _| held.contains(key));
     let mut evaluated = 0;
     for definition in library.definitions() {
         let key = MiniKey::of(definition);
-        if cache.contains_key(&key) {
+        if cache.minis.contains_key(&key) {
             continue;
         }
         // Over the shape's own fit span, which is the window the instrument
         // opens a definition in: a list row says what a definition is, and a
         // forty millisecond brownout drawn over a one millisecond transient is
         // a flat line that says nothing.
-        cache.insert(
+        cache.minis.insert(
             key,
             stimulus_realize::shape_trace(
                 stimulus_realize::definition_spec(definition, data_root),

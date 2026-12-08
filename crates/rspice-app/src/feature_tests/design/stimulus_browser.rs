@@ -308,6 +308,44 @@ fn the_minis_are_evaluated_once_across_two_frames() {
     );
 }
 
+/// A mini is drawn at the plan's timing, so a changed transient draws every
+/// one again; and a stimulus the library no longer holds keeps no picture.
+#[test]
+fn the_minis_follow_the_plan_timing_and_forget_a_deleted_stimulus() {
+    use rspice_app_state::simulation::stimulus_realize::PreviewTiming;
+
+    let mut app = RSpiceApp::test_instance();
+    library(&mut app.state);
+    let gone = held(&app.state, "sensor_diff_1k");
+    let timing = PreviewTiming::default();
+    let longer = PreviewTiming {
+        tstop: timing.tstop * 10.0,
+        ..timing
+    };
+    let library = app.state.model.workspace.content.stimulus_library.clone();
+    let browser = &mut app.state.design.stimulus_browser;
+    browser.minis(&library, None, timing);
+    let first = browser.evaluations();
+    browser.minis(&library, None, longer);
+    assert_eq!(
+        browser.evaluations(),
+        first * 2,
+        "a changed transient did not draw every mini again"
+    );
+
+    app.state
+        .model
+        .delete_stimulus(gone.id())
+        .expect("nothing follows it");
+    let library = app.state.model.workspace.content.stimulus_library.clone();
+    let browser = &mut app.state.design.stimulus_browser;
+    assert_eq!(browser.minis(&library, None, longer).len(), 13);
+    assert!(
+        browser.mini(&gone).is_none(),
+        "a deleted stimulus kept its picture"
+    );
+}
+
 /// A definition the engine can step through holds a curve; one it cannot holds
 /// the refusal, which is what the row paints a mark for instead of a line.
 #[test]

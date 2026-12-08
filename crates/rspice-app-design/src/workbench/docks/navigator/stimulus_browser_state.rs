@@ -4,15 +4,17 @@
 //! library the scope strip is showing, and the waveform each row draws. Both
 //! are readings rather than data — a reader who narrowed the list to the
 //! stimuli nothing follows has not changed the library — so they live
-//! here beside the editor's drafts and are cleared with them.
+//! here, beside the editor's readings, and are cleared with them whenever the
+//! project changes.
 //!
 //! The minis are here rather than in the painter because a painter has no
 //! frames. Evaluating a fourteen row library is fourteen engine parses and
 //! nearly a thousand sample steps; doing it per frame would cost that on every
 //! pointer move, and nothing on screen would show it. The cache is the link
 //! dialog's own ([`crate::properties::source_preview::MiniCache`]), keyed by
-//! what draws each stimulus, so the browser's row and the dialog's row are one
-//! evaluation of one picture at two sizes.
+//! what draws each stimulus and the plot timing it was drawn at, so the
+//! browser's row and the dialog's row are one evaluation of one picture at two
+//! sizes.
 
 use crate::properties::source_preview::{self, MiniCache, MiniKey};
 use crate::simulation::stimulus_realize::{PreviewTiming, WaveformTrace};
@@ -105,7 +107,7 @@ impl StimulusBrowserState {
         self.evaluations
     }
 
-    /// Forget everything. The project closed, or its library was reverted.
+    /// Forget everything: the project changed, or its library was reverted.
     pub fn clear(&mut self) {
         self.scope = StimulusScope::default();
         self.minis.clear();
