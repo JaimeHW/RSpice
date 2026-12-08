@@ -13,6 +13,7 @@
 
 pub mod defaults;
 pub mod definition;
+pub mod exchange;
 pub mod follow;
 pub mod library;
 pub mod ownership;

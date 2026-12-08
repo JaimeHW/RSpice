@@ -184,6 +184,49 @@ impl StimulusDefinition {
             .to_owned()
     }
 
+    /// Whether the line reads a file: a PWL File stimulus, a table's or a
+    /// recording's.
+    #[must_use]
+    pub fn reads_a_file(&self) -> bool {
+        matches!(
+            self.component_type(),
+            ComponentType::VoltageSourcePwlFile | ComponentType::CurrentSourcePwlFile
+        )
+    }
+
+    /// Make the line name `reference`, written wherever
+    /// [`Self::file_reference`] reads it: the file field when the stimulus
+    /// has one, and the value when that named the file too. Stored bytes
+    /// held for the file it named are held for `reference` from now on.
+    pub fn set_file_reference(&mut self, reference: &str) {
+        let reference = reference.trim();
+        let before = self.file_reference();
+        let mut params = crate::parameters::parse_params_string(&self.params);
+        if let Some(field) = params.get_mut("file") {
+            reference.clone_into(field);
+            self.params = crate::parameters::format_params_string(&params);
+            if self.value.trim() == before {
+                reference.clone_into(&mut self.value);
+            }
+        } else {
+            reference.clone_into(&mut self.value);
+        }
+        if let Some(stored) = self.data_file.as_mut()
+            && stored.is_for(&before)
+        {
+            *stored = stored.under(reference);
+        }
+    }
+
+    /// The stored bytes the line reads when its file is not there: only
+    /// those held for the file it names now.
+    #[must_use]
+    pub fn stored_table(&self) -> Option<&StoredDataFile> {
+        self.data_file
+            .as_ref()
+            .filter(|stored| stored.is_for(&self.file_reference()))
+    }
+
     /// A component driven by this stimulus and nothing else.
     ///
     /// It is never placed and its id means nothing; it exists so that a

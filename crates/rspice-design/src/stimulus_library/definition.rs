@@ -408,6 +408,16 @@ impl StoredDataFile {
         &self.reference
     }
 
+    /// The same bytes, held for `reference`.
+    #[must_use]
+    pub fn under(&self, reference: &str) -> Self {
+        Self {
+            reference: reference.trim().to_owned(),
+            bytes: Arc::clone(&self.bytes),
+            fingerprint: self.fingerprint,
+        }
+    }
+
     /// The file's own name: the last segment of the reference.
     #[must_use]
     pub fn file_name(&self) -> &str {
@@ -731,6 +741,24 @@ impl StimulusDefinition {
         Self {
             id: StimulusId::new(),
             name: name.into(),
+            modified_unix_ms: now_unix_ms(),
+            ..self.clone()
+        }
+    }
+
+    /// What this stimulus says, under `held`'s id: what replacing `held` with
+    /// a stimulus brought from elsewhere leaves in the library.
+    ///
+    /// The held id stays, so every source that follows `held` follows the
+    /// replacement; the id this record came with is never kept.
+    #[must_use]
+    pub fn in_place_of(
+        &self,
+        held: &StimulusDefinition,
+        now_unix_ms: impl FnOnce() -> u64,
+    ) -> Self {
+        Self {
+            id: held.id,
             modified_unix_ms: now_unix_ms(),
             ..self.clone()
         }
