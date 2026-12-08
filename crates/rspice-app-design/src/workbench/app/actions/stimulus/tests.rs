@@ -37,6 +37,55 @@ fn a_stimulus_a_test_chooses_is_in_use() {
     assert_eq!(uses.references(id).collect::<Vec<_>>(), ["VIN"]);
 }
 
+/// A sine switched to Pulse keeps its delay, its DC level and its AC, and
+/// the status line names the sine's values Pulse has no field for. Switched
+/// back, a sine has a field for everything the pulse holds, and nothing is
+/// said.
+#[test]
+fn a_type_change_names_the_values_it_could_not_keep() {
+    use crate::state::stimulus_library::definition::StimulusFamily;
+
+    let mut host = DesignTestHost::default();
+    let mut tone =
+        StimulusDefinition::new("vin_tone", ComponentType::VoltageSourceSin).expect("a stimulus");
+    for (field, value) in [
+        ("vo", "1"),
+        ("va", "2"),
+        ("freq", "1k"),
+        ("td", "1u"),
+        ("dc", "0.5"),
+        ("ac", "1"),
+    ] {
+        crate::workbench::state::write_field(&mut tone, field, value);
+    }
+    host.model
+        .workspace
+        .content
+        .stimulus_library
+        .insert(tone)
+        .expect("the library takes it");
+
+    edit_family(
+        Some("vin_tone"),
+        &mut host.model,
+        &mut host.workbench,
+        StimulusFamily::Pulse,
+    );
+    assert_eq!(
+        host.prompt_text(),
+        Some("Pulse kept TD, the DC level and AC, but not VO, VA or FREQ.")
+    );
+
+    host.workbench.prompt = None;
+    edit_family(
+        Some("vin_tone"),
+        &mut host.model,
+        &mut host.workbench,
+        StimulusFamily::Sin,
+    );
+    assert_eq!(host.prompt_text(), None);
+}
+
 /// A stimulus the test chooses for a voltage source keeps its quantity, as
 /// one a source follows does: a current cannot drive VIN. The refusal counts
 /// the followers and the tests.

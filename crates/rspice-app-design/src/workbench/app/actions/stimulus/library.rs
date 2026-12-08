@@ -303,6 +303,16 @@ fn in_words(items: &[String]) -> String {
     }
 }
 
+/// `items` as a sentence offers them after a "not": "a", "a or b", "a, b or
+/// c".
+fn either_of(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [only] => only.clone(),
+        [head @ .., last] => format!("{} or {last}", head.join(", ")),
+    }
+}
+
 /// Delete `stimuli` as one step, giving every source that follows one its
 /// values as its own and taking every test's choice of one away in the same
 /// step, and open the stimulus the list shows next to them.
@@ -476,18 +486,98 @@ fn rename(
 }
 
 /// Switch the selected stimulus's waveform type. The level, the
-/// small-signal drive and every field the two types share are kept; Undo
-/// restores the rest. Every follower is drawn as the new type.
+/// small-signal drive and every field the two types share are kept; the
+/// status line names each value the new type could not keep, and Undo
+/// restores them. Every follower is drawn as the new type.
 pub fn edit_family(
     selection: Option<&str>,
     model: &mut Model,
     wb: &mut WorkbenchSession,
     family: StimulusFamily,
 ) {
-    edit_selected(selection, model, wb, "change the type of", |held| {
-        *held = held.with_family(family);
+    let mut carried = None;
+    let changed = edit_selected(selection, model, wb, "change the type of", |held| {
+        let switched = held.with_family(family);
+        carried = Some((held.component_type(), held.values_kept_in(&switched)));
+        *held = switched;
         Ok(())
     });
+    let Some((was, (kept, lost))) = carried.filter(|_| changed) else {
+        return;
+    };
+    if lost.is_empty() {
+        return;
+    }
+    let messages = wb.messages();
+    let (kept, lost) = (
+        field_words(messages, was, &kept),
+        field_words(messages, was, &lost),
+    );
+    let line = if kept.is_empty() {
+        messages.format(
+            MessageId::StimulusTypeKeptNone,
+            &[("type", family.plain_name()), ("lost", &either_of(&lost))],
+        )
+    } else {
+        messages.format(
+            MessageId::StimulusTypeKeptSome,
+            &[
+                ("type", family.plain_name()),
+                ("kept", &in_words(&kept)),
+                ("lost", &either_of(&lost)),
+            ],
+        )
+    };
+    super::report(model, wb, line);
+}
+
+/// The words the status line names fields of a stimulus of type `kind` by,
+/// each once: the card's word where the field's label ends with one, as the
+/// editor's compact grid shows it, and the label itself otherwise.
+fn field_words(
+    messages: MessageCatalog,
+    kind: crate::state::ComponentType,
+    keys: &[String],
+) -> Vec<String> {
+    let sheet = crate::state::property_types::PropertyCatalog::shared().get(kind);
+    let mut words: Vec<String> = Vec::new();
+    for key in keys {
+        let word = match key.as_str() {
+            "dc" => messages.text(MessageId::StimulusTheDcLevel),
+            "ac" | "acphase" => messages.text(MessageId::StimulusTheAc),
+            key if key.starts_with("distof") => messages.text(MessageId::StimulusTheDistortion),
+            key => sheet.and_then(|sheet| sheet.get(key)).map_or_else(
+                || key.to_ascii_uppercase(),
+                |field| label_words(&field.display_name),
+            ),
+        };
+        if !words.contains(&word) {
+            words.push(word);
+        }
+    }
+    words
+}
+
+/// A field's label as a sentence names it: "Delay time (TD)" is "TD", and
+/// "Added tones" is "the added tones".
+fn label_words(label: &str) -> String {
+    if let Some(word) = label
+        .trim_end()
+        .strip_suffix(')')
+        .and_then(|inner| inner.rfind('(').map(|open| &inner[open + 1..]))
+        .filter(|word| !word.is_empty())
+    {
+        return word.to_owned();
+    }
+    let mut letters = label.chars();
+    let lowered = match (letters.next(), letters.next()) {
+        (Some(first), Some(second)) if first.is_uppercase() && !second.is_uppercase() => first
+            .to_lowercase()
+            .chain(label[first.len_utf8()..].chars())
+            .collect(),
+        _ => label.to_owned(),
+    };
+    format!("the {lowered}")
 }
 
 /// Switch the selected stimulus's driven quantity, keeping the shape.

@@ -648,7 +648,9 @@ impl StimulusDefinition {
     /// where the other type's line reads it: a sine's `phase` is a pulse's
     /// pulse count to the pulse writer, and the pulse sheet shows no `phase`.
     /// The DC / AC type keeps its level in the primary value and every other
-    /// type in `dc`, so the level moves between the two. The rest resets to
+    /// type in `dc`, so the level moves between the two. Another type's first
+    /// field, which the editor writes as the primary value (a pulse's `v1`),
+    /// is carried as any other field is. The rest resets to
     /// the new type's defaults, and what a new stimulus of the type is made
     /// with is added (a multi-tone sine's added tone).
     #[must_use]
@@ -659,6 +661,14 @@ impl StimulusDefinition {
             return self.clone();
         }
         let mut params = crate::parameters::parse_params_string(&self.params);
+        let level = self.value.trim();
+        let primary = crate::properties::component::get_primary_property_name;
+        let (old_primary, new_primary) = (primary(self.component_type), primary(component_type));
+        // The primary value is the old type's first field, and is carried as
+        // that field is.
+        if from != StimulusFamily::Dc && !level.is_empty() {
+            params.insert(old_primary.to_owned(), level.to_owned());
+        }
         let sheets = crate::properties::PropertyCatalog::shared();
         let (old, new) = (sheets.get(self.component_type), sheets.get(component_type));
         let shown_alike = |key: &str| {
@@ -682,13 +692,18 @@ impl StimulusDefinition {
         let mut value = String::new();
         match (from, family) {
             (StimulusFamily::Dc, _) => {
-                let level = self.value.trim();
                 if !level.is_empty() {
                     params.insert("dc".to_owned(), level.to_owned());
                 }
             }
             (_, StimulusFamily::Dc) => {
                 if let Some(level) = params.remove("dc") {
+                    value = level;
+                }
+            }
+            // A first field both types lead with stays the primary value.
+            _ if !level.is_empty() && old_primary == new_primary => {
+                if let Some(level) = params.remove(new_primary) {
                     value = level;
                 }
             }
@@ -706,6 +721,54 @@ impl StimulusDefinition {
                 _ => None,
             },
         }
+    }
+
+    /// The fields this stimulus holds a value in, split by whether `changed`
+    /// still holds the same value: what a change of type to `changed` kept,
+    /// and what it could not keep.
+    ///
+    /// Each is the field's key as the parameter string spells it, the DC
+    /// level as `dc` whichever type holds it, in the order this stimulus's
+    /// sheet lists them.
+    #[must_use]
+    pub fn values_kept_in(&self, changed: &Self) -> (Vec<String>, Vec<String>) {
+        let (held, now) = (self.held_values(), changed.held_values());
+        let sheet = crate::properties::PropertyCatalog::shared().get(self.component_type);
+        let mut keys: Vec<&String> = held.keys().collect();
+        keys.sort_by_key(|key| {
+            (
+                sheet
+                    .and_then(|sheet| sheet.get(key))
+                    .map_or(i32::MAX, |field| field.display_order),
+                (*key).clone(),
+            )
+        });
+        let (kept, lost): (Vec<&String>, Vec<&String>) = keys
+            .into_iter()
+            .partition(|key| now.get(*key) == held.get(*key));
+        (
+            kept.into_iter().cloned().collect(),
+            lost.into_iter().cloned().collect(),
+        )
+    }
+
+    /// Every field holding a value, by its lower-case key: the primary value
+    /// under its field's key, which is `dc` for the DC / AC type.
+    fn held_values(&self) -> std::collections::HashMap<String, String> {
+        let mut held: std::collections::HashMap<String, String> =
+            crate::parameters::parse_params_string(&self.params)
+                .into_iter()
+                .filter(|(_, value)| !value.trim().is_empty())
+                .map(|(key, value)| (key.to_ascii_lowercase(), value.trim().to_owned()))
+                .collect();
+        if !self.value.trim().is_empty() {
+            held.insert(
+                crate::properties::component::get_primary_property_name(self.component_type)
+                    .to_owned(),
+                self.value.trim().to_owned(),
+            );
+        }
+        held
     }
 
     /// The same stimulus on the other quantity, keeping its shape.
@@ -965,6 +1028,30 @@ mod tests {
             assert!(!params.contains_key("np"), "{kind:?}: {params:?}");
             assert_eq!(params.get("td").map(String::as_str), Some("5u"), "{kind:?}");
         }
+    }
+
+    /// A pulse's first level, which the editor holds as the primary value, is
+    /// an exponential's first level too and is kept. What the exponential has
+    /// no field for is what the change could not keep, in the pulse sheet's
+    /// order.
+    #[test]
+    fn a_type_change_keeps_the_first_field_and_names_what_it_could_not_keep() {
+        let pulse = stimulus(
+            ComponentType::VoltageSourcePulse,
+            "0.2",
+            "v2=3.3 td=1u tr=2n pw=5u dc=0.1 ac=1",
+        );
+        let exp = pulse.with_family(StimulusFamily::Exp);
+        assert_eq!(exp.value, "0.2");
+        let (kept, lost) = pulse.values_kept_in(&exp);
+        assert_eq!(kept, ["v1", "v2", "dc", "ac"]);
+        assert_eq!(lost, ["td", "tr", "pw"]);
+
+        let sin = pulse.with_family(StimulusFamily::Sin);
+        assert_eq!(sin.value, "");
+        assert!(!crate::parameters::parse_params_string(&sin.params).contains_key("v1"));
+        let (_, lost) = pulse.values_kept_in(&sin);
+        assert_eq!(lost, ["v1", "v2", "tr", "pw"]);
     }
 
     #[test]
