@@ -682,13 +682,16 @@ fn fit_span(spec: &SourceSpec, timing: PreviewTiming) -> f64 {
         SourceSpec::ExpTrain(train) => (train.td1 + 3.0 * train.period)
             .max(train.td2 + 6.0 * train.tau2)
             .max(train.td1 + 6.0 * train.tau1),
-        // A table's own span, read from its points whether they are typed on
-        // the card or held in a file, and two and a half passes of one that
-        // repeats.
+        // A table's own span past its delay, read from its points whether
+        // they are typed on the card or held in a file, and a twentieth more;
+        // or, for one that repeats, its first pass and one and a half of its
+        // repeated ones. Counted from the delay, so a long delay is where the
+        // window starts rather than a share of what it holds.
         SourceSpec::Pwl { .. } | SourceSpec::PwlFile { .. } => match Table::of(spec) {
             Some(Ok(table)) => {
-                let end = table.end().max(0.0);
-                end * if table.repeats() { 2.5 } else { 1.05 }
+                let span = table.time_range().1.max(0.0);
+                let more = table.repeated_pass().map_or(0.05 * span, |pass| 1.5 * pass);
+                table.end().max(0.0) + more
             }
             _ => stop,
         },
@@ -1979,6 +1982,27 @@ mod tests {
             let trace = sample_trace(spec, window, timing(1e-3));
             assert!(matches!(trace, WaveformTrace::Curve(_)), "{trace:?}");
         }
+    }
+
+    /// A repeating table delayed by 100 µs is drawn from just before its
+    /// delay over two and a half passes, not from zero, where its hundred and
+    /// fifty passes were squeezed into the end of the plot; a table that
+    /// plays once is drawn over its span and a twentieth more.
+    #[test]
+    fn a_delayed_repeating_table_is_drawn_over_two_and_a_half_passes_at_its_delay() {
+        let repeating = spec_of(
+            ComponentType::VoltageSourcePwl,
+            "0 0 0.5u 1 1u 0",
+            "td=100u repeat=true",
+        );
+        let window = legible_window(&[&repeating], timing(1e-3), 96);
+        assert!(close(spans(window), (99.75e-6, 102.5e-6)), "{window:?}");
+        let trace = sample_trace(&repeating, window, timing(1e-3));
+        assert!(matches!(trace, WaveformTrace::Curve(_)), "{trace:?}");
+
+        let once = spec_of(ComponentType::VoltageSourcePwl, "0 0 1m 5 2m 5", "");
+        let window = legible_window(&[&once], timing(1e-3), 96);
+        assert!(close(spans(window), (0.0, 2.1e-3)), "{window:?}");
     }
 
     /// A clock that keeps running beside one delayed by 100 µs is drawn at the

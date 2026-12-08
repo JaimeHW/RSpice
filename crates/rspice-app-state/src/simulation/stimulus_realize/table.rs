@@ -106,6 +106,11 @@ impl Table {
         self.repeat.is_some()
     }
 
+    /// How long one repeated pass is, for a table that repeats.
+    pub(super) fn repeated_pass(&self) -> Option<f64> {
+        self.repeat.map(|(_, pass)| pass)
+    }
+
     /// Every point the source plays inside `[from, to]`, in source time and
     /// in order, repeated passes included; stops early when `visit` says so.
     pub(super) fn points_between(
