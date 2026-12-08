@@ -219,6 +219,15 @@ impl SchematicSnapshot {
     /// every preview frame, so an allocation-free comparison is essential for
     /// large schematics.
     pub fn is_equal_document(&self, state: &super::document::SchematicDocument) -> bool {
+        self.holds_design_of(state) && self.connections == state.connections
+    }
+
+    /// Whether `state` holds the design this snapshot holds: every undoable
+    /// field but the wire-to-pin connections. Those are derived from the
+    /// wires and the symbols' pins, rebuilt whenever an editor takes a
+    /// drawing up, and never saved, so a drawing put back and taken up again
+    /// is still the drawing it was.
+    pub fn holds_design_of(&self, state: &super::document::SchematicDocument) -> bool {
         self.document_policy == state.document_policy
             && self.grid_size == state.grid_size
             && self.components == state.components
@@ -230,7 +239,6 @@ impl SchematicSnapshot {
             && self.design_notes == state.design_notes
             && self.documentation_shapes == state.documentation_shapes
             && self.probes == state.probes
-            && self.connections == state.connections
             && self.waivers == state.waivers
     }
 

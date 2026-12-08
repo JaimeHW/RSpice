@@ -1,12 +1,15 @@
 //! Renaming the testbench's cell or its view moves everything that names
-//! it: the run starts from the renamed drawing, and the test still drives
-//! its sources with the stimuli it chooses.
+//! it: the run starts from the renamed drawing, the test still drives its
+//! sources with the stimuli it chooses, and each rename is one step of the
+//! project's Undo, walked back and forward in order.
 
 use super::startup::rc;
 use super::*;
 use rspice_app_runs::simulation::controller::SimulationController;
+use rspice_app_state::state::command_catalog::CommandKey;
 use rspice_app_state::state::stimulus_library::definition::StimulusDefinition;
 use rspice_app_state::state::{CellViewRef, ComponentType, SimulationRunIntent};
+use rspice_app_workbench::workbench::framework::command_registry::ids;
 
 /// The deck the open test's run executes, or why the run does not prepare.
 fn run_deck(app: &RSpiceApp) -> Result<String, String> {
@@ -148,4 +151,55 @@ fn a_run_follows_a_rename_of_the_testbench_cell_and_then_of_its_view() {
         .expect("the view is renamed");
     let both_renamed = CellViewRef::new(&testbench.library, "rc_bench", "bench");
     names_the_testbench(&app, &both_renamed, &drive, "the view rename");
+}
+
+/// A cell rename and then a view rename are two steps of the project's
+/// Undo. The first Undo gives the view its old name, the second the cell;
+/// Redo walks the same two steps forward. After each, the testbench is
+/// whole under the name it then has.
+#[test]
+fn undo_walks_a_cell_rename_and_a_view_rename_back_in_order() {
+    let (mut app, testbench, drive) = rc_with_chosen_chirp();
+    let cell_renamed = CellViewRef::new(&testbench.library, "rc_bench", &testbench.view);
+    let both_renamed = CellViewRef::new(&testbench.library, "rc_bench", "bench");
+    app.state
+        .rename_cell(&testbench.library, &testbench.cell, "rc_bench")
+        .expect("the cell is renamed");
+    app.state
+        .rename_view(&testbench.library, "rc_bench", &testbench.view, "bench")
+        .expect("the view is renamed");
+
+    app.state.workbench.workspace = Workspace::Project;
+    let steps: [(CommandKey, &CellViewRef, &str); 4] = [
+        (ids::UNDO, &cell_renamed, "the first Undo"),
+        (ids::UNDO, &testbench, "the second Undo"),
+        (ids::REDO, &cell_renamed, "the first Redo"),
+        (ids::REDO, &both_renamed, "the second Redo"),
+    ];
+    for (command, expected, step) in steps {
+        assert!(app.command_key_enabled(command), "{step} is offered");
+        app.execute_command_key(command);
+        let prompt = app
+            .state
+            .workbench
+            .prompt
+            .as_ref()
+            .map(|prompt| prompt.text.clone());
+        for gone in [&testbench, &cell_renamed, &both_renamed] {
+            if gone != expected {
+                assert!(
+                    app.state
+                        .model
+                        .library_manager
+                        .get_library(&gone.library)
+                        .and_then(|library| library.get_cell(&gone.cell))
+                        .and_then(|cell| cell.get_view(&gone.view))
+                        .is_none(),
+                    "after {step}, the catalog no longer holds {}: {prompt:?}",
+                    gone.key()
+                );
+            }
+        }
+        names_the_testbench(&app, expected, &drive, step);
+    }
 }

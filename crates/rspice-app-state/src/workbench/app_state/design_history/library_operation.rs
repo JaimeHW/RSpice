@@ -559,13 +559,17 @@ impl Side {
 }
 
 impl Drawing {
+    /// Whether `live` is the drawing this side holds. Its design is
+    /// compared, not the wire-to-pin connections the editor rebuilds as it
+    /// takes the drawing up: a drawing a crossing put back is still the one
+    /// the step before it left.
     fn matches(&self, live: Option<&SchematicDocument>) -> bool {
         match (self, live) {
             (Self::Absent, None) => true,
             (Self::Whole(drawing), Some(live)) => {
-                SchematicSnapshot::capture(drawing.document()).is_equal_document(live)
+                SchematicSnapshot::capture(drawing.document()).holds_design_of(live)
             }
-            (Self::Content(snapshot), Some(live)) => snapshot.is_equal_document(live),
+            (Self::Content(snapshot), Some(live)) => snapshot.holds_design_of(live),
             _ => false,
         }
     }
@@ -709,7 +713,7 @@ fn sides(state: &Model, start: &LibraryOperationStart) -> (Side, Side) {
             }
             (Some(was), Some(is)) => {
                 let was = SchematicSnapshot::capture(was.document());
-                (!was.is_equal_document(is.document())).then(|| {
+                (!was.holds_design_of(is.document())).then(|| {
                     (
                         Drawing::Content(Box::new(was)),
                         Drawing::Content(Box::new(SchematicSnapshot::capture(is.document()))),
