@@ -185,3 +185,39 @@ fn the_folded_actions_are_rows_of_the_more_menu_in_their_order() {
         "every action is on the bar or a row of the open More menu"
     );
 }
+
+/// A fact given in forms stands whole in the first that fits, or not at
+/// all; any other report cut short is cut at a word, so a figure is never
+/// cut and "1 of 48" never reads "1 of 4".
+#[test]
+fn a_fact_stands_whole_or_not_at_all_and_no_report_is_cut_inside_a_figure() {
+    let ctx = context();
+    let _ = ctx.run_ui(RawInput::default(), |ui| {
+        let font = report_font();
+        let width = |words: &str| {
+            ui.painter()
+                .layout_no_wrap(words.to_owned(), font.clone(), egui::Color32::WHITE)
+                .size()
+                .x
+        };
+        let long = "1 of 48 driven differently";
+        let short = "1 of 48 differ";
+        let shorter = [short.to_owned()];
+        assert_eq!(
+            whole_form(ui, long, &shorter, &font, width(long)),
+            Some(long)
+        );
+        assert_eq!(
+            whole_form(ui, long, &shorter, &font, width(long) - 1.0),
+            Some(short)
+        );
+        assert_eq!(
+            whole_form(ui, long, &shorter, &font, width(short) - 1.0),
+            None
+        );
+        assert_eq!(
+            fitted_report(ui, long, &font, width("1 of 48")),
+            "1 of\u{2026}"
+        );
+    });
+}

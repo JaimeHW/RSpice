@@ -391,20 +391,26 @@ fn a_row_key_names_its_component() {
 }
 
 /// The bar's fact counts the sources the test drives differently from the
-/// drawing, says so when it drives them all as drawn, and says nothing of a
-/// design that places none.
+/// drawing, says so when it drives them all as drawn, each in a long and a
+/// short form, and says nothing of a design that places none.
 #[test]
 fn the_bar_counts_what_the_test_drives_otherwise() {
     let (schematic, library) = following_design();
     let mut sources = placed_sources(&schematic, &library, None, None);
     assert_eq!(
-        driven_otherwise(&sources).as_deref(),
-        Some("every source as drawn")
+        driven_otherwise(&sources),
+        Some([
+            "every source as drawn".to_owned(),
+            "all as drawn".to_owned()
+        ])
     );
     sources[0].test = crate::simulation::placed_sources::TestDrive::Missing("gone".to_owned());
     assert_eq!(
-        driven_otherwise(&sources).as_deref(),
-        Some("1 of 1 driven differently")
+        driven_otherwise(&sources),
+        Some([
+            "1 of 1 driven differently".to_owned(),
+            "1 of 1 differ".to_owned()
+        ])
     );
     assert_eq!(driven_otherwise(&[]), None);
 }

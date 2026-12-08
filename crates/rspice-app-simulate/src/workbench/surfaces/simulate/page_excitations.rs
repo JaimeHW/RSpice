@@ -285,8 +285,9 @@ pub(super) fn show(
 
 /// What Simulate's bar says of the page at its right end: how many of the
 /// sources the open test drives differently from the drawing, or that it
-/// drives every one as drawn; nothing for a design that places none.
-pub(super) fn report(model: &Model) -> Option<String> {
+/// drives every one as drawn, in a long and a short form that each stand
+/// whole or not at all; nothing for a design that places none.
+pub(super) fn report(model: &Model) -> Option<[String; 2]> {
     let (sources, _) = super::pages::design_excitations(model);
     driven_otherwise(&sources)
 }
@@ -375,9 +376,10 @@ fn banded(group: Group, verdict: Option<(String, Tone)>) -> Group {
 }
 
 /// How many of `sources` this test drives differently from the drawing, as
-/// a fact: "1 of 4 driven differently", or "every source as drawn". Which
-/// ones, the Driven by column says.
-fn driven_otherwise(sources: &[PlacedSource]) -> Option<String> {
+/// a fact in its long form and its short one: "1 of 4 driven differently"
+/// and "1 of 4 differ", or "every source as drawn" and "all as drawn".
+/// Which ones, the Driven by column says.
+fn driven_otherwise(sources: &[PlacedSource]) -> Option<[String; 2]> {
     if sources.is_empty() {
         return None;
     }
@@ -385,10 +387,17 @@ fn driven_otherwise(sources: &[PlacedSource]) -> Option<String> {
         .iter()
         .filter(|source| source.test.is_chosen())
         .count();
+    let total = sources.len();
     Some(if chosen == 0 {
-        "every source as drawn".to_owned()
+        [
+            "every source as drawn".to_owned(),
+            "all as drawn".to_owned(),
+        ]
     } else {
-        format!("{chosen} of {} driven differently", sources.len())
+        [
+            format!("{chosen} of {total} driven differently"),
+            format!("{chosen} of {total} differ"),
+        ]
     })
 }
 

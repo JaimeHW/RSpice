@@ -7,8 +7,10 @@
 //! far end, where a reader misses it. What the page reports (a
 //! count, a state) stands at the right end in neutral dim words, behind a
 //! problem's mark when it is one. The report gives way first: it drops its
-//! leading facts, then elides, into whatever the controls leave, its whole
-//! text on hover, and a control is never shortened for it. A 1-pt rule closes
+//! leading facts, then elides at a word, into whatever the controls leave,
+//! its whole text on hover, and a control is never shortened for it. A fact
+//! given as forms, from the longest to the shortest, is never cut: the
+//! first that fits stands whole, or none does. A 1-pt rule closes
 //! the bar on a pixel row of its own, under the padding, so every control and
 //! the report stand centred on one line with equal gaps above and below. The
 //! rule is in the border colour a table head and a section band are ruled
@@ -29,7 +31,7 @@ use std::hash::Hash;
 
 use egui::{Align, Id, Layout, Rect, Response, RichText, Sense, Stroke, Ui, pos2, vec2};
 
-use crate::panels::{PANEL_INSET, elide_text};
+use crate::panels::{PANEL_INSET, elide_at_words};
 use crate::theme::{self, FontWeight};
 use crate::tokens::{self, Tokens};
 use crate::widgets::{
@@ -65,6 +67,9 @@ pub struct PageBar<'a> {
     count: Option<String>,
     filter: Option<(PageBarFilter<'a>, &'a mut String)>,
     report: Option<(String, Option<Problem>)>,
+    /// The report's shorter forms, when it is a fact that stands whole or
+    /// not at all.
+    shorter: Option<Vec<String>>,
 }
 
 impl<'a> PageBar<'a> {
@@ -75,6 +80,7 @@ impl<'a> PageBar<'a> {
             count: None,
             filter: None,
             report: None,
+            shorter: None,
         }
     }
 
@@ -107,6 +113,20 @@ impl<'a> PageBar<'a> {
     #[must_use]
     pub fn report(mut self, text: impl Into<String>, problem: Option<Problem>) -> Self {
         self.report = Some((text.into(), problem));
+        self.shorter = None;
+        self
+    }
+
+    /// What the page reports at the bar's right end as one fact that is
+    /// never cut, in `forms` from the longest to the shortest: the first
+    /// that fits stands whole, the first one on hover when a shorter one
+    /// stands, and nothing stands when none fits. A count cut short reads
+    /// as another count: "1 of 48" must never read "1 of 4".
+    #[must_use]
+    pub fn fact(mut self, forms: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        let mut forms = forms.into_iter().map(Into::into);
+        self.report = forms.next().map(|first| (first, None));
+        self.shorter = Some(forms.collect());
         self
     }
 
@@ -193,6 +213,7 @@ impl<'a> PageBar<'a> {
             count,
             filter,
             report,
+            shorter,
         } = self;
         if let Some(title) = title {
             row.label(
@@ -234,7 +255,7 @@ impl<'a> PageBar<'a> {
                 inner.left()
             };
             let line = Rect::from_x_y_ranges(left..=controls_end.max(left), inner.y_range());
-            paint_report(ui, line, text, *problem);
+            paint_report(ui, line, (text, shorter.as_deref()), *problem);
         }
         shown
     }
@@ -273,7 +294,8 @@ const JOIN: &str = " \u{b7} ";
 /// What of a report fits in `room`. A report is facts joined by " · ", the
 /// one that matters most last ("9 dependencies · 1 problem"): it gives way a
 /// whole fact at a time from the front, so no word is cut while a shorter
-/// report would fit, and only a last fact too wide alone is elided.
+/// report would fit, and only a last fact too wide alone is elided, at a
+/// word: a figure is never cut, so "1 of 48" never reads as "1 of 4".
 fn fitted_report(ui: &Ui, text: &str, font: &egui::FontId, room: f32) -> String {
     let width = |words: &str| {
         ui.painter()
@@ -288,17 +310,43 @@ fn fitted_report(ui: &Ui, text: &str, font: &egui::FontId, room: f32) -> String 
         }
         match rest.split_once(JOIN) {
             Some((_, later)) => rest = later,
-            None => return elide_text(ui, rest, font, room),
+            None => return elide_at_words(ui, rest, font, room),
         }
     }
 }
 
+/// The first of `text` and its `shorter` forms that fits whole in `room`,
+/// or none.
+fn whole_form<'f>(
+    ui: &Ui,
+    text: &'f str,
+    shorter: &'f [String],
+    font: &egui::FontId,
+    room: f32,
+) -> Option<&'f str> {
+    std::iter::once(text)
+        .chain(shorter.iter().map(String::as_str))
+        .find(|form| {
+            ui.painter()
+                .layout_no_wrap((*form).to_owned(), font.clone(), egui::Color32::WHITE)
+                .size()
+                .x
+                <= room
+        })
+}
+
 /// The report, right-aligned on `line`, fitted to what is left with the
-/// whole text on hover. A problem's mark stands before the last fact, the
+/// whole text on hover: a fact with `shorter` forms in the first that fits
+/// whole, or not at all. A problem's mark stands before the last fact, the
 /// one that matters and the one a cut report keeps, not before the whole:
 /// "used for runs · ✕ 1 of 6 instances unbound" does not read as "not used
 /// for runs".
-fn paint_report(ui: &mut Ui, line: Rect, text: &str, problem: Option<Problem>) {
+fn paint_report(
+    ui: &mut Ui,
+    line: Rect,
+    (text, shorter): (&str, Option<&[String]>),
+    problem: Option<Problem>,
+) {
     let t = Tokens::get(ui.ctx());
     let font = report_font();
     let mark = if problem.is_some() {
@@ -307,7 +355,12 @@ fn paint_report(ui: &mut Ui, line: Rect, text: &str, problem: Option<Problem>) {
         0.0
     };
     let room = (line.width() - mark).max(0.0);
-    let words = fitted_report(ui, text, &font, room);
+    let words = match shorter {
+        Some(shorter) => whole_form(ui, text, shorter, &font, room)
+            .map(str::to_owned)
+            .unwrap_or_default(),
+        None => fitted_report(ui, text, &font, room),
+    };
     if words.is_empty() {
         return;
     }

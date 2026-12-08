@@ -156,9 +156,9 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
         bar = bar.report(report.clone(), None);
     }
     if page == SimulationPage::Excitations
-        && let Some(report) = page_excitations::report(cx.model)
+        && let Some(forms) = page_excitations::report(cx.model)
     {
-        bar = bar.report(report, None);
+        bar = bar.fact(forms);
     }
     bar.show_with_end(
         ui,
