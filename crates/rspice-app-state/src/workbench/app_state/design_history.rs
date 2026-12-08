@@ -75,6 +75,9 @@ pub struct ProjectDesignHistory {
     /// Where the newest transaction committed here sits in the global order.
     /// Undo and redo only move records between the stacks, so they leave it.
     committed: Option<UndoSequence>,
+    /// The newest step dropped from the oldest end of the undo stack, by its
+    /// own limit or a drawing's: no drawing keeps a step older than it.
+    horizon: Option<UndoSequence>,
 }
 
 /// One project transaction: where it sits in the global undo order and which
@@ -661,9 +664,55 @@ impl Model {
             stranded: Vec::new(),
         });
         if self.project_design_history.undo.len() > MAX_PROJECT_DESIGN_STEPS {
-            self.project_design_history.undo.remove(0);
+            let dropped = self.project_design_history.undo.remove(0);
+            self.project_design_history.horizon = self
+                .project_design_history
+                .horizon
+                .max(Some(dropped.header.sequence()));
         }
         self.project_design_history.redo.clear();
+        self.settle_history_horizon();
+    }
+
+    /// Give the one ordered history one horizon. A step dropped from the
+    /// oldest end of a drawing's history takes every project step as old or
+    /// older with it, and one dropped from the project's takes every drawing
+    /// step as old or older: Undo never takes a step back while a newer one it
+    /// stood on is gone, as a drawing step that brought back a source's link
+    /// to a stimulus whose deletion can no longer be undone would.
+    ///
+    /// Drawings drop their oldest steps as they commit, so Undo and Redo call
+    /// this before choosing a step, and every project step after it lands.
+    pub fn settle_history_horizon(&mut self) {
+        let drawings = std::iter::once(self.schematic.history().horizon())
+            .chain(
+                self.workspace
+                    .content
+                    .schematic_buffers
+                    .values()
+                    .map(|drawing| drawing.history().horizon()),
+            )
+            .flatten()
+            .max();
+        let history = &mut self.project_design_history;
+        if let Some(drawings) = drawings {
+            let mut dropped = None;
+            history.undo.retain(|record| {
+                let kept = record.header.sequence() > drawings;
+                if !kept {
+                    dropped = dropped.max(Some(record.header.sequence()));
+                }
+                kept
+            });
+            history.horizon = history.horizon.max(dropped);
+        }
+        let Some(horizon) = history.horizon else {
+            return;
+        };
+        self.schematic.forget_steps_through(horizon);
+        for drawing in self.workspace.content.schematic_buffers.values_mut() {
+            drawing.forget_steps_through(horizon);
+        }
     }
 
     pub fn record_hierarchy_extraction(&mut self, entry: HierarchyExtractionHistoryEntry) {

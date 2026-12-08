@@ -217,6 +217,9 @@ pub fn take_history_step<H>(
             parts.wb,
         );
     }
+    // A drawing drops its oldest step as it commits; what that takes from
+    // the project's history goes before a step is chosen.
+    lend(host).model.settle_history_horizon();
     let waivers = lend(host).model.stored_waivers();
     take_step(host, lend, netlist, direction);
     let parts = lend(host);

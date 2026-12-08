@@ -461,3 +461,70 @@ fn deleting_a_stimulus_with_a_symbol_in_front_rewrites_the_saved_drawing() {
         "the drawing in front again shows its own values"
     );
 }
+
+/// The project's history keeps fewer steps than a drawing's, and the one
+/// order has one horizon: when the project's history drops a stimulus's
+/// deletion, the older drawing step that made its follower local goes too,
+/// so no Undo gives the source back a link to a stimulus that is gone.
+#[test]
+fn a_drawing_step_older_than_a_dropped_project_step_is_dropped_with_it() {
+    use rspice_app_design::workbench::app::actions::stimulus::edit_field;
+
+    let mut app = seeded("bridge_cal_step");
+    let id = follower(&mut app.state.model, "bridge_cal_step", "V1");
+    let held = stimulus(&app, "bridge_cal_step").expect("fixture");
+    app.state.model.make_local_copy(id).expect("local copy");
+    app.state.model.delete_stimulus(held).expect("deleted");
+    let other = stimulus(&app, "load_step_50u").expect("fixture");
+    for n in 0..32 {
+        edit_field(
+            other,
+            &mut app.state.model,
+            &mut app.state.workbench,
+            "td",
+            &format!("{}n", 101 + n),
+        );
+    }
+    for _ in 0..32 {
+        step(&mut app, Workspace::Stimulus, true);
+    }
+    step(&mut app, Workspace::Design, true);
+
+    assert_eq!(stimulus(&app, "bridge_cal_step"), None);
+    assert_eq!(
+        placed(&app, id).follows,
+        None,
+        "V1 keeps its own values: it follows nothing the project lacks"
+    );
+}
+
+/// And the other way: a drawing that drops its oldest step takes every
+/// project step as old with it.
+#[test]
+fn a_project_step_older_than_a_dropped_drawing_step_is_dropped_with_it() {
+    use rspice_app_design::workbench::app::actions::stimulus::edit_field;
+
+    let mut app = seeded("bridge_cal_step");
+    let held = stimulus(&app, "load_step_50u").expect("fixture");
+    edit_field(
+        held,
+        &mut app.state.model,
+        &mut app.state.workbench,
+        "td",
+        "123n",
+    );
+    assert!(app.state.model.project_undo_sequence().is_some());
+    for n in 0..101 {
+        let schematic = &mut app.state.model.schematic;
+        schematic.begin_operation("place resistor");
+        schematic.add_component(ComponentType::Resistor, Point::new(40 * n, 40));
+        assert!(schematic.end_operation());
+    }
+    step(&mut app, Workspace::Design, true);
+
+    assert_eq!(
+        app.state.model.project_undo_sequence(),
+        None,
+        "the field edit is older than the placement the drawing dropped"
+    );
+}

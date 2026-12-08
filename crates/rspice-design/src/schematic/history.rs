@@ -343,6 +343,9 @@ pub struct SchematicHistory {
     /// Sheet membership carried by the step this history applied last, held
     /// for that same boundary and cleared when it takes it.
     restored_sheet_assignments: BTreeMap<u64, SheetId>,
+    /// The newest step dropped from the oldest end of the undo stack, or
+    /// [`UNSTAMPED_UNDO_SEQUENCE`] while none has been.
+    horizon: UndoSequence,
 }
 
 impl Default for SchematicHistory {
@@ -369,6 +372,7 @@ impl SchematicHistory {
             committed: UNSTAMPED_UNDO_SEQUENCE,
             live_sheet_assignments: BTreeMap::new(),
             restored_sheet_assignments: BTreeMap::new(),
+            horizon: UNSTAMPED_UNDO_SEQUENCE,
         }
     }
 
@@ -408,7 +412,9 @@ impl SchematicHistory {
 
         // Enforce max size
         while self.undo_stack.len() > self.max_size {
-            self.undo_stack.pop_front();
+            if let Some(dropped) = self.undo_stack.pop_front() {
+                self.horizon = self.horizon.max(dropped.sequence);
+            }
         }
 
         // Clear redo stack - new operation invalidates redo
@@ -556,6 +562,29 @@ impl SchematicHistory {
     /// sat.
     pub fn redo_snapshot(&self) -> Option<&SchematicSnapshot> {
         self.redo_stack.last().map(|entry| &*entry.before)
+    }
+
+    /// The newest step this history dropped from its oldest end, or `None`
+    /// while it has dropped none. Undo holds one order over every history,
+    /// so it has one horizon: the project's history drops its own steps as
+    /// old or older.
+    pub fn horizon(&self) -> Option<UndoSequence> {
+        (self.horizon != UNSTAMPED_UNDO_SEQUENCE).then_some(self.horizon)
+    }
+
+    /// Drop every undo step as old as `horizon` or older: the newest step
+    /// another history in the one order dropped, which Undo can no longer
+    /// take back, so it never takes back one made before it.
+    pub fn forget_steps_through(&mut self, horizon: UndoSequence) {
+        let mut dropped = UNSTAMPED_UNDO_SEQUENCE;
+        self.undo_stack.retain(|entry| {
+            let kept = entry.sequence > horizon;
+            if !kept {
+                dropped = dropped.max(entry.sequence);
+            }
+            kept
+        });
+        self.horizon = self.horizon.max(dropped);
     }
 
     /// Where the newest step committed here sits in the global order. A
@@ -756,6 +785,30 @@ mod tests {
         assert!(oldest.is_equal(&snapshot_with(5)));
         assert!(!history.can_undo());
         assert_eq!(history.redo_count(), MAX_UNDO_STEPS);
+    }
+
+    /// The step the limit drops is the history's horizon, and a horizon
+    /// another history states drops every step as old or older here.
+    #[test]
+    fn a_dropped_step_is_the_horizon_and_another_horizon_drops_older_steps() {
+        let mut history = SchematicHistory::new(2);
+        history.initialize();
+        let mut sequences = Vec::new();
+        for i in 0..3 {
+            assert!(history.commit(
+                snapshot_with(i),
+                None,
+                &snapshot_with(i + 1),
+                format!("Op {i}")
+            ));
+            sequences.push(history.undo_sequence().expect("stamped"));
+        }
+        assert_eq!(history.horizon(), Some(sequences[0]), "Op 0 went");
+
+        history.forget_steps_through(sequences[1]);
+        assert_eq!(history.undo_count(), 1);
+        assert_eq!(history.undo_description(), Some("Op 2"));
+        assert_eq!(history.horizon(), Some(sequences[1]));
     }
 
     #[test]

@@ -268,6 +268,11 @@ impl SchematicState {
     pub(crate) fn clear_schematic_redo(&mut self) {
         self.design.clear_redo();
     }
+    /// Drop every undo step as old as `horizon` or older, the newest step
+    /// the project's history dropped.
+    pub(crate) fn forget_steps_through(&mut self, horizon: crate::state::UndoSequence) {
+        self.design.forget_steps_through(horizon);
+    }
     pub fn set_live_sheet_assignments(
         &mut self,
         assignments: std::collections::BTreeMap<u64, crate::state::SheetId>,

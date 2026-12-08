@@ -257,6 +257,12 @@ impl Schematic {
         self.history.committed.clear_redo();
     }
 
+    /// Drop every undo step as old as `horizon` or older, the newest step
+    /// another history in the one undo order dropped.
+    pub fn forget_steps_through(&mut self, horizon: super::history::UndoSequence) {
+        self.history.committed.forget_steps_through(horizon);
+    }
+
     pub fn set_live_sheet_assignments(&mut self, assignments: BTreeMap<u64, SheetId>) {
         self.history
             .committed
