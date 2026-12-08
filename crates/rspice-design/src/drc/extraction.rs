@@ -1231,13 +1231,23 @@ fn effective_component_properties<'a>(
     ))
 }
 
+/// The required fields a source leaves empty. A source following a stimulus
+/// holds none of what it drives: those fields are its stimulus's, which the
+/// netlister checks where it writes the drive, so only the source's own
+/// fields can be missing here.
 fn missing_parameters(component: &Component, registry: &PropertyCatalog) -> Vec<String> {
     let Some((sheet, values)) = effective_component_properties(component, registry) else {
         return Vec::new();
     };
+    let follows = component.follows.is_some();
     let mut missing = sheet
         .iter()
         .filter(|definition| definition.name != "name" && definition.required)
+        .filter(|definition| {
+            !follows
+                || crate::stimulus_library::ownership::owner(&definition.name)
+                    == crate::stimulus_library::ownership::Owner::Source
+        })
         .filter_map(|definition| {
             let value = values
                 .get(&definition.name)

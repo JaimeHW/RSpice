@@ -2569,3 +2569,30 @@ fn a_stopped_check_states_nothing_and_is_not_finished() {
         2
     );
 }
+
+/// A source following a stimulus holds none of what it drives, so its
+/// stimulus's data file is not a field the source is missing; a local source
+/// with no data file is.
+#[test]
+fn a_followers_driven_fields_are_its_stimulus_and_never_missing() {
+    use crate::stimulus_library::definition::StimulusDefinition;
+    let registry = PropertyCatalog::new();
+    let mut table =
+        StimulusDefinition::new("bench_table", ComponentType::VoltageSourcePwlFile, || 1)
+            .expect("a stimulus");
+    table.params = "file=bench_table.csv".to_owned();
+    let mut follower = Component::new(1, ComponentType::VoltageSource, Point::origin())
+        .with_name_value("VIN", "1");
+    table
+        .use_on(&mut follower)
+        .expect("the source follows the table");
+    assert!(
+        missing_parameters(&follower, &registry).is_empty(),
+        "{:?}",
+        missing_parameters(&follower, &registry)
+    );
+
+    let local = Component::new(2, ComponentType::VoltageSourcePwlFile, Point::origin())
+        .with_name_value("V2", "");
+    assert_eq!(missing_parameters(&local, &registry), ["Data file"]);
+}
