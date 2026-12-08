@@ -385,7 +385,7 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
         })
     };
     let editor = &mut cx.state.stimulus_editor;
-    let span = editor.span;
+    let span = editor.span_for(reading.held.id());
     let cursors = editor.cursors;
     let selected_point = editor.selected_point(reading.held.id());
     let editing_field = editor.editing_field(reading.held.id()).map(str::to_owned);

@@ -126,10 +126,11 @@ pub struct StimulusEditorState {
     /// markers and the table's rows read the same slot, so clicking either
     /// one selects in both.
     selected_points: HashMap<StimulusId, usize>,
-    /// Which span the proof surface is looking through. One choice for the
-    /// instrument rather than one per stimulus: it is a way of looking, and
-    /// a reader who chose "Transient" means it for the next stimulus too.
+    /// Which span the proof surface is looking through, for the stimulus it
+    /// was chosen on: [`Self::span_for`] puts it back to Fit for another.
     pub span: PreviewSpan,
+    /// The stimulus the span was chosen on, once one has been drawn.
+    span_of: Option<StimulusId>,
     /// The plot's two measurement cursors, in seconds of source time. They
     /// stay where the reader put them while the window or the stimulus
     /// changes, as a waveform viewer's do.
@@ -157,6 +158,18 @@ impl StimulusEditorState {
     #[must_use]
     pub fn selected_point(&self, stimulus: StimulusId) -> Option<usize> {
         self.selected_points.get(&stimulus).copied()
+    }
+
+    /// The span the proof surface draws `stimulus` through. A span chosen
+    /// on another stimulus goes back to Fit: a window zoomed onto one
+    /// waveform would draw the next at a scale nobody chose for it, a sine
+    /// selected after a 2 µs window drawn flat.
+    pub fn span_for(&mut self, stimulus: StimulusId) -> PreviewSpan {
+        if self.span_of.is_some_and(|chosen_on| chosen_on != stimulus) {
+            self.span = PreviewSpan::Fit;
+        }
+        self.span_of = Some(stimulus);
+        self.span
     }
 
     /// Select a PWL point, by row index, for this stimulus.
@@ -560,6 +573,26 @@ mod tests {
         write_field(&mut ramp, "pwl_data.4", "");
         assert_eq!(read_field(&ramp, POINTS_FIELD), "0 0 1u 3.3 2u 0");
         assert!(!ramp.params.contains("pwl_data."));
+    }
+
+    /// A window chosen on one stimulus goes back to Fit when another is drawn,
+    /// and stays while the same one is.
+    #[test]
+    fn a_span_chosen_on_one_stimulus_goes_back_to_fit_on_another() {
+        let mut editor = StimulusEditorState::default();
+        let (one, two) = (sine("one"), sine("two"));
+        let zoomed = PreviewSpan::Window {
+            start: 0.0,
+            stop: 2e-6,
+        };
+        editor.span = zoomed;
+        assert_eq!(editor.span_for(one.id()), zoomed);
+        assert_eq!(editor.span_for(one.id()), zoomed);
+        assert_eq!(editor.span_for(two.id()), PreviewSpan::Fit);
+
+        editor.span = PreviewSpan::Transient;
+        assert_eq!(editor.span_for(two.id()), PreviewSpan::Transient);
+        assert_eq!(editor.span_for(one.id()), PreviewSpan::Fit);
     }
 
     #[test]

@@ -195,7 +195,7 @@ fn window_row(
 
 /// The typed window: where it starts and where it stops, in seconds, as the
 /// plot shows it. A window typed and left, or confirmed with Enter, is the
-/// window drawn.
+/// window drawn; a field left as it was changes nothing.
 fn window_fields(
     ui: &mut Ui,
     window: PreviewWindow,
@@ -233,21 +233,47 @@ fn window_fields(
         ui.add_space(8.0);
     }
     if typed.is_some() {
-        let parsed = texts
-            .clone()
-            .map(|text| crate::quantity::parse_engineering_value(text.trim()).ok());
-        if let [Some(start), Some(stop)] = parsed
-            && start.is_finite()
-            && stop.is_finite()
-            && stop > start
-            && (start, stop) != (window.start, window.stop)
-        {
-            actions.push(StageAction::SetSpan(PreviewSpan::Window { start, stop }));
-        } else {
-            texts = shown;
+        match typed_window(&texts, &shown, window) {
+            Some((start, stop)) => {
+                actions.push(StageAction::SetSpan(PreviewSpan::Window { start, stop }));
+            }
+            None => texts = shown,
         }
     }
     ui.data_mut(|data| data.insert_temp(id, texts));
+}
+
+/// The window the From and To fields ask for, or `None` when they ask for no
+/// change or for no window.
+///
+/// The fields show the window rounded to the reader's digits, so an end is
+/// compared by the value its text reads, not with the window's exact end: a
+/// field focused and left as it was changes nothing, and an end left as it
+/// was keeps its exact value while the other one moves.
+fn typed_window(
+    texts: &[String; 2],
+    shown: &[String; 2],
+    window: PreviewWindow,
+) -> Option<(f64, f64)> {
+    let read = |text: &str| {
+        crate::quantity::parse_engineering_value(text.trim())
+            .ok()
+            .filter(|value| value.is_finite())
+    };
+    let exact = [window.start, window.stop];
+    let mut changed = false;
+    let mut ends = [0.0; 2];
+    for index in 0..2 {
+        let value = read(&texts[index])?;
+        if read(&shown[index]) == Some(value) {
+            ends[index] = exact[index];
+        } else {
+            changed = true;
+            ends[index] = value;
+        }
+    }
+    let [start, stop] = ends;
+    (changed && stop > start).then_some((start, stop))
 }
 
 /// A window end as the field shows it: in the reader's significant digits,
@@ -1032,6 +1058,31 @@ fn unit(stage: &Stage) -> &'static str {
 mod tests {
     use super::*;
     use crate::simulation::stimulus_realize::{PreviewTiming, PreviewVariables, SpanChoice};
+
+    /// A From or To field focused and left as it was asks for no window: the
+    /// field shows the window's end rounded, and reading that rounding back
+    /// as a typed window turned Fit into a window that no longer followed
+    /// the stimulus. An end typed anew moves; the other keeps its exact value.
+    #[test]
+    fn a_window_field_left_as_it_was_changes_nothing() {
+        let window = PreviewWindow {
+            start: 0.0,
+            stop: 0.104_999_99,
+            samples: 480,
+        };
+        let shown = [window.start, window.stop].map(|end| field_text(end, 3));
+        assert_eq!(typed_window(&shown, &shown, window), None, "{shown:?}");
+
+        let typed = [shown[0].clone(), "50m".to_owned()];
+        assert_eq!(typed_window(&typed, &shown, window), Some((0.0, 0.05)));
+        let typed = ["10m".to_owned(), shown[1].clone()];
+        assert_eq!(
+            typed_window(&typed, &shown, window),
+            Some((0.01, window.stop))
+        );
+        let backwards = ["200m".to_owned(), shown[1].clone()];
+        assert_eq!(typed_window(&backwards, &shown, window), None);
+    }
 
     /// A cursor left past what the plot draws reads a dash, and so does the
     /// difference: the value nearest the window's edge is a value at another
