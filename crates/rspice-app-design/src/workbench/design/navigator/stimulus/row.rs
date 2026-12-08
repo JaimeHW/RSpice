@@ -1,7 +1,7 @@
 //! A type's heading in the library browser.
 //!
 //! Painted rather than assembled from labels: the twist, the type's mark, its
-//! keyword and its count sit inside one click target, and a label laid over
+//! name and its count sit inside one click target, and a label laid over
 //! a click rect eats the press that was meant for the heading. The stimuli
 //! under it are the kit's list rows.
 
@@ -23,8 +23,8 @@ const TWIST: f32 = 3.2;
 /// The type's mark on a heading.
 const MARK: f32 = 14.0;
 
-/// One type's heading: its mark, its keyword, and how many stimuli it
-/// holds. A click folds or unfolds it; a right-click offers a new stimulus
+/// One type's heading: its mark, its name with its keyword, and how many
+/// stimuli it holds. A click folds or unfolds it; a right-click offers a new stimulus
 /// of the type.
 pub(super) fn group_row(
     ui: &mut Ui,
@@ -35,7 +35,7 @@ pub(super) fn group_row(
     let t = Tokens::get(ui.ctx());
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), GROUP_HEIGHT), Sense::click());
-    let announcement = format!("{} \u{b7} {definitions}", family.label());
+    let announcement = format!("{} \u{b7} {definitions}", family.plain_name());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, true, &announcement)
     });
@@ -72,13 +72,24 @@ pub(super) fn group_row(
         Vec2::splat(MARK),
     );
     source_preview::paint_family_mark(painter, mark, family, t.color.text_dim);
-    painter.text(
+    // The type menu's words: the plain name, and the keyword the netlist
+    // line spells it with beside it, fainter, where the two differ.
+    let name = painter.text(
         egui::pos2(mark.right() + 7.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
-        family.label(),
-        theme::mono(tokens::FS_0, FontWeight::Medium),
+        family.plain_name(),
+        theme::sans(tokens::FS_0, FontWeight::Medium),
         t.color.text_dim,
     );
+    if let Some(keyword) = family.keyword() {
+        painter.text(
+            egui::pos2(name.right() + 6.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            keyword,
+            theme::mono(tokens::FS_MICRO, FontWeight::Regular),
+            t.color.text_faint,
+        );
+    }
     painter.text(
         egui::pos2(rect.right() - RIGHT_INSET, rect.center().y),
         egui::Align2::RIGHT_CENTER,

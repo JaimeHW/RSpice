@@ -1353,7 +1353,7 @@ fn a_stimulus_definition_is_listed_as_a_part_and_arms_the_cursor() {
     let mut shelf = shelf.settled();
     let (text, runs) = shelf.frame(Vec::new());
     assert!(
-        paints_line(&text, "Matches") && !paints_line(&text, "Stimulus library"),
+        paints_line(&text, "Matches") && !paints_line(&text, "Stimulus Library"),
         "a query answers in one ranked list, not under the catalog's sections: {text}"
     );
     assert!(
@@ -1404,7 +1404,7 @@ fn an_empty_stimulus_library_paints_no_section() {
     );
     let (text, _) = shelf.frame(Vec::new());
     assert!(
-        !paints_line(&text, "Stimulus library"),
+        !paints_line(&text, "Stimulus Library"),
         "an unauthored library must leave the shelf as it was: {text}"
     );
 }

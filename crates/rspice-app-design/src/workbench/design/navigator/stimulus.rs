@@ -540,15 +540,15 @@ fn groups<'a>(
         .collect()
 }
 
-/// Whether one stimulus answers the filter: its name, the type keyword its
-/// line carries, the purpose it was saved with, or a placed source that
-/// follows it.
+/// Whether one stimulus answers the filter: its name, its type by name or by
+/// the keyword its line carries, the purpose it was saved with, or a placed
+/// source that follows it.
 fn matches(definition: &StimulusDefinition, tally: Option<&UseTally>, query: &str) -> bool {
     if query.is_empty() {
         return true;
     }
     nav_matches(query, definition.name())
-        || nav_matches(query, definition.family().label())
+        || definition.family().answers(query)
         || nav_matches(query, &definition.purpose)
         || tally.is_some_and(|tally| {
             tally
@@ -998,7 +998,7 @@ fn apply(cx: &mut Cx<'_, DesignFeature>, open: Option<StimulusId>, action: Asked
 /// the reader nothing, and the tree state stores exactly the nodes a reader has
 /// acted on.
 pub fn folded_node(family: StimulusFamily) -> NavigatorTreeNode {
-    NavigatorTreeNode::Master(format!("stimulus/folded/{}", family.label()))
+    NavigatorTreeNode::Master(format!("stimulus/folded/{}", family.plain_name()))
 }
 
 /// Paint one band into exactly its rectangle, clipped to it.

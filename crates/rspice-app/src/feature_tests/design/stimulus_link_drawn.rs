@@ -267,7 +267,7 @@ fn a_follower_of_a_deleted_stimulus_is_made_local_and_never_saved() {
     let said = app.state.model.make_local_copy(id).expect("made local");
     assert_eq!(
         said,
-        "V1 now has its own SIN values; its stimulus was deleted."
+        "V1 now has its own Sinusoidal values; its stimulus was deleted."
     );
     let local = instance_of(&app, id);
     assert_eq!(local.follows, None);
@@ -315,7 +315,7 @@ fn the_list_groups_stimuli_by_what_using_them_would_do() {
     assert_eq!(
         groups_of(&app, id, "", &mut cache),
         [
-            "Same type \u{00b7} PULSE \u{00b7} keeps own fields",
+            "Same type \u{00b7} Pulse \u{00b7} keeps own fields",
             "clock",
             "Other types \u{00b7} changes type",
             "bias_rail",
@@ -358,7 +358,7 @@ fn the_filter_narrows_the_rows_and_keeps_the_group_labels() {
     assert_eq!(
         groups_of(&app, id, "CLO", &mut cache),
         [
-            "Same type \u{00b7} PULSE \u{00b7} keeps own fields",
+            "Same type \u{00b7} Pulse \u{00b7} keeps own fields",
             "clock"
         ],
         "matching is case-insensitive and drops the groups that empty"
@@ -845,7 +845,7 @@ fn a_fast_source_is_previewed_over_its_first_periods() {
     let runs = painted.text.lines().collect::<Vec<_>>();
     assert!(
         runs.iter()
-            .any(|run| run.starts_with("Now \u{b7} PULSE \u{b7} first 4 ") && run.ends_with('s')),
+            .any(|run| run.starts_with("Now \u{b7} Pulse \u{b7} first 4 ") && run.ends_with('s')),
         "the caption never said what part of the run it shows: {runs:?}"
     );
     assert!(

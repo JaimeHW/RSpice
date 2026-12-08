@@ -212,7 +212,7 @@ impl Model {
                 references_of(&edits),
                 crate::state::stimulus_library::definition::StimulusFamily::of(*kind).map_or(
                     "default",
-                    crate::state::stimulus_library::definition::StimulusFamily::label
+                    crate::state::stimulus_library::definition::StimulusFamily::plain_name
                 )
             ),
             (1, [name], _) => format!(

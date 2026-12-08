@@ -1451,7 +1451,7 @@ fn stimulus_library_section(ui: &mut Ui, model: &mut Model) -> Option<String> {
         ui,
         "component-shelf-stimulus-library",
         ShelfGlyph::Source,
-        "Stimulus library",
+        "Stimulus Library",
         rows.len(),
         false,
     ) {
@@ -1492,7 +1492,8 @@ struct StimulusShelfRow {
     /// `V · SIN · 1 kHz`, from the instance this definition would place.
     meta: String,
     hover: String,
-    /// The definition's family and purpose, which a query reads as words.
+    /// The stimulus's type, by name and keyword, and its purpose, which a
+    /// query reads as words.
     keywords: Vec<String>,
     placement: crate::state::PendingStimulusPlacement,
 }
@@ -1508,7 +1509,7 @@ fn stimulus_library_rows(model: &Model) -> Vec<StimulusShelfRow> {
         .map(|definition| {
             let instance = definition.transient_component();
             let meta = crate::simulation::placed_sources::source_identity_line(&instance)
-                .unwrap_or_else(|| definition.family().label().to_owned());
+                .unwrap_or_else(|| definition.family().plain_name().to_owned());
             let mut hover = format!("{} \u{00b7} {meta}", definition.name());
             if !definition.purpose.trim().is_empty() {
                 hover.push('\n');
@@ -1520,7 +1521,8 @@ fn stimulus_library_rows(model: &Model) -> Vec<StimulusShelfRow> {
                 meta,
                 hover,
                 keywords: vec![
-                    definition.family().label().to_owned(),
+                    definition.family().plain_name().to_owned(),
+                    definition.family().keyword().unwrap_or_default().to_owned(),
                     definition.purpose.clone(),
                 ],
                 placement: crate::state::PendingStimulusPlacement::of(definition),

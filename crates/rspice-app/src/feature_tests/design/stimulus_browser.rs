@@ -105,7 +105,16 @@ fn definitions_are_grouped_under_the_family_they_realize() {
     library(&mut app.state);
     let published = browser(&mut app);
 
-    for family in ["SIN", "PULSE", "PWL", "EXP", "AM", "SFFM", "PAT", "TRNOISE"] {
+    for family in [
+        "Sinusoidal",
+        "Pulse",
+        "PWL",
+        "Exponential",
+        "AM",
+        "SFFM",
+        "Pattern",
+        "Noise",
+    ] {
         assert!(
             published.iter().any(|run| run.starts_with(family)),
             "{family} has no heading: {published:?}"

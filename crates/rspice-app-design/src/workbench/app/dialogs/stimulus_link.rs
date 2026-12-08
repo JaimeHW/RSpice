@@ -453,8 +453,8 @@ fn consequence(
             definition.name(),
         );
     }
-    let from = StimulusFamily::of(component.kind).map_or("this", StimulusFamily::label);
-    let to = definition.family().label();
+    let from = StimulusFamily::of(component.kind).map_or("this", StimulusFamily::plain_name);
+    let to = definition.family().plain_name();
     format!(
         "Changes {reference} to {} {to} source that follows {}. One undo restores the {from} \
          source.",
@@ -497,7 +497,7 @@ pub fn use_changes(
         })
         .collect();
     let one = sources.len() == 1;
-    let to = definition.family().label();
+    let to = definition.family().plain_name();
     let mut changes = Vec::new();
     // Each type a change of type leaves, in the order the sources stand.
     let mut retyped: Vec<(&'static str, Vec<String>)> = Vec::new();
@@ -505,7 +505,7 @@ pub fn use_changes(
         if source.kind == definition.component_type() {
             continue;
         }
-        let from = StimulusFamily::of(source.kind).map_or("its", StimulusFamily::label);
+        let from = StimulusFamily::of(source.kind).map_or("its", StimulusFamily::plain_name);
         let reference = source.spice_instance_name();
         match retyped.iter_mut().find(|(family, _)| *family == from) {
             Some((_, names)) => names.push(reference),
@@ -667,13 +667,13 @@ pub fn extract_refusal(model: &Model, component: &Component, name: &str) -> Opti
         .map(|held| StimulusDefinitionError::DuplicateName(held.name().to_owned()).to_string())
 }
 
-/// `PULSE · voltage` — the two facts a definition's identity is made of.
+/// `Pulse · voltage` — the two facts a definition's identity is made of.
 fn family_line(component: &Component) -> String {
     match (
         StimulusFamily::of(component.kind),
         crate::state::stimulus_library::definition::StimulusKind::of(component.kind),
     ) {
-        (Some(family), Some(kind)) => format!("{} \u{00b7} {}", family.label(), kind.word()),
+        (Some(family), Some(kind)) => format!("{} \u{00b7} {}", family.plain_name(), kind.word()),
         _ => component.kind_name().into_owned(),
     }
 }

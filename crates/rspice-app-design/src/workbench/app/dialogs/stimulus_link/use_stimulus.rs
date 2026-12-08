@@ -128,7 +128,7 @@ pub fn use_groups<'a>(
         }
     }
 
-    let family = StimulusFamily::of(component.kind).map_or("this type", StimulusFamily::label);
+    let family = StimulusFamily::of(component.kind).map_or("this type", StimulusFamily::plain_name);
     [
         (
             format!("Same type \u{00b7} {family} \u{00b7} keeps own fields"),
@@ -142,18 +142,14 @@ pub fn use_groups<'a>(
     .collect()
 }
 
-/// Whether one stimulus answers the filter: its name, the type keyword its
-/// line carries, or the purpose it was saved with.
+/// Whether one stimulus answers the filter: its name, its type by name or
+/// by the keyword its line carries, or the purpose it was saved with.
 fn matches(definition: &StimulusDefinition, needle: &str) -> bool {
     if needle.is_empty() {
         return true;
     }
     definition.name().to_ascii_lowercase().contains(needle)
-        || definition
-            .family()
-            .label()
-            .to_ascii_lowercase()
-            .contains(needle)
+        || definition.family().answers(needle)
         || definition.purpose.to_ascii_lowercase().contains(needle)
 }
 
@@ -172,7 +168,7 @@ fn meta_line(
 ) -> Vec<String> {
     let mut parts = Vec::new();
     if !in_family_group {
-        parts.push(definition.family().label().to_owned());
+        parts.push(definition.family().plain_name().to_owned());
     }
     let figure = placed_sources::source_key_figure_spelled(
         &definition.transient_component(),
@@ -630,7 +626,7 @@ fn preview_pane(
     let unit = placed_sources::source_unit(component);
     let family = StimulusFamily::of(component.kind).map_or_else(
         || component.kind_name().into_owned(),
-        |family| family.label().to_owned(),
+        |family| family.plain_name().to_owned(),
     );
     egui::Frame::NONE
         .inner_margin(egui::Margin::same(shell::PANE_INSET))
@@ -660,7 +656,7 @@ fn preview_pane(
                     &format!(
                         "Following \u{00b7} {} \u{00b7} {}",
                         definition.name(),
-                        definition.family().label()
+                        definition.family().plain_name()
                     ),
                 )
             });

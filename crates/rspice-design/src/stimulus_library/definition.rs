@@ -277,9 +277,11 @@ impl StimulusFamily {
         }
     }
 
-    /// The type's name as the type menu shows it.
+    /// The type as a source's Function row names it: the keyword its
+    /// netlist line carries, as a SPICE source's function is spelled. The
+    /// stimulus surfaces name a type by [`Self::plain_name`].
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub const fn function_name(self) -> &'static str {
         match self {
             Self::Dc => "DC / AC",
             Self::Pulse => "PULSE",
@@ -342,6 +344,33 @@ impl StimulusFamily {
             Self::MultiTone => "SIN … TONE",
         };
         (!self.plain_name().eq_ignore_ascii_case(keyword) && self != Self::Dc).then_some(keyword)
+    }
+
+    /// Whether a search for `query` (in lower case) finds the type: by its
+    /// plain name, by the keyword its netlist line spells it with, or by the
+    /// everyday name of its waveform, so "sine" finds Sinusoidal and "pwl"
+    /// finds PWL.
+    #[must_use]
+    pub fn answers(self, query: &str) -> bool {
+        let everyday: &[&str] = match self {
+            Self::Sin => &["sine"],
+            Self::Pwl | Self::PwlFile => &["piecewise linear"],
+            Self::WaveFile => &["wav"],
+            Self::Sffm => &["frequency modulation"],
+            Self::Am => &["amplitude modulation"],
+            Self::Pat => &["bit pattern"],
+            Self::Prbs => &["pseudo-random"],
+            Self::Dc
+            | Self::Pulse
+            | Self::Exp
+            | Self::Trnoise
+            | Self::Trrandom
+            | Self::MultiTone => &[],
+        };
+        let finds = |text: &str| text.to_lowercase().contains(query);
+        finds(self.plain_name())
+            || self.keyword().is_some_and(finds)
+            || everyday.iter().any(|word| finds(word))
     }
 
     /// The label as a name fragment, for generating a fresh stimulus name.
@@ -820,7 +849,19 @@ mod tests {
             StimulusDefinition::new("vin", ComponentType::VoltageSourceAc).expect("stimulus");
         assert_eq!(stimulus.component_type(), ComponentType::VoltageSource);
         assert_eq!(stimulus.family(), StimulusFamily::Dc);
-        assert_eq!(stimulus.family().label(), "DC / AC");
+        assert_eq!(stimulus.family().plain_name(), "DC / AC");
+    }
+
+    /// A search finds a type by its plain name, by its keyword and by the
+    /// waveform's everyday name.
+    #[test]
+    fn a_search_finds_a_type_by_its_name_its_keyword_or_its_everyday_name() {
+        assert!(StimulusFamily::Sin.answers("sinusoidal"));
+        assert!(StimulusFamily::Sin.answers("sin"));
+        assert!(StimulusFamily::Sin.answers("sine"));
+        assert!(StimulusFamily::Pat.answers("pat"));
+        assert!(StimulusFamily::Pwl.answers("piecewise"));
+        assert!(!StimulusFamily::Pulse.answers("sine"));
     }
 
     #[test]
