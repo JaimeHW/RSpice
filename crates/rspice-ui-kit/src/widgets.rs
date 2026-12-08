@@ -99,7 +99,7 @@ pub use check_box::{
     CHECK_BOX_SIDE, CheckState, paint_accent_radio_mark, paint_check_box, paint_radio_mark,
 };
 pub use chip::{chip, chip_width, compact_chip};
-pub use combo::Combo;
+pub use combo::{Combo, noted};
 pub(crate) use command_form::middle_elided;
 pub use command_form::{CommandForm, FieldLine, FormRows, ListEdit, ListWords, TableColumn};
 pub use dialog::{

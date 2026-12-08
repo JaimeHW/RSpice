@@ -15,9 +15,9 @@ pub use dialog::{
 };
 pub use form::{
     DrivenBy, InstanceIdentity, ParametersPane, PropertyBrowseRequest, PropertyForm, PropertyGroup,
-    SOURCE_FUNCTION, advanced_fold_id, fold_id, folds_when_unset, inspector_label_width,
-    is_identity_category, property_form, render_component_parameters, section_band,
-    source_functions,
+    SOURCE_FUNCTION, advanced_fold_id, fold_id, folds_when_unset, function_keyword,
+    inspector_label_width, is_identity_category, property_form, render_component_parameters,
+    section_band, source_functions,
 };
 
 use rspice_design::schematic::component_type::ComponentType;

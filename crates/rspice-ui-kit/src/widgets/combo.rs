@@ -6,6 +6,32 @@ use egui::{AsIdSalt, FontId, InnerResponse, Ui, WidgetText};
 use crate::theme;
 use crate::tokens::Tokens;
 
+/// A choice's name with a note after it in the secondary tone, as the
+/// Stimulus Library names a source type by its plain name and the keyword
+/// its netlist line spells it with: "Sinusoidal SIN". No note leaves the name
+/// alone.
+#[must_use]
+pub fn noted(ui: &Ui, name: &str, note: Option<&str>) -> egui::text::LayoutJob {
+    let tokens = Tokens::get(ui.ctx());
+    let font = theme::field_sans();
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        name,
+        0.0,
+        egui::TextFormat::simple(font.clone(), tokens.color.text),
+    );
+    if let Some(note) = note {
+        // The space keeps the two words apart for a screen reader; the
+        // leading room sets them apart for the eye.
+        job.append(
+            &format!(" {note}"),
+            4.0,
+            egui::TextFormat::simple(font, tokens.color.text_dim),
+        );
+    }
+    job
+}
+
 /// egui's combo box, drawing its value and its list at the field size.
 ///
 /// egui sets a combo box's value and the choices in its list in the button

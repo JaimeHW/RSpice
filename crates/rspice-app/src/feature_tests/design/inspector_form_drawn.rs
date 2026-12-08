@@ -504,7 +504,7 @@ fn a_sources_function_changes_in_place() {
     let mut panel = Panel::new(app, id);
 
     panel.click(SOURCE_FUNCTION);
-    panel.click("SIN");
+    panel.click("Sinusoidal SIN");
     let sine = panel.component();
     assert_eq!(sine.kind, ComponentType::VoltageSourceSin);
     assert_eq!(

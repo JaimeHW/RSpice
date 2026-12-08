@@ -8,7 +8,9 @@
 
 use super::*;
 use crate::workbench::framework::command_registry::ids;
-pub use rspice_schematic_editor::component_properties::{SOURCE_FUNCTION, source_functions};
+pub use rspice_schematic_editor::component_properties::{
+    SOURCE_FUNCTION, function_keyword, source_functions,
+};
 
 pub fn component_panel(
     ui: &mut Ui,
@@ -1094,9 +1096,15 @@ fn source_function_row(
     let mut selected = format!("{:?}", component.kind);
     let choices = functions
         .iter()
-        .map(|(kind, label)| (format!("{kind:?}"), (*label).to_owned()))
+        .map(|(kind, name)| {
+            (
+                format!("{kind:?}"),
+                (*name).to_owned(),
+                function_keyword(*kind).map(str::to_owned),
+            )
+        })
         .collect::<Vec<_>>();
-    if property_row_combo(
+    if property_row_combo_noted(
         ui,
         SOURCE_FUNCTION,
         ("design-inspector-source-function", component.id),

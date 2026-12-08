@@ -277,9 +277,9 @@ impl StimulusFamily {
         }
     }
 
-    /// The type as a source's Function row names it: the keyword its
-    /// netlist line carries, as a SPICE source's function is spelled. The
-    /// stimulus surfaces name a type by [`Self::plain_name`].
+    /// The keyword a source's netlist line spells the type with, every type
+    /// named, the DC level as `DC / AC`. The product names a type by
+    /// [`Self::plain_name`], with [`Self::keyword`] beside it.
     #[must_use]
     pub const fn function_name(self) -> &'static str {
         match self {

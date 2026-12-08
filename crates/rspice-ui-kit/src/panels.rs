@@ -2942,6 +2942,7 @@ fn property_row_combo_in(
         DropdownRow {
             label,
             closed: &selected_label,
+            note: None,
             named: &selected_label,
             enabled,
             label_width,
@@ -2976,6 +2977,7 @@ pub fn property_row_choice<T>(
         DropdownRow {
             label,
             closed: shown,
+            note: None,
             named: shown,
             enabled,
             label_width: None,
@@ -2990,6 +2992,49 @@ pub fn property_row_choice<T>(
         },
     );
     picked
+}
+
+/// [`property_row_combo`] whose choices each carry a note after their name in
+/// the secondary tone, the chosen one's in the closed field too: a source's
+/// Function row names each type by its plain name and the keyword its
+/// netlist line spells it with. `options` holds each value, its name and its
+/// note.
+pub fn property_row_combo_noted(
+    ui: &mut Ui,
+    label: &str,
+    id_source: impl Hash + std::fmt::Debug,
+    selected: &mut String,
+    options: &[(String, String, Option<String>)],
+    enabled: bool,
+) -> bool {
+    let (closed, note) = options
+        .iter()
+        .find(|(value, _, _)| value == selected)
+        .map_or_else(
+            || (selected.clone(), None),
+            |(_, name, note)| (name.clone(), note.clone()),
+        );
+    let before = selected.clone();
+    property_row_dropdown_in(
+        ui,
+        id_source,
+        DropdownRow {
+            label,
+            closed: &closed,
+            note: note.as_deref(),
+            named: &closed,
+            enabled,
+            label_width: None,
+            close_behavior: egui::PopupCloseBehavior::CloseOnClick,
+        },
+        |ui| {
+            for (value, name, note) in options {
+                let entry = crate::widgets::noted(ui, name, note.as_deref());
+                ui.selectable_value(selected, value.clone(), entry);
+            }
+        },
+    );
+    *selected != before
 }
 
 /// [`property_row_combo`] whose closed field states `shown`, the choice's
@@ -3016,6 +3061,7 @@ pub fn property_row_combo_showing(
         DropdownRow {
             label,
             closed: shown,
+            note: None,
             named: &named,
             enabled,
             label_width: None,
@@ -3049,6 +3095,7 @@ pub fn property_row_checklist(
         DropdownRow {
             label,
             closed: summary,
+            note: None,
             named: summary,
             enabled,
             label_width: None,
@@ -3071,6 +3118,9 @@ struct DropdownRow<'a> {
     label: &'a str,
     /// The closed field's text, painted in value ink.
     closed: &'a str,
+    /// What follows `closed` in the secondary tone, such as a type's
+    /// netlist keyword after its plain name.
+    note: Option<&'a str>,
     /// What hovering the closed field names: `closed` whole where the field
     /// cuts it, or the choice in full where `closed` is its short name.
     named: &'a str,
@@ -3113,9 +3163,13 @@ fn property_row_dropdown_in(
                 - spacing.icon_spacing
                 - spacing.icon_width;
             let font = theme::field_sans();
+            let measured = row.note.map_or_else(
+                || row.closed.to_owned(),
+                |note| format!("{} {note}", row.closed),
+            );
             let cut = ui
                 .painter()
-                .layout_no_wrap(row.closed.to_owned(), font, Color32::PLACEHOLDER)
+                .layout_no_wrap(measured, font, Color32::PLACEHOLDER)
                 .size()
                 .x
                 > room;
@@ -3123,11 +3177,15 @@ fn property_row_dropdown_in(
                 // The choice is the row's value and reads in value ink, as a
                 // typed value and a read-only one do. Left to egui it takes
                 // the resting-button tone, the label column's grey.
+                let closed: egui::WidgetText = match row.note {
+                    Some(note) => crate::widgets::noted(ui, row.closed, Some(note)).into(),
+                    None => egui::RichText::new(row.closed).color(t.color.text).into(),
+                };
                 let output = crate::widgets::Combo::from_id_salt(id_source)
                     .width(value_rect.width())
                     .truncate()
                     .close_behavior(row.close_behavior)
-                    .selected_text(egui::RichText::new(row.closed).color(t.color.text))
+                    .selected_text(closed)
                     .show_ui(ui, menu);
                 let response = if cut || row.named != row.closed {
                     output.response.on_hover_text(row.named)

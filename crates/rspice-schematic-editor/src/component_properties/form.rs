@@ -453,14 +453,7 @@ fn parameters_contents(
             // The instance first and unheaded, as the dialog's title names
             // it; every group of parameters after it is headed, so a single
             // group is never left for the title alone to stand over.
-            identity_row(
-                ui,
-                draft,
-                pane.identity,
-                pane.driven_by,
-                quantity_policy,
-                number_locale,
-            );
+            identity_row(ui, draft, pane.identity, pane.driven_by);
             // What the instance is drawn as stands with what it is, before
             // any parameter.
             if !identity_rows.is_empty() {
@@ -661,8 +654,6 @@ fn identity_row(
     draft: &mut ComponentPropertyDraft,
     identity: InstanceIdentity<'_>,
     driven_by: Option<DrivenBy<'_>>,
-    quantity_policy: QuantityPresentationPolicy,
-    number_locale: UiNumberLocale,
 ) {
     let available = ui.available_width();
     let two_columns = available >= MIN_CELL_WIDTH * 2.0 + CELL_GAP;
@@ -708,14 +699,7 @@ fn identity_row(
                     vec2(width, height),
                     Layout::top_down(Align::Min),
                     |ui| {
-                        function_choice(
-                            ui,
-                            draft,
-                            functions,
-                            width,
-                            quantity_policy,
-                            number_locale,
-                        );
+                        function_choice(ui, draft, functions, width);
                     },
                 );
             });
@@ -768,8 +752,9 @@ fn identity_row(
 pub const SOURCE_FUNCTION: &str = "Function";
 
 /// The functions a source of `kind`'s quantity can take, each as the part it
-/// is and the keyword its card carries; `None` for anything that is not an
-/// independent source.
+/// is and its type's plain name, as the Stimulus Library names the type;
+/// `None` for anything that is not an independent source. The keyword the
+/// source's netlist line carries is [`function_keyword`]'s.
 pub fn source_functions(kind: ComponentType) -> Option<Vec<(ComponentType, &'static str)>> {
     use rspice_design::stimulus_library::definition::{StimulusFamily, StimulusKind};
     StimulusFamily::of(kind)?;
@@ -780,35 +765,31 @@ pub fn source_functions(kind: ComponentType) -> Option<Vec<(ComponentType, &'sta
             // A wave file is a PWL FILE source that names its channel: one
             // function, not a second entry for the same type.
             .filter(|family| **family != StimulusFamily::WaveFile)
-            .map(|family| (family.component_type(quantity), family.function_name()))
+            .map(|family| (family.component_type(quantity), family.plain_name()))
             .collect(),
     )
 }
 
+/// The keyword a source of `kind` spells its function with on its netlist
+/// line, shown beside the plain name where the two differ: SIN beside
+/// Sinusoidal, nothing beside PWL.
+#[must_use]
+pub fn function_keyword(kind: ComponentType) -> Option<&'static str> {
+    rspice_design::stimulus_library::definition::StimulusFamily::of(kind)?.keyword()
+}
+
 /// A source's function, as a choice among `functions` in a cell `width`
-/// wide. The draft takes the chosen function, through the host, which holds
-/// its sheet; the part takes it with the rest of the draft on Apply or OK.
+/// wide, each named by its type's plain name with its netlist keyword beside
+/// it, as the Stimulus Library names a type. The draft takes the chosen
+/// function, through the host, which holds its sheet; the part takes it with
+/// the rest of the draft on Apply or OK.
 fn function_choice(
     ui: &mut Ui,
     draft: &mut ComponentPropertyDraft,
     functions: &[(ComponentType, &'static str)],
     width: f32,
-    quantity_policy: QuantityPresentationPolicy,
-    number_locale: UiNumberLocale,
 ) {
     let kind = draft.component_type;
-    let selected = functions
-        .iter()
-        .find(|(function, _)| Some(*function) == kind)
-        .map_or_else(String::new, |(_, label)| (*label).to_owned());
-    let options = functions
-        .iter()
-        .map(|(_, label)| (*label).to_owned())
-        .collect();
-    let definition = PropertyDefinition::new("function")
-        .with_display_name(SOURCE_FUNCTION)
-        .with_type(PropertyType::Enum)
-        .with_default(PropertyValue::enumeration(selected, options));
     ui.spacing_mut().item_spacing.y = TRACK_GAP;
     // Captioned as the name beside it is.
     caption(
@@ -819,26 +800,38 @@ fn function_choice(
         false,
         width,
     );
-    let editor = render_value_editor(
-        ui,
-        &definition,
-        &definition.default_value,
-        None,
-        "",
-        width,
-        quantity_policy,
-        number_locale,
-        None,
-    );
-    if let Some(control_id) = editor.control_id {
-        ui.ctx().accesskit_node_builder(control_id, |node| {
-            node.set_label(SOURCE_FUNCTION);
+    // The box holds its value at the height every field of the form does,
+    // the value centred in it.
+    let field = Tokens::get(ui.ctx()).metrics.ctl_h;
+    let text = ui.fonts_mut(|fonts| fonts.row_height(&theme::field_sans()));
+    ui.spacing_mut().interact_size.y = field;
+    ui.spacing_mut().button_padding.y = ((field - text) * 0.5).max(0.0);
+    let closed = functions
+        .iter()
+        .find(|(function, _)| Some(*function) == kind)
+        .map_or_else(egui::text::LayoutJob::default, |(function, name)| {
+            rspice_ui_kit::widgets::noted(ui, name, function_keyword(*function))
         });
-    }
-    if let Some(PropertyValue::Enum { selected, .. }) = editor.changed
-        && let Some((function, _)) = functions.iter().find(|(_, label)| **label == selected)
-    {
-        draft.request_function(*function);
+    let mut picked = None;
+    let output = rspice_ui_kit::widgets::Combo::from_id_salt("component-properties-function")
+        .width(width)
+        .truncate()
+        .selected_text(closed)
+        .show_ui(ui, |ui| {
+            for (function, name) in functions {
+                let entry = rspice_ui_kit::widgets::noted(ui, name, function_keyword(*function));
+                if ui
+                    .selectable_label(Some(*function) == kind, entry)
+                    .clicked()
+                {
+                    picked = Some(*function);
+                }
+            }
+        });
+    ui.ctx()
+        .accesskit_node_builder(output.response.id, |node| node.set_label(SOURCE_FUNCTION));
+    if let Some(function) = picked.filter(|function| Some(*function) != kind) {
+        draft.request_function(function);
     }
 }
 

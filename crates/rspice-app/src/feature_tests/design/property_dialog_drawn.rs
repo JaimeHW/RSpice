@@ -1151,7 +1151,7 @@ fn a_function_chosen_in_properties_applies_with_ok_as_one_step() {
     let before = editor.state.model.schematic.document().clone();
 
     editor.click("Function");
-    editor.click("SIN");
+    editor.click("Sinusoidal SIN");
     let draft = &editor.state.design.tabbed_property_dialog.draft;
     assert_eq!(draft.component_type, Some(ComponentType::VoltageSourceSin));
     assert!(
@@ -1201,7 +1201,7 @@ fn a_function_chosen_in_properties_goes_with_cancel() {
     let before = editor.part(id);
 
     editor.click("Function");
-    editor.click("SIN");
+    editor.click("Sinusoidal SIN");
     editor.click("Cancel");
 
     assert!(!editor.state.design.tabbed_property_dialog.open);
@@ -1224,7 +1224,7 @@ fn choosing_the_parts_own_function_again_leaves_nothing_to_apply() {
         .clone();
 
     editor.click("Function");
-    editor.click("SIN");
+    editor.click("Sinusoidal SIN");
     editor.click("Function");
     editor.click("DC / AC");
 

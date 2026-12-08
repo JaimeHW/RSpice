@@ -40,8 +40,8 @@ use crate::workbench::app_state::Model;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::design_system::{
     Problem, PropertyRowCaption, problem_line, property_row, property_row_captioned,
-    property_row_combo, property_row_flagged, property_row_input_captioned,
-    property_row_input_with_hint, property_row_problem,
+    property_row_combo, property_row_combo_noted, property_row_flagged,
+    property_row_input_captioned, property_row_input_with_hint, property_row_problem,
 };
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::framework::requests::{Drain, Request, RevealModel};
