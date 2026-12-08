@@ -61,14 +61,20 @@ pub(super) fn show(
     actions: &mut Vec<StageAction>,
 ) {
     let band = ui.available_rect_before_wrap();
+    // The strip holds ways of looking at a curve and the curve's figures: a
+    // plot that draws none gives its rows to the statement instead.
+    let has_strip = draws_a_curve(&stage.realization) || being_drawn(&stage.realization);
+    let strip_height = if has_strip { STRIP_HEIGHT } else { 0.0 };
     let strip = Rect::from_min_max(
         band.min,
-        Pos2::new(band.right(), band.top() + STRIP_HEIGHT.min(band.height())),
+        Pos2::new(band.right(), band.top() + strip_height.min(band.height())),
     );
     let plot = Rect::from_min_max(Pos2::new(band.left(), strip.bottom()), band.max);
     let digits = significant_digits(cx);
     plot_body(ui, cx, stage, plot, digits, actions);
-    strip_rows(ui, stage, strip, digits, actions);
+    if has_strip {
+        strip_rows(ui, stage, strip, digits, actions);
+    }
 }
 
 /// The reader's significant-digits preference, which every figure here is
@@ -117,31 +123,25 @@ fn window_row(
     row.set_clip_rect(ui.clip_rect().intersect(leading));
     row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.add_space(8.0);
-        // The windows are ways of looking at a curve: a level, or a stimulus
-        // the plot cannot draw, has none to look at.
-        if draws_a_curve(realization) || being_drawn(realization) {
-            let options = PreviewSpan::ALL.map(|span| ViewOption {
-                label: if span == PreviewSpan::Transient && !stage.timing.from_analysis {
-                    "Default transient"
-                } else {
-                    span.label()
-                },
-                unavailable: None,
-            });
-            // A window the reader chose is neither of the named two.
-            let selected = PreviewSpan::ALL
-                .iter()
-                .position(|span| *span == stage.span)
-                .unwrap_or(PreviewSpan::ALL.len());
-            if let Some(index) =
-                view_switch(ui, "workbench.stimulus.proof.span", &options, selected)
-            {
-                actions.push(StageAction::SetSpan(PreviewSpan::ALL[index]));
-            }
-            ui.add_space(10.0);
-            window_fields(ui, realization.window, digits, actions);
-            ui.add_space(10.0);
+        let options = PreviewSpan::ALL.map(|span| ViewOption {
+            label: if span == PreviewSpan::Transient && !stage.timing.from_analysis {
+                "Default transient"
+            } else {
+                span.label()
+            },
+            unavailable: None,
+        });
+        // A window the reader chose is neither of the named two.
+        let selected = PreviewSpan::ALL
+            .iter()
+            .position(|span| *span == stage.span)
+            .unwrap_or(PreviewSpan::ALL.len());
+        if let Some(index) = view_switch(ui, "workbench.stimulus.proof.span", &options, selected) {
+            actions.push(StageAction::SetSpan(PreviewSpan::ALL[index]));
         }
+        ui.add_space(10.0);
+        window_fields(ui, realization.window, digits, actions);
+        ui.add_space(10.0);
         let mut notes = Vec::new();
         if let Some(caption) = realization.trace.caption() {
             notes.push(caption);
@@ -155,22 +155,7 @@ fn window_row(
                 None => format!("One realisation \u{b7} {seed}"),
             });
         }
-        if !realization.variables.is_empty() {
-            notes.push(
-                realization
-                    .variables
-                    .iter()
-                    .map(|variable| {
-                        format!(
-                            "{} = {}",
-                            variable.name,
-                            fmt_reading(variable.value, "", digits)
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            );
-        }
+        notes.extend(values_used(realization, digits));
         for note in notes {
             ui.add(
                 egui::Label::new(
@@ -197,6 +182,25 @@ fn window_row(
             }
         });
     }
+}
+
+/// The test's values the stimulus was drawn with, `VDD = 3.3, VBIAS = 1.2`,
+/// or nothing when it reads none.
+fn values_used(realization: &StimulusRealization, digits: usize) -> Option<String> {
+    (!realization.variables.is_empty()).then(|| {
+        realization
+            .variables
+            .iter()
+            .map(|variable| {
+                format!(
+                    "{} = {}",
+                    variable.name,
+                    fmt_reading(variable.value, "", digits)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    })
 }
 
 /// The typed window: where it starts and where it stops, in seconds, as the
@@ -989,8 +993,11 @@ fn statement(
             theme::sans(tokens::FS_0, FontWeight::Regular),
             tokens.color.text_dim,
         )],
+        // With no strip above it, a level states the values it was drawn
+        // with itself.
         None if realization.level_only => level_lines(&realization.derived, digits)
             .into_iter()
+            .chain(values_used(realization, digits))
             .enumerate()
             .map(|(index, line)| {
                 if index == 0 {
