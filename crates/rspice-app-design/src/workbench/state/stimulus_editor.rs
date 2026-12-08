@@ -514,41 +514,32 @@ pub fn field_definition(
         .or_else(|| tone_slot(field).map(|slot| tone_cell(record, slot)))
 }
 
-/// The definitions of every cell of a multi-tone sine's tones table, one per
-/// word its added tones hold, a last tone short of a word included.
+/// The definitions of every cell of a multi-tone sine's tones table: three
+/// per added tone, whether or not the tone states its phase.
 #[must_use]
 pub fn tone_cells(record: &StimulusDefinition) -> Vec<crate::state::PropertyDefinition> {
-    let words = read_field(record, TONES_FIELD)
-        .split(|c: char| c.is_whitespace() || c == ',')
-        .filter(|word| !word.is_empty())
-        .count();
-    (0..words.div_ceil(3) * 3)
-        .map(|slot| tone_cell(record, slot))
-        .collect()
+    let tones = tone_table(record).len();
+    (0..tones * 3).map(|slot| tone_cell(record, slot)).collect()
+}
+
+/// A multi-tone sine's added tones as the table shows them: one row of
+/// amplitude, frequency and phase per tone, a value the tone leaves out
+/// empty. [`crate::state::property_types::tone_rows`] reads the field, so a
+/// braced value stays one value and a tone with no phase keeps the next
+/// tone whole.
+#[must_use]
+pub fn tone_table(record: &StimulusDefinition) -> Vec<[String; 3]> {
+    crate::state::property_types::tones_table(&read_field(record, TONES_FIELD))
 }
 
 /// The definition one cell of the tones table is checked by: the amplitude
 /// in the source's own unit, the frequency in hertz, the phase in degrees.
 fn tone_cell(record: &StimulusDefinition, slot: usize) -> crate::state::PropertyDefinition {
-    use crate::state::{PropertyDefinition, PropertyType};
-
-    let field = format!("{TONES_FIELD}.{slot}");
-
-    let (name, unit) = match slot % 3 {
-        0 => (
-            "Amplitude",
-            match record.kind() {
-                crate::state::stimulus_library::definition::StimulusKind::Voltage => "V",
-                crate::state::stimulus_library::definition::StimulusKind::Current => "A",
-            },
-        ),
-        1 => ("Frequency", "Hz"),
-        _ => ("Phase", "deg"),
+    let unit = match record.kind() {
+        crate::state::stimulus_library::definition::StimulusKind::Voltage => "V",
+        crate::state::stimulus_library::definition::StimulusKind::Current => "A",
     };
-    PropertyDefinition::new(field)
-        .with_display_name(format!("{name} of added tone {}", slot / 3 + 1))
-        .with_type(PropertyType::Number)
-        .with_unit(unit)
+    crate::state::property_types::tone_cell_definition(slot, unit)
 }
 
 /// A number typed into a field measured in `unit`, as the field reads it:
@@ -568,54 +559,252 @@ fn typed_number(text: &str, unit: &str) -> Option<f64> {
         .filter(|value| value.is_finite())
 }
 
-/// What a pulse's field reads as, typed or else the netlister's default.
-fn pulse_timing(record: &StimulusDefinition, field: &str) -> Option<f64> {
+/// What a pulse's field holds, typed or else the netlister's default.
+fn pulse_text(record: &StimulusDefinition, field: &str) -> String {
     let typed = read_field(record, field);
-    let text = if typed.trim().is_empty() {
+    if typed.trim().is_empty() {
         rspice_design::stimulus_library::defaults::field_default_or_empty(
             record.component_type(),
             field,
         )
         .to_owned()
     } else {
-        typed
-    };
-    typed_number(&text, "s")
+        typed.trim().to_owned()
+    }
+}
+
+/// What a pulse's field reads as, typed or else the netlister's default,
+/// when that is a plain number.
+fn pulse_timing(record: &StimulusDefinition, field: &str) -> Option<f64> {
+    typed_number(&pulse_text(record, field), "s")
+}
+
+/// The shortest engineering spelling of a number near `estimate` that `reads`
+/// accepts, with at most `most_decimals` decimals on its mantissa.
+fn engineering_reading(
+    estimate: f64,
+    most_decimals: usize,
+    reads: impl Fn(f64) -> bool,
+) -> Option<String> {
+    const PREFIXES: [(i32, &str); 9] = [
+        (-15, "f"),
+        (-12, "p"),
+        (-9, "n"),
+        (-6, "u"),
+        (-3, "m"),
+        (0, ""),
+        (3, "k"),
+        (6, "Meg"),
+        (9, "G"),
+    ];
+    let parse = rspice_core::netlist::lexer::parse_spice_value_complete;
+    if estimate == 0.0 {
+        return reads(0.0).then(|| "0".to_owned());
+    }
+    if !estimate.is_finite() {
+        return None;
+    }
+    let magnitude = estimate.abs().log10().floor() as i32;
+    let (exponent, prefix) = PREFIXES
+        .iter()
+        .rev()
+        .find(|(exponent, _)| magnitude >= *exponent)
+        .copied()
+        .unwrap_or(PREFIXES[0]);
+    let mantissa = estimate / 10_f64.powi(exponent);
+    (0..=most_decimals).find_map(|decimals| {
+        let digits = format!("{mantissa:.decimals$}");
+        let digits = if digits.contains('.') {
+            digits.trim_end_matches('0').trim_end_matches('.')
+        } else {
+            digits.as_str()
+        };
+        let text = format!("{digits}{prefix}");
+        parse(&text).ok().is_some_and(&reads).then_some(text)
+    })
+}
+
+/// The shortest engineering spelling of `value` that reads back as exactly
+/// `value`: what a field derived from another writes, so that 900k typed as
+/// a frequency writes the period of 900 kHz and not of 900.09 kHz.
+fn exact_engineering(value: f64) -> String {
+    engineering_reading(value, 17, |read| read.to_bits() == value.to_bits())
+        // Rust's own spelling is the shortest that round-trips.
+        .unwrap_or_else(|| format!("{value:e}"))
+}
+
+/// How a derived field shows a number: the shortest spelling, at up to nine
+/// significant figures, that writes back exactly what is stored (`reads`),
+/// so the field reads back what was typed; else the nearest at the usual
+/// display precision.
+fn derived_reading(estimate: f64, reads: impl Fn(f64) -> bool) -> String {
+    engineering_reading(estimate, 6, reads)
+        .unwrap_or_else(|| crate::state::format_engineering(estimate))
+}
+
+/// Whether every bracket in `text` closes, and closes in order.
+fn balanced(text: &str) -> bool {
+    let mut depth = 0_i32;
+    for character in text.chars() {
+        match character {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            return false;
+        }
+    }
+    depth == 0
+}
+
+/// What an expression field's text stands for inside another expression: a
+/// plain number at full precision, or the expression without its braces.
+fn expression_body(text: &str, unit: &str) -> String {
+    let text = text.trim();
+    typed_number(text, unit).map_or_else(
+        || {
+            text.strip_prefix('{')
+                .and_then(|inner| inner.strip_suffix('}'))
+                .unwrap_or(text)
+                .trim()
+                .to_owned()
+        },
+        exact_engineering,
+    )
+}
+
+/// A pulse's duty cycle in percent, from its PER and PW: a number when both
+/// are numbers, else the expression it stands for (without braces), read
+/// back out of the `(D)/100*(P)` a typed duty cycle writes. None when the
+/// pulse has no period or no width.
+fn pulse_duty(record: &StimulusDefinition) -> Option<Result<f64, String>> {
+    let (period_text, width_text) = (pulse_text(record, "per"), pulse_text(record, "pw"));
+    if period_text.is_empty() || width_text.is_empty() {
+        return None;
+    }
+    match (
+        typed_number(&period_text, "s"),
+        typed_number(&width_text, "s"),
+    ) {
+        (Some(period), _) if period <= 0.0 => None,
+        (Some(period), Some(width)) => {
+            let reading = derived_reading(width / period * 100.0, |duty| {
+                (duty / 100.0 * period).to_bits() == width.to_bits()
+            });
+            Some(Ok(
+                typed_number(&reading, "%").unwrap_or(width / period * 100.0)
+            ))
+        }
+        _ => {
+            let (width, period) = (
+                expression_body(&width_text, "s"),
+                expression_body(&period_text, "s"),
+            );
+            let written = width
+                .strip_prefix('(')
+                .and_then(|rest| rest.strip_suffix(&format!(")/100*({period})")))
+                .filter(|duty| balanced(duty));
+            Some(written.map_or_else(
+                || Err(format!("({width})/({period})*100")),
+                |duty| typed_number(duty, "%").ok_or_else(|| duty.to_owned()),
+            ))
+        }
+    }
+}
+
+/// Why `value` cannot be written as a pulse's frequency or duty cycle, if it
+/// cannot: a duty cycle is a share of a period, so it needs one. Whether the
+/// text is a number in the field's range is
+/// [`crate::state::property_types::field_text_problem`]'s to say.
+#[must_use]
+pub fn pulse_rate_problem(record: &StimulusDefinition, field: &str, value: &str) -> Option<String> {
+    if field != PULSE_DUTY_FIELD || value.trim().is_empty() {
+        return None;
+    }
+    let no_period = pulse_text(record, "per").is_empty()
+        || pulse_timing(record, "per").is_some_and(|period| period <= 0.0);
+    no_period.then(|| {
+        "A duty cycle is a share of the period, and this pulse has no period. Set Period (PER) \
+         first."
+            .to_owned()
+    })
 }
 
 /// Write a pulse's frequency or duty cycle as the PER and PW it stands for.
-/// Text that is not such a number writes nothing.
+///
+/// Plain numbers are written as numbers, at full precision. A frequency or a
+/// duty cycle that is an expression, or one taken of a period that is one,
+/// is written as the expression it stands for: `{fclk}` as a frequency
+/// writes `PER={1/(fclk)}`, and a duty cycle `D` of a period `P` writes
+/// `PW={(D)/100*(P)}`. A new frequency keeps the duty cycle. Emptying the
+/// field empties the field it stands for.
 fn write_pulse_rate(record: &mut StimulusDefinition, field: &str, value: &str) {
-    let period = pulse_timing(record, "per").filter(|period| *period > 0.0);
-    let width = pulse_timing(record, "pw");
-    let format = crate::state::format_engineering;
-    if field == PULSE_FREQUENCY_FIELD {
-        let Some(frequency) = typed_number(value, "Hz").filter(|frequency| *frequency > 0.0) else {
+    let value = value.trim();
+    let target = if field == PULSE_FREQUENCY_FIELD {
+        "per"
+    } else {
+        "pw"
+    };
+    if value.is_empty() {
+        write_field(record, target, "");
+        return;
+    }
+    let (period, duty) = if field == PULSE_FREQUENCY_FIELD {
+        let period = typed_number(value, "Hz").map_or_else(
+            || format!("{{1/({})}}", expression_body(value, "Hz")),
+            |frequency| exact_engineering(1.0 / frequency),
+        );
+        let Some(duty) = pulse_duty(record) else {
+            write_field(record, "per", &period);
             return;
         };
-        let new_period = 1.0 / frequency;
-        write_field(record, "per", &format(new_period));
-        if let (Some(period), Some(width)) = (period, width) {
-            write_field(record, "pw", &format(width / period * new_period));
-        }
-    } else if let (Some(percent), Some(period)) = (
-        typed_number(value, "%").filter(|percent| (0.0..=100.0).contains(percent)),
-        period,
-    ) {
-        write_field(record, "pw", &format(percent / 100.0 * period));
-    }
+        write_field(record, "per", &period);
+        (period, duty)
+    } else {
+        let duty = typed_number(value, "%").ok_or_else(|| expression_body(value, "%"));
+        (pulse_text(record, "per"), duty)
+    };
+    let width = match (duty, typed_number(&period, "s")) {
+        (Ok(duty), Some(period)) => exact_engineering(duty / 100.0 * period),
+        (_, _) if period.is_empty() => return,
+        (duty, _) => format!(
+            "{{({})/100*({})}}",
+            duty.map_or_else(|expression| expression, exact_engineering),
+            expression_body(&period, "s")
+        ),
+    };
+    write_field(record, "pw", &width);
 }
 
-/// What a pulse's frequency or duty cycle reads as, from its PER and PW.
+/// What a pulse's frequency or duty cycle reads as, from its PER and PW: a
+/// number when both are numbers, and otherwise the expression that was
+/// typed, read back out of what it wrote.
 fn read_pulse_rate(record: &StimulusDefinition, field: &str) -> String {
-    let format = crate::state::format_engineering;
-    let Some(period) = pulse_timing(record, "per").filter(|period| *period > 0.0) else {
-        return String::new();
-    };
-    if field == PULSE_FREQUENCY_FIELD {
-        return format(1.0 / period);
+    if field != PULSE_FREQUENCY_FIELD {
+        return match pulse_duty(record) {
+            None => String::new(),
+            Some(Ok(duty)) => derived_reading(duty, |read| read.to_bits() == duty.to_bits()),
+            Some(Err(expression)) => format!("{{{expression}}}"),
+        };
     }
-    pulse_timing(record, "pw").map_or_else(String::new, |width| format(width / period * 100.0))
+    let period_text = pulse_text(record, "per");
+    match typed_number(&period_text, "s") {
+        Some(period) if period > 0.0 => derived_reading(1.0 / period, |frequency| {
+            (1.0 / frequency).to_bits() == period.to_bits()
+        }),
+        Some(_) => String::new(),
+        None if period_text.is_empty() => String::new(),
+        None => {
+            let body = expression_body(&period_text, "s");
+            let frequency = body
+                .strip_prefix("1/(")
+                .and_then(|rest| rest.strip_suffix(')'))
+                .filter(|inner| balanced(inner))
+                .map_or_else(|| format!("1/({body})"), str::to_owned);
+            format!("{{{frequency}}}")
+        }
+    }
 }
 
 /// The slot of the PWL table cell `field` names, `pwl_data.<slot>`, or
@@ -680,17 +869,15 @@ pub fn write_field(record: &mut StimulusDefinition, field: &str, value: &str) {
         return;
     }
     if let Some(slot) = tone_slot(field) {
-        let mut words = read_field(record, TONES_FIELD)
-            .split(|c: char| c.is_whitespace() || c == ',')
-            .filter(|word| !word.is_empty())
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        if slot < words.len().div_ceil(3) * 3 {
-            words.resize(words.len().div_ceil(3) * 3, "0".to_owned());
-            let typed = value.trim();
-            words[slot] = if typed.is_empty() { "0" } else { typed }.to_owned();
+        let mut rows = tone_table(record);
+        if let Some(row) = rows.get_mut(slot / 3) {
+            row[slot % 3] = value.trim().to_owned();
         }
-        write_field(record, TONES_FIELD, &words.join(" "));
+        write_field(
+            record,
+            TONES_FIELD,
+            &crate::state::property_types::tones_text(&rows),
+        );
         return;
     }
     let primary =
@@ -765,12 +952,10 @@ fn own_field(record: &StimulusDefinition, field: &str) -> Option<String> {
     }
     if let Some(slot) = tone_slot(field) {
         return Some(
-            read_field(record, TONES_FIELD)
-                .split(|c: char| c.is_whitespace() || c == ',')
-                .filter(|word| !word.is_empty())
-                .nth(slot)
-                .unwrap_or_default()
-                .to_owned(),
+            tone_table(record)
+                .get(slot / 3)
+                .map(|row| row[slot % 3].clone())
+                .unwrap_or_default(),
         );
     }
     let primary =
@@ -865,6 +1050,92 @@ mod tests {
         editor.span = PreviewSpan::Transient;
         assert_eq!(editor.span_for(two.id()), PreviewSpan::Transient);
         assert_eq!(editor.span_for(one.id()), PreviewSpan::Fit);
+    }
+
+    fn clock() -> StimulusDefinition {
+        let mut clock = StimulusDefinition::new(
+            "clock",
+            ComponentType::VoltageSourcePulse,
+            crate::state::stimulus_library::now_unix_ms,
+        )
+        .expect("a pulse source is placeable");
+        write_field(&mut clock, "per", "1u");
+        write_field(&mut clock, "pw", "500n");
+        clock
+    }
+
+    /// A frequency or duty cycle reads back what was typed: the period and
+    /// width it writes are exact, not rounded for display.
+    #[test]
+    fn a_typed_frequency_and_duty_cycle_read_back_as_typed() {
+        let mut clock = clock();
+        write_field(&mut clock, PULSE_FREQUENCY_FIELD, "900k");
+        assert_eq!(read_field(&clock, PULSE_FREQUENCY_FIELD), "900k");
+        assert_eq!(read_field(&clock, PULSE_DUTY_FIELD), "50");
+        write_field(&mut clock, PULSE_DUTY_FIELD, "33.3");
+        assert_eq!(read_field(&clock, PULSE_DUTY_FIELD), "33.3");
+        assert_eq!(read_field(&clock, PULSE_FREQUENCY_FIELD), "900k");
+        write_field(&mut clock, PULSE_FREQUENCY_FIELD, "2Meg");
+        assert_eq!(read_field(&clock, "per"), "500n");
+        assert_eq!(read_field(&clock, PULSE_DUTY_FIELD), "33.3");
+    }
+
+    /// An expression typed as a frequency or a duty cycle is written as the
+    /// period and width it stands for, and reads back as it was typed.
+    #[test]
+    fn an_expression_frequency_or_duty_cycle_is_written_not_dropped() {
+        let mut clock = clock();
+        write_field(&mut clock, PULSE_FREQUENCY_FIELD, "{fclk}");
+        assert_eq!(read_field(&clock, "per"), "{1/(fclk)}");
+        assert_eq!(read_field(&clock, "pw"), "{(50)/100*(1/(fclk))}");
+        assert_eq!(read_field(&clock, PULSE_FREQUENCY_FIELD), "{fclk}");
+        assert_eq!(read_field(&clock, PULSE_DUTY_FIELD), "50");
+
+        write_field(&mut clock, PULSE_DUTY_FIELD, "{duty}");
+        assert_eq!(read_field(&clock, "pw"), "{(duty)/100*(1/(fclk))}");
+        assert_eq!(read_field(&clock, PULSE_DUTY_FIELD), "{duty}");
+
+        write_field(&mut clock, PULSE_FREQUENCY_FIELD, "2Meg");
+        assert_eq!(read_field(&clock, "per"), "500n");
+        assert_eq!(read_field(&clock, "pw"), "{(duty)/100*(500n)}");
+        assert_eq!(read_field(&clock, PULSE_DUTY_FIELD), "{duty}");
+    }
+
+    /// A duty cycle is a share of a period: with no period there is nothing
+    /// to write it as, and the reason is given instead of the text dropped.
+    #[test]
+    fn a_duty_cycle_without_a_period_is_refused() {
+        let mut clock = clock();
+        assert_eq!(pulse_rate_problem(&clock, PULSE_DUTY_FIELD, "50"), None);
+        write_field(&mut clock, "per", "0");
+        assert!(pulse_rate_problem(&clock, PULSE_DUTY_FIELD, "50").is_some());
+        assert_eq!(pulse_rate_problem(&clock, PULSE_DUTY_FIELD, ""), None);
+        assert_eq!(
+            pulse_rate_problem(&clock, PULSE_FREQUENCY_FIELD, "1k"),
+            None
+        );
+    }
+
+    /// Each added tone is a row of the table, whatever its cells hold, and a
+    /// tone with no phase does not take the next tone's amplitude.
+    #[test]
+    fn added_tones_stay_whole_through_the_table() {
+        let mut tones = StimulusDefinition::new(
+            "tones",
+            ComponentType::VoltageSourceMultiTone,
+            crate::state::stimulus_library::now_unix_ms,
+        )
+        .expect("a multi-tone source is placeable");
+        write_field(&mut tones, "tones", "{a, b} 2Meg; 250m {3 * f0} 90");
+        assert_eq!(tone_cells(&tones).len(), 6);
+        assert_eq!(read_field(&tones, "tones.0"), "{a, b}");
+        assert_eq!(read_field(&tones, "tones.2"), "");
+        assert_eq!(read_field(&tones, "tones.4"), "{3 * f0}");
+        write_field(&mut tones, "tones.2", "45");
+        assert_eq!(
+            read_field(&tones, "tones"),
+            "{a, b} 2Meg 45; 250m {3 * f0} 90"
+        );
     }
 
     #[test]

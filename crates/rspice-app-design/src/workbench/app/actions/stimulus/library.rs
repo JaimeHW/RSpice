@@ -427,6 +427,15 @@ fn write_typed(
     if let Some(reason) = unreadable {
         return Err(reason);
     }
+    let no_period = model
+        .workspace
+        .content
+        .stimulus_library
+        .get(stimulus)
+        .and_then(|held| crate::workbench::state::pulse_rate_problem(held, field, value));
+    if let Some(reason) = no_period {
+        return Err(reason);
+    }
     edit_field(stimulus, model, wb, field, value);
     Ok(())
 }
