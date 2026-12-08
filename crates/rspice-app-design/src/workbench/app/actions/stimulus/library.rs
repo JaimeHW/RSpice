@@ -167,13 +167,7 @@ pub fn delete_question(model: &Model, stimulus: StimulusId) -> Option<DeleteQues
                 .map(|user| format!("{} in {}", user.reference, user.cell_view.display_path())),
         );
     }
-    lines.extend(tests.iter().map(|choosing| {
-        format!(
-            "Test '{}' drives {} with this stimulus.",
-            choosing.name,
-            in_words(&choosing.sources)
-        )
-    }));
+    lines.extend(tests.iter().map(choosing_sentence));
     match tests.as_slice() {
         [] => {}
         [only] => lines.push(format!(
@@ -191,6 +185,18 @@ pub fn delete_question(model: &Model, stimulus: StimulusId) -> Option<DeleteQues
             DELETE_IN_USE
         },
     })
+}
+
+/// What a test that drives sources with a stimulus by its own choice is
+/// said to do with it.
+pub(super) fn choosing_sentence(
+    choosing: &crate::workbench::app_state::design_history::TestChoosing,
+) -> String {
+    format!(
+        "Test '{}' drives {} with this stimulus.",
+        choosing.name,
+        in_words(&choosing.sources)
+    )
 }
 
 /// `items` as a sentence lists them: "a", "a and b", "a, b and c".

@@ -65,6 +65,9 @@ enum Verb {
     MakeLocalCopy(usize),
     /// Open the plan page that lists which analyses read which excitation.
     OpenPlanReaders,
+    /// Open a test that chooses the stimulus on its Stimuli page, saying
+    /// what it drives with it.
+    ShowTest(crate::product::SimulationPlanId, String),
     /// Keep the purpose a reader is typing, without making it an edit yet.
     TypePurpose(String),
     /// Write the purpose into the stimulus, as one undoable step.
@@ -89,7 +92,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     };
 
     let users = stimulus_actions::design_users(cx.model, definition.name());
-    let chosen = stimulus_actions::chosen_in_this_test(cx.model, definition.id());
+    let chosen = stimulus_actions::tests_choosing(cx.model, definition.id());
     let mut verbs = Vec::new();
     users_section(ui, cx, &users, &chosen, &mut verbs);
     if consumers_section(ui, cx, &users) {
@@ -102,13 +105,13 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
 }
 
 /// Which sources the active test's design reaches follow this stimulus, with
-/// the verbs on each of them, and which the test drives with it by its own
-/// choice, `chosen`.
+/// the verbs on each of them, and which tests drive sources with it by their
+/// own choice, `chosen`, each with Show.
 fn users_section(
     ui: &mut Ui,
     cx: &Cx<'_, DesignFeature>,
     users: &[StimulusUser],
-    chosen: &[String],
+    chosen: &[(crate::product::SimulationPlanId, String)],
     verbs: &mut Vec<Verb>,
 ) {
     let messages = cx.wb.messages();
@@ -127,14 +130,17 @@ fn users_section(
         }
         user_entry(ui, cx, user, index, verbs);
     }
-    for (index, source) in chosen.iter().enumerate() {
+    for (index, (test, sentence)) in chosen.iter().enumerate() {
         if index > 0 || !users.is_empty() {
             user_rule(ui);
         }
-        muted_inspector_copy(
-            ui,
-            &format!("This test drives {source} with this stimulus."),
-        );
+        muted_inspector_copy(ui, sentence);
+        ui.add_space(ACTION_GAP_Y);
+        ui.push_id(("chosen by test", index), |ui| {
+            if action(ui, "Show") {
+                verbs.push(Verb::ShowTest(*test, sentence.clone()));
+            }
+        });
     }
 }
 
@@ -459,6 +465,16 @@ fn apply(
         // The Excitations page command sets the page and opens the Simulate
         // workspace, once the inspector has drawn.
         Verb::OpenPlanReaders => cx.execute(ids::SIMULATION_EXCITATIONS),
+        Verb::ShowTest(test, note) => {
+            cx.wb
+                .outbox
+                .push(crate::workbench::framework::requests::OpenTestAt {
+                    test,
+                    analysis: None,
+                    note,
+                });
+            cx.execute(ids::SIMULATION_EXCITATIONS);
+        }
         Verb::TypePurpose(text) => {
             let elsewhere = cx
                 .state

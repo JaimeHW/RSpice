@@ -460,3 +460,102 @@ fn a_source_drawn_in_a_placed_cell_reads_drawn_in_that_cell() {
         "V1 under XA and under XB:\n{rendered}"
     );
 }
+
+/// The library's Used by names a test that drives a source with the
+/// stimulus, though another test is open, and its Show opens that test on
+/// its Stimuli page.
+#[test]
+fn the_library_names_a_test_that_chooses_the_stimulus_and_shows_it() {
+    let (mut app, vin, chirp) = rc_with_chirp();
+    let chooser = open_test(&app).expect("a test is open");
+    app.state
+        .model
+        .choose_test_stimulus(vin, chirp)
+        .expect("the test chooses the chirp");
+    let name = app
+        .state
+        .model
+        .sim_setup
+        .plan_name(chooser)
+        .expect("the test has a name")
+        .as_str()
+        .to_owned();
+    app.state
+        .model
+        .duplicate_test(chooser, "Drawn")
+        .expect("the test duplicates");
+    app.state
+        .model
+        .clear_test_stimulus(vin)
+        .expect("the copy drives VIN as drawn");
+    app.state.workbench.activate(Workspace::Stimulus);
+    app.state.design.selected_stimulus_definition = Some("vin_chirp".to_owned());
+
+    let ctx = egui::Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    ctx.enable_accesskit();
+    let pass = |app: &mut RSpiceApp, events: Vec<egui::Event>| {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(300.0, 640.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    rspice_app_design::workbench::design::inspector::stimulus::show(
+                        ui,
+                        &mut app.design_cx(),
+                    );
+                });
+            },
+        );
+        output
+            .platform_output
+            .accesskit_update
+            .map(|update| {
+                update
+                    .nodes
+                    .iter()
+                    .filter_map(|(_, node)| {
+                        // A control announces a label; a run of words, its
+                        // value.
+                        let bounds = node.bounds()?;
+                        Some((
+                            node.label().or_else(|| node.value())?.to_owned(),
+                            egui::Rect::from_min_max(
+                                egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                                egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                            ),
+                        ))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
+    pass(&mut app, Vec::new());
+    let published = pass(&mut app, Vec::new());
+
+    let sentence = format!("Test '{name}' drives VIN with this stimulus.");
+    assert!(
+        published.iter().any(|(label, _)| *label == sentence),
+        "{published:?}"
+    );
+    let show = published
+        .iter()
+        .find(|(label, _)| label == "Show")
+        .map(|(_, rect)| rect.center())
+        .expect("the test's Show");
+    pass(&mut app, click_events(show));
+    app.after_contribution();
+
+    assert_eq!(open_test(&app), Some(chooser));
+    assert_eq!(app.state.workbench.workspace, Workspace::Simulate);
+    assert_eq!(
+        app.state.simulate.simulation_page,
+        SimulationPage::Excitations
+    );
+}

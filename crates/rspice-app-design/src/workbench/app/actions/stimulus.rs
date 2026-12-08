@@ -77,15 +77,15 @@ pub(crate) fn contract_findings_under(
     source_contract_findings(component.kind, &fields)
 }
 
-/// Every placed source the active plan's design reaches that follows one
+/// Every placed source the open test's design reaches that follows one
 /// stimulus: the answer to "what does this run read".
 ///
 /// The design rather than the open sheet, because that is what the run builds:
 /// a stimulus followed inside a child master is a real use, and a stimulus two
 /// instances of one master reach is used twice. The walk is
-/// [`crate::simulation::placed_sources::whole_design_excitations`] — the same
-/// reading Simulate ▸ Stimuli lists — so the instrument's count, the
-/// inspector's cards and that list cannot disagree about who follows what.
+/// [`Model::test_excitations`] — the same reading Simulate ▸ Stimuli lists —
+/// so the instrument's count, the inspector's cards and that list cannot
+/// disagree about who follows what.
 /// The answer across every cell view of the project, whether the plan reaches
 /// it or not, is [`Model::stimulus_users`].
 #[must_use]
@@ -93,12 +93,7 @@ pub(crate) fn design_users(model: &Model, name: &str) -> Vec<StimulusUser> {
     let Some(id) = stimulus_named(model, name) else {
         return Vec::new();
     };
-    let (sources, _) = crate::simulation::placed_sources::whole_design_excitations(
-        &model.library_manager,
-        &model.workspace,
-        &model.schematic,
-        model.sim_setup.analysis_plan.as_ref(),
-    );
+    let (sources, _) = model.test_excitations();
     sources
         .into_iter()
         .filter(|source| source.follows.stimulus() == Some(id))
@@ -122,6 +117,21 @@ pub(crate) fn chosen_in_this_test(model: &Model, stimulus: StimulusId) -> Vec<St
         .iter()
         .filter(|choice| choice.stimulus == stimulus)
         .map(|choice| model.choice_names(choice).0)
+        .collect()
+}
+
+/// Each test that drives sources with `stimulus` by its own choice, open or
+/// not, with the sentence that names it and them: what the Used by list says
+/// of a test, as the delete confirmation does.
+#[must_use]
+pub(crate) fn tests_choosing(
+    model: &Model,
+    stimulus: StimulusId,
+) -> Vec<(crate::product::SimulationPlanId, String)> {
+    model
+        .tests_choosing(stimulus)
+        .into_iter()
+        .map(|choosing| (choosing.test, library::choosing_sentence(&choosing)))
         .collect()
 }
 
