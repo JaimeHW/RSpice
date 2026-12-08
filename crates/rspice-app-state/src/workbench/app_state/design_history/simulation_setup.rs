@@ -41,8 +41,10 @@ use rspice_simulation_contract::soa_draft::SoaDialogState;
 mod run_setup;
 mod stimulus_choices;
 mod test_excitations;
+mod test_followers;
 
 pub use stimulus_choices::TestChoosing;
+pub use test_followers::{TestFollower, TestFollowers, TestFollowersMemo};
 
 /// Which parts of the setup a step holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

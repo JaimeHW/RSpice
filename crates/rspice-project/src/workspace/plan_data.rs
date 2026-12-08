@@ -836,6 +836,16 @@ impl ProjectWorkspace {
             .map(|record| record.plan_id)
             .collect()
     }
+
+    /// Each plan's stimulus choices, in the order the plans are kept: one
+    /// pass for a reader that needs every stimulus's choosers at once.
+    pub fn stimulus_choices_by_test(
+        &self,
+    ) -> impl Iterator<Item = (SimulationPlanId, &[StimulusChoice])> {
+        self.simulation_plan_payloads
+            .iter()
+            .map(|record| (record.plan_id, record.payload.stimulus_choices.as_slice()))
+    }
 }
 
 /// Each source output's identity paired with its cloned copy's, for what in a

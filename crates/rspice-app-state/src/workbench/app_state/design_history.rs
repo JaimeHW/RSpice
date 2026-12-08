@@ -43,9 +43,11 @@ pub use hierarchy_extraction::validate_hierarchy_target_unreferenced;
 pub use library_operation::DRAWINGS_TAKEN;
 pub use library_operation::LibraryOperationStart;
 pub use renumber::RenumberExtent;
-pub use simulation_setup::{SetupParts, SetupSnapshot, TestChoosing};
+pub use simulation_setup::{
+    SetupParts, SetupSnapshot, TestChoosing, TestFollower, TestFollowers, TestFollowersMemo,
+};
 pub use stimulus_library::KeptFile;
-pub use stimulus_use::{StimulusUser, StimulusUses};
+pub use stimulus_use::{StimulusUseIndex, StimulusUseMemo, StimulusUser, StimulusUses};
 pub use veriloga_build::{VerilogABuildSettingsHistoryEntry, VerilogAModuleBinding};
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};

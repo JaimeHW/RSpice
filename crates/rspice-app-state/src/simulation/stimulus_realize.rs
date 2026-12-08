@@ -51,6 +51,10 @@ pub fn source_card_text(
     nets: [&str; 2],
     source_data: NetlistSourceData<'_>,
 ) -> Result<String, Vec<String>> {
+    #[cfg(any(test, feature = "test-support"))]
+    rspice_simulation_contract::cost_probe::record(
+        rspice_simulation_contract::cost_probe::Derivation::SourceLine,
+    );
     rspice_simulation::netlist_gen::independent_source_card(
         component,
         nets,

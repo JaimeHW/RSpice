@@ -69,6 +69,8 @@ impl Model {
             recorded_sync_failures: Default::default(),
             frame_sync: Default::default(),
             held_projection: Default::default(),
+            stimulus_uses_memo: Default::default(),
+            test_followers_memo: Default::default(),
             unsaved_pin_renames: Default::default(),
             symbol_rewired_sheets: Default::default(),
             symbol_in_place_layout: None,

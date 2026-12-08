@@ -170,28 +170,7 @@ impl Model {
     /// take from them.
     #[must_use]
     pub fn tests_choosing(&self, stimulus: StimulusId) -> Vec<TestChoosing> {
-        self.workspace
-            .content
-            .plans_choosing(stimulus)
-            .into_iter()
-            .filter_map(|test| {
-                let name = self.sim_setup.plan_name(test)?.as_str().to_owned();
-                let sources = self
-                    .workspace
-                    .content
-                    .plan_data(test)?
-                    .stimulus_choices
-                    .iter()
-                    .filter(|choice| choice.stimulus == stimulus)
-                    .map(|choice| choice.source_name.clone())
-                    .collect();
-                Some(TestChoosing {
-                    test,
-                    name,
-                    sources,
-                })
-            })
-            .collect()
+        self.stimulus_use_index().tests(stimulus).to_vec()
     }
 
     /// A sentence for each choice in `choices` whose stimulus the project no

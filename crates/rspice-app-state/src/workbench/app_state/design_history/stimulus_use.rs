@@ -7,6 +7,10 @@ use crate::workbench::app_state::model::Model;
 
 use super::TestChoosing;
 
+mod index;
+
+pub use index::{StimulusUseIndex, StimulusUseMemo};
+
 /// One source that follows a stimulus, wherever in the project it is drawn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StimulusUser {
@@ -53,9 +57,10 @@ impl Model {
     /// "is this stimulus used", which a test's choice of it is part of.
     #[must_use]
     pub fn stimulus_uses(&self, stimulus: StimulusId) -> StimulusUses {
+        let index = self.stimulus_use_index();
         StimulusUses {
-            followers: self.stimulus_users(stimulus),
-            tests: self.tests_choosing(stimulus),
+            followers: index.followers(stimulus).to_vec(),
+            tests: index.tests(stimulus).to_vec(),
         }
     }
 
@@ -64,21 +69,7 @@ impl Model {
     /// what a change to the stimulus, or its deletion, reaches.
     #[must_use]
     pub fn stimulus_users(&self, stimulus: StimulusId) -> Vec<StimulusUser> {
-        self.schematic_documents()
-            .into_iter()
-            .flat_map(|(cell_view, document)| {
-                document
-                    .components
-                    .iter()
-                    .filter(|component| component.follows == Some(stimulus))
-                    .map(move |component| StimulusUser {
-                        cell_view: cell_view.clone(),
-                        component_id: component.id,
-                        reference: component.spice_instance_name(),
-                        position: component.pos,
-                    })
-            })
-            .collect()
+        self.stimulus_use_index().followers(stimulus).to_vec()
     }
 
     /// Draw every source in the project that follows `stimulus` as the type

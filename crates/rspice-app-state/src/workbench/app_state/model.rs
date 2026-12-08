@@ -146,6 +146,12 @@ pub struct Model {
     /// The design projection the Design rails last read, which they read
     /// again through a canvas gesture. Runtime only.
     pub held_projection: gesture_hold::HeldProjection,
+    /// Who uses each stimulus, as last read, and what it was read from.
+    /// Runtime only.
+    pub stimulus_uses_memo: crate::workbench::app_state::design_history::StimulusUseMemo,
+    /// Which sources in the open test's design follow each stimulus, as
+    /// last read, and what they were read from. Runtime only.
+    pub test_followers_memo: crate::workbench::app_state::design_history::TestFollowersMemo,
     /// The pin renames each symbol's placed instances have taken since the
     /// symbol was last saved, which Revert to saved on the symbol takes back.
     /// Runtime only: a save of the symbol, or another project replacing this

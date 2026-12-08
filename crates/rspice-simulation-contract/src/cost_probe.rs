@@ -30,10 +30,17 @@ pub enum Derivation {
     /// uses. Its cost grows with the plan, and a frame that draws a plan
     /// nobody has edited since the last one has nothing new to find.
     PlanValidation,
+    /// Writing one source's netlist line: a placed source's, or a
+    /// stimulus's as a source that follows it is written. A frame that
+    /// changed nothing has no line to write again.
+    SourceLine,
+    /// Reading who uses each stimulus: a walk of every placed source in
+    /// every cell view and of every test's choices.
+    StimulusUses,
 }
 
 thread_local! {
-    static COUNTS: Cell<[usize; 4]> = const { Cell::new([0; 4]) };
+    static COUNTS: Cell<[usize; 6]> = const { Cell::new([0; 6]) };
 }
 
 const fn slot(derivation: Derivation) -> usize {
@@ -42,6 +49,8 @@ const fn slot(derivation: Derivation) -> usize {
         Derivation::RunSetValidation => 1,
         Derivation::PlacedSources => 2,
         Derivation::PlanValidation => 3,
+        Derivation::SourceLine => 4,
+        Derivation::StimulusUses => 5,
     }
 }
 
@@ -62,7 +71,7 @@ pub fn count(derivation: Derivation) -> usize {
 
 /// Forget everything counted so far on this thread.
 pub fn reset() {
-    COUNTS.with(|counts| counts.set([0; 4]));
+    COUNTS.with(|counts| counts.set([0; 6]));
 }
 
 #[cfg(test)]
