@@ -27,11 +27,11 @@ use crate::workbench::framework::command_registry::{CommandFlags, CommandOwner, 
 /// One command of the design feature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DesignCommand {
-    /// Create a definition and select it.
+    /// Create a stimulus and select it.
     NewStimulusDefinition,
-    /// Copy the selected definition into an editable duplicate.
+    /// Copy the selected stimulus into an editable duplicate.
     DuplicateStimulusDefinition,
-    /// Remove the selected definition, asking first when sources follow it.
+    /// Remove the selected stimulus, asking first when sources follow it.
     DeleteStimulusDefinition,
     /// Arm a placement whose source follows the selected stimulus.
     PlaceSourceFromDefinition,
@@ -784,8 +784,10 @@ impl DesignCommand {
     }
 
     /// What the command declares about itself. Every Stimulus Library verb
-    /// needs an open project and keeps the global shortcut context; only
-    /// Apply has a chord of its own. The project dialogs also wait for a
+    /// needs an open project and keeps the global shortcut context, since
+    /// each opens the library wherever it is asked for; the verbs on the
+    /// selected sources are chords of the design workspace, where the
+    /// sources are drawn. The project dialogs also wait for a
     /// project operation, and every schematic dialog is a chord of the design
     /// workspace. Rename, Replace instance and Create
     /// hierarchy edit the drawing, so each commits the inspector's pending
@@ -847,24 +849,20 @@ impl DesignCommand {
         let checks_project = open.with(CommandFlags::COMMITS_INSPECTOR_EDIT, true);
         let arrange = edits.with(CommandFlags::REPEATABLE, true);
         let (label, group, flags, context, bindings) = match self {
-            Self::NewStimulusDefinition => {
-                ("New stimulus definition", STIMULUS, open, global, NONE)
+            Self::NewStimulusDefinition => ("New stimulus", STIMULUS, open, global, NONE),
+            Self::DuplicateStimulusDefinition => {
+                ("Duplicate stimulus", STIMULUS, open, global, NONE)
             }
-            Self::DuplicateStimulusDefinition => (
-                "Duplicate stimulus definition",
+            Self::DeleteStimulusDefinition => ("Delete stimulus", STIMULUS, open, global, NONE),
+            Self::PlaceSourceFromDefinition => (
+                "Place a source that follows the stimulus",
                 STIMULUS,
                 open,
                 global,
                 NONE,
             ),
-            Self::DeleteStimulusDefinition => {
-                ("Delete stimulus definition", STIMULUS, open, global, NONE)
-            }
-            Self::PlaceSourceFromDefinition => {
-                ("Place source from definition", STIMULUS, open, global, NONE)
-            }
             Self::UseStimulusOnSource => ("Use stimulus\u{2026}", STIMULUS, edits, design, NONE),
-            Self::OpenSourceStimulus => ("Open in library", STIMULUS, open, design, NONE),
+            Self::OpenSourceStimulus => ("Open in Stimulus Library", STIMULUS, open, design, NONE),
             Self::MakeSourceLocalCopy => ("Make local copy", STIMULUS, edits, design, NONE),
             Self::SaveSourceAsStimulus => {
                 ("Save as stimulus\u{2026}", STIMULUS, edits, design, NONE)

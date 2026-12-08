@@ -597,7 +597,7 @@ fn a_placed_source_gets_the_stimulus_verbs_what_it_follows_calls_for() {
         group(&follower),
         vec![
             "Use stimulus…",
-            "Open in library",
+            "Open in Stimulus Library",
             "Make local copy",
             "Save as stimulus…",
         ]

@@ -2,9 +2,8 @@
 //!
 //! Three parts. [`library`] acts on the project's stimuli, each change one
 //! step of the project's Undo: New, Duplicate, Delete, Rename and field
-//! edits. [`on_source`]
-//! acts on a placed source: Use, Make local copy, Save as stimulus, Place and
-//! Show. [`exchange`] carries stimuli between projects: Import, Export, Copy
+//! edits. [`on_source`] acts on the selected sources: Use, Make local copy,
+//! Save as stimulus and Open, and Place puts a new one down. [`exchange`] carries stimuli between projects: Import, Export, Copy
 //! from another project, and the stimuli a pasted source brings. All are
 //! reached from the toolbar, the command palette, menus and
 //! keyboard chords, which is why they live here rather than inside a painted
@@ -22,7 +21,7 @@ use crate::workbench::app_state::Model;
 
 pub(crate) mod exchange;
 mod library;
-mod on_source;
+pub(crate) mod on_source;
 #[cfg(test)]
 mod tests;
 
@@ -36,11 +35,8 @@ pub(crate) use library::{
     edit_kind, import_data_file, import_points, new_definition, paste_stimuli, rename_stimulus,
     request_delete, stored_data_file,
 };
+pub(crate) use on_source::make_local_copy;
 pub use on_source::place_selected_definition;
-pub(crate) use on_source::{
-    link_selected_source, make_local_copy, make_selected_source_local,
-    open_selected_source_stimulus, source_verb_refusal,
-};
 
 /// What the engine contract says about one record, read by the rules a run
 /// of the project reads the card by: the dialect, and which simulator the

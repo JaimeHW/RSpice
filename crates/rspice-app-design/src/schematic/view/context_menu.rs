@@ -19,10 +19,9 @@ use crate::workbench::app_state::ContextTarget;
 use crate::workbench::state::Workspace;
 use crate::workbench::{
     app::{
-        StimulusLinkMode, copy_active_schematic_selection, cut_schematic_selection,
-        delete_schematic_selection, duplicate_schematic_selection_at, open_stimulus_link,
-        paste_schematic_clipboard_at, replace_instance_available, replace_instance_refusal,
-        schematic_grid_step, show_stimulus_definition,
+        copy_active_schematic_selection, cut_schematic_selection, delete_schematic_selection,
+        duplicate_schematic_selection_at, paste_schematic_clipboard_at, replace_instance_available,
+        replace_instance_refusal, schematic_grid_step,
     },
     design::commands::DesignCommand,
     framework::command_registry::{WorkbenchCommand, ids},
@@ -201,7 +200,7 @@ const CONTEXT_ENTRIES: &[ContextEntry] = &[
     named_row(ContextAction::UseStimulus, "Use stimulus…", None),
     named_row(
         ContextAction::OpenStimulusDefinition,
-        "Open in library",
+        "Open in Stimulus Library",
         None,
     ),
     named_row(ContextAction::MakeLocalCopy, "Make local copy", None),

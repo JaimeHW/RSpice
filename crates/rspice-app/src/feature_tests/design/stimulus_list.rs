@@ -310,7 +310,7 @@ fn a_stimulus_opened_from_a_source_is_shown_and_selected_in_the_list() {
     }
     replay.frames(Vec::new());
     // The drive's Component Properties, as a double-click opens them, and
-    // their Open in library.
+    // their Open in Stimulus Library.
     let drive = replay
         .app
         .state
@@ -326,8 +326,8 @@ fn a_stimulus_opened_from_a_source_is_shown_and_selected_in_the_list() {
     let controls = replay.frames(Vec::new());
     let open = controls
         .iter()
-        .find(|control| control.label == "Open in library")
-        .unwrap_or_else(|| panic!("the drive's properties offer no Open in library"))
+        .find(|control| control.label == "Open in Stimulus Library")
+        .unwrap_or_else(|| panic!("the drive's properties offer no Open in Stimulus Library"))
         .center;
     replay.press_at(open);
     replay.frames(Vec::new());

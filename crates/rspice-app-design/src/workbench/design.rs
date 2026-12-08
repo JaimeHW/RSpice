@@ -40,6 +40,7 @@ use crate::state::{
 use crate::workbench::app::actions::property_edit::{
     open_selected_object_properties_in, selected_object_properties_available_in,
 };
+use crate::workbench::app::actions::stimulus::on_source::{self, SourceVerb, SourceVerbRefusal};
 use crate::workbench::app::actions::workspace::design_checks;
 use crate::workbench::app::actions::workspace::symbol_document::{
     active_symbol_pin_finding_count, clear_active_symbol_pin_checks,
@@ -219,11 +220,13 @@ impl CommandSet for DesignCommand {
     /// does not name it. A placement needs an
     /// editable schematic or testbench in front of the reader.
     ///
-    /// Every library verb needs the instrument open, because they all act on
-    /// the definition it is reading; New and Validate need only that,
-    /// because a library with nothing in it is exactly where New belongs.
-    /// Placing is an edit of the schematic, so a read-only view is the one
-    /// extra thing it needs beyond a definition to place.
+    /// A verb of the Stimulus Library works from anywhere: it brings the
+    /// library to the front and acts there. New, Import and Copy from
+    /// another project need only a project that takes edits; Duplicate,
+    /// Delete and Export a chosen stimulus as well; placing, a stimulus to
+    /// place and a schematic that takes it. The verbs on placed sources need
+    /// the schematic they are drawn on in front, then say what the selected
+    /// sources lack for each verb.
     ///
     /// The select tool, the grid cycle and Check cellview act on a schematic
     /// or a symbol in front, where a symbol checks its pin contract; the grid
@@ -685,7 +688,9 @@ impl CommandSet for DesignCommand {
             | Self::PlaceGround
             | Self::PlaceVoltageSource
             | Self::PlaceCurrentSource => None,
-            _ if reads.wb.workspace != Workspace::Stimulus => Some("open the Stimulus Library"),
+            // The library's verbs open it and act there, wherever they are
+            // asked for; the source verbs act on the sources selected on the
+            // schematic in front.
             Self::NewStimulusDefinition
             | Self::DuplicateStimulusDefinition
             | Self::DeleteStimulusDefinition
@@ -699,29 +704,27 @@ impl CommandSet for DesignCommand {
                 None
             }
             // Writing a file reads the project, so a read-only one exports.
-            Self::ExportStimuli => (!selected).then_some("select a stimulus"),
-            Self::DuplicateStimulusDefinition | Self::DeleteStimulusDefinition => {
-                (!selected).then_some("select a stimulus")
+            Self::ExportStimuli
+            | Self::DuplicateStimulusDefinition
+            | Self::DeleteStimulusDefinition => {
+                (!selected).then_some(choose_a_stimulus(reads.wb.workspace))
             }
             Self::PlaceSourceFromDefinition => {
                 crate::workbench::app::actions::stimulus_placement::placement_refusal(reads.model)
-                    .or_else(|| (!selected).then_some("select a stimulus"))
+                    .or_else(|| (!selected).then_some(choose_a_stimulus(reads.wb.workspace)))
             }
-            Self::UseStimulusOnSource
-                if reads.model.workspace.content.stimulus_library.is_empty() =>
-            {
-                Some("this project has no stimuli yet")
+            Self::UseStimulusOnSource => {
+                source_verb_refusal(SourceVerb::Use, schematic, reads.model)
             }
-            Self::UseStimulusOnSource | Self::SaveSourceAsStimulus | Self::MakeSourceLocalCopy => {
-                stimulus::source_verb_refusal(reads.model, self == Self::MakeSourceLocalCopy)
-                    .or_else(|| {
-                        reads
-                            .model
-                            .schematic_edit_read_only()
-                            .then_some("the active schematic is read-only")
-                    })
+            Self::SaveSourceAsStimulus => {
+                source_verb_refusal(SourceVerb::Save, schematic, reads.model)
             }
-            Self::OpenSourceStimulus => stimulus::source_verb_refusal(reads.model, true),
+            Self::MakeSourceLocalCopy => {
+                source_verb_refusal(SourceVerb::MakeLocalCopy, schematic, reads.model)
+            }
+            Self::OpenSourceStimulus => {
+                source_verb_refusal(SourceVerb::Open, schematic, reads.model)
+            }
         };
         refusal.map_or(
             CommandAvailability::Available,
@@ -765,14 +768,18 @@ impl CommandSet for DesignCommand {
             // The palette and the menus name no type: a pulse is the
             // stimulus a new test most often starts from. The toolbar's New
             // and the list's menus ask for the type.
-            Self::NewStimulusDefinition => stimulus::new_definition(
-                StimulusFamily::Pulse,
-                StimulusKind::Voltage,
-                cx.state.stimulus_parts(),
-                cx.model,
-                cx.wb,
-            ),
+            Self::NewStimulusDefinition => {
+                into_library(cx.wb);
+                stimulus::new_definition(
+                    StimulusFamily::Pulse,
+                    StimulusKind::Voltage,
+                    cx.state.stimulus_parts(),
+                    cx.model,
+                    cx.wb,
+                );
+            }
             Self::DuplicateStimulusDefinition => {
+                into_library(cx.wb);
                 let chosen = chosen_stimuli(cx);
                 stimulus::duplicate_definitions(
                     &chosen,
@@ -782,6 +789,7 @@ impl CommandSet for DesignCommand {
                 );
             }
             Self::DeleteStimulusDefinition => {
+                into_library(cx.wb);
                 let chosen = chosen_stimuli(cx);
                 stimulus::request_delete(chosen, cx.state.stimulus_parts(), cx.model, cx.wb);
             }
@@ -792,9 +800,16 @@ impl CommandSet for DesignCommand {
                     cx.wb,
                 );
             }
-            Self::ImportStimuli => cx.state.stimulus_exchange.request_import(),
-            Self::CopyStimuliFromProject => cx.state.stimulus_exchange.request_copy_from_project(),
+            Self::ImportStimuli => {
+                into_library(cx.wb);
+                cx.state.stimulus_exchange.request_import();
+            }
+            Self::CopyStimuliFromProject => {
+                into_library(cx.wb);
+                cx.state.stimulus_exchange.request_copy_from_project();
+            }
             Self::ExportStimuli => {
+                into_library(cx.wb);
                 let chosen = chosen_stimuli(cx);
                 if let Err(refusal) = cx.state.stimulus_exchange.request_export(cx.model, &chosen) {
                     cx.wb.prompt(refusal);
@@ -956,24 +971,10 @@ impl CommandSet for DesignCommand {
             Self::GridDots => cx.state.set_grid_style(GridStyle::Dots),
             Self::GridLines => cx.state.set_grid_style(GridStyle::Lines),
             Self::GridOff => cx.state.set_grid_style(GridStyle::Off),
-            Self::UseStimulusOnSource => stimulus::link_selected_source(
-                &mut cx.state.stimulus_link,
-                cx.model,
-                cx.wb,
-                stimulus_link::StimulusLinkMode::Use,
-            ),
-            Self::SaveSourceAsStimulus => stimulus::link_selected_source(
-                &mut cx.state.stimulus_link,
-                cx.model,
-                cx.wb,
-                stimulus_link::StimulusLinkMode::Save,
-            ),
-            Self::MakeSourceLocalCopy => stimulus::make_selected_source_local(cx.model, cx.wb),
-            Self::OpenSourceStimulus => stimulus::open_selected_source_stimulus(
-                &mut cx.state.selected_stimulus_definition,
-                cx.model,
-                cx.wb,
-            ),
+            Self::UseStimulusOnSource => take_source_verb(cx, SourceVerb::Use),
+            Self::SaveSourceAsStimulus => take_source_verb(cx, SourceVerb::Save),
+            Self::MakeSourceLocalCopy => take_source_verb(cx, SourceVerb::MakeLocalCopy),
+            Self::OpenSourceStimulus => take_source_verb(cx, SourceVerb::Open),
             Self::AscendHierarchy
                 if in_place_session(&cx.state.symbol.in_place, cx.model).is_some() =>
             {
@@ -1306,6 +1307,53 @@ fn chosen_stimuli(cx: &Cx<'_, DesignFeature>) -> Vec<StimulusId> {
         &cx.state.stimulus_browser,
         cx.model,
     )
+}
+
+/// Bring the Stimulus Library to the front, so a verb of the library asked
+/// for from elsewhere acts where its result shows.
+fn into_library(wb: &mut WorkbenchSession) {
+    if wb.workspace != Workspace::Stimulus {
+        wb.activate(Workspace::Stimulus);
+    }
+}
+
+/// What a verb on the chosen stimulus asks for while none is chosen: inside
+/// the library the list is in front; elsewhere the reader is told where.
+const fn choose_a_stimulus(workspace: Workspace) -> &'static str {
+    if matches!(workspace, Workspace::Stimulus) {
+        "select a stimulus"
+    } else {
+        "select a stimulus in the Stimulus Library"
+    }
+}
+
+/// Why a verb on the selected sources cannot act now: it needs the schematic
+/// they are drawn on in front, then whatever the sources themselves lack.
+fn source_verb_refusal(
+    verb: SourceVerb,
+    schematic: bool,
+    model: &crate::workbench::app_state::Model,
+) -> Option<&'static str> {
+    if !schematic {
+        return Some(SourceVerbRefusal::NoDrawing.reason());
+    }
+    on_source::refusal(verb, model).map(SourceVerbRefusal::reason)
+}
+
+/// Take a verb on the selected sources; what it says, or why it could not
+/// act, goes to the status line.
+fn take_source_verb(cx: &mut Cx<'_, DesignFeature>, verb: SourceVerb) {
+    let outcome = on_source::take(
+        verb,
+        &mut cx.state.stimulus_link,
+        &mut cx.state.selected_stimulus_definition,
+        cx.model,
+        cx.wb,
+    );
+    match outcome {
+        Ok(Some(line)) | Err(line) => cx.wb.prompt(line),
+        Ok(None) => {}
+    }
 }
 
 /// The slots' facts a check reads and publishes against: the runs', as the

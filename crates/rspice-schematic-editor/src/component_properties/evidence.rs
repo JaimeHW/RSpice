@@ -160,7 +160,7 @@ fn stimulus_body(
             result: ComponentPropertyDialogResult::MakeLocalCopy,
         });
         verbs.push(Verb {
-            label: "Open in library",
+            label: "Open in Stimulus Library",
             unavailable: None,
             hover: "Show the stimulus this source follows in the Stimulus Library workspace",
             result: ComponentPropertyDialogResult::OpenInLibrary,
@@ -425,7 +425,11 @@ mod tests {
         let context = follower_context();
 
         let clean = stimulus_verbs(&draft, &context);
-        for verb in ["Use stimulus…", "Make local copy", "Open in library"] {
+        for verb in [
+            "Use stimulus…",
+            "Make local copy",
+            "Open in Stimulus Library",
+        ] {
             assert!(
                 clean
                     .iter()
@@ -448,7 +452,7 @@ mod tests {
         assert!(
             dirty
                 .iter()
-                .any(|(label, disabled)| label == "Open in library" && !disabled),
+                .any(|(label, disabled)| label == "Open in Stimulus Library" && !disabled),
             "opening the stimulus reads nothing of the draft: {dirty:?}"
         );
         let local = stimulus_verbs(

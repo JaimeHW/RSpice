@@ -122,9 +122,6 @@ pub mod workbench {
             arm_stretch_selection_in, armed_stretch_selection_authority,
             cancel_armed_stretch_selection_in,
         };
-        pub(crate) use dialogs::stimulus_link::{
-            StimulusLinkMode, open_stimulus_link, show_stimulus_definition,
-        };
         pub(crate) use dialogs::subcircuit_symbol::SubcircuitSymbolDialogState;
         pub(crate) use dialogs::symbol_definition::SymbolImportDialogState;
         pub(crate) use schematic::conductor_routes::{
