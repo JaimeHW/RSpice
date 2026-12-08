@@ -390,43 +390,54 @@ fn more(ui: &mut Ui, hidden: &[(String, String)], all: &[(String, String)]) {
 }
 
 /// The cursors' readings, `A 1 ms 3.3 V · B 2 ms 0 V · Δ 1 ms −3.3 V`, or
-/// nothing while neither is placed.
+/// nothing while neither is placed. A cursor outside what the plot draws
+/// reads a dash, and so does the difference.
 fn cursor_readout(
     realization: &StimulusRealization,
     cursors: CursorPair,
     unit: &str,
     digits: usize,
 ) -> Option<String> {
-    let reading = |time: f64| -> (String, Option<f64>) {
-        match realization.trace.reading_at(time) {
-            Some(TraceReading::Sample { value, .. }) => {
-                (fmt_reading(value, unit, digits), Some(value))
+    let reading = |time: f64| -> Option<(String, Option<f64>)> {
+        match realization.trace.reading_at(time)? {
+            TraceReading::Sample { value, .. } => {
+                Some((fmt_reading(value, unit, digits), Some(value)))
             }
-            Some(TraceReading::Band {
+            TraceReading::Band {
                 minimum, maximum, ..
-            }) => (
+            } => Some((
                 format!(
                     "{} to {}",
                     fmt_reading(minimum, unit, digits),
                     fmt_reading(maximum, unit, digits)
                 ),
                 None,
-            ),
-            None => ("\u{2014}".to_owned(), None),
+            )),
         }
     };
     let mut parts = Vec::new();
     let mut values = [None, None];
+    let mut outside = false;
     for (slot, (letter, at)) in [("A", cursors.a), ("B", cursors.b)].into_iter().enumerate() {
         let Some(time) = at else { continue };
-        let (text, value) = reading(time);
-        values[slot] = value;
+        let text = match reading(time) {
+            Some((text, value)) => {
+                values[slot] = value;
+                text
+            }
+            None => {
+                outside = true;
+                "\u{2014}".to_owned()
+            }
+        };
         parts.push(format!(
             "{letter} {} {text}",
             fmt_reading(time, "s", digits)
         ));
     }
-    if let (Some(a), Some(b)) = (cursors.a, cursors.b) {
+    if outside && cursors.a.is_some() && cursors.b.is_some() {
+        parts.push("\u{394} \u{2014}".to_owned());
+    } else if let (Some(a), Some(b)) = (cursors.a, cursors.b) {
         let difference = match values {
             [Some(first), Some(second)] => {
                 format!(" {}", fmt_reading(second - first, unit, digits))
@@ -1014,5 +1025,37 @@ fn unit(stage: &Stage) -> &'static str {
     match stage.working.kind() {
         crate::state::stimulus_library::definition::StimulusKind::Voltage => "V",
         crate::state::stimulus_library::definition::StimulusKind::Current => "A",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::simulation::stimulus_realize::{PreviewTiming, PreviewVariables, SpanChoice};
+
+    /// A cursor left past what the plot draws reads a dash, and so does the
+    /// difference: the value nearest the window's edge is a value at another
+    /// time, and a difference taken from it would be a number nobody drew.
+    #[test]
+    fn a_cursor_outside_the_drawn_window_reads_a_dash() {
+        let library = crate::state::stimulus_library::fixtures::library();
+        let record = library.by_name("vdd_ramp_1ms").expect("the fixture");
+        let realization = StimulusRealization::of(
+            record,
+            SpanChoice::Fit,
+            PreviewTiming::default(),
+            &PreviewVariables::none(),
+            None,
+        );
+        let cursors = CursorPair {
+            a: Some(2e-3),
+            b: Some(1.0),
+        };
+        let readout = cursor_readout(&realization, cursors, "V", 3).expect("two cursors");
+        let parts = readout.split(" \u{b7} ").collect::<Vec<_>>();
+        assert_eq!(parts.len(), 3, "{readout}");
+        assert!(!parts[0].ends_with('\u{2014}'), "{readout}");
+        assert!(parts[1].ends_with(" \u{2014}"), "{readout}");
+        assert_eq!(parts[2], "\u{394} \u{2014}", "{readout}");
     }
 }

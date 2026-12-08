@@ -167,9 +167,25 @@ impl WaveformTrace {
         }
     }
 
-    /// What this trace reads at a time, or `None` when it has nothing to read.
+    /// What this trace reads at a time, or `None` when it has nothing to read
+    /// there: a time outside what it draws reads nothing, since the value
+    /// nearest the edge is a value at another time.
     #[must_use]
     pub fn reading_at(&self, time: f64) -> Option<TraceReading> {
+        let (first, last, slack) = match self {
+            Self::Curve(samples) => {
+                let (first, last) = (samples.first()?.0, samples.last()?.0);
+                (first, last, (last - first).abs() * 1e-9)
+            }
+            Self::Envelope { columns, .. } => {
+                let (first, last) = (columns.first()?.time, columns.last()?.time);
+                let pitch = (last - first) / columns.len().saturating_sub(1).max(1) as f64;
+                (first, last, pitch / 2.0)
+            }
+        };
+        if !(first - slack..=last + slack).contains(&time) {
+            return None;
+        }
         match self {
             // Nearest rather than interpolated: the curve is the engine's own
             // samples, and a value between two of them is a number the run
@@ -684,5 +700,25 @@ mod tests {
             curve.reading_at(0.25e-3),
             Some(TraceReading::Sample { value, .. }) if (value - 2e-3).abs() < 1e-5
         ));
+    }
+
+    /// A time outside what a trace draws reads nothing: a cursor left at
+    /// 500 µs reads no value off a curve drawn over the first microsecond,
+    /// where the nearest sample is a value at another time.
+    #[test]
+    fn a_time_outside_the_drawn_span_reads_nothing() {
+        let curve = sample_trace(&spec("SIN(0 2m 1meg)"), window(1e-6), timing(1e-3));
+        assert!(matches!(curve, WaveformTrace::Curve(_)), "{curve:?}");
+        assert!(curve.reading_at(0.5e-6).is_some());
+        assert_eq!(curve.reading_at(500e-6), None);
+        assert_eq!(curve.reading_at(-1e-6), None);
+
+        let band = sample_trace(
+            &spec("PULSE(5 1 0 1n 1n 1u 2u)"),
+            window(1e-3),
+            timing(1e-3),
+        );
+        assert!(band.reading_at(1e-3).is_some());
+        assert_eq!(band.reading_at(2e-3), None);
     }
 }
