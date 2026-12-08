@@ -96,10 +96,17 @@ pub enum StimulusDefinitionError {
 impl fmt::Display for StimulusDefinitionError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            // The sentence the editor states under the name field, so a name
+            // refused here and refused there reads the same.
+            Self::Name(name) if name.trim().is_empty() => write!(
+                formatter,
+                "A stimulus needs a name. A name is one word that starts with a letter or _ \
+                 and holds only letters, digits and the characters _ . # : %."
+            ),
             Self::Name(name) => write!(
                 formatter,
-                "'{name}' is not a SPICE identifier. A stimulus is named the way a source is, \
-                 so the name must be one word the netlist reader accepts."
+                "'{name}' cannot be a stimulus name. A name is one word that starts with a \
+                 letter or _ and holds only letters, digits and the characters _ . # : %."
             ),
             Self::NotASource(kind) => write!(
                 formatter,

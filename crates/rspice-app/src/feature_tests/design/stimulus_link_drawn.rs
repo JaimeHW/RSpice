@@ -638,7 +638,10 @@ fn the_save_name_is_refused_in_the_models_own_words() {
     let component = instance_of(&app, id);
 
     let invalid = extract_refusal(&app.state.model, &component, "two words").expect("refused");
-    assert!(invalid.contains("is not a SPICE identifier"), "{invalid}");
+    assert!(
+        invalid.contains("'two words' cannot be a stimulus name"),
+        "{invalid}"
+    );
     let duplicate = extract_refusal(&app.state.model, &component, "sensor_drive").expect("refused");
     assert!(
         duplicate.contains("This project already has a stimulus named 'sensor_drive'"),
