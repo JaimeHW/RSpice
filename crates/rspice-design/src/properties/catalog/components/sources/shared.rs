@@ -23,8 +23,10 @@ pub(super) fn source_symbol_property(
 
 impl PropertyCatalog {
     /// Add the DC level a waveform source carries, which its line writes as
-    /// `DC` ahead of the waveform. A sheet that names its own DC level, as
-    /// the noise sheet does, keeps it.
+    /// `DC` ahead of the waveform when it is set, 0 included. Empty, it shows
+    /// nothing: the line then has no DC term and an operating point takes the
+    /// waveform's value at t = 0. A sheet that names its own DC level, as the
+    /// noise sheet does, keeps it.
     pub(super) fn add_dc_level(sheet: &mut PropertySheet, unit: &str) {
         if sheet.get("dc").is_some() {
             return;
@@ -33,10 +35,11 @@ impl PropertyCatalog {
             PropertyDefinition::new("dc")
                 .with_display_name("DC level")
                 .with_description(
-                    "Its level in an operating point and a DC sweep; a transient follows the waveform",
+                    "Its level in an operating point and a DC sweep; empty, the operating point \
+                     takes the waveform's value at t = 0. A transient follows the waveform",
                 )
                 .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::number(0.0))
+                .with_default(PropertyValue::string(""))
                 .with_unit(unit)
                 .with_order(19)
                 .with_category("DC"),

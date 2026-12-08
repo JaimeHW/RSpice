@@ -201,4 +201,37 @@ mod tests {
             Some("A")
         );
     }
+
+    /// A DC level shows a number only where the line writes that number when
+    /// the field is left empty: never on a waveform source, whose empty level
+    /// writes no DC term, and never on an RF port, whose empty DC voltage is a
+    /// pure termination.
+    #[test]
+    fn a_dc_level_hints_zero_only_where_an_empty_one_writes_zero() {
+        let registry = PropertyCatalog::new();
+        let dc_reading = |kind| {
+            registry
+                .get(kind)
+                .and_then(|sheet| sheet.get("dc"))
+                .unwrap_or_else(|| panic!("{kind:?} has a DC field"))
+                .empty_reading()
+        };
+        for kind in [
+            ComponentType::VoltageSourcePulse,
+            ComponentType::CurrentSourceSin,
+            ComponentType::VoltageSourcePwl,
+            ComponentType::CurrentSourcePwlFile,
+            ComponentType::VoltageSourceRandom,
+            ComponentType::RfPort,
+        ] {
+            assert_eq!(dc_reading(kind), "", "{kind:?}");
+        }
+        for kind in [
+            ComponentType::VoltageSourceAc,
+            ComponentType::CurrentSourceNoise,
+        ] {
+            let reading = dc_reading(kind);
+            assert!(reading.starts_with('0'), "{kind:?}: {reading:?}");
+        }
+    }
 }

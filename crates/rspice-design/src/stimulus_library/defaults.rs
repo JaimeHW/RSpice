@@ -94,12 +94,27 @@ const PWL_FILE: [(&str, &str); 6] = [
 
 /// What an empty `field` of a `kind` source means, as its line spells it.
 ///
-/// `None` for a field the type does not have. The DC level every type
-/// carries is `0`; a DC source's level is its value, `0` too.
+/// `None` for a field the type does not have, and for every field of a part
+/// that is not an independent source: an RF port's fields mean what its own
+/// sheet says.
+///
+/// An empty DC level writes no DC term on a waveform source, so its entry is
+/// the empty text: an operating point then takes the waveform's value at
+/// t = 0, as SPICE does, and the field shows no number the line does not
+/// carry. A DC or DC / AC source's level is `0`, and so is a noise source's,
+/// whose line always opens with its DC level.
 #[must_use]
 pub fn field_default(kind: ComponentType, field: &str) -> Option<&'static str> {
+    use super::definition::StimulusFamily;
     use ComponentType as K;
+    let family = StimulusFamily::of(kind)?;
     let field = field.to_ascii_lowercase();
+    if field == "dc" {
+        return Some(match family {
+            StimulusFamily::Dc | StimulusFamily::Trnoise => "0",
+            _ => "",
+        });
+    }
     let current = matches!(
         kind,
         K::CurrentSource
@@ -130,13 +145,12 @@ pub fn field_default(kind: ComponentType, field: &str) -> Option<&'static str> {
             .map(|index| values[index])
     };
     match kind {
-        K::VoltageSource | K::CurrentSource => (field == "dc").then_some("0"),
+        K::VoltageSource | K::CurrentSource => None,
         K::VoltageSourceAc | K::CurrentSourceAc => match field.as_str() {
-            "dc" | "acphase" | "phase" => Some("0"),
+            "acphase" | "phase" => Some("0"),
             "ac" => Some("1"),
             _ => None,
         },
-        _ if field == "dc" => Some("0"),
         K::VoltageSourcePulse => {
             first(["v1", "v2"], ["0", full_scale]).or_else(|| find(&PULSE_TIMING))
         }
@@ -199,18 +213,39 @@ mod tests {
         );
     }
 
-    /// Every waveform type has a DC level, and it is zero.
+    /// An empty DC level on a waveform source writes no DC term, so the table
+    /// holds no number for it; a DC, DC / AC or noise source writes `DC 0`.
     #[test]
-    fn every_waveform_type_has_a_zero_dc_level() {
+    fn an_empty_dc_level_is_zero_only_where_the_line_writes_zero() {
         for kind in [
             ComponentType::VoltageSourcePulse,
             ComponentType::CurrentSourceSin,
+            ComponentType::VoltageSourceExp,
             ComponentType::VoltageSourcePwl,
             ComponentType::CurrentSourcePwlFile,
-            ComponentType::VoltageSourceNoise,
+            ComponentType::VoltageSourceSffm,
+            ComponentType::CurrentSourceAm,
+            ComponentType::VoltageSourcePat,
             ComponentType::CurrentSourceRandom,
         ] {
+            assert_eq!(field_default(kind, "dc"), Some(""), "{kind:?}");
+        }
+        for kind in [
+            ComponentType::VoltageSource,
+            ComponentType::CurrentSourceAc,
+            ComponentType::VoltageSourceNoise,
+        ] {
             assert_eq!(field_default(kind, "dc"), Some("0"), "{kind:?}");
+        }
+    }
+
+    /// A part that is not an independent source has no entry, whatever its
+    /// fields are called: an RF port's DC voltage is empty for a pure
+    /// termination, not zero.
+    #[test]
+    fn a_part_that_is_not_a_source_has_no_entry() {
+        for field in ["dc", "ac", "td", "phase"] {
+            assert_eq!(field_default(ComponentType::RfPort, field), None, "{field}");
         }
     }
 }

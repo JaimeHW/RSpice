@@ -2868,4 +2868,86 @@ mod independent_source_lowering_tests {
             assert_generated_cards_parse(&generator, &main);
         }
     }
+
+    /// A DC level typed into a waveform source's Properties is written, 0
+    /// included; left empty, the line carries no DC term, so an operating
+    /// point takes the waveform's value at t = 0.
+    #[test]
+    fn a_dc_level_typed_as_zero_is_written_and_an_empty_one_is_not() {
+        use rspice_design::properties::PropertyCatalog;
+        use rspice_design::properties::component::{
+            apply_properties_with_sheet, collect_properties_with_sheet,
+        };
+        use rspice_vocabulary::property::PropertyValue;
+
+        let catalog = PropertyCatalog::new();
+        let line = |typed: Option<&str>| {
+            let mut component =
+                Component::new(9, ComponentType::VoltageSourcePulse, Point::origin())
+                    .with_name_value("V1", "0");
+            component.params = "v2=1".to_owned();
+            let sheet = catalog.get(component.kind);
+            let mut values = collect_properties_with_sheet(&component, sheet);
+            if let Some(level) = typed {
+                values.insert("dc".to_owned(), PropertyValue::expression(level));
+            }
+            apply_properties_with_sheet(&mut component, &values, sheet).expect("it applies");
+            let schematic = Schematic::default();
+            let mut generator =
+                NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
+            let main = generator
+                .generate_independent_source(&component, &nodes(), "V1")
+                .unwrap_or_else(|| panic!("{:?}", generator.errors()));
+            assert_generated_cards_parse(&generator, &main);
+            main
+        };
+        let zero = line(Some("0"));
+        assert!(
+            zero.starts_with("V1 source_p source_n DC 0 PULSE("),
+            "{zero}"
+        );
+        let empty = line(None);
+        assert!(empty.starts_with("V1 source_p source_n PULSE("), "{empty}");
+    }
+
+    /// A sine stimulus retyped to a pulse drives its followers with a pulse
+    /// train that never stops: the sine's phase is not carried, so the pulse
+    /// writer finds no pulse count in it.
+    #[test]
+    fn a_sine_retyped_to_a_pulse_drives_its_followers_with_an_endless_train() {
+        use rspice_design::stimulus_library::definition::{StimulusDefinition, StimulusFamily};
+        use rspice_design::stimulus_library::library::StimulusLibrary;
+
+        let mut sine = StimulusDefinition::new("drive", ComponentType::VoltageSourceSin, || 1)
+            .expect("a stimulus");
+        sine.params = "va=1 freq=1k phase=90".to_owned();
+        let pulse = sine.with_family(StimulusFamily::Pulse);
+        let mut library = StimulusLibrary::default();
+        library.insert(pulse.clone()).expect("the library takes it");
+        let mut follower = Component::new(9, ComponentType::VoltageSourceSin, Point::origin())
+            .with_name_value("V1", "");
+        pulse.use_on(&mut follower).expect("it follows");
+
+        let schematic = Schematic::default();
+        let mut generator = NetlistGenerator::new(
+            &schematic,
+            crate::netlist_gen::NetlistSourceData::project(
+                &crate::netlist_gen::FixtureSourceFiles,
+                None,
+                &library,
+            ),
+        );
+        let main = generator
+            .generate_independent_source(&follower, &nodes(), "V1")
+            .unwrap_or_else(|| panic!("{:?}", generator.errors()));
+        let line = main
+            .lines()
+            .find(|line| line.starts_with("V1 "))
+            .unwrap_or_else(|| panic!("no drive line: {main}"));
+        assert_eq!(
+            line, "V1 source_p source_n PULSE(0 1 0 1n 1n 1u 2u)",
+            "{main}"
+        );
+        assert_generated_cards_parse(&generator, &main);
+    }
 }
