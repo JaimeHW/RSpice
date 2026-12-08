@@ -1,8 +1,8 @@
 //! The Stimulus Library's list driven through the whole application: New ▸
 //! makes the type picked and puts its name up to type, several rows go with
 //! one question, a problem on the Problems page opens its field, Copy and
-//! Paste carry a stimulus to another project, and a stimulus opened from
-//! another workspace is shown however the list was narrowed.
+//! Paste carry a stimulus to another project, and a stimulus opened from a
+//! source is shown however the list was narrowed.
 
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, Pos2};
@@ -18,7 +18,6 @@ use rspice_app_state::state::stimulus_library::fixtures;
 use rspice_app_state::workbench::app_state::diagnostic_store::{DiagnosticInputs, DiagnosticRoute};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
-use rspice_app_workbench::workbench::framework::requests::OpenStimulusDefinition;
 
 /// The fixture library open in the Stimulus Library on `selection`.
 fn library_on(selection: &str) -> Replay {
@@ -276,11 +275,11 @@ fn copy_and_paste_carry_a_stimulus_to_another_project() {
     assert_eq!(drive_lines(&app), before);
 }
 
-/// A stimulus opened from another workspace is listed and selected however
+/// A stimulus opened from a source it drives is listed and selected however
 /// the list was narrowed: the filter that hid it lets go, the scope that
 /// left it out widens, and its folded type opens.
 #[test]
-fn a_stimulus_opened_from_another_workspace_is_shown_and_selected_in_the_list() {
+fn a_stimulus_opened_from_a_source_is_shown_and_selected_in_the_list() {
     let mut app = rc_following("bridge_cal_step");
     app.state
         .model
@@ -306,17 +305,30 @@ fn a_stimulus_opened_from_another_workspace_is_shown_and_selected_in_the_list() 
             .navigator_trees
             .for_workspace(Workspace::Stimulus)
             .toggle(folded_node(StimulusFamily::Pulse));
-        state.workbench.activate(Workspace::Simulate);
+        state.workbench.activate(Workspace::Design);
     }
     replay.frames(Vec::new());
-    // What Simulate's Open on a source's stimulus raises, as the schematic's
-    // Open in library does.
-    replay
+    // The drive's Component Properties, as a double-click opens them, and
+    // their Open in library.
+    let drive = replay
         .app
         .state
-        .workbench
-        .outbox
-        .push(OpenStimulusDefinition("bridge_cal_step".to_owned()));
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.name == "VIN")
+        .map(|component| component.id)
+        .expect("the drive");
+    replay.app.state.open_property_editor(drive);
+    let controls = replay.frames(Vec::new());
+    let open = controls
+        .iter()
+        .find(|control| control.label == "Open in library")
+        .unwrap_or_else(|| panic!("the drive's properties offer no Open in library"))
+        .center;
+    replay.press_at(open);
     replay.frames(Vec::new());
 
     let state = &replay.app.state;
