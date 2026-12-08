@@ -1138,6 +1138,7 @@ define_messages! {
     StimulusPwlApply => "Apply",
     StimulusPwlCancel => "Cancel",
     StimulusImportFile => "Import file…",
+    StimulusImportTypeChanged => "'{name}' was not imported: this stimulus changed type while the file was being chosen",
     StimulusNoFileStored => "no file stored",
     StimulusStoredFileDetail => "{name} · {size} stored",
     StimulusRecording => "Recording",

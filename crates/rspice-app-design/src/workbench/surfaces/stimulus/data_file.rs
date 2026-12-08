@@ -11,7 +11,9 @@ use egui::Ui;
 
 use crate::simulation::table_route::{Recording, recording};
 use crate::state::PropertySheet;
-use crate::state::stimulus_library::definition::{StimulusId, StoredDataFile, WAVE_CHANNEL};
+use crate::state::stimulus_library::definition::{
+    StimulusFamily, StimulusId, StoredDataFile, WAVE_CHANNEL,
+};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::workbench::MessageId;
@@ -78,8 +80,14 @@ pub(super) fn open_import(ui: &Ui, stimulus: StimulusId, into: ImportInto) -> Re
 }
 
 /// The file the picker has read, once it has, for the stimulus it was opened
-/// for: an import for a stimulus no longer on screen is dropped.
-pub(super) fn collect_import(ui: &Ui, stage: &Stage, actions: &mut Vec<StageAction>) {
+/// for: an import for a stimulus no longer on screen is dropped, and one for
+/// a stimulus whose type has changed since is refused, saying so.
+pub(super) fn collect_import(
+    ui: &Ui,
+    cx: &Cx<'_, DesignFeature>,
+    stage: &Stage,
+    actions: &mut Vec<StageAction>,
+) {
     let Some(outcome) = file_exchange::take_opened_binary(ui.ctx(), egui::Id::new(IMPORT_ID))
     else {
         return;
@@ -94,6 +102,12 @@ pub(super) fn collect_import(ui: &Ui, stage: &Stage, actions: &mut Vec<StageActi
         return;
     };
     match outcome {
+        Ok(Some(file)) if !takes(into, stage.held.family()) => {
+            actions.push(StageAction::Refused(cx.wb.messages().format(
+                MessageId::StimulusImportTypeChanged,
+                &[("name", &file.name)],
+            )));
+        }
         Ok(Some(file)) => actions.push(StageAction::Imported {
             into,
             name: file.name,
@@ -101,6 +115,17 @@ pub(super) fn collect_import(ui: &Ui, stage: &Stage, actions: &mut Vec<StageActi
         }),
         Ok(None) => {}
         Err(refusal) => actions.push(StageAction::Refused(refusal)),
+    }
+}
+
+/// Whether a stimulus of this type takes a file picked for `into`: a point
+/// table goes into a PWL shape, and a data file into a shape that reads one.
+/// The browser's picker answers while the page goes on, so the type may have
+/// changed while the file was being chosen.
+fn takes(into: ImportInto, family: StimulusFamily) -> bool {
+    match into {
+        ImportInto::Points => family == StimulusFamily::Pwl,
+        ImportInto::File => matches!(family, StimulusFamily::PwlFile | StimulusFamily::WaveFile),
     }
 }
 
@@ -377,7 +402,20 @@ pub(super) fn wave_height(
 
 #[cfg(test)]
 mod tests {
-    use super::size_text;
+    use super::{ImportInto, StimulusFamily, size_text, takes};
+
+    /// A file picked for one type is not taken by a stimulus whose type was
+    /// changed while the picker was open.
+    #[test]
+    fn a_file_picked_for_one_type_is_not_taken_by_another() {
+        assert!(takes(ImportInto::Points, StimulusFamily::Pwl));
+        assert!(!takes(ImportInto::Points, StimulusFamily::Sin));
+        assert!(!takes(ImportInto::Points, StimulusFamily::PwlFile));
+        assert!(takes(ImportInto::File, StimulusFamily::PwlFile));
+        assert!(takes(ImportInto::File, StimulusFamily::WaveFile));
+        assert!(!takes(ImportInto::File, StimulusFamily::Pwl));
+        assert!(!takes(ImportInto::File, StimulusFamily::Sin));
+    }
 
     #[test]
     fn a_size_is_read_in_kilobytes_and_megabytes() {

@@ -548,7 +548,7 @@ fn paint(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, stage: &Stage, actions: &mut V
     in_band(ui, footer_rect, |ui| {
         footer::show(ui, cx, stage, actions);
     });
-    data_file::collect_import(ui, stage, actions);
+    data_file::collect_import(ui, cx, stage, actions);
 }
 
 /// Lay one row out from both ends at once.
