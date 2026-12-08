@@ -15,7 +15,8 @@
 //! - a whole value of a part whose value is a number the engine reads, a
 //!   passive's or a source's, which may be a bare name (`RLOAD`): a part whose
 //!   value names a model (a diode, a transistor) names no parameter there;
-//! - a whole parameter value (`W=W1`);
+//! - a whole parameter value (`W=W1`), but not a source's data file or
+//!   pattern bits, which are a file's name and a bit string;
 //! - the right-hand side of a `.param` card.
 //!
 //! What does not: a name a block declares as its own parameter, read inside
@@ -188,7 +189,7 @@ fn walk(libraries: &LibraryManager, projection: &DesignProjection) -> DesignPara
                 let Some(text) = entry.value else {
                     continue;
                 };
-                for name in names_in(text, true) {
+                for name in names_in(text, reads_a_whole_parameter(component, entry.key)) {
                     found(
                         name,
                         Some(component.id),
@@ -226,6 +227,17 @@ fn reads_a_number(component: &Component) -> bool {
             component.kind,
             ComponentType::Resistor | ComponentType::Capacitor | ComponentType::Inductor
         )
+}
+
+/// Whether a part's whole parameter value is an expression the engine reads,
+/// which may be a bare name (`W=W1`). A source's data file names a file and
+/// its pattern's bits are a bit string, so there only an expression in braces
+/// or quotes reads a name.
+fn reads_a_whole_parameter(component: &Component, key: &str) -> bool {
+    !(component.kind.is_source()
+        && ["file", "data"]
+            .iter()
+            .any(|text| key.eq_ignore_ascii_case(text)))
 }
 
 /// The names `text` reads: those of each expression in braces or single
@@ -316,7 +328,7 @@ pub fn names_read_by(component: &Component) -> Vec<String> {
     for entry in parameter_entries(&component.params).map_while(Result::ok) {
         for name in entry
             .value
-            .map(|text| names_in(text, true))
+            .map(|text| names_in(text, reads_a_whole_parameter(component, entry.key)))
             .unwrap_or_default()
         {
             take(name);

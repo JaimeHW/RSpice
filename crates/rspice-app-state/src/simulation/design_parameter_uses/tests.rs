@@ -151,6 +151,32 @@ fn a_blocks_own_parameters_are_not_uses_inside_it_and_its_places_carry_the_occur
     assert_eq!(places(&uses, "RBIAS"), ["/XA/R1 value", "/XB/R1 value"]);
 }
 
+/// A source's data file is a file's name and its pattern's bits are a bit
+/// string: neither names a variable, while the source's other fields still
+/// do, in the design and in what one source reads.
+#[test]
+fn a_sources_data_file_and_pattern_bits_name_no_variable() {
+    let file = part(
+        1,
+        ComponentType::VoltageSourcePwlFile,
+        "V1",
+        "",
+        "file=bench.csv vscale=GAIN",
+    );
+    let bits = part(
+        2,
+        ComponentType::VoltageSourcePat,
+        "V2",
+        "",
+        "vhi=VHI data=b0101",
+    );
+    let uses = Design::new(drawing(vec![file.clone(), bits.clone()], ""), &[]).uses();
+
+    assert_eq!(uses.names().collect::<Vec<_>>(), ["GAIN", "VHI"]);
+    assert_eq!(names_read_by(&file), ["GAIN"]);
+    assert_eq!(names_read_by(&bits), ["VHI"]);
+}
+
 #[test]
 fn the_design_is_walked_once_for_one_projection() {
     let root = drawing(
