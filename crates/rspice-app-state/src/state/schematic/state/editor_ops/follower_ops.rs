@@ -10,4 +10,23 @@ impl SchematicState {
     pub fn retype_followers(&mut self, stimulus: StimulusId, kind: ComponentType) -> usize {
         self.design.retype_followers(stimulus, kind)
     }
+
+    /// Write what a stimulus library step sets on the source `id`, outside
+    /// this drawing's history; false when the drawing holds no such source.
+    pub fn set_source_drive(
+        &mut self,
+        id: u64,
+        kind: ComponentType,
+        value: &str,
+        params: &str,
+        follows: Option<StimulusId>,
+    ) -> bool {
+        let written = self
+            .design
+            .set_source_drive(id, kind, value, params, follows);
+        if written {
+            self.session.is_dirty = true;
+        }
+        written
+    }
 }

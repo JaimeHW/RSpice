@@ -76,6 +76,7 @@ mod shelf;
 mod show_in_netlist;
 mod stimulus_browser;
 mod stimulus_browser_drawn;
+mod stimulus_history;
 mod stimulus_link_drawn;
 mod stimulus_placement;
 mod stimulus_surface;

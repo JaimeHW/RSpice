@@ -1,0 +1,361 @@
+//! The project's stimuli as steps of the one Undo.
+//!
+//! Every change to the stimulus library, a new stimulus, a copy, a rename, a
+//! type change, a field, a delete, is one step holding the library as it was
+//! and as it became, beside every source the same gesture rewrote: a source
+//! saved as a new stimulus, or the followers a delete gave their own values.
+//! The step sits in the global order with the drawings' own steps, so Undo
+//! takes back whichever was made last and a source is never left following a
+//! stimulus the project does not hold.
+//!
+//! A follower's drawn type is the stimulus's, so a step that changes a
+//! stimulus's type redraws every follower in every cell view the workspace
+//! holds, in both directions: it is read from the library each time rather
+//! than recorded, so a follower placed since is redrawn as well.
+//!
+//! A step stands on what its last move left. Undo refuses, saying why, when
+//! the library or a source it rewrote changed since, when it would delete a
+//! stimulus a source still follows, or when it would change the quantity of
+//! one in use: each would leave a design that does not run, and the step
+//! never overwrites the newer work to get there.
+
+use super::*;
+use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusId};
+use crate::state::{Component, StimulusLibrary};
+
+/// What a stimulus step writes on a source: its type, its line fields and
+/// the stimulus it follows. Everything else on the source is the drawing's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SourceDrive {
+    kind: ComponentType,
+    value: String,
+    params: String,
+    follows: Option<StimulusId>,
+}
+
+impl SourceDrive {
+    fn of(component: &Component) -> Self {
+        Self {
+            kind: component.kind,
+            value: component.value.clone(),
+            params: component.params.clone(),
+            follows: component.follows,
+        }
+    }
+}
+
+/// One source a stimulus step rewrote, as it was and as it became.
+#[derive(Debug, Clone)]
+struct SourceChange {
+    document: CellViewRef,
+    component_id: u64,
+    before: SourceDrive,
+    after: SourceDrive,
+}
+
+/// One committed change to the project's stimuli.
+#[derive(Debug, Clone)]
+pub struct StimulusLibraryRecord {
+    description: String,
+    before: StimulusLibrary,
+    after: StimulusLibrary,
+    sources: Vec<SourceChange>,
+}
+
+impl Model {
+    /// Make `library` the project's stimuli and rewrite each source in
+    /// `sources` (the cell view it is drawn in, and the source as it is to
+    /// be) as one step of Undo described by `description`. False when
+    /// nothing changes.
+    ///
+    /// Refused, with the sentence to show, while the project is read-only,
+    /// when a stimulus would leave the library while a source not rewritten
+    /// here still follows it, and when a stimulus in use would change
+    /// quantity.
+    pub fn publish_stimulus_library(
+        &mut self,
+        library: StimulusLibrary,
+        sources: Vec<(CellViewRef, Component)>,
+        description: impl Into<String>,
+    ) -> Result<bool, String> {
+        if self.safe_mode.project_read_only() {
+            return Err(READ_ONLY.to_owned());
+        }
+        let mut changes = Vec::new();
+        for (document, candidate) in sources {
+            let placed = placed_source(self, &document, candidate.id).ok_or_else(|| {
+                format!(
+                    "{} is no longer in {}.",
+                    candidate.spice_instance_name(),
+                    document.display_path()
+                )
+            })?;
+            let (before, after) = (SourceDrive::of(&placed), SourceDrive::of(&candidate));
+            if before != after {
+                if document_read_only(self, &document) {
+                    return Err(format!(
+                        "{} cannot change: '{}' is read-only.",
+                        candidate.spice_instance_name(),
+                        document.display_path()
+                    ));
+                }
+                changes.push(SourceChange {
+                    document,
+                    component_id: candidate.id,
+                    before,
+                    after,
+                });
+            }
+        }
+        let record = StimulusLibraryRecord {
+            description: description.into(),
+            before: self.workspace.content.stimulus_library.clone(),
+            after: library,
+            sources: changes,
+        };
+        if record.before == record.after && record.sources.is_empty() {
+            return Ok(false);
+        }
+        if let Some(refusal) = record.consequence_refusal(self, true) {
+            return Err(refusal);
+        }
+        record.write(self, true);
+        self.push_project_record(
+            RecordHeader::project_only(),
+            ProjectDesignBody::StimulusLibrary(Box::new(record)),
+        );
+        Ok(true)
+    }
+
+    /// Delete `stimulus`, giving every source that follows it, in every cell
+    /// view the workspace holds, the stimulus's values as its own in the same
+    /// step, and count those sources.
+    ///
+    /// Refused, naming the source, when a follower cannot have its own copy:
+    /// a file follower whose file is not on disk would lose its data.
+    pub fn delete_stimulus(&mut self, stimulus: StimulusId) -> Result<usize, String> {
+        let mut library = self.workspace.content.stimulus_library.clone();
+        let deleted = library
+            .delete(stimulus)
+            .ok_or_else(|| "This project no longer has that stimulus.".to_owned())?;
+        let mut sources = Vec::new();
+        for user in self.stimulus_users(stimulus) {
+            let Some(mut source) = placed_source(self, &user.cell_view, user.component_id) else {
+                continue;
+            };
+            if let Some(refusal) = self.local_copy_refusal(&source) {
+                return Err(refusal);
+            }
+            self.workspace
+                .content
+                .stimulus_library
+                .make_local_copy(&mut source)?;
+            sources.push((user.cell_view, source));
+        }
+        let count = sources.len();
+        self.publish_stimulus_library(
+            library,
+            sources,
+            format!("delete stimulus {}", deleted.name()),
+        )?;
+        Ok(count)
+    }
+
+    /// Whether the project history's next step `undo` (or redo) is a change
+    /// to the stimuli: what Undo and Redo take on the Stimulus Library.
+    #[must_use]
+    pub fn next_project_step_is_stimulus_library(&self, undo: bool) -> bool {
+        let stack = if undo {
+            &self.project_design_history.undo
+        } else {
+            &self.project_design_history.redo
+        };
+        stack
+            .last()
+            .is_some_and(|record| matches!(record.body, ProjectDesignBody::StimulusLibrary(_)))
+    }
+}
+
+/// The sentence a read-only project answers a library change with.
+const READ_ONLY: &str = "The project is open read-only, so its stimuli cannot be changed.";
+
+impl StimulusLibraryRecord {
+    pub(super) fn description(&self) -> &str {
+        &self.description
+    }
+
+    pub(super) fn after_design_matches(&self, state: &Model) -> bool {
+        self.stands_on(state, true)
+    }
+
+    pub(super) fn before_design_matches(&self, state: &Model) -> bool {
+        self.stands_on(state, false)
+    }
+
+    pub(super) fn validate_mutation(&self, state: &Model, operation: &str) -> Result<(), String> {
+        if state.safe_mode.project_read_only() {
+            return Err(READ_ONLY.to_owned());
+        }
+        self.consequence_refusal(state, operation == "redone")
+            .map_or(Ok(()), Err)
+    }
+
+    pub(super) fn apply_before(&mut self, state: &mut Model) -> Result<(), String> {
+        self.cross(state, false)
+    }
+
+    pub(super) fn apply_after(&mut self, state: &mut Model) -> Result<(), String> {
+        self.cross(state, true)
+    }
+
+    /// Take the step `forward` (redo) or back (undo), when it still stands on
+    /// what its last move left.
+    fn cross(&self, state: &mut Model, forward: bool) -> Result<(), String> {
+        let operation = if forward { "redone" } else { "undone" };
+        if !self.stands_on(state, !forward) {
+            return Err(format!(
+                "The stimulus change cannot be {operation} because the stimuli or the sources \
+                 it changed have changed since."
+            ));
+        }
+        self.validate_mutation(state, operation)?;
+        self.write(state, forward);
+        Ok(())
+    }
+
+    /// Whether the library and every source this step rewrote are as the
+    /// step left them on its `after` side (or its `before` side).
+    fn stands_on(&self, state: &Model, after: bool) -> bool {
+        let library = if after { &self.after } else { &self.before };
+        state.workspace.content.stimulus_library == *library
+            && self.sources.iter().all(|change| {
+                let drive = if after { &change.after } else { &change.before };
+                placed_source(state, &change.document, change.component_id)
+                    .is_some_and(|placed| SourceDrive::of(&placed) == *drive)
+            })
+    }
+
+    /// Why moving to the `forward` side (or back) would leave a design that
+    /// does not run: a stimulus leaving the library that a source this step
+    /// does not rewrite still follows, or a stimulus in use changing
+    /// quantity.
+    fn consequence_refusal(&self, state: &Model, forward: bool) -> Option<String> {
+        let (from, to) = if forward {
+            (&self.before, &self.after)
+        } else {
+            (&self.after, &self.before)
+        };
+        for held in from.definitions() {
+            let changed_quantity = to.get(held.id()).map(|kept| kept.kind() != held.kind());
+            if changed_quantity == Some(false) {
+                continue;
+            }
+            let users = state
+                .stimulus_users(held.id())
+                .into_iter()
+                .filter(|user| !self.rewrites_away(user, held.id(), forward))
+                .map(|user| format!("{} in {}", user.reference, user.cell_view.display_path()))
+                .collect::<Vec<_>>();
+            if users.is_empty() {
+                continue;
+            }
+            let users = users.join(", ");
+            return Some(if changed_quantity == Some(true) {
+                format!(
+                    "'{}' cannot change between voltage and current while sources follow it \
+                     ({users}).",
+                    held.name()
+                )
+            } else {
+                format!(
+                    "'{}' cannot be deleted while sources follow it ({users}).",
+                    held.name()
+                )
+            });
+        }
+        None
+    }
+
+    /// Whether this step, moving `forward` (or back), rewrites `user` to
+    /// follow something other than `stimulus`.
+    fn rewrites_away(&self, user: &StimulusUser, stimulus: StimulusId, forward: bool) -> bool {
+        self.sources.iter().any(|change| {
+            let target = if forward {
+                &change.after
+            } else {
+                &change.before
+            };
+            change.component_id == user.component_id
+                && change
+                    .document
+                    .key()
+                    .eq_ignore_ascii_case(&user.cell_view.key())
+                && target.follows != Some(stimulus)
+        })
+    }
+
+    /// Write this step's `after` side (or its `before` side): the library,
+    /// each source it rewrote, and every follower of a stimulus whose type
+    /// moved redrawn as that type.
+    fn write(&self, state: &mut Model, after: bool) {
+        let (from, library) = if after {
+            (&self.before, &self.after)
+        } else {
+            (&self.after, &self.before)
+        };
+        let retyped = library
+            .definitions()
+            .iter()
+            .filter(|held| {
+                from.get(held.id())
+                    .is_some_and(|was| was.component_type() != held.component_type())
+            })
+            .map(StimulusDefinition::id)
+            .collect::<Vec<_>>();
+        state.workspace.content.stimulus_library = library.clone();
+        for change in &self.sources {
+            let drive = if after { &change.after } else { &change.before };
+            write_source(state, change, drive);
+        }
+        for stimulus in retyped {
+            state.retype_followers(stimulus);
+        }
+    }
+}
+
+/// The source `component_id` as `document` holds it, the drawing in front
+/// read live.
+fn placed_source(state: &Model, document: &CellViewRef, component_id: u64) -> Option<Component> {
+    schematic_for_reference(state, document)?
+        .document()
+        .components
+        .iter()
+        .find(|component| component.id == component_id)
+        .cloned()
+}
+
+/// Write `drive` onto the source `change` names, in the drawing in front or
+/// in the workspace's buffer for its cell view, and mark that view unsaved.
+fn write_source(state: &mut Model, change: &SourceChange, drive: &SourceDrive) {
+    let SourceDrive {
+        kind,
+        value,
+        params,
+        follows,
+    } = drive;
+    let key = change.document.key();
+    if state.workspace.content.active_schematic_reference() == change.document {
+        state
+            .schematic
+            .set_source_drive(change.component_id, *kind, value, params, *follows);
+    } else if let Some(mut buffer) = state.workspace.schematic_editor_mut(&key) {
+        buffer
+            .editor
+            .set_source_drive(change.component_id, *kind, value, params, *follows);
+    }
+    for open in &mut state.workspace.content.open_views {
+        if open.reference.key().eq_ignore_ascii_case(&key) {
+            open.dirty = true;
+        }
+    }
+}

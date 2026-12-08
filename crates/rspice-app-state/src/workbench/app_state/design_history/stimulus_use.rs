@@ -99,24 +99,15 @@ impl Model {
     /// reason, rather than leaving a source whose data has gone.
     pub fn make_local_copy(&mut self, component_id: u64) -> Result<String, String> {
         let expected = self.placed_component(component_id)?;
-        let library = &self.workspace.content.stimulus_library;
-        let name = library
+        let name = self
+            .workspace
+            .content
+            .stimulus_library
             .drive_of(&expected)
             .stimulus()
             .map(|stimulus| stimulus.name().to_owned());
-        let driven = library.driven(&expected);
-        if let Some(reference) = crate::simulation::stimulus_realize::data_file_reference(&driven) {
-            let path = crate::simulation::table_route::resolved(
-                &reference,
-                self.workspace.content.project.data_root(),
-            );
-            if !std::path::Path::new(&path).is_file() {
-                return Err(format!(
-                    "{} cannot have its own copy: its data file '{reference}' is not on disk, \
-                     and only the stimulus stores its contents.",
-                    expected.spice_instance_name()
-                ));
-            }
+        if let Some(refusal) = self.local_copy_refusal(&expected) {
+            return Err(refusal);
         }
         let mut candidate = expected.clone();
         self.workspace
@@ -128,6 +119,28 @@ impl Model {
         Ok(match name {
             Some(name) => format!("{reference} has its own copy of {name}'s values."),
             None => format!("{reference} has its own values."),
+        })
+    }
+
+    /// Why the follower `expected` cannot have its own copy of what it
+    /// drives, if it cannot.
+    ///
+    /// A local source reads its data file from disk, never from a stimulus's
+    /// stored copy, so a file follower is made local only while the file it
+    /// names is there to be read.
+    pub(super) fn local_copy_refusal(&self, expected: &crate::state::Component) -> Option<String> {
+        let driven = self.workspace.content.stimulus_library.driven(expected);
+        let reference = crate::simulation::stimulus_realize::data_file_reference(&driven)?;
+        let path = crate::simulation::table_route::resolved(
+            &reference,
+            self.workspace.content.project.data_root(),
+        );
+        (!std::path::Path::new(&path).is_file()).then(|| {
+            format!(
+                "{} cannot have its own copy: its data file '{reference}' is not on disk, and \
+                 only the stimulus stores its contents.",
+                expected.spice_instance_name()
+            )
         })
     }
 

@@ -33,6 +33,7 @@ mod reference_preparation;
 mod renumber;
 mod setup_rename;
 mod simulation_setup;
+mod stimulus_library;
 mod stimulus_use;
 mod test_catalog;
 mod veriloga_build;
@@ -119,6 +120,7 @@ pub enum ProjectDesignBody {
     ProjectPropertiesEdit(Box<project_properties_edit::ProjectPropertiesEditRecord>),
     LibraryReferenceEdit(Box<library_reference_edit::LibraryReferenceEditRecord>),
     DesignPolicyEdit(Box<design_policy_edit::DesignPolicyEditRecord>),
+    StimulusLibrary(Box<stimulus_library::StimulusLibraryRecord>),
 }
 
 /// Reference-changing history is prepared exactly once before navigation or a
@@ -1436,6 +1438,7 @@ impl ProjectDesignBody {
             Self::ProjectPropertiesEdit(record) => record.after_design_matches(state),
             Self::LibraryReferenceEdit(record) => record.after_design_matches(state),
             Self::DesignPolicyEdit(record) => record.after_design_matches(state),
+            Self::StimulusLibrary(record) => record.after_design_matches(state),
         }
     }
 
@@ -1454,6 +1457,7 @@ impl ProjectDesignBody {
             Self::ProjectPropertiesEdit(record) => record.before_design_matches(state),
             Self::LibraryReferenceEdit(record) => record.before_design_matches(state),
             Self::DesignPolicyEdit(record) => record.before_design_matches(state),
+            Self::StimulusLibrary(record) => record.before_design_matches(state),
         }
     }
 
@@ -1472,6 +1476,7 @@ impl ProjectDesignBody {
             Self::ProjectPropertiesEdit(record) => record.validate_mutation(state, operation),
             Self::LibraryReferenceEdit(record) => record.validate_mutation(state, operation),
             Self::DesignPolicyEdit(record) => record.validate_mutation(state, operation),
+            Self::StimulusLibrary(record) => record.validate_mutation(state, operation),
         }
     }
 
@@ -1490,6 +1495,7 @@ impl ProjectDesignBody {
             Self::ProjectPropertiesEdit(record) => record.description(),
             Self::LibraryReferenceEdit(record) => record.description(),
             Self::DesignPolicyEdit(record) => record.description(),
+            Self::StimulusLibrary(record) => record.description(),
         }
     }
 
@@ -1514,6 +1520,7 @@ impl ProjectDesignBody {
             Self::ProjectPropertiesEdit(record) => record.apply_before(state),
             Self::LibraryReferenceEdit(record) => record.apply_before(state),
             Self::DesignPolicyEdit(record) => record.apply_before(state),
+            Self::StimulusLibrary(record) => record.apply_before(state),
         }
     }
 
@@ -1538,6 +1545,7 @@ impl ProjectDesignBody {
             Self::ProjectPropertiesEdit(record) => record.apply_after(state),
             Self::LibraryReferenceEdit(record) => record.apply_after(state),
             Self::DesignPolicyEdit(record) => record.apply_after(state),
+            Self::StimulusLibrary(record) => record.apply_after(state),
         }
     }
 }

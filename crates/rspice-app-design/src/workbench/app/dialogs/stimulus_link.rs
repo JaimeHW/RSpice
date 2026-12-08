@@ -411,21 +411,14 @@ pub fn commit_save(
     )
     .map_err(|error| error.to_string())?;
     let name = definition.name().to_owned();
-    let id = definition.id();
-    // The library first, then the instance, and the library back out if the
-    // instance refuses. The other order leaves a source following a stimulus
-    // the project does not hold, over a save the reader was told had failed.
-    model
-        .workspace
-        .content
-        .stimulus_library
+    // The new stimulus and the source that now follows it are one step of the
+    // project's Undo, so undoing the save takes both back.
+    let mut library = model.workspace.content.stimulus_library.clone();
+    library
         .insert(definition)
         .map_err(|error| error.to_string())?;
-    if let Err(refusal) = model.edit_component_transaction(&expected, candidate, "save as stimulus")
-    {
-        let _ = model.workspace.content.stimulus_library.delete(id);
-        return Err(refusal);
-    }
+    let document = model.workspace.content.active_schematic_reference();
+    model.publish_stimulus_library(library, vec![(document, candidate)], "save as stimulus")?;
     *selected_definition = Some(name.clone());
     Ok(format!(
         "Saved {} as stimulus {name}; it follows {name} now.",

@@ -45,6 +45,39 @@ impl Schematic {
         retyped
     }
 
+    /// Write what a stimulus library step sets on the source `id`: its type,
+    /// its line fields and the stimulus it follows. False when the drawing
+    /// holds no such source.
+    ///
+    /// Outside the drawing's history, as [`Self::retype_followers`] is: the
+    /// change is one step of the library's, which the project history takes
+    /// back with the library itself.
+    pub fn set_source_drive(
+        &mut self,
+        id: u64,
+        kind: crate::schematic::component_type::ComponentType,
+        value: &str,
+        params: &str,
+        follows: Option<crate::stimulus_library::definition::StimulusId>,
+    ) -> bool {
+        let Some(component) = self
+            .document
+            .unstamped_mut()
+            .components
+            .iter_mut()
+            .find(|component| component.id == id)
+        else {
+            return false;
+        };
+        value.clone_into(&mut component.value);
+        params.clone_into(&mut component.params);
+        component.kind = kind;
+        component.follows = follows;
+        self.document.touch();
+        self.invalidate_topology();
+        true
+    }
+
     /// Make a just-placed source follow `stimulus`, inside the operation that
     /// placed it: the link is set and the source keeps only its own fields.
     pub fn set_placed_follows(
