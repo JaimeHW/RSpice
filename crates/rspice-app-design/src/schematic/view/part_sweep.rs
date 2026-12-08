@@ -408,7 +408,12 @@ pub(crate) fn swept_texts(model: &Model) -> HashMap<u64, String> {
         let text = if parameter == PRINCIPAL_VALUE {
             summary
         } else {
-            let driven = model.workspace.content.stimulus_library.driven(part);
+            // The part's value as the test drives it: a source the test
+            // chooses a stimulus for reads the stimulus's.
+            let driven = model.test_stimuli().driven(
+                Some(&model.workspace.content.active_schematic_reference()),
+                part,
+            );
             format!("{} {parameter}={summary}", driven.value.trim())
         };
         texts.insert(part.id, text);
@@ -552,4 +557,52 @@ pub(super) fn with_swept_part(
         .map_or(0, |last| last + 1);
     targets.insert(at, part);
     targets
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::stimulus_library::definition::StimulusDefinition;
+    use crate::workbench::design::test_host::DesignTestHost;
+    use rspice_simulation_contract::run_set::AxisTarget;
+
+    /// A swept parameter of a source the test drives with a stimulus of its
+    /// own choosing is lettered after the chosen stimulus's value, not the
+    /// drawn one: the sweep sets that source as the test drives it.
+    #[test]
+    fn a_swept_chosen_source_letters_the_chosen_value() {
+        let mut host = DesignTestHost::default();
+        let model = &mut host.model;
+        let mut vin = Component::new(
+            41,
+            ComponentType::VoltageSource,
+            rspice_design_model::Point::new(0, 0),
+        );
+        vin.name = "VIN".to_owned();
+        vin.value = "1".to_owned();
+        model.schematic.document_mut_for_test().components.push(vin);
+        let mut bias = StimulusDefinition::new("vin_bias", ComponentType::VoltageSource, || 0)
+            .expect("a stimulus");
+        bias.value = "2.5".to_owned();
+        let id = bias.id();
+        model
+            .workspace
+            .content
+            .stimulus_library
+            .insert(bias)
+            .expect("the library takes it");
+        model
+            .choose_test_stimulus(41, id)
+            .expect("the test chooses the bias");
+        let mut axis =
+            RunSetDimension::new("acmag", RunSetDimensionKind::InstanceParameter, &["1", "2"]);
+        axis.target = AxisTarget::InstanceParameter {
+            part: Some(InstancePath::root().child("VIN").expect("a name")),
+            parameter: "acmag".to_owned(),
+        };
+        model.sim_setup.run_set.dimensions.push(axis);
+
+        let text = swept_texts(model).remove(&41).expect("VIN is swept");
+        assert!(text.starts_with("2.5 acmag="), "{text}");
+    }
 }
