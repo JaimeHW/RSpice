@@ -130,8 +130,10 @@ const NEW_TEST: &str = "New test";
 const EDIT_SETUP: &str = "Edit setup";
 /// What a press of the chip offers, where it opens the popover.
 const CHOOSE: &str = "choose the run mode, the test and the nominal point Run runs";
-/// The chip's width, whatever it says, so the toolbar never moves.
-const CHIP_WIDTH: f32 = 236.0;
+/// The chip's width, whatever it says, so the toolbar never moves: room
+/// for a single run's line to name two model sections at a whole
+/// temperature, `Single run · −40 °C · 2 sections`.
+const CHIP_WIDTH: f32 = 264.0;
 /// The popover's width, and the air between it and the chip over it, as the
 /// approved design draws them.
 const POPOVER_WIDTH: f32 = 340.0;
@@ -524,8 +526,12 @@ fn nominal_point(model: &Model) -> String {
         model.sim_setup.reference_pvt.temperature_celsius,
         model.preferences.quantity_presentation_policy(),
     );
+    // A count stays whole with what it counts where the line is shortened.
     match sections_label(model) {
-        Some(sections) => format!("{temperature} \u{00b7} {sections}"),
+        Some(sections) => format!(
+            "{temperature} \u{00b7} {}",
+            sections.replace(' ', "\u{00a0}")
+        ),
         None => temperature,
     }
 }
@@ -1845,7 +1851,7 @@ mod tests {
         let copy = idle(&model);
         assert_eq!(
             copy.summary,
-            "Single run \u{00b7} 27 \u{00b0}C \u{00b7} 2 sections"
+            "Single run \u{00b7} 27 \u{00b0}C \u{00b7} 2\u{00a0}sections"
         );
         assert!(
             copy.accessibility.contains(&format!(
