@@ -1410,7 +1410,7 @@ fn an_unresolved_device_model_is_named_at_prepare_rather_than_at_dispatch() {
     assert!(
         error
             .message()
-            .contains("Add a model file that defines these models"),
+            .ends_with("define it in the design with a .model or .subckt line."),
         "{error}"
     );
 }

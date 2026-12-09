@@ -1411,7 +1411,7 @@ pub fn touchstone_export_policy<'a>(
 }
 
 /// Refuse a deck whose devices name a model nothing defines, from the
-/// flattening its preparation already made.
+/// flattening its preparation already made. Every such part is named.
 pub(crate) fn reject_unresolved_models_in(
     parsed: &rspice_core::Netlist,
     flattened: &rspice_core::netlist::FlattenedNetlist,
@@ -1421,11 +1421,8 @@ pub(crate) fn reject_unresolved_models_in(
     if unresolved.is_empty() {
         return Ok(());
     }
-
-    const LISTED_REFERENCES: usize = 5;
     let listed = unresolved
         .iter()
-        .take(LISTED_REFERENCES)
         .map(|reference| {
             format!(
                 "{} ({}) references unknown model '{}'",
@@ -1434,18 +1431,16 @@ pub(crate) fn reject_unresolved_models_in(
         })
         .collect::<Vec<_>>()
         .join("; ");
-    let remaining = unresolved.len().saturating_sub(LISTED_REFERENCES);
-    let truncation = if remaining == 0 {
-        String::new()
+    let remedy = if unresolved.len() == 1 {
+        "Add a model file that defines it, or define it in the design with a .model or \
+         .subckt line."
     } else {
-        format!("; … and {remaining} more")
+        "Add a model file that defines them, or define them in the design with .model or \
+         .subckt lines."
     };
     Err(PreparationError::new(
         PreparationStage::ModelBindings,
-        format!(
-            "{listed}{truncation}. Add a model file that defines these models, or define them in \
-             the design with .model or .subckt lines."
-        ),
+        format!("{listed}. {remedy}"),
     ))
 }
 
