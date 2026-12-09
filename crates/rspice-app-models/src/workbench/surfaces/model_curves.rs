@@ -31,7 +31,9 @@ use rspice_simulation::model_curves::{
 use crate::state::model_library::{LibraryPartKind, ModelLibrary};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::{Button, SegmentedWidth, busy_mark, segmented};
+use crate::ui::widgets::{
+    Button, SegmentedWidth, busy_mark, segmented, segmented_natural_width, select, select_width,
+};
 
 use solving::{Answer, Solving};
 pub use subject::{NoBench, curve_model_of_part};
@@ -90,6 +92,9 @@ pub struct ModelCurvesState {
     solving: Option<Arc<Solving>>,
     /// What the reader is typing into the bias strip.
     drafts: strip::Drafts,
+    /// Each bench's defaults for a model, read off its card, shown in the
+    /// strip before the first answer is in.
+    defaults: HashMap<BenchOf, Option<Biases>>,
     /// The part last shown, as the benches measure it, by the library text
     /// and part it was built from: reading a library's text into a model is
     /// done once, not every frame.
@@ -238,13 +243,27 @@ pub fn show_model_curves(ui: &mut Ui, subject: &CurveSubject, state: &mut ModelC
         return;
     }
     // The strip shows the biases of what is drawn; before anything is, the
-    // ones the reader set.
+    // ones the reader set, else the bench's defaults.
     let shown_biases = drawn
         .as_deref()
         .and_then(|answer| answer.as_ref().ok())
         .filter(|set| set.fixture == fixture)
         .map(|set| set.biases.clone())
-        .or(chosen);
+        .or(chosen)
+        .or_else(|| {
+            state
+                .defaults
+                .entry(bench_of)
+                .or_insert_with(|| {
+                    rspice_simulation::model_curves::default_biases(
+                        &subject.model,
+                        fixture,
+                        &rspice_core::NoAbort,
+                    )
+                    .ok()
+                })
+                .clone()
+        });
     if let Some(biases) = strip::bias_strip(
         ui,
         &mut state.drafts,
@@ -261,11 +280,22 @@ pub fn show_model_curves(ui: &mut Ui, subject: &CurveSubject, state: &mut ModelC
         }
         return;
     }
-    match drawn.as_deref() {
-        Some(Ok(set)) => panes::show_panes(ui, set, &subject.datasheet),
-        Some(Err(error)) => panes::message(ui, &error.to_string()),
-        None => panes::message(ui, "Solving the curves."),
-    }
+    // The panes stand clear of the pane's edges.
+    egui::Frame::NONE
+        .inner_margin(egui::Margin {
+            left: 0,
+            right: 12,
+            top: 4,
+            bottom: 8,
+        })
+        .show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            match drawn.as_deref() {
+                Some(Ok(set)) => panes::show_panes(ui, set, &subject.datasheet),
+                Some(Err(error)) => panes::message(ui, &error.to_string(), false),
+                None => panes::message(ui, "Solving the curves.", false),
+            }
+        });
 }
 
 /// What the reader did in the bench band.
@@ -314,14 +344,39 @@ fn bench_band(
         .iter()
         .position(|candidate| *candidate == fixture)
         .unwrap_or_default();
-    if segmented(
-        &mut row,
-        "model-curves-bench",
-        &titles,
-        &mut index,
-        SegmentedWidth::Natural,
-    ) {
-        actions.fixture = fixtures.get(index).copied();
+    // The benches side by side where they fit beside the band's buttons, else
+    // a list that opens.
+    let buttons = if solving {
+        Button::new("Cancel").measured_width(&row) + 80.0
+    } else {
+        Button::new("Restore defaults").measured_width(&row)
+    };
+    if segmented_natural_width(&row, &titles) + buttons + 8.0 <= row.available_width() {
+        if segmented(
+            &mut row,
+            "model-curves-bench",
+            &titles,
+            &mut index,
+            SegmentedWidth::Natural,
+        ) {
+            actions.fixture = fixtures.get(index).copied();
+        }
+    } else {
+        let options = titles
+            .iter()
+            .map(|title| (*title).to_owned())
+            .collect::<Vec<_>>();
+        let width = select_width(&row, &options).min(row.available_width() - buttons - 8.0);
+        if let Some(picked) = select(
+            &mut row,
+            "model-curves-bench-list",
+            "Bench",
+            titles[index],
+            &options,
+            width.max(80.0),
+        ) {
+            actions.fixture = fixtures.get(picked).copied();
+        }
     }
     row.with_layout(Layout::right_to_left(Align::Center), |row| {
         row.spacing_mut().item_spacing.x = 4.0;

@@ -11,7 +11,7 @@ use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::compact_mono_input_with_unit;
 
 /// Room for a value with a prefix and four figures.
-const WELL_W: f32 = 76.0;
+const WELL_W: f32 = 92.0;
 /// Room for a list of values.
 const LIST_W: f32 = 132.0;
 
@@ -176,48 +176,58 @@ pub(super) fn bias_strip(
             ui.set_min_width(ui.available_width());
             ui.set_min_height(row_h - 8.0);
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                // A bias's name and its wells wrap as one, twelve points
+                // from the next.
+                ui.spacing_mut().item_spacing = vec2(12.0, 4.0);
                 let enabled = shown.is_some();
-                ui.add_enabled_ui(enabled, |ui| {
-                    if fixture.temperature_family() {
-                        name(ui, "T");
-                        let response = compact_mono_input_with_unit(
-                            ui,
-                            "Temperatures",
-                            &mut drafts.temperatures,
-                            LIST_W,
-                            "°C",
-                        );
-                        committed |= taken(&response);
-                        ui.add_space(12.0);
-                    }
-                    let mut well = 0;
-                    for field in fixture.fields() {
-                        name(ui, field.name);
-                        let count = match field.kind {
-                            BiasKind::Range { .. } => 2,
-                            BiasKind::Value | BiasKind::Steps => 1,
-                        };
-                        for part in 0..count {
-                            if part == 1 {
-                                ui.label(RichText::new("to").color(t.color.text_faint));
+                if fixture.temperature_family() {
+                    wrap_for(ui, group_width(ui, "T", &[LIST_W]));
+                    ui.add_enabled_ui(enabled, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            name(ui, "T");
+                            let response = compact_mono_input_with_unit(
+                                ui,
+                                "Temperatures",
+                                &mut drafts.temperatures,
+                                LIST_W,
+                                "°C",
+                            );
+                            committed |= taken(&response);
+                        });
+                    });
+                }
+                let mut well = 0;
+                for field in fixture.fields() {
+                    let count = match field.kind {
+                        BiasKind::Range { .. } => 2,
+                        BiasKind::Value | BiasKind::Steps => 1,
+                    };
+                    let width = if field.kind == BiasKind::Steps {
+                        LIST_W
+                    } else {
+                        WELL_W
+                    };
+                    wrap_for(ui, group_width(ui, field.name, &vec![width; count]));
+                    ui.add_enabled_ui(enabled, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            name(ui, field.name);
+                            for part in 0..count {
+                                if part == 1 {
+                                    ui.label(RichText::new("to").color(t.color.text_faint));
+                                }
+                                if let Some(text) = drafts.wells.get_mut(well + part) {
+                                    let response = compact_mono_input_with_unit(
+                                        ui, field.name, text, width, field.unit,
+                                    );
+                                    committed |= taken(&response);
+                                }
                             }
-                            let width = if field.kind == BiasKind::Steps {
-                                LIST_W
-                            } else {
-                                WELL_W
-                            };
-                            if let Some(text) = drafts.wells.get_mut(well) {
-                                let response = compact_mono_input_with_unit(
-                                    ui, field.name, text, width, field.unit,
-                                );
-                                committed |= taken(&response);
-                            }
-                            well += 1;
-                        }
-                        ui.add_space(12.0);
-                    }
-                });
+                        });
+                    });
+                    well += count;
+                }
                 if let Some(refusal) = &drafts.refused {
                     ui.label(
                         RichText::new(refusal)
@@ -245,6 +255,34 @@ pub(super) fn bias_strip(
             drafts.refused = Some(refusal);
             None
         }
+    }
+}
+
+/// The width a bias takes in the strip: its name, then its wells, a range's
+/// two joined by "to".
+fn group_width(ui: &Ui, name: &str, wells: &[f32]) -> f32 {
+    let measure = |text: &str, font: egui::FontId| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE)
+            .size()
+            .x
+    };
+    let name = measure(name, theme::sans(tokens::FS_1, FontWeight::Medium));
+    let joins = if wells.len() > 1 {
+        measure("to", theme::sans(tokens::FS_1, FontWeight::Regular)) + 8.0
+    } else {
+        0.0
+    };
+    name + 4.0 + wells.iter().sum::<f32>() + joins
+}
+
+/// Start a new row of the strip when what comes next, `width` wide, would
+/// run past its edge. A group of widgets is laid out before its width is
+/// known, so the strip wraps it itself.
+fn wrap_for(ui: &mut Ui, width: f32) {
+    let at_start = ui.cursor().min.x <= ui.max_rect().left() + 0.5;
+    if !at_start && ui.cursor().min.x + width > ui.max_rect().right() {
+        ui.end_row();
     }
 }
 

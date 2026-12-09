@@ -47,6 +47,19 @@ pub(super) fn show_panes(ui: &mut Ui, set: &CurveSet, datasheet: &[DatasheetPoin
     temperatures.sort_unstable();
     temperatures.dedup();
     let several_temperatures = temperatures.len() > 1;
+    // Where nothing drew, each cause is said once, not once a pane.
+    let curves = set.panes.iter().flat_map(|pane| &pane.curves);
+    if curves.clone().next().is_some() && curves.clone().all(|curve| curve.outcome.is_err()) {
+        message(
+            ui,
+            &causes(curves).join(
+                "
+",
+            ),
+            true,
+        );
+        return;
+    }
     let count = set.panes.len().max(1) as f32;
     let height = (ui.available_height() / count).floor();
     for (index, pane) in set.panes.iter().enumerate() {
@@ -124,6 +137,18 @@ fn show_pane(
         .iter()
         .filter_map(|drawn| drawn.curve.outcome.as_ref().ok().map(|data| (drawn, data)))
         .collect::<Vec<_>>();
+    // A pane none of whose curves drew has no axes to draw: it says why.
+    if data.is_empty() {
+        message(
+            ui,
+            &causes(drawn.iter().map(|drawn| drawn.curve)).join(
+                "
+",
+            ),
+            true,
+        );
+        return;
+    }
     let xs = data
         .iter()
         .flat_map(|(_, data)| data.x.iter().copied())
@@ -380,17 +405,32 @@ impl Swatch {
     }
 }
 
-/// `text` where the panes would be, for an answer with nothing to draw.
-pub(super) fn message(ui: &mut Ui, text: &str) {
+/// Why `curves` were not drawn, each cause once.
+fn causes<'a>(curves: impl Iterator<Item = &'a Curve>) -> Vec<&'a str> {
+    let mut causes = Vec::new();
+    for curve in curves {
+        if let Err(cause) = &curve.outcome
+            && !causes.contains(&cause.as_str())
+        {
+            causes.push(cause.as_str());
+        }
+    }
+    causes
+}
+
+/// `text` where the panes would be, for an answer with nothing to draw: in
+/// the error tone where it says why a curve was not drawn.
+pub(super) fn message(ui: &mut Ui, text: &str, error: bool) {
     let t = Tokens::get(ui.ctx());
-    let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+    let ink = if error { t.color.err } else { t.color.text_dim };
+    let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
     let galley = ui.painter().layout(
         text.to_owned(),
         theme::sans(tokens::FS_2, FontWeight::Regular),
-        t.color.text_dim,
-        (rect.width() - 48.0).max(80.0),
+        ink,
+        (rect.width() - 48.0).clamp(80.0, 560.0),
     );
     let at = rect.center() - galley.size() * 0.5;
-    ui.painter()
-        .galley(Pos2::new(at.x, at.y), galley, t.color.text_dim);
+    ui.painter().galley(Pos2::new(at.x, at.y), galley, ink);
 }
