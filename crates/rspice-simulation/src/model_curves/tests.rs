@@ -978,6 +978,40 @@ fn a_raised_abort_cancels_the_curves() {
 }
 
 #[test]
+fn a_curve_job_on_the_shared_pool_answers_what_the_service_answers() {
+    let request = CurveRequest {
+        model: CurveModel::card("D1N4148", CurveDevice::Diode, DIODE),
+        fixture: Fixture::DiodeForward,
+        biases: None,
+    };
+    let (woken, wake) = std::sync::mpsc::channel();
+    let job = CurveJob::start(request.clone(), move || {
+        let _ = woken.send(());
+    });
+    wake.recv_timeout(std::time::Duration::from_secs(600))
+        .expect("the job wakes its caller when the answer is in");
+    assert_eq!(job.take(), Some(run(&request, &NoAbort)));
+    assert_eq!(job.take(), None, "the answer is handed over once");
+}
+
+#[test]
+fn a_cancelled_curve_job_answers_that_it_was_cancelled() {
+    let request = CurveRequest {
+        model: power_fet(),
+        fixture: Fixture::MosOutput,
+        biases: None,
+    };
+    let (woken, wake) = std::sync::mpsc::channel();
+    let job = CurveJob::start(request, move || {
+        let _ = woken.send(());
+    });
+    job.cancel();
+    wake.recv_timeout(std::time::Duration::from_secs(600))
+        .expect("a cancelled job still wakes its caller");
+    assert_eq!(job.take(), Some(Err(CurveRunError::Cancelled)));
+}
+
+#[test]
 fn biases_that_do_not_fit_the_fixture_are_refused_before_any_solve() {
     let model = CurveModel::card("D1N4148", CurveDevice::Diode, DIODE);
     let refused = |values: Vec<BiasValue>, temperatures: Vec<f64>| {

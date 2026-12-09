@@ -21,12 +21,16 @@ use sha2::{Digest as _, Sha256};
 
 mod deck;
 mod fixtures;
+#[cfg(not(target_arch = "wasm32"))]
+mod job;
 mod overlay;
 mod solve;
 #[cfg(test)]
 mod tests;
 
 pub use fixtures::{BiasField, BiasKind};
+#[cfg(not(target_arch = "wasm32"))]
+pub use job::CurveJob;
 pub use overlay::{DatasheetPoints, fit_error_percent};
 
 /// The revision of the request and answer the browser worker exchanges.

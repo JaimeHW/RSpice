@@ -764,7 +764,7 @@ impl Drop for SimulationRunner {
 /// and the work inside each share the machine's cores rather than each task
 /// making threads of its own.
 #[cfg(not(target_arch = "wasm32"))]
-fn shared_task_pool() -> Result<Arc<rayon::ThreadPool>, SimulationError> {
+pub(crate) fn shared_task_pool() -> Result<Arc<rayon::ThreadPool>, SimulationError> {
     static POOL: std::sync::OnceLock<Result<Arc<rayon::ThreadPool>, String>> =
         std::sync::OnceLock::new();
     POOL.get_or_init(|| {
