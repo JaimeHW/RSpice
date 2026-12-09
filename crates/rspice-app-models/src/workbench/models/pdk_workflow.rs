@@ -38,7 +38,7 @@ struct BrowserPendingModelRoot {
 struct BrowserModelImportAuthority {
     project_id: Option<String>,
     project_revision: u64,
-    catalog_digest: crate::product::ContentDigest,
+    catalog_revision: [u64; 2],
     replace_library: Option<String>,
 }
 
@@ -60,7 +60,7 @@ use rspice_simulation::model_import::{
 struct NativeModelImportAuthority {
     project_id: Option<String>,
     project_revision: u64,
-    catalog_digest: crate::product::ContentDigest,
+    catalog_revision: [u64; 2],
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -418,7 +418,7 @@ fn capture_native_model_import_authority(
             .is_open()
             .then(|| model.workspace.content.project.id().to_string()),
         project_revision: model.workspace.content.project.revision().get(),
-        catalog_digest: model.model_library_manager.execution_catalog_digest(),
+        catalog_revision: model.model_library_manager.content_stamp(),
     }
 }
 
@@ -434,7 +434,7 @@ fn native_model_import_authority_is_current(
             .is_open()
             .then(|| model.workspace.content.project.id().to_string())
         && authority.project_revision == model.workspace.content.project.revision().get()
-        && authority.catalog_digest == model.model_library_manager.execution_catalog_digest()
+        && authority.catalog_revision == model.model_library_manager.content_stamp()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -804,7 +804,7 @@ fn start_browser_model_import(
             .is_open()
             .then(|| model.workspace.content.project.id().to_string()),
         project_revision: model.workspace.content.project.revision().get(),
-        catalog_digest: model.model_library_manager.execution_catalog_digest(),
+        catalog_revision: model.model_library_manager.content_stamp(),
         replace_library: replace_library.clone(),
     };
     let repaint = ctx.clone();
@@ -937,8 +937,8 @@ fn poll_browser_model_imports(cx: &mut Cx<'_, ModelsFeature>) {
         let authority_current = completion.authority.project_id == current_project_id
             && completion.authority.project_revision
                 == cx.model.workspace.content.project.revision().get()
-            && completion.authority.catalog_digest
-                == cx.model.model_library_manager.execution_catalog_digest();
+            && completion.authority.catalog_revision
+                == cx.model.model_library_manager.content_stamp();
         let replace_library = completion.authority.replace_library.clone();
         if let Some(candidates) = completion.root_candidates {
             if authority_current {
