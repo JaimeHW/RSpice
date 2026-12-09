@@ -119,6 +119,33 @@ fn a_model_file_from_the_page_is_listed_and_runs_the_section_its_row_picks() {
     );
 }
 
+/// A foundry file's own section names: `typical`, `ff` and `ss`, and none
+/// named `tt`.
+const FOUNDRY: &str = "* One diode in a foundry's sections.\n\
+                       .lib typical\n.model dx d(is=1e-14)\n.endl typical\n\
+                       .lib ff\n.model dx d(is=1e-12)\n.endl ff\n\
+                       .lib ss\n.model dx d(is=1e-16)\n.endl ss\n";
+
+/// A file whose sections are named as a foundry names them, with no `tt`:
+/// `typical` chosen on its row is what one run reads, and nothing asks the
+/// file for a section named after a process.
+#[test]
+fn a_file_with_no_tt_section_runs_the_section_its_row_picks() {
+    let file = Scratch::new("foundry.lib", FOUNDRY);
+    let mut e = Engineer::new_project("foundry");
+    e.add_model_file(&file.0).expect("the file is listed");
+    diode_on_its_anode(&mut e);
+
+    e.setup_page("Models");
+    e.model_section("typical", "typical");
+    let typical = held_at(&e.run(), "a", 50e-9);
+    assert!(
+        (typical - anode(1e-14)).abs() <= 1e-3,
+        "typical: V(a) {typical} against {}",
+        anode(1e-14)
+    );
+}
+
 /// A model file whose include is not there is refused by its name and why,
 /// and the project neither holds nor lists it.
 #[test]
