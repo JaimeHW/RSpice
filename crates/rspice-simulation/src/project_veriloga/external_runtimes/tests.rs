@@ -42,10 +42,8 @@ fn sealed_library(tag: &str) -> (SealedModelExecutionSources, String) {
     .expect("the model file imports");
     let mut catalog = rspice_model_library::ModelCatalog::default();
     catalog.add_library(library);
-    let sealed = crate::model_sources::seal_catalog_execution_sources(
-        &catalog,
-    )
-    .expect("the model file seals");
+    let sealed = crate::model_sources::seal_catalog_execution_sources(&catalog)
+        .expect("the model file seals");
     (sealed, module)
 }
 
