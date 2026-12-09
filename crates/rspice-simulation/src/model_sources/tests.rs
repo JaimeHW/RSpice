@@ -275,6 +275,101 @@ fn the_chosen_section_runs_once_and_at_every_point_of_a_run_set() {
     }
 }
 
+/// A second file, `design.lib`, whose sections are `typical` and `slow`.
+fn with_design_file(
+    catalog: &mut rspice_model_library::ModelCatalog,
+    rows: &mut Vec<rspice_model_library::SimulationPlanModelBinding>,
+    section: Option<&str>,
+) {
+    let (_, library) = crate::model_import::import_project_source_bundle(
+        "design.lib",
+        None,
+        vec![(
+            "design.lib".to_owned(),
+            b".lib typical\n.model rd D (IS=1e-14)\n.endl typical\n\
+              .lib slow\n.model rd D (IS=1e-15)\n.endl slow\n"
+                .to_vec(),
+        )],
+        None,
+    )
+    .expect("the second file imports");
+    let name = library.name.clone();
+    catalog.add_library(library);
+    let mut row = catalog
+        .simulation_plan_binding(&name)
+        .expect("the second file can run");
+    row.selected_corner = section.map(str::to_owned);
+    rows.push(row);
+}
+
+/// The sections the toolbar names are the ones the run reads: the chosen
+/// one, each file's where files differ, the one the nominal process names
+/// where a row chose none, and none for a file without sections or a row
+/// left out of the run.
+#[test]
+fn sections_in_effect_names_what_each_ticked_file_runs() {
+    use rspice_vocabulary::product::ProcessCorner as Process;
+
+    let names = |sections: &SectionsInEffect| {
+        sections
+            .files()
+            .iter()
+            .map(|file| format!("{} {}", file.file, file.section))
+            .collect::<Vec<_>>()
+    };
+
+    let (catalog, rows) = process_file(Some("ff"));
+    let chosen = sections_in_effect(&rows, Process::TT, &catalog);
+    assert_eq!(names(&chosen), ["process ff"]);
+    assert_eq!(chosen.sections(), ["ff"]);
+    assert!(!chosen.left_to_the_process());
+    assert!(chosen.runs_at(Process::TT), "the chosen section runs at TT");
+
+    let (mut catalog, mut rows) = process_file(Some("ff"));
+    with_design_file(&mut catalog, &mut rows, Some("typical"));
+    let two = sections_in_effect(&rows, Process::TT, &catalog);
+    assert_eq!(names(&two), ["process ff", "design typical"]);
+    assert_eq!(two.sections(), ["ff", "typical"]);
+    rows[1].enabled = false;
+    let ticked = sections_in_effect(&rows, Process::TT, &catalog);
+    assert_eq!(
+        names(&ticked),
+        ["process ff"],
+        "an unticked file runs nothing"
+    );
+
+    // Left to the process: TT finds no section, so the run is refused and no
+    // section is named; FF and SS each find one.
+    let (catalog, rows) = process_file(None);
+    let automatic = sections_in_effect(&rows, Process::TT, &catalog);
+    assert!(automatic.files().is_empty());
+    assert!(automatic.left_to_the_process());
+    assert!(!automatic.runs_at(Process::TT));
+    assert!(automatic.runs_at(Process::FF) && automatic.runs_at(Process::SS));
+    let fast = sections_in_effect(&rows, Process::FF, &catalog);
+    assert_eq!(names(&fast), ["process ff"]);
+
+    let (_, plain) = crate::model_import::import_project_source_bundle(
+        "opamp.lib",
+        None,
+        vec![("opamp.lib".to_owned(), b".model qn NPN (BF=100)\n".to_vec())],
+        None,
+    )
+    .expect("a file without sections imports");
+    let mut catalog = rspice_model_library::ModelCatalog::default();
+    let name = plain.name.clone();
+    catalog.add_library(plain);
+    let rows = vec![
+        catalog
+            .simulation_plan_binding(&name)
+            .expect("the file can run"),
+    ];
+    let none = sections_in_effect(&rows, Process::TT, &catalog);
+    assert!(none.files().is_empty() && none.sections().is_empty());
+    assert!(!none.left_to_the_process());
+    assert!(none.runs_at(Process::TT));
+}
+
 #[test]
 fn materialized_cards_leave_their_veriloga_directives_to_the_sealed_runtimes() {
     let cards = ".model fast_d D (IS=1e-14)\n\

@@ -12,6 +12,9 @@ mod process_binding;
 pub use process_binding::ReferenceProcessChoice;
 use process_binding::{ProcessRefusal, library_corners, seals};
 
+mod sections_in_effect;
+pub use sections_in_effect::{FileSection, SectionsInEffect, sections_in_effect};
+
 mod project_provenance;
 pub use project_provenance::prepared_project_model_sources;
 pub(crate) use project_provenance::prepared_project_model_sources_of;

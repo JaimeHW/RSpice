@@ -8,7 +8,7 @@ use rspice_model_library::{ModelLibrary, ProcessCorner};
 use rspice_vocabulary::product::ProcessCorner as CornerProcess;
 
 /// The five processes a reference names.
-const PROCESSES: [CornerProcess; 5] = [
+pub(super) const PROCESSES: [CornerProcess; 5] = [
     CornerProcess::TT,
     CornerProcess::SS,
     CornerProcess::FF,
