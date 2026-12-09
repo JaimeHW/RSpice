@@ -224,7 +224,10 @@ pub(crate) fn read_card(text: &str, subcircuit: bool) -> ReadCard {
             if name.is_empty() || name.eq_ignore_ascii_case("params:") {
                 continue;
             }
-            let expression = value_text.starts_with('{') || value_text.starts_with('\'');
+            // A brace or a quote opens an expression, and a word names a
+            // parameter the file sets with `.param`; both are read at run time.
+            let expression = value_text.starts_with(['{', '\''])
+                || value_text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
             let value = if expression {
                 None
             } else {

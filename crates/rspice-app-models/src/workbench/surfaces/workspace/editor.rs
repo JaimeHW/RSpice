@@ -219,11 +219,11 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
     };
     // The text, as tall as it needs up to two fifths of the page.
     let where_line = match (&document.path, document.new) {
-        (_, true) => "New, not saved yet".to_owned(),
-        (Some(_), false) => document.source_name.clone(),
-        (None, false) => "Built into RSpice".to_owned(),
+        (_, true) => None,
+        (Some(_), false) => Some(document.source_name.clone()),
+        (None, false) => Some("Built into RSpice".to_owned()),
     };
-    section_header(&mut left_ui, "Text", Some(&where_line));
+    section_header(&mut left_ui, "Text", where_line.as_deref());
     let text_size = editor_font::text_size(left_ui.ctx());
     let line_height = editor_font::line_height(text_size);
     let lines = text.lines().count().max(1) as f32;
@@ -371,19 +371,28 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
                 .id_salt(("model-editor-right", key)),
         );
         right_ui.set_clip_rect(right.intersect(ui.clip_rect()));
-        super::super::model_curves::show_text_curves(
-            &mut right_ui,
-            library.as_ref(),
-            &name,
-            if subcircuit {
-                LibraryPartKind::Subcircuit
-            } else {
-                LibraryPartKind::Model
-            },
-            spice_type.as_deref(),
-            &now,
-            &mut cx.state.model_curves,
-        );
+        if let Some(problem) = read.problems.first() {
+            crate::workbench::design_system::empty_state(
+                &mut right_ui,
+                crate::workbench::design_system::WorkbenchIcon::Results,
+                "No curves while the text has a problem",
+                &format!("They come back once line {} reads.", problem.line + 1),
+            );
+        } else {
+            super::super::model_curves::show_text_curves(
+                &mut right_ui,
+                library.as_ref(),
+                &name,
+                if subcircuit {
+                    LibraryPartKind::Subcircuit
+                } else {
+                    LibraryPartKind::Model
+                },
+                spice_type.as_deref(),
+                &now,
+                &mut cx.state.model_curves,
+            );
+        }
     }
     ui.allocate_rect(body, egui::Sense::hover());
     let Some(document) = cx.state.workspace.document_mut(key) else {
@@ -439,7 +448,8 @@ fn report(document: &ModelDocument, read: &card::ReadCard) -> (String, Option<Pr
     if let Some(problem) = read.problems.first() {
         let more = match read.problems.len() {
             1 => String::new(),
-            count => format!(" and {} more", count - 1),
+            2 => " The text has one more problem.".to_owned(),
+            count => format!(" The text has {} more problems.", count - 1),
         };
         return (
             format!("Line {}: {}{more}", problem.line + 1, problem.message),
@@ -447,19 +457,10 @@ fn report(document: &ModelDocument, read: &card::ReadCard) -> (String, Option<Pr
         );
     }
     if document.read_only {
-        return (
-            format!(
-                "Read-only: {} is a file the project reads but does not own.",
-                document.source_name
-            ),
-            None,
-        );
+        return ("Read-only".to_owned(), None);
     }
     if document.new {
-        return (
-            "Not saved yet: Save writes it into the project's own models, read first.".to_owned(),
-            None,
-        );
+        return ("Not saved yet".to_owned(), None);
     }
     if document.dirty() {
         ("Unsaved changes".to_owned(), None)
