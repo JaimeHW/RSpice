@@ -276,14 +276,6 @@ pub enum ModelsWorkbenchDialog {
         /// same card in another library.
         right: Option<(String, String)>,
     },
-    DefinitionConflict {
-        definition: String,
-        scope: crate::state::model_library::ModelConsumerScope,
-        providers: Vec<String>,
-        selected_provider: String,
-        reason: String,
-        error: Option<String>,
-    },
     BindingTrace {
         model: String,
         consumers: Vec<String>,

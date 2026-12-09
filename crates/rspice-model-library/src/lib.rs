@@ -33,8 +33,8 @@ pub use binding::CornerModelBinding;
 #[cfg(any(test, feature = "catalog-test-observation"))]
 pub use catalog::{CATALOG_LIBRARY_SERIALIZATIONS, CATALOG_SORTS};
 pub use catalog::{
-    CapturedHdlSources, ModelCatalog, ModelDefinitionProvider, ProjectModelCommit,
-    ProjectModelTarget, model_library_source_digest,
+    CapturedHdlSources, ModelCatalog, ProjectModelCommit, ProjectModelTarget,
+    model_library_source_digest,
 };
 pub use corner::*;
 pub use definition_metadata::*;
@@ -51,5 +51,6 @@ pub use resolution::*;
 pub use validation::*;
 
 pub use execution::{
-    MaterializedPlanBinding, ModelExecutionPlan, resolve_materialized_definition_namespace,
+    MaterializedPlanBinding, ModelExecutionPlan, NamedModelSources,
+    resolve_materialized_definition_namespace,
 };

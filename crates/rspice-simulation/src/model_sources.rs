@@ -1,7 +1,7 @@
 //! Authentication and materialization of immutable model-source snapshots.
 
-mod binding_authority;
-pub use binding_authority::validate_projected_model_binding_authority;
+mod named_sources;
+pub use named_sources::named_model_sources;
 
 mod catalog_sealing;
 pub use catalog_sealing::{
@@ -27,7 +27,7 @@ use rspice_model_library::is_foreign_platform_absolute_path;
 use rspice_model_library::source_paths::{portable_dependency_target_key, portable_path_key};
 use rspice_model_library::{
     CornerModelBinding, MaterializedPlanBinding, ModelExecutionPlan, ModelLibrary,
-    ModelResolutionRecord, ModelSourceAuthority, ProcessCorner, first_unreachable_source,
+    ModelSourceAuthority, NamedModelSources, ProcessCorner, first_unreachable_source,
     is_portable_absolute_path, resolve_materialized_definition_namespace,
 };
 use rspice_vocabulary::product::{ContentDigest, ProcessCorner as CornerProcess};
@@ -43,7 +43,8 @@ pub struct SealedModelExecutionSources {
     edges: Vec<rspice_core::netlist::SealedSourceEdge>,
     model_library_source_paths: Vec<PathBuf>,
     libraries: Vec<SealedExecutionLibrary>,
-    resolution_records: Vec<ModelResolutionRecord>,
+    /// The source each component names for a definition.
+    named_sources: NamedModelSources,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,7 +86,6 @@ struct SealedExecutionLibrary {
     /// bundle is all a materializer has and a bundle path names bytes.
     provenance: String,
     root_path: PathBuf,
-    source_digest: ContentDigest,
     corners: Vec<ProcessCorner>,
     selected_corner: Option<String>,
     allows_selected_section_override: bool,
@@ -354,7 +354,7 @@ impl SealedModelExecutionSources {
             process,
             selected_library_corners,
             materialized,
-            &self.resolution_records,
+            &self.named_sources,
         )
     }
 
@@ -380,8 +380,8 @@ impl SealedModelExecutionSources {
             let materialized = self
                 .bindings_for_processes(&[*process], sections.keep_the_chosen_section())?
                 .bindings;
-            let (bindings, _) =
-                resolve_materialized_definition_namespace(materialized, &self.resolution_records)?;
+            let bindings =
+                resolve_materialized_definition_namespace(materialized, &self.named_sources)?;
             resolved.extend(bindings);
         }
         Ok(resolved)
@@ -418,7 +418,6 @@ impl SealedModelExecutionSources {
                                     materialized_model_cards: section.materialized_model_cards,
                                 },
                                 library.name.clone(),
-                                library.source_digest,
                                 library.allows_selected_section_override,
                             )?;
                             bindings.push(binding);
@@ -453,7 +452,6 @@ impl SealedModelExecutionSources {
                                 materialized_model_cards,
                             },
                             library.name.clone(),
-                            library.source_digest,
                             false,
                         )?;
                         bindings.push(binding);
@@ -641,7 +639,7 @@ fn root_external_source_paths(source: &str) -> Vec<String> {
 /// host reader; it does not authorize publication or dispatch into a live project.
 pub fn seal_model_sources<F>(
     libraries: Vec<(&ModelLibrary, Option<String>)>,
-    resolution_records: &BTreeMap<String, ModelResolutionRecord>,
+    named_sources: NamedModelSources,
     mut read_external: F,
 ) -> Result<SealedModelExecutionSources, String>
 where
@@ -880,9 +878,6 @@ where
             name: library.name.clone(),
             provenance: library.provenance_label(),
             root_path: root_path.clone(),
-            source_digest: library
-                .pinned_root_digest()
-                .expect("the sealed source closure contains its root pin"),
             corners,
             selected_corner,
             allows_selected_section_override: matches!(
@@ -969,7 +964,7 @@ where
         sources: authenticated_sources,
         edges,
         libraries: sealed_libraries,
-        resolution_records: resolution_records.values().cloned().collect(),
+        named_sources,
     })
 }
 

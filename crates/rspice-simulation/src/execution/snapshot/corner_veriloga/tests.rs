@@ -48,11 +48,8 @@ fn sealed_library(root: &str, files: [(&str, Vec<u8>); 2]) -> SealedModelExecuti
             .expect("the corner library imports");
     let mut catalog = rspice_model_library::ModelCatalog::default();
     catalog.add_library(library);
-    crate::model_sources::seal_catalog_execution_sources(
-        &catalog,
-        &rspice_model_library::ModelResolutionRecords::default(),
-    )
-    .expect("the corner library seals")
+    crate::model_sources::seal_catalog_execution_sources(&catalog)
+        .expect("the corner library seals")
 }
 
 /// `tt` binds `amp` to a 1 mS conductance in `amp_tt.va`, `ss` to `ss_amp`

@@ -1,7 +1,8 @@
-//! What the definition table claims about a name, and what it refuses to.
+//! What the definition table claims about a name.
 //!
-//! Which names are contested, which provider actually executes, where the
-//! section came from, and which placed instances the closure cannot answer for.
+//! Which names more than one library defines, which library is used, where
+//! the section came from, and which placed instances the closure cannot
+//! answer for.
 
 use super::*;
 
@@ -9,76 +10,26 @@ use super::*;
 fn row() -> DefinitionRow {
     DefinitionRow {
         definition: "nch".to_owned(),
-        scope: ModelConsumerScope::PrimitiveModel,
-        providers: vec!["foundry".to_owned(), "vendor".to_owned()],
-        resolution: "resolved · foundry".to_owned(),
-        resolved_provider: Some("foundry".to_owned()),
+        kind: DefinitionKind::Model,
+        sources: vec!["foundry".to_owned(), "vendor".to_owned()],
         sections: vec!["tt".to_owned()],
     }
 }
 
-/// A duplicate the manager settled is not contested.
-///
-/// `contested()` was `providers.len() > 1`, which marked every multi-provider
-/// name — including the ones whose RESOLUTION column, three cells to the right,
-/// already said "resolved · <library>". That inflated the card's own count of
-/// what has to be repaired and offered a conflict dialog for a name that binds.
 #[test]
-fn a_definition_with_a_recorded_provider_is_not_contested() {
-    let settled = row();
-    assert!(
-        !settled.contested(),
-        "a name with a recorded provider binds, so it is not what has to be repaired"
-    );
-
-    let unsettled = DefinitionRow {
-        resolved_provider: None,
-        resolution: "contested · fails closed".to_owned(),
-        ..settled
-    };
-    assert!(
-        unsettled.contested(),
-        "two providers and no decision is the case that fails closed"
-    );
+fn a_name_two_libraries_define_is_used_from_the_first_and_lists_the_other() {
+    let twice = row();
+    assert!(twice.defined_twice());
+    assert_eq!(twice.used_source(), Some("foundry"));
+    assert_eq!(twice.other_sources(), "vendor");
 
     let unique = DefinitionRow {
-        providers: vec!["foundry".to_owned()],
-        resolution: "unique".to_owned(),
-        resolved_provider: None,
-        ..unsettled
-    };
-    assert!(!unique.contested(), "one provider is never contested");
-}
-
-#[test]
-fn a_contested_name_has_no_effective_provider_and_every_provider_is_a_candidate() {
-    // The PROVIDER cell states what executes. For a contested name nothing
-    // does, and printing the first candidate there — which the mockup's
-    // "winning provider" column did — asserts a policy the product refuses.
-    let contested = DefinitionRow {
-        resolved_provider: None,
-        resolution: "contested · fails closed".to_owned(),
+        sources: vec!["foundry".to_owned()],
         ..row()
     };
-    assert_eq!(contested.effective_provider(), None);
-    assert_eq!(contested.other_candidates(), "foundry, vendor");
-
-    let settled = row();
-    assert_eq!(settled.effective_provider(), Some("foundry"));
-    assert_eq!(
-        settled.other_candidates(),
-        "vendor",
-        "the loser of a settled duplicate is kept as a candidate, never dropped"
-    );
-
-    let unique = DefinitionRow {
-        providers: vec!["foundry".to_owned()],
-        resolution: "unique".to_owned(),
-        resolved_provider: None,
-        ..row()
-    };
-    assert_eq!(unique.effective_provider(), Some("foundry"));
-    assert_eq!(unique.other_candidates(), "—");
+    assert!(!unique.defined_twice());
+    assert_eq!(unique.used_source(), Some("foundry"));
+    assert_eq!(unique.other_sources(), "—");
 }
 
 #[test]
@@ -95,7 +46,7 @@ fn a_definition_outside_any_section_says_so_rather_than_guessing() {
 }
 
 #[test]
-fn the_index_carries_the_section_each_provider_declares_a_name_inside() {
+fn the_index_carries_the_section_each_library_declares_a_name_inside() {
     let mut state = harness();
     state.model.model_library_manager.clear();
     let mut library = ModelLibrary::new("foundry");
@@ -165,8 +116,8 @@ fn an_instance_naming_something_the_closure_defines_is_not_unresolved() {
 }
 
 /// A family's name is a definition an instance binds: it is indexed with the
-/// libraries that provide it, so two of them contest it here like a card, and
-/// an instance naming it is not reported as unbound.
+/// libraries that define it, so two of them define it twice here like a card,
+/// and an instance naming it is not reported as unbound.
 #[test]
 fn a_binned_family_is_indexed_under_the_name_it_binds() {
     use crate::state::model_library::ModelType;
@@ -186,9 +137,9 @@ fn a_binned_family_is_indexed_under_the_name_it_binds() {
         .iter()
         .find(|row| row.definition == "nch")
         .expect("the family is indexed");
-    assert_eq!(family.providers, ["kit", "vendor"]);
+    assert_eq!(family.sources, ["kit", "vendor"]);
     assert_eq!(family.sections, ["tt"]);
-    assert!(family.contested());
+    assert!(family.defined_twice());
 
     state.model.workspace.ensure_active_buffer();
     let mut schematic = state

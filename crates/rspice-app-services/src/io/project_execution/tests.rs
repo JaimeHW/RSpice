@@ -85,9 +85,9 @@ fn transient_runtime_state_is_not_serialized() {
 }
 
 #[test]
-fn source_qualified_provider_decision_round_trips_without_reauthorization() {
+fn a_validation_receipt_over_a_name_two_libraries_define_round_trips() {
     let mut manager = ModelLibraryManager::new();
-    let winner = manager
+    manager
         .load_library_bytes(
             "approved.lib",
             b".model shared NMOS (LEVEL=1 KP=1e-3)\n".to_vec(),
@@ -101,19 +101,11 @@ fn source_qualified_provider_decision_round_trips_without_reauthorization() {
             None,
         )
         .expect("alternate source imports");
-    let record = manager
-        .resolve_definition_provider(
-            crate::state::model_library::ModelConsumerScope::PrimitiveModel,
-            "shared",
-            &winner,
-            "Model-owner review selected the released characterization source.",
-        )
-        .expect("provider decision records");
     let plan = manager
         .seal_execution_sources()
-        .expect("retained providers seal")
+        .expect("both sources seal")
         .reference_model_execution_plan(crate::product::ProcessCorner::TT)
-        .expect("provider decision produces one exact plan");
+        .expect("a name defined twice produces one plan");
     let validation = manager
         .issue_model_validation_receipt(
             ObjectRevision::INITIAL,
@@ -129,23 +121,13 @@ fn source_qualified_provider_decision_round_trips_without_reauthorization() {
         .expect("validation receipt records");
 
     let context = context_from_state(&SimSetupState::new(), &manager)
-        .expect("provider decision saves in execution context");
-    assert_eq!(context.model_resolution_records, vec![record.clone()]);
+        .expect("the receipt saves in the execution context");
     assert_eq!(context.model_validation_receipt, Some(validation.clone()));
     let encoded = serde_json::to_vec(&context).expect("execution context serializes");
     let restored: ProjectExecutionContext =
         serde_json::from_slice(&encoded).expect("execution context deserializes");
     let (_, restored, _) = crate::io::restore_execution_context(restored)
-        .expect("provider decision restores against exact retained sources");
-    assert_eq!(
-        restored
-            .model_resolution_record(
-                crate::state::model_library::ModelConsumerScope::PrimitiveModel,
-                "shared"
-            )
-            .cloned(),
-        Some(record)
-    );
+        .expect("the receipt restores against the kept sources");
     assert_eq!(
         restored.model_validation_receipt().cloned(),
         Some(validation)
@@ -949,7 +931,6 @@ fn foreign_platform_source_binding_is_retained_without_filesystem_probe() {
             version: String::new(),
         }],
         model_files: Vec::new(),
-        model_resolution_records: Vec::new(),
         model_validation_receipt: None,
     };
 
@@ -1021,7 +1002,6 @@ fn source_ordering_is_enforced_for_either_desktop_path_syntax() {
                     version: String::new(),
                 }],
                 model_files: Vec::new(),
-                model_resolution_records: Vec::new(),
                 model_validation_receipt: None,
             }
         };
@@ -1124,7 +1104,6 @@ fn disconnected_source_subgraph_is_rejected_even_when_every_member_has_an_edge()
             version: String::new(),
         }],
         model_files: Vec::new(),
-        model_resolution_records: Vec::new(),
         model_validation_receipt: None,
     };
 

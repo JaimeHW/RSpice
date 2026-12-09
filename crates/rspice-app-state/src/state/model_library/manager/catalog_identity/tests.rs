@@ -23,7 +23,6 @@ fn extracted_catalog_preserves_the_manager_wire_format_and_digest() {
         selected_library: &'a Option<String>,
         filter_text: &'a str,
         filter_type: Option<ModelType>,
-        resolution_records: &'a BTreeMap<String, ModelResolutionRecord>,
         validation_receipt: &'a Option<ModelValidationReceipt>,
     }
     let (mut manager, name) = inspection_key_catalog();
@@ -35,7 +34,6 @@ fn extracted_catalog_preserves_the_manager_wire_format_and_digest() {
         selected_library: &manager.selected_library,
         filter_text: &manager.filter_text,
         filter_type: manager.filter_type,
-        resolution_records: manager.resolution_records.as_map(),
         validation_receipt: &manager.validation_receipt,
     };
     let previous_bytes = serde_json::to_vec(&previous).unwrap();
@@ -262,27 +260,6 @@ fn design_inspection_catalog_key_moves_with_every_catalogue_input_the_deck_reads
                     .next()
                     .expect("the imported subcircuit")
                     .section = Some("ff".to_owned());
-            }),
-        ),
-        (
-            "an explicit provider decision was recorded",
-            Box::new(|manager, name| {
-                let record = ModelResolutionRecord {
-                    schema_version: MODEL_RESOLUTION_RECORD_SCHEMA_VERSION,
-                    consumer_scope: ModelConsumerScope::PrimitiveModel,
-                    normalized_name: "nch".to_owned(),
-                    provider_library: name.to_owned(),
-                    provider_definition: "nch".to_owned(),
-                    provider_source_digest: ContentDigest::from_bytes(
-                        Sha256::digest(b"provider").into(),
-                    ),
-                    audit_reason: "directed test".to_owned(),
-                    created_at_unix_ms: 1,
-                };
-                let mut records = manager.resolution_records.as_map().clone();
-                records.insert(record.key(), record);
-                manager.resolution_records =
-                    serde_json::from_value(serde_json::to_value(records).unwrap()).unwrap();
             }),
         ),
     ];

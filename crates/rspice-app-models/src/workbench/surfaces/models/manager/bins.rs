@@ -73,16 +73,22 @@ fn bin_families(
 ) -> Result<Vec<BinFamily>, String> {
     let mut families = BTreeMap::<(String, String), Vec<BinCard>>::new();
     for card in &inspection.cards {
-        let provider = app.model.model_library_manager
-            .effective_definition_provider(ModelConsumerScope::PrimitiveModel, &card.model)?
-            .ok_or_else(|| {
-                format!(
-                    "Prepared model-bin card '{}' has no executable provider in the project catalog",
+        let library = match app
+            .model
+            .model_library_manager
+            .find_definition(None, DefinitionKind::Model, &card.model, None)
+            .found
+        {
+            Some(ModelSource::ProjectModels(library) | ModelSource::File(library)) => library,
+            Some(ModelSource::RSpiceLibrary) | None => {
+                return Err(format!(
+                    "No model file in this project defines the bin card '{}'.",
                     card.model
-                )
-            })?;
+                ));
+            }
+        };
         families
-            .entry((provider.library, card.family.clone()))
+            .entry((library, card.family.clone()))
             .or_default()
             .push(BinCard {
                 model: card.model.clone(),

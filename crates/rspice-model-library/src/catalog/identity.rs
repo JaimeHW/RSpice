@@ -1,7 +1,7 @@
 //! Stable source and execution identities for the portable model catalog.
 
 use super::ModelCatalog;
-use crate::{ModelLibrary, ModelResolutionRecords};
+use crate::ModelLibrary;
 use rspice_vocabulary::product::ContentDigest;
 use sha2::{Digest as _, Sha256};
 
@@ -70,8 +70,8 @@ impl ModelCatalog {
         )
     }
 
-    /// Durable execution identity; serializes each library and retained provider decision.
-    pub fn execution_catalog_digest(&self, records: &ModelResolutionRecords) -> ContentDigest {
+    /// Durable execution identity; serializes each library.
+    pub fn execution_catalog_digest(&self) -> ContentDigest {
         let mut libraries = self.libraries().collect::<Vec<_>>();
         libraries.sort_by(|left, right| left.name.cmp(&right.name));
         let mut hasher = Sha256::new();
@@ -88,12 +88,6 @@ impl ModelCatalog {
             CATALOG_LIBRARY_SERIALIZATIONS.with(|count| count.set(count.get() + 1));
             let bytes = serde_json::to_value(library)
                 .and_then(|canonical| serde_json::to_vec(&canonical))
-                .unwrap_or_else(|error| format!("serialization-error:{error}").into_bytes());
-            hasher.update((bytes.len() as u64).to_le_bytes());
-            hasher.update(bytes);
-        }
-        for record in records.as_map().values() {
-            let bytes = serde_json::to_vec(record)
                 .unwrap_or_else(|error| format!("serialization-error:{error}").into_bytes());
             hasher.update((bytes.len() as u64).to_le_bytes());
             hasher.update(bytes);

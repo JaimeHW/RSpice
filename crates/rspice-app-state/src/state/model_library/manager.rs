@@ -10,7 +10,6 @@ mod project_models;
 mod sealing;
 mod source_bundle;
 
-pub(crate) use rspice_model_library::ModelDefinitionProvider;
 pub use rspice_model_library::model_library_source_digest;
 use rspice_model_library::source_paths::portable_path_key;
 pub use rspice_simulation::model_sources::SealedModelExecutionSources;
@@ -24,12 +23,13 @@ use std::path::Path;
 use rspice_vocabulary::stamped::Stamped;
 
 #[cfg(test)]
-use rspice_model_library::{
-    MODEL_RESOLUTION_RECORD_SCHEMA_VERSION, ModelValidationFindingSeverity,
+use rspice_model_library::ModelValidationFindingSeverity;
+use rspice_model_library::lookup::{
+    DefinitionKind, Lookup, ModelLookup, ModelSource, SourceDefinitions,
 };
 use rspice_model_library::{
-    ModelConsumerScope, ModelResolutionRecord, ModelResolutionRecords, ModelValidationFinding,
-    ModelValidationReceipt, ModelValidationReceiptInput, SimulationPlanModelBinding,
+    ModelValidationFinding, ModelValidationReceipt, ModelValidationReceiptInput,
+    SimulationPlanModelBinding,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -65,7 +65,7 @@ const fn model_validation_platform() -> &'static str {
 /// Manager for all model libraries
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModelLibraryManager {
-    /// All libraries. This and the two records below are what a project
+    /// All libraries. This and the receipt below are what a project
     /// saves of the manager, so each is stamped: a mutable access to it
     /// issues a new stamp, and what is derived from them is reused exactly
     /// until one does.
@@ -77,10 +77,6 @@ pub struct ModelLibraryManager {
     pub filter_text: String,
     /// Filter by model type
     pub filter_type: Option<ModelType>,
-    /// Durable project decisions for contested executable definitions. The
-    /// map key is the canonical `scope:name` identity repeated by each value.
-    #[serde(default)]
-    resolution_records: Stamped<ModelResolutionRecords>,
     #[serde(default)]
     validation_receipt: Stamped<Option<ModelValidationReceipt>>,
 }
@@ -92,14 +88,10 @@ impl ModelLibraryManager {
     }
 
     /// The stamps of what a project saves of the manager, as they stand:
-    /// equal stamps, equal catalog, resolution records and receipt. See
+    /// equal stamps, equal catalog and receipt. See
     /// [`rspice_vocabulary::stamped`].
-    pub const fn content_stamp(&self) -> [u64; 3] {
-        [
-            self.catalog.stamp(),
-            self.resolution_records.stamp(),
-            self.validation_receipt.stamp(),
-        ]
+    pub const fn content_stamp(&self) -> [u64; 2] {
+        [self.catalog.stamp(), self.validation_receipt.stamp()]
     }
 
     pub(crate) fn invalidate_model_validation_receipt(&mut self) {
@@ -198,95 +190,94 @@ impl ModelLibraryManager {
         self.catalog.model_validation_source_identity()
     }
 
+    /// The order a test reading `bindings` looks a name up in: the project's
+    /// model libraries, then each library the test reads in its order with
+    /// the section it chose, then the RSpice library. With no test, every
+    /// library, by name.
     #[must_use]
-    pub fn model_resolution_record(
-        &self,
-        scope: ModelConsumerScope,
-        definition: &str,
-    ) -> Option<&ModelResolutionRecord> {
-        self.resolution_records.record(scope, definition)
+    pub fn model_lookup(&self, bindings: Option<&[SimulationPlanModelBinding]>) -> ModelLookup {
+        let project_owned = |library: &ModelLibrary| library.source_authority.is_project_owned();
+        let project_models = self
+            .libraries_sorted()
+            .into_iter()
+            .filter(|library| project_owned(library))
+            .map(|library| {
+                SourceDefinitions::of_library(
+                    ModelSource::ProjectModels(library.name.clone()),
+                    library,
+                    &[],
+                )
+            })
+            .collect();
+        let read = |library: &ModelLibrary, sections: &[String]| {
+            SourceDefinitions::of_library(
+                ModelSource::File(library.name.clone()),
+                library,
+                sections,
+            )
+        };
+        let files = match bindings {
+            Some(bindings) => bindings
+                .iter()
+                .filter(|binding| binding.enabled)
+                .filter_map(|binding| {
+                    let library = self.get_library(&binding.library_name)?;
+                    (!project_owned(library))
+                        .then(|| read(library, binding.selected_corner.as_slice()))
+                })
+                .collect(),
+            None => self
+                .libraries_sorted()
+                .into_iter()
+                .filter(|library| !project_owned(library))
+                .map(|library| read(library, &library.active_section_names()))
+                .collect(),
+        };
+        ModelLookup::new(project_models, files)
     }
 
-    pub fn restore_model_resolution_records(
-        &mut self,
-        records: Vec<ModelResolutionRecord>,
-    ) -> Result<(), String> {
-        self.resolution_records.restore(records, &self.catalog)
-    }
-
+    /// Where a test reading `bindings` finds `name` as a `kind`, for a
+    /// component that names the source `named`, or none.
     #[must_use]
-    pub fn owned_model_resolution_records(&self) -> Vec<ModelResolutionRecord> {
-        self.resolution_records.owned_records()
-    }
-
-    pub fn definition_providers(
+    pub fn find_definition(
         &self,
-        scope: ModelConsumerScope,
-        definition: &str,
-    ) -> Vec<ModelDefinitionProvider> {
-        self.catalog.definition_providers(scope, definition)
+        bindings: Option<&[SimulationPlanModelBinding]>,
+        kind: DefinitionKind,
+        name: &str,
+        named: Option<&str>,
+    ) -> Lookup {
+        self.model_lookup(bindings).find(kind, name, named)
     }
 
-    /// Resolve the one provider the flat executable SPICE namespace will use.
-    ///
-    /// Component properties may retain a library name for provenance, but that
-    /// metadata is not an independent namespace selector. Every UI surface must
-    /// consult this method so Properties, catalog binding, and the sealed run
-    /// plan agree with the same project-global provider decision.
-    pub fn effective_definition_provider(
-        &self,
-        scope: ModelConsumerScope,
-        definition: &str,
-    ) -> Result<Option<ModelDefinitionProvider>, String> {
-        self.resolution_records
-            .effective_definition_provider(&self.catalog, scope, definition)
-    }
-
-    /// The provider a run of a plan bound to `bindings` reads: its one bound
-    /// provider of the name, or the project-global decision. What a surface
-    /// says about an instance in the design follows this.
-    pub fn effective_plan_definition_provider(
+    /// Where a test reading `bindings` finds `name`, as
+    /// [`Self::find_definition`]; a test that reads no library reads every
+    /// library with a source.
+    #[must_use]
+    pub fn find_plan_definition(
         &self,
         bindings: &[SimulationPlanModelBinding],
-        scope: ModelConsumerScope,
-        definition: &str,
-    ) -> Result<Option<ModelDefinitionProvider>, String> {
-        self.resolution_records.effective_plan_definition_provider(
-            &self.catalog,
-            bindings,
-            scope,
-            definition,
+        kind: DefinitionKind,
+        name: &str,
+        named: Option<&str>,
+    ) -> Lookup {
+        self.find_definition(
+            (!bindings.is_empty()).then_some(bindings),
+            kind,
+            name,
+            named,
         )
     }
 
-    pub fn resolve_definition_provider(
-        &mut self,
-        scope: ModelConsumerScope,
-        definition: &str,
-        provider_library: &str,
-        audit_reason: &str,
-    ) -> Result<ModelResolutionRecord, String> {
-        self.resolution_records.resolve_definition_provider(
-            &self.catalog,
-            scope,
-            definition,
-            provider_library,
-            audit_reason,
-            || {
-                crate::time_compat::checked_unix_time_ms().map_err(|error| {
-                    format!("system clock cannot timestamp provider decision: {error}")
-                })
-            },
-        )
-    }
-
-    pub fn clear_definition_provider(
-        &mut self,
-        scope: ModelConsumerScope,
-        definition: &str,
-    ) -> bool {
-        self.resolution_records
-            .clear_definition_provider(scope, definition)
+    /// The library a lookup found its definition in, when it was a library
+    /// of this project rather than the RSpice library.
+    #[must_use]
+    pub fn library_found(&self, lookup: &Lookup) -> Option<&ModelLibrary> {
+        match lookup.found.as_ref()? {
+            ModelSource::ProjectModels(library) | ModelSource::File(library) => {
+                self.get_library(library)
+            }
+            ModelSource::RSpiceLibrary => None,
+        }
     }
 
     /// Create a new manager
@@ -358,10 +349,6 @@ impl ModelLibraryManager {
         &self.catalog
     }
 
-    pub fn resolution_records(&self) -> &ModelResolutionRecords {
-        &self.resolution_records
-    }
-
     /// Search for models by name
     pub fn search_models(&self, pattern: &str) -> Vec<(&ModelLibrary, &DeviceModel)> {
         let pattern_lower = pattern.to_lowercase();
@@ -429,7 +416,6 @@ impl ModelLibraryManager {
     #[cfg(any(test, feature = "test-support"))]
     pub fn clear(&mut self) {
         self.catalog.clear();
-        *self.resolution_records = ModelResolutionRecords::default();
         self.selected_library = None;
     }
 

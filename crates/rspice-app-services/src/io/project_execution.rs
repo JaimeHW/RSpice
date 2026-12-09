@@ -22,7 +22,6 @@ pub fn capture_execution_context(
             .into_iter()
             .map(ProjectModelLibrary::from)
             .collect(),
-        model_libraries.owned_model_resolution_records(),
         model_libraries.model_validation_receipt().cloned(),
     )
 }
@@ -38,7 +37,6 @@ pub fn restore_execution_context(
     for library in context.model_libraries {
         manager.add_library(library.into_model_library());
     }
-    manager.restore_model_resolution_records(context.model_resolution_records)?;
     manager.restore_model_validation_receipt(context.model_validation_receipt)?;
     let mut simulation_plan = SimSetupState {
         setup: context.simulation_plan,

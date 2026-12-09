@@ -28,9 +28,8 @@ use crate::diagnostics::{LogSeverity, LogSource};
 use crate::state::explicit_component_model;
 use crate::state::model_library::{
     BinFamily, BindableModel, ClosureFacts, CornerSectionBinding, CornerSectionDomain, DeviceModel,
-    ModelConsumerScope, ModelLibrary, ModelLibraryManager, ModelSourceAuthority, ProcessCorner,
-    closure_facts, envelope_is_invalid, model_bin_family, model_library_source_digest,
-    short_digest,
+    ModelLibrary, ModelLibraryManager, ModelSourceAuthority, ProcessCorner, closure_facts,
+    envelope_is_invalid, model_bin_family, short_digest,
 };
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
@@ -44,9 +43,7 @@ use crate::ui::widgets::{
     paint_problem_mark, problem_line, text_field,
 };
 use crate::workbench::app_state::Model;
-use crate::workbench::app_state::design_history::{
-    publish_model_library_candidate, publish_model_resolution_candidate,
-};
+use crate::workbench::app_state::design_history::publish_model_library_candidate;
 use crate::workbench::framework::feature::Cx;
 #[cfg(test)]
 use crate::workbench::framework::feature::harness::FeatureHarness;
@@ -63,6 +60,7 @@ use crate::workbench::models::workspace_state::{
 };
 use crate::workbench::slots::ModelsState;
 use crate::workbench::state::WorkbenchSession;
+use rspice_model_library::lookup::{DefinitionKind, ModelSource};
 
 use bindings::{ConsumerIndex, effective_model_consumers};
 use catalog_scan::project_catalog_scan;
@@ -375,32 +373,34 @@ fn subcircuit_symbol_source(
     library_name: &str,
     subcircuit_name: &str,
 ) -> Result<SubcircuitSymbolSource, String> {
-    let provider = model
+    let used = match model
         .model_library_manager
-        .effective_definition_provider(ModelConsumerScope::Subcircuit, subcircuit_name)?
-        .ok_or_else(|| {
-            format!("Subcircuit '{subcircuit_name}' has no executable catalog provider")
-        })?;
-    if !provider.library.eq_ignore_ascii_case(library_name) {
+        .find_definition(None, DefinitionKind::Subcircuit, subcircuit_name, None)
+        .found
+    {
+        Some(ModelSource::ProjectModels(library) | ModelSource::File(library)) => library,
+        Some(ModelSource::RSpiceLibrary) | None => {
+            return Err(format!(
+                "No model file in this project defines subcircuit '{subcircuit_name}'."
+            ));
+        }
+    };
+    if !used.eq_ignore_ascii_case(library_name) {
         return Err(format!(
-            "Subcircuit '{subcircuit_name}' executes from project-global provider '{}', not selected library '{library_name}'",
-            provider.library
+            "Subcircuit '{subcircuit_name}' is read from '{used}' first, not from \
+             '{library_name}'."
         ));
     }
     let library = model
         .model_library_manager
-        .get_library(&provider.library)
-        .ok_or_else(|| {
-            format!(
-                "Subcircuit provider '{}' no longer exists",
-                provider.library
-            )
-        })?;
+        .get_library(&used)
+        .ok_or_else(|| format!("The model file '{used}' is no longer in the project."))?;
+    let provider = (library.name.clone(), subcircuit_name.to_owned());
     let active_sections = library.active_section_names();
     let interfaces = library
         .subcircuits
         .values()
-        .filter(|interface| interface.name.eq_ignore_ascii_case(&provider.definition))
+        .filter(|interface| interface.name.eq_ignore_ascii_case(&provider.1))
         .filter(|interface| {
             interface.section.as_deref().is_none_or(|section| {
                 active_sections
@@ -415,13 +415,13 @@ fn subcircuit_symbol_source(
         [] => {
             return Err(format!(
                 "Subcircuit '{}/{}' is not active in the selected model corner",
-                provider.library, provider.definition
+                provider.0, provider.1
             ));
         }
         _ => {
             return Err(format!(
                 "Subcircuit '{}/{}' has multiple active interfaces; repair its section contract before symbol creation",
-                provider.library, provider.definition
+                provider.0, provider.1
             ));
         }
     };
@@ -432,11 +432,11 @@ fn subcircuit_symbol_source(
         .ok_or_else(|| {
             format!(
                 "Subcircuit '{}/{}' has no retained implementation source",
-                provider.library, provider.definition
+                provider.0, provider.1
             )
         })?;
     Ok(SubcircuitSymbolSource {
-        library: provider.library,
+        library: provider.0,
         subcircuit: interface.name.clone(),
         source_path,
         ordered_ports: interface.ports.clone(),
@@ -1433,68 +1433,6 @@ fn refresh_library(app: &mut ManagerRenderContext<'_>, library_name: &str) {
         return;
     }
     app.queue_library_refresh(library_name);
-}
-
-fn publish_definition_provider(
-    app: &mut ManagerRenderContext<'_>,
-    scope: ModelConsumerScope,
-    definition: &str,
-    provider_library: &str,
-    reason: &str,
-) -> Result<String, String> {
-    let mut candidate = app.model.model_library_manager.clone();
-    candidate
-        .resolve_definition_provider(scope, definition, provider_library, reason.trim())
-        .and_then(|record| {
-            publish_model_resolution_candidate(
-                app.model,
-                candidate,
-                format!(
-                    "resolve {} {} to {}",
-                    scope.label(),
-                    record.normalized_name,
-                    record.provider_library
-                ),
-            )
-            .map(|revision| {
-                format!(
-                    "Resolved {} '{}' to provider '{}' (source {}) at project revision {}.",
-                    scope.label(),
-                    record.normalized_name,
-                    record.provider_library,
-                    record.provider_source_digest,
-                    revision.get()
-                )
-            })
-        })
-}
-
-fn clear_definition_provider(
-    app: &mut ManagerRenderContext<'_>,
-    scope: ModelConsumerScope,
-    definition: &str,
-) -> Result<String, String> {
-    let mut candidate = app.model.model_library_manager.clone();
-    if !candidate.clear_definition_provider(scope, definition) {
-        return Err(format!(
-            "No provider decision exists for {} '{}'.",
-            scope.label(),
-            definition
-        ));
-    }
-    publish_model_resolution_candidate(
-        app.model,
-        candidate,
-        format!("clear {} provider decision {definition}", scope.label()),
-    )
-    .map(|revision| {
-        format!(
-            "Cleared the provider decision for {} '{}' at project revision {}; execution now fails closed while the name remains contested.",
-            scope.label(),
-            definition,
-            revision.get()
-        )
-    })
 }
 
 fn export_include_manifest(app: &mut ManagerRenderContext<'_>) {

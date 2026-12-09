@@ -624,7 +624,7 @@ pub struct DependencyStatusKey {
     /// The catalogue, the references and what this session read of each
     /// library's folder.
     design: [u64; 3],
-    models: [u64; 3],
+    models: [u64; 2],
     drift: (Option<ModelSourceDriftScope>, u64),
     files: files::FilesKey,
 }

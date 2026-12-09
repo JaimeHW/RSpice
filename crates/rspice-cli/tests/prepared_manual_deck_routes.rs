@@ -114,7 +114,6 @@ fn prepared_manual_snapshot(
         },
         project: &Default::default(),
         models: &Default::default(),
-        resolutions: &Default::default(),
         libraries: &Default::default(),
         project_sources: &Default::default(),
         design_management: &Default::default(),

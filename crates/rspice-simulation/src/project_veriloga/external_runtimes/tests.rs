@@ -44,7 +44,6 @@ fn sealed_library(tag: &str) -> (SealedModelExecutionSources, String) {
     catalog.add_library(library);
     let sealed = crate::model_sources::seal_catalog_execution_sources(
         &catalog,
-        &rspice_model_library::ModelResolutionRecords::default(),
     )
     .expect("the model file seals");
     (sealed, module)

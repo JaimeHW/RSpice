@@ -1,16 +1,14 @@
 //! Validate catalog selection and seal exact execution-source bytes.
 
 use super::{SealedModelExecutionSources, seal_model_sources};
-use rspice_model_library::{ModelCatalog, ModelResolutionRecords, SimulationPlanModelBinding};
+use rspice_model_library::{ModelCatalog, NamedModelSources, SimulationPlanModelBinding};
 use rspice_vocabulary::product::ContentDigest;
 use sha2::{Digest as _, Sha256};
 use std::path::Path;
 
 pub fn seal_catalog_execution_sources(
     catalog: &ModelCatalog,
-    resolution_records: &ModelResolutionRecords,
 ) -> Result<SealedModelExecutionSources, String> {
-    resolution_records.validate_against_catalog(catalog)?;
     let mut libraries: Vec<_> = catalog
         .libraries()
         .filter(|library| library.source_authority.has_execution_source())
@@ -19,23 +17,20 @@ pub fn seal_catalog_execution_sources(
     libraries.sort_by(|(left, _), (right, _)| left.name.cmp(&right.name));
     seal_model_sources(
         libraries,
-        resolution_records.as_map(),
+        NamedModelSources::new(),
         read_external_model_source,
     )
 }
 
+/// Seal what a test reading `bindings` runs with, where components name the
+/// sources `named` for their models.
 pub fn seal_plan_execution_sources(
     catalog: &ModelCatalog,
-    resolution_records: &ModelResolutionRecords,
     bindings: &[SimulationPlanModelBinding],
+    named: NamedModelSources,
 ) -> Result<SealedModelExecutionSources, String> {
-    resolution_records.validate_against_catalog(catalog)?;
     let libraries = catalog.resolve_simulation_plan_bindings(bindings)?;
-    seal_model_sources(
-        libraries,
-        resolution_records.as_map(),
-        read_external_model_source,
-    )
+    seal_model_sources(libraries, named, read_external_model_source)
 }
 
 /// Refuse unless every host file sealing `bindings` reads still has the

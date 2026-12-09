@@ -67,7 +67,7 @@ pub struct WorkingStamp {
     /// The persisted simulation plan.
     simulation_plan: u64,
     /// The model catalog, its resolution records and its validation receipt.
-    model_catalog: [u64; 3],
+    model_catalog: [u64; 2],
     /// The retained results by identity: each run by its header.
     results: u64,
     /// The Results presentation a save keeps, which its feature owns and
@@ -522,7 +522,6 @@ fn working_source<'a>(
             stamp.simulation_plan,
             stamp.model_catalog[0],
             stamp.model_catalog[1],
-            stamp.model_catalog[2],
         ],
         results_stamp: (stamp.results, presentation),
     }

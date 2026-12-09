@@ -38,11 +38,7 @@ pub(crate) fn standalone_connection_fixture() -> (super::PreparedVerilogARuntime
     ).expect("checked model-source import");
     let mut catalog = rspice_model_library::ModelCatalog::default();
     catalog.add_library(library);
-    let sealed = crate::model_sources::seal_catalog_execution_sources(
-        &catalog,
-        &rspice_model_library::ModelResolutionRecords::default(),
-    )
-    .unwrap();
+    let sealed = crate::model_sources::seal_catalog_execution_sources(&catalog).unwrap();
     let authority = sealed
         .reference_model_library_veriloga_authority(rspice_vocabulary::product::ProcessCorner::TT)
         .unwrap()

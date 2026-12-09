@@ -147,10 +147,14 @@ fn spectre_model_library_ahdl_is_compiled_and_emitted_as_a_sealed_runtime_direct
     assert_eq!(parsed.veriloga_includes.len(), 1);
 }
 
+/// A part that names its library names the source its model is read from,
+/// and two parts naming one model from two libraries are told apart: a run
+/// reads one definition of a name.
 #[test]
-fn frozen_hierarchy_rejects_stale_instance_model_library_metadata() {
-    use crate::state::model_library::{DeviceModel, ModelConsumerScope, ModelLibrary, ModelType};
+fn a_part_naming_its_model_library_names_the_source_the_run_reads() {
+    use crate::state::model_library::{DeviceModel, ModelLibrary, ModelType};
     use crate::state::{ComponentType, Point};
+    use rspice_model_library::lookup::DefinitionKind;
 
     let mut state = runnable_state();
     state.model.model_library_manager.clear();
@@ -159,33 +163,24 @@ fn frozen_hierarchy_rejects_stale_instance_model_library_metadata() {
         library.add_model(DeviceModel::new("shared_diode", ModelType::Diode));
         state.model.model_library_manager.add_library(library);
     }
-    state
-        .model
-        .model_library_manager
-        .resolve_definition_provider(
-            ModelConsumerScope::PrimitiveModel,
-            "shared_diode",
-            "alpha",
-            "preflight authority fixture",
-        )
-        .expect("resolve the contested global model provider");
-
-    let id = state
-        .model
-        .schematic
-        .add_component(ComponentType::Diode, Point::new(160, 80));
-    let component = state
-        .model
-        .schematic
-        .document_mut_for_test()
-        .components
-        .iter_mut()
-        .find(|component| component.id == id)
-        .expect("placed diode");
-    component.name = "D_AUTH".to_owned();
-    component.value = "shared_diode".to_owned();
-    component.params = "model_library=beta".to_owned();
-
+    let mut place = |name: &str, library: &str| {
+        let id = state
+            .model
+            .schematic
+            .add_component(ComponentType::Diode, Point::new(160, 80));
+        let component = state
+            .model
+            .schematic
+            .document_mut_for_test()
+            .components
+            .iter_mut()
+            .find(|component| component.id == id)
+            .expect("placed diode");
+        component.name = name.to_owned();
+        component.value = "shared_diode".to_owned();
+        component.params = format!("model_library={library}");
+    };
+    place("D_BETA", "beta");
     let projection = state
         .model
         .workspace
@@ -195,29 +190,31 @@ fn frozen_hierarchy_rejects_stale_instance_model_library_metadata() {
             &state.model.schematic,
         )
         .expect("freeze schematic hierarchy");
-    let error = validate_projected_model_binding_authority(
-        state.model.model_library_manager.catalog(),
-        state.model.model_library_manager.resolution_records(),
-        &state.model.sim_setup.model_bindings,
-        state.model.library_manager.catalog(),
-        &projection,
-    )
-    .expect_err("stale per-instance provider metadata must fail preflight");
-    assert!(
-        error
-            .to_string()
-            .contains("project-global provider 'alpha'")
+    let named = named_model_sources(state.model.library_manager.catalog(), &projection)
+        .expect("one part names one source");
+    assert_eq!(
+        named.get(&(DefinitionKind::Model, "shared_diode".to_owned())),
+        Some(&"beta".to_owned())
     );
 
-    state
-        .model
-        .schematic
-        .document_mut_for_test()
-        .components
-        .iter_mut()
-        .find(|component| component.id == id)
-        .expect("placed diode")
-        .params = "model_library=alpha".to_owned();
+    let mut place = |name: &str, library: &str| {
+        let id = state
+            .model
+            .schematic
+            .add_component(ComponentType::Diode, Point::new(320, 80));
+        let component = state
+            .model
+            .schematic
+            .document_mut_for_test()
+            .components
+            .iter_mut()
+            .find(|component| component.id == id)
+            .expect("placed diode");
+        component.name = name.to_owned();
+        component.value = "shared_diode".to_owned();
+        component.params = format!("model_library={library}");
+    };
+    place("D_ALPHA", "alpha");
     let projection = state
         .model
         .workspace
@@ -226,15 +223,18 @@ fn frozen_hierarchy_rejects_stale_instance_model_library_metadata() {
             &state.model.workspace.content.active_view,
             &state.model.schematic,
         )
-        .expect("freeze rebound schematic hierarchy");
-    validate_projected_model_binding_authority(
-        state.model.model_library_manager.catalog(),
-        state.model.model_library_manager.resolution_records(),
-        &state.model.sim_setup.model_bindings,
-        state.model.library_manager.catalog(),
-        &projection,
-    )
-    .expect("matching provider metadata is executable");
+        .expect("freeze schematic hierarchy");
+    let error = named_model_sources(state.model.library_manager.catalog(), &projection)
+        .expect_err("two parts name one model from two libraries");
+    let error = error.to_string();
+    assert!(
+        error.contains("D_BETA") && error.contains("D_ALPHA"),
+        "{error}"
+    );
+    assert!(
+        error.contains("'alpha'") && error.contains("'beta'"),
+        "{error}"
+    );
 }
 
 fn edit_frozen_transient_stop(state: &mut RunTestHost, stop: &str) {
@@ -678,7 +678,6 @@ fn generated_model_section_is_expanded_and_retained_before_dispatch() {
         Some(&directory.join("generated.cir")),
         &rspice_simulation::netlist_preparation::IncludeSearchChain::default(),
         &rspice_model_library::ModelCatalog::default(),
-        &rspice_model_library::ModelResolutionRecords::default(),
     )
     .expect("configured dependency seals");
 

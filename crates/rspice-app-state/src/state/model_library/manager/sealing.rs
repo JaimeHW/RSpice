@@ -30,10 +30,7 @@ impl ModelLibraryManager {
     /// over those same bytes, and only the authenticated UTF-8 content is
     /// published to the in-memory resolver.
     pub fn seal_execution_sources(&self) -> Result<SealedModelExecutionSources, String> {
-        rspice_simulation::model_sources::seal_catalog_execution_sources(
-            &self.catalog,
-            &self.resolution_records,
-        )
+        rspice_simulation::model_sources::seal_catalog_execution_sources(&self.catalog)
     }
 
     /// Create one binding for a library the user explicitly attaches to a
@@ -51,10 +48,24 @@ impl ModelLibraryManager {
         &self,
         bindings: &[SimulationPlanModelBinding],
     ) -> Result<SealedModelExecutionSources, String> {
+        self.seal_named_execution_sources_for_plan(
+            bindings,
+            rspice_model_library::NamedModelSources::new(),
+        )
+    }
+
+    /// Seal what a test reading `bindings` runs with, where the design's
+    /// components name the sources `named` for their models: the first step
+    /// of the lookup order.
+    pub fn seal_named_execution_sources_for_plan(
+        &self,
+        bindings: &[SimulationPlanModelBinding],
+        named: rspice_model_library::NamedModelSources,
+    ) -> Result<SealedModelExecutionSources, String> {
         rspice_simulation::model_sources::seal_plan_execution_sources(
             &self.catalog,
-            &self.resolution_records,
             bindings,
+            named,
         )
     }
 

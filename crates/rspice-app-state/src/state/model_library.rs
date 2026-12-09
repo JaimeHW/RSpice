@@ -41,17 +41,17 @@ pub use rspice_model_library::first_unreachable_source;
 pub use rspice_model_library::is_foreign_platform_absolute_path;
 #[cfg(any(test, feature = "test-support"))]
 pub use rspice_model_library::is_portable_absolute_path;
+pub use rspice_model_library::lookup::{DefinitionKind, ModelSource};
 pub use rspice_model_library::{BinFamily, BindableModel, model_bin_family};
 pub use rspice_model_library::{ClosureFacts, closure_facts, envelope_is_invalid};
-pub use rspice_model_library::{
-    ModelConsumerScope, ModelResolutionRecord, ModelValidationFinding,
-    ModelValidationFindingSeverity, SimulationPlanModelBinding,
-};
 pub use rspice_model_library::{ModelLevel, ModelType};
 pub use rspice_model_library::{ModelLibrary, ModelSourceAuthority};
 #[cfg(any(test, feature = "test-support"))]
 pub use rspice_model_library::{
     ModelSourceContent, ModelSourceEdge, ModelSourcePin, ModelSubcircuitInterface,
+};
+pub use rspice_model_library::{
+    ModelValidationFinding, ModelValidationFindingSeverity, SimulationPlanModelBinding,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use rspice_model_library::{StatisticalDefinition, StatisticalVariableDefinition};

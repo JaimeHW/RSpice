@@ -211,114 +211,6 @@ def model_validation_clock(browser):
             "retry_interval_ms": [retry_started_ms, retry_finished_ms]}
 
 
-def provider_decision_clock(browser):
-    # Feed the app's actual folder picker through WebDriver. The normal import
-    # worker reads, parses and authenticates these source files.
-    browser.cdp("Page.setInterceptFileChooserDialog", {"enabled": True})
-    try:
-        for name, kp in (("first", "1e-3"), ("second", "2e-3")):
-            folder = browser.output / "fixtures" / name
-            folder.mkdir(parents=True)
-            fixture = folder / (name + ".lib")
-            fixture.write_bytes(f".model shared NMOS (LEVEL=1 KP={kp})\n".encode())
-            browser.record_input("select_model_source_folder", path=str(folder),
-                                 sha256=hashlib.sha256(fixture.read_bytes()).hexdigest())
-            browser.click("Import section map", "button")
-            elements = wait_for(lambda: browser.call("POST", "/elements", {
-                "using": "css selector", "value": 'input[aria-label="Select model source folder"]',
-            }), "the model source folder input")
-            if len(elements) != 1:
-                raise AssertionError("Expected one model source folder picker")
-            identity = elements[0]["element-6066-11e4-a52e-4f735466cecf"]
-            browser.call("POST", f"/element/{identity}/value", {"text": str(folder), "value": list(str(folder))})
-            wait_for(lambda: any("Imported" in text and name in text
-                                 for c in controls(browser.snapshot())
-                                 for text in (c["label"], c["value"])), "the imported " + name + " source")
-            browser.capture("provider-imported-" + name)
-    finally:
-        browser.cdp("Page.setInterceptFileChooserDialog", {"enabled": False})
-    choose_command(browser, "Save all")
-    wait_for(lambda: not unsaved(browser.snapshot()),
-             "the saved model sources")
-    files = canonical_projects(browser)
-    if len(files) != 1:
-        raise AssertionError("Model import changed the canonical project identity")
-    decisions = []
-    for index, (provider, save) in enumerate((("second", "Save"), ("first", "Save all"))):
-        choose_command(browser, "Include graph")
-        browser.click("", "textInput")
-        browser.keys("a", modifiers=("\ue009",))
-        browser.keys("shared")
-        candidates = [c for c in controls(browser.snapshot()) if c["label"].startswith("shared ")]
-        if len(candidates) != 1:
-            raise AssertionError("Expected one contested shared model row")
-        browser.click(candidates[0]["label"], candidates[0]["role"])
-        if index and not any(c["role"] == "radioButton" and c["label"] == decisions[-1]["provider_library"]
-                             and c["toggled"] == "true" for c in controls(browser.snapshot())):
-            raise AssertionError("Reload did not restore the accepted model provider")
-        browser.click(provider, "radioButton")
-        draft = f"Use the reviewed {provider} characterization source.\nRetain this audit reason."
-        browser.click("", "multilineTextInput")
-        browser.keys(draft)
-        if not any(c["role"] == "multilineTextInput" and c["value"] == draft
-                   for c in controls(browser.capture(f"provider-{index}-draft"))):
-            raise AssertionError("The provider audit editor did not receive the complete multiline draft")
-        for fault in CLOCK_FAULTS:
-            with wall_clock(browser, fault):
-                browser.click("Publish provider decision", "button")
-                snapshot = browser.capture(f"provider-{index}-clock-{fault}")
-                rendered = controls(snapshot)
-                if not reports(rendered, "system clock cannot timestamp provider decision"):
-                    raise AssertionError("Provider publication did not report its clock failure")
-                if not any(c["role"] == "multilineTextInput" and c["value"] == draft for c in rendered):
-                    raise AssertionError("Provider publication lost its editable audit reason")
-                if not any(c["role"] == "radioButton" and c["label"] == provider
-                           and c["toggled"] == "true" for c in rendered):
-                    raise AssertionError("Provider publication lost its selected source")
-            if canonical_projects(browser) != files:
-                raise AssertionError("Failed provider publication changed the saved project")
-            if unsaved(browser.snapshot()):
-                raise AssertionError("Failed provider publication dirtied the saved project")
-        started_ms = time.time_ns() // 1_000_000
-        browser.click("Publish provider decision", "button")
-        finished_ms = time.time_ns() // 1_000_000
-        if any(c["label"] == "Publish provider decision" for c in controls(browser.snapshot())):
-            raise AssertionError("Successful provider publication did not complete the dialog")
-        choose_command(browser, save, group="File" if save == "Save" else None)
-
-        def persisted():
-            current = canonical_projects(browser)
-            if current == files:
-                return None
-            if set(current) != set(files):
-                raise AssertionError("Provider save changed the canonical project identity")
-            return current
-
-        files = wait_for(persisted, "the saved model provider decision")
-        wait_for(lambda: not unsaved(browser.snapshot()),
-                 "the accepted provider save")
-        records = json.loads(next(iter(files.values())))["execution_context"]["model_resolution_records"]
-        if len(records) != 1:
-            raise AssertionError("Expected exactly one accepted provider decision")
-        record = records[0]
-        if (record["provider_library"] != provider or record["audit_reason"] != draft
-                or record["normalized_name"] != "shared" or record["consumer_scope"] != "primitive_model"
-                or not started_ms <= record["created_at_unix_ms"] <= finished_ms):
-            raise AssertionError("The provider save did not retain its exact decision and timestamp")
-        decisions.append(record)
-        browser.capture(f"provider-{index}-saved")
-        browser.click("Schematic", "button")
-        browser.call("POST", "/refresh", {})
-        wait_until_ready(browser)
-        browser.click("Schematic canvas", "canvas")
-        if canonical_projects(browser) != files:
-            raise AssertionError("Reload changed the accepted provider project")
-    (browser.output / "model-provider-project.rspiceproj").write_bytes(next(iter(files.values())).encode("utf-8"))
-    execution = run_with_saved_provider(browser, decisions[-1])
-    return {"clock_failures": {fault: "passed" for fault in CLOCK_FAULTS},
-            "save_and_reload": "passed", "decisions": decisions, "execution": execution}
-
-
 def edit_transient(browser, *edits):
     """Set the plan's transient fields on the Simulation workspace, each `(label, value)` typed
     and committed as a reader does, and wait until the page holds each value."""
@@ -336,9 +228,9 @@ def edit_transient(browser, *edits):
         wait_for(lambda: field(label) == value, f"the transient's {label} set to {value}")
 
 
-def run_with_saved_provider(browser, decision):
-    # Run the circuit authored above after restoring the model decision,
-    # including its multiline audit reason, through the normal project loader.
+def run_saved_project(browser):
+    # Run the circuit saved and reopened above through the normal project
+    # loader.
     # Run on a plan nobody has edited runs what the drawn sources ask for, and
     # a steady 5 V source asks for an operating point. This check reads the
     # plan's 1 ms transient, so it edits that transient first, as a reader who
@@ -351,8 +243,8 @@ def run_with_saved_provider(browser, decision):
     # there.
     choose_command(browser, "Open Simulate workspace")
     wait_for(lambda: any(c["label"].startswith("Run 1 complete")
-                        for c in controls(browser.snapshot())), "the saved-provider simulation", 120)
-    browser.capture("provider-run-completed")
+                        for c in controls(browser.snapshot())), "the saved-project simulation", 120)
+    browser.capture("saved-project-run-completed")
     # The document tab that states whether the project is saved shows on the schematic.
     browser.click("Schematic", "button")
     choose_command(browser, "Save all")
@@ -362,25 +254,23 @@ def run_with_saved_provider(browser, decision):
         raise AssertionError(f"Expected one saved browser project, found {sorted(files)}")
     raw = next(iter(files.values()))
     project = json.loads(raw)
-    if project["execution_context"]["model_resolution_records"] != [decision]:
-        raise AssertionError("Simulation changed the restored provider decision")
     runs = project["simulation_results"]["runs"]
     if (len(runs) != 1 or not runs[0]["success"] or runs[0]["lifecycle"] != "completed"
             or len(runs[0]["analyses"]) != 1):
-        raise AssertionError("The restored provider did not produce one successful analysis")
+        raise AssertionError("The saved project did not produce one successful analysis")
     analysis = runs[0]["analyses"][0]
     waveforms = analysis["waveforms"]
     if not analysis["success"] or analysis.get("error_message") or not waveforms:
-        raise AssertionError("The saved-provider analysis has no successful transient samples")
+        raise AssertionError("The saved-project analysis has no successful transient samples")
     # The saved project names the run's samples in its results store; their
     # values are read back from the reopened project once the page has reloaded.
     for waveform in waveforms:
         x, y = waveform["x"], waveform["y"]
         if not stored_window_pair(x, y):
-            raise AssertionError("The saved-provider transient samples are incomplete or invalid")
+            raise AssertionError("The saved-project transient samples are incomplete or invalid")
     if not any(w["name"].upper().startswith("V(") for w in waveforms):
-        raise AssertionError("The saved-provider simulation did not retain the authored output")
-    (browser.output / "model-provider-results.rspiceproj").write_bytes(raw.encode("utf-8"))
+        raise AssertionError("The saved-project simulation did not retain the authored output")
+    (browser.output / "saved-project-results.rspiceproj").write_bytes(raw.encode("utf-8"))
     return {"worker_run": "passed", "waveforms": {w["name"]: w["x"]["rows"] for w in waveforms}}
 
 
@@ -1158,7 +1048,7 @@ def run(browser):
     configuration_opening_input(browser)
     saved_project = saved_project_round_trip(browser)
     model_validation = model_validation_clock(browser)
-    provider_decision = provider_decision_clock(browser)
+    saved_run = run_saved_project(browser)
     results_reload = results_survive_reload(browser)
     second_tab = second_tab_refused(browser)
     quota_stop = quota_stop_keeps_rows(browser)
@@ -1169,7 +1059,7 @@ def run(browser):
             "configuration_opening_input": "passed",
             "saved_project": saved_project,
             "model_validation": model_validation,
-            "provider_decision": provider_decision,
+            "saved_run": saved_run,
             "results_survive_reload": results_reload, "results_store_second_tab": second_tab,
             "results_store_quota_stop": quota_stop, "results_store_quota_page_run": quota_page_run, "results_store_quota_refusal": quota_refusal,
             "rawfile_import_worker": rawfile_import}

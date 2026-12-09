@@ -65,7 +65,7 @@ pub struct WorkingSource<'a> {
     pub active_schematic: &'a Schematic,
     pub libraries: &'a ProjectLibraries,
     /// The persisted simulation plan's stamp, then the model catalog's.
-    pub execution_stamp: [u64; 4],
+    pub execution_stamp: [u64; 3],
     /// The retained results' stamp and the presentation's digest.
     pub results_stamp: (u64, ContentDigest),
 }
@@ -180,7 +180,7 @@ struct Held {
     views: Vec<ViewRevision>,
     /// The library catalog's stamp and its references'.
     catalog: (u64, u64),
-    execution: [u64; 4],
+    execution: [u64; 3],
     /// The plan and model catalog as last captured, under `execution`.
     execution_context: ProjectExecutionContext,
     results: (u64, ContentDigest),

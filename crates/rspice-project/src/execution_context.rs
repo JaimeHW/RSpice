@@ -8,16 +8,16 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
-use rspice_model_library::{ModelCatalog, ModelResolutionRecords};
+use rspice_model_library::ModelCatalog;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use rspice_model_library::{
-    DeviceModel, ModelDefinitionMetadata, ModelLibrary, ModelResolutionRecord,
-    ModelSourceAuthority, ModelSourceContent, ModelSourceEdge, ModelSourcePin,
-    ModelSubcircuitInterface, ModelValidationReceipt, ParameterDataType, ParameterValue,
-    ProcessCorner as LibraryProcessCorner, ProjectModelDefinition, ProjectModelRevisionDefinition,
-    RetainedClosure, first_unreachable_source, is_portable_absolute_path, subcircuit_interface_key,
+    DeviceModel, ModelDefinitionMetadata, ModelLibrary, ModelSourceAuthority, ModelSourceContent,
+    ModelSourceEdge, ModelSourcePin, ModelSubcircuitInterface, ModelValidationReceipt,
+    ParameterDataType, ParameterValue, ProcessCorner as LibraryProcessCorner,
+    ProjectModelDefinition, ProjectModelRevisionDefinition, RetainedClosure,
+    first_unreachable_source, is_portable_absolute_path, subcircuit_interface_key,
 };
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::setup_state::SimulationSetup;
@@ -34,8 +34,6 @@ pub struct ProjectExecutionContext {
     /// The project's model files, in lookup order. Every test reads each
     /// one unless it says otherwise.
     pub model_files: Vec<rspice_model_library::ProjectModelFile>,
-    #[serde(default)]
-    pub model_resolution_records: Vec<ModelResolutionRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_validation_receipt: Option<ModelValidationReceipt>,
 }
@@ -84,7 +82,6 @@ impl ProjectExecutionContext {
     pub fn from_setup(
         mut simulation_plan: SimulationSetup,
         model_libraries: Vec<ProjectModelLibrary>,
-        model_resolution_records: Vec<ModelResolutionRecord>,
         model_validation_receipt: Option<ModelValidationReceipt>,
     ) -> Result<Self, String> {
         simulation_plan
@@ -98,7 +95,6 @@ impl ProjectExecutionContext {
             simulation_plan,
             model_libraries,
             model_files: Vec::new(),
-            model_resolution_records,
             model_validation_receipt,
         };
         // The authenticated source closure is the persistence authority for
@@ -141,8 +137,6 @@ impl ProjectExecutionContext {
         for library in self.model_libraries.clone() {
             catalog.add_library(library.into_model_library());
         }
-        ModelResolutionRecords::default()
-            .restore(self.model_resolution_records.clone(), &catalog)?;
         if let Some(receipt) = self.model_validation_receipt.as_ref() {
             receipt.verify()?;
         }

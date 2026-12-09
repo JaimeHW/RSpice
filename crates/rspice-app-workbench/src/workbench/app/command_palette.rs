@@ -56,7 +56,7 @@ pub struct CommandPaletteState {
 }
 
 /// The stamps of the design libraries and of the model libraries.
-type LibraryStamps = (u64, [u64; 3]);
+type LibraryStamps = (u64, [u64; 2]);
 
 impl CommandPaletteState {
     /// Open fresh (empty query, first row selected, focus requested).

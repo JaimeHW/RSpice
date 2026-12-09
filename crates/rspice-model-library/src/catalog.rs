@@ -15,7 +15,6 @@ mod bindings;
 mod external_import;
 mod identity;
 mod project_models;
-mod providers;
 #[cfg(test)]
 mod tests;
 
@@ -25,7 +24,6 @@ pub(crate) use external_import::refuse_unimportable_parse;
 pub use identity::CATALOG_LIBRARY_SERIALIZATIONS;
 pub use identity::model_library_source_digest;
 pub use project_models::{ProjectModelCommit, ProjectModelTarget};
-pub use providers::ModelDefinitionProvider;
 
 #[cfg(any(test, feature = "catalog-test-observation"))]
 thread_local! {

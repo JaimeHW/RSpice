@@ -116,7 +116,6 @@ struct CapturedInputs {
     plan_payloads: Vec<rspice_simulation_contract::plan_payload::SimulationPlanPayloadRecord>,
     project: ContentDigest,
     models: rspice_model_library::ModelCatalog,
-    resolutions: BTreeMap<String, rspice_model_library::ModelResolutionRecord>,
     project_sources: rspice_design::project_sources::ProjectSourceRegistry,
     max_parallel_workers: Option<usize>,
     library_folders: Vec<PathBuf>,
@@ -163,7 +162,6 @@ struct LiveInputs<'a> {
     plan_payloads: &'a [rspice_simulation_contract::plan_payload::SimulationPlanPayloadRecord],
     project: ContentDigest,
     models: &'a rspice_model_library::ModelCatalog,
-    resolutions: &'a BTreeMap<String, rspice_model_library::ModelResolutionRecord>,
     project_sources: &'a rspice_design::project_sources::ProjectSourceRegistry,
     max_parallel_workers: Option<usize>,
     library_folders: &'a [PathBuf],
@@ -187,7 +185,6 @@ impl<'a> LiveInputs<'a> {
             analysis,
             project,
             models,
-            resolutions,
             // The cell library and the file the open schematic was loaded
             // from are inputs of a run set's projection, and its key names
             // them. A manual deck reads neither.
@@ -233,7 +230,6 @@ impl<'a> LiveInputs<'a> {
             plan_payloads,
             project: debug_digest("rspice.run-input.project/v1", project),
             models,
-            resolutions: resolutions.as_map(),
             project_sources,
             max_parallel_workers,
             library_folders,
@@ -297,7 +293,6 @@ impl RunInputIdentity {
             plan_payloads: live.plan_payloads.to_vec(),
             project: live.project,
             models: live.models.clone(),
-            resolutions: live.resolutions.clone(),
             project_sources: live.project_sources.clone(),
             max_parallel_workers: live.max_parallel_workers,
             library_folders: live.library_folders.to_vec(),
@@ -366,10 +361,7 @@ impl RunInputIdentity {
                 "the test's variables, stimuli, outputs or specifications",
             ),
             (captured.project == live.project, "the project"),
-            (
-                captured.models == *live.models && captured.resolutions == *live.resolutions,
-                "the model library",
-            ),
+            (captured.models == *live.models, "the model library"),
             (
                 captured.project_sources == *live.project_sources,
                 "the project sources",

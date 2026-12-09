@@ -61,7 +61,8 @@ fn inspector_scroll_memory_id() -> egui::Id {
 ///
 /// The Models workspace uses this to enable its action and the transaction
 /// repeats it immediately before mutation, so presentation and execution
-/// cannot disagree about model family, polarity, or provider authority.
+/// cannot disagree about model family or polarity. The instance names the
+/// library it is bound from, which is the first place a run looks.
 pub fn validate_component_model_catalog_binding(
     model: &rspice_app_state::workbench::app_state::model::Model,
     component_id: u64,
@@ -123,21 +124,6 @@ pub fn validate_component_model_catalog_binding(
             component.kind,
             candidate,
         )?;
-    }
-    let effective = model
-        .model_library_manager
-        .effective_plan_definition_provider(
-            &model.sim_setup.model_bindings,
-            crate::state::model_library::ModelConsumerScope::PrimitiveModel,
-            model_name,
-        )?;
-    let effective = effective
-        .ok_or_else(|| format!("Model '{model_name}' has no executable catalog provider."))?;
-    if !effective.library.eq_ignore_ascii_case(library_name) {
-        return Err(format!(
-            "Model '{model_name}' executes from project-global provider '{}', not selected library '{library_name}'. Resolve the project-global provider before binding.",
-            effective.library
-        ));
     }
     Ok(())
 }

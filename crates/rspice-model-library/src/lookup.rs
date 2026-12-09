@@ -27,6 +27,17 @@ pub enum DefinitionKind {
     Subcircuit,
 }
 
+impl DefinitionKind {
+    /// The kind in words, as a page shows it.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Model => "model",
+            Self::Subcircuit => "subcircuit",
+        }
+    }
+}
+
 /// A place a definition can come from.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ModelSource {
@@ -169,7 +180,9 @@ impl SourceDefinitions {
         }
     }
 
-    fn names(&self, kind: DefinitionKind) -> &BTreeSet<String> {
+    /// The names this source defines as a `kind`, in lower case.
+    #[must_use]
+    pub fn names(&self, kind: DefinitionKind) -> &BTreeSet<String> {
         match kind {
             DefinitionKind::Model => &self.models,
             DefinitionKind::Subcircuit => &self.subcircuits,

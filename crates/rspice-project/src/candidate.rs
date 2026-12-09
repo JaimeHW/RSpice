@@ -50,9 +50,7 @@ impl ProjectFile {
                 destination
                     .model_libraries
                     .clone_from(&source.model_libraries);
-                destination
-                    .model_resolution_records
-                    .clone_from(&source.model_resolution_records);
+                destination.model_files.clone_from(&source.model_files);
                 destination
                     .model_validation_receipt
                     .clone_from(&source.model_validation_receipt);

@@ -12,13 +12,12 @@ pub fn expand_generated_dependencies(
     origin: Option<&Path>,
     include_search: &IncludeSearchChain,
     catalog: &rspice_model_library::ModelCatalog,
-    resolution_records: &rspice_model_library::ModelResolutionRecords,
 ) -> Result<(String, Vec<rspice_core::netlist::ResolvedIncludeDependency>), PreparationError> {
     #[cfg(target_arch = "wasm32")]
-    let sealed = crate::model_sources::seal_catalog_execution_sources(catalog, resolution_records)
+    let sealed = crate::model_sources::seal_catalog_execution_sources(catalog)
         .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
     #[cfg(not(target_arch = "wasm32"))]
-    let _ = (catalog, resolution_records);
+    let _ = catalog;
 
     expand_generated_dependencies_with_sealed_sources(source, origin, include_search, {
         #[cfg(target_arch = "wasm32")]

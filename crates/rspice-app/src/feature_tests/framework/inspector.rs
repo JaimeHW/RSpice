@@ -221,10 +221,8 @@ fn catalog_binding_resolves_the_pending_inspector_draft_before_model_publication
 }
 
 #[test]
-fn catalog_binding_uses_the_resolved_project_global_provider() {
-    use rspice_app_state::state::model_library::{
-        DeviceModel, ModelConsumerScope, ModelLibrary, ModelType,
-    };
+fn catalog_binding_names_the_library_it_binds_from_either_copy() {
+    use rspice_app_state::state::model_library::{DeviceModel, ModelLibrary, ModelType};
 
     let mut app = RSpiceApp::test_instance();
     app.state.model.model_library_manager.clear();
@@ -233,16 +231,6 @@ fn catalog_binding_uses_the_resolved_project_global_provider() {
         library.add_model(DeviceModel::new("shared_diode", ModelType::Diode));
         app.state.model.model_library_manager.add_library(library);
     }
-    app.state
-        .model
-        .model_library_manager
-        .resolve_definition_provider(
-            ModelConsumerScope::PrimitiveModel,
-            "shared_diode",
-            "beta",
-            "Test selects the executable provider.",
-        )
-        .expect("provider decision");
     let component_id = 9_001;
     app.state
         .model
@@ -259,7 +247,7 @@ fn catalog_binding_uses_the_resolved_project_global_provider() {
         );
 
     bind_component_model_from_catalog(&mut app.design_cx(), component_id, "beta", "shared_diode")
-        .expect("resolved provider binds");
+        .expect("the second copy binds");
     let bound = app
         .state
         .model
@@ -277,14 +265,22 @@ fn catalog_binding_uses_the_resolved_project_global_provider() {
         Some("beta")
     );
 
-    let error = bind_component_model_from_catalog(
-        &mut app.design_cx(),
-        component_id,
-        "alpha",
-        "shared_diode",
-    )
-    .expect_err("losing provider cannot bind");
-    assert!(error.contains("project-global provider 'beta'"));
+    bind_component_model_from_catalog(&mut app.design_cx(), component_id, "alpha", "shared_diode")
+        .expect("the first copy binds");
+    let bound = app
+        .state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.id == component_id)
+        .expect("component");
+    let params = rspice_app_state::state::parse_params_string(&bound.params);
+    assert_eq!(
+        params.get("model_library").map(String::as_str),
+        Some("alpha")
+    );
 }
 
 #[test]

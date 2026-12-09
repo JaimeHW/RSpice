@@ -120,7 +120,6 @@ pub enum ProjectDesignBody {
     SymbolDefinition(Box<SymbolDefinitionRecord>),
     ModelDefinition(Box<ModelDefinitionRecord>),
     ModelLibraries(Box<ModelLibrariesRecord>),
-    ModelResolutions(Box<ModelResolutionRecordsRecord>),
     VerilogABuildSettings(Box<veriloga_build::VerilogABuildSettingsRecord>),
     ConfigurationEdit(Box<configuration_edit::ConfigurationEditRecord>),
     ProjectPropertiesEdit(Box<project_properties_edit::ProjectPropertiesEditRecord>),
@@ -211,15 +210,6 @@ pub struct ModelLibrariesRecord {
     redo_guard_revision: Option<ObjectRevision>,
 }
 
-#[derive(Debug, Clone)]
-pub struct ModelResolutionRecordsRecord {
-    description: String,
-    before: Vec<crate::state::model_library::ModelResolutionRecord>,
-    after: Vec<crate::state::model_library::ModelResolutionRecord>,
-    undo_guard_revision: ObjectRevision,
-    redo_guard_revision: Option<ObjectRevision>,
-}
-
 pub(crate) struct SymbolDefinitionHistoryEntry {
     pub(crate) description: String,
     pub(crate) library: String,
@@ -227,27 +217,6 @@ pub(crate) struct SymbolDefinitionHistoryEntry {
     pub(crate) before: Option<Cell>,
     pub(crate) after: Option<Cell>,
     pub(crate) committed_revision: ObjectRevision,
-}
-
-fn require_unchanged_valid_model_resolution_ledger(
-    state: &Model,
-    candidate: &ModelLibraryManager,
-    transaction: &str,
-) -> Result<(), String> {
-    let expected = state.model_library_manager.owned_model_resolution_records();
-    if candidate.owned_model_resolution_records() != expected {
-        return Err(format!(
-            "{transaction} cannot change model provider decisions; publish that ledger as a separate guarded transaction"
-        ));
-    }
-    let mut validated = candidate.clone();
-    validated
-        .restore_model_resolution_records(expected)
-        .map_err(|error| {
-            format!(
-                "{transaction} would invalidate an existing model provider decision: {error}. Clear or replace that decision first"
-            )
-        })
 }
 
 /// Publish an already validated model-manager candidate at the project
@@ -300,11 +269,6 @@ pub(crate) fn publish_model_definition_candidate(
             commit.library_name
         ));
     }
-    require_unchanged_valid_model_resolution_ledger(
-        state,
-        &candidate,
-        "The model-definition transaction",
-    )?;
     if !matches!(
         commit.after.source_authority,
         ModelSourceAuthority::ProjectOwned { .. }
@@ -388,11 +352,6 @@ pub fn publish_model_library_candidate(
             "Candidate model manager changes libraries outside '{library_name}'"
         ));
     }
-    require_unchanged_valid_model_resolution_ledger(
-        state,
-        &candidate,
-        "The model-library transaction",
-    )?;
     let committed_revision = state
         .workspace
         .content
@@ -431,11 +390,6 @@ pub fn publish_model_library_set_candidate(
     }
     let before = state.model_library_manager.library_snapshot();
     let after = candidate.library_snapshot();
-    require_unchanged_valid_model_resolution_ledger(
-        state,
-        &candidate,
-        "The model-library-set transaction",
-    )?;
     if model_library_snapshots_match(&before, &after) {
         return Ok(None);
     }
@@ -458,56 +412,6 @@ pub fn publish_model_library_set_candidate(
         redo_guard_revision: None,
     });
     Ok(Some(committed_revision))
-}
-
-/// Publish source-qualified contested-definition decisions as one guarded
-/// project transaction. The loaded libraries must remain byte-for-byte the
-/// same; only the durable provider ledger may change.
-pub fn publish_model_resolution_candidate(
-    state: &mut Model,
-    mut candidate: ModelLibraryManager,
-    description: impl Into<String>,
-) -> Result<ObjectRevision, String> {
-    if !state.project_open.is_open() {
-        return Err("Model provider decisions require an open project.".to_owned());
-    }
-    if state.safe_mode.project_read_only() {
-        return Err(
-            "Model provider decisions cannot change while the project is read-only.".to_owned(),
-        );
-    }
-    let before_libraries = state.model_library_manager.library_snapshot();
-    let after_libraries = candidate.library_snapshot();
-    if !model_library_snapshots_match(&before_libraries, &after_libraries) {
-        return Err("A provider-decision candidate cannot change model libraries.".to_owned());
-    }
-    let before = state.model_library_manager.owned_model_resolution_records();
-    let after = candidate.owned_model_resolution_records();
-    if before == after {
-        return Err("The model provider decision has no changes to publish.".to_owned());
-    }
-    // Re-run record/catalog validation at the publication boundary.
-    let mut validated = candidate.clone();
-    validated.restore_model_resolution_records(after.clone())?;
-    let committed_revision = state
-        .workspace
-        .content
-        .project
-        .advance_revision()
-        .map_err(|error| error.to_string())?;
-    candidate.invalidate_model_validation_receipt();
-    state.model_library_manager = candidate;
-    state.workspace.content.project_metadata_dirty = true;
-    state.design_execution_epoch = state.design_execution_epoch.wrapping_add(1);
-    state.netlist_artifacts.current_generation_input_digest = None;
-    state.record_model_resolution_transaction(ModelResolutionRecordsRecord {
-        description: description.into(),
-        before,
-        after,
-        undo_guard_revision: committed_revision,
-        redo_guard_revision: None,
-    });
-    Ok(committed_revision)
 }
 
 /// Atomically publish a fully validated candidate library manager and record
@@ -921,12 +825,6 @@ impl Model {
                         &mut record.redo_guard_revision,
                     );
                 }
-                ProjectDesignBody::ModelResolutions(record) => {
-                    carry(
-                        &mut record.undo_guard_revision,
-                        &mut record.redo_guard_revision,
-                    );
-                }
                 _ => {}
             }
         }
@@ -973,16 +871,6 @@ impl Model {
         self.push_project_record(
             RecordHeader::project_only(),
             ProjectDesignBody::ModelLibraries(Box::new(record)),
-        );
-    }
-
-    fn record_model_resolution_transaction(&mut self, record: ModelResolutionRecordsRecord) {
-        if record.before == record.after {
-            return;
-        }
-        self.push_project_record(
-            RecordHeader::project_only(),
-            ProjectDesignBody::ModelResolutions(Box::new(record)),
         );
     }
 
@@ -1484,7 +1372,6 @@ impl ProjectDesignBody {
             Self::SymbolDefinition(record) => record.after_design_matches(state),
             Self::ModelDefinition(record) => record.after_design_matches(state),
             Self::ModelLibraries(record) => record.after_design_matches(state),
-            Self::ModelResolutions(record) => record.after_design_matches(state),
             Self::VerilogABuildSettings(record) => record.after_design_matches(state),
             Self::ConfigurationEdit(record) => record.after_design_matches(state),
             Self::ProjectPropertiesEdit(record) => record.after_design_matches(state),
@@ -1503,7 +1390,6 @@ impl ProjectDesignBody {
             Self::SymbolDefinition(record) => record.before_design_matches(state),
             Self::ModelDefinition(record) => record.before_design_matches(state),
             Self::ModelLibraries(record) => record.before_design_matches(state),
-            Self::ModelResolutions(record) => record.before_design_matches(state),
             Self::VerilogABuildSettings(record) => record.before_design_matches(state),
             Self::ConfigurationEdit(record) => record.before_design_matches(state),
             Self::ProjectPropertiesEdit(record) => record.before_design_matches(state),
@@ -1522,7 +1408,6 @@ impl ProjectDesignBody {
             Self::SymbolDefinition(record) => record.validate_mutation(state, operation),
             Self::ModelDefinition(record) => record.validate_mutation(state, operation),
             Self::ModelLibraries(record) => record.validate_mutation(state, operation),
-            Self::ModelResolutions(record) => record.validate_mutation(state, operation),
             Self::VerilogABuildSettings(record) => record.validate_mutation(state, operation),
             Self::ConfigurationEdit(record) => record.validate_mutation(state, operation),
             Self::ProjectPropertiesEdit(record) => record.validate_mutation(state, operation),
@@ -1541,7 +1426,6 @@ impl ProjectDesignBody {
             Self::SymbolDefinition(record) => &record.description,
             Self::ModelDefinition(record) => &record.description,
             Self::ModelLibraries(record) => &record.description,
-            Self::ModelResolutions(record) => &record.description,
             Self::VerilogABuildSettings(record) => &record.description,
             Self::ConfigurationEdit(record) => record.description(),
             Self::ProjectPropertiesEdit(record) => record.description(),
@@ -1566,7 +1450,6 @@ impl ProjectDesignBody {
             Self::SymbolDefinition(record) => record.apply_before(state),
             Self::ModelDefinition(record) => record.apply_before(state, selected_model, effects),
             Self::ModelLibraries(record) => record.apply_before(state),
-            Self::ModelResolutions(record) => record.apply_before(state),
             Self::VerilogABuildSettings(record) => record.apply_before(state, effects),
             Self::ConfigurationEdit(record) => record.apply_before(state),
             Self::ProjectPropertiesEdit(record) => record.apply_before(state),
@@ -1591,7 +1474,6 @@ impl ProjectDesignBody {
             Self::SymbolDefinition(record) => record.apply_after(state),
             Self::ModelDefinition(record) => record.apply_after(state, selected_model, effects),
             Self::ModelLibraries(record) => record.apply_after(state),
-            Self::ModelResolutions(record) => record.apply_after(state),
             Self::VerilogABuildSettings(record) => record.apply_after(state, effects),
             Self::ConfigurationEdit(record) => record.apply_after(state),
             Self::ProjectPropertiesEdit(record) => record.apply_after(state),
@@ -1652,58 +1534,6 @@ impl ModelLibrariesRecord {
         }
         self.validate_mutation(state, "redone")?;
         self.undo_guard_revision = replace_model_library_snapshot(state, &self.after)?;
-        Ok(())
-    }
-}
-
-impl ModelResolutionRecordsRecord {
-    fn after_design_matches(&self, state: &Model) -> bool {
-        state.model_library_manager.owned_model_resolution_records() == self.after
-            && state.workspace.content.project.revision() == self.undo_guard_revision
-    }
-
-    fn before_design_matches(&self, state: &Model) -> bool {
-        state.model_library_manager.owned_model_resolution_records() == self.before
-            && self
-                .redo_guard_revision
-                .is_some_and(|revision| state.workspace.content.project.revision() == revision)
-    }
-
-    fn validate_mutation(&self, state: &Model, operation: &str) -> Result<(), String> {
-        if !state.project_open.is_open() {
-            return Err(format!(
-                "Model provider decisions cannot be {operation} without an open project."
-            ));
-        }
-        if state.safe_mode.project_read_only() {
-            return Err(format!(
-                "Model provider decisions cannot be {operation} while the project is read-only."
-            ));
-        }
-        Ok(())
-    }
-
-    fn apply_before(&mut self, state: &mut Model) -> Result<(), String> {
-        if !self.after_design_matches(state) {
-            return Err(
-                "Model provider decisions cannot be undone because their catalog or project revision changed."
-                    .to_owned(),
-            );
-        }
-        self.validate_mutation(state, "undone")?;
-        self.redo_guard_revision = Some(replace_model_resolution_records(state, &self.before)?);
-        Ok(())
-    }
-
-    fn apply_after(&mut self, state: &mut Model) -> Result<(), String> {
-        if !self.before_design_matches(state) {
-            return Err(
-                "Model provider decisions cannot be redone because their catalog or project revision changed."
-                    .to_owned(),
-            );
-        }
-        self.validate_mutation(state, "redone")?;
-        self.undo_guard_revision = replace_model_resolution_records(state, &self.after)?;
         Ok(())
     }
 }
@@ -1832,35 +1662,6 @@ fn replace_model_library_snapshot(
     state
         .model_library_manager
         .replace_library_snapshot(replacement.to_vec())?;
-    state
-        .model_library_manager
-        .invalidate_model_validation_receipt();
-    state
-        .workspace
-        .content
-        .project
-        .advance_revision()
-        .map_err(|error| error.to_string())?;
-    debug_assert_eq!(state.workspace.content.project.revision(), revision);
-    state.workspace.content.project_metadata_dirty = true;
-    state.design_execution_epoch = state.design_execution_epoch.wrapping_add(1);
-    state.netlist_artifacts.current_generation_input_digest = None;
-    Ok(revision)
-}
-
-fn replace_model_resolution_records(
-    state: &mut Model,
-    replacement: &[crate::state::model_library::ModelResolutionRecord],
-) -> Result<ObjectRevision, String> {
-    let revision = state
-        .workspace
-        .content
-        .project
-        .next_revision()
-        .map_err(|error| error.to_string())?;
-    state
-        .model_library_manager
-        .restore_model_resolution_records(replacement.to_vec())?;
     state
         .model_library_manager
         .invalidate_model_validation_receipt();

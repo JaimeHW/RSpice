@@ -10,8 +10,6 @@ mod off_sheet_connectors;
 use super::*;
 use crate::state::Point;
 #[cfg(test)]
-use crate::state::model_library::{DeviceModel, ModelLibrary, ModelType};
-#[cfg(test)]
 use crate::state::{
     Cell, Library, LibraryCellInstance, PortDirection, SchematicProbe, View, ViewType,
 };
@@ -1247,10 +1245,10 @@ fn the_inspector_reads_the_projection_so_coincident_pages_stay_two_nets() {
     );
 }
 
-/// A plan's run reads the library it binds, so the instance states that
-/// provider's card even when another drawing's library defines the same name.
+/// A name two libraries define reads as the copy a run reads: the first in
+/// lookup order, or the one the plan binds, and its source jump follows it.
 #[test]
-fn a_model_the_plan_binds_reads_as_resolved_beside_another_drawings_copy() {
+fn a_model_two_libraries_define_reads_as_the_copy_a_run_reads() {
     let mut state = DesignTestHost::default();
     state.model.model_library_manager.clear();
     for name in ["alpha", "beta"] {
@@ -1261,72 +1259,45 @@ fn a_model_the_plan_binds_reads_as_resolved_beside_another_drawings_copy() {
             .load_library_bytes(&format!("{name}.lib"), bytes.into_bytes(), None)
             .expect("the fixture source parses");
     }
+    let alpha = state
+        .model
+        .model_library_manager
+        .libraries_sorted()
+        .first()
+        .map(|library| library.name.clone())
+        .expect("the first library");
     let component = Component::new(77, ComponentType::Diode, Point::origin())
         .with_name_value("D77", "shared_diode");
-    let ambiguous = super::component_model_evidence(&state.model, &component)
-        .problem
-        .expect("two libraries and no plan binding is a contest");
-    assert_eq!(ambiguous.0, Problem::Failure);
+    let evidence = super::component_model_evidence(&state.model, &component);
+    assert_eq!(
+        evidence.problem, None,
+        "a name defined twice runs the first"
+    );
+    assert_eq!(
+        catalog_model_location(&state.model, &component),
+        Some((alpha, "shared_diode".to_owned())),
+        "the jump follows the first copy"
+    );
 
+    let beta = state
+        .model
+        .model_library_manager
+        .libraries_sorted()
+        .last()
+        .map(|library| library.name.clone())
+        .expect("the second library");
     let binding = state
         .model
         .model_library_manager
-        .simulation_plan_binding("beta")
+        .simulation_plan_binding(&beta)
         .expect("the fixture library is bindable");
     state.model.sim_setup.model_bindings.push(binding);
     let evidence = super::component_model_evidence(&state.model, &component);
     assert_eq!(evidence.problem, None, "the run reads beta alone");
-}
-
-#[test]
-fn a_resolved_contested_model_reads_as_resolved_and_keeps_its_source_jump() {
-    use crate::state::model_library::ModelConsumerScope;
-
-    let mut state = DesignTestHost::default();
-    state.model.model_library_manager.clear();
-    for name in ["alpha", "beta"] {
-        let mut library = ModelLibrary::new(name);
-        library.add_model(DeviceModel::new("shared_diode", ModelType::Diode));
-        state.model.model_library_manager.add_library(library);
-    }
-    let component = Component::new(77, ComponentType::Diode, Point::origin())
-        .with_name_value("D77", "shared_diode");
-
-    // Two providers and no decision: nothing resolves it, so the row says so
-    // and there is nowhere to jump.
-    let contested = super::component_model_evidence(&state.model, &component);
-    let (problem, text) = contested
-        .problem
-        .expect("an unresolved contest is a problem");
-    assert_eq!(problem, Problem::Failure);
-    assert!(
-        text.starts_with("Model shared_diode ambiguous"),
-        "an unresolved contest is ambiguous: {text}"
-    );
-    assert_eq!(catalog_model_location(&state.model, &component), None);
-
-    // The project resolves it. Execution and the Models workspace now both run
-    // `beta`, so the inspector must stop calling the same reference ambiguous
-    // and must offer the source of the copy that actually wins.
-    state
-        .model
-        .model_library_manager
-        .resolve_definition_provider(
-            ModelConsumerScope::PrimitiveModel,
-            "shared_diode",
-            "beta",
-            "Test selects the executable provider.",
-        )
-        .expect("two providers accept a project-global decision");
-    let resolved = super::component_model_evidence(&state.model, &component);
-    assert_eq!(
-        resolved.problem, None,
-        "a recorded decision resolves the reference"
-    );
     assert_eq!(
         catalog_model_location(&state.model, &component),
-        Some(("beta".to_owned(), "shared_diode".to_owned())),
-        "the jump follows the effective provider"
+        Some((beta, "shared_diode".to_owned())),
+        "the jump follows the copy the plan reads"
     );
 }
 

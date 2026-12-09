@@ -29,7 +29,7 @@ mod ground_expression_tests;
 #[cfg(test)]
 pub(crate) mod measurement_tests;
 
-use rspice_simulation::model_sources::validate_projected_model_binding_authority;
+use rspice_simulation::model_sources::named_model_sources;
 #[cfg(test)]
 use rspice_simulation::netlist_preparation::dependencies::expand_generated_dependencies;
 use rspice_simulation::netlist_preparation::dependencies::expand_generated_dependencies_with_sealed_sources;
@@ -110,7 +110,6 @@ fn run_preparation_inputs_reading<'a>(
         analysis: analysis_inputs(model),
         project: &model.workspace.content.project,
         models: model.model_library_manager.catalog(),
-        resolutions: model.model_library_manager.resolution_records(),
         libraries: model.library_manager.catalog(),
         project_sources: &model.workspace.content.project_sources,
         design_management: &model.workspace.content.design_management,
@@ -168,7 +167,6 @@ struct FrozenRunInputs {
     plan_payloads: Vec<rspice_simulation_contract::plan_payload::SimulationPlanPayloadRecord>,
     project: crate::state::ProjectDescriptor,
     models: rspice_model_library::ModelCatalog,
-    resolutions: rspice_model_library::ModelResolutionRecords,
     libraries: rspice_design::library::LibraryCatalog,
     project_sources: rspice_design::project_sources::ProjectSourceRegistry,
     design_management: rspice_design_model::design_management::DesignManagementCatalog,
@@ -339,7 +337,6 @@ impl FrozenRunInputs {
             plan_payloads: model.workspace.content.simulation_plan_payloads.clone(),
             project: model.workspace.content.project.clone(),
             models: model.model_library_manager.catalog().clone(),
-            resolutions: model.model_library_manager.resolution_records().clone(),
             libraries: model.library_manager.catalog().clone(),
             project_sources: model.workspace.content.project_sources.clone(),
             design_management: (*model.workspace.content.design_management).clone(),
@@ -380,7 +377,6 @@ impl FrozenRunInputs {
             },
             project: &self.project,
             models: &self.models,
-            resolutions: &self.resolutions,
             libraries: &self.libraries,
             project_sources: &self.project_sources,
             design_management: &self.design_management,
@@ -781,13 +777,7 @@ impl SimulationController {
                  again",
             )
         })?;
-        validate_projected_model_binding_authority(
-            model.model_library_manager.catalog(),
-            model.model_library_manager.resolution_records(),
-            &model.sim_setup.model_bindings,
-            model.library_manager.catalog(),
-            &projection,
-        )?;
+        let named_sources = named_model_sources(model.library_manager.catalog(), &projection)?;
         let hierarchy = rspice_design::hierarchy::HierarchySource::from_execution_projection(
             model.library_manager.catalog(),
             &projection,
@@ -862,7 +852,7 @@ impl SimulationController {
 
         let sealed_models = model
             .model_library_manager
-            .seal_execution_sources_for_plan(&model.sim_setup.model_bindings)
+            .seal_named_execution_sources_for_plan(&model.sim_setup.model_bindings, named_sources)
             .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
         let mut source = rspice_design::netlist_document::bind_generated_netlist_provenance(
             &model.workspace.content.design_management,

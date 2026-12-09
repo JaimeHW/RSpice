@@ -13,9 +13,7 @@ use crate::capture_ledger::{plan_capture_workload, validate_plan_saved_output_bu
 use crate::execution::SimulationRunIntent;
 use crate::execution_identity::{drc_receipt_digest, manual_source_receipt_digest};
 use crate::manual_deck;
-use crate::model_sources::{
-    prepared_project_model_sources_of, validate_projected_model_binding_authority,
-};
+use crate::model_sources::{named_model_sources, prepared_project_model_sources_of};
 use crate::netlist_gen::{CrossProbeSnapshot, NetlistSourceData};
 use crate::netlist_preparation::dependencies::{
     expand_generated_dependencies_with_sealed_sources, expand_manual_dependencies,
@@ -46,7 +44,6 @@ pub struct RunPreparationInputs<'a, R, A> {
     pub project: &'a rspice_project_contract::ProjectDescriptor,
     /// The model catalogue the run's model files are sealed from.
     pub models: &'a rspice_model_library::ModelCatalog,
-    pub resolutions: &'a rspice_model_library::ModelResolutionRecords,
     pub libraries: &'a rspice_design::library::LibraryCatalog,
     pub project_sources: &'a rspice_design::project_sources::ProjectSourceRegistry,
     pub design_management: &'a rspice_design_model::design_management::DesignManagementCatalog,
@@ -269,13 +266,7 @@ where
         &hierarchy,
         inputs.design_checks.clone(),
     )?;
-    validate_projected_model_binding_authority(
-        inputs.models,
-        inputs.resolutions,
-        &inputs.analysis.sim_setup.model_bindings,
-        inputs.libraries,
-        &execution_projection,
-    )?;
+    let named_sources = named_model_sources(inputs.libraries, &execution_projection)?;
 
     let plan = build_analysis_plan(inputs.analysis.sim_setup).map_err(|errors| {
         PreparationError::new(PreparationStage::AnalysisPlan, errors.join("; "))
@@ -336,8 +327,8 @@ where
     PreparationError::check_abort(abort)?;
     let sealed_models = crate::model_sources::seal_plan_execution_sources(
         inputs.models,
-        inputs.resolutions,
         &inputs.analysis.sim_setup.model_bindings,
+        named_sources,
     )
     .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
     PreparationError::check_abort(abort)?;
@@ -876,8 +867,8 @@ fn expand_manual_deck<R, A>(
 
     let sealed_models = crate::model_sources::seal_plan_execution_sources(
         inputs.models,
-        inputs.resolutions,
         &inputs.analysis.sim_setup.model_bindings,
+        rspice_model_library::NamedModelSources::new(),
     )
     .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
     let mut composed = manual_deck::compose_manual_deck_file_source(source, manual.origin);
@@ -1583,7 +1574,6 @@ mod tests {
         selected: std::collections::HashSet<u64>,
         project: rspice_project_contract::ProjectDescriptor,
         models: rspice_model_library::ModelCatalog,
-        resolutions: rspice_model_library::ModelResolutionRecords,
         libraries: rspice_design::library::LibraryCatalog,
         project_sources: rspice_design::project_sources::ProjectSourceRegistry,
         design_management: rspice_design_model::design_management::DesignManagementCatalog,
@@ -1606,7 +1596,6 @@ mod tests {
                 },
                 project: &self.project,
                 models: &self.models,
-                resolutions: &self.resolutions,
                 libraries: &self.libraries,
                 project_sources: &self.project_sources,
                 design_management: &self.design_management,

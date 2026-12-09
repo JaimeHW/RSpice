@@ -24,15 +24,13 @@
 //!
 //! Opened without an instance, the same surface browses every loaded model.
 
-use std::collections::HashMap;
-
 use egui::{Align, Context, Key, Layout, Modifiers, Rect, Sense, Ui, vec2};
 use rspice_vocabulary::natural_order::natural_cmp;
 
 use crate::quantity::{EngineeringPrecision, engineering};
 use crate::state::ComponentType;
 use crate::state::model_library::{
-    BinFamily, BindableModel, DeviceModel, ModelConsumerScope, ModelLevel, ModelLibrary,
+    BinFamily, BindableModel, DefinitionKind, DeviceModel, ModelLevel, ModelLibrary,
     ModelLibraryManager, ModelType, validate_component_model_compatibility,
 };
 use crate::ui::input::focus_filter_on_typing;
@@ -201,8 +199,6 @@ struct Row<'a> {
     /// The dim line under the name, as whole facts in the order a narrow row
     /// gives them up.
     meta: Vec<String>,
-    /// Why this copy cannot be bound to the instance.
-    refusal: Option<Refusal>,
     /// Whether the instance runs this copy now.
     current: bool,
 }
@@ -218,13 +214,6 @@ impl Row<'_> {
     fn is(&self, key: &ModelKey) -> bool {
         self.library.name == key.library && self.entry.name() == key.model
     }
-}
-
-/// Why a listed copy cannot be bound: the row's one-word tag and the sentence
-/// on its hover.
-struct Refusal {
-    tag: &'static str,
-    reason: String,
 }
 
 /// One library's run of rows.
@@ -248,20 +237,6 @@ fn catalog<'a>(
         .into_iter()
         .map(|library| (library, entries_of(library)))
         .collect();
-    // How many libraries define each name, as a card or as a family. Only a
-    // name defined twice can be shadowed, so only those rows pay for the
-    // project's provider decision.
-    let mut definitions: HashMap<String, usize> = HashMap::new();
-    for (library, library_entries) in &entries {
-        let names = library.models.values().map(|model| model.name.as_str());
-        let families = library_entries.iter().filter_map(|entry| match entry {
-            Entry::Family(family) => Some(family.name),
-            Entry::Card(_) => None,
-        });
-        for name in names.chain(families) {
-            *definitions.entry(name.to_ascii_lowercase()).or_default() += 1;
-        }
-    }
     entries
         .into_iter()
         .filter_map(|(library, library_entries)| {
@@ -277,19 +252,12 @@ fn catalog<'a>(
                 .filter(|entry| matches(library, entry, &terms))
                 .map(|entry| {
                     let name = entry.name();
-                    let shared = definitions
-                        .get(&name.to_ascii_lowercase())
-                        .is_some_and(|count| *count > 1);
-                    let refusal = (target.is_some() && shared)
-                        .then(|| provider_refusal(manager, library, name))
-                        .flatten();
-                    let current = target
-                        .is_some_and(|target| runs_now(target, library, name, refusal.is_none()));
+                    let current =
+                        target.is_some_and(|target| runs_now(manager, target, library, name));
                     Row {
                         library,
                         meta: meta_line(&entry, target.is_none()),
                         entry,
-                        refusal,
                         current,
                     }
                 })
@@ -342,55 +310,29 @@ fn matches(library: &ModelLibrary, entry: &Entry<'_>, terms: &[String]) -> bool 
     terms.iter().all(|term| haystack.contains(term.as_str()))
 }
 
-/// Why this library's copy of a name defined in several cannot be bound.
-///
-/// The project's provider decision is asked rather than restated: Properties,
-/// catalog binding and the sealed run plan all read the same answer, and a
-/// picker that guessed differently would offer a row the commit then refuses.
-fn provider_refusal(
-    manager: &ModelLibraryManager,
-    library: &ModelLibrary,
-    name: &str,
-) -> Option<Refusal> {
-    match manager.effective_definition_provider(ModelConsumerScope::PrimitiveModel, name) {
-        Ok(Some(provider)) if provider.library.eq_ignore_ascii_case(&library.name) => None,
-        Ok(Some(provider)) => Some(Refusal {
-            tag: "shadowed",
-            reason: format!(
-                "This project runs {name} from {}. Choose that library as its provider in Models to bind this copy.",
-                provider.library
-            ),
-        }),
-        Ok(None) => None,
-        Err(_) => {
-            let libraries: Vec<String> = manager
-                .definition_providers(ModelConsumerScope::PrimitiveModel, name)
-                .into_iter()
-                .map(|provider| provider.library)
-                .collect();
-            Some(Refusal {
-                tag: "unresolved",
-                reason: format!(
-                    "{name} is defined in {}, and the project has not chosen which one runs. Choose its provider in Models.",
-                    libraries.join(" and ")
-                ),
-            })
-        }
-    }
-}
-
 /// Whether the instance runs this copy now.
 ///
 /// An instance bound from a library names it; one whose model was typed
-/// names only the model, and runs whichever copy the project provides.
-fn runs_now(target: &ModelTarget, library: &ModelLibrary, name: &str, provided: bool) -> bool {
+/// names only the model, and runs the copy the lookup order finds first.
+fn runs_now(
+    manager: &ModelLibraryManager,
+    target: &ModelTarget,
+    library: &ModelLibrary,
+    name: &str,
+) -> bool {
     let Some((current, bound_from)) = &target.current else {
         return false;
     };
     current.eq_ignore_ascii_case(name)
-        && bound_from.as_deref().map_or(provided, |bound_from| {
-            bound_from.eq_ignore_ascii_case(&library.name)
-        })
+        && bound_from.as_deref().map_or_else(
+            || {
+                manager
+                    .find_definition(None, DefinitionKind::Model, name, None)
+                    .found
+                    .is_some_and(|source| source.name().eq_ignore_ascii_case(&library.name))
+            },
+            |bound_from| bound_from.eq_ignore_ascii_case(&library.name),
+        )
 }
 
 /// Whether the instance is pinned to one bin of this row's family: the row a
@@ -715,12 +657,7 @@ pub fn render_model_browser(
         if state.pick.is_none() {
             // The model in use, or — for an instance pinned to one bin — the
             // family that bin belongs to, which Select then binds instead.
-            let rows = || {
-                groups
-                    .iter()
-                    .flat_map(|group| &group.rows)
-                    .filter(|row| row.refusal.is_none())
-            };
+            let rows = || groups.iter().flat_map(|group| &group.rows);
             state.pick = rows()
                 .find(|row| row.current)
                 .or_else(|| {
@@ -838,14 +775,7 @@ pub fn render_model_browser(
                 manager
                     .get_library(&key.library)
                     .filter(|library| entry(library, &key.model).is_some())
-                    .is_some_and(|library| {
-                        !runs_now(
-                            target,
-                            library,
-                            &key.model,
-                            provider_refusal(manager, library, &key.model).is_none(),
-                        )
-                    })
+                    .is_some_and(|library| !runs_now(manager, target, library, &key.model))
             });
             state.close();
             match chosen {
@@ -901,8 +831,7 @@ fn footer(
     let reference = &target.reference;
     if let Some((library, entry)) = picked {
         let name = entry.name();
-        let provided = provider_refusal(manager, library, name).is_none();
-        let unchanged = runs_now(target, library, name, provided);
+        let unchanged = runs_now(manager, target, library, name);
         let action = match &target.current {
             _ if unchanged => format!("{reference} already uses {name}"),
             Some((current, _)) => {
@@ -940,11 +869,12 @@ fn footer(
     }
     if let Some((current, _)) = &target.current
         && manager
-            .definition_providers(ModelConsumerScope::PrimitiveModel, current)
-            .is_empty()
+            .find_definition(None, DefinitionKind::Model, current, None)
+            .found
+            .is_none()
     {
         return Footer {
-            hint: format!("{reference} names {current}, which no loaded library provides"),
+            hint: format!("{reference} names {current}, which no model file defines"),
             tone: DialogHintTone::Warn,
             can_select: false,
         };
@@ -1119,11 +1049,7 @@ fn step_selection(ui: &Ui, groups: &[Group<'_>], pick: &mut Option<ModelKey>) ->
 
 /// Where `step` rows from `pick` lands, over the rows a reader can bind.
 fn stepped(groups: &[Group<'_>], pick: Option<&ModelKey>, step: i32) -> Option<ModelKey> {
-    let reachable: Vec<&Row<'_>> = groups
-        .iter()
-        .flat_map(|group| &group.rows)
-        .filter(|row| row.refusal.is_none())
-        .collect();
+    let reachable: Vec<&Row<'_>> = groups.iter().flat_map(|group| &group.rows).collect();
     let last = reachable.len().checked_sub(1)?;
     let index = match pick.and_then(|key| reachable.iter().position(|row| row.is(key))) {
         Some(index) => index.saturating_add_signed(step as isize).min(last),
@@ -1172,31 +1098,20 @@ fn group_label(ui: &mut Ui, library: &str, count: usize) {
 /// pick.
 fn model_row(ui: &mut Ui, row: &Row<'_>, selected: bool) -> egui::Response {
     let t = Tokens::get(ui.ctx());
-    let enabled = row.refusal.is_none();
-    let (rect, response) = ui.allocate_exact_size(
-        vec2(ui.available_width(), ROW_HEIGHT),
-        if enabled {
-            Sense::CLICK
-        } else {
-            Sense::hover()
-        },
-    );
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::CLICK);
     let meta = row.meta.join(" \u{00b7} ");
-    let tag = if row.current {
-        Some("current")
-    } else {
-        row.refusal.as_ref().map(|refusal| refusal.tag)
-    };
+    let tag = row.current.then_some("current");
     let name = row.entry.name();
-    let announcement = match (&row.refusal, row.current) {
-        (Some(refusal), _) => format!("{name} {meta}. {}", refusal.reason),
-        (None, true) => format!("{name} {meta}, current"),
-        (None, false) => format!("{name} {meta}"),
+    let announcement = if row.current {
+        format!("{name} {meta}, current")
+    } else {
+        format!("{name} {meta}")
     };
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::WidgetType::SelectableLabel,
-            enabled,
+            true,
             selected,
             &announcement,
         )
@@ -1211,7 +1126,7 @@ fn model_row(ui: &mut Ui, row: &Row<'_>, selected: bool) -> egui::Response {
             0.0,
             t.color.accent,
         );
-    } else if enabled && response.hovered() {
+    } else if response.hovered() {
         ui.painter().rect_filled(rect, 0.0, t.color.bg_hover);
     }
 
@@ -1249,11 +1164,7 @@ fn model_row(ui: &mut Ui, row: &Row<'_>, selected: bool) -> egui::Response {
         false,
         name,
         theme::mono(tokens::FS_0, FontWeight::Medium),
-        if enabled {
-            t.color.text
-        } else {
-            t.color.text_faint
-        },
+        t.color.text,
     );
     let meta_font = theme::mono(tokens::FS_MICRO, FontWeight::Regular);
     let fitted = fitted_meta(ui, &row.meta, text_width, meta_font.clone());
@@ -1268,10 +1179,7 @@ fn model_row(ui: &mut Ui, row: &Row<'_>, selected: bool) -> egui::Response {
         meta_font,
         t.color.text_faint,
     );
-    match &row.refusal {
-        Some(refusal) => response.on_hover_text(refusal.reason.as_str()),
-        None => response,
-    }
+    response
 }
 
 /// As many of a row's meta facts as fit its track, longest prefix first.

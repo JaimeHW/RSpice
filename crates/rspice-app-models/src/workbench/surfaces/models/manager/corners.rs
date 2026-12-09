@@ -973,9 +973,8 @@ fn validate_current_model_execution_plan(
             code: "SPICE_NAMESPACE_COMPILED".to_owned(),
             severity: crate::state::model_library::ModelValidationFindingSeverity::Information,
             message: format!(
-                "The frozen SPICE namespace compiled with {} bindings and {} explicit provider decisions.",
-                plan.bindings().len(),
-                plan.applied_resolutions().len()
+                "The SPICE models compiled from {} model files.",
+                plan.bindings().len()
             ),
         },
     ];
@@ -999,11 +998,10 @@ fn validate_current_model_execution_plan(
         )?;
     app.model.workspace.content.project_metadata_dirty = true;
     Ok(format!(
-        "Recorded model validation {} for plan {} with {} bindings and {} provider decisions.",
+        "Recorded model validation {} for plan {} with {} model files.",
         receipt.receipt_digest,
         plan.digest(),
-        plan.bindings().len(),
-        plan.applied_resolutions().len()
+        plan.bindings().len()
     ))
 }
 

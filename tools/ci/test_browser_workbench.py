@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 from browser_workbench import WorkbenchBrowser, controls, unsaved
 from check_browser_workbench import (
-    results_storage, run_with_saved_provider, segments_named, stored_window_pair,
+    results_storage, run_saved_project, segments_named, stored_window_pair,
     verify_clock_rejection, verify_exported_samples, verify_quota_stop,
 )
 from check_browser_release import ReleaseHandler, startup_ready, verify_worker_urls
@@ -169,11 +169,9 @@ class BrowserWorkbenchTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 WorkbenchBrowser(output, output, driver="unused")
 
-    def test_saved_provider_reads_the_run_from_the_saved_project(self):
-        decision = {"provider": "retained"}
+    def test_the_saved_run_is_read_from_the_saved_project(self):
         window = {"segment": "ab" * 32, "column": 1, "column_rows": 2, "first": 0, "rows": 2}
         project = {"workspace": {"project": {"id": "source", "name": "Source", "revision": 1}},
-                   "execution_context": {"model_resolution_records": [decision]},
                    "simulation_results": {"runs": [{"success": True, "lifecycle": "completed",
                        "analyses": [{"success": True, "waveforms": [
                            {"name": "V(out)", "x": {**window, "column": 0}, "y": window}]}]}]}}
@@ -186,7 +184,7 @@ class BrowserWorkbenchTests(unittest.TestCase):
                   patch("check_browser_workbench.unsaved", return_value=False),
                   patch("check_browser_workbench.canonical_projects",
                         return_value={"source.rspiceproj": raw}) as read):
-                result = run_with_saved_provider(browser, decision)
+                result = run_saved_project(browser)
             # An untouched plan would run an operating point for this steady circuit, so the
             # check edits the plan's transient before Run.
             edit.assert_called_once_with(browser, ("Max step", "1u"))
@@ -196,7 +194,7 @@ class BrowserWorkbenchTests(unittest.TestCase):
                              ["Open Simulate workspace", "Save all"])
             read.assert_called_once_with(browser)
             self.assertEqual(result, {"worker_run": "passed", "waveforms": {"V(out)": 2}})
-            self.assertEqual((Path(directory) / "model-provider-results.rspiceproj").read_text("utf-8"), raw)
+            self.assertEqual((Path(directory) / "saved-project-results.rspiceproj").read_text("utf-8"), raw)
         for saved in ({}, {"a.rspiceproj": raw, "b.rspiceproj": raw}):
             with self.subTest(saved=sorted(saved)), tempfile.TemporaryDirectory() as directory:
                 with (patch("check_browser_workbench.choose_command"),
@@ -205,7 +203,7 @@ class BrowserWorkbenchTests(unittest.TestCase):
                       patch("check_browser_workbench.unsaved", return_value=False),
                       patch("check_browser_workbench.canonical_projects", return_value=saved),
                       self.assertRaisesRegex(AssertionError, "Expected one saved browser project")):
-                    run_with_saved_provider(Mock(output=Path(directory)), decision)
+                    run_saved_project(Mock(output=Path(directory)))
 
     def test_results_storage_is_the_run_list_statement_and_only_one(self):
         def rendered(memory, kept):

@@ -572,7 +572,6 @@ fn check_input(model: &Model, catalog: &ConfigurationSetCatalog) -> Result<Check
         #[cfg(target_arch = "wasm32")]
         sealed: rspice_simulation::model_sources::seal_catalog_execution_sources(
             model.model_library_manager.catalog(),
-            model.model_library_manager.resolution_records(),
         )
         .map_err(|error| format!("a source it includes cannot be read: {error}"))?,
     })

@@ -772,179 +772,113 @@ fn simulation_plan_binding_order_is_preserved_and_stale_digest_is_refused() {
 }
 
 #[test]
-fn contested_materialized_model_names_fail_closed() {
+fn a_model_two_files_define_runs_the_card_of_the_first_file_the_test_reads() {
     let (directory, first) = model_fixture();
     let second = directory.join("alternate.lib");
-    fs::write(&first, ".model contested NMOS (LEVEL=1 KP=1e-3)\n")
-        .expect("write first duplicate provider");
-    fs::write(&second, ".model contested NMOS (LEVEL=1 KP=2e-3)\n")
-        .expect("write second duplicate provider");
+    fs::write(
+        &first,
+        ".model twice NMOS (LEVEL=1 KP=1e-3)
+",
+    )
+    .expect("write the first file");
+    fs::write(
+        &second,
+        ".model twice NMOS (LEVEL=1 KP=2e-3)
+",
+    )
+    .expect("write the second file");
     let mut manager = ModelLibraryManager::new();
-    manager
+    let first = manager
         .load_library_file(&first, None)
-        .expect("load first duplicate provider");
-    manager
+        .expect("load the first file");
+    let second = manager
         .load_library_file(&second, None)
-        .expect("load second duplicate provider");
+        .expect("load the second file");
 
-    let error = manager
-        .seal_execution_sources()
-        .expect("seal both authenticated sources")
-        .reference_model_execution_plan(crate::product::ProcessCorner::TT)
-        .expect_err("a contested executable namespace must fail closed");
-
-    assert!(
-        error.contains("Executable model namespace is contested"),
-        "{error}"
-    );
-    assert!(error.contains("'contested'"), "{error}");
-    assert!(error.contains("foundry.lib"), "{error}");
-    assert!(error.contains("alternate.lib"), "{error}");
-
-    fs::remove_dir_all(directory).expect("remove duplicate-provider fixture");
-}
-
-#[test]
-fn source_qualified_provider_decision_removes_loser_before_engine_parse() {
-    let (directory, first) = model_fixture();
-    let second = directory.join("alternate.lib");
-    fs::write(&first, ".model contested NMOS (LEVEL=1 KP=1e-3)\n")
-        .expect("write selected provider");
-    fs::write(&second, ".model contested NMOS (LEVEL=1 KP=2e-3)\n").expect("write losing provider");
-    let mut manager = ModelLibraryManager::new();
-    let winner = manager
-        .load_library_file(&first, None)
-        .expect("load selected provider");
-    manager
-        .load_library_file(&second, None)
-        .expect("load losing provider");
-
-    let record = manager
-        .resolve_definition_provider(
-            ModelConsumerScope::PrimitiveModel,
-            "CONTESTED",
-            &winner,
-            "Device-owner review selected the characterized foundry card.\r\nEvidence:\n\tReviewed characterization.",
-        )
-        .expect("publish source-qualified provider decision in manager candidate");
-    let restored: ModelResolutionRecord =
-        serde_json::from_str(&serde_json::to_string(&record).unwrap()).unwrap();
-    assert_eq!(restored, record);
-    manager
-        .restore_model_resolution_records(vec![restored])
-        .expect("multiline audit reasons retain their exact text on reload");
-    for control in ['\0', '\u{1b}', '\u{7f}'] {
-        let mut invalid = record.clone();
-        invalid.audit_reason = format!("Invalid {control} reason");
-        assert!(invalid.validate().is_err());
+    for (order, kept, left_out) in [
+        ([&first, &second], "KP=1e-3", "KP=2e-3"),
+        ([&second, &first], "KP=2e-3", "KP=1e-3"),
+    ] {
+        let bindings = order
+            .iter()
+            .map(|name| manager.simulation_plan_binding(name).expect("binding"))
+            .collect::<Vec<_>>();
+        let plan = manager
+            .seal_execution_sources_for_plan(&bindings)
+            .expect("both files seal")
+            .reference_model_execution_plan(crate::product::ProcessCorner::TT)
+            .expect("a name defined twice runs");
+        let cards = plan.model_cards().join(
+            "
+",
+        );
+        let parsed = rspice_core::netlist::parse_netlist(&format!(
+            "cards
+{cards}
+.end
+"
+        ))
+        .expect("the cards parse");
+        let definitions = parsed
+            .models
+            .iter()
+            .filter(|definition| definition.name.eq_ignore_ascii_case("twice"))
+            .count();
+        assert_eq!(definitions, 1, "the second card must not reach the engine");
+        assert!(cards.contains(kept), "{cards}");
+        assert!(!cards.contains(left_out), "{cards}");
     }
-    let mut invalid = record.clone();
-    invalid.provider_library.push_str("\nidentity");
-    assert!(
-        invalid.validate().is_err(),
-        "provider identities remain single-line"
-    );
-    let plan = manager
-        .seal_execution_sources()
-        .expect("seal exact authenticated providers")
-        .reference_model_execution_plan(crate::product::ProcessCorner::TT)
-        .expect("the explicit provider decision resolves the namespace");
 
-    assert_eq!(plan.applied_resolutions(), &[record]);
-    let combined = format!(
-        "resolved namespace\n{}\n.end\n",
-        plan.model_cards().join("\n")
-    );
-    let parsed = rspice_core::netlist::parse_netlist(&combined).expect("resolved cards parse");
-    let definitions = parsed
-        .models
+    fs::remove_dir_all(directory).expect("remove the fixture");
+}
+
+#[test]
+fn a_subcircuit_two_files_define_runs_the_whole_body_of_the_first() {
+    let mut manager = ModelLibraryManager::new();
+    let first = manager
+        .load_library_bytes(
+            "first-subcircuit.lib",
+            b".subckt AMP in out
+e1 out 0 in 0 2
+.ends AMP
+"
+            .to_vec(),
+            None,
+        )
+        .expect("the first subcircuit imports");
+    let second = manager
+        .load_library_bytes(
+            "second-subcircuit.lib",
+            b".subckt amp in out
+e1 out 0 in 0 9
+.ends amp
+"
+            .to_vec(),
+            None,
+        )
+        .expect("the second subcircuit imports");
+    let bindings = [&first, &second]
         .iter()
-        .filter(|definition| definition.name.eq_ignore_ascii_case("contested"))
+        .map(|name| manager.simulation_plan_binding(name).expect("binding"))
         .collect::<Vec<_>>();
-    assert_eq!(
-        definitions.len(),
-        1,
-        "the losing card must not reach the engine"
-    );
-    assert!(plan.model_cards().join("\n").contains("KP=1e-3"));
-    assert!(!plan.model_cards().join("\n").contains("KP=2e-3"));
-
-    fs::remove_dir_all(directory).expect("remove resolved-provider fixture");
-}
-
-#[test]
-fn refreshed_provider_digest_invalidates_persisted_decision() {
-    let (directory, first) = model_fixture();
-    let second = directory.join("alternate.lib");
-    fs::write(&first, ".model contested NMOS (LEVEL=1 KP=1e-3)\n")
-        .expect("write selected provider");
-    fs::write(&second, ".model contested NMOS (LEVEL=1 KP=2e-3)\n").expect("write losing provider");
-    let mut manager = ModelLibraryManager::new();
-    let winner = manager
-        .load_library_file(&first, None)
-        .expect("load selected provider");
-    manager
-        .load_library_file(&second, None)
-        .expect("load losing provider");
-    manager
-        .resolve_definition_provider(
-            ModelConsumerScope::PrimitiveModel,
-            "contested",
-            &winner,
-            "Initial model-owner review.",
-        )
-        .expect("record provider decision");
-
-    fs::write(&first, ".model contested NMOS (LEVEL=1 KP=3e-3)\n").expect("revise selected source");
-    manager
-        .load_library_file(&first, None)
-        .expect("explicitly refresh changed source");
-    let error = manager
-        .seal_execution_sources()
-        .expect_err("refresh must invalidate the old digest-bound decision");
-    assert!(error.contains("provider decision"), "{error}");
-    assert!(error.contains("changed digest"), "{error}");
-
-    fs::remove_dir_all(directory).expect("remove stale-provider fixture");
-}
-
-#[test]
-fn source_qualified_subcircuit_decision_removes_the_entire_losing_body() {
-    let mut manager = ModelLibraryManager::new();
-    let winner = manager
-        .load_library_bytes(
-            "approved-subcircuit.lib",
-            b".subckt AMP in out\ne1 out 0 in 0 2\n.ends AMP\n".to_vec(),
-            None,
-        )
-        .expect("approved subcircuit imports");
-    manager
-        .load_library_bytes(
-            "alternate-subcircuit.lib",
-            b".subckt amp in out\ne1 out 0 in 0 9\n.ends amp\n".to_vec(),
-            None,
-        )
-        .expect("alternate subcircuit imports");
-    let record = manager
-        .resolve_definition_provider(
-            ModelConsumerScope::Subcircuit,
-            "amp",
-            &winner,
-            "Macro-model owner selected the released source.",
-        )
-        .expect("subcircuit provider decision records");
 
     let plan = manager
-        .seal_execution_sources()
-        .expect("subcircuit sources seal")
+        .seal_execution_sources_for_plan(&bindings)
+        .expect("the subcircuit sources seal")
         .reference_model_execution_plan(crate::product::ProcessCorner::TT)
-        .expect("subcircuit decision resolves the namespace");
-    let cards = plan.model_cards().join("\n");
+        .expect("a subcircuit defined twice runs");
+    let cards = plan.model_cards().join(
+        "
+",
+    );
 
-    assert_eq!(plan.applied_resolutions(), &[record]);
     assert!(cards.contains("in 0 2"));
     assert!(!cards.contains("in 0 9"));
-    let source_map = rspice_core::netlist::source_map_for_editor(&format!("resolved\n{cards}\n"));
+    let source_map = rspice_core::netlist::source_map_for_editor(&format!(
+        "cards
+{cards}
+"
+    ));
     assert_eq!(
         source_map
             .subckt_defs
@@ -952,7 +886,7 @@ fn source_qualified_subcircuit_decision_removes_the_entire_losing_body() {
             .filter(|definition| definition.name.eq_ignore_ascii_case("amp"))
             .count(),
         1,
-        "the engine-facing namespace must contain one callable AMP body"
+        "the engine must see one AMP body"
     );
 }
 

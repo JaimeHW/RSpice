@@ -31,8 +31,7 @@ impl ModelLibraryManager {
     /// [`Self::design_inspection_catalog_key`] for the answer that can be
     /// asked per frame.
     pub fn execution_catalog_digest(&self) -> ContentDigest {
-        self.catalog
-            .execution_catalog_digest(&self.resolution_records)
+        self.catalog.execution_catalog_digest()
     }
 
     /// Cheap identity of everything the analysis-independent design inspection
@@ -59,11 +58,9 @@ impl ModelLibraryManager {
     /// `SimulationController::prepare_design_netlist_for_inspection`, which
     /// reads this catalogue in exactly three places:
     ///
-    /// * `validate_projected_model_binding_authority` resolves every placed
-    ///   instance through [`Self::definition_providers`], which enumerates each
-    ///   library's `models` and `subcircuits` *names* — with a subcircuit's
-    ///   section deciding whether it is visible at all — and each library's
-    ///   source digest.
+    /// * The lookup order ([`Self::model_lookup`]) enumerates each library's
+    ///   `models` and `subcircuits` *names*, with a subcircuit's section
+    ///   deciding whether it is visible at all.
     /// * [`Self::seal_execution_sources_for_plan`] validates the plan bindings
     ///   and seals the closure, reading `name`, `root_path`,
     ///   `source_authority`, `source_closure`, `source_edges`,
@@ -90,8 +87,6 @@ impl ModelLibraryManager {
     pub fn design_inspection_catalog_key(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
         "rspice.model-inspection-catalog/v1".hash(&mut hasher);
-        // A `BTreeMap`, so its iteration order is the content's own.
-        self.resolution_records.hash(&mut hasher);
         for library in self.libraries_sorted() {
             library.name.hash(&mut hasher);
             library.root_path.hash(&mut hasher);
@@ -130,10 +125,10 @@ fn hash_corner_set(corners: &HashMap<String, ProcessCorner>, hasher: &mut Defaul
     }
 }
 
-/// Fold the definition names a provider decision can resolve to.
+/// Fold the definition names the lookup order finds.
 ///
 /// Only names and a subcircuit's section participate: that is precisely what
-/// [`ModelLibraryManager::definition_providers`] compares, and the executable
+/// [`ModelLibraryManager::model_lookup`] reads, and the executable
 /// cards themselves are materialized from the sealed source rather than from
 /// these parsed values. Both maps iterate in instance order, so each entry is
 /// hashed on its own and the entries are combined commutatively — the same fold

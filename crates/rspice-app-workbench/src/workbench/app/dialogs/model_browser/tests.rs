@@ -3,8 +3,8 @@
 //! Which cards an instance is offered is asked of the binding gate itself, so
 //! these pins are written over cards read from card text, as a loaded
 //! library's are, rather than over fixtures a type filter would also pass:
-//! the bulk/SOI split and the shadowed copy are the two places the type
-//! filter this replaced offered rows the commit then refused.
+//! the bulk/SOI split is where the type filter this replaced offered rows the
+//! commit then refused.
 
 use super::*;
 use crate::state::model_library::ModelLibrary;
@@ -147,65 +147,34 @@ fn names_sort_the_way_a_designer_counts() {
     assert_eq!(names, ["NCH.1", "nch.2", "nch.10", "q2n2222", "Q2N3904"]);
 }
 
-/// A name two libraries define is listed under both, and neither copy can be
-/// bound until the project decides which one runs; after it decides, only the
-/// other copy is refused.
+/// A name two libraries define is listed under both, and either copy can be
+/// bound: the instance names the library it is bound from. An instance that
+/// names only the model runs the copy the lookup order finds first.
 #[test]
-fn a_copy_the_project_does_not_run_is_listed_but_inert() {
+fn a_name_two_libraries_define_can_be_bound_from_either() {
     let mut manager = discretes();
     manager.add_library(vendor_diode());
-    let diode = target(ComponentType::Diode, None, None);
+    let diode = target(ComponentType::Diode, Some("D1N4148"), None);
 
-    let undecided = catalog(&manager, Some(&diode), "d1n4148");
-    let tags: Vec<Option<&str>> = undecided
+    let rows: Vec<(String, bool)> = catalog(&manager, Some(&diode), "d1n4148")
         .iter()
         .flat_map(|group| &group.rows)
-        .map(|row| row.refusal.as_ref().map(|refusal| refusal.tag))
-        .collect();
-    assert_eq!(tags, [Some("unresolved"), Some("unresolved")]);
-
-    manager
-        .resolve_definition_provider(
-            ModelConsumerScope::PrimitiveModel,
-            "D1N4148",
-            "Discretes",
-            "test",
-        )
-        .expect("resolve");
-    let decided = catalog(&manager, Some(&diode), "d1n4148");
-    let refusals: Vec<(String, Option<&str>)> = decided
-        .iter()
-        .flat_map(|group| &group.rows)
-        .map(|row| {
-            (
-                row.library.name.clone(),
-                row.refusal.as_ref().map(|refusal| refusal.tag),
-            )
-        })
+        .map(|row| (row.library.name.clone(), row.current))
         .collect();
     assert_eq!(
-        refusals,
+        rows,
         [
-            ("Discretes".to_owned(), None),
-            ("Vendor discretes".to_owned(), Some("shadowed")),
+            ("Discretes".to_owned(), true),
+            ("Vendor discretes".to_owned(), false),
         ]
     );
 }
 
-/// The arrow keys walk the rows a reader can bind and never land on one the
-/// primary would refuse.
+/// The arrow keys walk every row, a second library's copy of a name included.
 #[test]
-fn the_arrow_keys_skip_rows_that_cannot_be_bound() {
+fn the_arrow_keys_walk_every_row() {
     let mut manager = discretes();
     manager.add_library(vendor_diode());
-    manager
-        .resolve_definition_provider(
-            ModelConsumerScope::PrimitiveModel,
-            "D1N4148",
-            "Discretes",
-            "test",
-        )
-        .expect("resolve");
     let groups = catalog(
         &manager,
         Some(&target(ComponentType::Diode, None, None)),
@@ -215,9 +184,8 @@ fn the_arrow_keys_skip_rows_that_cannot_be_bound() {
     assert_eq!(first, key("Discretes", "BAT54"));
     let next = stepped(&groups, Some(&first), 1).expect("a second row");
     assert_eq!(next, key("Discretes", "BZX84C5V1"));
-    // The vendor's shadowed copy is the last row; the walk stops short of it.
     let last = stepped(&groups, Some(&first), 100).expect("a last row");
-    assert_eq!(last, key("Discretes", "LED_RED"));
+    assert_eq!(last, key("Vendor discretes", "D1N4148"));
     assert_eq!(stepped(&groups, Some(&last), 1), Some(last.clone()));
     assert_eq!(stepped(&groups, Some(&last), -100), Some(first));
 }
@@ -402,46 +370,26 @@ fn a_size_no_bin_holds_is_warned_of_before_the_run_refuses_it() {
     );
 }
 
-/// A family competes for its name as a card does: a second library's card of
-/// that name leaves both unbindable until the project decides which one runs.
+/// A family is a name as a card is: a second library's card of that name is
+/// listed beside it, and an instance naming only `nch` runs the first.
 #[test]
-fn a_family_another_library_names_as_a_card_waits_for_the_projects_decision() {
+fn a_family_another_library_names_as_a_card_is_listed_beside_it() {
     let mut manager = kit_manager();
     let mut vendor = ModelLibrary::new("vendor");
     let mut card = DeviceModel::new("nch", ModelType::Nmos).with_level(ModelLevel::Bsim4);
     card.spice_type = Some("NMOS".to_owned());
     vendor.add_model(card);
     manager.add_library(vendor);
-    let nmos = target(ComponentType::Nmos, None, None);
-    let tags = |manager: &ModelLibraryManager| {
-        catalog(manager, Some(&nmos), "nch")
-            .iter()
-            .flat_map(|group| &group.rows)
-            .filter(|row| row.entry.name() == "nch")
-            .map(|row| {
-                (
-                    row.library.name.clone(),
-                    row.refusal.as_ref().map(|refusal| refusal.tag),
-                )
-            })
-            .collect::<Vec<_>>()
-    };
+    let nmos = target(ComponentType::Nmos, Some("nch"), None);
+    let rows = catalog(&manager, Some(&nmos), "nch")
+        .iter()
+        .flat_map(|group| &group.rows)
+        .filter(|row| row.entry.name() == "nch")
+        .map(|row| (row.library.name.clone(), row.current))
+        .collect::<Vec<_>>();
     assert_eq!(
-        tags(&manager),
-        [
-            ("gpdk090".to_owned(), Some("unresolved")),
-            ("vendor".to_owned(), Some("unresolved")),
-        ]
-    );
-    manager
-        .resolve_definition_provider(ModelConsumerScope::PrimitiveModel, "nch", "gpdk090", "test")
-        .expect("the family is a provider of its name");
-    assert_eq!(
-        tags(&manager),
-        [
-            ("gpdk090".to_owned(), None),
-            ("vendor".to_owned(), Some("shadowed")),
-        ]
+        rows,
+        [("gpdk090".to_owned(), true), ("vendor".to_owned(), false)]
     );
 }
 

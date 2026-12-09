@@ -143,12 +143,6 @@ impl PropertyDialog<'_> {
                     Some("Correct the instance reference before applying.".to_owned());
                 return ComponentPropertyDialogResult::None;
             }
-            if let Err(error) = validate_model_binding_authority(self.model, &candidate, &values) {
-                self.dialog.open = true;
-                self.dialog.draft.commit_error =
-                    Some(format!("The model binding was not changed: {error}"));
-                return ComponentPropertyDialogResult::None;
-            }
             let Some(property_sheet) = self.registry.get(candidate.kind) else {
                 self.dialog.open = true;
                 self.dialog.draft.commit_error = Some(
@@ -310,66 +304,6 @@ impl PropertyDialog<'_> {
 
         result
     }
-}
-
-fn validate_model_binding_authority(
-    model: &Model,
-    component: &Component,
-    values: &HashMap<String, PropertyValue>,
-) -> Result<(), String> {
-    use crate::state::model_library::ModelConsumerScope;
-
-    let params = crate::state::parse_params_string(&component.params);
-    let declared = params.get("model").cloned().or_else(|| {
-        model_is_component_value(component.kind)
-            .then(|| component.value.trim().to_owned())
-            .filter(|value| !value.is_empty())
-    });
-    let Some(declared) = declared else {
-        return Ok(());
-    };
-    let selected_library = values
-        .get("model_library")
-        .map(PropertyValue::display_string)
-        .or_else(|| params.get("model_library").cloned())
-        .map(|library| library.trim().to_owned())
-        .filter(|library| !library.is_empty());
-
-    let provider_libraries = model
-        .model_library_manager
-        .definition_providers(ModelConsumerScope::PrimitiveModel, &declared)
-        .into_iter()
-        .map(|provider| provider.library)
-        .collect::<Vec<_>>();
-    if provider_libraries.is_empty() {
-        return if let Some(library_name) = selected_library {
-            Err(format!(
-                "catalog library '{library_name}' does not provide executable model '{declared}'"
-            ))
-        } else {
-            // A primitive implemented directly by the engine has no catalog
-            // provider and therefore needs no project-global decision.
-            Ok(())
-        };
-    }
-
-    let effective = model
-        .model_library_manager
-        .effective_plan_definition_provider(
-            &model.sim_setup.model_bindings,
-            ModelConsumerScope::PrimitiveModel,
-            &declared,
-        )?
-        .expect("a non-empty provider set has one effective provider");
-    if let Some(library_name) = selected_library.as_deref()
-        && !effective.library.eq_ignore_ascii_case(library_name)
-    {
-        return Err(format!(
-            "model '{declared}' executes from project-global provider '{}', not instance metadata '{}'; resolve the provider globally or select '{}'",
-            effective.library, library_name, effective.library
-        ));
-    }
-    Ok(())
 }
 
 fn validate_component_identity(
@@ -600,29 +534,6 @@ fn component_stimulus_context(
     })
 }
 
-fn model_is_component_value(kind: ComponentType) -> bool {
-    matches!(
-        kind,
-        ComponentType::Diode
-            | ComponentType::Nmos
-            | ComponentType::Pmos
-            | ComponentType::NVdmos
-            | ComponentType::PVdmos
-            | ComponentType::NmosSoi
-            | ComponentType::PmosSoi
-            | ComponentType::NpnBjt
-            | ComponentType::PnpBjt
-            | ComponentType::NpnBjt4
-            | ComponentType::PnpBjt4
-            | ComponentType::NpnBjt5
-            | ComponentType::PnpBjt5
-            | ComponentType::Njfet
-            | ComponentType::Pjfet
-            | ComponentType::Nmesfet
-            | ComponentType::Pmesfet
-    )
-}
-
 pub fn component_property_session_error(
     dialog: &TabbedPropertyDialogState,
     model: &Model,
@@ -692,7 +603,6 @@ pub fn component_property_session_error(
 mod tests {
     use super::*;
     use crate::state::{Component, ComponentType, Point, PropertyValue};
-    use crate::workbench::design::test_host::DesignTestHost;
 
     #[test]
     fn cross_field_validation_includes_unserialized_schema_defaults() {
@@ -714,110 +624,6 @@ mod tests {
         assert_eq!(
             validate_component_contract(&component, &values, sheet),
             Err("memristor resistance requires 0 < on resistance < off resistance".to_owned())
-        );
-    }
-
-    /// Which library executes a model is a project-global decision, and the
-    /// editor cannot commit an instance that contradicts it.
-    ///
-    /// The dialog no longer states the binding at all: the design inspector
-    /// owns it, and the card the editor used to draw beside the form showed a
-    /// "Section" of `TT process corner` — the project's reference corner — for
-    /// every instance that named no section of its own.
-    #[test]
-    fn an_instance_cannot_override_the_project_global_model_provider() {
-        use crate::state::model_library::{
-            DeviceModel, ModelConsumerScope, ModelLibrary, ModelType,
-        };
-
-        let mut state = DesignTestHost::default();
-        state.model.model_library_manager.clear();
-        for library_name in ["alpha", "beta"] {
-            let mut library = ModelLibrary::new(library_name);
-            library.add_model(DeviceModel::new("shared_diode", ModelType::Diode));
-            state.model.model_library_manager.add_library(library);
-        }
-        state
-            .model
-            .model_library_manager
-            .resolve_definition_provider(
-                ModelConsumerScope::PrimitiveModel,
-                "shared_diode",
-                "beta",
-                "Test selects the project-global executable provider.",
-            )
-            .expect("provider decision");
-        let mut component = Component::new(1, ComponentType::Diode, Point::origin())
-            .with_name_value("D1", "shared_diode");
-        component.params = "model_library=beta".to_owned();
-
-        let values = HashMap::from([(
-            "model_library".to_owned(),
-            PropertyValue::String("beta".to_owned()),
-        )]);
-        assert!(validate_model_binding_authority(&state.model, &component, &values).is_ok());
-        let mut component_without_library = component.clone();
-        component_without_library.params.clear();
-        assert!(
-            validate_model_binding_authority(
-                &state.model,
-                &component_without_library,
-                &HashMap::new()
-            )
-            .is_ok(),
-            "the project-global decision is authoritative even without redundant instance metadata"
-        );
-
-        let values = HashMap::from([(
-            "model_library".to_owned(),
-            PropertyValue::String("alpha".to_owned()),
-        )]);
-        let error = validate_model_binding_authority(&state.model, &component, &values)
-            .expect_err("instance metadata cannot override the executable provider");
-        assert!(error.contains("project-global provider 'beta'"));
-    }
-
-    /// A binned family is bound by its name, the way a foundry deck binds it:
-    /// the library holding `nch.1` and `nch.2` provides `nch`, and the commit
-    /// that names it with that library is accepted.
-    #[test]
-    fn a_binned_family_commits_under_its_own_name() {
-        use crate::state::model_library::{DeviceModel, ModelLibrary, ModelType};
-
-        let mut state = DesignTestHost::default();
-        state.model.model_library_manager.clear();
-        let mut kit = ModelLibrary::new("kit");
-        for (bin, (l_min, l_max)) in [(1, (0.1e-6, 1e-6)), (2, (1e-6, 10e-6))] {
-            kit.add_model(
-                DeviceModel::new(format!("nch.{bin}"), ModelType::Nmos)
-                    .with_geometry(l_min, l_max, 0.1e-6, 100e-6),
-            );
-        }
-        state.model.model_library_manager.add_library(kit);
-        let mut component =
-            Component::new(1, ComponentType::Nmos, Point::origin()).with_name_value("M1", "nch");
-        component.params = "model_library=kit".to_owned();
-        let values = HashMap::from([(
-            "model_library".to_owned(),
-            PropertyValue::String("kit".to_owned()),
-        )]);
-        validate_model_binding_authority(&state.model, &component, &values)
-            .expect("the kit provides the family it holds the bins of");
-
-        let elsewhere = HashMap::from([(
-            "model_library".to_owned(),
-            PropertyValue::String("other".to_owned()),
-        )]);
-        let error = validate_model_binding_authority(&state.model, &component, &elsewhere)
-            .expect_err("only the kit provides nch");
-        assert!(error.contains("project-global provider 'kit'"), "{error}");
-
-        component.value = "pch".to_owned();
-        let error = validate_model_binding_authority(&state.model, &component, &values)
-            .expect_err("no library provides a family it holds no bin of");
-        assert!(
-            error.contains("does not provide executable model 'pch'"),
-            "{error}"
         );
     }
 }

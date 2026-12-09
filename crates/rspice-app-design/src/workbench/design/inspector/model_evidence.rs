@@ -2,7 +2,7 @@
 
 use rspice_ui_kit::panels::Problem;
 
-use crate::state::model_library::ModelConsumerScope;
+use crate::state::model_library::DefinitionKind;
 use crate::state::{CellViewRef, Component, explicit_component_model};
 use crate::workbench::app_state::Model;
 
@@ -252,10 +252,8 @@ pub fn component_model_evidence(model: &Model, component: &Component) -> Compone
     }
 
     if let Some(model_name) = explicit_component_model(component) {
-        // Resolution is a project-global decision, not a per-surface scan.
-        // Counting name matches reported "ambiguous" for every contested
-        // definition — including ones the project had already resolved, which
-        // is what execution and the Models workspace both actually run.
+        // The copy a run reads is the first in lookup order, so a name two
+        // libraries define is not ambiguous: it reads as the first.
         //
         // A name no library defines is still sound when it is the device's
         // generic card, `NPN` on a bipolar: the engine runs the standard
@@ -270,27 +268,22 @@ pub fn component_model_evidence(model: &Model, component: &Component) -> Compone
             let text = format!("Model {model_name} not found in the loaded libraries");
             ComponentModelEvidence::failed(model_name, Problem::Failure, text)
         };
-        return match model
-            .model_library_manager
-            .effective_plan_definition_provider(
-                &model.sim_setup.model_bindings,
-                ModelConsumerScope::PrimitiveModel,
-                &model_name,
-            ) {
-            Ok(Some(provider)) => model
-                .model_library_manager
-                .get_library(&provider.library)
-                .and_then(|library| {
-                    library
-                        .bindable_model(&provider.definition)
-                        .map(|model| bindable_model_evidence(library, &model))
-                })
+        let named = crate::state::parse_params_string(&component.params)
+            .get("model_library")
+            .map(|library| library.trim().to_owned())
+            .filter(|library| !library.is_empty());
+        let lookup = model.model_library_manager.find_plan_definition(
+            &model.sim_setup.model_bindings,
+            DefinitionKind::Model,
+            &model_name,
+            named.as_deref(),
+        );
+        return match model.model_library_manager.library_found(&lookup) {
+            Some(library) => library
+                .bindable_model(&model_name)
+                .map(|bindable| bindable_model_evidence(library, &bindable))
                 .unwrap_or_else(|| not_found(model_name)),
-            Ok(None) => not_found(model_name),
-            Err(reason) => {
-                let text = format!("Model {model_name} ambiguous: {reason}");
-                ComponentModelEvidence::failed(model_name, Problem::Failure, text)
-            }
+            None => not_found(model_name),
         };
     }
 

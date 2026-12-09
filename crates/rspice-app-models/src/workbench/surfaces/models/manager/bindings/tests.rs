@@ -50,10 +50,7 @@ fn every_unresolved_instance_is_a_row_of_its_own() {
     let first = &diagnostics[0];
     assert_eq!(first.instance, "M0");
     assert_eq!(first.reference, "absent0");
-    assert_eq!(
-        first.reason,
-        "no library in this project provides an executable definition"
-    );
+    assert_eq!(first.reason, "no model file in this project defines it");
     assert!(
         !first.sheet.is_empty(),
         "a row names the sheet the instance sits on"
@@ -66,50 +63,6 @@ fn every_unresolved_instance_is_a_row_of_its_own() {
             .len()
             == 11,
         "each row identifies exactly one instance, which is what makes it navigable"
-    );
-}
-
-/// A declared provider that is not the executable one is its own finding.
-#[test]
-fn an_instance_bound_to_the_wrong_provider_says_which_one_wins() {
-    let mut state = harness();
-    state.model.model_library_manager.clear();
-    for name in ["alpha", "beta"] {
-        let mut library = ModelLibrary::new(name);
-        library.add_model(DeviceModel::new("nch", ModelType::Nmos));
-        state.model.model_library_manager.add_library(library);
-    }
-    state
-        .model
-        .model_library_manager
-        .resolve_definition_provider(
-            ModelConsumerScope::PrimitiveModel,
-            "nch",
-            "alpha",
-            "provider-aware binding test",
-        )
-        .expect("the contested provider can be resolved");
-    state.model.workspace.ensure_active_buffer();
-    let mut schematic = state
-        .model
-        .workspace
-        .active_schematic()
-        .map(|source| source.clone_editor())
-        .expect("an active schematic exists");
-    let mut component = Component::new(1, ComponentType::Nmos, Point::origin());
-    component.name = "M1".to_owned();
-    component.params = "model=nch model_library=beta".to_owned();
-    schematic.document_mut_for_test().components.push(component);
-    state.model.workspace.save_active_schematic(&schematic);
-
-    let diagnostics = diagnostics(&mut state);
-    assert_eq!(diagnostics.len(), 1);
-    assert_eq!(diagnostics[0].instance, "M1");
-    assert_eq!(diagnostics[0].reference, "nch");
-    assert!(
-        diagnostics[0].reason.contains("beta") && diagnostics[0].reason.contains("alpha"),
-        "the row names both the declared provider and the one that executes: {}",
-        diagnostics[0].reason
     );
 }
 

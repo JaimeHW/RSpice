@@ -14,12 +14,12 @@ pub(super) fn include_page(
     // unresolved-instance card in particular answers its question by lookup
     // into it rather than by a second scan.
     let definitions = app.model.definition_index();
-    let contested = definitions.iter().filter(|row| row.contested()).count();
+    let twice = definitions.iter().filter(|row| row.defined_twice()).count();
     section_title(
         ui,
         "Model include graph",
         &format!(
-            "{} files · {} edges · {} definitions · {contested} contested · {}",
+            "{} files · {} edges · {} definitions · {twice} defined twice · {}",
             diagnostics.files,
             diagnostics.edges,
             definitions.len(),
@@ -64,7 +64,7 @@ pub(super) fn include_page(
         text_field(
             ui,
             egui::TextEdit::singleline(&mut app.state.models_view.include_definition_query)
-                .hint_text("Filter definitions or providers…"),
+                .hint_text("Filter definitions or libraries…"),
             260.0,
         );
     });
@@ -413,20 +413,19 @@ fn include_definition_table(
             query.is_empty()
                 || row.definition.contains(&query)
                 || row
-                    .providers
+                    .sources
                     .iter()
-                    .any(|provider| provider.to_ascii_lowercase().contains(&query))
+                    .any(|source| source.to_ascii_lowercase().contains(&query))
         })
         .collect::<Vec<_>>();
-    let contested_count = definitions.iter().filter(|row| row.contested()).count();
-    let mut conflict = None;
+    let twice_count = definitions.iter().filter(|row| row.defined_twice()).count();
     let mut create_subcircuit_symbol = None;
     card(ui, |ui| {
         card_title(
             ui,
             "Definition resolution",
             Some(&format!(
-                "{} unique names · {contested_count} contested",
+                "{} unique names · {twice_count} defined twice",
                 definitions.len()
             )),
         );
@@ -435,9 +434,9 @@ fn include_definition_table(
             &[
                 ("Definition", 0.20),
                 ("Kind", 0.09),
-                ("Provider", 0.18),
+                ("Used from", 0.18),
                 ("Section", 0.09),
-                ("Other candidates", 0.16),
+                ("Also defined in", 0.16),
                 ("Resolution", 0.13),
                 ("", DEFINITION_ACTION_W),
             ],
@@ -446,7 +445,7 @@ fn include_definition_table(
             empty_state(
                 ui,
                 "No definitions match.",
-                "The filter searches definition names and every retained provider.",
+                "The filter searches definition names and every library that defines them.",
             );
             return;
         }
@@ -456,37 +455,34 @@ fn include_definition_table(
             .max_height(ui.available_height().max(140.0))
             .show_rows(ui, ROW_H, matching.len(), |ui, range| {
                 for row in &matching[range] {
-                    // The provider column carries the one that *executes*, and
-                    // an em dash where nothing does. It used to print the first
-                    // provider under the heading "WINNING PROVIDER", which
-                    // asserted a resolution policy that does not exist.
-                    let provider = row.effective_provider().unwrap_or("—");
+                    // The first library in lookup order is the one used.
+                    let provider = row.used_source().unwrap_or("\u{2014}");
                     let section = row.section_label();
-                    let others = row.other_candidates();
+                    let resolution = if row.defined_twice() {
+                        "defined twice · first used"
+                    } else {
+                        "unique"
+                    };
+                    let others = row.other_sources();
                     let response = selectable_data_row(
                         ui,
                         false,
                         &[
                             (&row.definition, 0.20, true),
-                            (row.scope.label(), 0.09, false),
+                            (row.kind.label(), 0.09, false),
                             (provider, 0.18, false),
                             (&section, 0.09, true),
                             (&others, 0.16, false),
-                            (&row.resolution, 0.13, true),
+                            (resolution, 0.13, true),
                         ],
                     );
-                    // A subcircuit one provider settles can be given a symbol
+                    // A subcircuit one library defines can be given a symbol
                     // from its row. The button sits in its own column, over
                     // the row, without moving the next row down.
-                    let symbol_provider = (row.scope == ModelConsumerScope::Subcircuit
-                        && row.providers.len() == 1
-                        && row.resolved_provider.is_none())
-                    .then(|| {
-                        app.model
-                            .model_library_manager
-                            .effective_definition_provider(row.scope, &row.definition)
-                    })
-                    .and_then(|provider| provider.ok().flatten());
+                    let symbol_provider = (row.kind == DefinitionKind::Subcircuit
+                        && !row.defined_twice())
+                    .then(|| row.used_source())
+                    .flatten();
                     if let Some(provider) = symbol_provider {
                         let action = egui::Rect::from_min_max(
                             egui::pos2(
@@ -506,46 +502,22 @@ fn include_definition_table(
                             .clicked()
                         {
                             create_subcircuit_symbol =
-                                Some((provider.library, row.definition.clone()));
+                                Some((provider.to_owned(), row.definition.clone()));
                         }
                     }
                     let announcement = format!(
-                        "{} · {} · provider {provider} · section {section} · other candidates \
+                        "{} · {} · used from {provider} · section {section} · also defined in \
                          {others} · {}",
                         row.definition,
-                        row.scope.label(),
-                        row.resolution,
+                        row.kind.label(),
+                        resolution,
                     );
                     ui.ctx().accesskit_node_builder(response.id, |node| {
                         node.set_label(announcement.clone());
                     });
-                    // A settled decision is still editable and clearable.
-                    // Keep the resolution state separate from its route.
-                    if response.clicked()
-                        && (row.providers.len() > 1 || row.resolved_provider.is_some())
-                    {
-                        conflict = Some((row.definition.clone(), row.scope, row.providers.clone()));
-                    }
                 }
             });
     });
-    if let Some((definition, scope, providers)) = conflict {
-        let selected_provider = app
-            .model
-            .model_library_manager
-            .model_resolution_record(scope, &definition)
-            .map(|record| record.provider_library.clone())
-            .or_else(|| providers.first().cloned())
-            .unwrap_or_default();
-        app.state.models_view.dialog = Some(ModelsWorkbenchDialog::DefinitionConflict {
-            definition,
-            scope,
-            providers,
-            selected_provider,
-            reason: String::new(),
-            error: None,
-        });
-    }
     if let Some((library, subcircuit)) = create_subcircuit_symbol {
         app.queue_subcircuit_symbol(&library, &subcircuit);
     }
@@ -571,8 +543,8 @@ const RESOLUTION_RULES: [(&str, &str, &str); 5] = [
     ),
     (
         "Duplicate definition",
-        "an explicit record, or refused",
-        "project catalog",
+        "the first in lookup order is used",
+        "run preparation",
     ),
     (
         "Missing named section",
@@ -631,9 +603,8 @@ fn resolution_rules_card(ui: &mut Ui) {
         }
         ui.label(
             RichText::new(
-                "None of these is a preference. A name two providers declare is recorded as \
-                 contested and refuses to bind until an override record picks one; the loser is \
-                 kept as a candidate rather than dropped.",
+                "None of these is a preference. When two libraries define a name, the run uses \
+                 the first in lookup order and the page lists the other.",
             )
             .small()
             .color(Tokens::get(ui.ctx()).color.text_faint),
@@ -657,9 +628,8 @@ const UNBOUND_ROWS: usize = 4;
 /// Derived from the definition index this page has already built — so no second
 /// walk of the corpus — plus one pass over the placed components of the active
 /// sheet. [`ConsumerIndex`][index] next door answers a richer question (which
-/// provider, and whether the instance's declared library agrees with it) and
-/// pays `definition_providers` — a full walk of every library — once per
-/// instance to do it. This page asks only the include graph's own question:
+/// library is used for it) and pays a lookup — a walk of every library — once
+/// per instance to do it. This page asks only the include graph's own question:
 /// does *anything* in the closure define this name. The index it is already
 /// holding answers that by lookup.
 ///

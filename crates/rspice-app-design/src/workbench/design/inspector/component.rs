@@ -450,27 +450,23 @@ pub fn catalog_model_location(model: &Model, component: &Component) -> Option<(S
         }
     }
 
-    // The jump follows the provider a run would execute, so a contested
-    // definition the project has already resolved still has a source to open.
-    // Requiring exactly one name match made the action vanish precisely when
-    // an engineer most needs to see which copy wins.
+    // The jump follows the copy a run would read, so a name two libraries
+    // define still has a source to open: the first in lookup order.
     let model_name = crate::state::explicit_component_model(component)?;
-    let provider = model
-        .model_library_manager
-        .effective_plan_definition_provider(
-            &model.sim_setup.model_bindings,
-            crate::state::model_library::ModelConsumerScope::PrimitiveModel,
-            &model_name,
-        )
-        .ok()
-        .flatten()?;
-    let library = model.model_library_manager.get_library(&provider.library)?;
+    let named = crate::state::parse_params_string(&component.params)
+        .get("model_library")
+        .map(|library| library.trim().to_owned())
+        .filter(|library| !library.is_empty());
+    let lookup = model.model_library_manager.find_plan_definition(
+        &model.sim_setup.model_bindings,
+        crate::state::model_library::DefinitionKind::Model,
+        &model_name,
+        named.as_deref(),
+    );
+    let library = model.model_library_manager.library_found(&lookup)?;
     // A binned family opens at its first bin; which bin runs is the
     // simulator's choice from the instance's geometry.
-    let model = library
-        .executable_cards(&provider.definition)
-        .into_iter()
-        .next()?;
+    let model = library.executable_cards(&model_name).into_iter().next()?;
     Some((library.name.clone(), model.name.clone()))
 }
 
@@ -694,22 +690,6 @@ pub fn bind_component_model_from_catalog(
         return Ok(());
     }
 
-    let effective = cx
-        .model
-        .model_library_manager
-        .effective_plan_definition_provider(
-            &cx.model.sim_setup.model_bindings,
-            crate::state::model_library::ModelConsumerScope::PrimitiveModel,
-            model_name,
-        )?
-        .ok_or_else(|| format!("Model '{model_name}' has no executable catalog provider."))?;
-    if !effective.library.eq_ignore_ascii_case(library_name) {
-        return Err(format!(
-            "Model '{model_name}' executes from project-global provider '{}', not selected library '{library_name}'. Resolve the project-global provider before binding.",
-            effective.library
-        ));
-    }
-
     // A part whose value is its model (a transistor, a diode) holds the model
     // there, where its Model row, its component editor and its netlist card
     // read it; any other part names it as its `model` parameter. Either way
@@ -723,7 +703,7 @@ pub fn bind_component_model_from_catalog(
                 crate::state::params_string::set_parameter_value(
                     &text,
                     "model_library",
-                    &effective.library,
+                    library_name,
                 )
             })?;
     let mut candidate = component.clone();

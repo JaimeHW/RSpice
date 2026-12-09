@@ -18,7 +18,7 @@ use super::*;
 /// Deriving it per model made the catalog cost the product of the corpus and
 /// the schematic, and the facet chips paid it again for every facet.
 pub(super) struct ConsumerIndex {
-    by_provider: BTreeMap<(String, String, String), Vec<String>>,
+    by_provider: BTreeMap<(String, String), Vec<String>>,
     pub(super) diagnostics: Vec<BindingDiagnostic>,
 }
 
@@ -59,7 +59,7 @@ impl ConsumerIndex {
         #[cfg(test)]
         CONSUMER_INDEX_BUILDS.with(|count| count.set(count.get() + 1));
 
-        let mut by_provider = BTreeMap::<(String, String, String), Vec<String>>::new();
+        let mut by_provider = BTreeMap::<(String, String), Vec<String>>::new();
         let mut diagnostics = Vec::new();
         let Some(schematic) = app.model.workspace.active_schematic() else {
             return Self {
@@ -95,31 +95,25 @@ impl ConsumerIndex {
             match app
                 .model
                 .model_library_manager
-                .effective_definition_provider(ModelConsumerScope::PrimitiveModel, &model)
+                .find_definition(
+                    None,
+                    DefinitionKind::Model,
+                    &model,
+                    declared_provider.as_deref(),
+                )
+                .found
             {
-                Ok(Some(provider))
-                    if declared_provider.as_deref().is_none_or(|declared| {
-                        declared.eq_ignore_ascii_case(&provider.library)
-                    }) =>
-                {
+                Some(ModelSource::ProjectModels(library) | ModelSource::File(library)) => {
                     by_provider
-                        .entry((
-                            provider.library.to_ascii_lowercase(),
-                            provider.definition.to_ascii_lowercase(),
-                            provider.source_digest.to_string(),
-                        ))
+                        .entry((library.to_ascii_lowercase(), model.to_ascii_lowercase()))
                         .or_default()
                         .push(label);
                 }
-                Ok(Some(provider)) => diagnostics.push(unresolved(format!(
-                    "declares provider '{}', but the executable provider is '{}'",
-                    declared_provider.as_deref().unwrap_or_default(),
-                    provider.library
-                ))),
-                Ok(None) => diagnostics.push(unresolved(
-                    "no library in this project provides an executable definition".to_owned(),
+                // A generic card RSpice ships; no file of the project is used.
+                Some(ModelSource::RSpiceLibrary) => {}
+                None => diagnostics.push(unresolved(
+                    "no model file in this project defines it".to_owned(),
                 )),
-                Err(error) => diagnostics.push(unresolved(error.to_string())),
             }
         }
         for consumers in by_provider.values_mut() {
@@ -141,7 +135,6 @@ impl ConsumerIndex {
             .get(&(
                 library.name.to_ascii_lowercase(),
                 model_name.to_ascii_lowercase(),
-                model_library_source_digest(library).to_string(),
             ))
             .map_or(&[], Vec::as_slice)
     }
@@ -346,18 +339,20 @@ pub(super) fn effective_model_consumers(
     app: &ManagerRenderContext<'_>,
     model_name: &str,
 ) -> Vec<String> {
-    app.model
+    match app
+        .model
         .model_library_manager
-        .effective_definition_provider(ModelConsumerScope::PrimitiveModel, model_name)
-        .ok()
-        .flatten()
-        .and_then(|provider| {
-            app.model
-                .model_library_manager
-                .get_library(&provider.library)
-                .map(|library| model_consumers_for_provider(app, library, model_name))
-        })
-        .unwrap_or_default()
+        .find_definition(None, DefinitionKind::Model, model_name, None)
+        .found
+    {
+        Some(ModelSource::ProjectModels(library) | ModelSource::File(library)) => app
+            .model
+            .model_library_manager
+            .get_library(&library)
+            .map(|library| model_consumers_for_provider(app, library, model_name))
+            .unwrap_or_default(),
+        Some(ModelSource::RSpiceLibrary) | None => Vec::new(),
+    }
 }
 
 #[cfg(test)]

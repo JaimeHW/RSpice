@@ -1075,10 +1075,9 @@ struct SourceCheck {
 }
 
 /// The model libraries a check of a deck the project keeps seals, shared
-/// by every check while the catalog and its resolutions stand.
+/// by every check while the catalog stands.
 pub(crate) struct SealingInputs {
     catalog: rspice_model_library::ModelCatalog,
-    resolutions: rspice_model_library::ModelResolutionRecords,
 }
 
 impl SealingInputs {
@@ -1086,31 +1085,27 @@ impl SealingInputs {
     /// one content for the life of the process, so the copy held for the
     /// stamps still standing is the catalog as it stands.
     fn of(manager: &crate::state::model_library::ModelLibraryManager) -> Arc<Self> {
-        static HELD: std::sync::Mutex<Option<([u64; 2], Arc<SealingInputs>)>> =
+        static HELD: std::sync::Mutex<Option<(u64, Arc<SealingInputs>)>> =
             std::sync::Mutex::new(None);
-        let [catalog, resolutions, _] = manager.content_stamp();
+        let [catalog, _] = manager.content_stamp();
         let mut held = HELD
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((stamps, inputs)) = held.as_ref()
-            && *stamps == [catalog, resolutions]
+            && *stamps == catalog
         {
             return Arc::clone(inputs);
         }
         let inputs = Arc::new(Self {
             catalog: manager.catalog().clone(),
-            resolutions: manager.resolution_records().clone(),
         });
-        *held = Some(([catalog, resolutions], Arc::clone(&inputs)));
+        *held = Some((catalog, Arc::clone(&inputs)));
         inputs
     }
 
     /// The libraries sealed, as a run seals them.
     fn seal(&self) -> Result<crate::state::model_library::SealedModelExecutionSources, String> {
-        rspice_simulation::model_sources::seal_catalog_execution_sources(
-            &self.catalog,
-            &self.resolutions,
-        )
+        rspice_simulation::model_sources::seal_catalog_execution_sources(&self.catalog)
     }
 }
 

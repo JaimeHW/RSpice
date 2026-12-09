@@ -1,5 +1,5 @@
-//! A bound consumer is attributed to the *effective* provider rather than to
-//! whichever library happens to declare the name.
+//! A bound consumer is attributed to the library its model is used from
+//! rather than to whichever library happens to declare the name.
 
 use super::*;
 use crate::state::model_library::ModelType;
@@ -8,7 +8,7 @@ use crate::state::{Component, ComponentType, Point};
 mod binned_family;
 
 #[test]
-fn bound_consumers_are_attributed_only_to_the_effective_provider() {
+fn a_bound_consumer_is_attributed_only_to_the_library_it_names() {
     let mut state = harness();
     state.model.model_library_manager.clear();
     for name in ["alpha", "beta"] {
@@ -16,16 +16,6 @@ fn bound_consumers_are_attributed_only_to_the_effective_provider() {
         library.add_model(DeviceModel::new("nch", ModelType::Nmos));
         state.model.model_library_manager.add_library(library);
     }
-    state
-        .model
-        .model_library_manager
-        .resolve_definition_provider(
-            ModelConsumerScope::PrimitiveModel,
-            "nch",
-            "alpha",
-            "provider-aware consumer test",
-        )
-        .expect("the contested provider can be resolved");
 
     state.model.workspace.ensure_active_buffer();
     let mut schematic = state
@@ -36,7 +26,7 @@ fn bound_consumers_are_attributed_only_to_the_effective_provider() {
         .expect("an active schematic exists");
     let mut component = Component::new(1, ComponentType::Nmos, Point::origin());
     component.name = "M1".to_owned();
-    component.params = "model=nch model_library=alpha".to_owned();
+    component.params = "model=nch model_library=beta".to_owned();
     schematic.document_mut_for_test().components.push(component);
     state.model.workspace.save_active_schematic(&schematic);
 
@@ -57,10 +47,10 @@ fn bound_consumers_are_attributed_only_to_the_effective_provider() {
 
     // The column carries the designator, not the whole consumer label: the
     // kind and the coordinates are what the where-used list is for.
-    assert_eq!(alpha.usage.as_deref(), Some("M1"));
-    assert_eq!(alpha.usage_count, 1);
-    assert_eq!(beta.usage, None);
-    assert_eq!(beta.usage_count, 0);
+    assert_eq!(beta.usage.as_deref(), Some("M1"));
+    assert_eq!(beta.usage_count, 1);
+    assert_eq!(alpha.usage, None);
+    assert_eq!(alpha.usage_count, 0);
     assert!(scan.consumer_diagnostics.is_empty());
 }
 
