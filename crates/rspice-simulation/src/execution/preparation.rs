@@ -406,14 +406,21 @@ where
             inputs.analysis.sim_setup.reference_pvt,
         )
         .map_err(|error| PreparationError::new(PreparationStage::AnalysisPlan, error))?;
-    let run_set_contract =
-        crate::analysis_preparation::corner_run_config_from_dialog(&run_set_config, &sealed_models)
-            .map_err(|error| {
-                PreparationError::new(
-                    PreparationStage::ModelBindings,
-                    format!("The process sections cannot be matched to models: {error}"),
-                )
-            })?;
+    // Every point reads the sections the single run reads, unless the run
+    // set's Model section row names them point by point.
+    let point_sections =
+        crate::model_sources::PointSections::of(&inputs.analysis.sim_setup.run_set);
+    let run_set_contract = crate::analysis_preparation::corner_run_config_from_dialog(
+        &run_set_config,
+        &sealed_models,
+        point_sections,
+    )
+    .map_err(|error| {
+        PreparationError::new(
+            PreparationStage::ModelBindings,
+            format!("The process sections cannot be matched to models: {error}"),
+        )
+    })?;
     // Every process a deck of this run may be materialized for.
     let corner_processes = run_set_contract.process_corners.clone();
     let prepared_run_set = super::PreparedRunSet::new(
@@ -455,6 +462,7 @@ where
         reference_process,
         &external_veriloga_runtimes,
         corner_processes,
+        point_sections,
     )?;
     // A part the run set sweeps is written as a deck parameter of its own,
     // which each point sets; the drawing keeps its value.

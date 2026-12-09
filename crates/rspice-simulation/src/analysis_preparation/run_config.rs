@@ -297,9 +297,12 @@ pub fn pstb_run_config_from_dialog(
     })
 }
 
+/// The corner contract `corner_cfg` runs, each point's models bound from
+/// `sealed_model_sources` at the sections `sections` says it reads.
 pub fn corner_run_config_from_dialog(
     corner_cfg: &rspice_simulation_contract::corner_config::CornerConfig,
     sealed_model_sources: &crate::model_sources::SealedModelExecutionSources,
+    sections: crate::model_sources::PointSections,
 ) -> Result<crate::sweeps::CornerRunConfig, String> {
     use crate::sweeps::{CornerBaseMode, CornerPoint, CornerRunConfig};
     use rspice_simulation_contract::corner_config::CornerBaseAnalysis;
@@ -314,7 +317,7 @@ pub fn corner_run_config_from_dialog(
             temperature_c: point.temperature_celsius,
         })
         .collect();
-    let model_bindings = sealed_model_sources.corner_model_bindings(&process_corners)?;
+    let model_bindings = sealed_model_sources.corner_model_bindings(&process_corners, sections)?;
 
     let nominal_voltage = match corner_cfg.voltages.len() {
         0 => None,

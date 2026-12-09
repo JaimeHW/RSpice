@@ -5,6 +5,7 @@ use crate::state::model_library::{
     FiniteF64, ModelDefinitionMetadata, ParameterDataType, ParameterDefinition, ParameterSource,
     ParameterValue,
 };
+use rspice_simulation::model_sources::PointSections;
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -609,8 +610,12 @@ fn loaded_sections_resolve_to_exact_reference_and_corner_bindings() {
     let reference = manager
         .reference_process_model_cards(crate::product::ProcessCorner::TT)
         .expect("selected TT binding exists");
+    // A run set's Model section row names each point's section.
     let bindings = manager
-        .corner_model_bindings(&[CornerProcess::TT, CornerProcess::FF])
+        .corner_model_bindings(
+            &[CornerProcess::TT, CornerProcess::FF],
+            PointSections::NamedByProcess,
+        )
         .expect("TT and FF bindings exist");
 
     assert_eq!(reference.len(), 1);
@@ -629,7 +634,7 @@ fn loaded_sections_resolve_to_exact_reference_and_corner_bindings() {
     assert!(bindings[1].materialized_model_cards.contains("KP=2e-3"));
 
     let error = manager
-        .corner_model_bindings(&[CornerProcess::SS])
+        .corner_model_bindings(&[CornerProcess::SS], PointSections::NamedByProcess)
         .expect_err("undefined SS section must fail closed");
     assert!(
         error.contains("does not define selected corner 'SS'")

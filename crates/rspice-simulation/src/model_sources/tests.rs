@@ -136,6 +136,145 @@ fn project_model_tamper_fails_before_any_external_read() {
     );
 }
 
+/// A foundry file whose sections are `typical`, `ff` and `ss`: none is named
+/// after the nominal process.
+const PROCESS_FILE: &str = ".lib typical\n.model nch NMOS (LEVEL=1 KP=1e-3)\n.endl typical\n\
+     .lib ff\n.model nch NMOS (LEVEL=1 KP=2e-3)\n.endl ff\n\
+     .lib ss\n.model nch NMOS (LEVEL=1 KP=5e-4)\n.endl ss\n";
+
+/// The catalogue holding [`PROCESS_FILE`], and the test's row for it with
+/// `section` chosen on Simulate's Models card.
+fn process_file(
+    section: Option<&str>,
+) -> (
+    rspice_model_library::ModelCatalog,
+    Vec<rspice_model_library::SimulationPlanModelBinding>,
+) {
+    let (_, library) = crate::model_import::import_project_source_bundle(
+        "process.lib",
+        None,
+        vec![("process.lib".to_owned(), PROCESS_FILE.as_bytes().to_vec())],
+        None,
+    )
+    .expect("the sectioned file imports");
+    let name = library.name.clone();
+    let mut catalog = rspice_model_library::ModelCatalog::default();
+    catalog.add_library(library);
+    let mut row = catalog
+        .simulation_plan_binding(&name)
+        .expect("the file can run");
+    row.selected_corner = section.map(str::to_owned);
+    (catalog, vec![row])
+}
+
+/// `ff`, chosen on Simulate's Models card over a file with no `tt` section,
+/// is what runs: in a single run, and at each point of a run set of two
+/// temperatures. Neither asks the file for a section named after the
+/// nominal process, so neither is refused.
+#[test]
+fn the_chosen_section_runs_once_and_at_every_point_of_a_run_set() {
+    use rspice_simulation_contract::corner_config::CornerBaseAnalysis;
+    use rspice_simulation_contract::run_set::{
+        ReferencePoint, RunSetDimension, RunSetDimensionKind, RunSetState,
+    };
+
+    const DECK: &str = "process\nV1 d 0 DC 1\nM1 d d 0 0 nch\n.op\n.end\n";
+    let (catalog, rows) = process_file(Some("ff"));
+    let sealed = seal_plan_execution_sources(
+        &catalog,
+        &rspice_model_library::ModelResolutionRecords::default(),
+        &rows,
+    )
+    .expect("the test's file seals");
+    let reference = ReferencePoint::default();
+    let reads_ff = |deck: &str| {
+        deck.contains("KP=2e-3") && !deck.contains("KP=1e-3") && !deck.contains("KP=5e-4")
+    };
+
+    let cards = sealed
+        .reference_model_execution_plan(reference.process)
+        .expect("a single run binds the chosen section")
+        .model_cards();
+    let deck = crate::analysis_preparation::apply_reference_model_bindings_to_netlist(DECK, &cards);
+    assert!(reads_ff(&deck), "{deck}");
+
+    let two_points = RunSetState {
+        dimensions: vec![RunSetDimension::new(
+            "dimension-temperature",
+            RunSetDimensionKind::Temperature,
+            &["27", "85"],
+        )],
+        ..RunSetState::default()
+    };
+    for run_set in [RunSetState::default(), two_points] {
+        let points = run_set
+            .to_corner_config(CornerBaseAnalysis::Op, reference)
+            .expect("the run set states its points");
+        let contract = crate::analysis_preparation::corner_run_config_from_dialog(
+            &points,
+            &sealed,
+            PointSections::of(&run_set),
+        )
+        .unwrap_or_else(|error| panic!("the run is refused: {error}"));
+        for process in &contract.process_corners {
+            let point = crate::netlist_preparation::materialize_corner_process_source(
+                &deck,
+                &contract,
+                *process,
+                &rspice_core::NoAbort,
+            )
+            .unwrap_or_else(|error| panic!("a point's deck is refused: {error}"));
+            assert!(reads_ff(&point), "{point}");
+        }
+        let runtimes =
+            crate::project_veriloga::preparation::prepared_model_library_veriloga_runtimes(
+                &sealed,
+                reference.process,
+            )
+            .expect("the single run's Verilog-A prepares");
+        crate::project_veriloga::preparation::prepared_corner_veriloga_runtimes(
+            &sealed,
+            reference.process,
+            &runtimes,
+            contract.process_corners.iter().copied(),
+            PointSections::of(&run_set),
+        )
+        .unwrap_or_else(|error| panic!("a point's Verilog-A is refused: {error}"));
+    }
+
+    // The run set's Model section row still names each point's section.
+    let by_row = RunSetState {
+        dimensions: vec![RunSetDimension::new(
+            "dimension-process",
+            RunSetDimensionKind::ProcessSection,
+            &["FF", "SS"],
+        )],
+        ..RunSetState::default()
+    };
+    let points = by_row
+        .to_corner_config(CornerBaseAnalysis::Op, reference)
+        .expect("the run set states its points");
+    let contract = crate::analysis_preparation::corner_run_config_from_dialog(
+        &points,
+        &sealed,
+        PointSections::of(&by_row),
+    )
+    .unwrap_or_else(|error| panic!("the row's sections are refused: {error}"));
+    for (process, card) in [
+        (rspice_vocabulary::product::ProcessCorner::FF, "KP=2e-3"),
+        (rspice_vocabulary::product::ProcessCorner::SS, "KP=5e-4"),
+    ] {
+        let point = crate::netlist_preparation::materialize_corner_process_source(
+            &deck,
+            &contract,
+            process,
+            &rspice_core::NoAbort,
+        )
+        .unwrap_or_else(|error| panic!("a point's deck is refused: {error}"));
+        assert!(point.contains(card), "{point}");
+    }
+}
+
 #[test]
 fn materialized_cards_leave_their_veriloga_directives_to_the_sealed_runtimes() {
     let cards = ".model fast_d D (IS=1e-14)\n\

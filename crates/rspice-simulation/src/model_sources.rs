@@ -88,6 +88,38 @@ struct SealedExecutionLibrary {
     allows_selected_section_override: bool,
 }
 
+/// Where the points of a run set read their model sections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointSections {
+    /// The section each file's row chose on Simulate's Models card, as a
+    /// single run reads it: a run set with no Model section row.
+    Chosen,
+    /// The section named after the point's process, which the run set's
+    /// Model section row sets point by point.
+    NamedByProcess,
+}
+
+impl PointSections {
+    /// Where the points of `run_set` read their sections.
+    #[must_use]
+    pub fn of(run_set: &rspice_simulation_contract::run_set::RunSetState) -> Self {
+        if run_set
+            .enabled_dimension_of(
+                rspice_simulation_contract::run_set::RunSetDimensionKind::ProcessSection,
+            )
+            .is_some()
+        {
+            Self::NamedByProcess
+        } else {
+            Self::Chosen
+        }
+    }
+
+    const fn keep_the_chosen_section(self) -> bool {
+        matches!(self, Self::Chosen)
+    }
+}
+
 /// One corner section materialized out of the sealed bundle, with the identity
 /// needed to label it and the domains it covers.
 struct MaterializedCornerSection {
@@ -292,9 +324,9 @@ impl SealedModelExecutionSources {
     ///
     /// An explicit per-library selection is authoritative for that library.
     /// The reference process supplies the conventional fallback and the
-    /// PDK process contract. Process sweeps deliberately use
-    /// [`Self::corner_model_bindings`] instead, because every sweep point owns
-    /// its explicit process independently of the nominal selection.
+    /// PDK process contract. A run set's points read through
+    /// [`Self::corner_model_bindings`], which keeps the same selection unless
+    /// the run set's Model section row names each point's section.
     pub fn reference_model_execution_plan(
         &self,
         process: CornerProcess,
@@ -332,15 +364,19 @@ impl SealedModelExecutionSources {
             .map(|plan| plan.model_cards())
     }
 
-    /// Materialize every model section required by a process-corner run from
-    /// this same immutable snapshot.
+    /// Materialize every model section the points of a run set read, from
+    /// this same immutable snapshot: at each of `processes`, the section each
+    /// file's row chose or the one the process names, as `sections` says.
     pub fn corner_model_bindings(
         &self,
         processes: &[CornerProcess],
+        sections: PointSections,
     ) -> Result<Vec<CornerModelBinding>, String> {
         let mut resolved = Vec::new();
         for process in processes {
-            let materialized = self.bindings_for_processes(&[*process], false)?.bindings;
+            let materialized = self
+                .bindings_for_processes(&[*process], sections.keep_the_chosen_section())?
+                .bindings;
             let (bindings, _) =
                 resolve_materialized_definition_namespace(materialized, &self.resolution_records)?;
             resolved.extend(bindings);
@@ -951,7 +987,7 @@ impl SealedModelExecutionSources {
 
     /// The model-library Verilog-A one process corner's sections name: what a
     /// deck materialized from [`Self::corner_model_bindings`] for `process`
-    /// installs in place of the reference selection's.
+    /// and `sections` installs in place of the reference selection's.
     ///
     /// Corner libraries commonly bind one alias to a different source in each
     /// section. Each corner's runtimes are therefore its own: compiled from
@@ -960,8 +996,10 @@ impl SealedModelExecutionSources {
     pub(crate) fn corner_model_library_veriloga_authority(
         &self,
         process: CornerProcess,
+        sections: PointSections,
     ) -> Result<Option<SealedModelLibraryVerilogAAuthority>, String> {
-        let selection = self.bindings_for_processes(&[process], false)?;
+        let selection =
+            self.bindings_for_processes(&[process], sections.keep_the_chosen_section())?;
         self.model_library_veriloga_authority(selection.veriloga)
     }
 

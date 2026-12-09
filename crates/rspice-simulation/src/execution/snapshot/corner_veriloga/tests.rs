@@ -7,7 +7,7 @@ use rspice_core::NoAbort;
 use rspice_vocabulary::product::ProcessCorner;
 
 use crate::execution::{PreparedRunSnapshot, SavePolicy};
-use crate::model_sources::SealedModelExecutionSources;
+use crate::model_sources::{PointSections, SealedModelExecutionSources};
 use crate::runner::pvt_point_evidence::{
     DeclarationVerilogA, prepare_process_run_set, run_prepared_declaration,
 };
@@ -77,7 +77,14 @@ fn prepare(sealed: &SealedModelExecutionSources) -> Result<PreparedRunSnapshot, 
     };
     let reference = prepared_model_library_veriloga_runtimes(sealed, ProcessCorner::TT)
         .map_err(|error| error.to_string())?;
-    let corners = prepared_corner_veriloga_runtimes(sealed, ProcessCorner::TT, &reference, CORNERS)
+    // The run set's Model section row names each point's section.
+    let corners = prepared_corner_veriloga_runtimes(
+        sealed,
+        ProcessCorner::TT,
+        &reference,
+        CORNERS,
+        PointSections::NamedByProcess,
+    )
         .map_err(|error| error.to_string())?;
     let cards = sealed
         .reference_model_execution_plan(ProcessCorner::TT)?
@@ -99,7 +106,7 @@ fn prepare(sealed: &SealedModelExecutionSources) -> Result<PreparedRunSnapshot, 
         full_matrix: true,
         nominal_voltage: Some(1.0),
         base_mode: CornerBaseMode::Op,
-        model_bindings: sealed.corner_model_bindings(&CORNERS)?,
+        model_bindings: sealed.corner_model_bindings(&CORNERS, PointSections::NamedByProcess)?,
         points: Vec::new(),
     };
     prepare_process_run_set(

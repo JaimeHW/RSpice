@@ -540,9 +540,10 @@ impl ModelLibraryManager {
     pub fn corner_model_bindings(
         &self,
         processes: &[CornerProcess],
+        sections: rspice_simulation::model_sources::PointSections,
     ) -> Result<Vec<CornerModelBinding>, String> {
         self.seal_execution_sources()?
-            .corner_model_bindings(processes)
+            .corner_model_bindings(processes, sections)
     }
 
     /// Atomically replace the exact external libraries governed by a PDK

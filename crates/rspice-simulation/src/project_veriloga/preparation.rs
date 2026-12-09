@@ -262,9 +262,9 @@ pub fn prepared_model_library_veriloga_runtimes(
     )
 }
 
-/// The model-library Verilog-A runtimes each of `processes` names in its
-/// corner sections, beside `reference`, the runtimes of the reference
-/// sections the run's deck names.
+/// The model-library Verilog-A runtimes each of `processes` names in the
+/// sections its points read, as `sections` says, beside `reference`, the
+/// runtimes of the reference sections the run's deck names.
 ///
 /// Sections that read the same sources share one compilation: a corner whose
 /// sections read what the reference sections read installs the reference
@@ -274,6 +274,7 @@ pub(crate) fn prepared_corner_veriloga_runtimes(
     reference_process: rspice_vocabulary::product::ProcessCorner,
     reference: &crate::veriloga::PreparedVerilogARuntimeSet,
     processes: impl IntoIterator<Item = rspice_vocabulary::product::ProcessCorner>,
+    sections: crate::model_sources::PointSections,
 ) -> Result<crate::execution::CornerVerilogARuntimes, PreparationError> {
     let identity = |authority: Result<
         Option<crate::model_sources::SealedModelLibraryVerilogAAuthority>,
@@ -297,7 +298,7 @@ pub(crate) fn prepared_corner_veriloga_runtimes(
             continue;
         }
         let (digest, authority) =
-            identity(sealed_models.corner_model_library_veriloga_authority(process))?;
+            identity(sealed_models.corner_model_library_veriloga_authority(process, sections))?;
         let runtimes = match compiled.iter().find(|(seen, _)| *seen == digest) {
             Some((_, runtimes)) => runtimes.clone(),
             None => {
