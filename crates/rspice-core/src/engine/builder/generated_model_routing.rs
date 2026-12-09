@@ -510,6 +510,31 @@ fn compact_generated_mos_prefix_nodes(
     ))
 }
 
+/// The generated module a card of its own, with no element, runs on in
+/// `dialect`, the model parameters its route gives the module where the
+/// card is silent, and whether a silent TNOM is the deck's: `None` for a
+/// card the engine runs natively, or does not run. A bipolar card is read as
+/// a three-terminal transistor's.
+pub(super) fn generated_card_module(
+    card: &ModelDef,
+    spice_dialect: crate::config::SpiceDialect,
+) -> Option<(&'static str, &'static [(&'static str, f64)], bool)> {
+    let name = card.name.as_str();
+    let target = [
+        generated_resistor_target(name, Some(card)),
+        generated_diode_target(name, Some(card)),
+        generated_bjt_target(name, Some(card), 3, spice_dialect),
+        generated_mos_target(name, Some(card), spice_dialect),
+    ]
+    .into_iter()
+    .find_map(|target| target.ok().flatten())?;
+    target.is_available().then_some((
+        target.model_name,
+        target.card_defaults,
+        target.tnom_defaults_to_the_decks,
+    ))
+}
+
 fn generated_resistor_target(
     model_name: &str,
     model_def: Option<&ModelDef>,

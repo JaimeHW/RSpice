@@ -53,6 +53,7 @@ mod machine;
 mod model_defaults_drift;
 mod model_resolution;
 mod model_safety;
+mod parameter_reference;
 mod resistor_currents;
 mod special_function;
 mod terminal_probes;
@@ -454,6 +455,7 @@ pub(crate) use model_policy::BJT_MODEL_ALIAS_GROUPS;
 pub use model_policy::native_instance_parameters;
 pub(crate) use model_policy::without_repeated_topology_reports;
 use model_policy::*;
+pub use parameter_reference::{ModelParameterReference, model_parameter_reference};
 mod advanced_mos;
 mod version_metadata;
 use advanced_mos::{

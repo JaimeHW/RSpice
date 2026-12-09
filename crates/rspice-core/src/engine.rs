@@ -54,9 +54,9 @@ pub(crate) use builder::without_repeated_topology_reports;
 pub use builder::{
     FlattenedDeck, ModelBinAxisRange, ModelBinCardGeometry, ModelBinCardInspection,
     ModelBinCoverageGap, ModelBinDecisions, ModelBinInspection, ModelBinInstanceInspection,
-    ModelBinSelectionKind, XYCE_DEFAULT_CAPACITOR_AGE_DEGRADATION, build_native_xyce_memristor,
-    data_dependencies::CodeModelDataFile, native_instance_parameters,
-    validate_native_xyce_ltra_model_contract,
+    ModelBinSelectionKind, ModelParameterReference, XYCE_DEFAULT_CAPACITOR_AGE_DEGRADATION,
+    build_native_xyce_memristor, data_dependencies::CodeModelDataFile, model_parameter_reference,
+    native_instance_parameters, validate_native_xyce_ltra_model_contract,
 };
 
 mod config_resolver;
