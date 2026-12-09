@@ -365,10 +365,22 @@ fn sections_in_effect_names_what_each_ticked_file_runs() {
     let none = sections_in_effect(&rows, Process::TT, &catalog);
     assert!(none.files().is_empty() && none.sections().is_empty());
     assert!(!none.left_to_the_process());
-    assert!(
-        none.runs_at(Process::TT) && none.runs_at(Process::SS),
-        "a file with no sections is read whole at every process"
+    assert!(none.runs_at(Process::TT));
+
+    // Beside a file with sections, a file with none is read whole at every
+    // process, so it stops none of the processes the other file runs at.
+    let (mut both, mut choices) = process_file(None);
+    both.add_library(
+        catalog
+            .get_library(&name)
+            .expect("the plain file is held")
+            .clone(),
     );
+    choices.push(rspice_model_library::ModelFileChoice::unchosen(&name));
+    let fast = sections_in_effect(&choices, Process::FF, &both);
+    assert_eq!(names(&fast), ["process ff"]);
+    assert!(fast.runs_at(Process::FF) && fast.runs_at(Process::SS));
+    assert!(!fast.runs_at(Process::TT), "the sectioned file has no tt");
 }
 
 #[test]

@@ -1045,7 +1045,10 @@ fn project_import_restores_plan_order_solver_options_and_model_catalog() {
     source.model.sim_setup.options.solver = MatrixSolver::SparseLu;
     source.model.sim_setup.options.arc_length = true;
     let mut project_models = ModelLibraryManager::new();
-    project_models.add_library(ModelLibrary::new("project_exact_models"));
+    // A linked library is saved with the file it is linked to.
+    let mut library = ModelLibrary::new("project_exact_models");
+    library.root_path = Some(std::path::PathBuf::from("models/project_exact_models.lib"));
+    project_models.add_library(library);
     source.model.model_library_manager = project_models;
 
     let context = rspice_app_services::io::capture_execution_context(
