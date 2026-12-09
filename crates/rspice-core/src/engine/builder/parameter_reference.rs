@@ -81,8 +81,11 @@ pub fn model_parameter_reference(
     dialect: SpiceDialect,
 ) -> Option<ModelParameterReference> {
     #[cfg(feature = "veriloga-builtins-base")]
-    if let Some((module, route_defaults, tnom_is_the_decks)) =
-        super::generated_model_routing::generated_card_module(card, dialect)
+    if let Some(super::generated_model_routing::GeneratedCardModule {
+        module,
+        route_defaults,
+        tnom_is_the_decks,
+    }) = super::generated_model_routing::generated_card_module(card, dialect)
     {
         return crate::device::veriloga_builtins::generated_veriloga_model_descriptor(module).map(
             |descriptor| ModelParameterReference::Generated {
