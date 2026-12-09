@@ -80,17 +80,17 @@ pub fn card_parameters(card: &rspice_model_library::DeviceModel) -> Vec<ModelPar
             .then_with(|| left.name.cmp(&right.name))
     });
     stated.dedup_by(|left, right| left.name == right.name);
+    // A parameter with no default runs at no value the card leaves it out
+    // at, so there is nothing of it to step.
     let defaulted: Vec<ModelParameter> = table
         .iter()
-        .filter(|default| {
-            !stated
-                .iter()
-                .any(|held| held.name.eq_ignore_ascii_case(default.name))
-        })
-        .map(|default| ModelParameter {
-            name: default.name.to_owned(),
-            value: with_unit(default.default, default.unit),
-            defaulted: true,
+        .filter(|default| !stated.iter().any(|held| default.is_named(&held.name)))
+        .filter_map(|default| {
+            Some(ModelParameter {
+                name: default.name.to_owned(),
+                value: with_unit(default.default?, default.unit),
+                defaulted: true,
+            })
         })
         .collect();
     stated.extend(defaulted);

@@ -723,10 +723,7 @@ fn parameter_site(
     if head.eq_ignore_ascii_case(".model") {
         // Past the card's name and type.
         let written_type = *words.get(2)?;
-        let defaults = rspice_core::library::device_model_defaults(written_type)?;
-        if stated_level(card).is_some_and(|level| level != defaults.level.unwrap_or(1)) {
-            return None;
-        }
+        let defaults = rspice_core::library::card_defaults(written_type, stated_level(card))?;
         return Some(ParameterSite::Model {
             written_type: written_type.to_owned(),
             parameters: defaults.parameters,
@@ -795,9 +792,13 @@ fn parameter_candidates(
             .map(|parameter| Candidate {
                 kind: kind.clone(),
                 label: parameter.name.to_owned(),
-                detail: format!("{} {}", card_number(parameter.default), parameter.unit)
-                    .trim_end()
-                    .to_owned(),
+                // A parameter with no default shows its unit alone.
+                detail: match parameter.default {
+                    Some(default) => format!("{} {}", card_number(default), parameter.unit),
+                    None => parameter.unit.to_owned(),
+                }
+                .trim_end()
+                .to_owned(),
                 doc: messages.format(
                     MessageId::NetlistCompletionModelParameterNote,
                     &[
@@ -1514,35 +1515,49 @@ mod tests {
             |name: &str, detail: &str| ("parameter".to_owned(), name.to_owned(), detail.to_owned());
         assert_eq!(
             rows,
-            [param("IS", "1e-14 A"), param("ISR", "0 A")],
+            [
+                param("IBV", "A"),
+                param("IKF", "A"),
+                param("IKP", "A"),
+                param("IKR", "A"),
+                param("IS", "1e-14 A"),
+                param("ISR", "0 A")
+            ],
             "a diode card is offered the diode's parameters"
         );
-        assert_eq!(note, "D model parameter IS: saturation current.");
+        assert_eq!(
+            note,
+            "D model parameter IBV: current at the breakdown voltage."
+        );
         // A line the card's `+` continues, past a comment, is the card's.
         let (rows, _) = offered(&format!("{HEAD}.model q1 npn (bf=50\n* gain\n+ vj"), "vj");
         assert_eq!(
             rows,
             [
-                param("VJE", "0.75 V"),
                 param("VJC", "0.75 V"),
+                param("VJE", "0.75 V"),
                 param("VJS", "0.75 V")
             ],
             "a BJT card continued is offered the BJT's parameters"
         );
         assert_eq!(
             inserted(&format!("{HEAD}.model d1 d(n"), "n"),
-            ["n=", "nr="],
+            ["n=", "nbv=", "noiseless=", "nr=", "ns=", "ntun="],
             "the name is written as the writer types, with its ="
         );
     }
 
     #[test]
-    fn a_model_card_of_another_level_or_a_value_is_offered_no_parameter() {
-        // The table is the level 1 MOSFET's; a level 3 card reads others.
+    fn a_model_card_is_offered_its_levels_parameters_and_a_value_none() {
+        // A level 3 card reads names a level 1 card does not.
         let (rows, _) = offered(&format!("{HEAD}.model n1 nmos level=3 v"), "v");
-        assert!(rows.is_empty(), "{rows:?}");
+        assert!(rows.iter().any(|(_, label, _)| label == "VMAX"), "{rows:?}");
         let (rows, _) = offered(&format!("{HEAD}.model n1 nmos (level=1 v"), "v");
         assert!(rows.iter().any(|(_, label, _)| label == "VTO"), "{rows:?}");
+        assert!(
+            !rows.iter().any(|(_, label, _)| label == "VMAX"),
+            "{rows:?}"
+        );
         // A value is never a parameter's name.
         let (rows, _) = offered(&format!("{HEAD}.model d1 D(IS=1"), "1");
         assert!(rows.is_empty(), "{rows:?}");

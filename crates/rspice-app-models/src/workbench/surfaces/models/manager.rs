@@ -262,7 +262,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>) {
         match action {
             ManagerAction::Command(key) => cx.execute(key),
             ManagerAction::CreateModel { device, name } => {
-                let Some(defaults) = rspice_core::library::DEVICE_MODEL_DEFAULTS.get(device) else {
+                let Some(defaults) = rspice_core::library::new_model_types().nth(device) else {
                     continue;
                 };
                 match crate::workbench::documents::model_editor::create_new_project_model_and_open(

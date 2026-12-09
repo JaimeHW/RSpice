@@ -225,18 +225,25 @@ fn a_new_level_one_nmos_is_created_bound_run_and_kept() {
             .unwrap_or_else(|| panic!("the card has no {name}"))
     };
     assert_eq!(value("LEVEL").value, "1");
-    for parameter in defaults.parameters {
+    // A parameter with no default is left off: at any value it would make
+    // another device.
+    let defaulted = defaults
+        .parameters
+        .iter()
+        .filter(|parameter| parameter.default.is_some())
+        .collect::<Vec<_>>();
+    for parameter in &defaulted {
         let row = value(parameter.name);
         assert_eq!(
             row.value.parse::<f64>().ok(),
-            Some(parameter.default),
+            parameter.default,
             "{}",
             parameter.name
         );
         assert_eq!(row.unit, parameter.unit, "{}", parameter.name);
         assert_eq!(row.description, parameter.description, "{}", parameter.name);
     }
-    assert_eq!(draft.parameters.len(), defaults.parameters.len() + 1);
+    assert_eq!(draft.parameters.len(), defaulted.len() + 1);
     assert!(
         replay.app.state.model.workspace.content.project.revision() > revision,
         "the card is published as a project revision"

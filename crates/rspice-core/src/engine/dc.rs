@@ -2711,12 +2711,9 @@ fn model_parameter_has_default(model: &crate::netlist::ModelDef, parameter: &str
         Some((_, level)) if level.fract() == 0.0 && *level >= 0.0 => Some(*level as u32),
         Some(_) => return false,
     };
-    crate::library::card_defaults(&model.model_type, level).is_some_and(|defaults| {
-        defaults
-            .parameters
-            .iter()
-            .any(|default| default.name.eq_ignore_ascii_case(parameter))
-    })
+    crate::library::card_defaults(&model.model_type, level)
+        .and_then(|defaults| defaults.parameter(parameter))
+        .is_some_and(|default| default.default.is_some())
 }
 
 #[cfg(test)]

@@ -563,8 +563,8 @@ pub(super) fn render_dialog(ui: &mut Ui, app: &mut ManagerRenderContext<'_>) {
 /// then the name. Create publishes the card with the type's parameters at
 /// their defaults and opens it in the model editor.
 fn new_model(ui: &mut Ui, app: &mut ManagerRenderContext<'_>, mut device: usize, mut name: String) {
-    let types = rspice_core::library::DEVICE_MODEL_DEFAULTS;
-    let device_type = &types[device.min(types.len() - 1)];
+    let types = rspice_core::library::new_model_types().collect::<Vec<_>>();
+    let device_type = types[device.min(types.len() - 1)];
     let problem = (!name.trim().is_empty())
         .then(|| {
             crate::state::model_library::ProjectModelDefinition {

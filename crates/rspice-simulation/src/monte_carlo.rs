@@ -37,13 +37,13 @@ pub fn model_parameter_unit(
     level: Option<u32>,
     parameter: &str,
 ) -> Option<&'static str> {
-    rspice_core::library::DEVICE_MODEL_DEFAULTS
-        .iter()
-        .filter(|device| device.spice_type.eq_ignore_ascii_case(spice_type))
-        .find(|device| device.level.is_none_or(|table| table == level.unwrap_or(1)))?
-        .parameters
-        .iter()
-        .find(|row| row.name.eq_ignore_ascii_case(parameter))
+    rspice_core::library::card_defaults(spice_type, level)
+        .or_else(|| {
+            rspice_core::library::DEVICE_MODEL_DEFAULTS
+                .iter()
+                .find(|device| device.reads_type(spice_type) && device.level.is_none())
+        })?
+        .parameter(parameter)
         .map(|row| row.unit)
         .filter(|unit| !unit.is_empty())
 }

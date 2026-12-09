@@ -166,8 +166,12 @@ pub fn create_new_project_model_and_open(
     if let Some(level) = defaults.level {
         numeric_parameters.insert("LEVEL".to_owned(), f64::from(level));
     }
+    // A parameter with no default is left for the designer to add: written
+    // at any value, it would make another device than the bare card.
     for parameter in defaults.parameters {
-        numeric_parameters.insert(parameter.name.to_owned(), parameter.default);
+        if let Some(default) = parameter.default {
+            numeric_parameters.insert(parameter.name.to_owned(), default);
+        }
     }
     let base = ProjectModelDefinition {
         name: name.to_owned(),
