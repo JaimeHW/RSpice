@@ -28,7 +28,7 @@ use crate::state::workspace::{DeclaredModule, ImportClosure, ImportedInclude};
 use crate::ui::panels::{elide_path_front, elide_text};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::table::{Cell, Column, DataTable, TableState, TextRun};
+use crate::ui::widgets::table::{Cell, Column, DataTable, TableState, TextRun, Tone};
 use crate::ui::widgets::{
     DIALOG_BODY_INSET, Dialog, DialogChoice, DialogHintTone, DialogSize, DialogTransactionTone,
     PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, SegmentedWidth, SettingGrid, band_header,
@@ -578,21 +578,21 @@ fn veriloga_sections(
             .max_height(INCLUDE_LIST_HEIGHT)
             .show(ui, |index| {
                 let file = &closure.files[index];
-                vec![
-                    Cell::code(file.path.clone()),
-                    match &file.include {
-                        ImportedInclude::Found => {
-                            Cell::runs(vec![TextRun::Muted("Beside the file".to_owned())])
-                        }
-                        ImportedInclude::BuiltIn => {
-                            Cell::runs(vec![TextRun::Muted("Supplied by RSpice".to_owned())])
-                        }
-                        ImportedInclude::Missing { included_by } => Cell::problem(
-                            format!("Missing, included by {included_by}"),
-                            Problem::Warning,
-                        ),
-                    },
-                ]
+                let from = |words: String| Cell::runs(vec![TextRun::Muted(words)]);
+                match &file.include {
+                    ImportedInclude::Found => vec![
+                        Cell::text(file.path.clone()),
+                        from("Beside the file".to_owned()),
+                    ],
+                    ImportedInclude::BuiltIn => vec![
+                        Cell::text(file.path.clone()),
+                        from("Supplied by RSpice".to_owned()),
+                    ],
+                    ImportedInclude::Missing { included_by } => vec![
+                        missing_include(&file.path),
+                        from(format!("Not found; {included_by} includes it")),
+                    ],
+                }
             });
     }
     if let Some(refused) = refused {
@@ -667,6 +667,18 @@ fn model_sections(ui: &mut Ui, contents: &ModelFileContents) {
 
 fn mono() -> egui::FontId {
     theme::mono(tokens::FS_1, FontWeight::Regular)
+}
+
+/// An include that is not found: its name in the warning tone, behind the
+/// warning's mark.
+fn missing_include(path: &str) -> Cell {
+    Cell::text(path)
+        .toned(Tone::Caution)
+        .mark(|painter, square, _| {
+            let mark =
+                egui::Rect::from_center_size(square.center(), egui::Vec2::splat(PROBLEM_MARK_SIDE));
+            paint_problem_mark(painter, mark, Problem::Warning);
+        })
 }
 
 fn sans() -> egui::FontId {
@@ -775,7 +787,7 @@ fn name_grid(ui: &mut Ui, items: &[(&str, Option<&str>)]) {
 }
 
 /// The files a model file reads, each under the file that names it: its
-/// name in mono and its folder muted after it.
+/// name, and its folder muted after it.
 fn include_tree(ui: &mut Ui, includes: &[(usize, PathBuf)]) {
     let t = Tokens::get(ui.ctx());
     let row = t.metrics.grid_row_h;
@@ -795,7 +807,7 @@ fn include_tree(ui: &mut Ui, includes: &[(usize, PathBuf)]) {
             egui::pos2(left, middle),
             egui::Align2::LEFT_CENTER,
             file_name(path),
-            mono(),
+            sans(),
             t.color.text,
         );
         if let Some(folder) = path.parent() {
@@ -827,7 +839,7 @@ fn problem_rows(ui: &mut Ui, problems: &[(Option<String>, Option<String>, String
     let place_width = problems
         .iter()
         .filter_map(|(_, place, _)| place.as_deref())
-        .map(|place| text_width(ui, place, &mono()))
+        .map(|place| text_width(ui, place, &sans()))
         .fold(0.0, f32::max);
     let column = |width: f32| if width > 0.0 { width + COLUMN_GAP } else { 0.0 };
     let mark_left = DIALOG_BODY_INSET;
@@ -878,7 +890,7 @@ fn problem_rows(ui: &mut Ui, problems: &[(Option<String>, Option<String>, String
                 egui::pos2(rect.left() + place_left, first_line),
                 egui::Align2::LEFT_CENTER,
                 place,
-                mono(),
+                sans(),
                 t.color.text_dim,
             );
         }
