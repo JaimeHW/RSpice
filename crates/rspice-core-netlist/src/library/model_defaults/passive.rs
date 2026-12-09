@@ -3,6 +3,8 @@
 use super::{ModelParameterDefault, given, p};
 
 pub(super) const RESISTOR_BEST_XYCE: &[ModelParameterDefault] = &[
+    p("TC1", 0.0, "1/K", "first-order temperature coefficient"),
+    p("TC2", 0.0, "1/K²", "second-order temperature coefficient"),
     p("KF", 0.0, "", "flicker-noise coefficient"),
     p("R", 1.0, "Ω", "resistance multiplier of a part's value").aka(&[
         "R0",
@@ -10,15 +12,13 @@ pub(super) const RESISTOR_BEST_XYCE: &[ModelParameterDefault] = &[
         "RESISTANCE",
         "VALUE",
     ]),
-    p("TC1", 0.0, "1/K", "first-order temperature coefficient"),
-    p("TC2", 0.0, "1/K²", "second-order temperature coefficient"),
     p("TCE", 0.0, "%/K", "exponential temperature coefficient"),
 ];
 
 pub(super) const RESISTOR_NGSPICE: &[ModelParameterDefault] = &[
-    p("KF", 0.0, "", "flicker-noise coefficient"),
     p("TC1", 0.0, "1/K", "first-order temperature coefficient"),
     p("TC2", 0.0, "1/K²", "second-order temperature coefficient"),
+    p("KF", 0.0, "", "flicker-noise coefficient"),
     p("TCE", 0.0, "%/K", "exponential temperature coefficient"),
 ];
 
@@ -28,18 +28,22 @@ pub(super) const TEMPERATURE_COEFFICIENTS: &[ModelParameterDefault] = &[
 ];
 
 pub(super) const CAPACITOR_XYCE: &[ModelParameterDefault] = &[
-    p("C", 1.0, "", "capacitance multiplier of a part's value"),
     p("TC1", 0.0, "1/K", "first-order temperature coefficient"),
     p("TC2", 0.0, "1/K²", "second-order temperature coefficient"),
+    p("C", 1.0, "", "capacitance multiplier of a part's value"),
 ];
 
 pub(super) const INDUCTOR_XYCE: &[ModelParameterDefault] = &[
-    p("L", 1.0, "", "inductance multiplier of a part's value"),
     p("TC1", 0.0, "1/K", "first-order temperature coefficient"),
     p("TC2", 0.0, "1/K²", "second-order temperature coefficient"),
+    p("L", 1.0, "", "inductance multiplier of a part's value"),
 ];
 
 pub(super) const VOLTAGE_SWITCH_BEST: &[ModelParameterDefault] = &[
+    p("VT", 0.0, "V", "threshold voltage"),
+    p("VH", 0.0, "V", "hysteresis voltage"),
+    p("RON", 1.0, "Ω", "on resistance"),
+    p("ROFF", 1000000000000.0, "Ω", "off resistance"),
     p(
         "ILIMIT",
         0.0,
@@ -50,15 +54,12 @@ pub(super) const VOLTAGE_SWITCH_BEST: &[ModelParameterDefault] = &[
     given("OFFH", "", "turn-off control value of the hysteresis band"),
     given("ON", "", "control value that turns the switch fully on"),
     given("ONH", "", "turn-on control value of the hysteresis band"),
-    p("ROFF", 1000000000000.0, "Ω", "off resistance"),
-    p("RON", 1.0, "Ω", "on resistance"),
     p(
         "SMOOTH",
         0.0,
         "",
         "nonzero for a smooth transition between on and off",
     ),
-    p("VH", 0.0, "V", "hysteresis voltage"),
     given("VHOFF", "V", "turn-off voltage of the hysteresis band"),
     given("VHON", "V", "turn-on voltage of the hysteresis band"),
     given(
@@ -72,10 +73,13 @@ pub(super) const VOLTAGE_SWITCH_BEST: &[ModelParameterDefault] = &[
         "control voltage that turns the switch fully on; none when not given",
     ),
     p("VSER", 0.0, "V", "series voltage drop of the on state"),
-    p("VT", 0.0, "V", "threshold voltage"),
 ];
 
 pub(super) const VOLTAGE_SWITCH_NGSPICE: &[ModelParameterDefault] = &[
+    p("VT", 0.0, "V", "threshold voltage"),
+    p("VH", 0.0, "V", "hysteresis voltage"),
+    p("RON", 1.0, "Ω", "on resistance"),
+    p("ROFF", 1000000000000.0, "Ω", "off resistance"),
     p(
         "ILIMIT",
         0.0,
@@ -86,15 +90,12 @@ pub(super) const VOLTAGE_SWITCH_NGSPICE: &[ModelParameterDefault] = &[
     given("OFFH", "", "turn-off control value of the hysteresis band"),
     given("ON", "", "control value that turns the switch fully on"),
     given("ONH", "", "turn-on control value of the hysteresis band"),
-    p("ROFF", 1000000000000.0, "Ω", "off resistance"),
-    p("RON", 1.0, "Ω", "on resistance"),
     p(
         "SMOOTH",
         0.0,
         "",
         "nonzero for a smooth transition between on and off",
     ),
-    p("VH", 0.0, "V", "hysteresis voltage"),
     given("VHOFF", "V", "turn-off voltage of the hysteresis band"),
     given("VHON", "V", "turn-on voltage of the hysteresis band"),
     given(
@@ -107,7 +108,6 @@ pub(super) const VOLTAGE_SWITCH_NGSPICE: &[ModelParameterDefault] = &[
         "V",
         "control voltage that turns the switch fully on; none when not given",
     ),
-    p("VT", 0.0, "V", "threshold voltage"),
 ];
 
 pub(super) const XYCE_VOLTAGE_SWITCH: &[ModelParameterDefault] = &[
@@ -144,7 +144,10 @@ pub(super) const XYCE_VOLTAGE_SWITCH: &[ModelParameterDefault] = &[
 ];
 
 pub(super) const CURRENT_SWITCH_BEST_NGSPICE: &[ModelParameterDefault] = &[
+    p("IT", 0.0, "A", "threshold current"),
     p("IH", 0.0, "A", "hysteresis current"),
+    p("RON", 1.0, "Ω", "on resistance"),
+    p("ROFF", 1000000000000.0, "Ω", "off resistance"),
     given("IHOFF", "A", "turn-off current of the hysteresis band"),
     given("IHON", "A", "turn-on current of the hysteresis band"),
     given(
@@ -157,13 +160,10 @@ pub(super) const CURRENT_SWITCH_BEST_NGSPICE: &[ModelParameterDefault] = &[
         "A",
         "control current that turns the switch fully on; none when not given",
     ),
-    p("IT", 0.0, "A", "threshold current"),
     given("OFF", "", "control value that turns the switch fully off"),
     given("OFFH", "", "turn-off control value of the hysteresis band"),
     given("ON", "", "control value that turns the switch fully on"),
     given("ONH", "", "turn-on control value of the hysteresis band"),
-    p("ROFF", 1000000000000.0, "Ω", "off resistance"),
-    p("RON", 1.0, "Ω", "on resistance"),
     p(
         "SMOOTH",
         0.0,
@@ -173,7 +173,10 @@ pub(super) const CURRENT_SWITCH_BEST_NGSPICE: &[ModelParameterDefault] = &[
 ];
 
 pub(super) const CURRENT_SWITCH_XYCE: &[ModelParameterDefault] = &[
+    p("IT", 0.0, "A", "threshold current"),
     p("IH", 0.0, "A", "hysteresis current"),
+    p("RON", 1.0, "Ω", "on resistance"),
+    p("ROFF", 1000000.0, "Ω", "off resistance"),
     given("IHOFF", "A", "turn-off current of the hysteresis band"),
     given("IHON", "A", "turn-on current of the hysteresis band"),
     given(
@@ -186,13 +189,10 @@ pub(super) const CURRENT_SWITCH_XYCE: &[ModelParameterDefault] = &[
         "A",
         "control current that turns the switch fully on; none when not given",
     ),
-    p("IT", 0.0, "A", "threshold current"),
     given("OFF", "", "control value that turns the switch fully off"),
     given("OFFH", "", "turn-off control value of the hysteresis band"),
     given("ON", "", "control value that turns the switch fully on"),
     given("ONH", "", "turn-on control value of the hysteresis band"),
-    p("ROFF", 1000000.0, "Ω", "off resistance"),
-    p("RON", 1.0, "Ω", "on resistance"),
     p(
         "SMOOTH",
         0.0,

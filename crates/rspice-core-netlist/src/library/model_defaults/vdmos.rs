@@ -3,7 +3,43 @@
 use super::{ModelParameterDefault, given, p};
 
 pub(super) const VDMOS_BEST: &[ModelParameterDefault] = &[
+    p("VTH", 0.0, "V", "zero-bias threshold voltage").aka(&["VTO"]),
+    given(
+        "KP",
+        "A/V²",
+        "transconductance parameter; 20 A/V² for an n-channel part and 10 for a p-channel when not given, outside the default dialect",
+    ),
+    p("PHI", 0.6, "V", "surface potential"),
+    p("LAMBDA", 0.0, "1/V", "channel-length modulation"),
+    p("THETA", 0.0, "1/V", "mobility modulation"),
+    p("RD", 0.0, "Ω", "drain ohmic resistance"),
+    p("RS", 0.0, "Ω", "source ohmic resistance"),
+    p("RG", 0.0, "Ω", "gate ohmic resistance"),
+    p("IS", 1e-14, "A", "body diode saturation current"),
+    p("N", 1.0, "", "body diode emission coefficient"),
+    p("RB", 0.0, "Ω", "body diode ohmic resistance"),
+    p("CJO", 0.0, "F", "body diode zero-bias junction capacitance"),
+    p("VJ", 1.0, "V", "body diode junction potential"),
+    p("M", 0.5, "", "body diode grading coefficient"),
+    p(
+        "FC",
+        0.5,
+        "",
+        "forward-bias depletion capacitance coefficient",
+    ),
+    p("TT", 0.0, "s", "body diode transit time"),
+    p("CGDMAX", 0.0, "F", "maximum gate-drain capacitance"),
+    p("CGDMIN", 0.0, "F", "minimum gate-drain capacitance"),
     p("A", 1.0, "", "gate-drain capacitance non-linearity"),
+    p("CGS", 0.0, "F", "gate-source capacitance").aka(&["CGS0"]),
+    p("EG", 1.11, "eV", "body diode activation energy"),
+    p(
+        "XTI",
+        3.0,
+        "",
+        "body diode saturation-current temperature exponent",
+    ),
+    p("KF", 0.0, "", "flicker-noise coefficient"),
     p("AF", 1.0, "", "flicker-noise exponent"),
     p("MU", -1.5, "", "mobility temperature exponent").aka(&["BEX"]),
     given(
@@ -37,8 +73,6 @@ pub(super) const VDMOS_BEST: &[ModelParameterDefault] = &[
         "",
         "gate-drain capacitance grading coefficient",
     ),
-    p("CGDMAX", 0.0, "F", "maximum gate-drain capacitance"),
-    p("CGDMIN", 0.0, "F", "minimum gate-drain capacitance"),
     p(
         "CGDO",
         0.0,
@@ -51,7 +85,6 @@ pub(super) const VDMOS_BEST: &[ModelParameterDefault] = &[
         "V",
         "gate-drain capacitance junction potential",
     ),
-    p("CGS", 0.0, "F", "gate-source capacitance").aka(&["CGS0"]),
     p(
         "CGSM",
         0.5,
@@ -77,7 +110,6 @@ pub(super) const VDMOS_BEST: &[ModelParameterDefault] = &[
         "zero-bias bulk junction bottom capacitance per area",
     )
     .aka(&["CJ0"]),
-    p("CJO", 0.0, "F", "body diode zero-bias junction capacitance"),
     p(
         "CJSW",
         0.0,
@@ -142,14 +174,7 @@ pub(super) const VDMOS_BEST: &[ModelParameterDefault] = &[
         "Ω/V",
         "gate-bias coefficient of the epitaxial region resistance",
     ),
-    p("EG", 1.11, "eV", "body diode activation energy"),
     p("ETA", 1.32, "", "static feedback on the threshold voltage"),
-    p(
-        "FC",
-        0.5,
-        "",
-        "forward-bias depletion capacitance coefficient",
-    ),
     p("GAMMAL0", 0.0, "V^0.5", "long-channel body coefficient"),
     p("GAMMAS0", 0.5, "V^0.5", "short-channel body coefficient"),
     p(
@@ -158,20 +183,11 @@ pub(super) const VDMOS_BEST: &[ModelParameterDefault] = &[
         "A",
         "body diode current at the breakdown voltage",
     ),
-    p("IS", 1e-14, "A", "body diode saturation current"),
-    p("KF", 0.0, "", "flicker-noise coefficient"),
-    given(
-        "KP",
-        "A/V²",
-        "transconductance parameter; 20 A/V² for an n-channel part and 10 for a p-channel when not given, outside the default dialect",
-    ),
     given("KSUBTHRES", "V", "slope of the weak-inversion current").aka(&["SUBTHRES"]),
     p("L0", 1.0, "m", "channel length of a part that states none"),
-    p("LAMBDA", 0.0, "1/V", "channel-length modulation"),
     p("LD", 0.0, "m", "lateral diffusion"),
     p("LGAMMAL", 0.0, "V^0.5·m", "length dependence of GAMMAL0"),
     p("LGAMMAS", 0.0, "V^0.5·m", "length dependence of GAMMAS0"),
-    p("M", 0.5, "", "body diode grading coefficient"),
     p("MJ", 0.5, "", "bulk junction bottom grading coefficient"),
     p(
         "MJSW",
@@ -185,24 +201,18 @@ pub(super) const VDMOS_BEST: &[ModelParameterDefault] = &[
         "",
         "conductance multiplier in the triode region",
     ),
-    p("N", 1.0, "", "body diode emission coefficient"),
     p("PB", 0.8, "V", "bulk junction potential"),
     p("PCHAN", 0.0, "", "nonzero for a p-channel part").aka(&["PCHANNEL", "PMOS"]),
-    p("PHI", 0.6, "V", "surface potential"),
-    p("RB", 0.0, "Ω", "body diode ohmic resistance"),
-    p("RD", 0.0, "Ω", "drain ohmic resistance"),
     given(
         "RDS",
         "Ω",
         "drain-source shunt resistance; none when not given",
     ),
-    p("RG", 0.0, "Ω", "gate ohmic resistance"),
     given(
         "RQ",
         "Ω",
         "quasi-saturation resistance; none when not given",
     ),
-    p("RS", 0.0, "Ω", "source ohmic resistance"),
     p(
         "SIGMA0",
         0.048,
@@ -229,7 +239,6 @@ pub(super) const VDMOS_BEST: &[ModelParameterDefault] = &[
         "",
         "quasi-saturation resistance temperature exponent",
     ),
-    p("THETA", 0.0, "1/V", "mobility modulation"),
     p(
         "TKSUBTHRES1",
         0.0,
@@ -273,9 +282,7 @@ pub(super) const VDMOS_BEST: &[ModelParameterDefault] = &[
         "1/K²",
         "quadratic temperature coefficient of RS",
     ),
-    p("TT", 0.0, "s", "body diode transit time"),
     given("U0", "cm²/(V·s)", "surface mobility").aka(&["UO"]),
-    p("VJ", 1.0, "V", "body diode junction potential"),
     given("VMAX", "m/s", "maximum carrier velocity"),
     given("VQ", "V", "quasi-saturation voltage; none when not given"),
     given("VSAT", "m/s", "saturation velocity"),
@@ -291,20 +298,54 @@ pub(super) const VDMOS_BEST: &[ModelParameterDefault] = &[
         "V",
         "gate voltage at the middle of the drain-induced threshold shift",
     ),
-    p("VTH", 0.0, "V", "zero-bias threshold voltage").aka(&["VTO"]),
     p("W0", 1.0, "m", "channel width of a part that states none"),
     p("WGAMMAL", 0.0, "V^0.5·m", "width dependence of GAMMAL0"),
     p("WGAMMAS", 0.0, "V^0.5·m", "width dependence of GAMMAS0"),
+];
+
+pub(super) const VDMOS_NGSPICE_XYCE: &[ModelParameterDefault] = &[
+    p("VTH", 3.0, "V", "zero-bias threshold voltage").aka(&["VTO"]),
+    given(
+        "KP",
+        "A/V²",
+        "transconductance parameter; 20 A/V² for an n-channel part and 10 for a p-channel when not given, outside the default dialect",
+    ),
+    p("PHI", 0.6, "V", "surface potential"),
+    p("LAMBDA", 0.0, "1/V", "channel-length modulation"),
+    p("THETA", 0.0, "1/V", "mobility modulation"),
+    p("RD", 0.0, "Ω", "drain ohmic resistance"),
+    p("RS", 0.0, "Ω", "source ohmic resistance"),
+    p("RG", 0.0, "Ω", "gate ohmic resistance"),
+    p("IS", 1e-14, "A", "body diode saturation current"),
+    p("N", 1.0, "", "body diode emission coefficient"),
+    p("RB", 0.0, "Ω", "body diode ohmic resistance"),
+    p(
+        "CJO",
+        5e-10,
+        "F",
+        "body diode zero-bias junction capacitance",
+    ),
+    p("VJ", 0.8, "V", "body diode junction potential"),
+    p("M", 0.5, "", "body diode grading coefficient"),
+    p(
+        "FC",
+        0.5,
+        "",
+        "forward-bias depletion capacitance coefficient",
+    ),
+    p("TT", 0.0, "s", "body diode transit time"),
+    p("CGDMAX", 2e-09, "F", "maximum gate-drain capacitance"),
+    p("CGDMIN", 2e-11, "F", "minimum gate-drain capacitance"),
+    p("A", 1.0, "", "gate-drain capacitance non-linearity"),
+    p("CGS", 1.4e-09, "F", "gate-source capacitance").aka(&["CGS0"]),
+    p("EG", 1.11, "eV", "body diode activation energy"),
     p(
         "XTI",
         3.0,
         "",
         "body diode saturation-current temperature exponent",
     ),
-];
-
-pub(super) const VDMOS_NGSPICE_XYCE: &[ModelParameterDefault] = &[
-    p("A", 1.0, "", "gate-drain capacitance non-linearity"),
+    p("KF", 0.0, "", "flicker-noise coefficient"),
     p("AF", 1.0, "", "flicker-noise exponent"),
     p("MU", -1.5, "", "mobility temperature exponent").aka(&["BEX"]),
     given(
@@ -338,8 +379,6 @@ pub(super) const VDMOS_NGSPICE_XYCE: &[ModelParameterDefault] = &[
         "",
         "gate-drain capacitance grading coefficient",
     ),
-    p("CGDMAX", 2e-09, "F", "maximum gate-drain capacitance"),
-    p("CGDMIN", 2e-11, "F", "minimum gate-drain capacitance"),
     p(
         "CGDO",
         0.0,
@@ -352,7 +391,6 @@ pub(super) const VDMOS_NGSPICE_XYCE: &[ModelParameterDefault] = &[
         "V",
         "gate-drain capacitance junction potential",
     ),
-    p("CGS", 1.4e-09, "F", "gate-source capacitance").aka(&["CGS0"]),
     p(
         "CGSM",
         0.5,
@@ -378,12 +416,6 @@ pub(super) const VDMOS_NGSPICE_XYCE: &[ModelParameterDefault] = &[
         "zero-bias bulk junction bottom capacitance per area",
     )
     .aka(&["CJ0"]),
-    p(
-        "CJO",
-        5e-10,
-        "F",
-        "body diode zero-bias junction capacitance",
-    ),
     p(
         "CJSW",
         0.0,
@@ -448,14 +480,7 @@ pub(super) const VDMOS_NGSPICE_XYCE: &[ModelParameterDefault] = &[
         "Ω/V",
         "gate-bias coefficient of the epitaxial region resistance",
     ),
-    p("EG", 1.11, "eV", "body diode activation energy"),
     p("ETA", 1.32, "", "static feedback on the threshold voltage"),
-    p(
-        "FC",
-        0.5,
-        "",
-        "forward-bias depletion capacitance coefficient",
-    ),
     p("GAMMAL0", 0.0, "V^0.5", "long-channel body coefficient"),
     p("GAMMAS0", 0.5, "V^0.5", "short-channel body coefficient"),
     p(
@@ -464,20 +489,11 @@ pub(super) const VDMOS_NGSPICE_XYCE: &[ModelParameterDefault] = &[
         "A",
         "body diode current at the breakdown voltage",
     ),
-    p("IS", 1e-14, "A", "body diode saturation current"),
-    p("KF", 0.0, "", "flicker-noise coefficient"),
-    given(
-        "KP",
-        "A/V²",
-        "transconductance parameter; 20 A/V² for an n-channel part and 10 for a p-channel when not given, outside the default dialect",
-    ),
     p("KSUBTHRES", 0.1, "V", "slope of the weak-inversion current").aka(&["SUBTHRES"]),
     p("L0", 1.0, "m", "channel length of a part that states none"),
-    p("LAMBDA", 0.0, "1/V", "channel-length modulation"),
     p("LD", 0.0, "m", "lateral diffusion"),
     p("LGAMMAL", 0.0, "V^0.5·m", "length dependence of GAMMAL0"),
     p("LGAMMAS", 0.0, "V^0.5·m", "length dependence of GAMMAS0"),
-    p("M", 0.5, "", "body diode grading coefficient"),
     p("MJ", 0.5, "", "bulk junction bottom grading coefficient"),
     p(
         "MJSW",
@@ -491,24 +507,18 @@ pub(super) const VDMOS_NGSPICE_XYCE: &[ModelParameterDefault] = &[
         "",
         "conductance multiplier in the triode region",
     ),
-    p("N", 1.0, "", "body diode emission coefficient"),
     p("PB", 0.8, "V", "bulk junction potential"),
     p("PCHAN", 0.0, "", "nonzero for a p-channel part").aka(&["PCHANNEL", "PMOS"]),
-    p("PHI", 0.6, "V", "surface potential"),
-    p("RB", 0.0, "Ω", "body diode ohmic resistance"),
-    p("RD", 0.0, "Ω", "drain ohmic resistance"),
     given(
         "RDS",
         "Ω",
         "drain-source shunt resistance; none when not given",
     ),
-    p("RG", 0.0, "Ω", "gate ohmic resistance"),
     given(
         "RQ",
         "Ω",
         "quasi-saturation resistance; none when not given",
     ),
-    p("RS", 0.0, "Ω", "source ohmic resistance"),
     p(
         "SIGMA0",
         0.048,
@@ -535,7 +545,6 @@ pub(super) const VDMOS_NGSPICE_XYCE: &[ModelParameterDefault] = &[
         "",
         "quasi-saturation resistance temperature exponent",
     ),
-    p("THETA", 0.0, "1/V", "mobility modulation"),
     p(
         "TKSUBTHRES1",
         0.0,
@@ -579,9 +588,7 @@ pub(super) const VDMOS_NGSPICE_XYCE: &[ModelParameterDefault] = &[
         "1/K²",
         "quadratic temperature coefficient of RS",
     ),
-    p("TT", 0.0, "s", "body diode transit time"),
     given("U0", "cm²/(V·s)", "surface mobility").aka(&["UO"]),
-    p("VJ", 0.8, "V", "body diode junction potential"),
     given("VMAX", "m/s", "maximum carrier velocity"),
     given("VQ", "V", "quasi-saturation voltage; none when not given"),
     given("VSAT", "m/s", "saturation velocity"),
@@ -597,16 +604,9 @@ pub(super) const VDMOS_NGSPICE_XYCE: &[ModelParameterDefault] = &[
         "V",
         "gate voltage at the middle of the drain-induced threshold shift",
     ),
-    p("VTH", 3.0, "V", "zero-bias threshold voltage").aka(&["VTO"]),
     p("W0", 1.0, "m", "channel width of a part that states none"),
     p("WGAMMAL", 0.0, "V^0.5·m", "width dependence of GAMMAL0"),
     p("WGAMMAS", 0.0, "V^0.5·m", "width dependence of GAMMAS0"),
-    p(
-        "XTI",
-        3.0,
-        "",
-        "body diode saturation-current temperature exponent",
-    ),
 ];
 
 pub(super) const VDMOS_LEVEL18: &[ModelParameterDefault] = &[

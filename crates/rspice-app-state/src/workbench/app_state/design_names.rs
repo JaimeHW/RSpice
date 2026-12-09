@@ -39,7 +39,7 @@ pub fn card_parameters(card: &rspice_model_library::DeviceModel) -> Vec<ModelPar
     let unit = |name: &str| {
         table
             .iter()
-            .find(|default| default.name.eq_ignore_ascii_case(name))
+            .find(|default| default.is_named(name))
             .map_or("", |default| default.unit)
     };
     // What says which model it is, not a value of it.
@@ -71,7 +71,7 @@ pub fn card_parameters(card: &rspice_model_library::DeviceModel) -> Vec<ModelPar
     let place = |name: &str| {
         table
             .iter()
-            .position(|default| default.name.eq_ignore_ascii_case(name))
+            .position(|default| default.is_named(name))
             .unwrap_or(table.len())
     };
     stated.sort_by(|left, right| {
@@ -707,13 +707,16 @@ mod tests {
         assert_eq!(named("IS").value, "10 fA");
         assert_eq!(named("RSH").value, "0 Ω/sq");
 
-        // A card at another level is another parameter set: only what it
-        // states is offered.
+        // A card at another level is another parameter set: what it states
+        // comes first, the level's own names in its order, then that level's
+        // defaults.
         card.spice_level = Some(54);
         let bsim: Vec<String> = card_parameters(&card)
             .into_iter()
             .map(|parameter| parameter.name)
             .collect();
-        assert_eq!(bsim, ["KP", "LAMBDA", "VTO"]);
+        assert_eq!(bsim[..3], ["LAMBDA", "KP", "VTO"], "{bsim:?}");
+        assert!(bsim.iter().any(|name| name == "U0"), "{bsim:?}");
+        assert!(!bsim.iter().any(|name| name == "PHI"), "{bsim:?}");
     }
 }

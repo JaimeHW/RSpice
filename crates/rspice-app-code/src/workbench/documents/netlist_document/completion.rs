@@ -1516,33 +1516,30 @@ mod tests {
         assert_eq!(
             rows,
             [
+                param("IS", "1e-14 A"),
+                param("ISR", "0 A"),
                 param("IBV", "A"),
                 param("IKF", "A"),
                 param("IKP", "A"),
-                param("IKR", "A"),
-                param("IS", "1e-14 A"),
-                param("ISR", "0 A")
+                param("IKR", "A")
             ],
-            "a diode card is offered the diode's parameters"
+            "a diode card is offered the diode's parameters, the familiar ones first"
         );
-        assert_eq!(
-            note,
-            "D model parameter IBV: current at the breakdown voltage."
-        );
+        assert_eq!(note, "D model parameter IS: saturation current.");
         // A line the card's `+` continues, past a comment, is the card's.
         let (rows, _) = offered(&format!("{HEAD}.model q1 npn (bf=50\n* gain\n+ vj"), "vj");
         assert_eq!(
             rows,
             [
-                param("VJC", "0.75 V"),
                 param("VJE", "0.75 V"),
+                param("VJC", "0.75 V"),
                 param("VJS", "0.75 V")
             ],
             "a BJT card continued is offered the BJT's parameters"
         );
         assert_eq!(
             inserted(&format!("{HEAD}.model d1 d(n"), "n"),
-            ["n=", "nbv=", "noiseless=", "nr=", "ns=", "ntun="],
+            ["n=", "nr=", "nbv=", "noiseless=", "ns=", "ntun="],
             "the name is written as the writer types, with its ="
         );
     }

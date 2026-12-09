@@ -3,7 +3,73 @@
 use super::{ModelParameterDefault, given, p};
 
 pub(super) const MOS1: &[ModelParameterDefault] = &[
+    p("VTO", 0.0, "V", "zero-bias threshold voltage").aka(&["VT0", "VTH0"]),
+    p("KP", 2e-05, "A/V²", "transconductance parameter"),
+    p("GAMMA", 0.0, "V^0.5", "bulk threshold parameter"),
+    p("PHI", 0.6, "V", "surface potential"),
+    p("RD", 0.0, "Ω", "drain ohmic resistance"),
+    p("RS", 0.0, "Ω", "source ohmic resistance"),
+    p("IS", 1e-14, "A", "bulk junction saturation current"),
+    p("PB", 0.8, "V", "bulk junction potential"),
+    p(
+        "CGSO",
+        0.0,
+        "F/m",
+        "gate-source overlap capacitance per channel width",
+    ),
+    p(
+        "CGDO",
+        0.0,
+        "F/m",
+        "gate-drain overlap capacitance per channel width",
+    ),
+    p(
+        "CGBO",
+        0.0,
+        "F/m",
+        "gate-bulk overlap capacitance per channel length",
+    ),
+    p(
+        "RSH",
+        0.0,
+        "Ω/sq",
+        "drain and source diffusion sheet resistance",
+    ),
+    p(
+        "CJ",
+        0.0,
+        "F/m²",
+        "zero-bias bulk junction bottom capacitance per area",
+    )
+    .aka(&["CJ0"]),
+    p("MJ", 0.5, "", "bulk junction bottom grading coefficient"),
+    p(
+        "CJSW",
+        0.0,
+        "F/m",
+        "zero-bias bulk junction sidewall capacitance per perimeter",
+    ),
+    p(
+        "MJSW",
+        0.33,
+        "",
+        "bulk junction sidewall grading coefficient",
+    ),
+    p(
+        "JS",
+        0.0,
+        "A/m²",
+        "bulk junction saturation current per area",
+    ),
+    p("LD", 0.0, "m", "lateral diffusion"),
+    p("KF", 0.0, "", "flicker-noise coefficient"),
     p("AF", 1.0, "", "flicker-noise exponent"),
+    p(
+        "FC",
+        0.5,
+        "",
+        "forward-bias depletion capacitance coefficient",
+    ),
     given(
         "CBD",
         "F",
@@ -16,45 +82,7 @@ pub(super) const MOS1: &[ModelParameterDefault] = &[
         "zero-bias bulk-source junction capacitance; CJ when not given",
     )
     .aka(&["CAPBS"]),
-    p(
-        "CGBO",
-        0.0,
-        "F/m",
-        "gate-bulk overlap capacitance per channel length",
-    ),
-    p(
-        "CGDO",
-        0.0,
-        "F/m",
-        "gate-drain overlap capacitance per channel width",
-    ),
-    p(
-        "CGSO",
-        0.0,
-        "F/m",
-        "gate-source overlap capacitance per channel width",
-    ),
-    p(
-        "CJ",
-        0.0,
-        "F/m²",
-        "zero-bias bulk junction bottom capacitance per area",
-    )
-    .aka(&["CJ0"]),
-    p(
-        "CJSW",
-        0.0,
-        "F/m",
-        "zero-bias bulk junction sidewall capacitance per perimeter",
-    ),
     p("EF", 1.0, "", "flicker-noise frequency exponent"),
-    p(
-        "FC",
-        0.5,
-        "",
-        "forward-bias depletion capacitance coefficient",
-    ),
-    p("GAMMA", 0.0, "V^0.5", "bulk threshold parameter"),
     p(
         "GAMMA_NOISE",
         0.6666666666666666,
@@ -67,24 +95,7 @@ pub(super) const MOS1: &[ModelParameterDefault] = &[
         "",
         "channel shot-noise coefficient for NLEV 3",
     ),
-    p("IS", 1e-14, "A", "bulk junction saturation current"),
-    p(
-        "JS",
-        0.0,
-        "A/m²",
-        "bulk junction saturation current per area",
-    ),
-    p("KF", 0.0, "", "flicker-noise coefficient"),
-    p("KP", 2e-05, "A/V²", "transconductance parameter"),
     given("LAMBDA", "1/V", "channel-length modulation"),
-    p("LD", 0.0, "m", "lateral diffusion"),
-    p("MJ", 0.5, "", "bulk junction bottom grading coefficient"),
-    p(
-        "MJSW",
-        0.33,
-        "",
-        "bulk junction sidewall grading coefficient",
-    ),
     p("NLEV", 2.0, "", "noise equation selector"),
     p(
         "NOIA",
@@ -98,16 +109,6 @@ pub(super) const MOS1: &[ModelParameterDefault] = &[
         "cm⁻³",
         "substrate doping; GAMMA and PHI come from it when they are not given",
     ),
-    p("PB", 0.8, "V", "bulk junction potential"),
-    p("PHI", 0.6, "V", "surface potential"),
-    p("RD", 0.0, "Ω", "drain ohmic resistance"),
-    p("RS", 0.0, "Ω", "source ohmic resistance"),
-    p(
-        "RSH",
-        0.0,
-        "Ω/sq",
-        "drain and source diffusion sheet resistance",
-    ),
     given(
         "TNOM",
         "°C",
@@ -119,7 +120,6 @@ pub(super) const MOS1: &[ModelParameterDefault] = &[
         "gate oxide thickness; KP and GAMMA come from it when they are not given",
     ),
     p("U0", 600.0, "cm²/(V·s)", "surface mobility").aka(&["UO"]),
-    p("VTO", 0.0, "V", "zero-bias threshold voltage").aka(&["VT0", "VTH0"]),
 ];
 
 pub(super) const MOS2: &[ModelParameterDefault] = &[
