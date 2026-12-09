@@ -440,11 +440,7 @@ fn names_sealed_runtime(path: &Path) -> bool {
         .split(['/', '\\'])
         .next()
         .is_some_and(|root| {
-            [
-                "__rspice_project__",
-                "__rspice_pdk__",
-                "__rspice_model_library__",
-            ]
+            ["__rspice_project__", "__rspice_model_library__"]
             .iter()
             .any(|namespace| root.eq_ignore_ascii_case(namespace))
         })

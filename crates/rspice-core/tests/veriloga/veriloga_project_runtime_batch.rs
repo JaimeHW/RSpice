@@ -17,9 +17,9 @@ fn key(project: &str, digest: &str, file_name: &str) -> PathBuf {
     PathBuf::from(format!("__rspice_project__/{project}/{digest}/{file_name}"))
 }
 
-fn pdk_key(source: &str) -> PathBuf {
+fn model_library_key(source: &str) -> PathBuf {
     PathBuf::from(format!(
-        "__rspice_pdk__/manifest-digest/archive-digest/{source}/artifact.va"
+        "__rspice_model_library__/closure-digest/{source}/artifact.va"
     ))
 }
 
@@ -100,26 +100,26 @@ fn plural_registration_accepts_a_complete_noncolliding_set() {
 }
 
 #[test]
-fn pdk_virtual_runtime_registers_and_executes_without_a_file() {
-    let source_key = pdk_key("resistor");
+fn model_library_virtual_runtime_registers_and_executes_without_a_file() {
+    let source_key = model_library_key("resistor");
     assert!(!source_key.exists());
     let _installed = install(
         [registration(
             source_key.clone(),
-            "pdk_runtime",
-            &["PDK_ALIAS"],
+            "library_runtime",
+            &["LIBRARY_ALIAS"],
         )],
         ResourceLimits::default(),
     )
-    .expect("PDK namespace registers through the sealed runtime boundary");
+    .expect("the model-library namespace registers through the sealed runtime boundary");
     let deck = format!(
-        "PDK runtime\nV1 in 0 1\n.veriloga \"{}\" PDK_ALIAS\nX1 in 0 PDK_ALIAS\n.op\n.end\n",
+        "model-library runtime\nV1 in 0 1\n.veriloga \"{}\" LIBRARY_ALIAS\nX1 in 0 LIBRARY_ALIAS\n.op\n.end\n",
         source_key.display()
     );
-    let netlist = Netlist::parse(&deck).expect("parse PDK deck");
+    let netlist = Netlist::parse(&deck).expect("parse the model-library deck");
     let result = Engine::default()
         .run_dc_op(&netlist)
-        .expect("PDK runtime executes");
+        .expect("model-library runtime executes");
     let input = result
         .node_names
         .iter()
@@ -129,16 +129,16 @@ fn pdk_virtual_runtime_registers_and_executes_without_a_file() {
 }
 
 #[test]
-fn missing_pdk_virtual_runtime_never_falls_back_to_an_ambient_file() {
-    let source_key = pdk_key("missing");
+fn missing_model_library_virtual_runtime_never_falls_back_to_an_ambient_file() {
+    let source_key = model_library_key("missing");
     let deck = format!(
-        "missing PDK runtime\nV1 in 0 1\n.veriloga \"{}\" MISSING\nX1 in 0 MISSING\n.op\n.end\n",
+        "missing model-library runtime\nV1 in 0 1\n.veriloga \"{}\" MISSING\nX1 in 0 MISSING\n.op\n.end\n",
         source_key.display()
     );
-    let netlist = Netlist::parse(&deck).expect("parse missing PDK deck");
+    let netlist = Netlist::parse(&deck).expect("parse the missing model-library deck");
     let error = Engine::default()
         .run_dc_op(&netlist)
-        .expect_err("an unregistered PDK key must fail closed");
+        .expect_err("an unregistered model-library key is refused");
     assert!(
         error
             .to_string()

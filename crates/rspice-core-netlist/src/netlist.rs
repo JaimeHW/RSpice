@@ -3476,9 +3476,9 @@ impl Netlist {
 /// Whether a Verilog-A source spelling names a registered runtime rather than
 /// a file.
 ///
-/// A project, PDK or model-library runtime registered for browser execution is
-/// addressed by a virtual, content-addressed key — `__rspice_project__/...`,
-/// `__rspice_pdk__/...`, `__rspice_model_library__/...` — which names a record
+/// A project or model-library runtime registered for browser execution is
+/// addressed by a virtual, content-addressed key — `__rspice_project__/...` or
+/// `__rspice_model_library__/...` — which names a record
 /// in the module cache, not a path on disk. No directory resolves one, so the
 /// key is passed through untouched. The builder applies the same rule twelve
 /// architectural layers above this one
@@ -3487,7 +3487,6 @@ impl Netlist {
 fn is_registered_virtual_source_key(spelling: &str) -> bool {
     spelling.split(['/', '\\']).next().is_some_and(|root| {
         root.eq_ignore_ascii_case("__rspice_project__")
-            || root.eq_ignore_ascii_case("__rspice_pdk__")
             || root.eq_ignore_ascii_case("__rspice_model_library__")
     })
 }

@@ -1355,9 +1355,6 @@ const fn dependency_authority_message(
         crate::state::DependencySourceAuthority::Vendor => {
             MessageId::NetlistNavigatorAuthorityVendor
         }
-        crate::state::DependencySourceAuthority::TechnologyPackage => {
-            MessageId::NetlistNavigatorAuthorityTechnology
-        }
         crate::state::DependencySourceAuthority::StandardLibrary => {
             MessageId::NetlistNavigatorAuthorityStandard
         }

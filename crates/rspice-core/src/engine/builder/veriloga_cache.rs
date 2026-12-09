@@ -1216,7 +1216,6 @@ pub(super) fn is_sealed_veriloga_virtual_path(path: &Path) -> bool {
     let normalized = path.to_string_lossy().replace('\\', "/");
     normalized.split_once('/').is_some_and(|(root, _)| {
         root.eq_ignore_ascii_case("__rspice_project__")
-            || root.eq_ignore_ascii_case("__rspice_pdk__")
             || root.eq_ignore_ascii_case("__rspice_model_library__")
     })
 }
@@ -3555,14 +3554,14 @@ fn validate_sealed_runtime_source_key(
         || components.len() < 3
         || !matches!(
             namespace,
-            "__rspice_project__" | "__rspice_pdk__" | "__rspice_model_library__"
+            "__rspice_project__" | "__rspice_model_library__"
         )
         || components
             .iter()
             .any(|component| component.is_empty() || matches!(*component, "." | ".."))
     {
         return Err(
-            "sealed Verilog-A runtime keys must be normalized content-addressed virtual paths under __rspice_project__/, __rspice_pdk__/, or __rspice_model_library__/"
+            "sealed Verilog-A runtime keys must be normalized content-addressed virtual paths under __rspice_project__/ or __rspice_model_library__/"
                 .to_owned(),
         );
     }

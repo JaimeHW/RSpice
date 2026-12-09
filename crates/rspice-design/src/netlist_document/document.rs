@@ -15,7 +15,8 @@ use rspice_vocabulary::product::{ContentDigest, ObjectRevision, RevisionError};
 use super::outline::{IncludeDirective, IncludeKind, parse_include_directives};
 use super::search::FindError;
 
-const DOCUMENT_SCHEMA_VERSION: u32 = 1;
+/// Version 2 drops the technology-package dependency authority.
+const DOCUMENT_SCHEMA_VERSION: u32 = 2;
 
 /// Non-nil identity retained across every source transition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -269,7 +270,6 @@ pub enum DependencySourceAuthority {
     #[default]
     External,
     Vendor,
-    TechnologyPackage,
     StandardLibrary,
 }
 
@@ -278,7 +278,6 @@ impl DependencySourceAuthority {
         match self {
             Self::External => "external reference",
             Self::Vendor => "vendor source",
-            Self::TechnologyPackage => "technology package",
             Self::StandardLibrary => "standard library",
         }
     }

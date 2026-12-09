@@ -315,7 +315,6 @@ define_messages! {
     NetlistNavigatorDependencyMissing => "missing",
     NetlistNavigatorAuthorityExternal => "external reference",
     NetlistNavigatorAuthorityVendor => "vendor source",
-    NetlistNavigatorAuthorityTechnology => "technology package",
     NetlistNavigatorAuthorityStandard => "standard library",
     NetlistIncludeViaIncludingFile => "beside the including file",
     NetlistIncludeViaTopLevel => "beside the deck",

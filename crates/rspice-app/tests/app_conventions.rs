@@ -2300,7 +2300,6 @@ fn the_simulate_workspace_writes_no_record_keeping_word() {
         "rspice-app-workbench/src/workbench/docks/console",
         "rspice-simulation/src/execution.rs",
         "rspice-simulation/src/execution",
-        "rspice-simulation/src/preparation/technology.rs",
     ];
     let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()

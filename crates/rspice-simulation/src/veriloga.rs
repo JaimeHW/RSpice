@@ -1189,9 +1189,7 @@ fn runtime_artifact_digest(
 }
 
 fn valid_sealed_source_key(key: &str) -> bool {
-    (key.starts_with("__rspice_project__/")
-        || key.starts_with("__rspice_pdk__/")
-        || key.starts_with("__rspice_model_library__/"))
+    (key.starts_with("__rspice_project__/") || key.starts_with("__rspice_model_library__/"))
         && !key.contains('\\')
         && !key.chars().any(char::is_control)
         && !key
