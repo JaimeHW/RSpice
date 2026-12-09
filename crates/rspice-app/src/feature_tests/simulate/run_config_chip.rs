@@ -20,7 +20,8 @@ use rspice_app_workbench::workbench::state::DesignDockPage;
 use rspice_simulation_contract::run_set::RunMode;
 
 /// The chip's name ends so, whatever it names.
-const CHIP_TAIL: &str = "; choose the run mode, the test and the nominal point Run runs";
+const CHIP_TAIL: &str =
+    ". Choose the run mode, the test and the nominal point that the Run button uses.";
 /// The popover's foot, there while it is open.
 const EDIT_SETUP: &str = "Edit setup";
 const TEMPERATURE_FIELD: &str = "Nominal temperature in \u{b0}C";
@@ -154,7 +155,7 @@ fn assert_names_reference(user: &User, temperature: &str, section: Option<&str>)
     };
     let named = chip(user).0;
     assert!(
-        named.contains(&format!(", Single run \u{b7} {point};")),
+        named.contains(&format!(": Single run \u{b7} {point}.")),
         "{named}"
     );
     let run = format!("Run the test at {reference} (F5)");
@@ -297,7 +298,7 @@ fn picking_another_plan_makes_it_the_one_run_runs() {
     setup.create_plan("Corner sweep").expect("a second plan");
     let mut user = User::new(app);
     assert!(
-        chip(&user).0.starts_with("Test Corner sweep, "),
+        chip(&user).0.starts_with("Test Corner sweep: "),
         "{}",
         chip(&user).0
     );
@@ -313,7 +314,7 @@ fn picking_another_plan_makes_it_the_one_run_runs() {
         Some(first)
     );
     assert!(
-        chip(&user).0.starts_with(&format!("Test {first_name}, ")),
+        chip(&user).0.starts_with(&format!("Test {first_name}: ")),
         "{}",
         chip(&user).0
     );
@@ -417,7 +418,7 @@ fn an_empty_plan_says_so_on_the_chip() {
     assert!(
         chip(&user)
             .0
-            .starts_with("Test Bench, No analysis included;"),
+            .starts_with("Test Bench: No analysis included."),
         "{}",
         chip(&user).0
     );
@@ -445,7 +446,7 @@ fn a_temperature_typed_in_the_popover_is_the_one_the_next_run_uses() {
         }),
         "the run control runs at 85 \u{b0}C"
     );
-    assert!(chip(&user).0.contains("85 \u{b0}C;"), "{}", chip(&user).0);
+    assert!(chip(&user).0.contains("85 \u{b0}C."), "{}", chip(&user).0);
 }
 
 /// The process shows only where it changes what the run binds: over a
@@ -534,7 +535,7 @@ fn choosing_a_mode_in_the_popover_makes_run_use_it() {
     click_at(&mut user, monte_carlo);
     assert_eq!(run_mode(&user), RunMode::MonteCarlo);
     assert!(
-        chip(&user).0.contains(", Monte Carlo \u{b7} "),
+        chip(&user).0.contains(": Monte Carlo \u{b7} "),
         "{}",
         chip(&user).0
     );
@@ -568,7 +569,7 @@ fn run_refuses_a_mode_that_is_not_ready_with_its_rows_reason() {
     assert!(
         chip(&user)
             .0
-            .contains(", Optimization \u{b7} no goals set;"),
+            .contains(": Optimization \u{b7} no goals set."),
         "{}",
         chip(&user).0
     );
@@ -656,7 +657,7 @@ fn corners_that_make_no_points_say_why_instead_of_a_count() {
     assert!(
         chip(&user)
             .0
-            .contains(", Corners & sweeps \u{b7} paired rows don't match;"),
+            .contains(": Corners & sweeps \u{b7} paired rows don't match."),
         "{}",
         chip(&user).0
     );

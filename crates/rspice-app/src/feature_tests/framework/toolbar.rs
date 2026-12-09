@@ -453,7 +453,9 @@ impl Desk {
             .iter()
             .map(|(name, _)| name.as_str())
             .find(|name| {
-                name.ends_with("; choose the run mode, the test and the nominal point Run runs")
+                name.ends_with(
+                    ". Choose the run mode, the test and the nominal point that the Run button uses.",
+                )
                     || name.ends_with("; open what to change")
             })
             .unwrap_or_else(|| panic!("the frame names the run chip: {:?}", self.named));

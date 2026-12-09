@@ -979,7 +979,8 @@ fn a_run_whose_results_are_on_screen_raises_no_notice() {
         !user
             .named
             .iter()
-            .any(|(name, _)| name.contains("Run 1 \u{b7}") && !name.ends_with(" Run runs")),
+            .any(|(name, _)| name.contains("Run 1 \u{b7}")
+                && !name.ends_with(" the Run button uses.")),
         "{:?}",
         user.named.iter().map(|(name, _)| name).collect::<Vec<_>>()
     );

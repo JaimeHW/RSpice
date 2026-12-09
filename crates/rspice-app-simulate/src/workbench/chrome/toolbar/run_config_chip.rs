@@ -129,7 +129,8 @@ const NEW_TEST: &str = "New test";
 /// Design the Setup tab beside the drawing.
 const EDIT_SETUP: &str = "Edit setup";
 /// What a press of the chip offers, where it opens the popover.
-const CHOOSE: &str = "choose the run mode, the test and the nominal point Run runs";
+const CHOOSE: &str =
+    "Choose the run mode, the test and the nominal point that the Run button uses.";
 /// The widest the chip grows: room for a single run's line to name two
 /// model sections at a whole temperature, `Single run · −40 °C · 2
 /// sections`. A finding longer than that wraps onto two lines inside it.
@@ -259,16 +260,18 @@ fn run_config_chip_copy(
     let kept_tail = Some(SEE_RUNS).filter(|tail| summary.ends_with(tail));
     let accessibility = match state {
         ChipState::Idle => match sections_read(model) {
-            Some(sections) => format!("Test {title}, {summary}; {sections}; {CHOOSE}"),
-            None => format!("Test {title}, {summary}; {CHOOSE}"),
+            Some(sections) => {
+                format!("Test {title}: {summary}. The run reads {sections}. {CHOOSE}")
+            }
+            None => format!("Test {title}: {summary}. {CHOOSE}"),
         },
         ChipState::Finding(_) => format!("{title}: {summary}; open what to change"),
         ChipState::Failed {
             run,
             name: Some(name),
             ..
-        } => format!("{title}, Run {run} \u{00b7} {name}, {summary}; {CHOOSE}"),
-        _ => format!("{title}, {summary}; {CHOOSE}"),
+        } => format!("{title}, Run {run} \u{00b7} {name}, {summary}. {CHOOSE}"),
+        _ => format!("{title}, {summary}. {CHOOSE}"),
     };
     RunConfigChipCopy {
         lead,
@@ -537,9 +540,10 @@ fn nominal_point(model: &Model) -> String {
 }
 
 /// Each ticked model file with sections and the section a press of Run
-/// reads from it, `process.lib section ff, design.lib section typical`, as
-/// the chip's hover lists them; `None` where no ticked file has sections, or
-/// where the run set's Model section row names each point's section.
+/// reads from it, `section ff of process.lib and section typical of
+/// design.lib`, as the chip's hover says them; `None` where no ticked file
+/// has sections, or where the run set's Model section row names each
+/// point's section.
 fn sections_read(model: &Model) -> Option<String> {
     let run_set = &model.sim_setup.run_set;
     if run_set
@@ -552,9 +556,13 @@ fn sections_read(model: &Model) -> Option<String> {
     let files = sections
         .files()
         .iter()
-        .map(|file| format!("{} section {}", file.file, file.section))
+        .map(|file| format!("section {} of {}", file.section, file.file))
         .collect::<Vec<_>>();
-    (!files.is_empty()).then(|| files.join(", "))
+    match files.split_last() {
+        None => None,
+        Some((last, [])) => Some(last.clone()),
+        Some((last, rest)) => Some(format!("{} and {last}", rest.join(", "))),
+    }
 }
 
 /// `words` with a capital first letter, as a row's sentence starts.
@@ -1680,8 +1688,8 @@ mod tests {
         assert_eq!(copy.summary, "Single run \u{00b7} 27 \u{00b0}C");
         assert_eq!(
             copy.accessibility,
-            "Test Automotive temperature sweep, Single run \u{00b7} 27 \u{00b0}C; \
-             choose the run mode, the test and the nominal point Run runs"
+            "Test Automotive temperature sweep: Single run \u{00b7} 27 \u{00b0}C. \
+             Choose the run mode, the test and the nominal point that the Run button uses."
         );
         assert!(!copy.accessibility.contains("Default test"));
     }
@@ -1843,8 +1851,9 @@ mod tests {
         let copy = idle(&model);
         assert_eq!(copy.summary, "Single run \u{00b7} 27 \u{00b0}C \u{00b7} ff");
         assert!(
-            copy.accessibility
-                .contains(&format!("; {process} section ff; {CHOOSE}")),
+            copy.accessibility.contains(&format!(
+                ". The run reads section ff of {process}. {CHOOSE}"
+            )),
             "{}",
             copy.accessibility
         );
@@ -1871,7 +1880,8 @@ mod tests {
         );
         assert!(
             copy.accessibility.contains(&format!(
-                "; {process} section ff, {design} section typical; {CHOOSE}"
+                ". The run reads section ff of {process} and section typical of {design}. \
+                 {CHOOSE}"
             )),
             "{}",
             copy.accessibility
