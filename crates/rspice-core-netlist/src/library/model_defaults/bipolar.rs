@@ -254,7 +254,7 @@ pub(super) const VBIC: &[ModelParameterDefault] = &[
     p("VBBE", 0.0, "V", "base-emitter breakdown voltage"),
     p("VEF", 0.0, "V", "forward Early voltage; infinite when zero"),
     p("VER", 0.0, "V", "reverse Early voltage; infinite when zero"),
-    p("VO", 0.0, "V", "epi drift saturation voltage"),
+    p("VO", 0.0, "V", "epitaxial region saturation voltage"),
     p("VTF", 0.0, "V", "TF coefficient of Vbci dependence"),
     p("WBE", 1.0, "", "partitioning of Ibe/Ibex and Qbe/Qbex"),
     p("WSP", 1.0, "", "partitioning of Iccp between Vbep and Vbci"),
