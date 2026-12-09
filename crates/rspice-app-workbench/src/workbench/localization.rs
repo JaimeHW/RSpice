@@ -476,7 +476,7 @@ define_messages! {
     VerilogAImportIncludeFound => "Beside the file",
     VerilogAImportIncludeBuiltIn => "Supplied by RSpice",
     VerilogAImportMissing => "Missing",
-    VerilogAImportMissingFile => "{file}, included by {including}",
+    VerilogAImportMissingFile => "Not found; {including} includes it",
     VerilogAImportLocate => "Locate…",
     VerilogAImportMissingOne => "Locate {file}, which {including} includes, before importing.",
     VerilogAImportMissingMany => "{count} included files are missing; locate each before importing.",

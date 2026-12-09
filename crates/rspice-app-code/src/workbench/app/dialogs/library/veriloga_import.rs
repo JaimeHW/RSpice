@@ -10,9 +10,9 @@
 //! get a cell, and names the cells the answer makes. Each module lands in the
 //! cell named after it, or the first free suffixed name. Its Includes band
 //! lists what the root's includes reach and where each comes from: beside the
-//! file, or supplied by RSpice as a standard header. Each file still missing
-//! has a row of its own with Locate… beside it. Nothing is created while a
-//! file is missing or the source cannot be read.
+//! file, or supplied by RSpice as a standard header. A file still missing is
+//! listed among them in the warning tone, with Locate… at its row's end.
+//! Nothing is created while a file is missing or the source cannot be read.
 //!
 //! Add model files brings a Verilog-A file in without this dialog: its sheet
 //! asks the same questions, and [`import_veriloga_file`] makes the cells.
@@ -31,10 +31,10 @@ use crate::state::{
 };
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::table::{Cell, Column, DataTable, TextRun};
+use crate::ui::widgets::table::{Cell, Column, DataTable, TextRun, Tone};
 use crate::ui::widgets::{
-    Button, CheckState, CommandForm, Dialog, DialogChoice, DialogHintTone, DialogSize, SettingGrid,
-    band_header, select, setting_value,
+    CheckState, CommandForm, Dialog, DialogChoice, DialogHintTone, DialogSize, PROBLEM_MARK_SIDE,
+    Problem, SettingGrid, band_header, paint_problem_mark, select, setting_value,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::documents::source_editing::persist_global_veriloga_library;
@@ -148,6 +148,18 @@ fn mono() -> egui::FontId {
     theme::mono(tokens::FS_1, FontWeight::Regular)
 }
 
+/// An include that is not found: its name in the warning tone, behind the
+/// warning's mark.
+fn missing_include(path: &str) -> Cell {
+    Cell::text(path)
+        .toned(Tone::Caution)
+        .mark(|painter, square, _| {
+            let mark =
+                egui::Rect::from_center_size(square.center(), egui::Vec2::splat(PROBLEM_MARK_SIDE));
+            paint_problem_mark(painter, mark, Problem::Warning);
+        })
+}
+
 fn sans() -> egui::FontId {
     theme::sans(tokens::FS_1, FontWeight::Regular)
 }
@@ -167,8 +179,8 @@ fn text_format(font: egui::FontId, color: egui::Color32) -> egui::TextFormat {
 ///
 /// The file's band says where it is, which library its cells are made in,
 /// which modules become cells and which cells they become; the Includes band
-/// lists each file its includes reach and where it comes from, and each
-/// missing one with Locate… beside it.
+/// lists each file its includes reach and where it comes from, a missing one
+/// with Locate… at the end of its row.
 pub(in crate::workbench) fn render_veriloga_import_dialog(
     veriloga: &mut VerilogAWorkbenchState,
     model: &Model,
@@ -192,35 +204,31 @@ pub(in crate::workbench) fn render_veriloga_import_dialog(
     let module_header = messages.text(MessageId::VerilogAImportModule);
     let ports_header = messages.text(MessageId::VerilogAImportPorts);
     let creates_label = messages.text(MessageId::VerilogAImportCreates);
-    let missing_label = messages.text(MessageId::VerilogAImportMissing);
     let locate = messages.text(MessageId::VerilogAImportLocate);
     let include_header = messages.text(MessageId::VerilogAImportIncludes);
     let source_header = messages.text(MessageId::VerilogAImportIncludeSource);
     let found = messages.text(MessageId::VerilogAImportIncludeFound);
     let built_in = messages.text(MessageId::VerilogAImportIncludeBuiltIn);
-    let reached = form
+    // Each file the includes reach, where it comes from, and whether it is
+    // missing.
+    let includes = form
         .closure
         .files
         .iter()
-        .filter_map(|file| match file.include {
-            ImportedInclude::Found => Some((file.path.clone(), found.clone())),
-            ImportedInclude::BuiltIn => Some((file.path.clone(), built_in.clone())),
-            ImportedInclude::Missing { .. } => None,
-        })
-        .collect::<Vec<_>>();
-    let missing = form
-        .closure
-        .missing()
-        .map(|file| {
-            (
+        .map(|file| match &file.include {
+            ImportedInclude::Found => (file.path.clone(), found.clone(), false),
+            ImportedInclude::BuiltIn => (file.path.clone(), built_in.clone(), false),
+            ImportedInclude::Missing { included_by } => (
                 file.path.clone(),
                 messages.format(
                     MessageId::VerilogAImportMissingFile,
-                    &[("file", &file.path), ("including", included_by(file))],
+                    &[("including", included_by)],
                 ),
-            )
+                true,
+            ),
         })
         .collect::<Vec<_>>();
+    let any_missing = includes.iter().any(|(_, _, missing)| *missing);
     let modules = form
         .closure
         .modules
@@ -252,35 +260,27 @@ pub(in crate::workbench) fn render_veriloga_import_dialog(
             library_label.as_str(),
             modules_label.as_str(),
             creates_label.as_str(),
-            missing_label.as_str(),
         ];
         let grid = SettingGrid::new(ui, &labels, LABEL_LEAST);
         band_header(ui, &form.file_name, None);
         grid.row(ui, &location_label, None, |ui| {
-            let folder = form
-                .folder
-                .as_ref()
-                .map(|folder| folder.display().to_string());
+            // The whole path shortened from the front, its folder muted and
+            // its name in the primary text; whole on hover.
+            let name = form.file_name.as_str();
+            let whole = form.folder.as_ref().map_or_else(
+                || name.to_owned(),
+                |folder| folder.join(name).display().to_string(),
+            );
+            let shown =
+                crate::ui::panels::elide_path_front(ui, &whole, &sans(), ui.available_width());
+            let folder = shown.strip_suffix(name).unwrap_or(&shown);
             let mut job = egui::text::LayoutJob::default();
-            match folder {
-                Some(folder) => {
-                    let shown = crate::ui::panels::elide_path_front(
-                        ui,
-                        &folder,
-                        &sans(),
-                        (ui.available_width() - 40.0).max(1.0),
-                    );
-                    job.append(&shown, 0.0, text_format(sans(), t.color.text_dim));
-                    job.append(
-                        std::path::MAIN_SEPARATOR_STR,
-                        0.0,
-                        text_format(sans(), t.color.text_dim),
-                    );
-                    job.append(&form.file_name, 0.0, text_format(sans(), t.color.text));
-                }
-                None => job.append(&form.file_name, 0.0, text_format(sans(), t.color.text)),
+            job.append(folder, 0.0, text_format(sans(), t.color.text_dim));
+            job.append(name, 0.0, text_format(sans(), t.color.text));
+            let response = setting_value(ui, job);
+            if shown != whole {
+                response.on_hover_text(whole);
             }
-            setting_value(ui, job);
         });
         grid.row(
             ui,
@@ -358,45 +358,47 @@ pub(in crate::workbench) fn render_veriloga_import_dialog(
                 chosen_changed = true;
             }
         }
-        if !reached.is_empty() || !missing.is_empty() {
-            let count = (reached.len() + missing.len()).to_string();
-            band_header(ui, &include_header, Some(&count));
-        }
-        if !reached.is_empty() {
-            let columns = [
+        if !includes.is_empty() {
+            band_header(ui, &include_header, Some(&includes.len().to_string()));
+            // A missing file's row ends in Locate…, in a column of its own.
+            let mut columns = vec![
                 Column::name(file_header.clone(), 200.0),
                 Column::reading(source_header.clone(), 240.0),
             ];
-            DataTable::new(
+            if any_missing {
+                columns.push(Column::name("", 0.0).unsortable());
+            }
+            let response = DataTable::new(
                 "workbench.veriloga-import.includes",
                 &columns,
-                reached.len(),
+                includes.len(),
             )
             .standard_rows()
             .max_height(INCLUDE_LIST_HEIGHT)
             .show(ui, |index| {
-                let (path, from) = &reached[index];
-                vec![
-                    Cell::code(path.clone()),
+                let (path, from, missing) = &includes[index];
+                let mut cells = vec![
+                    if *missing {
+                        missing_include(path)
+                    } else {
+                        Cell::text(path.clone())
+                    },
                     Cell::runs(vec![TextRun::Muted(from.clone())]),
-                ]
-            });
-        }
-        for (path, text) in &missing {
-            grid.row(ui, &missing_label, None, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = tokens::SP_4;
-                    let room = ui.available_width() - 96.0;
-                    ui.allocate_ui(egui::vec2(room.max(1.0), t.metrics.ctl_h), |ui| {
-                        let mut job = egui::text::LayoutJob::default();
-                        job.append(text, 0.0, text_format(sans(), t.color.warn));
-                        setting_value(ui, job);
+                ];
+                if any_missing {
+                    cells.push(if *missing {
+                        Cell::button(locate.clone())
+                    } else {
+                        Cell::empty()
                     });
-                    if Button::new(&locate).show(ui).clicked() {
-                        locate_path = Some(path.clone());
-                    }
-                });
+                }
+                cells
             });
+            if let Some((index, _)) = response.pressed
+                && let Some((path, _, _)) = includes.get(index)
+            {
+                locate_path = Some(path.clone());
+            }
         }
     });
     if let Some(form) = veriloga.import_form.as_mut() {
