@@ -10,10 +10,10 @@
 
 use std::collections::HashMap;
 
-use crate::workbench::documents::text_editor_commands::veriloga_blocks::{
+use crate::workbench::text_editor::text_editor_commands::veriloga_blocks::{
     BlockKind, BlockWord, block_words,
 };
-use crate::workbench::documents::text_editor_commands::veriloga_syntax::{
+use crate::workbench::text_editor::text_editor_commands::veriloga_syntax::{
     LineState, SyntaxClass, SyntaxSpan, tokenize_line,
 };
 

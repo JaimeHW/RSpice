@@ -862,7 +862,7 @@ pub fn open_deck_place(
         .take(line.saturating_sub(1))
         .map(|line| line.chars().count())
         .sum::<usize>();
-    crate::workbench::documents::text_editor_commands::queue_caret_char_index(
+    crate::workbench::text_editor::text_editor_commands::queue_caret_char_index(
         ctx,
         super::editor_id_in(model, netlist),
         line_start + column.saturating_sub(1),

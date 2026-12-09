@@ -219,8 +219,8 @@ pub(super) fn show(
     // Above the caret's line, as a hover over text sits, so the lines the
     // reader goes on to stay in view and a completion list below the caret
     // is not covered; below it when the line is the editor's first.
-    let line_height = crate::workbench::documents::editor_font::line_height(
-        crate::workbench::documents::editor_font::text_size(ctx),
+    let line_height = crate::workbench::text_editor::editor_font::line_height(
+        crate::workbench::text_editor::editor_font::text_size(ctx),
     );
     let line_top = below_line.y - CARET_ANCHOR_GAP - line_height;
     let line_bottom = below_line.y - CARET_ANCHOR_GAP;

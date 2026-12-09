@@ -107,4 +107,13 @@ pub mod workbench {
         };
     }
     pub mod surfaces;
+    pub mod text_editor {
+        //! The source text editor every source document is edited in: its
+        //! text model, the commands it answers and the size of its type.
+
+        pub mod editor_font;
+        pub mod text_document_model;
+        pub mod text_editor_commands;
+        pub mod virtual_text_editor;
+    }
 }

@@ -56,19 +56,19 @@ fn line_cells(text: ropey::RopeSlice<'_>) -> usize {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TextEncoding {
+pub enum TextEncoding {
     Utf8,
     Utf8Bom,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum SourceTextError {
+pub enum SourceTextError {
     #[error("source is not valid UTF-8 (first invalid byte at offset {valid_up_to})")]
     InvalidUtf8 { valid_up_to: usize },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct TextSelection {
+pub struct TextSelection {
     pub anchor: usize,
     pub cursor: usize,
 }
@@ -87,7 +87,7 @@ impl TextSelection {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct FoldRegion {
+pub struct FoldRegion {
     /// Zero-based logical header line. The header remains visible.
     pub start_line: usize,
     /// Exclusive logical end line.
@@ -101,7 +101,7 @@ impl FoldRegion {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ViewportLine {
+pub struct ViewportLine {
     pub visible_row: usize,
     pub logical_line: usize,
     pub first_column: usize,
@@ -127,7 +127,7 @@ struct HistoryEntry {
 /// Keystrokes of one kind, each where the last one left the carets and
 /// without a pause between them, are one undo step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Keystroke {
+pub enum Keystroke {
     Typing,
     DeletingBackward,
     DeletingForward,
@@ -175,7 +175,7 @@ struct FoldProjection {
 
 /// Rope-backed source bytes plus all language-neutral editor state.
 #[derive(Debug, Clone)]
-pub(crate) struct TextDocumentModel {
+pub struct TextDocumentModel {
     text: Rope,
     #[cfg(test)]
     encoding: TextEncoding,
@@ -500,7 +500,7 @@ impl TextDocumentModel {
     }
 
     /// [`TextDocumentModel::adopt`] for a text an owner holds as a string.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn synchronize_source(&mut self, source: &str) -> bool {
         self.adopt(&TextSnapshot::new(source))
     }

@@ -358,7 +358,7 @@ pub fn code_toolbar(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) -> NetlistToolb
             cx.state.netlist.find.open = true;
         }
         Some(NetlistToolbarAction::FormatDocument) => {
-            crate::workbench::documents::text_editor_commands::queue_format_document(
+            crate::workbench::text_editor::text_editor_commands::queue_format_document(
                 ui.ctx(),
                 crate::workbench::documents::netlist_document::editor_id_in(
                     cx.model,

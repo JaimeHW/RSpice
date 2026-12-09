@@ -200,7 +200,7 @@ fn ctrl_d_in_a_focused_source_editor_duplicates_the_caret_line_once() {
 /// unfolds them all: Fold all and Unfold all had no key.
 #[test]
 fn ctrl_alt_brackets_fold_and_unfold_the_whole_focused_source() {
-    use rspice_app_code::workbench::documents::virtual_text_editor::shown_line_count;
+    use rspice_app_workbench::workbench::text_editor::virtual_text_editor::shown_line_count;
 
     let (ctx, mut app, bundle_id) = veriloga_with_focused_editor();
     let editor = source_editing::source_editor_id(bundle_id, "model.va");
@@ -286,7 +286,11 @@ fn edit_toggle_line_comment_comments_the_caret_line_and_source_items_hide_elsewh
     }
     assert_eq!(
         ctx.memory(|memory| memory.focused()),
-        Some(rspice_app_code::workbench::documents::virtual_text_editor::find_field_id(editor)),
+        Some(
+            rspice_app_workbench::workbench::text_editor::virtual_text_editor::find_field_id(
+                editor
+            )
+        ),
         "Ctrl+F in the focused editor put the keyboard in its find bar"
     );
 
@@ -354,7 +358,7 @@ fn veriloga_caret_on_g() -> (egui::Context, RSpiceApp) {
         .chars()
         .count()
         + 1;
-    rspice_app_code::workbench::documents::text_editor_commands::queue_caret_char_index(
+    rspice_app_workbench::workbench::text_editor::text_editor_commands::queue_caret_char_index(
         &ctx, editor, on_g,
     );
     frame(&ctx, &mut app, DESKTOP);

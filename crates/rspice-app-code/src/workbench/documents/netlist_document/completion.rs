@@ -400,7 +400,7 @@ pub fn show(
 /// synchronized against the new bytes.
 pub fn place_caret(ui: &Ui, editor_id: egui::Id, char_index: usize) {
     let ctx = ui.ctx();
-    crate::workbench::documents::text_editor_commands::queue_caret_char_index(
+    crate::workbench::text_editor::text_editor_commands::queue_caret_char_index(
         ctx, editor_id, char_index,
     );
     ctx.memory_mut(|memory| memory.request_focus(editor_id));

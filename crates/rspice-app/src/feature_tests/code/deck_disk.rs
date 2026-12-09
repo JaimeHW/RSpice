@@ -671,7 +671,7 @@ fn a_key_typed_in_the_deck_is_what_its_check_run_and_save_read() {
         &app.state.code.netlist,
     );
     let caret = UNCLOSED.find("{1k").expect("the card") + "{1k".len();
-    rspice_app_code::workbench::documents::text_editor_commands::queue_caret_char_index(
+    rspice_app_workbench::workbench::text_editor::text_editor_commands::queue_caret_char_index(
         &ctx, editor, caret,
     );
     ctx.memory_mut(|memory| memory.request_focus(editor));

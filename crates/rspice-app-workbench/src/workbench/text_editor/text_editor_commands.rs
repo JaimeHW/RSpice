@@ -9,14 +9,14 @@ use std::ops::Range;
 use egui::{Id, Ui};
 
 // The workbench session records which source editor a page shows.
-pub use crate::workbench::state::ActiveSourceEditor;
+pub use crate::workbench::state::workbench_session::ActiveSourceEditor;
 
 use crate::workbench::framework::requests::{
     EditorViewCommand, SourceEditorRequest, StandardCommand, StructuralCommand,
 };
 
-pub(crate) mod veriloga_blocks;
-pub(crate) mod veriloga_syntax;
+pub mod veriloga_blocks;
+pub mod veriloga_syntax;
 
 /// Whether an editor's own history, as it was last drawn, has a step to
 /// undo and one to redo, and whether any of its text was selected.
@@ -54,7 +54,7 @@ pub(crate) fn publish_history_steps(
 /// redo where its own history, as it was last drawn, has one or `editor`
 /// already says its owner's has (a rename or a replace across files), and
 /// as Cut and Copy do: with text selected where it was last drawn with some.
-pub(crate) fn with_history_steps(
+pub fn with_history_steps(
     ctx: &egui::Context,
     mut editor: ActiveSourceEditor,
 ) -> ActiveSourceEditor {
@@ -71,7 +71,7 @@ pub(crate) fn with_history_steps(
 /// a page that puts it in front before it can ask the editor. That
 /// publication was settled after the editor last drew, so it is the newest
 /// answer for both histories and for its selection.
-pub(crate) fn with_held_history_steps(
+pub fn with_held_history_steps(
     held: Option<ActiveSourceEditor>,
     mut editor: ActiveSourceEditor,
 ) -> ActiveSourceEditor {
@@ -93,7 +93,7 @@ struct GoToLineState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EditorSyntax {
+pub enum EditorSyntax {
     Spice,
     /// A source the engine reads as Spectre from its first line.
     Spectre,
@@ -102,7 +102,7 @@ pub(crate) enum EditorSyntax {
 }
 
 impl EditorSyntax {
-    pub(crate) const fn indentation(self) -> &'static str {
+    pub const fn indentation(self) -> &'static str {
         "    "
     }
 
@@ -133,7 +133,7 @@ pub(crate) struct StructuralEditResult {
     pub selection: ByteSelection,
 }
 
-pub(crate) fn queue_structural_command(
+pub fn queue_structural_command(
     context: &egui::Context,
     editor_id: Id,
     command: StructuralCommand,
@@ -184,7 +184,7 @@ pub(crate) fn take_queued_standard_command(
 
 /// Hand `request` to the editor `editor_id`, which applies it the next time
 /// it is drawn.
-pub(crate) fn queue_source_editor_request(
+pub fn queue_source_editor_request(
     context: &egui::Context,
     editor_id: Id,
     request: SourceEditorRequest,
@@ -237,7 +237,7 @@ pub(crate) fn take_queued_caret_char_index(
 /// Ask the source editor `editor_id` to replace a stretch of its text, in
 /// characters, as one undoable edit the next time it is drawn, leaving the
 /// caret after the new text.
-pub(crate) fn queue_text_replacement(
+pub fn queue_text_replacement(
     context: &egui::Context,
     editor_id: Id,
     range: std::ops::Range<usize>,
@@ -258,7 +258,7 @@ pub(crate) fn take_queued_text_replacement(
 /// already on screen, centred when it is not. Out-of-range positions clamp
 /// to the document, and a folded line unfolds. Go to line, a revealed line
 /// and a jump to a diagnostic all land through here.
-pub(crate) fn queue_caret_position(
+pub fn queue_caret_position(
     context: &egui::Context,
     editor_id: Id,
     one_based_line: usize,
@@ -292,13 +292,13 @@ pub fn queue_format_document(context: &egui::Context, editor_id: Id) {
     });
 }
 
-pub(crate) fn take_format_document_request(ui: &Ui, editor_id: Id) -> bool {
+pub fn take_format_document_request(ui: &Ui, editor_id: Id) -> bool {
     ui.ctx()
         .data_mut(|data| data.remove_temp::<bool>(editor_id.with("format-document")))
         .unwrap_or(false)
 }
 
-pub(crate) fn queue_reveal_line(context: &egui::Context, editor_id: Id, line: usize) {
+pub fn queue_reveal_line(context: &egui::Context, editor_id: Id, line: usize) {
     context.data_mut(|data| {
         data.insert_temp(editor_id.with("reveal-line"), line.max(1));
     });
@@ -307,14 +307,14 @@ pub(crate) fn queue_reveal_line(context: &egui::Context, editor_id: Id, line: us
 
 /// How many lines `source` shows: a text that ends in a line break ends in
 /// an empty line.
-pub(crate) fn line_count_of(source: &str) -> usize {
+pub fn line_count_of(source: &str) -> usize {
     source.lines().count().max(1) + usize::from(source.ends_with('\n'))
 }
 
 /// Take the line a reveal asked for, within the `line_count` lines the text
 /// shows, and send the caret there. The lines are counted only when a reveal
 /// was asked for.
-pub(crate) fn take_reveal_line(
+pub fn take_reveal_line(
     ui: &Ui,
     editor_id: Id,
     line_count: impl FnOnce() -> usize,
@@ -335,14 +335,14 @@ pub(crate) fn take_reveal_line(
 /// field, its range or its refusal under it, Enter goes and Esc cancels. It
 /// was an egui window with egui's own chrome, opened at the top left over
 /// the title and menu bar, with its buttons inside the body.
-pub(crate) fn show_go_to_line(
+pub fn show_go_to_line(
     ui: &Ui,
     editor_id: Id,
     line_count: impl FnOnce() -> usize,
-    messages: crate::workbench::MessageCatalog,
+    messages: crate::workbench::localization::MessageCatalog,
 ) -> Option<usize> {
     use crate::ui::widgets::{CommandForm, DialogChoice, FieldLine};
-    use crate::workbench::MessageId;
+    use crate::workbench::localization::MessageId;
 
     let state_id = editor_id.with("go-to-line-state");
     let mut state = ui
@@ -1076,8 +1076,10 @@ mod tests {
         assert_eq!(source, "  * R1 in out 1k\n");
     }
 
-    fn english() -> crate::workbench::MessageCatalog {
-        crate::workbench::MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates)
+    fn english() -> crate::workbench::localization::MessageCatalog {
+        crate::workbench::localization::MessageCatalog::new(
+            crate::workbench::localization::UiTextLocale::EnglishUnitedStates,
+        )
     }
 
     /// Go to line is the kit's command form, centred like every other

@@ -5248,7 +5248,6 @@ dependencies = [
  "dirs",
  "egui",
  "lopdf",
- "ropey",
  "rspice-app-runs",
  "rspice-app-services",
  "rspice-app-state",
@@ -5268,10 +5267,8 @@ dependencies = [
  "sha2 0.10.9",
  "similar",
  "thiserror 2.0.21",
- "unicode-width",
  "uuid",
  "web-time",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5607,6 +5604,7 @@ version = "0.1.0"
 dependencies = [
  "egui",
  "ron",
+ "ropey",
  "rspice-app-runs",
  "rspice-app-services",
  "rspice-app-state",
@@ -5618,14 +5616,17 @@ dependencies = [
  "rspice-schematic-editor",
  "rspice-simulation-contract",
  "rspice-ui-kit",
+ "rspice-veriloga",
  "rspice-vocabulary",
  "serde",
  "serde-wasm-bindgen",
  "serde_json",
  "thiserror 2.0.21",
+ "unicode-width",
  "uuid",
  "wasm-bindgen",
  "web-sys",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

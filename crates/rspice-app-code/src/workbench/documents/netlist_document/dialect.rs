@@ -11,7 +11,7 @@ pub(crate) use crate::state::netlist_diagnostics::{DeckReading, Dialect};
 
 use super::{Model, NetlistDocumentState, NetlistRoot};
 use crate::workbench::MessageId;
-use crate::workbench::documents::text_editor_commands::EditorSyntax;
+use crate::workbench::text_editor::text_editor_commands::EditorSyntax;
 
 /// Where the shown document is read from, and whether it is read as the root
 /// deck: what decides, with its text, how the engine reads it.
@@ -156,7 +156,7 @@ impl DeckEdit {
     /// one step of its own history, saved like any edit.
     pub(crate) fn queue(self, context: &egui::Context, editor_id: egui::Id, deck: &str) {
         let chars = |byte: usize| deck[..byte].chars().count();
-        crate::workbench::documents::text_editor_commands::queue_text_replacement(
+        crate::workbench::text_editor::text_editor_commands::queue_text_replacement(
             context,
             editor_id,
             chars(self.range.start)..chars(self.range.end),

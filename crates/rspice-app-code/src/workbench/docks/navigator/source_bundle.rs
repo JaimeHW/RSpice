@@ -501,7 +501,7 @@ fn show_rail(ui: &mut Ui, parts: &mut SourceRail<'_>, rail: Rail) -> Option<Rail
             if let Some(bundle_id) = bundle_id {
                 // The shared code editor consumes this on its next frame,
                 // which is the frame it shows `path` in.
-                crate::workbench::documents::text_editor_commands::queue_reveal_line(
+                crate::workbench::text_editor::text_editor_commands::queue_reveal_line(
                     ui.ctx(),
                     source_editing::source_editor_id(bundle_id, &path),
                     line,

@@ -192,7 +192,7 @@ fn completion_reaches_a_document_that_has_content_in_it() {
                 let editor_id = editor_id_in(&harness.model, &harness.state.netlist);
                 ui.ctx()
                     .memory_mut(|memory| memory.request_focus(editor_id));
-                crate::workbench::documents::text_editor_commands::queue_caret_char_index(
+                crate::workbench::text_editor::text_editor_commands::queue_caret_char_index(
                     ui.ctx(),
                     editor_id,
                     source.chars().count(),
@@ -1341,7 +1341,7 @@ fn the_netlist_editor_draws_at_the_preferred_text_size() {
     open_deck(&mut harness, "C:/p/deck.cir", deck);
     let context = egui::Context::default();
     crate::ui::Theme::default().apply(&context);
-    crate::workbench::documents::editor_font::publish(&context, 18.0);
+    crate::workbench::text_editor::editor_font::publish(&context, 18.0);
     let mut output = None;
     for _ in 0..3 {
         output = Some(context.run_ui(
@@ -1484,12 +1484,12 @@ fn toggle_comment_writes_the_decks_own_comment_marker() {
     for (path, marker) in [("amp.scs", "// "), ("amp.cir", "* ")] {
         let harness = drawn_deck(path, source, 3, |frame, context, editor_id| {
             if frame == 1 {
-                crate::workbench::documents::text_editor_commands::queue_caret_char_index(
+                crate::workbench::text_editor::text_editor_commands::queue_caret_char_index(
                     context, editor_id, 0,
                 );
             }
             if frame == 2 {
-                crate::workbench::documents::text_editor_commands::queue_structural_command(
+                crate::workbench::text_editor::text_editor_commands::queue_structural_command(
                     context,
                     editor_id,
                     crate::workbench::framework::requests::StructuralCommand::ToggleComment,
@@ -1521,7 +1521,7 @@ fn a_dialect_choice_is_one_edit_that_one_undo_takes_back() {
                     .queue(context, editor_id, source);
             }
             if frame == 2 && frames == 4 {
-                crate::workbench::documents::text_editor_commands::queue_source_editor_request(
+                crate::workbench::text_editor::text_editor_commands::queue_source_editor_request(
                     context,
                     editor_id,
                     SourceEditorRequest::Standard(StandardCommand::Undo),
@@ -1693,8 +1693,8 @@ fn a_finding_about_unnamed_text_names_no_file() {
 /// listed, keeps its own.
 #[test]
 fn closing_an_include_tab_lets_go_of_its_editor() {
-    use crate::workbench::documents::virtual_text_editor::session_count;
     use crate::workbench::state::WorkspaceDocumentId;
+    use crate::workbench::text_editor::virtual_text_editor::session_count;
 
     let mut harness = harness();
     open_deck(
@@ -1774,7 +1774,7 @@ fn closing_an_include_tab_lets_go_of_its_editor() {
     frame(&mut harness);
     assert_eq!(session_count(&context), with_the_deck);
     assert!(
-        crate::workbench::documents::virtual_text_editor::shown_source(&context, include_editor)
+        crate::workbench::text_editor::virtual_text_editor::shown_source(&context, include_editor)
             .is_none()
     );
     assert!(
@@ -1784,7 +1784,7 @@ fn closing_an_include_tab_lets_go_of_its_editor() {
         "what the page read of the include goes with it"
     );
     assert!(
-        crate::workbench::documents::virtual_text_editor::shown_source(&context, deck_editor)
+        crate::workbench::text_editor::virtual_text_editor::shown_source(&context, deck_editor)
             .is_some(),
         "the deck keeps its editor"
     );
@@ -1946,7 +1946,8 @@ fn the_deck_shows_at_once_and_its_findings_once_the_check_reports() {
     });
     let editor = editor_id_in(&harness.model, &harness.state.netlist);
     assert_eq!(
-        crate::workbench::documents::virtual_text_editor::shown_source(&context, editor).as_deref(),
+        crate::workbench::text_editor::virtual_text_editor::shown_source(&context, editor)
+            .as_deref(),
         Some(harness.model.simulation.source.netlist_content.as_str()),
         "the deck is shown in the frame that opens it"
     );

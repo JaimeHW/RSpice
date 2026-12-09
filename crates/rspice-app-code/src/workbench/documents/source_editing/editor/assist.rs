@@ -13,8 +13,8 @@ use egui::{Key, Modifiers, Ui};
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::workbench::documents::text_editor_commands::queue_text_replacement;
-use crate::workbench::documents::virtual_text_editor::{
+use crate::workbench::text_editor::text_editor_commands::queue_text_replacement;
+use crate::workbench::text_editor::virtual_text_editor::{
     VirtualEditorOutput, bounded_accessible_text,
 };
 use crate::workbench::{MessageCatalog, MessageId};
@@ -25,7 +25,7 @@ use super::super::veriloga_assist::{
 };
 use super::super::veriloga_symbols::VerilogASymbols;
 use super::POPUP_FONT_SIZE;
-use crate::workbench::documents::editor_font;
+use crate::workbench::text_editor::editor_font;
 
 const ROW_HEIGHT: f32 = 24.0;
 const POPUP_WIDTH: f32 = 460.0;
@@ -101,7 +101,10 @@ fn state_id(editor_id: egui::Id) -> egui::Id {
 /// nor a card takes any.
 pub(super) fn consume_keys(ui: &Ui, editor_id: egui::Id, editable: bool) -> AssistKeys {
     if !ui.memory(|memory| memory.has_focus(editor_id))
-        || crate::workbench::documents::virtual_text_editor::context_menu_open(ui.ctx(), editor_id)
+        || crate::workbench::text_editor::virtual_text_editor::context_menu_open(
+            ui.ctx(),
+            editor_id,
+        )
     {
         return AssistKeys::default();
     }
@@ -242,7 +245,7 @@ pub(super) fn show(
     // The right-click menu, open over the editor or opening in this frame,
     // closes the list and the cards, so no two popups overlap; the list
     // stays closed until the next edit, as Escape leaves it.
-    if crate::workbench::documents::virtual_text_editor::context_menu_open(&context, editor_id)
+    if crate::workbench::text_editor::virtual_text_editor::context_menu_open(&context, editor_id)
         || output.response.secondary_clicked()
     {
         if state.popup.take().is_some() {

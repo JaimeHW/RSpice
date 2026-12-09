@@ -46,14 +46,14 @@ use rspice_simulation::execution::run_memory::RunOf;
 pub(super) fn settle_source_editor(
     ctx: &egui::Context,
     workbench: &mut crate::workbench::WorkbenchSession,
-    editor: crate::workbench::documents::text_editor_commands::ActiveSourceEditor,
+    editor: crate::workbench::text_editor::text_editor_commands::ActiveSourceEditor,
 ) {
     if workbench
         .active_source_editor
         .is_some_and(|shown| shown.id == editor.id)
     {
         workbench.active_source_editor = Some(
-            crate::workbench::documents::text_editor_commands::with_history_steps(ctx, editor),
+            crate::workbench::text_editor::text_editor_commands::with_history_steps(ctx, editor),
         );
     }
 }
@@ -64,12 +64,12 @@ pub(super) fn settle_source_editor(
 pub(super) fn publish_source_editor(
     ctx: &egui::Context,
     workbench: &mut crate::workbench::WorkbenchSession,
-    editor: crate::workbench::documents::text_editor_commands::ActiveSourceEditor,
+    editor: crate::workbench::text_editor::text_editor_commands::ActiveSourceEditor,
 ) {
     workbench.active_source_editor =
-        Some(crate::workbench::documents::text_editor_commands::with_history_steps(ctx, editor));
+        Some(crate::workbench::text_editor::text_editor_commands::with_history_steps(ctx, editor));
     if let Some(request) = workbench.outbox.take() {
-        crate::workbench::documents::text_editor_commands::queue_source_editor_request(
+        crate::workbench::text_editor::text_editor_commands::queue_source_editor_request(
             ctx, editor.id, request,
         );
     }
@@ -187,11 +187,11 @@ pub fn reveal_in_netlist(
     editor_id: egui::Id,
 ) {
     let buffer = &model.simulation.source.netlist_content;
-    let Some(line) =
-        crate::workbench::documents::text_editor_commands::take_reveal_line(ui, editor_id, || {
-            buffer.line_count()
-        })
-    else {
+    let Some(line) = crate::workbench::text_editor::text_editor_commands::take_reveal_line(
+        ui,
+        editor_id,
+        || buffer.line_count(),
+    ) else {
         return;
     };
     netlist.requested_line = Some(line);
@@ -245,7 +245,7 @@ pub fn prepare_workspace(cx: &mut Cx<'_, SourceFeature>) {
         )
         .is_none()
     {
-        let editor = crate::workbench::documents::text_editor_commands::ActiveSourceEditor {
+        let editor = crate::workbench::text_editor::text_editor_commands::ActiveSourceEditor {
             id: editor_id_in(cx.model, &cx.state.netlist),
             editable: active_netlist_source_is_editable_in(cx.model, &cx.state.netlist),
             navigable: true,
@@ -254,7 +254,7 @@ pub fn prepare_workspace(cx: &mut Cx<'_, SourceFeature>) {
             has_selection: false,
         };
         cx.wb.active_source_editor = Some(
-            crate::workbench::documents::text_editor_commands::with_held_history_steps(
+            crate::workbench::text_editor::text_editor_commands::with_held_history_steps(
                 cx.wb.active_source_editor,
                 editor,
             ),
@@ -270,7 +270,7 @@ pub fn source_menu_open(
     model: &crate::workbench::app_state::Model,
     netlist: &crate::workbench::documents::netlist_document::NetlistDocumentState,
 ) -> bool {
-    crate::workbench::documents::virtual_text_editor::context_menu_may_show(
+    crate::workbench::text_editor::virtual_text_editor::context_menu_may_show(
         ctx,
         crate::workbench::documents::netlist_document::editor_id_in(model, netlist),
     )
@@ -368,7 +368,7 @@ pub fn show_prepared(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
     deck_bands::show(ui, cx);
     dialect_chip::deck_hint_band(ui, cx.model, &cx.state.netlist, cx.wb.messages());
     control_disposition_band(ui, &cx.state.netlist, cx.wb.messages());
-    if crate::workbench::documents::text_editor_commands::take_format_document_request(
+    if crate::workbench::text_editor::text_editor_commands::take_format_document_request(
         ui,
         crate::workbench::documents::netlist_document::editor_id_in(cx.model, &cx.state.netlist),
     ) {
@@ -463,7 +463,7 @@ pub fn show_prepared(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
                 );
             let page_editor =
                 |netlist: &crate::workbench::documents::netlist_document::NetlistDocumentState| {
-                    crate::workbench::documents::text_editor_commands::ActiveSourceEditor {
+                    crate::workbench::text_editor::text_editor_commands::ActiveSourceEditor {
                         id: editor_id,
                         editable,
                         navigable: true,
@@ -528,7 +528,7 @@ pub fn show_prepared(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
     // Find asked for on this page opens the find bar of the deck's editor,
     // which takes it the next time it draws.
     if std::mem::take(&mut cx.state.netlist.find.open) {
-        crate::workbench::documents::virtual_text_editor::queue_find_bar(
+        crate::workbench::text_editor::virtual_text_editor::queue_find_bar(
             ui.ctx(),
             crate::workbench::documents::netlist_document::editor_id_in(
                 cx.model,

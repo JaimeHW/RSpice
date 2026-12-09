@@ -135,7 +135,7 @@ pub(super) fn veriloga_view_app() -> RSpiceApp {
 pub(super) fn source_editor_app() -> RSpiceApp {
     let mut app = title_test_app();
     app.state.workbench.active_source_editor = Some(
-        rspice_app_code::workbench::documents::text_editor_commands::ActiveSourceEditor {
+        rspice_app_workbench::workbench::text_editor::text_editor_commands::ActiveSourceEditor {
             id: Id::new("menu-pin-source"),
             editable: true,
             can_undo: true,

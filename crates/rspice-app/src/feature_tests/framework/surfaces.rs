@@ -145,7 +145,9 @@ fn refused_source_write() {
 
     render_page(&ctx, &mut app, Vec::new());
     assert_eq!(
-        rspice_app_code::workbench::documents::virtual_text_editor::shown_source(&ctx, editor_id),
+        rspice_app_workbench::workbench::text_editor::virtual_text_editor::shown_source(
+            &ctx, editor_id
+        ),
         Some(typed.clone()),
         "Verilog-A: the next frame draws the stored source"
     );

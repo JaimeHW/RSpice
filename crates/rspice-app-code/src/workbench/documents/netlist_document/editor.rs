@@ -28,8 +28,8 @@ use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::Problem;
 use crate::workbench::code::commands::NetlistEditorRequest;
-use crate::workbench::documents::text_editor_commands::show_go_to_line;
 use crate::workbench::state::WorkbenchSession;
+use crate::workbench::text_editor::text_editor_commands::show_go_to_line;
 use crate::workbench::{MessageCatalog, MessageId};
 
 use super::{
@@ -40,7 +40,7 @@ use super::{
 use crate::state::netlist_diagnostics::{
     CheckedInclude, DeckReading, Diagnostic, NetlistDiagnosticCollection,
 };
-use crate::workbench::documents::editor_font;
+use crate::workbench::text_editor::editor_font;
 
 const CODE_LEFT_PADDING: f32 = 12.0;
 /// Seconds of typing silence before the buffer re-parses.
@@ -132,7 +132,7 @@ pub fn open_editor_ids_in(
 pub fn release_closed_editors(ctx: &egui::Context, open: &[egui::Id]) {
     let owner = egui::Id::new("rspice.netlist.editor.text");
     for closed in
-        crate::workbench::documents::virtual_text_editor::retain_sessions(ctx, owner, open)
+        crate::workbench::text_editor::virtual_text_editor::retain_sessions(ctx, owner, open)
     {
         ctx.data_mut(|data| {
             data.remove::<highlight::SourceComments>(closed.with("source-comments"));
@@ -175,7 +175,7 @@ pub fn show(
     // step its rows, and neither the popover nor the signature hint takes
     // them.
     let menu_open =
-        crate::workbench::documents::virtual_text_editor::context_menu_open(ui.ctx(), editor_id);
+        crate::workbench::text_editor::virtual_text_editor::context_menu_open(ui.ctx(), editor_id);
     let completion_keys = if editable {
         completion::consume_keys(ui, netlist, menu_open)
     } else {
@@ -271,7 +271,7 @@ pub fn show(
                 super::NetlistRoot::RunInput => MessageId::EditorRunSnapshotSpiceNetlistViewer,
             }
         });
-        let style = crate::workbench::documents::virtual_text_editor::VirtualEditorStyle {
+        let style = crate::workbench::text_editor::virtual_text_editor::VirtualEditorStyle {
             accessible_label: &accessible_label,
             messages,
             font: font.clone(),
@@ -299,7 +299,7 @@ pub fn show(
         // revision, so the editor takes it back as it left it: shared, with
         // nothing copied or compared.
         let mut text = buffer.snapshot();
-        let output = crate::workbench::documents::virtual_text_editor::show_virtual_text_editor(
+        let output = crate::workbench::text_editor::virtual_text_editor::show_virtual_text_editor(
             ui,
             editor_id,
             &mut text,
@@ -381,7 +381,7 @@ pub fn show(
     // closes the completion list and the signature hint, so no two popups
     // overlap; the list stays closed until the next edit, as Escape leaves
     // it.
-    if crate::workbench::documents::virtual_text_editor::context_menu_open(ui.ctx(), editor_id)
+    if crate::workbench::text_editor::virtual_text_editor::context_menu_open(ui.ctx(), editor_id)
         || editor_response.secondary_clicked()
     {
         netlist.completion_open = false;
@@ -433,7 +433,7 @@ pub fn show(
         editor_response.rect,
     );
     if paste_refused {
-        let refusal = crate::workbench::documents::virtual_text_editor::paste_refused_text(
+        let refusal = crate::workbench::text_editor::virtual_text_editor::paste_refused_text(
             ui.ctx(),
             workbench.messages(),
         );

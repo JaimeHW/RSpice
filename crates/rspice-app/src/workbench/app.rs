@@ -351,7 +351,7 @@ impl RSpiceApp {
             cc.egui_ctx.add_plugin(
                 rspice_app_workbench::workbench::browser::accessible_mirror::AccessibleMirror::default(),
             );
-            rspice_app_code::workbench::documents::virtual_text_editor::speak_caret_lines(
+            rspice_app_workbench::workbench::text_editor::virtual_text_editor::speak_caret_lines(
                 &cc.egui_ctx,
             );
         }
@@ -471,15 +471,15 @@ impl RSpiceApp {
             ctx.set_zoom_factor(desired_zoom);
         }
         if let Some(step) =
-            rspice_app_code::workbench::documents::editor_font::take_zoom_request(ctx)
+            rspice_app_workbench::workbench::text_editor::editor_font::take_zoom_request(ctx)
         {
             self.state.model.preferences.step_editor_font_size(step);
         }
-        rspice_app_code::workbench::documents::editor_font::publish(
+        rspice_app_workbench::workbench::text_editor::editor_font::publish(
             ctx,
             self.state.model.preferences.editor_font_size(),
         );
-        rspice_app_code::workbench::documents::editor_font::publish_wrap(
+        rspice_app_workbench::workbench::text_editor::editor_font::publish_wrap(
             ctx,
             self.state
                 .model

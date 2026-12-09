@@ -3,7 +3,7 @@
 //! shows around it, and what text input the platform is asked for.
 
 use super::*;
-use crate::workbench::documents::text_editor_commands::{
+use crate::workbench::text_editor::text_editor_commands::{
     line_count_of, queue_caret_position, queue_go_to_line, queue_reveal_line,
     queue_source_editor_request, show_go_to_line, take_reveal_line,
 };
@@ -561,8 +561,8 @@ fn go_to_line_proposes_the_caret_line() {
                 ui,
                 id,
                 || line_count_of(&source),
-                crate::workbench::MessageCatalog::new(
-                    crate::workbench::UiTextLocale::EnglishUnitedStates,
+                crate::workbench::localization::MessageCatalog::new(
+                    crate::workbench::localization::UiTextLocale::EnglishUnitedStates,
                 ),
             );
         });
@@ -579,8 +579,8 @@ fn go_to_line_proposes_the_caret_line() {
             ui,
             id,
             || line_count_of(&source),
-            crate::workbench::MessageCatalog::new(
-                crate::workbench::UiTextLocale::EnglishUnitedStates,
+            crate::workbench::localization::MessageCatalog::new(
+                crate::workbench::localization::UiTextLocale::EnglishUnitedStates,
             ),
         );
     });
@@ -1021,7 +1021,7 @@ fn a_read_only_text_is_searched_but_offers_no_replace() {
 fn a_wrapped_line_takes_the_rows_it_needs_and_the_caret_steps_along_them() {
     let source = format!("{}\nnext\n", "word ".repeat(60));
     let mut bench = Bench::new(&source, true);
-    crate::workbench::documents::editor_font::publish_wrap(&bench.context, true);
+    crate::workbench::text_editor::editor_font::publish_wrap(&bench.context, true);
     bench.focus();
     let _ = bench.frame(Vec::new());
     let session = bench.session();
@@ -1053,7 +1053,7 @@ fn a_wrapped_line_takes_the_rows_it_needs_and_the_caret_steps_along_them() {
     );
     assert_caret_in_view(&clicked, "a caret on a wrapped row");
 
-    crate::workbench::documents::editor_font::publish_wrap(&bench.context, false);
+    crate::workbench::text_editor::editor_font::publish_wrap(&bench.context, false);
     let _ = bench.frame(Vec::new());
     let session = bench.session();
     assert_eq!(

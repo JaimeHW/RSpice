@@ -116,7 +116,7 @@ fn a_key_typed_in_a_kept_deck_is_what_every_reader_of_its_text_reads() {
     );
     let shown = UNCLOSED.replace("\r\n", "\n");
     let caret = shown.find("{1k").expect("the card") + "{1k".len();
-    rspice_app_code::workbench::documents::text_editor_commands::queue_caret_char_index(
+    rspice_app_workbench::workbench::text_editor::text_editor_commands::queue_caret_char_index(
         &ctx, editor, caret,
     );
     ctx.memory_mut(|memory| memory.request_focus(editor));
@@ -210,7 +210,7 @@ fn type_and_take_back(ctx: &egui::Context, app: &mut RSpiceApp) {
         &app.state.model,
         &app.state.code.netlist,
     );
-    rspice_app_code::workbench::documents::text_editor_commands::queue_caret_char_index(
+    rspice_app_workbench::workbench::text_editor::text_editor_commands::queue_caret_char_index(
         ctx, editor, 0,
     );
     ctx.memory_mut(|memory| memory.request_focus(editor));

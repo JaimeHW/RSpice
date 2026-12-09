@@ -10,7 +10,7 @@ use crate::state::{
     SimulationRun,
 };
 use crate::workbench::app_state::cell_usage::CellInstanceUse;
-use crate::workbench::documents::virtual_text_editor::SourceSpan;
+use crate::workbench::text_editor::virtual_text_editor::SourceSpan;
 use rspice_app_runs::workbench::slots::runs::RunsState;
 
 /// What the name under the caret is.

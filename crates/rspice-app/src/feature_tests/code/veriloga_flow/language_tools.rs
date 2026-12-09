@@ -6,8 +6,8 @@ use egui::{Event, Key, Modifiers};
 
 use super::*;
 use rspice_app_code::workbench::documents::source_editing;
-use rspice_app_code::workbench::documents::text_editor_commands::queue_caret_char_index;
 use rspice_app_workbench::workbench::state::workbench_session::ConsolePage;
+use rspice_app_workbench::workbench::text_editor::text_editor_commands::queue_caret_char_index;
 
 pub(super) const EDITOR: &str = "Verilog-A/AMS source editor";
 /// As the keyboard of a Windows or Linux desktop reports the key.

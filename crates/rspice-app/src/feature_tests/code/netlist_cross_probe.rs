@@ -10,13 +10,13 @@ use crate::feature_tests::replay::{Replay, only};
 use crate::workbench::RSpiceApp;
 use rspice_app_code::workbench::code::commands::SourceCommand;
 use rspice_app_code::workbench::documents::netlist_document::editor_id_in;
-use rspice_app_code::workbench::documents::text_editor_commands::queue_caret_char_index;
 use rspice_app_state::state::{
     CellViewRef, Component, ComponentType, GeneratedSourceMapEntry, Library, LibraryCellInstance,
     Point, PortDirection, PortSpec, SchematicState, View, ViewType,
 };
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::CommandAvailability;
+use rspice_app_workbench::workbench::text_editor::text_editor_commands::queue_caret_char_index;
 
 /// The top-level resistor, and the instances of the two `amp` cells.
 const R9: u64 = 801;

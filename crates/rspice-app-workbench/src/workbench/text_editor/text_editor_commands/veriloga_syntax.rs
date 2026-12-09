@@ -16,11 +16,11 @@ use ropey::Rope;
 use rspice_veriloga::error::LexerErrorKind;
 use rspice_veriloga::{Lexer, SourceId, Token, TokenKind};
 
-use crate::workbench::documents::text_document_model::TextDocumentModel;
+use crate::workbench::text_editor::text_document_model::TextDocumentModel;
 
 /// What a stretch of Verilog-A source is, for the ink it is painted in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum SyntaxClass {
+pub enum SyntaxClass {
     /// Names, operators and punctuation: the editor's plain text.
     Text,
     Keyword,
@@ -49,7 +49,7 @@ pub(crate) enum SyntaxClass {
 
 /// One classified stretch of a line, in bytes of that line.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SyntaxSpan {
+pub struct SyntaxSpan {
     pub range: Range<usize>,
     pub class: SyntaxClass,
 }
@@ -75,7 +75,7 @@ enum Declaration {
 
 /// What a line leaves open for the line after it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub(crate) struct LineState {
+pub struct LineState {
     block_comment: bool,
     /// A string whose line ended in a backslash, which continues it.
     string: bool,
@@ -87,7 +87,7 @@ pub(crate) struct LineState {
 
 impl LineState {
     /// Whether the next line starts inside a block comment or a string.
-    pub(crate) fn inside_literal(self) -> bool {
+    pub fn inside_literal(self) -> bool {
         self.block_comment || self.string
     }
 }
@@ -165,7 +165,7 @@ fn line_source() -> SourceId {
 /// Classify `line`, which holds no line break, read from `entry`; returns its
 /// spans in order and the state it leaves for the next line. Whitespace
 /// between spans is left out.
-pub(crate) fn tokenize_line(line: &str, entry: LineState) -> (Vec<SyntaxSpan>, LineState) {
+pub fn tokenize_line(line: &str, entry: LineState) -> (Vec<SyntaxSpan>, LineState) {
     let mut reader = LineReader {
         line,
         spans: Vec::new(),
@@ -507,7 +507,7 @@ type LineReading = (Arc<[SyntaxSpan]>, LineState);
 /// was made, through the lines it changed, to where the state reading them
 /// leaves agrees with the state the unchanged lines after them were read in.
 #[derive(Clone, Default)]
-pub(crate) struct VerilogAHighlighter {
+pub struct VerilogAHighlighter {
     lines: Vec<LineRecord>,
     /// The text the records describe and the document revision it was.
     text: Option<(Rope, (u64, usize))>,
@@ -532,7 +532,7 @@ struct LineRecord {
 
 impl VerilogAHighlighter {
     /// The spans of `logical_line` of `document` and the line's text.
-    pub(crate) fn line(
+    pub fn line(
         &mut self,
         document: &TextDocumentModel,
         logical_line: usize,

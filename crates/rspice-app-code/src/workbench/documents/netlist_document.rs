@@ -869,10 +869,16 @@ pub struct NetlistDocumentState {
     /// The session restored at launch, until the page reopens it.
     pending_session: Option<session::NetlistSession>,
     /// Each document's view in its editor, as last drawn.
-    editor_views: Vec<(NetlistTab, super::virtual_text_editor::EditorView)>,
+    editor_views: Vec<(
+        NetlistTab,
+        crate::workbench::text_editor::virtual_text_editor::EditorView,
+    )>,
     /// The views the last launch left documents in, each handed to its
     /// editor the first time it draws the document.
-    restore_views: Vec<(NetlistTab, super::virtual_text_editor::EditorView)>,
+    restore_views: Vec<(
+        NetlistTab,
+        crate::workbench::text_editor::virtual_text_editor::EditorView,
+    )>,
     /// Which executed deck the run-snapshot document is showing.
     ///
     /// Absent means it is showing this session's manual-deck baseline: the

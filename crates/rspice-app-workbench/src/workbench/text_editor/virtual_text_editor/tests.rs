@@ -2,15 +2,15 @@
 //! viewport.
 
 use super::*;
-use crate::workbench::documents::text_editor_commands::queue_caret_char_index;
+use crate::workbench::text_editor::text_editor_commands::queue_caret_char_index;
 
 pub(super) fn test_style<'a>(
     edited: &'a std::collections::HashSet<usize>,
 ) -> VirtualEditorStyle<'a> {
     VirtualEditorStyle {
         accessible_label: "Test source editor",
-        messages: crate::workbench::MessageCatalog::new(
-            crate::workbench::UiTextLocale::EnglishUnitedStates,
+        messages: crate::workbench::localization::MessageCatalog::new(
+            crate::workbench::localization::UiTextLocale::EnglishUnitedStates,
         ),
         font: FontId::monospace(11.0),
         line_height: 17.0,

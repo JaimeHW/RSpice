@@ -9,7 +9,7 @@ use rspice_core::netlist::{NetlistDefinition, NetlistReference, ReferenceKind};
 use crate::state::netlist_diagnostics::{
     Diagnostic, DiagnosticFix, NetlistDiagnosticCollection, line_column_for_span,
 };
-use crate::workbench::documents::virtual_text_editor::SourceMark;
+use crate::workbench::text_editor::virtual_text_editor::SourceMark;
 use crate::workbench::{MessageCatalog, MessageId};
 
 /// Severity levels shown by the gutter, strip, and syntax highlighter: the

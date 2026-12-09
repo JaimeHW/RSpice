@@ -15,7 +15,7 @@ fn shows_spectre(cx: &Cx<'_, SourceFeature>) -> bool {
     .is_some_and(|shown| {
         matches!(
             shown.syntax(),
-            crate::workbench::documents::text_editor_commands::EditorSyntax::Spectre
+            crate::workbench::text_editor::text_editor_commands::EditorSyntax::Spectre
         )
     })
 }

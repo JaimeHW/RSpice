@@ -28,7 +28,7 @@ pub fn publish_wrap(ctx: &Context, wrap: bool) {
 }
 
 /// Whether the editors wrap lines too long for the view.
-pub(crate) fn wraps(ctx: &Context) -> bool {
+pub fn wraps(ctx: &Context) -> bool {
     ctx.data(|data| data.get_temp(wrap_id())).unwrap_or(false)
 }
 
@@ -38,18 +38,18 @@ pub fn publish(ctx: &Context, size: f32) {
 }
 
 /// The size the editors draw their text at.
-pub(crate) fn text_size(ctx: &Context) -> f32 {
+pub fn text_size(ctx: &Context) -> f32 {
     ctx.data(|data| data.get_temp(size_id()))
         .unwrap_or(BASE_SIZE)
 }
 
 /// The row pitch of text at `size`.
-pub(crate) fn line_height(size: f32) -> f32 {
+pub fn line_height(size: f32) -> f32 {
     size * BASE_LINE_HEIGHT / BASE_SIZE
 }
 
 /// The width of the line-number gutter beside text at `size`.
-pub(crate) fn gutter_width(size: f32) -> f32 {
+pub fn gutter_width(size: f32) -> f32 {
     size * BASE_GUTTER_WIDTH / BASE_SIZE
 }
 

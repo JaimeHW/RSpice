@@ -18,8 +18,8 @@ use rspice_app_code::workbench::documents::netlist_document::language::show_sign
 use rspice_app_code::workbench::documents::netlist_document::{
     OwnedNetlistReplacement, editor_id_in, replace_deck_files,
 };
-use rspice_app_code::workbench::documents::virtual_text_editor::context_menu_may_show;
 use rspice_app_workbench::workbench::framework::feature::{Cx, Feature};
+use rspice_app_workbench::workbench::text_editor::virtual_text_editor::context_menu_may_show;
 
 /// A deck whose last instance calls the subcircuit it defines, under a name
 /// long enough that the middle of the call's line falls inside it.

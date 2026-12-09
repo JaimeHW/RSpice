@@ -13,7 +13,7 @@ use std::sync::Arc;
 use rspice_vocabulary::diagnostics::DiagnosticSeverity;
 
 use crate::state::code_diagnostics::SourceDiagnosticView;
-use crate::workbench::documents::virtual_text_editor::SourceMark;
+use crate::workbench::text_editor::virtual_text_editor::SourceMark;
 
 /// One finding, placed in the held text.
 #[derive(Debug, Clone, PartialEq, Eq)]

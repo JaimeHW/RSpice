@@ -15,8 +15,8 @@ use crate::diagnostics::{LogSeverity, LogSource};
 use crate::state::{DeckId, NetlistDocumentId};
 use crate::workbench::MessageCatalog;
 use crate::workbench::documents::netlist_tabs::RunTarget;
-use crate::workbench::documents::virtual_text_editor::EditorView;
 use crate::workbench::state::WorkspaceDocumentId;
+use crate::workbench::text_editor::virtual_text_editor::EditorView;
 
 /// The Netlist workspace as a session keeps it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -384,7 +384,7 @@ pub(super) fn hand_back_view(
         .position(|(kept, _)| kept == tab)
     {
         let (_, view) = netlist.restore_views.swap_remove(index);
-        crate::workbench::documents::virtual_text_editor::queue_view(ctx, editor_id, view);
+        crate::workbench::text_editor::virtual_text_editor::queue_view(ctx, editor_id, view);
     }
 }
 

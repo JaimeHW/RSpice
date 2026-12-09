@@ -14,13 +14,13 @@ use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::Problem;
 use crate::workbench::MessageId;
-use crate::workbench::documents::text_editor_commands::{
+use crate::workbench::text_editor::text_editor_commands::{
     EditorSyntax, line_count_of, queue_caret_position, show_go_to_line, take_reveal_line,
     veriloga_syntax::{LineState, SyntaxClass, SyntaxSpan, VerilogAHighlighter, tokenize_line},
 };
 
-use crate::workbench::documents::editor_font;
 use crate::workbench::framework::requests::StandardCommand;
+use crate::workbench::text_editor::editor_font;
 
 mod assist;
 mod findings;
@@ -126,7 +126,7 @@ pub fn show_veriloga_document_versioned(
 pub fn release_closed_code_editors(ctx: &egui::Context, owner: &str, open: &[egui::Id]) {
     let owner = egui::Id::new(owner);
     for closed in
-        crate::workbench::documents::virtual_text_editor::retain_sessions(ctx, owner, open)
+        crate::workbench::text_editor::virtual_text_editor::retain_sessions(ctx, owner, open)
     {
         ctx.data_mut(|data| {
             data.remove::<HeldFindings>(closed.with("held-findings"));
@@ -432,7 +432,7 @@ fn show_code_document_impl(
         (SourceEditorLanguage::Toml, true) => MessageId::EditorTomlManifestEditor,
         (SourceEditorLanguage::Toml, false) => MessageId::EditorTomlManifestViewer,
     });
-    let style = crate::workbench::documents::virtual_text_editor::VirtualEditorStyle {
+    let style = crate::workbench::text_editor::virtual_text_editor::VirtualEditorStyle {
         accessible_label: &accessible_label,
         messages,
         font: font.clone(),
@@ -466,13 +466,13 @@ fn show_code_document_impl(
     });
     let assist_keys = (language == SourceEditorLanguage::VerilogA)
         .then(|| assist::consume_keys(ui, editor_id, editable));
-    let mut text = crate::workbench::documents::virtual_text_editor::string_owner_text(
+    let mut text = crate::workbench::text_editor::virtual_text_editor::string_owner_text(
         ui.ctx(),
         editor_id,
         source_revision,
         source,
     );
-    let output = crate::workbench::documents::virtual_text_editor::show_virtual_text_editor(
+    let output = crate::workbench::text_editor::virtual_text_editor::show_virtual_text_editor(
         ui,
         editor_id,
         &mut text,
@@ -503,7 +503,7 @@ fn show_code_document_impl(
     if output.changed {
         *source = String::from(&text);
     }
-    crate::workbench::documents::virtual_text_editor::keep_string_owner_text(
+    crate::workbench::text_editor::virtual_text_editor::keep_string_owner_text(
         ui.ctx(),
         editor_id,
         (!output.changed).then_some(source_revision),
@@ -549,7 +549,7 @@ fn show_code_document_impl(
         .or_else(|| assist_answer.and_then(|answer| answer.announcement))
         .or_else(|| {
             output.paste_refused.then(|| {
-                crate::workbench::documents::virtual_text_editor::paste_refused_text(
+                crate::workbench::text_editor::virtual_text_editor::paste_refused_text(
                     ui.ctx(),
                     messages,
                 )

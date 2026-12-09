@@ -13,8 +13,8 @@ use super::{VirtualEditorSession, VirtualEditorStyle};
 use crate::state::{FindError, FindOptions, find_all_in_source_bounded, replace_source_ranges};
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::{Button, compact_height};
-use crate::workbench::MessageId;
 use crate::workbench::design_system::{WorkbenchIcon, icon_button};
+use crate::workbench::localization::MessageId;
 
 /// Air around the bar's controls, above and below and at its ends.
 const BAR_PADDING: f32 = 3.0;
@@ -187,7 +187,7 @@ fn open_request_id(editor_id: Id) -> Id {
 
 /// Open the find bar of the editor `editor_id` the next time it draws, with
 /// its replace row when `replace`.
-pub(crate) fn queue_open(context: &egui::Context, editor_id: Id, replace: bool) {
+pub fn queue_open(context: &egui::Context, editor_id: Id, replace: bool) {
     context.data_mut(|data| data.insert_temp(open_request_id(editor_id), replace));
     context.request_repaint();
 }

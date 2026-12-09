@@ -109,9 +109,9 @@ fn find_in_a_veriloga_cell_view_opens_that_views_find_bar() {
     assert_eq!(
         ctx.memory(|memory| memory.focused()),
         Some(
-            rspice_app_code::workbench::documents::virtual_text_editor::find_field_id(editor_id(
-                bundle_id, "model.va"
-            ))
+            rspice_app_workbench::workbench::text_editor::virtual_text_editor::find_field_id(
+                editor_id(bundle_id, "model.va")
+            )
         ),
         "the keyboard is in the find bar of the view's editor"
     );
@@ -283,7 +283,7 @@ fn format_in_a_veriloga_cell_view_formats_that_views_document() {
     let ctx = themed_context();
     frame(&ctx, &mut app, DESKTOP);
 
-    rspice_app_code::workbench::documents::text_editor_commands::queue_format_document(
+    rspice_app_workbench::workbench::text_editor::text_editor_commands::queue_format_document(
         &ctx,
         editor_id(bundle_id, "model.va"),
     );
@@ -320,7 +320,7 @@ fn two_cell_views_sharing_a_logical_path_keep_separate_carets() {
     // The editor's own caret request, applied by the editor on its next frame
     // and reported back the way a click would be.
     let place_caret = |ctx: &egui::Context, bundle_id: ProjectSourceId, index: usize| {
-        rspice_app_code::workbench::documents::text_editor_commands::queue_caret_char_index(
+        rspice_app_workbench::workbench::text_editor::text_editor_commands::queue_caret_char_index(
             ctx,
             editor_id(bundle_id, "model.va"),
             index,

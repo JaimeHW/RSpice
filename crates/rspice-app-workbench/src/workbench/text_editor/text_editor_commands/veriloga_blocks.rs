@@ -4,11 +4,11 @@
 //! syntax classes so a word in a comment or a string is not a block word.
 
 use super::veriloga_syntax::{LineState, SyntaxClass, tokenize_line};
-use crate::workbench::documents::text_document_model::{TextDocumentModel, TextSelection};
+use crate::workbench::text_editor::text_document_model::{TextDocumentModel, TextSelection};
 
 /// The blocks the source is built of, for folding and indentation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BlockKind {
+pub enum BlockKind {
     BeginEnd,
     Case,
     Function,
@@ -22,7 +22,7 @@ pub(crate) enum BlockKind {
 
 /// What a word does to the block structure around it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BlockWord {
+pub enum BlockWord {
     Open(BlockKind),
     Close(BlockKind),
     /// `` `else `` or `` `elsif ``: the end of one branch of a conditional
@@ -49,7 +49,7 @@ const CLOSING_WORDS: [&str; 10] = [
 /// The block words of `line`, in order, read from `entry`, and the state it
 /// leaves the next line in. Words in comments, strings and attributes are
 /// not words of the source.
-pub(crate) fn block_words(line: &str, entry: LineState) -> (Vec<BlockWord>, LineState) {
+pub fn block_words(line: &str, entry: LineState) -> (Vec<BlockWord>, LineState) {
     let (spans, exit) = tokenize_line(line, entry);
     let words = spans
         .iter()

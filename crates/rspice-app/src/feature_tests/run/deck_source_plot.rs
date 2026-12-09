@@ -9,9 +9,9 @@ use egui::{Key, Modifiers};
 use crate::feature_tests::replay::{Replay, only};
 use rspice_app_code::workbench::code::commands::SourceCommand;
 use rspice_app_code::workbench::documents::netlist_document::editor_id_in;
-use rspice_app_code::workbench::documents::text_editor_commands::queue_caret_char_index;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::CommandAvailability;
+use rspice_app_workbench::workbench::text_editor::text_editor_commands::queue_caret_char_index;
 use rspice_results::result_presentation::{AnalysisPresentationKey, SourceWaveformPresentationKey};
 
 /// A low-pass filter driven by a pulse, its output node `out`.

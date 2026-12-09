@@ -191,7 +191,10 @@ fn veriloga_format_tool(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui, layou
     if response.clicked()
         && let Some(editor) = editor
     {
-        crate::workbench::documents::text_editor_commands::queue_format_document(ui.ctx(), editor);
+        crate::workbench::text_editor::text_editor_commands::queue_format_document(
+            ui.ctx(),
+            editor,
+        );
     }
 }
 

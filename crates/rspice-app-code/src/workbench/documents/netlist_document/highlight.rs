@@ -20,7 +20,7 @@ use crate::ui::palette::Palette;
 
 use super::dialect::ShownSource;
 use super::param_scan::{expression_end, run_end};
-use crate::workbench::documents::virtual_text_editor::LayoutRow;
+use crate::workbench::text_editor::virtual_text_editor::LayoutRow;
 
 /// Mockup contract: 11-point editor text at a 1.55 line-height.
 const EDITOR_LINE_HEIGHT: f32 = 17.05;
@@ -138,7 +138,7 @@ impl SourceComments {
     #[cfg(test)]
     pub(crate) fn read_now(
         &mut self,
-        document: &crate::workbench::documents::text_document_model::TextDocumentModel,
+        document: &crate::workbench::text_editor::text_document_model::TextDocumentModel,
         source: &ShownSource,
     ) {
         let reading = SourceReading::of(&document.snapshot(), source.clone());
@@ -408,7 +408,7 @@ mod tests {
 
     use super::*;
     use crate::ui::palette::INSTRUMENT_DARK;
-    use crate::workbench::documents::text_document_model::TextDocumentModel;
+    use crate::workbench::text_editor::text_document_model::TextDocumentModel;
 
     /// Characters whose UTF-8 bytes include 0x85 or 0xA0 (both whitespace
     /// when a byte is read as a Latin-1 character), a CJK character and an

@@ -49,7 +49,9 @@ pub mod simulation {
 
 pub mod workbench {
     pub(crate) use rspice_app_services::workbench::lifecycle;
-    pub(crate) use rspice_app_workbench::workbench::{framework, layout, localization};
+    pub(crate) use rspice_app_workbench::workbench::{
+        framework, layout, localization, text_editor,
+    };
     pub(crate) use rspice_ui_kit::panels as design_system;
 
     #[cfg(test)]
@@ -138,13 +140,9 @@ pub mod workbench {
 
         pub mod deck_files;
         pub(crate) mod deck_memory;
-        pub mod editor_font;
         pub mod netlist_document;
         pub mod netlist_tabs;
         pub mod source_editing;
-        pub mod text_document_model;
-        pub mod text_editor_commands;
-        pub mod virtual_text_editor;
     }
     pub mod menu_bar {
         pub mod netlist_actions;

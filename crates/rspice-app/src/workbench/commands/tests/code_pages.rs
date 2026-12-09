@@ -98,7 +98,7 @@ fn view_zoom_sizes_the_text_of_the_source_editor_in_front() {
     let mut app = RSpiceApp::test_instance();
     app.state.workbench.workspace = Workspace::Netlist;
     app.state.workbench.active_source_editor = Some(
-        rspice_app_code::workbench::documents::text_editor_commands::ActiveSourceEditor {
+        rspice_app_workbench::workbench::text_editor::text_editor_commands::ActiveSourceEditor {
             id: egui::Id::new("zoomed-source"),
             editable: true,
             navigable: true,
@@ -136,7 +136,7 @@ fn view_word_wrap_switches_the_source_editors_wrap() {
     let mut app = RSpiceApp::test_instance();
     app.state.workbench.workspace = Workspace::Netlist;
     app.state.workbench.active_source_editor = Some(
-        rspice_app_code::workbench::documents::text_editor_commands::ActiveSourceEditor {
+        rspice_app_workbench::workbench::text_editor::text_editor_commands::ActiveSourceEditor {
             id: egui::Id::new("wrapped-source"),
             editable: false,
             navigable: true,

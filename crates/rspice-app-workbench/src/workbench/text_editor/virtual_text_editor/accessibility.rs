@@ -259,9 +259,9 @@ pub(super) fn update_accesskit_text_state(
     let column = (window.column + 1).to_string();
     let mut description = style.messages.format(
         if editable {
-            crate::workbench::MessageId::EditorAccessiblePositionEditable
+            crate::workbench::localization::MessageId::EditorAccessiblePositionEditable
         } else {
-            crate::workbench::MessageId::EditorAccessiblePositionReadOnly
+            crate::workbench::localization::MessageId::EditorAccessiblePositionReadOnly
         },
         &[
             ("line", &line),
@@ -274,12 +274,12 @@ pub(super) fn update_accesskit_text_state(
         append_accessible_sentence(
             &mut description,
             &if window.selected_chars == 1 {
-                style
-                    .messages
-                    .text(crate::workbench::MessageId::EditorAccessibleOneCharacterSelected)
+                style.messages.text(
+                    crate::workbench::localization::MessageId::EditorAccessibleOneCharacterSelected,
+                )
             } else {
                 style.messages.format(
-                    crate::workbench::MessageId::EditorAccessibleCharactersSelected,
+                    crate::workbench::localization::MessageId::EditorAccessibleCharactersSelected,
                     &[("count", &selected_chars)],
                 )
             },
@@ -289,7 +289,7 @@ pub(super) fn update_accesskit_text_state(
                 &mut description,
                 &style
                     .messages
-                    .text(crate::workbench::MessageId::EditorAccessibleSelectionBeyondExcerpt),
+                    .text(crate::workbench::localization::MessageId::EditorAccessibleSelectionBeyondExcerpt),
             );
         }
     }
@@ -298,7 +298,7 @@ pub(super) fn update_accesskit_text_state(
         append_accessible_sentence(
             &mut description,
             &style.messages.format(
-                crate::workbench::MessageId::EditorAccessibleMultipleCursors,
+                crate::workbench::localization::MessageId::EditorAccessibleMultipleCursors,
                 &[("count", &cursor_count)],
             ),
         );
@@ -311,16 +311,16 @@ pub(super) fn update_accesskit_text_state(
     }
     for message in [
         (style.cross_probe_line == Some(window.line))
-            .then_some(crate::workbench::MessageId::EditorAccessibleCrossProbe),
+            .then_some(crate::workbench::localization::MessageId::EditorAccessibleCrossProbe),
         style
             .edited_lines
             .contains(&window.line)
-            .then_some(crate::workbench::MessageId::EditorAccessibleModifiedLine),
+            .then_some(crate::workbench::localization::MessageId::EditorAccessibleModifiedLine),
         style
             .occurrences
             .iter()
             .any(|span| span.line == window.line)
-            .then_some(crate::workbench::MessageId::EditorAccessibleNetMarked),
+            .then_some(crate::workbench::localization::MessageId::EditorAccessibleNetMarked),
     ]
     .into_iter()
     .flatten()
@@ -334,7 +334,7 @@ pub(super) fn update_accesskit_text_state(
         append_accessible_sentence(
             &mut description,
             &style.messages.format(
-                crate::workbench::MessageId::EditorAccessibleSourceExcerpt,
+                crate::workbench::localization::MessageId::EditorAccessibleSourceExcerpt,
                 &[
                     ("first_column", &first_column),
                     ("last_column", &last_column),
@@ -439,7 +439,7 @@ fn caret_line_words(window: &AccessibleLineWindow, style: &VirtualEditorStyle<'_
     if words.is_empty() {
         style
             .messages
-            .text(crate::workbench::MessageId::EditorAccessibleBlankLine)
+            .text(crate::workbench::localization::MessageId::EditorAccessibleBlankLine)
     } else {
         words
     }
@@ -452,7 +452,7 @@ fn append_accessible_sentence(description: &mut String, sentence: &str) {
     description.push_str(sentence);
 }
 
-pub(crate) fn bounded_accessible_text(source: &str, maximum_chars: usize) -> String {
+pub fn bounded_accessible_text(source: &str, maximum_chars: usize) -> String {
     let mut output = String::with_capacity(source.len().min(maximum_chars));
     let mut output_chars = 0usize;
     let mut pending_space = false;

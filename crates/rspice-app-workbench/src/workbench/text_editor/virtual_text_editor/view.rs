@@ -95,7 +95,7 @@ fn queued_view_id(editor_id: egui::Id) -> egui::Id {
 }
 
 /// Show `view` in the editor `editor_id` the next time it is drawn.
-pub(crate) fn queue_view(context: &egui::Context, editor_id: egui::Id, view: EditorView) {
+pub fn queue_view(context: &egui::Context, editor_id: egui::Id, view: EditorView) {
     context.data_mut(|data| data.insert_temp(queued_view_id(editor_id), view));
 }
 

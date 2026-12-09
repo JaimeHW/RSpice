@@ -8,7 +8,7 @@ use egui::{Align2, Color32, Rect, Sense, Stroke, Ui, vec2};
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::Tokens;
-use crate::workbench::documents::editor_font;
+use crate::workbench::text_editor::editor_font;
 
 /// One row of a comparison.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -14,8 +14,8 @@ use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::Button;
 use crate::workbench::app_state::{Model, PlatformState};
 use crate::workbench::code::SourceFeature;
-use crate::workbench::documents::text_editor_commands::ActiveSourceEditor;
 use crate::workbench::framework::feature::Cx;
+use crate::workbench::text_editor::text_editor_commands::ActiveSourceEditor;
 use crate::workbench::{MessageId, WorkbenchSession};
 
 use super::super::design_system::{PROBLEM_MARK_GAP, PROBLEM_MARK_SIDE, paint_problem_mark};
@@ -63,7 +63,7 @@ pub fn prepare(cx: &mut Cx<'_, SourceFeature>) {
         header.is_none(),
     );
     cx.wb.active_source_editor = Some(
-        crate::workbench::documents::text_editor_commands::with_held_history_steps(
+        crate::workbench::text_editor::text_editor_commands::with_held_history_steps(
             cx.wb.active_source_editor,
             editor,
         ),
@@ -76,7 +76,7 @@ pub fn prepare(cx: &mut Cx<'_, SourceFeature>) {
 /// before the context is lent.
 pub fn source_menu_open(ctx: &egui::Context, wb: &WorkbenchSession) -> bool {
     wb.active_source_editor.is_some_and(|editor| {
-        crate::workbench::documents::virtual_text_editor::context_menu_may_show(ctx, editor.id)
+        crate::workbench::text_editor::virtual_text_editor::context_menu_may_show(ctx, editor.id)
     })
 }
 
@@ -504,7 +504,7 @@ fn source_editor(
                         cx.wb
                             .prompt(format!("Could not update {active_path}: {error}"));
                         // The editor goes back to the source as it is stored.
-                        crate::workbench::documents::virtual_text_editor::resynchronize(
+                        crate::workbench::text_editor::virtual_text_editor::resynchronize(
                             ui.ctx(),
                             crate::workbench::documents::source_editing::source_editor_id(
                                 selected.bundle().id(),
@@ -593,7 +593,7 @@ fn source_editor(
             .source_selections
             .remove(&selection_key);
     }
-    if crate::workbench::documents::text_editor_commands::take_format_document_request(
+    if crate::workbench::text_editor::text_editor_commands::take_format_document_request(
         ui, editor_id,
     ) && let Err(error) = crate::workbench::documents::source_editing::format_language_document(
         &mut SourceFeature::workspace_parts(cx),

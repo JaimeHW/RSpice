@@ -12,10 +12,6 @@ use crate::workbench::app::veriloga_design_tests::{
 };
 use rspice_app_code::workbench::code::commands::SourceCommand;
 use rspice_app_code::workbench::documents::netlist_document;
-use rspice_app_code::workbench::documents::text_editor_commands::queue_caret_char_index;
-use rspice_app_code::workbench::documents::virtual_text_editor::{
-    BrowserPaste, deliver_browser_paste,
-};
 use rspice_app_state::state::command_catalog::{CommandKey, CommandPlatform};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::chrome::title_bar::application_menus::ALL_MENUS;
@@ -24,6 +20,10 @@ use rspice_app_workbench::workbench::chrome::title_bar::menu_entries::{
 };
 use rspice_app_workbench::workbench::framework::command_registry::CommandAvailability;
 use rspice_app_workbench::workbench::framework::host::Host;
+use rspice_app_workbench::workbench::text_editor::text_editor_commands::queue_caret_char_index;
+use rspice_app_workbench::workbench::text_editor::virtual_text_editor::{
+    BrowserPaste, deliver_browser_paste,
+};
 
 /// The source feature's commands that act only away from the Netlist
 /// workspace, where their own menus and keys carry them: the Verilog-A cell

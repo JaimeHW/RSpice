@@ -794,3 +794,77 @@ impl SourceCommand {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use egui::os::OperatingSystem;
+    use egui::{Key, Modifiers};
+
+    use super::SourceCommand;
+    use crate::workbench::text_editor::virtual_text_editor::keeps_key;
+
+    /// Command as macOS reports it: the physical key and the portable flag.
+    const MAC_COMMAND: Modifiers = Modifiers {
+        alt: false,
+        ctrl: false,
+        shift: false,
+        mac_cmd: true,
+        command: true,
+    };
+
+    /// No key of a command the source editor answers is one the editor
+    /// keeps for itself, on any desktop system: neither one of its key map's
+    /// nor one its completion or zoom takes before a command could.
+    #[test]
+    fn no_editor_command_key_is_one_the_editor_keeps_for_itself() {
+        let control = |os: OperatingSystem| {
+            if os == OperatingSystem::Mac {
+                MAC_COMMAND
+            } else {
+                Modifiers::COMMAND
+            }
+        };
+        // Completion, signature help and the text size, as the editor and
+        // its assist read them.
+        let kept = |os: OperatingSystem| {
+            [
+                (Key::Space, Modifiers::CTRL),
+                (Key::Space, Modifiers::CTRL | Modifiers::SHIFT),
+                (Key::Equals, control(os)),
+                (Key::Plus, control(os)),
+                (Key::Minus, control(os)),
+                (Key::F10, Modifiers::SHIFT),
+            ]
+        };
+        let mut clashes = Vec::new();
+        let commands = SourceCommand::ALL.into_iter().filter(|command| {
+            command.source_editor_only() || *command == SourceCommand::FindCodeDocument
+        });
+        for command in commands {
+            let spec = command.declared_spec();
+            for binding in spec.bindings {
+                let chord = binding.chord;
+                for os in [
+                    OperatingSystem::Windows,
+                    OperatingSystem::Nix,
+                    OperatingSystem::Mac,
+                ] {
+                    let mut modifiers = Modifiers {
+                        alt: chord.alt,
+                        shift: chord.shift,
+                        ..Modifiers::NONE
+                    };
+                    if chord.primary {
+                        modifiers |= control(os);
+                    }
+                    let taken = keeps_key(os, chord.key, modifiers)
+                        || kept(os).contains(&(chord.key, modifiers));
+                    if taken {
+                        clashes.push(format!("{} {} on {os:?}", spec.label, chord.label));
+                    }
+                }
+            }
+        }
+        assert!(clashes.is_empty(), "{clashes:?}");
+    }
+}

@@ -9,7 +9,7 @@
 
 use std::ops::Range;
 
-use crate::workbench::documents::text_editor_commands::veriloga_syntax::{
+use crate::workbench::text_editor::text_editor_commands::veriloga_syntax::{
     LineState, SyntaxClass, SyntaxSpan, tokenize_line,
 };
 

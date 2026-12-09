@@ -602,7 +602,7 @@ mod tests {
                 "amp\n.options rspice_source=ltspice\nR1 a 0 1k\n.op\n.end\n"
             );
             let editor_id = editor_id_in(&harness.model, &harness.state.netlist);
-            crate::workbench::documents::text_editor_commands::queue_source_editor_request(
+            crate::workbench::text_editor::text_editor_commands::queue_source_editor_request(
                 &context,
                 editor_id,
                 SourceEditorRequest::Standard(StandardCommand::Undo),

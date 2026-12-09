@@ -7,10 +7,10 @@ use super::veriloga_design_tests::{
 };
 use super::*;
 use egui::accesskit::Role;
-use rspice_app_code::workbench::documents::virtual_text_editor::speak_caret_lines;
 use rspice_app_workbench::workbench::browser::accessible_mirror::{
     AccessibleProjection, MirrorState, project,
 };
+use rspice_app_workbench::workbench::text_editor::virtual_text_editor::speak_caret_lines;
 
 const FIRST_LINE: &str = "// Behavioral conductance.";
 const SECOND_LINE: &str = "module gain(p, n);";

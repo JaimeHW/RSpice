@@ -14,15 +14,15 @@ mod touch;
 mod view;
 mod wrap;
 
-pub(crate) use accessibility::bounded_accessible_text;
+pub use accessibility::bounded_accessible_text;
 #[cfg(any(test, feature = "test-support", target_arch = "wasm32"))]
 pub use accessibility::speak_caret_lines;
 use accessibility::{consume_accesskit_text_selection, update_accesskit_text_state};
 use context_menu::{context_menu_id, take_menu_keys};
 pub use context_menu::{context_menu_may_show, context_menu_open};
-pub(crate) use find_bar::queue_open as queue_find_bar;
+pub use find_bar::queue_open as queue_find_bar;
 pub use view::EditorView;
-pub(crate) use view::queue_view;
+pub use view::queue_view;
 
 /// The search field of the find bar over the editor `editor_id`, which has
 /// the keyboard while the reader types a search.
@@ -188,9 +188,9 @@ impl Default for VirtualEditorSession {
 }
 
 #[derive(Clone)]
-pub(crate) struct VirtualEditorStyle<'a> {
+pub struct VirtualEditorStyle<'a> {
     pub accessible_label: &'a str,
-    pub messages: crate::workbench::MessageCatalog,
+    pub messages: crate::workbench::localization::MessageCatalog,
     pub font: FontId,
     pub line_height: f32,
     pub gutter_width: f32,
@@ -221,7 +221,7 @@ pub(crate) struct VirtualEditorStyle<'a> {
 
 /// The stretch of one line a finding covers.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SourceMark {
+pub struct SourceMark {
     /// Zero-based logical line.
     pub line: usize,
     /// Character columns on the line. An empty stretch, a finding at the
@@ -232,7 +232,7 @@ pub(crate) struct SourceMark {
 
 /// A stretch of one line: a place a name is written.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SourceSpan {
+pub struct SourceSpan {
     /// Zero-based logical line.
     pub line: usize,
     /// Character columns on the line.
@@ -252,7 +252,7 @@ const DRAG_SCROLL_RATE: f32 = 8.0;
 /// it out. Colour is read from the line's start, never from where the view
 /// starts: a service reads [`LayoutRow::line`] and lays out the part shown
 /// with [`LayoutRow::shown_part`].
-pub(crate) struct LayoutRow<'a> {
+pub struct LayoutRow<'a> {
     /// The row's text from `first_column`, as wide as the viewport needs.
     pub text: &'a str,
     pub logical_line: usize,
@@ -292,7 +292,7 @@ impl LayoutRow<'_> {
     }
 }
 
-pub(crate) struct VirtualEditorOutput {
+pub struct VirtualEditorOutput {
     pub changed: bool,
     pub cursor_line: usize,
     /// The caret's character column on its line.
@@ -331,7 +331,7 @@ fn take_zoom_keys(ctx: &egui::Context) {
         i8::from(larger) - i8::from(smaller)
     });
     if step != 0 {
-        crate::workbench::documents::editor_font::request_zoom(ctx, step);
+        crate::workbench::text_editor::editor_font::request_zoom(ctx, step);
     }
 }
 
@@ -351,7 +351,7 @@ pub fn press_begins(ctx: &egui::Context, id: egui::Id, down: bool) -> bool {
 /// owner that refused to store what the editor typed asks for this, so the
 /// editor goes back to the stored text, with the history, the caret and the
 /// selection it had before the refused edits.
-pub(crate) fn resynchronize(ctx: &egui::Context, editor_id: egui::Id) {
+pub fn resynchronize(ctx: &egui::Context, editor_id: egui::Id) {
     let session_id = editor_id.with("virtual-session");
     ctx.data_mut(|data| {
         if let Some(mut session) = data.remove_temp::<VirtualEditorSession>(session_id) {
@@ -396,11 +396,7 @@ pub(crate) fn release(ctx: &egui::Context, editor_id: egui::Id) {
 /// are released, and their ids returned so the owner can drop what it keeps
 /// for each beside the session. Called once a frame by the owner, it costs
 /// in proportion to the documents open, never to their text.
-pub(crate) fn retain_sessions(
-    ctx: &egui::Context,
-    owner: egui::Id,
-    open: &[egui::Id],
-) -> Vec<egui::Id> {
+pub fn retain_sessions(ctx: &egui::Context, owner: egui::Id, open: &[egui::Id]) -> Vec<egui::Id> {
     let known_id = owner.with("editor-sessions");
     let known = ctx
         .data_mut(|data| data.remove_temp::<Vec<egui::Id>>(known_id))
@@ -422,7 +418,7 @@ pub(crate) fn retain_sessions(
 /// one kept, so a revision the owner moved on for an edit the editor made
 /// itself costs a comparison, not a copy, and an edit the owner refused
 /// gives way to the text the owner kept.
-pub(crate) fn string_owner_text(
+pub fn string_owner_text(
     ctx: &egui::Context,
     editor_id: egui::Id,
     revision: u64,
@@ -445,13 +441,20 @@ pub(crate) fn string_owner_text(
 /// to take next frame. `revision` is the owner's revision the text is known
 /// to be: the one it was taken at when the frame changed nothing, or `None`
 /// when the frame changed it, since the owner may yet refuse the change.
-pub(crate) fn keep_string_owner_text(
+pub fn keep_string_owner_text(
     ctx: &egui::Context,
     editor_id: egui::Id,
     revision: Option<u64>,
     text: TextSnapshot,
 ) {
     ctx.data_mut(|data| data.insert_temp(editor_id.with("owner-text"), (revision, text)));
+}
+
+/// Whether the editor takes `key` held with `modifiers` on `os` for an
+/// edit or a caret move of its own, before any command could have it.
+#[cfg(any(test, feature = "test-support"))]
+pub fn keeps_key(os: egui::os::OperatingSystem, key: Key, modifiers: Modifiers) -> bool {
+    keymap::key_action(os, key, modifiers).is_some()
 }
 
 /// How many editor sessions the context keeps.
@@ -472,7 +475,7 @@ pub fn session_count(ctx: &egui::Context) -> usize {
 /// or a hint. `line_diagnostic_context` is called at most once
 /// per frame, for the active line only, and should return a concise summary
 /// from a publication-time index rather than scanning diagnostics.
-pub(crate) fn show_virtual_text_editor(
+pub fn show_virtual_text_editor(
     ui: &mut Ui,
     editor_id: egui::Id,
     source: &mut TextSnapshot,
@@ -1412,7 +1415,7 @@ pub(crate) fn show_virtual_text_editor(
     }
     let unanswered_history = session.unanswered_history.take();
     let view = EditorView::of(&session, scroll_output.inner.state.offset);
-    crate::workbench::documents::text_editor_commands::publish_history_steps(
+    crate::workbench::text_editor::text_editor_commands::publish_history_steps(
         ui.ctx(),
         editor_id,
         &session.model,
@@ -1772,9 +1775,9 @@ fn tab_mode_sentence(
 ) -> String {
     style.messages.format(
         if tab_moves_focus {
-            crate::workbench::MessageId::EditorAccessibleTabMovesFocus
+            crate::workbench::localization::MessageId::EditorAccessibleTabMovesFocus
         } else {
-            crate::workbench::MessageId::EditorAccessibleTabIndents
+            crate::workbench::localization::MessageId::EditorAccessibleTabIndents
         },
         &[("shortcut", keymap::tab_moves_focus_chord(os))],
     )
@@ -2387,16 +2390,16 @@ fn browser_paste_id(editor_id: egui::Id) -> egui::Id {
 
 /// What the owner says when the browser refused a menu's Paste: the
 /// keyboard's paste, which a browser always gives a page.
-pub(crate) fn paste_refused_text(
+pub fn paste_refused_text(
     ctx: &egui::Context,
-    messages: crate::workbench::MessageCatalog,
+    messages: crate::workbench::localization::MessageCatalog,
 ) -> String {
     // Written as the menus write a key, as the Paste row beside it does.
     let key =
         rspice_app_state::state::shortcuts::ShortcutStroke::new(egui::Key::V, true, false, false)
             .display_label_for(ctx.os());
     messages.format(
-        crate::workbench::MessageId::EditorPasteRefused,
+        crate::workbench::localization::MessageId::EditorPasteRefused,
         &[("key", &key)],
     )
 }
@@ -3347,7 +3350,7 @@ fn paint_tab_moves_focus_badge(
 ) {
     let text = style
         .messages
-        .text(crate::workbench::MessageId::EditorTabMovesFocusBadge);
+        .text(crate::workbench::localization::MessageId::EditorTabMovesFocusBadge);
     let font = FontId::proportional(style.font.size * 0.9);
     let galley = ui.fonts_mut(|fonts| fonts.layout_no_wrap(text, font, style.text_dim));
     let inset = Vec2::new(14.0, 14.0);
