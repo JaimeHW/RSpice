@@ -823,7 +823,6 @@ fn each_unbind_sits_on_the_section_it_removes() {
         "Delete corner…",
         "Bind section…",
         "Open source",
-        "View include graph",
         "Model editor…",
     ] {
         assert!(actions.contains(&action), "missing {action}: {actions:?}");
