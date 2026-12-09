@@ -25,7 +25,7 @@ use std::sync::Arc;
 pub(crate) use include_paths::{IncludePathEdit, edit_include_paths};
 
 use super::*;
-use crate::state::model_library::ModelSourceAuthority;
+use crate::state::model_library::{DefinitionKind, ModelSourceAuthority};
 use crate::ui::widgets::table::{Cell, Column, DataTable, RowKey, SortKey, fitted_width};
 use crate::workbench::app_state::model::LibraryMode;
 use crate::workbench::project::dependency_status::{
@@ -80,6 +80,8 @@ enum Asked {
     ShowInFolder(DependencyLibrary),
     /// A model library's files read again from where it was attached.
     Reload(String),
+    /// A linked model library kept in the project from the bytes it read.
+    CopyIntoProject(String),
 }
 
 /// What Add brings into the project.
@@ -778,6 +780,11 @@ fn menu_items(cx: &Cx<'_, ProjectFeature>, row: &DependencyRow) -> Vec<MenuItem>
                     Asked::Reload(library.name.clone()),
                     reading_refusal(cx),
                 ));
+                more.push(MenuItem::action(
+                    "Copy into project",
+                    Asked::CopyIntoProject(library.name.clone()),
+                    read_only_refusal(cx).or_else(|| reading_refusal(cx)),
+                ));
             }
         }
         DependencyKind::IncludePath => {
@@ -1004,6 +1011,13 @@ fn run(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, view: &LedgerView, asked:
             #[cfg(target_arch = "wasm32")]
             let _ = name;
         }
+        Asked::CopyIntoProject(name) => {
+            if let Some(refusal) = read_only_refusal(cx).or_else(|| reading_refusal(cx)) {
+                cx.wb.prompt(refusal);
+                return;
+            }
+            copy_model_library_into_project(cx, &name);
+        }
     }
 }
 
@@ -1169,8 +1183,85 @@ fn open_model_library(cx: &mut Cx<'_, ProjectFeature>, name: &str) {
     }
 }
 
-/// Take model library `name` out of the project, as one step of Undo.
+/// Keep linked model library `name` in the project from the bytes it read,
+/// as one step of Undo.
+fn copy_model_library_into_project(cx: &mut Cx<'_, ProjectFeature>, name: &str) {
+    let mut candidate = cx.model.model_library_manager.clone();
+    let copied = candidate.copy_library_into_project(name).and_then(|()| {
+        crate::workbench::app_state::design_history::publish_model_library_candidate(
+            cx.model,
+            candidate,
+            name,
+            format!("copy model library {name} into the project"),
+        )
+    });
+    match copied {
+        Ok(_) => {
+            cx.model.record(
+                LogSeverity::Info,
+                LogSource::Studio,
+                format!(
+                    "Model library '{name}' is kept in the project now; a run reads the copy wherever its files go."
+                ),
+            );
+        }
+        Err(error) => cx.model.report_failure("Model library not copied", error),
+    }
+}
+
+/// How many components of the open schematic read a model or subcircuit
+/// from model library `name`.
+fn components_using(model: &crate::workbench::app_state::model::Model, name: &str) -> usize {
+    let Some(schematic) = model.workspace.active_schematic() else {
+        return 0;
+    };
+    let manager = &model.model_library_manager;
+    schematic
+        .document()
+        .components
+        .iter()
+        .filter(|component| {
+            let Some(definition) = crate::state::explicit_component_model(component) else {
+                return false;
+            };
+            let named = crate::state::parse_params_string(&component.params)
+                .get("model_library")
+                .map(|library| library.trim().to_owned())
+                .filter(|library| !library.is_empty());
+            [DefinitionKind::Model, DefinitionKind::Subcircuit]
+                .into_iter()
+                .any(|kind| {
+                    let lookup = manager.find_definition(
+                        &model.sim_setup.model_file_choices,
+                        &model.sim_setup.run_set.sections_named(),
+                        kind,
+                        &definition,
+                        named.as_deref(),
+                    );
+                    manager
+                        .library_found(&lookup)
+                        .is_some_and(|library| library.name.eq_ignore_ascii_case(name))
+                })
+        })
+        .count()
+}
+
+/// What Remove… says it did to model library `name`, which `used` components
+/// of the open schematic read.
+fn removed_model_library(name: &str, used: usize) -> String {
+    match used {
+        0 => format!("Removed model library '{name}'. No component used it."),
+        1 => format!("Removed model library '{name}'. One component used it; Undo puts it back."),
+        _ => {
+            format!("Removed model library '{name}'. {used} components used it; Undo puts it back.")
+        }
+    }
+}
+
+/// Take model library `name` out of the project, as one step of Undo, and
+/// say how many components used it.
 fn remove_model_library(cx: &mut Cx<'_, ProjectFeature>, name: &str) {
+    let used = components_using(cx.model, name);
     let mut candidate = cx.model.model_library_manager.clone();
     if candidate.remove_library(name).is_none() {
         cx.wb.prompt(format!(
@@ -1184,20 +1275,10 @@ fn remove_model_library(cx: &mut Cx<'_, ProjectFeature>, name: &str) {
             candidate,
             format!("remove model library {name}"),
         )
-        .map(|revision| {
-            revision.map_or_else(
-                || format!("Removed model library '{name}'."),
-                |revision| {
-                    format!(
-                        "Removed model library '{name}' at project revision {}.",
-                        revision.get()
-                    )
-                },
-            )
-        })
+        .map(|_| removed_model_library(name, used))
     } else {
         cx.model.model_library_manager = candidate;
-        Ok(format!("Removed model library '{name}'."))
+        Ok(removed_model_library(name, used))
     };
     match result {
         Ok(message) => {

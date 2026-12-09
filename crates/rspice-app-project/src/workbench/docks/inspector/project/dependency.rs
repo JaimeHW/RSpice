@@ -161,7 +161,8 @@ pub(super) fn design_facts(ui: &mut Ui, model: &Model, name: &str) {
 }
 
 /// A model library: where it is read from and on whose authority, its
-/// digest, its models and the files it was read from, each path whole.
+/// digest, its models, the sections a `.lib` card can choose, and the files
+/// it reads as a tree under the file itself, each path whole.
 fn model_facts(ui: &mut Ui, model: &Model, row: &DependencyRow) {
     property_row(ui, "Name", &row.library.name);
     status_rows(ui, "Status", &row.status);
@@ -183,13 +184,58 @@ fn model_facts(ui: &mut Ui, model: &Model, row: &DependencyRow) {
         property_row(ui, "Digest", &row.digest);
     }
     property_row(ui, "Models", &library.models.len().to_string());
+    let mut sections = library.section_models.keys().collect::<Vec<_>>();
+    sections.sort_unstable_by_key(|section| section.to_ascii_lowercase());
+    if !sections.is_empty() {
+        section_header(ui, "Sections", Some(&sections.len().to_string()));
+        for section in sections {
+            detail_text(ui, section);
+        }
+    }
     if library.source_closure.is_empty() {
         return;
     }
     section_header(ui, "Files", Some(&library.source_closure.len().to_string()));
-    for pin in &library.source_closure {
-        detail_text(ui, &shown_path(&pin.path));
+    for (depth, path) in include_tree(library) {
+        detail_text(
+            ui,
+            &format!("{}{}", "\u{2003}".repeat(depth), shown_path(path)),
+        );
     }
+}
+
+/// The files `library` reads, depth first from its own file, each under the
+/// first file that names it and with its depth below it; a file no edge
+/// reaches follows at the top.
+fn include_tree(
+    library: &crate::state::model_library::ModelLibrary,
+) -> Vec<(usize, &std::path::Path)> {
+    let mut tree = Vec::new();
+    let mut placed = std::collections::BTreeSet::new();
+    let mut stack = library
+        .root_path
+        .as_deref()
+        .map(|root| vec![(0, root)])
+        .unwrap_or_default();
+    while let Some((depth, path)) = stack.pop() {
+        if !placed.insert(path) {
+            continue;
+        }
+        tree.push((depth, path));
+        let children = library
+            .source_edges
+            .iter()
+            .filter(|edge| edge.owner == path)
+            .map(|edge| (depth + 1, edge.target.as_path()))
+            .collect::<Vec<_>>();
+        stack.extend(children.into_iter().rev());
+    }
+    for pin in &library.source_closure {
+        if placed.insert(&pin.path) {
+            tree.push((0, &pin.path));
+        }
+    }
+    tree
 }
 
 /// An include search path, a deck or an include: the path as the project or
