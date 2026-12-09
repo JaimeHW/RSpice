@@ -170,7 +170,14 @@ class IdeWorkerRoutingTests(unittest.TestCase):
                 self.assertIn("responseTransferList(response)", worker)
                 self.assertIn("runRspiceUiHardcopyRequest", worker)
                 self.assertIn("runRspiceUiModelImportRequest", worker)
+                self.assertIn("runRspiceUiModelCurvesRequest", worker)
                 self.assertIn('message.type === "run-hardcopy"', worker)
+                self.assertIn('message.type === "run-model-curves"', worker)
+                self.assertIn(
+                    '{ type: "model-curves-result", id: message.id, response }', worker
+                )
+                self.assertIn('type: "model-curves-error"', worker)
+                self.assertIn("modelCurvesResponseTransferList(response)", worker)
                 self.assertIn('type: "hardcopy-result"', worker)
                 self.assertIn('type: "hardcopy-error"', worker)
                 self.assertIn(

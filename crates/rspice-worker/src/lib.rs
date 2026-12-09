@@ -9,6 +9,8 @@ mod import;
 #[cfg(target_arch = "wasm32")]
 mod jit;
 #[cfg(target_arch = "wasm32")]
+mod model_curves;
+#[cfg(target_arch = "wasm32")]
 mod model_import;
 #[cfg(target_arch = "wasm32")]
 mod results_store;
@@ -61,6 +63,13 @@ pub fn run_rspice_ui_hardcopy_request(
     value: wasm_bindgen::JsValue,
 ) -> Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue> {
     hardcopy::run_worker_request_value(value)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn run_rspice_ui_model_curves_request(
+    value: wasm_bindgen::JsValue,
+) -> Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue> {
+    model_curves::run_worker_request_value(value)
 }
 
 #[cfg(target_arch = "wasm32")]
