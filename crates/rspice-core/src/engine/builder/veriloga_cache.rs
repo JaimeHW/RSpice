@@ -3552,10 +3552,7 @@ fn validate_sealed_runtime_source_key(
     if key_text.contains('\\')
         || key_text.chars().any(char::is_control)
         || components.len() < 3
-        || !matches!(
-            namespace,
-            "__rspice_project__" | "__rspice_model_library__"
-        )
+        || !matches!(namespace, "__rspice_project__" | "__rspice_model_library__")
         || components
             .iter()
             .any(|component| component.is_empty() || matches!(*component, "." | ".."))
