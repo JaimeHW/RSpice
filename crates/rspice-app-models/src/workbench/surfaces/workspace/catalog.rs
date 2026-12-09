@@ -453,7 +453,8 @@ fn library_parts(library: &ModelLibrary, key: &SourceKey, source_name: &str) -> 
             ))
     });
     // A foundry writes one device as size bins, `nmos_3p3.0` to `.15`: the
-    // bins are one part, under the name a design gives it.
+    // bins are one part, under the name a design gives it, which a run
+    // resolves to a bin by size even when there is only `.0`.
     let mut bins = BTreeMap::<(Option<String>, String), usize>::new();
     for (card, section) in &cards {
         if let Some(base) = bin_base(&card.name) {
@@ -467,7 +468,7 @@ fn library_parts(library: &ModelLibrary, key: &SourceKey, source_name: &str) -> 
             let count = bins
                 .get(&(section.clone(), base.to_ascii_uppercase()))
                 .copied()?;
-            (count > 1).then(|| (base.to_owned(), count))
+            Some((base.to_owned(), count))
         })
     };
     for (card, section) in cards {
@@ -499,7 +500,12 @@ fn library_parts(library: &ModelLibrary, key: &SourceKey, source_name: &str) -> 
         });
     }
     let mut subcircuits = library.subcircuits.values().collect::<Vec<_>>();
-    subcircuits.sort_by_key(|interface| interface.name.to_ascii_lowercase());
+    subcircuits.sort_by_key(|interface| {
+        (
+            interface.name.to_ascii_lowercase(),
+            order(&interface.section),
+        )
+    });
     for interface in subcircuits {
         if !seen.insert(interface.name.to_ascii_uppercase()) {
             continue;
@@ -620,6 +626,13 @@ fn card_kind(card: &DeviceModel) -> String {
 }
 
 fn generic_kind(spice_type: &str, level: Option<u32>) -> String {
+    // The reference names one power MOSFET for both channels; the two
+    // built-in parts are told apart as a vendor's cards are.
+    match spice_type.to_ascii_uppercase().as_str() {
+        "NVDMOS" | "VDMOSN" => return "N-channel power MOSFET".to_owned(),
+        "PVDMOS" | "VDMOSP" => return "P-channel power MOSFET".to_owned(),
+        _ => {}
+    }
     rspice_core::library::card_defaults(spice_type, level).map_or_else(
         || spice_type.to_owned(),
         |defaults| defaults.label.to_owned(),
@@ -704,6 +717,9 @@ pub(super) fn held_by_section(text: &str) -> Vec<Held> {
             continue;
         };
         match (first.as_str(), words.len()) {
+            // A resistor's, a capacitor's or an inductor's card serves the
+            // subcircuits around it and is no part of its own.
+            (".model", 2..) if passive(words.get(2).copied()) => {}
             (".model" | ".subckt", 2..) => held[open].names.push(words[1].to_owned()),
             (".lib", 2) => {
                 held.push(Held {
@@ -771,18 +787,7 @@ pub(crate) fn sections_run(library: &ModelLibrary) -> Vec<String> {
 fn distinct_parts(names: &[String]) -> Vec<String> {
     let mut parts = names
         .iter()
-        .map(|name| {
-            bin_base(name)
-                .filter(|base| {
-                    names
-                        .iter()
-                        .filter(|other| bin_base(other) == Some(*base))
-                        .count()
-                        > 1
-                })
-                .unwrap_or(name)
-                .to_owned()
-        })
+        .map(|name| bin_base(name).unwrap_or(name).to_owned())
         .collect::<Vec<_>>();
     parts.sort_by_key(|name| name.to_ascii_uppercase());
     parts.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
@@ -823,4 +828,12 @@ fn header_of(text: &str) -> String {
         .find(|line| !line.is_empty())
         .unwrap_or_default()
         .to_owned()
+}
+
+/// Whether a `.model` card's type word names a passive part's card.
+fn passive(kind: Option<&str>) -> bool {
+    kind.and_then(|kind| kind.split('(').next())
+        .is_some_and(|kind| {
+            ["r", "c", "l", "res", "cap", "ind"].contains(&kind.to_ascii_lowercase().as_str())
+        })
 }
