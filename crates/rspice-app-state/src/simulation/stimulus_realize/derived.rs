@@ -775,7 +775,11 @@ fn fit_span(spec: &SourceSpec, timing: PreviewTiming) -> f64 {
 fn guides(spec: &SourceSpec, timing: PreviewTiming) -> Vec<Guide> {
     let mut guides = Vec::new();
     match spec {
-        SourceSpec::Pulse { pulse_count, .. } => {
+        SourceSpec::Pulse {
+            pulse_count,
+            period: stated_period,
+            ..
+        } => {
             let Some((delay, rise, fall, width, period)) = pulse_timing(spec, timing) else {
                 return guides;
             };
@@ -795,6 +799,11 @@ fn guides(spec: &SourceSpec, timing: PreviewTiming) -> Vec<Guide> {
                 time: delay + rise + width + fall,
                 label: "TF",
             });
+            // A pulse with no period marks none: its stand-in period is the
+            // run's end.
+            if stated_period.is_nan() {
+                return guides;
+            }
             guides.push(Guide {
                 time: delay + period,
                 label: "PER",
@@ -1191,6 +1200,7 @@ fn readouts_of(
             v1,
             v2,
             pulse_count,
+            period: stated_period,
             ..
         } => {
             let Some((delay, _, _, width, period)) = pulse_timing(shape, timing) else {
@@ -1198,21 +1208,34 @@ fn readouts_of(
             };
             rows.push(readout("Δ", amount(v2 - v1, unit)));
             rows.push(readout("PW", amount(width, "s")));
-            rows.push(readout("PER", amount(period, "s")));
+            // A pulse with no period plays once: the engine's stand-in
+            // period is the run's end, where nothing follows, so the strip
+            // states no period and no share of one, as the Period field says.
+            let once = stated_period.is_nan();
             rows.push(readout(
-                "duty",
-                if is_one_triangle(width, period, timing) {
-                    Reading::Words("one triangle".to_owned())
-                } else if period > 0.0 {
-                    // PW / PER, the duty cycle the editor's field reads and
-                    // writes, so the two never disagree; the engine cuts a
-                    // pulse that outlasts its period at the period.
-                    amount((width / period).clamp(0.0, 1.0) * 100.0, "%")
+                "PER",
+                if once {
+                    Reading::Words("one pulse".to_owned())
                 } else {
-                    Reading::Words("held".to_owned())
+                    amount(period, "s")
                 },
             ));
-            if *pulse_count > 0.0 {
+            if is_one_triangle(width, period, timing) {
+                rows.push(readout("duty", Reading::Words("one triangle".to_owned())));
+            } else if !once {
+                rows.push(readout(
+                    "duty",
+                    if period > 0.0 {
+                        // PW / PER, the duty cycle the editor's field reads
+                        // and writes, so the two never disagree; the engine
+                        // cuts a pulse that outlasts its period at the period.
+                        amount((width / period).clamp(0.0, 1.0) * 100.0, "%")
+                    } else {
+                        Reading::Words("held".to_owned())
+                    },
+                ));
+            }
+            if !once && *pulse_count > 0.0 {
                 rows.push(readout("NP", Reading::Words(format!("{pulse_count}"))));
                 rows.push(readout("ends", amount(delay + pulse_count * period, "s")));
             }
@@ -1674,6 +1697,29 @@ mod tests {
         assert_eq!(readout(&realization, "duty"), "50 %");
         assert_eq!(readout(&realization, "Δ"), "5 V");
         assert_eq!(guide(&realization, "PER"), Some(1e-3));
+    }
+
+    /// A pulse with no period plays once, and the strip says so: it read
+    /// "PER 6 ms · duty 0.01667 %" off the run's end, beside a Period field
+    /// that says the pulse has no period.
+    #[test]
+    fn a_pulse_with_no_period_reads_one_pulse_and_no_duty() {
+        let record = definition(ComponentType::VoltageSourcePulse, "0", "v2=1 pw=1u");
+        let realization = StimulusRealization::of(
+            &record,
+            SpanChoice::Fit,
+            timing(6e-3),
+            &PreviewVariables::none(),
+            None,
+        );
+
+        assert_eq!(readout(&realization, "PER"), "one pulse");
+        assert!(
+            realization.derived.iter().all(|row| row.label != "duty"),
+            "{:?}",
+            realization.derived
+        );
+        assert_eq!(guide(&realization, "PER"), None);
     }
 
     fn ngspice_timing(tstop: f64) -> PreviewTiming {
