@@ -43,6 +43,7 @@ use rspice_app_services::io::native_window::{
 };
 use rspice_app_services::workbench::slots::platform::foreign_import_refusal_in;
 use rspice_app_state::diagnostics::{LogSeverity, LogSource};
+use rspice_app_state::state::model_library::ModelFileChoice;
 use rspice_app_state::state::{Cell, CellViewRef, SchematicState, View, ViewType};
 use rspice_app_state::workbench::app_state::import_report::ImportRefusal;
 
@@ -1228,17 +1229,18 @@ fn library_holding(state: &AppState, card: &str) -> Option<String> {
 }
 
 /// Adds the drawing's model text as a model file of the project and each
-/// included file as a model file read in place, and returns the names of the
-/// files the drawing reads. Every test reads every model file of the project
-/// unless it has turned the file off. A card a file already holds is read from
-/// that file rather than written a second time.
+/// included file as a model file read in place, and returns what a test
+/// running the drawing reads of each: the file, with the section the drawing
+/// names of it where it names one. Every test reads every model file of the
+/// project unless it has turned the file off. A card a file already holds is
+/// read from that file rather than written a second time.
 fn add_model_libraries(
     state: &mut AppState,
     cell: &str,
     cards: Vec<String>,
     includes: &[(PathBuf, Option<String>)],
     notices: &mut Vec<(ForeignNoticeSeverity, String)>,
-) -> Vec<String> {
+) -> Vec<ModelFileChoice> {
     use rspice_app_state::workbench::app_state::design_history::publish_model_library_candidate;
 
     let mut libraries = Vec::new();
@@ -1285,6 +1287,7 @@ fn add_model_libraries(
             )),
         }
     }
+    let mut sections = BTreeMap::<String, String>::new();
     for (path, section) in includes {
         let mut candidate = state.model.model_library_manager.clone();
         let loaded = candidate
@@ -1299,7 +1302,12 @@ fn add_model_libraries(
                 .map(|_| name)
             });
         match loaded {
-            Ok(name) => libraries.push(name),
+            Ok(name) => {
+                if let Some(section) = section {
+                    sections.insert(name.to_ascii_lowercase(), section.clone());
+                }
+                libraries.push(name);
+            }
             Err(error) if error.contains("already exists") => {
                 libraries.extend(
                     state
@@ -1324,27 +1332,45 @@ fn add_model_libraries(
     libraries
         .into_iter()
         .filter(|name| seen.insert(name.to_ascii_lowercase()))
+        .map(|name| ModelFileChoice {
+            sections: sections
+                .get(&name.to_ascii_lowercase())
+                .cloned()
+                .into_iter()
+                .collect(),
+            file: name,
+            enabled: true,
+        })
         .collect()
 }
 
 /// A drawing with no analysis leaves the active test's analyses as they are,
 /// but a run of that test still has to read the models the drawing's parts
-/// name, so a file of the drawing's that the test has turned off is turned on.
+/// name, so a file of the drawing's that the test has turned off is turned on,
+/// and a file it holds no choice for is read at the section the drawing names.
 fn read_in_active_test(
     app: &mut RSpiceApp,
-    files: Vec<String>,
+    files: Vec<ModelFileChoice>,
     notices: &mut Vec<(ForeignNoticeSeverity, String)>,
 ) {
     let mut candidate = app.state.model.sim_setup.clone();
     let mut turned_on = false;
-    for choice in &mut candidate.model_file_choices {
-        if !choice.enabled
-            && files
-                .iter()
-                .any(|file| file.eq_ignore_ascii_case(&choice.file))
+    for file in files {
+        match candidate
+            .model_file_choices
+            .iter_mut()
+            .find(|choice| choice.file.eq_ignore_ascii_case(&file.file))
         {
-            choice.enabled = true;
-            turned_on = true;
+            Some(choice) if !choice.enabled => {
+                choice.enabled = true;
+                turned_on = true;
+            }
+            Some(_) => {}
+            None if !file.sections.is_empty() => {
+                candidate.model_file_choices.push(file);
+                turned_on = true;
+            }
+            None => {}
         }
     }
     if !turned_on {
@@ -1384,7 +1410,7 @@ fn commit_plan(
     app: &mut RSpiceApp,
     cell: &str,
     plan: &ForeignPlan,
-    model_files: Vec<String>,
+    model_files: Vec<ModelFileChoice>,
     asking: Option<Asking<'_>>,
     notices: &mut Vec<(ForeignNoticeSeverity, String)>,
 ) -> (Option<String>, bool) {
@@ -1478,6 +1504,10 @@ fn commit_plan(
         options,
         run_set(plan),
         &payload,
+        model_files
+            .into_iter()
+            .filter(|file| !file.sections.is_empty())
+            .collect(),
         design,
         replace,
     ) {
@@ -1607,6 +1637,7 @@ fn commit_plan_document(
     options: rspice_simulation_contract::options::SimulationOptions,
     run_set: RunSetState,
     payload: &rspice_app_state::state::SimulationPlanPayload,
+    model_file_choices: Vec<ModelFileChoice>,
     design_configuration: rspice_simulation_contract::design_configuration::DesignConfiguration,
     activate: bool,
 ) -> Result<(), String> {
@@ -1621,8 +1652,8 @@ fn commit_plan_document(
         reference_pvt,
         run_set,
         // Every model file of the project serves a new test, the drawing's
-        // own among them.
-        model_file_choices: Vec::new(),
+        // own among them, each file at the section the drawing names of it.
+        model_file_choices,
         design_configuration,
         // A deck's `.save` and `.probe` cards are not carried over, so the
         // plan keeps every waveform the run produces.
