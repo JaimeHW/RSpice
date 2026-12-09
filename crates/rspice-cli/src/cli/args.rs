@@ -687,7 +687,7 @@ pub struct RunArgs {
     #[arg(long, value_name = "OHMS", requires = "sparam", value_parser = spice_value)]
     pub sparam_z0: Option<f64>,
 
-    /// Library file containing corner definitions
+    /// Model file whose sections --corners names
     #[arg(long, value_name = "FILE", requires = "corners")]
     pub corner_lib: Option<PathBuf>,
 
