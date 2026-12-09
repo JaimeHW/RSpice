@@ -637,7 +637,7 @@ fn a_model_library_states_its_authority_digest_models_and_files_in_the_inspector
         .clone();
     let authority = match library.source_authority {
         ModelSourceAuthority::External => "Linked to its file",
-        ModelSourceAuthority::RetainedImport { .. } => "Kept as imported",
+        ModelSourceAuthority::RetainedImport { .. } => "Copied into the project",
         ModelSourceAuthority::ProjectOwned { .. } => "Project-owned",
     };
     assert_eq!(value("Authority"), authority);

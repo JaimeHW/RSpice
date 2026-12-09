@@ -781,6 +781,20 @@ fn build_rows(model: &Model) -> Vec<DependencyRow> {
         .into_iter()
         .map(|library| {
             let key = DependencyLibrary::model(&library.name);
+            // A copied file is kept in the project file; the path it is read
+            // under there names nothing on the disk.
+            let copied = matches!(
+                library.source_authority,
+                ModelSourceAuthority::RetainedImport { .. }
+            );
+            let root = library.root_path.as_deref().filter(|_| !copied);
+            let unplaced = || {
+                if copied {
+                    PROJECT_FILE_SOURCE.to_owned()
+                } else {
+                    UNSET.to_owned()
+                }
+            };
             let status = library_status(model, &key);
             DependencyRow {
                 // A library whose files fail gives a run nothing to count on.
@@ -788,15 +802,9 @@ fn build_rows(model: &Model) -> Vec<DependencyRow> {
                 status,
                 library: key,
                 version: nonempty_or_unset(&library.version),
-                source: library
-                    .root_path
-                    .as_deref()
-                    .map_or_else(|| UNSET.to_owned(), shown_path),
-                location: library.root_path.as_deref().map_or_else(
-                    || UNSET.to_owned(),
-                    |root| project_relative(root, project_folder),
-                ),
-                resolved: library.root_path.as_deref().map(shown_path),
+                source: root.map_or_else(unplaced, shown_path),
+                location: root.map_or_else(unplaced, |root| project_relative(root, project_folder)),
+                resolved: root.map(shown_path),
                 // RSpice reads a model file and never writes one.
                 access: LibraryMode::ReadOnly.label(),
                 digest: library

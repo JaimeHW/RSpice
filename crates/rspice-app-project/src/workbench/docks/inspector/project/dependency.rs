@@ -176,7 +176,7 @@ fn model_facts(ui: &mut Ui, model: &Model, row: &DependencyRow) {
     };
     let authority = match library.source_authority {
         ModelSourceAuthority::External => "Linked to its file",
-        ModelSourceAuthority::RetainedImport { .. } => "Kept as imported",
+        ModelSourceAuthority::RetainedImport { .. } => "Copied into the project",
         ModelSourceAuthority::ProjectOwned { .. } => "Project-owned",
     };
     property_row(ui, "Authority", authority);
@@ -196,11 +196,18 @@ fn model_facts(ui: &mut Ui, model: &Model, row: &DependencyRow) {
         return;
     }
     section_header(ui, "Files", Some(&library.source_closure.len().to_string()));
+    // A copied file's paths name its place in the project file, so only the
+    // file names mean anything to the reader.
+    let copied = matches!(
+        library.source_authority,
+        ModelSourceAuthority::RetainedImport { .. }
+    );
     for (depth, path) in include_tree(library) {
-        detail_text(
-            ui,
-            &format!("{}{}", "\u{2003}".repeat(depth), shown_path(path)),
-        );
+        let shown = match path.file_name() {
+            Some(name) if copied => name.to_string_lossy().into_owned(),
+            _ => shown_path(path),
+        };
+        detail_text(ui, &format!("{}{shown}", "\u{2003}".repeat(depth)));
     }
 }
 
