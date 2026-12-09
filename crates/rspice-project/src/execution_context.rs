@@ -206,70 +206,12 @@ impl ProjectModelLibrary {
                     host_parent.join(format!("member-{:04}.model-source", index + 1)),
                 );
             }
-            self.root_path = Some(host_root.clone());
-            for source in &mut self.source_closure {
-                source.path = path_map
-                    .get(&source.path)
-                    .expect("validated closure member has a restored path identity")
-                    .clone();
-            }
-            for content in &mut self.source_contents {
-                content.path = path_map
-                    .get(&content.path)
-                    .expect("validated retained source has a restored path identity")
-                    .clone();
-            }
-            for edge in &mut self.source_edges {
-                edge.owner = path_map
-                    .get(&edge.owner)
-                    .expect("validated dependency owner has a restored path identity")
-                    .clone();
-                edge.target = path_map
-                    .get(&edge.target)
-                    .expect("validated dependency target has a restored path identity")
-                    .clone();
-            }
-            for model in self.models.values_mut() {
-                if let Some(path) = model.file_path.as_mut() {
-                    *path = path_map
-                        .get(path)
-                        .expect("validated model source has a restored path identity")
-                        .clone();
-                }
-            }
-            for model in self.top_level_models.values_mut().chain(
-                self.section_models
-                    .values_mut()
-                    .flat_map(|models| models.values_mut()),
-            ) {
-                if let Some(path) = model.file_path.as_mut() {
-                    *path = path_map
-                        .get(path)
-                        .expect("validated section model source has a restored path identity")
-                        .clone();
-                }
-            }
-            for subcircuit in self.subcircuits.values_mut() {
-                if let Some(path) = subcircuit.file_path.as_mut() {
-                    *path = path_map
-                        .get(path)
-                        .expect("validated subcircuit source has a restored path identity")
-                        .clone();
-                }
-            }
-            for corner in self.corners.values_mut() {
-                if let Some(path) = corner.file_path.as_mut() {
-                    *path = path_map
-                        .get(path)
-                        .expect("validated corner source has a restored path identity")
-                        .clone();
-                }
-            }
-            self.source_closure
-                .sort_by(|left, right| left.path.cmp(&right.path));
-            self.source_contents
-                .sort_by(|left, right| left.path.cmp(&right.path));
-            self.source_edges.sort();
+            self.map_source_paths(|path| {
+                path_map
+                    .get(path)
+                    .expect("validated project-owned source has a restored path identity")
+                    .clone()
+            });
         }
         let mut library = ModelLibrary {
             name: self.name,
