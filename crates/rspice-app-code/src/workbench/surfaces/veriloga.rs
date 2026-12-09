@@ -239,6 +239,34 @@ pub fn place_offered_device(
     Ok(())
 }
 
+/// Bring the Verilog-A files at `paths` into the project through the import
+/// form, as a drop does: Add model file… hands its Verilog-A files here.
+pub fn import_veriloga_files(cx: &mut Cx<'_, SourceFeature>, paths: Vec<std::path::PathBuf>) {
+    let result = paths
+        .into_iter()
+        .map(|path| {
+            dropped_source(&egui::DroppedFile {
+                path: Some(path),
+                ..Default::default()
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .and_then(|sources| {
+            crate::workbench::documents::source_editing::import_dropped_veriloga_sources(
+                cx.model,
+                &mut cx.state.source_editing.veriloga,
+                sources,
+            )
+        });
+    if let Err(error) = result {
+        cx.model.record(
+            LogSeverity::Error,
+            LogSource::Studio,
+            format!("Verilog-A/AMS import failed: {error}"),
+        );
+    }
+}
+
 fn handle_veriloga_file_drop(ctx: &egui::Context, cx: &mut Cx<'_, SourceFeature>) {
     if cx.application_modal_open() {
         return;

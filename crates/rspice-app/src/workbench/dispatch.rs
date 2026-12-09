@@ -71,12 +71,12 @@ use rspice_app_workbench::workbench::framework::host::{Host, InspectorScope};
 use rspice_app_workbench::workbench::framework::requests::{
     self, AddMeasurementToTest, AddToOutputs, ApplyPathVariables, ApplyWaveformDefaults,
     ArmPartPlacement, BindComponentModel, CellHousekeeping, ClearSelectedModel, CloseForLiveMirror,
-    ExportDataset, FollowSchematicGrid, MarkFailureSites, OpenInDesign, OpenInVerify,
-    OpenPropertyEditor, OpenRunSetup, OpenStimulusDefinition, OpenSymbolAuthoring, OpenTestAt,
-    PrintActiveView, ProjectFileAction, PromptAfterCommands, RevealExecutedDeck, RevealModel,
-    RunPlanAnyway, SaveTraceAsStimulus, SetFamilyFilter, SheetRequest, ShowOnSchematic,
-    ShowPlacedInstance, ShowProjectDeck, ShowSchematicAnnotations, ShowSweepOutput, ShowWaveforms,
-    StateFile, VoidVerilogAEvidence,
+    ExportDataset, FollowSchematicGrid, ImportVerilogAFiles, MarkFailureSites, OpenInDesign,
+    OpenInVerify, OpenPropertyEditor, OpenRunSetup, OpenStimulusDefinition, OpenSymbolAuthoring,
+    OpenTestAt, PrintActiveView, ProjectFileAction, PromptAfterCommands, RevealExecutedDeck,
+    RevealModel, RunPlanAnyway, SaveTraceAsStimulus, SetFamilyFilter, SheetRequest,
+    ShowOnSchematic, ShowPlacedInstance, ShowProjectDeck, ShowSchematicAnnotations,
+    ShowSweepOutput, ShowWaveforms, StateFile, VoidVerilogAEvidence,
 };
 
 /// The run Sweep value asked for, started in the next frame's preparation:
@@ -532,6 +532,16 @@ impl RSpiceApp {
             |app| &mut app.state.workbench.outbox,
             |app, ApplyPathVariables { variables }| {
                 app.state.model.apply_path_variables(variables);
+            },
+        );
+        requests::drain(
+            self,
+            |app| &mut app.state.workbench.outbox,
+            |app, ImportVerilogAFiles { files }| {
+                rspice_app_code::workbench::surfaces::veriloga::import_veriloga_files(
+                    &mut features::cx(app),
+                    files,
+                );
             },
         );
         requests::drain(

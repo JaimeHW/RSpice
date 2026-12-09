@@ -4,7 +4,8 @@
 //! schematic opens on the start screen or comes into the open project as a
 //! cell view; a SPICE deck opens as a netlist project or comes into the open
 //! one. What a page takes itself, a Verilog-A source anywhere and a deck on
-//! the Netlist page, is left to that page.
+//! the Netlist page, is left to that page. Model files dropped on the Models
+//! page or the Design canvas are read for Add model file….
 
 use std::path::Path;
 
@@ -61,6 +62,10 @@ pub(crate) fn open_dropped_file(ctx: &Context, app: &mut RSpiceApp) {
     let kinds: Vec<Dropped> = dropped.iter().map(kind_of).collect();
     let project_open = app.state.platform.project_lifecycle.is_open();
     let start_screen = !project_open || app.state.project.project_launcher_open;
+    #[cfg(not(target_arch = "wasm32"))]
+    if !start_screen && model_files_dropped(ctx, app, &dropped, &kinds) {
+        return;
+    }
     if kinds.iter().all(|kind| *kind == Dropped::Other) {
         // The start screen has no page that takes a file of its own.
         if start_screen {
@@ -95,6 +100,60 @@ pub(crate) fn open_dropped_file(ctx: &Context, app: &mut RSpiceApp) {
         Dropped::Deck => open_deck(app, file),
         Dropped::Other => {}
     }
+}
+
+/// The extensions only a model file is written under: a dropped file with
+/// one of these is a model file on the Design canvas too, where a deck
+/// dropped is a deck.
+#[cfg(not(target_arch = "wasm32"))]
+const MODEL_FILE_EXTENSIONS: [&str; 7] = ["lib", "sub", "mod", "model", "inc", "scs", "ngspice"];
+
+/// Read model files dropped on the Models page, where every file that is not
+/// a project or a schematic is one, or on the Design canvas, where a file
+/// written under a model file's extension is one. True when the drop was
+/// taken. A Verilog-A source is left to the page that takes it anywhere.
+#[cfg(not(target_arch = "wasm32"))]
+fn model_files_dropped(
+    ctx: &Context,
+    app: &mut RSpiceApp,
+    dropped: &[DroppedFile],
+    kinds: &[Dropped],
+) -> bool {
+    let extension = |file: &DroppedFile| {
+        Path::new(&name_of(file))
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default()
+    };
+    if dropped
+        .iter()
+        .any(|file| matches!(extension(file).as_str(), "va" | "vams"))
+    {
+        return false;
+    }
+    let taken = match app.state.workbench.workspace {
+        Workspace::Models => kinds
+            .iter()
+            .all(|kind| matches!(kind, Dropped::Deck | Dropped::Other)),
+        Workspace::Design => dropped
+            .iter()
+            .all(|file| MODEL_FILE_EXTENSIONS.contains(&extension(file).as_str())),
+        _ => false,
+    };
+    if !taken {
+        return false;
+    }
+    ctx.input_mut(|input| input.raw.dropped_files.clear());
+    let paths = dropped
+        .iter()
+        .filter_map(|file| file.path.clone())
+        .collect();
+    rspice_app_models::workbench::models::ModelsFeature::read_model_files(
+        &mut crate::workbench::features::cx(app),
+        paths,
+    );
+    true
 }
 
 /// A project opens as File > Open recent opens one: its unsaved work

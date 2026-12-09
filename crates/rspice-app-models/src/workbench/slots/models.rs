@@ -19,6 +19,8 @@ pub struct ModelsState {
     /// it is allowed back into the runtime editor.
     pub model_editor_recovery:
         Option<crate::workbench::documents::model_editor::ModelEditorRecoveryDraft>,
+    /// Add model file…: the files being read, then the sheet listing them.
+    pub model_files: crate::workbench::models::model_files::ModelFilesState,
 }
 
 impl ModelsState {

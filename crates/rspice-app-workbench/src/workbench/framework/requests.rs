@@ -752,6 +752,19 @@ impl Request for CellHousekeeping {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
+/// Bring the Verilog-A files at `files` into the project through the
+/// Verilog-A import form, as a drop on the Verilog-A page does. Raised by
+/// Add model file… for the Verilog-A files on its sheet, and taken straight
+/// after the call that raised it.
+#[derive(Clone, Debug)]
+pub struct ImportVerilogAFiles {
+    pub files: Vec<std::path::PathBuf>,
+}
+
+impl Request for ImportVerilogAFiles {
+    const DRAIN: Drain = Drain::AfterContribution;
+}
+
 /// Show the catalog model `model` of `library` on the Models workspace's
 /// catalog. Raised by the schematic's component inspector, and taken
 /// straight after the call that raised it.

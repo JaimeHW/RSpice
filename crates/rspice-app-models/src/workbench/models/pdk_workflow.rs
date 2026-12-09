@@ -16,7 +16,7 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::models::ModelsFeature;
 
 /// The refusal every model operation gives while another one is running.
-const MODEL_OPERATION_RUNNING: &str = "A model import or refresh is already running.";
+pub(super) const MODEL_OPERATION_RUNNING: &str = "A model import or refresh is already running.";
 
 #[cfg(target_arch = "wasm32")]
 struct BrowserModelImport {
@@ -404,7 +404,6 @@ impl ModelsFeature {
                 .record(LogSeverity::Error, LogSource::Studio, message);
         }
     }
-
 }
 
 #[cfg(not(target_arch = "wasm32"))]

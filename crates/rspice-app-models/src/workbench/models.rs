@@ -7,6 +7,7 @@
 
 pub mod commands;
 pub mod model_editor_workflow;
+pub mod model_files;
 pub mod pdk_workflow;
 pub mod workspace_state;
 
@@ -27,8 +28,8 @@ use crate::workbench::slots::ModelsState;
 use crate::workbench::state::{WorkbenchSession, Workspace};
 use commands::ModelsCommand;
 use model_editor_workflow::{
-    ModelEditorWorkflow, request_model_editor_workflow,
-    selected_model_for_project_copy, selected_project_model_for_editor,
+    ModelEditorWorkflow, request_model_editor_workflow, selected_model_for_project_copy,
+    selected_project_model_for_editor,
 };
 
 /// The models feature.
@@ -64,8 +65,11 @@ impl Feature for ModelsFeature {
 const DIALOGS: &[FeatureDialog<ModelsFeature>] = &[
     FeatureDialog {
         key: DialogKey("models.model_files"),
-        is_open: |_| false,
-        render: ModelsFeature::pump_model_catalog_operations,
+        is_open: |models| models.model_files.is_open(),
+        render: |cx, ctx| {
+            ModelsFeature::pump_model_catalog_operations(cx, ctx);
+            ModelsFeature::show_model_file_sheet(cx, ctx);
+        },
     },
     FeatureDialog {
         key: DialogKey("models.models_view"),
@@ -155,7 +159,9 @@ fn model_editor_parts<'a>(cx: &'a mut Cx<'_, ModelsFeature>) -> ModelEditorParts
 fn command_enabled(command: ModelsCommand, reads: &CommandReads<'_>) -> bool {
     let state = reads.state;
     match command {
-        ModelsCommand::ModelNew => !reads.model.safe_mode.project_read_only(),
+        ModelsCommand::ModelNew | ModelsCommand::AddModelFile => {
+            !reads.model.safe_mode.project_read_only()
+        }
         ModelsCommand::ModelCreateProjectCopy => {
             selected_model_for_project_copy(model_editor_reads(reads)).is_ok()
         }
@@ -178,7 +184,7 @@ fn command_enabled(command: ModelsCommand, reads: &CommandReads<'_>) -> bool {
 fn disabled_reason(command: ModelsCommand, reads: &CommandReads<'_>) -> &'static str {
     let state = reads.state;
     match command {
-        ModelsCommand::ModelNew => "the project is open read-only",
+        ModelsCommand::ModelNew | ModelsCommand::AddModelFile => "the project is open read-only",
         ModelsCommand::ModelCreateProjectCopy => {
             selected_model_for_project_copy(model_editor_reads(reads))
                 .err()
@@ -207,8 +213,8 @@ impl CommandSet for ModelsCommand {
         self.declared_spec()
     }
 
-    /// The pages, the PDK paths and the rescan run whenever the shell lets
-    /// them through. The editor and the project copy need one coherent
+    /// The pages run whenever the shell lets them through, and Add model
+    /// file… whenever the project can change. The editor and the project copy need one coherent
     /// selected model, and the editor's workflows need the candidate it has
     /// open in the state each one acts on.
     fn availability(self, reads: &Reads<'_, ModelsFeature>) -> CommandAvailability {
@@ -228,6 +234,7 @@ impl CommandSet for ModelsCommand {
                 cx.wb.activate(Workspace::Models);
                 cx.state.models_page = page;
             }
+            Self::AddModelFile => ModelsFeature::add_model_files(cx),
             // The Models workspace draws its own dialogs.
             Self::ModelNew => {
                 cx.wb.activate(Workspace::Models);

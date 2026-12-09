@@ -170,6 +170,7 @@ const FILE_MENU: &[MenuEntry] = &[
     command(ShellCommand::RevertActiveDocument).access('D'),
     project(ProjectCommand::Properties),
     Separator,
+    models(ModelsCommand::AddModelFile),
     MenuEntry::submenu("Import", IMPORT_MENU).access('I'),
     MenuEntry::submenu("Export", EXPORT_MENU).access('E'),
     Separator,

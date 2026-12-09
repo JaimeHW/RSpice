@@ -14,6 +14,8 @@ use crate::workbench::framework::command_registry::{CommandFlags, CommandOwner, 
 pub enum ModelsCommand {
     /// Open the Models workspace on one of its pages.
     Page(ModelsPage),
+    /// Read model files the engineer picks and add them to the project.
+    AddModelFile,
     /// Create a project model: the device type first, then its card with the
     /// type's parameters at their defaults.
     ModelNew,
@@ -25,10 +27,11 @@ pub enum ModelsCommand {
 
 impl ModelsCommand {
     /// Every command of the feature.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Page(ModelsPage::Models),
         Self::Page(ModelsPage::Corners),
         Self::Page(ModelsPage::Bins),
+        Self::AddModelFile,
         Self::ModelNew,
         Self::ModelCreateProjectCopy,
         Self::ModelEditor,
@@ -42,6 +45,7 @@ impl ModelsCommand {
             Self::Page(ModelsPage::Models) => ids::MODELS_CATALOG,
             Self::Page(ModelsPage::Corners) => CommandKey::new("corner-sections"),
             Self::Page(ModelsPage::Bins) => CommandKey::new("model-bins"),
+            Self::AddModelFile => CommandKey::new("add-model-file"),
             Self::ModelNew => CommandKey::new("model-new"),
             Self::ModelCreateProjectCopy => CommandKey::new("model-create-project-copy"),
             Self::ModelEditor => CommandKey::new("model-editor"),
@@ -73,6 +77,7 @@ impl ModelsCommand {
             Self::Page(ModelsPage::Models) => ("Models", page),
             Self::Page(ModelsPage::Corners) => ("Corners & sections", page),
             Self::Page(ModelsPage::Bins) => ("Bins & geometry", page),
+            Self::AddModelFile => ("Add model file…", writes),
             Self::ModelNew => ("New model…", writes),
             Self::ModelCreateProjectCopy => ("Create editable project copy", writes),
             Self::ModelEditor => ("Edit model…", writes),
