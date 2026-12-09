@@ -1617,12 +1617,30 @@ impl Diode {
         }
     }
 
-    /// LTspice's junction law, which the default dialect follows: the IS
-    /// exponential and the IBV breakdown exponential summed at every bias,
-    /// with no IBV matching (see
-    /// [`ResolvedDiodeJunction::current_and_conductance`]).
+    /// LTspice's junction law, which the default dialect follows for the
+    /// diodes LTspice has: the IS exponential and the IBV breakdown
+    /// exponential summed at every bias, with no IBV matching (see
+    /// [`ResolvedDiodeJunction::current_and_conductance`]), NBV=1, the
+    /// AREA*M/GMIN conductance limit, the IKF knee on forward current
+    /// alone, an IKF however small, and TBV1 as a scale on BV.
+    ///
+    /// LTspice has no LEVEL=3 diode (26.1.1 rejects the card with "Invalid
+    /// level parameter"): the geometric diode is ngspice's, so a LEVEL=3
+    /// card keeps ngspice's law in the default dialect too. Foundry cards
+    /// were extracted against that law. Under LTspice's, GF180MCU's dnwps
+    /// diode (IBV=1e-3 A/m^2 on 100 um^2) drew 2.13e-7 A at -30.98 V and
+    /// 125 C, where ngspice-46 draws 1.12e-4 A.
     fn follows_ltspice_junction_law(&self) -> bool {
-        !self.ngspice_dialect && !self.xyce_dialect
+        !self.ngspice_dialect && !self.xyce_dialect && self.level != DiodeLevel::Geometric
+    }
+
+    /// Whether the card is read as ngspice reads it: in the ngspice dialect,
+    /// and for a LEVEL=3 card outside the Xyce dialect (see
+    /// [`Self::follows_ltspice_junction_law`]). This decides the readings
+    /// where the default dialect takes LTspice's instead: TBV1 as ngspice's
+    /// TCV, and ngspice's floor on IKF.
+    fn reads_card_as_ngspice(&self) -> bool {
+        !self.xyce_dialect && !self.follows_ltspice_junction_law()
     }
 
     /// LTspice's breakdown knee current: IBV, 1e-10 A when omitted, scaled
@@ -1942,15 +1960,15 @@ impl Diode {
     /// 17.2.4's breakdown with TBV1=1e-3 and TBV2=1e-5 sits at 4.88945 V at
     /// -40 C, 5.21945 V at 60 C and 5.63145 V at 100 C for BV=5, measured
     /// from the model's TNOM. A card that names TCV gets ngspice's, and so
-    /// does TBV1 in the ngspice dialect, where it is ngspice's alias of TCV
-    /// (`dio.c:121`, law `diotemp.c:211-214`). Anything else gets the
+    /// does TBV1 on a card read as ngspice's, where it is ngspice's alias of
+    /// TCV (`dio.c:121`, law `diotemp.c:211-214`). Anything else gets the
     /// scaling law, which degenerates to no shift when TBV1 and TBV2 are
     /// absent.
     fn shifted_breakdown_voltage(&self, delta_t: Value) -> Option<Value> {
         let bv = self.bv?;
         let tcv = if self.temperature_model.tcv_given {
             Some(self.temperature_model.tcv)
-        } else if self.tbv1_given && self.ngspice_dialect {
+        } else if self.tbv1_given && self.reads_card_as_ngspice() {
             Some(self.tbv1)
         } else {
             None
@@ -2020,7 +2038,7 @@ impl Diode {
         // effect disabled", diosetup.c:110-116). LTspice 17.2.4 limits by
         // it however small (IKF=1e-186 draws 5.2e-94 A at 0.8 V), and so
         // does Xyce while tIKF > 0 (N_DEV_Diode.C:1280).
-        if self.ngspice_dialect && self.forward_knee_current < EPSMIN {
+        if self.reads_card_as_ngspice() && self.forward_knee_current < EPSMIN {
             self.forward_knee_current = 0.0;
         }
         self.forward_knee_current *= if self.xyce_dialect {
@@ -2445,10 +2463,10 @@ impl Diode {
     /// the breakdown exponential in reverse) until its conductance reaches
     /// AREA*M/GMIN, and on its tangent from there. Bare-diode sweeps show a
     /// slope of exactly 1e12 S at the default GMIN, 1e9 S at GMIN=1e-9 and
-    /// 1e13 S at AREA=10 or M=10. ngspice and Xyce run the exponential on.
+    /// 1e13 S at AREA=10 or M=10. ngspice and Xyce run the exponential on,
+    /// and so does a LEVEL=3 diode, which LTspice does not have.
     fn junction_conductance_limit(&self) -> Value {
-        if self.ngspice_dialect
-            || self.xyce_dialect
+        if !self.follows_ltspice_junction_law()
             || self.idealized.is_some()
             || self.junction_gmin.is_nan()
             || self.junction_gmin <= 0.0
