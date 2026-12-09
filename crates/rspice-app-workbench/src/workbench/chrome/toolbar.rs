@@ -900,7 +900,7 @@ const LABELLED_TOOL_MAX_WIDTH: f32 = 224.0;
 #[cfg(test)]
 mod tests {
     use super::*;
-        use crate::workbench::app_state::Model;
+    use crate::workbench::app_state::Model;
     use crate::workbench::framework::feature::harness::FeatureHarness;
     use crate::workbench::framework::feature::{Cx, FeatureRegistry, NoHandles};
     use crate::workbench::localization::MessageId;

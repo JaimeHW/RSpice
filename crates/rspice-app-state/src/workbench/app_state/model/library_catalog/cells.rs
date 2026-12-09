@@ -658,7 +658,7 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
-        use crate::state::{Cell, Library};
+    use crate::state::{Cell, Library};
 
     /// A view's type is the catalog's, and a view the catalog does not hold
     /// has none: it is not taken for a schematic.

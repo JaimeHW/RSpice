@@ -1714,7 +1714,10 @@ fn the_gf180_top_file_loads_with_its_sections() {
     let library = manager.get_library(&name).expect("library exists");
     for corner in ["typical", "ff", "ss", "nmos_3p3_t"] {
         assert!(
-            library.corners.keys().any(|key| key.eq_ignore_ascii_case(corner)),
+            library
+                .corners
+                .keys()
+                .any(|key| key.eq_ignore_ascii_case(corner)),
             "{corner} in {:?}",
             library.corners.keys().collect::<Vec<_>>()
         );

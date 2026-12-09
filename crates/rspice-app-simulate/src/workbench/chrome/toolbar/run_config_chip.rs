@@ -1696,15 +1696,13 @@ fn configured_pvt_count(run_set: &RunSetState) -> usize {
 mod tests {
 
     use super::*;
-    
 
     /// The chip is the product's global entry to the test manager, so the
     /// test it names has to be the test that is open — not the name the
     /// fixture project happened to ship with.
     #[test]
     fn the_idle_chip_names_the_open_test_after_a_rename() {
-        let mut model =
-            Model::session_start();
+        let mut model = Model::session_start();
         let plan_id = model
             .sim_setup
             .stable_analysis_plan()
@@ -1963,8 +1961,7 @@ mod tests {
         use rspice_simulation_contract::corner_config::{CornerBaseAnalysis, CornerConfig};
 
         let reads = |section: &str| ModelSections::chosen().with("models", &[section.to_owned()]);
-        let mut model =
-            Model::session_start();
+        let mut model = Model::session_start();
         model.sim_setup.run_set =
             crate::simulation::controller::test_execution::pvt::from_corner_config(&CornerConfig {
                 section_sets: vec![reads("TT"), reads("SS")],

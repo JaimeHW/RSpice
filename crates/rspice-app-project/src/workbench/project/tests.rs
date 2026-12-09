@@ -3,7 +3,6 @@
 //! What the shell's prologue adds, and how the commands are listed, is
 //! tested with the shell's commands.
 
-
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::harness::FeatureHarness;
 use crate::workbench::framework::requests::FocusProjectLauncherSearch;
@@ -18,10 +17,7 @@ use super::workspace_state::{ProjectLauncherFilter, ProjectPage};
 /// reads) and a new session, with every peer answering as a fresh session
 /// does.
 pub(crate) fn harness() -> FeatureHarness<ProjectFeature> {
-    FeatureHarness::with_model(
-        Model::session_start(),
-        WorkbenchSession::default(),
-    )
+    FeatureHarness::with_model(Model::session_start(), WorkbenchSession::default())
 }
 
 #[test]

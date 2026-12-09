@@ -1,7 +1,6 @@
 //! The source feature on its own, for its tests: what a test that only seeds
 //! and reads code's state runs over, in place of the application.
 
-
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::harness::FeatureHarness;
 use crate::workbench::lifecycle::project_lifecycle::mark_pristine;

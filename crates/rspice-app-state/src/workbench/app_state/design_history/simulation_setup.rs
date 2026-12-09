@@ -863,7 +863,7 @@ fn restore(
 mod tests {
     use super::*;
     use crate::simulation::plan::AnalysisDraft;
-    
+
     fn model() -> Model {
         Model::session_start()
     }

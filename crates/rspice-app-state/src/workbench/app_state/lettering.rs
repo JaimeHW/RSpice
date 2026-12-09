@@ -463,7 +463,7 @@ fn lettering_records(model: &Model, found: &Found) -> Vec<DiagnosticRecord> {
 mod tests {
     use super::*;
     use crate::state::ComponentType;
-    
+
     fn model() -> Model {
         Model::session_start()
     }

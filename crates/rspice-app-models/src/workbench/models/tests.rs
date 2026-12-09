@@ -25,10 +25,7 @@ mod commands;
 /// the model over the empty PDK configuration a test session reads, and a
 /// new session's workbench.
 pub fn harness() -> FeatureHarness<ModelsFeature> {
-    FeatureHarness::with_model(
-        Model::session_start(),
-        WorkbenchSession::default(),
-    )
+    FeatureHarness::with_model(Model::session_start(), WorkbenchSession::default())
 }
 
 /// The parts opening a model in the editor writes, over the harness.

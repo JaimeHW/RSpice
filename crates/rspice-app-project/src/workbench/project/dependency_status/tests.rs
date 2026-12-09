@@ -1,7 +1,6 @@
 //! The rows every place on the Dependencies page reads: one order and one
 //! filter over everything the project reads.
 
-
 use crate::state::Library;
 use crate::state::model_library::ModelLibrary;
 use crate::workbench::app_state::Model;

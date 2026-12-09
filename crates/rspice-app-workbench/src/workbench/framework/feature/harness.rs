@@ -478,7 +478,7 @@ fn command<F: Feature>(registry: &FeatureRegistry<F>, key: CommandKey) -> &Featu
 #[cfg(test)]
 mod tests {
     use super::*;
-        use crate::workbench::framework::feature::{ForeignAvailability, NoHandles};
+    use crate::workbench::framework::feature::{ForeignAvailability, NoHandles};
 
     const FIRST: CommandKey = CommandKey::new("first");
     const SECOND: CommandKey = CommandKey::new("second");
@@ -501,10 +501,7 @@ mod tests {
     }
 
     fn reader() -> FeatureHarness<Reader> {
-        FeatureHarness::with_model(
-            Model::session_start(),
-            WorkbenchSession::default(),
-        )
+        FeatureHarness::with_model(Model::session_start(), WorkbenchSession::default())
     }
 
     /// A context reads each command's answer, by its key and with its

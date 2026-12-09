@@ -351,7 +351,6 @@ impl RSpiceApp {
         CloudFeature::record_publish_receipt(&mut features::cx(self));
     }
 
-
     /// Have the project feature take the next project the browser finished
     /// reading or promoting, in its context, for the shell to open.
     #[cfg(target_arch = "wasm32")]

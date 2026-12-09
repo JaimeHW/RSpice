@@ -1234,7 +1234,9 @@ impl IncludeProcessor {
                 .get_mut()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             cache.retained_bytes = root_text.len();
-            cache.sources.insert(canonical.clone(), Arc::clone(&root_text));
+            cache
+                .sources
+                .insert(canonical.clone(), Arc::clone(&root_text));
         }
         let source = self.prepared_source(&canonical, root_text, abort)?;
         let sections = self.defined_sections(&source);
