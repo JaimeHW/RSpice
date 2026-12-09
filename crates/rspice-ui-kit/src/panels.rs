@@ -3499,12 +3499,25 @@ pub fn elide_chars(text: &str, max: usize) -> String {
     out
 }
 
+/// A path written with one separator: a Windows path that mixes `/` and `\`
+/// shows `\` throughout, as Windows writes it, while a path that uses one
+/// kind keeps it. Elsewhere a backslash is part of a name, not a separator.
+fn one_separator(text: &str) -> std::borrow::Cow<'_, str> {
+    if cfg!(windows) && text.contains('/') && text.contains('\\') {
+        std::borrow::Cow::Owned(text.replace('/', "\\"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
 /// Shorten a path from the middle: its root stays, and as many of its
 /// trailing components as fit, starting on a separator.
 ///
 /// The end of a path is the part that names what it points at, so the
 /// end-truncation [`elide_text`] applies to a label would cut exactly that.
 pub fn elide_path(ui: &Ui, text: &str, font: &egui::FontId, max_width: f32) -> String {
+    let text = one_separator(text);
+    let text = text.as_ref();
     let fits = |candidate: &str| {
         ui.painter()
             .layout_no_wrap(candidate.to_owned(), font.clone(), Color32::WHITE)
@@ -3558,8 +3571,11 @@ pub fn elide_path(ui: &Ui, text: &str, font: &egui::FontId, max_width: f32) -> S
 
 /// Shorten a path from the front: as many of its trailing components as
 /// fit after an ellipsis, starting on a separator, so the file's name always
-/// shows while there is room for it.
+/// shows while there is room for it. Where no folder fits before the name,
+/// the name stands alone, cut at its end only when it is too long itself.
 pub fn elide_path_front(ui: &Ui, text: &str, font: &egui::FontId, max_width: f32) -> String {
+    let text = one_separator(text);
+    let text = text.as_ref();
     let fits = |candidate: &str| {
         ui.painter()
             .layout_no_wrap(candidate.to_owned(), font.clone(), Color32::WHITE)
@@ -3587,17 +3603,27 @@ pub fn elide_path_front(ui: &Ui, text: &str, font: &egui::FontId, max_width: f32
             high = middle - 1;
         }
     }
-    if low == 0 {
-        return String::new();
-    }
     // Start the kept tail on a component boundary when one is in it.
     let tail = &graphemes[graphemes.len() - low..];
-    let tail = tail
+    if let Some(start) = tail
         .iter()
         .position(|grapheme| is_separator(grapheme))
         .filter(|&start| start + 1 < tail.len())
-        .map_or(tail, |start| &tail[start..]);
-    format!("\u{2026}{}", tail.concat())
+    {
+        return format!("\u{2026}{}", tail[start..].concat());
+    }
+    // No folder fits before the name: the name alone. Words with no folder
+    // in them keep their end.
+    match graphemes
+        .iter()
+        .rposition(|grapheme| is_separator(grapheme))
+    {
+        Some(last) if last + 1 < graphemes.len() => {
+            elide_text(ui, &graphemes[last + 1..].concat(), font, max_width)
+        }
+        _ if low == 0 => String::new(),
+        _ => format!("\u{2026}{}", tail.concat()),
+    }
 }
 
 pub fn card(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
