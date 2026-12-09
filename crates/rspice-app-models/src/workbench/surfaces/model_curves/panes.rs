@@ -348,6 +348,27 @@ fn span(values: impl Iterator<Item = f64>, log: bool) -> (f64, f64) {
 /// A value axis takes room above and below its curves; a swept one spans the
 /// sweep exactly.
 fn axis(axis: &CurveAxis, span: (f64, f64), value: bool) -> Axis {
+    // A phase is read in the steps a reader counts degrees in, each tick
+    // marked as degrees.
+    if value && !axis.log && axis.unit == "\u{b0}" {
+        let (low, high) = plot::padded_fit(span);
+        let step = match high - low {
+            s if s <= 60.0 => 15.0,
+            s if s <= 135.0 => 30.0,
+            s if s <= 400.0 => 45.0,
+            _ => 90.0,
+        };
+        let (low, high) = ((low / step).floor() * step, (high / step).ceil() * step);
+        let ticks = (0..=((high - low) / step).round() as usize)
+            .map(|at| low + at as f64 * step)
+            .collect::<Vec<_>>();
+        let mut built = Axis::with_ticks(low, high, "", &ticks);
+        built.ticks = ticks
+            .iter()
+            .map(|tick| (*tick, format!("{tick:.0}\u{b0}")))
+            .collect();
+        return built.with_label(axis.quantity.clone());
+    }
     let built = if axis.log {
         Axis::log_decades(span.0, span.1, axis.unit.clone())
     } else if value {
