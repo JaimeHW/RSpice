@@ -875,7 +875,7 @@ impl PopoverRows {
     /// The Nominal section's head: in Monte Carlo it says that the trials
     /// vary around the point.
     fn nominal_column(&self) -> Column {
-        let column = Column::name(NOMINAL_HEAD, 0.0).unsortable();
+        let column = Column::reading(NOMINAL_HEAD, 0.0).unsortable();
         if self.monte_carlo {
             column.end_text(NOMINAL_NOTE)
         } else {
@@ -927,7 +927,8 @@ fn row_font() -> egui::FontId {
 }
 
 /// A section's head band, a table's own: a table of no rows under
-/// `column`.
+/// `column`, a reading column, so its words take the popover's width rather
+/// than stopping at their own.
 fn section_head(ui: &mut Ui, id: &str, column: Column) {
     let columns = [column];
     let _ = DataTable::new(id, &columns, 0)
@@ -1151,7 +1152,7 @@ fn mode_section(ui: &mut Ui, rows: &PopoverRows, opening: bool) -> Option<RunChi
     section_head(
         ui,
         "workbench.run_chip.modes",
-        Column::name(MODE_HEAD, 0.0).unsortable(),
+        Column::reading(MODE_HEAD, 0.0).unsortable(),
     );
     let said: Vec<String> = rows
         .modes
@@ -1261,7 +1262,7 @@ fn test_section(
     section_head(
         ui,
         "workbench.run_chip.tests",
-        Column::name(PLAN_HEAD, 0.0)
+        Column::reading(PLAN_HEAD, 0.0)
             .unsortable()
             .end_number(rows.plans.len().to_string()),
     );
