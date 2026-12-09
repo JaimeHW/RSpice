@@ -5,6 +5,7 @@ mod candidate;
 pub use accepted::AcceptedProject;
 
 mod execution_context;
+mod model_file_paths;
 
 pub use execution_context::{
     PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION, ProjectExecutionContext, ProjectModelLibrary,

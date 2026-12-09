@@ -1390,6 +1390,14 @@ pub fn prepare_loaded_project(
     let crate::workbench::lifecycle::project_lifecycle::LifecycleParts {
         model, platform, ..
     } = lifecycle;
+    // A linked model file named through a path variable is read where
+    // this computer's variable names, before the saved baseline is taken.
+    let unread_model_files = project
+        .file
+        .execution_context
+        .as_mut()
+        .map(|context| context.read_path_variables(model.preferences.path_variables()))
+        .unwrap_or_default();
     let accepted_execution_context = project.file.execution_context.clone();
     let (simulation_plan, model_library_manager, mut execution_warnings) = match project
         .file
@@ -1428,6 +1436,7 @@ pub fn prepare_loaded_project(
             )
         }
     };
+    execution_warnings.extend(unread_model_files);
     project.ensure_library_model();
     match origin {
         #[cfg(not(target_arch = "wasm32"))]

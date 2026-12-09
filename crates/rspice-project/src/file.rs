@@ -146,6 +146,11 @@ pub struct ProjectFile {
     /// and by a project saved while such a library could not be read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsaved_library_files: Vec<crate::UnsavedLibraryFile>,
+    /// The path variables Preferences defined when the project was taken
+    /// to be saved: a linked model file under one is written as `$NAME/...`.
+    /// They are this computer's, so they are never written.
+    #[serde(skip)]
+    pub path_variables: std::collections::BTreeMap<String, String>,
 }
 
 impl ProjectFile {
@@ -160,6 +165,7 @@ impl ProjectFile {
             simulation_results_warning: None,
             load_repair_warning: None,
             unsaved_library_files: Vec::new(),
+            path_variables: std::collections::BTreeMap::new(),
         }
     }
 
@@ -179,6 +185,7 @@ impl ProjectFile {
             simulation_results_warning: None,
             load_repair_warning: None,
             unsaved_library_files: Vec::new(),
+            path_variables: std::collections::BTreeMap::new(),
         }
     }
 
@@ -199,6 +206,7 @@ impl ProjectFile {
             simulation_results_warning: None,
             load_repair_warning: None,
             unsaved_library_files: Vec::new(),
+            path_variables: std::collections::BTreeMap::new(),
         }
     }
 
@@ -1475,6 +1483,30 @@ impl ProjectFile {
         project
             .validate_regression_baseline_eligibility()
             .map_err(ProjectIoError::InvalidData)?;
+        // A linked model file is written by its path from the folder the
+        // file is saved in, or under a path variable, so the project and its
+        // files can move together.
+        let project = if project
+            .execution_context
+            .as_ref()
+            .is_some_and(ProjectExecutionContext::has_linked_files)
+        {
+            let mut written = project.into_owned();
+            let folder = written
+                .workspace
+                .project
+                .path
+                .as_deref()
+                .and_then(Path::parent)
+                .map(Path::to_path_buf);
+            let variables = std::mem::take(&mut written.path_variables);
+            if let Some(context) = written.execution_context.as_mut() {
+                context.write_linked_files(folder.as_deref(), &variables);
+            }
+            std::borrow::Cow::Owned(written)
+        } else {
+            project
+        };
         Ok(SavableProject { project })
     }
 }
@@ -1554,6 +1586,15 @@ pub(crate) fn finish_decoding(
     source_path: Option<&Path>,
 ) -> Result<DecodedProject, ProjectIoError> {
     let mut load_repairs = Vec::new();
+    // A linked model file is found from the folder the file is read from,
+    // or, for a file read from no folder, the one it was saved in.
+    let folder = source_path
+        .or(project.workspace.project.path.as_deref())
+        .and_then(Path::parent)
+        .map(Path::to_path_buf);
+    if let Some(context) = &mut project.execution_context {
+        context.place_linked_files(folder.as_deref());
+    }
     project.workspace.restore_occurrences();
     let unresolved_generated_bindings: usize = project
         .workspace

@@ -266,6 +266,8 @@ fn capture_snapshot_holding(
         ),
     }?;
     let mut file = file;
+    // A linked model file under a path variable is written by its variable.
+    file.path_variables = state.model.preferences.path_variables().clone();
     // A symbol edited in place leaves the sheet it is edited on in front of
     // the layout a save writes.
     if let Some(layout) = &state.model.symbol_in_place_layout {

@@ -351,8 +351,15 @@ pub(crate) fn restore_checkpoint_in_place(
     }
     let (simulation_plan, model_library_manager, warnings) =
         match checkpoint.file.execution_context.take() {
-            Some(context) => rspice_app_services::io::restore_execution_context(context)
-                .map_err(|error| format!("The checkpoint's simulation setup cannot be read: {error}"))?,
+            Some(mut context) => {
+                let unread = context.read_path_variables(state.model.preferences.path_variables());
+                let (plan, manager, mut warnings) =
+                    rspice_app_services::io::restore_execution_context(context).map_err(|error| {
+                        format!("The checkpoint's simulation setup cannot be read: {error}")
+                    })?;
+                warnings.extend(unread);
+                (plan, manager, warnings)
+            }
             None => (
                 rspice_app_state::workbench::app_state::sim_setup::SimSetupState::new_with_user_preferences(
                     &state.model.preferences,

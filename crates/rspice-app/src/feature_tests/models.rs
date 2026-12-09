@@ -8,4 +8,5 @@
 mod browser_path;
 mod commands;
 mod model_files;
+mod moved_project;
 mod studio;
