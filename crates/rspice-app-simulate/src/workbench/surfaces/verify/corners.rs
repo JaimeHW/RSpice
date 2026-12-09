@@ -66,6 +66,7 @@ pub(super) fn axis_value(point: &Point, axis: &PointAxis) -> Option<String> {
     match axis {
         PointAxis::Corner => point.corner.clone(),
         PointAxis::Sections => point.sections.clone(),
+        PointAxis::File { file } => point.file_sections(file),
         PointAxis::Supply => point
             .supply_voltage
             .map(|volts| format!("{} V", coordinate(volts))),
@@ -85,7 +86,10 @@ fn axis_number(point: &Point, axis: &PointAxis) -> Option<f64> {
     match axis {
         PointAxis::Supply => point.supply_voltage,
         PointAxis::Temperature => point.temperature_celsius,
-        PointAxis::Corner | PointAxis::Sections | PointAxis::Swept { .. } => None,
+        PointAxis::Corner
+        | PointAxis::Sections
+        | PointAxis::File { .. }
+        | PointAxis::Swept { .. } => None,
     }
 }
 
@@ -94,6 +98,7 @@ fn axis_name(axis: &PointAxis) -> String {
     match axis {
         PointAxis::Corner => "Corner".to_owned(),
         PointAxis::Sections => "Model sections".to_owned(),
+        PointAxis::File { file } => file.clone(),
         PointAxis::Supply => "Supply".to_owned(),
         PointAxis::Temperature => "Temperature".to_owned(),
         PointAxis::Swept { name, .. } => name.clone(),
@@ -478,6 +483,9 @@ pub(super) fn coordinate_cell(point: &Point, axis: &PointAxis) -> Cell {
             .sections
             .as_deref()
             .map_or_else(Cell::empty, Cell::text),
+        PointAxis::File { file } => point
+            .file_sections(file)
+            .map_or_else(Cell::empty, |sections| Cell::text(&sections)),
         PointAxis::Supply => point
             .supply_voltage
             .map_or_else(Cell::empty, |volts| reading(volts, "V")),
@@ -760,14 +768,23 @@ pub(crate) fn point_facts(model: &Model, session: &VerificationSessionState) -> 
         return Vec::new();
     };
     let point = &sheet.points[selected.point];
-    let mut conditions = [
-        PointAxis::Sections,
-        PointAxis::Supply,
-        PointAxis::Temperature,
-    ]
-    .iter()
-    .filter_map(|axis| Some((axis_name(axis), axis_value(point, axis)?)))
-    .collect::<Vec<_>>();
+    // Each file the point read sections from, where its record says which.
+    let mut axes = point
+        .sections_by_file
+        .files()
+        .iter()
+        .map(|held| PointAxis::File {
+            file: held.file.clone(),
+        })
+        .collect::<Vec<_>>();
+    if axes.is_empty() {
+        axes.push(PointAxis::Sections);
+    }
+    axes.extend([PointAxis::Supply, PointAxis::Temperature]);
+    let mut conditions = axes
+        .iter()
+        .filter_map(|axis| Some((axis_name(axis), axis_value(point, axis)?)))
+        .collect::<Vec<_>>();
     conditions.extend(
         point
             .swept_values

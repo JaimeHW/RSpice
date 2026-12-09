@@ -226,6 +226,72 @@ fn a_named_corner_heads_and_names_its_point() {
     );
 }
 
+/// A point whose record says which file each section came from is headed
+/// by a column for each file whose sections vary, named by the file, and
+/// never by the sections of every file run together.
+#[test]
+fn sections_read_file_by_file_head_a_column_per_file_that_varies() {
+    let read = |foundry: &[&str], vendor: &str, nominal: bool, corner: &str| {
+        let names = |sections: &[&str]| {
+            sections
+                .iter()
+                .map(|section| (*section).to_owned())
+                .collect::<Vec<_>>()
+        };
+        let sections = rspice_vocabulary::product::ModelSections::chosen()
+            .with("foundry.lib", &names(foundry))
+            .with("vendor.lib", &names(&[vendor]))
+            .with("passives.lib", &names(&["typ"]));
+        at("", 1.8, 27.0, nominal)
+            .reading(sections)
+            .with_corner(Some(corner.to_owned()))
+            .expect("a valid corner name")
+    };
+    let specifications = vec![limit("pm", Some(45.0), None, "deg")];
+    let policy = SpecificationPolicy::default();
+    let run = history(vec![
+        measured(
+            AnalysisType::Ac,
+            Some(read(&["typical", "diode_typical"], "typ", true, "nominal")),
+            &[("pm", 61.0)],
+        ),
+        measured(
+            AnalysisType::Ac,
+            Some(read(&["ff", "diode_ff"], "fast", false, "fast")),
+            &[("pm", 52.0)],
+        ),
+        measured(
+            AnalysisType::Ac,
+            Some(read(&["fs", "diode_typical"], "typ", false, "fast_slow")),
+            &[("pm", 47.0)],
+        ),
+    ]);
+    let sheet = build(&specifications, &policy, &run, None);
+    assert_rows_agree(&sheet, &specifications, &policy, &run);
+
+    // The passives' file reads one section throughout, so it heads nothing.
+    let file = |name: &str| PointAxis::File {
+        file: name.to_owned(),
+    };
+    assert_eq!(
+        sheet.axes,
+        [PointAxis::Corner, file("foundry.lib"), file("vendor.lib")]
+    );
+    assert_eq!(
+        sheet.points[0].file_sections("foundry.lib").as_deref(),
+        Some("typical + diode_typical")
+    );
+    assert_eq!(
+        sheet.points[1].file_sections("VENDOR.lib").as_deref(),
+        Some("fast")
+    );
+    assert_eq!(sheet.points[2].label, "fast_slow");
+    assert_eq!(
+        sheet.points[2].sections.as_deref(),
+        Some("fs + diode_typical, typ, typ")
+    );
+}
+
 /// A sweep solved inside one analysis gives its members as points: a
 /// temperature sweep, a temperature each.
 #[test]

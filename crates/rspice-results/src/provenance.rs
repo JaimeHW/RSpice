@@ -2,7 +2,9 @@
 
 use std::collections::HashSet;
 
-use rspice_vocabulary::product::{AnalysisInstanceId, ContentDigest, ObjectRevision};
+use rspice_vocabulary::product::{
+    AnalysisInstanceId, ContentDigest, ModelSections, ObjectRevision,
+};
 
 /// Durable source domain for a prepared analysis identity.
 ///
@@ -47,6 +49,10 @@ pub struct AnalysisResultPvtPoint {
     /// The model sections the point read in place of the test's own choice,
     /// by name (`ss`, `ss, bjt_slow`): empty for the test's own choice.
     sections: String,
+    /// The same sections file by file, where the run said which file each
+    /// was read from: empty for the test's own choice, and for a point
+    /// recorded by its words alone.
+    sections_by_file: ModelSections,
     supply_voltage: Option<f64>,
     temperature_celsius: f64,
     corner_contract: Option<ContentDigest>,
@@ -150,6 +156,7 @@ impl AnalysisResultSweptValue {
 impl PartialEq for AnalysisResultPvtPoint {
     fn eq(&self, other: &Self) -> bool {
         self.sections == other.sections
+            && self.sections_by_file == other.sections_by_file
             && self.supply_voltage.map(f64::to_bits) == other.supply_voltage.map(f64::to_bits)
             && self.temperature_celsius.to_bits() == other.temperature_celsius.to_bits()
             && self.corner_contract == other.corner_contract
@@ -194,6 +201,7 @@ impl AnalysisResultPvtPoint {
         }
         Ok(Self {
             sections,
+            sections_by_file: ModelSections::chosen(),
             supply_voltage,
             temperature_celsius,
             corner_contract,
@@ -277,6 +285,22 @@ impl AnalysisResultPvtPoint {
     #[must_use]
     pub fn sections(&self) -> &str {
         &self.sections
+    }
+
+    /// The point as reading `sections`, file by file: the record keeps each
+    /// file's sections and states them in their words.
+    #[must_use]
+    pub fn reading(mut self, sections: ModelSections) -> Self {
+        self.sections = sections.words();
+        self.sections_by_file = sections;
+        self
+    }
+
+    /// The sections the point read, file by file: empty for the test's own
+    /// choice, and for a point recorded by its words alone.
+    #[must_use]
+    pub const fn sections_by_file(&self) -> &ModelSections {
+        &self.sections_by_file
     }
 
     /// The design-variable and source values this point was solved at, in the

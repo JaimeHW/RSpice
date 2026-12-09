@@ -37,8 +37,8 @@ use rspice_results::specification::{
 use rspice_results::specification_verdict::SpecificationVerdict;
 use rspice_results::waveform::RetainedWaveform;
 use rspice_vocabulary::product::{
-    AnalysisInstanceId, ContentDigest, DatasetId, DerivedAnalysisIdentity, JobId, ModelSourceId,
-    ObjectRevision, RunId, SimulationPlanId,
+    AnalysisInstanceId, ContentDigest, DatasetId, DerivedAnalysisIdentity, JobId, ModelSections,
+    ModelSourceId, ObjectRevision, RunId, SimulationPlanId,
 };
 use rspice_vocabulary::run_log::RunLog;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -1006,6 +1006,10 @@ pub struct ProjectAnalysisResultPvtPoint {
     /// by name. Absent for the test's own choice.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sections: String,
+    /// The same sections file by file, where the run said which file each
+    /// was read from. Absent for the test's own choice.
+    #[serde(default, skip_serializing_if = "ModelSections::is_chosen")]
+    pub sections_by_file: ModelSections,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supply_voltage: Option<f64>,
     pub temperature_celsius: f64,
@@ -1030,6 +1034,7 @@ pub struct ProjectAnalysisResultPvtPoint {
 impl PartialEq for ProjectAnalysisResultPvtPoint {
     fn eq(&self, other: &Self) -> bool {
         self.sections == other.sections
+            && self.sections_by_file == other.sections_by_file
             && self.supply_voltage.map(f64::to_bits) == other.supply_voltage.map(f64::to_bits)
             && self.temperature_celsius.to_bits() == other.temperature_celsius.to_bits()
             && self.corner_contract == other.corner_contract
@@ -1053,7 +1058,14 @@ impl ProjectAnalysisResultPvtPoint {
         )?
         .with_swept_values(self.swept_values)?
         .with_corner(self.corner)
-        .map(|point| point.with_trial(self.trial))
+        .map(|point| {
+            let point = point.with_trial(self.trial);
+            if self.sections_by_file.is_chosen() {
+                point
+            } else {
+                point.reading(self.sections_by_file)
+            }
+        })
     }
 }
 
@@ -1061,6 +1073,7 @@ impl From<&AnalysisResultPvtPoint> for ProjectAnalysisResultPvtPoint {
     fn from(point: &AnalysisResultPvtPoint) -> Self {
         Self {
             sections: point.sections().to_owned(),
+            sections_by_file: point.sections_by_file().clone(),
             supply_voltage: point.supply_voltage(),
             temperature_celsius: point.temperature_celsius(),
             corner_contract: point.corner_contract(),
@@ -1554,7 +1567,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for PersistedField<T> {
 }
 
 /// The result-history schema this build writes, and the only one it reads.
-const PROJECT_SIMULATION_RESULTS_SCHEMA_VERSION: u32 = 63;
+const PROJECT_SIMULATION_RESULTS_SCHEMA_VERSION: u32 = 64;
 
 fn analysis_type_key(analysis_type: AnalysisType) -> &'static str {
     match analysis_type {

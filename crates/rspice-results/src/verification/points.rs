@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use rspice_vocabulary::product::ContentDigest;
+use rspice_vocabulary::product::{ContentDigest, FileSections, ModelSections};
 
 use crate::analysis_result::AnalysisResult;
 use crate::family_measurements::FamilyMemberId;
@@ -38,6 +38,9 @@ pub struct Point {
     /// The model sections the point read in place of the test's own
     /// choice, when it read any.
     pub sections: Option<String>,
+    /// The same sections file by file, where the point's record says which
+    /// file each was read from.
+    pub sections_by_file: ModelSections,
     /// The supply, when the run swept one.
     pub supply_voltage: Option<f64>,
     /// The temperature, when the point names one.
@@ -55,14 +58,32 @@ pub struct Point {
     pub source: PointSource,
 }
 
+impl Point {
+    /// The sections the point read from `file`, joined by `+`; `None` where
+    /// its record names none for that file.
+    #[must_use]
+    pub fn file_sections(&self, file: &str) -> Option<String> {
+        self.sections_by_file
+            .files()
+            .iter()
+            .find(|held| held.file.eq_ignore_ascii_case(file))
+            .map(FileSections::words)
+    }
+}
+
 /// A coordinate that varies across a run's points, so a view heads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PointAxis {
     /// The named corner that made the point; first wherever a point of the
     /// run has one.
     Corner,
-    /// The model sections a point read.
+    /// The model sections a point read, where its record does not say
+    /// which file each was read from.
     Sections,
+    /// The sections a point read from one model file, named by the file.
+    File {
+        file: String,
+    },
     Supply,
     Temperature,
     /// A design variable or source the run set swept, or the target of a
@@ -244,6 +265,7 @@ enum PointKey {
     Deck,
     Attributed {
         sections: String,
+        sections_by_file: ModelSections,
         supply_voltage: Option<u64>,
         temperature_celsius: u64,
         corner_contract: Option<ContentDigest>,
@@ -266,6 +288,7 @@ impl PointKey {
         if record.trial().is_some() {
             return Self::Attributed {
                 sections: record.sections().to_owned(),
+                sections_by_file: record.sections_by_file().clone(),
                 supply_voltage: record.supply_voltage().map(f64::to_bits),
                 temperature_celsius: record.temperature_celsius().to_bits(),
                 corner_contract: record.corner_contract(),
@@ -276,6 +299,7 @@ impl PointKey {
         }
         Self::Attributed {
             sections: record.sections().to_owned(),
+            sections_by_file: record.sections_by_file().clone(),
             supply_voltage: record.supply_voltage().map(f64::to_bits),
             temperature_celsius: record.temperature_celsius().to_bits(),
             corner_contract: record.corner_contract(),
@@ -333,6 +357,7 @@ fn deck_point() -> Point {
     Point {
         corner: None,
         sections: None,
+        sections_by_file: ModelSections::chosen(),
         supply_voltage: None,
         temperature_celsius: None,
         swept_values: Vec::new(),
@@ -347,6 +372,7 @@ fn attributed_point(record: &AnalysisResultPvtPoint) -> Point {
     let mut point = Point {
         corner: record.drawn_at().map(str::to_owned),
         sections: Some(record.sections().to_owned()).filter(|sections| !sections.is_empty()),
+        sections_by_file: record.sections_by_file().clone(),
         supply_voltage: record.supply_voltage(),
         temperature_celsius: Some(record.temperature_celsius()),
         swept_values: record.swept_values().to_vec(),
@@ -368,6 +394,7 @@ fn corner_point(member: &FamilyMemberId, label: &str, temperature: Option<f64>) 
     let mut point = Point {
         corner: None,
         sections: parsed.as_ref().and_then(|corner| corner.0.clone()),
+        sections_by_file: ModelSections::chosen(),
         supply_voltage: parsed.as_ref().map(|corner| corner.1),
         temperature_celsius: parsed.as_ref().map(|corner| corner.2).or(temperature),
         swept_values: Vec::new(),
@@ -403,6 +430,7 @@ fn sweep_point(member: &FamilyMemberId, target: &str, value: f64) -> Point {
     let mut point = Point {
         corner: None,
         sections: None,
+        sections_by_file: ModelSections::chosen(),
         supply_voltage: None,
         temperature_celsius: temperature.then_some(value),
         swept_values: if temperature {
@@ -482,6 +510,7 @@ fn short_label(point: &Point, axes: &[PointAxis]) -> String {
         .filter_map(|axis| match axis {
             PointAxis::Corner => point.corner.clone(),
             PointAxis::Sections => sections_text(point),
+            PointAxis::File { file } => point.file_sections(file),
             PointAxis::Supply => supply_text(point),
             PointAxis::Temperature => temperature_text(point),
             PointAxis::Swept { axis, name } => point
@@ -515,8 +544,36 @@ fn varying_axes(points: &[Point]) -> Vec<PointAxis> {
     if varies(points.iter().map(|point| point.corner.clone())) {
         axes.push(PointAxis::Corner);
     }
-    if varies(points.iter().map(|point| point.sections.clone())) {
-        axes.push(PointAxis::Sections);
+    // A record that says which file each section came from heads a column
+    // per file; one that names its sections alone heads one for them all.
+    if points
+        .iter()
+        .any(|point| point.sections.is_some() && point.sections_by_file.is_chosen())
+    {
+        if varies(points.iter().map(|point| point.sections.clone())) {
+            axes.push(PointAxis::Sections);
+        }
+    } else {
+        let mut files: Vec<&str> = Vec::new();
+        for held in points
+            .iter()
+            .flat_map(|point| point.sections_by_file.files())
+        {
+            if !files
+                .iter()
+                .any(|file| file.eq_ignore_ascii_case(&held.file))
+            {
+                files.push(&held.file);
+            }
+        }
+        files.sort_by_key(|file| file.to_ascii_lowercase());
+        for file in files {
+            if varies(points.iter().map(|point| point.file_sections(file))) {
+                axes.push(PointAxis::File {
+                    file: file.to_owned(),
+                });
+            }
+        }
     }
     if varies(
         points

@@ -94,7 +94,9 @@ pub(super) fn attributed_pvt_point(
     .with_swept_values(swept_values)?
     .with_corner(point.corner.clone())
     .map(|attributed| {
-        attributed.with_trial(point.monte_carlo.as_ref().and_then(|(trial, _)| *trial))
+        attributed
+            .with_trial(point.monte_carlo.as_ref().and_then(|(trial, _)| *trial))
+            .reading(point.sections.clone())
     })
 }
 

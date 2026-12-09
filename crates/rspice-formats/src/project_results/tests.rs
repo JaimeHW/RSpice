@@ -141,6 +141,24 @@ fn a_pvt_points_swept_values_survive_the_project_file() {
     let plain = AnalysisResultPvtPoint::new("TT", Some(1.8), 27.0, None, true).unwrap();
     let (text, _) = round_trip(plain);
     assert!(!text.contains("swept_values"), "{text}");
+    assert!(!text.contains("sections_by_file"), "{text}");
+
+    // A point a run recorded file by file reads back file by file.
+    let by_file = AnalysisResultPvtPoint::new("", Some(1.8), 27.0, None, false)
+        .unwrap()
+        .reading(
+            ModelSections::chosen()
+                .with("foundry.lib", &["ff".to_owned(), "diode_ff".to_owned()])
+                .with("vendor.lib", &["fast".to_owned()]),
+        );
+    let (text, restored) = round_trip(by_file);
+    assert!(text.contains("\"sections_by_file\""), "{text}");
+    let restored = restored.pvt_point().expect("the point restores");
+    assert_eq!(restored.sections(), "ff + diode_ff, fast");
+    assert_eq!(
+        restored.sections_by_file().of("vendor.lib"),
+        Some(["fast".to_owned()].as_slice())
+    );
 
     let unnamed = vec![AnalysisResultSweptValue {
         axis: AnalysisResultSweptAxis::Parameter,
@@ -148,7 +166,8 @@ fn a_pvt_points_swept_values_survive_the_project_file() {
         value: "2p".to_owned(),
     }];
     let stored = ProjectAnalysisResultPvtPoint {
-        process: "TT".to_owned(),
+        sections: "TT".to_owned(),
+        sections_by_file: ModelSections::chosen(),
         supply_voltage: None,
         temperature_celsius: 27.0,
         corner_contract: None,
