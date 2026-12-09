@@ -33,6 +33,9 @@ pub struct ModelDocument {
     /// model.
     pub key: String,
     pub name: String,
+    /// The card its curves are drawn from: its own name, or its first size
+    /// bin's.
+    pub card: String,
     /// The library the part was read from.
     pub library: Option<String>,
     /// Where the model is written, as its tab's line says it.
@@ -81,6 +84,7 @@ pub fn open_part(workspace: &mut super::ModelsWorkspace, catalog: &Catalog, part
         workspace.documents.push(ModelDocument {
             key: part.key.clone(),
             name: part.name.clone(),
+            card: part.card.clone(),
             library: part.library.clone(),
             source_name: part.source_name.clone(),
             path: part.path.clone(),
@@ -106,6 +110,7 @@ pub fn open_new_card(workspace: &mut super::ModelsWorkspace, name: &str, spice_t
     workspace.documents.push(ModelDocument {
         key: key.clone(),
         name: name.to_owned(),
+        card: name.to_owned(),
         library: None,
         source_name: "this project".to_owned(),
         path: None,
@@ -356,7 +361,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
     }
     // The curves, from the text as it stands.
     let now = document.text.to_string();
-    let name = document.name.clone();
+    let name = document.card.clone();
     let subcircuit = document.subcircuit;
     let spice_type = read.spice_type.clone();
     if curves_width > 0.0 {

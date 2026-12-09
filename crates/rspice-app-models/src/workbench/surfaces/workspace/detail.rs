@@ -100,7 +100,14 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
     let placement = library
         .as_ref()
         .map(|library| crate::state::part_placement::plan_library_placement(library, &part.name));
-    let line = format!("{} \u{b7} {}", part.kind, written_at(part));
+    let line = match part.bins {
+        1 => format!("{} \u{b7} {}", part.kind, written_at(part)),
+        bins => format!(
+            "{} \u{b7} {bins} size bins \u{b7} {}",
+            part.kind,
+            written_at(part)
+        ),
+    };
     head(ui, &part.name, true, &line, |ui| {
         let edit_label = if project_owned {
             "Edit"
@@ -215,7 +222,7 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
             super::super::model_curves::show_part_curves(
                 ui,
                 &library,
-                &part.name,
+                &part.card,
                 kind,
                 &mut cx.state.model_curves,
             );

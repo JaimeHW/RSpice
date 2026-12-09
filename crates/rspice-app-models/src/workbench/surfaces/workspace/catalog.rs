@@ -121,6 +121,11 @@ pub struct PartRow {
     /// Unique: the source's library and the part's name.
     pub key: String,
     pub name: String,
+    /// The card a run reads for it: its own name, or for a part a foundry
+    /// writes as size bins, its first bin's.
+    pub card: String,
+    /// How many size bins the part is written as; one for most parts.
+    pub bins: usize,
     pub library: Option<String>,
     pub source: SourceKey,
     pub source_name: String,
@@ -277,6 +282,8 @@ pub fn build(model: &Model) -> Catalog {
                 .push("RSpice library".to_owned());
             PartRow {
                 key: format!("rspice\u{1f}{name}"),
+                card: name.clone(),
+                bins: 1,
                 name: name.clone(),
                 library: None,
                 source: SourceKey::RSpiceLibrary,
@@ -429,14 +436,31 @@ fn library_parts(library: &ModelLibrary, key: &SourceKey, source_name: &str) -> 
                 right.0.name.to_ascii_lowercase(),
             ))
     });
+    // A foundry writes one device as size bins, `nmos_3p3.0` to `.15`: the
+    // bins are one part, under the name a design gives it.
+    let mut bins = BTreeMap::<String, usize>::new();
+    for (card, _) in &cards {
+        if let Some(base) = bin_base(&card.name) {
+            *bins.entry(base.to_ascii_uppercase()).or_default() += 1;
+        }
+    }
+    let binned = |name: &str| {
+        bin_base(name).and_then(|base| {
+            let count = bins.get(&base.to_ascii_uppercase()).copied()?;
+            (count > 1).then(|| (base.to_owned(), count))
+        })
+    };
     for (card, section) in cards {
-        if !seen.insert(card.name.to_ascii_uppercase()) {
+        let (name, count) = binned(&card.name).unwrap_or_else(|| (card.name.clone(), 1));
+        if !seen.insert(name.to_ascii_uppercase()) {
             continue;
         }
         let text = text_of(card.file_path.as_ref(), &card.name, false);
         parts.push(PartRow {
-            key: format!("{}\u{1f}{}", library.name, card.name),
-            name: card.name.clone(),
+            key: format!("{}\u{1f}{name}", library.name),
+            card: card.name.clone(),
+            bins: count,
+            name,
             library: Some(library.name.clone()),
             source: key.clone(),
             source_name: source_name.to_owned(),
@@ -467,6 +491,8 @@ fn library_parts(library: &ModelLibrary, key: &SourceKey, source_name: &str) -> 
         let text = text_of(interface.file_path.as_ref(), &interface.name, true);
         parts.push(PartRow {
             key: format!("{}\u{1f}{}", library.name, interface.name),
+            card: interface.name.clone(),
+            bins: 1,
             name: interface.name.clone(),
             library: Some(library.name.clone()),
             source: key.clone(),
@@ -617,4 +643,10 @@ fn ratings(card: &DeviceModel) -> Vec<(&'static str, String)> {
         _ => {}
     }
     ratings
+}
+
+/// The device a size bin's card is one bin of: `nmos_3p3` for `nmos_3p3.4`.
+fn bin_base(name: &str) -> Option<&str> {
+    let (base, bin) = name.rsplit_once('.')?;
+    (!base.is_empty() && !bin.is_empty() && bin.chars().all(|c| c.is_ascii_digit())).then_some(base)
 }
