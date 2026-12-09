@@ -376,8 +376,9 @@ const NAME_LEAST: f32 = 120.0;
 /// The least Location is cut to beside a long name: a short path whole.
 const LOCATION_LEAST: f32 = 120.0;
 
-/// The widths Contents and Location take to show every row whole, measured
-/// when the rows change, not on every frame.
+/// The widths Contents and Location take to show every row whole, a path
+/// by its name, measured when the rows change, not on every frame. More of a
+/// path shows where its column is widened.
 fn fitted_widths(ui: &Ui, view: &LedgerView) -> [f32; 2] {
     derived(
         ui.ctx(),
@@ -388,12 +389,28 @@ fn fitted_widths(ui: &Ui, view: &LedgerView) -> [f32; 2] {
                 let cells: Vec<Cell> = view
                     .rows
                     .iter()
-                    .map(|row| ledger_cell(row, column))
+                    .map(|row| {
+                        let mut cell = ledger_cell(row, column);
+                        if column == LedgerColumn::Location && row.resolved.is_some() {
+                            cell.text = path_name(&row.location).to_owned();
+                        }
+                        cell
+                    })
                     .collect();
                 fitted_width(ui, column.head(), &cells)
             })
         },
     )
+}
+
+/// The last step of `path`, as written on either host: the file's or the
+/// folder's own name.
+fn path_name(path: &str) -> &str {
+    path.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(path)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -469,8 +486,12 @@ fn ledger_cell(row: &DependencyRow, column: LedgerColumn) -> Cell {
             None => absent(),
         },
         LedgerColumn::Location => {
+            // A path on this computer gives way from its front, so its name
+            // shows; the whole path is under the pointer.
             let location = if row.location == UNSET {
                 absent()
+            } else if row.resolved.is_some() {
+                Cell::path(row.location.as_str())
             } else {
                 Cell::text(row.location.as_str())
             };

@@ -4,7 +4,7 @@
 //! access here, as a choice.
 
 use egui::Ui;
-use rspice_ui_kit::panels::{panel_inset, property_row_combo, section_header};
+use rspice_ui_kit::panels::{elide_path_front, panel_inset, property_row_combo, section_header};
 
 use crate::state::model_library::ModelSourceAuthority;
 use crate::ui::theme::{self, FontWeight};
@@ -162,7 +162,7 @@ pub(super) fn design_facts(ui: &mut Ui, model: &Model, name: &str) {
 
 /// A model library: where it is read from and on whose authority, its
 /// digest, its models, the sections a `.lib` card can choose, and the files
-/// it reads as a tree under the file itself, each path whole.
+/// it reads as a tree under the file itself, each on one line.
 fn model_facts(ui: &mut Ui, model: &Model, row: &DependencyRow) {
     property_row(ui, "Name", &row.library.name);
     status_rows(ui, "Status", &row.status);
@@ -203,12 +203,44 @@ fn model_facts(ui: &mut Ui, model: &Model, row: &DependencyRow) {
         ModelSourceAuthority::RetainedImport { .. }
     );
     for (depth, path) in include_tree(library) {
-        let shown = match path.file_name() {
-            Some(name) if copied => name.to_string_lossy().into_owned(),
-            _ => shown_path(path),
-        };
-        detail_text(ui, &format!("{}{shown}", "\u{2003}".repeat(depth)));
+        let indent = "\u{2003}".repeat(depth);
+        match path.file_name() {
+            Some(name) if copied => {
+                detail_text(ui, &format!("{indent}{}", name.to_string_lossy()));
+            }
+            _ => detail_path(ui, &indent, &shown_path(path)),
+        }
     }
+}
+
+/// A file's path on one line after `indent`, shortened from the front to the
+/// inspector's width so its name shows, and whole under the pointer.
+fn detail_path(ui: &mut Ui, indent: &str, path: &str) {
+    let t = Tokens::get(ui.ctx());
+    let font = theme::sans(tokens::FS_0, FontWeight::Regular);
+    let inset = panel_inset(ui).round().clamp(0.0, f32::from(i8::MAX)) as i8;
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(inset, 3))
+        .show(ui, |ui| {
+            let indent_width = ui
+                .painter()
+                .layout_no_wrap(indent.to_owned(), font.clone(), t.color.text_dim)
+                .size()
+                .x;
+            let room = (ui.available_width() - indent_width).max(0.0);
+            let shown = elide_path_front(ui, path, &font, room);
+            let response = ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!("{indent}{shown}"))
+                        .font(font.clone())
+                        .color(t.color.text_dim),
+                )
+                .truncate(),
+            );
+            if shown != path {
+                response.on_hover_text(path);
+            }
+        });
 }
 
 /// The files `library` reads, depth first from its own file, each under the
