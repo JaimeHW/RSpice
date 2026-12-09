@@ -440,14 +440,42 @@ fn library_parts(library: &ModelLibrary, key: &SourceKey, source_name: &str) -> 
         Some(name) if run.iter().any(|known| known.eq_ignore_ascii_case(name)) => 1,
         Some(_) => 2,
     };
+    // A corner that reads a section holds its parts too; the section whose
+    // text writes a part comes before the corners that read it.
+    let mut writers = BTreeMap::<String, Vec<String>>::new();
+    for content in &library.source_contents {
+        for held in held_by_section(&String::from_utf8_lossy(&content.bytes)) {
+            if let Some(section) = held.section {
+                for name in held.names {
+                    writers
+                        .entry(name.to_ascii_uppercase())
+                        .or_default()
+                        .push(section.clone());
+                }
+            }
+        }
+    }
+    let elsewhere = |name: &str, section: &Option<String>| {
+        section.as_deref().is_some_and(|section| {
+            !writers
+                .get(&name.to_ascii_uppercase())
+                .is_some_and(|sections| {
+                    sections
+                        .iter()
+                        .any(|known| known.eq_ignore_ascii_case(section))
+                })
+        })
+    };
     cards.sort_by(|left, right| {
         (
             order(&left.1),
+            elsewhere(&left.0.name, &left.1),
             left.1.as_deref(),
             left.0.name.to_ascii_lowercase(),
         )
             .cmp(&(
                 order(&right.1),
+                elsewhere(&right.0.name, &right.1),
                 right.1.as_deref(),
                 right.0.name.to_ascii_lowercase(),
             ))
@@ -504,6 +532,8 @@ fn library_parts(library: &ModelLibrary, key: &SourceKey, source_name: &str) -> 
         (
             interface.name.to_ascii_lowercase(),
             order(&interface.section),
+            elsewhere(&interface.name, &interface.section),
+            interface.section.clone(),
         )
     });
     for interface in subcircuits {
