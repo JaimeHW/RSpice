@@ -5,7 +5,10 @@
 //! carries the accepted project with the working result history and nothing
 //! else, keeps no checkpoint of the version it replaces, says nothing when it
 //! works, and never marks the project unsaved. A project never saved has no
-//! file to write to: its first save writes its results with the rest.
+//! file to write to: its first save writes its results with the rest. A run
+//! made on changes to the project its file does not hold yet, a model file
+//! added since the last save say, waits the same way: the file cannot name a
+//! run of a project it is not, so the next save writes it with those changes.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -15,8 +18,8 @@ use rspice_project::persistence::PersistenceError;
 
 use super::{
     AfterResultsKept, DestinationAuthority, LifecycleHost, LifecycleSource, LifecycleSourceMut,
-    PlatformState, ProjectLifecycleError, SaveScope, WorkingStamp, accepted_generation,
-    begin_results_save, canonical_native_path, dirty_answer, save_native,
+    LifecycleView, PlatformState, ProjectLifecycleError, SaveScope, WorkingStamp,
+    accepted_generation, begin_results_save, canonical_native_path, dirty_answer, save_native,
     take_finished_results_save, working_stamp,
 };
 
@@ -54,13 +57,15 @@ pub fn results_unsaved(state: &dyn LifecycleSource) -> bool {
 
 /// Where the results' own write goes now: the open project's own file, when
 /// the project has been saved, this window may write it, no save, open or
-/// close is under way, and no write met the file changed on disk since the
-/// version it holds was settled.
+/// close is under way, no write met the file changed on disk since the
+/// version it holds was settled, and every run was made on the project as
+/// its file holds it.
 fn destination(state: &dyn LifecycleSource) -> Option<PathBuf> {
     let view = state.lifecycle_view();
     let lifecycle = &view.platform.project_lifecycle;
     let writable = lifecycle.is_open()
         && lifecycle.accepted().is_some()
+        && !ran_on_unsaved_changes(&view)
         && !lifecycle.operation_in_progress()
         && view.platform.results_save.is_none()
         && view.platform.results_writes.stopped != Some(version(view.platform))
@@ -69,6 +74,23 @@ fn destination(state: &dyn LifecycleSource) -> Option<PathBuf> {
     writable
         .then(|| canonical_native_path(view.platform))
         .flatten()
+}
+
+/// Whether a run the result history holds was made on changes to the
+/// project its file does not hold yet: the file cannot name a run of a
+/// project it is not, so its results wait for the save that writes them.
+fn ran_on_unsaved_changes(view: &LifecycleView<'_>) -> bool {
+    let Some(accepted) = view.platform.project_lifecycle.accepted() else {
+        return false;
+    };
+    let saved = accepted.baseline().workspace.project.revision();
+    view.model
+        .simulation
+        .retained
+        .runs
+        .iter()
+        .filter_map(|run| run.prepared_receipt())
+        .any(|receipt| receipt.project_revision() > saved)
 }
 
 /// The open project and its accepted version, by epoch and generation.

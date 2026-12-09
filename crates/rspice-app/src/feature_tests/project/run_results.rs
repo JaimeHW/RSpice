@@ -11,6 +11,7 @@ use crate::workbench::app::RSpiceApp;
 use crate::workbench::app::veriloga_flow_tests::User;
 use crate::workbench::commands::vocabulary::ShellCommand;
 use crate::workbench::session::project_transactions::create_example_project;
+use rspice_app_project::workbench::project::commands::ProjectCommand;
 use rspice_app_services::io::result_segments::hold_placements_for_tests;
 use rspice_app_services::workbench::lifecycle::project_checkpoint::{
     ProjectCheckpointSummary, list,
@@ -306,5 +307,62 @@ fn a_run_of_an_unsaved_plan_change_is_written_and_opens_with_the_project() {
     drop(user);
 
     assert_eq!(run_ids(&reopened(&path)), ran, "the run is in the file");
+    remove(&path);
+}
+
+/// A run made after a model file joins the project, before a save, ran a
+/// project its file does not hold yet: the file holds the project as last
+/// saved. Its results wait, with nothing said against them, and Save all
+/// writes them with the model file.
+#[test]
+fn a_run_after_an_unsaved_model_file_is_written_by_the_save() {
+    use rspice_app_state::workbench::app_state::design_history::publish_model_library_candidate;
+
+    let (mut user, path) = saved_example("run-results-unsaved-model-file");
+    let saved = user.app.state.model.workspace.content.project.revision();
+    let model = &mut user.app.state.model;
+    let mut candidate = model.model_library_manager.clone();
+    let name = candidate
+        .load_library_bytes("extra.lib", b".model dq d(is=1e-14)\n".to_vec(), None)
+        .expect("the model file reads");
+    publish_model_library_candidate(model, candidate, &name, "add extra.lib")
+        .expect("the model file joins the project");
+    assert!(model.workspace.content.project.revision() > saved);
+    user.settle();
+
+    run(&mut user);
+    let refused = |app: &RSpiceApp| {
+        app.state
+            .model
+            .log_buffer
+            .entries()
+            .any(|entry| entry.message.contains("not written to the project file"))
+    };
+    for _ in 0..20 {
+        user.settle();
+    }
+    assert!(!refused(&user.app), "nothing is said against the results");
+    assert!(
+        results_unsaved(&user.app.state),
+        "the results wait for the save"
+    );
+
+    user.app.execute_command_key(ProjectCommand::SaveAll.key());
+    written(&mut user);
+    assert!(!refused(&user.app), "nothing is said against the results");
+    let ran = run_ids(&user.app);
+    drop(user);
+
+    let again = reopened(&path);
+    assert_eq!(run_ids(&again), ran, "the run is in the file");
+    assert!(
+        again
+            .state
+            .model
+            .model_library_manager
+            .get_library(&name)
+            .is_some(),
+        "the model file is in the file"
+    );
     remove(&path);
 }
