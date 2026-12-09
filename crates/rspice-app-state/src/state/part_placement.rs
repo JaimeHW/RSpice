@@ -13,6 +13,11 @@ use std::path::Path;
 use crate::state::model_library::{ModelLibrary, placement_component_for_model};
 use crate::state::schematic::{ComponentType, LibraryCellInstance, PortSpec};
 
+/// The role of each of a subcircuit's pins, read from the pin names and the
+/// vendor's pin-order comment, as a placed part's symbol reads them.
+pub use rspice_design::pin_roles::infer_pin_roles;
+pub use rspice_design_model::port::PinRole;
+
 /// How one part is placed on a sheet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PartPlacement {
