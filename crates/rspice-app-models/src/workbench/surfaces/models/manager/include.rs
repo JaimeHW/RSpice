@@ -415,6 +415,7 @@ fn include_definition_table(
                 || row
                     .sources
                     .iter()
+                    .chain(&row.left_out)
                     .any(|source| source.to_ascii_lowercase().contains(&query))
         })
         .collect::<Vec<_>>();
@@ -455,15 +456,11 @@ fn include_definition_table(
             .max_height(ui.available_height().max(140.0))
             .show_rows(ui, ROW_H, matching.len(), |ui, range| {
                 for row in &matching[range] {
-                    // The first library in lookup order is the one used, and
-                    // Used from names it, so Resolution need not say so.
+                    // Used from names the library a run of the open test
+                    // reads the name from; Resolution says what chose it.
                     let provider = row.used_source().unwrap_or("\u{2014}");
                     let section = row.section_label();
-                    let resolution = if row.defined_twice() {
-                        "defined twice"
-                    } else {
-                        "unique"
-                    };
+                    let resolution = row.resolution();
                     let others = row.other_sources();
                     let response = selectable_data_row(
                         ui,
@@ -474,7 +471,7 @@ fn include_definition_table(
                             (provider, 0.18, false),
                             (&section, 0.09, true),
                             (&others, 0.16, false),
-                            (resolution, 0.13, true),
+                            (&resolution, 0.13, true),
                         ],
                     );
                     // A subcircuit one library defines can be given a symbol
@@ -544,7 +541,7 @@ const RESOLUTION_RULES: [(&str, &str, &str); 5] = [
     ),
     (
         "Duplicate definition",
-        "the first found is used",
+        "the named file, else the first",
         "run preparation",
     ),
     (
@@ -605,7 +602,8 @@ fn resolution_rules_card(ui: &mut Ui) {
         ui.label(
             RichText::new(
                 "None of these is a preference. When two libraries define a name, the run uses \
-                 the first in lookup order and the page lists the other.",
+                 the one a part names, else the first in lookup order, and the page lists the \
+                 other.",
             )
             .small()
             .color(Tokens::get(ui.ctx()).color.text_faint),
@@ -613,12 +611,14 @@ fn resolution_rules_card(ui: &mut Ui) {
     });
 }
 
-/// One placed instance whose model name nothing in the closure defines.
+/// One placed instance whose model name nothing the open test reads defines.
 struct UnboundInstance {
     component_id: u64,
     instance: String,
     sheet: String,
     reference: String,
+    /// Whether a library the test leaves out defines the name.
+    left_out: bool,
 }
 
 /// Rows the callout lists before it reports the remainder.
@@ -639,8 +639,16 @@ fn unbound_instances(model: &Model, definitions: &[DefinitionRow]) -> Vec<Unboun
     let Some(schematic) = model.workspace.active_schematic() else {
         return Vec::new();
     };
+    // A name only libraries the test leaves out define is one a run of it
+    // cannot find.
     let defined = definitions
         .iter()
+        .filter(|row| row.used_source().is_some())
+        .map(|row| row.definition.as_str())
+        .collect::<BTreeSet<_>>();
+    let left_out = definitions
+        .iter()
+        .filter(|row| row.used_source().is_none())
         .map(|row| row.definition.as_str())
         .collect::<BTreeSet<_>>();
     let sheet = model.workspace.content.active_view.display_path();
@@ -657,6 +665,7 @@ fn unbound_instances(model: &Model, definitions: &[DefinitionRow]) -> Vec<Unboun
                 component_id: component.id,
                 instance: component.name.clone(),
                 sheet: sheet.clone(),
+                left_out: left_out.contains(reference.to_ascii_lowercase().as_str()),
                 reference,
             })
         })
@@ -732,12 +741,20 @@ fn instance_binding_card(
                 });
             });
             ui.label(
-                RichText::new(format!(
-                    "No file in the closure declares '{}'. Netlisting refuses the design until \
-                     the name resolves or the instance is removed; there is no host search path \
-                     to fall back to.",
-                    instance.reference
-                ))
+                RichText::new(if instance.left_out {
+                    format!(
+                        "Only files this test leaves out declare '{}'. Netlisting refuses the \
+                         design until the test reads one of them or the instance is removed.",
+                        instance.reference
+                    )
+                } else {
+                    format!(
+                        "No file in the closure declares '{}'. Netlisting refuses the design \
+                         until the name resolves or the instance is removed; there is no host \
+                         search path to fall back to.",
+                        instance.reference
+                    )
+                })
                 .small()
                 .color(t.color.text_dim),
             );

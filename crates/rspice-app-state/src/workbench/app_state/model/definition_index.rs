@@ -2,11 +2,13 @@
 //! model libraries, and which of them more than one library defines.
 //!
 //! The Models workspace's include page states it, from this one walk of the
-//! libraries.
+//! libraries, as a run of the open test finds each name: in the files the
+//! test reads, the one a part names first.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use rspice_model_library::lookup::DefinitionKind;
+use rspice_model_library::reads_model_file;
 
 use super::Model;
 
@@ -14,10 +16,17 @@ use super::Model;
 pub struct DefinitionRow {
     pub definition: String,
     pub kind: DefinitionKind,
-    /// Every library that defines the name, in the order a run looks it up:
-    /// the project's own models first, then the files in the project's
-    /// order. The first is the one used.
+    /// Every library the open test reads that defines the name, in the order
+    /// a run looks it up: the library a part names, then the project's own
+    /// models, then the files in the project's order. The first is the one
+    /// used.
     pub sources: Vec<String>,
+    /// Every library that defines the name and the open test leaves out. A
+    /// run reads none of them, the one a part names included.
+    pub left_out: Vec<String>,
+    /// The part that names the library used, where another library the test
+    /// reads defines the name too.
+    pub named_by: Option<String>,
     /// The `.lib` sections the libraries declare this name inside.
     ///
     /// A name declared outside any section has none, which is not the same as
@@ -30,8 +39,8 @@ pub struct DefinitionRow {
 }
 
 impl DefinitionRow {
-    /// Whether more than one library defines the name. Both load; the first
-    /// is used.
+    /// Whether more than one library the test reads defines the name. Both
+    /// load; the first is used.
     pub fn defined_twice(&self) -> bool {
         self.sources.len() > 1
     }
@@ -41,11 +50,39 @@ impl DefinitionRow {
         self.sources.first().map(String::as_str)
     }
 
-    /// Every other library that defines the name.
+    /// Every other library that defines the name, those the test leaves out
+    /// last and said to be.
     pub fn other_sources(&self) -> String {
-        match self.sources.get(1..) {
-            Some(others) if !others.is_empty() => others.join(", "),
-            _ => "\u{2014}".to_owned(),
+        let others = self
+            .sources
+            .iter()
+            .skip(1)
+            .cloned()
+            .chain(
+                self.left_out
+                    .iter()
+                    .map(|library| format!("{library} (left out)")),
+            )
+            .collect::<Vec<_>>();
+        if others.is_empty() {
+            "\u{2014}".to_owned()
+        } else {
+            others.join(", ")
+        }
+    }
+
+    /// How a run settles the name: by the part that names its library, by
+    /// the lookup order, or not at all when the test reads no library that
+    /// defines it.
+    pub fn resolution(&self) -> String {
+        if let Some(part) = &self.named_by {
+            format!("named by {part}")
+        } else if self.sources.is_empty() {
+            "left out".to_owned()
+        } else if self.defined_twice() {
+            "defined twice".to_owned()
+        } else {
+            "unique".to_owned()
         }
     }
 
@@ -61,7 +98,7 @@ impl DefinitionRow {
 
 impl Model {
     /// Every definition name across the loaded libraries, with the libraries
-    /// that define it in lookup order.
+    /// that define it in the order a run of the open test looks it up.
     pub fn definition_index(&self) -> Vec<DefinitionRow> {
         let mut providers = BTreeMap::<(DefinitionKind, String), Vec<String>>::new();
         // The section a name is declared inside comes out of the same walk rather
@@ -108,14 +145,35 @@ impl Model {
                 }
             }
         }
+        // The test reads only the files it ticks, and a part naming one of
+        // them takes the name from it, as the run's lookup does.
+        let choices = &self.sim_setup.model_file_choices;
+        let named = self.named_model_sources();
         providers
             .into_iter()
             .map(|(key, sources)| {
                 let (kind, definition) = key.clone();
+                let (mut sources, left_out): (Vec<_>, Vec<_>) = sources
+                    .into_iter()
+                    .partition(|library| reads_model_file(choices, library));
+                let mut named_by = None;
+                if let Some(at) = named.sources.get(&key).and_then(|source| {
+                    sources
+                        .iter()
+                        .position(|library| library.eq_ignore_ascii_case(source))
+                }) {
+                    let library = sources.remove(at);
+                    sources.insert(0, library);
+                    if sources.len() > 1 {
+                        named_by = named.parts.get(&key).cloned();
+                    }
+                }
                 DefinitionRow {
                     definition,
                     kind,
                     sources,
+                    left_out,
+                    named_by,
                     sections: sections
                         .remove(&key)
                         .map(|sections| sections.into_iter().collect())

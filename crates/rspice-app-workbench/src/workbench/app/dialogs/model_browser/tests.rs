@@ -88,6 +88,7 @@ fn an_instance_is_offered_only_the_cards_it_can_run() {
     let manager = discretes();
     let diode = catalog(
         &manager,
+        TestReads::default(),
         Some(&target(ComponentType::Diode, None, None)),
         "",
     );
@@ -107,9 +108,15 @@ fn an_instance_is_offered_only_the_cards_it_can_run() {
 #[test]
 fn bulk_and_soi_mosfets_are_offered_disjoint_cards() {
     let manager = discretes();
-    let bulk = catalog(&manager, Some(&target(ComponentType::Nmos, None, None)), "");
+    let bulk = catalog(
+        &manager,
+        TestReads::default(),
+        Some(&target(ComponentType::Nmos, None, None)),
+        "",
+    );
     let soi = catalog(
         &manager,
+        TestReads::default(),
         Some(&target(ComponentType::NmosSoi, None, None)),
         "",
     );
@@ -120,7 +127,7 @@ fn bulk_and_soi_mosfets_are_offered_disjoint_cards() {
 #[test]
 fn the_browser_without_an_instance_lists_every_loaded_card() {
     let manager = discretes();
-    let all = catalog(&manager, None, "");
+    let all = catalog(&manager, TestReads::default(), None, "");
     assert_eq!(listed(&all).len(), manager.total_model_count());
 }
 
@@ -129,15 +136,37 @@ fn the_browser_without_an_instance_lists_every_loaded_card() {
 fn each_filter_word_narrows_the_list() {
     let manager = discretes();
     assert_eq!(
-        listed(&catalog(&manager, None, "bzx")),
+        listed(&catalog(&manager, TestReads::default(), None, "bzx")),
         ["Discretes/BZX84C5V1"]
     );
-    assert_eq!(listed(&catalog(&manager, None, "discretes npn")).len(), 3);
     assert_eq!(
-        listed(&catalog(&manager, None, "pnp thermal")),
+        listed(&catalog(
+            &manager,
+            TestReads::default(),
+            None,
+            "discretes npn"
+        ))
+        .len(),
+        3
+    );
+    assert_eq!(
+        listed(&catalog(
+            &manager,
+            TestReads::default(),
+            None,
+            "pnp thermal"
+        )),
         ["Discretes/QPNP_THERMAL"]
     );
-    assert!(catalog(&manager, None, "npn nothing-like-this").is_empty());
+    assert!(
+        catalog(
+            &manager,
+            TestReads::default(),
+            None,
+            "npn nothing-like-this"
+        )
+        .is_empty()
+    );
 }
 
 #[test]
@@ -156,16 +185,121 @@ fn a_name_two_libraries_define_can_be_bound_from_either() {
     manager.add_library(vendor_diode());
     let diode = target(ComponentType::Diode, Some("D1N4148"), None);
 
-    let rows: Vec<(String, bool)> = catalog(&manager, Some(&diode), "d1n4148")
-        .iter()
-        .flat_map(|group| &group.rows)
-        .map(|row| (row.library.name.clone(), row.current))
-        .collect();
+    let rows: Vec<(String, bool)> =
+        catalog(&manager, TestReads::default(), Some(&diode), "d1n4148")
+            .iter()
+            .flat_map(|group| &group.rows)
+            .map(|row| (row.library.name.clone(), row.current))
+            .collect();
     assert_eq!(
         rows,
         [
             ("Discretes".to_owned(), true),
             ("Vendor discretes".to_owned(), false),
+        ]
+    );
+}
+
+/// Each `D1N4148` row: its library, whether the test leaves the library out,
+/// whether the instance runs the row and whether it names a copy it does not
+/// run.
+fn d1n4148_rows(
+    manager: &ModelLibraryManager,
+    reads: TestReads<'_>,
+    diode: &ModelTarget,
+) -> Vec<(String, bool, bool, bool)> {
+    catalog(manager, reads, Some(diode), "d1n4148")
+        .iter()
+        .flat_map(|group| {
+            group.rows.iter().map(|row| {
+                (
+                    row.library.name.clone(),
+                    group.left_out,
+                    row.current,
+                    row.named,
+                )
+            })
+        })
+        .collect()
+}
+
+/// An instance runs the copy of the file it names, though another file comes
+/// first. When the test leaves that file out, it serves nothing: the
+/// instance runs the first copy the test reads, its own copy says it is
+/// named, its library says the test leaves it out, and the footer says
+/// which copy runs.
+#[test]
+fn a_named_copy_runs_unless_the_test_leaves_its_file_out() {
+    let mut manager = discretes();
+    manager.add_library(vendor_diode());
+    let diode = target(
+        ComponentType::Diode,
+        Some("D1N4148"),
+        Some("Vendor discretes"),
+    );
+    assert_eq!(
+        d1n4148_rows(&manager, TestReads::default(), &diode),
+        [
+            ("Discretes".to_owned(), false, false, false),
+            ("Vendor discretes".to_owned(), false, true, false),
+        ]
+    );
+
+    let choices = [ModelFileChoice {
+        file: "Vendor discretes".to_owned(),
+        enabled: false,
+        sections: Vec::new(),
+    }];
+    let reads = TestReads {
+        choices: &choices,
+        named: None,
+    };
+    assert_eq!(
+        d1n4148_rows(&manager, reads, &diode),
+        [
+            ("Discretes".to_owned(), false, true, false),
+            ("Vendor discretes".to_owned(), true, false, true),
+        ]
+    );
+    let vendor = manager.get_library("Vendor discretes").expect("vendor");
+    let card = Entry::Card(vendor.get_model("D1N4148").expect("card"));
+    let status = footer(
+        &manager,
+        reads,
+        Some(&diode),
+        Some((vendor, &card)),
+        &[],
+        "",
+    );
+    assert!(!status.can_select);
+    assert_eq!(status.tone, DialogHintTone::Warn);
+    assert_eq!(
+        status.hint,
+        "D1 names D1N4148 from Vendor discretes, which this test leaves out, so it runs \
+         D1N4148 from Discretes"
+    );
+}
+
+/// An instance naming only the model runs the copy of the file another part
+/// names for it, as a run does: it reads one definition of each name.
+#[test]
+fn a_typed_model_runs_the_copy_another_part_names() {
+    let mut manager = discretes();
+    manager.add_library(vendor_diode());
+    let typed = target(ComponentType::Diode, Some("D1N4148"), None);
+    let named = NamedModelSources::from([(
+        (DefinitionKind::Model, "d1n4148".to_owned()),
+        "Vendor discretes".to_owned(),
+    )]);
+    let reads = TestReads {
+        choices: &[],
+        named: Some(&named),
+    };
+    assert_eq!(
+        d1n4148_rows(&manager, reads, &typed),
+        [
+            ("Discretes".to_owned(), false, false, false),
+            ("Vendor discretes".to_owned(), false, true, false),
         ]
     );
 }
@@ -177,6 +311,7 @@ fn the_arrow_keys_walk_every_row() {
     manager.add_library(vendor_diode());
     let groups = catalog(
         &manager,
+        TestReads::default(),
         Some(&target(ComponentType::Diode, None, None)),
         "",
     );
@@ -247,7 +382,7 @@ fn family_row<'a>(groups: &'a [Group<'a>], name: &str) -> &'a Row<'a> {
 fn a_binned_family_is_one_row_named_for_the_family() {
     let manager = kit_manager();
     let nmos = target(ComponentType::Nmos, None, None);
-    let rows = catalog(&manager, Some(&nmos), "");
+    let rows = catalog(&manager, TestReads::default(), Some(&nmos), "");
     assert_eq!(
         listed(&rows),
         ["Discretes/CD4007_N", "gpdk090/nch", "gpdk090/nch_25"]
@@ -262,11 +397,17 @@ fn a_binned_family_is_one_row_named_for_the_family() {
         ]
     );
     assert_eq!(
-        listed(&catalog(&manager, Some(&nmos), "nch.11")),
+        listed(&catalog(
+            &manager,
+            TestReads::default(),
+            Some(&nmos),
+            "nch.11"
+        )),
         ["gpdk090/nch"]
     );
     let pmos = catalog(
         &manager,
+        TestReads::default(),
         Some(&target(ComponentType::Pmos, None, None)),
         "gpdk",
     );
@@ -303,7 +444,14 @@ fn a_pinned_bin_is_replaced_by_its_family_and_the_size_names_the_bin() {
     let target = state.target.clone().expect("target");
     let library = manager.get_library("gpdk090").expect("kit");
     let family = entry(library, "nch").expect("family");
-    let status = footer(&manager, Some(&target), Some((library, &family)), &[], "");
+    let status = footer(
+        &manager,
+        TestReads::default(),
+        Some(&target),
+        Some((library, &family)),
+        &[],
+        "",
+    );
     assert!(status.can_select);
     assert!(matches!(status.tone, DialogHintTone::Neutral));
     // L 1µm falls in the second L window and W 5µm in the second W window.
@@ -342,6 +490,7 @@ fn a_size_no_bin_holds_is_warned_of_before_the_run_refuses_it() {
     uncovered.geometry = sized(25e-6, 5e-6);
     let status = footer(
         &manager,
+        TestReads::default(),
         Some(&uncovered),
         Some((library, &family)),
         &[],
@@ -357,6 +506,7 @@ fn a_size_no_bin_holds_is_warned_of_before_the_run_refuses_it() {
     uncovered.current = None;
     let status = footer(
         &manager,
+        TestReads::default(),
         Some(&uncovered),
         Some((library, &family)),
         &[],
@@ -381,7 +531,7 @@ fn a_family_another_library_names_as_a_card_is_listed_beside_it() {
     vendor.add_model(card);
     manager.add_library(vendor);
     let nmos = target(ComponentType::Nmos, Some("nch"), None);
-    let rows = catalog(&manager, Some(&nmos), "nch")
+    let rows = catalog(&manager, TestReads::default(), Some(&nmos), "nch")
         .iter()
         .flat_map(|group| &group.rows)
         .filter(|row| row.entry.name() == "nch")
@@ -419,7 +569,7 @@ fn frame(
         ..Default::default()
     };
     let _ = ctx.run_ui(input, |ui| {
-        result = render_model_browser(ui.ctx(), state, manager);
+        result = render_model_browser(ui.ctx(), state, manager, TestReads::default());
     });
     result
 }
@@ -450,6 +600,7 @@ fn the_pick_opens_on_the_model_in_use_and_select_binds_a_different_one() {
     let card = |name: &str| Entry::Card(library.get_model(name).expect("card"));
     let unchanged = footer(
         &manager,
+        TestReads::default(),
         Some(&target),
         Some((library, &card("D1N4148"))),
         &[],
@@ -462,6 +613,7 @@ fn the_pick_opens_on_the_model_in_use_and_select_binds_a_different_one() {
     assert_eq!(state.pick, Some(key("Discretes", "LED_RED")));
     let changed = footer(
         &manager,
+        TestReads::default(),
         Some(&target),
         Some((library, &card("LED_RED"))),
         &[],

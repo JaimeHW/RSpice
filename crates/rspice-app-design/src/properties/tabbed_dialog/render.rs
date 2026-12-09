@@ -6,7 +6,7 @@ use crate::quantity::{QuantityPresentationPolicy, UiNumberLocale};
 use crate::simulation::stimulus_realize::PreviewTiming;
 use crate::state::{Component, ComponentType, PropertyValue};
 use egui::Ui;
-use rspice_app_workbench::workbench::app::dialogs::model_browser::ModelBrowserState;
+use rspice_app_workbench::workbench::app::dialogs::model_browser::{ModelBrowserState, TestReads};
 use rspice_schematic_editor::component_properties::{
     ComponentPropertyDialogResult, ComponentPropertyDialogView, ComponentPropertyDraft,
     ComponentPropertyServices, PropertyBrowseRequest, render_component_property_dialog,
@@ -19,6 +19,7 @@ pub fn render_tabbed_property_dialog(
     stimulus_library: &crate::state::StimulusLibrary,
     registry: &PropertyEditorSchema,
     model_library_manager: &crate::state::ModelLibraryManager,
+    test_reads: TestReads<'_>,
     quantity_policy: QuantityPresentationPolicy,
     number_locale: UiNumberLocale,
     significant_digits: usize,
@@ -72,7 +73,7 @@ pub fn render_tabbed_property_dialog(
     } else if let Some(function) = state.draft.take_function_request() {
         change_function(state, registry, function);
     }
-    render_model_browser(ctx, state, model_library_manager);
+    render_model_browser(ctx, state, model_library_manager, test_reads);
     result
 }
 
@@ -518,13 +519,19 @@ fn render_model_browser(
     ctx: &egui::Context,
     state: &mut TabbedPropertyDialogState,
     model_library_manager: &crate::state::ModelLibraryManager,
+    test_reads: TestReads<'_>,
 ) {
     if state.model_browser.open {
         use rspice_app_workbench::workbench::app::dialogs::model_browser::{
             ModelBrowserResult, render_model_browser,
         };
 
-        match render_model_browser(ctx, &mut state.model_browser, model_library_manager) {
+        match render_model_browser(
+            ctx,
+            &mut state.model_browser,
+            model_library_manager,
+            test_reads,
+        ) {
             ModelBrowserResult::Selected { library, model } => {
                 state.draft.set_value("model", PropertyValue::String(model));
                 state

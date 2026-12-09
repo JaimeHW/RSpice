@@ -30,8 +30,9 @@ use rspice_vocabulary::natural_order::natural_cmp;
 use crate::quantity::{EngineeringPrecision, engineering};
 use crate::state::ComponentType;
 use crate::state::model_library::{
-    BinFamily, BindableModel, DefinitionKind, DeviceModel, ModelLevel, ModelLibrary,
-    ModelLibraryManager, ModelType, validate_component_model_compatibility,
+    BinFamily, BindableModel, DefinitionKind, DeviceModel, ModelFileChoice, ModelLevel,
+    ModelLibrary, ModelLibraryManager, ModelLookup, ModelType, NamedModelSources, reads_model_file,
+    validate_component_model_compatibility,
 };
 use crate::ui::input::focus_filter_on_typing;
 use crate::ui::theme::{self, FontWeight};
@@ -94,6 +95,33 @@ pub struct InstanceGeometry {
 impl InstanceGeometry {
     fn known(self) -> Option<(f64, f64)> {
         self.length.zip(self.width)
+    }
+}
+
+/// What a run of the open test reads, as the browser says it: the model
+/// files the test ticks, and the file the design's parts name for each
+/// model. A run looks a model up in the file the instance names, else the
+/// one another part names for it, then in the files the test reads, in
+/// order. A file the test leaves out serves nothing, the named one included.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TestReads<'a> {
+    /// The test's choice for each model file; a file it makes none for is
+    /// read.
+    pub choices: &'a [ModelFileChoice],
+    /// The file the design's parts name for each model, where one does.
+    pub named: Option<&'a NamedModelSources>,
+}
+
+impl TestReads<'_> {
+    /// The file a run looks the instance's model up in first: the one it
+    /// names, else the one another part of the design names for the model.
+    fn named_source<'t>(&'t self, target: &'t ModelTarget) -> Option<&'t str> {
+        let (current, bound_from) = target.current.as_ref()?;
+        bound_from.as_deref().or_else(|| {
+            self.named?
+                .get(&(DefinitionKind::Model, current.to_ascii_lowercase()))
+                .map(String::as_str)
+        })
     }
 }
 
@@ -201,6 +229,9 @@ struct Row<'a> {
     meta: Vec<String>,
     /// Whether the instance runs this copy now.
     current: bool,
+    /// Whether the instance names this copy and runs another: the test
+    /// leaves its file out, or reads no section of it that defines the name.
+    named: bool,
 }
 
 impl Row<'_> {
@@ -219,6 +250,8 @@ impl Row<'_> {
 /// One library's run of rows.
 struct Group<'a> {
     library: &'a str,
+    /// Whether the open test leaves the library out.
+    left_out: bool,
     rows: Vec<Row<'a>>,
 }
 
@@ -228,10 +261,12 @@ struct Group<'a> {
 /// An empty group is absent rather than headed by nothing.
 fn catalog<'a>(
     manager: &'a ModelLibraryManager,
+    reads: TestReads<'_>,
     target: Option<&ModelTarget>,
     filter: &str,
 ) -> Vec<Group<'a>> {
     let terms: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
+    let lookup = manager.model_lookup(reads.choices);
     let libraries = manager.libraries_sorted();
     let entries: Vec<(&ModelLibrary, Vec<Entry<'a>>)> = libraries
         .into_iter()
@@ -252,19 +287,23 @@ fn catalog<'a>(
                 .filter(|entry| matches(library, entry, &terms))
                 .map(|entry| {
                     let name = entry.name();
-                    let current =
-                        target.is_some_and(|target| runs_now(manager, target, library, name));
+                    let current = target
+                        .is_some_and(|target| runs_now(&lookup, reads, target, library, name));
+                    let named = !current
+                        && target.is_some_and(|target| names_this_copy(target, library, name));
                     Row {
                         library,
                         meta: meta_line(&entry, target.is_none()),
                         entry,
                         current,
+                        named,
                     }
                 })
                 .collect();
             rows.sort_by(|left, right| natural_cmp(left.entry.name(), right.entry.name()));
             (!rows.is_empty()).then_some(Group {
                 library: &library.name,
+                left_out: !reads_model_file(reads.choices, &library.name),
                 rows,
             })
         })
@@ -310,29 +349,54 @@ fn matches(library: &ModelLibrary, entry: &Entry<'_>, terms: &[String]) -> bool 
     terms.iter().all(|term| haystack.contains(term.as_str()))
 }
 
-/// Whether the instance runs this copy now.
-///
-/// An instance bound from a library names it; one whose model was typed
-/// names only the model, and runs the copy the lookup order finds first.
+/// Whether the instance runs this copy now: the copy a run of the open
+/// test finds for it, in the file it names when the test reads that file,
+/// else in the first file the test reads that defines it.
 fn runs_now(
-    manager: &ModelLibraryManager,
+    lookup: &ModelLookup,
+    reads: TestReads<'_>,
     target: &ModelTarget,
     library: &ModelLibrary,
     name: &str,
 ) -> bool {
-    let Some((current, bound_from)) = &target.current else {
+    let Some((current, _)) = &target.current else {
         return false;
     };
     current.eq_ignore_ascii_case(name)
-        && bound_from.as_deref().map_or_else(
-            || {
-                manager
-                    .find_definition(&[], DefinitionKind::Model, name, None)
-                    .found
-                    .is_some_and(|source| source.name().eq_ignore_ascii_case(&library.name))
-            },
-            |bound_from| bound_from.eq_ignore_ascii_case(&library.name),
-        )
+        && lookup
+            .find(DefinitionKind::Model, name, reads.named_source(target))
+            .found
+            .is_some_and(|source| source.name().eq_ignore_ascii_case(&library.name))
+}
+
+/// Whether the instance names this copy: its model, from this library.
+fn names_this_copy(target: &ModelTarget, library: &ModelLibrary, name: &str) -> bool {
+    target
+        .current
+        .as_ref()
+        .is_some_and(|(current, bound_from)| {
+            current.eq_ignore_ascii_case(name)
+                && bound_from
+                    .as_deref()
+                    .is_some_and(|bound_from| bound_from.eq_ignore_ascii_case(&library.name))
+        })
+}
+
+/// Whether binding this copy leaves the instance as it is: it names the
+/// copy already, or names only the model and runs this copy.
+fn already_bound(
+    lookup: &ModelLookup,
+    reads: TestReads<'_>,
+    target: &ModelTarget,
+    library: &ModelLibrary,
+    name: &str,
+) -> bool {
+    names_this_copy(target, library, name)
+        || (target
+            .current
+            .as_ref()
+            .is_some_and(|(_, bound_from)| bound_from.is_none())
+            && runs_now(lookup, reads, target, library, name))
 }
 
 /// Whether the instance is pinned to one bin of this row's family: the row a
@@ -645,21 +709,25 @@ pub fn render_model_browser(
     ctx: &Context,
     state: &mut ModelBrowserState,
     manager: &ModelLibraryManager,
+    reads: TestReads<'_>,
 ) -> ModelBrowserResult {
     if !state.open {
         return ModelBrowserResult::None;
     }
     let target = state.target.clone();
-    let groups = catalog(manager, target.as_ref(), &state.filter);
+    let groups = catalog(manager, reads, target.as_ref(), &state.filter);
     if !state.seeded {
         state.seeded = true;
         state.reveal_pick = true;
         if state.pick.is_none() {
-            // The model in use, or — for an instance pinned to one bin — the
-            // family that bin belongs to, which Select then binds instead.
+            // The copy the instance names, which the footer says it runs or
+            // why it does not; else the model in use, or — for an instance
+            // pinned to one bin — the family that bin belongs to, which
+            // Select then binds instead.
             let rows = || groups.iter().flat_map(|group| &group.rows);
             state.pick = rows()
-                .find(|row| row.current)
+                .find(|row| row.named)
+                .or_else(|| rows().find(|row| row.current))
                 .or_else(|| {
                     let target = target.as_ref()?;
                     rows().find(|row| pins_a_bin_of(target, row))
@@ -679,6 +747,7 @@ pub fn render_model_browser(
         .map_or_else(InstanceGeometry::default, |target| target.geometry);
     let status = footer(
         manager,
+        reads,
         target.as_ref(),
         picked.as_ref().map(|(library, entry)| (*library, entry)),
         &groups,
@@ -709,7 +778,8 @@ pub fn render_model_browser(
     let empty = empty_note(manager, target.as_ref(), &state.filter);
     // The body is sized from the whole catalog rather than from what the
     // filter leaves, so typing does not shrink the dialog under the reader.
-    let whole = (!state.filter.trim().is_empty()).then(|| catalog(manager, target.as_ref(), ""));
+    let whole =
+        (!state.filter.trim().is_empty()).then(|| catalog(manager, reads, target.as_ref(), ""));
     let whole = whole.as_deref().unwrap_or(&groups);
     let mut filter = std::mem::take(&mut state.filter);
     let mut pick = state.pick.take();
@@ -768,6 +838,7 @@ pub fn render_model_browser(
             ModelBrowserResult::Cancelled
         }
         _ if commit && binding => {
+            let lookup = manager.model_lookup(reads.choices);
             let chosen = state.pick.clone().filter(|key| {
                 let Some(target) = target.as_ref() else {
                     return false;
@@ -775,7 +846,9 @@ pub fn render_model_browser(
                 manager
                     .get_library(&key.library)
                     .filter(|library| entry(library, &key.model).is_some())
-                    .is_some_and(|library| !runs_now(manager, target, library, &key.model))
+                    .is_some_and(|library| {
+                        !already_bound(&lookup, reads, target, library, &key.model)
+                    })
             });
             state.close();
             match chosen {
@@ -810,6 +883,7 @@ struct Footer {
 /// live, since the binding is right and the geometry is what has to change.
 fn footer(
     manager: &ModelLibraryManager,
+    reads: TestReads<'_>,
     target: Option<&ModelTarget>,
     picked: Option<(&ModelLibrary, &Entry<'_>)>,
     groups: &[Group<'_>],
@@ -829,9 +903,39 @@ fn footer(
         ));
     };
     let reference = &target.reference;
+    let lookup = manager.model_lookup(reads.choices);
     if let Some((library, entry)) = picked {
         let name = entry.name();
-        let unchanged = runs_now(manager, target, library, name);
+        let unchanged = already_bound(&lookup, reads, target, library, name);
+        // The copy the instance names, in a file the test leaves out or in a
+        // section of it the test does not read: the run takes the name from
+        // the first file the test reads that defines it.
+        if unchanged && !runs_now(&lookup, reads, target, library, name) {
+            let named = if reads_model_file(reads.choices, &library.name) {
+                format!(
+                    "{reference} names {name} from {}, whose sections this test reads do not \
+                     define it",
+                    library.name
+                )
+            } else {
+                format!(
+                    "{reference} names {name} from {}, which this test leaves out",
+                    library.name
+                )
+            };
+            let hint = match lookup
+                .find(DefinitionKind::Model, name, Some(library.name.as_str()))
+                .found
+            {
+                Some(source) => format!("{named}, so it runs {name} from {}", source.name()),
+                None => format!("{named}, and no file the test reads defines {name}"),
+            };
+            return Footer {
+                hint,
+                tone: DialogHintTone::Warn,
+                can_select: false,
+            };
+        }
         let action = match &target.current {
             _ if unchanged => format!("{reference} already uses {name}"),
             Some((current, _)) => {
@@ -868,13 +972,21 @@ fn footer(
         };
     }
     if let Some((current, _)) = &target.current
-        && manager
-            .find_definition(&[], DefinitionKind::Model, current, None)
+        && lookup
+            .find(DefinitionKind::Model, current, reads.named_source(target))
             .found
             .is_none()
     {
+        let defined = manager
+            .find_definition(&[], DefinitionKind::Model, current, None)
+            .found
+            .is_some();
         return Footer {
-            hint: format!("{reference} names {current}, which no model file defines"),
+            hint: if defined {
+                format!("{reference} names {current}, which only files this test leaves out define")
+            } else {
+                format!("{reference} names {current}, which no model file defines")
+            },
             tone: DialogHintTone::Warn,
             can_select: false,
         };
@@ -996,7 +1108,7 @@ fn list_pane(
                         if index > 0 {
                             ui.add_space(GROUP_GAP);
                         }
-                        group_label(ui, group.library, group.rows.len());
+                        group_label(ui, group.library, group.left_out, group.rows.len());
                         for row in &group.rows {
                             let selected = pick.as_ref().is_some_and(|key| row.is(key));
                             let response = model_row(ui, row, selected);
@@ -1058,14 +1170,20 @@ fn stepped(groups: &[Group<'_>], pick: Option<&ModelKey>, step: i32) -> Option<M
     Some(reachable[index].key())
 }
 
-/// One library's quiet label, with how many of its models are listed.
-fn group_label(ui: &mut Ui, library: &str, count: usize) {
+/// One library's quiet label, with how many of its models are listed, and
+/// whether the open test leaves it out.
+fn group_label(ui: &mut Ui, library: &str, left_out: bool, count: usize) {
     let t = Tokens::get(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(
         vec2(ui.available_width(), GROUP_LABEL_HEIGHT),
         Sense::hover(),
     );
-    let announcement = format!("{library}, {}", counted(count, "model", "models"));
+    let label = if left_out {
+        format!("{library} \u{00b7} left out of this test")
+    } else {
+        library.to_owned()
+    };
+    let announcement = format!("{label}, {}", counted(count, "model", "models"));
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &announcement));
     let baseline = Rect::from_min_max(
@@ -1083,7 +1201,7 @@ fn group_label(ui: &mut Ui, library: &str, count: usize) {
             egui::pos2(baseline.right() - count_width - 12.0, baseline.bottom()),
         ),
         false,
-        library,
+        &label,
         theme::sans(tokens::FS_0, FontWeight::Medium),
         t.color.text_faint,
     );
@@ -1101,12 +1219,15 @@ fn model_row(ui: &mut Ui, row: &Row<'_>, selected: bool) -> egui::Response {
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::CLICK);
     let meta = row.meta.join(" \u{00b7} ");
-    let tag = row.current.then_some("current");
-    let name = row.entry.name();
-    let announcement = if row.current {
-        format!("{name} {meta}, current")
+    let tag = if row.current {
+        Some("current")
     } else {
-        format!("{name} {meta}")
+        row.named.then_some("named")
+    };
+    let name = row.entry.name();
+    let announcement = match tag {
+        Some(tag) => format!("{name} {meta}, {tag}"),
+        None => format!("{name} {meta}"),
     };
     response.widget_info(|| {
         egui::WidgetInfo::selected(

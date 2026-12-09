@@ -1629,6 +1629,8 @@ mod design_variable_tests;
 #[cfg(test)]
 mod dispatch_parity_tests;
 #[cfg(test)]
+mod named_source_tests;
+#[cfg(test)]
 mod part_sweep_tests;
 #[cfg(test)]
 mod recorded_fft_tests;

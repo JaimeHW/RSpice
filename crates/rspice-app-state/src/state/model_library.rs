@@ -41,7 +41,7 @@ pub use rspice_model_library::first_unreachable_source;
 pub use rspice_model_library::is_foreign_platform_absolute_path;
 #[cfg(any(test, feature = "test-support"))]
 pub use rspice_model_library::is_portable_absolute_path;
-pub use rspice_model_library::lookup::{DefinitionKind, ModelSource};
+pub use rspice_model_library::lookup::{DefinitionKind, ModelLookup, ModelSource};
 pub use rspice_model_library::{BinFamily, BindableModel, model_bin_family};
 pub use rspice_model_library::{ClosureFacts, closure_facts, envelope_is_invalid};
 pub use rspice_model_library::{
@@ -49,7 +49,7 @@ pub use rspice_model_library::{
     model_file_choice, reads_model_file,
 };
 pub use rspice_model_library::{ModelLevel, ModelType};
-pub use rspice_model_library::{ModelLibrary, ModelSourceAuthority};
+pub use rspice_model_library::{ModelLibrary, ModelSourceAuthority, NamedModelSources};
 #[cfg(any(test, feature = "test-support"))]
 pub use rspice_model_library::{
     ModelSourceContent, ModelSourceEdge, ModelSourcePin, ModelSubcircuitInterface,

@@ -20,6 +20,7 @@ mod gesture_hold;
 mod in_place_layout;
 mod library_catalog;
 mod library_files;
+mod named_sources;
 mod plan_model_files;
 mod plan_outcome;
 mod run_specifications;

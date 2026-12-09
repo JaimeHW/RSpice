@@ -18,6 +18,7 @@ use crate::workbench::app::dialogs::stimulus_link::{
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
+use rspice_app_workbench::workbench::app::dialogs::model_browser::TestReads;
 use rspice_schematic_editor::component_properties::{
     ComponentEditorContext, ComponentPropertyDialogResult, SourceFollows, StimulusEditorContext,
 };
@@ -53,6 +54,17 @@ impl PropertyDialog<'_> {
         );
         self.dialog.draft.standard_series = self.model.workspace.content.standard_value_series;
         let editor_context = component_editor_context(self.dialog, self.model);
+        // What a run of the open test reads, which the model browser marks
+        // its rows by; the design is frozen to ask only while it is open.
+        let named = self
+            .dialog
+            .model_browser
+            .open
+            .then(|| self.model.named_model_sources());
+        let test_reads = TestReads {
+            choices: &self.model.sim_setup.model_file_choices,
+            named: named.as_deref().map(|named| &named.sources),
+        };
         let result = render_tabbed_property_dialog(
             ctx,
             self.dialog,
@@ -60,6 +72,7 @@ impl PropertyDialog<'_> {
             &self.model.workspace.content.stimulus_library,
             self.registry,
             &self.model.model_library_manager,
+            test_reads,
             quantity_policy,
             number_locale,
             significant_digits,

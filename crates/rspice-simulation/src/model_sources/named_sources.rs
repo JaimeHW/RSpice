@@ -14,7 +14,25 @@ pub fn named_model_sources(
     libraries: &LibraryCatalog,
     projection: &rspice_design::projection::ConfigurationExecutionProjection,
 ) -> Result<NamedModelSources, PreparationError> {
+    model_sources_named_by_parts(libraries, projection).map(|named| named.sources)
+}
+
+/// The sources the parts of a design name, as [`named_model_sources`]
+/// gathers them, with the first part that names each.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PartNamedSources {
+    pub sources: NamedModelSources,
+    /// The instance name of the first part naming each source.
+    pub parts: std::collections::BTreeMap<(DefinitionKind, String), String>,
+}
+
+/// [`named_model_sources`], with the first part that names each source.
+pub fn model_sources_named_by_parts(
+    libraries: &LibraryCatalog,
+    projection: &rspice_design::projection::ConfigurationExecutionProjection,
+) -> Result<PartNamedSources, PreparationError> {
     let mut named = NamedModelSources::new();
+    let mut parts = std::collections::BTreeMap::<(DefinitionKind, String), String>::new();
     let mut named_by = std::collections::BTreeMap::<(DefinitionKind, String), String>::new();
     for (view, schematic) in projection.schematic_buffers() {
         for component in &schematic.document().components {
@@ -91,12 +109,16 @@ pub fn named_model_sources(
                 Some(_) => {}
                 None => {
                     named.insert(key.clone(), source);
+                    parts.insert(key.clone(), component.name.clone());
                     named_by.insert(key, part);
                 }
             }
         }
     }
-    Ok(named)
+    Ok(PartNamedSources {
+        sources: named,
+        parts,
+    })
 }
 
 /// The library a model-bound symbol was made from, as its symbol records it.

@@ -284,12 +284,17 @@ pub(in crate::workbench) fn render_selection_model_browser(
     ctx: &Context,
 ) {
     use rspice_app_workbench::workbench::app::dialogs::model_browser::{
-        ModelBrowserResult, render_model_browser,
+        ModelBrowserResult, TestReads, render_model_browser,
     };
     if !state.browser.open {
         return;
     }
-    match render_model_browser(ctx, &mut state.browser, &model.model_library_manager) {
+    let named = model.named_model_sources();
+    let reads = TestReads {
+        choices: &model.sim_setup.model_file_choices,
+        named: Some(&named.sources),
+    };
+    match render_model_browser(ctx, &mut state.browser, &model.model_library_manager, reads) {
         ModelBrowserResult::Selected {
             library,
             model: chosen,
