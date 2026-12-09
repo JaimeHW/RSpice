@@ -36,11 +36,16 @@ impl<'a> NetlistGenerator<'a> {
     /// - Bindings to a Verilog-family source (Verilog, Verilog-A or
     ///   Verilog-AMS, a project bundle or a file) emit
     ///   `.VERILOGA "path" [module]`
-    /// - Other source-backed bindings emit `.include "path"`
+    /// - Other source-backed bindings emit `.include "path"`, once per file.
+    ///
+    /// No placed part chooses a section of its file, and neither does a
+    /// configuration: the test's choice for each model file is the only
+    /// section a run reads, and the project's model files reach the deck
+    /// through it. An `.include` reads the file's text outside its sections.
     pub(super) fn generate_library_view_includes(&mut self) {
         let mut includes =
             std::collections::BTreeMap::<String, (Option<String>, Option<String>)>::new();
-        let mut generic_includes = std::collections::BTreeMap::<String, Option<String>>::new();
+        let mut generic_includes = std::collections::BTreeSet::<String>::new();
 
         for component in &self.schematic.components {
             let binding = match self.effective_library_binding(component) {
@@ -57,29 +62,6 @@ impl<'a> NetlistGenerator<'a> {
             };
 
             let key = source_path.to_string_lossy().to_string();
-            // Only a frozen plan can override the placed section, and only a
-            // plan needs this instance's path — so the path is required here
-            // and nowhere else.
-            let mut configured_model_section = binding.model_section.clone();
-            if let Some(hierarchy) = self
-                .hierarchy
-                .filter(|hierarchy| hierarchy.has_execution_plan())
-            {
-                match self.child_hierarchy_path(component) {
-                    Ok(path) => {
-                        if let Some(section) = hierarchy
-                            .execution_binding(&path)
-                            .and_then(|execution| execution.model_section())
-                        {
-                            configured_model_section = Some(section.to_owned());
-                        }
-                    }
-                    Err(error) => {
-                        self.errors.push(error);
-                        continue;
-                    }
-                }
-            }
             if names_verilog_family_source(source_path) {
                 let model = binding
                     .module_name
@@ -114,18 +96,7 @@ impl<'a> NetlistGenerator<'a> {
                     includes.insert(key, (model, origin));
                 }
             } else {
-                if let Some(existing_section) = generic_includes.get(&key) {
-                    if existing_section.as_deref() != configured_model_section.as_deref() {
-                        self.errors.push(format!(
-                            "Source '{}' has conflicting model-section bindings '{}' and '{}'; use one section per source in a configuration",
-                            key,
-                            existing_section.as_deref().unwrap_or("<entire source>"),
-                            configured_model_section.as_deref().unwrap_or("<entire source>")
-                        ));
-                    }
-                } else {
-                    generic_includes.insert(key, configured_model_section);
-                }
+                generic_includes.insert(key);
             }
         }
 
@@ -134,14 +105,9 @@ impl<'a> NetlistGenerator<'a> {
         }
 
         self.lines.push("* Library includes".to_string());
-        for (path, model_section) in generic_includes {
+        for path in generic_includes {
             let quoted_path = Self::quote_path_for_netlist(&path);
-            if let Some(model_section) = model_section {
-                self.lines
-                    .push(format!(".lib {} {}", quoted_path, model_section));
-            } else {
-                self.lines.push(format!(".include {}", quoted_path));
-            }
+            self.lines.push(format!(".include {quoted_path}"));
         }
         for (path, (model, origin)) in includes {
             let quoted_path = Self::quote_path_for_netlist(&path);
@@ -307,8 +273,10 @@ fn remove_empty_library_include_sections(lines: &mut Vec<(String, WrittenLine)>)
 mod tests {
     use super::*;
 
+    /// The section a placed part recorded does not reach the deck: the
+    /// test's choice for the file is the only section a run reads.
     #[test]
-    fn model_bound_library_section_uses_lib_directive() {
+    fn a_placed_parts_section_does_not_reach_the_deck() {
         let mut schematic = rspice_design::schematic::owned::Schematic::default();
         let mut binding = rspice_design::schematic::component::LibraryCellInstance::new(
             "models", "nmos_18", "spice",
@@ -335,7 +303,17 @@ mod tests {
             generator
                 .lines
                 .iter()
-                .any(|line| line == ".lib \"C:/models/foundry.lib\" tt")
+                .any(|line| line == ".include \"C:/models/foundry.lib\""),
+            "{:#?}",
+            generator.lines
+        );
+        assert!(
+            !generator
+                .lines
+                .iter()
+                .any(|line| line.to_ascii_lowercase().starts_with(".lib ")),
+            "{:#?}",
+            generator.lines
         );
     }
 

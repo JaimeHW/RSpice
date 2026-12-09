@@ -941,11 +941,22 @@ fn configured_exact_paths_materialize_distinct_schematic_and_source_views() {
         &crate::simulation::table_route::fixture_source_data(),
     );
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    // The configuration's section does not reach the deck: the test's choice
+    // for a model file is the only section a run reads.
     let source_literal = source_path.to_string_lossy();
     assert!(
         result
             .netlist
-            .contains(&format!(".lib \"{}\" tt", source_literal))
+            .contains(&format!(".include \"{source_literal}\"")),
+        "netlist:\n{}",
+        result.netlist
+    );
+    assert!(
+        !result
+            .netlist
+            .contains(&format!(".lib \"{source_literal}\"")),
+        "netlist:\n{}",
+        result.netlist
     );
     assert!(
         !result.netlist.contains("__cfg_"),
