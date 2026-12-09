@@ -457,6 +457,4 @@ pub fn check_generated_design(
 mod periodic_sources;
 pub(crate) use periodic_sources::validate_prepared_periodic_sources;
 pub mod bias_files;
-mod technology;
 pub mod touchstone;
-pub use technology::{TechnologyDemand, TechnologyDemandReason, technology_demand};

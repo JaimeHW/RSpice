@@ -224,33 +224,8 @@ fn prepared_project_veriloga_runtime(
         .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))
 }
 
-pub fn prepared_pdk_veriloga_runtimes(
-    sealed_models: &crate::model_sources::SealedModelExecutionSources,
-) -> Result<crate::veriloga::PreparedVerilogARuntimeSet, PreparationError> {
-    let Some((package, archive_digest, artifacts, bindings)) =
-        sealed_models.pdk_veriloga_authority()
-    else {
-        return Ok(Default::default());
-    };
-    let runtimes = bindings
-        .iter()
-        .map(|binding| {
-            crate::project_veriloga::external_runtimes::pdk_runtime(
-                package,
-                archive_digest,
-                artifacts,
-                binding,
-            )
-            .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    crate::veriloga::PreparedVerilogARuntimeSet::try_from_validated(runtimes, Vec::new())
-        .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))
-}
-
-/// The sources [`prepared_pdk_veriloga_runtimes`] and
-/// [`prepared_model_library_veriloga_runtimes`] install for a run's deck,
-/// merged, named in the order the merged set holds them, and none compiled.
+/// The sources [`prepared_model_library_veriloga_runtimes`] installs for a
+/// run's deck, named in the order the set holds them, and none compiled.
 ///
 /// A deck names the Verilog-A it installs; compiling it is the run's work, as
 /// Spectre compiles `ahdl_include` sources when the simulation starts and not
@@ -262,25 +237,15 @@ pub fn external_veriloga_source_names(
     sealed_models: &crate::model_sources::SealedModelExecutionSources,
     reference_process: rspice_vocabulary::product::ProcessCorner,
 ) -> Result<Vec<crate::veriloga::VerilogASourceName>, PreparationError> {
-    let mut devices = Vec::new();
-    if let Some((package, archive_digest, _, bindings)) = sealed_models.pdk_veriloga_authority() {
-        devices.extend(
-            bindings
-                .iter()
-                .map(|binding| crate::veriloga::pdk_source_name(package, archive_digest, binding)),
-        );
-    }
-    let mut connections = Vec::new();
-    if let Some(authority) = sealed_models
+    let Some(authority) = sealed_models
         .reference_model_library_veriloga_authority(reference_process)
         .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?
-    {
-        let (library_devices, library_connections) =
-            crate::project_veriloga::model_library_source_names(&authority)
-                .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
-        devices.extend(library_devices);
-        connections = library_connections;
-    }
+    else {
+        return Ok(Vec::new());
+    };
+    let (mut devices, connections) =
+        crate::project_veriloga::model_library_source_names(&authority)
+            .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
     devices.sort_by_cached_key(|name| name.source_key.to_ascii_lowercase());
     devices.extend(connections);
     Ok(devices)

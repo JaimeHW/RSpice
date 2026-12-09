@@ -24,7 +24,8 @@ use crate::workbench::lifecycle::project_lifecycle::{LifecycleSource, Model};
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_formats::project_results::segment_folder;
 
-const MANIFEST_SCHEMA_VERSION: u16 = 2;
+/// Version 3 records no technology.
+const MANIFEST_SCHEMA_VERSION: u16 = 3;
 /// A saved project's checkpoints are kept in a folder beside its file, named
 /// for it: `amp.rspiceproj` keeps them in `amp.rspice-recovery`.
 #[cfg(not(target_arch = "wasm32"))]
@@ -41,8 +42,6 @@ const MIB: u64 = 1024 * 1024;
 pub enum ProjectCheckpointReason {
     #[serde(rename = "before-save")]
     Save,
-    #[serde(rename = "before-technology-change")]
-    TechnologyChange,
     #[serde(rename = "before-library-deletion")]
     LibraryDeletion,
     #[serde(rename = "autosave")]
@@ -53,7 +52,6 @@ impl ProjectCheckpointReason {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Save => "Before save",
-            Self::TechnologyChange => "Before technology change",
             Self::LibraryDeletion => "Before library deletion",
             Self::Autosave => "Autosave",
         }
@@ -103,10 +101,6 @@ struct ProjectCheckpointManifest {
     /// save leaves it behind, and no start offers it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     saved_generation: Option<u64>,
-    /// The technology the project was bound to when the checkpoint was
-    /// taken: what a restore brings back, known before it is asked.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    technology: Option<crate::state::ProjectTechnologyBinding>,
 }
 
 impl ProjectCheckpointManifest {
@@ -173,7 +167,6 @@ pub struct ProjectCheckpointSummary {
     snapshot_digest: ContentDigest,
     snapshot_byte_len: u64,
     saved_generation: Option<u64>,
-    technology: Option<crate::state::ProjectTechnologyBinding>,
     locator: ProjectCheckpointLocator,
 }
 
@@ -308,11 +301,6 @@ impl ProjectCheckpointSummary {
     /// checkpoint kept on disk.
     pub fn record_key(&self) -> Option<&str> {
         self.locator.record_keys().map(|(manifest, _)| manifest)
-    }
-
-    /// The technology the project was bound to when it was taken.
-    pub fn technology(&self) -> Option<&crate::state::ProjectTechnologyBinding> {
-        self.technology.as_ref()
     }
 
     pub fn project_name(&self) -> &str {
@@ -542,7 +530,6 @@ fn seal_checkpoint(
         snapshot_byte_len: bytes.len().try_into().unwrap_or(u64::MAX),
         snapshot_name,
         saved_generation: None,
-        technology: project.file.workspace.project.technology_binding().cloned(),
     };
 
     validate_manifest(&manifest)?;
@@ -897,7 +884,6 @@ fn summary_from_manifest(
         snapshot_digest: manifest.snapshot_digest,
         snapshot_byte_len: manifest.snapshot_byte_len,
         saved_generation: manifest.saved_generation,
-        technology: manifest.technology,
         locator,
     })
 }
@@ -2247,7 +2233,7 @@ mod tests {
         let state = ServicesHost::default();
         for reason in [
             ProjectCheckpointReason::Save,
-            ProjectCheckpointReason::TechnologyChange,
+            ProjectCheckpointReason::LibraryDeletion,
         ] {
             for epoch in [
                 Err("clock unavailable"),
@@ -2270,14 +2256,13 @@ mod tests {
             project_id: Uuid::new_v4().to_string(),
             project_name: "Precision reference".to_owned(),
             project_revision: 7,
-            reason: ProjectCheckpointReason::TechnologyChange,
+            reason: ProjectCheckpointReason::LibraryDeletion,
             created_unix_ms: 42,
             pinned: false,
             snapshot_digest: ContentDigest::from_bytes([0x51; 32]),
             snapshot_byte_len: 128,
             snapshot_name: "wrong.rspiceproj".to_owned(),
             saved_generation: None,
-            technology: None,
         };
         assert!(validate_manifest(&manifest).is_err());
     }
@@ -2300,7 +2285,6 @@ mod tests {
             snapshot_byte_len: 128,
             snapshot_name: "wrong.rspiceproj".to_owned(),
             saved_generation: None,
-            technology: None,
         };
         let (manifest_key, snapshot_key) = browser_keys(&manifest);
         assert_eq!(
@@ -2334,13 +2318,12 @@ mod tests {
             project_id: project.file.workspace.project.id().to_string(),
             project_name: project.file.workspace.project.name().to_owned(),
             project_revision: project.file.workspace.project.revision().get(),
-            reason: ProjectCheckpointReason::TechnologyChange,
+            reason: ProjectCheckpointReason::LibraryDeletion,
             created_unix_ms: 1,
             pinned: false,
             snapshot_digest: digest(&bytes),
             snapshot_byte_len: bytes.len() as u64,
             saved_generation: None,
-            technology: None,
             #[cfg(not(target_arch = "wasm32"))]
             locator: ProjectCheckpointLocator::Native {
                 manifest: PathBuf::from("manifest"),
@@ -2408,7 +2391,7 @@ mod tests {
         state.model.workspace.content.project_sources_dirty = true;
 
         let (manifest, serialized) =
-            prepare_checkpoint(&state, ProjectCheckpointReason::TechnologyChange)
+            prepare_checkpoint(&state, ProjectCheckpointReason::LibraryDeletion)
                 .expect("a checkpoint with the project-wide source prepares");
         assert_eq!(manifest.snapshot_digest, digest(serialized.as_bytes()));
         assert_eq!(manifest.snapshot_byte_len, serialized.len() as u64);
@@ -2473,7 +2456,7 @@ mod tests {
         let source_id = state.model.workspace.content.project.id();
         let source_revision = state.model.workspace.content.project.revision();
 
-        let checkpoint = create(&mut state, ProjectCheckpointReason::TechnologyChange)
+        let checkpoint = create(&mut state, ProjectCheckpointReason::LibraryDeletion)
             .expect("checkpoint publishes");
         assert_eq!(checkpoint.project_revision(), source_revision.get());
         #[cfg(unix)]
@@ -2535,7 +2518,7 @@ mod tests {
             .content
             .project
             .set_path(directory.join("source.rspiceproj"));
-        let checkpoint = create(&mut state, ProjectCheckpointReason::TechnologyChange)
+        let checkpoint = create(&mut state, ProjectCheckpointReason::LibraryDeletion)
             .expect("checkpoint publishes");
         let (_, snapshot) = checkpoint.locator.files().expect("kept on disk");
         std::fs::write(snapshot, b"corrupt checkpoint").expect("corrupt owned snapshot");
@@ -2568,7 +2551,7 @@ mod tests {
             .content
             .project
             .set_path(directory.join("source.rspiceproj"));
-        let checkpoint = create(&mut state, ProjectCheckpointReason::TechnologyChange)
+        let checkpoint = create(&mut state, ProjectCheckpointReason::LibraryDeletion)
             .expect("checkpoint publishes");
         let (_, snapshot) = checkpoint.locator.files().expect("kept on disk");
         let mut bytes = std::fs::read(snapshot).expect("snapshot reads");
@@ -2611,13 +2594,13 @@ mod tests {
         let project =
             crate::workbench::lifecycle::project_lifecycle::snapshot(&state).expect("snapshot");
         let plan = [
-            (Reason::TechnologyChange, false),
+            (Reason::LibraryDeletion, false),
             (Reason::Autosave, true),
             (Reason::Autosave, false),
             (Reason::LibraryDeletion, false),
             (Reason::Autosave, false),
             (Reason::Save, false),
-            (Reason::TechnologyChange, false),
+            (Reason::LibraryDeletion, false),
         ];
         let mut published = Vec::new();
         for (index, (reason, pinned)) in plan.into_iter().enumerate() {
@@ -2646,7 +2629,7 @@ mod tests {
         assert_eq!(
             kept,
             [
-                (1_006, "Before technology change".to_owned()),
+                (1_006, "Before library deletion".to_owned()),
                 (1_005, "Before save".to_owned()),
                 (1_004, "Autosave".to_owned()),
                 (1_001, "Autosave".to_owned()),

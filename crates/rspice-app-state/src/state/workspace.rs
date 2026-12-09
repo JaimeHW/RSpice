@@ -64,8 +64,6 @@ use rspice_design::schematic::component_type::ComponentType;
 #[cfg(test)]
 use rspice_vocabulary::hierarchy_path::InstancePath;
 #[cfg(test)]
-use std::path::PathBuf;
-#[cfg(test)]
 use uuid::Uuid;
 
 pub use rspice_design_model::cell_view::{

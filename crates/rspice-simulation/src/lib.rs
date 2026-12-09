@@ -1,7 +1,4 @@
 //! Simulation execution services shared by application and worker hosts.
-//!
-//! PDK runtime validation compiles exact source closures and executes
-//! bounded callbacks before its caller may publish an installation.
 
 pub mod analysis_preparation;
 pub mod capture_ledger;
@@ -30,7 +27,6 @@ pub mod periodic;
 pub mod preparation;
 pub mod prepared_dependency;
 pub mod progress;
-pub mod project_technology;
 pub mod project_veriloga;
 pub mod result_conversion;
 pub mod results;

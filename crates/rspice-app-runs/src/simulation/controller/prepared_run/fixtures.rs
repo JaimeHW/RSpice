@@ -24,10 +24,9 @@ pub fn fixture_dir(label: &str) -> PathBuf {
     directory
 }
 
-/// A runnable design whose project owns no technology. The contract admits
-/// this: a technology is required only when the project has one or the plan
-/// demands one.
-pub fn technology_free_runnable_state() -> RunTestHost {
+/// The voltage divider, its design check current and clean, on a plan that
+/// sweeps no process.
+pub fn runnable_state() -> RunTestHost {
     let mut state = RunTestHost::default();
     for dimension in &mut state.model.sim_setup.run_set.dimensions {
         if dimension.kind()
@@ -41,12 +40,6 @@ pub fn technology_free_runnable_state() -> RunTestHost {
     drc.completed = true;
     state.model.design_checks.drc_results = Some(drc);
     state.model.design_checks.drc_checked_version = state.model.schematic.topology_version();
-    state
-}
-
-pub fn runnable_state() -> RunTestHost {
-    let mut state = technology_free_runnable_state();
-    state.provision_test_project_technology_contract();
     state
 }
 

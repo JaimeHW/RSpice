@@ -43,7 +43,6 @@ rspice-app-workbench = { workspace = true, features = ["test-support"] }
 rspice-schematic-editor = { workspace = true, features = ["test-support"] }
 rspice-ui-kit = { workspace = true, features = ["test-support"] }
 rspice-model-library = { workspace = true, features = ["catalog-test-observation"] }
-rspice-simulation = { workspace = true, features = ["pdk-test-fixtures"] }
 rspice-simulation-contract = { workspace = true, features = ["derivation-test-observation"] }
 # Named by no test: it turns on the library fixtures (`LibraryManager::get_library_mut`).
 rspice-project = { workspace = true, features = ["library-test-fixtures"] }

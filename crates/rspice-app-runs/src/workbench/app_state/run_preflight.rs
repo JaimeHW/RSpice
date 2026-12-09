@@ -19,7 +19,6 @@ use rspice_app_state::workbench::app_state::design_checks::DesignCheckStatus;
 use rspice_app_state::workbench::app_state::model::{Model, SlotFacts};
 use rspice_app_state::workbench::app_state::sim_setup::SimSetupState;
 use rspice_design::drc::DrcResult;
-use rspice_simulation::preparation::technology_demand;
 
 /// The user-facing reason a new run cannot start, excluding the transient
 /// "already running" state so a queued re-run can share the same rule.
@@ -82,26 +81,10 @@ pub fn run_preflight_block_reason(
             &refusal,
         ));
     }
-    // The technology demand row owns this failure when nothing is attached and
-    // the plan demands a technology; reporting both would name two remedies.
-    let technology_attached = workspace.content.project.has_technology_binding();
-    // A run seals the libraries its plan binds, and only those. With a
-    // technology attached the signed package holds the process sections, which
-    // the full preflight seals; here only the plan's own libraries are read.
-    let reference = if technology_attached {
-        model_library
-            .seal_execution_sources_for_plan(&sim_setup.model_bindings)
-            .map(drop)
-    } else if technology_demand(sim_setup).is_empty() {
-        model_library
-            .seal_execution_sources_for_plan(&sim_setup.model_bindings)
-            .and_then(|sealed| {
-                sealed.reference_process_model_cards(sim_setup.reference_pvt.process)
-            })
-            .map(drop)
-    } else {
-        Ok(())
-    };
+    // A run seals the libraries its plan binds, and only those.
+    let reference = model_library
+        .seal_execution_sources_for_plan(&sim_setup.model_bindings)
+        .and_then(|sealed| sealed.reference_process_model_cards(sim_setup.reference_pvt.process));
     if let Err(error) = reference {
         return Some(error);
     }
@@ -134,8 +117,7 @@ pub fn simulation_run_block_reason(model: &Model, facts: SlotFacts) -> Option<St
 }
 
 /// The user-facing preflight reason a new run cannot start, excluding the
-/// transient "already running" state so queued re-runs can share it: the
-/// static rule over the model, then the technology gate.
+/// transient "already running" state so queued re-runs can share it.
 pub fn simulation_run_preflight_block_reason(model: &Model, facts: SlotFacts) -> Option<String> {
     run_preflight_block_reason(
         &model.sim_setup,
@@ -144,12 +126,6 @@ pub fn simulation_run_preflight_block_reason(model: &Model, facts: SlotFacts) ->
         &model.model_library_manager,
         current_blocking_drc_result(model, facts),
     )
-    .or_else(|| {
-        model
-            .technology_inputs()
-            .technology_gate_block_reason()
-            .err()
-    })
 }
 
 /// The current error-level schematic DRC result that blocks generated runs.

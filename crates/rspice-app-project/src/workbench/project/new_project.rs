@@ -13,10 +13,10 @@ use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{
     DIALOG_BODY_INSET, Dialog, DialogChoice, DialogHintTone, DialogInitialFocus, DialogSize,
-    band_header, name_control, select_with_details, text_field,
+    band_header, name_control, text_field,
 };
 use crate::workbench::app::dialogs::project::new_project::{
-    NO_TECHNOLOGY, NewProjectDialogState, NewProjectField,
+    NewProjectDialogState, NewProjectField,
 };
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::project::ProjectFeature;
@@ -31,7 +31,7 @@ const FIELD_MIN_WIDTH: f32 = 300.0;
 /// Air between the label column and the fields.
 const LABEL_GAP: f32 = tokens::SP_5;
 /// Every label the form has; the label column is as wide as the widest.
-const LABELS: [&str; 5] = ["Name", "Location", "Library", "Top cell", "Technology"];
+const LABELS: [&str; 4] = ["Name", "Location", "Library", "Top cell"];
 
 /// What the dialog is for, told to a screen reader as it opens.
 #[cfg(not(target_arch = "wasm32"))]
@@ -129,8 +129,6 @@ fn render_form(ui: &mut Ui, dialog: &mut NewProjectDialogState) -> Id {
             text_field(ui, edit, width)
         })
         .changed();
-    ui.add_space(tokens::SP_4);
-    edited |= technology_field(ui, &form, dialog);
     ui.add_space(tokens::SP_5);
 
     if edited {
@@ -180,52 +178,6 @@ fn location_field(ui: &mut Ui, form: &Form, dialog: &mut NewProjectDialogState) 
         form.saved_as(ui, &file.display().to_string());
     }
     field.changed() || picked
-}
-
-/// The technology the project is created with, from what this session can
-/// attach, or none. Returns whether the choice changed.
-fn technology_field(ui: &mut Ui, form: &Form, dialog: &mut NewProjectDialogState) -> bool {
-    let options = std::iter::once(NO_TECHNOLOGY.to_owned())
-        .chain(
-            dialog
-                .technologies
-                .iter()
-                .map(|technology| technology.name.clone()),
-        )
-        .collect::<Vec<_>>();
-    let versions = std::iter::once(String::new())
-        .chain(
-            dialog
-                .technologies
-                .iter()
-                .map(|technology| technology.version.clone()),
-        )
-        .collect::<Vec<_>>();
-    let selected = dialog.technology_label().to_owned();
-    let mut picked = None;
-    form.field(ui, "Technology", None, |ui, width| {
-        let output = select_with_details(
-            ui,
-            "new_project.technology",
-            "Technology",
-            &selected,
-            &options,
-            &versions,
-            width,
-        );
-        picked = output.picked;
-        output.response
-    });
-    let Some(index) = picked else {
-        return false;
-    };
-    let technology = index
-        .checked_sub(1)
-        .and_then(|index| dialog.technologies.get(index))
-        .cloned();
-    let changed = technology != dialog.technology;
-    dialog.technology = technology;
-    changed
 }
 
 /// The form's one label column, or labels above their fields when the

@@ -31,8 +31,6 @@ use rspice_app_state::workbench::workspace::Workspace;
 const CRASH_FOLDER: &str = "RSPICE_TEST_CRASHED_SESSION_FOLDER";
 /// Set when the crashed session's unsaved work is a new cell, not a part.
 const CRASH_NEW_CELL: &str = "RSPICE_TEST_CRASHED_SESSION_NEW_CELL";
-/// Set when the crashed session attaches a technology before its save.
-const CRASH_TECHNOLOGY: &str = "RSPICE_TEST_CRASHED_SESSION_TECHNOLOGY";
 const PROJECT: &str = "amp.rspiceproj";
 
 fn edit(app: &mut RSpiceApp, index: i32) {
@@ -80,9 +78,6 @@ fn crashed_session_child() {
     };
     let folder = PathBuf::from(folder);
     let mut app = RSpiceApp::test_instance();
-    if std::env::var_os(CRASH_TECHNOLOGY).is_some() {
-        app.state.provision_test_project_technology_contract();
-    }
     assert!(app.state.save_project_to_path(&folder.join(PROJECT)));
     if std::env::var_os(CRASH_NEW_CELL).is_some() {
         add_cell(&mut app, "crashcell");
@@ -106,8 +101,7 @@ fn crashed_session(label: &str) -> (PathBuf, usize) {
 }
 
 /// [`crashed_session`], whose session also did what each of `asked` (a
-/// `CRASH_` setting) asks: create a cell instead of a part, attach a
-/// technology.
+/// `CRASH_` setting) asks: create a cell instead of a part.
 fn crashed_session_making(label: &str, asked: &[&str]) -> (PathBuf, usize) {
     let folder = unique_temp_dir(label);
     let mut child = std::process::Command::new(std::env::current_exe().expect("the test binary"));
@@ -321,42 +315,6 @@ fn a_kept_cell_never_saved_reads_unsaved_on_the_overview() {
         }
         assert!(Instant::now() < deadline, "no crashcell:\n{shown}");
     }
-    let _ = std::fs::remove_dir_all(folder);
-}
-
-/// A crashed session whose technology this computer does not have: the
-/// question says so before anything is kept, and the Console and the
-/// Overview's Design pane say it in the same words.
-#[test]
-fn after_a_crash_a_technology_not_installed_here_is_said_in_the_question() {
-    let (folder, _) = crashed_session_making("autosave-crash-technology", &[CRASH_TECHNOLOGY]);
-    let (app, _, asked) = open_after_crash(&folder);
-    let model = &app.state.model;
-    let notice = model
-        .workspace
-        .content
-        .project
-        .technology_binding()
-        .and_then(|binding| model.technology_not_installed(binding))
-        .expect("the saved project's technology is not installed here");
-    assert!(
-        notice.ends_with(
-            " is not installed on this computer. Simulation is blocked until it is installed."
-        ),
-        "{notice}"
-    );
-    assert!(painted(&asked).contains(&notice), "{}", painted(&asked));
-    assert!(
-        model
-            .log_buffer
-            .entries()
-            .any(|entry| entry.message == notice),
-        "the Console says it in the same words"
-    );
-    let technology = rspice_app_project::workbench::project::health::technology(model)
-        .expect("the Overview states the technology");
-    assert_eq!(technology.state, "Not installed");
-    assert_eq!(technology.detail, notice);
     let _ = std::fs::remove_dir_all(folder);
 }
 

@@ -7,7 +7,6 @@
 use crate::workbench::app_state::AppState;
 use rspice_app_project::workbench::app::dialogs::project::configuration_dialogs::Leaving;
 use rspice_app_project::workbench::app::dialogs::project::new_project::NewProjectDialogState;
-use rspice_app_project::workbench::surfaces::project::attachable_technologies;
 #[cfg(test)]
 use rspice_app_project::workbench::workflows::project_workflow::ProjectLoadOrigin;
 #[cfg(test)]
@@ -19,7 +18,7 @@ use rspice_app_state::state::workspace::{DEFAULT_PROJECT_LIBRARY, DEFAULT_TOP_CE
 use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;
 
 /// Open the transaction with the default location, name, library and top
-/// cell, and the technologies this session can attach. The name is the
+/// cell. The name is the
 /// default project name, numbered past any folder of it in the location, and
 /// the dialog opens on it selected, so typing a name replaces it and Enter
 /// takes it as it is.
@@ -29,7 +28,6 @@ pub(crate) fn open_new_project_dialog(state: &mut AppState) {
         location: default_project_location(&state.platform.recent_files),
         library: DEFAULT_PROJECT_LIBRARY.to_owned(),
         top_cell: DEFAULT_TOP_CELL.to_owned(),
-        technologies: attachable_technologies(&state.model),
         ..NewProjectDialogState::default()
     };
     state.project.new_project.offer_free_name();

@@ -80,11 +80,9 @@ pub fn parameterized_divider() -> RunTestHost {
     state
 }
 
-/// The divider on the test PDK technology, its design check current and
-/// clean.
+/// The divider, its design check current and clean.
 pub fn state_with_current_clean_drc() -> RunTestHost {
     let mut state = RunTestHost::default();
-    state.provision_test_project_technology_contract();
     rspice_app_state::workbench::examples::load_example(
         "Voltage Divider",
         &mut state.model.schematic,

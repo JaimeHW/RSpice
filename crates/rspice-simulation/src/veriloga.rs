@@ -284,19 +284,6 @@ impl PreparedVerilogARuntime {
         Ok(runtime)
     }
 
-    fn try_from_pdk_compilation(
-        package: &rspice_model_library::pdk::contracts::PdkTechnologyBinding,
-        archive_digest: rspice_vocabulary::product::ContentDigest,
-        binding: &crate::pdk::SealedPdkVerilogABinding,
-        compilation: &rspice_veriloga::VirtualRuntimeCompilation,
-    ) -> Result<Self, PreparedRuntimeError> {
-        let VerilogASourceName {
-            source_key,
-            netlist_alias,
-        } = pdk_source_name(package, archive_digest, binding);
-        Self::try_from_virtual_compilation(source_key, archive_digest, netlist_alias, compilation)
-    }
-
     fn registration(&self) -> Result<rspice_core::ProjectVerilogARuntimeRegistration, String> {
         let (model, canonical_ir) = self.parsed()?;
         Ok(rspice_core::ProjectVerilogARuntimeRegistration {
@@ -490,9 +477,7 @@ impl<'a> PreparedVerilogASourceBinding<'a> {
         self.artifact_digest
     }
     pub fn provenance_label(&self) -> String {
-        let authority = if self.source_key.starts_with("__rspice_pdk__/") {
-            "pdk-veriloga"
-        } else if self.source_key.starts_with("__rspice_model_library__/") {
+        let authority = if self.source_key.starts_with("__rspice_model_library__/") {
             "model-library-veriloga"
         } else {
             "project-veriloga"
@@ -745,116 +730,6 @@ impl PreparedVerilogARuntimeSet {
                 .collect(),
         )
     }
-}
-
-/// The name [`compile_pdk_source_runtime`] installs `binding`'s runtime
-/// under, without compiling it.
-pub fn pdk_source_name(
-    package: &rspice_model_library::pdk::contracts::PdkTechnologyBinding,
-    archive_digest: rspice_vocabulary::product::ContentDigest,
-    binding: &crate::pdk::SealedPdkVerilogABinding,
-) -> VerilogASourceName {
-    VerilogASourceName {
-        source_key: format!(
-            "__rspice_pdk__/{}/{}/{}/{}.va",
-            package.manifest_digest,
-            archive_digest,
-            binding.source_id,
-            binding.root_artifact_digest
-        ),
-        netlist_alias: binding.netlist_alias.clone(),
-    }
-}
-
-pub fn compile_pdk_source_runtime(
-    package: &rspice_model_library::pdk::contracts::PdkTechnologyBinding,
-    archive_digest: rspice_vocabulary::product::ContentDigest,
-    artifacts: &[crate::pdk::SealedPdkVerilogAArtifact],
-    binding: &crate::pdk::SealedPdkVerilogABinding,
-) -> Result<PreparedVerilogARuntime, PreparedRuntimeError> {
-    let bundle = verified_pdk_source_bundle(artifacts, binding)?;
-    compile_verified_pdk_source_runtime(package, archive_digest, binding, &bundle)
-}
-
-/// `binding`'s sources as one bundle, each artifact checked against its
-/// sealed digest and the root against the manifest's exact identity.
-pub(crate) fn verified_pdk_source_bundle(
-    artifacts: &[crate::pdk::SealedPdkVerilogAArtifact],
-    binding: &crate::pdk::SealedPdkVerilogABinding,
-) -> Result<rspice_veriloga::VirtualSourceBundle, PreparedRuntimeError> {
-    if artifacts.is_empty() {
-        return Err(PreparedRuntimeError::SourceIdentity(format!(
-            "PDK Verilog-A source '{}' has no authenticated artifacts",
-            binding.source_id
-        )));
-    }
-    let mut root_seen = false;
-    let mut files = Vec::with_capacity(artifacts.len());
-    for artifact in artifacts {
-        let actual = rspice_vocabulary::product::ContentDigest::from_bytes(
-            Sha256::digest(artifact.source.as_bytes()).into(),
-        );
-        if actual != artifact.digest {
-            return Err(PreparedRuntimeError::SourceIdentity(format!(
-                "PDK Verilog-A artifact '{}' no longer matches digest {}",
-                artifact.path, artifact.digest
-            )));
-        }
-        if artifact
-            .path
-            .eq_ignore_ascii_case(&binding.root_artifact_path)
-        {
-            if artifact.path != binding.root_artifact_path
-                || artifact.digest != binding.root_artifact_digest
-            {
-                return Err(PreparedRuntimeError::SourceIdentity(format!(
-                    "PDK Verilog-A root '{}' no longer matches its exact manifest identity",
-                    binding.root_artifact_path
-                )));
-            }
-            root_seen = true;
-        }
-        files.push(rspice_veriloga::VirtualSourceFile::new(
-            &artifact.path,
-            &artifact.source,
-        ));
-    }
-    if !root_seen {
-        return Err(PreparedRuntimeError::SourceIdentity(format!(
-            "PDK Verilog-A root '{}' is absent from the authenticated closure",
-            binding.root_artifact_path
-        )));
-    }
-    rspice_veriloga::VirtualSourceBundle::new(&binding.root_artifact_path, files).map_err(|error| {
-        PreparedRuntimeError::SourceBundle(format!(
-            "PDK Verilog-A bundle '{}' is invalid: {error}",
-            binding.source_id
-        ))
-    })
-}
-
-/// Compile a bundle [`verified_pdk_source_bundle`] returned.
-pub(crate) fn compile_verified_pdk_source_runtime(
-    package: &rspice_model_library::pdk::contracts::PdkTechnologyBinding,
-    archive_digest: rspice_vocabulary::product::ContentDigest,
-    binding: &crate::pdk::SealedPdkVerilogABinding,
-    bundle: &rspice_veriloga::VirtualSourceBundle,
-) -> Result<PreparedVerilogARuntime, PreparedRuntimeError> {
-    thread_compiles::record(&binding.module_name);
-    let compilation = rspice_veriloga::VerilogACompiler::new(unified_runtime_compiler_options())
-        .compile_virtual_runtime(bundle, &binding.module_name, pdk_virtual_compile_limits())
-        .map_err(|error| {
-            PreparedRuntimeError::Compile(format!(
-                "Could not compile PDK Verilog-A source '{}' module '{}': {error}",
-                binding.source_id, binding.module_name
-            ))
-        })?;
-    PreparedVerilogARuntime::try_from_pdk_compilation(
-        package,
-        archive_digest,
-        binding,
-        &compilation,
-    )
 }
 
 /// One model-library Verilog-A root as a deck written outside the project
@@ -1330,17 +1205,4 @@ fn valid_veriloga_netlist_identifier(value: &str) -> bool {
         .next()
         .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
         && chars.all(|character| character.is_ascii_alphanumeric() || character == '_')
-}
-
-fn pdk_virtual_compile_limits() -> rspice_veriloga::VirtualCompileLimits {
-    rspice_veriloga::VirtualCompileLimits {
-        max_files: rspice_model_library::pdk::contracts::MAX_PDK_ARTIFACTS,
-        max_path_bytes: 1_024,
-        max_file_bytes: rspice_model_library::pdk::contracts::MAX_PDK_ARTIFACT_BYTES,
-        max_total_source_bytes: rspice_model_library::pdk::contracts::MAX_PDK_TOTAL_ARTIFACT_BYTES,
-        max_include_depth: 64,
-        max_expanded_bytes: rspice_model_library::pdk::contracts::MAX_PDK_TOTAL_ARTIFACT_BYTES
-            .saturating_mul(2),
-        max_module_name_bytes: 128,
-    }
 }

@@ -140,8 +140,8 @@ pub struct ProjectWorkspace {
     /// and remains session-local.
     #[serde(default, skip)]
     pub project_sources_dirty: bool,
-    /// Runtime dirty state for project-owned metadata such as an exact
-    /// technology attachment. The binding itself persists in `project`.
+    /// Runtime dirty state for project-owned metadata, which persists in
+    /// `project`.
     #[serde(default, skip)]
     #[doc(hidden)]
     pub project_metadata_dirty: bool,

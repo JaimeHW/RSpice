@@ -87,7 +87,6 @@ pub(super) fn project_properties(
         deck(ui, inspector);
     }
     if model.is_netlist_first_without_schematic() {
-        technology(ui, inspector);
         return (!edit.is_empty()).then_some(ProjectInspectorAction::Properties(edit));
     }
 
@@ -115,23 +114,8 @@ pub(super) fn project_properties(
         }
     }
     let use_for_runs = runs_use(ui, inspector, refusal);
-    technology(ui, inspector);
 
     use_for_runs.or_else(|| (!edit.is_empty()).then_some(ProjectInspectorAction::Properties(edit)))
-}
-
-fn technology(ui: &mut Ui, inspector: &ProjectInspector<'_>) {
-    let technology = inspector
-        .model
-        .workspace
-        .content
-        .project
-        .technology_binding()
-        .map_or_else(
-            || "None".to_owned(),
-            |binding| binding.display_label().to_string(),
-        );
-    property_row(ui, "Technology", &technology);
 }
 
 /// The deck a deck-driven project runs: its name, where it is kept, the

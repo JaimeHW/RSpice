@@ -1,14 +1,11 @@
 //! Model-provider authority for the frozen design hierarchy.
 //!
-//! Checks retained instance bindings against project catalog decisions and
-//! resolves PDK package authority only when a referenced provider needs it.
+//! Checks retained instance bindings against project catalog decisions.
 
 use std::path::Path;
 
-use crate::pdk::{ValidatedPdkTechnologyPackage, project_pdk_package};
 use crate::preparation::{PreparationError, PreparationStage};
 use rspice_design::library::LibraryCatalog;
-use rspice_model_library::ProjectTechnologyBinding;
 use rspice_model_library::{ModelCatalog, ModelResolutionRecords, SimulationPlanModelBinding};
 
 /// Revalidate every model-bearing instance in the frozen hierarchy against
@@ -21,8 +18,6 @@ pub fn validate_projected_model_binding_authority(
     resolutions: &ModelResolutionRecords,
     plan_bindings: &[SimulationPlanModelBinding],
     libraries: &LibraryCatalog,
-    technology_binding: Option<&ProjectTechnologyBinding>,
-    packages: &[ValidatedPdkTechnologyPackage],
     projection: &rspice_design::projection::ConfigurationExecutionProjection,
 ) -> Result<(), PreparationError> {
     use rspice_model_library::ModelConsumerScope;
@@ -95,19 +90,6 @@ pub fn validate_projected_model_binding_authority(
                 .or(symbol_provider_library);
             let providers = models.definition_providers(scope, &definition);
             if providers.is_empty() {
-                if let (Some(binding), Some(selected_library)) =
-                    (model_bound_cell, selected_library.as_deref())
-                    && selected_library.starts_with("pdk:")
-                    && pdk_symbol_binding_matches(
-                        technology_binding,
-                        packages,
-                        selected_library,
-                        &definition,
-                        binding.source_path.as_deref(),
-                    )?
-                {
-                    continue;
-                }
                 if model_bound_cell.is_some() || selected_library.is_some() {
                     return Err(PreparationError::new(
                         PreparationStage::ModelBindings,
@@ -191,40 +173,6 @@ pub fn validate_projected_model_binding_authority(
         }
     }
     Ok(())
-}
-
-fn pdk_symbol_binding_matches(
-    technology_binding: Option<&ProjectTechnologyBinding>,
-    packages: &[ValidatedPdkTechnologyPackage],
-    provider_library: &str,
-    definition: &str,
-    source_path: Option<&Path>,
-) -> Result<bool, PreparationError> {
-    let Some(source_path) = source_path else {
-        return Ok(false);
-    };
-    let package = project_pdk_package(packages, technology_binding)
-        .map_err(|error| {
-            PreparationError::new(
-                PreparationStage::ModelBindings,
-                format!("PDK technology symbol authority is unavailable: {error}"),
-            )
-        })?
-        .ok_or_else(|| {
-            PreparationError::new(
-                PreparationStage::ModelBindings,
-                "A PDK symbol is bound but the project has no PDK technology package",
-            )
-        })?;
-    Ok(package.symbol_definitions().iter().any(|symbol| {
-        symbol.netlist.model.as_ref().is_some_and(|model| {
-            model.library.eq_ignore_ascii_case(provider_library)
-                && model.model.eq_ignore_ascii_case(definition)
-                && model.source_path.as_deref().is_some_and(|expected| {
-                    model_source_paths_match(Path::new(expected), source_path)
-                })
-        })
-    }))
 }
 
 fn bound_symbol_provider_library(

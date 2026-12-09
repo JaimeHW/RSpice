@@ -40,7 +40,6 @@ use rspice_simulation::manual_deck::build_manual_deck_queue_with_runtimes;
 use rspice_simulation::netlist_gen::{NetlistSourceData, NetlistSourceHost, TableRoute};
 use rspice_simulation::netlist_preparation::{IncludeSearchChain, seal_deck_hdl_sources};
 use rspice_simulation::preparation::QueuedAnalysis;
-use rspice_simulation::project_technology::ProjectTechnologyInputs;
 use rspice_simulation::results::SimulationResult;
 use rspice_vocabulary::product::AnalysisInstanceId;
 
@@ -113,13 +112,9 @@ fn prepared_manual_snapshot(
             project_revision: Default::default(),
             plan_payloads: &[],
         },
-        technology: ProjectTechnologyInputs {
-            project: &Default::default(),
-            sim_setup: &Default::default(),
-            models: &Default::default(),
-            resolutions: &Default::default(),
-            registry: &Default::default(),
-        },
+        project: &Default::default(),
+        models: &Default::default(),
+        resolutions: &Default::default(),
         libraries: &Default::default(),
         project_sources: &Default::default(),
         design_management: &Default::default(),

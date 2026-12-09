@@ -8,8 +8,8 @@
 //! somewhere links there. The table under it is the latest run's outputs,
 //! each judged as Verify judges it, the verdicts counted in its head, and
 //! each row opens Verify on its specification. What the inspector beside
-//! the page holds, and edits — the top cell, the configuration runs use,
-//! the technology — the page does not say again.
+//! the page holds, and edits — the top cell and the configuration runs
+//! use — the page does not say again.
 //!
 //! This surface is a projection of authoritative project, lifecycle, design,
 //! validation, simulation, and model state. It deliberately does not infer

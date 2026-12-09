@@ -79,12 +79,6 @@ fn byte_backed_import_retains_exact_execution_authority() {
     assert_eq!(library.source_closure.len(), 1);
     assert_eq!(library.source_contents.len(), 1);
     assert_eq!(library.source_contents[0].bytes, bytes);
-    let binding = crate::state::ProjectTechnologyBinding::from_model_library(library)
-        .expect("byte-backed library is attachable");
-    manager
-        .catalog()
-        .validate_attached_technology(Some(&binding))
-        .expect("unchanged byte-backed catalog matches attachment");
 }
 
 #[test]

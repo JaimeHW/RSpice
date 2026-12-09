@@ -333,9 +333,8 @@ pub(crate) fn open_comparison(
 
 /// Put a checkpoint's project back in the open project as unsaved changes:
 /// its libraries, documents, simulation plan, models and results, its top
-/// cell, its description and its technology. The project keeps who it is:
-/// its file and its revision. A checkpoint taken under another technology is
-/// refused.
+/// cell and its description. The project keeps who it is: its file and its
+/// revision.
 pub(crate) fn restore_checkpoint_in_place(
     state: &mut AppState,
     mut checkpoint: ProjectSnapshot,
@@ -349,19 +348,6 @@ pub(crate) fn restore_checkpoint_in_place(
     let current = &state.model.workspace.content.project;
     if checkpoint.file.workspace.project.id() != current.id() {
         return Err("The checkpoint belongs to another project.".to_owned());
-    }
-    let restored_technology = checkpoint
-        .file
-        .workspace
-        .project
-        .technology_binding()
-        .cloned();
-    let technology_changes = restored_technology.as_ref() != current.technology_binding();
-    if technology_changes {
-        return Err(
-            "The checkpoint has another technology. Change the technology on Dependencies first, or save the checkpoint as a new project."
-                .to_owned(),
-        );
     }
     let (simulation_plan, model_library_manager, warnings) =
         match checkpoint.file.execution_context.take() {
@@ -424,22 +410,6 @@ pub(crate) fn restore_checkpoint_in_place(
         .project
         .validate()
         .map_err(|error| format!("The restored project is not valid: {error}"))?;
-    if technology_changes
-        && candidate
-            .model
-            .workspace
-            .content
-            .project
-            .technology_binding()
-            .is_some()
-    {
-        candidate
-            .model
-            .validate_project_technology_contract()
-            .map_err(|error| {
-                format!("The checkpoint's technology does not resolve here: {error}")
-            })?;
-    }
     // What the features kept of the project before, and its edit history,
     // describe documents the restore replaced.
     candidate.models.on_project_changed();

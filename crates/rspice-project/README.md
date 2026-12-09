@@ -29,7 +29,7 @@ closure.
 
 ## Boundaries
 
-- The project descriptor, technology binding and library catalog record belong
+- The project descriptor and library catalog record belong
   to [`rspice-project-contract`](../rspice-project-contract); this crate
   re-exports them.
 - Retained result-history persistence belongs to

@@ -291,23 +291,11 @@ fn a_model_library_kept_in_the_project_is_in_the_project_in_every_place() {
     let _ = std::fs::remove_dir_all(libraries.folder);
 }
 
-/// A project with no technology attached is ordinary, as on the Overview:
-/// the table has no Technology row, nothing speaks of a missing binding,
-/// and Add offers to attach one.
+/// The page lists no technology and Add offers none: a foundry kit is a
+/// model file with sections, added as a library.
 #[test]
-fn a_project_with_no_technology_attached_carries_no_mark() {
+fn the_page_offers_no_technology() {
     let mut libraries = libraries();
-    assert!(
-        libraries
-            .app
-            .state
-            .model
-            .workspace
-            .content
-            .project
-            .technology_binding()
-            .is_none()
-    );
     let ctx = offscreen();
     app_frame(&ctx, &mut libraries.app, Vec::new());
     let page = app_frame(&ctx, &mut libraries.app, Vec::new());
@@ -320,7 +308,10 @@ fn a_project_with_no_technology_attached_carries_no_mark() {
     assert!(!text.contains("binding"), "{text}");
     app_frame(&ctx, &mut libraries.app, click_on(&page, "Add"));
     let menu = app_frame(&ctx, &mut libraries.app, Vec::new());
-    assert_eq!(offered(&menu, &["Technology\u{2026}"]), [Some(true)]);
+    assert_eq!(
+        offered(&menu, &["Library\u{2026}", "Technology\u{2026}"]),
+        [Some(true), None]
+    );
     let _ = std::fs::remove_dir_all(libraries.folder);
 }
 
@@ -829,8 +820,7 @@ fn a_missing_model_library_is_relinked_from_its_row() {
     let _ = std::fs::remove_dir_all(libraries.folder);
 }
 
-/// Removing a model library from the page is one step of Undo, and the
-/// project's technology library is kept until the technology is detached.
+/// Removing a model library from the page is one step of Undo.
 #[test]
 fn a_model_library_removed_from_its_row_comes_back_with_undo() {
     let (mut app, root) = saved_project("dependency-remove");

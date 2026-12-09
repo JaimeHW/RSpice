@@ -11,7 +11,6 @@ workspace = true
 
 [features]
 default = []
-pdk-test-fixtures = []
 # Conveniences only tests call, for this crate's and dependent crates' tests.
 # Enabled by dev-dependencies; never in a shipping build.
 test-support = []

@@ -28,11 +28,9 @@ use crate::output_contract::selection::{
     design_probes, effective_plan_saved_outputs, projection_occurrence_nets,
 };
 use crate::preparation::{QueuedAnalysis, validate_prepared_periodic_sources};
-use crate::project_technology::ProjectTechnologyInputs;
 use crate::project_veriloga::preparation::{
     deck_hdl, prepared_configuration_veriloga_runtimes, prepared_corner_veriloga_runtimes,
-    prepared_model_library_veriloga_runtimes, prepared_pdk_veriloga_runtimes,
-    project_veriloga_runtimes_referenced_by_parsed,
+    prepared_model_library_veriloga_runtimes, project_veriloga_runtimes_referenced_by_parsed,
 };
 use crate::sealed_source::{generated_executable_source_digest, manual_executable_source_digest};
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
@@ -45,7 +43,10 @@ pub use rspice_simulation_contract::output_policy::RunRetention;
 
 pub struct RunPreparationInputs<'a, R, A> {
     pub analysis: AnalysisInputs<'a, R, A>,
-    pub technology: ProjectTechnologyInputs<'a>,
+    pub project: &'a rspice_project_contract::ProjectDescriptor,
+    /// The model catalogue the run's model files are sealed from.
+    pub models: &'a rspice_model_library::ModelCatalog,
+    pub resolutions: &'a rspice_model_library::ModelResolutionRecords,
     pub libraries: &'a rspice_design::library::LibraryCatalog,
     pub project_sources: &'a rspice_design::project_sources::ProjectSourceRegistry,
     pub design_management: &'a rspice_design_model::design_management::DesignManagementCatalog,
@@ -143,7 +144,7 @@ impl<R, A> RunPreparationInputs<'_, R, A> {
     /// The chain this run's includes resolve through.
     fn include_search(&self) -> crate::netlist_preparation::IncludeSearchChain {
         crate::netlist_preparation::IncludeSearchChain::for_project(
-            self.technology.project,
+            self.project,
             self.library_folders,
         )
     }
@@ -269,12 +270,10 @@ where
         inputs.design_checks.clone(),
     )?;
     validate_projected_model_binding_authority(
-        inputs.technology.models,
-        inputs.technology.resolutions,
-        &inputs.technology.sim_setup.model_bindings,
+        inputs.models,
+        inputs.resolutions,
+        &inputs.analysis.sim_setup.model_bindings,
         inputs.libraries,
-        inputs.technology.project.technology_binding(),
-        inputs.technology.registry.validated_packages(),
         &execution_projection,
     )?;
 
@@ -334,24 +333,12 @@ where
             format!("This test's acceptance settings cannot be used: {error}"),
         )
     })?;
-    // A project need not have a technology; if it has one it must be
-    // valid; if the plan needs one it must have one. A project that owes
-    // nothing to a technology seals the plain model library instead.
-    inputs
-        .technology
-        .technology_gate_block_reason()
-        .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
-    let has_project_technology = inputs.technology.project_technology_in_effect();
     PreparationError::check_abort(abort)?;
-    let sealed_models = if has_project_technology {
-        inputs.technology.seal_project_execution_model_sources()
-    } else {
-        crate::model_sources::seal_plan_execution_sources(
-            inputs.technology.models,
-            inputs.technology.resolutions,
-            &inputs.analysis.sim_setup.model_bindings,
-        )
-    }
+    let sealed_models = crate::model_sources::seal_plan_execution_sources(
+        inputs.models,
+        inputs.resolutions,
+        &inputs.analysis.sim_setup.model_bindings,
+    )
     .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
     PreparationError::check_abort(abort)?;
     let tasks = prepare_plan_tasks(
@@ -461,17 +448,14 @@ where
         .map(|task| task.queued_analysis().analysis_line.clone())
         .collect::<Vec<_>>();
     let reference_process = inputs.analysis.sim_setup.reference_pvt.process;
-    let model_library_veriloga_runtimes =
+    let external_veriloga_runtimes =
         prepared_model_library_veriloga_runtimes(&sealed_models, reference_process)?;
     let corner_veriloga_runtimes = prepared_corner_veriloga_runtimes(
         &sealed_models,
         reference_process,
-        &model_library_veriloga_runtimes,
+        &external_veriloga_runtimes,
         corner_processes,
     )?;
-    let external_veriloga_runtimes = prepared_pdk_veriloga_runtimes(&sealed_models)?
-        .try_merge(model_library_veriloga_runtimes)
-        .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
     // A part the run set sweeps is written as a deck parameter of its own,
     // which each point sets; the drawing keeps its value.
     let part_sweeps =
@@ -626,7 +610,7 @@ where
         Default::default()
     };
     let project_veriloga_runtimes = prepared_configuration_veriloga_runtimes(
-        inputs.technology.project.id(),
+        inputs.project.id(),
         inputs.project_sources,
         &execution_projection,
         &deck_cells,
@@ -686,19 +670,14 @@ where
     // One parse and one flattening of the deck serve every check below and
     // the snapshot that seals it: a million devices take seconds to flatten.
     let hierarchy = inputs.executable_hierarchy(&netlist, abort)?;
-    reject_unresolved_models_in(
-        &hierarchy.parsed,
-        &hierarchy.flattened,
-        has_project_technology,
-    )?;
+    reject_unresolved_models_in(&hierarchy.parsed, &hierarchy.flattened)?;
     // A `.WAVE` file lands beside the root sheet, which a run in the browser does not have.
     crate::netlist_preparation::wave_files::refuse_unwritable(
         &hierarchy.parsed,
         source_directory(root_schematic.current_file()).as_deref(),
     )?;
     PreparationError::check_abort(abort)?;
-    let project_model_sources =
-        prepared_project_model_sources_of(inputs.technology.models, &hierarchy)?;
+    let project_model_sources = prepared_project_model_sources_of(inputs.models, &hierarchy)?;
 
     let source_digest = generated_executable_source_digest(&netlist);
     let receipt =
@@ -714,7 +693,6 @@ where
         })
         .collect::<Vec<_>>();
     append_model_execution_plan_identity(&model_execution_plan, &mut model_identities);
-    append_pdk_model_identity(&sealed_models, &mut model_identities);
 
     let mut advisories = generated.warnings;
     advisories.extend(
@@ -739,7 +717,7 @@ where
             hdl_deck_directory: source_directory(root_schematic.current_file()),
             intent: SimulationRunIntent::SimulateRunSet,
             simulation_plan_id: Some(plan.plan_id()),
-            project_revision: inputs.technology.project.revision().get(),
+            project_revision: inputs.project.revision().get(),
             topology_revision: root_schematic.topology_version(),
             source_digest,
             reference_process: inputs.analysis.sim_setup.reference_pvt.process,
@@ -839,15 +817,11 @@ struct ExpandedManualDeck {
     expanded: String,
     canonical_origin: Option<String>,
     sealed_source_dependencies: Vec<rspice_core::netlist::ResolvedIncludeDependency>,
-    sealed_models: crate::model_sources::SealedModelExecutionSources,
-    model_execution_plan: Option<rspice_model_library::ModelExecutionPlan>,
-    model_cards: Vec<String>,
     external_veriloga_runtimes: crate::veriloga::PreparedVerilogARuntimeSet,
     /// The runtimes sealed from the Verilog-A sources the deck's own lines
     /// name, and those sources as they were read.
     deck_hdl_runtimes: crate::veriloga::PreparedVerilogARuntimeSet,
     deck_hdl_dependencies: Vec<rspice_core::netlist::ResolvedIncludeDependency>,
-    has_project_technology: bool,
     /// The include expansion's line map and the text it maps, when the deck
     /// included a file.
     source_lines: Option<(
@@ -892,42 +866,18 @@ fn expand_manual_deck<R, A>(
         ));
     }
 
-    let has_project_technology = inputs.technology.project_technology_in_effect();
-    let sealed_models = if has_project_technology {
-        inputs.technology.seal_project_execution_model_sources()
-    } else {
-        crate::model_sources::seal_plan_execution_sources(
-            inputs.technology.models,
-            inputs.technology.resolutions,
-            &inputs.analysis.sim_setup.model_bindings,
-        )
-    }
+    let sealed_models = crate::model_sources::seal_plan_execution_sources(
+        inputs.models,
+        inputs.resolutions,
+        &inputs.analysis.sim_setup.model_bindings,
+    )
     .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
-    let model_execution_plan = if has_project_technology {
-        Some(
-            sealed_models
-                .reference_model_execution_plan(inputs.analysis.sim_setup.reference_pvt.process)
-                .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?,
-        )
-    } else {
-        None
-    };
-    let model_cards = model_execution_plan.as_ref().map_or_else(
-        Vec::new,
-        rspice_model_library::ModelExecutionPlan::model_cards,
-    );
-    let composed = manual_deck::compose_manual_deck_file_source(source, manual.origin);
+    let mut composed = manual_deck::compose_manual_deck_file_source(source, manual.origin);
     PreparationError::check_abort(abort)?;
-    let mut composed = crate::analysis_preparation::apply_reference_model_bindings_to_netlist(
-        &composed,
-        &model_cards,
-    );
-    let external_veriloga_runtimes = prepared_pdk_veriloga_runtimes(&sealed_models)?
-        .try_merge(prepared_model_library_veriloga_runtimes(
-            &sealed_models,
-            inputs.analysis.sim_setup.reference_pvt.process,
-        )?)
-        .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
+    let external_veriloga_runtimes = prepared_model_library_veriloga_runtimes(
+        &sealed_models,
+        inputs.analysis.sim_setup.reference_pvt.process,
+    )?;
     for runtime in external_veriloga_runtimes.sources() {
         crate::netlist_preparation::append_project_veriloga_directive(
             &mut composed,
@@ -995,13 +945,9 @@ fn expand_manual_deck<R, A>(
         expanded,
         canonical_origin,
         sealed_source_dependencies,
-        sealed_models,
-        model_execution_plan,
-        model_cards,
         external_veriloga_runtimes,
         deck_hdl_runtimes,
         deck_hdl_dependencies,
-        has_project_technology,
         source_lines,
     })
 }
@@ -1027,13 +973,9 @@ pub fn build_prepared_manual_deck_with_abort<R, A>(
         expanded,
         canonical_origin,
         mut sealed_source_dependencies,
-        sealed_models,
-        model_execution_plan,
-        model_cards,
         external_veriloga_runtimes,
         deck_hdl_runtimes,
         deck_hdl_dependencies,
-        has_project_technology,
         source_lines,
     } = expand_manual_deck(inputs, &manual, true, abort)?;
     // A sealed Verilog-A source is a dependency like an include: the run
@@ -1112,15 +1054,10 @@ pub fn build_prepared_manual_deck_with_abort<R, A>(
         source_directory(origin).as_deref(),
     )?;
     let deck_outputs = super::DeckOutputs::of(&hierarchy.parsed);
-    reject_unresolved_models_in(
-        &hierarchy.parsed,
-        &hierarchy.flattened,
-        has_project_technology,
-    )?;
-    let project_model_sources =
-        prepared_project_model_sources_of(inputs.technology.models, &hierarchy)?;
+    reject_unresolved_models_in(&hierarchy.parsed, &hierarchy.flattened)?;
+    let project_model_sources = prepared_project_model_sources_of(inputs.models, &hierarchy)?;
     let project_veriloga_runtimes = project_veriloga_runtimes_referenced_by_parsed(
-        inputs.technology.project.id(),
+        inputs.project.id(),
         inputs.project_sources,
         inputs.compilation,
         &expanded,
@@ -1203,11 +1140,7 @@ pub fn build_prepared_manual_deck_with_abort<R, A>(
     })?;
     PreparationError::check_abort(abort)?;
     let source_digest = manual_executable_source_digest(&expanded);
-    let mut tasks = prepare_manual_tasks(
-        source_digest,
-        inputs.technology.project.revision(),
-        queued_tasks,
-    )?;
+    let mut tasks = prepare_manual_tasks(source_digest, inputs.project.revision(), queued_tasks)?;
     attach_family_members(
         &mut tasks,
         &expanded,
@@ -1229,20 +1162,6 @@ pub fn build_prepared_manual_deck_with_abort<R, A>(
         dependency_closure_digest,
         &analysis_config_digests,
     );
-    let mut model_identities = model_cards
-        .iter()
-        .enumerate()
-        .map(|(index, cards)| {
-            ModelSourceIdentity::new(
-                format!("reference-model-source-{index}"),
-                content_digest("rspice.materialized-model-cards/v1", cards.as_bytes()),
-            )
-        })
-        .collect::<Vec<_>>();
-    if let Some(plan) = model_execution_plan.as_ref() {
-        append_model_execution_plan_identity(plan, &mut model_identities);
-    }
-    append_pdk_model_identity(&sealed_models, &mut model_identities);
     let touchstone_export = touchstone_export_policy(
         &plan_sparameter_draft(inputs.analysis.sim_setup),
         inputs.analysis.schematic,
@@ -1263,7 +1182,7 @@ pub fn build_prepared_manual_deck_with_abort<R, A>(
             hdl_deck_directory: source_directory(origin),
             intent: SimulationRunIntent::ManualDeck,
             simulation_plan_id: None,
-            project_revision: inputs.technology.project.revision().get(),
+            project_revision: inputs.project.revision().get(),
             topology_revision: inputs.schematic_topology_revision,
             source_digest,
             reference_process: inputs.analysis.sim_setup.reference_pvt.process,
@@ -1276,7 +1195,7 @@ pub fn build_prepared_manual_deck_with_abort<R, A>(
             tasks,
             executable_netlist: expanded,
             save_policy: SavePolicy::RetainEngineProducedResults,
-            model_identities,
+            model_identities: Vec::new(),
             project_model_sources,
             specifications: Vec::new(),
             specification_policy:
@@ -1488,7 +1407,6 @@ pub fn touchstone_export_policy<'a>(
 pub(crate) fn reject_unresolved_models_in(
     parsed: &rspice_core::Netlist,
     flattened: &rspice_core::netlist::FlattenedNetlist,
-    technology_in_effect: bool,
 ) -> Result<(), PreparationError> {
     let unresolved =
         rspice_core::netlist::unresolved_flattened_device_model_references(parsed, flattened);
@@ -1514,14 +1432,12 @@ pub(crate) fn reject_unresolved_models_in(
     } else {
         format!("; … and {remaining} more")
     };
-    let remedy = if technology_in_effect {
-        "The attached technology does not define these models."
-    } else {
-        "No project technology is attached; attach one that defines these models, or add .MODEL/.subckt definitions to the design."
-    };
     Err(PreparationError::new(
         PreparationStage::ModelBindings,
-        format!("{listed}{truncation}. {remedy}"),
+        format!(
+            "{listed}{truncation}. Add a model file that defines these models, or define them in \
+             the design with .model or .subckt lines."
+        ),
     ))
 }
 
@@ -1543,10 +1459,7 @@ pub fn model_checks_on_this_thread() -> usize {
 /// refusal Run's preparation makes, in its words. `None` when every model is
 /// defined, and when the deck does not parse or flatten, which Run reports
 /// on its own.
-pub fn unresolved_models_refusal(
-    executable_netlist: &str,
-    technology_in_effect: bool,
-) -> Option<PreparationError> {
+pub fn unresolved_models_refusal(executable_netlist: &str) -> Option<PreparationError> {
     let limits = rspice_core::ResourceLimits::default();
     let parsed = crate::netlist_preparation::parse_executable(
         executable_netlist,
@@ -1569,16 +1482,7 @@ pub fn unresolved_models_refusal(
         &rspice_core::NoAbort,
     )
     .ok()?;
-    reject_unresolved_models_in(&parsed, &flattened, technology_in_effect).err()
-}
-
-fn append_pdk_model_identity(
-    sealed_sources: &crate::model_sources::SealedModelExecutionSources,
-    identities: &mut Vec<ModelSourceIdentity>,
-) {
-    if let Some((label, archive_digest)) = sealed_sources.pdk_model_identity() {
-        identities.push(ModelSourceIdentity::new(label, archive_digest));
-    }
+    reject_unresolved_models_in(&parsed, &flattened).err()
 }
 
 fn append_model_execution_plan_identity(
@@ -1668,7 +1572,7 @@ mod tests {
     }
 
     /// Everything a manual deck's preparation borrows, empty: no project, no
-    /// technology, no libraries, as a deck opened on its own has.
+    /// models, no libraries, as a deck opened on its own has.
     #[derive(Default)]
     struct ManualDeckFixture {
         sim_setup: rspice_simulation_contract::setup_state::SimulationSetup,
@@ -1677,7 +1581,6 @@ mod tests {
         project: rspice_project_contract::ProjectDescriptor,
         models: rspice_model_library::ModelCatalog,
         resolutions: rspice_model_library::ModelResolutionRecords,
-        registry: crate::pdk::PdkTechnologyRegistry,
         libraries: rspice_design::library::LibraryCatalog,
         project_sources: rspice_design::project_sources::ProjectSourceRegistry,
         design_management: rspice_design_model::design_management::DesignManagementCatalog,
@@ -1698,13 +1601,9 @@ mod tests {
                     project_revision: self.project.revision(),
                     plan_payloads: &[],
                 },
-                technology: ProjectTechnologyInputs {
-                    project: &self.project,
-                    sim_setup: &self.sim_setup,
-                    models: &self.models,
-                    resolutions: &self.resolutions,
-                    registry: &self.registry,
-                },
+                project: &self.project,
+                models: &self.models,
+                resolutions: &self.resolutions,
                 libraries: &self.libraries,
                 project_sources: &self.project_sources,
                 design_management: &self.design_management,
@@ -1825,7 +1724,7 @@ mod tests {
             rspice_core::netlist::flattenings_on_this_thread(),
             model_checks_on_this_thread(),
         );
-        let refusal = unresolved_models_refusal(deck, false).expect("Run refuses the diodes");
+        let refusal = unresolved_models_refusal(deck).expect("Run refuses the diodes");
         assert!(
             refusal
                 .message()

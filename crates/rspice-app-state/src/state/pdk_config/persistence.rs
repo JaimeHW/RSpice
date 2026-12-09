@@ -14,8 +14,9 @@ mod browser;
 #[cfg(target_arch = "wasm32")]
 pub use browser::{start_browser_pdk_config_load, start_browser_pdk_config_save};
 
+/// Version 2 keeps no technology package archives.
 #[cfg(any(test, target_arch = "wasm32"))]
-const BROWSER_PDK_SCHEMA_VERSION: u32 = 1;
+const BROWSER_PDK_SCHEMA_VERSION: u32 = 2;
 #[cfg(any(test, target_arch = "wasm32"))]
 const MAX_BROWSER_PDK_GENERATION: u64 = (1_u64 << 53) - 1;
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -47,7 +48,6 @@ struct BrowserPdkHead {
     generation: u64,
     path_digest: ContentDigest,
     metadata: BrowserPdkBlobRef,
-    archives: Vec<BrowserPdkBlobRef>,
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -104,7 +104,6 @@ struct PreparedBrowserPdkSnapshot {
     head: BrowserPdkHead,
     head_bytes: Vec<u8>,
     metadata: BrowserPdkBlob,
-    archives: Vec<BrowserPdkBlob>,
 }
 
 pub fn default_config_path() -> PathBuf {
@@ -192,11 +191,6 @@ fn browser_head_key(path_digest: ContentDigest) -> String {
 #[cfg(target_arch = "wasm32")]
 fn browser_metadata_key(path_digest: ContentDigest, digest: ContentDigest) -> String {
     format!("metadata:{path_digest}:{digest}")
-}
-
-#[cfg(target_arch = "wasm32")]
-fn browser_archive_key(digest: ContentDigest) -> String {
-    format!("archive:{digest}")
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -331,43 +325,17 @@ fn prepare_browser_pdk_snapshot(
     }
 
     let path_digest = browser_path_digest(path);
-    let mut metadata_config = config.clone();
-    let archive_payloads = metadata_config
-        .technology_registry
-        .take_archives_for_browser_persistence();
     let metadata = checked_blob_ref(
-        canonical_json_bytes(&metadata_config, "PDK configuration metadata")?,
+        canonical_json_bytes(config, "PDK configuration metadata")?,
         MAX_BROWSER_PDK_METADATA_BYTES,
         "PDK configuration metadata",
     )?;
-
-    let mut archives = Vec::with_capacity(archive_payloads.len());
-    let mut identities = std::collections::HashSet::with_capacity(archive_payloads.len());
-    for (index, archive) in archive_payloads.into_iter().enumerate() {
-        let blob = checked_blob_ref(
-            serde_json::to_vec(&archive)
-                .map_err(|error| ConfigError::Serialize(error.to_string()))?,
-            MAX_PDK_ARCHIVE_BYTES,
-            &format!("PDK archive {}", index + 1),
-        )?;
-        if !identities.insert(blob.reference.digest) {
-            return Err(ConfigError::Serialize(format!(
-                "PDK archive digest {} appears more than once",
-                blob.reference.digest
-            )));
-        }
-        archives.push(blob);
-    }
 
     let head = BrowserPdkHead {
         schema_version: BROWSER_PDK_SCHEMA_VERSION,
         generation,
         path_digest,
         metadata: metadata.reference.clone(),
-        archives: archives
-            .iter()
-            .map(|archive| archive.reference.clone())
-            .collect(),
     };
     let head_bytes =
         serde_json::to_vec(&head).map_err(|error| ConfigError::Serialize(error.to_string()))?;
@@ -378,7 +346,6 @@ fn prepare_browser_pdk_snapshot(
         head,
         head_bytes,
         metadata,
-        archives,
     })
 }
 
@@ -412,28 +379,6 @@ fn validate_browser_pdk_head(
             head.metadata.byte_len, MAX_BROWSER_PDK_METADATA_BYTES
         )));
     }
-    if head.archives.len() > rspice_model_library::pdk::contracts::MAX_PDK_ARTIFACTS {
-        return Err(ConfigError::Parse(format!(
-            "browser PDK head declares {} archives, exceeding the {}-archive limit",
-            head.archives.len(),
-            rspice_model_library::pdk::contracts::MAX_PDK_ARTIFACTS
-        )));
-    }
-    let mut archive_digests = std::collections::HashSet::with_capacity(head.archives.len());
-    for archive in &head.archives {
-        if archive.byte_len > MAX_PDK_ARCHIVE_BYTES as u64 {
-            return Err(ConfigError::Parse(format!(
-                "browser PDK archive {} declares {} bytes, exceeding the {}-byte limit",
-                archive.digest, archive.byte_len, MAX_PDK_ARCHIVE_BYTES
-            )));
-        }
-        if !archive_digests.insert(archive.digest) {
-            return Err(ConfigError::Parse(format!(
-                "browser PDK archive digest {} appears more than once",
-                archive.digest
-            )));
-        }
-    }
     Ok(head)
 }
 
@@ -466,36 +411,10 @@ fn restore_browser_pdk_snapshot(
     path: &Path,
     head_bytes: &[u8],
     metadata_bytes: &[u8],
-    archive_bytes: Vec<Vec<u8>>,
 ) -> Result<(PdkConfig, BrowserPdkConfigReceipt), ConfigError> {
     let head = validate_browser_pdk_head(path, head_bytes)?;
     validate_browser_blob(&head.metadata, metadata_bytes, "PDK configuration metadata")?;
-    if archive_bytes.len() != head.archives.len() {
-        return Err(ConfigError::Parse(format!(
-            "browser PDK snapshot supplied {} archive blobs, expected {}",
-            archive_bytes.len(),
-            head.archives.len()
-        )));
-    }
-
-    let mut config: PdkConfig = serde_json::from_slice(metadata_bytes)
-        .map_err(|error| ConfigError::Parse(error.to_string()))?;
-    let mut archives = Vec::with_capacity(archive_bytes.len());
-    for (index, (reference, bytes)) in head
-        .archives
-        .iter()
-        .zip(archive_bytes.into_iter())
-        .enumerate()
-    {
-        validate_browser_blob(reference, &bytes, &format!("PDK archive {}", index + 1))?;
-        archives.push(
-            serde_json::from_slice(&bytes)
-                .map_err(|error| ConfigError::Parse(error.to_string()))?,
-        );
-    }
-    config
-        .technology_registry
-        .restore_archives_from_browser_persistence(archives)
+    let config: PdkConfig = serde_json::from_slice(metadata_bytes)
         .map_err(|error| ConfigError::Parse(error.to_string()))?;
 
     Ok((
@@ -514,83 +433,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn browser_snapshot_separates_pdk_archives_and_round_trips_exact_state() {
+    fn browser_snapshot_round_trips_exact_state() {
         let path = PathBuf::from("/rspice/browser/pdk_config.json");
-        let (archive_bytes, authority) = super::pdk_technology_test_fixture();
         let mut config = PdkConfig::default();
-        config
-            .technology_registry
-            .install_archive_bytes(
-                &archive_bytes,
-                &authority,
-                "install browser persistence fixture",
-            )
-            .expect("install package");
+        config.add_library_path("/models");
 
         let prepared =
             prepare_browser_pdk_snapshot(&path, &config, 7).expect("prepare browser snapshot");
-        let metadata: PdkConfig =
-            serde_json::from_slice(&prepared.metadata.bytes).expect("decode metadata");
-        assert!(
-            metadata.technology_registry.archives().is_empty(),
-            "large immutable archives must not remain embedded in metadata"
-        );
-        assert_eq!(prepared.archives.len(), 1);
-        assert_eq!(
-            prepared.archives[0].reference.digest,
-            pdk_content_digest(&prepared.archives[0].bytes)
-        );
-
-        let archive_blobs = prepared
-            .archives
-            .iter()
-            .map(|archive| archive.bytes.clone())
-            .collect();
-        let (mut restored, receipt) = restore_browser_pdk_snapshot(
-            &path,
-            &prepared.head_bytes,
-            &prepared.metadata.bytes,
-            archive_blobs,
-        )
-        .expect("restore browser snapshot");
+        let (restored, receipt) =
+            restore_browser_pdk_snapshot(&path, &prepared.head_bytes, &prepared.metadata.bytes)
+                .expect("restore browser snapshot");
         assert_eq!(receipt.generation, 7);
-        assert_eq!(
-            serde_json::to_vec(&restored).unwrap(),
-            serde_json::to_vec(&config).unwrap()
-        );
-        assert!(restored.technology_registry.validated_packages().is_empty());
-        restored
-            .technology_registry
-            .revalidate_installed()
-            .expect("runtime validation is re-established explicitly");
-        assert_eq!(restored.technology_registry.validated_packages().len(), 1);
+        assert_eq!(restored, config);
     }
 
     #[test]
-    fn browser_snapshot_rejects_tampered_archive_readback() {
+    fn browser_snapshot_rejects_tampered_metadata_readback() {
         let path = PathBuf::from("/rspice/browser/tamper.json");
-        let (archive_bytes, authority) = super::pdk_technology_test_fixture();
         let mut config = PdkConfig::default();
-        config
-            .technology_registry
-            .install_archive_bytes(&archive_bytes, &authority, "install tamper fixture")
-            .expect("install package");
+        config.add_library_path("/models");
         let prepared =
             prepare_browser_pdk_snapshot(&path, &config, 1).expect("prepare browser snapshot");
-        let mut archives = prepared
-            .archives
-            .iter()
-            .map(|archive| archive.bytes.clone())
-            .collect::<Vec<_>>();
-        archives[0][0] ^= 0x01;
+        let mut metadata = prepared.metadata.bytes.clone();
+        metadata[0] ^= 0x01;
 
-        let error = restore_browser_pdk_snapshot(
-            &path,
-            &prepared.head_bytes,
-            &prepared.metadata.bytes,
-            archives,
-        )
-        .expect_err("tampered archive must fail closed");
+        let error = restore_browser_pdk_snapshot(&path, &prepared.head_bytes, &metadata)
+            .expect_err("tampered metadata is refused");
 
         assert!(error.to_string().contains("digest"));
     }
@@ -607,7 +475,6 @@ mod tests {
                 Path::new("/rspice/browser/different.json"),
                 &prepared.head_bytes,
                 &prepared.metadata.bytes,
-                Vec::new(),
             )
             .is_err()
         );
@@ -685,10 +552,10 @@ mod tests {
     #[test]
     fn browser_storage_footprint_accounts_for_keys_values_and_record_overhead() {
         let footprint =
-            browser_pdk_record_footprint("archive:abc", &[0_u8; 128]).expect("footprint");
+            browser_pdk_record_footprint("metadata:abc", &[0_u8; 128]).expect("footprint");
         assert_eq!(
             footprint,
-            "archive:abc".len() as u64 + 128 + BROWSER_PDK_RECORD_OVERHEAD_BYTES
+            "metadata:abc".len() as u64 + 128 + BROWSER_PDK_RECORD_OVERHEAD_BYTES
         );
     }
 

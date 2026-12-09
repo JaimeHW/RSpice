@@ -1,25 +1,22 @@
 # rspice-project-contract
 
-The project's own identity records: `ProjectDescriptor`, with its technology
-binding and its authenticated audit trails, and `ProjectLibraries`, the
-library catalog as a project file stores it. `rspice-project` persists them,
-`rspice-simulation` validates a project's technology against the descriptor
-and `rspice-hardcopy` carries a library snapshot to resolve a schematic's
-symbols for print. `tools/ci/check_app_crate_dependencies.py` refuses
+The project's own identity records: `ProjectDescriptor` and
+`ProjectLibraries`, the library catalog as a project file stores it.
+`rspice-project` persists them, `rspice-simulation` reads the descriptor when
+it prepares a run and `rspice-hardcopy` carries a library snapshot to resolve
+a schematic's symbols for print. `tools/ci/check_app_crate_dependencies.py` refuses
 `rspice-simulation`, `rspice-worker` and this crate any path to
 `rspice-project`, so these records live here, where execution and hardcopy can
 read them without linking the project file and its save lifecycle. The check
-allows this crate only `rspice-vocabulary`, `rspice-design` and
-`rspice-model-library` among the application crates, and refuses egui,
+allows this crate only `rspice-vocabulary` and `rspice-design` among the
+application crates, and refuses egui,
 eframe, winit, wgpu and rfd in its closure.
 
 ## What's in here
 
 - **`descriptor`**: `ProjectDescriptor`, with the stable `ProjectId`, logical
-  revision, name, root library and top cell, include search paths, the RSpice
-  Cloud publication binding and the technology binding
-  (`ProjectTechnologyBinding` and `ProjectPdkPackagePin`, re-exported
-  from `rspice-model-library`). Versioned by
+  revision, name, root library and top cell, include search paths and the
+  RSpice Cloud publication binding. Versioned by
   `PROJECT_DESCRIPTOR_SCHEMA_VERSION` and
   `PROJECT_CLOUD_PUBLICATION_BINDING_SCHEMA_VERSION`.
 - **`libraries`**: `ProjectLibraries`, the governed `LibraryCatalog` plus
@@ -31,13 +28,11 @@ eframe, winit, wgpu and rfd in its closure.
 - The project file, its migration and its save lifecycle belong to
   [`rspice-project`](../rspice-project), which re-exports this crate.
 - Libraries, cells, views and their mutations belong to
-  [`rspice-design`](../rspice-design); the technology binding and PDK
-  pin types to [`rspice-model-library`](../rspice-model-library).
+  [`rspice-design`](../rspice-design).
 
 ## Entry points
 
 - `ProjectDescriptor::new(name, root_library, top_cell)`, then `validate`.
-- `ProjectDescriptor::attach_technology(binding)` and `detach_technology`.
 - `ProjectDescriptor::prepare_library_mutation`, then
   `publish_library_mutation` once the catalog change has been applied, for
   the project revision the change takes.

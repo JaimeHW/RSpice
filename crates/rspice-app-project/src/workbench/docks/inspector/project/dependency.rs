@@ -41,7 +41,6 @@ pub(super) fn project_dependency(
     };
     section_header(ui, row.library.kind.label(), None);
     match row.library.kind {
-        DependencyKind::Technology => technology_facts(ui, model, row),
         DependencyKind::Design => return design_library_facts(ui, model, row),
         DependencyKind::Model => model_facts(ui, model, row),
         DependencyKind::IncludePath => file_facts(ui, row, "Path"),
@@ -62,75 +61,6 @@ fn source_row(ui: &mut Ui, label: &str, source: &str) {
 
 fn looks_like_path(text: &str) -> bool {
     text.contains(['/', '\\', '.'])
-}
-
-/// The technology's facts: what it is, where its runs read their models
-/// from, the PDK package it was attached from, and the catalogue and the
-/// engine it runs against.
-fn technology_facts(ui: &mut Ui, model: &Model, row: &DependencyRow) {
-    let Some(binding) = model.workspace.content.project.technology_binding() else {
-        status_rows(ui, "Status", &row.status);
-        return;
-    };
-    property_row(ui, "Technology", &binding.display_label());
-    status_rows(ui, "Status", &row.status);
-    property_row(ui, "Model library", binding.model_library());
-    property_row_path(ui, "Main model file", &shown_path(binding.root_source()));
-    let files = binding.source_closure().len();
-    property_row(
-        ui,
-        "Model files",
-        &format!("{files} file{}", if files == 1 { "" } else { "s" }),
-    );
-    match binding.pdk_package() {
-        Some(pin) => {
-            property_row(
-                ui,
-                "PDK package",
-                &format!("{} {}", pin.package_id(), pin.revision()),
-            );
-            property_row(
-                ui,
-                "Process",
-                &format!("{} nm \u{00b7} {}", pin.process_node_nm(), pin.stack_name()),
-            );
-            property_row(ui, "Publisher", pin.publisher_id());
-            property_row(
-                ui,
-                "Manifest digest",
-                &short_digest(&pin.manifest_digest().to_string()),
-            );
-            property_row(
-                ui,
-                "Archive digest",
-                &short_digest(&pin.archive_digest().to_string()),
-            );
-        }
-        None => {
-            property_row(ui, "PDK package", "Not attached");
-        }
-    }
-    let libraries = model.model_library_manager.library_count();
-    let models = model.model_library_manager.total_model_count();
-    property_row(
-        ui,
-        "Model catalog",
-        &format!(
-            "{libraries} librar{} \u{00b7} {models} model{}",
-            if libraries == 1 { "y" } else { "ies" },
-            if models == 1 { "" } else { "s" }
-        ),
-    );
-    property_row(
-        ui,
-        "Execution",
-        crate::state::ExecutionTarget::current().label(),
-    );
-}
-
-/// A digest by its first characters, which tell two apart.
-fn short_digest(digest: &str) -> String {
-    digest.chars().take(8).collect()
 }
 
 /// A design library: where it is read from, the folder that resolves to

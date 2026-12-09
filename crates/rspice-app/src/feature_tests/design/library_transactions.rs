@@ -438,7 +438,6 @@ fn rename_cell_remaps_design_management_sheet_ownership() {
 #[test]
 fn rename_top_cell_then_serialize_succeeds() {
     let mut state = AppState::default();
-    state.provision_test_project_technology_contract();
     assert_eq!(state.model.workspace.content.project.root_library, "user");
     assert_eq!(state.model.workspace.content.project.top_cell, "top");
 

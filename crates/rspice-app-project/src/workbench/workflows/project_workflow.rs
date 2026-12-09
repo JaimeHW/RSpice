@@ -357,23 +357,6 @@ pub fn make_project_folder(file: &Path) -> Result<bool, String> {
     }
 }
 
-/// Attach the technology New project chose to the project it just created,
-/// before anything is saved, so the project's first revision has it. The
-/// binding is made again from this session's catalog, so what is attached is
-/// what is there now.
-pub fn attach_new_project_technology(
-    model: &mut Model,
-    technology: &crate::workbench::surfaces::project::AttachableTechnology,
-) -> Result<(), String> {
-    let binding = crate::workbench::surfaces::project::attachable_binding(model, technology)?;
-    model
-        .workspace
-        .content
-        .attach_technology(binding)
-        .map(drop)
-        .map_err(|error| error.to_string())
-}
-
 /// A new project, built off to the side before it replaces the open one.
 pub struct NewProject {
     pub library_manager: crate::state::LibraryManager,
@@ -1626,15 +1609,13 @@ pub struct OpenedProject {
 
 /// What an opened project has to say once it is open.
 pub struct OpenedProjectReport {
-    technology_block: Option<String>,
     load_repair_warning: Option<String>,
     simulation_results_warning: Option<String>,
     execution_warnings: Vec<String>,
 }
 
-/// Restore an installed project's simulation: a fresh simulation state, the
-/// technology gate asked of the installed project, then the results it was
-/// saved with.
+/// Restore an installed project's simulation: a fresh simulation state, then
+/// the results it was saved with.
 pub fn restore_loaded_simulation(
     model: &mut Model,
     restore: LoadedProjectRestore,
@@ -1648,14 +1629,6 @@ pub fn restore_loaded_simulation(
         execution_warnings,
     } = restore;
     model.simulation = crate::state::SimulationState::default();
-    // Asked of the one gate a run asks: a project with no technology runs
-    // whatever its plan does not need one for. Asking whether it had a
-    // binding at all told every such project its runs were blocked, and they
-    // were not.
-    let technology_block = model
-        .technology_inputs()
-        .technology_gate_block_reason()
-        .err();
     if let Err(error) =
         crate::io::restore_simulation_results(simulation_results, &mut model.simulation)
         && simulation_results_warning.is_none()
@@ -1668,7 +1641,6 @@ pub fn restore_loaded_simulation(
         result_signal_sets,
         accepted_baseline,
         report: OpenedProjectReport {
-            technology_block,
             load_repair_warning,
             simulation_results_warning,
             execution_warnings,
@@ -1676,9 +1648,8 @@ pub fn restore_loaded_simulation(
     }
 }
 
-/// Report an opened project: remember the file it came from, then say why
-/// its runs are blocked, what its load lost, and what its plan's migration
-/// dropped.
+/// Report an opened project: remember the file it came from, then say what
+/// its load lost and what its plan's migration dropped.
 pub fn report_opened_project(
     model: &mut Model,
     platform: &mut PlatformState,
@@ -1691,24 +1662,6 @@ pub fn report_opened_project(
             platform,
             crate::services::recent_files::RecentKind::Project,
             path,
-        );
-    }
-    let not_installed = model
-        .workspace
-        .content
-        .project
-        .technology_binding()
-        .and_then(|binding| model.technology_not_installed(binding));
-    if let Some(notice) = not_installed {
-        model.record(LogSeverity::Warning, LogSource::Studio, notice);
-    } else if let Some(error) = report.technology_block {
-        model.record(
-            LogSeverity::Warning,
-            LogSource::Studio,
-            format!(
-                "Simulation is blocked for this project: {error}. Attach a validated PDK \
-                 revision under Project \u{00b7} Dependencies."
-            ),
         );
     }
     for warning in report

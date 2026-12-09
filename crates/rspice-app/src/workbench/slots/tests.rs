@@ -144,7 +144,6 @@ fn every_retained_dialog_owner_blocks_background_shortcuts() {
             .open_bus(&bus, edit_authority().source, String::new());
     });
     assert_blocks_shortcuts(|dialogs| dialogs.design.selection_bulk_edit.open = true);
-    assert_blocks_shortcuts(|dialogs| dialogs.project.technology_attachment.open = true);
     assert_blocks_shortcuts(|dialogs| {
         dialogs.project.library_deletion_review.target = Some(LibraryDeletionTarget::Cell {
             library: "work".to_owned(),
@@ -419,9 +418,6 @@ const DIALOG_GATE: &[DialogRow] = &[
     }),
     ("rename_selection", |dialogs| {
         dialogs.design.rename_selection.open = true
-    }),
-    ("technology_attachment", |dialogs| {
-        dialogs.project.technology_attachment.open = true;
     }),
     ("confirmation_dialog", |dialogs| {
         dialogs.workbench.confirmation_dialog.visible = true;

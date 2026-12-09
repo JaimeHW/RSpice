@@ -25,9 +25,7 @@ ALLOWED: dict[str, set[str]] = {
     },
     "rspice-hardcopy-contract": {"rspice-vocabulary"},
     "rspice-design": {"rspice-vocabulary", "rspice-model-library"},
-    "rspice-project-contract": {
-        "rspice-vocabulary", "rspice-design", "rspice-model-library",
-    },
+    "rspice-project-contract": {"rspice-vocabulary", "rspice-design"},
     "rspice-project": {
         "rspice-project-contract",
         "rspice-vocabulary", "rspice-design", "rspice-model-library",

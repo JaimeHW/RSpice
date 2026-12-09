@@ -1,5 +1,5 @@
 //! The project feature's dialogs: the library, cell and view transactions, a
-//! new project's identity, and the project's save and technology workflows; the Project Launcher, the Examples dialog, and the
+//! new project's identity, and the project's save workflow; the Project Launcher, the Examples dialog, and the
 //! Project workspace's pages and filters.
 
 /// What the Library page's built-in Verilog-A library has selected.
@@ -167,13 +167,6 @@ pub struct ProjectState {
 
     /// Reviewed identity for the project File > New is about to create.
     pub new_project: crate::workbench::app::dialogs::project::new_project::NewProjectDialogState,
-
-    /// Project-owned technology attachment transaction.
-    pub technology_attachment:
-        crate::workbench::app::dialogs::project::TechnologyAttachmentDialogState,
-
-    /// Checkpoint work the workspace started on a background thread.
-    pub checkpoint_jobs: crate::workbench::app::dialogs::project::CheckpointJobs,
 
     /// The Project Launcher is an application-level modal, not a workspace.
     pub project_launcher_open: bool,

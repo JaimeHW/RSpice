@@ -854,7 +854,7 @@ pub fn reference_processes(
     model: &crate::workbench::app_state::Model,
 ) -> Vec<crate::product::ProcessCorner> {
     let current = model.sim_setup.reference_pvt.process;
-    let choice = model.technology_inputs().reference_process_choice();
+    let choice = model.reference_process_choice();
     if !choice.selects() && choice.binds(current) {
         return Vec::new();
     }

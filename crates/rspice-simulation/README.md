@@ -4,9 +4,8 @@ The simulation execution services of the RSpice application: schematic
 netlisting, exact source and model preparation, immutable run snapshots with
 one-use dispatch authorization, the engine adapters for each analysis family,
 run scheduling with progress, cancellation and live transient delivery, and
-conversion of engine completions into retained evidence. It also validates
-PDKs before a caller publishes an installation, and compiles project
-Verilog-A sources. Controllers in `rspice-app` dispatch sealed requests into
+conversion of engine completions into retained evidence. It also compiles
+project Verilog-A sources. Controllers in `rspice-app` dispatch sealed requests into
 it; the browser runs the same code in the `rspice-worker` module worker, and
 the CLI's `rspice study` and the mixed-signal conformance corpus drive its
 headless preparation path. `tools/ci/check_app_crate_dependencies.py`
@@ -29,8 +28,8 @@ closure.
 | `results`, `result_conversion` | `SimulationResult` and its projections; conversion of an engine completion into exact retained `rspice-results` evidence |
 | `transient_checkpoint` | Authenticated transient continuation requests, with bounded delivery of the latest snapshot |
 | `manual_deck`, `study_document` | Running a hand-written deck with the analyses it declares; `StudyDocument`, the versioned JSON study the CLI reads |
-| `model_sources`, `model_import`, `compilation`, `veriloga`, `project_veriloga` | Authentication and materialization of model-source snapshots; compiler preparation for model imports; the compilation policy shared by project, model-library and PDK sources; sealed Verilog-A/AMS artifacts and their engine registration; project Verilog-A compilation with typed failures |
-| `pdk`, `project_technology` | PDK import, runtime validation and executable source sealing (`PdkTechnologyRegistry`); project technology validation against the descriptor and model catalog |
+| `model_sources`, `model_import`, `compilation`, `veriloga`, `project_veriloga` | Authentication and materialization of model-source snapshots; compiler preparation for model imports; the compilation policy shared by project and model-library sources; sealed Verilog-A/AMS artifacts and their engine registration; project Verilog-A compilation with typed failures |
+| `pdk` | `PdkConfig`, the model library search paths the host keeps and what their last scan found |
 
 ## Boundaries
 
@@ -81,7 +80,6 @@ is in the [CLI README](../rspice-cli/README.md).
 | `generated-veriloga-catalog` | Forwards to `rspice-design/generated-veriloga-catalog`, so the generated Verilog-A models can be placed, bound and netlisted. Forwarded from the flags of the same name on `rspice-app` and `rspice-worker` |
 | `wasm-jit` | Enables `rspice-veriloga/wasm-jit`, so project Verilog-A compilation can return a verified WebAssembly JIT module (`WasmJitWorkerArtifact`) to the browser worker |
 | `browser-worker` | Implies `wasm-jit` and enables `rspice-core/veriloga-wasm-jit`. On `wasm32` it builds the worker-side entry points `rspice-worker` dispatches, `runner::run_worker_request_value` and the Verilog-A JIT request functions. Set by `rspice-worker` |
-| `pdk-test-fixtures` | Builds `pdk::test_fixtures`, PDK archives for dependent tests. Enabled by `rspice-app`'s dev-dependency |
 
 ## Testing
 

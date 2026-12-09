@@ -1097,63 +1097,12 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
     blockers.extend(test_stimuli::stimulus_findings(model));
 
     unless_stopped()?;
-    // A project need not have a technology; if it has one it must be valid,
-    // and if the plan needs one it must have one. Each demanding entity is
-    // reported as its own row so the operator sees what to change. A plan
-    // that needs none, on a project that has none, is not a finding at all:
-    // reporting it made every clean pass without a technology a warning.
-    let demand = model.technology_inputs().technology_demand();
-    match model.workspace.content.project.technology_binding() {
-        None if demand.is_empty() => {}
-        None => blockers.extend(demand.reasons().iter().map(|reason| PreflightIssue {
-            check: "Technology".to_owned(),
-            headline: None,
-            observed: reason.observed(),
-            required: reason.required(),
-            remediation: PreflightRemediation::ProjectTechnology,
-        })),
-        Some(binding) => {
-            if let Err(error) = model
-                .model_library_manager
-                .catalog()
-                .validate_attached_technology(Some(binding))
-            {
-                blockers.push(PreflightIssue {
-                    check: "Technology models".to_owned(),
-                    headline: None,
-                    observed: error,
-                    required: "Attach the model files the technology's catalog names".to_owned(),
-                    remediation: PreflightRemediation::ProjectTechnology,
-                });
-            }
-            if let Err(error) = model
-                .pdk_config
-                .technology_registry
-                .validate_project_binding(binding)
-            {
-                blockers.push(PreflightIssue {
-                    check: "PDK".to_owned(),
-                    headline: None,
-                    observed: error.to_string(),
-                    required: "Attach a PDK version this build supports".to_owned(),
-                    remediation: PreflightRemediation::ProjectTechnology,
-                });
-            }
-        }
-    }
-
-    unless_stopped()?;
     let files_stop_the_run = model_file_findings(model, &mut blockers, &mut advisories);
     unless_stopped()?;
 
-    // An unmet demand already owns the missing reference section and carries the
-    // only remediation that resolves it; a second row would contradict it. A
-    // model file that stops the run has said why on its own row, and the
+    // A model file that stops the run has said why on its own row, and the
     // sources it leaves unsealed would only say it again.
-    if !files_stop_the_run
-        && (model.technology_inputs().project_technology_in_effect() || demand.is_empty())
-        && let Err(error) = model.run_reference_model_cards()
-    {
+    if !files_stop_the_run && let Err(error) = model.run_reference_model_cards() {
         let process = model.sim_setup.reference_pvt.process;
         // The check is asked of the libraries the test binds and its answer
         // is a sentence about them, so the library is resolved from what the

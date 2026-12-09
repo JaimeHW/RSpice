@@ -7,8 +7,7 @@ use rspice_app_state::workbench::app_state::diagnostic_store::{DiagnosticInputs,
 use rspice_design::drc::{DrcSeverity, DrcViolationType};
 use rspice_simulation::execution::PreparationStage;
 
-/// The voltage divider, runnable as it stands, with the project technology
-/// the run gate asks for.
+/// The voltage divider, runnable as it stands.
 fn runnable_app() -> RSpiceApp {
     let mut app = RSpiceApp::test_instance();
     disable_global_process_axis(&mut app.state);
@@ -17,7 +16,6 @@ fn runnable_app() -> RSpiceApp {
         "Voltage Divider",
         &mut app.state.model.schematic,
     );
-    app.state.provision_test_project_technology_contract();
     app.state.sync_active_schematic_to_workspace();
     app
 }

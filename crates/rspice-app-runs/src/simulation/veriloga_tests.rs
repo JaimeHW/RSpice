@@ -1,19 +1,15 @@
-//! Application integration for sealed Verilog-A project, model and PDK sources.
+//! Application integration for sealed Verilog-A project and model sources.
 
 use rspice_simulation::netlist_preparation::{
     append_project_veriloga_directive, project_veriloga_directive,
 };
 use rspice_simulation::project_veriloga::{build_profile, compile_model_library_source_runtimes};
-#[cfg(test)]
-use rspice_simulation::veriloga::compile_pdk_source_runtime;
 use rspice_simulation::veriloga::{PreparedVerilogARuntime, PreparedVerilogARuntimeSet};
 
 #[cfg(test)]
 mod exit_projects;
 #[cfg(test)]
 mod hdl_view_tests;
-#[cfg(test)]
-mod project_tests;
 pub mod test_support;
 
 #[cfg(test)]

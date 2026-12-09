@@ -108,7 +108,9 @@ fn run_preparation_inputs_reading<'a>(
         rspice_design::projection::ProjectionSource::projection_source(&model.schematic);
     RunPreparationInputs {
         analysis: analysis_inputs(model),
-        technology: model.technology_inputs(),
+        project: &model.workspace.content.project,
+        models: model.model_library_manager.catalog(),
+        resolutions: model.model_library_manager.resolution_records(),
         libraries: model.library_manager.catalog(),
         project_sources: &model.workspace.content.project_sources,
         design_management: &model.workspace.content.design_management,
@@ -167,7 +169,6 @@ struct FrozenRunInputs {
     project: crate::state::ProjectDescriptor,
     models: rspice_model_library::ModelCatalog,
     resolutions: rspice_model_library::ModelResolutionRecords,
-    registry: rspice_simulation::pdk::PdkTechnologyRegistry,
     libraries: rspice_design::library::LibraryCatalog,
     project_sources: rspice_design::project_sources::ProjectSourceRegistry,
     design_management: rspice_design_model::design_management::DesignManagementCatalog,
@@ -339,7 +340,6 @@ impl FrozenRunInputs {
             project: model.workspace.content.project.clone(),
             models: model.model_library_manager.catalog().clone(),
             resolutions: model.model_library_manager.resolution_records().clone(),
-            registry: model.pdk_config.technology_registry.clone(),
             libraries: model.library_manager.catalog().clone(),
             project_sources: model.workspace.content.project_sources.clone(),
             design_management: (*model.workspace.content.design_management).clone(),
@@ -378,13 +378,9 @@ impl FrozenRunInputs {
                 project_revision: self.project.revision(),
                 plan_payloads: &self.plan_payloads,
             },
-            technology: rspice_simulation::project_technology::ProjectTechnologyInputs {
-                project: &self.project,
-                sim_setup: &self.sim_setup,
-                models: &self.models,
-                resolutions: &self.resolutions,
-                registry: &self.registry,
-            },
+            project: &self.project,
+            models: &self.models,
+            resolutions: &self.resolutions,
             libraries: &self.libraries,
             project_sources: &self.project_sources,
             design_management: &self.design_management,
@@ -455,7 +451,6 @@ pub struct ExportedDesignDeck {
 #[derive(Debug, Clone)]
 pub struct ExportModelCheck {
     expanded: String,
-    technology_in_effect: bool,
 }
 
 impl ExportModelCheck {
@@ -464,11 +459,8 @@ impl ExportModelCheck {
     /// design takes seconds: made away from the frame.
     #[must_use]
     pub fn run_refusal(&self) -> Option<String> {
-        rspice_simulation::execution::preparation::unresolved_models_refusal(
-            &self.expanded,
-            self.technology_in_effect,
-        )
-        .map(|refusal| refusal.message().to_owned())
+        rspice_simulation::execution::preparation::unresolved_models_refusal(&self.expanded)
+            .map(|refusal| refusal.message().to_owned())
     }
 }
 
@@ -707,10 +699,7 @@ impl SimulationController {
         );
         // The models the design names are judged as Run judges them, over
         // the deck with its libraries read in.
-        let model_check = expanded.map(|expanded| ExportModelCheck {
-            expanded,
-            technology_in_effect: model.technology_inputs().project_technology_in_effect(),
-        });
+        let model_check = expanded.map(|expanded| ExportModelCheck { expanded });
         let mut source = Self::append_plan_measurements_to_generated_netlist(model, &design)?;
         // A plan nobody has edited runs what Run chooses from the drawing's
         // sources as it stands, so the deck carries that choice, not the
@@ -797,8 +786,6 @@ impl SimulationController {
             model.model_library_manager.resolution_records(),
             &model.sim_setup.model_bindings,
             model.library_manager.catalog(),
-            model.workspace.content.project.technology_binding(),
-            model.pdk_config.technology_registry.validated_packages(),
             &projection,
         )?;
         let hierarchy = rspice_design::hierarchy::HierarchySource::from_execution_projection(
@@ -873,35 +860,15 @@ impl SimulationController {
         )
         .map_err(|refused| PreparationError::new(PreparationStage::Netlist, refused.to_string()))?;
 
-        let has_project_technology = model.technology_inputs().project_technology_in_effect();
-        let sealed_models = if has_project_technology {
-            model
-                .technology_inputs()
-                .seal_project_execution_model_sources()
-        } else {
-            model
-                .model_library_manager
-                .seal_execution_sources_for_plan(&model.sim_setup.model_bindings)
-        }
-        .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
-        let model_cards = if has_project_technology {
-            sealed_models
-                .reference_model_execution_plan(model.sim_setup.reference_pvt.process)
-                .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?
-                .model_cards()
-        } else {
-            Vec::new()
-        };
-        let generated_source = rspice_design::netlist_document::bind_generated_netlist_provenance(
+        let sealed_models = model
+            .model_library_manager
+            .seal_execution_sources_for_plan(&model.sim_setup.model_bindings)
+            .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
+        let mut source = rspice_design::netlist_document::bind_generated_netlist_provenance(
             &model.workspace.content.design_management,
             &**plan_configuration_sets(model)?,
             generated_netlist,
         );
-        let mut source =
-            rspice_simulation::analysis_preparation::apply_reference_model_bindings_to_netlist(
-                &generated_source,
-                &model_cards,
-            );
         // The deck names the Verilog-A the run installs, as the run's own
         // deck does, and compiles none of it: every caller builds it in the
         // frame, and a PDK model's compile takes seconds. The compile starts

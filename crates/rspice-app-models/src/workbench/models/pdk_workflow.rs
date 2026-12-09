@@ -71,7 +71,6 @@ struct NativeModelImportAuthority {
 struct NativePdkConfigurationOperation {
     previous: crate::state::pdk_config::PdkConfig,
     config: crate::state::pdk_config::PdkConfig,
-    technology_binding: Option<crate::state::workspace::ProjectTechnologyBinding>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -179,7 +178,6 @@ fn prepare_pdk_configuration(
     prepare_pdk_configuration_candidate(
         model.model_library_manager.clone(),
         &model.pdk_config,
-        model.workspace.content.project.technology_binding(),
         config,
     )
 }
@@ -187,7 +185,6 @@ fn prepare_pdk_configuration(
 fn prepare_pdk_configuration_candidate(
     mut candidate: crate::state::model_library::ModelLibraryManager,
     previous: &crate::state::pdk_config::PdkConfig,
-    technology_binding: Option<&crate::state::workspace::ProjectTechnologyBinding>,
     mut config: crate::state::pdk_config::PdkConfig,
 ) -> Result<
     (
@@ -198,14 +195,6 @@ fn prepare_pdk_configuration_candidate(
     Vec<String>,
 > {
     let loaded = candidate.replace_from_pdk_config(Some(previous), &mut config)?;
-    candidate
-        .catalog()
-        .validate_attached_technology(technology_binding)
-        .map_err(|error| {
-            vec![format!(
-                "PDK settings would invalidate the attached project technology: {error}"
-            )]
-        })?;
     Ok((config, candidate, loaded))
 }
 
@@ -535,13 +524,6 @@ impl ModelsFeature {
                 NativePdkConfigurationOperation {
                     previous: cx.model.pdk_config.clone(),
                     config,
-                    technology_binding: cx
-                        .model
-                        .workspace
-                        .content
-                        .project
-                        .technology_binding()
-                        .cloned(),
                 },
             )),
         );
@@ -742,17 +724,9 @@ fn run_native_model_catalog_operation(
             loaded
         }
         NativeModelCatalogOperation::ApplyConfiguration(operation) => {
-            let NativePdkConfigurationOperation {
-                previous,
-                config,
-                technology_binding,
-            } = operation.as_ref();
-            let (config, candidate, loaded) = prepare_pdk_configuration_candidate(
-                candidate,
-                previous,
-                technology_binding.as_ref(),
-                config.clone(),
-            )?;
+            let NativePdkConfigurationOperation { previous, config } = operation.as_ref();
+            let (config, candidate, loaded) =
+                prepare_pdk_configuration_candidate(candidate, previous, config.clone())?;
             return Ok(NativeModelCatalogOutput::Configuration(Box::new(
                 NativePdkConfigurationOutput {
                     previous: previous.clone(),

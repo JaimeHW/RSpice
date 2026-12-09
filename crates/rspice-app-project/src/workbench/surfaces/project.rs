@@ -10,9 +10,6 @@ pub(crate) mod derived;
 pub mod landing;
 pub mod library;
 pub mod overview;
-mod technology;
-
-pub use technology::{AttachableTechnology, attachable_binding, attachable_technologies};
 
 use egui::{
     Align, Align2, Color32, Context, Key, Layout, Margin, Modifiers, Rect, ScrollArea, Sense,
@@ -20,8 +17,6 @@ use egui::{
 };
 
 use crate::diagnostics::{LogSeverity, LogSource};
-use crate::state::{ProjectTechnologyBinding, model_library::ModelLibraryManager};
-use crate::ui::accessibility::plural_suffix;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{Button, Dialog, DialogChoice, DialogSize, Problem, paint_problem_mark};
@@ -34,9 +29,6 @@ use super::super::design_system::{WorkbenchIcon, elide_text, property_card, prop
 use super::super::framework::command_registry::ids;
 use super::super::state::Workspace;
 use crate::workbench::project::workspace_state::ProjectPage;
-use technology::poll_technology_change;
-pub use technology::show_technology_attachment_dialog;
-use technology::{open_technology_attachment_dialog, open_technology_detach_dialog};
 
 /// Height of one ledger row.
 ///
@@ -70,33 +62,9 @@ fn visible_workspace_height(ui: &Ui) -> f32 {
         .max(1.0)
 }
 
-const TECHNOLOGY_DIALOG_TITLE: &str = "Attach technology";
-const TECHNOLOGY_CHANGE_TITLE: &str = "Change technology";
-const TECHNOLOGY_DIALOG_PRIMARY: &str = "Attach";
-const TECHNOLOGY_CHANGE_PRIMARY: &str = "Change";
-const TECHNOLOGY_DIALOG_CURRENT: &str = "Already attached";
-const TECHNOLOGY_DETACH_TITLE: &str = "Detach technology";
-const TECHNOLOGY_DETACH_PRIMARY: &str = "Detach";
-/// The one line a technology change states while its checkpoint is written.
-const TECHNOLOGY_CHECKPOINT_PENDING: &str = "Writing the recovery checkpoint\u{2026}";
-
-#[cfg(target_arch = "wasm32")]
-struct BrowserTechnologyCheckpointCompletion {
-    project_id: String,
-    result:
-        Result<crate::workbench::lifecycle::project_checkpoint::ProjectCheckpointSummary, String>,
-}
-
-#[cfg(target_arch = "wasm32")]
-thread_local! {
-    static BROWSER_TECHNOLOGY_CHECKPOINT_COMPLETIONS: std::cell::RefCell<std::collections::VecDeque<BrowserTechnologyCheckpointCompletion>> =
-        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
-}
-
 /// Take what background work finished writing or reading for this
 /// workspace before it draws, on whichever page is in front.
 pub fn poll_completions(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>) {
-    poll_technology_change(cx);
     #[cfg(target_arch = "wasm32")]
     {
         let _ = ctx;

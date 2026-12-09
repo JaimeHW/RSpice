@@ -49,7 +49,7 @@ fn a_blocker_becomes_a_record_routed_to_its_own_remediation() {
             remediation: PreflightRemediation::model_corner("analog", Some("tt".to_owned())),
         }],
         advisories: vec![PreflightAdvisory::from(
-            "Technology: not attached".to_owned(),
+            "Models: one model file is not used by the run".to_owned(),
         )],
         prepared: None,
     };

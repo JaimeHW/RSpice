@@ -20,7 +20,6 @@ fn colliding_app() -> RSpiceApp {
         "Voltage Divider",
         &mut app.state.model.schematic,
     );
-    app.state.provision_test_project_technology_contract();
     app.state
         .model
         .schematic

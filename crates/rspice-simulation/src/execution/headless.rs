@@ -254,7 +254,7 @@ pub fn prepare_headless_run(
     // compatibility check can repeat flattening under default limits.
     let flattened =
         validated_parsed_hierarchy_with_limits_and_abort(&parsed, expanded_limits, abort)?;
-    super::preparation::reject_unresolved_models_in(&parsed, &flattened, false)?;
+    super::preparation::reject_unresolved_models_in(&parsed, &flattened)?;
     // Released before the snapshot reads the deck again.
     drop(flattened);
     if let Some(refusal) = crate::netlist_preparation::included_hdl_source_refusal(

@@ -509,9 +509,9 @@ fn start_rail(ui: &mut Ui, action: &mut Option<LandingAction>) {
         (
             "New project…",
             if cfg!(target_arch = "wasm32") {
-                "Library, top cell and technology"
+                "Library and top cell"
             } else {
-                "Folder, library, top cell and technology"
+                "Folder, library and top cell"
             },
             WorkbenchIcon::Add,
             true,

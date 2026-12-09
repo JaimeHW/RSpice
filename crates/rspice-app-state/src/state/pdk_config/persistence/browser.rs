@@ -1,8 +1,8 @@
 //! Asynchronous browser persistence for PDK configuration.
 //!
-//! Large PDK archives never pass through synchronous Web Storage. A small
-//! generation head and content-addressed metadata/archive blobs are committed
-//! through IndexedDB, with exact readback before success is reported.
+//! A small generation head and a content-addressed metadata blob are
+//! committed through IndexedDB, with exact readback before success is
+//! reported.
 
 use std::path::{Path, PathBuf};
 
@@ -80,14 +80,6 @@ async fn save_prepared_browser_pdk_snapshot(
         "PDK configuration metadata",
     )
     .await?;
-    for archive in &prepared.archives {
-        ensure_indexed_db_blob(
-            &browser_archive_key(archive.reference.digest),
-            &archive.bytes,
-            "PDK archive",
-        )
-        .await?;
-    }
 
     let previous = compare_exchange_head(path, expected, &prepared).await?;
     let observed_head = indexed_db_get(&prepared.head_key)
@@ -145,14 +137,6 @@ async fn required_new_storage_bytes(
         .ok_or_else(|| {
             ConfigError::Serialize("browser PDK storage estimate overflowed".to_owned())
         })?;
-    for archive in &prepared.archives {
-        let key = browser_archive_key(archive.reference.digest);
-        required = required
-            .checked_add(required_blob_bytes(&key, &archive.bytes, "PDK archive").await?)
-            .ok_or_else(|| {
-                ConfigError::Serialize("browser PDK storage estimate overflowed".to_owned())
-            })?;
-    }
     Ok(required)
 }
 
@@ -175,12 +159,7 @@ async fn load_snapshot_from_head(
     let head = validate_browser_pdk_head(path, head_bytes)?;
     let metadata_key = browser_metadata_key(head.path_digest, head.metadata.digest);
     let metadata = indexed_db_get_bytes(&metadata_key, "PDK configuration metadata").await?;
-    let mut archives = Vec::with_capacity(head.archives.len());
-    for archive in &head.archives {
-        archives
-            .push(indexed_db_get_bytes(&browser_archive_key(archive.digest), "PDK archive").await?);
-    }
-    restore_browser_pdk_snapshot(path, head_bytes, &metadata, archives)
+    restore_browser_pdk_snapshot(path, head_bytes, &metadata)
 }
 
 async fn compare_exchange_head(

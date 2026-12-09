@@ -616,44 +616,6 @@ fn revert_asks_before_it_drops_the_edits() {
     );
 }
 
-/// Model section offers the sections of the technology the project
-/// attaches, and picking one binds it.
-#[test]
-fn model_section_offers_the_attached_technology_sections() {
-    let ctx = offscreen();
-    let mut app = page_app();
-    app.state
-        .model
-        .provision_test_project_technology_with_project_models(sectioned_models());
-    let sections = app
-        .state
-        .model
-        .workspace
-        .content
-        .project
-        .technology_binding()
-        .expect("a technology is attached")
-        .process_sections()
-        .to_vec();
-    let section = sections
-        .last()
-        .expect("the technology has sections")
-        .clone();
-    select_row(&mut app, ConfigurationRow::Instance("/X1".to_owned()));
-    let output = settle(&ctx, &mut app, Vec::new());
-
-    pick(&ctx, &mut app, &output, "Technology sections", &section);
-
-    let definition = shown(&app);
-    assert_eq!(
-        instance_binding(&definition, "/X1")
-            .expect("a binding of its own")
-            .model_section
-            .as_deref(),
-        Some(section.as_str())
-    );
-}
-
 /// The DUT instance is optional: its picker offers the top cell itself and
 /// the instances the top cell places.
 #[test]
@@ -869,15 +831,4 @@ fn announced(output: &egui::FullOutput) -> Vec<String> {
                 .collect::<Vec<_>>()
         })
         .collect()
-}
-
-/// A model library with one section per process corner.
-fn sectioned_models() -> Vec<u8> {
-    let mut text = String::new();
-    for process in ["TT", "SS", "FF", "SF", "FS"] {
-        text.push_str(&format!(
-            ".lib {process}\n.model nch nmos level=1\n.model pch pmos level=1\n.endl {process}\n"
-        ));
-    }
-    text.into_bytes()
 }

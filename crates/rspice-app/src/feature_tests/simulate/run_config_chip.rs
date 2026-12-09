@@ -482,34 +482,6 @@ fn the_process_shows_only_where_it_changes_what_the_run_binds() {
     assert_names_reference(&user, "SS \u{b7} 27 \u{b0}C");
 }
 
-/// A PDK whose model sources are contracted by process makes the process a
-/// choice with no library corner anywhere: the run binds the PDK's sources
-/// for the process the reference names.
-#[test]
-fn a_pdk_that_binds_by_process_shows_the_process_without_library_corners() {
-    let mut app = RSpiceApp::test_instance();
-    without_libraries(&mut app);
-    app.state.model.provision_test_project_technology_contract();
-    assert!(
-        app.state
-            .model
-            .model_library_manager
-            .catalog()
-            .libraries()
-            .all(|library| library.corners.is_empty())
-    );
-    let mut user = User::new(app);
-
-    assert_names_reference(&user, "TT \u{b7} 27 \u{b0}C");
-    press_chip(&mut user);
-    assert_eq!(process_sections(&mut user), ["FF", "FS", "TT", "SF", "SS"]);
-    pick_process(&mut user, "FF");
-    assert_eq!(
-        user.app.state.model.sim_setup.reference_pvt.process,
-        ProcessCorner::FF
-    );
-}
-
 /// A temperature the reference refuses, or words that are none, leave the
 /// reference as it was and say why.
 #[test]

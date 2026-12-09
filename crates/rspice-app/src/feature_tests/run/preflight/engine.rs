@@ -64,9 +64,9 @@ pub(super) fn add_operating_point(state: &mut AppState) {
     .expect("an operating point has no prerequisites");
 }
 
-/// The CMOS inverter example, its transistors bound to `nch` and `pch` of a
-/// PDK technology whose model library is `models`, run over the process
-/// sections alone, with an operating point.
+/// The CMOS inverter example, its transistors bound to `nch` and `pch` of the
+/// model file `models`, which its test binds, run over the process sections
+/// alone, with an operating point.
 pub(super) fn inverter_on_binned_pdk(models: Vec<u8>) -> RSpiceApp {
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
@@ -75,8 +75,19 @@ pub(super) fn inverter_on_binned_pdk(models: Vec<u8>) -> RSpiceApp {
         &mut app.state.model.schematic,
     );
     add_operating_point(&mut app.state);
-    app.state
-        .provision_test_project_technology_with_models(models);
+    let library = app
+        .state
+        .model
+        .model_library_manager
+        .load_library_bytes("binned.lib", models, None)
+        .expect("the binned model file reads");
+    let binding = app
+        .state
+        .model
+        .model_library_manager
+        .simulation_plan_binding(&library)
+        .expect("the binned model file binds to the plan");
+    app.state.model.sim_setup.model_bindings.push(binding);
     for component in &mut app.state.model.schematic.document_mut_for_test().components {
         match component.kind {
             rspice_app_state::state::ComponentType::Nmos => component.value = "nch".to_owned(),

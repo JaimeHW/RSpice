@@ -104,7 +104,6 @@ fn envelope_source_catalog_rejects_unknown_and_dc_only_selections() {
 #[test]
 fn dependency_source_catalog_uses_the_configured_design_not_the_open_netlist_document() {
     let mut harness = SimulateTestHost::harness();
-    harness.model.provision_test_project_technology_contract();
     rspice_app_state::workbench::examples::load_example(
         "CMOS Inverter",
         &mut harness.model.schematic,
@@ -1511,7 +1510,6 @@ fn corner_evidence_run() -> SimulationRun {
         }),
         &["125", "27"],
     );
-    state.provision_test_project_technology_contract();
     state.model.sim_setup.run_set.composition.mode = RunSetCompositionMode::Zipped;
     state
         .model

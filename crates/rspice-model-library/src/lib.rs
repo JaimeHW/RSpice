@@ -24,7 +24,6 @@ mod resolution;
 pub mod source_bundle;
 pub mod source_paths;
 pub mod symbol;
-mod technology_binding;
 mod types;
 mod validation;
 
@@ -41,7 +40,6 @@ pub use corner::*;
 pub use definition_metadata::*;
 pub use model::*;
 pub use model_files::*;
-pub use technology_binding::*;
 pub use types::*;
 
 pub use corner_expansion::RetainedClosure;

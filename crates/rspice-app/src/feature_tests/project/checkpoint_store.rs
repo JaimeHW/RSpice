@@ -124,7 +124,7 @@ C1 out 0 10n
         .stored_segments()[0]
         .digest;
     let records = MemoryOrigin::new(None).store();
-    let capture = capture_for_records(&state, ProjectCheckpointReason::TechnologyChange, None)
+    let capture = capture_for_records(&state, ProjectCheckpointReason::LibraryDeletion, None)
         .expect("the project is read for its checkpoint");
     block_on(capture.publish(&*records, None)).expect("the checkpoint is kept");
     drop(std::mem::take(&mut state.model.simulation));
@@ -151,7 +151,7 @@ fn a_save_of_every_document_removes_the_autosave() {
     let (mut app, root) = saved_project("checkpoint-store-autosave");
     edit(&mut app, 0);
     create(&mut app.state, ProjectCheckpointReason::Autosave).expect("the autosave is written");
-    create(&mut app.state, ProjectCheckpointReason::TechnologyChange)
+    create(&mut app.state, ProjectCheckpointReason::LibraryDeletion)
         .expect("another one is written");
     assert!(
         app.state
@@ -166,7 +166,7 @@ fn a_save_of_every_document_removes_the_autosave() {
         "{reasons:?}"
     );
     assert!(
-        reasons.contains(&ProjectCheckpointReason::TechnologyChange),
+        reasons.contains(&ProjectCheckpointReason::LibraryDeletion),
         "{reasons:?}"
     );
     let _ = std::fs::remove_dir_all(root);

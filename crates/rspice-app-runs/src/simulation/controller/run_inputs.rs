@@ -117,7 +117,6 @@ struct CapturedInputs {
     project: ContentDigest,
     models: rspice_model_library::ModelCatalog,
     resolutions: BTreeMap<String, rspice_model_library::ModelResolutionRecord>,
-    registry: rspice_simulation::pdk::PdkTechnologyRegistry,
     project_sources: rspice_design::project_sources::ProjectSourceRegistry,
     max_parallel_workers: Option<usize>,
     library_folders: Vec<PathBuf>,
@@ -165,7 +164,6 @@ struct LiveInputs<'a> {
     project: ContentDigest,
     models: &'a rspice_model_library::ModelCatalog,
     resolutions: &'a BTreeMap<String, rspice_model_library::ModelResolutionRecord>,
-    registry: &'a rspice_simulation::pdk::PdkTechnologyRegistry,
     project_sources: &'a rspice_design::project_sources::ProjectSourceRegistry,
     max_parallel_workers: Option<usize>,
     library_folders: &'a [PathBuf],
@@ -187,7 +185,9 @@ impl<'a> LiveInputs<'a> {
     fn of(state: &'a impl RunHost) -> Self {
         let crate::simulation::execution::preparation::RunPreparationInputs {
             analysis,
-            technology,
+            project,
+            models,
+            resolutions,
             // The cell library and the file the open schematic was loaded
             // from are inputs of a run set's projection, and its key names
             // them. A manual deck reads neither.
@@ -228,20 +228,12 @@ impl<'a> LiveInputs<'a> {
             project_revision: _,
             plan_payloads,
         } = analysis;
-        let rspice_simulation::project_technology::ProjectTechnologyInputs {
-            project,
-            sim_setup: _,
-            models,
-            resolutions,
-            registry,
-        } = technology;
         Self {
             setup: debug_digest("rspice.run-input.setup/v1", sim_setup),
             plan_payloads,
             project: debug_digest("rspice.run-input.project/v1", project),
             models,
             resolutions: resolutions.as_map(),
-            registry,
             project_sources,
             max_parallel_workers,
             library_folders,
@@ -306,7 +298,6 @@ impl RunInputIdentity {
             project: live.project,
             models: live.models.clone(),
             resolutions: live.resolutions.clone(),
-            registry: live.registry.clone(),
             project_sources: live.project_sources.clone(),
             max_parallel_workers: live.max_parallel_workers,
             library_folders: live.library_folders.to_vec(),
@@ -379,7 +370,6 @@ impl RunInputIdentity {
                 captured.models == *live.models && captured.resolutions == *live.resolutions,
                 "the model library",
             ),
-            (captured.registry == *live.registry, "the PDK"),
             (
                 captured.project_sources == *live.project_sources,
                 "the project sources",

@@ -961,18 +961,9 @@ fn validate_current_model_execution_plan(
                 .to_owned(),
         );
     }
-    let technology = app.model.technology_inputs();
-    let has_project_technology = technology.project_technology_in_effect();
-    if has_project_technology {
-        technology.technology_gate_block_reason()?;
-    }
-    let sealed = if has_project_technology {
-        technology.seal_project_execution_model_sources()?
-    } else {
-        app.model.model_library_manager.seal_execution_sources()?
-    };
+    let sealed = app.model.model_library_manager.seal_execution_sources()?;
     let plan = sealed.reference_model_execution_plan(app.model.sim_setup.reference_pvt.process)?;
-    let mut findings = vec![
+    let findings = vec![
         crate::state::model_library::ModelValidationFinding {
             code: "SOURCE_CLOSURE_AUTHENTICATED".to_owned(),
             severity: crate::state::model_library::ModelValidationFindingSeverity::Information,
@@ -988,44 +979,13 @@ fn validate_current_model_execution_plan(
             ),
         },
     ];
-    let mut veriloga_count = 0_usize;
-    if let Some((package, archive_digest, artifacts, bindings)) = sealed.pdk_veriloga_authority() {
-        for binding in bindings {
-            rspice_simulation::veriloga::compile_pdk_source_runtime(
-                package,
-                archive_digest,
-                artifacts,
-                binding,
-            )?;
-            veriloga_count += 1;
-        }
-        findings.push(crate::state::model_library::ModelValidationFinding {
-            code: "VERILOGA_RUNTIME_COMPILED".to_owned(),
-            severity: crate::state::model_library::ModelValidationFindingSeverity::Information,
-            message: format!(
-                "Compiled and validated {veriloga_count} Verilog-A runtime bindings from the PDK."
-            ),
-        });
-    }
-    let pdk_archive_digest = sealed
-        .pdk_model_identity()
-        .map(|(_, archive_digest)| archive_digest);
-    if pdk_archive_digest.is_some() {
-        findings.push(crate::state::model_library::ModelValidationFinding {
-            code: "PDK_PACKAGE_VERIFIED".to_owned(),
-            severity: crate::state::model_library::ModelValidationFindingSeverity::Information,
-            message:
-                "The project's pinned PDK archive digests and platform contract were verified."
-                    .to_owned(),
-        });
-    }
     let receipt = app
         .model
         .model_library_manager
         .issue_model_validation_receipt(
             app.model.workspace.content.project.revision(),
             plan.digest(),
-            pdk_archive_digest,
+            None,
             crate::io::PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION,
             findings,
         )?;
@@ -1034,12 +994,12 @@ fn validate_current_model_execution_plan(
         .validate_model_validation_receipt(
             app.model.workspace.content.project.revision(),
             plan.digest(),
-            pdk_archive_digest,
+            None,
             crate::io::PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION,
         )?;
     app.model.workspace.content.project_metadata_dirty = true;
     Ok(format!(
-        "Recorded model validation {} for plan {} with {} bindings, {} provider decisions, and {veriloga_count} Verilog-A runtimes.",
+        "Recorded model validation {} for plan {} with {} bindings and {} provider decisions.",
         receipt.receipt_digest,
         plan.digest(),
         plan.bindings().len(),

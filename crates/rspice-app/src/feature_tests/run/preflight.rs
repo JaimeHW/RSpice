@@ -338,22 +338,6 @@ fn report_collects_all_independent_blocker_classes() {
             && issue.observed == "No analysis in this test is switched on."
             && issue.remediation == PreflightRemediation::SimulationPlan { analysis: None }
     }));
-    assert!(
-        !report
-            .blockers
-            .iter()
-            .any(|issue| issue.check == "Technology"),
-        "a typical plan demands no technology: {:?}",
-        report.blockers
-    );
-    assert!(
-        !report
-            .advisories
-            .iter()
-            .any(|advisory| advisory.message.starts_with("Technology")),
-        "a technology nothing requires is not a finding: {:?}",
-        report.advisories
-    );
 }
 
 #[test]
@@ -565,7 +549,7 @@ fn a_loop_gain_around_a_harmonic_balance_with_no_probe_says_to_choose_one() {
 }
 
 #[test]
-fn a_non_typical_reference_process_is_the_only_row_that_owns_the_missing_section() {
+fn a_reference_process_no_bound_file_declares_is_one_models_row() {
     let mut state = AppState::default();
     disable_global_process_axis(&mut state);
     state
@@ -576,21 +560,16 @@ fn a_non_typical_reference_process_is_the_only_row_that_owns_the_missing_section
 
     let report = collect_report(&state);
 
-    let technology: Vec<&PreflightIssue> = report
+    let models: Vec<&PreflightIssue> = report
         .blockers
         .iter()
-        .filter(|issue| issue.check == "Technology")
+        .filter(|issue| issue.check == "Models")
         .collect();
-    assert_eq!(technology.len(), 1, "{technology:?}");
-    assert!(technology[0].observed.contains("SS"), "{technology:?}");
+    assert_eq!(models.len(), 1, "{models:?}");
+    assert!(models[0].observed.contains("SS"), "{models:?}");
     assert_eq!(
-        technology[0].remediation,
-        PreflightRemediation::ProjectTechnology
-    );
-    assert!(
-        !report.blockers.iter().any(|issue| issue.check == "Models"),
-        "the demand row already owns the missing reference section: {:?}",
-        report.blockers
+        models[0].remediation,
+        PreflightRemediation::PlanModels { library: None }
     );
 }
 
@@ -659,66 +638,6 @@ fn a_run_outside_a_corner_s_qualified_range_advises_rather_than_blocks() {
             .iter()
             .any(|blocker| blocker.observed.contains("qualified")),
         "temperature validity never blocks a run"
-    );
-}
-
-/// The sections the run set's process axis will materialize are the plan's
-/// demand, and preflight states them.
-#[test]
-fn the_run_sets_non_typical_sections_demand_a_technology() {
-    let mut state = AppState::default();
-    state.model.sim_setup.run_set =
-        rspice_simulation_contract::run_set::RunSetState::pvt_fixture_off();
-    for dimension in &mut state.model.sim_setup.run_set.dimensions {
-        match dimension.kind() {
-            rspice_simulation_contract::run_set::RunSetDimensionKind::ProcessSection => {
-                dimension.enabled = true;
-            }
-            rspice_simulation_contract::run_set::RunSetDimensionKind::Supply => {
-                dimension.target = rspice_simulation_contract::run_set::AxisTarget::Supply {
-                    sources: vec!["VDD".to_owned()],
-                };
-            }
-            _ => {}
-        }
-    }
-    let report = collect_report(&state);
-
-    let technology = report
-        .blockers
-        .iter()
-        .find(|issue| issue.check == "Technology")
-        .expect("the declared space demands its non-typical sections");
-    assert!(technology.observed.contains("SS, FF"), "{technology:?}");
-    assert_eq!(
-        technology.remediation,
-        PreflightRemediation::ProjectTechnology
-    );
-}
-
-#[test]
-fn a_valid_attached_technology_reports_no_technology_row_at_all() {
-    let mut state = AppState::default();
-    state.provision_test_project_technology_contract();
-
-    let report = collect_report(&state);
-
-    assert!(
-        !report.blockers.iter().any(|issue| {
-            issue.check == "Technology"
-                || issue.check == "Technology models"
-                || issue.check == "PDK"
-        }),
-        "a valid contract is silent: {:?}",
-        report.blockers
-    );
-    assert!(
-        !report
-            .advisories
-            .iter()
-            .any(|advisory| advisory.message.starts_with("Technology")),
-        "{:?}",
-        report.advisories
     );
 }
 

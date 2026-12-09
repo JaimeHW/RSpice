@@ -1,7 +1,7 @@
 //! Where each subject of the project stands, one function per subject.
 //!
 //! The Overview's band, the inspector and the status bar each state some
-//! of these: the configuration runs use, the technology, the model files
+//! of these: the configuration runs use, the model files
 //! the project reads, its deck, the checks of the cell view runs start
 //! from, how the latest run went, what Verify judged of it, and the work a
 //! save would write. Every one of them reads its words and its mark from here, so no
@@ -22,7 +22,7 @@ use crate::workbench::app_state::{DesignCheckStatus, Model, PlatformState, SlotF
 use crate::workbench::lifecycle::project_lifecycle::{
     LifecycleView, ProjectDocumentId, dirty_documents,
 };
-use crate::workbench::project::dependency_status::{shown_path, technology_status};
+use crate::workbench::project::dependency_status::shown_path;
 use crate::workbench::surfaces::project::derived::derived;
 use crate::workbench::surfaces::project::overview::Tone;
 
@@ -304,28 +304,6 @@ pub fn verification_words(model: &Model) -> Option<String> {
         parts.push(counted(counts.error, "error", "errors"));
     }
     Some(parts.join(" \u{b7} "))
-}
-
-/// The project's technology, as the Dependencies page states it: `None`
-/// for a project with none that needs none, which is the ordinary case.
-pub fn technology(model: &Model) -> Option<SubjectStatus> {
-    let status = technology_status(model);
-    let binding = model.workspace.content.project.technology_binding();
-    if status.mark != Tone::Neutral {
-        return Some(SubjectStatus::new(
-            status.mark,
-            status.label,
-            status.detail.unwrap_or_default(),
-        ));
-    }
-    let binding = binding?;
-    Some(SubjectStatus::neutral(
-        binding.display_label(),
-        binding.pdk_package().map_or_else(
-            || binding.model_library().to_owned(),
-            |pin| format!("PDK {} {}", pin.package_id(), pin.revision()),
-        ),
-    ))
 }
 
 /// How many model files the model catalogue reads, by their paths, counted

@@ -134,7 +134,6 @@ impl Host for RSpiceApp {
                         } else {
                             self::project::show_landing(ui, app);
                         }
-                        project::show_technology_attachment_dialog(&ctx, &mut features::cx(app));
                     }
                     // While a deck owns the project and no schematic is
                     // drawn yet, its landing stands in for the document,

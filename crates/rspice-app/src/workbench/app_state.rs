@@ -28,8 +28,6 @@ pub(crate) mod services_access;
 pub(crate) mod session;
 #[cfg(test)]
 mod stack_budget;
-#[cfg(test)]
-mod technology_demand_tests;
 mod transaction;
 
 use crate::workbench::slots::ShellState;
@@ -132,26 +130,6 @@ impl AppState {
             &mut self.runs.preflight,
             crate::workbench::commands::vocabulary::command_registry(),
         )
-    }
-
-    /// What the authored plan needs a project technology for, computed before
-    /// any netlist exists.
-    #[cfg(test)]
-    pub(crate) fn technology_demand(&self) -> rspice_simulation::preparation::TechnologyDemand {
-        self.model.technology_inputs().technology_demand()
-    }
-
-    /// [`Model::provision_test_project_technology_contract`].
-    #[cfg(test)]
-    pub(crate) fn provision_test_project_technology_contract(&mut self) {
-        self.model.provision_test_project_technology_contract();
-    }
-
-    /// [`Model::provision_test_project_technology_with_models`].
-    #[cfg(test)]
-    pub(crate) fn provision_test_project_technology_with_models(&mut self, models: Vec<u8>) {
-        self.model
-            .provision_test_project_technology_with_models(models);
     }
 
     /// Whether any retained application workflow owns exclusive keyboard and

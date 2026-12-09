@@ -23,12 +23,10 @@ const NO_STOP: &str = "None";
 
 /// The text fields' state for one frame: what is being typed, the text a
 /// field committed this frame, by field, so a refused commit can be put back
-/// into the field that made it, and the model sections the attached
-/// technology offers the Model section field.
+/// into the field that made it.
 struct Fields {
     buffer: Option<FieldEdit>,
     committed: Option<(String, String)>,
-    sections: Vec<String>,
 }
 
 /// What the inspector asked for this frame.
@@ -57,14 +55,6 @@ pub fn project_configuration(ui: &mut Ui, page: &mut ConfigurationPageState, mod
     let mut fields = Fields {
         buffer: shown.field_edit.clone(),
         committed: None,
-        sections: model
-            .workspace
-            .content
-            .project
-            .technology_binding()
-            .map_or_else(Vec::new, |technology| {
-                technology.process_sections().to_vec()
-            }),
     };
     let definition = match selection {
         ConfigurationSelection::Configuration(id) => shown.definition(catalog, id),
@@ -418,7 +408,6 @@ fn cell_facts(
     let mut unused = Fields {
         buffer: None,
         committed: None,
-        sections: Vec::new(),
     };
     let change = binding_fields(
         ui,
@@ -557,41 +546,19 @@ fn binding_fields(
         ));
     }
 
-    if let Some(current) = fields.section {
-        if let Some(section) = committed_text(
+    if let Some(current) = fields.section
+        && let Some(section) = committed_text(
             ui,
             text,
             &format!("{key}-section"),
             "Model section",
             current,
             editable,
-        ) {
-            change = Some(BindingChange::ModelSection(
-                (!section.trim().is_empty()).then_some(section),
-            ));
-        }
-        // The attached technology's sections, offered beside the field: a
-        // typo is the commonest wrong section, and the field still takes a
-        // section the technology does not list.
-        if editable && !text.sections.is_empty() {
-            let offered = text.sections.clone();
-            let shown = if offered.iter().any(|section| section == current) {
-                current
-            } else {
-                "Pick a section"
-            };
-            if let Some(index) = choice_row(
-                ui,
-                &format!("{key}-sections"),
-                "Technology sections",
-                shown,
-                &offered,
-                true,
-            ) && offered[index] != current
-            {
-                change = Some(BindingChange::ModelSection(Some(offered[index].clone())));
-            }
-        }
+        )
+    {
+        change = Some(BindingChange::ModelSection(
+            (!section.trim().is_empty()).then_some(section),
+        ));
     }
 
     let Some(platforms) = fields.platforms else {

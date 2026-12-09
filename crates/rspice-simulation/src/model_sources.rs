@@ -10,7 +10,7 @@ pub use catalog_sealing::{
 
 mod process_binding;
 pub use process_binding::ReferenceProcessChoice;
-use process_binding::{ProcessRefusal, library_corners, pdk_model_process, seals};
+use process_binding::{ProcessRefusal, library_corners, seals};
 
 mod project_provenance;
 pub use project_provenance::prepared_project_model_sources;
@@ -40,13 +40,6 @@ pub struct SealedModelExecutionSources {
     edges: Vec<rspice_core::netlist::SealedSourceEdge>,
     model_library_source_paths: Vec<PathBuf>,
     libraries: Vec<SealedExecutionLibrary>,
-    pdk_process_bindings: Vec<crate::pdk::SealedPdkModelProcessBinding>,
-    pdk_veriloga_artifacts: Vec<crate::pdk::SealedPdkVerilogAArtifact>,
-    pdk_veriloga_bindings: Vec<crate::pdk::SealedPdkVerilogABinding>,
-    pdk_identity: Option<(
-        rspice_model_library::pdk::contracts::PdkTechnologyBinding,
-        ContentDigest,
-    )>,
     resolution_records: Vec<ModelResolutionRecord>,
 }
 
@@ -115,120 +108,6 @@ struct MaterializedSelection {
 }
 
 impl SealedModelExecutionSources {
-    /// Merge an authenticated PDK closure into this source snapshot.
-    pub fn with_pdk_model_sources(
-        mut self,
-        pdk: crate::pdk::SealedPdkModelSources,
-    ) -> Result<Self, String> {
-        let pdk = pdk.into_parts();
-        if self.pdk_identity.is_some() {
-            return Err("A sealed model snapshot already contains a PDK binding".to_owned());
-        }
-
-        let mut sources_by_key = self
-            .sources
-            .iter()
-            .map(|(path, source)| (portable_path_key(path), (path.clone(), source.clone())))
-            .collect::<BTreeMap<_, _>>();
-        for (path, source) in pdk.sources {
-            let key = portable_path_key(&path);
-            match sources_by_key.entry(key) {
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    entry.insert((path, source));
-                }
-                std::collections::btree_map::Entry::Occupied(entry) if entry.get().1 != source => {
-                    return Err(format!(
-                        "PDK source '{}' conflicts with an authenticated model-library source",
-                        path.display()
-                    ));
-                }
-                std::collections::btree_map::Entry::Occupied(_) => {}
-            }
-        }
-
-        let mut edges_by_key = self
-            .edges
-            .iter()
-            .map(|edge| {
-                (
-                    (portable_path_key(&edge.owner), edge.requested_path.clone()),
-                    edge.clone(),
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
-        for edge in pdk.edges {
-            let key = (portable_path_key(&edge.owner), edge.requested_path.clone());
-            match edges_by_key.entry(key) {
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    entry.insert(edge);
-                }
-                std::collections::btree_map::Entry::Occupied(entry)
-                    if portable_path_key(&entry.get().target)
-                        != portable_path_key(&edge.target) =>
-                {
-                    return Err(format!(
-                        "PDK and model libraries disagree on dependency '{}' in '{}'",
-                        edge.requested_path,
-                        edge.owner.display()
-                    ));
-                }
-                std::collections::btree_map::Entry::Occupied(_) => {}
-            }
-        }
-
-        self.sources = sources_by_key.into_values().collect();
-        self.sources.sort_by(|left, right| left.0.cmp(&right.0));
-        self.edges = edges_by_key.into_values().collect();
-        self.edges.sort_by(|left, right| {
-            left.owner
-                .cmp(&right.owner)
-                .then_with(|| left.requested_path.cmp(&right.requested_path))
-                .then_with(|| left.target.cmp(&right.target))
-        });
-        self.bundle = rspice_core::netlist::SealedSourceBundle::try_new_with_edges(
-            self.sources.clone(),
-            self.edges.clone(),
-        )
-        .map_err(|error| format!("Failed to merge PDK model sources: {error}"))?;
-        self.pdk_process_bindings = pdk.process_bindings;
-        self.pdk_veriloga_artifacts = pdk.veriloga_artifacts;
-        self.pdk_veriloga_bindings = pdk.veriloga_bindings;
-        self.pdk_identity = Some((pdk.binding, pdk.archive_digest));
-        Ok(self)
-    }
-
-    /// Exact PDK package identity participating in this model snapshot.
-    #[must_use]
-    pub fn pdk_model_identity(&self) -> Option<(String, ContentDigest)> {
-        self.pdk_identity.as_ref().map(|(binding, archive_digest)| {
-            (
-                format!(
-                    "pdk:{}@{}:manifest:{}",
-                    binding.package_id, binding.revision, binding.manifest_digest
-                ),
-                *archive_digest,
-            )
-        })
-    }
-
-    #[must_use]
-    pub fn pdk_veriloga_authority(
-        &self,
-    ) -> Option<(
-        &rspice_model_library::pdk::contracts::PdkTechnologyBinding,
-        ContentDigest,
-        &[crate::pdk::SealedPdkVerilogAArtifact],
-        &[crate::pdk::SealedPdkVerilogABinding],
-    )> {
-        let (binding, archive_digest) = self.pdk_identity.as_ref()?;
-        Some((
-            binding,
-            *archive_digest,
-            &self.pdk_veriloga_artifacts,
-            &self.pdk_veriloga_bindings,
-        ))
-    }
-
     /// Add the active root using exact portable identities from this sealed closure.
     /// Unresolved or ambiguous dependencies fail without consulting host search paths.
     pub fn bundle_for_root(
@@ -474,11 +353,6 @@ impl SealedModelExecutionSources {
         processes: &[CornerProcess],
         honor_nominal_selection: bool,
     ) -> Result<MaterializedSelection, String> {
-        let pdk_processes = self
-            .pdk_process_bindings
-            .iter()
-            .map(|binding| binding.process)
-            .collect::<Vec<_>>();
         let mut bindings = Vec::new();
         let mut veriloga = Vec::new();
         for process in processes {
@@ -486,7 +360,6 @@ impl SealedModelExecutionSources {
                 self.libraries
                     .iter()
                     .map(|library| (&library.corners, library.selected_corner.as_deref())),
-                &pdk_processes,
                 *process,
                 honor_nominal_selection,
             )
@@ -548,57 +421,6 @@ impl SealedModelExecutionSources {
                     }
                 }
             }
-
-            if !self.pdk_process_bindings.is_empty() {
-                let pdk_process = pdk_model_process(*process);
-                let selected = self
-                    .pdk_process_bindings
-                    .iter()
-                    .filter(|binding| binding.process == pdk_process);
-                for source in selected {
-                    let mut processor = rspice_core::netlist::IncludeProcessor::new_sealed(
-                        &source.root_path,
-                        self.bundle.clone(),
-                    );
-                    let materialized_model_cards = processor
-                        .process_sealed_root(&source.root_path, source.section.as_deref())
-                        .map_err(|error| {
-                            format!(
-                                "Failed to materialize PDK {} source '{}' from '{}': {error}",
-                                process.short_name(),
-                                source.source_id,
-                                source.artifact_path
-                            )
-                        })?;
-                    let package = self
-                        .pdk_identity
-                        .as_ref()
-                        .map(|(binding, digest)| {
-                            format!(
-                                "{} {} / {} / {} / artifact {} / archive {}",
-                                binding.package_id,
-                                binding.revision,
-                                source.domain.label(),
-                                source.source_id,
-                                source.artifact_digest,
-                                digest
-                            )
-                        })
-                        .unwrap_or_else(|| source.source_id.clone());
-                    let binding = MaterializedPlanBinding::try_new(
-                        CornerModelBinding {
-                            process: *process,
-                            source_label: package,
-                            section: source.section.clone(),
-                            materialized_model_cards,
-                        },
-                        format!("pdk:{}", source.source_id),
-                        source.artifact_digest,
-                        false,
-                    )?;
-                    bindings.push(binding);
-                }
-            }
         }
         Ok(MaterializedSelection { bindings, veriloga })
     }
@@ -615,14 +437,6 @@ impl SealedModelExecutionSources {
                 "Model library '{}' does not define selected corner '{corner}' for the {keyword} reference process",
                 self.libraries[library].name
             ),
-            ProcessRefusal::NoPdkContract => {
-                let package = self
-                    .pdk_identity
-                    .as_ref()
-                    .map(|(binding, _)| format!("{} {}", binding.package_id, binding.revision))
-                    .unwrap_or_else(|| "PDK".to_owned());
-                format!("{package} does not supply an explicit {keyword} model-source contract")
-            }
         }
     }
 
@@ -1116,13 +930,6 @@ where
         sources: authenticated_sources,
         edges,
         libraries: sealed_libraries,
-        // A PDK contributes its bindings through
-        // `with_pdk_model_sources` after sealing; a project with no PDK pin
-        // seals with none.
-        pdk_process_bindings: Vec::new(),
-        pdk_veriloga_artifacts: Vec::new(),
-        pdk_veriloga_bindings: Vec::new(),
-        pdk_identity: None,
         resolution_records: resolution_records.values().cloned().collect(),
     })
 }

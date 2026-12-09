@@ -1,67 +1,12 @@
 //! Project-lifecycle dialogs: the transactions that create or replace the
 //! whole session project rather than editing something inside one, and the
 //! configuration transactions that decide how the project netlists.
-//!
-//! The project surface draws one more project-wide transaction, attaching a
-//! technology; its draft lives here, below the dialog aggregate that holds
-//! it.
 
 pub mod configuration;
 pub mod configuration_dialogs;
 pub mod new_project;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod save_conflict;
-
-/// Retained draft for the mockup-owned project technology transaction.
-/// Selection remains isolated until the primary action verifies every pinned
-/// source and commits one project metadata revision.
-#[derive(Debug, Clone, Default)]
-pub struct TechnologyAttachmentDialogState {
-    pub open: bool,
-    /// The dialog detaches the project's technology rather than attaching
-    /// one.
-    pub(crate) detach: bool,
-    pub(crate) selected_library: Option<String>,
-    pub(crate) selected_pdk_package: Option<String>,
-    pub(crate) validation_error: Option<String>,
-    /// The change waiting on its checkpoint, while that is written.
-    pub(crate) in_flight: Option<TechnologyChangeInFlight>,
-}
-
-/// What a technology transaction does once its checkpoint is written.
-/// The binding is boxed: it is large, and a change waits in the dialog's
-/// state on every frame the checkpoint takes.
-#[derive(Debug, Clone)]
-pub(crate) enum TechnologyChange {
-    /// The technology attached.
-    Attach(Box<crate::state::ProjectTechnologyBinding>),
-    /// The project's technology removed.
-    Detach,
-}
-
-/// A technology change waiting on the whole-project checkpoint written
-/// before it, off the frame: the project it was asked of, at the revision
-/// the checkpoint captures, and the change.
-#[derive(Debug, Clone)]
-pub(crate) struct TechnologyChangeInFlight {
-    pub(crate) project_id: String,
-    pub(crate) expected_revision: u64,
-    pub(crate) change: TechnologyChange,
-    /// The working project as the checkpoint captured it: the change
-    /// commits only onto that project.
-    pub(crate) captured: crate::workbench::lifecycle::project_lifecycle::WorkingStamp,
-    /// The checkpoint being written on a background thread.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) job: CheckpointJob,
-}
-
-/// Checkpoint work the Project workspace starts on a background thread.
-#[derive(Debug, Clone, Default)]
-pub struct CheckpointJobs {
-    /// Holds each job started from here until the test releases it.
-    #[cfg(all(any(test, feature = "test-support"), not(target_arch = "wasm32")))]
-    pub job_hold: Option<CheckpointJobHold>,
-}
 
 /// The notice a checkpoint that could not be written raises: the action that
 /// asked for it otherwise looks as if it did nothing.
@@ -100,57 +45,7 @@ pub(crate) fn checkpoint_written_later(
     }
 }
 
-/// What a checkpoint written on a background thread came to.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) type CheckpointWritten =
-    Result<crate::workbench::lifecycle::project_checkpoint::CheckpointCreated, String>;
-
-/// A checkpoint written on a background thread: the page goes on painting
-/// while it is written, and takes the answer on the first frame after it is
-/// in.
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Debug, Clone)]
-pub(crate) struct CheckpointJob {
-    answer: std::sync::Arc<std::sync::Mutex<Option<CheckpointWritten>>>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl CheckpointJob {
-    /// Run `work` on a background thread and ask `ctx` for a frame when it
-    /// has answered.
-    pub(crate) fn start(
-        ctx: &egui::Context,
-        jobs: &CheckpointJobs,
-        work: impl FnOnce() -> CheckpointWritten + Send + 'static,
-    ) -> Self {
-        let answer = std::sync::Arc::new(std::sync::Mutex::new(None));
-        let slot = std::sync::Arc::clone(&answer);
-        let repaint = ctx.clone();
-        #[cfg(any(test, feature = "test-support"))]
-        let hold = jobs.job_hold.clone();
-        #[cfg(not(any(test, feature = "test-support")))]
-        let _ = jobs;
-        rspice_app_services::workbench::platform::spawn_or_inline(move || {
-            #[cfg(any(test, feature = "test-support"))]
-            if let Some(hold) = hold {
-                hold.wait();
-            }
-            let found = work();
-            if let Ok(mut slot) = slot.lock() {
-                *slot = Some(found);
-            }
-            repaint.request_repaint();
-        });
-        Self { answer }
-    }
-
-    /// The answer, once, if it is in.
-    pub(crate) fn take_answer(&self) -> Option<CheckpointWritten> {
-        self.answer.lock().ok()?.take()
-    }
-}
-
-/// A gate a test closes to keep checkpoint jobs running while it paints.
+/// A gate a test closes to keep background jobs running while it paints.
 #[cfg(all(any(test, feature = "test-support"), not(target_arch = "wasm32")))]
 #[derive(Debug, Clone, Default)]
 pub struct CheckpointJobHold(std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>);
@@ -172,37 +67,6 @@ impl CheckpointJobHold {
         let (released, signal) = &*self.0;
         *released.lock().unwrap_or_else(|poison| poison.into_inner()) = true;
         signal.notify_all();
-    }
-}
-
-impl TechnologyAttachmentDialogState {
-    /// Open on `selected_library` and `selected_pdk_package`.
-    pub(crate) fn open(
-        &mut self,
-        selected_library: Option<String>,
-        selected_pdk_package: Option<String>,
-    ) {
-        *self = Self {
-            open: true,
-            detach: false,
-            selected_library,
-            selected_pdk_package,
-            validation_error: None,
-            in_flight: None,
-        };
-    }
-
-    /// Open on detaching the project's technology.
-    pub(crate) fn open_detach(&mut self) {
-        *self = Self {
-            open: true,
-            detach: true,
-            ..Self::default()
-        };
-    }
-
-    pub(crate) fn close(&mut self) {
-        *self = Self::default();
     }
 }
 

@@ -1,6 +1,6 @@
-//! Everything the project reads, as one table: its technology, its design
-//! and model libraries, the folders its include lines are searched in, and
-//! its decks with the files they include.
+//! Everything the project reads, as one table: its design and model
+//! libraries, the folders its include lines are searched in, and its decks
+//! with the files they include.
 //!
 //! Each row says what the dependency is, what it provides and where it is.
 //! A sound one says nothing more; a problem marks its name and is named at
@@ -86,17 +86,15 @@ enum Asked {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Addition {
     Library,
-    Technology,
     IncludePath,
 }
 
 impl Addition {
-    const ALL: [Self; 3] = [Self::Library, Self::Technology, Self::IncludePath];
+    const ALL: [Self; 2] = [Self::Library, Self::IncludePath];
 
     const fn label(self) -> &'static str {
         match self {
             Self::Library => "Library\u{2026}",
-            Self::Technology => "Technology\u{2026}",
             Self::IncludePath => "Include path\u{2026}",
         }
     }
@@ -836,14 +834,6 @@ fn reading_refusal(cx: &Cx<'_, ProjectFeature>) -> Option<String> {
 fn addition_refusal(cx: &Cx<'_, ProjectFeature>, addition: Addition) -> Option<String> {
     match addition {
         Addition::Library => library_file_blocker(cx.model, &LibraryFileIntent::Attach),
-        Addition::Technology => cx
-            .model
-            .workspace
-            .content
-            .project
-            .technology_binding()
-            .is_some()
-            .then(|| "A technology is attached: change it from its row.".to_owned()),
         Addition::IncludePath => read_only_refusal(cx).or_else(|| {
             cfg!(target_arch = "wasm32")
                 .then(|| "A browser cannot pick a folder of this computer.".to_owned())
@@ -865,7 +855,6 @@ fn relink_intent(name: &str) -> LibraryFileIntent {
 fn change_refusal(cx: &Cx<'_, ProjectFeature>, row: &DependencyRow) -> Option<String> {
     let name = &row.library.name;
     match row.library.kind {
-        DependencyKind::Technology => None,
         DependencyKind::Design => {
             if cx.model.library_manager.is_referenced(name) {
                 library_file_blocker(cx.model, &relink_intent(name))
@@ -908,14 +897,6 @@ fn change_refusal(cx: &Cx<'_, ProjectFeature>, row: &DependencyRow) -> Option<St
 fn remove_refusal(cx: &Cx<'_, ProjectFeature>, row: &DependencyRow) -> Option<String> {
     let name = &row.library.name;
     match row.library.kind {
-        DependencyKind::Technology => cx
-            .model
-            .workspace
-            .content
-            .project
-            .technology_binding()
-            .is_none()
-            .then(|| "No technology is attached.".to_owned()),
         DependencyKind::Design => {
             if cx.model.library_manager.is_referenced(name) {
                 library_file_blocker(cx.model, &LibraryFileIntent::Detach(name.clone()))
@@ -927,19 +908,6 @@ fn remove_refusal(cx: &Cx<'_, ProjectFeature>, row: &DependencyRow) -> Option<St
             let found = cx.model.model_library_manager.get_library(name)?;
             if !found.source_authority.has_execution_source() {
                 return Some("It ships with RSpice.".to_owned());
-            }
-            if cx
-                .model
-                .workspace
-                .content
-                .project
-                .technology_binding()
-                .is_some_and(|binding| binding.model_library() == name)
-            {
-                return Some(
-                    "The project's technology simulates from it: detach the technology first."
-                        .to_owned(),
-                );
             }
             reading_refusal(cx)
         }
@@ -981,7 +949,6 @@ fn run(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, view: &LedgerView, asked:
             }
             match addition {
                 Addition::Library => run_library_file_intent(cx, LibraryFileIntent::Attach),
-                Addition::Technology => open_technology_attachment_dialog(cx),
                 Addition::IncludePath => {
                     if let Some(folder) = pick_folder("Add include search path") {
                         let stored = include_paths::stored_include_path(
@@ -1046,12 +1013,11 @@ fn run(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, view: &LedgerView, asked:
     }
 }
 
-/// Change… on `row`: the technology through its change flow, a library
-/// relinked, an include search path pointed at another folder.
+/// Change… on `row`: a library relinked, an include search path pointed at
+/// another folder.
 fn change(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, row: &DependencyRow) {
     let name = row.library.name.clone();
     match row.library.kind {
-        DependencyKind::Technology => open_technology_attachment_dialog(cx),
         DependencyKind::Design => run_library_file_intent(cx, relink_intent(&name)),
         DependencyKind::Model => {
             #[cfg(not(target_arch = "wasm32"))]
@@ -1077,14 +1043,13 @@ fn change(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, row: &DependencyRow) {
     }
 }
 
-/// Remove… on `row`, through each kind's own flow: the technology detached
-/// after its review, a library kept in a folder of its own detached after
+/// Remove… on `row`, through each kind's own flow: a library kept in a
+/// folder of its own detached after
 /// its review and one the project file holds deleted after its review, a
 /// model library and an include search path taken out as one step of Undo.
 fn remove(cx: &mut Cx<'_, ProjectFeature>, row: &DependencyRow) {
     let name = row.library.name.clone();
     match row.library.kind {
-        DependencyKind::Technology => open_technology_detach_dialog(cx),
         DependencyKind::Design => {
             if cx.model.library_manager.is_referenced(&name) {
                 run_library_file_intent(cx, LibraryFileIntent::Detach(name));
@@ -1207,23 +1172,8 @@ fn open_model_library(cx: &mut Cx<'_, ProjectFeature>, name: &str) {
     }
 }
 
-/// Take model library `name` out of the project, as one step of Undo. The
-/// library the project's technology simulates from stays until the
-/// technology is detached.
+/// Take model library `name` out of the project, as one step of Undo.
 fn remove_model_library(cx: &mut Cx<'_, ProjectFeature>, name: &str) {
-    if cx
-        .model
-        .workspace
-        .content
-        .project
-        .technology_binding()
-        .is_some_and(|binding| binding.model_library() == name)
-    {
-        cx.wb.prompt(format!(
-            "The project's technology simulates from '{name}'. Detach the technology before removing it."
-        ));
-        return;
-    }
     let mut candidate = cx.model.model_library_manager.clone();
     if candidate.remove_library(name).is_none() {
         cx.wb.prompt(format!(

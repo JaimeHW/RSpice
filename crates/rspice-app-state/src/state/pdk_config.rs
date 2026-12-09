@@ -1,10 +1,9 @@
-//! PDK host discovery/persistence adapters and canonical installation types.
+//! Model library search paths: host discovery and persistence.
 
 mod discovery;
 mod errors;
 mod paths;
 mod persistence;
-mod technology_diff;
 
 pub use discovery::discover_model_files;
 #[cfg(test)]
@@ -21,35 +20,8 @@ pub use persistence::{
     BrowserPdkConfigReceipt, BrowserPdkConfigRestore, BrowserPdkStorageDurability,
     BrowserPdkStorageStatus, start_browser_pdk_config_load, start_browser_pdk_config_save,
 };
-pub use rspice_model_library::pdk::PdkAdministrativeAuthority;
-#[cfg(any(test, target_arch = "wasm32"))]
-pub use rspice_model_library::pdk::contracts::MAX_PDK_ARCHIVE_BYTES;
-pub use rspice_model_library::pdk::contracts::{
-    PdkConnectivityEdge, PdkExecutionTarget, PdkExtractionContract,
-    PdkExtractionQualificationVector, PdkExtractionQuantity, PdkLayerAlias, PdkLayerKind,
-    PdkLayerPurposeRef, PdkRecognitionContract, PdkRecognitionQualificationVector,
-    PdkRecognitionTerminal, PdkStreamMapEntry, PdkTechnologyArtifactKind, PdkTechnologyBinding,
-    PdkTechnologyLayer, PdkViaDefinition,
-};
-pub use rspice_model_library::pdk::manifest::PdkTechnologyManifest;
 pub use rspice_model_library::pdk::{DiscoveredFile, LibraryPathEntry};
-#[cfg(any(test, feature = "test-support"))]
-pub use rspice_simulation::pdk::PdkTechnologyRegistry;
-#[cfg(any(test, feature = "test-support"))]
-pub use rspice_simulation::pdk::test_fixtures::{
-    fixture_archive as pdk_technology_test_fixture,
-    fixture_archive_with_models as pdk_technology_test_fixture_with_models,
-    fixture_archive_with_symbols as pdk_symbol_technology_test_fixture,
-    fixture_archive_with_veriloga as pdk_veriloga_technology_test_fixture,
-    fixture_archive_with_veriloga_source as pdk_veriloga_source_test_fixture,
-};
-pub use rspice_simulation::pdk::{
-    PdkConfig, PdkTechnologyAuditReceipt, ValidatedPdkTechnologyPackage,
-};
-pub use technology_diff::{
-    PdkTechnologyDiffArea, PdkTechnologyDiffEntry, PdkTechnologyDiffError, PdkTechnologyDiffImpact,
-    PdkTechnologyDiffKind, PdkTechnologyRevisionDiff, diff_area_label, diff_impact_label,
-};
+pub use rspice_simulation::pdk::PdkConfig;
 
 /// The extensions a model source is written under: the import picker offers
 /// these and a library folder scan reads these.

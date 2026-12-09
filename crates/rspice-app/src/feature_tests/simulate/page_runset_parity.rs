@@ -22,8 +22,8 @@ use rspice_app_simulate::workbench::surfaces::simulate::page_runset::{
     exact_plan_task_count, worst_point_task_cost,
 };
 
-/// An app whose design is checked, whose technology is attached, and whose
-/// plan holds exactly the requested analyses.
+/// An app whose design is checked and whose plan holds exactly the requested
+/// analyses.
 pub(super) fn app_with(kinds: &[AnalysisKind]) -> RSpiceApp {
     let mut app = RSpiceApp::test_instance();
     rspice_app_state::workbench::examples::load_example(
@@ -35,7 +35,6 @@ pub(super) fn app_with(kinds: &[AnalysisKind]) -> RSpiceApp {
     app.state.model.design_checks.drc_results = Some(drc);
     app.state.model.design_checks.drc_checked_version =
         app.state.model.schematic.topology_version();
-    app.state.provision_test_project_technology_contract();
     app.state.sync_active_schematic_to_workspace();
 
     let plan = app

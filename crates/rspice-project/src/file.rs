@@ -234,20 +234,6 @@ impl ProjectFile {
                 ProjectIoError::InvalidData(format!("execution context is invalid: {error}"))
             })?;
         }
-        if let Some(binding) = self.workspace.project.technology_binding() {
-            let context = self.execution_context.as_ref().ok_or_else(|| {
-                ProjectIoError::InvalidData(
-                    "attached technology requires an authoritative execution context".to_owned(),
-                )
-            })?;
-            context
-                .validate_technology_binding(binding)
-                .map_err(|error| {
-                    ProjectIoError::InvalidData(format!(
-                        "attached technology does not match the execution catalog: {error}"
-                    ))
-                })?;
-        }
         self.validate_simulation_configuration_references()?;
         Ok(())
     }

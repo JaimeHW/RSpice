@@ -1918,12 +1918,12 @@ mod tests {
     }
 
     #[test]
-    fn run_readiness_demands_technology_only_when_the_plan_requires_it() {
+    fn run_readiness_refuses_a_reference_process_no_bound_library_declares() {
         let mut state = runnable_state();
         assert_eq!(
             state.simulation_run_preflight_block_reason(),
             None,
-            "a typical plan runs without an attached project technology"
+            "a typical plan runs on the built-in models"
         );
         assert!(state.simulation_run_block_reason().is_none());
 
@@ -1935,43 +1935,9 @@ mod tests {
 
         let reason = state
             .simulation_run_preflight_block_reason()
-            .expect("a non-typical reference section demands an attached technology");
-        assert!(
-            reason.contains("requires an attached project technology"),
-            "{reason}"
-        );
+            .expect("no bound library declares the SS section");
         assert!(reason.contains("SS"), "{reason}");
         assert!(state.simulation_run_block_reason().is_some());
-    }
-
-    #[test]
-    fn run_readiness_still_enforces_an_attached_technology_contract() {
-        let mut state = runnable_state();
-        state.provision_test_project_technology_contract();
-        assert_eq!(
-            state.simulation_run_preflight_block_reason(),
-            None,
-            "an exact attached contract runs"
-        );
-
-        let attached_library = state
-            .model
-            .workspace
-            .content
-            .project
-            .technology_binding()
-            .expect("the provisioned project owns an exact binding")
-            .model_library()
-            .to_owned();
-        state
-            .model
-            .model_library_manager
-            .remove_library(&attached_library);
-
-        let reason = state
-            .simulation_run_preflight_block_reason()
-            .expect("an attached contract that no longer resolves must block");
-        assert!(reason.contains("was removed"), "{reason}");
     }
 
     #[test]

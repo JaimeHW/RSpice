@@ -1,21 +1,4 @@
-//! PDK runtime validation and executable source sealing.
+//! Model library search paths, as the host keeps them.
 
 mod config;
-mod registry;
 pub use config::PdkConfig;
-pub use registry::{PdkTechnologyAuditReceipt, PdkTechnologyRegistry};
-mod package;
-mod project_binding;
-#[cfg(any(test, feature = "pdk-test-fixtures"))]
-pub mod test_fixtures;
-
-pub use project_binding::{
-    project_pdk_package, validate_project_binding, validate_project_pin,
-    validate_project_technology_inputs,
-};
-
-pub use package::{
-    PdkModelSourceParts, SealedPdkModelProcessBinding, SealedPdkModelSources,
-    SealedPdkVerilogAArtifact, SealedPdkVerilogABinding, ValidatedPdkTechnologyPackage,
-    validate_archive, validate_archive_bytes, validate_runtime_compatibility,
-};

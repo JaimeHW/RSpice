@@ -88,10 +88,9 @@ impl AppState {
     }
 
     /// Create the project New project describes. On the desktop its folder
-    /// is made and its file written at once, with the chosen technology
-    /// attached first, so the project is on disk before its first edit and
-    /// checkpoints and autosave have a file to belong to. In the browser it
-    /// is written by its first save.
+    /// is made and its file written at once, so the project is on disk
+    /// before its first edit and checkpoints and autosave have a file to
+    /// belong to. In the browser it is written by its first save.
     ///
     /// Returns the refusal for the dialog to hold itself open beside.
     pub(crate) fn create_reviewed_project(
@@ -119,19 +118,6 @@ impl AppState {
                 let _ = std::fs::remove_dir(folder);
             }
             return Err(refusal);
-        }
-        if let Some(technology) = &dialog.technology
-            && let Err(reason) =
-                project_workflow::attach_new_project_technology(&mut self.model, technology)
-        {
-            self.record(
-                LogSeverity::Warning,
-                LogSource::Studio,
-                format!(
-                    "{} was not attached: {reason}. Attach a technology on Dependencies.",
-                    technology.label
-                ),
-            );
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.save_project_as_to_path(&file);

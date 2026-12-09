@@ -1,13 +1,12 @@
-//! Canonical PDK installation configuration and pure settings mutations.
+//! Model library search paths and their pure settings mutations.
 
-use super::PdkTechnologyRegistry;
 use rspice_model_library::pdk::{DiscoveredFile, LibraryPathEntry};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-/// PDK installation configuration and retained runtime validation state.
-/// Host discovery and persistence operate on this canonical record.
+/// Model library search paths and what their last scan found. Host
+/// discovery and persistence operate on this canonical record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PdkConfig {
@@ -23,12 +22,6 @@ pub struct PdkConfig {
     /// Maximum number of recent files to remember
     #[serde(default = "default_max_recent")]
     pub max_recent_files: usize,
-
-    /// PDK technology-package revisions, exact active binding, and
-    /// append-only administrative receipts. Persisted archives regain no
-    /// runtime authority until revalidated.
-    #[serde(default)]
-    pub technology_registry: PdkTechnologyRegistry,
 
     /// Discovered files from last scan (not persisted by default)
     #[serde(skip)]
@@ -58,7 +51,6 @@ impl Default for PdkConfig {
             environment_variables: HashMap::new(),
             recent_files: Vec::new(),
             max_recent_files: default_max_recent(),
-            technology_registry: PdkTechnologyRegistry::default(),
             discovered_files: Vec::new(),
             scan_errors: Vec::new(),
             managed_model_sources: Vec::new(),

@@ -8,14 +8,13 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use egui::Context;
 
 use crate::workbench::{RSpiceApp, features};
 use rspice_app_project::workbench::project::configuration_state::CONFIGURATION_SCANS;
 use rspice_app_project::workbench::project::workspace_state::ProjectPage;
-use rspice_app_project::workbench::project::{DependencyKind, DependencyLibrary};
 use rspice_app_project::workbench::surfaces::project::library::LIBRARY_ROW_BUILDS;
 use rspice_app_project::workbench::surfaces::project::overview::OverviewSnapshot;
 use rspice_app_services::workbench::lifecycle::project_checkpoint::{
@@ -26,12 +25,12 @@ use rspice_app_services::workbench::lifecycle::recovery::{take_disk_reads, uniqu
 use rspice_app_state::state::{
     Cell, CellViewRef, ComponentType, ConfigurationBlackBoxPolicy, ConfigurationModelProfile,
     ConfigurationPlatform, ConfigurationSetDefinition, ConfigurationSetOverride, InstancePath,
-    Library, Point, ProjectTechnologyBinding, UnresolvedBindingPolicy, View, ViewType,
+    Library, Point, UnresolvedBindingPolicy, View, ViewType,
 };
 use rspice_app_state::workbench::app_state::cell_usage::CELL_USAGE_SCANS;
 use rspice_app_state::workbench::workspace::Workspace;
 
-use super::recovery_frames::{IDLE_FRAMES, app_frame, offscreen, paint_until, painted};
+use super::recovery_frames::{IDLE_FRAMES, app_frame, offscreen, painted};
 
 /// Frames painted before counting starts: a page lays out its first frame
 /// and derives what it shows then.
@@ -48,8 +47,8 @@ struct FrameWork {
     fingerprint_passes: usize,
     /// The working project copied out whole, to compare or to save.
     project_captures: usize,
-    /// Model-library content hashed: retained sources proven against their
-    /// pins, sources re-read for drift, libraries serialized for a digest.
+    /// Model-library content hashed: sources re-read for drift, libraries
+    /// serialized for a digest.
     model_library_hashes: usize,
     /// Saved projects and checkpoint snapshots read.
     project_file_reads: usize,
@@ -76,8 +75,8 @@ fn take_work() -> FrameWork {
     FrameWork {
         fingerprint_passes: rspice_project::registry::FINGERPRINT_PASSES.with(|n| n.replace(0)),
         project_captures: rspice_project::registry::PROJECT_CAPTURES.with(|n| n.replace(0)),
-        model_library_hashes: rspice_model_library::MODEL_SOURCE_HASHES.with(|n| n.replace(0))
-            + rspice_model_library::CATALOG_LIBRARY_SERIALIZATIONS.with(|n| n.replace(0))
+        model_library_hashes: rspice_model_library::CATALOG_LIBRARY_SERIALIZATIONS
+            .with(|n| n.replace(0))
             + rspice_app_state::workbench::app_state::model::SOURCE_DRIFT_HASHES
                 .with(|n| n.replace(0)),
         project_file_reads: disk.project_files,
@@ -94,7 +93,7 @@ fn take_work() -> FrameWork {
 
 /// A saved project of `components` resistors on its root schematic, a
 /// library of 5,000 cells, a configuration binding the first 200 instances,
-/// an attached technology and eight checkpoints, in a folder of its own.
+/// and eight checkpoints, in a folder of its own.
 fn large_project(label: &str, components: usize) -> (RSpiceApp, PathBuf) {
     let folder = unique_temp_dir(label);
     let mut app = RSpiceApp::test_instance();
@@ -169,14 +168,13 @@ fn large_project(label: &str, components: usize) -> (RSpiceApp, PathBuf) {
         .replace_configuration_sets(configurations)
         .expect("the configuration publishes");
 
-    app.state.model.provision_test_project_technology_contract();
     assert!(
         app.state
             .save_project_to_path(&folder.join("large.rspiceproj")),
         "the large project saves"
     );
     for _ in 0..CHECKPOINTS {
-        create(&mut app.state, ProjectCheckpointReason::TechnologyChange)
+        create(&mut app.state, ProjectCheckpointReason::LibraryDeletion)
             .expect("checkpoint written");
     }
     (app, folder)
@@ -353,88 +351,6 @@ fn the_overview_follows_what_changed_since_its_last_frame() {
     );
 }
 
-/// The model library at `path`, imported from disk as the Models workspace
-/// imports it, attached with the test PDK package as the project's
-/// technology.
-fn attach_technology_from(app: &mut RSpiceApp, path: &Path) {
-    let model = &mut app.state.model;
-    let (archive, authority) = rspice_app_state::state::pdk_config::pdk_technology_test_fixture();
-    model
-        .pdk_config
-        .technology_registry
-        .install_archive_bytes(&archive, &authority, "Install the test technology")
-        .expect("the test PDK installs");
-    let package = model.pdk_config.technology_registry.validated_packages()[0].clone();
-    let name = model
-        .model_library_manager
-        .load_library_file(path, None)
-        .expect("the model file imports");
-    let library = model
-        .model_library_manager
-        .get_library(&name)
-        .expect("the imported library is in the catalogue");
-    let binding = ProjectTechnologyBinding::from_model_library(library)
-        .and_then(|binding| binding.with_pdk_package_metadata(package.metadata()))
-        .expect("the library and the package form one binding");
-    model
-        .workspace
-        .content
-        .project
-        .attach_technology(binding)
-        .expect("the technology attaches");
-    model
-        .validate_project_technology_contract()
-        .expect("the attached technology resolves");
-}
-
-/// Dependencies keeps the technology verdict until what it was proven
-/// against changes, so a refresh has to reach it: the attached model file
-/// edited on disk and refreshed into the catalogue is stale on the next
-/// frame.
-#[test]
-fn dependencies_states_a_stale_technology_once_its_model_file_is_refreshed() {
-    let folder = unique_temp_dir("frame-work-drift");
-    let model_file = folder.join("demo180.lib");
-    std::fs::write(&model_file, ".model nmos_drift nmos level=1 vto=0.55\n")
-        .expect("the model file writes");
-    let mut app = RSpiceApp::test_instance();
-    attach_technology_from(&mut app, &model_file);
-    app.state.workbench.activate(Workspace::Project);
-    app.state.project.project_page = ProjectPage::Dependencies;
-    // The inspector states what the technology's status needs done.
-    let package = app
-        .state
-        .model
-        .workspace
-        .content
-        .project
-        .technology_binding()
-        .expect("the technology is attached")
-        .package_name()
-        .to_owned();
-    app.state.project.project_dependency_selection = Some(DependencyLibrary {
-        kind: DependencyKind::Technology,
-        name: package,
-    });
-    let ctx = offscreen();
-    let stale = "Attached technology contract is stale";
-
-    let first = painted(&app_frame(&ctx, &mut app, Vec::new()));
-    assert!(first.contains("demo180"), "{first}");
-    assert!(!first.contains(stale), "{first}");
-
-    std::fs::write(&model_file, ".model nmos_drift nmos level=1 vto=0.60\n")
-        .expect("the model file rewrites");
-    app.state
-        .model
-        .model_library_manager
-        .load_library_file(&model_file, None)
-        .expect("the refresh reads the edited file");
-    let next = painted(&app_frame(&ctx, &mut app, Vec::new()));
-    assert!(next.contains(stale), "{next}");
-    let _ = std::fs::remove_dir_all(folder);
-}
-
 /// The dependency table keeps its rows until a catalogue changes: a library
 /// added since the last frame is a row on the next.
 #[test]
@@ -471,8 +387,8 @@ fn sized_frame(ctx: &Context, app: &mut RSpiceApp, size: egui::Vec2) -> egui::Fu
 }
 
 /// The ledger lays out the rows the reader can see, not every row: three
-/// hundred libraries, beside the technology panel or stacked under it on a
-/// narrow window, draw a screenful of ledger rows.
+/// hundred libraries draw a screenful of ledger rows, on a wide window and on
+/// a narrow one.
 #[test]
 fn the_dependency_ledger_draws_only_the_rows_in_view() {
     let mut app = RSpiceApp::test_instance();
@@ -495,37 +411,4 @@ fn the_dependency_ledger_draws_only_the_rows_in_view() {
             "{size:?}: {rows} ledger rows drawn\n{text}"
         );
     }
-}
-
-/// The attach dialog proves its candidate libraries when the model
-/// catalogue changes, not on each frame it stays open: a library imported
-/// while it is open is offered on the next frame, and the frames after that
-/// hash nothing.
-#[test]
-fn the_attach_dialog_proves_its_candidates_when_the_catalogue_changes() {
-    let mut app = RSpiceApp::test_instance();
-    app.state.workbench.activate(Workspace::Project);
-    app.state.project.project_page = ProjectPage::Dependencies;
-    app.state.project.technology_attachment.open = true;
-    let ctx = offscreen();
-    paint_until(&ctx, &mut app, |text| {
-        text.contains("No model library can be attached")
-    });
-
-    app.state
-        .model
-        .model_library_manager
-        .load_library_bytes(
-            "late.lib",
-            b".model nlate nmos level=1 vto=0.5".to_vec(),
-            None,
-        )
-        .expect("the model library imports");
-    let offered = painted(&app_frame(&ctx, &mut app, Vec::new()));
-    assert!(
-        offered.contains("1 device model \u{b7} 0 process corners \u{b7} 1 model file")
-            && !offered.contains("No model library can be attached"),
-        "{offered}"
-    );
-    assert_eq!(idle_frames(&ctx, &mut app).model_library_hashes, 0);
 }

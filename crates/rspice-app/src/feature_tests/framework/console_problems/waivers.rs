@@ -347,7 +347,6 @@ fn runnable_colliding_app() -> crate::workbench::RSpiceApp {
         "Voltage Divider",
         &mut app.state.model.schematic,
     );
-    app.state.provision_test_project_technology_contract();
     app.state
         .model
         .schematic

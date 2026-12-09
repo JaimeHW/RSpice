@@ -205,7 +205,6 @@ fn finish_browser_pdk_restore(
         Ok(mut restored) => {
             let storage_status = restored.storage_status;
             let restored_saved_configuration = restored.receipt.is_some();
-            let validation = restored.config.technology_registry.revalidate_installed();
             let mut model_library = parts.model.model_library_manager.clone();
             let model_load = model_library
                 .replace_from_pdk_config(Some(&parts.model.pdk_config), &mut restored.config);
@@ -222,18 +221,6 @@ fn finish_browser_pdk_restore(
 
             if restored_saved_configuration {
                 emit_browser_pdk_storage_warning(parts, ctx, storage_status);
-            }
-            if let Err(errors) = validation {
-                for error in errors {
-                    parts.model.record(
-                        LogSeverity::Error,
-                        LogSource::Studio,
-                        format!(
-                            "PDK technology restored from browser storage did not validate: \
-                             {error}"
-                        ),
-                    );
-                }
             }
             if let Err(errors) = model_load {
                 for error in errors {

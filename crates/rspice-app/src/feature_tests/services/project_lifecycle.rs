@@ -199,7 +199,6 @@ fn insert_configuration_root(
 #[test]
 fn project_configuration_overlay_and_revert_own_exact_configuration_catalog() {
     let mut state = AppState::default();
-    state.provision_test_project_technology_contract();
     let baseline = snapshot(&state).expect("baseline");
     state.open_project_session();
     state

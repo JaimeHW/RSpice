@@ -60,7 +60,6 @@ pub enum PreflightRemediation {
     /// that selection and that no drawn object owns, such as a design that
     /// declares several blocks and names none.
     ConnectRules,
-    ProjectTechnology,
     /// One page of the Models workspace, and the object it opens on. A
     /// model-binding finding is repaired where the bindings live — Corners &
     /// sections — and not by re-running the source checks that reported it.

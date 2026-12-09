@@ -1528,31 +1528,6 @@ fn saving_while_symbol_active_does_not_create_symbol_schematic_buffer() {
 }
 
 #[test]
-fn technology_binding_persists_while_runtime_dirty_state_resets() {
-    let mut workspace = ProjectWorkspace::default();
-    let binding = technology_binding_fixture();
-    workspace
-        .content
-        .attach_technology(binding.clone())
-        .expect("valid binding commits");
-    assert!(workspace.any_dirty());
-
-    let bytes = serde_json::to_vec(&workspace).expect("workspace serializes");
-    let restored: ProjectWorkspace = serde_json::from_slice(&bytes).expect("workspace restores");
-
-    assert_eq!(
-        restored.content.project.technology_binding(),
-        Some(&binding)
-    );
-    restored
-        .content
-        .project
-        .validate()
-        .expect("restored binding validates");
-    assert!(!restored.any_dirty());
-}
-
-#[test]
 fn hardcopy_page_setup_persists_and_uses_project_dirty_lifecycle() {
     use rspice_hardcopy_contract::{
         ActiveHardcopySource, HardcopyDocumentId, HardcopyDocumentKind, HardcopyScope,
@@ -1690,26 +1665,6 @@ fn hardcopy_source_set_catalog_rejects_case_folded_duplicate_names() {
         HardcopySourceSetPersistenceError::DuplicateName { .. }
     ));
     assert_eq!(workspace.content.hardcopy_source_sets().len(), 1);
-}
-
-#[test]
-fn corrupted_persisted_technology_contract_fails_project_validation() {
-    let mut project = ProjectDescriptor::default();
-    project
-        .attach_technology(technology_binding_fixture())
-        .expect("fixture binding commits");
-    let mut encoded = serde_json::to_value(&project).expect("descriptor serializes");
-    encoded["technology_binding"]["root_source"] =
-        serde_json::Value::String("relative/models.lib".to_owned());
-    let restored: ProjectDescriptor =
-        serde_json::from_value(encoded).expect("descriptor shape restores");
-
-    assert!(matches!(
-        restored.validate(),
-        Err(ProjectDescriptorError::Technology(
-            TechnologyBindingError::NonAbsoluteSource(_)
-        ))
-    ));
 }
 
 /// A Verilog-A module is a cell view, so a new project ships no
@@ -2019,27 +1974,6 @@ fn legacy_saved_output_migrates_to_plan_owned_plot_intent() {
     assert_eq!(restored.id, expected_id);
     assert_eq!(restored.origin, SavedOutputOrigin::Plan);
     assert_eq!(restored.display_intent, SavedOutputDisplayIntent::Plot);
-}
-
-fn technology_binding_fixture() -> ProjectTechnologyBinding {
-    let root = PathBuf::from(r"C:\qualified-pdk\models.lib");
-    serde_json::from_value(serde_json::json!({
-        "schema_version": PROJECT_TECHNOLOGY_BINDING_SCHEMA_VERSION,
-        "package_name": "Qualified analog models",
-        "package_version": "2026.07",
-        "technology_node": "180 nm",
-        "model_library": "qualified_analog",
-        "root_source": root,
-        "source_closure": [{
-            "path": root,
-            "digest": crate::product::ContentDigest::from_bytes([0x4a; 32]),
-        }],
-        "source_edges": [],
-        "model_count": 14,
-        "process_sections": ["ff", "ss", "tt"],
-        "pdk_package": null,
-    }))
-    .expect("technology binding fixture")
 }
 
 /// A session whose active view neither its tabs nor its library record

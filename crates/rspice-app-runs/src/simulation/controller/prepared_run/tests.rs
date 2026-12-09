@@ -4,9 +4,7 @@
 //! so these cases mutate files after prepare and assert the run fails closed
 //! rather than silently reopening the changed source.
 
-use super::fixtures::{
-    fixture_dir, manual_deck_state, runnable_state, technology_free_runnable_state,
-};
+use super::fixtures::{fixture_dir, manual_deck_state, runnable_state};
 use super::*;
 use std::fs;
 
@@ -154,7 +152,7 @@ fn frozen_hierarchy_rejects_stale_instance_model_library_metadata() {
     use crate::state::model_library::{DeviceModel, ModelConsumerScope, ModelLibrary, ModelType};
     use crate::state::{ComponentType, Point};
 
-    let mut state = technology_free_runnable_state();
+    let mut state = runnable_state();
     state.model.model_library_manager.clear();
     for name in ["alpha", "beta"] {
         let mut library = ModelLibrary::new(name);
@@ -202,12 +200,6 @@ fn frozen_hierarchy_rejects_stale_instance_model_library_metadata() {
         state.model.model_library_manager.resolution_records(),
         &state.model.sim_setup.model_bindings,
         state.model.library_manager.catalog(),
-        state.model.workspace.content.project.technology_binding(),
-        state
-            .model
-            .pdk_config
-            .technology_registry
-            .validated_packages(),
         &projection,
     )
     .expect_err("stale per-instance provider metadata must fail preflight");
@@ -240,124 +232,9 @@ fn frozen_hierarchy_rejects_stale_instance_model_library_metadata() {
         state.model.model_library_manager.resolution_records(),
         &state.model.sim_setup.model_bindings,
         state.model.library_manager.catalog(),
-        state.model.workspace.content.project.technology_binding(),
-        state
-            .model
-            .pdk_config
-            .technology_registry
-            .validated_packages(),
         &projection,
     )
     .expect("matching provider metadata is executable");
-}
-
-#[test]
-fn prepared_project_run_materializes_exact_pdk_reference_models() {
-    let state = runnable_state();
-    let mut controller = SimulationController::new();
-    let snapshot =
-        SimulationController::build_prepared_snapshot(&state, SimulationRunIntent::SimulateRunSet)
-            .expect("project run seals PDK model sources");
-    controller
-        .retain_prepared_from(&state, snapshot)
-        .expect("authorize exact project snapshot");
-    let dispatch = controller
-        .consume_snapshot_for_dispatch(&state)
-        .expect("freeze project dispatch");
-    let executable = dispatch.executable_netlist();
-    assert!(executable.contains(".model nmos_demo nmos level=1 vto=0.55"));
-    assert!(!executable.contains("vto=0.60"));
-    assert!(!executable.to_ascii_lowercase().contains(".lib tt"));
-    assert!(executable.contains("demo180 2.3.1"));
-}
-
-#[test]
-fn receipt_backed_manual_project_deck_uses_pdk_models_without_host_paths() {
-    let mut state = RunTestHost::default();
-    state.provision_test_project_technology_contract();
-    state.model.simulation.execution.run_intent = SimulationRunIntent::ManualDeck;
-    state
-        .model
-        .simulation
-        .source
-        .netlist_content
-        .set("PDK project deck\nV1 d 0 1\nM1 d d 0 0 nmos_demo\n.op\n.end\n".to_owned());
-    let mut controller = SimulationController::new();
-    let snapshot =
-        SimulationController::build_prepared_snapshot(&state, SimulationRunIntent::ManualDeck)
-            .expect("governed manual project deck seals PDK sources");
-    controller
-        .retain_prepared_from(&state, snapshot)
-        .expect("authorize exact governed manual deck");
-    let dispatch = controller
-        .consume_snapshot_for_dispatch(&state)
-        .expect("freeze governed manual dispatch");
-    let executable = dispatch.executable_netlist();
-    assert!(executable.contains(".model nmos_demo nmos level=1 vto=0.55"));
-    assert!(!executable.contains("vto=0.60"));
-    assert!(!contains_external_include_directive(executable));
-    assert!(!executable.contains("/rspice-pdk/"));
-}
-
-/// The design deck the simulate page's pickers, the models page's bins, a
-/// design-tab compile and File \u{25b8} Export \u{25b8} Netlist read is built
-/// in the frame, so it names the PDK's Verilog-A and compiles none of it
-/// there; the run's own deck names the same source.
-#[test]
-fn a_design_deck_names_the_pdk_veriloga_its_run_installs_without_compiling_it() {
-    let mut state = technology_free_runnable_state();
-    state.provision_test_project_veriloga_technology_contract();
-    rspice_simulation::veriloga::thread_compiles::take();
-    let inspected = SimulationController::prepare_design_netlist_for_inspection(&state.model)
-        .expect("the design deck builds");
-    let exported = SimulationController::prepare_design_netlist_for_export(&state.model)
-        .expect("the design deck exports");
-    assert!(
-        rspice_simulation::veriloga::thread_compiles::take().is_empty(),
-        "building the design deck compiled Verilog-A in the frame"
-    );
-
-    let snapshot =
-        SimulationController::build_prepared_snapshot(&state, SimulationRunIntent::SimulateRunSet)
-            .expect("the run prepares");
-    let directives = |deck: &str| {
-        deck.lines()
-            .filter(|line| line.starts_with(".veriloga \"__rspice_pdk__/"))
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
-    };
-    let run = directives(snapshot.executable_netlist());
-    assert_eq!(run.len(), 1, "the run installs the PDK's one source");
-    assert_eq!(directives(&inspected), run);
-    assert_eq!(directives(&exported.netlist), run);
-}
-
-#[test]
-fn governed_manual_deck_dispatches_pdk_veriloga_runtime_without_host_paths() {
-    let mut state = RunTestHost::default();
-    state.provision_test_project_veriloga_technology_contract();
-    state.model.simulation.execution.run_intent = SimulationRunIntent::ManualDeck;
-    state
-        .model
-        .simulation
-        .source
-        .netlist_content
-        .set("PDK Verilog-A project deck\nV1 out 0 1\nR1 out 0 1k\n.op\n.end\n".to_owned());
-    let mut controller = SimulationController::new();
-    let snapshot =
-        SimulationController::build_prepared_snapshot(&state, SimulationRunIntent::ManualDeck)
-            .expect("governed manual deck prepares the PDK Verilog-A runtime");
-    controller
-        .retain_prepared_from(&state, snapshot)
-        .expect("authorize exact PDK Verilog-A snapshot");
-    let dispatch = controller
-        .consume_snapshot_for_dispatch(&state)
-        .expect("freeze PDK Verilog-A dispatch");
-    let executable = dispatch.executable_netlist();
-    assert!(executable.contains(".veriloga \"__rspice_pdk__/"));
-    assert!(executable.contains(" pdk_resistor_model"));
-    assert!(!executable.contains("veriloga/pdk_resistor.va"));
-    assert!(!contains_external_include_directive(executable));
 }
 
 fn edit_frozen_transient_stop(state: &mut RunTestHost, stop: &str) {
@@ -1504,7 +1381,7 @@ fn repeated_authorize_and_dispatch_cycles_never_expire_an_unchanged_run() {
             &state,
             SimulationRunIntent::SimulateRunSet,
         )
-        .expect("project run seals PDK model sources");
+        .expect("the unchanged run prepares");
         controller
             .retain_prepared_from(&state, snapshot)
             .expect("authorize exact project snapshot");
@@ -1514,64 +1391,6 @@ fn repeated_authorize_and_dispatch_cycles_never_expire_an_unchanged_run() {
                 panic!("attempt {attempt}: unchanged run was rejected: {error:?}")
             });
     }
-}
-
-#[test]
-fn a_project_without_a_technology_prepares_its_run_set_against_the_plain_model_library() {
-    let state = technology_free_runnable_state();
-    let mut controller = SimulationController::new();
-    let metadata = controller
-        .preflight_run_set(&state)
-        .expect("a project owing nothing to a technology prepares its run set");
-    let snapshot =
-        SimulationController::build_prepared_snapshot(&state, SimulationRunIntent::SimulateRunSet)
-            .expect("the same technology-free contract rebuilds");
-    let executable = snapshot.executable_netlist();
-    assert!(!executable.contains("nmos_demo"), "{executable}");
-    assert!(!executable.contains("demo180"), "{executable}");
-
-    let attached = runnable_state();
-    let with_technology = SimulationController::build_prepared_snapshot(
-        &attached,
-        SimulationRunIntent::SimulateRunSet,
-    )
-    .expect("the same design prepares with a technology attached");
-    assert!(with_technology.executable_netlist().contains("demo180"));
-    assert!(
-        metadata.model_identity_count < with_technology.metadata().model_identity_count,
-        "the PDK identity must not reach a run set prepared without a technology"
-    );
-}
-
-#[test]
-fn a_run_set_naming_non_typical_sections_without_a_technology_blocks_preparation() {
-    let mut state = technology_free_runnable_state();
-    // The sections are declared by the plan's run set, the one place a run
-    // space is declared.
-    state.model.sim_setup.run_set = rspice_simulation_contract::run_set::RunSetState::pvt_fixture();
-    for dimension in &mut state.model.sim_setup.run_set.dimensions {
-        if dimension.kind() == rspice_simulation_contract::run_set::RunSetDimensionKind::Supply {
-            dimension.target = rspice_simulation_contract::run_set::AxisTarget::Supply {
-                sources: vec!["VDD".to_owned()],
-            };
-        }
-    }
-    let mut controller = SimulationController::new();
-    let error = controller
-        .preflight_run_set(&state)
-        .expect_err("non-typical process sections demand an attached technology");
-    assert_eq!(error.stage(), PreparationStage::ModelBindings);
-    assert!(
-        error
-            .message()
-            .contains("requires an attached project technology"),
-        "{error}"
-    );
-    // The sections are named by the declaration that asks for them.
-    assert!(
-        error.message().contains("Corners & sweeps asks for SS, FF"),
-        "{error}"
-    );
 }
 
 #[test]
@@ -1591,7 +1410,7 @@ fn an_unresolved_device_model_is_named_at_prepare_rather_than_at_dispatch() {
     assert!(
         error
             .message()
-            .contains("No project technology is attached"),
+            .contains("Add a model file that defines these models"),
         "{error}"
     );
 }
@@ -1616,7 +1435,7 @@ fn builder_resolvable_model_names_prepare_without_any_card() {
 
 #[test]
 fn a_generated_run_set_names_its_unresolved_device_models() {
-    let mut state = technology_free_runnable_state();
+    let mut state = runnable_state();
     let bound = state
         .model
         .schematic

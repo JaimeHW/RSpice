@@ -35,7 +35,7 @@ const CONVERGENCE_PRODUCER: &str = "rspice.engine.convergence";
 const RUN_PRODUCER: &str = "rspice.simulation.run";
 /// The checks a run has to pass before it can be dispatched.
 const PREFLIGHT_PRODUCER: &str = "rspice.simulation.preflight";
-/// Where a model or technology binding failure is repaired.
+/// Where a model binding failure is repaired.
 const MODEL_BINDING_PRODUCER: &str = "rspice.models.binding";
 /// The deck the run is generated from.
 const NETLIST_PRODUCER: &str = "rspice.netlist.generator";
@@ -358,7 +358,6 @@ fn remediation_key(remediation: &PreflightRemediation) -> String {
             source.cell_view.key().to_ascii_lowercase(),
             source.component
         ),
-        PreflightRemediation::ProjectTechnology => "project-technology".to_owned(),
         PreflightRemediation::Models {
             page,
             library,
@@ -462,7 +461,6 @@ const fn remediation_producer(remediation: &PreflightRemediation) -> (&'static s
         PreflightRemediation::Models { .. } | PreflightRemediation::PlanModels { .. } => {
             (MODEL_BINDING_PRODUCER, "MODEL")
         }
-        PreflightRemediation::ProjectTechnology => (MODEL_BINDING_PRODUCER, "TECH"),
         PreflightRemediation::NetlistSource { .. }
         | PreflightRemediation::Drawing {
             object: DrawnObject::Note { .. },
@@ -495,7 +493,6 @@ fn remediation_subject(remediation: &PreflightRemediation) -> String {
         PreflightRemediation::TestStimuli | PreflightRemediation::DropTestStimulus { .. } => {
             "Stimuli".to_owned()
         }
-        PreflightRemediation::ProjectTechnology => "Project technology".to_owned(),
         PreflightRemediation::Models {
             library: Some(library),
             corner: Some(corner),

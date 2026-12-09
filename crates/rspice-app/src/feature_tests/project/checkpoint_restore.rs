@@ -54,7 +54,7 @@ C1 out 0 10n
     assert!(state.save_project_to_path(&root.join("runs.rspiceproj")));
     let runs = state.model.simulation.retained.runs.len();
     assert!(runs > 0, "the session holds its run");
-    let checkpoint = create(&mut state, ProjectCheckpointReason::TechnologyChange)
+    let checkpoint = create(&mut state, ProjectCheckpointReason::LibraryDeletion)
         .expect("the checkpoint is written");
     drop(std::mem::take(&mut state.model.simulation));
     assert_eq!(state.model.simulation.retained.runs.len(), 0);
@@ -103,7 +103,7 @@ fn damaged_project(label: &str) -> (std::path::PathBuf, std::path::PathBuf, usiz
     edit(&mut app, 0);
     edit(&mut app, 1);
     let at_checkpoint = parts(&app);
-    create(&mut app.state, ProjectCheckpointReason::TechnologyChange)
+    create(&mut app.state, ProjectCheckpointReason::LibraryDeletion)
         .expect("the checkpoint is written");
     drop(app);
     let bytes = std::fs::read(&file).expect("the file is read");
@@ -152,7 +152,7 @@ fn a_truncated_project_file_opens_from_its_checkpoint() {
         text.contains("Open a checkpoint instead?")
     });
     assert!(
-        painted(&asked).contains("\u{201c}Before technology change\u{201d}, is from "),
+        painted(&asked).contains("\u{201c}Before library deletion\u{201d}, is from "),
         "the question names the checkpoint and its time:\n{}",
         painted(&asked)
     );
@@ -202,10 +202,10 @@ fn the_launcher_lists_a_recent_projects_checkpoints() {
     let ctx = offscreen();
     let shown = paint_until(&ctx, &mut app, |text| {
         text.lines().any(|line| line == "Project checkpoints")
-            && text.lines().any(|line| line == "Before technology change")
+            && text.lines().any(|line| line == "Before library deletion")
     });
     let row = click_where(&shown, |label| {
-        label.starts_with("Checkpoint: Before technology change, Taken: ")
+        label.starts_with("Checkpoint: Before library deletion, Taken: ")
     });
     app_frame(&ctx, &mut app, row);
     let selected = app_frame(&ctx, &mut app, Vec::new());
@@ -255,7 +255,7 @@ fn a_damaged_file_names_the_page_of_its_checkpoints_only_when_it_has_one() {
     // The open project's own file, cut short after a checkpoint of it.
     let (mut app, root) = saved_project("damaged-own-file");
     let file = root.join("idle.rspiceproj");
-    create(&mut app.state, ProjectCheckpointReason::TechnologyChange)
+    create(&mut app.state, ProjectCheckpointReason::LibraryDeletion)
         .expect("the checkpoint is written");
     let bytes = std::fs::read(&file).expect("the file is read");
     std::fs::write(&file, &bytes[..bytes.len() / 2]).expect("the file is cut short");

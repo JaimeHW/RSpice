@@ -269,29 +269,6 @@ impl ProjectWorkspace {
         removed
     }
 
-    /// Attach `binding` as the project's technology.
-    pub fn attach_technology(
-        &mut self,
-        binding: ProjectTechnologyBinding,
-    ) -> Result<ObjectRevision, ProjectDescriptorError> {
-        let before = self.project.revision();
-        let revision = self.project.attach_technology(binding)?;
-        if revision != before {
-            self.project_metadata_dirty = true;
-        }
-        Ok(revision)
-    }
-
-    /// Detach the project's technology.
-    pub fn detach_technology(&mut self) -> Result<ObjectRevision, ProjectDescriptorError> {
-        let before = self.project.revision();
-        let revision = self.project.detach_technology()?;
-        if revision != before {
-            self.project_metadata_dirty = true;
-        }
-        Ok(revision)
-    }
-
     /// Record the cloud circuit this project publishes to.
     pub fn bind_cloud_publication(
         &mut self,

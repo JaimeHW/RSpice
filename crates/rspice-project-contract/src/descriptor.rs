@@ -1,24 +1,20 @@
-//! The project's own identity: its descriptor and its technology binding.
+//! The project's own identity: its descriptor.
 //!
-//! A binding pins the model-source closure and, when a PDK is attached,
-//! the exact validated package revision and content digests. Remote entitlement
-//! receipts remain a provider concern and are never inferred from local state.
+//! Remote entitlement receipts remain a provider concern and are never
+//! inferred from local state.
 
 use rspice_design::library::ProjectLibraryMutation;
 use rspice_design_model::cell_view::{
     CellViewRef, DEFAULT_PROJECT_LIBRARY, DEFAULT_SCHEMATIC_VIEW, DEFAULT_TOP_CELL,
-};
-pub use rspice_model_library::{
-    PROJECT_PDK_PACKAGE_PIN_SCHEMA_VERSION, PROJECT_TECHNOLOGY_BINDING_SCHEMA_VERSION,
-    ProjectPdkPackagePin, ProjectTechnologyBinding, TechnologyBindingError,
 };
 use rspice_vocabulary::product::{ObjectRevision, ProjectId, RevisionError};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use std::path::{Path, PathBuf};
 use unicode_segmentation::UnicodeSegmentation;
 
-/// Persisted schema for project identity metadata.
-pub const PROJECT_DESCRIPTOR_SCHEMA_VERSION: u16 = 1;
+/// Persisted schema for project identity metadata. Version 2 has no project
+/// technology.
+pub const PROJECT_DESCRIPTOR_SCHEMA_VERSION: u16 = 2;
 
 fn default_project_name() -> String {
     "Untitled Project".to_owned()
@@ -135,8 +131,6 @@ pub struct ProjectDescriptor {
     /// for runs.
     pub top_view: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) technology_binding: Option<ProjectTechnologyBinding>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) cloud_publication: Option<ProjectCloudPublicationBinding>,
     /// Ordered directories the include resolver searches after the including
     /// file, the top-level deck and the execution directory, and before the
@@ -168,8 +162,6 @@ impl<'de> Deserialize<'de> for ProjectDescriptor {
             top_cell: String,
             top_view: String,
             #[serde(default)]
-            technology_binding: Option<ProjectTechnologyBinding>,
-            #[serde(default)]
             cloud_publication: Option<ProjectCloudPublicationBinding>,
             #[serde(default)]
             include_search_paths: Vec<PathBuf>,
@@ -193,7 +185,6 @@ impl<'de> Deserialize<'de> for ProjectDescriptor {
             root_library: descriptor.root_library,
             top_cell: descriptor.top_cell,
             top_view: descriptor.top_view,
-            technology_binding: descriptor.technology_binding,
             cloud_publication: descriptor.cloud_publication,
             include_search_paths: descriptor.include_search_paths,
             description: descriptor.description,
@@ -212,7 +203,6 @@ impl Default for ProjectDescriptor {
             root_library: DEFAULT_PROJECT_LIBRARY.to_string(),
             top_cell: DEFAULT_TOP_CELL.to_string(),
             top_view: DEFAULT_SCHEMATIC_VIEW.to_string(),
-            technology_binding: None,
             cloud_publication: None,
             include_search_paths: Vec::new(),
             description: String::new(),
@@ -317,9 +307,6 @@ impl ProjectDescriptor {
         if self.top_view.trim().is_empty() {
             return Err(ProjectDescriptorError::RequiredField("top_view"));
         }
-        if let Some(binding) = &self.technology_binding {
-            binding.validate()?;
-        }
         Self::validate_include_search_paths(&self.include_search_paths)?;
         if let Some(binding) = &self.cloud_publication {
             binding.validate()?;
@@ -365,27 +352,6 @@ impl ProjectDescriptor {
             }
         }
         Ok(())
-    }
-
-    /// Validate the complete project metadata and require its recorded technology binding.
-    pub fn validated_technology_binding(&self) -> Result<&ProjectTechnologyBinding, String> {
-        self.validate()
-            .map_err(|error| format!("Project technology metadata is invalid: {error}"))?;
-        let binding = self.technology_binding().ok_or_else(|| {
-            "Project has no exact authenticated model-source and PDK binding".to_owned()
-        })?;
-        Ok(binding)
-    }
-
-    /// Whether a technology binding is present; validation is a separate operation.
-    #[must_use]
-    pub fn has_technology_binding(&self) -> bool {
-        self.technology_binding().is_some()
-    }
-
-    #[must_use]
-    pub fn technology_binding(&self) -> Option<&ProjectTechnologyBinding> {
-        self.technology_binding.as_ref()
     }
 
     #[must_use]
@@ -449,33 +415,6 @@ impl ProjectDescriptor {
         }
         self.revision = prepared.to_project_revision;
         Ok(self.revision)
-    }
-
-    /// Attach an exact, validated technology contract as one atomic project
-    /// metadata revision. Reattaching the identical binding is a no-op.
-    pub fn attach_technology(
-        &mut self,
-        binding: ProjectTechnologyBinding,
-    ) -> Result<ObjectRevision, ProjectDescriptorError> {
-        binding.validate()?;
-        if self.technology_binding.as_ref() == Some(&binding) {
-            return Ok(self.revision);
-        }
-        let next_revision = self.revision.next()?;
-        self.technology_binding = Some(binding);
-        self.revision = next_revision;
-        Ok(next_revision)
-    }
-
-    /// Remove the project's technology as one project revision.
-    pub fn detach_technology(&mut self) -> Result<ObjectRevision, ProjectDescriptorError> {
-        if self.technology_binding.is_none() {
-            return Err(ProjectDescriptorError::NoOpTechnologyChange);
-        }
-        let next_revision = self.revision.next()?;
-        self.technology_binding = None;
-        self.revision = next_revision;
-        Ok(next_revision)
     }
 
     /// Validate the local portion of `project.name` from the frozen field
@@ -670,8 +609,6 @@ pub enum ProjectDescriptorError {
     UnsupportedCloudPublicationSchema { found: u16, supported: u16 },
     #[error("cloud publication binding field {0} is not a valid service identifier")]
     InvalidCloudPublicationBinding(&'static str),
-    #[error("technology change is identical to the current project binding")]
-    NoOpTechnologyChange,
     #[error("project properties are identical to the current ones")]
     NoOpPropertiesChange,
     #[error("project library content revision is exhausted")]
@@ -680,8 +617,6 @@ pub enum ProjectDescriptorError {
     InvalidLibraryMutation(String),
     #[error("project descriptor serialization failed: {0}")]
     Serialization(String),
-    #[error(transparent)]
-    Technology(#[from] TechnologyBindingError),
     #[error(transparent)]
     Revision(#[from] RevisionError),
 }

@@ -551,7 +551,6 @@ fn export_support_bundle(app: &mut RSpiceApp, include_session_log: bool) {
         },
         "schemas": {
             "project_descriptor": rspice_app_state::state::PROJECT_DESCRIPTOR_SCHEMA_VERSION,
-            "technology_binding": rspice_app_state::state::PROJECT_TECHNOLOGY_BINDING_SCHEMA_VERSION,
             "execution_context": rspice_app_services::io::PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION,
             "model_bound_symbol": rspice_app_state::state::MODEL_BOUND_SYMBOL_SCHEMA_VERSION,
             "project_source_registry": rspice_app_state::state::PROJECT_SOURCE_REGISTRY_SCHEMA_VERSION,

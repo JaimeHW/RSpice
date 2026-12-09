@@ -25,8 +25,6 @@ use crate::workbench::RSpiceApp;
 use crate::workbench::commands::vocabulary::ShellCommand;
 use rspice_app_design::workbench::design::commands::DesignCommand;
 use rspice_app_models::workbench::models::commands::ModelsCommand;
-use rspice_app_project::workbench::project::commands::ProjectCommand;
-use rspice_app_project::workbench::project::workspace_state::ProjectPage;
 use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
 use rspice_app_state::state::{CellViewRef, DrawnObject, PreflightRemediation};
 use rspice_app_state::state::{SimulationPage, VerificationPage};
@@ -411,9 +409,6 @@ pub(crate) fn apply_remediation(app: &mut RSpiceApp, remediation: PreflightRemed
             );
             app.state.prompt(said);
             app.execute_command_key(SimulateCommand::Page(SimulationPage::Excitations).key());
-        }
-        PreflightRemediation::ProjectTechnology => {
-            app.execute_command_key(ProjectCommand::Page(ProjectPage::Dependencies).key());
         }
         PreflightRemediation::Models {
             page,

@@ -5,8 +5,8 @@
 //! for as long as the catalogue holds it. A model library is built in, or it
 //! executes from source files whose bytes the project pinned when they were
 //! attached; whether those still hold is the retained drift report's answer,
-//! which is decided on events and never on a frame. The technology states
-//! its last proven verdict. None of these reads the disk or hashes a byte.
+//! which is decided on events and never on a frame. None of these reads the
+//! disk or hashes a byte.
 //! The project's include search paths, its decks and the files their include
 //! lines name are files of the host: they are read when the project changes
 //! or the reader asks to read them again, never on a frame.
@@ -38,8 +38,6 @@ pub(crate) const UNSET: &str = "\u{2014}";
 /// both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DependencyKind {
-    /// The process the project simulates with.
-    Technology,
     Design,
     Model,
     /// A folder the project's include lines are searched in.
@@ -51,8 +49,7 @@ pub enum DependencyKind {
 }
 
 impl DependencyKind {
-    pub const ALL: [Self; 6] = [
-        Self::Technology,
+    pub const ALL: [Self; 5] = [
         Self::Design,
         Self::Model,
         Self::IncludePath,
@@ -62,7 +59,6 @@ impl DependencyKind {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Technology => "Technology",
             Self::Design => "Design library",
             Self::Model => "Model library",
             Self::IncludePath => "Include path",
@@ -79,7 +75,7 @@ impl DependencyKind {
 
 /// One dependency of the project, by kind and name. An include search path
 /// is named by its path as the project stores it, an include by its path as
-/// the deck writes it, and the technology by its package.
+/// the deck writes it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DependencyLibrary {
     pub kind: DependencyKind,
@@ -165,7 +161,6 @@ pub fn library_status(model: &Model, library: &DependencyLibrary) -> LibraryStat
             .model_library_manager
             .get_library(&library.name)
             .map_or_else(not_in_project, |found| model_library_status(model, found)),
-        DependencyKind::Technology => technology_status(model),
         // A file's status is read from the disk with its row; by name alone
         // nothing can be said of it.
         DependencyKind::IncludePath | DependencyKind::Deck | DependencyKind::Include => {
@@ -554,7 +549,7 @@ fn model_files(count: usize) -> String {
 
 /// What a dependency provides, counted from the catalogue that holds it
 /// when the rows are built: a design library's cells, a model library's
-/// models and subcircuits, a technology's models and process corners.
+/// models and subcircuits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Contents {
     /// The first count, which a sort by the column orders by.
@@ -620,8 +615,8 @@ fn design_contents(model: &Model, library: &rspice_design::library::Library) -> 
     }
 }
 
-/// What every status reads: the two catalogues, the drift report, the
-/// technology's status and the files the project reads. Each is read by its
+/// What every status reads: the two catalogues, the drift report and the
+/// files the project reads. Each is read by its
 /// stamp or by what it found, never by walking a catalogue or the disk, so
 /// asking for the key costs an idle frame nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -631,7 +626,6 @@ pub struct DependencyStatusKey {
     design: [u64; 3],
     models: [u64; 3],
     drift: (Option<ModelSourceDriftScope>, u64),
-    technology: u64,
     files: files::FilesKey,
 }
 
@@ -648,16 +642,6 @@ pub fn dependency_status_key(ctx: &egui::Context, model: &Model) -> DependencySt
             finding.on_disk.hash(&mut findings);
         }
     }
-    let mut technology = DefaultHasher::new();
-    let binding = model.workspace.content.project.technology_binding();
-    binding
-        .map(|binding| binding.display_label())
-        .hash(&mut technology);
-    binding
-        .map(|binding| binding.root_source())
-        .hash(&mut technology);
-    let status = technology_status(model);
-    (status.mark as u8, status.label, status.detail).hash(&mut technology);
     DependencyStatusKey {
         design: [
             model.library_manager.content_stamp(),
@@ -666,7 +650,6 @@ pub fn dependency_status_key(ctx: &egui::Context, model: &Model) -> DependencySt
         ],
         models: model.model_library_manager.content_stamp(),
         drift: (model.source_drift.scanned, findings.finish()),
-        technology: technology.finish(),
         files: files::files_key(ctx, model),
     }
 }
@@ -768,7 +751,6 @@ pub fn visible_dependency_rows(
 
 fn build_rows(model: &Model) -> Vec<DependencyRow> {
     let project_folder = model.workspace.content.project.data_root();
-    let technology = technology_row(model, project_folder);
     let design = model
         .library_manager
         .catalog()
@@ -863,70 +845,10 @@ fn build_rows(model: &Model) -> Vec<DependencyRow> {
             })
             .then_with(|| left.library.name.cmp(&right.library.name))
     });
-    technology
+    libraries
         .into_iter()
-        .chain(libraries)
         .chain(files::file_rows(model))
         .collect()
-}
-
-/// The technology's row: the package it is attached from, the main model
-/// file its runs read, and its last proven status. A project with none has
-/// no row, unless its setup needs one, when the row is what says so.
-fn technology_row(model: &Model, project_folder: Option<&Path>) -> Option<DependencyRow> {
-    let status = technology_status(model);
-    let Some(binding) = model.workspace.content.project.technology_binding() else {
-        return status.mark.problem().map(|_| DependencyRow {
-            library: DependencyLibrary {
-                kind: DependencyKind::Technology,
-                name: String::new(),
-            },
-            version: UNSET.to_owned(),
-            source: UNSET.to_owned(),
-            location: UNSET.to_owned(),
-            resolved: None,
-            access: UNSET,
-            digest: UNSET.to_owned(),
-            contents: None,
-            status,
-        });
-    };
-    let root = binding.root_source();
-    let version = binding
-        .pdk_package()
-        .map(|pin| pin.revision().to_owned())
-        .or_else(|| binding.package_version().map(str::to_owned))
-        .unwrap_or_else(|| UNSET.to_owned());
-    Some(DependencyRow {
-        library: DependencyLibrary {
-            kind: DependencyKind::Technology,
-            name: binding.package_name().to_owned(),
-        },
-        version,
-        source: shown_path(root),
-        location: project_relative(root, project_folder),
-        resolved: Some(shown_path(root)),
-        // Its sources are pinned when it is attached.
-        access: LibraryMode::ReadOnly.label(),
-        digest: binding
-            .source_closure()
-            .iter()
-            .find(|pin| pin.path == root)
-            .or_else(|| binding.source_closure().first())
-            .map_or_else(
-                || UNSET.to_owned(),
-                |pin| pin.digest.to_string().chars().take(8).collect(),
-            ),
-        // The models it pinned when it was attached, and its corners.
-        contents: (status.mark != Tone::Error).then(|| {
-            Contents::of(binding.model_count(), "model", "models").and(
-                binding.process_sections().len(),
-                "corner",
-                "corners",
-            )
-        }),
-        status,
-    })
 }
 
 fn nonempty_or_unset(value: &str) -> String {
@@ -964,52 +886,6 @@ pub fn settle_selection(rows: &[DependencyRow], selection: &mut Option<Dependenc
         .is_some_and(|selected| rows.iter().any(|row| &row.library == selected));
     if !names_a_row {
         *selection = None;
-    }
-}
-
-/// The technology the project's runs take their model sources from, as the
-/// Dependencies page and its inspector state it. A project with none is
-/// ordinary unless the simulation setup needs one, which is when a run would
-/// be refused.
-pub fn technology_status(model: &Model) -> LibraryStatus {
-    if model
-        .workspace
-        .content
-        .project
-        .technology_binding()
-        .is_none()
-    {
-        return match model.technology_inputs().technology_demand().block_reason() {
-            Some(reason) => LibraryStatus {
-                mark: Tone::Error,
-                label: "Not attached",
-                detail: Some(reason),
-            },
-            None => LibraryStatus::neutral("Not attached", None),
-        };
-    }
-    if let Some(notice) = model
-        .workspace
-        .content
-        .project
-        .technology_binding()
-        .and_then(|binding| model.technology_not_installed(binding))
-    {
-        return LibraryStatus {
-            mark: Tone::Error,
-            label: "Not installed",
-            detail: Some(notice),
-        };
-    }
-    // As last proven: proving it hashes the attached library's sources. A
-    // binding that no longer resolves refuses every run.
-    match model.project_technology_verdict() {
-        Ok(()) => LibraryStatus::neutral("Attached", None),
-        Err(error) => LibraryStatus {
-            mark: Tone::Error,
-            label: "Not resolved",
-            detail: Some(error),
-        },
     }
 }
 

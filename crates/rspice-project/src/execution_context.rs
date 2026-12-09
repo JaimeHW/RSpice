@@ -148,35 +148,6 @@ impl ProjectExecutionContext {
         }
         validate_simulation_plan_model_bindings(&self.simulation_plan, &catalog)
     }
-
-    /// Bind project technology metadata to the exact execution library it
-    /// governs. Descriptor and execution-context validation are intentionally
-    /// joined here so a project can never advertise one accepted technology
-    /// while executing a refreshed, removed, or substituted catalog.
-    pub fn validate_technology_binding(
-        &self,
-        binding: &crate::ProjectTechnologyBinding,
-    ) -> Result<(), String> {
-        let mut matches = self
-            .model_libraries
-            .iter()
-            .filter(|library| library.name == binding.model_library());
-        let library = matches.next().ok_or_else(|| {
-            format!(
-                "attached technology references missing model library '{}'",
-                binding.model_library()
-            )
-        })?;
-        if matches.next().is_some() {
-            return Err(format!(
-                "attached technology model library '{}' is ambiguous",
-                binding.model_library()
-            ));
-        }
-        binding
-            .validate_model_library(&library.clone().into_model_library())
-            .map_err(|error| error.to_string())
-    }
 }
 
 /// Why a setup saved in the format `version` does not open here, and what

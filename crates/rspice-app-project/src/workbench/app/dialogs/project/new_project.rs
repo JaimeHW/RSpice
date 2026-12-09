@@ -1,5 +1,5 @@
-//! New project — the reviewed identity, place and technology a session's
-//! next project is created with.
+//! New project — the reviewed identity and place a session's next project is
+//! created with.
 //!
 //! On the desktop, Create makes the project's own folder in the chosen
 //! location and writes the project file there at once, so checkpoints and
@@ -18,7 +18,6 @@
 use std::path::{Path, PathBuf};
 
 use crate::state::workspace::DEFAULT_PROJECT_LIBRARY;
-use crate::workbench::surfaces::project::AttachableTechnology;
 use crate::workbench::workflows::project_workflow::{
     NewProjectParams, project_file_stem, project_name_refusal, validate_identity_segment,
 };
@@ -63,10 +62,6 @@ pub struct NewProjectDialogState {
     /// Set the moment the reader edits Library, which retires the mirror.
     pub library_edited: bool,
     pub top_cell: String,
-    /// The technologies this session can attach, as of the dialog's opening.
-    pub technologies: Vec<AttachableTechnology>,
-    /// The one chosen; `None` creates the project with no technology.
-    pub technology: Option<AttachableTechnology>,
     /// A refusal from a create attempt, distinct from live field validation.
     pub error: Option<String>,
     /// The file system's answers for the location and folder last asked
@@ -244,17 +239,7 @@ impl NewProjectDialogState {
     fn location_refusal(&self) -> Option<String> {
         None
     }
-
-    /// The Technology field's text for the current choice.
-    pub fn technology_label(&self) -> &str {
-        self.technology
-            .as_ref()
-            .map_or(NO_TECHNOLOGY, |technology| technology.name.as_str())
-    }
 }
-
-/// The Technology choice that attaches nothing.
-pub const NO_TECHNOLOGY: &str = "None";
 
 const PROJECT_FILE_EXTENSION: &str = "rspiceproj";
 

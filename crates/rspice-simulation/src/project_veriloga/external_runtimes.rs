@@ -1,5 +1,5 @@
-//! The PDK and model-library Verilog-A runtimes this process compiled, by the
-//! sealed identity a deck names them by.
+//! The model-library Verilog-A runtimes this process compiled, by the sealed
+//! identity a deck names them by.
 //!
 //! Spectre keeps what it compiles from an `ahdl_include` source in a cache
 //! keyed by the source's checksum, and a later run over the same source
@@ -22,38 +22,7 @@
 //! The browser has one thread, which compiles what it needs when it needs it.
 
 use crate::model_sources::{SealedModelExecutionSources, SealedModelLibraryVerilogAAuthority};
-use crate::veriloga::{PreparedRuntimeError, PreparedVerilogARuntime, PreparedVerilogARuntimeSet};
-
-/// A PDK source's runtime, compiled once per process.
-pub(crate) fn pdk_runtime(
-    package: &rspice_model_library::pdk::contracts::PdkTechnologyBinding,
-    archive_digest: rspice_vocabulary::product::ContentDigest,
-    artifacts: &[crate::pdk::SealedPdkVerilogAArtifact],
-    binding: &crate::pdk::SealedPdkVerilogABinding,
-) -> Result<PreparedVerilogARuntime, PreparedRuntimeError> {
-    // The sealed bytes are checked on every call: a compiled runtime stands
-    // for these bytes only.
-    let bundle = crate::veriloga::verified_pdk_source_bundle(artifacts, binding)?;
-    let compile = || {
-        crate::veriloga::compile_verified_pdk_source_runtime(
-            package,
-            archive_digest,
-            binding,
-            &bundle,
-        )
-    };
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        native::compiled(native::Key::pdk(package, archive_digest, binding), || {
-            compile().map(|runtime| native::Runtimes::Pdk(Box::new(runtime)))
-        })
-        .map(native::Runtimes::into_pdk)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        compile()
-    }
-}
+use crate::veriloga::{PreparedRuntimeError, PreparedVerilogARuntimeSet};
 
 /// A model library's runtimes, compiled once per process.
 pub(crate) fn model_library_runtimes(
@@ -62,10 +31,7 @@ pub(crate) fn model_library_runtimes(
     let compile = || crate::project_veriloga::compile_model_library_source_runtimes(authority);
     #[cfg(not(target_arch = "wasm32"))]
     {
-        native::compiled(native::Key::model_library(authority), || {
-            compile().map(native::Runtimes::ModelLibrary)
-        })
-        .map(native::Runtimes::into_model_library)
+        native::compiled(native::Key::model_library(authority), compile)
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -73,9 +39,9 @@ pub(crate) fn model_library_runtimes(
     }
 }
 
-/// Compile, on a background thread, the PDK and reference model-library
-/// sources a run of `sealed_models` installs that this process has not
-/// compiled, and forget every other source. Returns at once, and copies no
+/// Compile, on a background thread, the reference model-library sources a
+/// run of `sealed_models` installs that this process has not compiled, and
+/// forget every other source. Returns at once, and copies no
 /// source when every one is compiled or compiling.
 pub fn warm(
     sealed_models: &SealedModelExecutionSources,
@@ -126,41 +92,19 @@ mod native {
 
     use super::*;
 
-    /// What a source is compiled from, in full: equal keys compile to equal
-    /// runtimes.
+    /// What a library's sources are compiled from, in full: equal keys
+    /// compile to equal runtimes.
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub(super) enum Key {
-        Pdk {
-            /// Names the package manifest, the archive, the source and the
-            /// root's digest.
-            source_key: String,
-            module_name: String,
-            netlist_alias: String,
-        },
-        ModelLibrary {
-            /// Names every source of the library's closure.
-            closure: rspice_vocabulary::product::ContentDigest,
-            /// Each root: its path, alias and selected module.
-            roots: Vec<(std::path::PathBuf, Option<String>, Option<String>)>,
-        },
+    pub(super) struct Key {
+        /// Names every source of the library's closure.
+        closure: rspice_vocabulary::product::ContentDigest,
+        /// Each root: its path, alias and selected module.
+        roots: Vec<(std::path::PathBuf, Option<String>, Option<String>)>,
     }
 
     impl Key {
-        pub(super) fn pdk(
-            package: &rspice_model_library::pdk::contracts::PdkTechnologyBinding,
-            archive_digest: rspice_vocabulary::product::ContentDigest,
-            binding: &crate::pdk::SealedPdkVerilogABinding,
-        ) -> Self {
-            Self::Pdk {
-                source_key: crate::veriloga::pdk_source_name(package, archive_digest, binding)
-                    .source_key,
-                module_name: binding.module_name.clone(),
-                netlist_alias: binding.netlist_alias.clone(),
-            }
-        }
-
         pub(super) fn model_library(authority: &SealedModelLibraryVerilogAAuthority) -> Self {
-            Self::ModelLibrary {
+            Self {
                 closure: authority.closure_digest(),
                 roots: authority
                     .roots()
@@ -177,30 +121,8 @@ mod native {
         }
     }
 
-    #[derive(Debug, Clone)]
-    pub(super) enum Runtimes {
-        Pdk(Box<PreparedVerilogARuntime>),
-        ModelLibrary(PreparedVerilogARuntimeSet),
-    }
-
-    impl Runtimes {
-        pub(super) fn into_pdk(self) -> PreparedVerilogARuntime {
-            match self {
-                Self::Pdk(runtime) => *runtime,
-                Self::ModelLibrary(_) => unreachable!("a PDK key holds a PDK runtime"),
-            }
-        }
-
-        pub(super) fn into_model_library(self) -> PreparedVerilogARuntimeSet {
-            match self {
-                Self::ModelLibrary(runtimes) => runtimes,
-                Self::Pdk(_) => unreachable!("a model-library key holds model-library runtimes"),
-            }
-        }
-    }
-
     enum Slot {
-        Compiled(Runtimes),
+        Compiled(PreparedVerilogARuntimeSet),
         Compiling(Arc<Compiling>),
     }
 
@@ -249,12 +171,12 @@ mod native {
     struct Claim {
         key: Key,
         compiling: Arc<Compiling>,
-        compiled: Option<Runtimes>,
+        compiled: Option<PreparedVerilogARuntimeSet>,
     }
 
     impl Claim {
         /// End the compile, keeping `compiled` when there is one.
-        fn end(mut self, compiled: Option<Runtimes>) {
+        fn end(mut self, compiled: Option<PreparedVerilogARuntimeSet>) {
             self.compiled = compiled;
         }
 
@@ -346,8 +268,8 @@ mod native {
 
     pub(super) fn compiled(
         key: Key,
-        compile: impl FnOnce() -> Result<Runtimes, PreparedRuntimeError>,
-    ) -> Result<Runtimes, PreparedRuntimeError> {
+        compile: impl FnOnce() -> Result<PreparedVerilogARuntimeSet, PreparedRuntimeError>,
+    ) -> Result<PreparedVerilogARuntimeSet, PreparedRuntimeError> {
         let claim = loop {
             let mut cache = lock();
             let slots = cache.get_or_insert_with(HashMap::new);
@@ -378,109 +300,49 @@ mod native {
         result
     }
 
-    /// What a warm compiles.
-    enum Source {
-        Pdk {
-            package: rspice_model_library::pdk::contracts::PdkTechnologyBinding,
-            archive_digest: rspice_vocabulary::product::ContentDigest,
-            artifacts: Arc<[crate::pdk::SealedPdkVerilogAArtifact]>,
-            binding: crate::pdk::SealedPdkVerilogABinding,
-        },
-        ModelLibrary(SealedModelLibraryVerilogAAuthority),
-    }
-
-    impl Source {
-        fn compile(&self) -> Result<Runtimes, PreparedRuntimeError> {
-            match self {
-                Self::Pdk {
-                    package,
-                    archive_digest,
-                    artifacts,
-                    binding,
-                } => crate::veriloga::compile_pdk_source_runtime(
-                    package,
-                    *archive_digest,
-                    artifacts,
-                    binding,
-                )
-                .map(|runtime| Runtimes::Pdk(Box::new(runtime))),
-                Self::ModelLibrary(authority) => {
-                    crate::project_veriloga::compile_model_library_source_runtimes(authority)
-                        .map(Runtimes::ModelLibrary)
-                }
-            }
-        }
-    }
-
     pub(super) fn warm(
         sealed_models: &SealedModelExecutionSources,
         reference_process: rspice_vocabulary::product::ProcessCorner,
     ) {
-        let pdk = sealed_models.pdk_veriloga_authority();
         let library = sealed_models
             .reference_model_library_veriloga_authority(reference_process)
             .ok()
             .flatten();
-        let mut named = Vec::new();
-        if let Some((package, archive_digest, _, bindings)) = pdk {
-            named.extend(
-                bindings
-                    .iter()
-                    .map(|binding| (Key::pdk(package, archive_digest, binding), Some(binding))),
-            );
-        }
-        named.extend(
-            library
-                .as_ref()
-                .map(|authority| (Key::model_library(authority), None)),
-        );
+        let named = library.as_ref().map(Key::model_library);
 
         WATCHED.with_borrow_mut(|watched| {
             watched.clear();
-            watched.extend(named.iter().map(|(key, _)| key.clone()));
+            watched.extend(named.clone());
         });
-        // The sources not compiled are claimed here, before the thread
-        // starts, so a preparation that needs one in the meantime waits for
-        // the thread instead of compiling its own copy.
-        let mut claimed = Vec::new();
-        {
+        // A library not compiled is claimed here, before the thread starts,
+        // so a preparation that needs it in the meantime waits for the thread
+        // instead of compiling its own copy.
+        let claimed = {
             let mut cache = lock();
             let slots = cache.get_or_insert_with(HashMap::new);
             slots.retain(|key, slot| {
-                matches!(slot, Slot::Compiling(_)) || named.iter().any(|(named, _)| named == key)
+                matches!(slot, Slot::Compiling(_)) || named.as_ref() == Some(key)
             });
-            for (key, binding) in named {
-                if slots.contains_key(&key) {
-                    continue;
+            match (named, library) {
+                (Some(key), Some(authority)) if !slots.contains_key(&key) => {
+                    Some((Claim::insert(slots, key), authority))
                 }
-                let source = match (binding, pdk, &library) {
-                    (Some(binding), Some((package, archive_digest, artifacts, _)), _) => {
-                        Source::Pdk {
-                            package: package.clone(),
-                            archive_digest,
-                            artifacts: Arc::from(artifacts),
-                            binding: binding.clone(),
-                        }
-                    }
-                    (None, _, Some(authority)) => Source::ModelLibrary(authority.clone()),
-                    _ => continue,
-                };
-                claimed.push((Claim::insert(slots, key), source));
+                _ => None,
             }
-        }
-        if claimed.is_empty() {
+        };
+        let Some((claim, authority)) = claimed else {
             return;
-        }
+        };
         // A source that fails to compile is refused, with its diagnostic, by
         // the preparation that next needs it; nothing here reports it. When
-        // no thread starts, the claims are dropped unfulfilled and that
+        // no thread starts, the claim is dropped unfulfilled and that
         // preparation compiles.
         let _ = std::thread::Builder::new()
             .name("rspice-veriloga-warm".to_owned())
             .spawn(move || {
-                for (claim, source) in claimed {
-                    claim.end(source.compile().ok());
-                }
+                claim.end(
+                    crate::project_veriloga::compile_model_library_source_runtimes(&authority).ok(),
+                );
             });
     }
 }

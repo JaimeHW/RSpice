@@ -44,7 +44,7 @@ rspice-ui-kit = { workspace = true, features = ["plot"] }
 rspice-app-state = { workspace = true, features = ["test-support"] }
 rspice-ui-kit = { workspace = true, features = ["test-support"] }
 rspice-formats = { workspace = true, features = ["result-validation-observation", "test-support"] }
-rspice-simulation = { workspace = true, features = ["pdk-test-fixtures"] }
+rspice-simulation.workspace = true
 rspice-simulation-contract = { workspace = true, features = ["derivation-test-observation"] }
 rspice-project = { workspace = true, features = ["document-fingerprint-observation", "library-test-fixtures"] }
 rspice-model-library = { workspace = true, features = ["catalog-test-observation"] }

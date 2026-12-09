@@ -550,11 +550,6 @@ const MODAL_ONLY: &[ModalSpec<AppState>] = &[
         is_open: |state| features::dialog_open(state, DialogKey("project.rename_view")),
     },
     ModalSpec {
-        key: DialogKey("project.technology_attachment"),
-        modality: Modality::Dialog,
-        is_open: |state| features::dialog_open(state, DialogKey("project.technology_attachment")),
-    },
-    ModalSpec {
         key: DialogKey("results.dataset_export"),
         modality: Modality::Dialog,
         is_open: |state| features::dialog_open(state, DialogKey("results.dataset_export")),

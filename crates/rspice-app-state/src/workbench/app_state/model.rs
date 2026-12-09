@@ -22,7 +22,6 @@ mod library_catalog;
 mod library_files;
 mod plan_model_files;
 mod plan_outcome;
-mod project_technology;
 mod run_specifications;
 mod schematic_sync;
 mod session_start;
@@ -30,8 +29,6 @@ mod sheet_catalog;
 mod sheet_move;
 mod source_drift;
 mod symbol_context;
-#[cfg(any(test, feature = "test-support"))]
-mod test_technology;
 mod veriloga_compile;
 mod veriloga_interface;
 mod veriloga_parameters;
@@ -53,7 +50,6 @@ pub use library_files::{
 };
 pub use plan_model_files::{PlanModelOrigin, PlanModelProblem};
 pub use plan_outcome::AnalysisLifecycleOutcome;
-pub use project_technology::ProjectTechnologyVerdict;
 #[cfg(any(test, feature = "test-support"))]
 pub use schematic_sync::DRAWING_WRITES;
 #[cfg(any(test, feature = "test-support"))]
@@ -123,8 +119,7 @@ pub struct Model {
     /// Whether a project is open, as model code reads it. Only the lifecycle
     /// writes it, in the call that opens or closes the project.
     pub project_open: crate::state::ProjectOpenFact,
-    /// PDK model paths plus PDK technology packages, exact
-    /// active binding, and administrative receipts.
+    /// Model library search paths and what their last scan found.
     pub pdk_config: crate::state::pdk_config::PdkConfig,
     /// Model library manager (PDK models, device libraries)
     pub model_library_manager: crate::state::model_library::ModelLibraryManager,
@@ -180,9 +175,6 @@ pub struct Model {
     /// scan. Runtime only: a saved verdict about bytes is a verdict about a
     /// moment that has passed.
     pub source_drift: ModelSourceDrift,
-    /// The technology contract as last proven, for the surfaces that show it
-    /// on every frame. Runtime only.
-    pub technology_verdict: ProjectTechnologyVerdict,
     /// What this session read from each library kept in a folder of its
     /// own, and the locks it holds there. Runtime only: opening a project
     /// reads the folders again.
@@ -222,18 +214,34 @@ impl Model {
             .log_anchored(severity, source, text, Some(anchor))
     }
 
-    /// What the project's technology contract is resolved against: the
-    /// project, its plan and both execution catalogs.
-    pub fn technology_inputs(
+    /// The reference-process cards a run of the active test reads: those of
+    /// the model files the test binds.
+    pub fn run_reference_model_cards(&self) -> Result<Vec<String>, String> {
+        self.model_library_manager
+            .seal_execution_sources_for_plan(&self.sim_setup.model_bindings)?
+            .reference_process_model_cards(self.sim_setup.reference_pvt.process)
+    }
+
+    /// What the reference process decides in a run of the active test, read
+    /// from the model files the test ticks, each with the section its row
+    /// selects. A row naming a file the catalogue no longer holds is left
+    /// out: the run refuses it before it binds a process.
+    #[must_use]
+    pub fn reference_process_choice(
         &self,
-    ) -> rspice_simulation::project_technology::ProjectTechnologyInputs<'_> {
-        rspice_simulation::project_technology::ProjectTechnologyInputs {
-            project: &self.workspace.content.project,
-            sim_setup: &self.sim_setup,
-            models: self.model_library_manager.catalog(),
-            resolutions: self.model_library_manager.resolution_records(),
-            registry: &self.pdk_config.technology_registry,
-        }
+    ) -> rspice_simulation::model_sources::ReferenceProcessChoice {
+        let models = self.model_library_manager.catalog();
+        let libraries = self
+            .sim_setup
+            .model_bindings
+            .iter()
+            .filter(|binding| binding.enabled)
+            .filter_map(|binding| {
+                let library = models.get_library(&binding.library_name)?;
+                Some((library, binding.selected_corner.as_deref()))
+            })
+            .collect::<Vec<_>>();
+        rspice_simulation::model_sources::ReferenceProcessChoice::of(&libraries)
     }
 
     /// The project's source data, as every netlist generator reads it: the

@@ -20,7 +20,6 @@ test-support = [
     "rspice-model-library/catalog-test-observation",
     "rspice-model-library/test-support",
     "rspice-project/test-support",
-    "rspice-simulation/pdk-test-fixtures",
     "rspice-simulation/test-support",
     "rspice-simulation-contract/derivation-test-observation",
     "rspice-simulation-contract/test-support",
@@ -60,7 +59,6 @@ rspice-results-ui = { workspace = true, features = ["test-support"] }
 rspice-schematic-editor = { workspace = true, features = ["test-support"] }
 rspice-ui-kit = { workspace = true, features = ["test-support"] }
 rspice-formats = { workspace = true, features = ["result-validation-observation"] }
-rspice-simulation = { workspace = true, features = ["pdk-test-fixtures"] }
 rspice-simulation-contract = { workspace = true, features = ["derivation-test-observation"] }
 rspice-project = { workspace = true, features = ["document-fingerprint-observation", "library-test-fixtures", "test-support"] }
 rspice-model-library = { workspace = true, features = ["catalog-test-observation", "test-support"] }

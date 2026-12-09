@@ -18,7 +18,6 @@ use rspice_simulation::execution::preparation::{
     ManualSourceInputs, RunPreparationInputs, build_prepared_manual_deck,
 };
 use rspice_simulation::netlist_gen::{NetlistSourceData, NetlistSourceHost, TableRoute};
-use rspice_simulation::project_technology::ProjectTechnologyInputs;
 
 use super::{CaseRequest, headless_case, observation};
 use crate::suites::mixed::case::Observation;
@@ -75,13 +74,9 @@ fn prepared_manual_run(source: &str, origin: &Path) -> Vec<Observation> {
             project_revision: Default::default(),
             plan_payloads: &[],
         },
-        technology: ProjectTechnologyInputs {
-            project: &Default::default(),
-            sim_setup: &Default::default(),
-            models: &Default::default(),
-            resolutions: &Default::default(),
-            registry: &Default::default(),
-        },
+        project: &Default::default(),
+        models: &Default::default(),
+        resolutions: &Default::default(),
         libraries: &Default::default(),
         project_sources: &Default::default(),
         design_management: &Default::default(),
