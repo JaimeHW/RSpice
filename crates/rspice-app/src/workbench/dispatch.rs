@@ -537,12 +537,7 @@ impl RSpiceApp {
         requests::drain(
             self,
             |app| &mut app.state.workbench.outbox,
-            |app, ImportVerilogAFiles { files }| {
-                rspice_app_code::workbench::surfaces::veriloga::import_veriloga_files(
-                    &mut features::cx(app),
-                    files,
-                );
-            },
+            |app, ImportVerilogAFiles { files }| app.import_veriloga_files(files),
         );
         requests::drain(
             self,

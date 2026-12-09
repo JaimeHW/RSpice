@@ -752,13 +752,14 @@ impl Request for CellHousekeeping {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
-/// Bring the Verilog-A files at `files` into the project through the
-/// Verilog-A import form, as a drop on the Verilog-A page does. Raised by
-/// Add model file… for the Verilog-A files on its sheet, and taken straight
-/// after the call that raised it.
+/// Make the cells of each Verilog-A file at `files` in the design library
+/// beside it, with every top module it declares, as File > Import makes
+/// them. Raised by Add model files for the Verilog-A files on its sheet,
+/// which has asked the library, and taken straight after the call that
+/// raised it.
 #[derive(Clone, Debug)]
 pub struct ImportVerilogAFiles {
-    pub files: Vec<std::path::PathBuf>,
+    pub files: Vec<(std::path::PathBuf, String)>,
 }
 
 impl Request for ImportVerilogAFiles {

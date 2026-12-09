@@ -6,7 +6,7 @@
 //! between files and inside each read. A file is read by the engine's include
 //! reader, so what it lists is what a run reads.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -14,6 +14,8 @@ use std::sync::{Arc, Mutex};
 use rspice_core::library::LibParseResult;
 
 use super::{ModelLibrary, ModelLibraryManager, ModelType};
+use crate::state::MAX_PROJECT_CODE_SOURCE_BYTES;
+use crate::state::workspace::{ImportClosure, resolve_veriloga_import};
 
 /// One definition a file holds that a run passes over, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +46,10 @@ pub struct ModelFileContents {
     /// Every other file it reads, depth first from the file itself, each
     /// with its depth below the file: its include tree.
     pub includes: Vec<(usize, PathBuf)>,
+    /// A Verilog-A file's includes, each found beside it, supplied by the
+    /// compiler or missing, and the top modules it declares: what its cells
+    /// are made from.
+    pub veriloga: Option<ImportClosure>,
 }
 
 impl ModelFileContents {
@@ -121,6 +127,7 @@ impl ModelFileContents {
             veriloga_modules,
             skipped,
             includes: include_tree(root, result),
+            veriloga: None,
         }
     }
 }
@@ -214,21 +221,7 @@ pub fn read_model_file(
     cancel: &Arc<AtomicBool>,
 ) -> Result<ReadModelFile, String> {
     if is_veriloga(path) {
-        let bytes =
-            std::fs::read(path).map_err(|error| format!("it could not be read: {error}"))?;
-        let text = rspice_core::netlist::decode_source_bytes(&bytes)
-            .map_err(|error| format!("it is not text: {error}"))?;
-        let veriloga_modules = veriloga_module_names(&text);
-        if veriloga_modules.is_empty() {
-            return Err("it declares no Verilog-A module".to_owned());
-        }
-        return Ok(ReadModelFile {
-            contents: ModelFileContents {
-                veriloga_modules,
-                ..ModelFileContents::default()
-            },
-            library: None,
-        });
+        return read_veriloga_file(path);
     }
     let mut candidate = catalog.clone();
     let (name, contents) = candidate.read_library_file(path, cancel)?;
@@ -240,6 +233,49 @@ pub fn read_model_file(
         contents,
         library: Some(library),
     })
+}
+
+/// A Verilog-A file read the way File > Import reads it: its includes, from
+/// the files beside it, and the top modules the whole declares. A file whose
+/// includes are all there and that still does not parse is not read; one
+/// missing an include is, so the sheet can say which.
+fn read_veriloga_file(path: &Path) -> Result<ReadModelFile, String> {
+    let bytes = std::fs::read(path).map_err(|error| format!("it could not be read: {error}"))?;
+    let text = rspice_core::netlist::decode_source_bytes(&bytes)
+        .map_err(|error| format!("it is not text: {error}"))?;
+    let root = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or_else(|| "it has no file name".to_owned())?;
+    let folder = path.parent().map(Path::to_path_buf);
+    let mut files = BTreeMap::from([(root.clone(), text)]);
+    let closure = resolve_veriloga_import(&root, &mut files, &|logical| {
+        read_beside(folder.as_deref(), logical)
+    });
+    let veriloga_modules = match (&closure.modules, closure.missing().next()) {
+        (Ok(modules), _) => modules.iter().map(|module| module.name.clone()).collect(),
+        (Err(reason), None) => return Err(format!("it cannot be read: {reason}")),
+        (Err(_), Some(_)) => Vec::new(),
+    };
+    Ok(ReadModelFile {
+        contents: ModelFileContents {
+            veriloga_modules,
+            veriloga: Some(closure),
+            ..ModelFileContents::default()
+        },
+        library: None,
+    })
+}
+
+/// The text of `logical` in `folder`, when it is a file of UTF-8 within the
+/// size a project keeps a source at.
+fn read_beside(folder: Option<&Path>, logical: &str) -> Option<String> {
+    let path = folder?.join(logical);
+    let metadata = std::fs::metadata(&path).ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_PROJECT_CODE_SOURCE_BYTES as u64 {
+        return None;
+    }
+    String::from_utf8(std::fs::read(path).ok()?).ok()
 }
 
 /// Model files being read on a worker thread, between the press that starts

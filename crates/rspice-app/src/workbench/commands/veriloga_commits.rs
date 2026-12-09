@@ -1,5 +1,6 @@
 //! Committing the source feature's two Verilog-A forms, answered for its
-//! requests: File > Import Verilog-A/AMS and New Verilog-A device….
+//! requests: File > Import Verilog-A/AMS and New Verilog-A device…, and the
+//! Verilog-A files Add model files brings in.
 //!
 //! The source feature makes the cells over the model and its own state
 //! (app/dialogs/library). What it made is a cell view, which is a Design
@@ -28,6 +29,53 @@ impl RSpiceApp {
         state.workbench.activate(Workspace::Design);
         state.record(LogSeverity::Info, LogSource::Studio, imported.record);
         Ok(imported.first)
+    }
+
+    /// Make the cells of each Verilog-A file Add model files brought in, in
+    /// the library its sheet chose. The Models page stays in front, and the
+    /// status line says what was made.
+    pub(crate) fn import_veriloga_files(&mut self, files: Vec<(std::path::PathBuf, String)>) {
+        let state = &mut self.state;
+        let mut made = Vec::new();
+        for (path, library) in files {
+            match veriloga_import::import_veriloga_file(
+                &mut state.model,
+                &mut state.code.source_editing.veriloga,
+                &path,
+                &library,
+            ) {
+                Ok(imported) => {
+                    state.record(
+                        LogSeverity::Info,
+                        LogSource::Studio,
+                        imported.record.clone(),
+                    );
+                    made.push(imported.record);
+                }
+                Err(error) => {
+                    let name = path.file_name().map_or_else(
+                        || path.display().to_string(),
+                        |name| name.to_string_lossy().into_owned(),
+                    );
+                    state.record(
+                        LogSeverity::Warning,
+                        LogSource::Studio,
+                        format!("{name} was not added: {error}"),
+                    );
+                }
+            }
+        }
+        if made.is_empty() {
+            return;
+        }
+        // The sheet has just said on the status line which model files it
+        // added; what the import made follows it there.
+        let made = made.join(" ");
+        let said = match state.workbench.prompt.take() {
+            Some(added) => format!("{} {made}", added.text.trim_end()),
+            None => made,
+        };
+        state.workbench.prompt(said);
     }
 
     /// Create the drafted device's cell and open its module in Design.

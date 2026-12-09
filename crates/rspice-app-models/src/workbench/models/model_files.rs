@@ -2,28 +2,57 @@
 //! interface thread, listed on one sheet with what each holds, and added to
 //! the project's models.
 //!
-//! The toolbar, the File menu, the palette and a drop on the Models page or
+//! The toolbar, the Models menu, the palette and a drop on the Models page or
 //! the Design canvas all start the same reading. The sheet opens at once and
-//! says how many files are read while the reader works; Cancel stops it. Once
-//! read, each file shows its models, subcircuits, sections, Verilog-A modules,
-//! the files it reads and every definition a run passes over, with its line
-//! and why, and whether the project keeps a copy of it or links to it where
-//! it is: a file on its own is copied, a process library that reads other
-//! files or has sections is linked, and the engineer can say otherwise. Add
-//! puts every file that was read into the project.
+//! says how many files are read while the reader works; Cancel stops it.
+//!
+//! Once read, the files are listed on top, each with what it holds and how
+//! the project keeps it, and the selected file's contents below, a band for
+//! each kind: its sections, models and subcircuits as lists of names, the
+//! files it reads, and every definition a run passes over with its line and
+//! why. A model file is copied into the project or linked where it is: a file
+//! on its own is copied, a process library that reads other files or has
+//! sections is linked, and the engineer can say otherwise. A Verilog-A file
+//! says which design library its cells are made in and which cells, and its
+//! includes. Add puts every file that can be added into the project.
 
 use std::path::{Path, PathBuf};
 
 use egui::{Context, Ui};
 
 use crate::diagnostics::{LogSeverity, LogSource};
-use crate::state::model_library::file_reading::{ModelFileRead, ModelFileReading};
-use crate::ui::widgets::table::{Cell, Column, DataTable, TableState};
-use crate::ui::widgets::{Dialog, DialogChoice, DialogSize, DialogTransactionTone, choice_row};
+use crate::state::model_library::file_reading::{
+    ModelFileContents, ModelFileRead, ModelFileReading,
+};
+use crate::state::workspace::{DeclaredModule, ImportClosure, ImportedInclude};
+use crate::ui::panels::{elide_path_front, elide_text};
+use crate::ui::theme::{self, FontWeight};
+use crate::ui::tokens::{self, Tokens};
+use crate::ui::widgets::table::{Cell, Column, DataTable, TableState, TextRun};
+use crate::ui::widgets::{
+    DIALOG_BODY_INSET, Dialog, DialogChoice, DialogHintTone, DialogSize, DialogTransactionTone,
+    PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, SegmentedWidth, SettingGrid, band_header,
+    paint_problem_mark, segmented, select, setting_value,
+};
+use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::publish_model_library_candidate;
-use crate::workbench::design_system::{WorkbenchIcon, empty_state};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::models::ModelsFeature;
+
+/// The tallest the list of files grows before it scrolls: ten files.
+const FILE_LIST_HEIGHT: f32 = 10.0 * 28.0;
+/// The tallest a Verilog-A file's list of includes grows before it scrolls.
+const INCLUDE_LIST_HEIGHT: f32 = 8.0 * 28.0;
+/// The grid's labels: its label column is as wide as the widest.
+const GRID_LABELS: [&str; 4] = ["Location", "Keep", "Library", "Creates"];
+/// The least the label column is, so a help line wraps to two lines at most.
+const GRID_LABEL_LEAST: f32 = 200.0;
+/// Air between two columns of names.
+const COLUMN_GAP: f32 = 24.0;
+/// Air between a name and the note after it.
+const NOTE_GAP: f32 = 6.0;
+/// How far a file a read file reads stands in from it.
+const INCLUDE_INDENT: f32 = 16.0;
 
 /// The files a model file is written under, for the picker: SPICE and
 /// Spectre model sources, and Verilog-A. The picker offers every file too.
@@ -49,8 +78,11 @@ pub struct ModelFilesState {
     read: Option<Vec<ModelFileRead>>,
     /// For each file read, whether the project keeps a copy of it.
     copied: Vec<bool>,
+    /// For each Verilog-A file read, the design library its cells are made
+    /// in.
+    libraries: Vec<String>,
     files: TableState,
-    contents: TableState,
+    includes: TableState,
 }
 
 impl ModelFilesState {
@@ -67,12 +99,17 @@ impl ModelFilesState {
     }
 }
 
-/// One row of a file's contents on the sheet.
-struct Held {
-    kind: &'static str,
-    name: String,
-    note: String,
+/// One cell a Verilog-A file's module is made into: the module, the cell it
+/// lands in, and whether that cell is new.
+struct PlannedCell {
+    module: String,
+    cell: String,
+    new: bool,
 }
+
+/// Where the cells of a Verilog-A file land: given the library and the file's
+/// name and modules, each module's cell.
+type CellPlan<'a> = dyn Fn(&str, &str, &[DeclaredModule]) -> Vec<PlannedCell> + 'a;
 
 impl ModelsFeature {
     /// Add model file…: ask for model files, as many as the engineer picks,
@@ -123,6 +160,7 @@ impl ModelsFeature {
             Ok(reading) => {
                 cx.state.model_files.reading = Some(reading);
                 cx.state.model_files.files = TableState::default();
+                cx.state.model_files.includes = TableState::default();
             }
             Err(error) => cx.model.report_failure("Model files not read", error),
         }
@@ -137,6 +175,7 @@ impl ModelsFeature {
         if std::mem::take(&mut cx.state.model_files.pick_requested) {
             Self::start_model_source_import(cx, ctx);
         }
+        let writable = writable_libraries(cx.model);
         let state = &mut cx.state.model_files;
         if let Some(reading) = &state.reading
             && let Some(read) = reading.take()
@@ -152,6 +191,8 @@ impl ModelsFeature {
                             .is_ok_and(|read| read.contents.copied_by_default())
                     })
                     .collect();
+                let library = cell_library(cx.model, &writable);
+                state.libraries = vec![library; read.len()];
                 // The contents below are the selected file's, so one is.
                 state.files.select(0, None);
                 state.read = Some(read);
@@ -165,16 +206,21 @@ impl ModelsFeature {
             // The count moves and the files arrive without a pointer moving.
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
-        let addable = state
-            .read
-            .as_ref()
-            .is_some_and(|read| read.iter().any(|file| file.outcome.is_ok()));
+        let verdicts = state.read.as_ref().map_or_else(Vec::new, |read| {
+            read.iter()
+                .map(|file| refusal(file, &writable))
+                .collect::<Vec<_>>()
+        });
+        let addable = verdicts.iter().filter(|refused| refused.is_none()).count();
         let mut dialog = Dialog::new("Add model files", "Add")
             .description(
-                "Each file is listed with what a run reads from it, and the Add button brings them into the project.",
+                "Each file is listed with what a run reads from it, and the Add button brings \
+                 the files into the project.",
             )
             .size(DialogSize::Transaction)
-            .primary_enabled(addable)
+            .flush_body()
+            .overlay_scrollbar()
+            .primary_enabled(addable > 0)
             .ghost("Cancel");
         if let Some((done, total)) = progress {
             dialog = dialog.transaction_state(
@@ -182,8 +228,29 @@ impl ModelsFeature {
                 "Reading model files",
                 format!("{done} of {total} files read."),
             );
+        } else if addable < verdicts.len() {
+            let held = verdicts.len() - addable;
+            dialog = dialog
+                .hint(if held == 1 {
+                    "One file cannot be added; selecting it shows why.".to_owned()
+                } else {
+                    format!("{held} files cannot be added; selecting one shows why.")
+                })
+                .hint_tone(DialogHintTone::Warn);
         }
-        let choice = dialog.show(ctx, |ui| sheet_body(ui, state));
+        let model = &*cx.model;
+        let plan = |library: &str, file: &str, modules: &[DeclaredModule]| {
+            model
+                .plan_veriloga_cells(library, file, modules)
+                .into_iter()
+                .map(|(module, reference, new)| PlannedCell {
+                    module: module.name,
+                    cell: reference.cell,
+                    new,
+                })
+                .collect()
+        };
+        let choice = dialog.show(ctx, |ui| sheet_body(ui, state, &writable, &plan));
         match choice {
             DialogChoice::Primary => add_read_files(cx),
             DialogChoice::Ghost | DialogChoice::Cancelled => {
@@ -198,6 +265,53 @@ impl ModelsFeature {
     }
 }
 
+/// The design libraries a cell can be made in, by name.
+fn writable_libraries(model: &Model) -> Vec<String> {
+    model
+        .library_manager
+        .libraries_sorted()
+        .into_iter()
+        .filter(|library| !library.read_only)
+        .map(|library| library.name.clone())
+        .collect()
+}
+
+/// The library a Verilog-A file's cells are made in unless the engineer
+/// says otherwise, as File > Import chooses it: the open design's, else the
+/// project's top library, else the first that can be written.
+fn cell_library(model: &Model, writable: &[String]) -> String {
+    [
+        &model.workspace.content.active_view.library,
+        &model.workspace.content.project.root_library,
+    ]
+    .into_iter()
+    .find(|library| writable.contains(*library))
+    .or_else(|| writable.first())
+    .cloned()
+    .unwrap_or_default()
+}
+
+/// Why `file` is not added, when it is not.
+fn refusal(file: &ModelFileRead, writable: &[String]) -> Option<String> {
+    let read = match &file.outcome {
+        Ok(read) => read,
+        Err(error) => return Some(sentence(&format!("It was not read: {error}"))),
+    };
+    let closure = read.contents.veriloga.as_ref()?;
+    if let Some(missing) = closure.missing().next() {
+        return Some(format!(
+            "{} is not beside it, so it cannot be read.",
+            missing.path
+        ));
+    }
+    if let Err(reason) = &closure.modules {
+        return Some(sentence(&format!("It cannot be read: {reason}")));
+    }
+    writable
+        .is_empty()
+        .then(|| "No design library can be written for its cells.".to_owned())
+}
+
 fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(
         || path.display().to_string(),
@@ -205,188 +319,577 @@ fn file_name(path: &Path) -> String {
     )
 }
 
-fn counted(count: usize, one: &str, many: &str) -> Option<String> {
-    match count {
-        0 => None,
-        1 => Some(format!("1 {one}")),
-        _ => Some(format!("{count} {many}")),
+/// `text` as a sentence: its first letter capital and a full stop at its
+/// end.
+fn sentence(text: &str) -> String {
+    let mut chars = text.trim().chars();
+    let mut out = chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect::<String>())
+        .unwrap_or_default();
+    if !out.ends_with(['.', '!', '?']) {
+        out.push('.');
     }
+    out
 }
 
-/// What a file holds, in a few words, for its row.
-fn summary(file: &ModelFileRead) -> String {
-    let read = match &file.outcome {
-        Ok(read) => read,
-        Err(error) => return format!("Not read: {error}"),
+/// What a file holds, for its row: each count in the primary text and what
+/// it counts muted.
+fn holds(file: &ModelFileRead) -> Vec<TextRun> {
+    let Ok(read) = &file.outcome else {
+        return vec![TextRun::Muted("Not read".to_owned())];
     };
     let contents = &read.contents;
+    let missing = contents
+        .veriloga
+        .as_ref()
+        .map_or(0, |closure| closure.missing().count());
     let parts = [
-        counted(contents.models.len(), "model", "models"),
-        counted(contents.subcircuits.len(), "subcircuit", "subcircuits"),
-        counted(contents.sections.len(), "section", "sections"),
-        counted(
+        (contents.models.len(), "model", "models"),
+        (contents.subcircuits.len(), "subcircuit", "subcircuits"),
+        (contents.sections.len(), "section", "sections"),
+        (
             contents.veriloga_modules.len(),
             "Verilog-A module",
             "Verilog-A modules",
         ),
-        counted(
-            contents.skipped.len(),
-            "skipped definition",
-            "skipped definitions",
-        ),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>();
-    if parts.is_empty() {
-        "Nothing a run reads".to_owned()
-    } else {
-        parts.join(", ")
+        (missing, "missing include", "missing includes"),
+        (contents.skipped.len(), "skipped", "skipped"),
+    ];
+    let mut runs = Vec::new();
+    for (count, one, many) in parts.into_iter().filter(|(count, ..)| *count > 0) {
+        if !runs.is_empty() {
+            runs.push(TextRun::Muted(" \u{b7} ".to_owned()));
+        }
+        runs.push(TextRun::Value(count.to_string()));
+        runs.push(TextRun::Muted(format!(
+            " {}",
+            if count == 1 { one } else { many }
+        )));
+    }
+    if runs.is_empty() {
+        runs.push(TextRun::Muted("Nothing a run reads".to_owned()));
+    }
+    runs
+}
+
+/// How the project keeps `index`, for its row.
+fn kept(state: &ModelFilesState, read: &[ModelFileRead], index: usize, refused: bool) -> Cell {
+    if refused {
+        return Cell::problem("Not added", Problem::Warning);
+    }
+    match &read[index].outcome {
+        Ok(file) if file.library.is_some() => {
+            if state.copied.get(index).copied().unwrap_or(false) {
+                Cell::text("Copied")
+            } else {
+                Cell::text("Linked")
+            }
+        }
+        Ok(file) => {
+            let library = state.libraries.get(index).map_or("", String::as_str);
+            let cells = file.contents.veriloga_modules.len();
+            Cell::runs(vec![
+                TextRun::Muted(if cells == 1 { "Cell in " } else { "Cells in " }.to_owned()),
+                TextRun::Value(library.to_owned()),
+            ])
+        }
+        Err(_) => Cell::problem("Not added", Problem::Warning),
     }
 }
 
-/// The rows the sheet lists for what `file` holds.
-fn held(file: &ModelFileRead) -> Vec<Held> {
-    let Ok(read) = &file.outcome else {
-        return Vec::new();
-    };
-    let contents = &read.contents;
-    let mut rows = Vec::new();
-    rows.extend(contents.sections.iter().map(|section| Held {
-        kind: "Section",
-        name: section.clone(),
-        note: String::new(),
-    }));
-    rows.extend(contents.models.iter().map(|(name, model_type)| Held {
-        kind: "Model",
-        name: name.clone(),
-        note: model_type.display_name().to_owned(),
-    }));
-    rows.extend(contents.subcircuits.iter().map(|name| Held {
-        kind: "Subcircuit",
-        name: name.clone(),
-        note: String::new(),
-    }));
-    rows.extend(contents.veriloga_modules.iter().map(|name| Held {
-        kind: "Verilog-A module",
-        name: name.clone(),
-        note: String::new(),
-    }));
-    rows.extend(contents.includes.iter().map(|(depth, path)| Held {
-        kind: "Reads",
-        name: format!(
-            "{}{}",
-            "  ".repeat(depth.saturating_sub(1)),
-            file_name(path)
-        ),
-        note: path.display().to_string(),
-    }));
-    rows.extend(contents.skipped.iter().map(|skipped| {
-        let place = match (&skipped.file, skipped.line) {
-            (Some(file), Some(line)) => format!("{} line {line}: ", file_name(file)),
-            (None, Some(line)) => format!("Line {line}: "),
-            _ => String::new(),
-        };
-        Held {
-            kind: "Skipped",
-            name: skipped
-                .name
-                .clone()
-                .unwrap_or_else(|| "(unnamed)".to_owned()),
-            note: format!("{place}{}", skipped.reason),
-        }
-    }));
-    rows
-}
-
-fn sheet_body(ui: &mut Ui, state: &mut ModelFilesState) {
-    let Some(read) = state.read.as_ref() else {
-        empty_state(
-            ui,
-            WorkbenchIcon::Refresh,
-            "No file read yet",
-            "Each file is listed here once it is read.",
-        );
+fn sheet_body(ui: &mut Ui, state: &mut ModelFilesState, writable: &[String], plan: &CellPlan<'_>) {
+    let Some(read) = state.read.clone() else {
         return;
     };
-    let file_columns = [
+    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+    let refusals = read
+        .iter()
+        .map(|file| refusal(file, writable))
+        .collect::<Vec<_>>();
+    band_header(ui, "Files", Some(&read.len().to_string()));
+    let columns = [
         Column::name("File", 180.0),
-        Column::reading("Holds", 260.0),
-        Column::words("Kept", 150.0),
+        Column::reading("Holds", 300.0),
+        Column::words("Kept", 130.0),
     ];
-    let summaries = read.iter().map(summary).collect::<Vec<_>>();
-    let copied = &mut state.copied;
-    let response = DataTable::new("models.model-files.files", &file_columns, read.len())
+    let rows = read
+        .iter()
+        .enumerate()
+        .map(|(index, file)| {
+            vec![
+                Cell::text(file_name(&file.path)),
+                Cell::runs(holds(file)),
+                kept(state, &read, index, refusals[index].is_some()),
+            ]
+        })
+        .collect::<Vec<_>>();
+    let response = DataTable::new("models.model-files.files", &columns, read.len())
         .state(&mut state.files)
         .standard_rows()
-        .max_height(180.0)
-        .show(ui, |index| {
-            let kept = match &read[index].outcome {
-                Ok(file) if file.library.is_some() => {
-                    if copied.get(index).copied().unwrap_or(false) {
-                        "Copied"
-                    } else {
-                        "Linked"
-                    }
-                }
-                Ok(_) => "Made into a cell",
-                Err(_) => "Not added",
-            };
-            vec![
-                Cell::text(file_name(&read[index].path)),
-                Cell::text(summaries[index].clone()),
-                Cell::text(kept),
-            ]
-        });
+        .max_height(FILE_LIST_HEIGHT)
+        .show(ui, |index| rows[index].clone());
     let selected = response
         .clicked
         .or_else(|| state.files.selected_row())
         .unwrap_or(0)
         .min(read.len().saturating_sub(1));
-    let rows = held(&read[selected]);
-    ui.add_space(8.0);
-    if read[selected]
-        .outcome
-        .as_ref()
-        .is_ok_and(|file| file.library.is_some())
-        && let Some(copy) = copied.get_mut(selected)
-    {
-        let mut choice = usize::from(!*copy);
-        if choice_row(
+    if response.clicked.is_some() {
+        state.includes = TableState::default();
+    }
+    let file = &read[selected];
+    band_header(ui, &file_name(&file.path), None);
+    let grid = SettingGrid::new(ui, &GRID_LABELS, GRID_LABEL_LEAST);
+    grid.row(ui, "Location", None, |ui| location(ui, &file.path));
+    let contents = match &file.outcome {
+        Ok(read) => &read.contents,
+        Err(_) => {
+            if let Some(refused) = &refusals[selected] {
+                problem_rows(ui, &[(None, None, refused.clone())]);
+            }
+            return;
+        }
+    };
+    match (
+        &contents.veriloga,
+        file.outcome
+            .as_ref()
+            .ok()
+            .and_then(|read| read.library.as_ref()),
+    ) {
+        (Some(closure), _) => {
+            veriloga_rows(ui, &grid, state, selected, file, closure, writable, plan);
+            veriloga_sections(ui, state, closure, refusals[selected].as_deref());
+        }
+        (None, Some(_)) => {
+            if let Some(copy) = state.copied.get_mut(selected) {
+                let mut choice = usize::from(!*copy);
+                grid.row(
+                    ui,
+                    "Keep",
+                    Some("A copy moves with the project; a link reads the file where it is."),
+                    |ui| {
+                        let width = grid.control_width(ui);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(width, Tokens::get(ui.ctx()).metrics.ctl_h),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_width(width);
+                                if segmented(
+                                    ui,
+                                    "models.model-files.keep",
+                                    &["Copy into project", "Link by path"],
+                                    &mut choice,
+                                    SegmentedWidth::Equal,
+                                ) {
+                                    *copy = choice == 0;
+                                }
+                            },
+                        );
+                    },
+                );
+            }
+            model_sections(ui, contents);
+        }
+        (None, None) => {}
+    }
+}
+
+/// The selected Verilog-A file's rows: the library its cells are made in,
+/// and the cells.
+#[allow(clippy::too_many_arguments)]
+fn veriloga_rows(
+    ui: &mut Ui,
+    grid: &SettingGrid,
+    state: &mut ModelFilesState,
+    selected: usize,
+    file: &ModelFileRead,
+    closure: &ImportClosure,
+    writable: &[String],
+    plan: &CellPlan<'_>,
+) {
+    let Some(library) = state.libraries.get_mut(selected) else {
+        return;
+    };
+    grid.row(
+        ui,
+        "Library",
+        Some("The design library its cells are made in."),
+        |ui| {
+            let width = grid.control_width(ui);
+            if let Some(index) = select(
+                ui,
+                "models.model-files.library",
+                "Library",
+                library,
+                writable,
+                width,
+            ) && let Some(chosen) = writable.get(index)
+            {
+                library.clone_from(chosen);
+            }
+        },
+    );
+    let Ok(modules) = &closure.modules else {
+        return;
+    };
+    let cells = plan(library, &file_name(&file.path), modules);
+    grid.row(ui, "Creates", None, |ui| {
+        let t = Tokens::get(ui.ctx());
+        let mut job = egui::text::LayoutJob::default();
+        for (index, cell) in cells.iter().enumerate() {
+            if index > 0 {
+                job.append(", ", 0.0, text_format(sans(), t.color.text_dim));
+            }
+            job.append(&cell.cell, 0.0, text_format(mono(), t.color.text));
+            if cell.cell != cell.module {
+                job.append(
+                    &format!(" for module {}", cell.module),
+                    0.0,
+                    text_format(sans(), t.color.text_dim),
+                );
+            }
+            if !cell.new {
+                job.append(
+                    ", an existing cell",
+                    0.0,
+                    text_format(sans(), t.color.text_dim),
+                );
+            }
+        }
+        setting_value(ui, job);
+    });
+}
+
+/// The selected Verilog-A file's includes, each with where it comes from,
+/// and why the file is not added when it is not.
+fn veriloga_sections(
+    ui: &mut Ui,
+    state: &mut ModelFilesState,
+    closure: &ImportClosure,
+    refused: Option<&str>,
+) {
+    if !closure.files.is_empty() {
+        band_header(ui, "Includes", Some(&closure.files.len().to_string()));
+        let columns = [Column::name("File", 200.0), Column::reading("From", 300.0)];
+        DataTable::new("models.model-files.includes", &columns, closure.files.len())
+            .state(&mut state.includes)
+            .standard_rows()
+            .max_height(INCLUDE_LIST_HEIGHT)
+            .show(ui, |index| {
+                let file = &closure.files[index];
+                vec![
+                    Cell::code(file.path.clone()),
+                    match &file.include {
+                        ImportedInclude::Found => {
+                            Cell::runs(vec![TextRun::Muted("Beside the file".to_owned())])
+                        }
+                        ImportedInclude::BuiltIn => {
+                            Cell::runs(vec![TextRun::Muted("Supplied by RSpice".to_owned())])
+                        }
+                        ImportedInclude::Missing { included_by } => Cell::problem(
+                            format!("Missing, included by {included_by}"),
+                            Problem::Warning,
+                        ),
+                    },
+                ]
+            });
+    }
+    if let Some(refused) = refused {
+        band_header(ui, "Not added", None);
+        problem_rows(ui, &[(None, None, refused.to_owned())]);
+    }
+}
+
+/// What a model file holds, a band for each kind: its sections, models and
+/// subcircuits as lists of names, the files it reads as a tree, and each
+/// definition a run passes over with where it is and why.
+fn model_sections(ui: &mut Ui, contents: &ModelFileContents) {
+    if !contents.sections.is_empty() {
+        band_header(ui, "Sections", Some(&contents.sections.len().to_string()));
+        name_grid(
             ui,
-            "Keep",
-            &["Copy into project", "Link by path"],
-            &mut choice,
-        ) {
-            *copy = choice == 0;
+            &contents
+                .sections
+                .iter()
+                .map(|section| (section.as_str(), None))
+                .collect::<Vec<_>>(),
+        );
+    }
+    if !contents.models.is_empty() {
+        band_header(ui, "Models", Some(&contents.models.len().to_string()));
+        name_grid(
+            ui,
+            &contents
+                .models
+                .iter()
+                .map(|(name, model_type)| (name.as_str(), Some(model_type.display_name())))
+                .collect::<Vec<_>>(),
+        );
+    }
+    if !contents.subcircuits.is_empty() {
+        band_header(
+            ui,
+            "Subcircuits",
+            Some(&contents.subcircuits.len().to_string()),
+        );
+        name_grid(
+            ui,
+            &contents
+                .subcircuits
+                .iter()
+                .map(|name| (name.as_str(), None))
+                .collect::<Vec<_>>(),
+        );
+    }
+    if !contents.includes.is_empty() {
+        band_header(ui, "Reads", Some(&contents.includes.len().to_string()));
+        include_tree(ui, &contents.includes);
+    }
+    if !contents.skipped.is_empty() {
+        band_header(ui, "Skipped", Some(&contents.skipped.len().to_string()));
+        problem_rows(
+            ui,
+            &contents
+                .skipped
+                .iter()
+                .map(|skipped| {
+                    let place = skipped.line.map(|line| match &skipped.file {
+                        Some(file) => format!("{}:{line}", file_name(file)),
+                        None => format!("line {line}"),
+                    });
+                    (skipped.name.clone(), place, sentence(&skipped.reason))
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+}
+
+fn mono() -> egui::FontId {
+    theme::mono(tokens::FS_1, FontWeight::Regular)
+}
+
+fn sans() -> egui::FontId {
+    theme::sans(tokens::FS_1, FontWeight::Regular)
+}
+
+fn note_font() -> egui::FontId {
+    theme::sans(tokens::FS_0, FontWeight::Regular)
+}
+
+fn text_format(font: egui::FontId, color: egui::Color32) -> egui::TextFormat {
+    egui::TextFormat {
+        font_id: font,
+        color,
+        valign: egui::Align::Center,
+        ..Default::default()
+    }
+}
+
+fn text_width(ui: &Ui, text: &str, font: &egui::FontId) -> f32 {
+    ui.painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE)
+        .size()
+        .x
+}
+
+/// The file's folder muted and its name in the primary text, shortened from
+/// the front when the column cannot hold it; whole on hover.
+fn location(ui: &mut Ui, path: &Path) {
+    let t = Tokens::get(ui.ctx());
+    let whole = path.display().to_string();
+    let shown = elide_path_front(ui, &whole, &sans(), ui.available_width());
+    let name = file_name(path);
+    let folder = shown.strip_suffix(&name).unwrap_or(&shown).to_owned();
+    let mut job = egui::text::LayoutJob::default();
+    job.append(&folder, 0.0, text_format(sans(), t.color.text_dim));
+    job.append(&name, 0.0, text_format(sans(), t.color.text));
+    let response = setting_value(ui, job);
+    if shown != whole {
+        response.on_hover_text(whole);
+    }
+}
+
+/// Names in as many equal columns as the sheet holds, read down each column
+/// then across: each in mono, with a muted note after it where it has one.
+fn name_grid(ui: &mut Ui, items: &[(&str, Option<&str>)]) {
+    let t = Tokens::get(ui.ctx());
+    let row = t.metrics.grid_row_h;
+    let widest = items
+        .iter()
+        .map(|(name, note)| {
+            text_width(ui, name, &mono())
+                + note.map_or(0.0, |note| NOTE_GAP + text_width(ui, note, &note_font()))
+        })
+        .fold(0.0, f32::max);
+    let room = (ui.available_width() - 2.0 * DIALOG_BODY_INSET).max(1.0);
+    let columns = (((room + COLUMN_GAP) / (widest + COLUMN_GAP)).floor() as usize)
+        .clamp(1, items.len().max(1));
+    let share = room / columns as f32;
+    let lines = items.len().div_ceil(columns);
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(
+            ui.available_width(),
+            lines as f32 * row + 2.0 * tokens::SP_3,
+        ),
+        egui::Sense::hover(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Label,
+            true,
+            items
+                .iter()
+                .map(|(name, _)| *name)
+                .collect::<Vec<_>>()
+                .join(", "),
+        )
+    });
+    let painter = ui.painter().with_clip_rect(rect);
+    for (index, (name, note)) in items.iter().enumerate() {
+        let (column, line) = (index / lines, index % lines);
+        let left = rect.left() + DIALOG_BODY_INSET + column as f32 * share;
+        let middle = rect.top() + tokens::SP_3 + (line as f32 + 0.5) * row;
+        let room = share - COLUMN_GAP;
+        let shown = elide_text(ui, name, &mono(), room);
+        let drawn = painter.text(
+            egui::pos2(left, middle),
+            egui::Align2::LEFT_CENTER,
+            &shown,
+            mono(),
+            t.color.text,
+        );
+        if let Some(note) = note {
+            let room = room - drawn.width() - NOTE_GAP;
+            if room > 0.0 {
+                painter.text(
+                    egui::pos2(drawn.right() + NOTE_GAP, middle),
+                    egui::Align2::LEFT_CENTER,
+                    elide_text(ui, note, &note_font(), room),
+                    note_font(),
+                    t.color.text_dim,
+                );
+            }
         }
     }
-    if rows.is_empty() {
-        empty_state(
-            ui,
-            WorkbenchIcon::Netlist,
-            &file_name(&read[selected].path),
-            &summaries[selected],
+}
+
+/// The files a model file reads, each under the file that names it: its
+/// name in mono and its folder muted after it.
+fn include_tree(ui: &mut Ui, includes: &[(usize, PathBuf)]) {
+    let t = Tokens::get(ui.ctx());
+    let row = t.metrics.grid_row_h;
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(
+            ui.available_width(),
+            includes.len() as f32 * row + 2.0 * tokens::SP_3,
+        ),
+        egui::Sense::hover(),
+    );
+    let painter = ui.painter().with_clip_rect(rect);
+    for (line, (depth, path)) in includes.iter().enumerate() {
+        let left =
+            rect.left() + DIALOG_BODY_INSET + depth.saturating_sub(1) as f32 * INCLUDE_INDENT;
+        let middle = rect.top() + tokens::SP_3 + (line as f32 + 0.5) * row;
+        let drawn = painter.text(
+            egui::pos2(left, middle),
+            egui::Align2::LEFT_CENTER,
+            file_name(path),
+            mono(),
+            t.color.text,
         );
-        return;
+        if let Some(folder) = path.parent() {
+            let room = rect.right() - DIALOG_BODY_INSET - drawn.right() - NOTE_GAP;
+            if room > 0.0 {
+                painter.text(
+                    egui::pos2(drawn.right() + NOTE_GAP, middle),
+                    egui::Align2::LEFT_CENTER,
+                    elide_path_front(ui, &folder.display().to_string(), &note_font(), room),
+                    note_font(),
+                    t.color.text_dim,
+                );
+            }
+        }
     }
-    let content_columns = [
-        Column::words("Holds", 120.0),
-        Column::name("Name", 180.0),
-        Column::reading("Notes", 240.0),
-    ];
-    DataTable::new("models.model-files.contents", &content_columns, rows.len())
-        .state(&mut state.contents)
-        .standard_rows()
-        .max_height(320.0)
-        .show(ui, |index| {
-            let row = &rows[index];
-            vec![
-                Cell::text(row.kind),
-                Cell::code(row.name.clone()),
-                Cell::text(row.note.clone()),
-            ]
+}
+
+/// Problems a run or the sheet has with the file, one a line: the warning
+/// mark, the definition's name, where it is muted, and the reason in the
+/// warning tone, wrapped to the sheet.
+fn problem_rows(ui: &mut Ui, problems: &[(Option<String>, Option<String>, String)]) {
+    let t = Tokens::get(ui.ctx());
+    let row = t.metrics.grid_row_h;
+    let name_width = problems
+        .iter()
+        .filter_map(|(name, ..)| name.as_deref())
+        .map(|name| text_width(ui, name, &mono()))
+        .fold(0.0, f32::max);
+    let place_width = problems
+        .iter()
+        .filter_map(|(_, place, _)| place.as_deref())
+        .map(|place| text_width(ui, place, &mono()))
+        .fold(0.0, f32::max);
+    let column = |width: f32| if width > 0.0 { width + COLUMN_GAP } else { 0.0 };
+    let mark_left = DIALOG_BODY_INSET;
+    let name_left = mark_left + PROBLEM_MARK_ADVANCE;
+    let place_left = name_left + column(name_width);
+    let reason_left = place_left + column(place_width);
+    let reason_width = (ui.available_width() - reason_left - DIALOG_BODY_INSET).max(80.0);
+    ui.add_space(tokens::SP_3);
+    for (name, place, reason) in problems {
+        let galley = ui
+            .painter()
+            .layout(reason.clone(), sans(), t.color.warn, reason_width);
+        let height = galley.size().y.max(row);
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), height),
+            egui::Sense::hover(),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Label,
+                true,
+                Problem::Warning.announce(reason),
+            )
         });
+        let first_line = rect.top() + row * 0.5;
+        paint_problem_mark(
+            ui.painter(),
+            egui::Rect::from_center_size(
+                egui::pos2(
+                    rect.left() + mark_left + PROBLEM_MARK_SIDE * 0.5,
+                    first_line,
+                ),
+                egui::Vec2::splat(PROBLEM_MARK_SIDE),
+            ),
+            Problem::Warning,
+        );
+        if let Some(name) = name {
+            ui.painter().text(
+                egui::pos2(rect.left() + name_left, first_line),
+                egui::Align2::LEFT_CENTER,
+                name,
+                mono(),
+                t.color.text,
+            );
+        }
+        if let Some(place) = place {
+            ui.painter().text(
+                egui::pos2(rect.left() + place_left, first_line),
+                egui::Align2::LEFT_CENTER,
+                place,
+                mono(),
+                t.color.text_dim,
+            );
+        }
+        let top = first_line - galley.rows.first().map_or(row, |line| line.height()) * 0.5;
+        ui.painter().galley(
+            egui::pos2(rect.left() + reason_left, top),
+            galley,
+            t.color.warn,
+        );
+    }
+    ui.add_space(tokens::SP_3);
 }
 
 /// Add every file the sheet read into the project, each as a model library
@@ -396,23 +899,27 @@ fn add_read_files(cx: &mut Cx<'_, ModelsFeature>) {
         return;
     };
     let copied = std::mem::take(&mut cx.state.model_files.copied);
+    let libraries = std::mem::take(&mut cx.state.model_files.libraries);
+    let writable = writable_libraries(cx.model);
     let mut added = Vec::new();
     let mut veriloga = Vec::new();
     for (index, file) in read.into_iter().enumerate() {
         let name = file_name(&file.path);
-        let library = match file.outcome {
-            Ok(read) => read.library,
-            Err(error) => {
-                cx.model.record(
-                    LogSeverity::Warning,
-                    LogSource::Studio,
-                    format!("{name} was not added: {error}"),
-                );
-                continue;
-            }
+        if let Some(refused) = refusal(&file, &writable) {
+            cx.model.record(
+                LogSeverity::Warning,
+                LogSource::Studio,
+                format!("{name} was not added. {refused}"),
+            );
+            continue;
+        }
+        // A file that was not read has its refusal.
+        let Ok(read) = file.outcome else {
+            continue;
         };
-        let Some(library) = library else {
-            veriloga.push(file.path);
+        let Some(library) = read.library else {
+            let cells = libraries.get(index).cloned().unwrap_or_default();
+            veriloga.push((file.path, cells));
             continue;
         };
         let library_name = library.name.clone();
@@ -460,6 +967,6 @@ fn add_read_files(cx: &mut Cx<'_, ModelsFeature>) {
         let receipt = format!("Added {}.", added.join(", "));
         cx.model
             .record(LogSeverity::Info, LogSource::Studio, receipt.clone());
-        cx.state.models_view.action_receipt = Some(Ok(receipt));
+        cx.wb.prompt(receipt);
     }
 }

@@ -1,7 +1,7 @@
 //! Add model file…: a vendor op-amp file and a Verilog-A file picked
 //! together are read onto one sheet, and Add brings both into the project,
 //! the op-amp's subcircuits into the model catalogue and the Verilog-A
-//! module through the Verilog-A import, as its part.
+//! module as a cell of the library the sheet chose, with no second dialog.
 
 use std::path::{Path, PathBuf};
 
@@ -126,23 +126,33 @@ fn an_op_amp_file_and_a_veriloga_file_join_the_project_through_one_sheet() {
         !library.subcircuits.contains_key("OPA_SEALED"),
         "an encrypted subcircuit is never read"
     );
-    let form = app
-        .state
-        .code
-        .source_editing
-        .veriloga
-        .import_form
-        .clone()
-        .expect("the Verilog-A file went to the Verilog-A import");
-    assert_eq!(
-        form.closure.modules.as_ref().map(|modules| modules
-            .iter()
-            .map(|module| module.name.as_str())
-            .collect::<Vec<_>>()),
-        Ok(vec!["gain_stage"])
+    assert!(
+        app.state.code.source_editing.veriloga.import_form.is_none(),
+        "the Verilog-A file opened no second dialog"
     );
-    let part = app
-        .commit_veriloga_import()
-        .expect("the Verilog-A module becomes a part");
-    assert_eq!(part.cell, "gain_stage");
+    let made = app
+        .state
+        .model
+        .library_manager
+        .libraries_sorted()
+        .into_iter()
+        .find_map(|library| library.get_cell("gain_stage"))
+        .and_then(|cell| cell.get_view("veriloga"))
+        .map(|view| view.view_type);
+    assert_eq!(
+        made,
+        Some(rspice_app_state::state::ViewType::VerilogA),
+        "the Verilog-A module became a cell"
+    );
+    let said = app
+        .state
+        .workbench
+        .prompt
+        .as_ref()
+        .map(|prompt| prompt.text.clone())
+        .unwrap_or_default();
+    assert!(
+        said.starts_with("Added opa_vendor.lib. Imported gain_stage.va as "),
+        "the status line says what was added and made: {said}"
+    );
 }
