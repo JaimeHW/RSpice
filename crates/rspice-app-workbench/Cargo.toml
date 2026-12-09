@@ -2,7 +2,7 @@
 name = "rspice-app-workbench"
 version.workspace = true
 edition.workspace = true
-description = "The RSpice application's workbench framework: commands, feature registration, routing, the workbench session and its chrome, docks and tools"
+description = "The RSpice application's workbench framework: commands, feature registration, routing, the workbench session, the source text editor and the chrome, docks and tools"
 license-file.workspace = true
 publish.workspace = true
 rust-version.workspace = true

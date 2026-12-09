@@ -4,11 +4,11 @@
 //! reaching into one another's state: the command registry, feature
 //! registration and its ports, the requests the parts raise for one another,
 //! the workbench's own session, routing between surfaces, the interface text
-//! catalog, and the chrome, docks and tools every feature is shown in. It works
-//! on the shared model in `rspice-app-state`, the platform services of
-//! `rspice-app-services` and the run status of `rspice-app-runs`, and reaches
-//! no feature: what a feature contributes it contributes through the
-//! framework's ports and contribution points.
+//! catalog, the source text editor, and the chrome, docks and tools every
+//! feature is shown in. It works on the shared model in `rspice-app-state`,
+//! the platform services of `rspice-app-services` and the run status of
+//! `rspice-app-runs`, and reaches no feature: what a feature contributes it
+//! contributes through the framework's ports and contribution points.
 //!
 //! `rspice-app` re-exports each module at the path it has always had, so the
 //! modules keep the layout they had inside it.
