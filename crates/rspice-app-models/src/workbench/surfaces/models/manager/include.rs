@@ -455,11 +455,12 @@ fn include_definition_table(
             .max_height(ui.available_height().max(140.0))
             .show_rows(ui, ROW_H, matching.len(), |ui, range| {
                 for row in &matching[range] {
-                    // The first library in lookup order is the one used.
+                    // The first library in lookup order is the one used, and
+                    // Used from names it, so Resolution need not say so.
                     let provider = row.used_source().unwrap_or("\u{2014}");
                     let section = row.section_label();
                     let resolution = if row.defined_twice() {
-                        "defined twice · first used"
+                        "defined twice"
                     } else {
                         "unique"
                     };
@@ -538,12 +539,12 @@ fn include_definition_table(
 const RESOLUTION_RULES: [(&str, &str, &str); 5] = [
     (
         "Unresolved model name",
-        "refused at the model-bindings stage",
+        "refused · every part is named",
         "run preparation",
     ),
     (
         "Duplicate definition",
-        "the first in lookup order is used",
+        "the first found is used",
         "run preparation",
     ),
     (
