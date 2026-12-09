@@ -10,7 +10,7 @@
 //! catalog asks the simulator's public axis primitive about reversed metadata;
 //! the Bins workspace consumes the simulator's complete inspection receipt.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use super::{DeviceModel, ModelLibrary};
 
@@ -67,6 +67,32 @@ impl ModelLibrary {
 }
 
 impl ModelLibrary {
+    /// How many models the library defines, each counted once however many
+    /// of its sections define it: at top level and in every section alike,
+    /// whichever section a run reads. Add model files, the Dependencies page
+    /// and its inspector all say this count.
+    #[must_use]
+    pub fn defined_model_count(&self) -> usize {
+        self.top_level_models
+            .keys()
+            .chain(self.section_models.values().flat_map(HashMap::keys))
+            .chain(self.models.keys())
+            .map(|name| name.to_ascii_lowercase())
+            .collect::<BTreeSet<_>>()
+            .len()
+    }
+
+    /// How many subcircuits the library defines, each counted once however
+    /// many of its sections define it.
+    #[must_use]
+    pub fn defined_subcircuit_count(&self) -> usize {
+        self.subcircuits
+            .values()
+            .map(|subcircuit| subcircuit.name.to_ascii_lowercase())
+            .collect::<BTreeSet<_>>()
+            .len()
+    }
+
     /// Section names the retained closure actually defines, lower-cased.
     ///
     /// Derived from what parsing produced — every model and subcircuit records

@@ -183,7 +183,7 @@ fn model_facts(ui: &mut Ui, model: &Model, row: &DependencyRow) {
     if row.digest != UNSET {
         property_row(ui, "Digest", &row.digest);
     }
-    property_row(ui, "Models", &library.models.len().to_string());
+    property_row(ui, "Models", &library.defined_model_count().to_string());
     let mut sections = library.section_models.keys().collect::<Vec<_>>();
     sections.sort_unstable_by_key(|section| section.to_ascii_lowercase());
     if !sections.is_empty() {

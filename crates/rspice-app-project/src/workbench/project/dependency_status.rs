@@ -569,17 +569,12 @@ impl Contents {
         self
     }
 
-    /// A model library's: its models, and the subcircuits it defines by
-    /// name, a subcircuit each `.lib` section redefines counted once. A
-    /// library of subcircuits alone is counted by them.
+    /// A model library's: the models and subcircuits it defines by name, one
+    /// each `.lib` section redefines counted once, as Add model files counts
+    /// them. A library of subcircuits alone is counted by them.
     fn of_models(library: &ModelLibrary) -> Self {
-        let subcircuits = library
-            .subcircuits
-            .values()
-            .map(|subcircuit| subcircuit.name.as_str())
-            .collect::<BTreeSet<_>>()
-            .len();
-        let models = library.models.len();
+        let subcircuits = library.defined_subcircuit_count();
+        let models = library.defined_model_count();
         if models == 0 && subcircuits > 0 {
             Self::of(subcircuits, "subcircuit", "subcircuits")
         } else {

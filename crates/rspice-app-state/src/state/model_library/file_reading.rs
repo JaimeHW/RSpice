@@ -437,7 +437,16 @@ mod tests {
             !file.contents.copied_by_default(),
             "a process library is linked"
         );
-        assert!(file.library.is_some());
+        let library = file.library.as_ref().expect("it becomes a library");
+        // One count, one meaning: the sheet lists each model and subcircuit
+        // once across every section, as the Dependencies page counts them,
+        // not the section a run reads.
+        assert_eq!(file.contents.models.len(), library.defined_model_count());
+        assert_eq!(
+            file.contents.subcircuits.len(),
+            library.defined_subcircuit_count()
+        );
+        assert!(library.models.len() < library.defined_model_count());
     }
 
     /// A cancelled reading finishes with nothing.
