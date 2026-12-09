@@ -31,6 +31,9 @@ pub struct Button<'a> {
     min_width: f32,
     min_height: f32,
     max_width: Option<f32>,
+    /// The width a row that shares its width out between its buttons gave
+    /// this one, in place of the width its label asks for.
+    width: Option<f32>,
     square: bool,
     menu: bool,
     mono: bool,
@@ -58,6 +61,10 @@ const MENU_CHEVRON_GAP: f32 = 4.0;
 /// what it takes off each side of its label against a standard button.
 const COMPACT_ROW_GAP: f32 = 3.0;
 const COMPACT_PADDING_RELIEF: f32 = 6.0;
+
+/// The least air a button given its width keeps either side of its label,
+/// together: past that its frame would touch its words.
+const LEAST_PADDING: f32 = 8.0;
 
 /// The height of a standard control in `ui`: the theme's control height,
 /// unless the row the control stands in set its own through
@@ -97,6 +104,7 @@ impl<'a> Button<'a> {
             min_width: 0.0,
             min_height: 0.0,
             max_width: None,
+            width: None,
             square: false,
             menu: false,
             mono: false,
@@ -215,6 +223,16 @@ impl<'a> Button<'a> {
         self
     }
 
+    /// Lay the button out at `width`, its label centred in it, for a row
+    /// that shares one width out between its buttons so they span it edge to
+    /// edge. A width too narrow for the label and [`LEAST_PADDING`] is widened
+    /// to that, so the label is never cut; the row that asked can tell by
+    /// [`Button::measured_width`].
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
     /// Enforce a minimum height, used by responsive surfaces whose final
     /// cascade raises interactive controls to the 44 px touch target.
     pub fn min_height(mut self, min_height: f32) -> Self {
@@ -305,7 +323,11 @@ impl<'a> Button<'a> {
         let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
         let icon_w = self.icon_width();
         let padding = 20.0 - self.compact_relief(&t, COMPACT_PADDING_RELIEF);
-        let unconstrained_width = (galley.size().x + icon_w + padding).max(self.min_width);
+        let content = galley.size().x + icon_w;
+        let unconstrained_width = match self.width {
+            Some(width) => width.max(content + LEAST_PADDING),
+            None => (content + padding).max(self.min_width),
+        };
         let width = self
             .max_width
             .map_or(unconstrained_width, |max_width| {

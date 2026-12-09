@@ -23,6 +23,7 @@ use egui::{Sense, Ui};
 use crate::state::stimulus_library::definition::StimulusDefinition;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
+use crate::ui::widgets::Button;
 use crate::workbench::MessageId;
 use crate::workbench::app::actions::stimulus as stimulus_actions;
 use crate::workbench::app_state::design_history::StimulusUser;
@@ -40,14 +41,10 @@ use rspice_ui_kit::panels::{panel_inset, section_header};
 /// the rule that separates it from the next.
 const NAME_ROW_HEIGHT: f32 = 20.0;
 const ENTRY_FOOT: f32 = 7.0;
-/// The verb row under a user's name: how tall one verb is, the air between
-/// two of them, and the air above the row.
-const ACTION_HEIGHT: f32 = 20.0;
+/// The verb row under a user's name: the air between two verbs, and the air
+/// above the row.
 const ACTION_GAP: f32 = 4.0;
 const ACTION_GAP_Y: f32 = 4.0;
-/// How far a verb's hover fill reaches past its words, which is what the kit's
-/// own header actions keep.
-const ACTION_PAD: f32 = 6.0;
 
 /// One thing the reader asked the inspector to do, collected while painting so
 /// no section mutates the design under the sections after it.
@@ -133,7 +130,7 @@ fn users_section(
         muted_inspector_copy(ui, sentence);
         ui.add_space(ACTION_GAP_Y);
         ui.push_id(("chosen by test", index), |ui| {
-            if action(ui, &messages.text(MessageId::StimulusShowTest)) {
+            if verb_row(ui, &[messages.text(MessageId::StimulusShowTest)]).is_some() {
                 verbs.push(Verb::ShowTest(*test, sentence.clone()));
             }
         });
@@ -218,9 +215,6 @@ fn user_entry(
 
 /// The verbs on one user, under the line they act on.
 ///
-/// Each is as wide as its own words and they run from the panel's inset, so
-/// the first verb is at one x on every entry.
-///
 /// Every verb but the first addresses the source by a component id, which
 /// means something only inside the schematic on screen. A user drawn in
 /// another schematic is therefore offered the one verb that reaches it.
@@ -232,22 +226,72 @@ fn user_verbs(
     verbs: &mut Vec<Verb>,
 ) {
     let messages = cx.wb.messages();
+    let mut labels = vec![messages.text(MessageId::StimulusShowInSchematic)];
+    if on_screen {
+        labels.push(messages.text(MessageId::StimulusOpenPropertiesShort));
+        labels.push(messages.text(MessageId::StimulusMakeLocalCopy));
+    }
     ui.add_space(ACTION_GAP_Y);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = ACTION_GAP;
-        if action(ui, &messages.text(MessageId::StimulusShowInSchematic)) {
-            verbs.push(Verb::Reveal(index));
-        }
-        if !on_screen {
-            return;
-        }
-        if action(ui, &messages.text(MessageId::StimulusOpenPropertiesShort)) {
-            verbs.push(Verb::Properties(index));
-        }
-        if action(ui, &messages.text(MessageId::StimulusMakeLocalCopy)) {
-            verbs.push(Verb::MakeLocalCopy(index));
-        }
-    });
+    match verb_row(ui, &labels) {
+        Some(0) => verbs.push(Verb::Reveal(index)),
+        Some(1) => verbs.push(Verb::Properties(index)),
+        Some(2) => verbs.push(Verb::MakeLocalCopy(index)),
+        _ => {}
+    }
+}
+
+/// One row of verbs spanning the panel's inset edge to edge, as the note's
+/// box does, so every row's buttons start and end on the same two lines.
+///
+/// Each button is as wide as its words and an equal share of the room the row
+/// has over, or gives up an equal share of its padding when the row is a
+/// little short. A row too narrow even for that stacks the buttons, one a
+/// line, each the row's width. Returns which was pressed.
+fn verb_row(ui: &mut Ui, labels: &[String]) -> Option<usize> {
+    if labels.is_empty() {
+        return None;
+    }
+    let width = ui.available_width();
+    let count = labels.len() as f32;
+    let gaps = ACTION_GAP * (count - 1.0);
+    let natural: Vec<f32> = labels
+        .iter()
+        .map(|label| verb(label).measured_width(ui))
+        .collect();
+    let share = (width - gaps - natural.iter().sum::<f32>()) / count;
+    let widths: Vec<f32> = natural.iter().map(|natural| natural + share).collect();
+    let laid = gaps
+        + labels
+            .iter()
+            .zip(&widths)
+            .map(|(label, &width)| verb(label).width(width).measured_width(ui))
+            .sum::<f32>();
+    let mut pressed = None;
+    if laid <= width + 0.5 {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = ACTION_GAP;
+            for (index, (label, width)) in labels.iter().zip(widths).enumerate() {
+                if verb(label).width(width).show(ui).clicked() {
+                    pressed = Some(index);
+                }
+            }
+        });
+    } else {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = ACTION_GAP_Y;
+            for (index, label) in labels.iter().enumerate() {
+                if verb(label).width(width).show(ui).clicked() {
+                    pressed = Some(index);
+                }
+            }
+        });
+    }
+    pressed
+}
+
+/// One verb: the kit's bordered button, compact for a row under a line.
+fn verb(label: &str) -> Button<'_> {
+    Button::new(label).compact()
 }
 
 /// The variables of the active test the stimulus's fields read, each with
@@ -386,48 +430,6 @@ fn notes_area(
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_label(name));
     response
-}
-
-/// One verb on a user, at the width of its own words.
-///
-/// Quiet until it is under the pointer, which is how every other verb the kit
-/// hangs off a panel row behaves.
-fn action(ui: &mut Ui, label: &str) -> bool {
-    let t = Tokens::get(ui.ctx());
-    let font = theme::sans(tokens::FS_0, FontWeight::Regular);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font, t.color.text_dim);
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(galley.size().x + 2.0 * ACTION_PAD, ACTION_HEIGHT),
-        Sense::click(),
-    );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-    let hovered = ui.is_enabled() && response.hovered();
-    if hovered {
-        ui.painter().rect(
-            rect,
-            t.radius,
-            t.color.bg_hover,
-            egui::Stroke::new(1.0, t.color.border),
-            egui::StrokeKind::Inside,
-        );
-    }
-    let ink = if hovered {
-        t.color.text
-    } else {
-        t.color.text_dim
-    };
-    ui.painter().galley(
-        egui::pos2(
-            rect.left() + ACTION_PAD,
-            rect.center().y - galley.size().y * 0.5,
-        ),
-        galley,
-        ink,
-    );
-    theme::paint_focus_ring_outset(ui, &response, rect);
-    response.clicked()
 }
 
 /// Show `user` selected in the middle of the view: in the occurrence the
