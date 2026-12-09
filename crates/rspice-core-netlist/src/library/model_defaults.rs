@@ -29,7 +29,11 @@
 mod bipolar;
 mod bsim;
 mod fet;
+mod igbt;
 mod junction;
+mod lines;
+mod magnetic;
+mod memristor;
 mod mos;
 mod passive;
 mod soi;
@@ -539,6 +543,33 @@ pub const DEVICE_MODEL_DEFAULTS: &[DeviceModelDefaults] = &[
         passive::XYCE_CURRENT_SWITCH,
     )
     .only_in(&[SpiceDialect::Xyce]),
+    device("NIGBT", None, "N-channel IGBT", igbt::IGBT),
+    device("PIGBT", None, "P-channel IGBT", igbt::IGBT),
+    device("LTRA", None, "Lossy transmission line", lines::LOSSY_LINE),
+    device("TXL", None, "Lossy transmission line (TXL)", lines::TXL),
+    device(
+        "CPL",
+        None,
+        "Coupled transmission lines",
+        lines::COUPLED_LINES,
+    ),
+    device("URC", None, "Distributed RC line", lines::DISTRIBUTED_RC),
+    // A CORE card on a coupling K is Xyce's core; on a lone inductor it is
+    // read as the Jiles-Atherton core below, in metres.
+    device(
+        "CORE",
+        None,
+        "Magnetic core on coupled windings",
+        magnetic::XYCE_CORE,
+    ),
+    device(
+        "JA",
+        None,
+        "Jiles-Atherton inductor core",
+        magnetic::JILES_ATHERTON,
+    )
+    .types(&["JILES", "JILESATHERTON"]),
+    device("MEMRISTOR", Some(2), "Memristor (TEAM)", memristor::TEAM),
 ];
 
 /// The tables a new card starts from, in the order the New model form lists

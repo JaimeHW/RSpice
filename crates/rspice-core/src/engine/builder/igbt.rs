@@ -272,7 +272,7 @@ struct Evaluation {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct IgbtLaw {
+pub(super) struct IgbtLaw {
     polarity: Value,
     multiplier: Value,
     area: Value,
@@ -301,7 +301,7 @@ struct IgbtLaw {
 }
 
 impl IgbtLaw {
-    fn from_card(
+    pub(super) fn from_card(
         owner: &str,
         card: &crate::netlist::ModelDef,
         instance_params: &[(String, Value)],
@@ -654,7 +654,7 @@ fn limit_junction(new: Value, old: Value, window: Value, thermal: Value, critica
     knee + thermal * (1.0 + (new - knee) / thermal).ln()
 }
 
-fn is_igbt_type(model_type: &str) -> bool {
+pub(super) fn is_igbt_type(model_type: &str) -> bool {
     model_type.eq_ignore_ascii_case("NIGBT") || model_type.eq_ignore_ascii_case("PIGBT")
 }
 

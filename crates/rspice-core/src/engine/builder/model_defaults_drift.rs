@@ -34,27 +34,54 @@ fn deck(defaults: &DeviceModelDefaults, card: &str) -> String {
         "L" => "L1 a b 1u m",
         "SW" | "VSWITCH" | "SWITCH" => "S1 a 0 b 0 m",
         "CSW" | "ISWITCH" => "W1 a 0 VB m",
+        "LTRA" | "TXL" => "O1 a 0 b 0 m",
+        "CPL" => "P1 a b 0 c d 0 m",
+        "URC" => "U1 a b 0 m L=10",
+        "CORE" => "L1 a 0 1u\nL2 b 0 2u\nK1 L1 L2 1 m",
+        "JA" => "L1 a b 1u m",
+        "MEMRISTOR" => "YMEMRISTOR M1 a b m",
+        "NIGBT" | "PIGBT" => "Z1 a b 0 m",
         other => panic!("no element places a {other} model"),
     };
-    format!("defaults\nVA a 0 DC 1\nVB b 0 DC 0.5\nRB b 0 1k\n{element}\n{card}\n.end\n")
+    let sources = "VA a 0 DC 1\nVB b 0 DC 0.5\nRB b 0 1k";
+    // A URC line is expanded where it stands, from a card written before it;
+    // ten metres of it is long enough for FMAX to set how many sections.
+    if defaults.spice_type == "URC" {
+        return format!("defaults\n{sources}\n{card}\n{element}\n.end\n");
+    }
+    format!("defaults\n{sources}\n{element}\n{card}\n.end\n")
 }
+
+/// The temperature every deck runs at: away from the nominal temperature,
+/// so a temperature coefficient is seen in the device it scales.
+const TEMPERATURE: f64 = 348.15;
 
 /// Every device the deck builds in `dialect`, as the engine holds it, or why
 /// the engine refused the deck.
 fn devices(deck: &str, dialect: SpiceDialect) -> Result<String, String> {
     let netlist = crate::Netlist::parse(deck).map_err(|error| error.to_string())?;
-    // Away from the nominal temperature, so a temperature coefficient is
-    // seen in the device it scales.
     let config = crate::SimulationConfig {
-        temperature: 348.15,
+        temperature: TEMPERATURE,
         ..crate::SimulationConfig::default()
     }
     .with_spice_dialect(dialect);
     let circuit = crate::Engine::new(config)
         .build_circuit(&netlist)
         .map_err(|error| error.to_string())?;
+    // An IGBT runs as a code model, which prints nothing of itself: its law
+    // is what the card makes of it.
+    let igbts = netlist
+        .models
+        .iter()
+        .filter(|card| super::igbt::is_igbt_type(&card.model_type))
+        .map(|card| {
+            super::igbt::IgbtLaw::from_card("Z1", card, &[], TEMPERATURE)
+                .map(|law| format!("{law:?}"))
+                .map_err(|error| error.to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(without_hash_maps(format!(
-        "{}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}",
+        "{}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}",
         circuit.num_nodes(),
         circuit.resistors,
         circuit.capacitors,
@@ -72,6 +99,12 @@ fn devices(deck: &str, dialect: SpiceDialect) -> Result<String, String> {
         circuit.b3soi_fd,
         circuit.b3soi_pd,
         circuit.generic_switches,
+        circuit.tlines,
+        circuit.coupled_tlines,
+        circuit.jiles_atherton_inductors,
+        circuit.xyce_core_groups,
+        circuit.xyce_memristors,
+        igbts,
     )))
 }
 
@@ -99,10 +132,19 @@ fn dialects_of(defaults: &DeviceModelDefaults) -> impl Iterator<Item = SpiceDial
 }
 
 /// What a card of `defaults`' type and level cannot run without: the
-/// legacy BSIM levels refuse a card with no oxide thickness.
+/// legacy BSIM levels refuse a card with no oxide thickness, a line one with
+/// no length or no per-length values.
 fn required(defaults: &DeviceModelDefaults) -> &'static [(&'static str, f64)] {
     match (defaults.spice_type, defaults.level) {
         ("NMOS" | "PMOS", Some(4 | 5)) => &[("TOX", 2e-8)],
+        ("LTRA", _) => &[("L", 1e-9), ("C", 1e-12), ("LEN", 1.0)],
+        ("TXL", _) => &[
+            ("R", 1.0),
+            ("L", 1e-9),
+            ("G", 0.0),
+            ("C", 1e-12),
+            ("LENGTH", 1.0),
+        ],
         _ => &[],
     }
 }
@@ -112,6 +154,9 @@ fn card_with<'a>(
     defaults: &DeviceModelDefaults,
     parameters: impl IntoIterator<Item = (&'a str, f64)>,
 ) -> String {
+    if defaults.spice_type == "CPL" {
+        return coupled_lines_card(parameters);
+    }
     let mut stated = parameters.into_iter().collect::<Vec<_>>();
     for (name, value) in required(defaults) {
         if !stated
@@ -122,6 +167,19 @@ fn card_with<'a>(
         }
     }
     defaults.card_with("m", stated)
+}
+
+/// A card of two coupled lines with `parameters`: each matrix as its upper
+/// triangle and every name on a line of its own, as the lines' reader takes
+/// the card.
+fn coupled_lines_card<'a>(parameters: impl IntoIterator<Item = (&'a str, f64)>) -> String {
+    let mut card =
+        ".model m CPL\n+ R=1 0 1\n+ L=1e-9 0 1e-9\n+ G=0 0 0\n+ C=1e-12 0 1e-12\n+ LENGTH=1"
+            .to_owned();
+    for (name, value) in parameters {
+        card.push_str(&format!("\n+ {name}={value}"));
+    }
+    card
 }
 
 fn bare(defaults: &DeviceModelDefaults, dialect: SpiceDialect) -> String {
@@ -323,6 +381,8 @@ const SHARED_DEVICES: &[&[&str]] = &[
     &["NJF", "PJF", "NMF", "PMF", "NHFET", "PHFET"],
     &["SW", "VSWITCH", "SWITCH"],
     &["CSW", "ISWITCH"],
+    &["LTRA", "TXL"],
+    &["NIGBT", "PIGBT"],
 ];
 
 /// Whether a table `dialect` reads has a row for `name` under a type the
