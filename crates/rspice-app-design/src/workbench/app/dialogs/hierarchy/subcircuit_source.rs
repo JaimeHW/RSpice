@@ -199,10 +199,7 @@ pub(crate) mod tests {
         const SOURCE: &str =
             "* opamps\n.subckt buf in out\nE1 out 0 in 0 1\n.ends buf\n.subckt other a\n.ends\n";
         let path = std::path::PathBuf::from("/lib/opamps.lib");
-        let mut library = ModelLibrary {
-            name: "opamps".to_owned(),
-            ..ModelLibrary::default()
-        };
+        let mut library = ModelLibrary::new("opamps");
         library.subcircuits.insert(
             "buf".to_owned(),
             ModelSubcircuitInterface {

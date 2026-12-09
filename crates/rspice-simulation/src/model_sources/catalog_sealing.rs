@@ -9,7 +9,7 @@ pub fn seal_catalog_execution_sources(
 ) -> Result<SealedModelExecutionSources, String> {
     let mut libraries: Vec<_> = catalog
         .libraries()
-        .filter(|library| library.source_authority.has_execution_source())
+        .filter(|library| library.has_execution_source())
         .map(|library| (library, library.selected_corner.clone()))
         .collect();
     // The lookup order: the project's own models, then the files by name.

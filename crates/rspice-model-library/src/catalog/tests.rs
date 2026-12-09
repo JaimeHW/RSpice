@@ -199,11 +199,9 @@ fn guarded_revision_publishes_only_after_complete_validation() {
 }
 
 #[test]
-fn snapshot_replacement_preserves_retained_state_and_rejects_duplicates_atomically() {
+fn snapshot_replacement_rejects_duplicates_atomically() {
     let mut catalog = ModelCatalog::default();
-    let mut original = ModelLibrary::new("owned");
-    original.expanded = true;
-    catalog.add_library(original);
+    catalog.add_library(ModelLibrary::new("owned"));
     let before = serde_json::to_value(&catalog).unwrap();
     assert!(
         catalog
@@ -214,7 +212,6 @@ fn snapshot_replacement_preserves_retained_state_and_rejects_duplicates_atomical
     catalog
         .replace_library_snapshot(vec![ModelLibrary::new("owned")])
         .unwrap();
-    assert!(catalog.get_library("owned").unwrap().expanded);
     assert_eq!(serde_json::to_value(&catalog).unwrap(), before);
 }
 

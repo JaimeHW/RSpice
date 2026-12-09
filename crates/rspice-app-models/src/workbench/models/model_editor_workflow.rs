@@ -54,9 +54,6 @@ pub fn selected_project_model_for_editor<'a>(
         .ok_or("the selected model library no longer exists")?;
     match library.source_authority {
         crate::state::model_library::ModelSourceAuthority::ProjectOwned { .. } => {}
-        crate::state::model_library::ModelSourceAuthority::BuiltIn => {
-            return Err("the selected model is built-in; create an editable project copy first");
-        }
         crate::state::model_library::ModelSourceAuthority::External => {
             return Err("the selected model is external; create an editable project copy first");
         }

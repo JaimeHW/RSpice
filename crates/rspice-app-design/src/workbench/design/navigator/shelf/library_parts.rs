@@ -104,10 +104,9 @@ pub(in crate::workbench::design::navigator) fn shelf_rows(
 }
 
 /// The address a part is searched by besides its number: the project library
-/// holding it — the same column the Models workspace shelf searches. A
-/// compiled-in part has none.
+/// holding it — the same column the Models workspace shelf searches.
 fn part_source(part: &LibraryPart) -> &str {
-    if part.built_in { "" } else { &part.library }
+    &part.library
 }
 
 /// How one library part answers a query. Its number and address are part

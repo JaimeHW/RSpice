@@ -347,7 +347,7 @@ fn a_design_and_a_model_library_of_one_name_are_selected_apart() {
         .iter()
         .filter(|(label, ..)| label == "Status")
         .collect();
-    assert_eq!(status[0].1.as_deref(), Some("Built in"));
+    assert_eq!(status[0].1.as_deref(), Some("No model files"));
 }
 
 /// The bar's filter keeps the rows that say what it holds, and a project
@@ -636,7 +636,6 @@ fn a_model_library_states_its_authority_digest_models_and_files_in_the_inspector
         .expect("the library is attached")
         .clone();
     let authority = match library.source_authority {
-        ModelSourceAuthority::BuiltIn => "Ships with RSpice",
         ModelSourceAuthority::External => "Linked to its file",
         ModelSourceAuthority::RetainedImport { .. } => "Kept as imported",
         ModelSourceAuthority::ProjectOwned { .. } => "Project-owned",

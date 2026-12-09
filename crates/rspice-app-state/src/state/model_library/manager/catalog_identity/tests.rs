@@ -300,12 +300,6 @@ fn design_inspection_catalog_key_ignores_what_no_deck_can_read() {
             Box::new(|manager, _| manager.filter_type = Some(ModelType::Nmos)),
         ),
         (
-            "a library expanded in the browser",
-            Box::new(|manager, name| {
-                manager.get_library_mut(name).expect("retained").expanded = true;
-            }),
-        ),
-        (
             "the recorded foundry and node",
             Box::new(|manager, name| {
                 let library = manager.get_library_mut(name).expect("retained");

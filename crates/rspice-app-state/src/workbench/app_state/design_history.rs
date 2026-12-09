@@ -1696,11 +1696,7 @@ fn replace_model_library(
         .map_err(|error| error.to_string())?;
     match replacement {
         Some(replacement) => {
-            let mut replacement = replacement.clone();
-            if let Some(current) = state.model_library_manager.get_library(library_name) {
-                replacement.expanded = current.expanded;
-            }
-            state.model_library_manager.add_library(replacement);
+            state.model_library_manager.add_library(replacement.clone());
             if state.model_library_manager.selected_library.as_deref() == Some(library_name)
                 && selected_model.is_some_and(|model| {
                     state

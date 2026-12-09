@@ -37,7 +37,7 @@ pub struct ProjectModelTarget<'a> {
 
 impl ModelCatalog {
     /// Create a new project-owned, single-model revision from one selected
-    /// external or built-in catalog model.
+    /// external catalog model.
     ///
     /// The copy preserves the source model's editable typed metadata and its
     /// PDK/technology provenance.
@@ -54,10 +54,8 @@ impl ModelCatalog {
         match source_library.source_authority {
             // A retained import is pinned bytes the project kept, not a
             // project-owned definition, so copying one into the project is
-            // the same operation as copying an external or built-in card.
-            ModelSourceAuthority::BuiltIn
-            | ModelSourceAuthority::External
-            | ModelSourceAuthority::RetainedImport { .. } => {}
+            // the same operation as copying an external card.
+            ModelSourceAuthority::External | ModelSourceAuthority::RetainedImport { .. } => {}
             ModelSourceAuthority::ProjectOwned { .. } => {
                 return Err(format!(
                     "Model '{source_model_name}' in library '{source_library_name}' is already project-owned"

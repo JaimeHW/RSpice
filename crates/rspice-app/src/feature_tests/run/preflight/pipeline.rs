@@ -562,10 +562,7 @@ fn a_library_change_after_the_check_refuses_the_dispatch() {
         .state
         .model
         .model_library_manager
-        .add_library(rspice_model_library::ModelLibrary {
-            name: "scratch".to_owned(),
-            ..Default::default()
-        });
+        .add_library(rspice_model_library::ModelLibrary::new("scratch"));
     assert!(models.dispatch_frame().is_empty());
     assert_refused_for(&models, "the model library");
 }
@@ -851,10 +848,7 @@ fn each_input_edited_after_the_check_is_named_by_the_refused_dispatch() {
             state
                 .model
                 .model_library_manager
-                .add_library(rspice_model_library::ModelLibrary {
-                    name: "scratch".to_owned(),
-                    ..Default::default()
-                });
+                .add_library(rspice_model_library::ModelLibrary::new("scratch"));
         }),
         ("the simulation setup", |state| {
             state

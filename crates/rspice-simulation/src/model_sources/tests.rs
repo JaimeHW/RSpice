@@ -23,7 +23,7 @@ fn seal(
     let libraries = catalog
         .libraries_sorted()
         .into_iter()
-        .filter(|library| library.source_authority.has_execution_source())
+        .filter(|library| library.has_execution_source())
         .map(|library| (library, library.selected_corner.clone()))
         .collect();
     seal_model_sources(libraries, BTreeMap::new(), read_external)

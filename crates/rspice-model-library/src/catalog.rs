@@ -166,21 +166,13 @@ impl ModelCatalog {
     }
 
     pub fn replace_library_snapshot(&mut self, libraries: Vec<ModelLibrary>) -> Result<(), String> {
-        let expanded = self
-            .libraries
-            .iter()
-            .map(|(name, library)| (name.clone(), library.expanded))
-            .collect::<HashMap<_, _>>();
         let mut replacement = HashMap::with_capacity(libraries.len());
-        for mut library in libraries {
+        for library in libraries {
             if replacement.contains_key(&library.name) {
                 return Err(format!(
                     "Model-library snapshot repeats library '{}'",
                     library.name
                 ));
-            }
-            if let Some(retained) = expanded.get(&library.name) {
-                library.expanded = *retained;
             }
             replacement.insert(library.name.clone(), library);
         }

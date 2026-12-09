@@ -8,7 +8,7 @@ impl ModelCatalog {
     pub fn default_simulation_plan_bindings(&self) -> Vec<SimulationPlanModelBinding> {
         let mut libraries = self
             .libraries()
-            .filter(|library| library.source_authority.has_execution_source())
+            .filter(|library| library.has_execution_source())
             .collect::<Vec<_>>();
         libraries.sort_by(|left, right| left.name.cmp(&right.name));
         libraries
@@ -29,9 +29,9 @@ impl ModelCatalog {
         let library = self
             .get_library(library_name)
             .ok_or_else(|| format!("Model library '{library_name}' is no longer loaded"))?;
-        if !library.source_authority.has_execution_source() {
+        if !library.has_execution_source() {
             return Err(format!(
-                "Model library '{}' has no executable source authority",
+                "Model library '{}' has no file to read",
                 library.name
             ));
         }
@@ -80,9 +80,9 @@ impl ModelCatalog {
                     binding.library_name
                 )
             })?;
-            if !library.source_authority.has_execution_source() {
+            if !library.has_execution_source() {
                 return Err(format!(
-                    "Simulation-plan model binding '{}' is not executable because the library has no source authority",
+                    "Model library '{}' has no file to read",
                     binding.library_name
                 ));
             }

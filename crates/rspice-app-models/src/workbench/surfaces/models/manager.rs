@@ -1473,7 +1473,6 @@ fn build_include_manifest(app: &ManagerRenderContext<'_>) -> String {
             serde_json::json!({
                 "library": library.name,
                 "authority": match library.source_authority {
-                    ModelSourceAuthority::BuiltIn => "built-in",
                     ModelSourceAuthority::External => "external",
                     ModelSourceAuthority::RetainedImport { .. } => "retained-import",
                     ModelSourceAuthority::ProjectOwned { .. } => "project-owned",

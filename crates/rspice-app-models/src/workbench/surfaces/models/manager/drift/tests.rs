@@ -214,21 +214,6 @@ fn a_project_opened_at_the_same_revision_cannot_wear_the_previous_project_s_drif
     assert!(open.model.source_drift_findings("beta").is_empty());
 }
 
-#[test]
-fn a_built_in_catalog_has_no_pin_to_fail() {
-    let mut state = harness();
-    state.model.model_library_manager.clear();
-    let mut library = ModelLibrary::new("builtin");
-    library.source_authority = ModelSourceAuthority::BuiltIn;
-    library.source_closure = vec![ModelSourcePin {
-        path: PathBuf::from("/builtin/models.lib"),
-        digest: digest(b"whatever"),
-    }];
-    state.model.model_library_manager.add_library(library);
-    state.model.scan_source_drift();
-    assert!(state.model.source_drift_findings("builtin").is_empty());
-}
-
 /// An external library keeps both copies, so its finding can say what moved.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]

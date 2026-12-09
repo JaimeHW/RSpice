@@ -47,7 +47,6 @@ pub struct ProjectModelLibrary {
     pub pdk_name: String,
     pub technology_node: String,
     pub root_path: Option<PathBuf>,
-    #[serde(default)]
     pub source_authority: ModelSourceAuthority,
     /// Canonical root-plus-transitive-include source identities accepted by
     /// the last explicit load or refresh. Legacy external bindings may have
@@ -317,7 +316,6 @@ impl ProjectModelLibrary {
             corners: self.corners,
             selected_corner: self.selected_corner,
             version: self.version,
-            expanded: false,
             skipped_definitions: Vec::new(),
         };
         library.refresh_effective_model_projection();
@@ -717,17 +715,6 @@ fn validate_model_libraries(libraries: &[ProjectModelLibrary]) -> Result<(), Str
             return Err(format!("{context}.root_path must not be empty"));
         }
         match library.source_authority {
-            ModelSourceAuthority::BuiltIn => {
-                if library.root_path.is_some()
-                    || !library.source_closure.is_empty()
-                    || !library.source_contents.is_empty()
-                    || !library.source_edges.is_empty()
-                {
-                    return Err(format!(
-                        "{context}.source_authority built_in cannot own a root path or source closure"
-                    ));
-                }
-            }
             ModelSourceAuthority::External => {
                 if library.root_path.is_none() {
                     return Err(format!(
@@ -1093,7 +1080,6 @@ fn source_path_is_authorized(library: &ProjectModelLibrary, source_path: Option<
             ModelSourceAuthority::External => {
                 source_path.is_some_and(|path| is_portable_absolute_path(path))
             }
-            ModelSourceAuthority::BuiltIn => source_path.is_none(),
             ModelSourceAuthority::RetainedImport { .. }
             | ModelSourceAuthority::ProjectOwned { .. } => false,
         }

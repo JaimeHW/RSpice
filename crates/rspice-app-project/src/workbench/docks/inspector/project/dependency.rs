@@ -174,7 +174,6 @@ fn model_facts(ui: &mut Ui, model: &Model, row: &DependencyRow) {
         return;
     };
     let authority = match library.source_authority {
-        ModelSourceAuthority::BuiltIn => "Ships with RSpice",
         ModelSourceAuthority::External => "Linked to its file",
         ModelSourceAuthority::RetainedImport { .. } => "Kept as imported",
         ModelSourceAuthority::ProjectOwned { .. } => "Project-owned",

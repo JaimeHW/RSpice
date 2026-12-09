@@ -25,18 +25,18 @@ fn model_editor_command_has_fail_closed_selection_authority() {
         CommandAvailability::Disabled("select one model in the library manager")
     );
 
-    let mut built_in = ModelLibrary::new("command-editor-built-in");
-    built_in.add_model(DeviceModel::new("readonly_nch", ModelType::Nmos));
-    app.model.model_library_manager.add_library(built_in);
+    let mut linked = ModelLibrary::new("command-editor-linked");
+    linked.add_model(DeviceModel::new("readonly_nch", ModelType::Nmos));
+    app.model.model_library_manager.add_library(linked);
     app.model
         .model_library_manager
-        .select_library("command-editor-built-in")
+        .select_library("command-editor-linked")
         .expect("the fixture library is loaded");
     app.state.selected_model = Some("readonly_nch".to_owned());
     assert_eq!(
         app.availability(ModelsCommand::ModelEditor.key()),
         CommandAvailability::Disabled(
-            "the selected model is built-in; create an editable project copy first"
+            "the selected model is external; create an editable project copy first"
         )
     );
 }

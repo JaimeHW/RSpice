@@ -65,12 +65,12 @@ impl PlanModelOrigin {
     }
 
     /// The origin of a library held with `authority`; none for a file on
-    /// disk or the shipped library.
+    /// disk.
     const fn of(authority: ModelSourceAuthority) -> Option<Self> {
         match authority {
             ModelSourceAuthority::RetainedImport { .. } => Some(Self::Imported),
             ModelSourceAuthority::ProjectOwned { .. } => Some(Self::WrittenInModels),
-            ModelSourceAuthority::BuiltIn | ModelSourceAuthority::External => None,
+            ModelSourceAuthority::External => None,
         }
     }
 }

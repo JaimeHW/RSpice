@@ -126,12 +126,20 @@ pub fn project_with_execution_context() -> ProjectSnapshot {
     setup.options.tnom = 25.0;
 
     let mut model_manager = ModelLibraryManager::new();
+    // A project's model library is a file: this one is linked.
+    let root = std::path::PathBuf::from(if cfg!(windows) {
+        r"C:\fixture\fixture_models.lib"
+    } else {
+        "/fixture/fixture_models.lib"
+    });
     let mut model_library = ModelLibrary::new("fixture_models");
+    model_library.root_path = Some(root.clone());
     model_library.pdk_name = "fixture_pdk".to_owned();
     model_library.technology_node = "90nm".to_owned();
     model_library.version = "2.1".to_owned();
     let mut model = DeviceModel::new("nch_fixture", ModelType::Nmos);
     model.add_parameter("kp", 1.25e-3);
+    model.file_path = Some(root);
     model_library.add_model(model);
     model_manager.add_library(model_library);
 

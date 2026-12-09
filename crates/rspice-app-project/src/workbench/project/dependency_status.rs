@@ -385,11 +385,6 @@ pub fn view_exception(
 
 fn model_library_status(model: &Model, library: &ModelLibrary) -> LibraryStatus {
     let authority = library.source_authority;
-    if !authority.has_execution_source() {
-        // Its models ship with RSpice and simulate from there: there is no
-        // file to find, so there is nothing that can be missing.
-        return LibraryStatus::neutral("Built in", Some("Ships with RSpice".to_owned()));
-    }
     let files = library.source_closure.len();
     if library.root_path.is_none() || files == 0 {
         return LibraryStatus {
@@ -473,9 +468,6 @@ fn file_name(path: &Path) -> String {
 /// The source a library the project file holds is listed with: words, not
 /// a path.
 pub const PROJECT_FILE_SOURCE: &str = "Project file";
-
-/// Where a library that ships with RSpice is.
-pub const BUILT_IN_SOURCE: &str = "Built in";
 
 /// A path as the reader knows it. Canonicalising a Windows drive path adds
 /// the verbatim `\\?\` prefix, which is no part of the name they gave it.
@@ -662,8 +654,7 @@ pub struct DependencyRow {
     /// The version it states, or [`UNSET`].
     pub version: String,
     /// Where it is read from, as the project stores it: a path as written,
-    /// or words for a library with none ([`PROJECT_FILE_SOURCE`],
-    /// [`BUILT_IN_SOURCE`]).
+    /// or words for a library with none ([`PROJECT_FILE_SOURCE`]).
     pub source: String,
     /// Where it is, as the Location column states it: from the project
     /// folder when that is near, as written for a path the project stores.
@@ -790,7 +781,6 @@ fn build_rows(model: &Model) -> Vec<DependencyRow> {
         .into_iter()
         .map(|library| {
             let key = DependencyLibrary::model(&library.name);
-            let built_in = !library.source_authority.has_execution_source();
             let status = library_status(model, &key);
             DependencyRow {
                 // A library whose files fail gives a run nothing to count on.
@@ -798,24 +788,12 @@ fn build_rows(model: &Model) -> Vec<DependencyRow> {
                 status,
                 library: key,
                 version: nonempty_or_unset(&library.version),
-                source: library.root_path.as_deref().map_or_else(
-                    || {
-                        if built_in {
-                            BUILT_IN_SOURCE.to_owned()
-                        } else {
-                            UNSET.to_owned()
-                        }
-                    },
-                    shown_path,
-                ),
+                source: library
+                    .root_path
+                    .as_deref()
+                    .map_or_else(|| UNSET.to_owned(), shown_path),
                 location: library.root_path.as_deref().map_or_else(
-                    || {
-                        if built_in {
-                            BUILT_IN_SOURCE.to_owned()
-                        } else {
-                            UNSET.to_owned()
-                        }
-                    },
+                    || UNSET.to_owned(),
                     |root| project_relative(root, project_folder),
                 ),
                 resolved: library.root_path.as_deref().map(shown_path),

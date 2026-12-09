@@ -41,14 +41,10 @@ pub fn sealed_model_sources(deck: &str) -> Vec<String> {
 /// native run. Project-owned sources and retained imports execute from their
 /// digest-checked bytes on every platform. A retained import remains
 /// read-only and does not acquire project-authoring metadata merely because
-/// its bytes travel with the project. Built-in catalogs have no
-/// source deck and therefore contribute no executable model cards through the
-/// source resolver.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+/// its bytes travel with the project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ModelSourceAuthority {
-    #[default]
-    BuiltIn,
     External,
     RetainedImport {
         source_id: ModelSourceId,
@@ -68,11 +64,6 @@ impl ModelSourceAuthority {
     }
 
     #[must_use]
-    pub const fn has_execution_source(self) -> bool {
-        !matches!(self, Self::BuiltIn)
-    }
-
-    #[must_use]
     pub const fn uses_retained_bytes(self) -> bool {
         matches!(
             self,
@@ -84,7 +75,7 @@ impl ModelSourceAuthority {
     pub const fn retained_root_digest(self) -> Option<ContentDigest> {
         match self {
             Self::RetainedImport { digest, .. } | Self::ProjectOwned { digest, .. } => Some(digest),
-            Self::BuiltIn | Self::External => None,
+            Self::External => None,
         }
     }
 }
@@ -251,7 +242,7 @@ pub struct ModelSubcircuitInterface {
 }
 
 /// A PDK model library
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelLibrary {
     /// Library name (e.g., "tsmc180_1p8v")
     pub name: String,
@@ -263,9 +254,7 @@ pub struct ModelLibrary {
     /// external library; project-owned sources use a regenerated virtual path.
     pub root_path: Option<PathBuf>,
     /// Authority that decides whether execution reads the live path or the
-    /// retained project bytes. Older direct serializations default to built-in;
-    /// project-file migrations classify legacy external roots explicitly.
-    #[serde(default)]
+    /// retained project bytes.
     pub source_authority: ModelSourceAuthority,
     /// Canonical, deterministic root-plus-transitive-include closure accepted
     /// by the last successful load or refresh. An empty closure is valid only
@@ -299,7 +288,7 @@ pub struct ModelLibrary {
     #[serde(default)]
     pub subcircuits: HashMap<String, ModelSubcircuitInterface>,
     /// Project-owned typed authoring metadata keyed by exact model name.
-    /// External and built-in libraries may omit it; its absence is displayed
+    /// External libraries may omit it; its absence is displayed
     /// honestly rather than synthesized.
     #[serde(default)]
     pub model_definition_metadata: HashMap<String, ModelDefinitionMetadata>,
@@ -311,8 +300,6 @@ pub struct ModelLibrary {
     pub selected_corner: Option<String>,
     /// Version string
     pub version: String,
-    /// Legacy catalog presentation state retained in serialized catalog identities.
-    pub expanded: bool,
     /// Definitions the last import refused: broken, duplicated or encrypted.
     /// Every import recomputes it, so it is never persisted.
     #[serde(skip)]
@@ -421,14 +408,12 @@ impl ModelLibrary {
     /// every run receipt attributes a result to, so it has to be the strongest
     /// true statement about where the bytes came from.
     ///
-    /// Each library says what it is — compiled into RSpice, authored here, or
-    /// retained — except a file on this machine, which is named by its path
+    /// Each library says what it is — authored here or retained — except a file on this machine, which is named by its path
     /// because the path *is* its identity. A retained bundle is addressed by
     /// the digest of its own contents, so its path names bytes rather than an
     /// origin, and is never the label.
     pub fn provenance_label(&self) -> String {
         let origin = match self.source_authority {
-            ModelSourceAuthority::BuiltIn => "built into RSpice",
             ModelSourceAuthority::ProjectOwned { .. } => "authored in this project",
             ModelSourceAuthority::RetainedImport { .. } => "retained into this project",
             ModelSourceAuthority::External => {
@@ -451,11 +436,37 @@ impl ModelLibrary {
     /// gave every library five corners bound to nothing, and the Corners page
     /// correctly reported all five as unresolved on a project that had done
     /// nothing wrong.
+    ///
+    /// It is a linked library with no file until a loader names one, so it
+    /// holds only what is put into it and gives a run nothing to read.
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
-            ..Default::default()
+            pdk_name: String::new(),
+            technology_node: String::new(),
+            root_path: None,
+            source_authority: ModelSourceAuthority::External,
+            source_closure: Vec::new(),
+            source_contents: Vec::new(),
+            source_edges: Vec::new(),
+            models: HashMap::new(),
+            top_level_models: HashMap::new(),
+            section_models: HashMap::new(),
+            subcircuits: HashMap::new(),
+            model_definition_metadata: HashMap::new(),
+            corners: HashMap::new(),
+            selected_corner: None,
+            version: String::new(),
+            skipped_definitions: Vec::new(),
         }
+    }
+
+    /// Whether a run reads anything from this library: a file it links, or
+    /// the bytes the project keeps for it. A library made in memory with no
+    /// file holds only what was parsed into it.
+    #[must_use]
+    pub const fn has_execution_source(&self) -> bool {
+        self.root_path.is_some() || self.source_authority.uses_retained_bytes()
     }
 
     /// Set technology
@@ -572,9 +583,7 @@ impl ModelLibrary {
     pub const fn project_source_revision(&self) -> Option<ObjectRevision> {
         match self.source_authority {
             ModelSourceAuthority::ProjectOwned { revision, .. } => Some(revision),
-            ModelSourceAuthority::BuiltIn
-            | ModelSourceAuthority::External
-            | ModelSourceAuthority::RetainedImport { .. } => None,
+            ModelSourceAuthority::External | ModelSourceAuthority::RetainedImport { .. } => None,
         }
     }
 
@@ -713,11 +722,10 @@ mod tests {
         let mut library = ModelLibrary::new("proving");
         assert_eq!(
             library.provenance_label(),
-            "built into RSpice · proving",
-            "a definition with no other origin is the one this build carries"
+            "proving",
+            "a library with no file is named by its name"
         );
 
-        library.source_authority = ModelSourceAuthority::External;
         library.root_path = Some(PathBuf::from("/models/cmos.lib"));
         assert_eq!(
             library.provenance_label(),

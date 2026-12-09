@@ -869,9 +869,6 @@ fn change_refusal(cx: &Cx<'_, ProjectFeature>, row: &DependencyRow) -> Option<St
                 return Some("A browser cannot read a model file of this computer.".to_owned());
             }
             let found = cx.model.model_library_manager.get_library(name)?;
-            if !found.source_authority.has_execution_source() {
-                return Some("It ships with RSpice.".to_owned());
-            }
             let relinkable = matches!(
                 found.source_authority,
                 ModelSourceAuthority::External | ModelSourceAuthority::RetainedImport { .. }
@@ -905,10 +902,7 @@ fn remove_refusal(cx: &Cx<'_, ProjectFeature>, row: &DependencyRow) -> Option<St
             }
         }
         DependencyKind::Model => {
-            let found = cx.model.model_library_manager.get_library(name)?;
-            if !found.source_authority.has_execution_source() {
-                return Some("It ships with RSpice.".to_owned());
-            }
+            cx.model.model_library_manager.get_library(name)?;
             reading_refusal(cx)
         }
         DependencyKind::IncludePath => read_only_refusal(cx),

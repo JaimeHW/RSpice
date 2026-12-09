@@ -188,10 +188,6 @@ fn scanned_at() -> Option<String> {
 
 /// Every pinned source of one library that no longer hashes to its pin.
 fn library_findings(library: &ModelLibrary) -> Vec<ModelSourceDriftFinding> {
-    if matches!(library.source_authority, ModelSourceAuthority::BuiltIn) {
-        // A built-in catalog has no source deck, so it has no pin to fail.
-        return Vec::new();
-    }
     let external = matches!(library.source_authority, ModelSourceAuthority::External);
     library
         .source_closure

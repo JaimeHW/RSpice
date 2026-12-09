@@ -51,8 +51,6 @@ struct SelectedModelDetail<'a> {
     /// the row's cell. Source drift is not a word here — the pane paints the
     /// drift banner immediately under this band.
     review: bool,
-    /// Whether the definition is one of the simulator's own compiled-in cards.
-    engine_owned: bool,
     /// Where the card is written — `OPA189.lib:41` — when the parse retained
     /// both the file and the line.
     source_reference: Option<String>,
@@ -219,7 +217,6 @@ fn project_selection<'a>(
         project_owned: library.source_authority.is_project_owned(),
         source_available: !library.source_contents.is_empty() || model.file_path.is_some(),
         review: model_needs_review(library, model),
-        engine_owned: matches!(library.source_authority, ModelSourceAuthority::BuiltIn),
         source_reference: model.file_path.as_deref().map(|path| {
             // The line is the one the card *starts* on: the parse retains a
             // card's position, not a position per parameter, and claiming a
@@ -386,7 +383,7 @@ pub(super) fn selected_model_detail(
                     if Button::new("Open source")
                         .enabled(detail.source_available)
                         .show(ui)
-                        .on_disabled_hover_text("This built-in definition has no source document.")
+                        .on_disabled_hover_text("No file holds this definition.")
                         .clicked()
                     {
                         open_model_source(app, &detail.library, &detail.model);
@@ -489,7 +486,6 @@ fn open_model_source(app: &mut ManagerRenderContext<'_>, library_name: &str, mod
                     ModelSourceAuthority::ProjectOwned { .. } => "project revision",
                     ModelSourceAuthority::RetainedImport { .. } => "retained import bytes",
                     ModelSourceAuthority::External => "pinned external bytes",
-                    ModelSourceAuthority::BuiltIn => "built-in",
                 }
             ),
             source: String::from_utf8_lossy(&content.bytes).into_owned(),
@@ -849,22 +845,11 @@ fn characteristic_card(ui: &mut Ui, detail: &SelectedModelDetail<'_>, height: f3
                 );
             }
             if envelope.is_empty() {
-                // A built-in card declares nothing because the engine holds
-                // its defaults, which is its design and not a gap in it. The
-                // general copy read as the latter on every built-in family.
-                if detail.engine_owned {
-                    empty_state(
-                        ui,
-                        "The engine owns this family's defaults.",
-                        "A built-in card declares no envelope of its own; bin ranges, threshold and supply arrive with a source card.",
-                    );
-                } else {
-                    empty_state(
-                        ui,
-                        "This card declares no operating envelope.",
-                        "Bin ranges, threshold and supply are read from the card; nothing is inferred.",
-                    );
-                }
+                empty_state(
+                    ui,
+                    "This card declares no operating envelope.",
+                    "Bin ranges, threshold and supply are read from the card; nothing is inferred.",
+                );
             }
         },
     );

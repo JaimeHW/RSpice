@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{ModelLibrary, ModelSourceAuthority, SUBCIRCUIT_CLASS, card_device};
+use super::{ModelLibrary, SUBCIRCUIT_CLASS, card_device};
 
 /// Whether a part is a `.model` card or a `.subckt` definition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,8 +26,6 @@ pub struct LibraryPart {
     pub device: String,
     /// The library that holds the definition.
     pub library: String,
-    /// Whether that library is compiled into this build.
-    pub built_in: bool,
 }
 
 /// Every definition `libraries` hold, ordered by name.
@@ -40,7 +38,6 @@ pub struct LibraryPart {
 pub fn library_part_index(libraries: &[&ModelLibrary]) -> Vec<LibraryPart> {
     let mut parts = Vec::new();
     for library in libraries {
-        let built_in = matches!(library.source_authority, ModelSourceAuthority::BuiltIn);
         let mut named = BTreeMap::new();
         for name in library.models.keys().chain(library.top_level_models.keys()) {
             named.entry(name.clone()).or_insert(LibraryPartKind::Model);
@@ -65,14 +62,12 @@ pub fn library_part_index(libraries: &[&ModelLibrary]) -> Vec<LibraryPart> {
                 kind,
                 device,
                 library: library.name.clone(),
-                built_in,
             });
         }
     }
     parts.sort_by(|left, right| {
         left.part_id
             .cmp(&right.part_id)
-            .then_with(|| right.built_in.cmp(&left.built_in))
             .then_with(|| left.library.cmp(&right.library))
     });
     parts
@@ -85,12 +80,11 @@ mod tests {
 
     #[test]
     fn each_definition_is_one_part_named_by_the_library_that_holds_it() {
-        let mut compiled = ModelLibrary::new("compiled");
+        let mut compiled = ModelLibrary::new("discretes");
         let mut npn = DeviceModel::new("Q_NPN", ModelType::Npn);
         npn.spice_type = Some("NPN".to_owned());
         compiled.add_model(npn);
         let mut project = ModelLibrary::new("vendor");
-        project.source_authority = ModelSourceAuthority::External;
         let mut diode = DeviceModel::new("D_FAST", ModelType::Diode);
         diode.spice_type = Some("D".to_owned());
         project.add_model(diode);
@@ -102,13 +96,12 @@ mod tests {
                 .map(|part| (
                     part.part_id.as_str(),
                     part.library.as_str(),
-                    part.built_in,
                     part.device.as_str()
                 ))
                 .collect::<Vec<_>>(),
             [
-                ("D_FAST", "vendor", false, "diode"),
-                ("Q_NPN", "compiled", true, "bjt-npn"),
+                ("D_FAST", "vendor", "diode"),
+                ("Q_NPN", "discretes", "bjt-npn"),
             ]
         );
     }

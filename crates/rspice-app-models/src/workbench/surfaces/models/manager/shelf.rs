@@ -149,13 +149,11 @@ fn shelf_columns(rows: &[ShelfRow]) -> ShelfColumns {
 
 /// The one word a shelf row's state cell says, when it says anything.
 ///
-/// "in project" is said at all because a part the project already holds looks
-/// exactly like a compiled-in one, and a reader who cannot tell them apart
-/// either adds the same source twice or believes a part they hold is still out
-/// of reach. It changes nothing about placing it: a second instance of a part
-/// already in the project is the ordinary case, not an error.
-fn shelf_state(row: &ShelfRow) -> Option<&'static str> {
-    (!row.part.built_in).then_some("in project")
+/// "in project" says the project already holds the part. It changes nothing
+/// about placing it: a second instance of a part already in the project is
+/// the ordinary case, not an error.
+fn shelf_state(_row: &ShelfRow) -> Option<&'static str> {
+    Some("in project")
 }
 
 pub(super) fn parts_catalog(ui: &mut Ui, app: &mut ManagerRenderContext<'_>) {
@@ -364,7 +362,7 @@ fn shelf_row(
         app.state.models_view.selected_part = Some(key);
     }
     // A subcircuit the project holds can be given a symbol of its own.
-    if !row.part.built_in && row.part.kind == LibraryPartKind::Subcircuit {
+    if row.part.kind == LibraryPartKind::Subcircuit {
         crate::ui::widgets::context_menu_popup(&response).show(|ui| {
             if ui.button("Create symbol\u{2026}").clicked() {
                 app.queue_subcircuit_symbol(&row.part.library, &row.part.part_id);
@@ -480,14 +478,7 @@ fn selected_part_detail(ui: &mut Ui, app: &mut ManagerRenderContext<'_>, rows: &
         // A part the project holds is already retained: the bytes are in the
         // project's closure. Saying so is what stops a reader hunting for an
         // "add" control that would do nothing.
-        ui.label(
-            RichText::new(if row.part.built_in {
-                "Built in"
-            } else {
-                "In this project"
-            })
-            .small(),
-        );
+        ui.label(RichText::new("In this project").small());
         // Refused rather than merely greyed. On a browser build the source is
         // never readable, so this control was permanently disabled with no
         // tooltip and no node description — visible, dead, and silent about
@@ -556,21 +547,9 @@ fn identity_pane(ui: &mut Ui, row: &ShelfRow, height: f32) {
 
 /// What holds the selected part's definition, and whether a file backs it.
 ///
-/// A missing path is two different facts on this shelf and only one of them
-/// is a problem. A built-in card is written into the build and has no file
-/// by construction; a library the project holds names a file, and only there
-/// does the file being absent mean anything is wrong.
+/// A library the project holds names a file, and a file that is absent is
+/// what is wrong.
 fn source_standing(row: &ShelfRow) -> (&'static str, Option<&'static str>) {
-    if row.part.built_in {
-        return (
-            "compiled in",
-            Some(
-                "This card is written into the build rather than into a file, so there is nothing \
-                 here to open, sync or re-read. Every machine running this version has the same \
-                 one.",
-            ),
-        );
-    }
     if row.source.as_ref().is_some_and(|path| path.is_file()) {
         ("on this machine", None)
     } else {
@@ -703,7 +682,6 @@ mod tests {
                 kind,
                 device: device.to_owned(),
                 library: "proving_parts".to_owned(),
-                built_in: false,
             },
             title: "Proving parts".to_owned(),
             description: None,
@@ -846,24 +824,10 @@ mod tests {
         }
     }
 
-    /// A part with no file behind it is two facts, and one of them is a fault.
-    ///
-    /// The detail pane used to decide this with a single `is_file()`, which
-    /// told a card compiled into the binary that its definition had never
-    /// been read — a sentence that is neither true nor actionable.
+    /// A part whose file is gone says so, and one whose file is there says
+    /// nothing extra.
     #[test]
-    fn a_row_with_no_file_says_which_reason_it_has_none() {
-        let mut compiled = row("D1N4148", "diode", LibraryPartKind::Model);
-        compiled.part.built_in = true;
-        let (standing, note) = source_standing(&compiled);
-        assert_eq!(standing, "compiled in");
-        assert!(
-            note.expect("a card with no file says why")
-                .contains("written into the build"),
-            "the build is where it is, not a file nobody synced"
-        );
-
-        // The fault, and the only one that asks for anything.
+    fn a_row_whose_file_is_gone_says_so() {
         let mut absent = row("BZX84C5V1", "diode", LibraryPartKind::Model);
         absent.source = Some(std::path::PathBuf::from("/no/such/card.lib"));
         let (standing, note) = source_standing(&absent);
@@ -937,23 +901,19 @@ mod tests {
         assert_eq!((column.read)(&bare), "");
     }
 
-    /// A compiled-in card arms the device its own family is drawn as.
-    ///
-    /// The card is in the build, so nothing is retained or published: the
-    /// cursor is armed directly, carrying the card's name, which is what every
-    /// native emitter reads the model from.
+    /// A card arms the device its own family is drawn as, carrying the card's
+    /// name, which is what every native emitter reads the model from.
     #[test]
-    fn a_compiled_in_card_places_as_the_native_device_its_family_draws() {
+    fn a_card_places_as_the_native_device_its_family_draws() {
         let mut state = harness();
         let (_, rows) = page(&mut state);
         let row = rows
             .iter()
             .find(|row| row.part.part_id == "D1N4148")
-            .expect("the compiled-in diode is on the shelf");
-        assert_eq!(shelf_state(row), None, "a compiled-in card says nothing");
+            .expect("the diode is on the shelf");
 
-        let placement = place::plan(&state.model.model_library_manager, row)
-            .expect("a compiled-in diode places");
+        let placement =
+            place::plan(&state.model.model_library_manager, row).expect("the diode places");
         crate::workbench::app::arm_part_placement(&mut state.model, placement);
         assert_eq!(
             state.model.schematic.session.editor.tool,

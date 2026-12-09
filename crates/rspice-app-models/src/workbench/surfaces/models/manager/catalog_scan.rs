@@ -25,7 +25,6 @@ pub(super) fn project_catalog_scan(
     let mut review_shown = 0usize;
     for library in app.model.model_library_manager.libraries_sorted() {
         let pinned = model_is_pinned(library);
-        let built_in = matches!(library.source_authority, ModelSourceAuthority::BuiltIn);
         let drifted = !app.model.source_drift_findings(&library.name).is_empty();
         let library_source = library.root_path.as_deref().map(path_label);
         // A binned family is one row, named as an instance binds it; its bins
@@ -47,7 +46,7 @@ pub(super) fn project_catalog_scan(
                 ProjectModelFacet::Bound => !usages.is_empty(),
                 ProjectModelFacet::Pinned => pinned,
                 ProjectModelFacet::Review => review,
-                ProjectModelFacet::BuiltIn => built_in,
+                ProjectModelFacet::BuiltIn => false,
             };
             for (index, candidate) in ProjectModelFacet::ALL.into_iter().enumerate() {
                 facets[index] += usize::from(matches(candidate));
@@ -79,7 +78,6 @@ pub(super) fn project_catalog_scan(
                     .map(path_label)
                     .or_else(|| library_source.clone())
                     .unwrap_or_else(|| match library.source_authority {
-                        ModelSourceAuthority::BuiltIn => "RSpice built-in".to_owned(),
                         ModelSourceAuthority::External => "external source".to_owned(),
                         ModelSourceAuthority::RetainedImport { .. } => "retained import".to_owned(),
                         ModelSourceAuthority::ProjectOwned { .. } => "project source".to_owned(),

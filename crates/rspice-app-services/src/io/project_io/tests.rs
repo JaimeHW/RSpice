@@ -658,7 +658,7 @@ fn malformed_execution_context_is_never_silently_defaulted() {
         .expect_err("digest without source path must fail")
         .console_text();
     assert!(
-        error.contains("source_authority built_in cannot own a root path or source closure"),
+        error.contains("source_closure does not contain root_path"),
         "{error}"
     );
 }
