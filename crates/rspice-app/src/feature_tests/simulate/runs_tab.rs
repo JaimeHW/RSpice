@@ -146,10 +146,10 @@ fn every_task_of_a_run_is_a_row_with_its_corner_and_state() {
     assert_eq!(
         corners,
         [
-            "TT, 1.62 V, -40 \u{b0}C",
-            "TT, 1.62 V, 125 \u{b0}C",
-            "TT, 1.8 V, -40 \u{b0}C",
-            "TT, 1.8 V, 125 \u{b0}C",
+            "1.62 V, -40 \u{b0}C",
+            "1.62 V, 125 \u{b0}C",
+            "1.8 V, -40 \u{b0}C",
+            "1.8 V, 125 \u{b0}C",
         ],
         "each row names the point its task solved"
     );
@@ -391,12 +391,12 @@ fn a_running_run_names_the_corner_of_every_task_still_waiting() {
     host.model.simulation.execution.trigger_simulation = true;
     controller.update(&mut host, &export_io);
     let corners = [
-        "TT, 1.62 V, -40 \u{b0}C",
-        "TT, 1.62 V, 27 \u{b0}C",
-        "TT, 1.62 V, 125 \u{b0}C",
-        "TT, 1.8 V, -40 \u{b0}C",
-        "TT, 1.8 V, 27 \u{b0}C",
-        "TT, 1.8 V, 125 \u{b0}C",
+        "1.62 V, -40 \u{b0}C",
+        "1.62 V, 27 \u{b0}C",
+        "1.62 V, 125 \u{b0}C",
+        "1.8 V, -40 \u{b0}C",
+        "1.8 V, 27 \u{b0}C",
+        "1.8 V, 125 \u{b0}C",
     ];
     let under_way = runs::task_rows(&host.model);
     let first = under_way

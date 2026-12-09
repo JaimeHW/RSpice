@@ -635,9 +635,20 @@ fn the_mode_rows_open_their_setup_pages() {
 #[test]
 fn corners_that_make_no_points_say_why_instead_of_a_count() {
     use rspice_simulation_contract::run_set::{
-        RunSetCompositionMode, RunSetDimension, RunSetDimensionKind,
+        AxisTarget, RunSetCompositionMode, RunSetDimension, RunSetDimensionKind,
     };
     let mut app = RSpiceApp::test_instance();
+    let file = app
+        .state
+        .model
+        .model_library_manager
+        .load_library_bytes(
+            "corners.lib",
+            b".lib SS\n.model dx d(is=1e-16)\n.endl SS\n.lib TT\n.model dx d(is=1e-14)\n.endl TT\n"
+                .to_vec(),
+            None,
+        )
+        .expect("the corner file loads");
     let run_set = &mut app.state.model.sim_setup.run_set;
     for dimension in &mut run_set.dimensions {
         dimension.enabled = false;
@@ -648,11 +659,16 @@ fn corners_that_make_no_points_say_why_instead_of_a_count() {
         RunSetDimensionKind::Temperature,
         &["-40", "27", "125"],
     ));
-    run_set.dimensions.push(RunSetDimension::new(
-        "paired-process",
+    let mut sections = RunSetDimension::new(
+        "paired-sections",
         RunSetDimensionKind::ModelSection,
         &["SS", "TT"],
-    ));
+    );
+    sections.target = AxisTarget::ModelFile {
+        file: Some(file.clone()),
+    };
+    sections.name = file;
+    run_set.dimensions.push(sections);
     let mut user = User::new(app);
     assert!(
         chip(&user)

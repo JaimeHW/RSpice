@@ -214,7 +214,7 @@ fn each_kind_of_row_is_added_named_after_what_it_sets() {
         .expect("the file's row");
     assert_eq!(
         sections.values_text(),
-        "tt, ss, ff",
+        "ff\nss\ntt",
         "it starts at every section of the file"
     );
 

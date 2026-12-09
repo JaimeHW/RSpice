@@ -645,7 +645,7 @@ fn the_selected_cell_states_its_point_value_margin_and_analysis() {
     assert_eq!(
         facts[0].rows,
         [
-            ("Process".to_owned(), "SS".to_owned()),
+            ("Model sections".to_owned(), "SS".to_owned()),
             ("Supply".to_owned(), "1.62 V".to_owned()),
             ("Temperature".to_owned(), "125 \u{00b0}C".to_owned()),
             ("Nominal".to_owned(), "No".to_owned()),
@@ -692,7 +692,7 @@ fn the_exported_file_is_the_sheet_as_shown() {
     let lines = points.lines().collect::<Vec<_>>();
     assert_eq!(
         lines[0],
-        "Point,Process,Supply,Temperature,Status,gain (dB),idd (A)"
+        "Point,Model sections,Supply,Temperature,Status,gain (dB),idd (A)"
     );
     assert_eq!(lines.len(), 2);
     assert!(lines[1].starts_with(
@@ -716,8 +716,8 @@ fn one_point_is_one_line_and_the_run_set() {
     assert!(geometry.all("toolbar.action").is_empty());
     let words = painted(&output);
     assert!(words.iter().any(|(words, _)| words
-        == "This run solved one point. Add process, supply or temperature rows on Corners & \
-            sweeps to verify across corners."));
+        == "This run solved one point. Add model section, supply or temperature rows on \
+            Corners & sweeps to verify across corners."));
     assert!(
         words
             .iter()
@@ -818,7 +818,7 @@ fn a_selected_point_states_its_conditions_and_every_value_limit_and_margin() {
     assert_eq!(
         facts[0].rows,
         [
-            ("Process".to_owned(), "SS".to_owned()),
+            ("Model sections".to_owned(), "SS".to_owned()),
             ("Supply".to_owned(), "1.62 V".to_owned()),
             ("Temperature".to_owned(), "125 \u{00b0}C".to_owned()),
             ("Nominal".to_owned(), "No".to_owned()),

@@ -38,14 +38,18 @@ fn held_at(run: &SimulationRun, node: &str, time: f64) -> f64 {
 /// `is (exp(v/vt) - 1)` meets the resistor's at 27 °C.
 fn anode(is: f64) -> f64 {
     let vt = 1.380_649e-23 * 300.15 / 1.602_176_634e-19;
-    let mut v: f64 = 0.6;
-    for _ in 0..100 {
-        let diode = is * ((v / vt).exp() - 1.0);
-        let residual = (5.0 - v) / 1e3 - diode;
-        let slope = -1e-3 - is * (v / vt).exp() / vt;
-        v -= residual / slope;
+    // Halved until the resistor's current and the diode's agree: the
+    // current through 1 k falls and the diode's rises as the anode rises.
+    let (mut low, mut high): (f64, f64) = (0.0, 5.0);
+    for _ in 0..200 {
+        let v = 0.5 * (low + high);
+        if (5.0 - v) / 1e3 > is * ((v / vt).exp() - 1.0) {
+            low = v;
+        } else {
+            high = v;
+        }
     }
-    v
+    0.5 * (low + high)
 }
 
 /// A diode on its anode's net, its card in a file the project has never

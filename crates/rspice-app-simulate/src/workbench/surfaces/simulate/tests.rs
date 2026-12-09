@@ -1498,32 +1498,18 @@ fn corner_evidence_run() -> SimulationRun {
     };
     use crate::simulation::plan::AnalysisDraft;
     use rspice_simulation_contract::drafts::TranSetup;
-    use rspice_simulation_contract::run_set::{
-        RunSetCompositionMode, RunSetDimension, RunSetDimensionKind,
-    };
+    use rspice_simulation_contract::run_set::{RunSetDimension, RunSetDimensionKind};
 
-    // Paired: the nominal point first, each row at its first value, then
-    // the derated supply in the slow section.
+    // Every supply in every section at the reference temperature: the
+    // nominal point is the first section at the supply the deck states.
     let mut state = run_set_divider(
         AnalysisDraft::Transient(TranSetup {
             stop: "100n".into(),
             step: "1n".into(),
             ..Default::default()
         }),
-        &["27", "125"],
+        &["27"],
     );
-    let run_set = &mut state.model.sim_setup.run_set;
-    run_set.composition.mode = RunSetCompositionMode::Zipped;
-    let supply = run_set
-        .dimensions
-        .iter_mut()
-        .find(|dimension| dimension.kind() == RunSetDimensionKind::Supply)
-        .expect("the divider's supply row");
-    let mut derated =
-        RunSetDimension::new(&supply.id, RunSetDimensionKind::Supply, &["1.8", "1.62"]);
-    derated.target = supply.target.clone();
-    derated.enabled = true;
-    *supply = derated;
     let file = state
         .model
         .model_library_manager
@@ -1585,7 +1571,7 @@ fn a_corner_run_answers_a_specification_at_each_of_its_own_points() {
         })
         .count();
     assert_eq!(
-        attributed_points, 2,
+        attributed_points, 4,
         "each declared point produced its own attributed result"
     );
 
@@ -1611,7 +1597,7 @@ fn a_corner_run_answers_a_specification_at_each_of_its_own_points() {
         "the worst point is the derated supply, got {}",
         everywhere.value
     );
-    assert_eq!(everywhere.retained_measurements, 2);
+    assert_eq!(everywhere.retained_measurements, 4);
 
     let slow = judged(
         &run,
@@ -1623,9 +1609,9 @@ fn a_corner_run_answers_a_specification_at_each_of_its_own_points() {
             },
         ),
     )
-    .expect("the SS corner answers a limit scoped to it");
+    .expect("the SS sections answer a limit scoped to them");
     assert_eq!(slow.value, everywhere.value);
-    assert_eq!(slow.retained_measurements, 1);
+    assert_eq!(slow.retained_measurements, 2);
 
     let bound = scoped("vout", Some(0.85), crate::state::SpecPointScope::Nominal);
     assert!(bound.passes(nominal.value), "nominal holds the limit");
@@ -1636,7 +1622,7 @@ fn a_corner_run_answers_a_specification_at_each_of_its_own_points() {
 
     run.validate_provenance()
         .expect("each point answers its authorized task");
-    assert_eq!(run.prepared_receipt().unwrap().tasks().len(), 2);
+    assert_eq!(run.prepared_receipt().unwrap().tasks().len(), 4);
 }
 
 /// A corner that will not solve is a result about that corner, not an absence.
@@ -1789,21 +1775,22 @@ fn a_temperature_step_answers_a_specification_at_each_of_its_own_temperatures() 
         "the hot temperature does not, which is the verdict the run set had no way to report"
     );
 
-    // A temperature step declares no process axis, so every one of its points
-    // solved the run's reference models and a corner-scoped limit is answered
-    // by all of them rather than by a subset.
-    let reference_process = judged(
-        &run,
-        &scoped(
-            "vout",
-            Some(0.85),
-            crate::state::SpecPointScope::SelectedCorners {
-                corners: vec!["TT".to_owned()],
-            },
-        ),
-    )
-    .expect("the reference process answers a limit scoped to it");
-    assert_eq!(reference_process.retained_measurements, 2);
+    // A temperature step names no corner and no section, so no point of it
+    // answers a limit scoped to a corner.
+    assert!(
+        judged(
+            &run,
+            &scoped(
+                "vout",
+                Some(0.85),
+                crate::state::SpecPointScope::SelectedCorners {
+                    corners: vec!["TT".to_owned()],
+                },
+            ),
+        )
+        .is_none(),
+        "no point of a temperature step is a corner"
+    );
 
     // The per-point results are additional evidence, not a replacement for the
     // family a plot draws: they are its members, one transient per

@@ -168,7 +168,7 @@ fn the_points_line_names_the_other_axes_or_counts_them_alone() {
     let reckoning = draft.reckon(trial, at, &RunSetTargets::unchecked());
     assert_eq!(
         reckoning.line,
-        "4 \u{d7} 3 of Process section \u{d7} 3 of Supply voltage = 36 points"
+        "4 \u{d7} 3 of models \u{d7} 3 of Supply voltage = 36 points"
     );
     assert_eq!(reckoning.counts, "4 \u{d7} 3 \u{d7} 3 = 36 points");
 }
