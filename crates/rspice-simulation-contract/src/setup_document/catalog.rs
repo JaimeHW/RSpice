@@ -288,6 +288,7 @@ impl SimulationSetupDocument {
         candidate.reference_pvt = source.reference_pvt;
         candidate.run_set = source.run_set;
         candidate.model_bindings = source.model_bindings;
+        candidate.model_file_choices = source.model_file_choices;
         candidate.design_configuration = source.design_configuration;
         candidate.save_policy = source.save_policy;
         candidate.options = source.options;
@@ -318,6 +319,7 @@ impl SimulationSetupDocument {
                 reference_pvt: self.reference_pvt,
                 run_set: self.run_set.clone(),
                 model_bindings: self.model_bindings.clone(),
+                model_file_choices: self.model_file_choices.clone(),
                 design_configuration: self.design_configuration,
                 save_policy: self.save_policy,
                 options: self.options.clone(),
@@ -361,6 +363,8 @@ impl SimulationSetupDocument {
         candidate.reference_pvt = ReferencePvtPoint::default();
         candidate.run_set = RunSetState::default();
         candidate.model_bindings.clear();
+        // A new test reads the project's model files as the open test does,
+        // so a process library's chosen sections carry over to it.
         candidate.design_configuration = DesignConfiguration::UsedForRuns;
         candidate.save_policy = crate::output_policy::SimulationSavePolicy::default();
         candidate.options = SimulationOptions::default();
@@ -415,6 +419,8 @@ impl SimulationSetupDocument {
         document.analysis_plan.validate_structure()?;
         validate_model_binding_list(&document.model_bindings)
             .map_err(SimulationPlanCatalogError::InvalidModelBindings)?;
+        rspice_model_library::validate_model_file_choices(&document.model_file_choices)
+            .map_err(SimulationPlanCatalogError::InvalidModelBindings)?;
         let current = self
             .analysis_plan
             .as_ref()
@@ -442,6 +448,7 @@ impl SimulationSetupDocument {
         candidate.reference_pvt = document.reference_pvt;
         candidate.run_set = document.run_set;
         candidate.model_bindings = document.model_bindings;
+        candidate.model_file_choices = document.model_file_choices;
         candidate.design_configuration = document.design_configuration;
         candidate.save_policy = document.save_policy;
         candidate.options = document.options;
@@ -507,6 +514,7 @@ impl SimulationSetupDocument {
         candidate.reference_pvt = target.reference_pvt;
         candidate.run_set = target.run_set;
         candidate.model_bindings = target.model_bindings;
+        candidate.model_file_choices = target.model_file_choices;
         candidate.design_configuration = target.design_configuration;
         candidate.save_policy = target.save_policy;
         candidate.options = target.options;
@@ -578,6 +586,8 @@ impl SimulationSetupDocument {
         ids.insert(active.id());
         validate_model_binding_list(&self.model_bindings)
             .map_err(SimulationPlanCatalogError::InvalidModelBindings)?;
+        rspice_model_library::validate_model_file_choices(&self.model_file_choices)
+            .map_err(SimulationPlanCatalogError::InvalidModelBindings)?;
 
         for stored in &self.inactive_plans {
             if !names.insert(stored.name().uniqueness_key()) {
@@ -591,6 +601,8 @@ impl SimulationSetupDocument {
                 ));
             }
             validate_model_binding_list(stored.model_bindings())
+                .map_err(SimulationPlanCatalogError::InvalidModelBindings)?;
+            rspice_model_library::validate_model_file_choices(stored.model_file_choices())
                 .map_err(SimulationPlanCatalogError::InvalidModelBindings)?;
             stored.analysis_plan().validate_structure()?;
         }
@@ -730,6 +742,7 @@ fn take_active_plan_for_storage(
         reference_pvt: setup.reference_pvt,
         run_set: setup.run_set.clone(),
         model_bindings: setup.model_bindings.clone(),
+        model_file_choices: setup.model_file_choices.clone(),
         design_configuration: setup.design_configuration,
         save_policy: setup.save_policy,
         options: setup.options.clone(),

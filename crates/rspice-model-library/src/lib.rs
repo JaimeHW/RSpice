@@ -14,7 +14,9 @@ pub mod device_class;
 mod execution;
 mod facts;
 mod library;
+pub mod lookup;
 mod model;
+mod model_files;
 pub mod pdk;
 mod project_revision;
 mod projection;
@@ -38,6 +40,7 @@ pub use catalog::{
 pub use corner::*;
 pub use definition_metadata::*;
 pub use model::*;
+pub use model_files::*;
 pub use technology_binding::*;
 pub use types::*;
 

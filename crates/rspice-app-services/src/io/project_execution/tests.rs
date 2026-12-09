@@ -948,6 +948,7 @@ fn foreign_platform_source_binding_is_retained_without_filesystem_probe() {
             selected_corner: None,
             version: String::new(),
         }],
+        model_files: Vec::new(),
         model_resolution_records: Vec::new(),
         model_validation_receipt: None,
     };
@@ -1019,6 +1020,7 @@ fn source_ordering_is_enforced_for_either_desktop_path_syntax() {
                     selected_corner: None,
                     version: String::new(),
                 }],
+                model_files: Vec::new(),
                 model_resolution_records: Vec::new(),
                 model_validation_receipt: None,
             }
@@ -1121,6 +1123,7 @@ fn disconnected_source_subgraph_is_rejected_even_when_every_member_has_an_edge()
             selected_corner: None,
             version: String::new(),
         }],
+        model_files: Vec::new(),
         model_resolution_records: Vec::new(),
         model_validation_receipt: None,
     };

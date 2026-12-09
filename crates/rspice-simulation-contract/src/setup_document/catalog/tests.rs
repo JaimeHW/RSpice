@@ -478,3 +478,50 @@ fn shared_variables_are_named_once() {
         "A shared variable named vdd already exists."
     );
 }
+
+/// Each test keeps its own choices on the project's model files: a new test
+/// starts from the open test's, and a test's choices travel with it when
+/// another opens, when it is copied and when it is exported.
+#[test]
+fn each_test_keeps_its_model_file_choices() {
+    use rspice_model_library::ModelFileChoice;
+
+    let typical = vec![ModelFileChoice {
+        file: "kit".to_owned(),
+        enabled: true,
+        sections: vec!["typical".to_owned()],
+    }];
+    let mut setup = new_setup();
+    let first = setup.analysis_plan.as_ref().unwrap().id();
+    setup.model_file_choices = typical.clone();
+    let second = setup
+        .create_plan("Fast corner")
+        .expect("a fresh test commits");
+    assert_eq!(setup.model_file_choices, typical);
+
+    let fast = vec![ModelFileChoice {
+        file: "kit".to_owned(),
+        enabled: true,
+        sections: vec!["ff".to_owned()],
+    }];
+    setup.model_file_choices = fast.clone();
+    setup.activate_plan(first).expect("the first test opens");
+    assert_eq!(setup.model_file_choices, typical);
+    assert_eq!(setup.inactive_plans()[0].model_file_choices(), fast);
+    assert_eq!(
+        setup
+            .export_plan(second)
+            .expect("the stored test exports")
+            .model_file_choices,
+        fast
+    );
+    setup
+        .duplicate_plan(second, "Fast corner copy")
+        .expect("the copy commits");
+    assert_eq!(setup.model_file_choices, fast);
+
+    setup
+        .model_file_choices
+        .push(ModelFileChoice::unchosen("KIT"));
+    assert!(setup.validate_plan_catalog().is_err());
+}

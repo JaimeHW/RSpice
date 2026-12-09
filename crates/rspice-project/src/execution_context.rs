@@ -22,7 +22,7 @@ use rspice_model_library::{
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::setup_state::SimulationSetup;
 
-pub const PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION: u32 = 34;
+pub const PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION: u32 = 35;
 
 /// Versioned, project-owned inputs required to reproduce a simulation plan.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,6 +31,9 @@ pub struct ProjectExecutionContext {
     pub schema_version: u32,
     pub simulation_plan: SimulationSetup,
     pub model_libraries: Vec<ProjectModelLibrary>,
+    /// The project's model files, in lookup order. Every test reads each
+    /// one unless it says otherwise.
+    pub model_files: Vec<rspice_model_library::ProjectModelFile>,
     #[serde(default)]
     pub model_resolution_records: Vec<ModelResolutionRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,6 +97,7 @@ impl ProjectExecutionContext {
             schema_version: PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION,
             simulation_plan,
             model_libraries,
+            model_files: Vec::new(),
             model_resolution_records,
             model_validation_receipt,
         };
@@ -132,6 +136,7 @@ impl ProjectExecutionContext {
         }
         validate_simulation_plan(&self.simulation_plan)?;
         validate_model_libraries(&self.model_libraries)?;
+        rspice_model_library::validate_model_files(&self.model_files)?;
         let mut catalog = ModelCatalog::default();
         for library in self.model_libraries.clone() {
             catalog.add_library(library.into_model_library());

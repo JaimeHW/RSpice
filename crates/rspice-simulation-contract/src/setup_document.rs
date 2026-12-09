@@ -28,6 +28,10 @@ pub struct SimulationSetupDocument {
     /// every library currently loaded in the project manager.
     #[serde(default)]
     pub model_bindings: Vec<rspice_model_library::SimulationPlanModelBinding>,
+    /// What this test does with each of the project's model files: whether
+    /// it reads the file, and which sections. A file it makes no choice
+    /// for is read with no section chosen.
+    pub model_file_choices: Vec<rspice_model_library::ModelFileChoice>,
     /// The hierarchy configuration this plan's design elaborates under.
     #[serde(default, skip_serializing_if = "DesignConfiguration::follows_runs")]
     pub design_configuration: DesignConfiguration,

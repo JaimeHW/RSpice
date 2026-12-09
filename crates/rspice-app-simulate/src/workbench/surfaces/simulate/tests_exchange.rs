@@ -128,6 +128,7 @@ pub(crate) fn read_test_setup(text: &str) -> Result<ReadSetup, String> {
             .unwrap_or_default(),
         run_set: part(test, "run_set", "corners and sweeps", &mut unread).unwrap_or_default(),
         model_bindings: items(test, "model_bindings", "model libraries", &mut unread),
+        model_file_choices: items(test, "model_file_choices", "model files", &mut unread),
         design_configuration: part(
             test,
             "design_configuration",

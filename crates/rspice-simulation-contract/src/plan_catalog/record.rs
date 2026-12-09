@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use rspice_model_library::SimulationPlanModelBinding;
+use rspice_model_library::{ModelFileChoice, SimulationPlanModelBinding};
 use rspice_vocabulary::product::{ObjectRevision, SimulationPlanId};
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +31,8 @@ pub struct StoredSimulationPlan {
     /// inactive plan.
     #[serde(default)]
     model_bindings: Vec<SimulationPlanModelBinding>,
+    /// What this test does with each of the project's model files.
+    model_file_choices: Vec<ModelFileChoice>,
     /// The hierarchy configuration this plan's design elaborates under.
     #[serde(default, skip_serializing_if = "DesignConfiguration::follows_runs")]
     design_configuration: DesignConfiguration,
@@ -61,6 +63,7 @@ impl StoredSimulationPlan {
             reference_pvt: document.reference_pvt,
             run_set: document.run_set,
             model_bindings: document.model_bindings,
+            model_file_choices: document.model_file_choices,
             design_configuration: document.design_configuration,
             save_policy: document.save_policy,
             disabled: false,
@@ -80,6 +83,7 @@ impl StoredSimulationPlan {
             reference_pvt: self.reference_pvt,
             run_set: self.run_set.clone(),
             model_bindings: self.model_bindings.clone(),
+            model_file_choices: self.model_file_choices.clone(),
             design_configuration: self.design_configuration,
             save_policy: self.save_policy,
             options: self.options.clone(),
@@ -98,6 +102,7 @@ impl StoredSimulationPlan {
             reference_pvt: self.reference_pvt,
             run_set: self.run_set,
             model_bindings: self.model_bindings,
+            model_file_choices: self.model_file_choices,
             design_configuration: self.design_configuration,
             save_policy: self.save_policy,
             options: self.options,
@@ -127,6 +132,10 @@ impl StoredSimulationPlan {
 
     pub fn replace_model_bindings(&mut self, bindings: Vec<SimulationPlanModelBinding>) {
         self.model_bindings = bindings;
+    }
+
+    pub fn replace_model_file_choices(&mut self, choices: Vec<ModelFileChoice>) {
+        self.model_file_choices = choices;
     }
 
     pub fn prepare_after_restore(&mut self) {
@@ -173,6 +182,12 @@ impl StoredSimulationPlan {
         &self.model_bindings
     }
 
+    /// What this test does with each of the project's model files.
+    #[must_use]
+    pub fn model_file_choices(&self) -> &[ModelFileChoice] {
+        &self.model_file_choices
+    }
+
     /// The hierarchy configuration this plan's design elaborates under.
     #[must_use]
     pub const fn design_configuration(&self) -> DesignConfiguration {
@@ -204,6 +219,9 @@ pub struct SimulationPlanImportDocument {
     pub reference_pvt: ReferencePoint,
     pub run_set: RunSetState,
     pub model_bindings: Vec<SimulationPlanModelBinding>,
+    /// What the test does with each of the project's model files. A file
+    /// the destination project does not hold is passed over.
+    pub model_file_choices: Vec<ModelFileChoice>,
     /// The hierarchy configuration the plan's design elaborates under. A
     /// configuration identity is the project's own, so a plan carried to
     /// another project names one that is not there until the reader chooses.

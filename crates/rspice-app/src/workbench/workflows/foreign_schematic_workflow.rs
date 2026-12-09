@@ -1651,6 +1651,7 @@ fn commit_plan_document(
         reference_pvt,
         run_set,
         model_bindings,
+        model_file_choices: Vec::new(),
         design_configuration,
         // A deck's `.save` and `.probe` cards are not carried over, so the
         // plan keeps every waveform the run produces.
