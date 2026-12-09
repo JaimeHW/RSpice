@@ -485,5 +485,5 @@ fn a_named_corner_names_its_task_its_result_row_and_its_verify_point() {
         .find(|point| point.corner.as_deref() == Some("hot"))
         .expect("the corner's point is one of Verify's points");
     assert_eq!(hot.label, "hot");
-    assert_eq!(hot.detail, "hot \u{b7} TT \u{b7} 1.62 V \u{b7} 85 \u{b0}C");
+    assert_eq!(hot.detail, "hot \u{b7} 1.62 V \u{b7} 85 \u{b0}C");
 }

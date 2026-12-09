@@ -548,15 +548,30 @@ fn a_loop_gain_around_a_harmonic_balance_with_no_probe_says_to_choose_one() {
     assert_eq!(refusal.required, "Choose the loop's probe to run");
 }
 
-#[test]
-fn a_reference_process_no_bound_file_declares_is_one_models_row() {
-    let mut state = AppState::default();
-    disable_global_process_axis(&mut state);
+/// The model file of the test's choices whose section it has not chosen.
+fn without_a_chosen_section(state: &mut AppState, source: &str) -> String {
+    let name = state
+        .model
+        .model_library_manager
+        .load_library_bytes(
+            source,
+            b".lib TT\n.model nch NMOS (LEVEL=1 KP=1e-3)\n.endl TT\n".to_vec(),
+            None,
+        )
+        .expect("the fixture source parses");
     state
         .model
         .sim_setup
-        .set_reference_pvt(27.0)
-        .expect("the reference point is valid");
+        .model_file_choices
+        .push(rspice_app_state::state::model_library::ModelFileChoice::unchosen(&name));
+    name
+}
+
+#[test]
+fn a_file_with_no_section_chosen_is_one_models_row() {
+    let mut state = AppState::default();
+    disable_global_process_axis(&mut state);
+    let name = without_a_chosen_section(&mut state, "unchosen.lib");
 
     let report = collect_report(&state);
 
@@ -566,7 +581,12 @@ fn a_reference_process_no_bound_file_declares_is_one_models_row() {
         .filter(|issue| issue.check == "Models")
         .collect();
     assert_eq!(models.len(), 1, "{models:?}");
-    assert!(models[0].observed.contains("SS"), "{models:?}");
+    assert!(
+        models[0]
+            .observed
+            .contains(&format!("Choose a section for {name}")),
+        "{models:?}"
+    );
     assert_eq!(
         models[0].remediation,
         PreflightRemediation::PlanModels { library: None }
@@ -1513,15 +1533,7 @@ fn a_model_binding_blocker_opens_the_tests_models_page() {
     // point: the run's own sentence names the file.
     let mut state = AppState::default();
     disable_global_process_axis(&mut state);
-    let name = state
-        .model
-        .model_library_manager
-        .load_library_bytes(
-            "reference-binding.lib",
-            b".lib TT\n.model nch NMOS (LEVEL=1 KP=1e-3)\n.endl TT\n".to_vec(),
-            None,
-        )
-        .expect("the fixture source parses");
+    let name = without_a_chosen_section(&mut state, "reference-binding.lib");
     let report = collect_report(&state);
     let binding = report
         .blockers

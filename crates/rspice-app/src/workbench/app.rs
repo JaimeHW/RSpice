@@ -1935,6 +1935,11 @@ mod tests {
                 None,
             )
             .expect("the corner file loads");
+        state
+            .model
+            .sim_setup
+            .model_file_choices
+            .push(rspice_app_state::state::model_library::ModelFileChoice::unchosen(&file));
 
         let reason = state
             .simulation_run_preflight_block_reason()

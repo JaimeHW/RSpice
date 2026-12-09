@@ -62,12 +62,12 @@ fn a_runs_states_are_offered_under_the_test_the_analysis_the_time_and_the_corner
         row.analysis.replace(' ', "_")
     );
     let corners = [
-        "TT_1.62_V_-40_C",
-        "TT_1.62_V_125_C",
-        "TT_1.8_V_-40_C",
-        "TT_1.8_V_125_C",
+        ("1.62_V_-40_C", "1.62 V, -40 \u{b0}C"),
+        ("1.62_V_125_C", "1.62 V, 125 \u{b0}C"),
+        ("1.8_V_-40_C", "1.8 V, -40 \u{b0}C"),
+        ("1.8_V_125_C", "1.8 V, 125 \u{b0}C"),
     ];
-    for (saved, corner) in states.iter().zip(corners) {
+    for (saved, (corner, shown)) in states.iter().zip(corners) {
         let time = saved
             .stem
             .strip_prefix(&lead)
@@ -84,7 +84,7 @@ fn a_runs_states_are_offered_under_the_test_the_analysis_the_time_and_the_corner
             "the run's start, to the second: {time:?}"
         );
         assert!(
-            saved.label.starts_with(&row.analysis) && saved.label.contains(" · TT, "),
+            saved.label == format!("{} \u{b7} {shown}", row.analysis),
             "the menu names the analysis and its corner: {:?}",
             saved.label
         );
