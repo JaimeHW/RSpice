@@ -353,33 +353,27 @@ fn fitted_columns(ui: &Ui, heads: &[&str], hovers: &[&str], cells: &[Vec<Cell>])
         .collect()
 }
 
-/// The blocks the design and the plan's bound model libraries declare, read
-/// once per source revision and binding.
+/// The blocks the design and the model files the test reads declare, read
+/// once per source revision, file change and choice.
 fn declared_blocks(
     ui: &Ui,
     cx: &Cx<'_, SimulateFeature>,
 ) -> std::sync::Arc<Vec<DeclaredConnectRules>> {
     let sources = &cx.model.workspace.content.project_sources;
-    let bindings = &cx.model.sim_setup.model_bindings;
+    let choices = &cx.model.sim_setup.model_file_choices;
     let id = sources
         .iter_bundles()
         .fold(egui::Id::new("connect-rules-declared"), |id, bundle| {
             id.with((bundle.id(), bundle.revision().get()))
         });
-    let id = bindings.iter().fold(id, |id, binding| {
-        id.with((
-            &binding.library_name,
-            binding.source_digest,
-            binding.enabled,
-        ))
-    });
+    let id = id.with((cx.model.model_library_manager.content_stamp(), choices));
     if let Some(blocks) = ui.data(|data| data.get_temp(id)) {
         return blocks;
     }
     let blocks = std::sync::Arc::new(connect_rules::declared_blocks(
         sources,
         &cx.model.model_library_manager,
-        bindings,
+        choices,
     ));
     ui.data_mut(|data| data.insert_temp(id, std::sync::Arc::clone(&blocks)));
     blocks

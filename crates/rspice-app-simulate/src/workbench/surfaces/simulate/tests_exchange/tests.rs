@@ -3,8 +3,7 @@
 //! named after the file, and what cannot be read is left out and said.
 
 use super::*;
-use crate::product::ContentDigest;
-use crate::state::model_library::SimulationPlanModelBinding;
+use crate::state::model_library::ModelFileChoice;
 use crate::state::{DesignVariable, DesignVariableQuantity};
 use crate::workbench::framework::feature::harness::FeatureHarness;
 use crate::workbench::simulate::test_host::SimulateTestHost;
@@ -132,8 +131,8 @@ fn a_setup_keeps_the_shared_values_its_test_read() {
     );
 }
 
-/// What a file holds that cannot be read, and a model library this project
-/// does not hold, are left out and said; the rest comes in.
+/// What a file holds that cannot be read, and a choice about a model file
+/// this project does not hold, are left out and said; the rest comes in.
 #[test]
 fn what_cannot_be_read_is_left_out_and_said() {
     let mut harness = harness();
@@ -147,11 +146,10 @@ fn what_cannot_be_read_is_left_out_and_said() {
         .as_array_mut()
         .unwrap()
         .push(serde_json::json!({ "not": "a variable" }));
-    file["test"]["model_bindings"] = serde_json::to_value(vec![SimulationPlanModelBinding {
-        library_name: "foundry-models".to_owned(),
-        source_digest: ContentDigest::from_bytes([3; 32]),
-        selected_corner: Some("TT".to_owned()),
+    file["test"]["model_file_choices"] = serde_json::to_value(vec![ModelFileChoice {
+        file: "foundry-models".to_owned(),
         enabled: true,
+        sections: vec!["TT".to_owned()],
     }])
     .unwrap();
     file["test"]["options"] = serde_json::json!("unreadable");
@@ -162,7 +160,7 @@ fn what_cannot_be_read_is_left_out_and_said() {
         [
             "The solver options could not be read.",
             "1 of the 3 variables could not be read.",
-            "The model library foundry-models is not in this project; bind one on the Models page.",
+            "The model file foundry-models is not in this project, so the test's choice for it was left out.",
         ]
     );
     let imported = open(&harness.model);
@@ -178,7 +176,7 @@ fn what_cannot_be_read_is_left_out_and_said() {
             .len(),
         2
     );
-    assert!(harness.model.sim_setup.model_bindings.is_empty());
+    assert!(harness.model.sim_setup.model_file_choices.is_empty());
 }
 
 /// A file that is not a test setup is refused, and the project keeps its

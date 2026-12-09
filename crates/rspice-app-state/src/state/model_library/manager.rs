@@ -24,12 +24,9 @@ use rspice_vocabulary::stamped::Stamped;
 
 #[cfg(test)]
 use rspice_model_library::ModelValidationFindingSeverity;
-use rspice_model_library::lookup::{
-    DefinitionKind, Lookup, ModelLookup, ModelSource, SourceDefinitions,
-};
+use rspice_model_library::lookup::{DefinitionKind, Lookup, ModelLookup, ModelSource};
 use rspice_model_library::{
-    ModelValidationFinding, ModelValidationReceipt, ModelValidationReceiptInput,
-    SimulationPlanModelBinding,
+    ModelFileChoice, ModelValidationFinding, ModelValidationReceipt, ModelValidationReceiptInput,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -190,82 +187,25 @@ impl ModelLibraryManager {
         self.catalog.model_validation_source_identity()
     }
 
-    /// The order a test reading `bindings` looks a name up in: the project's
-    /// model libraries, then each library the test reads in its order with
-    /// the section it chose, then the RSpice library. With no test, every
-    /// library, by name.
+    /// The order a test making `choices` looks a name up in: the project's
+    /// own models, then each model file it reads in the project's order with
+    /// the sections it reads, then the RSpice library.
     #[must_use]
-    pub fn model_lookup(&self, bindings: Option<&[SimulationPlanModelBinding]>) -> ModelLookup {
-        let project_owned = |library: &ModelLibrary| library.source_authority.is_project_owned();
-        let project_models = self
-            .libraries_sorted()
-            .into_iter()
-            .filter(|library| project_owned(library))
-            .map(|library| {
-                SourceDefinitions::of_library(
-                    ModelSource::ProjectModels(library.name.clone()),
-                    library,
-                    &[],
-                )
-            })
-            .collect();
-        let read = |library: &ModelLibrary, sections: &[String]| {
-            SourceDefinitions::of_library(
-                ModelSource::File(library.name.clone()),
-                library,
-                sections,
-            )
-        };
-        let files = match bindings {
-            Some(bindings) => bindings
-                .iter()
-                .filter(|binding| binding.enabled)
-                .filter_map(|binding| {
-                    let library = self.get_library(&binding.library_name)?;
-                    (!project_owned(library))
-                        .then(|| read(library, binding.selected_corner.as_slice()))
-                })
-                .collect(),
-            None => self
-                .libraries_sorted()
-                .into_iter()
-                .filter(|library| !project_owned(library))
-                .map(|library| read(library, &library.active_section_names()))
-                .collect(),
-        };
-        ModelLookup::new(project_models, files)
+    pub fn model_lookup(&self, choices: &[ModelFileChoice]) -> ModelLookup {
+        ModelLookup::for_test(&self.catalog, choices)
     }
 
-    /// Where a test reading `bindings` finds `name` as a `kind`, for a
+    /// Where a test making `choices` finds `name` as a `kind`, for a
     /// component that names the source `named`, or none.
     #[must_use]
     pub fn find_definition(
         &self,
-        bindings: Option<&[SimulationPlanModelBinding]>,
+        choices: &[ModelFileChoice],
         kind: DefinitionKind,
         name: &str,
         named: Option<&str>,
     ) -> Lookup {
-        self.model_lookup(bindings).find(kind, name, named)
-    }
-
-    /// Where a test reading `bindings` finds `name`, as
-    /// [`Self::find_definition`]; a test that reads no library reads every
-    /// library with a source.
-    #[must_use]
-    pub fn find_plan_definition(
-        &self,
-        bindings: &[SimulationPlanModelBinding],
-        kind: DefinitionKind,
-        name: &str,
-        named: Option<&str>,
-    ) -> Lookup {
-        self.find_definition(
-            (!bindings.is_empty()).then_some(bindings),
-            kind,
-            name,
-            named,
-        )
+        self.model_lookup(choices).find(kind, name, named)
     }
 
     /// The library a lookup found its definition in, when it was a library
@@ -293,6 +233,18 @@ impl ModelLibraryManager {
     /// Remove a library
     pub fn remove_library(&mut self, name: &str) -> Option<ModelLibrary> {
         self.catalog.remove_library(name)
+    }
+
+    /// Put the library `name` at `place` in the project's order.
+    pub fn move_library(&mut self, name: &str, place: usize) -> Result<(), String> {
+        self.catalog.move_library(name, place)
+    }
+
+    /// The project's libraries in lookup order: its own models, then its
+    /// model files, each in the project's order.
+    #[must_use]
+    pub fn lookup_order(&self) -> Vec<&ModelLibrary> {
+        self.catalog.lookup_order()
     }
 
     /// Get a library

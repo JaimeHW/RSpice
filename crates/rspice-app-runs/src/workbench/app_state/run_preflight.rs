@@ -83,7 +83,7 @@ pub fn run_preflight_block_reason(
     }
     // A run seals the libraries its plan binds, and only those.
     let reference = model_library
-        .seal_execution_sources_for_plan(&sim_setup.model_bindings)
+        .seal_execution_sources_for_plan(&sim_setup.model_file_choices)
         .and_then(|sealed| sealed.reference_process_model_cards(sim_setup.reference_pvt.process));
     if let Err(error) = reference {
         return Some(error);

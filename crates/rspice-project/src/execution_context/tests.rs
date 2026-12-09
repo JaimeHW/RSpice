@@ -79,12 +79,11 @@ fn the_shared_variables_are_saved_with_the_tests() {
     );
 }
 
-/// The project's model files and each test's choices on them are saved and
-/// read back as they were; both are required, and a file listed twice is
-/// refused.
+/// Each test's choices on the project's model files are saved and read back
+/// as they were, and are required.
 #[test]
-fn the_model_files_and_each_tests_choices_are_saved() {
-    use rspice_model_library::{KeptModelFile, KeptModelSource, ModelFileChoice, ProjectModelFile};
+fn each_tests_model_file_choices_are_saved() {
+    use rspice_model_library::ModelFileChoice;
 
     let mut setup = SimulationSetup::new();
     setup.model_file_choices = vec![ModelFileChoice {
@@ -92,60 +91,27 @@ fn the_model_files_and_each_tests_choices_are_saved() {
         enabled: true,
         sections: vec!["typical".to_owned()],
     }];
-    let mut context = ProjectExecutionContext::from_setup(setup, Vec::new(), None)
+    let context = ProjectExecutionContext::from_setup(setup, Vec::new(), None)
         .expect("a context with choices validates");
-    context.model_files = vec![
-        ProjectModelFile {
-            name: "vendor".to_owned(),
-            kept: KeptModelFile::Copied {
-                sources: vec![KeptModelSource {
-                    path: "vendor.lib".to_owned(),
-                    bytes: b".model Q1 NPN(BF=200)\n".to_vec(),
-                }],
-            },
-        },
-        ProjectModelFile {
-            name: "kit".to_owned(),
-            kept: KeptModelFile::Linked {
-                path: "$PDK/models/sm141064.ngspice".to_owned(),
-            },
-        },
-    ];
-    context.validate().expect("the file list validates");
     let saved = serde_json::to_value(&context).expect("the context serializes");
     let restored: ProjectExecutionContext =
         serde_json::from_value(saved.clone()).expect("the context reads back");
-    assert_eq!(restored.model_files, context.model_files);
     assert_eq!(
         restored.simulation_plan.model_file_choices,
         context.simulation_plan.model_file_choices
     );
 
-    for (path, field) in [
-        (None, "model_files"),
-        (Some("simulation_plan"), "model_file_choices"),
-    ] {
-        let mut value = saved.clone();
-        let object = match path {
-            Some(path) => &mut value[path],
-            None => &mut value,
-        };
-        object
-            .as_object_mut()
-            .expect("an object")
-            .remove(field)
-            .expect("the field is written");
-        let error = serde_json::from_value::<ProjectExecutionContext>(value)
-            .expect_err("the field is required")
-            .to_string();
-        assert!(
-            error.contains(&format!("missing field `{field}`")),
-            "{error}"
-        );
-    }
-
-    let mut twice = restored;
-    let copy = twice.model_files[1].clone();
-    twice.model_files.push(copy);
-    assert!(twice.validate().is_err());
+    let mut value = saved;
+    value["simulation_plan"]
+        .as_object_mut()
+        .expect("an object")
+        .remove("model_file_choices")
+        .expect("the field is written");
+    let error = serde_json::from_value::<ProjectExecutionContext>(value)
+        .expect_err("the field is required")
+        .to_string();
+    assert!(
+        error.contains("missing field `model_file_choices`"),
+        "{error}"
+    );
 }

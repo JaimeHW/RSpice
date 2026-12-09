@@ -28,7 +28,7 @@ fn row(parameter: &str, card: &str, sigma: f64, percent: bool) -> StatisticalPar
 fn a_vto_row_s_sigma_carries_volts() {
     let mut harness = SimulateTestHost::harness();
     let model = &mut harness.model;
-    let library = model
+    model
         .model_library_manager
         .load_library_bytes(
             "devices.lib",
@@ -36,12 +36,6 @@ fn a_vto_row_s_sigma_carries_volts() {
             None,
         )
         .expect("the file loads");
-    model.sim_setup.model_bindings = vec![
-        model
-            .model_library_manager
-            .simulation_plan_binding(&library)
-            .expect("the file binds"),
-    ];
     let sigmas = sigma_column(
         model,
         &[

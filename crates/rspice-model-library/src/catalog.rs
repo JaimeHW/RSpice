@@ -12,6 +12,7 @@ use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
 
 mod bindings;
+pub use bindings::{corners_read, sections_read};
 mod external_import;
 mod identity;
 mod project_models;
@@ -34,19 +35,70 @@ thread_local! {
     pub static CATALOG_SORTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(transparent)]
+/// The project's model libraries, in the order the project lists them.
+///
+/// The order is the lookup order of its model files: a name two files define
+/// is read from the earlier one. It is the order libraries were added in
+/// until one is moved. The serialized form is the library-name map; a
+/// catalogue read from one lists its libraries by name.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(from = "HashMap<String, ModelLibrary>")]
 pub struct ModelCatalog {
     libraries: HashMap<String, ModelLibrary>,
+    /// Every library's name, once, in the project's order.
+    order: Vec<String>,
+}
+
+impl From<HashMap<String, ModelLibrary>> for ModelCatalog {
+    fn from(libraries: HashMap<String, ModelLibrary>) -> Self {
+        let mut order = libraries.keys().cloned().collect::<Vec<_>>();
+        order.sort();
+        Self { libraries, order }
+    }
+}
+
+impl Serialize for ModelCatalog {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.libraries.serialize(serializer)
+    }
 }
 
 impl ModelCatalog {
+    /// Add `library`, after every library the catalogue lists, or in the
+    /// place of the library of its name.
     pub fn add_library(&mut self, library: ModelLibrary) {
-        self.libraries.insert(library.name.clone(), library);
+        let name = library.name.clone();
+        if self.libraries.insert(name.clone(), library).is_none() {
+            self.order.push(name);
+        }
     }
 
     pub fn remove_library(&mut self, name: &str) -> Option<ModelLibrary> {
-        self.libraries.remove(name)
+        let removed = self.libraries.remove(name)?;
+        self.order.retain(|listed| listed != name);
+        Some(removed)
+    }
+
+    /// Put the library `name` at `place` in the project's order, or say why
+    /// it cannot go there.
+    pub fn move_library(&mut self, name: &str, place: usize) -> Result<(), String> {
+        let at = self
+            .order
+            .iter()
+            .position(|listed| listed == name)
+            .ok_or_else(|| format!("The project holds no model library named {name}."))?;
+        if place >= self.order.len() {
+            return Err(format!("{name} cannot move past the end of the list."));
+        }
+        let moved = self.order.remove(at);
+        self.order.insert(place, moved);
+        Ok(())
+    }
+
+    /// The libraries' names in the project's order.
+    #[must_use]
+    pub fn library_order(&self) -> &[String] {
+        &self.order
     }
 
     pub fn get_library(&self, name: &str) -> Option<&ModelLibrary> {
@@ -61,12 +113,18 @@ impl ModelCatalog {
         self.libraries.contains_key(name)
     }
 
+    /// Every library, in the project's order.
     pub fn libraries(&self) -> impl Iterator<Item = &ModelLibrary> {
-        self.libraries.values()
+        self.order
+            .iter()
+            .filter_map(|name| self.libraries.get(name))
     }
 
+    /// Every library with its name, in the project's order.
     pub fn iter(&self) -> impl Iterator<Item = (&String, &ModelLibrary)> {
-        self.libraries.iter()
+        self.order
+            .iter()
+            .filter_map(|name| self.libraries.get_key_value(name))
     }
 
     pub fn library_count(&self) -> usize {
@@ -75,6 +133,7 @@ impl ModelCatalog {
 
     pub fn clear(&mut self) {
         self.libraries.clear();
+        self.order.clear();
     }
 
     pub fn libraries_sorted(&self) -> Vec<&ModelLibrary> {
@@ -85,8 +144,9 @@ impl ModelCatalog {
         libs
     }
 
+    /// Every library, in the project's order.
     pub fn library_snapshot(&self) -> Vec<ModelLibrary> {
-        self.libraries_sorted().into_iter().cloned().collect()
+        self.libraries().cloned().collect()
     }
 
     pub fn project_model_definition_identities(
@@ -165,8 +225,10 @@ impl ModelCatalog {
         Ok(identities)
     }
 
+    /// Replace every library with `libraries`, listed in their order.
     pub fn replace_library_snapshot(&mut self, libraries: Vec<ModelLibrary>) -> Result<(), String> {
         let mut replacement = HashMap::with_capacity(libraries.len());
+        let mut order = Vec::with_capacity(libraries.len());
         for library in libraries {
             if replacement.contains_key(&library.name) {
                 return Err(format!(
@@ -174,9 +236,11 @@ impl ModelCatalog {
                     library.name
                 ));
             }
+            order.push(library.name.clone());
             replacement.insert(library.name.clone(), library);
         }
         self.libraries = replacement;
+        self.order = order;
         Ok(())
     }
 }

@@ -135,16 +135,13 @@ fn base_name(model: &str) -> &str {
     }
 }
 
-/// The bound model files, each with its models and their parameters.
+/// The model files the test reads, each with its models and their
+/// parameters.
 fn pickable(model: &Model) -> Vec<PickFile> {
     model
-        .sim_setup
-        .model_bindings
-        .iter()
-        .filter_map(|binding| {
-            let library = model
-                .model_library_manager
-                .get_library(&binding.library_name)?;
+        .files_read()
+        .into_iter()
+        .map(|library| {
             let mut models: Vec<(String, Vec<String>)> = Vec::new();
             for definition in library.models.values() {
                 let base = base_name(&definition.name).to_owned();
@@ -167,42 +164,41 @@ fn pickable(model: &Model) -> Vec<PickFile> {
             for (_, parameters) in &mut models {
                 parameters.sort();
             }
-            Some(PickFile {
+            PickFile {
                 library: library.name.clone(),
                 file: file_name(library.root_path.as_deref(), &library.name),
                 models,
-            })
+            }
         })
         .collect()
 }
 
-/// Whether a row names something the test can still read: a model a bound
-/// file defines, or one of the test's variables.
+/// Whether a row names something the test can still read: a model a file it
+/// reads defines, or one of the test's variables.
 fn names_something(model: &Model, row: &StatisticalParameter) -> bool {
     match &row.model {
-        Some(card) => model.sim_setup.model_bindings.iter().any(|binding| {
-            model
-                .model_library_manager
-                .get_library(&binding.library_name)
-                .is_some_and(|library| {
-                    library
-                        .models
-                        .keys()
-                        .any(|name| base_name(name).eq_ignore_ascii_case(card))
-                })
+        Some(card) => model.files_read().into_iter().any(|library| {
+            library
+                .models
+                .keys()
+                .any(|name| base_name(name).eq_ignore_ascii_case(card))
         }),
         None => model.test_variables().named(&row.parameter).is_some(),
     }
 }
 
-/// What the bound model files' statistics blocks state, read again only
-/// when a binding or a file's bytes change.
+/// What the statistics blocks of the model files the test reads state, read
+/// again only when the files read or their bytes change.
 fn file_statistics<'p>(model: &Model, page: &'p mut MonteCarloPage) -> &'p FileStatistics {
     let read_from: Vec<(String, rspice_vocabulary::product::ContentDigest)> = model
-        .sim_setup
-        .model_bindings
-        .iter()
-        .map(|binding| (binding.library_name.clone(), binding.source_digest))
+        .files_read()
+        .into_iter()
+        .map(|library| {
+            (
+                library.name.clone(),
+                crate::state::model_library::model_library_source_digest(library),
+            )
+        })
         .collect();
     if page
         .files
@@ -210,13 +206,7 @@ fn file_statistics<'p>(model: &Model, page: &'p mut MonteCarloPage) -> &'p FileS
         .is_none_or(|files| files.read_from != read_from)
     {
         let mut rows = Vec::new();
-        for binding in &model.sim_setup.model_bindings {
-            let Some(library) = model
-                .model_library_manager
-                .get_library(&binding.library_name)
-            else {
-                continue;
-            };
+        for library in model.files_read() {
             for source in &library.source_contents {
                 let Ok(text) = std::str::from_utf8(&source.bytes) else {
                     continue;
@@ -461,15 +451,12 @@ fn sigma_text(row: &StatisticalParameter, unit: Option<&str>, digits: usize) -> 
 }
 
 /// The unit of a row's parameter: what the model parameter table states for
-/// its card's device type and level, the card read from the bound file that
-/// defines it. A variable's row, a card no bound file defines, and a
-/// parameter the table does not list have none.
+/// its card's device type and level, the card read from the file the test
+/// reads that defines it. A variable's row, a card no such file defines, and
+/// a parameter the table does not list have none.
 fn parameter_unit(model: &Model, row: &StatisticalParameter) -> Option<&'static str> {
     let card = row.model.as_deref()?;
-    model.sim_setup.model_bindings.iter().find_map(|binding| {
-        let library = model
-            .model_library_manager
-            .get_library(&binding.library_name)?;
+    model.files_read().into_iter().find_map(|library| {
         let (_, device) = library
             .models
             .iter()

@@ -23,14 +23,9 @@ pub struct SimulationSetupDocument {
     /// executable analysis in the active plan: the one home of temperature,
     /// supply and process corners.
     pub run_set: RunSetState,
-    /// Ordered, content-pinned model libraries consumed by this plan.
-    /// Absence is an explicit empty closure; execution never falls back to
-    /// every library currently loaded in the project manager.
-    #[serde(default)]
-    pub model_bindings: Vec<rspice_model_library::SimulationPlanModelBinding>,
     /// What this test does with each of the project's model files: whether
     /// it reads the file, and which sections. A file it makes no choice
-    /// for is read with no section chosen.
+    /// for is read under the section it was added with.
     pub model_file_choices: Vec<rspice_model_library::ModelFileChoice>,
     /// The hierarchy configuration this plan's design elaborates under.
     #[serde(default, skip_serializing_if = "DesignConfiguration::follows_runs")]

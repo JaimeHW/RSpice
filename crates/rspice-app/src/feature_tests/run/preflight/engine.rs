@@ -75,19 +75,12 @@ pub(super) fn inverter_on_binned_pdk(models: Vec<u8>) -> RSpiceApp {
         &mut app.state.model.schematic,
     );
     add_operating_point(&mut app.state);
-    let library = app
-        .state
+    // A file the project lists is read by every test.
+    app.state
         .model
         .model_library_manager
         .load_library_bytes("binned.lib", models, None)
         .expect("the binned model file reads");
-    let binding = app
-        .state
-        .model
-        .model_library_manager
-        .simulation_plan_binding(&library)
-        .expect("the binned model file binds to the plan");
-    app.state.model.sim_setup.model_bindings.push(binding);
     for component in &mut app.state.model.schematic.document_mut_for_test().components {
         match component.kind {
             rspice_app_state::state::ComponentType::Nmos => component.value = "nch".to_owned(),
@@ -258,8 +251,7 @@ pub(super) fn moded_device_with(
         .collect::<String>();
     rules.push('\n');
     rules.push_str(rule_blocks);
-    let library = app
-        .state
+    app.state
         .model
         .model_library_manager
         .load_library_bundle(
@@ -274,13 +266,6 @@ pub(super) fn moded_device_with(
             None,
         )
         .expect("the connect rules import");
-    let binding = app
-        .state
-        .model
-        .model_library_manager
-        .simulation_plan_binding(&library)
-        .expect("the rules bind to the plan");
-    app.state.model.sim_setup.model_bindings.push(binding);
 
     // A cell whose Verilog-A view reads a discrete input.
     let device = CellViewRef::new("behavioral", "moded", "veriloga");

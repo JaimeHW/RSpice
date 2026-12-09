@@ -142,13 +142,13 @@ const PROCESS_FILE: &str = ".lib typical\n.model nch NMOS (LEVEL=1 KP=1e-3)\n.en
      .lib ff\n.model nch NMOS (LEVEL=1 KP=2e-3)\n.endl ff\n\
      .lib ss\n.model nch NMOS (LEVEL=1 KP=5e-4)\n.endl ss\n";
 
-/// The catalogue holding [`PROCESS_FILE`], and the test's row for it with
-/// `section` chosen on Simulate's Models card.
+/// The catalogue holding [`PROCESS_FILE`], and the test's choice for it
+/// with `section` chosen on Simulate's Models card.
 fn process_file(
     section: Option<&str>,
 ) -> (
     rspice_model_library::ModelCatalog,
-    Vec<rspice_model_library::SimulationPlanModelBinding>,
+    Vec<rspice_model_library::ModelFileChoice>,
 ) {
     let (_, library) = crate::model_import::import_project_source_bundle(
         "process.lib",
@@ -160,11 +160,12 @@ fn process_file(
     let name = library.name.clone();
     let mut catalog = rspice_model_library::ModelCatalog::default();
     catalog.add_library(library);
-    let mut row = catalog
-        .simulation_plan_binding(&name)
-        .expect("the file can run");
-    row.selected_corner = section.map(str::to_owned);
-    (catalog, vec![row])
+    let choice = rspice_model_library::ModelFileChoice {
+        file: name,
+        enabled: true,
+        sections: section.map(str::to_owned).into_iter().collect(),
+    };
+    (catalog, vec![choice])
 }
 
 /// `ff`, chosen on Simulate's Models card over a file with no `tt` section,
@@ -182,8 +183,8 @@ fn the_chosen_section_runs_once_and_at_every_point_of_a_run_set() {
     let (catalog, rows) = process_file(Some("ff"));
     let sealed = seal_plan_execution_sources(
         &catalog,
-        &rspice_model_library::ModelResolutionRecords::default(),
         &rows,
+        rspice_model_library::NamedModelSources::new(),
     )
     .expect("the test's file seals");
     let reference = ReferencePoint::default();
@@ -278,7 +279,7 @@ fn the_chosen_section_runs_once_and_at_every_point_of_a_run_set() {
 /// A second file, `design.lib`, whose sections are `typical` and `slow`.
 fn with_design_file(
     catalog: &mut rspice_model_library::ModelCatalog,
-    rows: &mut Vec<rspice_model_library::SimulationPlanModelBinding>,
+    rows: &mut Vec<rspice_model_library::ModelFileChoice>,
     section: Option<&str>,
 ) {
     let (_, library) = crate::model_import::import_project_source_bundle(
@@ -295,11 +296,12 @@ fn with_design_file(
     .expect("the second file imports");
     let name = library.name.clone();
     catalog.add_library(library);
-    let mut row = catalog
-        .simulation_plan_binding(&name)
-        .expect("the second file can run");
-    row.selected_corner = section.map(str::to_owned);
-    rows.push(row);
+    let choice = rspice_model_library::ModelFileChoice {
+        file: name,
+        enabled: true,
+        sections: section.map(str::to_owned).into_iter().collect(),
+    };
+    rows.push(choice);
 }
 
 /// The sections the toolbar names are the ones the run reads: the chosen
@@ -359,11 +361,7 @@ fn sections_in_effect_names_what_each_ticked_file_runs() {
     let mut catalog = rspice_model_library::ModelCatalog::default();
     let name = plain.name.clone();
     catalog.add_library(plain);
-    let rows = vec![
-        catalog
-            .simulation_plan_binding(&name)
-            .expect("the file can run"),
-    ];
+    let rows = vec![rspice_model_library::ModelFileChoice::unchosen(&name)];
     let none = sections_in_effect(&rows, Process::TT, &catalog);
     assert!(none.files().is_empty() && none.sections().is_empty());
     assert!(!none.left_to_the_process());

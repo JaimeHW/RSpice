@@ -15,7 +15,7 @@ impl SetupParts {
     /// Every part of the setup.
     pub const ALL: Self = Self::OPTIONS
         .and(Self::SAVE_POLICY)
-        .and(Self::MODEL_BINDINGS)
+        .and(Self::MODEL_FILES)
         .and(Self::PLAN_DATA)
         .and(Self::ANALYSES)
         .and(Self::RUN_SET)
@@ -34,7 +34,7 @@ impl SetupSnapshot {
             parts: SetupParts::ALL,
             options: Some(Box::new(document.options.clone())),
             save_policy: Some(Box::new(document.save_policy)),
-            model_bindings: Some(document.model_bindings.clone()),
+            model_file_choices: Some(document.model_file_choices.clone()),
             plan_data: Some(Some(Box::new(setup.payload_under(shared)))),
             analyses: Some(Box::new(document.analysis_plan.clone())),
             run_set: Some(Box::new(document.run_set.snapshot())),

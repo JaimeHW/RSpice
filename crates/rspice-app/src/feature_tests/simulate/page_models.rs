@@ -7,7 +7,7 @@
 use crate::feature_tests::engineer::Scratch;
 use crate::workbench::RSpiceApp;
 use rspice_app_simulate::workbench::surfaces::simulate::page_models::{
-    ModelBindingAction, Step, apply_model_binding_action,
+    ModelFileAction, Step, apply_model_file_action,
 };
 
 fn active_plan_revision(app: &RSpiceApp) -> rspice_app_state::product::ObjectRevision {
@@ -36,21 +36,30 @@ fn add_sectioned_library(app: &mut RSpiceApp, source_name: &str, model: &str) ->
         .expect("sectioned test library is executable")
 }
 
-fn act(app: &mut RSpiceApp, action: ModelBindingAction) {
-    apply_model_binding_action(&mut crate::workbench::features::cx(app), action);
+fn act(app: &mut RSpiceApp, action: ModelFileAction) {
+    apply_model_file_action(&mut crate::workbench::features::cx(app), action);
 }
 
-/// A test instance listing two sectioned files, `first_nch`'s then
-/// `second_nch`'s, both ticked.
+/// The project's model files, in the order a run reads them.
+fn files(app: &RSpiceApp) -> Vec<String> {
+    app.state
+        .model
+        .model_library_manager
+        .lookup_order()
+        .into_iter()
+        .map(|library| library.name.clone())
+        .collect()
+}
+
+/// A test instance whose project has two sectioned files, `first_nch`'s then
+/// `second_nch`'s, both read.
 fn two_files() -> (RSpiceApp, String, String) {
     let mut app = RSpiceApp::test_instance();
     app.state.model.model_library_manager =
         rspice_app_state::state::model_library::ModelLibraryManager::new();
     let first = add_sectioned_library(&mut app, "models-first.lib", "first_nch");
     let second = add_sectioned_library(&mut app, "models-second.lib", "second_nch");
-    act(&mut app, ModelBindingAction::Attach(first.clone()));
-    act(&mut app, ModelBindingAction::Attach(second.clone()));
-    assert!(!app.state.model.analysis_lifecycle_status.is_refusal());
+    assert_eq!(files(&app), [first.as_str(), second.as_str()]);
     (app, first, second)
 }
 
@@ -84,101 +93,94 @@ fn card(app: &RSpiceApp, model: &str) -> String {
         .to_owned()
 }
 
+/// A section is the test's choice and moves its revision; the order and a
+/// removal are the project's, and every test follows them.
 #[test]
-fn model_binding_actions_commit_exact_order_corner_and_removal() {
-    let mut app = RSpiceApp::test_instance();
-    app.state.model.model_library_manager =
-        rspice_app_state::state::model_library::ModelLibraryManager::new();
-    let first = add_sectioned_library(&mut app, "models-first.lib", "first_nch");
-    let second = add_sectioned_library(&mut app, "models-second.lib", "second_nch");
+fn model_file_actions_commit_exact_order_section_and_removal() {
+    let (mut app, first, second) = two_files();
     let initial_revision = active_plan_revision(&app);
     app.state.runs.preflight.report =
         Some(rspice_app_state::state::PreflightReport::retained_for_test(
             app.state.model.workspace.content.project.revision().get(),
         ));
 
-    act(&mut app, ModelBindingAction::Attach(first.clone()));
-    assert_eq!(
-        app.state.model.sim_setup.model_bindings[0].library_name,
-        first
-    );
-    assert_ne!(active_plan_revision(&app), initial_revision);
-    assert!(app.state.runs.preflight.report.is_none());
-
-    act(&mut app, ModelBindingAction::Attach(second.clone()));
-    assert_eq!(
-        app.state
-            .model
-            .sim_setup
-            .model_bindings
-            .iter()
-            .map(|binding| binding.library_name.as_str())
-            .collect::<Vec<_>>(),
-        [first.as_str(), second.as_str()]
-    );
-
-    act(&mut app, ModelBindingAction::Move(vec![1], Step::Up));
-    assert_eq!(
-        app.state
-            .model
-            .sim_setup
-            .model_bindings
-            .iter()
-            .map(|binding| binding.library_name.as_str())
-            .collect::<Vec<_>>(),
-        [second.as_str(), first.as_str()]
-    );
-
     act(
         &mut app,
-        ModelBindingAction::SetCorner {
+        ModelFileAction::SetCorner {
             index: 0,
             corner: Some("FF".to_owned()),
         },
     );
-    assert_eq!(
-        app.state.model.sim_setup.model_bindings[0]
-            .selected_corner
-            .as_deref(),
-        Some("FF")
-    );
+    let choices = &app.state.model.sim_setup.model_file_choices;
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0].file, first);
+    assert_eq!(choices[0].sections, ["FF"]);
+    assert_ne!(active_plan_revision(&app), initial_revision);
+    assert!(app.state.runs.preflight.report.is_none());
 
-    act(&mut app, ModelBindingAction::Remove(vec![1]));
-    assert_eq!(app.state.model.sim_setup.model_bindings.len(), 1);
-    assert_eq!(
-        app.state.model.sim_setup.model_bindings[0].library_name,
-        second
-    );
+    act(&mut app, ModelFileAction::Move(vec![1], Step::Up));
+    assert_eq!(files(&app), [second.as_str(), first.as_str()]);
+
+    act(&mut app, ModelFileAction::Remove(vec![1]));
+    assert_eq!(files(&app), [second.as_str()]);
     assert!(!app.state.model.analysis_lifecycle_status.is_refusal());
 }
 
 #[test]
-fn refused_model_binding_actions_preserve_plan_state_and_revision() {
+fn refused_model_file_actions_preserve_test_state_and_revision() {
     let mut app = RSpiceApp::test_instance();
     app.state.model.model_library_manager =
         rspice_app_state::state::model_library::ModelLibraryManager::new();
-    let library = add_sectioned_library(&mut app, "models-valid.lib", "valid_nch");
-    act(&mut app, ModelBindingAction::Attach(library));
-    let before_bindings = app.state.model.sim_setup.model_bindings.clone();
+    add_sectioned_library(&mut app, "models-valid.lib", "valid_nch");
+    let before_choices = app.state.model.sim_setup.model_file_choices.clone();
     let before_revision = active_plan_revision(&app);
 
     act(
         &mut app,
-        ModelBindingAction::SetCorner {
+        ModelFileAction::SetCorner {
             index: 0,
             corner: Some("NONEXISTENT".to_owned()),
         },
     );
-    assert_eq!(app.state.model.sim_setup.model_bindings, before_bindings);
+    assert_eq!(app.state.model.sim_setup.model_file_choices, before_choices);
     assert_eq!(active_plan_revision(&app), before_revision);
     assert!(app.state.model.analysis_lifecycle_status.is_refusal());
 
-    act(
-        &mut app,
-        ModelBindingAction::Attach("missing-library".to_owned()),
-    );
-    assert_eq!(app.state.model.sim_setup.model_bindings, before_bindings);
+    act(&mut app, ModelFileAction::SetEnabled(vec![3], false));
+    assert_eq!(app.state.model.sim_setup.model_file_choices, before_choices);
     assert_eq!(active_plan_revision(&app), before_revision);
+    assert!(app.state.model.analysis_lifecycle_status.is_refusal());
+}
+
+/// A file the project's own models are written in is deleted in Models, not
+/// removed from the Simulate list.
+#[test]
+fn the_projects_own_models_are_not_removed_from_the_list() {
+    use std::collections::BTreeMap;
+
+    use rspice_app_state::state::model_library::ProjectModelDefinition;
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.model.model_library_manager =
+        rspice_app_state::state::model_library::ModelLibraryManager::new();
+    let written = app
+        .state
+        .model
+        .model_library_manager
+        .create_project_model(
+            "pad definitions",
+            &ProjectModelDefinition {
+                name: "dpad".to_owned(),
+                spice_type: "D".to_owned(),
+                description: "Pad diode".to_owned(),
+                numeric_parameters: BTreeMap::from([("is".to_owned(), 1e-15)]),
+                string_parameters: BTreeMap::new(),
+            },
+        )
+        .expect("the definition is written")
+        .library_name;
+    act(&mut app, ModelFileAction::Remove(vec![0]));
+    assert_eq!(files(&app), [written.as_str()]);
     assert!(app.state.model.analysis_lifecycle_status.is_refusal());
 }
 
@@ -186,21 +188,26 @@ fn refused_model_binding_actions_preserve_plan_state_and_revision() {
 /// again, its cards come back.
 #[test]
 fn an_unticked_file_leaves_the_deck_and_comes_back_when_ticked() {
-    let (mut app, _, _) = two_files();
+    let (mut app, first, _) = two_files();
     assert_eq!(
         deck_order(&app, &["first_nch", "second_nch"]),
         ["first_nch", "second_nch"]
     );
 
-    act(&mut app, ModelBindingAction::SetEnabled(vec![0], false));
-    assert_eq!(app.state.model.sim_setup.model_bindings.len(), 2);
-    assert!(!app.state.model.sim_setup.model_bindings[0].enabled);
+    act(&mut app, ModelFileAction::SetEnabled(vec![0], false));
+    assert_eq!(files(&app).len(), 2);
+    let choices = &app.state.model.sim_setup.model_file_choices;
+    assert!(
+        choices
+            .iter()
+            .any(|choice| choice.file == first && !choice.enabled)
+    );
     assert_eq!(
         deck_order(&app, &["first_nch", "second_nch"]),
         ["second_nch"]
     );
 
-    act(&mut app, ModelBindingAction::SetEnabled(vec![0], true));
+    act(&mut app, ModelFileAction::SetEnabled(vec![0], true));
     assert_eq!(
         deck_order(&app, &["first_nch", "second_nch"]),
         ["first_nch", "second_nch"]
@@ -212,15 +219,10 @@ fn an_unticked_file_leaves_the_deck_and_comes_back_when_ticked() {
 #[test]
 fn several_rows_unticked_together_are_one_undo_step() {
     let (mut app, _, _) = two_files();
-    act(&mut app, ModelBindingAction::SetEnabled(vec![0, 1], false));
-    assert!(
-        app.state
-            .model
-            .sim_setup
-            .model_bindings
-            .iter()
-            .all(|binding| !binding.enabled)
-    );
+    act(&mut app, ModelFileAction::SetEnabled(vec![0, 1], false));
+    let choices = &app.state.model.sim_setup.model_file_choices;
+    assert_eq!(choices.len(), 2);
+    assert!(choices.iter().all(|choice| !choice.enabled));
     assert!(
         app.state
             .model
@@ -232,9 +234,9 @@ fn several_rows_unticked_together_are_one_undo_step() {
         app.state
             .model
             .sim_setup
-            .model_bindings
+            .model_file_choices
             .iter()
-            .all(|binding| binding.enabled),
+            .all(|choice| choice.enabled),
         "one undo ticks both again"
     );
 }
@@ -243,12 +245,12 @@ fn several_rows_unticked_together_are_one_undo_step() {
 #[test]
 fn moving_a_file_changes_the_order_the_deck_reads_it() {
     let (mut app, _, _) = two_files();
-    act(&mut app, ModelBindingAction::Move(vec![1], Step::Up));
+    act(&mut app, ModelFileAction::Move(vec![1], Step::Up));
     assert_eq!(
         deck_order(&app, &["first_nch", "second_nch"]),
         ["second_nch", "first_nch"]
     );
-    act(&mut app, ModelBindingAction::Move(vec![0], Step::Down));
+    act(&mut app, ModelFileAction::Move(vec![0], Step::Down));
     assert_eq!(
         deck_order(&app, &["first_nch", "second_nch"]),
         ["first_nch", "second_nch"]
@@ -261,7 +263,7 @@ fn a_section_picked_on_a_row_reaches_the_deck() {
     let (mut app, _, _) = two_files();
     act(
         &mut app,
-        ModelBindingAction::SetCorner {
+        ModelFileAction::SetCorner {
             index: 0,
             corner: Some("FF".to_owned()),
         },
@@ -273,7 +275,7 @@ fn a_section_picked_on_a_row_reaches_the_deck() {
     );
     act(
         &mut app,
-        ModelBindingAction::SetCorner {
+        ModelFileAction::SetCorner {
             index: 0,
             corner: Some("TT".to_owned()),
         },
@@ -299,7 +301,6 @@ fn a_file_under_the_projects_folder_reads_relative_to_it() {
         .model_library_manager
         .load_library_file(&file.0, None)
         .expect("the file reads");
-    act(&mut app, ModelBindingAction::Attach(library));
     let models = std::fs::canonicalize(file.0.parent().expect("the file's folder"))
         .expect("the folder is there");
     let project = models.parent().expect("the folder above it").to_owned();
@@ -310,15 +311,14 @@ fn a_file_under_the_projects_folder_reads_relative_to_it() {
         .to_owned();
 
     app.state.model.workspace.content.project.path = Some(project.join("design.rspiceproj"));
-    let binding = app.state.model.sim_setup.model_bindings[0].clone();
     assert_eq!(
-        app.state.model.plan_model_file(&binding),
+        app.state.model.plan_model_file(&library),
         format!("{folder}/cmos180.lib")
     );
 
     app.state.model.workspace.content.project.path =
         Some(models.join("elsewhere").join("design.rspiceproj"));
-    let whole = app.state.model.plan_model_file(&binding);
+    let whole = app.state.model.plan_model_file(&library);
     assert!(
         whole.ends_with("cmos180.lib") && whole.contains(&folder) && !whole.starts_with(r"\\?\"),
         "{whole}"
@@ -358,18 +358,17 @@ fn a_library_held_without_a_file_reads_by_its_name() {
         )
         .expect("the definition is written")
         .library_name;
-    act(&mut app, ModelBindingAction::Attach(imported.clone()));
-    act(&mut app, ModelBindingAction::Attach(written.clone()));
-    let bindings = app.state.model.sim_setup.model_bindings.clone();
-    let read = |at: usize| {
+    // The project's own models are read first.
+    assert_eq!(files(&app), [written.as_str(), imported.as_str()]);
+    let read = |name: &str| {
         (
-            app.state.model.plan_model_file(&bindings[at]),
+            app.state.model.plan_model_file(name),
             app.state
                 .model
-                .plan_model_origin(&bindings[at])
+                .plan_model_origin(name)
                 .map(|origin| origin.words()),
         )
     };
-    assert_eq!(read(0), (imported, Some("imported")));
-    assert_eq!(read(1), (written, Some("written in Models")));
+    assert_eq!(read(&imported), (imported.clone(), Some("imported")));
+    assert_eq!(read(&written), (written.clone(), Some("written in Models")));
 }

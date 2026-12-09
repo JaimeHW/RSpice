@@ -852,7 +852,10 @@ impl SimulationController {
 
         let sealed_models = model
             .model_library_manager
-            .seal_named_execution_sources_for_plan(&model.sim_setup.model_bindings, named_sources)
+            .seal_named_execution_sources_for_plan(
+                &model.sim_setup.model_file_choices,
+                named_sources,
+            )
             .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
         let mut source = rspice_design::netlist_document::bind_generated_netlist_provenance(
             &model.workspace.content.design_management,

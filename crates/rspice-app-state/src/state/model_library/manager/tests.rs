@@ -686,7 +686,7 @@ fn nominal_execution_plan_honors_the_published_library_corner() {
 }
 
 #[test]
-fn simulation_plan_binding_owns_nominal_section_without_mutating_library() {
+fn a_tests_section_choice_leaves_the_file_as_it_was() {
     let (directory, path) = model_fixture();
     let mut manager = ModelLibraryManager::new();
     let name = manager
@@ -700,13 +700,14 @@ fn simulation_plan_binding_owns_nominal_section_without_mutating_library() {
             .as_deref(),
         Some("TT")
     );
-    let mut binding = manager
-        .simulation_plan_binding(&name)
-        .expect("library can be explicitly attached");
-    binding.selected_corner = Some("FF".to_owned());
+    let choice = crate::state::model_library::ModelFileChoice {
+        file: name.clone(),
+        enabled: true,
+        sections: vec!["FF".to_owned()],
+    };
 
     let plan = manager
-        .seal_execution_sources_for_plan(&[binding])
+        .seal_execution_sources_for_plan(&[choice])
         .expect("seal the plan-owned selection")
         .reference_model_execution_plan(crate::product::ProcessCorner::TT)
         .expect("materialize the plan-owned FF section");
@@ -723,13 +724,13 @@ fn simulation_plan_binding_owns_nominal_section_without_mutating_library() {
             .selected_corner
             .as_deref(),
         Some("TT"),
-        "editing a simulation plan must not mutate the project model catalog"
+        "a test's choice must not change the project's file"
     );
     fs::remove_dir_all(directory).expect("remove model fixture directory");
 }
 
 #[test]
-fn simulation_plan_binding_order_is_preserved_and_stale_digest_is_refused() {
+fn files_are_read_in_the_projects_order() {
     let mut manager = ModelLibraryManager::new();
     let late = manager
         .load_library_bytes(
@@ -745,13 +746,9 @@ fn simulation_plan_binding_order_is_preserved_and_stale_digest_is_refused() {
             None,
         )
         .expect("load early library");
-    let bindings = vec![
-        manager.simulation_plan_binding(&late).unwrap(),
-        manager.simulation_plan_binding(&early).unwrap(),
-    ];
     let plan = manager
-        .seal_execution_sources_for_plan(&bindings)
-        .expect("seal explicit precedence")
+        .seal_execution_sources_for_plan(&[])
+        .expect("seal in the project's order")
         .reference_model_execution_plan(crate::product::ProcessCorner::TT)
         .expect("materialize explicit precedence");
     let names = plan
@@ -762,24 +759,75 @@ fn simulation_plan_binding_order_is_preserved_and_stale_digest_is_refused() {
     assert_eq!(names, vec![late.as_str(), early.as_str()]);
     assert!(plan.model_cards()[0].contains("z_device"));
     assert!(plan.model_cards()[1].contains("a_device"));
+
+    manager.move_library(&early, 0).expect("the file moves");
+    let plan = manager
+        .seal_execution_sources_for_plan(&[])
+        .expect("seal in the new order")
+        .reference_model_execution_plan(crate::product::ProcessCorner::TT)
+        .expect("materialize the new order");
+    assert!(plan.model_cards()[0].contains("a_device"));
+}
+
+/// A model written in Models is the project's own, and a run reads it before
+/// any file, whatever the files' order: a file defining the same name is
+/// read, and its card of that name is left out.
+#[test]
+fn a_project_model_named_like_a_file_model_is_the_one_a_run_reads() {
+    let mut manager = ModelLibraryManager::new();
+    let file = manager
+        .load_library_bytes(
+            "foundry.lib",
+            b".model owned_nch NMOS (LEVEL=1 VTH0=0.9)\n.model other_nch NMOS (LEVEL=1)\n".to_vec(),
+            None,
+        )
+        .expect("the file imports");
+    let written = manager
+        .create_project_model("written", &project_definition(0.4, "own"))
+        .expect("the model is written")
+        .library_name;
+    assert_eq!(
+        manager.catalog().library_order(),
+        [file.clone(), written.clone()]
+    );
+    assert_eq!(
+        manager
+            .lookup_order()
+            .into_iter()
+            .map(|library| library.name.as_str())
+            .collect::<Vec<_>>(),
+        [written.as_str(), file.as_str()]
+    );
+
+    let cards = manager
+        .seal_execution_sources_for_plan(&[])
+        .expect("both sources seal")
+        .reference_model_execution_plan(crate::product::ProcessCorner::TT)
+        .expect("a name defined twice runs")
+        .model_cards()
+        .join("\n")
+        .to_ascii_lowercase();
+    let owned = cards
+        .lines()
+        .filter(|line| line.starts_with(".model owned_nch "))
+        .collect::<Vec<_>>();
+    assert_eq!(owned.len(), 1, "{cards}");
+    assert!(
+        !owned[0].contains("0.9"),
+        "the written card is read: {cards}"
+    );
+    assert!(
+        cards.contains(".model other_nch "),
+        "the file is still read: {cards}"
+    );
 }
 
 #[test]
 fn a_model_two_files_define_runs_the_card_of_the_first_file_the_test_reads() {
     let (directory, first) = model_fixture();
     let second = directory.join("alternate.lib");
-    fs::write(
-        &first,
-        ".model twice NMOS (LEVEL=1 KP=1e-3)
-",
-    )
-    .expect("write the first file");
-    fs::write(
-        &second,
-        ".model twice NMOS (LEVEL=1 KP=2e-3)
-",
-    )
-    .expect("write the second file");
+    fs::write(&first, ".model twice NMOS (LEVEL=1 KP=1e-3)\n").expect("write the first file");
+    fs::write(&second, ".model twice NMOS (LEVEL=1 KP=2e-3)\n").expect("write the second file");
     let mut manager = ModelLibraryManager::new();
     let first = manager
         .load_library_file(&first, None)
@@ -792,26 +840,15 @@ fn a_model_two_files_define_runs_the_card_of_the_first_file_the_test_reads() {
         ([&first, &second], "KP=1e-3", "KP=2e-3"),
         ([&second, &first], "KP=2e-3", "KP=1e-3"),
     ] {
-        let bindings = order
-            .iter()
-            .map(|name| manager.simulation_plan_binding(name).expect("binding"))
-            .collect::<Vec<_>>();
+        manager.move_library(order[0], 0).expect("the file moves");
         let plan = manager
-            .seal_execution_sources_for_plan(&bindings)
+            .seal_execution_sources_for_plan(&[])
             .expect("both files seal")
             .reference_model_execution_plan(crate::product::ProcessCorner::TT)
             .expect("a name defined twice runs");
-        let cards = plan.model_cards().join(
-            "
-",
-        );
-        let parsed = rspice_core::netlist::parse_netlist(&format!(
-            "cards
-{cards}
-.end
-"
-        ))
-        .expect("the cards parse");
+        let cards = plan.model_cards().join("\n");
+        let parsed = rspice_core::netlist::parse_netlist(&format!("cards\n{cards}\n.end\n"))
+            .expect("the cards parse");
         let definitions = parsed
             .models
             .iter()
@@ -850,28 +887,18 @@ e1 out 0 in 0 9
             None,
         )
         .expect("the second subcircuit imports");
-    let bindings = [&first, &second]
-        .iter()
-        .map(|name| manager.simulation_plan_binding(name).expect("binding"))
-        .collect::<Vec<_>>();
+    assert_eq!(manager.catalog().library_order(), [first, second]);
 
     let plan = manager
-        .seal_execution_sources_for_plan(&bindings)
+        .seal_execution_sources_for_plan(&[])
         .expect("the subcircuit sources seal")
         .reference_model_execution_plan(crate::product::ProcessCorner::TT)
         .expect("a subcircuit defined twice runs");
-    let cards = plan.model_cards().join(
-        "
-",
-    );
+    let cards = plan.model_cards().join("\n");
 
     assert!(cards.contains("in 0 2"));
     assert!(!cards.contains("in 0 9"));
-    let source_map = rspice_core::netlist::source_map_for_editor(&format!(
-        "cards
-{cards}
-"
-    ));
+    let source_map = rspice_core::netlist::source_map_for_editor(&format!("cards\n{cards}\n"));
     assert_eq!(
         source_map
             .subckt_defs

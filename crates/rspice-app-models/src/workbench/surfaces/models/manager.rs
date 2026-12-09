@@ -375,7 +375,7 @@ fn subcircuit_symbol_source(
 ) -> Result<SubcircuitSymbolSource, String> {
     let used = match model
         .model_library_manager
-        .find_definition(None, DefinitionKind::Subcircuit, subcircuit_name, None)
+        .find_definition(&[], DefinitionKind::Subcircuit, subcircuit_name, None)
         .found
     {
         Some(ModelSource::ProjectModels(library) | ModelSource::File(library)) => library,

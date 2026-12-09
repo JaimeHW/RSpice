@@ -8,7 +8,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
-use rspice_model_library::ModelCatalog;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -22,7 +21,7 @@ use rspice_model_library::{
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::setup_state::SimulationSetup;
 
-pub const PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION: u32 = 35;
+pub const PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION: u32 = 36;
 
 /// Versioned, project-owned inputs required to reproduce a simulation plan.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,9 +30,6 @@ pub struct ProjectExecutionContext {
     pub schema_version: u32,
     pub simulation_plan: SimulationSetup,
     pub model_libraries: Vec<ProjectModelLibrary>,
-    /// The project's model files, in lookup order. Every test reads each
-    /// one unless it says otherwise.
-    pub model_files: Vec<rspice_model_library::ProjectModelFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_validation_receipt: Option<ModelValidationReceipt>,
 }
@@ -93,7 +89,6 @@ impl ProjectExecutionContext {
             schema_version: PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION,
             simulation_plan,
             model_libraries,
-            model_files: Vec::new(),
             model_validation_receipt,
         };
         // The authenticated source closure is the persistence authority for
@@ -137,15 +132,10 @@ impl ProjectExecutionContext {
         }
         validate_simulation_plan(&self.simulation_plan)?;
         validate_model_libraries(&self.model_libraries)?;
-        rspice_model_library::validate_model_files(&self.model_files)?;
-        let mut catalog = ModelCatalog::default();
-        for library in self.model_libraries.clone() {
-            catalog.add_library(library.into_model_library());
-        }
         if let Some(receipt) = self.model_validation_receipt.as_ref() {
             receipt.verify()?;
         }
-        validate_simulation_plan_model_bindings(&self.simulation_plan, &catalog)
+        Ok(())
     }
 }
 
@@ -165,26 +155,6 @@ fn saved_in_another_format(version: u32) -> String {
              {current}) and cannot be converted. Open it in the RSpice that saved it."
         )
     }
-}
-
-fn validate_simulation_plan_model_bindings(
-    plan: &SimulationSetup,
-    catalog: &ModelCatalog,
-) -> Result<(), String> {
-    catalog
-        .validate_simulation_plan_bindings(&plan.model_bindings)
-        .map_err(|error| format!("active simulation-plan model bindings are invalid: {error}"))?;
-    for stored in plan.inactive_plans() {
-        catalog
-            .validate_simulation_plan_bindings(stored.model_bindings())
-            .map_err(|error| {
-                format!(
-                    "simulation-plan '{}' model bindings are invalid: {error}",
-                    stored.name()
-                )
-            })?;
-    }
-    Ok(())
 }
 
 impl From<&ModelLibrary> for ProjectModelLibrary {

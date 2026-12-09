@@ -1,9 +1,9 @@
 //! Models > Add file…, worked from the window: a model file the project has
-//! never held is imported and listed on the test in one gesture, its row
+//! never held joins the project in one gesture, every test reads it, its row
 //! names the file and the section it runs, and the run reads the card of the
 //! section the row picks. A model file that cannot be read is refused by
-//! name. Models > Add from project… lists a library the project holds with
-//! no file on disk, and its row names it and where it came from.
+//! name. A library the project holds with no file on disk is listed as well,
+//! and its row names it and where it came from.
 
 use egui::accesskit::Role;
 use rspice_app_state::state::SimulationRun;
@@ -49,9 +49,9 @@ fn anode(is: f64) -> f64 {
 }
 
 /// A diode on its anode's net, its card in a file the project has never
-/// held: Add file… imports and lists the file in its `tt` section, the row
-/// names the file and the section, and the run reads `tt`'s card; `ff` picked
-/// on the row, the next run reads `ff`'s.
+/// held: Add file… adds the file to the project in its `tt` section, the row
+/// names the file and the section, and the run reads `tt`'s card with no
+/// other step; `ff` picked on the row, the next run reads `ff`'s.
 #[test]
 fn a_model_file_from_the_page_is_listed_and_runs_the_section_its_row_picks() {
     let file = Scratch::new("diodes.lib", SECTIONED);
@@ -107,8 +107,10 @@ fn a_model_file_from_the_page_is_listed_and_runs_the_section_its_row_picks() {
 
     e.setup_page("Models");
     e.model_section("tt", "ff");
-    let binding = &e.replay.app.state.model.sim_setup.model_bindings[0];
-    assert_eq!(binding.selected_corner.as_deref(), Some("ff"));
+    let choices = &e.replay.app.state.model.sim_setup.model_file_choices;
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0].file, "diodes");
+    assert_eq!(choices[0].sections, ["ff"]);
     let fast = held_at(&e.run(), "a", 50e-9);
     assert!(
         (fast - anode(1e-12)).abs() <= 1e-3,
@@ -131,10 +133,7 @@ fn a_model_file_that_cannot_be_read_is_refused_by_name() {
         refusal.contains("notes.lib was not added: ") && refusal.contains("absent.lib"),
         "{refusal}"
     );
-    assert!(
-        e.replay.app.state.model.sim_setup.model_bindings.is_empty(),
-        "nothing is listed"
-    );
+    assert!(listed(&e).is_empty(), "nothing is listed");
     assert!(
         e.replay
             .app
@@ -171,7 +170,7 @@ fn row_of(e: &mut Engineer, file: &str) -> crate::feature_tests::replay::Control
 }
 
 /// Add file… takes several files at once, in the order picked; a file that
-/// is already on the list is refused, saying so.
+/// is already in the project is refused, saying so.
 #[test]
 fn several_files_are_added_at_once_and_one_already_listed_is_refused() {
     let first = Scratch::new("diodes.lib", SECTIONED);
@@ -186,10 +185,10 @@ fn several_files_are_added_at_once_and_one_already_listed_is_refused() {
         .add_model_file(&first.0)
         .expect_err("a file already listed is refused");
     assert!(
-        refusal.contains("diodes.lib was not added: it is already on the list"),
+        refusal.contains("diodes.lib was not added: it is already in the project"),
         "{refusal}"
     );
-    assert_eq!(e.replay.app.state.model.sim_setup.model_bindings.len(), 2);
+    assert_eq!(listed(&e).len(), 2);
 }
 
 /// A listed file moved elsewhere: Locate file… on the bar, with its row
@@ -242,10 +241,18 @@ fn locate_file_repoints_a_row_at_the_file_where_it_now_is() {
         canonical(&moved.0),
         "the row reads the moved file"
     );
-    let bindings = &e.replay.app.state.model.sim_setup.model_bindings;
-    assert_eq!(bindings.len(), 1, "the row is repointed, not added");
-    assert_eq!(bindings[0].library_name, library);
-    assert!(bindings[0].enabled);
+    assert_eq!(
+        listed(&e),
+        [library.clone()],
+        "the row is repointed, not added"
+    );
+    assert!(
+        rspice_app_state::state::model_library::reads_model_file(
+            &e.replay.app.state.model.sim_setup.model_file_choices,
+            &library
+        ),
+        "the test still reads it"
+    );
     let row = row_of(&mut e, "diodes.lib");
     assert!(
         !row.label.contains("File not found"),
@@ -349,38 +356,27 @@ fn draws_button(e: &mut Engineer, label: &str) -> bool {
         .any(|control| control.role == Role::Button && control.label == label)
 }
 
-/// Models > Add from project…, the list answered with `library`.
-fn add_from_project(e: &mut Engineer, library: &str) {
-    e.setup_page("Models");
-    e.press("Add from project\u{2026}", Role::Button);
-    e.press(library, Role::Button);
-}
-
-/// The libraries the test lists, in order.
+/// The project's model files, in the order a run reads them.
 fn listed(e: &Engineer) -> Vec<String> {
     e.replay
         .app
         .state
         .model
-        .sim_setup
-        .model_bindings
-        .iter()
-        .map(|binding| binding.library_name.clone())
+        .model_library_manager
+        .lookup_order()
+        .into_iter()
+        .map(|library| library.name.clone())
         .collect()
 }
 
-/// A library imported from bytes, with no file on disk: Add from project…
-/// offers it, taking it lists it as one undo step, its row names it as
-/// imported and never by the place the project keeps its bytes, and the run
-/// reads its card. With nothing left to add, the button is not drawn.
+/// A library imported from bytes, with no file on disk, is listed with no
+/// other step: its row names it as imported and never by the place the
+/// project keeps its bytes, and the run reads its card. There is nothing to
+/// add from the project, so no button offers it.
 #[test]
-fn an_imported_library_is_added_from_the_project_and_runs() {
+fn an_imported_library_is_listed_and_runs() {
     let mut e = Engineer::new_project("imported");
     e.setup_page("Models");
-    assert!(
-        !draws_button(&mut e, "Add from project\u{2026}"),
-        "a project holding no such library draws no Add from project\u{2026}"
-    );
     let library = e
         .replay
         .app
@@ -390,7 +386,6 @@ fn an_imported_library_is_added_from_the_project_and_runs() {
         .load_library_bytes("diodes.lib", BARE.as_bytes().to_vec(), None)
         .expect("the bytes are imported");
 
-    add_from_project(&mut e, &library);
     assert_eq!(listed(&e), [library.clone()]);
     let row = row_of(&mut e, &library);
     assert!(
@@ -400,21 +395,9 @@ fn an_imported_library_is_added_from_the_project_and_runs() {
     );
     assert!(
         !draws_button(&mut e, "Add from project\u{2026}"),
-        "nothing is left to add"
+        "no button adds from the project"
     );
 
-    assert!(
-        e.replay
-            .app
-            .state
-            .model
-            .undo_simulation_setup()
-            .is_some_and(|undone| undone.is_ok()),
-        "the addition is on the test's history"
-    );
-    assert!(listed(&e).is_empty(), "one undo takes it back");
-
-    add_from_project(&mut e, &library);
     diode_on_its_anode(&mut e);
     let held = held_at(&e.run(), "a", 50e-9);
     assert!(
@@ -424,12 +407,12 @@ fn an_imported_library_is_added_from_the_project_and_runs() {
     );
 }
 
-/// A model definition written in the Models workspace: Add from project…
-/// offers it, its row names it as written in Models and never by the place
+/// A model definition written in the Models workspace is listed with no
+/// other step: its row names it as written in Models and never by the place
 /// the project keeps it, its row menu offers no Locate file…, the bar's
 /// greyed one says why when pressed, and the run reads its card.
 #[test]
-fn a_definition_written_in_models_is_added_from_the_project_and_runs() {
+fn a_definition_written_in_models_is_listed_and_runs() {
     use std::collections::BTreeMap;
 
     use rspice_app_state::state::model_library::ProjectModelDefinition;
@@ -454,7 +437,7 @@ fn a_definition_written_in_models_is_added_from_the_project_and_runs() {
         .expect("the definition is written")
         .library_name;
 
-    add_from_project(&mut e, &library);
+    e.setup_page("Models");
     assert_eq!(listed(&e), [library.clone()]);
     let row = row_of(&mut e, &library);
     assert!(

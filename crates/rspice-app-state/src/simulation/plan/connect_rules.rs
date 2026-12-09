@@ -492,15 +492,14 @@ pub struct DeclaredConnectRules {
 }
 
 /// Every `connectrules` block the project's Verilog-AMS sources declare, in
-/// source order, then every one the model libraries the plan binds and
-/// ticks declare, in binding order: the engine reads both when it builds the
-/// run's decks. A source that does not compile on its own (one that includes
+/// source order, then every one the model files the test reads declare, in
+/// lookup order: the engine reads both when it builds the run's decks. A source that does not compile on its own (one that includes
 /// another, say) states its blocks to the engine only; its own editor
 /// reports why.
 pub fn declared_blocks(
     sources: &crate::state::ProjectSourceRegistry,
     libraries: &crate::state::ModelLibraryManager,
-    bindings: &[rspice_model_library::SimulationPlanModelBinding],
+    choices: &[rspice_model_library::ModelFileChoice],
 ) -> Vec<DeclaredConnectRules> {
     let mut blocks = Vec::new();
     for bundle in sources.iter_bundles() {
@@ -511,11 +510,11 @@ pub fn declared_blocks(
             blocks_in(file.content(), &origin, file.logical_path(), &mut blocks);
         }
     }
-    for binding in bindings.iter().filter(|binding| binding.enabled) {
-        let Some(library) = libraries.get_library(&binding.library_name) else {
+    for library in libraries.lookup_order() {
+        if !rspice_model_library::reads_model_file(choices, &library.name) {
             continue;
-        };
-        let origin = DeclaredIn::Library(binding.library_name.clone());
+        }
+        let origin = DeclaredIn::Library(library.name.clone());
         for member in &library.source_contents {
             let Ok(content) = std::str::from_utf8(&member.bytes) else {
                 continue;
@@ -753,12 +752,14 @@ mod tests {
                 None,
             )
             .expect("the rules import");
-        let binding = libraries
-            .simulation_plan_binding(&library)
-            .expect("the rules bind to the plan");
         let sources = crate::state::ProjectSourceRegistry::default();
-        assert!(declared_blocks(&sources, &libraries, &[]).is_empty());
-        let blocks = declared_blocks(&sources, &libraries, &[binding]);
+        let left_out = [rspice_model_library::ModelFileChoice {
+            file: library.clone(),
+            enabled: false,
+            sections: Vec::new(),
+        }];
+        assert!(declared_blocks(&sources, &libraries, &left_out).is_empty());
+        let blocks = declared_blocks(&sources, &libraries, &[]);
         let [block] = blocks.as_slice() else {
             panic!("one block: {blocks:?}");
         };

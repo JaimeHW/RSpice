@@ -127,7 +127,6 @@ pub(crate) fn read_test_setup(text: &str) -> Result<ReadSetup, String> {
         reference_pvt: part(test, "reference_pvt", "reference corner", &mut unread)
             .unwrap_or_default(),
         run_set: part(test, "run_set", "corners and sweeps", &mut unread).unwrap_or_default(),
-        model_bindings: items(test, "model_bindings", "model libraries", &mut unread),
         model_file_choices: items(test, "model_file_choices", "model files", &mut unread),
         design_configuration: part(
             test,
@@ -248,17 +247,17 @@ pub(crate) fn import_test_setup(
         mut unread,
     } = read_test_setup(text)?;
     keep_shared_values(&cx.model.sim_setup.shared_variables, &mut pages, shared)?;
-    // A model library this project does not hold is left out, to bind on
-    // the Models page.
+    // A choice about a file this project does not hold is left out and said.
     let manager = &cx.model.model_library_manager;
-    test.model_bindings.retain(|binding| {
+    test.model_file_choices.retain(|choice| {
         let held = manager
-            .validate_simulation_plan_bindings(std::slice::from_ref(binding))
-            .is_ok();
+            .catalog()
+            .libraries()
+            .any(|library| library.name.eq_ignore_ascii_case(&choice.file));
         if !held {
             unread.push(format!(
-                "The model library {} is not in this project; bind one on the Models page.",
-                binding.library_name
+                "The model file {} is not in this project, so the test's choice for it was left out.",
+                choice.file
             ));
         }
         held

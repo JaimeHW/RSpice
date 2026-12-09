@@ -11,7 +11,7 @@ use crate::workbench::RSpiceApp;
 use crate::workbench::app::veriloga_flow_tests::User;
 use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
 use rspice_app_simulate::workbench::surfaces::simulate::page_models::{
-    ModelBindingAction, apply_model_binding_action,
+    ModelFileAction, apply_model_file_action,
 };
 use rspice_app_state::product::{AnalysisInstanceId, ProcessCorner};
 use rspice_app_state::state::SimulationPage;
@@ -227,11 +227,10 @@ fn without_libraries(app: &mut RSpiceApp) {
 }
 
 /// A library whose `.lib` sections are the typical and slow corners and one
-/// whose name is none of the five a reference can name, bound to the active
-/// plan as the Models page binds it: at the section it pins, typical.
+/// whose name is none of the five a reference can name, in the project, so
+/// every test reads it, and read by the active test under typical.
 fn bind_corner_library(app: &mut RSpiceApp) {
-    let name = app
-        .state
+    app.state
         .model
         .model_library_manager
         .load_library_bytes(
@@ -243,18 +242,21 @@ fn bind_corner_library(app: &mut RSpiceApp) {
             None,
         )
         .expect("a sectioned library imports");
-    apply_model_binding_action(
+    apply_model_file_action(
         &mut crate::workbench::features::cx(app),
-        ModelBindingAction::Attach(name),
+        ModelFileAction::SetCorner {
+            index: 0,
+            corner: Some("tt".to_owned()),
+        },
     );
 }
 
 /// The active plan's first library left to the reference process, as the
 /// Models page's Automatic choice leaves it.
 fn follow_the_reference(app: &mut RSpiceApp) {
-    apply_model_binding_action(
+    apply_model_file_action(
         &mut crate::workbench::features::cx(app),
-        ModelBindingAction::SetCorner {
+        ModelFileAction::SetCorner {
             index: 0,
             corner: None,
         },

@@ -11,8 +11,8 @@
 //! checks all ask this module, so none of them can disagree about which
 //! definition a component runs.
 
-use crate::{ModelCatalog, ModelFileChoice, ModelLibrary, ModelSourceAuthority, ProjectModelFile};
-use crate::{chosen_model_file_sections, model_bin_family, reads_model_file};
+use crate::model_bin_family;
+use crate::{ModelCatalog, ModelFileChoice, ModelLibrary, reads_model_file, sections_read};
 use rspice_core_base::builtin_lib::{FUNCTIONAL_LIB, GenericDeviceFamily};
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
@@ -235,53 +235,32 @@ impl ModelLookup {
         Self { sources }
     }
 
-    /// The lookup one test's runs make: the catalogue's project model
-    /// libraries by name, then each file of `files` the test reads, in the
-    /// project's order, with the sections the test chose. A listed file the
-    /// catalogue has not loaded defines nothing.
+    /// The lookup one test's runs make: the project's own models, then each
+    /// model file the test reads, in the project's order, with the sections
+    /// it reads.
     #[must_use]
-    pub fn for_test(
-        catalog: &ModelCatalog,
-        files: &[ProjectModelFile],
-        choices: &[ModelFileChoice],
-    ) -> Self {
-        let mut project_models = catalog
-            .libraries()
-            .filter(|library| {
-                matches!(
-                    library.source_authority,
-                    ModelSourceAuthority::ProjectOwned { .. }
-                )
-            })
-            .collect::<Vec<_>>();
-        project_models.sort_by(|left, right| left.name.cmp(&right.name));
-        let project_models = project_models
-            .into_iter()
-            .map(|library| {
-                SourceDefinitions::of_library(
+    pub fn for_test(catalog: &ModelCatalog, choices: &[ModelFileChoice]) -> Self {
+        let mut project_models = Vec::new();
+        let mut files = Vec::new();
+        for library in catalog.lookup_order() {
+            if !reads_model_file(choices, &library.name) {
+                continue;
+            }
+            let sections = sections_read(library, choices);
+            if library.source_authority.is_project_owned() {
+                project_models.push(SourceDefinitions::of_library(
                     ModelSource::ProjectModels(library.name.clone()),
                     library,
-                    &[],
-                )
-            })
-            .collect();
-        let files = files
-            .iter()
-            .filter(|file| reads_model_file(choices, &file.name))
-            .map(|file| {
-                let source = ModelSource::File(file.name.clone());
-                catalog.get_library(&file.name).map_or_else(
-                    || SourceDefinitions::new(source.clone(), [""; 0], [""; 0]),
-                    |library| {
-                        SourceDefinitions::of_library(
-                            source.clone(),
-                            library,
-                            chosen_model_file_sections(choices, &file.name),
-                        )
-                    },
-                )
-            })
-            .collect();
+                    &sections,
+                ));
+            } else {
+                files.push(SourceDefinitions::of_library(
+                    ModelSource::File(library.name.clone()),
+                    library,
+                    &sections,
+                ));
+            }
+        }
         Self::new(project_models, files)
     }
 
@@ -349,7 +328,7 @@ impl ModelLookup {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DeviceModel, KeptModelFile, KeptModelSource, ModelSubcircuitInterface, ModelType};
+    use crate::{DeviceModel, ModelSourceAuthority, ModelSubcircuitInterface, ModelType};
     use rspice_vocabulary::product::{ContentDigest, ModelSourceId, ObjectRevision};
 
     fn file(name: &str) -> ModelSource {
@@ -573,13 +552,12 @@ mod tests {
         };
         catalog.add_library(project);
 
-        let files = vec![kept("kit"), kept("vendor")];
         let choices = vec![ModelFileChoice {
             file: "kit".to_owned(),
             enabled: true,
             sections: vec!["tt".to_owned()],
         }];
-        let lookup = ModelLookup::for_test(&catalog, &files, &choices);
+        let lookup = ModelLookup::for_test(&catalog, &choices);
         let names = lookup
             .sources()
             .iter()
@@ -606,31 +584,12 @@ mod tests {
             enabled: false,
             sections: vec!["tt".to_owned()],
         }];
-        let lookup = ModelLookup::for_test(&catalog, &files, &left_out);
+        let lookup = ModelLookup::for_test(&catalog, &left_out);
         assert!(
             lookup
                 .sources()
                 .iter()
                 .all(|source| source.source() != &file("kit"))
         );
-        let missing = ModelLookup::for_test(&catalog, &[kept("gone")], &[]);
-        let gone = missing
-            .sources()
-            .iter()
-            .find(|source| source.source() == &file("gone"))
-            .expect("a listed file is a source");
-        assert!(!gone.defines(DefinitionKind::Model, "nfet"));
-    }
-
-    fn kept(name: &str) -> ProjectModelFile {
-        ProjectModelFile {
-            name: name.to_owned(),
-            kept: KeptModelFile::Copied {
-                sources: vec![KeptModelSource {
-                    path: format!("{name}.lib"),
-                    bytes: Vec::new(),
-                }],
-            },
-        }
     }
 }

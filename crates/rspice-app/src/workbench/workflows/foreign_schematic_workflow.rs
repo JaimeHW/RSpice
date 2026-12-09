@@ -43,7 +43,6 @@ use rspice_app_services::io::native_window::{
 };
 use rspice_app_services::workbench::slots::platform::foreign_import_refusal_in;
 use rspice_app_state::diagnostics::{LogSeverity, LogSource};
-use rspice_app_state::state::model_library::SimulationPlanModelBinding;
 use rspice_app_state::state::{Cell, CellViewRef, SchematicState, View, ViewType};
 use rspice_app_state::workbench::app_state::import_report::ImportRefusal;
 
@@ -272,7 +271,7 @@ pub(crate) fn import_foreign_schematic_file(
         &mut notices,
     );
     let adopted = adopt_as_top_cell(&mut app.state, &reference);
-    let model_bindings = add_model_libraries(
+    let model_files = add_model_libraries(
         &mut app.state,
         &reference.cell,
         model_cards(&plan, &tree.model_cards),
@@ -289,7 +288,7 @@ pub(crate) fn import_foreign_schematic_file(
         app,
         &reference.cell,
         &plan,
-        model_bindings,
+        model_files,
         asking,
         &mut notices,
     );
@@ -1228,18 +1227,18 @@ fn library_holding(state: &AppState, card: &str) -> Option<String> {
         .map(|library| library.name.clone())
 }
 
-/// Adds the drawing's model text as a model library of the project, binds
-/// each included file as a model library read in place, and returns what a
-/// plan binds to read them: a run reads only the libraries its plan names. A
-/// card a library already holds is read from that library, because a second
-/// provider of one name refuses every run in the project.
+/// Adds the drawing's model text as a model file of the project and each
+/// included file as a model file read in place, and returns the names of the
+/// files the drawing reads. Every test reads every model file of the project
+/// unless it has turned the file off. A card a file already holds is read from
+/// that file rather than written a second time.
 fn add_model_libraries(
     state: &mut AppState,
     cell: &str,
     cards: Vec<String>,
     includes: &[(PathBuf, Option<String>)],
     notices: &mut Vec<(ForeignNoticeSeverity, String)>,
-) -> Vec<SimulationPlanModelBinding> {
+) -> Vec<String> {
     use rspice_app_state::workbench::app_state::design_history::publish_model_library_candidate;
 
     let mut libraries = Vec::new();
@@ -1324,67 +1323,40 @@ fn add_model_libraries(
     let mut seen = HashSet::new();
     libraries
         .into_iter()
-        .filter(|name| seen.insert(name.clone()))
-        .filter_map(|name| {
-            match state
-                .model
-                .model_library_manager
-                .simulation_plan_binding(&name)
-            {
-                Ok(binding) => Some(binding),
-                Err(error) => {
-                    notices.push((
-                        ForeignNoticeSeverity::Refusal,
-                        format!(
-                            "Model library \u{201c}{name}\u{201d} cannot join the test: {error}"
-                        ),
-                    ));
-                    None
-                }
-            }
-        })
+        .filter(|name| seen.insert(name.to_ascii_lowercase()))
         .collect()
 }
 
-/// A drawing with no analysis leaves the active plan's analyses as they are,
-/// but a run of that plan still has to read the models the drawing's parts
-/// name.
-fn bind_to_active_plan(
+/// A drawing with no analysis leaves the active test's analyses as they are,
+/// but a run of that test still has to read the models the drawing's parts
+/// name, so a file of the drawing's that the test has turned off is turned on.
+fn read_in_active_test(
     app: &mut RSpiceApp,
-    bindings: Vec<SimulationPlanModelBinding>,
+    files: Vec<String>,
     notices: &mut Vec<(ForeignNoticeSeverity, String)>,
 ) {
     let mut candidate = app.state.model.sim_setup.clone();
-    let before = candidate.model_bindings.len();
-    for binding in bindings {
-        if !candidate
-            .model_bindings
-            .iter()
-            .any(|existing| existing.library_name == binding.library_name)
+    let mut turned_on = false;
+    for choice in &mut candidate.model_file_choices {
+        if !choice.enabled
+            && files
+                .iter()
+                .any(|file| file.eq_ignore_ascii_case(&choice.file))
         {
-            candidate.model_bindings.push(binding);
+            choice.enabled = true;
+            turned_on = true;
         }
     }
-    if candidate.model_bindings.len() == before {
+    if !turned_on {
         return;
     }
-    let committed = app
-        .state
-        .model
-        .model_library_manager
-        .validate_simulation_plan_bindings(&candidate.model_bindings)
-        .and_then(|()| {
-            candidate
-                .commit_active_plan_configuration_change(
-                    "Attached the schematic's model libraries.",
-                )
-                .map_err(|error| error.to_string())
-        });
-    match committed {
+    match candidate
+        .commit_active_plan_configuration_change("The test reads the schematic's model files.")
+    {
         Ok(_) => app.state.model.sim_setup = candidate,
         Err(error) => notices.push((
             ForeignNoticeSeverity::Refusal,
-            format!("The schematic's model libraries could not join the active test: {error}"),
+            format!("The active test could not read the schematic's model files: {error}"),
         )),
     }
 }
@@ -1412,7 +1384,7 @@ fn commit_plan(
     app: &mut RSpiceApp,
     cell: &str,
     plan: &ForeignPlan,
-    model_bindings: Vec<SimulationPlanModelBinding>,
+    model_files: Vec<String>,
     asking: Option<Asking<'_>>,
     notices: &mut Vec<(ForeignNoticeSeverity, String)>,
 ) -> (Option<String>, bool) {
@@ -1433,7 +1405,7 @@ fn commit_plan(
             "The schematic states no analysis RSpice runs; the active test's analyses are unchanged."
                 .to_owned(),
         ));
-        bind_to_active_plan(app, model_bindings, notices);
+        read_in_active_test(app, model_files, notices);
         return (None, false);
     }
     let stated = analyses.instances().len();
@@ -1505,7 +1477,6 @@ fn commit_plan(
         reference_pvt,
         options,
         run_set(plan),
-        model_bindings,
         &payload,
         design,
         replace,
@@ -1635,7 +1606,6 @@ fn commit_plan_document(
     reference_pvt: rspice_app_state::workbench::app_state::sim_setup::ReferencePvtPoint,
     options: rspice_simulation_contract::options::SimulationOptions,
     run_set: RunSetState,
-    model_bindings: Vec<SimulationPlanModelBinding>,
     payload: &rspice_app_state::state::SimulationPlanPayload,
     design_configuration: rspice_simulation_contract::design_configuration::DesignConfiguration,
     activate: bool,
@@ -1650,7 +1620,8 @@ fn commit_plan_document(
         analysis_plan,
         reference_pvt,
         run_set,
-        model_bindings,
+        // Every model file of the project serves a new test, the drawing's
+        // own among them.
         model_file_choices: Vec::new(),
         design_configuration,
         // A deck's `.save` and `.probe` cards are not carried over, so the

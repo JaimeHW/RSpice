@@ -219,31 +219,27 @@ impl Model {
     }
 
     /// The reference-process cards a run of the active test reads: those of
-    /// the model files the test binds.
+    /// the model files the test reads.
     pub fn run_reference_model_cards(&self) -> Result<Vec<String>, String> {
         self.model_library_manager
-            .seal_execution_sources_for_plan(&self.sim_setup.model_bindings)?
+            .seal_execution_sources_for_plan(&self.sim_setup.model_file_choices)?
             .reference_process_model_cards(self.sim_setup.reference_pvt.process)
     }
 
     /// What the reference process decides in a run of the active test, read
-    /// from the model files the test ticks, each with the section its row
-    /// selects. A row naming a file the catalogue no longer holds is left
-    /// out: the run refuses it before it binds a process.
+    /// from the model files the test reads, each with the sections its
+    /// choice names.
     #[must_use]
     pub fn reference_process_choice(
         &self,
     ) -> rspice_simulation::model_sources::ReferenceProcessChoice {
-        let models = self.model_library_manager.catalog();
-        let libraries = self
-            .sim_setup
-            .model_bindings
+        let read = self
+            .model_library_manager
+            .catalog()
+            .sources_read(&self.sim_setup.model_file_choices);
+        let libraries = read
             .iter()
-            .filter(|binding| binding.enabled)
-            .filter_map(|binding| {
-                let library = models.get_library(&binding.library_name)?;
-                Some((library, binding.selected_corner.as_deref()))
-            })
+            .map(|(library, corner)| (*library, corner.as_deref()))
             .collect::<Vec<_>>();
         rspice_simulation::model_sources::ReferenceProcessChoice::of(&libraries)
     }

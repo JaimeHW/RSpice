@@ -1,13 +1,15 @@
-//! Models: the model libraries a test reads, in the order its deck reads
-//! them.
+//! Models: the project's model files, in the order a run reads them, and
+//! what this test does with each.
 //!
 //! One table, flush to the surface: each file's tick, its place in that
-//! order, its path as the project stores it, the section the run reads from
-//! it and, only where something is wrong, what. An unticked file keeps its
-//! place and the run leaves it out. Simulate's bar adds files, adds the
-//! libraries the project holds without a file on disk, and moves or removes
-//! the selected ones; the row menu, Delete, Alt+Up, Alt+Down and Space do the
-//! same from the table. Each change is one undo step.
+//! order, its path as the project stores it, the section the test reads from
+//! it and, only where something is wrong, what. Every file serves every
+//! test: the tick and the section are this test's, and an unticked file
+//! keeps its place while this test's runs leave it out. The order and the
+//! list are the project's: Simulate's bar adds files to the project, and
+//! moves the selected ones or removes them from it; the row menu, Delete,
+//! Alt+Up, Alt+Down and Space do the same from the table. Each change is one
+//! undo step.
 //!
 //! A file is read off the interface thread through `model_file`, the same
 //! import the Models workspace runs.
@@ -18,7 +20,7 @@ mod model_file;
 use egui::{Key, Modifiers, Ui};
 
 use crate::state::SimulationPage;
-use crate::state::model_library::SimulationPlanModelBinding;
+use crate::state::model_library::{ModelFileChoice, ModelLibrary, model_file_choice};
 use crate::ui::icons::Icon;
 use crate::ui::widgets::table::{
     Cell, Column, DataTable, LineHeights, RowKey, TableState, TextRun, fitted_standard_width,
@@ -33,7 +35,7 @@ use crate::workbench::simulate::{SimulateFeature, invalidate_preflight, record_p
 const TABLE_ID: &str = "workbench.simulate.models";
 
 /// What a row's Section cell reads, and its drop-down offers first, when the
-/// row names no section: the run reads the section named for its process
+/// test names no section: the run reads the section named for its process
 /// corner.
 const AUTOMATIC: &str = "Automatic";
 
@@ -63,8 +65,9 @@ impl Col {
     }
 }
 
-/// What the page keeps between frames. Runtime-only: the plan holds the
-/// files, this holds how the reader is looking at them.
+/// What the page keeps between frames. Runtime-only: the project holds the
+/// files and the test its choices; this holds how the reader is looking at
+/// them.
 #[derive(Debug, Clone, Default)]
 pub struct ModelsPage {
     table: TableState,
@@ -105,8 +108,6 @@ impl ModelsPage {
 #[derive(Debug, Clone, Default)]
 pub(super) struct BarPresses {
     add: bool,
-    /// The library the project holds that Add from project took.
-    from_project: Option<String>,
     up: bool,
     down: bool,
     remove: bool,
@@ -114,7 +115,7 @@ pub(super) struct BarPresses {
     locate: Option<String>,
 }
 
-/// One row as drawn: the binding's file read through the model catalog.
+/// One row as drawn: one of the project's files, with this test's choice.
 struct Row {
     library: String,
     enabled: bool,
@@ -128,15 +129,20 @@ struct Row {
 }
 
 impl Row {
-    fn of(model: &Model, binding: &SimulationPlanModelBinding) -> Self {
+    fn of(model: &Model, library: &ModelLibrary) -> Self {
+        let choices = &model.sim_setup.model_file_choices;
+        let choice = model_file_choice(choices, &library.name);
         Self {
-            library: binding.library_name.clone(),
-            enabled: binding.enabled,
-            file: model.plan_model_file(binding),
-            origin: model.plan_model_origin(binding),
-            sections: model.plan_model_sections(binding),
-            section: binding.selected_corner.clone(),
-            problem: model.plan_model_problem(binding),
+            library: library.name.clone(),
+            enabled: choice.is_none_or(|choice| choice.enabled),
+            file: model.plan_model_file(&library.name),
+            origin: model.plan_model_origin(&library.name),
+            sections: model.plan_model_sections(&library.name),
+            section: match choice {
+                None => library.selected_corner.clone(),
+                Some(choice) => choice.sections.first().cloned(),
+            },
+            problem: model.plan_model_problem(&library.name, choices),
         }
     }
 
@@ -185,10 +191,10 @@ impl Row {
 
 fn rows(model: &Model) -> Vec<Row> {
     model
-        .sim_setup
-        .model_bindings
-        .iter()
-        .map(|binding| Row::of(model, binding))
+        .model_library_manager
+        .lookup_order()
+        .into_iter()
+        .map(|library| Row::of(model, library))
         .collect()
 }
 
@@ -244,9 +250,9 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         crate::workbench::design_system::empty_state(
             ui,
             crate::workbench::design_system::WorkbenchIcon::Models,
-            "No model libraries",
-            "This test reads no model files. The Add file\u{2026} button lists them here, in \
-             the order the run reads them.",
+            "No model files",
+            "The project has no model files. The Add file\u{2026} button adds them here, in \
+             the order a run reads them.",
         );
     } else {
         table(ui, cx, &rows);
@@ -255,31 +261,19 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     }
     let selected = selected_rows(&cx.state.models.table, rows.len());
     if pressed.up {
-        apply_model_binding_action(cx, ModelBindingAction::Move(selected.clone(), Step::Up));
+        apply_model_file_action(cx, ModelFileAction::Move(selected.clone(), Step::Up));
     }
     if pressed.down {
-        apply_model_binding_action(cx, ModelBindingAction::Move(selected.clone(), Step::Down));
+        apply_model_file_action(cx, ModelFileAction::Move(selected.clone(), Step::Down));
     }
     if pressed.remove {
-        apply_model_binding_action(cx, ModelBindingAction::Remove(selected));
+        apply_model_file_action(cx, ModelFileAction::Remove(selected));
     }
     if pressed.add {
         add_files(ui.ctx(), cx);
     }
     if let Some(library) = pressed.locate {
         locate_file(ui.ctx(), cx, &library);
-    }
-    if let Some(library) = pressed.from_project {
-        apply_model_binding_action(cx, ModelBindingAction::Attach(library.clone()));
-        if cx
-            .model
-            .sim_setup
-            .model_bindings
-            .iter()
-            .any(|binding| binding.library_name == library)
-        {
-            cx.state.models.show_library(library);
-        }
     }
 }
 
@@ -307,22 +301,20 @@ fn can_move(selected: &[usize], count: usize, step: Step) -> bool {
     }
 }
 
-/// The page's buttons in Simulate's bar: Add file…, Add from project… when
-/// the project holds a library without a file on disk that the test does not
-/// list, then Move up, Move down and Remove, which act on the selected rows,
-/// and Locate file…, which points the one selected row at its file. Returns
-/// what was pressed, which [`hold_presses`] keeps for the page to apply after
-/// its table.
+/// The page's buttons in Simulate's bar: Add file…, then Move up, Move down
+/// and Remove, which act on the selected rows, and Locate file…, which points
+/// the one selected row at its file. Returns what was pressed, which
+/// [`hold_presses`] keeps for the page to apply after its table.
 pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
-    let count = cx.model.sim_setup.model_bindings.len();
+    let listed = cx.model.model_library_manager.lookup_order();
+    let count = listed.len();
     let selected = selected_rows(&cx.state.models.table, count);
     let reading = add_unavailable(ui.ctx());
     let add = Button::new("Add file\u{2026}")
         .unavailable(reading)
         .show(ui)
-        .on_hover_text("Add model files to this test; the run reads them in list order.")
+        .on_hover_text("Add model files to the project; a run reads them in list order.")
         .clicked();
-    let from_project = add_from_project(ui, cx);
     let unmoved = |step: Step, end: &str| {
         if selected.is_empty() {
             Some("Select a model file first.".to_owned())
@@ -343,20 +335,23 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
         .show(ui)
         .clicked();
     let remove = Button::new("Remove")
-        .unavailable(selected.is_empty().then_some("Select a model file first."))
+        .unavailable(if selected.is_empty() {
+            Some("Select a model file first.".to_owned())
+        } else {
+            removal_refusal(cx.model, &selected)
+        })
         .show(ui)
+        .on_hover_text("Remove the selected files from the project.")
         .clicked();
-    let bindings = &cx.model.sim_setup.model_bindings;
     let one = match selected.as_slice() {
-        [one] => bindings.get(*one),
+        [one] => listed.get(*one).map(|library| library.name.as_str()),
         _ => None,
     };
     let unlocatable = match one {
         None => Some("Select one model file first.".to_owned()),
-        Some(binding) => match cx.model.plan_model_origin(binding) {
+        Some(library) => match cx.model.plan_model_origin(library) {
             Some(origin) => Some(format!(
-                "{} is {}, not a file on disk.",
-                binding.library_name,
+                "{library} is {}, not a file on disk.",
                 origin.words()
             )),
             None => reading.map(str::to_owned),
@@ -367,11 +362,10 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
         .show(ui)
         .on_hover_text("Point the selected row at its file where it is now.")
         .clicked()
-        .then(|| one.map(|binding| binding.library_name.clone()))
+        .then(|| one.map(str::to_owned))
         .flatten();
     BarPresses {
         add,
-        from_project,
         up,
         down,
         remove,
@@ -379,30 +373,14 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
     }
 }
 
-/// Add from project…: a list of the libraries the project holds without a
-/// file on disk that the test does not list yet, each named with where it
-/// came from; not drawn when there are none. The library taken, if one was.
-fn add_from_project(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<String> {
-    let offered = cx.model.plan_model_libraries_to_add();
-    if offered.is_empty() {
-        return None;
-    }
-    let choices = offered
-        .iter()
-        .map(|(library, origin)| super::page_kit::PopupChoice {
-            label: library.clone(),
-            detail: Some(origin.words()),
-            unavailable: None,
-        })
-        .collect::<Vec<_>>();
-    let taken = super::page_kit::command_popup(
-        ui,
-        "workbench.simulate.models.from-project",
-        Button::new("Add from project\u{2026}"),
-        "",
-        &choices,
-    )?;
-    offered.into_iter().nth(taken).map(|(library, _)| library)
+/// Why the rows `rows` cannot leave the project, if one of them cannot: a
+/// model written in Models is deleted there.
+fn removal_refusal(model: &Model, rows: &[usize]) -> Option<String> {
+    let listed = model.model_library_manager.lookup_order();
+    rows.iter()
+        .filter_map(|row| listed.get(*row))
+        .find(|library| library.source_authority.is_project_owned())
+        .map(|library| format!("{} is written in Models; delete it there.", library.name))
 }
 
 /// Keep what was pressed in the bar for the page to apply after its table
@@ -530,11 +508,11 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
     for act in acts {
         match act {
             Act::Enable(rows, on) => {
-                apply_model_binding_action(cx, ModelBindingAction::SetEnabled(rows, on));
+                apply_model_file_action(cx, ModelFileAction::SetEnabled(rows, on));
             }
-            Act::Remove(rows) => apply_model_binding_action(cx, ModelBindingAction::Remove(rows)),
+            Act::Remove(rows) => apply_model_file_action(cx, ModelFileAction::Remove(rows)),
             Act::Move(rows, step) => {
-                apply_model_binding_action(cx, ModelBindingAction::Move(rows, step));
+                apply_model_file_action(cx, ModelFileAction::Move(rows, step));
             }
             Act::Menu(row, at) => {
                 cx.state.models.menu = Some((row, at));
@@ -645,9 +623,9 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
         Some(Choice::Locate) => locate_file(ui.ctx(), cx, &shown.library),
         Some(Choice::Copy) => ui.ctx().copy_text(paths),
         Some(Choice::Move(step)) => {
-            apply_model_binding_action(cx, ModelBindingAction::Move(reached, step));
+            apply_model_file_action(cx, ModelFileAction::Move(reached, step));
         }
-        Some(Choice::Remove) => apply_model_binding_action(cx, ModelBindingAction::Remove(reached)),
+        Some(Choice::Remove) => apply_model_file_action(cx, ModelFileAction::Remove(reached)),
         None => {}
     }
 }
@@ -703,9 +681,9 @@ fn section_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
     if let Some(section) = chosen
         && section != shown.section
     {
-        apply_model_binding_action(
+        apply_model_file_action(
             cx,
-            ModelBindingAction::SetCorner {
+            ModelFileAction::SetCorner {
                 index: row,
                 corner: section,
             },
@@ -720,33 +698,29 @@ pub enum Step {
     Down,
 }
 
-/// One change to the files a test lists. Rows are positions in the list.
+/// One change to the project's files or to this test's choices on them.
+/// Rows are positions in the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ModelBindingAction {
-    /// The row reads `corner`, or the section named for the run's process.
+pub enum ModelFileAction {
+    /// The test reads the row under `corner`, or under the section named for
+    /// the run's process.
     SetCorner {
         index: usize,
         corner: Option<String>,
     },
-    /// Tick or untick the rows.
+    /// Tick or untick the rows for this test.
     SetEnabled(Vec<usize>, bool),
-    /// Move each row one place, as far as the rows around it let it.
+    /// Move each row one place in the project's order, as far as the rows
+    /// around it let it.
     Move(Vec<usize>, Step),
+    /// Remove the rows' files from the project.
     Remove(Vec<usize>),
-    /// Add the library the project holds by this name, at the end.
-    Attach(String),
-    /// Point the row of the first library at the second, keeping its tick
-    /// and, when the new file declares it, its section.
-    Repoint {
-        library: String,
-        to: String,
-    },
 }
 
-/// The rows `rows` of `bindings` moved one place `step` each, as far as the
+/// The rows `rows` of `items` moved one place `step` each, as far as the
 /// rows beside them let them: a block moves together and stops at the end.
-fn moved(bindings: &mut [SimulationPlanModelBinding], rows: &[usize], step: Step) {
-    let count = bindings.len();
+fn moved<T>(items: &mut [T], rows: &[usize], step: Step) {
+    let count = items.len();
     let mut chosen = vec![false; count];
     for row in rows.iter().filter(|row| **row < count) {
         chosen[*row] = true;
@@ -755,7 +729,7 @@ fn moved(bindings: &mut [SimulationPlanModelBinding], rows: &[usize], step: Step
         Step::Up => {
             for at in 1..count {
                 if chosen[at] && !chosen[at - 1] {
-                    bindings.swap(at - 1, at);
+                    items.swap(at - 1, at);
                     chosen.swap(at - 1, at);
                 }
             }
@@ -763,7 +737,7 @@ fn moved(bindings: &mut [SimulationPlanModelBinding], rows: &[usize], step: Step
         Step::Down => {
             for at in (0..count.saturating_sub(1)).rev() {
                 if chosen[at] && !chosen[at + 1] {
-                    bindings.swap(at, at + 1);
+                    items.swap(at, at + 1);
                     chosen.swap(at, at + 1);
                 }
             }
@@ -771,108 +745,125 @@ fn moved(bindings: &mut [SimulationPlanModelBinding], rows: &[usize], step: Step
     }
 }
 
-/// Make `action` one change of the test's plan and one undo step, or say
-/// why the plan refused it and leave the plan as it was.
-pub fn apply_model_binding_action(cx: &mut Cx<'_, SimulateFeature>, action: ModelBindingAction) {
-    let before = cx.model.setup_snapshot(SetupParts::MODEL_BINDINGS);
-    let mut candidate = cx.model.sim_setup.clone();
-    let bindings = &mut candidate.model_bindings;
-    let gone = || "The model libraries changed during the edit; make it again.".to_owned();
-    let detail = match action {
-        ModelBindingAction::SetCorner { index, corner } => {
-            let Some(binding) = bindings.get_mut(index) else {
-                return record_plan_refusal(cx, gone());
-            };
-            binding.selected_corner = corner;
-            format!("Changed the section of {}.", binding.library_name)
-        }
-        ModelBindingAction::SetEnabled(rows, on) => {
-            let mut changed = false;
-            for row in rows {
-                let Some(binding) = bindings.get_mut(row) else {
-                    return record_plan_refusal(cx, gone());
-                };
-                changed |= binding.enabled != on;
-                binding.enabled = on;
-            }
-            if !changed {
-                return;
-            }
-            if on {
-                "Ticked model libraries.".to_owned()
-            } else {
-                "Unticked model libraries.".to_owned()
-            }
-        }
-        ModelBindingAction::Move(mut rows, step) => {
-            rows.sort_unstable();
-            rows.dedup();
-            if rows.is_empty() || !can_move(&rows, bindings.len(), step) {
-                return;
-            }
-            moved(bindings, &rows, step);
-            "Moved model libraries.".to_owned()
-        }
-        ModelBindingAction::Remove(mut rows) => {
-            rows.sort_unstable();
-            rows.dedup();
-            if rows.is_empty() || rows.iter().any(|row| *row >= bindings.len()) {
-                return;
-            }
-            for row in rows.iter().rev() {
-                bindings.remove(*row);
-            }
-            "Removed model libraries.".to_owned()
-        }
-        ModelBindingAction::Attach(name) => {
-            let binding = match cx
-                .model
-                .model_library_manager
-                .simulation_plan_binding(&name)
-            {
-                Ok(binding) => binding,
-                Err(error) => return record_plan_refusal(cx, error),
-            };
-            bindings.push(binding);
-            format!("Added model library {name}.")
-        }
-        ModelBindingAction::Repoint { library, to } => {
-            let Some(at) = bindings
-                .iter()
-                .position(|binding| binding.library_name == library)
-            else {
-                return record_plan_refusal(cx, gone());
-            };
-            let mut binding = match cx.model.model_library_manager.simulation_plan_binding(&to) {
-                Ok(binding) => binding,
-                Err(error) => return record_plan_refusal(cx, error),
-            };
-            let kept = &bindings[at];
-            binding.enabled = kept.enabled;
-            let declares = |section: &str| {
-                cx.model
-                    .model_library_manager
-                    .get_library(&to)
-                    .is_some_and(|library| {
-                        library
-                            .corners
-                            .values()
-                            .any(|corner| corner.name.eq_ignore_ascii_case(section))
-                    })
-            };
-            if let Some(section) = kept.selected_corner.clone().filter(|s| declares(s)) {
-                binding.selected_corner = Some(section);
-            }
-            bindings[at] = binding;
-            format!("Pointed {library} at {to}.")
+/// This test's choice for `library`, made the default one first when it has
+/// none: read it, under the section it was added with.
+fn choice_for<'a>(
+    choices: &'a mut Vec<ModelFileChoice>,
+    library: &ModelLibrary,
+) -> &'a mut ModelFileChoice {
+    let at = match choices
+        .iter()
+        .position(|choice| choice.file.eq_ignore_ascii_case(&library.name))
+    {
+        Some(at) => at,
+        None => {
+            choices.push(ModelFileChoice {
+                file: library.name.clone(),
+                enabled: true,
+                sections: library.selected_corner.clone().into_iter().collect(),
+            });
+            choices.len() - 1
         }
     };
-    if let Err(error) = cx
+    &mut choices[at]
+}
+
+/// Make `action` one change and one undo step, or say why it was refused
+/// and leave everything as it was.
+pub fn apply_model_file_action(cx: &mut Cx<'_, SimulateFeature>, action: ModelFileAction) {
+    let gone = || "The model files changed during the edit; make it again.".to_owned();
+    let listed = cx
         .model
         .model_library_manager
-        .validate_simulation_plan_bindings(&candidate.model_bindings)
-    {
-        return record_plan_refusal(cx, error);
+        .lookup_order()
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>();
+    match action {
+        ModelFileAction::SetCorner { index, corner } => {
+            let Some(library) = listed.get(index) else {
+                return record_plan_refusal(cx, gone());
+            };
+            if let Some(section) = corner.as_deref()
+                && !cx
+                    .model
+                    .plan_model_sections(&library.name)
+                    .iter()
+                    .any(|held| held.eq_ignore_ascii_case(section))
+            {
+                return record_plan_refusal(
+                    cx,
+                    format!("{} has no section named {section}.", library.name),
+                );
+            }
+            let detail = format!("Changed the section of {}.", library.name);
+            change_choices(cx, detail, |choices| {
+                choice_for(choices, library).sections = corner.into_iter().collect();
+            });
+        }
+        ModelFileAction::SetEnabled(rows, on) => {
+            if rows.iter().any(|row| *row >= listed.len()) {
+                return record_plan_refusal(cx, gone());
+            }
+            let detail = if on {
+                "Ticked model files.".to_owned()
+            } else {
+                "Unticked model files.".to_owned()
+            };
+            change_choices(cx, detail, |choices| {
+                for row in &rows {
+                    choice_for(choices, &listed[*row]).enabled = on;
+                }
+            });
+        }
+        ModelFileAction::Move(mut rows, step) => {
+            rows.sort_unstable();
+            rows.dedup();
+            if rows.is_empty() || !can_move(&rows, listed.len(), step) {
+                return;
+            }
+            let mut order = listed
+                .iter()
+                .map(|library| library.name.clone())
+                .collect::<Vec<_>>();
+            moved(&mut order, &rows, step);
+            let mut candidate = cx.model.model_library_manager.clone();
+            for (place, name) in order.iter().enumerate() {
+                if let Err(error) = candidate.move_library(name, place) {
+                    return record_plan_refusal(cx, error);
+                }
+            }
+            publish_files(cx, candidate, "Moved model files.");
+        }
+        ModelFileAction::Remove(mut rows) => {
+            rows.sort_unstable();
+            rows.dedup();
+            if rows.is_empty() || rows.iter().any(|row| *row >= listed.len()) {
+                return;
+            }
+            if let Some(refusal) = removal_refusal(cx.model, &rows) {
+                return record_plan_refusal(cx, refusal);
+            }
+            let mut candidate = cx.model.model_library_manager.clone();
+            for row in &rows {
+                candidate.remove_library(&listed[*row].name);
+            }
+            publish_files(cx, candidate, "Removed model files from the project.");
+        }
+    }
+}
+
+/// Commit `change` to the open test's choices as one undo step.
+fn change_choices(
+    cx: &mut Cx<'_, SimulateFeature>,
+    detail: String,
+    change: impl FnOnce(&mut Vec<ModelFileChoice>),
+) {
+    let before = cx.model.setup_snapshot(SetupParts::MODEL_FILES);
+    let mut candidate = cx.model.sim_setup.clone();
+    change(&mut candidate.model_file_choices);
+    if candidate.model_file_choices == cx.model.sim_setup.model_file_choices {
+        return;
     }
     match candidate.commit_active_plan_configuration_change(detail) {
         Ok(receipt) => {
@@ -883,6 +874,21 @@ pub fn apply_model_binding_action(cx: &mut Cx<'_, SimulateFeature>, action: Mode
             cx.model.record_plan_receipt(receipt.status_line());
         }
         Err(error) => record_plan_refusal(cx, error.to_string()),
+    }
+}
+
+/// Publish a change to the project's files as one undo step.
+fn publish_files(
+    cx: &mut Cx<'_, SimulateFeature>,
+    candidate: crate::state::ModelLibraryManager,
+    detail: &str,
+) {
+    match crate::workbench::app_state::design_history::publish_model_library_set_candidate(
+        cx.model, candidate, detail,
+    ) {
+        Ok(Some(_)) => invalidate_preflight(cx),
+        Ok(None) => {}
+        Err(error) => record_plan_refusal(cx, error),
     }
 }
 

@@ -75,7 +75,12 @@ impl ModelCatalog {
         let mut libraries = self.libraries().collect::<Vec<_>>();
         libraries.sort_by(|left, right| left.name.cmp(&right.name));
         let mut hasher = Sha256::new();
-        hasher.update(b"rspice.model-execution-catalog/v4\0");
+        hasher.update(b"rspice.model-execution-catalog/v5\0");
+        // The order decides which of two files defining a name is read.
+        for name in &self.order {
+            hasher.update(name.as_bytes());
+            hasher.update(b"\0");
+        }
         for library in libraries {
             // A library owns several `HashMap` fields, so serializing it
             // directly emits their entries in per-instance iteration order and

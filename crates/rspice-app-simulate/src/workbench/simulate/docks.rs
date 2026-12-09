@@ -81,18 +81,12 @@ pub(super) fn show_navigator(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui
 /// source revision, library revision and binding, not once a frame.
 fn discrete_side(ui: &egui::Ui, model: &Model) -> bool {
     let sources = &model.workspace.content.project_sources;
-    let bindings = &model.sim_setup.model_bindings;
+    let choices = &model.sim_setup.model_file_choices;
     let id = sources.iter_bundles().fold(
         egui::Id::new(("simulate.discrete-side", model.library_manager.revision())),
         |id, bundle| id.with((bundle.id(), bundle.revision().get())),
     );
-    let id = bindings.iter().fold(id, |id, binding| {
-        id.with((
-            &binding.library_name,
-            binding.source_digest,
-            binding.enabled,
-        ))
-    });
+    let id = id.with((model.model_library_manager.content_stamp(), choices));
     if let Some(known) = ui.data(|data| data.get_temp::<bool>(id)) {
         return known;
     }
@@ -116,7 +110,7 @@ fn discrete_side(ui: &egui::Ui, model: &Model) -> bool {
         || !crate::simulation::plan::connect_rules::declared_blocks(
             sources,
             &model.model_library_manager,
-            bindings,
+            choices,
         )
         .is_empty();
     ui.data_mut(|data| data.insert_temp(id, known));

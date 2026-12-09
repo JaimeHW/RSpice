@@ -1,12 +1,13 @@
-//! The model files a test lists, as the run finds them on disk: a ticked file
-//! that is not there refuses the run in the words its row says; an unticked
-//! one is said, and the run goes on without it. Either finding opens its row.
+//! The project's model files, as the run finds them on disk: a ticked file
+//! that is not there refuses the run in the words its row says; one the test
+//! has unticked is said, and the run goes on without it. Either finding opens
+//! its row.
 
 use super::*;
 use crate::feature_tests::engineer::Scratch;
 
-/// A state listing one model file read from disk, ticked as `ticked` says,
-/// with the file then taken away. The file's library.
+/// A state whose project has one model file read from disk, ticked for the
+/// test as `ticked` says, with the file then taken away. The file's library.
 fn a_listed_file_taken_away(ticked: bool) -> (AppState, String) {
     let mut state = AppState::default();
     state.model.model_library_manager.clear();
@@ -19,13 +20,13 @@ fn a_listed_file_taken_away(ticked: bool) -> (AppState, String) {
         .model_library_manager
         .load_library_file(&file.0, None)
         .expect("the file reads");
-    let mut binding = state
-        .model
-        .model_library_manager
-        .simulation_plan_binding(&library)
-        .expect("the file's library is listable");
-    binding.enabled = ticked;
-    state.model.sim_setup.model_bindings.push(binding);
+    state.model.sim_setup.model_file_choices.push(
+        rspice_app_state::state::model_library::ModelFileChoice {
+            file: library.clone(),
+            enabled: ticked,
+            sections: Vec::new(),
+        },
+    );
     drop(file);
     (state, library)
 }

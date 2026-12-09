@@ -1521,18 +1521,11 @@ fn corner_evidence_run() -> SimulationRun {
             RunSetDimensionKind::ProcessSection,
             &["SS", "TT"],
         ));
-    let library = state.model.model_library_manager.load_library_bytes(
+    state.model.model_library_manager.load_library_bytes(
         "corners.lib",
         b".lib TT\n.model DPROCESS D (IS=1e-12)\n.endl TT\n.lib SS\n.model DPROCESS D (IS=1e-13)\n.endl SS\n".to_vec(),
         Some("TT"),
     ).unwrap();
-    state.model.sim_setup.model_bindings = vec![
-        state
-            .model
-            .model_library_manager
-            .simulation_plan_binding(&library)
-            .unwrap(),
-    ];
     let plan_id = state.model.sim_setup.analysis_plan.as_ref().unwrap().id();
     let mut measurement =
         crate::state::SpecificationDefinition::new_from_projection(&crate::state::SpecEntry {
@@ -1652,7 +1645,7 @@ fn a_corner_point_that_cannot_be_solved_is_retained_as_a_failure() {
         }),
         &["27"],
     );
-    let library = state
+    state
         .model
         .model_library_manager
         .load_library_bytes(
@@ -1661,13 +1654,6 @@ fn a_corner_point_that_cannot_be_solved_is_retained_as_a_failure() {
             Some("TT"),
         )
         .unwrap();
-    state.model.sim_setup.model_bindings = vec![
-        state
-            .model
-            .model_library_manager
-            .simulation_plan_binding(&library)
-            .unwrap(),
-    ];
     let run = run_generated_batch(state, rspice_results::run::SimulationRunLifecycle::Failed);
 
     let failed: Vec<_> = run

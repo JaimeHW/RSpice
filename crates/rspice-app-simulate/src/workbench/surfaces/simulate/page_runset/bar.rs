@@ -498,8 +498,8 @@ pub(super) fn add_row(cx: &mut Cx<'_, SimulateFeature>, row: AddRow) {
     };
     let name = match &row {
         AddRow::Variable(name) | AddRow::Source(name) | AddRow::Supply(name) => Some(name.clone()),
-        AddRow::ModelSection => Some(match cx.model.sim_setup.model_bindings.as_slice() {
-            [only] => only.library_name.clone(),
+        AddRow::ModelSection => Some(match cx.model.files_read().as_slice() {
+            [only] => only.name.clone(),
             _ => "Model section".to_owned(),
         }),
         AddRow::Temperature => None,

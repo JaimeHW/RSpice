@@ -272,29 +272,33 @@ fn each_edit_of_the_analysis_list_is_one_step_put_back_exactly() {
 
 // ------------------------------------------------------------------ models
 
-/// The model libraries bound to the plan, in order, with their sections.
-fn bindings(app: &RSpiceApp) -> String {
-    format!("{:?}", app.state.model.sim_setup.model_bindings)
+/// The test's choices about the project's model files, with their sections.
+fn model_file_choices(app: &RSpiceApp) -> String {
+    format!("{:?}", app.state.model.sim_setup.model_file_choices)
 }
 
-/// A library detached on the Models page is one step: Undo binds it again
-/// where it was, with its section, and Redo detaches it again.
+/// A file unticked on the Models page is one step: Undo ticks it again, and
+/// Redo unticks it again.
 #[test]
-fn a_library_detached_on_the_models_page_is_one_step_put_back_exactly() {
+fn a_file_unticked_on_the_models_page_is_one_step_put_back_exactly() {
     use rspice_app_simulate::workbench::surfaces::simulate::page_models::{
-        ModelBindingAction, apply_model_binding_action,
+        ModelFileAction, apply_model_file_action,
     };
 
     let mut app = app_with_a_moded_device("").0;
     app.state.simulate.simulation_page = SimulationPage::Models;
     assert!(
-        !app.state.model.sim_setup.model_bindings.is_empty(),
-        "the design binds its connect modules"
+        !app.state
+            .model
+            .model_library_manager
+            .lookup_order()
+            .is_empty(),
+        "the project holds its connect modules' file"
     );
-    one_step(&mut app, "detach", bindings, |app| {
-        apply_model_binding_action(
+    one_step(&mut app, "untick", model_file_choices, |app| {
+        apply_model_file_action(
             &mut crate::workbench::features::cx(app),
-            ModelBindingAction::Remove(vec![0]),
+            ModelFileAction::SetEnabled(vec![0], false),
         );
     });
 }

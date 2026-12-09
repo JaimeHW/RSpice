@@ -447,10 +447,7 @@ impl Model {
     fn bound_model_card(&self, model: &str) -> Option<&rspice_model_library::DeviceModel> {
         let model = model.trim();
         let bound = |library: &str| {
-            self.sim_setup
-                .model_bindings
-                .iter()
-                .any(|binding| binding.library_name.eq_ignore_ascii_case(library))
+            rspice_model_library::reads_model_file(&self.sim_setup.model_file_choices, library)
         };
         self.model_library_manager
             .catalog()

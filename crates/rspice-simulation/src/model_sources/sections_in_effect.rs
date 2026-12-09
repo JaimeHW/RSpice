@@ -1,6 +1,6 @@
 //! The model section each ticked file of a test runs.
 //!
-//! Read from the test's rows on Simulate's Models card and the catalogue
+//! Read from the test's choices on Simulate's Models card and the catalogue
 //! alone: nothing is sealed and no file is read, so the toolbar can say what a
 //! run reads without preparing one. Each file is decided by the run's own
 //! decision, [`library_corners`], so what the toolbar names is what the run
@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use rspice_model_library::{ModelCatalog, ModelLibrary, ProcessCorner, SimulationPlanModelBinding};
+use rspice_model_library::{ModelCatalog, ModelFileChoice, ModelLibrary, ProcessCorner};
 use rspice_vocabulary::product::ProcessCorner as CornerProcess;
 
 use super::process_binding::{PROCESSES, library_corners, seals};
@@ -73,24 +73,19 @@ impl SectionsInEffect {
     }
 }
 
-/// What the ticked `rows` of a test run at the nominal `process`, read from
-/// `catalog`. A row whose library the catalogue no longer holds is left out:
-/// the run refuses it before it reads a section.
+/// What a test making `choices` runs at the nominal `process`, read from
+/// `catalog`: each file the test reads, in lookup order, with the section
+/// its choice names, or none where the process names it.
 #[must_use]
 pub fn sections_in_effect(
-    rows: &[SimulationPlanModelBinding],
+    choices: &[ModelFileChoice],
     process: CornerProcess,
     catalog: &ModelCatalog,
 ) -> SectionsInEffect {
-    let ticked = rows
+    let read = catalog.sources_read(choices);
+    let ticked = read
         .iter()
-        .filter(|row| row.enabled)
-        .filter_map(|row| {
-            Some((
-                catalog.get_library(&row.library_name)?,
-                row.selected_corner.as_deref(),
-            ))
-        })
+        .map(|(library, chosen)| (*library, chosen.as_deref()))
         .collect::<Vec<_>>();
     let files = ticked
         .iter()

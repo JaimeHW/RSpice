@@ -327,7 +327,7 @@ fn runs_now(
         && bound_from.as_deref().map_or_else(
             || {
                 manager
-                    .find_definition(None, DefinitionKind::Model, name, None)
+                    .find_definition(&[], DefinitionKind::Model, name, None)
                     .found
                     .is_some_and(|source| source.name().eq_ignore_ascii_case(&library.name))
             },
@@ -869,7 +869,7 @@ fn footer(
     }
     if let Some((current, _)) = &target.current
         && manager
-            .find_definition(None, DefinitionKind::Model, current, None)
+            .find_definition(&[], DefinitionKind::Model, current, None)
             .found
             .is_none()
     {

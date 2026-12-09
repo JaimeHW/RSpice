@@ -15,8 +15,8 @@ pub struct DefinitionRow {
     pub definition: String,
     pub kind: DefinitionKind,
     /// Every library that defines the name, in the order a run looks it up:
-    /// the project's own models first, then the files by name. The first is
-    /// the one used.
+    /// the project's own models first, then the files in the project's
+    /// order. The first is the one used.
     pub sources: Vec<String>,
     /// The `.lib` sections the libraries declare this name inside.
     ///
@@ -70,9 +70,7 @@ impl Model {
         // turn one pass over the corpus into one per name in it.
         let mut sections = BTreeMap::<(DefinitionKind, String), BTreeSet<String>>::new();
         // The run's lookup order: the project's own models, then the files.
-        let mut libraries = self.model_library_manager.libraries_sorted();
-        libraries.sort_by_key(|library| !library.source_authority.is_project_owned());
-        for library in libraries {
+        for library in self.model_library_manager.lookup_order() {
             let active_sections = library.active_section_names();
             for model in library.models.values() {
                 let key = (DefinitionKind::Model, model.name.to_ascii_lowercase());

@@ -76,7 +76,7 @@ fn bin_families(
         let library = match app
             .model
             .model_library_manager
-            .find_definition(None, DefinitionKind::Model, &card.model, None)
+            .find_definition(&[], DefinitionKind::Model, &card.model, None)
             .found
         {
             Some(ModelSource::ProjectModels(library) | ModelSource::File(library)) => library,

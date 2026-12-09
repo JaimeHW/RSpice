@@ -536,9 +536,19 @@ impl ModelLibrary {
     /// overlay order. The same projection governs primitive models,
     /// subcircuit providers, symbol creation, and sealed execution.
     pub fn active_section_names(&self) -> Vec<String> {
-        let selected = self.selected_corner.as_deref();
-        let mut active_sections = selected
-            .and_then(|name| self.corners.get(name))
+        self.selected_corner
+            .as_deref()
+            .map(|corner| self.sections_of_corner(corner))
+            .unwrap_or_default()
+    }
+
+    /// The sections the corner `corner` reads: those it binds, else the
+    /// section of its own name.
+    #[must_use]
+    pub fn sections_of_corner(&self, corner: &str) -> Vec<String> {
+        let bound = self
+            .corners
+            .get(corner)
             .map(|corner| {
                 corner
                     .effective_section_bindings()
@@ -547,12 +557,11 @@ impl ModelLibrary {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        if active_sections.is_empty()
-            && let Some(selected) = selected
-        {
-            active_sections.push(selected.to_owned());
+        if bound.is_empty() {
+            vec![corner.to_owned()]
+        } else {
+            bound
         }
-        active_sections
     }
 
     /// Whether this library declares `keyword` as a process.

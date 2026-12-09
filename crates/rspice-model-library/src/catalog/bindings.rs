@@ -1,104 +1,62 @@
-//! Ordered simulation-plan bindings resolved without host source reads.
+//! What a test reads from the project's model libraries, read without
+//! touching the host's files.
 
 use super::ModelCatalog;
-use crate::{ModelLibrary, SimulationPlanModelBinding, model_library_source_digest};
-use std::collections::HashSet;
+use crate::{ModelFileChoice, ModelLibrary, model_file_choice, reads_model_file};
 
 impl ModelCatalog {
-    pub fn default_simulation_plan_bindings(&self) -> Vec<SimulationPlanModelBinding> {
-        let mut libraries = self
+    /// The project's libraries in lookup order: its own models, then its
+    /// model files, each in the order the project lists them.
+    #[must_use]
+    pub fn lookup_order(&self) -> Vec<&ModelLibrary> {
+        let (mut ordered, files): (Vec<_>, Vec<_>) = self
             .libraries()
-            .filter(|library| library.has_execution_source())
-            .collect::<Vec<_>>();
-        libraries.sort_by(|left, right| left.name.cmp(&right.name));
-        libraries
+            .partition(|library| library.source_authority.is_project_owned());
+        ordered.extend(files);
+        ordered
+    }
+
+    /// What a test making `choices` reads, in lookup order: each library it
+    /// reads that has a file or kept bytes, once for each corner it reads
+    /// the library under.
+    #[must_use]
+    pub fn sources_read(
+        &self,
+        choices: &[ModelFileChoice],
+    ) -> Vec<(&ModelLibrary, Option<String>)> {
+        self.lookup_order()
             .into_iter()
-            .map(|library| SimulationPlanModelBinding {
-                library_name: library.name.clone(),
-                source_digest: model_library_source_digest(library),
-                selected_corner: library.selected_corner.clone(),
-                enabled: true,
+            .filter(|library| {
+                library.has_execution_source() && reads_model_file(choices, &library.name)
+            })
+            .flat_map(|library| {
+                corners_read(library, choices)
+                    .into_iter()
+                    .map(move |corner| (library, corner))
             })
             .collect()
     }
+}
 
-    pub fn simulation_plan_binding(
-        &self,
-        library_name: &str,
-    ) -> Result<SimulationPlanModelBinding, String> {
-        let library = self
-            .get_library(library_name)
-            .ok_or_else(|| format!("Model library '{library_name}' is no longer loaded"))?;
-        if !library.has_execution_source() {
-            return Err(format!(
-                "Model library '{}' has no file to read",
-                library.name
-            ));
-        }
-        Ok(SimulationPlanModelBinding {
-            library_name: library.name.clone(),
-            source_digest: model_library_source_digest(library),
-            selected_corner: library.selected_corner.clone(),
-            enabled: true,
-        })
+/// The corners a test making `choices` reads `library` under: with no
+/// choice for it, the one the file was added with; with a choice, the
+/// sections it names, or none, which reads the section named for the run's
+/// process.
+#[must_use]
+pub fn corners_read(library: &ModelLibrary, choices: &[ModelFileChoice]) -> Vec<Option<String>> {
+    match model_file_choice(choices, &library.name) {
+        None => vec![library.selected_corner.clone()],
+        Some(choice) if choice.sections.is_empty() => vec![None],
+        Some(choice) => choice.sections.iter().cloned().map(Some).collect(),
     }
+}
 
-    pub fn validate_simulation_plan_bindings(
-        &self,
-        bindings: &[SimulationPlanModelBinding],
-    ) -> Result<(), String> {
-        self.resolve_simulation_plan_bindings(bindings).map(|_| ())
-    }
-
-    /// The libraries the ticked bindings name, in their order, each with the
-    /// section its binding picks. Every binding must be well formed and name
-    /// its library once; an unticked one is left out of the run and is not
-    /// asked to resolve, so a file that went missing can wait unticked.
-    pub fn resolve_simulation_plan_bindings(
-        &self,
-        bindings: &[SimulationPlanModelBinding],
-    ) -> Result<Vec<(&ModelLibrary, Option<String>)>, String> {
-        let mut names = HashSet::with_capacity(bindings.len());
-        let mut resolved = Vec::with_capacity(bindings.len());
-        for (index, binding) in bindings.iter().enumerate() {
-            binding
-                .validate()
-                .map_err(|error| format!("Model binding {} is invalid: {error}", index + 1))?;
-            let uniqueness_key = binding.library_name.to_ascii_lowercase();
-            if !names.insert(uniqueness_key) {
-                return Err(format!(
-                    "Simulation plan binds model library '{}' more than once",
-                    binding.library_name
-                ));
-            }
-            if !binding.enabled {
-                continue;
-            }
-            let library = self.get_library(&binding.library_name).ok_or_else(|| {
-                format!(
-                    "Simulation-plan model binding '{}' is stale because that library is no longer loaded",
-                    binding.library_name
-                )
-            })?;
-            if !library.has_execution_source() {
-                return Err(format!(
-                    "Model library '{}' has no file to read",
-                    binding.library_name
-                ));
-            }
-            if let Some(selected) = binding.selected_corner.as_deref()
-                && !library
-                    .corners
-                    .values()
-                    .any(|corner| corner.name.eq_ignore_ascii_case(selected))
-            {
-                return Err(format!(
-                    "Simulation-plan model binding '{}' selects missing corner section '{}'",
-                    binding.library_name, selected
-                ));
-            }
-            resolved.push((library, binding.selected_corner.clone()));
-        }
-        Ok(resolved)
-    }
+/// The section names a test making `choices` reads from `library`.
+#[must_use]
+pub fn sections_read(library: &ModelLibrary, choices: &[ModelFileChoice]) -> Vec<String> {
+    corners_read(library, choices)
+        .into_iter()
+        .flatten()
+        .flat_map(|corner| library.sections_of_corner(&corner))
+        .collect()
 }

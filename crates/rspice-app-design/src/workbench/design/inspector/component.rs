@@ -457,8 +457,8 @@ pub fn catalog_model_location(model: &Model, component: &Component) -> Option<(S
         .get("model_library")
         .map(|library| library.trim().to_owned())
         .filter(|library| !library.is_empty());
-    let lookup = model.model_library_manager.find_plan_definition(
-        &model.sim_setup.model_bindings,
+    let lookup = model.model_library_manager.find_definition(
+        &model.sim_setup.model_file_choices,
         crate::state::model_library::DefinitionKind::Model,
         &model_name,
         named.as_deref(),

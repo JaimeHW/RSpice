@@ -1,7 +1,7 @@
 //! Validate catalog selection and seal exact execution-source bytes.
 
 use super::{SealedModelExecutionSources, seal_model_sources};
-use rspice_model_library::{ModelCatalog, NamedModelSources, SimulationPlanModelBinding};
+use rspice_model_library::{ModelCatalog, ModelFileChoice, NamedModelSources};
 use std::path::Path;
 
 pub fn seal_catalog_execution_sources(
@@ -28,14 +28,14 @@ pub fn seal_catalog_execution_sources(
 /// sources `named` for their models.
 pub fn seal_plan_execution_sources(
     catalog: &ModelCatalog,
-    bindings: &[SimulationPlanModelBinding],
+    choices: &[ModelFileChoice],
     named: NamedModelSources,
 ) -> Result<SealedModelExecutionSources, String> {
-    let mut libraries = catalog.resolve_simulation_plan_bindings(bindings)?;
-    // The lookup order: the project's own models, then the files in the
-    // order the test reads them.
-    libraries.sort_by_key(|(library, _)| !library.source_authority.is_project_owned());
-    seal_model_sources(libraries, named, read_external_model_source)
+    seal_model_sources(
+        catalog.sources_read(choices),
+        named,
+        read_external_model_source,
+    )
 }
 
 /// The bytes of an external model source, as the host has them now.

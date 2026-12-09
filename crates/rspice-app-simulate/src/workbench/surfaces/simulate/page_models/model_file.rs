@@ -22,7 +22,7 @@ use crate::state::model_library::ModelLibrary;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::{SimulateFeature, record_plan_refusal};
 
-use super::{ModelBindingAction, apply_model_binding_action};
+use super::change_choices;
 
 /// What reading one file produced: the library it became, or why it could
 /// not be read.
@@ -158,66 +158,69 @@ pub(super) fn finish_read(ctx: &Context, cx: &mut Cx<'_, SimulateFeature>) {
     }
 }
 
-/// Publish `library` to the project unless the project already holds it as
-/// read, and put it on the test as `purpose` says.
+/// Put `library` in the project as `purpose` says: a new file goes after
+/// the others and every test reads it; a located file takes the place of the
+/// row it was read for, and the open test's choice for that row follows it.
 fn add(
     cx: &mut Cx<'_, SimulateFeature>,
     purpose: &Purpose,
     library: ModelLibrary,
 ) -> Result<(), String> {
     let name = library.name.clone();
-    let listed = |cx: &Cx<'_, SimulateFeature>, name: &str| {
-        cx.model
-            .sim_setup
-            .model_bindings
-            .iter()
-            .any(|binding| binding.library_name.eq_ignore_ascii_case(name))
-    };
-    let replaces = matches!(purpose, Purpose::Locate(row) if row.eq_ignore_ascii_case(&name));
-    if listed(cx, &name) && !replaces {
-        let same_file = cx
-            .model
-            .model_library_manager
-            .get_library(&name)
-            .is_some_and(|held| held.root_path == library.root_path);
-        return Err(if same_file {
-            "it is already on the list".to_owned()
-        } else {
-            format!("a file named {name} is already on the list")
-        });
+    let manager = &cx.model.model_library_manager;
+    match purpose {
+        Purpose::Add => {
+            if let Some(held) = manager.get_library(&name) {
+                return Err(if held.root_path == library.root_path {
+                    "it is already in the project".to_owned()
+                } else {
+                    format!("a file named {name} is already in the project")
+                });
+            }
+            let path = library
+                .root_path
+                .as_deref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_default();
+            let mut candidate = manager.clone();
+            candidate.add_library(library);
+            crate::workbench::app_state::design_history::publish_model_library_candidate(
+                cx.model,
+                candidate,
+                &name,
+                format!("import model source {path}"),
+            )?;
+        }
+        Purpose::Locate(row) => {
+            if !row.eq_ignore_ascii_case(&name) && manager.get_library(&name).is_some() {
+                return Err(format!("a file named {name} is already in the project"));
+            }
+            let place = manager
+                .catalog()
+                .library_order()
+                .iter()
+                .position(|listed| listed == row)
+                .ok_or_else(|| format!("{row} is no longer in the project"))?;
+            let mut candidate = manager.clone();
+            candidate.remove_library(row);
+            candidate.add_library(library);
+            candidate.move_library(&name, place)?;
+            crate::workbench::app_state::design_history::publish_model_library_set_candidate(
+                cx.model,
+                candidate,
+                format!("Pointed {row} at {name}."),
+            )?;
+            if name != *row {
+                change_choices(cx, format!("Pointed {row} at {name}."), |choices| {
+                    for choice in choices.iter_mut() {
+                        if choice.file.eq_ignore_ascii_case(row) {
+                            choice.file.clone_from(&name);
+                        }
+                    }
+                });
+            }
+        }
     }
-    if cx.model.model_library_manager.get_library(&name) != Some(&library) {
-        let mut candidate = cx.model.model_library_manager.clone();
-        let path = library
-            .root_path
-            .as_deref()
-            .map(|path| path.display().to_string())
-            .unwrap_or_default();
-        candidate.add_library(library);
-        crate::workbench::app_state::design_history::publish_model_library_candidate(
-            cx.model,
-            candidate,
-            &name,
-            format!("import model source {path}"),
-        )?;
-    }
-    let before = cx.model.sim_setup.model_bindings.clone();
-    let action = match purpose {
-        Purpose::Add => ModelBindingAction::Attach(name.clone()),
-        Purpose::Locate(row) => ModelBindingAction::Repoint {
-            library: row.clone(),
-            to: name.clone(),
-        },
-    };
-    apply_model_binding_action(cx, action);
-    let landed = cx.model.sim_setup.model_bindings != before
-        || matches!(purpose, Purpose::Locate(_)) && listed(cx, &name);
-    if landed {
-        Ok(())
-    } else {
-        Err(format!(
-            "its library {name} was read, but the test refused it: {}",
-            cx.model.analysis_lifecycle_status.message()
-        ))
-    }
+    cx.state.models.show_library(name);
+    Ok(())
 }

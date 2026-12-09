@@ -25,8 +25,7 @@ use rspice_app_state::workbench::workspace::Workspace;
 #[test]
 fn a_device_bound_to_a_library_card_runs_with_the_cards_parameters() {
     let (mut user, device) = wired_device();
-    let library = user
-        .app
+    user.app
         .state
         .model
         .model_library_manager
@@ -36,14 +35,6 @@ fn a_device_bound_to_a_library_card_runs_with_the_cards_parameters() {
             None,
         )
         .expect("the card's library loads");
-    let binding = user
-        .app
-        .state
-        .model
-        .model_library_manager
-        .simulation_plan_binding(&library)
-        .expect("the library binds to the plan");
-    user.app.state.model.sim_setup.model_bindings = vec![binding];
     let instance = user
         .app
         .state

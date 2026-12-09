@@ -20,7 +20,6 @@ mod model_files;
 pub mod pdk;
 mod project_revision;
 mod projection;
-mod resolution;
 pub mod source_bundle;
 pub mod source_paths;
 pub mod symbol;
@@ -33,8 +32,8 @@ pub use binding::CornerModelBinding;
 #[cfg(any(test, feature = "catalog-test-observation"))]
 pub use catalog::{CATALOG_LIBRARY_SERIALIZATIONS, CATALOG_SORTS};
 pub use catalog::{
-    CapturedHdlSources, ModelCatalog, ProjectModelCommit, ProjectModelTarget,
-    model_library_source_digest,
+    CapturedHdlSources, ModelCatalog, ProjectModelCommit, ProjectModelTarget, corners_read,
+    model_library_source_digest, sections_read,
 };
 pub use corner::*;
 pub use definition_metadata::*;
@@ -47,7 +46,6 @@ pub use facts::{ClosureFacts, closure_facts, envelope_is_invalid};
 pub use library::*;
 pub use project_revision::*;
 
-pub use resolution::*;
 pub use validation::*;
 
 pub use execution::{

@@ -42,18 +42,12 @@ fn inverter_bound_to_the_family(label: &str, length: &str) -> (RunTestHost, std:
         "CMOS Inverter",
         &mut state.model.schematic,
     );
+    // Every test reads every model file of the project.
     let library = state
         .model
         .model_library_manager
         .load_library_file(&path, None)
         .expect("load the kit");
-    state.model.sim_setup.model_bindings.push(
-        state
-            .model
-            .model_library_manager
-            .simulation_plan_binding(&library)
-            .expect("bind the kit to the plan"),
-    );
     let pull_down = state
         .model
         .schematic

@@ -1799,20 +1799,21 @@ mod tests {
         );
     }
 
-    /// The test's row for the file `bytes` hold, loaded into `model`'s
-    /// catalogue as `file`, with `section` chosen on the Models card.
+    /// The file `bytes` hold, loaded into `model`'s catalogue as `file`,
+    /// with `section` chosen for the test on the Models card.
     fn add_file(model: &mut Model, file: &str, bytes: &[u8], section: &str) -> String {
         let name = model
             .model_library_manager
             .load_library_bytes(file, bytes.to_vec(), None)
             .expect("the sectioned file loads");
-        let mut row = model
-            .model_library_manager
-            .catalog()
-            .simulation_plan_binding(&name)
-            .expect("the file can run");
-        row.selected_corner = Some(section.to_owned());
-        model.sim_setup.model_bindings.push(row);
+        model
+            .sim_setup
+            .model_file_choices
+            .push(crate::state::model_library::ModelFileChoice {
+                file: name.clone(),
+                enabled: true,
+                sections: vec![section.to_owned()],
+            });
         name
     }
 

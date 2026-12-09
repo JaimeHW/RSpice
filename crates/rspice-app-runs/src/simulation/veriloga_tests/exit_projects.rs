@@ -501,35 +501,14 @@ impl Drawing {
         reference
     }
 
-    /// Import the model file `file` as Models > Add library does, and
-    /// attach it to the plan as the Simulate page's model libraries do.
+    /// Import the model file `file` as Models > Add library does, into the
+    /// project's model files, which every test reads.
     fn model_library(&mut self, file: &str) {
-        let model = &mut self.state.model;
-        let library = model
+        self.state
+            .model
             .model_library_manager
             .load_library_file(corpus(file), None)
             .unwrap_or_else(|error| panic!("{file}: {error}"));
-        self.attach_model_library(&library);
-    }
-
-    /// Attach the model library `library` to the plan, as the Simulate
-    /// page's model libraries do.
-    fn attach_model_library(&mut self, library: &str) {
-        let model = &mut self.state.model;
-        let binding = model
-            .model_library_manager
-            .simulation_plan_binding(library)
-            .expect("an imported library binds to a plan");
-        let mut candidate = model.sim_setup.clone();
-        candidate.model_bindings.push(binding);
-        model
-            .model_library_manager
-            .validate_simulation_plan_bindings(&candidate.model_bindings)
-            .expect("the binding validates");
-        candidate
-            .commit_active_plan_configuration_change(format!("Attached model library {library}"))
-            .expect("the plan takes the binding");
-        model.sim_setup = candidate;
     }
 
     /// A model card made in the Models workspace as a project model of the
@@ -550,7 +529,6 @@ impl Drawing {
             .model_library_manager
             .create_project_model(library, &definition)
             .unwrap_or_else(|error| panic!("{name}: {error}"));
-        self.attach_model_library(library);
     }
 
     /// Type `cells` into the run's own connect rules on the Connect rules

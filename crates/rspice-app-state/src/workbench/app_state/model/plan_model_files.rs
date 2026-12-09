@@ -1,6 +1,6 @@
-//! The model files a test lists, as its Models page and its Check read them:
-//! the path each row names, the sections the file declares, and what is
-//! wrong with it, in the words both say.
+//! The project's model files as a test's Models page and its Check read
+//! them: the path each row names, the sections the file declares, and what
+//! is wrong with it, in the words both say.
 //!
 //! What is wrong is read from the source drift report, which is decided on
 //! events and never on a frame: the page asks for a scan when it opens and
@@ -8,9 +8,7 @@
 
 use std::path::Path;
 
-use crate::state::model_library::{
-    ModelSourceAuthority, SimulationPlanModelBinding, model_library_source_digest,
-};
+use crate::state::model_library::{ModelFileChoice, ModelSourceAuthority};
 
 use super::Model;
 
@@ -76,58 +74,40 @@ impl PlanModelOrigin {
 }
 
 impl Model {
-    /// The path the row of `binding` names: the file the library was read
-    /// from, relative to the project's folder with forward slashes when it
-    /// sits under it and whole when it does not; or the library's name when
-    /// it is no file on disk or the project no longer holds it.
-    pub fn plan_model_file(&self, binding: &SimulationPlanModelBinding) -> String {
-        let project = self.workspace.content.project.path.as_deref();
+    /// The project's libraries the open test reads, in lookup order.
+    pub fn files_read(&self) -> Vec<&crate::state::model_library::ModelLibrary> {
+        let choices = &self.sim_setup.model_file_choices;
         self.model_library_manager
-            .get_library(&binding.library_name)
-            .filter(|library| PlanModelOrigin::of(library.source_authority).is_none())
-            .and_then(|library| library.root_path.as_deref())
-            .map_or_else(
-                || binding.library_name.clone(),
-                |path| shown_path(path, project),
-            )
-    }
-
-    /// Where the library of `binding` came from, when it is no file on disk.
-    pub fn plan_model_origin(
-        &self,
-        binding: &SimulationPlanModelBinding,
-    ) -> Option<PlanModelOrigin> {
-        self.model_library_manager
-            .get_library(&binding.library_name)
-            .and_then(|library| PlanModelOrigin::of(library.source_authority))
-    }
-
-    /// The libraries the project holds that are no file on disk and that the
-    /// active test does not list yet, in name order, each with where it came
-    /// from: what Add from project offers.
-    pub fn plan_model_libraries_to_add(&self) -> Vec<(String, PlanModelOrigin)> {
-        let listed = &self.sim_setup.model_bindings;
-        self.model_library_manager
-            .libraries_sorted()
+            .lookup_order()
             .into_iter()
-            .filter(|library| {
-                !listed
-                    .iter()
-                    .any(|binding| binding.library_name.eq_ignore_ascii_case(&library.name))
-            })
-            .filter_map(|library| {
-                PlanModelOrigin::of(library.source_authority)
-                    .map(|origin| (library.name.clone(), origin))
-            })
+            .filter(|library| crate::state::model_library::reads_model_file(choices, &library.name))
             .collect()
     }
 
-    /// The sections the file of `binding` declares, in name order; none when
-    /// it declares none or the project no longer holds it.
-    pub fn plan_model_sections(&self, binding: &SimulationPlanModelBinding) -> Vec<String> {
+    /// The file `file` names, as the row shows it: its path from the project
+    /// folder for a linked file, else its name.
+    pub fn plan_model_file(&self, file: &str) -> String {
+        let project = self.workspace.content.project.path.as_deref();
+        self.model_library_manager
+            .get_library(file)
+            .filter(|library| PlanModelOrigin::of(library.source_authority).is_none())
+            .and_then(|library| library.root_path.as_deref())
+            .map_or_else(|| file.to_owned(), |path| shown_path(path, project))
+    }
+
+    /// Where the project's file `file` came from, when it is not a linked
+    /// file.
+    pub fn plan_model_origin(&self, file: &str) -> Option<PlanModelOrigin> {
+        self.model_library_manager
+            .get_library(file)
+            .and_then(|library| PlanModelOrigin::of(library.source_authority))
+    }
+
+    /// The sections the file `file` declares, by name.
+    pub fn plan_model_sections(&self, file: &str) -> Vec<String> {
         let mut sections = self
             .model_library_manager
-            .get_library(&binding.library_name)
+            .get_library(file)
             .map(|library| {
                 library
                     .corners
@@ -141,16 +121,13 @@ impl Model {
         sections
     }
 
-    /// What is wrong with the file `binding` names, as of the last drift
-    /// scan; `None` when it reads as it did when it was added.
+    /// What is wrong with the file `file` for a test making `choices`.
     pub fn plan_model_problem(
         &self,
-        binding: &SimulationPlanModelBinding,
+        file: &str,
+        choices: &[ModelFileChoice],
     ) -> Option<PlanModelProblem> {
-        let Some(library) = self
-            .model_library_manager
-            .get_library(&binding.library_name)
-        else {
+        let Some(library) = self.model_library_manager.get_library(file) else {
             return Some(PlanModelProblem::FileNotFound);
         };
         let findings = self.source_drift_findings(&library.name);
@@ -162,26 +139,22 @@ impl Model {
                 PlanModelProblem::IncludeNotFound(file_name(&gone.path))
             });
         }
-        let refreshed = !library.source_closure.is_empty()
-            && model_library_source_digest(library) != binding.source_digest;
-        if !findings.is_empty() || refreshed {
+        if !findings.is_empty() {
             return Some(PlanModelProblem::Changed);
         }
-        binding
-            .selected_corner
-            .as_deref()
-            .filter(|section| {
+        rspice_model_library::corners_read(library, choices)
+            .into_iter()
+            .flatten()
+            .find(|section| {
                 !library
                     .corners
                     .values()
                     .any(|corner| corner.name.eq_ignore_ascii_case(section))
             })
-            .map(|section| PlanModelProblem::SectionMissing(section.to_owned()))
+            .map(PlanModelProblem::SectionMissing)
     }
 }
 
-/// `path` as a reader writes it: without the `\\?\` that a canonical Windows
-/// path carries, which names the same file.
 fn written(path: &Path) -> String {
     let shown = path.display().to_string();
     if let Some(share) = shown.strip_prefix(r"\\?\UNC\") {

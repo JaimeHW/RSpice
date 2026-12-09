@@ -61,7 +61,7 @@ impl ModelLibraryManager {
     /// * The lookup order ([`Self::model_lookup`]) enumerates each library's
     ///   `models` and `subcircuits` *names*, with a subcircuit's section
     ///   deciding whether it is visible at all.
-    /// * [`Self::seal_execution_sources_for_plan`] validates the plan bindings
+    /// * [`Self::seal_execution_sources_for_plan`] reads the files a test reads
     ///   and seals the closure, reading `name`, `root_path`,
     ///   `source_authority`, `source_closure`, `source_edges`,
     ///   `source_contents`, `corners`, and `selected_corner`.

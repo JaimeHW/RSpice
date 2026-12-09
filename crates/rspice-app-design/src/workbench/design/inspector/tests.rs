@@ -1246,7 +1246,7 @@ fn the_inspector_reads_the_projection_so_coincident_pages_stay_two_nets() {
 }
 
 /// A name two libraries define reads as the copy a run reads: the first in
-/// lookup order, or the one the plan binds, and its source jump follows it.
+/// the project's order that the test reads, and its source jump follows it.
 #[test]
 fn a_model_two_libraries_define_reads_as_the_copy_a_run_reads() {
     let mut state = DesignTestHost::default();
@@ -1259,13 +1259,7 @@ fn a_model_two_libraries_define_reads_as_the_copy_a_run_reads() {
             .load_library_bytes(&format!("{name}.lib"), bytes.into_bytes(), None)
             .expect("the fixture source parses");
     }
-    let alpha = state
-        .model
-        .model_library_manager
-        .libraries_sorted()
-        .first()
-        .map(|library| library.name.clone())
-        .expect("the first library");
+    let alpha = "alpha".to_owned();
     let component = Component::new(77, ComponentType::Diode, Point::origin())
         .with_name_value("D77", "shared_diode");
     let evidence = super::component_model_evidence(&state.model, &component);
@@ -1275,29 +1269,25 @@ fn a_model_two_libraries_define_reads_as_the_copy_a_run_reads() {
     );
     assert_eq!(
         catalog_model_location(&state.model, &component),
-        Some((alpha, "shared_diode".to_owned())),
+        Some((alpha.clone(), "shared_diode".to_owned())),
         "the jump follows the first copy"
     );
 
-    let beta = state
+    state
         .model
-        .model_library_manager
-        .libraries_sorted()
-        .last()
-        .map(|library| library.name.clone())
-        .expect("the second library");
-    let binding = state
-        .model
-        .model_library_manager
-        .simulation_plan_binding(&beta)
-        .expect("the fixture library is bindable");
-    state.model.sim_setup.model_bindings.push(binding);
+        .sim_setup
+        .model_file_choices
+        .push(crate::state::model_library::ModelFileChoice {
+            file: alpha,
+            enabled: false,
+            sections: Vec::new(),
+        });
     let evidence = super::component_model_evidence(&state.model, &component);
     assert_eq!(evidence.problem, None, "the run reads beta alone");
     assert_eq!(
         catalog_model_location(&state.model, &component),
-        Some((beta, "shared_diode".to_owned())),
-        "the jump follows the copy the plan reads"
+        Some(("beta".to_owned(), "shared_diode".to_owned())),
+        "the jump follows the copy the test reads"
     );
 }
 

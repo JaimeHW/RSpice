@@ -33,48 +33,26 @@ impl ModelLibraryManager {
         rspice_simulation::model_sources::seal_catalog_execution_sources(&self.catalog)
     }
 
-    /// Create one binding for a library the user explicitly attaches to a
-    /// plan. Source-less catalog entries cannot be execution bindings.
-    pub fn simulation_plan_binding(
-        &self,
-        library_name: &str,
-    ) -> Result<SimulationPlanModelBinding, String> {
-        self.catalog.simulation_plan_binding(library_name)
-    }
-
-    /// Seal exactly the libraries selected by a simulation plan, preserving
-    /// their declared order and nominal section overrides.
+    /// Seal what a test making `choices` reads, in lookup order, each file
+    /// under the sections it reads.
     pub fn seal_execution_sources_for_plan(
         &self,
-        bindings: &[SimulationPlanModelBinding],
+        choices: &[ModelFileChoice],
     ) -> Result<SealedModelExecutionSources, String> {
         self.seal_named_execution_sources_for_plan(
-            bindings,
+            choices,
             rspice_model_library::NamedModelSources::new(),
         )
     }
 
-    /// Seal what a test reading `bindings` runs with, where the design's
+    /// Seal what a test making `choices` runs with, where the design's
     /// components name the sources `named` for their models: the first step
     /// of the lookup order.
     pub fn seal_named_execution_sources_for_plan(
         &self,
-        bindings: &[SimulationPlanModelBinding],
+        choices: &[ModelFileChoice],
         named: rspice_model_library::NamedModelSources,
     ) -> Result<SealedModelExecutionSources, String> {
-        rspice_simulation::model_sources::seal_plan_execution_sources(
-            &self.catalog,
-            bindings,
-            named,
-        )
-    }
-
-    /// Validate binding identities and selected sections against the current
-    /// catalog without reading external source bytes.
-    pub fn validate_simulation_plan_bindings(
-        &self,
-        bindings: &[SimulationPlanModelBinding],
-    ) -> Result<(), String> {
-        self.catalog.validate_simulation_plan_bindings(bindings)
+        rspice_simulation::model_sources::seal_plan_execution_sources(&self.catalog, choices, named)
     }
 }

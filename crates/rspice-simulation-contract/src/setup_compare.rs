@@ -621,15 +621,18 @@ const fn kind_word(kind: RunSetDimensionKind) -> &'static str {
 fn models(setup: &TestSetup) -> Vec<Record> {
     let document = &setup.document;
     let mut records = named_records(
-        &document.model_bindings,
-        |binding| binding.library_name.clone(),
-        |binding| {
-            binding
-                .selected_corner
-                .clone()
-                .map_or_else(|| "bound".to_owned(), |corner| format!("section {corner}"))
+        &document.model_file_choices,
+        |choice| choice.file.clone(),
+        |choice| {
+            if !choice.enabled {
+                "not read".to_owned()
+            } else if choice.sections.is_empty() {
+                "read".to_owned()
+            } else {
+                format!("sections {}", choice.sections.join(", "))
+            }
         },
-        &["library_name", "selected_corner"],
+        &["file", "enabled", "sections"],
     );
     records.extend(plain_records(
         "Design configuration",

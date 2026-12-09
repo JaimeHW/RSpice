@@ -696,8 +696,8 @@ impl Engineer {
     }
 
     /// Simulate > Setup > Models > Add file…, the picker answered with
-    /// `file`. The library the file became, once the test lists it, or what
-    /// the refusal says instead.
+    /// `file`. The library the file became, once the project lists it, or
+    /// what the refusal says instead.
     pub(super) fn add_model_file(&mut self, file: &Path) -> Result<String, String> {
         self.add_model_files(&[file.to_owned()])
             .map(|mut names| names.remove(0))
@@ -705,7 +705,7 @@ impl Engineer {
 
     /// Simulate > Setup > Models > Add file…, the picker answered with
     /// every one of `files` at once. The libraries they became, in the
-    /// order the test lists them, or what the refusal says instead.
+    /// order the project lists them, or what the refusal says instead.
     pub(super) fn add_model_files(&mut self, files: &[PathBuf]) -> Result<Vec<String>, String> {
         use rspice_app_services::io::file_exchange::{
             ScriptedChoice, script_next_choice, take_pickers_opened,
@@ -717,10 +717,10 @@ impl Engineer {
                 .app
                 .state
                 .model
-                .sim_setup
-                .model_bindings
-                .iter()
-                .map(|binding| binding.library_name.clone())
+                .model_library_manager
+                .lookup_order()
+                .into_iter()
+                .map(|library| library.name.clone())
                 .collect::<Vec<_>>()
         };
         let status = |engineer: &Self| {
@@ -765,8 +765,8 @@ impl Engineer {
         }
     }
 
-    /// The section of the one file the test lists, now `from`, set to
-    /// `section` from its row's Section cell on Models.
+    /// The section the test reads of the one file the project lists, now
+    /// `from`, set to `section` from its row's Section cell on Models.
     pub(super) fn model_section(&mut self, from: &str, section: &str) {
         self.press(&format!("Edit Section: {from}"), Role::Button);
         self.press(section, Role::Button);

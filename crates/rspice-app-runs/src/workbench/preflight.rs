@@ -1110,15 +1110,13 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
         // sentence. The finding opens the test's Models page, where it picks
         // each library's section; a process exactly one of them declares
         // names that library, and anything else says what to pick.
-        let bindings = &model.sim_setup.model_bindings;
+        let choices = &model.sim_setup.model_file_choices;
         let providers = model
             .model_library_manager
             .libraries_declaring_process(process)
             .into_iter()
             .filter(|library| {
-                bindings.iter().any(|binding| {
-                    binding.enabled && binding.library_name.eq_ignore_ascii_case(library)
-                })
+                rspice_app_state::state::model_library::reads_model_file(choices, library)
             })
             .collect::<Vec<_>>();
         let (required, remediation) = match providers.as_slice() {
@@ -1192,22 +1190,23 @@ fn model_file_findings(
     use rspice_app_state::workbench::app_state::model::PlanModelProblem;
 
     let mut stops = false;
-    for binding in &model.sim_setup.model_bindings {
-        let Some(problem) = model.plan_model_problem(binding) else {
+    let choices = &model.sim_setup.model_file_choices;
+    for library in model.model_library_manager.lookup_order() {
+        let Some(problem) = model.plan_model_problem(&library.name, choices) else {
             continue;
         };
-        let file = model.plan_model_file(binding);
+        let file = model.plan_model_file(&library.name);
         let remediation = PreflightRemediation::PlanModels {
-            library: Some(binding.library_name.clone()),
+            library: Some(library.name.clone()),
         };
-        if !binding.enabled {
+        if !rspice_app_state::state::model_library::reads_model_file(choices, &library.name) {
             advisories.push(PreflightAdvisory {
                 message: format!(
                     "{file}: {}. Its row is unticked, so the run leaves it out.",
                     problem.words()
                 ),
                 remediation: Some(remediation),
-                about: ("model file", binding.library_name.to_ascii_lowercase()),
+                about: ("model file", library.name.to_ascii_lowercase()),
             });
             continue;
         }

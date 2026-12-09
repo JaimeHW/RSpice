@@ -1,8 +1,6 @@
 //! Complete inactive-plan records and portable import documents.
 
-use std::collections::HashSet;
-
-use rspice_model_library::{ModelFileChoice, SimulationPlanModelBinding};
+use rspice_model_library::ModelFileChoice;
 use rspice_vocabulary::product::{ObjectRevision, SimulationPlanId};
 use serde::{Deserialize, Serialize};
 
@@ -27,10 +25,6 @@ pub struct StoredSimulationPlan {
     /// reference-only declaration rather than copying the active plan's axes.
     #[serde(default = "legacy_inactive_run_set")]
     run_set: RunSetState,
-    /// Ordered model closure and per-library nominal section owned by this
-    /// inactive plan.
-    #[serde(default)]
-    model_bindings: Vec<SimulationPlanModelBinding>,
     /// What this test does with each of the project's model files.
     model_file_choices: Vec<ModelFileChoice>,
     /// The hierarchy configuration this plan's design elaborates under.
@@ -62,7 +56,6 @@ impl StoredSimulationPlan {
             analysis_plan: document.analysis_plan,
             reference_pvt: document.reference_pvt,
             run_set: document.run_set,
-            model_bindings: document.model_bindings,
             model_file_choices: document.model_file_choices,
             design_configuration: document.design_configuration,
             save_policy: document.save_policy,
@@ -82,7 +75,6 @@ impl StoredSimulationPlan {
             analysis_plan: self.analysis_plan.clone(),
             reference_pvt: self.reference_pvt,
             run_set: self.run_set.clone(),
-            model_bindings: self.model_bindings.clone(),
             model_file_choices: self.model_file_choices.clone(),
             design_configuration: self.design_configuration,
             save_policy: self.save_policy,
@@ -101,7 +93,6 @@ impl StoredSimulationPlan {
             analysis_plan: self.analysis_plan,
             reference_pvt: self.reference_pvt,
             run_set: self.run_set,
-            model_bindings: self.model_bindings,
             model_file_choices: self.model_file_choices,
             design_configuration: self.design_configuration,
             save_policy: self.save_policy,
@@ -128,10 +119,6 @@ impl StoredSimulationPlan {
     /// Take the test into the enabled tests' run, or leave it out.
     pub fn set_enabled(&mut self, enabled: bool) {
         self.disabled = !enabled;
-    }
-
-    pub fn replace_model_bindings(&mut self, bindings: Vec<SimulationPlanModelBinding>) {
-        self.model_bindings = bindings;
     }
 
     pub fn replace_model_file_choices(&mut self, choices: Vec<ModelFileChoice>) {
@@ -177,11 +164,6 @@ impl StoredSimulationPlan {
         &self.run_set
     }
 
-    #[must_use]
-    pub fn model_bindings(&self) -> &[SimulationPlanModelBinding] {
-        &self.model_bindings
-    }
-
     /// What this test does with each of the project's model files.
     #[must_use]
     pub fn model_file_choices(&self) -> &[ModelFileChoice] {
@@ -218,7 +200,6 @@ pub struct SimulationPlanImportDocument {
     pub analysis_plan: SimulationPlan,
     pub reference_pvt: ReferencePoint,
     pub run_set: RunSetState,
-    pub model_bindings: Vec<SimulationPlanModelBinding>,
     /// What the test does with each of the project's model files. A file
     /// the destination project does not hold is passed over.
     pub model_file_choices: Vec<ModelFileChoice>,
@@ -232,30 +213,4 @@ pub struct SimulationPlanImportDocument {
     pub options: SimulationOptions,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub soa_checks: Option<SoaDialogState>,
-}
-
-pub fn validate_model_binding_list(bindings: &[SimulationPlanModelBinding]) -> Result<(), String> {
-    let mut names = HashSet::with_capacity(bindings.len());
-    for binding in bindings {
-        let name = binding.library_name.as_str();
-        if name.is_empty() || name != name.trim() || name.chars().any(char::is_control) {
-            return Err(
-                "model binding library names must be nonempty, trimmed, and control-free"
-                    .to_owned(),
-            );
-        }
-        if !names.insert(name.to_ascii_lowercase()) {
-            return Err(format!("model library '{name}' is bound more than once"));
-        }
-        if let Some(section) = binding.selected_corner.as_deref()
-            && (section.is_empty()
-                || section != section.trim()
-                || section.chars().any(char::is_control))
-        {
-            return Err(format!(
-                "model binding '{name}' has an invalid corner section"
-            ));
-        }
-    }
-    Ok(())
 }

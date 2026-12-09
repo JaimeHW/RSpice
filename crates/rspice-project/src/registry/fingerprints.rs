@@ -195,17 +195,11 @@ pub(super) fn simulation_plan_digest(
     digest(&(plan, payloads))
 }
 
-/// The model catalog, the project's model files and its validation receipt.
+/// The model catalog, in the project's order, and its validation receipt.
 pub(super) fn model_catalog_digest(
     context: Option<&ProjectExecutionContext>,
 ) -> Result<ContentDigest, String> {
-    digest(&context.map(|context| {
-        (
-            &context.model_libraries,
-            &context.model_files,
-            &context.model_validation_receipt,
-        )
-    }))
+    digest(&context.map(|context| (&context.model_libraries, &context.model_validation_receipt)))
 }
 
 /// The stimulus definitions ride the project document rather than a

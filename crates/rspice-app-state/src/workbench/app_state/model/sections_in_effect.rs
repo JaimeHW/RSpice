@@ -37,7 +37,7 @@ impl Model {
             return Arc::clone(sections);
         }
         let sections = Arc::new(sections_in_effect(
-            &self.sim_setup.model_bindings,
+            &self.sim_setup.model_file_choices,
             self.sim_setup.reference_pvt.process,
             self.model_library_manager.catalog(),
         ));

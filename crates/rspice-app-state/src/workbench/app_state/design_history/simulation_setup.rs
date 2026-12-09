@@ -28,7 +28,7 @@ use super::*;
 use crate::product::SimulationPlanId;
 use crate::simulation::plan::{OptionsDialogState, SimulationPlan};
 use crate::state::{UndoSequence, next_undo_sequence};
-use rspice_model_library::SimulationPlanModelBinding;
+use rspice_model_library::ModelFileChoice;
 use rspice_simulation_contract::design_configuration::DesignConfiguration;
 use rspice_simulation_contract::options::SimulationOptions;
 use rspice_simulation_contract::output_policy::SimulationSavePolicy;
@@ -56,7 +56,7 @@ impl SetupParts {
     /// What is saved and how it streams.
     pub const SAVE_POLICY: Self = Self(1 << 1);
     /// The model libraries bound to the plan.
-    pub const MODEL_BINDINGS: Self = Self(1 << 2);
+    pub const MODEL_FILES: Self = Self(1 << 2);
     /// The plan's design variables, saved outputs, block rules and
     /// specifications.
     pub const PLAN_DATA: Self = Self(1 << 3);
@@ -89,7 +89,7 @@ pub struct SetupSnapshot {
     parts: SetupParts,
     options: Option<Box<SimulationOptions>>,
     save_policy: Option<Box<SimulationSavePolicy>>,
-    model_bindings: Option<Vec<SimulationPlanModelBinding>>,
+    model_file_choices: Option<Vec<ModelFileChoice>>,
     /// The active plan's payload, `None` inside when it owns none.
     plan_data: Option<Option<Box<SimulationPlanPayload>>>,
     analyses: Option<Box<SimulationPlan>>,
@@ -106,7 +106,7 @@ impl SetupSnapshot {
         self.plan_data.is_some()
             && self.options.is_none()
             && self.save_policy.is_none()
-            && self.model_bindings.is_none()
+            && self.model_file_choices.is_none()
             && self.analyses.is_none()
             && self.run_set.is_none()
             && self.reference_pvt.is_none()
@@ -295,7 +295,7 @@ impl SetupSnapshot {
         });
         std::mem::size_of::<Self>()
             + self.options.as_deref().map_or(0, held_bytes)
-            + self.model_bindings.as_ref().map_or(0, held_bytes)
+            + self.model_file_choices.as_ref().map_or(0, held_bytes)
             + self.plan_data.as_ref().map_or(0, held_bytes)
             + self.analyses.as_deref().map_or(0, held_bytes)
             + self.soa_checks.as_ref().map_or(0, held_bytes)
@@ -377,9 +377,9 @@ impl Model {
             save_policy: parts
                 .has(SetupParts::SAVE_POLICY)
                 .then(|| Box::new(setup.save_policy)),
-            model_bindings: parts
-                .has(SetupParts::MODEL_BINDINGS)
-                .then(|| setup.model_bindings.clone()),
+            model_file_choices: parts
+                .has(SetupParts::MODEL_FILES)
+                .then(|| setup.model_file_choices.clone()),
             plan_data: parts.has(SetupParts::PLAN_DATA).then(|| {
                 plan.and_then(|(id, _)| self.workspace.content.plan_data(id))
                     .map(|payload| Box::new(payload.clone()))
@@ -785,11 +785,8 @@ fn restore(
     if let Some(policy) = &side.save_policy {
         setup.save_policy = **policy;
     }
-    if let Some(bindings) = &side.model_bindings {
-        state
-            .model_library_manager
-            .validate_simulation_plan_bindings(bindings)?;
-        setup.model_bindings.clone_from(bindings);
+    if let Some(choices) = &side.model_file_choices {
+        setup.model_file_choices.clone_from(choices);
     }
     if let Some(run_set) = &side.run_set {
         setup.run_set.restore_snapshot((**run_set).clone());
@@ -1027,7 +1024,7 @@ mod tests {
             parts: SetupParts(0),
             options: None,
             save_policy: None,
-            model_bindings: None,
+            model_file_choices: None,
             plan_data: None,
             analyses: None,
             run_set: None,

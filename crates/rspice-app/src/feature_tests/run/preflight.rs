@@ -1531,9 +1531,9 @@ fn a_model_binding_blocker_opens_the_tests_models_page() {
         .selected_corner = Some("zz".to_owned());
     // A second declarer, authored rather than assumed: a library declares TT
     // only by carrying a TT section, so the ambiguity this case is about has to
-    // be built from a source that has one. Both are the plan's, since the check
+    // be built from a source that has one. The test reads both, and the check
     // judges what the run will read.
-    let second = state
+    state
         .model
         .model_library_manager
         .load_library_bytes(
@@ -1542,14 +1542,6 @@ fn a_model_binding_blocker_opens_the_tests_models_page() {
             None,
         )
         .expect("the second fixture source parses");
-    for library in [&name, &second] {
-        let binding = state
-            .model
-            .model_library_manager
-            .simulation_plan_binding(library)
-            .expect("the fixture library is bindable");
-        state.model.sim_setup.model_bindings.push(binding);
-    }
     let report = collect_report(&state);
     let binding = report
         .blockers
@@ -1610,12 +1602,6 @@ fn a_model_binding_blocker_names_the_only_library_that_declares_the_process() {
         .get_library_mut(&name)
         .expect("the fixture library is retained")
         .selected_corner = Some("zz".to_owned());
-    let bound = state
-        .model
-        .model_library_manager
-        .simulation_plan_binding(&name)
-        .expect("the fixture library is bindable");
-    state.model.sim_setup.model_bindings.push(bound);
 
     let report = collect_report(&state);
     let binding = report
@@ -1668,12 +1654,6 @@ fn a_model_binding_blocker_with_no_single_library_names_what_to_select() {
             .get_library_mut(&name)
             .expect("the fixture library is retained")
             .selected_corner = Some("zz".to_owned());
-        let binding = state
-            .model
-            .model_library_manager
-            .simulation_plan_binding(&name)
-            .expect("the fixture library is bindable");
-        state.model.sim_setup.model_bindings.push(binding);
     }
 
     let report = collect_report(&state);

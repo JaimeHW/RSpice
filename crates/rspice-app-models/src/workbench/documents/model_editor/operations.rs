@@ -96,33 +96,24 @@ pub fn create_editable_project_copy_and_open(
     Ok((project_library_name, project_model_name))
 }
 
-/// Attach `library` to the active plan, as the Simulate Models page's
-/// Attach does and as one step of the setup's history, unless the plan binds
-/// it already: a model made in the project is one the project's runs read.
+/// Tick `library` for the open test, as one step of the setup's history,
+/// when the test leaves it out: a model made in the project is one the
+/// project's runs read. Every test reads a new library unless it says
+/// otherwise, so this is a step only for a name the test unticked before.
 fn attach_library_to_active_plan(model: &mut Model, library: &str) -> Result<(), String> {
-    if model
-        .sim_setup
-        .model_bindings
-        .iter()
-        .any(|binding| binding.library_name.eq_ignore_ascii_case(library))
-    {
+    if crate::state::model_library::reads_model_file(&model.sim_setup.model_file_choices, library) {
         return Ok(());
     }
-    let before = model
-        .setup_snapshot(crate::workbench::app_state::design_history::SetupParts::MODEL_BINDINGS);
+    let before =
+        model.setup_snapshot(crate::workbench::app_state::design_history::SetupParts::MODEL_FILES);
     let mut candidate = model.sim_setup.clone();
-    candidate.model_bindings.push(
-        model
-            .model_library_manager
-            .simulation_plan_binding(library)?,
-    );
-    model
-        .model_library_manager
-        .validate_simulation_plan_bindings(&candidate.model_bindings)?;
+    for choice in &mut candidate.model_file_choices {
+        if choice.file.eq_ignore_ascii_case(library) {
+            choice.enabled = true;
+        }
+    }
     let receipt = candidate
-        .commit_active_plan_configuration_change(format!(
-            "Attached model library {library} to the plan."
-        ))
+        .commit_active_plan_configuration_change(format!("The test reads {library}."))
         .map_err(|error| error.to_string())?;
     model.sim_setup = candidate;
     model.record_setup_change(crate::state::SimulationPage::Models.label(), before);

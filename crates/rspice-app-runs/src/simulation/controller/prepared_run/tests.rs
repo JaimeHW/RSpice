@@ -84,7 +84,7 @@ fn exhausted_run_sequence_blocks_dispatch_without_starting_a_batch() {
 #[test]
 fn spectre_model_library_ahdl_is_compiled_and_emitted_as_a_sealed_runtime_directive() {
     let mut manager = crate::state::model_library::ModelLibraryManager::new();
-    let library_name = manager
+    manager
         .load_library_bundle(
             "spectre-runtime.scs",
             vec![
@@ -103,11 +103,8 @@ fn spectre_model_library_ahdl_is_compiled_and_emitted_as_a_sealed_runtime_direct
             None,
         )
         .expect("Spectre model bundle imports");
-    let binding = manager
-        .simulation_plan_binding(&library_name)
-        .expect("imported library is bindable");
     let sealed = manager
-        .seal_execution_sources_for_plan(&[binding])
+        .seal_execution_sources_for_plan(&[])
         .expect("model-library sources seal");
 
     rspice_simulation::veriloga::thread_compiles::take();

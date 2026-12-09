@@ -50,12 +50,11 @@ fn duplicating_opens_a_fresh_test_and_keeps_an_independent_source() {
         sources: vec!["VDD".to_owned()],
     };
     setup
-        .model_bindings
-        .push(rspice_model_library::SimulationPlanModelBinding {
-            library_name: "foundry-models".to_owned(),
-            source_digest: rspice_vocabulary::product::ContentDigest::from_bytes([7; 32]),
-            selected_corner: Some("TT".to_owned()),
+        .model_file_choices
+        .push(rspice_model_library::ModelFileChoice {
+            file: "foundry-models".to_owned(),
             enabled: true,
+            sections: vec!["TT".to_owned()],
         });
     setup
         .analysis_plan
@@ -112,9 +111,10 @@ fn duplicating_opens_a_fresh_test_and_keeps_an_independent_source() {
         ["VDD".to_owned()]
     );
     assert_eq!(
-        setup.inactive_plans()[0].model_bindings()[0]
-            .selected_corner
-            .as_deref(),
+        setup.inactive_plans()[0].model_file_choices()[0]
+            .sections
+            .first()
+            .map(String::as_str),
         Some("TT")
     );
     setup
@@ -126,7 +126,7 @@ fn duplicating_opens_a_fresh_test_and_keeps_an_independent_source() {
         .target = crate::run_set::AxisTarget::Supply {
         sources: vec!["VCORE".to_owned()],
     };
-    setup.model_bindings[0].selected_corner = Some("FF".to_owned());
+    setup.model_file_choices[0].sections = vec!["FF".to_owned()];
     setup.save_policy.levels = Some(3);
 
     setup
@@ -155,7 +155,10 @@ fn duplicating_opens_a_fresh_test_and_keeps_an_independent_source() {
         "switching restores the source plan's independent run-set document"
     );
     assert_eq!(
-        setup.model_bindings[0].selected_corner.as_deref(),
+        setup.model_file_choices[0]
+            .sections
+            .first()
+            .map(String::as_str),
         Some("TT"),
         "switching restores the source plan's model section"
     );
@@ -173,9 +176,10 @@ fn duplicating_opens_a_fresh_test_and_keeps_an_independent_source() {
         "the clone retains its independently edited run set"
     );
     assert_eq!(
-        setup.inactive_plans()[0].model_bindings()[0]
-            .selected_corner
-            .as_deref(),
+        setup.inactive_plans()[0].model_file_choices()[0]
+            .sections
+            .first()
+            .map(String::as_str),
         Some("FF"),
         "the clone retains its independently edited model section"
     );
@@ -191,7 +195,7 @@ fn create_rename_and_activate_preserve_identity() {
         .expect("fresh plan commits");
     assert_ne!(created_id, original_id);
     assert_eq!(setup.active_plan_name().as_str(), "Fresh characterization");
-    assert!(setup.model_bindings.is_empty());
+    assert!(setup.model_file_choices.is_empty());
 
     setup
         .rename_plan(original_id, "Renamed source")
@@ -340,12 +344,11 @@ fn a_duplicate_copies_every_part_of_the_setup() {
     setup.reference_pvt.temperature_celsius = 85.0;
     setup.design_configuration = DesignConfiguration::Named(ConfigurationSetId::new());
     setup
-        .model_bindings
-        .push(rspice_model_library::SimulationPlanModelBinding {
-            library_name: "foundry-models".to_owned(),
-            source_digest: rspice_vocabulary::product::ContentDigest::from_bytes([7; 32]),
-            selected_corner: Some("TT".to_owned()),
+        .model_file_choices
+        .push(rspice_model_library::ModelFileChoice {
+            file: "foundry-models".to_owned(),
             enabled: false,
+            sections: vec!["TT".to_owned()],
         });
     setup.run_set.dimensions[0].enabled = !setup.run_set.dimensions[0].enabled;
     setup.set_plan_enabled(source, false).unwrap();

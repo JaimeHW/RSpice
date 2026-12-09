@@ -803,15 +803,6 @@ fn a_part_runs_the_model_its_drawing_defines_and_a_repeat_adds_no_provider() {
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
     let mut controller = rspice_app_runs::simulation::controller::SimulationController::new();
-    let bound = |app: &RSpiceApp| {
-        app.state
-            .model
-            .sim_setup
-            .model_bindings
-            .iter()
-            .map(|binding| binding.library_name.clone())
-            .collect::<Vec<_>>()
-    };
 
     import_foreign_schematic_file(
         &mut app,
@@ -820,7 +811,11 @@ fn a_part_runs_the_model_its_drawing_defines_and_a_repeat_adds_no_provider() {
         &mut replace,
     )
     .expect("the first schematic imports");
-    assert_eq!(bound(&app), ["one"]);
+    assert_eq!(model_files(&app), ["one"]);
+    assert!(
+        app.state.model.sim_setup.model_file_choices.is_empty(),
+        "the test reads every file of the project"
+    );
     controller
         .preflight_run_set(&app.state)
         .expect("the diode finds the model its drawing defines");
@@ -832,7 +827,7 @@ fn a_part_runs_the_model_its_drawing_defines_and_a_repeat_adds_no_provider() {
         &mut replace,
     )
     .expect("the second schematic imports");
-    assert_eq!(bound(&app), ["one"]);
+    assert_eq!(model_files(&app), ["one"]);
     let model = &app.state.model;
     assert!(
         model.model_library_manager.get_library("two").is_none(),
@@ -895,12 +890,13 @@ fn v1_current(app: &RSpiceApp) -> f64 {
         .abs()
 }
 
-/// Two drawings may each define one model name with their own text, and each
-/// plan runs the card its own drawing defined: a model belongs to the drawing
-/// that wrote it, as in LTspice. A run judges only the libraries its plan
-/// binds, so the other drawing's card contests nothing.
+/// Two drawings may each define one model name with their own text. Both
+/// files join the project in the order the drawings came, and every test reads
+/// both, so a run uses the earlier file's card and the name is listed as
+/// defined twice. A test that turns the earlier file off runs its own
+/// drawing's card, and the other test keeps reading both.
 #[test]
-fn each_plan_runs_the_model_its_own_drawing_defined() {
+fn every_test_reads_both_drawings_files_and_the_earlier_card_is_used() {
     let folder = drawing_folder();
     for (name, saturation) in [("one.asc", "1n"), ("two.asc", "2n")] {
         std::fs::write(
@@ -948,58 +944,71 @@ TEXT 32 270 Left 2 !.model MYD D(Is={saturation})
     )
     .expect("the second schematic imports");
     std::fs::remove_dir_all(&folder).ok();
-    let bound = |app: &RSpiceApp| {
-        app.state
-            .model
-            .sim_setup
-            .model_bindings
-            .iter()
-            .map(|binding| binding.library_name.clone())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(bound(&app), ["two"]);
+    assert_eq!(model_files(&app), ["one", "two"]);
+    assert!(app.state.model.sim_setup.model_file_choices.is_empty());
+    let row = app
+        .state
+        .model
+        .definition_index()
+        .into_iter()
+        .find(|row| row.definition.eq_ignore_ascii_case("myd"))
+        .expect("MYD is listed");
+    assert_eq!(
+        row.sources,
+        ["one", "two"],
+        "defined twice, the earlier used"
+    );
 
     run_the_active_plan(&mut app);
-    let two = v1_current(&app);
+    let earlier = v1_current(&app);
+
+    let setup = &mut app.state.model.sim_setup;
+    setup
+        .model_file_choices
+        .push(rspice_app_state::state::model_library::ModelFileChoice {
+            file: "one".to_owned(),
+            enabled: false,
+            sections: Vec::new(),
+        });
+    setup
+        .commit_active_plan_configuration_change("The test stops reading one.")
+        .expect("the test turns the earlier file off");
+    run_the_active_plan(&mut app);
+    let own = v1_current(&app);
+
+    assert!(earlier > 1e-6, "the diode conducted: {earlier}");
+    let ratio = own / earlier;
+    assert!(
+        (ratio - 2.0).abs() < 1e-3,
+        "Is=2n against Is=1n at one voltage: {own} / {earlier} = {ratio}"
+    );
 
     app.state
         .model
         .sim_setup
         .activate_plan(first_plan)
         .expect("the first drawing's plan is retained");
-    assert_eq!(bound(&app), ["one"], "the plan carries its own library");
-    run_the_active_plan(&mut app);
-    let one = v1_current(&app);
-
-    assert!(one > 1e-6, "the diode conducted: {one}");
-    let ratio = two / one;
     assert!(
-        (ratio - 2.0).abs() < 1e-3,
-        "Is=2n against Is=1n at one voltage: {two} / {one} = {ratio}"
+        app.state.model.sim_setup.model_file_choices.is_empty(),
+        "a choice belongs to the test that made it"
     );
+    run_the_active_plan(&mut app);
+    let first = v1_current(&app);
+    assert!(
+        (first / earlier - 1.0).abs() < 1e-9,
+        "the first drawing's test reads its own, earlier, card: {first} against {earlier}"
+    );
+}
 
-    // A plan bound to both providers reads both, so it fails closed and says
-    // which libraries claim the name.
-    let binding = app
-        .state
+/// The project's model files, in the order a run reads them.
+fn model_files(app: &RSpiceApp) -> Vec<String> {
+    app.state
         .model
         .model_library_manager
-        .simulation_plan_binding("two")
-        .expect("the second drawing's library is bindable");
-    app.state.model.sim_setup.model_bindings.push(binding);
-    let report = rspice_app_runs::workbench::preflight::collect_report(&app.state);
-    let refusal = report
-        .blockers
-        .iter()
-        .find(|issue| issue.check == "Models")
-        .unwrap_or_else(|| panic!("two providers in one plan refuse: {report:?}"));
-    for name in ["myd", "one", "two"] {
-        assert!(
-            refusal.observed.to_ascii_lowercase().contains(name),
-            "the refusal names {name}: {}",
-            refusal.observed
-        );
-    }
+        .lookup_order()
+        .into_iter()
+        .map(|library| library.name.clone())
+        .collect()
 }
 
 /// The plan takes a directive block's analysis, and the rest of the block,

@@ -17,9 +17,10 @@ pub fn capture_execution_context(
 ) -> Result<ProjectExecutionContext, String> {
     ProjectExecutionContext::from_setup(
         simulation_plan.setup.clone(),
+        // In the project's order, which is the order a run reads the files.
         model_libraries
-            .libraries_sorted()
-            .into_iter()
+            .catalog()
+            .libraries()
             .map(ProjectModelLibrary::from)
             .collect(),
         model_libraries.model_validation_receipt().cloned(),

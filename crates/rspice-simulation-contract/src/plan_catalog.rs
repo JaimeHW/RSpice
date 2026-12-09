@@ -4,7 +4,7 @@ mod error;
 mod record;
 
 pub use error::SimulationPlanCatalogError;
-pub use record::{SimulationPlanImportDocument, StoredSimulationPlan, validate_model_binding_list};
+pub use record::{SimulationPlanImportDocument, StoredSimulationPlan};
 
 use std::fmt;
 
