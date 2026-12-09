@@ -1664,13 +1664,26 @@ impl LibParser {
             {
                 return Err(format!("Invalid .model parameter name '{key}'"));
             }
+            let key_end = index;
             while index < bytes.len() && bytes[index].is_ascii_whitespace() {
                 index += 1;
             }
             if index == bytes.len() || bytes[index] != b'=' {
-                return Err(format!(
-                    ".model parameter '{key}' is missing its '=' assignment"
-                ));
+                // A card may also write `NAME VALUE` (`BF 20`) or a bare
+                // flag (`VDMOS(... pchan)`). A run's parser reads a number
+                // after the name as its value and a lone name as 1, so the
+                // library reads them the same way.
+                let token_end = params_str[index..]
+                    .find(|character: char| character.is_ascii_whitespace() || character == ',')
+                    .map_or(params_str.len(), |offset| index + offset);
+                let (value, next) = match Self::parse_spice_number(&params_str[index..token_end]) {
+                    Ok(value) => (value, token_end),
+                    Err(()) => (1.0, key_end),
+                };
+                let key = Self::declare_model_parameter(&mut declared, key)?;
+                model.parameters.insert(key, value);
+                index = next;
+                continue;
             }
             index += 1;
             while index < bytes.len() && bytes[index].is_ascii_whitespace() {
@@ -1741,12 +1754,7 @@ impl LibParser {
             if value.is_empty() {
                 return Err(format!(".model parameter '{key}' has an empty value"));
             }
-            let key = key.to_ascii_lowercase();
-            if key != "level" && !declared.insert(key.clone()) {
-                return Err(format!(
-                    ".model parameter '{key}' is declared more than once (parameter names are case-insensitive)"
-                ));
-            }
+            let key = Self::declare_model_parameter(&mut declared, key)?;
             if let Ok(value) = Self::parse_spice_number(value) {
                 model.parameters.insert(key, value);
             } else {
@@ -1756,6 +1764,21 @@ impl LibParser {
             }
         }
         Ok(())
+    }
+
+    /// A parameter's name in lower case, refused when the card already set
+    /// it. `LEVEL` may repeat, and the last one wins.
+    fn declare_model_parameter(
+        declared: &mut HashSet<String>,
+        key: &str,
+    ) -> Result<String, String> {
+        let key = key.to_ascii_lowercase();
+        if key != "level" && !declared.insert(key.clone()) {
+            return Err(format!(
+                ".model parameter '{key}' is declared more than once (parameter names are case-insensitive)"
+            ));
+        }
+        Ok(key)
     }
 
     /// One string-valued `.model` parameter: a quoted one without its quotes
@@ -2591,7 +2614,6 @@ mod tests {
                 ".model nch NMOS (A=1) trailing\n",
                 "Unexpected content after",
             ),
-            (".model nch NMOS (stray)\n", "missing its '='"),
         ] {
             let mut parser = LibParser::new(".");
             let result = parser.parse_string(source);
@@ -2609,6 +2631,35 @@ mod tests {
                 "{source:?} must not publish a partial model"
             );
         }
+    }
+
+    #[test]
+    fn a_card_reads_bare_flags_and_name_value_pairs_as_a_run_does() {
+        let mut parser = LibParser::new(".");
+        let result = parser.parse_string(
+            ".model mp VDMOS(Rg=3 Vto=-2.5 pchan)\n.model q1 NPN(BF 20 IS 1e-14, RB=10 FLAG)\n",
+        );
+        assert!(result.is_ok(), "{:?}", result.errors);
+        let model = |name: &str| {
+            result
+                .top_level_models
+                .iter()
+                .find(|model| model.name.eq_ignore_ascii_case(name))
+                .unwrap_or_else(|| panic!("{name} was read"))
+        };
+        let parameter = |name: &str, key: &str| {
+            *model(name)
+                .parameters
+                .get(key)
+                .unwrap_or_else(|| panic!("{name} has {key}"))
+        };
+        assert_eq!(parameter("mp", "pchan"), 1.0);
+        assert_eq!(parameter("mp", "vto"), -2.5);
+        assert_eq!(parameter("mp", "rg"), 3.0);
+        assert_eq!(parameter("q1", "bf"), 20.0);
+        assert!((parameter("q1", "is") - 1e-14).abs() < 1e-28);
+        assert_eq!(parameter("q1", "rb"), 10.0);
+        assert_eq!(parameter("q1", "flag"), 1.0);
     }
 
     #[test]
