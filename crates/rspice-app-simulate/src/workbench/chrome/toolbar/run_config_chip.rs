@@ -130,9 +130,9 @@ const NEW_TEST: &str = "New test";
 const EDIT_SETUP: &str = "Edit setup";
 /// What a press of the chip offers, where it opens the popover.
 const CHOOSE: &str = "choose the run mode, the test and the nominal point Run runs";
-/// The chip's width, whatever it says, so the toolbar never moves: room
-/// for a single run's line to name two model sections at a whole
-/// temperature, `Single run · −40 °C · 2 sections`.
+/// The widest the chip grows: room for a single run's line to name two
+/// model sections at a whole temperature, `Single run · −40 °C · 2
+/// sections`. A finding longer than that wraps onto two lines inside it.
 const CHIP_WIDTH: f32 = 264.0;
 /// The popover's width, and the air between it and the chip over it, as the
 /// approved design draws them.
@@ -596,8 +596,23 @@ pub(in crate::workbench) fn run_config_selector(
     };
     let enabled =
         (repair.is_some() || availability == CommandAvailability::Available) && ui.is_enabled();
-    // One width whatever the chip says, so the toolbar stands still.
-    let width = CHIP_WIDTH.min(RUN_CONFIG_CHIP_MAX_WIDTH);
+    // As wide as what it says, so no dead space follows its lines, and no
+    // wider than a finding's two wrapped lines need.
+    let measure = |text: &str, font: egui::FontId| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font, t.color.text)
+            .size()
+            .x
+    };
+    let width = run_config_chip_width(
+        measure(&copy.title, theme::sans(tokens::FS_1, FontWeight::Medium)),
+        measure(
+            &copy.summary,
+            theme::mono(tokens::FS_0, FontWeight::Regular),
+        ),
+        copy.opens_popover,
+    )
+    .min(CHIP_WIDTH);
     // A greyed chip still answers a press, a touch included, by saying why.
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
     response.widget_info(|| {
