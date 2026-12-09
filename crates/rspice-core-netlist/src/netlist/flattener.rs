@@ -474,11 +474,17 @@ impl<'a> Flattener<'a> {
         library: FlattenerLibrary,
         config: FlattenerConfig,
     ) -> Self {
+        // A name defined twice binds its first definition: the netlister
+        // writes model files in lookup order, so the first is the one the
+        // lookup chose.
+        let mut by_name = HashMap::with_capacity(subcircuits.len());
+        for subcircuit in subcircuits {
+            by_name
+                .entry(subcircuit.name.to_ascii_uppercase())
+                .or_insert(subcircuit);
+        }
         Self {
-            subcircuits: subcircuits
-                .iter()
-                .map(|s| (s.name.to_ascii_uppercase(), s))
-                .collect(),
+            subcircuits: by_name,
             models,
             library,
             config,
@@ -6354,6 +6360,38 @@ E1 3 0 1 2 {G}
             .collect::<Vec<_>>();
         gains.sort_by(f64::total_cmp);
         assert_eq!(gains, vec![3.0, 1000.0]);
+    }
+
+    /// A deck that defines one subcircuit name twice runs the first
+    /// definition: the netlister writes model files in lookup order, so the
+    /// first one is the one the lookup chose.
+    #[test]
+    fn a_subcircuit_defined_twice_runs_the_first_definition() {
+        let netlist = Netlist::parse(
+            "twice
+V1 in 0 1
+X1 in 0 out amp
+R1 out 0 1k
+.subckt amp 1 2 3
+E1 3 0 1 2 2
+.ends amp
+.subckt AMP 1 2 3
+E1 3 0 1 2 5
+.ends AMP
+.op
+.end
+",
+        )
+        .expect("deck parses");
+        let flattened = flatten_netlist(&netlist).expect("the deck flattens");
+        let gains = flattened
+            .iter()
+            .filter_map(|element| match element.kind {
+                ElementKind::Vcvs { gain, .. } => Some(gain),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(gains, vec![2.0]);
     }
 
     /// Xyce binds an X-line parameter the subcircuit never declares: "Subcircuit

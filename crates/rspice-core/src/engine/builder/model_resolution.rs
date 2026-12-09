@@ -1046,3 +1046,34 @@ pub(super) fn map_switch_state(state: crate::netlist::SwitchState) -> crate::dev
         crate::netlist::SwitchState::Off => crate::device::SwitchState::Off,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A deck that defines one model name twice runs the first definition:
+    /// the netlister writes model files in lookup order, so the first one is
+    /// the one the lookup chose.
+    #[test]
+    fn a_model_defined_twice_runs_the_first_definition() {
+        let netlist = crate::netlist::Netlist::parse(
+            "twice
+V1 a 0 1
+D1 a 0 dup
+.model dup D(IS=1e-14)
+.model DUP D(IS=2e-12)
+.op
+.end
+",
+        )
+        .expect("deck parses");
+        let model = find_model_def(&netlist, "Dup").expect("the model is defined");
+        let saturation = model
+            .params
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("is"))
+            .map(|(_, value)| *value)
+            .expect("the card states IS");
+        assert!((saturation - 1e-14).abs() < 1e-28, "{saturation}");
+    }
+}
